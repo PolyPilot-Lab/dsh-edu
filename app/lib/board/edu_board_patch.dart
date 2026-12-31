@@ -1,0 +1,917 @@
+// Spatial branching patch engine for DSH-EDU infinite whiteboard blocks
+// (```dsh-board-patch JSON fences).
+// Pure Dart — kept in lib/board/ with zero lib/ui/ imports.
+
+import 'dart:convert';
+
+import 'edu_board_cue.dart';
+import 'edu_board_model.dart';
+import 'edu_lab_humanities_spec.dart' show EduPredictChallenge;
+
+const int _maxPatchBlockChars = 64 * 1024;
+const int _maxOpsPerBlock = 24;
+const int _maxStepsPerOp = 24;
+
+/// Discriminant for [EduBoardPatchOp].
+enum EduBoardPatchKind {
+  appendStep,
+  branchFrom,
+  updateStep,
+  replaceStep;
+
+  static EduBoardPatchKind? parse(Object? raw) {
+    if (raw is! String) return null;
+    return switch (raw.trim().toLowerCase()) {
+      'append_step' || 'append_steps' || 'append' || 'add_step' || 'add_steps' => EduBoardPatchKind.appendStep,
+      'branch_from' || 'branch' || 'fork_from' || 'side_branch' => EduBoardPatchKind.branchFrom,
+      'update_step' || 'update' || 'edit_step' || 'patch_step' => EduBoardPatchKind.updateStep,
+      'replace_step' || 'replace' => EduBoardPatchKind.replaceStep,
+      _ => null,
+    };
+  }
+}
+
+/// Spatial connector linking a source step card to a side-branch column spawned from it.
+final class EduBoardBranchLink {
+  const EduBoardBranchLink({
+    required this.fromStepId,
+    required this.toColumnId,
+    this.label,
+  });
+
+  final String fromStepId;
+  final String toColumnId;
+  final String? label;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is EduBoardBranchLink &&
+          fromStepId == other.fromStepId &&
+          toColumnId == other.toColumnId &&
+          label == other.label;
+
+  @override
+  int get hashCode => Object.hash(fromStepId, toColumnId, label);
+
+  @override
+  String toString() => 'EduBoardBranchLink(fromStepId: $fromStepId, toColumnId: $toColumnId, label: $label)';
+}
+
+/// Unplaced step payload carried inside a board patch operation.
+final class EduBoardStepDraft {
+  const EduBoardStepDraft({
+    this.id,
+    this.kind = EduStepKind.derivation,
+    this.title,
+    this.body = '',
+    this.formula,
+    this.why,
+    this.say,
+    this.lab,
+    this.uiJson,
+    this.cues = const [],
+    this.cuePhrases = const {},
+    this.predict,
+    this.sourceRef,
+    this.closedBook,
+    this.allowScratchpad = false,
+  });
+
+  final String? id;
+  final EduStepKind kind;
+  final String? title;
+  final String body;
+  final String? formula;
+  final String? why;
+  final String? say;
+  final EduLabSpec? lab;
+  final String? uiJson;
+  final List<EduBoardCue> cues;
+  final Map<String, String> cuePhrases;
+  final EduPredictChallenge? predict;
+  final EduStepSourceRef? sourceRef;
+  final EduStepClosedBookSpec? closedBook;
+  final bool allowScratchpad;
+
+  bool get hasContent =>
+      body.isNotEmpty || formula != null || lab != null || uiJson != null || closedBook != null;
+
+  static EduBoardStepDraft? tryParse(Object? raw, {bool allowTopLevelId = true}) {
+    if (raw is! Map) return null;
+    final m = Map<String, Object?>.from(raw);
+    final rawId = allowTopLevelId ? _str(m['id']) : _str(m['newId']);
+    final body = _str(m['body'] ?? m['text']) ?? '';
+    final formula = _str(m['formula'] ?? m['latex']);
+    final lab = EduLabSpec.tryParse(m['lab']);
+    final uiJson = _parseUiJson(m['ui'] ?? m['uiJson']);
+    final predict = EduPredictChallenge.tryParse(m['predict'] ?? m['predictChallenge']);
+    final sourceRef = EduStepSourceRef.tryParse(m['sourceRef'] ?? m['source_ref'] ?? m['source']);
+    final closedBook = EduStepClosedBookSpec.tryParse(
+      m['closedBook'] ?? m['closed_book'] ?? m['retest'],
+      fallbackKey: rawId != null ? '${rawId}_retest' : null,
+    );
+    if (body.isEmpty && formula == null && lab == null && uiJson == null && closedBook == null) return null;
+
+    final rawCues = m['cues'];
+    final (cues, cuePhrases) = _parsePatchCuesWithPhrases(
+      rawCues,
+      explicitPhrases: m['cuePhrases'] ?? m['cue_phrases'],
+    );
+    final allowScratchpad =
+        m['scratchpad'] == true || m['allowScratchpad'] == true || m['allow_scratchpad'] == true;
+
+    return EduBoardStepDraft(
+      id: rawId,
+      kind: EduStepKind.parse(m['kind']),
+      title: _str(m['title']),
+      body: body,
+      formula: formula,
+      why: _str(m['why']),
+      say: _str(m['say'] ?? m['narration']),
+      lab: lab,
+      uiJson: uiJson,
+      cues: List.unmodifiable(cues),
+      cuePhrases: cuePhrases.isEmpty ? const {} : Map.unmodifiable(cuePhrases),
+      predict: predict,
+      sourceRef: sourceRef,
+      closedBook: closedBook,
+      allowScratchpad: allowScratchpad,
+    );
+  }
+}
+
+/// Sealed incremental patch operations that mutate an [EduBoardDoc] without wiping the board.
+sealed class EduBoardPatchOp {
+  const EduBoardPatchOp();
+
+  EduBoardPatchKind get kind;
+
+  /// Parses a single patch object, a list of patch objects, or a wrapper (`{"patches": [...]}` / `{"ops": [...]}`).
+  static List<EduBoardPatchOp> parseList(Object? raw) {
+    if (raw is Map) {
+      final map = Map<String, Object?>.from(raw);
+      if (map['patches'] is List) return parseList(map['patches']);
+      if (map['ops'] is List) return parseList(map['ops']);
+      if (map['operations'] is List) return parseList(map['operations']);
+      final single = tryParseOne(map);
+      return single == null ? const [] : [single];
+    }
+    if (raw is! List) return const [];
+    final out = <EduBoardPatchOp>[];
+    for (final item in raw.take(_maxOpsPerBlock)) {
+      if (item is! Map) continue;
+      final parsed = tryParseOne(Map<String, Object?>.from(item));
+      if (parsed != null) out.add(parsed);
+    }
+    return out;
+  }
+
+  static EduBoardPatchOp? tryParseOne(Map<String, Object?> map) {
+    final opKind = EduBoardPatchKind.parse(map['op'] ?? map['type'] ?? map['action']);
+    if (opKind == null) return null;
+
+    return switch (opKind) {
+      EduBoardPatchKind.appendStep => _parseAppendStep(map),
+      EduBoardPatchKind.branchFrom => _parseBranchFrom(map),
+      EduBoardPatchKind.updateStep => _parseUpdateStep(map),
+      EduBoardPatchKind.replaceStep => _parseReplaceStep(map),
+    };
+  }
+
+  static EduBoardAppendStepPatch? _parseAppendStep(Map<String, Object?> map) {
+    final steps = _parseDraftSteps(map, allowInlineFallback: true);
+    if (steps.isEmpty) return null;
+    final colId = _str(map['columnId'] ?? map['column_id'] ?? map['column']);
+    return EduBoardAppendStepPatch(
+      columnId: colId,
+      steps: List.unmodifiable(steps),
+    );
+  }
+
+  static EduBoardBranchFromPatch? _parseBranchFrom(Map<String, Object?> map) {
+    final fromStepId = _stepRefString(
+      map['fromStepId'] ?? map['from_step_id'] ?? map['fromStep'] ?? map['from'] ?? map['stepId'] ?? map['parentStepId'],
+    );
+    if (fromStepId == null) return null;
+    final steps = _parseDraftSteps(map, allowInlineFallback: false);
+    if (steps.isEmpty) return null;
+    final branchTitle = _str(map['branchTitle'] ?? map['branch_title'] ?? map['columnTitle'] ?? map['title']) ?? '延伸讲解';
+    final branchColId = _str(map['branchColumnId'] ?? map['toColumnId'] ?? map['columnId'] ?? map['column_id']);
+    final label = _str(map['label'] ?? map['linkLabel'] ?? map['edgeLabel']);
+    return EduBoardBranchFromPatch(
+      fromStepId: fromStepId,
+      branchTitle: branchTitle,
+      steps: List.unmodifiable(steps),
+      branchColumnId: branchColId,
+      label: label,
+    );
+  }
+
+  static EduBoardUpdateStepPatch? _parseUpdateStep(Map<String, Object?> map) {
+    final rawStepRef = map['stepId'] ?? map['step_id'] ?? map['targetStepId'] ?? map['id'] ?? (map['step'] is Map ? null : map['step']);
+    final stepId = _stepRefString(rawStepRef);
+    if (stepId == null) return null;
+
+    final fields = map['patch'] is Map
+        ? Map<String, Object?>.from(map['patch']! as Map)
+        : map['fields'] is Map
+        ? Map<String, Object?>.from(map['fields']! as Map)
+        : map['updates'] is Map
+        ? Map<String, Object?>.from(map['updates']! as Map)
+        : map;
+
+    final hasKind = fields['kind'] is String && (fields['kind']! as String).trim().isNotEmpty;
+    final hasCues = fields.containsKey('cues') && fields['cues'] != null;
+    final hasExplicitPhrases = fields.containsKey('cuePhrases') || fields.containsKey('cue_phrases');
+    final (parsedCuesList, parsedCuePhrasesMap) = hasCues
+        ? _parsePatchCuesWithPhrases(
+            fields['cues'],
+            explicitPhrases: fields['cuePhrases'] ?? fields['cue_phrases'],
+          )
+        : (const <EduBoardCue>[], _parseCuePhrasesMap(fields['cuePhrases'] ?? fields['cue_phrases']));
+    final parsedCues = hasCues ? List<EduBoardCue>.unmodifiable(parsedCuesList) : null;
+    final parsedCuePhrases = (hasCues || hasExplicitPhrases)
+        ? (parsedCuePhrasesMap.isEmpty ? const <String, String>{} : Map<String, String>.unmodifiable(parsedCuePhrasesMap))
+        : null;
+    final predict = EduPredictChallenge.tryParse(fields['predict'] ?? fields['predictChallenge']);
+    final sourceRef = EduStepSourceRef.tryParse(fields['sourceRef'] ?? fields['source_ref'] ?? fields['source']);
+    final closedBook = EduStepClosedBookSpec.tryParse(
+      fields['closedBook'] ?? fields['closed_book'] ?? fields['retest'],
+      fallbackKey: '${stepId}_retest',
+    );
+    final rawScratchpad = fields['scratchpad'] ?? fields['allowScratchpad'] ?? fields['allow_scratchpad'];
+    final allowScratchpad = rawScratchpad is bool ? rawScratchpad : null;
+
+    final patch = EduBoardUpdateStepPatch(
+      stepId: stepId,
+      stepKind: hasKind ? EduStepKind.parse(fields['kind']) : null,
+      title: _str(fields['title']),
+      body: _str(fields['body'] ?? fields['text']),
+      formula: _str(fields['formula'] ?? fields['latex']),
+      why: _str(fields['why']),
+      say: _str(fields['say'] ?? fields['narration']),
+      lab: EduLabSpec.tryParse(fields['lab']),
+      uiJson: _parseUiJson(fields['ui'] ?? fields['uiJson']),
+      cues: parsedCues,
+      cuePhrases: parsedCuePhrases,
+      predict: predict,
+      sourceRef: sourceRef,
+      closedBook: closedBook,
+      allowScratchpad: allowScratchpad,
+    );
+    return patch.hasUpdates ? patch : null;
+  }
+
+  static EduBoardReplaceStepPatch? _parseReplaceStep(Map<String, Object?> map) {
+    final rawStepRef = map['stepId'] ?? map['step_id'] ?? map['targetStepId'] ?? map['target'] ?? (map['step'] is Map ? null : map['step']);
+    final stepId = _stepRefString(rawStepRef);
+    if (stepId == null) return null;
+
+    EduBoardStepDraft? draft;
+    if (map['step'] is Map) {
+      draft = EduBoardStepDraft.tryParse(map['step']);
+    } else if (map['replacement'] is Map) {
+      draft = EduBoardStepDraft.tryParse(map['replacement']);
+    } else if (map['newStep'] is Map) {
+      draft = EduBoardStepDraft.tryParse(map['newStep']);
+    } else {
+      draft = EduBoardStepDraft.tryParse(map, allowTopLevelId: false);
+    }
+    if (draft == null) return null;
+
+    return EduBoardReplaceStepPatch(stepId: stepId, step: draft);
+  }
+}
+
+/// Appends 1+ steps to [columnId] (or the last column when null/unmatched).
+final class EduBoardAppendStepPatch extends EduBoardPatchOp {
+  const EduBoardAppendStepPatch({
+    this.columnId,
+    required this.steps,
+  });
+
+  final String? columnId;
+  final List<EduBoardStepDraft> steps;
+
+  @override
+  EduBoardPatchKind get kind => EduBoardPatchKind.appendStep;
+}
+
+/// Spawns a connected side-branch column anchored to [fromStepId] and records an [EduBoardBranchLink].
+final class EduBoardBranchFromPatch extends EduBoardPatchOp {
+  const EduBoardBranchFromPatch({
+    required this.fromStepId,
+    required this.branchTitle,
+    required this.steps,
+    this.branchColumnId,
+    this.label,
+  });
+
+  final String fromStepId;
+  final String branchTitle;
+  final List<EduBoardStepDraft> steps;
+  final String? branchColumnId;
+  final String? label;
+
+  @override
+  EduBoardPatchKind get kind => EduBoardPatchKind.branchFrom;
+}
+
+/// Updates selected fields (`body`, `formula`, `why`, `say`, `cues`, etc.) of an existing step in place.
+final class EduBoardUpdateStepPatch extends EduBoardPatchOp {
+  const EduBoardUpdateStepPatch({
+    required this.stepId,
+    this.stepKind,
+    this.title,
+    this.body,
+    this.formula,
+    this.why,
+    this.say,
+    this.lab,
+    this.uiJson,
+    this.cues,
+    this.cuePhrases,
+    this.predict,
+    this.sourceRef,
+    this.closedBook,
+    this.allowScratchpad,
+  });
+
+  final String stepId;
+  final EduStepKind? stepKind;
+  final String? title;
+  final String? body;
+  final String? formula;
+  final String? why;
+  final String? say;
+  final EduLabSpec? lab;
+  final String? uiJson;
+  final List<EduBoardCue>? cues;
+  final Map<String, String>? cuePhrases;
+  final EduPredictChallenge? predict;
+  final EduStepSourceRef? sourceRef;
+  final EduStepClosedBookSpec? closedBook;
+  final bool? allowScratchpad;
+
+  bool get hasUpdates =>
+      stepKind != null ||
+      title != null ||
+      body != null ||
+      formula != null ||
+      why != null ||
+      say != null ||
+      lab != null ||
+      uiJson != null ||
+      cues != null ||
+      cuePhrases != null ||
+      predict != null ||
+      sourceRef != null ||
+      closedBook != null ||
+      allowScratchpad != null;
+
+  @override
+  EduBoardPatchKind get kind => EduBoardPatchKind.updateStep;
+}
+
+/// Replaces an existing step with [step] while preserving its column and global order.
+final class EduBoardReplaceStepPatch extends EduBoardPatchOp {
+  const EduBoardReplaceStepPatch({
+    required this.stepId,
+    required this.step,
+  });
+
+  final String stepId;
+  final EduBoardStepDraft step;
+
+  @override
+  EduBoardPatchKind get kind => EduBoardPatchKind.replaceStep;
+}
+
+/// Result of applying a sequence of [EduBoardPatchOp]s to a base [EduBoardDoc].
+final class EduBoardPatchedResult {
+  const EduBoardPatchedResult({
+    required this.doc,
+    required this.branchLinks,
+    required this.addedStepIds,
+    this.focusStepId,
+  });
+
+  final EduBoardDoc doc;
+  final List<EduBoardBranchLink> branchLinks;
+  final List<String> addedStepIds;
+  final String? focusStepId;
+}
+
+final _patchFenceRe = RegExp(
+  r'^[ \t]*(`{3,}|~{3,})[ \t]*dsh-board-patch[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\1[ \t]*$',
+  multiLine: true,
+);
+
+final _openPatchFenceTailRe = RegExp(
+  r'(`{3,}|~{3,})[ \t]*dsh-board-patch(?![A-Za-z0-9_-])[\s\S]*$',
+  multiLine: true,
+);
+
+/// Extracts all valid [EduBoardPatchOp] directives from closed ```` ```dsh-board-patch ```` fences.
+List<EduBoardPatchOp> extractEduBoardPatches(String text) {
+  if (!text.contains('dsh-board-patch')) return const [];
+  final out = <EduBoardPatchOp>[];
+  for (final match in _patchFenceRe.allMatches(text)) {
+    final body = (match.group(2) ?? '').trim();
+    if (body.isEmpty || body.length > _maxPatchBlockChars) continue;
+    try {
+      final decoded = jsonDecode(body);
+      out.addAll(EduBoardPatchOp.parseList(decoded));
+    } on FormatException {
+      // Ignore malformed/incomplete JSON blocks safely.
+    }
+  }
+  return out;
+}
+
+/// Removes closed and trailing still-streaming ```` ```dsh-board-patch ```` fences
+/// so chat bubbles and voice TTS never display or read raw patch JSON.
+String stripEduBoardPatchFences(String text) {
+  if (!text.contains('dsh-board-patch')) return text;
+  var cleaned = text.replaceAll(_patchFenceRe, '');
+  cleaned = cleaned.replaceAll(_openPatchFenceTailRe, '');
+  return cleaned.replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
+}
+
+/// Applies [patches] sequentially to [base], guaranteeing unique step & column IDs,
+/// contiguous 0-based [EduBoardStep.order], and preserved spatial [branchLinks].
+EduBoardPatchedResult applyEduBoardPatches(
+  EduBoardDoc base,
+  List<EduBoardPatchOp> patches, {
+  List<EduBoardBranchLink> existingLinks = const [],
+}) {
+  if (patches.isEmpty) {
+    return EduBoardPatchedResult(
+      doc: base,
+      branchLinks: List.unmodifiable(existingLinks),
+      addedStepIds: const [],
+    );
+  }
+
+  final workingColumns = <_MutableColumn>[
+    for (final col in base.columns)
+      _MutableColumn(id: col.id, title: col.title, steps: List<EduBoardStep>.of(col.steps)),
+  ];
+  final seenColumnIds = <String>{for (final c in workingColumns) c.id};
+  final seenStepIds = <String>{for (final s in base.steps) s.id};
+  final links = List<EduBoardBranchLink>.of(existingLinks);
+  final addedStepIds = <String>[];
+  String? focusStepId;
+  var branchCounter = existingLinks.length;
+
+  int totalSteps() => workingColumns.fold(0, (sum, c) => sum + c.steps.length);
+
+  String uniqueStepId(String? rawId, String colId, int indexInCol) {
+    var candidate = rawId ?? '${colId}_s${indexInCol + 1}';
+    if (!seenStepIds.add(candidate)) {
+      candidate = '${colId}_$candidate';
+      var suffix = 2;
+      while (!seenStepIds.add(candidate)) {
+        candidate = '${colId}_${rawId ?? 's${indexInCol + 1}'}_$suffix';
+        suffix++;
+      }
+    }
+    return candidate;
+  }
+
+  String uniqueColumnId(String? requested) {
+    if (requested != null && seenColumnIds.add(requested)) return requested;
+    final baseName = requested ?? 'branch_${branchCounter + 1}';
+    if (seenColumnIds.add(baseName)) return baseName;
+    var suffix = 2;
+    while (true) {
+      final candidate = '${baseName}_$suffix';
+      if (seenColumnIds.add(candidate)) return candidate;
+      suffix++;
+    }
+  }
+
+  _StepLocation? resolveStep(String needle) {
+    final trimmed = needle.trim();
+    if (trimmed.isEmpty) return null;
+
+    // 1. Exact ID match.
+    for (var ci = 0; ci < workingColumns.length; ci++) {
+      final steps = workingColumns[ci].steps;
+      for (var si = 0; si < steps.length; si++) {
+        if (steps[si].id == trimmed) return _StepLocation(ci, si);
+      }
+    }
+
+    // 2. Suffix match (e.g. "s2" matching "c1_s2").
+    for (var ci = 0; ci < workingColumns.length; ci++) {
+      final steps = workingColumns[ci].steps;
+      for (var si = 0; si < steps.length; si++) {
+        if (steps[si].id.endsWith('_$trimmed')) return _StepLocation(ci, si);
+      }
+    }
+
+    // 3. 1-based ordinal alias ("2", "s2", "step2", "step_2").
+    final orderIndex = _parseOneBasedAlias(trimmed);
+    if (orderIndex != null) {
+      var seen = 0;
+      for (var ci = 0; ci < workingColumns.length; ci++) {
+        final steps = workingColumns[ci].steps;
+        if (orderIndex < seen + steps.length) {
+          return _StepLocation(ci, orderIndex - seen);
+        }
+        seen += steps.length;
+      }
+    }
+    return null;
+  }
+
+  EduBoardStep materializeStep(
+    EduBoardStepDraft draft, {
+    required String stepId,
+    required int columnIndex,
+    required int order,
+  }) {
+    final (boundCues, boundPhrases) = _bindCuesAndPhrases(draft.cues, draft.cuePhrases, stepId);
+    return EduBoardStep(
+      id: stepId,
+      columnIndex: columnIndex,
+      order: order,
+      kind: draft.kind,
+      title: draft.title ?? '第 ${order + 1} 步',
+      body: draft.body,
+      formula: draft.formula,
+      why: draft.why,
+      say: draft.say,
+      lab: draft.lab,
+      uiJson: draft.uiJson,
+      cues: boundCues,
+      cuePhrases: boundPhrases,
+      predict: draft.predict,
+      sourceRef: draft.sourceRef,
+      closedBook: draft.closedBook,
+      allowScratchpad: draft.allowScratchpad,
+    );
+  }
+
+  for (final op in patches) {
+    switch (op) {
+      case EduBoardAppendStepPatch(:final columnId, :final steps):
+        final validDrafts = [for (final d in steps) if (d.hasContent) d];
+        if (validDrafts.isEmpty) continue;
+
+        _MutableColumn targetCol;
+        if (workingColumns.isEmpty) {
+          final cid = uniqueColumnId(columnId ?? 'c1');
+          targetCol = _MutableColumn(id: cid, title: base.title, steps: []);
+          workingColumns.add(targetCol);
+        } else {
+          _MutableColumn? matched;
+          if (columnId != null) {
+            for (final c in workingColumns) {
+              if (c.id == columnId) {
+                matched = c;
+                break;
+              }
+            }
+          }
+          targetCol = matched ?? workingColumns.last;
+        }
+        final colIndex = workingColumns.indexOf(targetCol);
+        String? firstAdded;
+        for (final draft in validDrafts) {
+          final stepId = uniqueStepId(draft.id, targetCol.id, targetCol.steps.length);
+          final step = materializeStep(
+            draft,
+            stepId: stepId,
+            columnIndex: colIndex,
+            order: totalSteps(),
+          );
+          targetCol.steps.add(step);
+          addedStepIds.add(stepId);
+          firstAdded ??= stepId;
+        }
+        if (firstAdded != null) focusStepId = firstAdded;
+
+      case EduBoardBranchFromPatch(:final fromStepId, :final branchTitle, :final steps, :final branchColumnId, :final label):
+        final validDrafts = [for (final d in steps) if (d.hasContent) d];
+        if (validDrafts.isEmpty) continue;
+
+        final resolvedFrom = resolveStep(fromStepId);
+        final resolvedFromId = resolvedFrom == null
+            ? fromStepId.trim()
+            : workingColumns[resolvedFrom.colIndex].steps[resolvedFrom.stepIndex].id;
+
+        branchCounter++;
+        final newColId = uniqueColumnId(branchColumnId);
+        final newCol = _MutableColumn(id: newColId, title: branchTitle, steps: []);
+        final newColIdx = workingColumns.length;
+        workingColumns.add(newCol);
+
+        String? firstAdded;
+        for (final draft in validDrafts) {
+          final stepId = uniqueStepId(draft.id, newColId, newCol.steps.length);
+          final step = materializeStep(
+            draft,
+            stepId: stepId,
+            columnIndex: newColIdx,
+            order: totalSteps(),
+          );
+          newCol.steps.add(step);
+          addedStepIds.add(stepId);
+          firstAdded ??= stepId;
+        }
+
+        links.add(
+          EduBoardBranchLink(
+            fromStepId: resolvedFromId,
+            toColumnId: newColId,
+            label: label ?? branchTitle,
+          ),
+        );
+        if (firstAdded != null) focusStepId = firstAdded;
+
+      case EduBoardUpdateStepPatch():
+        final loc = resolveStep(op.stepId);
+        if (loc == null) continue;
+        final existing = workingColumns[loc.colIndex].steps[loc.stepIndex];
+        final (nextCues, nextCuePhrases) = op.cues == null
+            ? (existing.cues, op.cuePhrases ?? existing.cuePhrases)
+            : _bindCuesAndPhrases(op.cues!, op.cuePhrases ?? const {}, existing.id);
+        workingColumns[loc.colIndex].steps[loc.stepIndex] = EduBoardStep(
+          id: existing.id,
+          columnIndex: loc.colIndex,
+          order: existing.order,
+          kind: op.stepKind ?? existing.kind,
+          title: op.title ?? existing.title,
+          body: op.body ?? existing.body,
+          formula: op.formula ?? existing.formula,
+          why: op.why ?? existing.why,
+          say: op.say ?? existing.say,
+          lab: op.lab ?? existing.lab,
+          uiJson: op.uiJson ?? existing.uiJson,
+          cues: nextCues,
+          cuePhrases: nextCuePhrases,
+          predict: op.predict ?? existing.predict,
+          sourceRef: op.sourceRef ?? existing.sourceRef,
+          closedBook: op.closedBook ?? existing.closedBook,
+          allowScratchpad: op.allowScratchpad ?? existing.allowScratchpad,
+        );
+        focusStepId = existing.id;
+
+      case EduBoardReplaceStepPatch(:final stepId, :final step):
+        if (!step.hasContent) continue;
+        final loc = resolveStep(stepId);
+        if (loc == null) continue;
+        final col = workingColumns[loc.colIndex];
+        final existing = col.steps[loc.stepIndex];
+
+        // Allow reusing existing.id while still preventing collision with any other step.
+        seenStepIds.remove(existing.id);
+        final nextId = uniqueStepId(step.id ?? existing.id, col.id, loc.stepIndex);
+        col.steps[loc.stepIndex] = materializeStep(
+          step,
+          stepId: nextId,
+          columnIndex: loc.colIndex,
+          order: existing.order,
+        );
+
+        // Keep branch links attached if the replaced step took a new ID.
+        if (nextId != existing.id) {
+          for (var i = 0; i < links.length; i++) {
+            if (links[i].fromStepId == existing.id) {
+              links[i] = EduBoardBranchLink(
+                fromStepId: nextId,
+                toColumnId: links[i].toColumnId,
+                label: links[i].label,
+              );
+            }
+          }
+        }
+        focusStepId = nextId;
+    }
+  }
+
+  // Final normalization pass: guarantee contiguous 0-based order and accurate columnIndex.
+  final normalizedColumns = <EduBoardColumn>[];
+  final normalizedSteps = <EduBoardStep>[];
+  var nextOrder = 0;
+  for (final col in workingColumns) {
+    if (col.steps.isEmpty) continue;
+    final colIdx = normalizedColumns.length;
+    final colSteps = <EduBoardStep>[];
+    for (final s in col.steps) {
+      final placed = EduBoardStep(
+        id: s.id,
+        columnIndex: colIdx,
+        order: nextOrder++,
+        kind: s.kind,
+        title: s.title,
+        body: s.body,
+        formula: s.formula,
+        why: s.why,
+        say: s.say,
+        lab: s.lab,
+        uiJson: s.uiJson,
+        cues: s.cues,
+        cuePhrases: s.cuePhrases,
+        predict: s.predict,
+        sourceRef: s.sourceRef,
+        closedBook: s.closedBook,
+        allowScratchpad: s.allowScratchpad,
+      );
+      colSteps.add(placed);
+      normalizedSteps.add(placed);
+    }
+    normalizedColumns.add(
+      EduBoardColumn(
+        id: col.id,
+        title: col.title,
+        steps: List.unmodifiable(colSteps),
+      ),
+    );
+  }
+
+  final nextDoc = EduBoardDoc(
+    id: base.id,
+    title: base.title,
+    subject: base.subject,
+    ledgerKey: base.ledgerKey,
+    revealStepByStep: base.revealStepByStep,
+    columns: List.unmodifiable(normalizedColumns),
+    steps: List.unmodifiable(normalizedSteps),
+    branchLinks: links.isEmpty ? base.branchLinks : List.unmodifiable(links),
+  );
+
+  return EduBoardPatchedResult(
+    doc: nextDoc,
+    branchLinks: List.unmodifiable(links),
+    addedStepIds: List.unmodifiable(addedStepIds),
+    focusStepId: focusStepId,
+  );
+}
+
+final class _MutableColumn {
+  _MutableColumn({required this.id, required this.title, required this.steps});
+
+  final String id;
+  final String title;
+  final List<EduBoardStep> steps;
+}
+
+final class _StepLocation {
+  const _StepLocation(this.colIndex, this.stepIndex);
+
+  final int colIndex;
+  final int stepIndex;
+}
+
+final _stepAliasRe = RegExp(r'^(?:s|step)[_-]?(\d+)$', caseSensitive: false);
+
+int? _parseOneBasedAlias(String raw) {
+  final asInt = int.tryParse(raw);
+  if (asInt != null && asInt >= 1) return asInt - 1;
+  final m = _stepAliasRe.firstMatch(raw);
+  if (m != null) {
+    final idx = int.tryParse(m.group(1)!);
+    if (idx != null && idx >= 1) return idx - 1;
+  }
+  return null;
+}
+
+(List<EduBoardCue>, Map<String, String>) _parsePatchCuesWithPhrases(
+  Object? rawCues, {
+  Object? explicitPhrases,
+}) {
+  final phrases = _parseCuePhrasesMap(explicitPhrases);
+  if (rawCues == null) return (const <EduBoardCue>[], phrases);
+  final rawList = switch (rawCues) {
+    final List list => list,
+    final Map map when map['cues'] is List => map['cues']! as List,
+    final Map map when map['actions'] is List => map['actions']! as List,
+    final Map map => [map],
+    _ => const <Object?>[],
+  };
+  final cues = <EduBoardCue>[];
+  for (final (i, item) in rawList.take(16).indexed) {
+    if (item is! Map) continue;
+    final m = Map<String, Object?>.from(item);
+    final parsed = EduBoardCue.tryParseOne(m, fallbackId: 'patch_cue_$i');
+    if (parsed == null) continue;
+    cues.add(parsed);
+    final phrase = _str(m['atPhrase'] ?? m['at_phrase'] ?? m['phrase']);
+    if (phrase != null) {
+      phrases[parsed.id] = phrase;
+    }
+  }
+  return (cues, phrases);
+}
+
+Map<String, String> _parseCuePhrasesMap(Object? raw) {
+  if (raw is! Map) return <String, String>{};
+  final out = <String, String>{};
+  for (final entry in raw.entries) {
+    final k = _str(entry.key);
+    final v = _str(entry.value);
+    if (k != null && v != null) out[k] = v;
+  }
+  return out;
+}
+
+(List<EduBoardCue>, Map<String, String>) _bindCuesAndPhrases(
+  List<EduBoardCue> cues,
+  Map<String, String> cuePhrases,
+  String stepId,
+) {
+  if (cues.isEmpty) {
+    return (
+      const <EduBoardCue>[],
+      cuePhrases.isEmpty ? const <String, String>{} : Map<String, String>.unmodifiable(cuePhrases),
+    );
+  }
+  final boundCues = <EduBoardCue>[];
+  final boundPhrases = <String, String>{};
+  final boundIds = <String>{};
+  for (final (i, c) in cues.indexed) {
+    final newId = c.id.startsWith('step_${stepId}_')
+        ? c.id
+        : 'step_${stepId}_${i}_${c.kind.name}_${c.stepId ?? c.stepOrder ?? 'all'}';
+    boundIds.add(newId);
+    boundCues.add(
+      EduBoardCue(
+        id: newId,
+        kind: c.kind,
+        stepId: c.stepId ?? stepId,
+        stepOrder: c.stepOrder,
+        target: c.target,
+        note: c.note,
+        color: c.color,
+        reveal: c.reveal,
+      ),
+    );
+    final phrase = cuePhrases[c.id] ?? cuePhrases[newId];
+    if (phrase != null && phrase.trim().isNotEmpty) {
+      boundPhrases[newId] = phrase.trim();
+    }
+  }
+  // Preserve any additional already-keyed phrase entries that match a bound id.
+  for (final entry in cuePhrases.entries) {
+    if (boundIds.contains(entry.key) && !boundPhrases.containsKey(entry.key)) {
+      boundPhrases[entry.key] = entry.value;
+    }
+  }
+  return (
+    List<EduBoardCue>.unmodifiable(boundCues),
+    boundPhrases.isEmpty ? const <String, String>{} : Map<String, String>.unmodifiable(boundPhrases),
+  );
+}
+
+List<EduBoardStepDraft> _parseDraftSteps(Map<String, Object?> map, {required bool allowInlineFallback}) {
+  final rawSteps = map['steps'] ?? map['cards'];
+  if (rawSteps is List) {
+    return [
+      for (final item in rawSteps.take(_maxStepsPerOp)) ?EduBoardStepDraft.tryParse(item),
+    ];
+  }
+  if (map['step'] is Map) {
+    final single = EduBoardStepDraft.tryParse(map['step']);
+    return single == null ? const [] : [single];
+  }
+  if (allowInlineFallback) {
+    final inline = EduBoardStepDraft.tryParse(map);
+    return inline == null ? const [] : [inline];
+  }
+  return const [];
+}
+
+String? _parseUiJson(Object? raw) {
+  if (raw is Map) {
+    try {
+      return jsonEncode(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+  if (raw is String && raw.trim().startsWith('{')) {
+    try {
+      final decoded = jsonDecode(raw.trim());
+      if (decoded is Map) return jsonEncode(decoded);
+    } on FormatException {
+      return null;
+    }
+  }
+  return null;
+}
+
+String? _stepRefString(Object? raw) {
+  if (raw is String) return _str(raw);
+  if (raw is num && raw.isFinite) return raw.round().toString();
+  return null;
+}
+
+String? _str(Object? v) {
+  if (v is! String) return null;
+  final s = v.trim();
+  return s.isEmpty ? null : s;
+}

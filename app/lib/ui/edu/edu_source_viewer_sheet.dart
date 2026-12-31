@@ -1,0 +1,879 @@
+// 原页溯源层 (Original Material at Your Desk — Source Viewer Overlay)
+//
+// Self-contained warm-paper modal sheet (narrow) / right-edge slide-over drawer
+// (wide) that faithfully displays verbatim textbook, slide, or exam pages with
+// soft-amber evidence highlighting, an anti-self-deception masked-answer reveal
+// guardrail, and a one-tap "送上白板细讲" handoff.
+
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+import '../theme/app_icons.dart';
+import '../theme/theme.dart';
+
+/// Immutable verbatim page snippet surfaced from a textbook, slide deck, or exam.
+@immutable
+final class EduSourceSnippet {
+  const EduSourceSnippet({
+    required this.fileName,
+    required this.pageLabel,
+    required this.pageText,
+    this.highlightQuery,
+    this.maskedAnswer,
+    this.subject,
+  });
+
+  final String fileName;
+  final String pageLabel;
+  final String pageText;
+  final String? highlightQuery;
+  final String? maskedAnswer;
+  final String? subject;
+
+  EduSourceSnippet copyWith({
+    String? fileName,
+    String? pageLabel,
+    String? pageText,
+    String? highlightQuery,
+    String? maskedAnswer,
+    String? subject,
+  }) => EduSourceSnippet(
+    fileName: fileName ?? this.fileName,
+    pageLabel: pageLabel ?? this.pageLabel,
+    pageText: pageText ?? this.pageText,
+    highlightQuery: highlightQuery ?? this.highlightQuery,
+    maskedAnswer: maskedAnswer ?? this.maskedAnswer,
+    subject: subject ?? this.subject,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is EduSourceSnippet &&
+          fileName == other.fileName &&
+          pageLabel == other.pageLabel &&
+          pageText == other.pageText &&
+          highlightQuery == other.highlightQuery &&
+          maskedAnswer == other.maskedAnswer &&
+          subject == other.subject;
+
+  @override
+  int get hashCode => Object.hash(fileName, pageLabel, pageText, highlightQuery, maskedAnswer, subject);
+
+  @override
+  String toString() => 'EduSourceSnippet(fileName: $fileName, pageLabel: $pageLabel, subject: $subject)';
+}
+
+/// Splits [text] into verbatim spans with case-insensitive matches of [query]
+/// styled by [highlightStyle].
+({List<InlineSpan> spans, int matchCount}) buildHighlightedSourceSpans({
+  required String text,
+  required String? query,
+  required TextStyle baseStyle,
+  required TextStyle highlightStyle,
+}) {
+  final needle = query?.trim() ?? '';
+  if (text.isEmpty || needle.isEmpty) {
+    return (spans: [TextSpan(text: text, style: baseStyle)], matchCount: 0);
+  }
+
+  final lowerText = text.toLowerCase();
+  final lowerNeedle = needle.toLowerCase();
+  final spans = <InlineSpan>[];
+  var cursor = 0;
+  var matches = 0;
+
+  while (cursor < text.length) {
+    final hit = lowerText.indexOf(lowerNeedle, cursor);
+    if (hit < 0) {
+      spans.add(TextSpan(text: text.substring(cursor), style: baseStyle));
+      break;
+    }
+    if (hit > cursor) {
+      spans.add(TextSpan(text: text.substring(cursor, hit), style: baseStyle));
+    }
+    final end = math.min(hit + needle.length, text.length);
+    spans.add(TextSpan(text: text.substring(hit, end), style: highlightStyle));
+    matches += 1;
+    cursor = end;
+  }
+
+  return (spans: spans, matchCount: matches);
+}
+
+/// Compact clickable provenance badge such as `[P.14 讲义原页]` for whiteboard
+/// steps, chat citations, and error-ledger items.
+class EduSourceBadgeChip extends StatelessWidget {
+  const EduSourceBadgeChip({
+    super.key,
+    required this.pageLabel,
+    this.sourceKindLabel = '讲义原页',
+    this.onTap,
+    this.snippet,
+    this.onRevealMaskedAnswer,
+    this.onSendToBoard,
+    this.compact = false,
+  });
+
+  /// Convenience constructor wired directly to an [EduSourceSnippet].
+  ///
+  /// When [onTap] is omitted, tapping the chip opens [showEduSourceViewerSheet].
+  EduSourceBadgeChip.fromSnippet({
+    super.key,
+    required EduSourceSnippet snippet,
+    this.sourceKindLabel = '讲义原页',
+    this.onTap,
+    this.onRevealMaskedAnswer,
+    this.onSendToBoard,
+    this.compact = false,
+  }) : pageLabel = snippet.pageLabel,
+       snippet = snippet;
+
+  final String pageLabel;
+  final String sourceKindLabel;
+  final VoidCallback? onTap;
+  final EduSourceSnippet? snippet;
+  final VoidCallback? onRevealMaskedAnswer;
+  final ValueChanged<EduSourceSnippet>? onSendToBoard;
+  final bool compact;
+
+  String get displayLabel {
+    final p = pageLabel.trim();
+    final kind = sourceKindLabel.trim();
+    if (p.isEmpty) return kind;
+    if (kind.isEmpty || p.contains(kind)) return p;
+    return '$p $kind';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = _SourcePaperPalette.of(context);
+    final VoidCallback? effectiveTap = onTap ??
+        (snippet == null
+            ? null
+            : () {
+                showEduSourceViewerSheet(
+                  context,
+                  snippet: snippet!,
+                  onRevealMaskedAnswer: onRevealMaskedAnswer,
+                  onSendToBoard: onSendToBoard,
+                );
+              });
+
+    final label = displayLabel;
+    final horizontalPad = compact ? 8.0 : 10.0;
+    final verticalPad = compact ? 4.0 : 5.5;
+
+    return Semantics(
+      button: effectiveTap != null,
+      label: '查看原页 $label',
+      child: Material(
+        color: palette.badgeFill,
+        shape: AppShape.outlined(palette.badgeBorder, radius: AppShape.sm),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: effectiveTap,
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: horizontalPad, vertical: verticalPad),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(AppIcons.document, size: compact ? 13 : 14, color: palette.badgeInk),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: palette.badgeInk,
+                      fontWeight: FontWeight.w600,
+                      fontSize: compact ? 11.5 : 12.5,
+                      height: 1.2,
+                    ),
+                  ),
+                ),
+                if (effectiveTap != null) ...[
+                  const SizedBox(width: 3),
+                  Icon(AppIcons.openLink, size: compact ? 11 : 12, color: palette.badgeInk.withValues(alpha: 0.72)),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Opens the 原页溯源层 overlay: a right-edge slide-over drawer on tablet/desktop
+/// widths (`>= 760`) and a warm-paper modal sheet on phone widths.
+Future<void> showEduSourceViewerSheet(
+  BuildContext context, {
+  required EduSourceSnippet snippet,
+  VoidCallback? onRevealMaskedAnswer,
+  ValueChanged<EduSourceSnippet>? onSendToBoard,
+}) {
+  final size = MediaQuery.sizeOf(context);
+  final reduced = AppMotion.reduced(context);
+
+  if (size.width >= 760) {
+    final drawerWidth = math.min(540.0, size.width * 0.56);
+    final barrierLabel = MaterialLocalizations.of(context).modalBarrierDismissLabel;
+    return showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: barrierLabel,
+      barrierColor: Colors.black.withValues(alpha: 0.34),
+      transitionDuration: reduced ? Duration.zero : AppMotion.emphasized,
+      pageBuilder: (dialogContext, _, _) => Align(
+        alignment: Alignment.centerRight,
+        child: SizedBox(
+          width: drawerWidth,
+          height: double.infinity,
+          child: EduSourceViewerSheet(
+            snippet: snippet,
+            isSideDrawer: true,
+            onRevealMaskedAnswer: onRevealMaskedAnswer,
+            onSendToBoard: onSendToBoard,
+          ),
+        ),
+      ),
+      transitionBuilder: (dialogContext, animation, _, child) {
+        if (reduced) return child;
+        final slide = Tween<Offset>(begin: const Offset(1, 0), end: Offset.zero).animate(
+          CurvedAnimation(parent: animation, curve: AppMotion.sheetRise, reverseCurve: AppMotion.sheetFall),
+        );
+        return SlideTransition(position: slide, child: child);
+      },
+    );
+  }
+
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: Colors.transparent,
+    elevation: 0,
+    sheetAnimationStyle: reduced
+        ? AnimationStyle.noAnimation
+        : const AnimationStyle(
+            duration: AppMotion.sheetIn,
+            reverseDuration: AppMotion.sheetOut,
+            curve: AppMotion.sheetRise,
+            reverseCurve: AppMotion.sheetFall,
+          ),
+    builder: (sheetContext) => FractionallySizedBox(
+      heightFactor: 0.88,
+      child: EduSourceViewerSheet(
+        snippet: snippet,
+        isSideDrawer: false,
+        onRevealMaskedAnswer: onRevealMaskedAnswer,
+        onSendToBoard: onSendToBoard,
+      ),
+    ),
+  );
+}
+
+/// Content surface for the 原页溯源层 viewer. Can be presented via
+/// [showEduSourceViewerSheet] or embedded directly in custom layouts.
+class EduSourceViewerSheet extends StatefulWidget {
+  const EduSourceViewerSheet({
+    super.key,
+    required this.snippet,
+    this.isSideDrawer = false,
+    this.onRevealMaskedAnswer,
+    this.onSendToBoard,
+  });
+
+  final EduSourceSnippet snippet;
+  final bool isSideDrawer;
+  final VoidCallback? onRevealMaskedAnswer;
+  final ValueChanged<EduSourceSnippet>? onSendToBoard;
+
+  @override
+  State<EduSourceViewerSheet> createState() => _EduSourceViewerSheetState();
+}
+
+class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
+  bool _answerRevealed = false;
+  bool _hasLoggedReveal = false;
+
+  void _handleRevealAnswer() {
+    if (!_hasLoggedReveal) {
+      _hasLoggedReveal = true;
+      widget.onRevealMaskedAnswer?.call();
+    }
+    setState(() => _answerRevealed = true);
+  }
+
+  void _handleHideAnswer() {
+    setState(() => _answerRevealed = false);
+  }
+
+  void _handleClose() {
+    Navigator.of(context).maybePop();
+  }
+
+  void _handleSendToBoard() {
+    final nav = Navigator.of(context);
+    if (nav.canPop()) {
+      nav.pop();
+    }
+    widget.onSendToBoard?.call(widget.snippet);
+  }
+
+  IconData _fileIcon(String name) {
+    final lower = name.toLowerCase();
+    if (lower.endsWith('.pdf')) return AppIcons.pdf;
+    if (lower.endsWith('.ppt') || lower.endsWith('.pptx')) return AppIcons.slides;
+    return AppIcons.document;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final palette = _SourcePaperPalette.of(context);
+    final snippet = widget.snippet;
+    final hasSubject = snippet.subject != null && snippet.subject!.trim().isNotEmpty;
+    final hasAnswer = snippet.maskedAnswer != null && snippet.maskedAnswer!.trim().isNotEmpty;
+    final query = snippet.highlightQuery?.trim() ?? '';
+
+    final pageBaseStyle = (theme.textTheme.bodyMedium ?? const TextStyle(fontSize: 15)).copyWith(
+      color: palette.ink,
+      fontSize: 15,
+      height: 1.75,
+    );
+    final highlightStyle = pageBaseStyle.copyWith(
+      backgroundColor: palette.highlightBg,
+      color: palette.highlightInk,
+      fontWeight: FontWeight.w600,
+    );
+    final highlighted = buildHighlightedSourceSpans(
+      text: snippet.pageText,
+      query: query,
+      baseStyle: pageBaseStyle,
+      highlightStyle: highlightStyle,
+    );
+
+    final borderRadius = widget.isSideDrawer
+        ? const BorderRadius.horizontal(left: Radius.circular(AppShape.xl))
+        : const BorderRadius.vertical(top: Radius.circular(AppShape.xl));
+
+    return Material(
+      color: palette.deskBg,
+      shape: SquircleBorder(
+        borderRadius: borderRadius,
+        side: BorderSide(color: palette.hairline),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: SafeArea(
+        top: widget.isSideDrawer,
+        left: false,
+        bottom: true,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (!widget.isSideDrawer)
+              Padding(
+                padding: const EdgeInsets.only(top: 10, bottom: 4),
+                child: Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: palette.mutedInk.withValues(alpha: 0.28),
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                  ),
+                ),
+              ),
+            _buildHeader(context, palette, hasSubject),
+            Divider(height: 1, thickness: 1, color: palette.hairline),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.xl),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (query.isNotEmpty) ...[
+                      _buildEvidenceBanner(context, palette, query, highlighted.matchCount),
+                      const SizedBox(height: AppSpace.md),
+                    ],
+                    _buildVerbatimPageCard(context, palette, snippet, highlighted.spans),
+                    if (hasAnswer) ...[
+                      const SizedBox(height: AppSpace.lg),
+                      _buildMaskedAnswerCard(context, palette, snippet.maskedAnswer!.trim()),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            Divider(height: 1, thickness: 1, color: palette.hairline),
+            _buildFooter(context, palette, scheme),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeader(BuildContext context, _SourcePaperPalette palette, bool hasSubject) {
+    final theme = Theme.of(context);
+    final snippet = widget.snippet;
+    final provenance = snippet.pageLabel.trim().isEmpty
+        ? snippet.fileName
+        : '${snippet.fileName} · ${snippet.pageLabel}';
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        AppSpace.lg,
+        widget.isSideDrawer ? AppSpace.lg : AppSpace.sm,
+        AppSpace.sm,
+        AppSpace.md,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Wrap(
+                    spacing: AppSpace.sm,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: ShapeDecoration(
+                          color: palette.faithfulBg,
+                          shape: AppShape.outlined(palette.faithfulBorder, radius: AppShape.sm),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(AppIcons.verified, size: 14, color: palette.faithfulInk),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                '忠实原页 · 仅展示可读原文',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: palette.faithfulInk,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (hasSubject)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                          decoration: ShapeDecoration(
+                            color: palette.wellBg,
+                            shape: AppShape.outlined(palette.hairline, radius: AppShape.sm),
+                          ),
+                          child: Text(
+                            snippet.subject!.trim(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: palette.mutedInk,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: '关闭',
+                onPressed: _handleClose,
+                icon: Icon(AppIcons.close, size: 18, color: palette.mutedInk),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpace.sm),
+          Padding(
+            padding: const EdgeInsets.only(right: AppSpace.sm),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Icon(_fileIcon(snippet.fileName), size: 18, color: palette.accentInk),
+                const SizedBox(width: AppSpace.sm),
+                Expanded(
+                  child: Text(
+                    provenance,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: palette.ink,
+                      fontWeight: FontWeight.w600,
+                      height: 1.3,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEvidenceBanner(
+    BuildContext context,
+    _SourcePaperPalette palette,
+    String query,
+    int matchCount,
+  ) {
+    final theme = Theme.of(context);
+    final statusText = matchCount > 0 ? '已定位 $matchCount 处' : '当前页未精确命中';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: AppSpace.md, vertical: 9),
+      decoration: ShapeDecoration(
+        color: palette.highlightBannerBg,
+        shape: AppShape.outlined(palette.highlightBannerBorder, radius: AppShape.md),
+      ),
+      child: Row(
+        children: [
+          Icon(AppIcons.search, size: 15, color: palette.highlightInk),
+          const SizedBox(width: AppSpace.sm),
+          Expanded(
+            child: Text(
+              '溯源片段：「$query」',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: palette.highlightInk,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          const SizedBox(width: AppSpace.sm),
+          Text(
+            statusText,
+            style: AppType.tabular(
+              (theme.textTheme.labelSmall ?? const TextStyle(fontSize: 11)).copyWith(
+                color: palette.highlightInk.withValues(alpha: 0.85),
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVerbatimPageCard(
+    BuildContext context,
+    _SourcePaperPalette palette,
+    EduSourceSnippet snippet,
+    List<InlineSpan> spans,
+  ) {
+    final theme = Theme.of(context);
+    final isEmpty = snippet.pageText.trim().isEmpty;
+
+    return Container(
+      decoration: ShapeDecoration(
+        color: palette.pageBg,
+        shape: AppShape.outlined(palette.pageBorder, radius: AppShape.lg),
+      ),
+      padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(AppIcons.skill, size: 14, color: palette.mutedInk),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '原页正文摘录',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppType.eyebrow(color: palette.mutedInk),
+                ),
+              ),
+              if (snippet.pageLabel.trim().isNotEmpty)
+                Text(
+                  snippet.pageLabel.trim(),
+                  style: AppType.monoLabel(color: palette.mutedInk),
+                ),
+            ],
+          ),
+          const SizedBox(height: AppSpace.md),
+          Divider(height: 1, thickness: 1, color: palette.hairline),
+          const SizedBox(height: AppSpace.md),
+          if (isEmpty)
+            Text(
+              '当前原页暂无可提取的文字内容。',
+              style: theme.textTheme.bodyMedium?.copyWith(color: palette.mutedInk),
+            )
+          else
+            SelectableText.rich(
+              TextSpan(children: spans),
+              textAlign: TextAlign.start,
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMaskedAnswerCard(BuildContext context, _SourcePaperPalette palette, String maskedAnswer) {
+    final theme = Theme.of(context);
+
+    return Container(
+      decoration: ShapeDecoration(
+        color: _answerRevealed ? palette.answerRevealedBg : palette.wellBg,
+        shape: AppShape.outlined(
+          _answerRevealed ? palette.highlightBannerBorder : palette.hairline,
+          radius: AppShape.lg,
+        ),
+      ),
+      padding: const EdgeInsets.all(AppSpace.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: AppSpace.sm,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.spaceBetween,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    _answerRevealed ? AppIcons.unlock : AppIcons.lock,
+                    size: 16,
+                    color: _answerRevealed ? palette.highlightInk : palette.mutedInk,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    '原卷参考答案',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      color: palette.ink,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+              if (_hasLoggedReveal)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: ShapeDecoration(
+                    color: palette.highlightBannerBg,
+                    shape: AppShape.outlined(palette.highlightBannerBorder, radius: AppShape.xs),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(AppIcons.warning, size: 12, color: palette.highlightInk),
+                      const SizedBox(width: 4),
+                      Text(
+                        '已记为已看',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: palette.highlightInk,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: AppSpace.sm),
+          if (!_answerRevealed) ...[
+            Text(
+              '为防止看懂答案误以为会做，本题参考答案默认遮挡。查看后会在学习记录中标为「已看参考答案」。',
+              style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk, height: 1.5),
+            ),
+            const SizedBox(height: AppSpace.md),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                onPressed: _handleRevealAnswer,
+                icon: const Icon(AppIcons.showSecret, size: 16),
+                label: const Text('查看原卷参考答案（记为已看）'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: palette.highlightInk,
+                  backgroundColor: palette.highlightBannerBg,
+                  side: BorderSide(color: palette.highlightBannerBorder),
+                  shape: const SquircleBorder(borderRadius: AppShape.radiusMd),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                ),
+              ),
+            ),
+          ] else ...[
+            Container(
+              padding: const EdgeInsets.all(AppSpace.md),
+              decoration: ShapeDecoration(
+                color: palette.pageBg,
+                shape: AppShape.outlined(palette.hairline, radius: AppShape.md),
+              ),
+              child: SelectableText(
+                maskedAnswer,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: palette.ink,
+                  height: 1.65,
+                ),
+              ),
+            ),
+            const SizedBox(height: AppSpace.sm),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: _handleHideAnswer,
+                icon: const Icon(AppIcons.hideSecret, size: 15),
+                label: const Text('重新遮挡'),
+                style: TextButton.styleFrom(foregroundColor: palette.mutedInk),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFooter(BuildContext context, _SourcePaperPalette palette, ColorScheme scheme) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.md),
+      child: Row(
+        children: [
+          OutlinedButton(
+            onPressed: _handleClose,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: palette.mutedInk,
+              side: BorderSide(color: palette.hairline),
+              shape: const SquircleBorder(borderRadius: AppShape.radiusMd),
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+            ),
+            child: const Text('关闭'),
+          ),
+          const SizedBox(width: AppSpace.md),
+          Expanded(
+            child: FilledButton.icon(
+              onPressed: _handleSendToBoard,
+              icon: const Icon(AppIcons.write, size: 17),
+              label: const Text(
+                '送上白板细讲',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              style: FilledButton.styleFrom(
+                backgroundColor: scheme.primary,
+                foregroundColor: scheme.onPrimary,
+                shape: const SquircleBorder(borderRadius: AppShape.radiusMd),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+final class _SourcePaperPalette {
+  const _SourcePaperPalette({
+    required this.deskBg,
+    required this.pageBg,
+    required this.pageBorder,
+    required this.wellBg,
+    required this.hairline,
+    required this.ink,
+    required this.mutedInk,
+    required this.accentInk,
+    required this.highlightBg,
+    required this.highlightInk,
+    required this.highlightBannerBg,
+    required this.highlightBannerBorder,
+    required this.faithfulBg,
+    required this.faithfulBorder,
+    required this.faithfulInk,
+    required this.badgeFill,
+    required this.badgeBorder,
+    required this.badgeInk,
+    required this.answerRevealedBg,
+  });
+
+  final Color deskBg;
+  final Color pageBg;
+  final Color pageBorder;
+  final Color wellBg;
+  final Color hairline;
+  final Color ink;
+  final Color mutedInk;
+  final Color accentInk;
+  final Color highlightBg;
+  final Color highlightInk;
+  final Color highlightBannerBg;
+  final Color highlightBannerBorder;
+  final Color faithfulBg;
+  final Color faithfulBorder;
+  final Color faithfulInk;
+  final Color badgeFill;
+  final Color badgeBorder;
+  final Color badgeInk;
+  final Color answerRevealedBg;
+
+  static _SourcePaperPalette of(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final dsh = theme.extension<DshColors>() ?? (isDark ? DshColors.dark : DshColors.light);
+
+    if (isDark) {
+      return _SourcePaperPalette(
+        deskBg: const Color(0xFF1F1D19),
+        pageBg: const Color(0xFF282520),
+        pageBorder: const Color(0xFF3E382F),
+        wellBg: const Color(0xFF2E2A23),
+        hairline: const Color(0xFF3D382F),
+        ink: const Color(0xFFEEE8DC),
+        mutedInk: const Color(0xFFB3AB9C),
+        accentInk: theme.colorScheme.primary,
+        highlightBg: const Color(0xFF5D481A),
+        highlightInk: const Color(0xFFFDE6A5),
+        highlightBannerBg: const Color(0xFF3D311A),
+        highlightBannerBorder: const Color(0xFF6B5529),
+        faithfulBg: dsh.successContainer,
+        faithfulBorder: dsh.success.withValues(alpha: 0.35),
+        faithfulInk: dsh.onSuccessContainer,
+        badgeFill: const Color(0xFF2D2921),
+        badgeBorder: const Color(0xFF4C4435),
+        badgeInk: const Color(0xFFEBD9B3),
+        answerRevealedBg: const Color(0xFF322B1E),
+      );
+    }
+
+    return _SourcePaperPalette(
+      deskBg: const Color(0xFFFBF8F1),
+      pageBg: const Color(0xFFFFFDF8),
+      pageBorder: const Color(0xFFE5DCC8),
+      wellBg: const Color(0xFFF4EFE3),
+      hairline: const Color(0xFFE6DEC9),
+      ink: const Color(0xFF25221C),
+      mutedInk: const Color(0xFF665E4F),
+      accentInk: theme.colorScheme.primary,
+      highlightBg: const Color(0xFFFDE7A6),
+      highlightInk: const Color(0xFF4E3300),
+      highlightBannerBg: const Color(0xFFFDF3D7),
+      highlightBannerBorder: const Color(0xFFE8CE8B),
+      faithfulBg: dsh.successContainer,
+      faithfulBorder: dsh.success.withValues(alpha: 0.28),
+      faithfulInk: dsh.onSuccessContainer,
+      badgeFill: const Color(0xFFFBF4E3),
+      badgeBorder: const Color(0xFFE2D3AF),
+      badgeInk: const Color(0xFF5B4318),
+      answerRevealedBg: const Color(0xFFFDF7E8),
+    );
+  }
+}

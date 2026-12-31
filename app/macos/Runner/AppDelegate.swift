@@ -1,0 +1,103 @@
+import Cocoa
+import FlutterMacOS
+
+#if !DSH_CLT
+@main
+#endif
+final class AppDelegate: FlutterAppDelegate {
+  override func applicationWillFinishLaunching(_ notification: Notification) {
+    super.applicationWillFinishLaunching(notification)
+    guard let bar = NSApp.mainMenu else { return }
+    let menu = NSMenu(title: "联动")
+    let index = bar.items.firstIndex { $0.submenu === NSApp.windowsMenu } ?? bar.items.count
+    bar.insertItem(withTitle: menu.title, action: nil, keyEquivalent: "", at: index).submenu = menu
+    menu.addItem(withTitle: "打开 ChatGPT", action: #selector(openChatGPT), keyEquivalent: "").target = self
+    menu.addItem(withTitle: "打开 Skydive", action: #selector(openSkydive), keyEquivalent: "").target = self
+    menu.addItem(.separator())
+    menu.addItem(withTitle: "复制任务并切换到 Skydive…", action: #selector(copyTask), keyEquivalent: "").target = self
+  }
+
+  override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+    return true
+  }
+
+  override func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
+    return true
+  }
+
+  override func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    guard let window = mainFlutterWindow else { return true }
+    if window.isMiniaturized { window.deminiaturize(nil) }
+    window.makeKeyAndOrderFront(nil)
+    return false
+  }
+}
+
+@MainActor
+private extension AppDelegate {
+  @objc func openChatGPT() {
+    launch(URL(fileURLWithPath: "/Applications/ChatGPT.app"), id: "com.openai.codex")
+  }
+
+  @objc func openSkydive() {
+    launch(skydive, id: "com.openai.sky.dive")
+  }
+
+  var skydive: URL {
+    FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/skydive/Skydive.app")
+  }
+
+  @objc func copyTask() {
+    let alert = NSAlert()
+    alert.messageText = "复制任务并切换到 Skydive"
+    alert.informativeText = "输入任务。确认后将替换剪贴板内容，请在 Skydive 中按 ⌘V 粘贴，核对后手动发送。"
+    let scroll = NSTextView.scrollableTextView()
+    scroll.frame.size = NSSize(width: 420, height: 108)
+    let editor = scroll.documentView as! NSTextView
+    editor.isRichText = false
+    editor.font = .systemFont(ofSize: 14)
+    editor.textContainerInset = NSSize(width: 4, height: 6)
+    alert.accessoryView = scroll
+    alert.window.initialFirstResponder = editor
+    alert.addButton(withTitle: "复制并切换")
+    alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+    guard alert.runModal() == .alertFirstButtonReturn else { return }
+    guard !editor.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      Self.warn("任务内容为空", "剪贴板内容未更改。")
+      return
+    }
+    launch(skydive, id: "com.openai.sky.dive", task: editor.string)
+  }
+
+  func launch(_ url: URL, id: String, task: String? = nil) {
+    let name = url.deletingPathExtension().lastPathComponent
+    guard Bundle(url: url)?.bundleIdentifier == id else {
+      Self.warn("无法打开 \(name)", "请检查应用是否已安装在 \(url.path)，且应用标识为 \(id)。")
+      return
+    }
+    if let task {
+      let board = NSPasteboard.general
+      board.clearContents()
+      guard board.setString(task, forType: .string) else {
+        Self.warn("无法复制任务", "写入剪贴板失败，请重试。")
+        return
+      }
+    }
+    let configuration = NSWorkspace.OpenConfiguration()
+    configuration.activates = true
+    NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, error in
+      guard let error else { return }
+      DispatchQueue.main.async {
+        Self.warn("无法打开 \(name)", error.localizedDescription)
+      }
+    }
+  }
+
+  static func warn(_ title: String, _ detail: String) {
+    let alert = NSAlert()
+    alert.messageText = title
+    alert.informativeText = detail
+    alert.addButton(withTitle: "好")
+    alert.runModal()
+  }
+}

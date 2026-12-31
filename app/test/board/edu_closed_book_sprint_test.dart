@@ -1,0 +1,776 @@
+import 'package:dsh_app/board/edu_board_ink.dart';
+import 'package:dsh_app/board/edu_board_model.dart';
+import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/ui/board/edu_board_controllers.dart';
+import 'package:dsh_app/ui/board/edu_board_page.dart';
+import 'package:dsh_app/ui/board/edu_closed_book_gate.dart';
+import 'package:dsh_app/ui/edu/edu_sprint_bar.dart';
+import 'package:dsh_app/ui/theme/theme.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+Widget _wrap(Widget child, {ThemeData? theme}) => MaterialApp(
+  localizationsDelegates: L10n.localizationsDelegates,
+  supportedLocales: L10n.supportedLocales,
+  locale: const Locale('zh'),
+  theme: theme ?? buildLightTheme(),
+  home: Scaffold(
+    body: SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(12),
+        child: child,
+      ),
+    ),
+  ),
+);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('eduVerifyClosedBookAnswer', () {
+    test('verifies exact rationals, unicode math symbols, and rejects approximations', () {
+      expect(eduVerifyClosedBookAnswer('3/8', '12/32'), isTrue);
+      expect(eduVerifyClosedBookAnswer('3/8', '0.375'), isTrue);
+      expect(eduVerifyClosedBookAnswer('-1/2', '−0.5'), isTrue);
+      expect(eduVerifyClosedBookAnswer('75%', '3/4'), isTrue);
+      expect(eduVerifyClosedBookAnswer('2√3', '2*sqrt(3)'), isTrue);
+      expect(eduVerifyClosedBookAnswer('π/2', '0.5π'), isTrue);
+      expect(eduVerifyClosedBookAnswer(r'\frac{3}{8}', '3/8'), isTrue);
+      expect(eduVerifyClosedBookAnswer('y = 2x - 1', 'y=2x−1'), isTrue);
+      expect(eduVerifyClosedBookAnswer('x^2 + 1', 'x²+1'), isTrue);
+      expect(eduVerifyClosedBookAnswer('2', 'k = 2'), isTrue);
+
+      expect(eduVerifyClosedBookAnswer('1/3', '0.33'), isFalse);
+      expect(eduVerifyClosedBookAnswer('-2', '2'), isFalse);
+      expect(eduVerifyClosedBookAnswer('3/8', '3/4'), isFalse);
+      expect(eduVerifyClosedBookAnswer('2√3', '3√2'), isFalse);
+      expect(eduVerifyClosedBookAnswer('3/8', '   '), isFalse);
+    });
+
+    test('QA-C P0-6: rejects denominator inversions (π/2 != 1/(2π), √3/2 != 1/(2√3)) and caps length at 512', () {
+      expect(eduVerifyClosedBookAnswer('π/2', '1/(2π)'), isFalse);
+      expect(eduVerifyClosedBookAnswer('π/2', '1/(2*π)'), isFalse);
+      expect(eduVerifyClosedBookAnswer('π/2', '1/2π'), isFalse);
+      expect(eduVerifyClosedBookAnswer('√3/2', '1/(2√3)'), isFalse);
+      expect(eduVerifyClosedBookAnswer('√3/2', '1/(2*√3)'), isFalse);
+      expect(eduVerifyClosedBookAnswer('√3/2', '1/2√3'), isFalse);
+      expect(eduVerifyClosedBookAnswer(r'\frac{\pi}{2}', r'\frac{1}{2\pi}'), isFalse);
+      expect(eduVerifyClosedBookAnswer(r'\frac{\sqrt{3}}{2}', r'\frac{1}{2\sqrt{3}}'), isFalse);
+
+      // Legitimate explicit multiplication / parenthesized fraction forms still match.
+      expect(eduVerifyClosedBookAnswer('π/2', '1/2*π'), isTrue);
+      expect(eduVerifyClosedBookAnswer('π/2', '(1/2)π'), isTrue);
+      expect(eduVerifyClosedBookAnswer('√3/2', '1/2*√3'), isTrue);
+      expect(eduVerifyClosedBookAnswer('1/(2π)', '1/(2*π)'), isTrue);
+
+      // Input length strictly capped at 512 chars.
+      final tooLong = '1' * 513;
+      expect(eduVerifyClosedBookAnswer('1', tooLong), isFalse);
+      expect(eduVerifyClosedBookAnswer(tooLong, tooLong), isFalse);
+    });
+  });
+
+  group('EduClosedBookGatePanel', () {
+    const calcTask = EduClosedBookTask(
+      variantKey: 'prob-cond-v2',
+      originalKey: 'prob-cond-orig',
+      stem: '袋中有 32 张红卡，其中 12 张印有星星。已知抽到红卡，求它印有星星的概率。',
+      kind: EduVariantKind.calculation,
+      expectedAnswer: '3/8',
+      structureNote: '由人数表换成红卡与星星情境，保持条件概率分母不变',
+      hint: '分母取「已知条件：红卡」的总数 32，分子取红卡且有星星的 12。',
+    );
+
+    testWidgets('calculation unassisted pass emits independentPass and supports math chips', (tester) async {
+      final results = <EduClosedBookResult>[];
+      await tester.pumpWidget(
+        _wrap(
+          EduClosedBookGatePanel(
+            task: calcTask,
+            surface: EduBoardSurface.whiteboard,
+            onCompleted: results.add,
+          ),
+        ),
+      );
+
+      expect(find.text('闭卷复测 · 讲解已收起'), findsOneWidget);
+      expect(find.text('无提示独立做对这道换结构新题，原题即标记为 ✓ 独立过'), findsOneWidget);
+      expect(find.textContaining('换结构说明：'), findsOneWidget);
+
+      // Tap quick math symbol chips and verify clean insertion.
+      final inputFinder = find.byKey(const ValueKey('edu-closed-book-calc-input'));
+      await tester.enterText(inputFinder, '12');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-sym-/')));
+      await tester.pump();
+      final field = tester.widget<TextField>(inputFinder);
+      expect(field.controller!.text, '12/');
+
+      await tester.enterText(inputFinder, '12/32');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-submit')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('✓ 独立过 · 已加入明日复测'), findsOneWidget);
+      expect(results, hasLength(1));
+      expect(results.single.variantKey, 'prob-cond-v2');
+      expect(results.single.originalKey, 'prob-cond-orig');
+      expect(results.single.outcome, EduGateOutcome.independentPass);
+      expect(results.single.studentAnswer, '12/32');
+    });
+
+    testWidgets('calculation wrong answer offers mistake tags, retry, and review lecture', (tester) async {
+      final results = <EduClosedBookResult>[];
+      var reviewTapped = 0;
+
+      await tester.pumpWidget(
+        _wrap(
+          EduClosedBookGatePanel(
+            task: calcTask,
+            onCompleted: results.add,
+            onReviewLecture: () => reviewTapped++,
+          ),
+        ),
+      );
+
+      await tester.enterText(find.byKey(const ValueKey('edu-closed-book-calc-input')), '30/40');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-submit')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('✓ 独立过 · 已加入明日复测'), findsNothing);
+      expect(find.text('公式记混'), findsOneWidget);
+      expect(find.text('符号算错'), findsOneWidget);
+      expect(find.text('题意看偏'), findsOneWidget);
+      expect(find.text('卡在变形'), findsOneWidget);
+      expect(results, isEmpty);
+
+      // Retry clears error card so student can try again.
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-retry')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-closed-book-wrong-card')), findsNothing);
+
+      // Miss again, pick mistake tag, then tap 回看刚才讲解.
+      await tester.enterText(find.byKey(const ValueKey('edu-closed-book-calc-input')), '1/2');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-submit')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('题意看偏'));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-review-lecture')));
+      await tester.pumpAndSettle();
+
+      expect(reviewTapped, 1);
+      expect(results, hasLength(1));
+      expect(results.single.outcome, EduGateOutcome.needsReview);
+      expect(results.single.mistakeReason, '题意看偏');
+    });
+
+    testWidgets('peeking a hint irreversibly blocks independentPass even after retry', (tester) async {
+      final results = <EduClosedBookResult>[];
+      var peekCalls = 0;
+
+      await tester.pumpWidget(
+        _wrap(
+          EduClosedBookGatePanel(
+            task: calcTask,
+            surface: EduBoardSurface.chalkboard,
+            onPeekHint: () => peekCalls++,
+            onCompleted: results.add,
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-peek-hint')));
+      await tester.pumpAndSettle();
+      expect(peekCalls, 1);
+      expect(find.byKey(const ValueKey('edu-closed-book-peek-notice')), findsOneWidget);
+      expect(find.textContaining('分母取「已知条件：红卡」'), findsOneWidget);
+
+      // Submit wrong, retry, then submit the exact right answer: independentPass stays locked out.
+      await tester.enterText(find.byKey(const ValueKey('edu-closed-book-calc-input')), '1/4');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-submit')));
+      await tester.pumpAndSettle();
+
+      final retryFinder = find.byKey(const ValueKey('edu-closed-book-retry'));
+      await tester.ensureVisible(retryFinder);
+      await tester.tap(retryFinder);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byKey(const ValueKey('edu-closed-book-calc-input')), '3/8');
+      await tester.pump();
+      final submitFinder = find.byKey(const ValueKey('edu-closed-book-submit'));
+      await tester.ensureVisible(submitFinder);
+      await tester.tap(submitFinder);
+      await tester.pumpAndSettle();
+
+      expect(find.text('✓ 独立过 · 已加入明日复测'), findsNothing);
+      expect(find.text('已参考提示完成 · 不计入「独立过」'), findsOneWidget);
+      expect(results, hasLength(1));
+      expect(results.single.outcome, EduGateOutcome.peekedHint);
+    });
+
+    testWidgets('choice captures high-confidence miss ("有把握却答错") cleanly', (tester) async {
+      const choiceTask = EduClosedBookTask(
+        variantKey: 'calc-tangent-v2',
+        originalKey: 'calc-tangent-orig',
+        stem: '曲线 y = x² 在点 (2, 4) 处的切线方程是？',
+        kind: EduVariantKind.choice,
+        options: ['y = 4x', 'y = 4x − 4', 'y = 2x', 'y = 4x + 4'],
+        correctOptionIndex: 1,
+      );
+
+      final evaluated = <EduClosedBookResult>[];
+      final completed = <EduClosedBookResult>[];
+
+      await tester.pumpWidget(
+        _wrap(
+          EduClosedBookGatePanel(
+            task: choiceTask,
+            surface: EduBoardSurface.gridPaper,
+            onAttemptEvaluated: evaluated.add,
+            onCompleted: completed.add,
+          ),
+        ),
+      );
+
+      // Pick wrong option A and tag 有把握.
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-option-0')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-conf-sure')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-submit')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('有把握却答错 · 优先复盘这一步'), findsOneWidget);
+      expect(evaluated, hasLength(1));
+      expect(evaluated.single.outcome, EduGateOutcome.needsReview);
+      expect(evaluated.single.confident, isTrue);
+      expect(evaluated.single.mistakeReason, '有把握却答错');
+
+      // Select mistake tag and exit to review lecture.
+      await tester.tap(find.text('公式记混'));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-review-lecture')));
+      await tester.pumpAndSettle();
+
+      expect(completed, hasLength(1));
+      expect(completed.single.outcome, EduGateOutcome.needsReview);
+      expect(completed.single.confident, isTrue);
+      expect(completed.single.mistakeReason, '有把握却答错 · 公式记混');
+    });
+
+    testWidgets('essay enforces writing key points before unlocking strict 2-button self-check', (tester) async {
+      const essayTask = EduClosedBookTask(
+        variantKey: 'essay-mvt-v2',
+        originalKey: 'essay-mvt-orig',
+        stem: '写出应用拉格朗日中值定理所需的两个前提条件，并说明几何意义。',
+        kind: EduVariantKind.essay,
+        referencePoints: '1. 函数在闭区间 [a, b] 上连续；2. 在开区间 (a, b) 内可导；3. 几何意义：存在切线平行于端点连线（割线）。',
+      );
+
+      final results = <EduClosedBookResult>[];
+      await tester.pumpWidget(
+        _wrap(
+          EduClosedBookGatePanel(
+            task: essayTask,
+            onCompleted: results.add,
+          ),
+        ),
+      );
+
+      // Before typing key points, unlock button is disabled and reference points stay hidden.
+      final unlockFinder = find.byKey(const ValueKey('edu-closed-book-unlock-points'));
+      expect(tester.widget<FilledButton>(unlockFinder).onPressed, isNull);
+      expect(find.byKey(const ValueKey('edu-closed-book-reference-points')), findsNothing);
+
+      // Type key points and unlock reference points.
+      await tester.enterText(
+        find.byKey(const ValueKey('edu-closed-book-essay-input')),
+        '闭区间连续，开区间可导，存在切线与割线平行',
+      );
+      await tester.pump();
+      expect(tester.widget<FilledButton>(unlockFinder).onPressed, isNotNull);
+
+      await tester.tap(unlockFinder);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('edu-closed-book-reference-points')), findsOneWidget);
+      expect(find.text('写全了（自评）'), findsOneWidget);
+      expect(find.text('有漏点'), findsOneWidget);
+      expect(find.text('✓ 独立过 · 已加入明日复测'), findsNothing);
+      expect(find.byKey(const ValueKey('edu-closed-book-banner-independentPass')), findsNothing);
+      // Strictly only the 2 self-check buttons are shown after unlock (no submit/pass button).
+      expect(find.byType(OutlinedButton), findsNWidgets(2));
+      expect(find.byType(FilledButton), findsNothing);
+
+      // Tapping 写全了（自评） records selfChecked, NEVER independentPass.
+      final completeBtn = find.byKey(const ValueKey('edu-closed-book-self-complete'));
+      await tester.ensureVisible(completeBtn);
+      await tester.tap(completeBtn);
+      await tester.pumpAndSettle();
+
+      expect(results, hasLength(1));
+      expect(results.single.outcome, EduGateOutcome.selfChecked);
+      expect(results.single.outcome, isNot(EduGateOutcome.independentPass));
+      expect(find.text('✓ 独立过 · 已加入明日复测'), findsNothing);
+    });
+
+    testWidgets('custom verifier callback overrides or falls back to built-in verifier on null', (tester) async {
+      final results = <EduClosedBookResult>[];
+      var verifierCalls = 0;
+
+      await tester.pumpWidget(
+        _wrap(
+          EduClosedBookGatePanel(
+            task: calcTask,
+            verifier: (expected, actual) {
+              verifierCalls++;
+              if (actual == 'force-pass') return true;
+              return null; // delegate to built-in rational matcher
+            },
+            onCompleted: results.add,
+          ),
+        ),
+      );
+
+      await tester.enterText(find.byKey(const ValueKey('edu-closed-book-calc-input')), 'force-pass');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-submit')));
+      await tester.pumpAndSettle();
+
+      expect(verifierCalls, 1);
+      expect(results.single.outcome, EduGateOutcome.independentPass);
+    });
+
+    testWidgets('choice preserves 不太确定 confidence on correct pass and resets state on new task', (tester) async {
+      const choiceTask1 = EduClosedBookTask(
+        variantKey: 'choice-1',
+        originalKey: 'orig-1',
+        stem: '下列哪个值等于 sin(π/6)？',
+        kind: EduVariantKind.choice,
+        options: ['1/2', '√3/2', '1'],
+        correctOptionIndex: 0,
+      );
+      const choiceTask2 = EduClosedBookTask(
+        variantKey: 'choice-2',
+        originalKey: 'orig-2',
+        stem: '下列哪个值等于 cos(0)？',
+        kind: EduVariantKind.choice,
+        options: ['0', '1'],
+        correctOptionIndex: 1,
+      );
+
+      final results = <EduClosedBookResult>[];
+      var activeTask = choiceTask1;
+
+      await tester.pumpWidget(
+        StatefulBuilder(
+          builder: (context, setState) => _wrap(
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                EduClosedBookGatePanel(
+                  task: activeTask,
+                  onCompleted: results.add,
+                ),
+                TextButton(
+                  key: const ValueKey('switch-task'),
+                  onPressed: () => setState(() => activeTask = choiceTask2),
+                  child: const Text('换下一变式'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-option-0')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-conf-unsure')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-submit')));
+      await tester.pumpAndSettle();
+
+      expect(results, hasLength(1));
+      expect(results.single.outcome, EduGateOutcome.independentPass);
+      expect(results.single.confident, isFalse);
+
+      // Switching task cleanly resets panel state for the new variant.
+      await tester.tap(find.byKey(const ValueKey('switch-task')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-closed-book-submit')), findsOneWidget);
+      expect(find.text('下列哪个值等于 cos(0)？'), findsOneWidget);
+    });
+
+    testWidgets('essay self-check 有漏点 records needsReview', (tester) async {
+      const essayTask = EduClosedBookTask(
+        variantKey: 'essay-mvt-v3',
+        originalKey: 'essay-mvt-orig',
+        stem: '简述零点存在定理的两个前提条件。',
+        kind: EduVariantKind.essay,
+        referencePoints: '闭区间连续且两端点函数值异号。',
+      );
+
+      final results = <EduClosedBookResult>[];
+      await tester.pumpWidget(
+        _wrap(
+          EduClosedBookGatePanel(
+            task: essayTask,
+            onCompleted: results.add,
+          ),
+        ),
+      );
+
+      await tester.enterText(find.byKey(const ValueKey('edu-closed-book-essay-input')), '函数连续');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-unlock-points')));
+      await tester.pumpAndSettle();
+
+      final missingBtn = find.byKey(const ValueKey('edu-closed-book-self-missing'));
+      await tester.ensureVisible(missingBtn);
+      await tester.tap(missingBtn);
+      await tester.pumpAndSettle();
+
+      expect(results, hasLength(1));
+      expect(results.single.outcome, EduGateOutcome.needsReview);
+    });
+
+    testWidgets('renders across all 3 EduBoardSurface presets on 390px phone with zero overflow', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      for (final surface in EduBoardSurface.values) {
+        await tester.pumpWidget(
+          _wrap(
+            EduClosedBookGatePanel(
+              task: calcTask,
+              surface: surface,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'Overflow or error on $surface at 390px');
+      }
+    });
+
+    testWidgets('QA-C P0-1: choice retry after wrong attempt cannot brute-force independentPass', (tester) async {
+      const choiceTask = EduClosedBookTask(
+        variantKey: 'choice-anti-brute',
+        originalKey: 'orig-anti-brute',
+        stem: '下列哪个值等于 cos(π/3)？',
+        kind: EduVariantKind.choice,
+        options: ['√3/2', '1/2', '0', '1'],
+        correctOptionIndex: 1,
+      );
+
+      final completed = <EduClosedBookResult>[];
+      await tester.pumpWidget(
+        _wrap(
+          EduClosedBookGatePanel(
+            task: choiceTask,
+            onCompleted: completed.add,
+          ),
+        ),
+      );
+
+      // Wrong attempt A -> miss.
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-option-0')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-submit')));
+      await tester.pumpAndSettle();
+      expect(completed, isEmpty);
+
+      // Retry and select correct option B -> MUST NOT emit independentPass!
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-retry')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-option-1')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-submit')));
+      await tester.pumpAndSettle();
+
+      expect(completed, hasLength(1));
+      expect(completed.single.outcome, isNot(EduGateOutcome.independentPass));
+      expect(completed.single.outcome, EduGateOutcome.needsReview);
+      expect(find.text('✓ 独立过 · 已加入明日复测'), findsNothing);
+      expect(find.text('已多次试错或看过提示，本题不计独立过，请换一道新变式检验'), findsOneWidget);
+    });
+
+    testWidgets('QA-C P0-1 & QA-A P2-1: initiallyPeeked locks independentPass and onClose wires header × and 完成 · 回到白板', (
+      tester,
+    ) async {
+      final results = <EduClosedBookResult>[];
+      var closeCalls = 0;
+
+      await tester.pumpWidget(
+        _wrap(
+          EduClosedBookGatePanel(
+            task: calcTask,
+            initiallyPeeked: true,
+            onCompleted: results.add,
+            onClose: () => closeCalls++,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Header close × button is present and fires onClose.
+      expect(find.byKey(const ValueKey('edu-closed-book-close')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-close')));
+      await tester.pump();
+      expect(closeCalls, 1);
+
+      // Peek notice is already active from initiallyPeeked; correct answer cannot earn independentPass.
+      expect(find.byKey(const ValueKey('edu-closed-book-peek-notice')), findsOneWidget);
+      await tester.enterText(find.byKey(const ValueKey('edu-closed-book-calc-input')), '3/8');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-submit')));
+      await tester.pumpAndSettle();
+
+      expect(results, hasLength(1));
+      expect(results.single.outcome, EduGateOutcome.peekedHint);
+      expect(find.text('已多次试错或看过提示，本题不计独立过，请换一道新变式检验'), findsOneWidget);
+
+      // Completed banner exposes primary 完成 · 回到白板 button wired to onClose.
+      final doneCloseFinder = find.byKey(const ValueKey('edu-closed-book-done-close'));
+      expect(doneCloseFinder, findsOneWidget);
+      expect(find.text('完成 · 回到白板'), findsOneWidget);
+      await tester.tap(doneCloseFinder);
+      await tester.pump();
+      expect(closeCalls, 2);
+    });
+
+    testWidgets('QA-C P0-1 & P0-2: EduBoardPage reports initially visible assisted steps and blocks peek-close-reopen bypass', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      await tester.binding.setSurfaceSize(const Size(900, 820));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final doc = parseEduBoard(r'''{
+        "id": "guardrail_board",
+        "title": "闭卷反绕过测试",
+        "subject": "高等数学",
+        "reveal": "all",
+        "columns": [
+          {
+            "id": "c1",
+            "title": "推导",
+            "steps": [
+              {
+                "id": "s_hint_initial",
+                "kind": "hint",
+                "title": "初始可见提示",
+                "body": "reveal=all 时初始即展示提示，必须立即上报受助。",
+                "closedBook": {
+                  "variantKey": "guardrail_v1",
+                  "stem": "计算 3/8 的小数形式",
+                  "kind": "calculation",
+                  "expectedAnswer": "3/8",
+                  "hint": "分子分母同乘 125"
+                }
+              }
+            ]
+          }
+        ]
+      }''')!;
+
+      final assistedSteps = <String>[];
+      final closedBookResults = <EduClosedBookResult>[];
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('zh'),
+            theme: buildLightTheme(),
+            home: EduBoardPage(
+              doc: doc,
+              onAssistReveal: (step) => assistedSteps.add(step.id),
+              onClosedBookResult: closedBookResults.add,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Initially visible hint step MUST fire onAssistReveal immediately (once).
+      expect(assistedSteps, ['s_hint_initial']);
+
+      // Open closed-book gate -> peek hint -> fires peekedHint IMMEDIATELY -> close modal.
+      await tester.tap(find.byKey(const ValueKey('edu-board-closed-book')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-peek-hint')));
+      await tester.pumpAndSettle();
+
+      expect(closedBookResults, hasLength(1));
+      expect(closedBookResults.first.outcome, EduGateOutcome.peekedHint);
+      expect(closedBookResults.first.originalKey, '高等数学/闭卷反绕过测试');
+      expect(closedBookResults.first.variantKey, 'guardrail_v1');
+
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-close')));
+      await tester.pumpAndSettle();
+      expect(find.byType(EduClosedBookGatePanel), findsNothing);
+
+      // Reopen modal: peek notice is ALREADY active, so solving cannot bypass into independentPass!
+      await tester.tap(find.byKey(const ValueKey('edu-board-closed-book')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-closed-book-peek-notice')), findsOneWidget);
+
+      await tester.enterText(find.byKey(const ValueKey('edu-closed-book-calc-input')), '0.375');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-submit')));
+      await tester.pumpAndSettle();
+
+      expect(closedBookResults, hasLength(2));
+      expect(closedBookResults.last.outcome, EduGateOutcome.peekedHint);
+      expect(closedBookResults.last.outcome, isNot(EduGateOutcome.independentPass));
+
+      // Tap 完成 · 回到白板 closes sheet cleanly.
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-done-close')));
+      await tester.pumpAndSettle();
+      expect(find.byType(EduClosedBookGatePanel), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('QA-C P2-3: EduBoardWritingNotifier.clear disposes and resets cached per-step notifiers cleanly', (
+      tester,
+    ) async {
+      final writing = EduBoardWritingNotifier();
+      addTearDown(writing.dispose);
+
+      final p1 = writing.progressFor('step_a');
+      final p2 = writing.progressFor('step_b');
+      expect(p1.value, 1.0);
+      expect(p2.value, 1.0);
+
+      writing.clear();
+
+      // Calling progressFor after clear allocates a fresh ValueNotifier instead of reusing stale disposed entries.
+      final p1Fresh = writing.progressFor('step_a');
+      expect(identical(p1, p1Fresh), isFalse);
+      expect(p1Fresh.value, 1.0);
+    });
+  });
+
+  group('EduSprintBar', () {
+    const sampleState = EduSprintSessionState(
+      subject: '高等数学（上）',
+      totalMinutes: 30,
+      remainingSeconds: 24 * 60,
+      currentIndex: 2,
+      totalQuestions: 8,
+      independentPassed: 2,
+      assistedCount: 1,
+      nextQuestionPreview: '已知切线斜率，反求切点坐标与常数项',
+    );
+
+    testWidgets('fires pause/resume, defer, and one-tap next callbacks with zero confirmation dialog', (tester) async {
+      var pauseTaps = 0;
+      var deferTaps = 0;
+      var nextTaps = 0;
+      var currentState = sampleState;
+
+      await tester.pumpWidget(
+        StatefulBuilder(
+          builder: (context, setState) => _wrap(
+            EduSprintBar(
+              state: currentState,
+              surface: EduBoardSurface.whiteboard,
+              onTogglePause: () {
+                pauseTaps++;
+                setState(() => currentState = currentState.copyWith(paused: !currentState.paused));
+              },
+              onDefer: () => deferTaps++,
+              onNext: () => nextTaps++,
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('第 3 / 8 题'), findsOneWidget);
+      expect(find.text('24:00'), findsOneWidget);
+      expect(find.text('· 剩余 24 分钟'), findsOneWidget);
+      expect(find.text('暂停'), findsOneWidget);
+      expect(find.text('稍后再看'), findsOneWidget);
+      expect(find.text('下一题 →'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('edu-sprint-bar-pause')));
+      await tester.pumpAndSettle();
+      expect(pauseTaps, 1);
+      expect(find.text('继续'), findsOneWidget);
+      expect(find.text('· 已暂停'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('edu-sprint-bar-defer')));
+      await tester.pump();
+      expect(deferTaps, 1);
+      expect(find.byType(AlertDialog), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('edu-sprint-bar-next')));
+      await tester.pump();
+      expect(nextTaps, 1);
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+
+    testWidgets('shows 看复习单 on final question and fires one-tap callback', (tester) async {
+      var nextTaps = 0;
+      final finalState = sampleState.copyWith(currentIndex: 7, clearNextQuestionPreview: true);
+
+      await tester.pumpWidget(
+        _wrap(
+          EduSprintBar(
+            state: finalState,
+            onNext: () => nextTaps++,
+          ),
+        ),
+      );
+
+      expect(find.text('第 8 / 8 题'), findsOneWidget);
+      expect(find.text('看复习单'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('edu-sprint-bar-next')));
+      await tester.pump();
+      expect(nextTaps, 1);
+    });
+
+    testWidgets('renders with zero RenderFlex overflow on 320px, 390px phone and 900px tablet', (tester) async {
+      for (final size in [const Size(320, 720), const Size(390, 844), const Size(900, 700)]) {
+        await tester.binding.setSurfaceSize(size);
+        for (final surface in EduBoardSurface.values) {
+          await tester.pumpWidget(
+            _wrap(
+              EduSprintBar(
+                state: sampleState,
+                surface: surface,
+                onTogglePause: () {},
+                onDefer: () {},
+                onNext: () {},
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'Overflow on $size / $surface');
+        }
+      }
+      await tester.binding.setSurfaceSize(null);
+    });
+
+    testWidgets('displays calm completion readout when remainingSeconds reaches zero', (tester) async {
+      await tester.pumpWidget(
+        _wrap(
+          EduSprintBar(
+            state: sampleState.copyWith(remainingSeconds: 0),
+            onNext: () {},
+          ),
+        ),
+      );
+      expect(find.text('00:00'), findsOneWidget);
+      expect(find.text('· 到点可收尾'), findsOneWidget);
+    });
+  });
+}

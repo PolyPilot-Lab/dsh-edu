@@ -1,0 +1,1444 @@
+#!/usr/bin/env node
+// DSH-EDU minimal local study ledger (zero external dependencies, Node >= 20).
+// Enforces the anti-self-deception invariant in code: once an item is assisted
+// or its answer/source page was viewed before answering, it cannot be marked
+// independent_pass on the same key until an unseen, structurally distinct
+// variant passes unassisted.
+//
+// v2 additions (backward-compatible v: 1 JSON schema):
+// - Spaced-retest scheduling (`reviewStage`: 0..3, `nextReviewAt`: 1d->3d->7d->14d, `retest`, `list --due`)
+// - Provenance & attribution metadata (`sourceRef`, `boardId`, `mistake`)
+// - Zero-dependency safe AST math equivalence checker (`verify-math`, no eval/Function)
+
+import { randomBytes } from "node:crypto";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const VALID_STATUSES = new Set([
+  "unattempted",
+  "viewed",
+  "assisted_or_gap",
+  "self_checked",
+  "needs_review",
+  "independent_pass",
+  "missing_source",
+]);
+
+/** Spaced-retest intervals in days by stage (0 -> 1d, 1 -> 3d, 2 -> 7d, 3 -> 14d). */
+export const RETEST_INTERVAL_DAYS = Object.freeze([1, 3, 7, 14]);
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+export function resolveLedgerPath(env = process.env) {
+  if (env.DSH_EDU_LEDGER?.trim()) return env.DSH_EDU_LEDGER.trim();
+  const dshHome = env.DSH_HOME?.trim() || join(homedir(), ".dsh");
+  return join(dshHome, "dsh-edu", "ledger.json");
+}
+
+export function loadLedger(filePath) {
+  if (!existsSync(filePath)) return { v: 1, items: [] };
+  const raw = readFileSync(filePath, "utf8");
+  const parsed = JSON.parse(raw);
+  if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.items)) {
+    throw new Error("Invalid ledger format");
+  }
+  return parsed;
+}
+
+export function saveLedger(filePath, data) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const suffix = `${process.pid}.${Date.now()}.${randomBytes(4).toString("hex")}`;
+  const tmp = `${filePath}.tmp.${suffix}`;
+  const payload = JSON.stringify(data, null, 2) + "\n";
+  let fd = -1;
+  try {
+    fd = openSync(tmp, "wx", 0o600);
+    writeSync(fd, payload, 0, "utf8");
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = -1;
+    renameSync(tmp, filePath);
+  } catch (err) {
+    if (fd >= 0) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+    try {
+      unlinkSync(tmp);
+    } catch {}
+    throw err;
+  }
+}
+
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepMs(ms) {
+  Atomics.wait(SLEEP_BUF, 0, 0, ms);
+}
+
+function withLedgerLock(filePath, fn) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const lockPath = `${filePath}.lock`;
+  const token = `${process.pid}:${randomBytes(8).toString("hex")}`;
+  const deadline = Date.now() + 2000;
+
+  while (true) {
+    let lockFd = -1;
+    let acquired = false;
+    try {
+      lockFd = openSync(lockPath, "wx", 0o600);
+      acquired = true;
+      writeSync(lockFd, `${token}\n`);
+      closeSync(lockFd);
+      lockFd = -1;
+      break;
+    } catch (err) {
+      if (lockFd >= 0) {
+        try {
+          closeSync(lockFd);
+        } catch {}
+      }
+      if (acquired) {
+        try {
+          unlinkSync(lockPath);
+        } catch {}
+        throw err;
+      }
+      if (err?.code !== "EEXIST") throw err;
+      // Clean up a stale lock left behind by a crashed process (>10s old).
+      try {
+        const st = statSync(lockPath);
+        if (Date.now() - st.mtimeMs > 10000) {
+          unlinkSync(lockPath);
+          continue;
+        }
+      } catch {}
+      if (Date.now() >= deadline) {
+        throw new Error("Timed out waiting for ledger lock");
+      }
+      sleepMs(15);
+    }
+  }
+
+  try {
+    return fn();
+  } finally {
+    try {
+      if (readFileSync(lockPath, "utf8").trim() === token) {
+        unlinkSync(lockPath);
+      }
+    } catch {}
+  }
+}
+
+function normalizeIsoTimestamp(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+function compareTimestamps(a, b) {
+  const aStr = typeof a === "string" ? a : "";
+  const bStr = typeof b === "string" ? b : "";
+  const aMs = Date.parse(aStr);
+  const bMs = Date.parse(bStr);
+  const aOk = Number.isFinite(aMs);
+  const bOk = Number.isFinite(bMs);
+  if (aOk && bOk) return aMs - bMs;
+  if (aOk !== bOk) return aOk ? 1 : -1;
+  return aStr.localeCompare(bStr);
+}
+
+function addDaysIso(iso, days) {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return new Date(Date.now() + days * MS_PER_DAY).toISOString();
+  return new Date(ms + days * MS_PER_DAY).toISOString();
+}
+
+function applyOptionalMetadata(item, opts) {
+  if (typeof opts.session === "string" && opts.session.trim()) item.sessionId = opts.session.trim();
+  if (typeof opts.source === "string" && opts.source.trim()) item.source = opts.source.trim();
+  if (typeof opts["source-ref"] === "string" && opts["source-ref"].trim()) {
+    item.sourceRef = opts["source-ref"].trim();
+  }
+  if (typeof opts["board-id"] === "string" && opts["board-id"].trim()) {
+    item.boardId = opts["board-id"].trim();
+  }
+  if (typeof opts.mistake === "string" && opts.mistake.trim()) item.mistake = opts.mistake.trim();
+  if (typeof opts.note === "string" && opts.note.trim()) item.note = opts.note.trim();
+}
+
+function findOrCreate(ledger, key, opts, now) {
+  let item = ledger.items.find((x) => x.key === key);
+  if (!item) {
+    item = {
+      key,
+      sessionId: typeof opts.session === "string" ? opts.session.trim() : "",
+      status: "unattempted",
+      assisted: false,
+      updatedAt: now,
+    };
+    ledger.items.push(item);
+  } else {
+    item.updatedAt = now;
+  }
+  applyOptionalMetadata(item, opts);
+  return item;
+}
+
+const FLAG_NAME_RE = /^--([a-zA-Z][a-zA-Z0-9-]*)$/;
+const FLAG_EQ_RE = /^--([a-zA-Z][a-zA-Z0-9-]*)=(.*)$/s;
+
+function isFlagToken(token) {
+  return typeof token === "string" && (FLAG_NAME_RE.test(token) || FLAG_EQ_RE.test(token));
+}
+
+function parseArgs(rest) {
+  const opts = {};
+  for (let i = 0; i < rest.length; i++) {
+    const token = rest[i];
+    if (typeof token !== "string") continue;
+    const eqMatch = FLAG_EQ_RE.exec(token);
+    if (eqMatch) {
+      opts[eqMatch[1]] = eqMatch[2];
+      continue;
+    }
+    const nameMatch = FLAG_NAME_RE.exec(token);
+    if (nameMatch) {
+      const name = nameMatch[1];
+      const next = rest[i + 1];
+      if (typeof next !== "string" || isFlagToken(next)) {
+        opts[name] = true;
+      } else {
+        opts[name] = next;
+        i++;
+      }
+    }
+  }
+  return opts;
+}
+
+function hasViewedOrAssisted(item) {
+  return Boolean(item.assisted || item.seenAnswer || item.status === "viewed");
+}
+
+function runMutating(filePath, fn) {
+  return withLedgerLock(filePath, () => {
+    const ledger = loadLedger(filePath);
+    return fn(ledger);
+  });
+}
+
+// ── Zero-dependency safe AST math equivalence checker (`verify-math`) ────────
+
+const MAX_MATH_LEN = 512;
+const MAX_AST_DEPTH = 64;
+const MAX_AST_NODES = 256;
+const MAX_BIGINT_ABS = 10n ** 200n;
+const MAX_RATIONAL_POW = 100n;
+
+const MATH_FUNCS = new Set([
+  "sin",
+  "cos",
+  "tan",
+  "asin",
+  "acos",
+  "atan",
+  "arcsin",
+  "arccos",
+  "arctan",
+  "exp",
+  "ln",
+  "sqrt",
+  "abs",
+  "lg",
+  "log10",
+]);
+const INVERSE_TRIG_MAP = Object.freeze({
+  sin: "asin",
+  cos: "acos",
+  tan: "atan",
+});
+const MATH_CONSTS = new Set(["pi", "e"]);
+const SINGLE_VAR_RE = /^[a-zA-Z](?:_?\d{1,2})?$/;
+
+// 15 deterministic non-integer points spanning (0, 1), (1, 5), and (-4, 0)
+// so restricted-domain functions (ln(x), ln(x-1), sqrt(1-x^2)) AND parity/sign
+// differences (sqrt(x^2) vs x) are both thoroughly covered.
+const SAMPLE_POINTS_15 = Object.freeze([
+  0.1937,
+  0.4219,
+  0.6831,
+  0.8743,
+  1.2371,
+  1.6913,
+  2.1847,
+  2.7419,
+  3.3817,
+  4.2193,
+  -0.2719,
+  -0.6413,
+  -1.3187,
+  -2.1943,
+  -3.2719,
+]);
+
+const COPRIME_STEPS_15 = Object.freeze([1, 2, 4, 7, 8, 11, 13, 14]);
+
+function readBalancedBraces(src, openIdx) {
+  if (src[openIdx] !== "{") return null;
+  let depth = 0;
+  for (let i = openIdx; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) return { inner: src.slice(openIdx + 1, i), nextIdx: i + 1 };
+    }
+  }
+  return null;
+}
+
+function normalizeMathSource(raw) {
+  if (typeof raw !== "string") return { ok: false, reason: "invalid_input" };
+  let s = raw.trim();
+  if (!s) return { ok: false, reason: "empty_expression" };
+  if (s.length > MAX_MATH_LEN) return { ok: false, reason: "input_too_long" };
+
+  // Strip symmetric outer $...$ or $$...$$ math delimiters only.
+  if (s.startsWith("$$") && s.endsWith("$$") && s.length > 4) {
+    s = s.slice(2, -2).trim();
+  } else if (s.startsWith("$") && s.endsWith("$") && s.length > 2) {
+    s = s.slice(1, -1).trim();
+  }
+  if (!s) return { ok: false, reason: "empty_expression" };
+
+  // Normalize common Unicode math symbols.
+  s = s
+    .replaceAll("−", "-")
+    .replaceAll("–", "-")
+    .replaceAll("×", "*")
+    .replaceAll("·", "*")
+    .replaceAll("⋅", "*")
+    .replaceAll("÷", "/")
+    .replaceAll("π", " pi ")
+    .replaceAll("√", " sqrt")
+    .replaceAll("（", "(")
+    .replaceAll("）", ")")
+    .replaceAll("＝", "=")
+    .replaceAll("**", "^");
+
+  // Bounded safe normalization for basic LaTeX commands (\frac, \sqrt, \left/\right, trig/log).
+  if (s.includes("\\")) {
+    s = s
+      .replaceAll("\\left(", "(")
+      .replaceAll("\\right)", ")")
+      .replaceAll("\\left|", "abs(")
+      .replaceAll("\\right|", ")")
+      .replaceAll("\\cdot", "*")
+      .replaceAll("\\times", "*")
+      .replaceAll("\\div", "/")
+      .replaceAll("\\pi", " pi ")
+      .replaceAll("\\arcsin", " arcsin")
+      .replaceAll("\\arccos", " arccos")
+      .replaceAll("\\arctan", " arctan")
+      .replaceAll("\\sin", " sin")
+      .replaceAll("\\cos", " cos")
+      .replaceAll("\\tan", " tan")
+      .replaceAll("\\exp", " exp")
+      .replaceAll("\\ln", " ln")
+      .replaceAll("\\quad", " ")
+      .replaceAll("\\,", " ");
+
+    // Expand \frac{A}{B} / \dfrac{A}{B} / \sqrt{A} iteratively (bounded passes).
+    for (let pass = 0; pass < 16; pass++) {
+      let changed = false;
+      const fracIdx = s.search(/\\d?frac\s*\{/);
+      if (fracIdx >= 0) {
+        const openA = s.indexOf("{", fracIdx);
+        const a = readBalancedBraces(s, openA);
+        if (!a) return { ok: false, reason: "malformed_latex_frac" };
+        let bStart = a.nextIdx;
+        while (bStart < s.length && /\s/.test(s[bStart])) bStart++;
+        const b = readBalancedBraces(s, bStart);
+        if (!b) return { ok: false, reason: "malformed_latex_frac" };
+        s = `${s.slice(0, fracIdx)}((${a.inner})/(${b.inner}))${s.slice(b.nextIdx)}`;
+        changed = true;
+      }
+      const sqrtIdx = s.search(/\\sqrt\s*\{/);
+      if (sqrtIdx >= 0) {
+        const openA = s.indexOf("{", sqrtIdx);
+        const a = readBalancedBraces(s, openA);
+        if (!a) return { ok: false, reason: "malformed_latex_sqrt" };
+        s = `${s.slice(0, sqrtIdx)}sqrt(${a.inner})${s.slice(a.nextIdx)}`;
+        changed = true;
+      }
+      if (!changed) break;
+      if (s.length > MAX_MATH_LEN * 2) return { ok: false, reason: "input_too_long" };
+    }
+  }
+
+  // Convert ^{...} to ^(...) safely.
+  for (let pass = 0; pass < 16; pass++) {
+    const powBraceIdx = s.indexOf("^{");
+    if (powBraceIdx < 0) break;
+    const inner = readBalancedBraces(s, powBraceIdx + 1);
+    if (!inner) return { ok: false, reason: "malformed_exponent_braces" };
+    s = `${s.slice(0, powBraceIdx)}^(${inner.inner})${s.slice(inner.nextIdx)}`;
+    if (s.length > MAX_MATH_LEN * 2) return { ok: false, reason: "input_too_long" };
+  }
+
+  return { ok: true, text: s };
+}
+
+function tokenizeMath(src) {
+  const tokens = [];
+  let i = 0;
+  const len = src.length;
+
+  while (i < len) {
+    const ch = src[i];
+    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") {
+      i++;
+      continue;
+    }
+    if (ch === "+" || ch === "-" || ch === "*" || ch === "/" || ch === "^" || ch === "%" || ch === "(" || ch === ")") {
+      tokens.push({ type: ch, value: ch });
+      i++;
+      continue;
+    }
+    if ((ch >= "0" && ch <= "9") || ch === ".") {
+      const start = i;
+      let dots = 0;
+      while (i < len && ((src[i] >= "0" && src[i] <= "9") || src[i] === ".")) {
+        if (src[i] === ".") dots++;
+        i++;
+      }
+      const rawNum = src.slice(start, i);
+      if (dots > 1 || rawNum === ".") {
+        return { ok: false, reason: "invalid_number" };
+      }
+      tokens.push({ type: "NUM", raw: rawNum });
+      continue;
+    }
+    if ((ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z")) {
+      const start = i;
+      while (
+        i < len &&
+        ((src[i] >= "a" && src[i] <= "z") ||
+          (src[i] >= "A" && src[i] <= "Z") ||
+          (src[i] >= "0" && src[i] <= "9") ||
+          src[i] === "_")
+      ) {
+        i++;
+      }
+      const ident = src.slice(start, i);
+      const lower = ident.toLowerCase();
+      // Reject property access immediately (e.g. process.exit, Math.random).
+      if (i < len && src[i] === ".") {
+        return { ok: false, reason: "disallowed_property_access" };
+      }
+      if (MATH_FUNCS.has(lower)) {
+        tokens.push({ type: "FUNC", value: lower });
+      } else if (MATH_CONSTS.has(lower)) {
+        tokens.push({ type: "CONST", value: lower });
+      } else if (SINGLE_VAR_RE.test(ident)) {
+        tokens.push({ type: "VAR", value: ident });
+      } else {
+        return { ok: false, reason: "disallowed_identifier" };
+      }
+      continue;
+    }
+    return { ok: false, reason: "disallowed_character" };
+  }
+
+  if (tokens.length === 0) return { ok: false, reason: "empty_expression" };
+  return { ok: true, tokens };
+}
+
+function canStartPrimary(tok) {
+  return (
+    tok != null &&
+    (tok.type === "NUM" || tok.type === "CONST" || tok.type === "VAR" || tok.type === "FUNC" || tok.type === "(")
+  );
+}
+
+function parseMathExpression(src) {
+  const tokRes = tokenizeMath(src);
+  if (!tokRes.ok) return tokRes;
+  const { tokens } = tokRes;
+  let pos = 0;
+  let nodeCount = 0;
+  const vars = new Set();
+
+  function makeNode(node) {
+    nodeCount++;
+    if (nodeCount > MAX_AST_NODES) throw new Error("max_nodes_exceeded");
+    return node;
+  }
+
+  function peek() {
+    return pos < tokens.length ? tokens[pos] : null;
+  }
+
+  function consume() {
+    return tokens[pos++];
+  }
+
+  function parseExpr(depth) {
+    if (depth > MAX_AST_DEPTH) throw new Error("max_depth_exceeded");
+    let left = parseTerm(depth + 1);
+    while (peek()?.type === "+" || peek()?.type === "-") {
+      const op = consume().type;
+      const right = parseTerm(depth + 1);
+      left = makeNode({ type: "bin", op, left, right });
+    }
+    return left;
+  }
+
+  function parseTerm(depth) {
+    if (depth > MAX_AST_DEPTH) throw new Error("max_depth_exceeded");
+    let left = parseUnary(depth + 1);
+    while (true) {
+      const next = peek();
+      if (next?.type === "*" || next?.type === "/") {
+        const op = consume().type;
+        const right = parseUnary(depth + 1);
+        left = makeNode({ type: "bin", op, left, right });
+      } else if (canStartPrimary(next)) {
+        const right = parseUnary(depth + 1);
+        left = makeNode({ type: "bin", op: "*", left, right });
+      } else {
+        break;
+      }
+    }
+    return left;
+  }
+
+  function parseUnary(depth) {
+    if (depth > MAX_AST_DEPTH) throw new Error("max_depth_exceeded");
+    const next = peek();
+    if (next?.type === "+" || next?.type === "-") {
+      const op = consume().type;
+      const arg = parseUnary(depth + 1);
+      return op === "+" ? arg : makeNode({ type: "neg", arg });
+    }
+    return parsePower(depth + 1);
+  }
+
+  function parsePower(depth) {
+    if (depth > MAX_AST_DEPTH) throw new Error("max_depth_exceeded");
+    const base = parsePostfix(depth + 1);
+    if (peek()?.type === "^") {
+      consume();
+      const exp = parseUnary(depth + 1);
+      return makeNode({ type: "bin", op: "^", left: base, right: exp });
+    }
+    return base;
+  }
+
+  function parsePostfix(depth) {
+    if (depth > MAX_AST_DEPTH) throw new Error("max_depth_exceeded");
+    let node = parsePrimary(depth + 1);
+    while (peek()?.type === "%") {
+      consume();
+      node = makeNode({ type: "pct", arg: node });
+    }
+    return node;
+  }
+
+  function parsePrimary(depth) {
+    if (depth > MAX_AST_DEPTH) throw new Error("max_depth_exceeded");
+    const tok = peek();
+    if (!tok) throw new Error("unexpected_eof");
+
+    if (tok.type === "NUM") {
+      consume();
+      return makeNode({ type: "num", raw: tok.raw, value: Number(tok.raw) });
+    }
+    if (tok.type === "CONST") {
+      consume();
+      return makeNode({ type: "const", name: tok.value });
+    }
+    if (tok.type === "VAR") {
+      consume();
+      vars.add(tok.value);
+      return makeNode({ type: "var", name: tok.value });
+    }
+    if (tok.type === "FUNC") {
+      const fn = consume().value;
+      // Support trig/log power shorthand like sin^2(x) -> (sin(x))^2
+      // and inverse trig notation sin^-1(x) / sin^(-1)(x) / sin^{-1}(x) -> asin(x).
+      let powerExp = null;
+      if (peek()?.type === "^") {
+        consume();
+        powerExp = parseUnary(depth + 1);
+      }
+      if (peek()?.type !== "(") throw new Error("expected_lparen_after_func");
+      consume();
+      const arg = parseExpr(depth + 1);
+      if (peek()?.type !== ")") throw new Error("expected_rparen");
+      consume();
+      const invName = powerExp && isMinusOneNode(powerExp) ? INVERSE_TRIG_MAP[fn] : null;
+      if (invName) {
+        return makeNode({ type: "call", name: invName, arg });
+      }
+      let call = makeNode({ type: "call", name: fn, arg });
+      if (powerExp) {
+        call = makeNode({ type: "bin", op: "^", left: call, right: powerExp });
+      }
+      return call;
+    }
+    if (tok.type === "(") {
+      consume();
+      const inner = parseExpr(depth + 1);
+      if (peek()?.type !== ")") throw new Error("expected_rparen");
+      consume();
+      return inner;
+    }
+    throw new Error("unexpected_token");
+  }
+
+  try {
+    const ast = parseExpr(0);
+    if (pos !== tokens.length) {
+      return { ok: false, reason: "unexpected_trailing_tokens" };
+    }
+    return { ok: true, ast, vars };
+  } catch (err) {
+    return { ok: false, reason: String(err?.message || "parse_error") };
+  }
+}
+
+// ── Exact BigInt Rational Evaluator ─────────────────────────────────────────
+
+function absBigInt(n) {
+  return n < 0n ? -n : n;
+}
+
+function gcdBigInt(a, b) {
+  let x = absBigInt(a);
+  let y = absBigInt(b);
+  while (y !== 0n) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x === 0n ? 1n : x;
+}
+
+function isMinusOneNode(node) {
+  if (!node) return false;
+  const r = evalRational(node);
+  return r != null && !r.divZero && !r.overflow && r.n === -1n && r.d === 1n;
+}
+
+function makeRational(n, d) {
+  if (d === 0n) return { divZero: true };
+  if (d < 0n) {
+    n = -n;
+    d = -d;
+  }
+  const g = gcdBigInt(n, d);
+  const rn = n / g;
+  const rd = d / g;
+  if (absBigInt(rn) > MAX_BIGINT_ABS || rd > MAX_BIGINT_ABS) return { overflow: true };
+  return { n: rn, d: rd };
+}
+
+function parseDecimalToRational(raw) {
+  const dotIdx = raw.indexOf(".");
+  if (dotIdx < 0) {
+    const n = BigInt(raw);
+    return makeRational(n, 1n);
+  }
+  const intPart = raw.slice(0, dotIdx) || "0";
+  const fracPart = raw.slice(dotIdx + 1);
+  if (fracPart.length > 60) return { overflow: true };
+  const scale = 10n ** BigInt(fracPart.length);
+  const n = BigInt(intPart + fracPart);
+  return makeRational(n, scale);
+}
+
+function powBigIntBounded(base, exp) {
+  let result = 1n;
+  let b = base;
+  let e = exp;
+  while (e > 0n) {
+    if ((e & 1n) === 1n) {
+      result *= b;
+      if (absBigInt(result) > MAX_BIGINT_ABS) return null;
+    }
+    e >>= 1n;
+    if (e > 0n) {
+      b *= b;
+      if (absBigInt(b) > MAX_BIGINT_ABS) return null;
+    }
+  }
+  return result;
+}
+
+/**
+ * Evaluates an AST as an exact BigInt rational when possible.
+ * Returns `{ n, d }`, `{ divZero: true }`, `{ overflow: true }`, or `null` (non-rational).
+ */
+function evalRational(node) {
+  switch (node.type) {
+    case "num":
+      return parseDecimalToRational(node.raw);
+    case "neg": {
+      const v = evalRational(node.arg);
+      if (!v || v.divZero || v.overflow) return v;
+      return { n: -v.n, d: v.d };
+    }
+    case "pct": {
+      const v = evalRational(node.arg);
+      if (!v || v.divZero || v.overflow) return v;
+      return makeRational(v.n, v.d * 100n);
+    }
+    case "bin": {
+      const l = evalRational(node.left);
+      const r = evalRational(node.right);
+      if (l?.divZero || r?.divZero) return { divZero: true };
+      if (l?.overflow || r?.overflow) return { overflow: true };
+      if (!l || !r) return null;
+      switch (node.op) {
+        case "+":
+          return makeRational(l.n * r.d + r.n * l.d, l.d * r.d);
+        case "-":
+          return makeRational(l.n * r.d - r.n * l.d, l.d * r.d);
+        case "*":
+          return makeRational(l.n * r.n, l.d * r.d);
+        case "/":
+          if (r.n === 0n) return { divZero: true };
+          return makeRational(l.n * r.d, l.d * r.n);
+        case "^": {
+          if (r.d !== 1n) return null; // fractional exponent -> numeric fallback
+          if (absBigInt(r.n) > MAX_RATIONAL_POW) return { overflow: true };
+          if (r.n === 0n) return { n: 1n, d: 1n };
+          let bn = l.n;
+          let bd = l.d;
+          let exp = r.n;
+          if (exp < 0n) {
+            if (bn === 0n) return { divZero: true };
+            [bn, bd] = [bd, bn];
+            exp = -exp;
+          }
+          const rn = powBigIntBounded(bn, exp);
+          const rd = powBigIntBounded(bd, exp);
+          if (rn === null || rd === null) return { overflow: true };
+          return makeRational(rn, rd);
+        }
+        default:
+          return null;
+      }
+    }
+    default:
+      return null;
+  }
+}
+
+// ── Floating-point AST Evaluator ────────────────────────────────────────────
+
+function evalFloat(node, env, flags) {
+  switch (node.type) {
+    case "num":
+      if (!Number.isFinite(node.value) && flags) flags.overflowed = true;
+      return node.value;
+    case "const":
+      return node.name === "pi" ? Math.PI : Math.E;
+    case "var":
+      return env[node.name];
+    case "neg":
+      return -evalFloat(node.arg, env, flags);
+    case "pct":
+      return evalFloat(node.arg, env, flags) / 100;
+    case "call": {
+      const a = evalFloat(node.arg, env, flags);
+      if (!Number.isFinite(a)) return Number.NaN;
+      switch (node.name) {
+        case "sin":
+          return Math.sin(a);
+        case "cos":
+          return Math.cos(a);
+        case "tan": {
+          const out = Math.tan(a);
+          if (!Number.isFinite(out) && flags) flags.overflowed = true;
+          return out;
+        }
+        case "asin":
+        case "arcsin":
+          if (a < -1 || a > 1) {
+            if (flags) flags.domainError = true;
+            return Number.NaN;
+          }
+          return Math.asin(a);
+        case "acos":
+        case "arccos":
+          if (a < -1 || a > 1) {
+            if (flags) flags.domainError = true;
+            return Number.NaN;
+          }
+          return Math.acos(a);
+        case "atan":
+        case "arctan":
+          return Math.atan(a);
+        case "exp": {
+          const out = Math.exp(a);
+          if (!Number.isFinite(out)) {
+            if (flags) flags.overflowed = true;
+          } else if (out === 0) {
+            if (flags) flags.underflowed = true;
+          }
+          return out;
+        }
+        case "ln":
+          if (a <= 0) {
+            if (flags) flags.domainError = true;
+            return Number.NaN;
+          }
+          return Math.log(a);
+        case "lg":
+        case "log10":
+          if (a <= 0) {
+            if (flags) flags.domainError = true;
+            return Number.NaN;
+          }
+          return Math.log10(a);
+        case "sqrt":
+          if (a < 0) {
+            if (flags) flags.domainError = true;
+            return Number.NaN;
+          }
+          return Math.sqrt(a);
+        case "abs":
+          return Math.abs(a);
+        default:
+          return Number.NaN;
+      }
+    }
+    case "bin": {
+      const l = evalFloat(node.left, env, flags);
+      const r = evalFloat(node.right, env, flags);
+      if (!Number.isFinite(l) || !Number.isFinite(r)) return Number.NaN;
+      switch (node.op) {
+        case "+": {
+          const out = l + r;
+          if (!Number.isFinite(out) && flags) flags.overflowed = true;
+          return out;
+        }
+        case "-": {
+          const out = l - r;
+          if (!Number.isFinite(out) && flags) flags.overflowed = true;
+          return out;
+        }
+        case "*": {
+          const out = l * r;
+          if (!Number.isFinite(out) && flags) flags.overflowed = true;
+          return out;
+        }
+        case "/": {
+          if (r === 0) {
+            if (flags) flags.domainError = true;
+            return Number.NaN;
+          }
+          const out = l / r;
+          if (!Number.isFinite(out) && flags) flags.overflowed = true;
+          return out;
+        }
+        case "^": {
+          if (l < 0 && !Number.isInteger(r)) {
+            if (flags) flags.domainError = true;
+            return Number.NaN;
+          }
+          if (l === 0 && r < 0) {
+            if (flags) flags.domainError = true;
+            return Number.NaN;
+          }
+          const out = Math.pow(l, r);
+          if (!Number.isFinite(out)) {
+            if (flags) flags.overflowed = true;
+          } else if (out === 0 && l !== 0) {
+            if (flags) flags.underflowed = true;
+          }
+          return out;
+        }
+        default:
+          return Number.NaN;
+      }
+    }
+    default:
+      return Number.NaN;
+  }
+}
+
+function buildSampleEnv(varList, sampleIndex) {
+  const env = Object.create(null);
+  for (let k = 0; k < varList.length; k++) {
+    const step = COPRIME_STEPS_15[k % COPRIME_STEPS_15.length];
+    const idx = (sampleIndex * step + k * 3) % SAMPLE_POINTS_15.length;
+    const scale = 1 - 0.04 * (k % 5);
+    env[varList[k]] = SAMPLE_POINTS_15[idx] * scale;
+  }
+  return env;
+}
+
+function parseMaybeEquation(raw) {
+  const norm = normalizeMathSource(raw);
+  if (!norm.ok) return norm;
+  const parts = norm.text.split("=");
+  if (parts.length > 2) return { ok: false, reason: "multiple_equals" };
+  if (parts.length === 2) {
+    const lhs = parseMathExpression(parts[0]);
+    if (!lhs.ok) return lhs;
+    const rhs = parseMathExpression(parts[1]);
+    if (!rhs.ok) return rhs;
+    const vars = new Set([...lhs.vars, ...rhs.vars]);
+    return { ok: true, isEquation: true, lhs: lhs.ast, rhs: rhs.ast, vars };
+  }
+  const expr = parseMathExpression(parts[0]);
+  if (!expr.ok) return expr;
+  return { ok: true, isEquation: false, ast: expr.ast, vars: expr.vars };
+}
+
+function compareEquations(expEq, actEq) {
+  const allVars = [...new Set([...expEq.vars, ...actEq.vars])].sort();
+  const diff1 = { type: "bin", op: "-", left: expEq.lhs, right: expEq.rhs };
+  const diff2 = { type: "bin", op: "-", left: actEq.lhs, right: actEq.rhs };
+
+  if (allVars.length === 0) {
+    const r1 = evalRational(diff1);
+    const r2 = evalRational(diff2);
+    if (r1?.divZero || r2?.divZero) {
+      return { ok: true, equivalent: null, reason: "division_by_zero" };
+    }
+    if (r1?.overflow || r2?.overflow) {
+      return { ok: true, equivalent: null, reason: "rational_overflow" };
+    }
+    if (r1 && r2) {
+      const id1 = r1.n === 0n;
+      const id2 = r2.n === 0n;
+      if (id1 && id2) return { ok: true, equivalent: true, reason: "equation_identity_equal" };
+      if (id1 !== id2) return { ok: true, equivalent: false, reason: "equation_not_equivalent" };
+      return { ok: true, equivalent: false, reason: "equation_false_constants" };
+    }
+    const flags1 = { overflowed: false, underflowed: false, domainError: false };
+    const flags2 = { overflowed: false, underflowed: false, domainError: false };
+    const v1 = evalFloat(diff1, Object.create(null), flags1);
+    const v2 = evalFloat(diff2, Object.create(null), flags2);
+    const ok1 = Number.isFinite(v1);
+    const ok2 = Number.isFinite(v2);
+    if (!ok1 || !ok2) {
+      if (ok1 !== ok2 && !flags1.overflowed && !flags2.overflowed) {
+        return { ok: true, equivalent: false, reason: "domain_mismatch" };
+      }
+      return { ok: true, equivalent: null, reason: "domain_undefined" };
+    }
+    if (flags1.overflowed || flags2.overflowed || flags1.underflowed || flags2.underflowed) {
+      return { ok: true, equivalent: null, reason: "numeric_overflow_or_underflow" };
+    }
+    const id1 = Math.abs(v1) <= 1e-9;
+    const id2 = Math.abs(v2) <= 1e-9;
+    if (id1 && id2) return { ok: true, equivalent: true, reason: "equation_identity_equal" };
+    if (id1 !== id2) return { ok: true, equivalent: false, reason: "equation_not_equivalent" };
+    return { ok: true, equivalent: false, reason: "equation_false_constants" };
+  }
+
+  let validCount = 0;
+  let zeroBothCount = 0;
+  let oneValidDomain = 0;
+  let oneValidOverflow = 0;
+  let anyOverflow = false;
+  let anyUnderflow = false;
+  let refRatio = null;
+  let f1Min = Infinity;
+  let f1Max = -Infinity;
+  let f2Min = Infinity;
+  let f2Max = -Infinity;
+  const zeroEps = 1e-9;
+
+  for (let i = 0; i < SAMPLE_POINTS_15.length; i++) {
+    const env = buildSampleEnv(allVars, i);
+    const flags1 = { overflowed: false, underflowed: false, domainError: false };
+    const flags2 = { overflowed: false, underflowed: false, domainError: false };
+    const f1 = evalFloat(diff1, env, flags1);
+    const f2 = evalFloat(diff2, env, flags2);
+    const ok1 = Number.isFinite(f1);
+    const ok2 = Number.isFinite(f2);
+    if (flags1.overflowed || flags2.overflowed) anyOverflow = true;
+    if (flags1.underflowed || flags2.underflowed) anyUnderflow = true;
+
+    if (!ok1 || !ok2) {
+      if (ok1 !== ok2) {
+        if (flags1.overflowed || flags2.overflowed) {
+          oneValidOverflow++;
+        } else {
+          oneValidDomain++;
+        }
+      }
+      continue;
+    }
+
+    validCount++;
+    if (f1 < f1Min) f1Min = f1;
+    if (f1 > f1Max) f1Max = f1;
+    if (f2 < f2Min) f2Min = f2;
+    if (f2 > f2Max) f2Max = f2;
+
+    const z1 = Math.abs(f1) <= zeroEps;
+    const z2 = Math.abs(f2) <= zeroEps;
+    if (z1 && z2) {
+      zeroBothCount++;
+      continue;
+    }
+    if (z1 !== z2) {
+      return { ok: true, equivalent: false, reason: "equation_not_equivalent" };
+    }
+    const ratio = f1 / f2;
+    if (!Number.isFinite(ratio) || ratio === 0) {
+      return { ok: true, equivalent: false, reason: "equation_not_equivalent" };
+    }
+    if (refRatio === null) {
+      refRatio = ratio;
+    } else {
+      const tol = 1e-7 * Math.max(Math.abs(refRatio), Math.abs(ratio));
+      if (Math.abs(ratio - refRatio) > tol) {
+        return { ok: true, equivalent: false, reason: "equation_not_equivalent" };
+      }
+    }
+  }
+
+  if (oneValidDomain > 0) {
+    return { ok: true, equivalent: false, reason: "domain_mismatch" };
+  }
+  if (validCount < 3) {
+    return { ok: true, equivalent: null, reason: "insufficient_valid_samples" };
+  }
+  if (zeroBothCount === validCount) {
+    if (anyOverflow || anyUnderflow) {
+      return { ok: true, equivalent: null, reason: "numeric_overflow_or_underflow" };
+    }
+    return { ok: true, equivalent: true, reason: "equation_identity_equal" };
+  }
+  if (oneValidOverflow > 0) {
+    return { ok: true, equivalent: null, reason: "numeric_overflow" };
+  }
+  if (validCount - zeroBothCount < 3) {
+    return { ok: true, equivalent: null, reason: "insufficient_valid_samples" };
+  }
+  const f1Const = Math.abs(f1Max - f1Min) <= 1e-9 * Math.max(1, Math.abs(f1Min), Math.abs(f1Max));
+  const f2Const = Math.abs(f2Max - f2Min) <= 1e-9 * Math.max(1, Math.abs(f2Min), Math.abs(f2Max));
+  if (f1Const && f2Const) {
+    return { ok: true, equivalent: false, reason: "equation_false_constants" };
+  }
+  return { ok: true, equivalent: true, reason: "equation_equivalent" };
+}
+
+/**
+ * Pure-JS, zero-dependency mathematical equivalence checker (no eval / Function).
+ * Supports exact BigInt rationals/fractions/percentages, floating-point constants,
+ * 15-point algebraic sampling for (+ - * / ^ sin cos tan asin acos atan exp ln sqrt pi e),
+ * and equation rearrangements (lhs = rhs).
+ */
+export function verifyMath(expectedRaw, actualRaw) {
+  const exp = parseMaybeEquation(expectedRaw);
+  if (!exp.ok) return { ok: true, equivalent: null, reason: `expected_${exp.reason}` };
+  const act = parseMaybeEquation(actualRaw);
+  if (!act.ok) return { ok: true, equivalent: null, reason: `actual_${act.reason}` };
+
+  if (exp.isEquation !== act.isEquation) {
+    return { ok: true, equivalent: false, reason: "equation_vs_expression" };
+  }
+  if (exp.isEquation) {
+    return compareEquations(exp, act);
+  }
+
+  const allVars = [...new Set([...exp.vars, ...act.vars])].sort();
+
+  // 1. Exact BigInt rational path when both expressions are pure constants.
+  if (allVars.length === 0) {
+    const r1 = evalRational(exp.ast);
+    const r2 = evalRational(act.ast);
+    if (r1?.divZero || r2?.divZero) {
+      return { ok: true, equivalent: null, reason: "division_by_zero" };
+    }
+    if (r1?.overflow || r2?.overflow) {
+      return { ok: true, equivalent: null, reason: "rational_overflow" };
+    }
+    if (r1 && r2) {
+      const equal = r1.n === r2.n && r1.d === r2.d;
+      return {
+        ok: true,
+        equivalent: equal,
+        reason: equal ? "exact_rational_equal" : "exact_rational_not_equal",
+      };
+    }
+    const flags1 = { overflowed: false, underflowed: false, domainError: false };
+    const flags2 = { overflowed: false, underflowed: false, domainError: false };
+    const v1 = evalFloat(exp.ast, Object.create(null), flags1);
+    const v2 = evalFloat(act.ast, Object.create(null), flags2);
+    const ok1 = Number.isFinite(v1);
+    const ok2 = Number.isFinite(v2);
+    if (!ok1 || !ok2) {
+      if (ok1 !== ok2 && !flags1.overflowed && !flags2.overflowed) {
+        return { ok: true, equivalent: false, reason: "domain_mismatch" };
+      }
+      return { ok: true, equivalent: null, reason: "domain_undefined" };
+    }
+    const tol = 1e-9 * Math.max(1, Math.abs(v1), Math.abs(v2));
+    const equal = Math.abs(v1 - v2) <= tol;
+    if (equal && (flags1.overflowed || flags2.overflowed || flags1.underflowed || flags2.underflowed)) {
+      return { ok: true, equivalent: null, reason: "numeric_overflow_or_underflow" };
+    }
+    return {
+      ok: true,
+      equivalent: equal,
+      reason: equal ? "numeric_equal" : "numeric_not_equal",
+    };
+  }
+
+  // 2. Algebraic 15-point sampling path.
+  let validCount = 0;
+  let zeroBothCount = 0;
+  let oneValidDomain = 0;
+  let oneValidOverflow = 0;
+  let anyOverflow = false;
+  let anyUnderflow = false;
+  const zeroEps = 1e-9;
+
+  for (let i = 0; i < SAMPLE_POINTS_15.length; i++) {
+    const env = buildSampleEnv(allVars, i);
+    const flags1 = { overflowed: false, underflowed: false, domainError: false };
+    const flags2 = { overflowed: false, underflowed: false, domainError: false };
+    const v1 = evalFloat(exp.ast, env, flags1);
+    const v2 = evalFloat(act.ast, env, flags2);
+    const ok1 = Number.isFinite(v1);
+    const ok2 = Number.isFinite(v2);
+    if (flags1.overflowed || flags2.overflowed) anyOverflow = true;
+    if (flags1.underflowed || flags2.underflowed) anyUnderflow = true;
+
+    if (!ok1 || !ok2) {
+      if (ok1 !== ok2) {
+        if (flags1.overflowed || flags2.overflowed) {
+          oneValidOverflow++;
+        } else {
+          oneValidDomain++;
+        }
+      }
+      continue;
+    }
+
+    validCount++;
+    if (Math.abs(v1) <= zeroEps && Math.abs(v2) <= zeroEps) {
+      zeroBothCount++;
+    }
+    const tol = 1e-7 * Math.max(1, Math.abs(v1), Math.abs(v2));
+    if (Math.abs(v1 - v2) > tol) {
+      return { ok: true, equivalent: false, reason: "algebraic_not_equal" };
+    }
+  }
+
+  if (oneValidDomain > 0) {
+    return { ok: true, equivalent: false, reason: "domain_mismatch" };
+  }
+  if (validCount < 3) {
+    return { ok: true, equivalent: null, reason: "insufficient_valid_samples" };
+  }
+  if (zeroBothCount === validCount && (anyOverflow || anyUnderflow)) {
+    return { ok: true, equivalent: null, reason: "numeric_overflow_or_underflow" };
+  }
+  if (oneValidOverflow > 0) {
+    return { ok: true, equivalent: null, reason: "numeric_overflow" };
+  }
+  return { ok: true, equivalent: true, reason: "algebraic_sampling_equal" };
+}
+
+// ── CLI / Command Dispatcher ────────────────────────────────────────────────
+
+export function runCommand(args, { filePath = resolveLedgerPath(), now = new Date().toISOString() } = {}) {
+  const [cmd, ...rest] = args;
+  const opts = parseArgs(rest);
+  const key = typeof opts.key === "string" ? opts.key.trim() : "";
+
+  let effectiveNow = normalizeIsoTimestamp(now) ?? now;
+  if (opts.now !== undefined) {
+    const normalized = typeof opts.now === "string" ? normalizeIsoTimestamp(opts.now) : null;
+    if (!normalized) {
+      return { ok: false, error: "invalid --now timestamp" };
+    }
+    effectiveNow = normalized;
+  }
+
+  switch (cmd) {
+    case "list": {
+      const ledger = loadLedger(filePath);
+      let items = ledger.items;
+      if (typeof opts.subject === "string" && opts.subject.trim()) {
+        const prefix = opts.subject.trim();
+        items = items.filter((x) => x.key === prefix || x.key.startsWith(`${prefix}/`));
+      }
+      if (opts.pending) {
+        items = items.filter((x) => x.status !== "independent_pass" && x.status !== "self_checked");
+      }
+      if (opts.due) {
+        const parsedNow = Date.parse(effectiveNow);
+        const nowMs = Number.isFinite(parsedNow) ? parsedNow : Date.now();
+        items = items.filter((x) => {
+          if (typeof x.nextReviewAt !== "string" || !x.nextReviewAt.trim()) return false;
+          const dueMs = Date.parse(x.nextReviewAt);
+          return Number.isFinite(dueMs) && dueMs <= nowMs;
+        });
+      }
+      const latest = [...ledger.items].sort((a, b) => compareTimestamps(b.updatedAt, a.updatedAt))[0] || null;
+      return { ok: true, count: items.length, latest, items };
+    }
+
+    case "view": {
+      if (!key) return { ok: false, error: "missing --key" };
+      return runMutating(filePath, (ledger) => {
+        const item = findOrCreate(ledger, key, opts, effectiveNow);
+        item.seenAnswer = true;
+        if (item.status === "unattempted") {
+          item.status = "viewed";
+        } else if (item.status === "assisted_or_gap" || item.status === "needs_review") {
+          item.assisted = true;
+        }
+        saveLedger(filePath, ledger);
+        return { ok: true, item };
+      });
+    }
+
+    case "assist": {
+      if (!key) return { ok: false, error: "missing --key" };
+      return runMutating(filePath, (ledger) => {
+        const item = findOrCreate(ledger, key, opts, effectiveNow);
+        item.assisted = true;
+        if (item.status !== "independent_pass") {
+          item.status = "assisted_or_gap";
+        }
+        saveLedger(filePath, ledger);
+        return { ok: true, item };
+      });
+    }
+
+    case "pass":
+    case "check": {
+      if (!key) return { ok: false, error: "missing --key" };
+      const result = cmd === "pass" ? "independent_pass" : opts.result;
+      if (!["independent_pass", "self_checked", "needs_review"].includes(result)) {
+        return { ok: false, error: "invalid --result (expected independent_pass|self_checked|needs_review)" };
+      }
+      const variantOf = typeof opts["variant-of"] === "string" ? opts["variant-of"].trim() : "";
+      const structure = typeof opts.structure === "string" ? opts.structure.trim() : "";
+
+      return runMutating(filePath, (ledger) => {
+        const existing = ledger.items.find((x) => x.key === key);
+
+        if (result === "independent_pass") {
+          // Reject without mutating or persisting when this item already viewed answer/source or received hints.
+          if (existing && hasViewedOrAssisted(existing)) {
+            return {
+              ok: false,
+              blocked: "assisted_attempt",
+              item: existing,
+              message: "本轮已查看提示、原页或答案，不能在原题直接记为独立过；请出换结构新题（新 --key 并传 --variant-of）零求助通过后再记独立过。",
+            };
+          }
+          if (variantOf && variantOf === key) {
+            return {
+              ok: false,
+              blocked: "same_key_variant",
+              item: existing ?? null,
+              message: "换新题复测的 --variant-of 不能与当前 --key 相同，请使用新的变式题号。",
+            };
+          }
+          const wasIndependentPass = existing?.status === "independent_pass";
+          const item = findOrCreate(ledger, key, opts, effectiveNow);
+          item.status = "independent_pass";
+          item.assisted = false;
+          delete item.seenAnswer;
+          if (!wasIndependentPass || typeof item.nextReviewAt !== "string") {
+            item.reviewStage = 0;
+            item.nextReviewAt = addDaysIso(effectiveNow, RETEST_INTERVAL_DAYS[0]);
+          }
+          if (variantOf) item.variantOf = variantOf;
+          if (structure) item.structure = structure;
+          // If this unseen variant passed unassisted, cleanly clear the original pending or tainted item.
+          if (variantOf) {
+            const orig = ledger.items.find((x) => x.key === variantOf);
+            if (orig && (orig.status !== "independent_pass" || hasViewedOrAssisted(orig))) {
+              orig.status = "independent_pass";
+              orig.assisted = false;
+              delete orig.seenAnswer;
+              orig.clearedBy = key;
+              orig.reviewStage = 0;
+              orig.nextReviewAt = addDaysIso(effectiveNow, RETEST_INTERVAL_DAYS[0]);
+              orig.updatedAt = effectiveNow;
+            }
+          }
+          saveLedger(filePath, ledger);
+          return { ok: true, item };
+        }
+
+        const item = findOrCreate(ledger, key, opts, effectiveNow);
+        if (result === "self_checked") {
+          // Essay self-check: if assisted or viewed before answering, keep assisted_or_gap; never promote to independent_pass.
+          item.status = hasViewedOrAssisted(item) ? "assisted_or_gap" : "self_checked";
+        } else {
+          item.status = "needs_review";
+          item.reviewStage = 0;
+          delete item.nextReviewAt;
+        }
+
+        saveLedger(filePath, ledger);
+        return { ok: true, item };
+      });
+    }
+
+    case "self-check": {
+      if (!key) return { ok: false, error: "missing --key" };
+      const mapped = opts.result === "ok" ? "self_checked" : opts.result === "gap" ? "needs_review" : "";
+      if (!mapped) return { ok: false, error: "invalid --result (expected ok|gap)" };
+      const forwarded = ["check", "--key", key, "--result", mapped];
+      for (const flag of ["session", "source", "source-ref", "board-id", "mistake", "note", "now"]) {
+        if (typeof opts[flag] === "string" && opts[flag].trim()) {
+          forwarded.push(`--${flag}`, opts[flag].trim());
+        }
+      }
+      return runCommand(forwarded, { filePath, now: effectiveNow });
+    }
+
+    case "retest": {
+      if (!key) return { ok: false, error: "missing --key" };
+      if (opts.result !== "pass" && opts.result !== "fail") {
+        return { ok: false, error: "invalid --result (expected pass|fail)" };
+      }
+      return runMutating(filePath, (ledger) => {
+        const existing = ledger.items.find((x) => x.key === key);
+
+        if (opts.result === "pass") {
+          if (!existing) {
+            return {
+              ok: false,
+              blocked: "not_independent_pass",
+              item: null,
+              message: "题目尚未记录独立过，不能用 retest --result pass 直接推进间隔复测。",
+            };
+          }
+          if (hasViewedOrAssisted(existing)) {
+            return {
+              ok: false,
+              blocked: "assisted_attempt",
+              item: existing,
+              message: "本轮已查看提示、原页或答案，不能通过 retest 直接记为独立过；请出换结构新题（新 --key 并传 --variant-of）零求助通过后再记独立过。",
+            };
+          }
+          if (existing.status !== "independent_pass") {
+            return {
+              ok: false,
+              blocked: "not_independent_pass",
+              item: existing,
+              message: "只有已达到 independent_pass 的题目才能用 retest --result pass 推进间隔复测；请先独立完成或通过换结构新题复测。",
+            };
+          }
+          const currentStage =
+            typeof existing.reviewStage === "number" && Number.isFinite(existing.reviewStage)
+              ? Math.max(0, Math.min(RETEST_INTERVAL_DAYS.length - 1, Math.floor(existing.reviewStage)))
+              : 0;
+          const nextStage = Math.min(RETEST_INTERVAL_DAYS.length - 1, currentStage + 1);
+          const intervalDays = RETEST_INTERVAL_DAYS[nextStage];
+          existing.updatedAt = effectiveNow;
+          applyOptionalMetadata(existing, opts);
+          existing.reviewStage = nextStage;
+          existing.nextReviewAt = addDaysIso(effectiveNow, intervalDays);
+          saveLedger(filePath, ledger);
+          return { ok: true, item: existing };
+        }
+
+        // retest --result fail -> reset to needs_review + stage 0
+        const item = findOrCreate(ledger, key, opts, effectiveNow);
+        item.status = "needs_review";
+        item.reviewStage = 0;
+        delete item.nextReviewAt;
+        saveLedger(filePath, ledger);
+        return { ok: true, item };
+      });
+    }
+
+    case "verify-math": {
+      if (typeof opts.expected !== "string" || typeof opts.actual !== "string") {
+        return { ok: false, error: "missing --expected or --actual" };
+      }
+      return verifyMath(opts.expected, opts.actual);
+    }
+
+    case "missing": {
+      if (!key) return { ok: false, error: "missing --key" };
+      return runMutating(filePath, (ledger) => {
+        const item = findOrCreate(ledger, key, opts, effectiveNow);
+        item.status = "missing_source";
+        saveLedger(filePath, ledger);
+        return { ok: true, item };
+      });
+    }
+
+    case "reset": {
+      return runMutating(filePath, (ledger) => {
+        if (opts.all) {
+          ledger.items = [];
+        } else if (key) {
+          ledger.items = ledger.items.filter((x) => x.key !== key);
+        } else {
+          return { ok: false, error: "specify --key or --all" };
+        }
+        saveLedger(filePath, ledger);
+        return { ok: true, count: ledger.items.length };
+      });
+    }
+
+    default:
+      return {
+        ok: false,
+        error: "unknown command (use: list | view | assist | check | pass | self-check | retest | missing | verify-math | reset)",
+      };
+  }
+}
+
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  const selfPath = fileURLToPath(import.meta.url);
+  const argPath = resolve(process.argv[1]);
+  try {
+    return realpathSync(argPath) === realpathSync(selfPath);
+  } catch {
+    return argPath === selfPath;
+  }
+}
+
+if (isMainModule()) {
+  try {
+    const out = runCommand(process.argv.slice(2));
+    process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+    process.exit(out.ok ? 0 : 1);
+  } catch (err) {
+    process.stdout.write(JSON.stringify({ ok: false, error: String(err?.message || err) }) + "\n");
+    process.exit(1);
+  }
+}

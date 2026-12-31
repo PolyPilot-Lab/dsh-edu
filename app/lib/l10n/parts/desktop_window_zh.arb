@@ -1,0 +1,16 @@
+{
+  "desktopWindowTrayOpen": "打开",
+  "desktopWindowTrayPair": "配对手机",
+  "desktopWindowTrayQuit": "退出",
+  "desktopWindowTrayTip": "DSH Go",
+  "desktopQuitAgentsTitle": "还有 Agent 在运行",
+  "desktopQuitAgentsBody": "{count, plural, other{{count} 个 Agent 还没跑完}}，退出会停下它们。对话记录会保留，之后发消息会接着进行。",
+  "@desktopQuitAgentsBody": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "desktopQuitAgentsKeepMac": "想让它们继续，只关闭窗口即可，DSH Go 会留在菜单栏。",
+  "desktopQuitAgentsKeepTray": "想让它们继续，只关闭窗口即可，DSH Go 会留在系统托盘。",
+  "desktopQuitAgentsStop": "停止并退出"
+}

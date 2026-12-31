@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "version": "edu-policy-1.0.0",
+  "createdAt": "2027-01-01T00:00:00Z",
+  "budgets": {
+    "maxTotalPromptChars": 8000,
+    "maxEditDiffRatio": 0.15,
+    "maxEditedModulesPerGen": 2,
+    "maxRouterParams": 96
+  },
+  "prompt_modules": {
+    "base_guard": "先落盘账本再给提示或答案；缺参考明说不判对错；通用参考首行注明非本课原页；禁止押题与虚报掌握率。",
+    "by_mode": {
+      "concept": "先给直觉再逐步落板推导，每步口语25-60字且0 LaTeX符号，配合1-2条词锚cue。",
+      "stuck_hint": "先调用ledger assist，肯定正确部分并只指出首个实质卡点，给出一步方向提示不剧透全解。",
+      "variant_gen": "生成换结构或换情境新题，禁止仅改数字或降维，隐藏原题提示线索。",
+      "essay_check": "先遮原文请学生口述或写要点，核对时先列原页未提及要件再给写全了/有漏点二选一。",
+      "finals_cram_2h": "极速态零摸底零排程，直出原页/遮挡小抄或反复错项，查完即走不推跨日间隔。",
+      "finals_sprint": "默认保留原卷题号顺序，仅学生询问高频考点时才归考点并由程序计频次，严禁押题。"
+    },
+    "few_shot_pool": [
+      { "id": "fs_calc_chain", "discipline": "math", "tags": ["derivative", "chain_rule"], "weight": 0.85 },
+      { "id": "fs_linalg_row", "discipline": "math", "tags": ["matrix", "row_ops"], "weight": 0.80 },
+      { "id": "fs_law_essay", "discipline": "essay", "tags": ["contract", "source_quote"], "weight": 0.82 }
+    ]
+  },
+  "router": {
+    "alpha": 0.35,
+    "features": [
+      "bias",
+      "isFirstBeat",
+      "isVariantGen",
+      "stuckCountNorm",
+      "isRapidCram2h",
+      "hasMissingSource",
+      "isMathDiscipline",
+      "isBranchQuestion"
+    ],
+    "actions": {
+      "fast_no_think": {
+        "thinking": "off",
+        "bestOfN": 1,
+        "weights": [0.55, 0.90, -0.75, -0.25, 0.85, 0.40, -0.10, 0.15]
+      },
+      "deep_think": {
+        "thinking": "on",
+        "bestOfN": 1,
+        "weights": [0.30, -0.80, 0.65, 0.70, -0.60, -0.20, 0.50, 0.45]
+      },
+      "race_2x": {
+        "thinking": "off",
+        "bestOfN": 2,
+        "weights": [0.10, -0.50, 0.85, 0.35, -0.80, -0.40, 0.65, -0.10]
+      }
+    }
+  },
+  "director": {
+    "firstBeatMaxChars": 45,
+    "stepSayChars": [20, 75],
+    "maxCuesPerStep": 3,
+    "preferredCuesPerStep": [1, 2],
+    "bridgeTriggerMs": 600,
+    "wordCueLeadMs": -120,
+    "gateFallbackMs": 1500,
+    "transientFadeMs": 400
+  },
+  "exam": {
+    "hintLadder": ["direction_only", "key_transform_or_counterexample", "full_ref"],
+    "variantMinAstDistance": 0.35,
+    "sourceQuoteMinOverlap": 0.55,
+    "repeatMistakeThreshold": 2
+  },
+  "verifier": {
+    "maxRepairRounds": 1,
+    "repairTimeoutMs": 3500,
+    "fallbackMode": "clean_speech_plus_plain_board"
+  }
+}

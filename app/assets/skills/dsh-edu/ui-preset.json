@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "composer": {
+    "quickActions": [
+      {
+        "label": "看一步提示",
+        "action": {
+          "type": "send",
+          "text": "请先记录本次受助，再只给我当前卡住这一步的一句提示，不要直接给完整答案。"
+        }
+      },
+      {
+        "label": "对照原页",
+        "action": {
+          "type": "send",
+          "text": "帮我对照这道题的讲义或原页要点。"
+        }
+      },
+      {
+        "label": "待解决清单",
+        "action": {
+          "type": "send",
+          "text": "按原卷顺序列出我当前待解决的题目。"
+        }
+      },
+      {
+        "label": "换题重测",
+        "action": {
+          "type": "send",
+          "text": "给我出一道换结构或换案例的无提示新题重测，不带旧提示。"
+        }
+      }
+    ]
+  },
+  "hide": ["pluginCapsule"]
+}

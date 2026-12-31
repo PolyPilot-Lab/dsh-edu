@@ -1,0 +1,2124 @@
+// SPDX-FileCopyrightText: 2026 CikeSeven
+// SPDX-License-Identifier: MIT
+// See THIRD_PARTY_NOTICES.md.
+
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:dsh_client/dsh_client.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../remote/agent_engine_bar.dart';
+import '../../board/edu_board_archive.dart';
+import '../../board/edu_board_model.dart';
+import '../../desktop/platform.dart';
+import '../../edu/edu_bookshelf_model.dart';
+import '../../edu/edu_bookshelf_store.dart';
+import '../../edu/edu_exam_splitter.dart';
+import '../../edu/edu_material_parser.dart';
+import '../../edu/edu_workspace_bridge.dart';
+import '../../feel/feel.dart';
+import '../../l10n/l10n.dart';
+import '../../runtime/runtime_bridge.dart';
+import '../../runtime/runtime_state.dart';
+import '../../runtime/local_footprint.dart';
+import '../../speech/call/chat_call.dart';
+import '../../speech/call/voice_call.dart' show CallConversation;
+import '../../state/agent_backend_state.dart';
+import '../../state/attachments.dart' show DraftAttachment, attachmentPickerProvider, inlineImageType;
+import '../../state/bots_state.dart';
+import '../../state/compose_inbox.dart';
+import '../../state/composer_insert.dart';
+import '../../state/connection_state.dart';
+import '../../state/edu_board_split_state.dart';
+import '../../state/edu_edition.dart';
+import '../../state/engine_control.dart';
+import '../../state/hosts_state.dart';
+import '../../state/drawer_view_state.dart';
+import '../../state/session_attention_state.dart';
+import '../../state/session_deletion_state.dart';
+import '../../state/session_list_refresh.dart';
+import '../../state/sessions_state.dart';
+import '../../state/slim_mode_state.dart';
+import '../../state/study_ledger_state.dart';
+import '../../state/read_list_cache.dart';
+import '../../state/read_list_identity.dart';
+import '../../state/workspaces_state.dart';
+import '../board/edu_board_page.dart';
+import '../board/edu_closed_book_gate.dart' show EduClosedBookResult, EduGateOutcome;
+import '../bots/bots_page.dart' show BotsPage, UnreadBadge;
+import '../chat/media/media_format.dart' show chatTitleShown;
+import '../companion/companion_drawer_row.dart';
+import '../companion/companion_page.dart';
+import '../common/app_sheet.dart';
+import '../common/empty_view.dart';
+import '../common/pressable.dart';
+import '../common/scroll_edge_fade.dart';
+import '../common/smooth_size.dart';
+import '../common/read_list_status.dart';
+import '../common/status_dot.dart';
+import '../edu/edu_bookshelf_drawer.dart';
+import '../edu/edu_material_intake_sheet.dart';
+import '../edu/edu_source_viewer_sheet.dart';
+import '../engine/file_sharing_actions.dart';
+import '../engine/root_maintenance_banner.dart';
+import '../onboarding/local_install.dart';
+import '../modes/mode_switch.dart';
+import '../remote/host_status.dart';
+import '../remote/host_switcher.dart' show showHostSheet;
+import '../remote/network_details_sheet.dart' show showRemoteNetworkDetails;
+import '../safe_mode/engine_failure_card.dart';
+import '../safe_mode/safe_mode_banner.dart';
+import '../share/share_entry.dart';
+import '../theme/app_icons.dart';
+import '../theme/theme.dart';
+import '../workspace/text_prompt.dart';
+import '../workspace/workspace_switcher.dart';
+import '../workspace/workspaces_page.dart';
+import 'adaptive/adaptive_layout.dart' show WindowClass;
+import 'adaptive/adaptive_scaffold.dart' show AdaptiveChrome;
+import 'account_notice_card.dart';
+import 'auto_resume_banner.dart';
+import 'drawer_top_line.dart';
+import 'drawer/agent_session_list.dart';
+import 'drawer/drawer_actions.dart';
+import 'drawer/drawer_destination.dart';
+import 'drawer/archive_notice.dart';
+import 'drawer/drawer_filter_bar.dart';
+import 'drawer/drawer_list.dart';
+import 'drawer/selection_bars.dart';
+import 'drawer/session_deletion.dart';
+import 'drawer/study_ledger_list.dart';
+import 'session_search_page.dart';
+
+export '../../state/drawer_view_state.dart' show SessionDay, sessionDayOf;
+export 'drawer/drawer_destination.dart';
+export 'drawer/session_tile.dart' show SessionTile;
+
+/// Display title for a session: DSH's generated title (a generation
+/// request's header left out), else a neutral fallback.
+String sessionTitle(SessionSummary s) {
+  final t = s.title?.trim();
+  return t == null || t.isEmpty ? appL10n.commonUntitledChat : chatTitleShown(t);
+}
+
+/// The soft fill behind the current conversation (drawer and search).
+Color sessionSelectionColor(BuildContext context) {
+  final scheme = Theme.of(context).colorScheme;
+  return scheme.primary.withValues(alpha: scheme.brightness == Brightness.dark ? 0.18 : 0.09);
+}
+
+/// The sessions drawer: brand and "新对话" on top, search, the workspace
+/// switcher with the list's options, the status filters, the active host's
+/// conversations (pinned, folders, then by day), and an identity bar at the
+/// bottom (the host, 网页版, 设置). In multi-select the brand row and the
+/// identity bar give way to the selection header and its action bar.
+class SessionsDrawer extends ConsumerWidget {
+  const SessionsDrawer({
+    super.key,
+    required this.onClose,
+    required this.onOpen,
+    this.now,
+    this.identityBarHeight,
+    this.drawerMotion,
+  });
+
+  final VoidCallback onClose;
+  final ValueChanged<DrawerDestination> onOpen;
+
+  /// Clock override for grouping (tests).
+  final DateTime? now;
+
+  /// Told the height of the identity bar (and of the action bar over it in
+  /// multi-select) once it is laid out: the pulled-over drawer's notices
+  /// stand above it.
+  final ValueNotifier<double>? identityBarHeight;
+
+  /// The pulled-over drawer's 0 → 1 animation (null for the persistent
+  /// sidebar). While it moves, the panel drops its backdrop blur: a moving
+  /// glass surface re-samples the whole chat behind it every frame, which is
+  /// the expensive part on mid-range GPUs.
+  final Animation<double>? drawerMotion;
+
+  /// Where the content sits in from either edge: the search bar, the rows'
+  /// highlights and the identity bar's keys.
+  static const contentEdge = 10.0;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    void newChat() {
+      if (ref.read(activeAgentBackendProvider) != null) {
+        unawaited(ref.read(agentChatProvider.notifier).newChat());
+      } else {
+        ref.read(currentSessionProvider.notifier).select(null);
+      }
+      onClose();
+    }
+
+    void manageWorkspaces() {
+      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const WorkspacesPage()));
+      // Close once the page covers us, so "back" lands on the chat.
+      Future<void>.delayed(AppMotion.slow, onClose);
+    }
+
+    final selecting =
+        ref.watch(drawerSelectionProvider.select((s) => s != null)) && ref.watch(drawerScopeProvider)?.readOnly != true;
+    // The drawer stays mounted with the shell: it keeps the unread record
+    // following what the person opens and leaves.
+    ref.listen(drawerSeenProvider, (_, _) {});
+    // Folders forget conversations the host no longer has.
+    ref.listen(sessionsProvider, (_, next) {
+      if (!next.hasValue || next.isLoading) return;
+      final known = {for (final s in ref.read(sessionsProvider.notifier).allSessions) s.sessionId};
+      if (known.isNotEmpty) unawaited(ref.read(drawerViewProvider.notifier).forgetMissing(known));
+    });
+    // Hidden (closed by a tap, a swipe or back): multi-select ends with it.
+    if (selecting && !TickerMode.valuesOf(context).enabled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted) ref.read(drawerSelectionProvider.notifier).end();
+      });
+    }
+    final quick = AppMotion.of(context, AppMotion.quick);
+    // A phone on its side: the top of the drawer (brand, search, filters)
+    // would leave room for two conversations, so it scrolls away with them.
+    final short = MediaQuery.sizeOf(context).height < WindowClass.compactHeight;
+    final edu = ref.watch(eduEditionProvider);
+    // What WorkspaceSwitcher shows anything for: the host's workspaces, or a
+    // read-only list it is keeping on screen meanwhile.
+    final switcher =
+        !edu && (ref.watch(workspacesProvider.select((s) => s.ready)) || ref.watch(drawerScopeProvider)?.readOnly == true);
+    // 精简模式: her row goes with her room, and 模式 with the last mode besides 工作
+    // (网页界面 is still in 设置 › 界面).
+    final companion = ref.watch(slimModeProvider.select((s) => s.shows(SlimFeature.companion)));
+    final modes = ref.watch(slimModeProvider.select((s) => s.modes.length > 1));
+    final top = <Widget>[
+      AnimatedSwitcher(
+        duration: quick,
+        child: selecting
+            ? DrawerSelectionHeader(key: const ValueKey('selecting'), now: now)
+            : Padding(
+                key: const ValueKey('brand'),
+                // The lockup lines up with the rows' text (20); the
+                // button's edge with the search bar's and the rows'
+                // edges (10).
+                padding: const EdgeInsets.fromLTRB(20, 14, 10, 10),
+                child: LayoutBuilder(
+                  builder: (context, box) => Row(
+                    children: [
+                      // On a narrow drawer with large text the lockup gives
+                      // way a little rather than the keys.
+                      const Expanded(
+                        child: Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: FittedBox(fit: BoxFit.scaleDown, child: DrawerTopLine()),
+                        ),
+                      ),
+                      // 模式 (网页界面 is in it), quietly: the one solid element stays 新对话.
+                      if (modes) ...[const ModeKey(), const SizedBox(width: 8)],
+                      // When even the lockup's room is not enough, 新对话
+                      // keeps its glyph and lets its words go.
+                      NewChatButton(
+                        onTap: newChat,
+                        compact: NewChatButton.widthOf(context) > box.maxWidth - (modes ? 36 + 8 : 0),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+      ),
+      SafeModeBanner(
+        padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+        onDetails: () => onOpen(DrawerDestination.engine),
+      ),
+      RootMaintenanceBanner(
+        padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+        onDetails: () => onOpen(DrawerDestination.engine),
+      ),
+      if (!edu)
+        AutoResumeBanner(
+          padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+          onOpen: (id) {
+            ref.read(currentSessionProvider.notifier).select(id);
+            onClose();
+          },
+        ),
+      AccountNoticeCard(padding: const EdgeInsets.fromLTRB(10, 0, 10, 8), onLeave: onClose),
+      SessionSearchBar(
+        onClose: onClose,
+        trailing: switcher ? null : _ViewOptionsKey(onClose: onClose, besideSearch: true),
+      ),
+      // Whose conversations the list below is.
+      if (!edu) AgentEngineBar(onLeave: onClose),
+      // 伙伴小屋 has a fixed place here, whatever list or host is showing.
+      if (companion)
+        CompanionDrawerRow(
+          onTap: () {
+            Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const CompanionPage(sections: true)));
+            // Close once the page covers us, so "back" lands on the chat.
+            Future<void>.delayed(AppMotion.slow, onClose);
+          },
+        ),
+      // The workspace switcher (once the host's workspace list has
+      // arrived) and the list's options, then the status filters. With no
+      // switcher the options sit beside the search bar instead of alone on an
+      // empty row.
+      if (switcher)
+        SmoothSize(
+          duration: AppMotion.of(context, AppMotion.standard),
+          curve: AppMotion.std,
+          alignment: Alignment.topCenter,
+          child: Row(
+            children: [
+              Expanded(child: WorkspaceSwitcher(onManage: manageWorkspaces)),
+              _ViewOptionsKey(onClose: onClose),
+            ],
+          ),
+        ),
+      if (ref.watch(activeAgentBackendProvider) == null)
+        SmoothSize(
+          duration: AppMotion.of(context, AppMotion.standard),
+          curve: AppMotion.std,
+          alignment: Alignment.topCenter,
+          child: const DrawerFilterBar(),
+        ),
+    ];
+    final list = ScrollEdgeFade(
+      child: DrawerSessionList(onClose: onClose, now: now),
+    );
+
+    const radius = BorderRadius.only(topRight: Radius.circular(AppShape.xl), bottomRight: Radius.circular(AppShape.xl));
+    final content = Material(
+      type: MaterialType.transparency,
+      child: SafeArea(
+        right: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (edu && !selecting) ...[
+              SafeModeBanner(
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+                onDetails: () => onOpen(DrawerDestination.engine),
+              ),
+              RootMaintenanceBanner(
+                padding: const EdgeInsets.fromLTRB(10, 0, 10, 4),
+                onDetails: () => onOpen(DrawerDestination.engine),
+              ),
+              AccountNoticeCard(padding: const EdgeInsets.fromLTRB(10, 0, 10, 4), onLeave: onClose),
+              Expanded(
+                child: EduBookshelfDrawerHost(
+                  onClose: onClose,
+                  now: now,
+                  onGoDesk: () {
+                    ref.read(currentSessionProvider.notifier).select(null);
+                    onClose();
+                  },
+                ),
+              ),
+            ] else if (short)
+              Expanded(
+                child: NestedScrollView(
+                  headerSliverBuilder: (context, _) => [
+                    SliverToBoxAdapter(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: top),
+                    ),
+                  ],
+                  body: list,
+                ),
+              )
+            else ...[
+              ...top,
+              Expanded(child: list),
+            ],
+            // The action bar lies exactly over the identity bar, which
+            // keeps its size while hidden: same height at any text size.
+            _ReportHeight(
+              height: identityBarHeight,
+              child: Stack(
+                children: [
+                  AnimatedOpacity(
+                    opacity: selecting ? 0 : 1,
+                    duration: quick,
+                    child: IgnorePointer(
+                      ignoring: selecting,
+                      child: ExcludeSemantics(
+                        excluding: selecting,
+                        child: IdentityBar(
+                          onHost: () => showHostSheet(context, onManage: () => onOpen(DrawerDestination.remote)),
+                          onLocalDetails: () => onOpen(DrawerDestination.engine),
+                          onFeatures: () => onOpen(DrawerDestination.features),
+                          onSettings: () => onOpen(DrawerDestination.settings),
+                          onSettingsHold: () => onOpen(DrawerDestination.settingsSearch),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: AnimatedSwitcher(
+                      duration: quick,
+                      child: selecting
+                          ? SelectionActionBar(
+                              key: const ValueKey('selecting'),
+                              onMove: () {
+                                if (ref.read(drawerScopeProvider)?.readOnly == false) {
+                                  moveToFolderFlow(
+                                    context,
+                                    ref,
+                                    ref.read(drawerSelectionProvider)?.toList() ?? const [],
+                                  );
+                                }
+                              },
+                              onPin: () {
+                                if (ref.read(drawerScopeProvider)?.readOnly == false) pinSelectionFlow(context, ref);
+                              },
+                              onArchive: () {
+                                if (ref.read(drawerScopeProvider)?.readOnly == false) {
+                                  archiveSelectionFlow(context, ref);
+                                }
+                              },
+                              onDelete: () {
+                                if (ref.read(drawerScopeProvider)?.readOnly == false) {
+                                  unawaited(deleteSelectionFlow(context, ref));
+                                }
+                              },
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final motion = drawerMotion;
+    if (motion == null) {
+      return GlassSurface(tier: GlassTier.sheet, borderRadius: radius, child: content);
+    }
+    return SlidingGlass(motion: motion, tier: GlassTier.sheet, borderRadius: radius, child: content);
+  }
+}
+
+/// Tells [height] the child's height after each layout that changes it (on
+/// the next frame: nothing above is rebuilt while laying out).
+class _ReportHeight extends SingleChildRenderObjectWidget {
+  const _ReportHeight({required this.height, required super.child});
+
+  final ValueNotifier<double>? height;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderReportHeight(height);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderReportHeight renderObject) => renderObject.height = height;
+}
+
+class _RenderReportHeight extends RenderProxyBox {
+  _RenderReportHeight(this.height);
+
+  ValueNotifier<double>? height;
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    final target = height;
+    final value = size.height;
+    if (target == null || target.value == value) return;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (attached && identical(height, target)) target.value = value;
+    });
+  }
+}
+
+/// "新对话": the drawer's one solid primary element, a 36dp pill.
+class NewChatButton extends StatelessWidget {
+  const NewChatButton({super.key, required this.onTap, this.compact = false});
+
+  final VoidCallback onTap;
+
+  /// Only the glyph, in a 36dp circle: for a row too narrow for the words.
+  final bool compact;
+
+  /// How wide the pill with its words is, in [context]'s text size.
+  static double widthOf(BuildContext context) {
+    final label = TextPainter(
+      text: TextSpan(text: context.l10n.commonNewChat, style: Theme.of(context).textTheme.labelLarge),
+      textScaler: MediaQuery.textScalerOf(context),
+      textDirection: Directionality.of(context),
+      maxLines: 1,
+    )..layout();
+    final width = 12 + 20 + 4 + label.width + 15;
+    label.dispose();
+    return width;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Semantics(
+      button: true,
+      label: l10n.commonNewChat,
+      onTap: onTap,
+      excludeSemantics: true,
+      child: Pressable(
+        child: Material(
+          color: scheme.primary,
+          shape: const StadiumBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 36, minWidth: 36),
+              child: compact
+                  ? Center(
+                      widthFactor: 1,
+                      heightFactor: 1,
+                      child: Icon(AppIcons.newChat, size: 20, color: scheme.onPrimary),
+                    )
+                  : Padding(
+                      // The glyph carries ~3dp of its own air on the left: 12 + 3
+                      // reads as the 15 on the right.
+                      padding: const EdgeInsets.fromLTRB(12, 0, 15, 0),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(AppIcons.newChat, size: 20, color: scheme.onPrimary),
+                          const SizedBox(width: 4),
+                          Text(
+                            l10n.commonNewChat,
+                            style: theme.textTheme.labelLarge?.copyWith(color: scheme.onPrimary),
+                          ),
+                        ],
+                      ),
+                    ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 「对话列表」 options at the end of the workspace row, its circle on the 10
+/// line; only while there are conversations to organise.
+class _ViewOptionsKey extends ConsumerWidget {
+  const _ViewOptionsKey({required this.onClose, this.besideSearch = false});
+
+  final VoidCallback onClose;
+
+  /// Inside the search bar's row, whose padding already ends on the 10 line.
+  final bool besideSearch;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (ref.watch(activeAgentBackendProvider) != null) return const SizedBox.shrink();
+    final scope = ref.watch(drawerScopeProvider);
+    final filtered = ref.watch(drawerFilterProvider) != DrawerFilter.all;
+    ref.watch(sessionsProvider);
+    late final hasArchived = ref.read(sessionsProvider.notifier).archivedSessions.isNotEmpty;
+    if (scope == null || (scope.sessions.isEmpty && !filtered && !hasArchived)) return const SizedBox.shrink();
+    return Padding(
+      padding: besideSearch ? const EdgeInsets.only(left: 6) : const EdgeInsets.only(right: 10),
+      child: DrawerViewButton(onTap: () => openDrawerViewOptions(context, ref, onClose: onClose)),
+    );
+  }
+}
+
+/// The active host's conversations as the drawer lists them (also the desktop sidebar's).
+class DrawerSessionList extends ConsumerWidget {
+  const DrawerSessionList({
+    super.key,
+    required this.onClose,
+    this.now,
+    this.showStudyLedger = true,
+  });
+
+  final VoidCallback onClose;
+  final DateTime? now;
+
+  /// When false, renders the real past conversation list even in EDU edition
+  /// when the study ledger is non-empty (used by the 「对话」 tab in the bookshelf drawer).
+  final bool showStudyLedger;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
+    if (ref.watch(activeAgentBackendProvider) != null) return AgentSessionDrawerList(onClose: onClose);
+    final sessions = ref.watch(sessionsProvider);
+    if (TickerMode.valuesOf(context).enabled && ModalRoute.isCurrentOf(context) != false) {
+      ref.watch(sessionListRefreshProvider(SessionArchiveFilter.active));
+    }
+    final identity = ref.watch(readListIdentityProvider);
+    final workspace = ref.watch(selectedWorkspaceProvider);
+    // DSH-EDU: with local study records the drawer is the question list;
+    // without any record the ordinary conversation list below takes over, but
+    // not under 待独立过: there it would list chats awaiting approval.
+    final edu = ref.watch(eduEditionProvider);
+    if (showStudyLedger) {
+      final ledger = edu ? ref.watch(studyLedgerProvider).value ?? StudyLedger.empty : StudyLedger.empty;
+      if (ledger.isNotEmpty || (edu && ref.watch(drawerFilterProvider) == DrawerFilter.pending)) {
+        void openItem(StudyLedgerItem item) {
+          resumeStudyLedgerItem(ref, item);
+          onClose();
+        }
+
+        return StudyLedgerList(
+          ledger: ledger,
+          filter: ref.watch(drawerFilterProvider),
+          onOpen: openItem,
+        );
+      }
+    } else if (edu && ref.watch(drawerFilterProvider) != DrawerFilter.all) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted && ref.read(drawerFilterProvider) != DrawerFilter.all) {
+          ref.read(drawerFilterProvider.notifier).set(DrawerFilter.all);
+        }
+      });
+    }
+    // Null while loading, or while a selected workspace's members haven't
+    // arrived (rather than flash every conversation).
+    final scope = ref.watch(drawerScopeProvider);
+    if (scope == null) {
+      // A computer whose DSH does not run has no conversations to list: that is no failure.
+      if (ref.watch(activeConnectionProvider.select((c) => c.value?.hasDsh == false))) {
+        return _Centered(child: EmptyView(compact: true, title: l10n.computerNoChatsYet));
+      }
+      final liveConn = ref.watch(readListLiveConnectionProvider);
+      if (liveConn == null && !sessions.isLoading) return const _EmptyState();
+      if (sessions.hasError) {
+        return _Centered(
+          child: EmptyView(
+            compact: true,
+            icon: AppIcons.offline,
+            title: l10n.shellChatsLoadFailed,
+            actionLabel: l10n.commonRetry,
+            onAction: () => ref.read(sessionsProvider.notifier).refresh(),
+          ),
+        );
+      }
+      if (liveConn != null && liveConn.hasDsh && !sessions.isLoading && sessions.hasValue) {
+        final prefs = ref.watch(workspacePrefsProvider);
+        final registry = ref.watch(workspacesProvider);
+        final cache = ref.read(readListCacheProvider);
+        final registryCurrent = cache.current(registry, identity, liveConn.client);
+        final staleWorkspace =
+            prefs.loaded &&
+            prefs.selected != null &&
+            (registry.status == WorkspacesStatus.failed ||
+                (registryCurrent && registry.ready && workspace == null));
+        if (staleWorkspace) {
+          final staleId = prefs.selected;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!context.mounted) return;
+            if (ref.read(workspacePrefsProvider).selected == staleId) {
+              unawaited(ref.read(workspacePrefsProvider.notifier).select(null));
+            }
+          });
+        }
+        // Once the live host confirms zero conversations, settle directly to the
+        // empty state: there are no rows that could flash across workspace filters.
+        if (sessions.value!.isEmpty && cache.current(sessions.value!, identity, liveConn.client)) {
+          return const _EmptyState();
+        }
+      }
+      return const _SkeletonList();
+    }
+    // DS Bot's conversations (its Bots' chats, groups, members' sessions)
+    // fold into one row that opens the Bot pages.
+    final botReady = ref.watch(dsBotProvider.select((s) => s.ready));
+    final showBots = !edu && (scope.bots.isNotEmpty || (workspace == null && botReady));
+    if (scope.sessions.isEmpty && !showBots && ref.watch(drawerViewProvider).folders.isEmpty) {
+      if (scope.readOnly) return _Centered(child: Text(readListStatusText(scope.status)));
+      return workspace == null ? const _EmptyState() : const _WorkspaceEmptyState();
+    }
+    return DrawerConversationList(
+      now: now,
+      onNewChat: onClose,
+      readOnly: scope.readOnly,
+      leading: showBots
+          ? DsBotDrawerRow(
+              running: scope.bots.any((s) => s.running),
+              onTap: () {
+                Navigator.of(context).push(BotsPage.route());
+                // Close once the page covers us, so "back" lands on the chat.
+                Future<void>.delayed(AppMotion.slow, onClose);
+              },
+            )
+          : null,
+      onOpen: (id) {
+        if (ref.read(readListIdentityProvider) != identity ||
+            ref.read(drawerScopeProvider)?.sessions.any((s) => s.sessionId == id) != true) {
+          return;
+        }
+        ref.read(currentSessionProvider.notifier).select(id);
+        onClose();
+      },
+      onLongPress: (s) {
+        final current = ref.read(drawerScopeProvider);
+        if (ref.read(readListIdentityProvider) == identity &&
+            current?.readOnly == false &&
+            current!.sessions.any((row) => identical(row, s))) {
+          _showActions(context, ref, s);
+        }
+      },
+    );
+  }
+
+  Future<void> _showActions(BuildContext context, WidgetRef ref, SessionSummary s) async {
+    // Consent belongs to the host/generation present before the action sheet.
+    final owner = captureSessionDeletionOwner(ref);
+    try {
+      await _showOwnedActions(context, ref, s, owner);
+    } finally {
+      owner?.close();
+    }
+  }
+
+  Future<void> _showOwnedActions(
+    BuildContext context,
+    WidgetRef ref,
+    SessionSummary s,
+    SessionDeletionOwner? deletionOwner,
+  ) async {
+    final title = sessionTitle(s);
+    final workspaces = ref.read(workspacesProvider);
+    final organization = ref.read(drawerOrganizationProvider);
+    final pinned = organization.isPinned(s.sessionId);
+    final inFolder = organization.folderIdFor(s.sessionId) != null;
+    final action = await showAppSheet<String>(
+      context,
+      isScrollControlled: true,
+      builder: (sheet) => SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheet).height * 0.8),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SheetHeader(title),
+                SheetGroup(
+                  children: [
+                    // Pinning lives in the host's workspace registry.
+                    if (workspaces.ready)
+                      ListTile(
+                        leading: Icon(pinned ? AppIcons.pinActive : AppIcons.pin),
+                        title: Text(pinned ? context.l10n.shellUnpin : context.l10n.commonPin),
+                        onTap: () => Navigator.pop(sheet, pinned ? 'unpin' : 'pin'),
+                      ),
+                    ListTile(
+                      leading: const Icon(AppIcons.rename),
+                      title: Text(context.l10n.commonRename),
+                      onTap: () => Navigator.pop(sheet, 'rename'),
+                    ),
+                    ListTile(
+                      leading: const Icon(AppIcons.moveToFolder),
+                      title: Text(inFolder ? context.l10n.shellMoveToOtherFolder : context.l10n.shellMoveToFolder),
+                      onTap: () => Navigator.pop(sheet, 'folder'),
+                    ),
+                    ListTile(
+                      leading: const Icon(AppIcons.share),
+                      title: Text(context.l10n.commonShare),
+                      onTap: () => Navigator.pop(sheet, 'share'),
+                    ),
+                    ListTile(
+                      leading: const Icon(AppIcons.multiSelect),
+                      title: Text(context.l10n.shellMultiSelect),
+                      onTap: () => Navigator.pop(sheet, 'select'),
+                    ),
+                    ListTile(
+                      leading: const Icon(AppIcons.archive),
+                      title: Text(context.l10n.shellArchive),
+                      subtitle: Text(context.l10n.shellArchiveStopsTurn),
+                      onTap: () => Navigator.pop(sheet, 'archive'),
+                    ),
+                    SessionDeleteTile(
+                      ids: [s.sessionId],
+                      owner: deletionOwner,
+                      onTap: () {
+                        if (deletionOwner?.isCurrent(ref) == true) Navigator.pop(sheet, 'delete');
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (!context.mounted || action == null) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    switch (action) {
+      case 'pin' || 'unpin':
+        try {
+          final notifier = ref.read(workspacesProvider.notifier);
+          for (final id in organization.pinTargets(s.sessionId)) {
+            if (!context.mounted || deletionOwner?.isCurrent(ref) != true) return;
+            await (action == 'pin' ? notifier.pinSession(id) : notifier.unpinSession(id));
+          }
+        } catch (_) {
+          messenger?.showSnackBar(
+            SnackBar(content: Text(action == 'pin' ? appL10n.shellPinFailed : appL10n.shellUnpinFailed)),
+          );
+        }
+      case 'share':
+        await shareConversation(context, s.sessionId);
+      case 'folder':
+        await moveToFolderFlow(context, ref, [s.sessionId]);
+      case 'select':
+        ref.read(drawerSelectionProvider.notifier).start(s.sessionId);
+      case 'rename':
+        final next = await _askTitle(context, s.title?.trim() ?? '');
+        if (next == null || next.isEmpty || next == s.title) return;
+        try {
+          await ref.read(sessionsProvider.notifier).rename(s.sessionId, next);
+        } catch (_) {
+          messenger?.showSnackBar(SnackBar(content: Text(appL10n.shellRenameFailed)));
+        }
+      case 'delete':
+        if (deletionOwner != null && deletionOwner.isCurrent(ref)) {
+          await deleteSessionsFlow(context, ref, [s.sessionId], owner: deletionOwner);
+        }
+      case 'archive':
+        unawaited(
+          scheduleArchiveNotice(context, ref, [
+            s.sessionId,
+          ], s.running ? appL10n.shellChatStoppedArchived(title) : appL10n.shellChatArchived(title)),
+        );
+    }
+  }
+
+  Future<String?> _askTitle(BuildContext context, String initial) {
+    return showTextPrompt(
+      context,
+      title: context.l10n.shellRenameChat,
+      initial: initial,
+      hint: context.l10n.shellChatTitle,
+      maxLength: 80,
+    );
+  }
+}
+
+/// DS Bot's conversations as one row above the list: the glyph on the 20
+/// text line, 「DS Bot」, then a breathing dot while a Bot works and the
+/// unread count. Opens the Bot pages.
+class DsBotDrawerRow extends ConsumerWidget {
+  const DsBotDrawerRow({super.key, required this.running, required this.onTap});
+
+  final bool running;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final unread = ref.watch(dsBotInboxProvider.select((i) => i.total));
+    final shape = Squircle.border(AppShape.md);
+    return Semantics(
+      button: true,
+      label: [
+        'DS Bot',
+        if (running) l10n.shellCurrentlyRunning,
+        if (unread > 0) l10n.shellUnreadCount(unread),
+      ].join(l10n.shellSemanticsSeparator),
+      onTap: onTap,
+      excludeSemantics: true,
+      child: Pressable(
+        scale: 0.985,
+        behavior: HitTestBehavior.translucent,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: onTap,
+            splashFactory: rowSplash(context),
+            customBorder: shape,
+            child: SizedBox(
+              height: 44,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Row(
+                  children: [
+                    Icon(AppIcons.bot, size: 20, color: scheme.onSurfaceVariant),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'DS Bot',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyLarge?.copyWith(
+                          fontSize: 15,
+                          height: 1.4,
+                          color: scheme.onSurface,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    if (running) ...[const SizedBox(width: 10), const StatusDot(tone: StatusTone.busy, size: 7)],
+                    if (unread > 0) ...[const SizedBox(width: 10), UnreadBadge(unread)],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Loading: a few quiet placeholder rows on the same grid as the real ones,
+/// breathing slowly (still under reduced motion).
+class _SkeletonList extends StatefulWidget {
+  const _SkeletonList();
+
+  @override
+  State<_SkeletonList> createState() => _SkeletonListState();
+}
+
+class _SkeletonListState extends State<_SkeletonList> with SingleTickerProviderStateMixin {
+  late final AnimationController _breath = AnimationController(vsync: this, duration: AppMotion.breath);
+  late final Animation<double> _opacity = _breath.drive(
+    Tween(begin: 0.55, end: 1.0).chain(CurveTween(curve: AppMotion.std)),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (AppMotion.reduced(context)) {
+      _breath
+        ..stop()
+        ..value = 1;
+    } else if (!_breath.isAnimating) {
+      _breath.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _breath.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final scheme = Theme.of(context).colorScheme;
+    final fill = scheme.onSurface.withValues(alpha: scheme.brightness == Brightness.dark ? 0.09 : 0.07);
+    Widget bar(double width, double height) => Container(
+      width: width,
+      height: height,
+      decoration: ShapeDecoration(color: fill, shape: const StadiumBorder()),
+    );
+    const widths = [0.72, 0.5, 0.64, 0.42, 0.58];
+    return Semantics(
+      label: l10n.shellLoadingChats,
+      child: FadeTransition(
+        opacity: _opacity,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final row = constraints.maxWidth - 40;
+            return ListView(
+              physics: const NeverScrollableScrollPhysics(),
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 19, bottom: 9),
+                  child: Align(alignment: Alignment.centerLeft, child: bar(28, 8)),
+                ),
+                for (final w in widths)
+                  SizedBox(
+                    height: 44,
+                    child: Align(alignment: Alignment.centerLeft, child: bar(row * w, 10)),
+                  ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+/// Keeps an empty view in the upper third of the list area.
+class _Centered extends StatelessWidget {
+  const _Centered({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: constraints.maxHeight),
+          child: Align(
+            alignment: const Alignment(0, -0.4),
+            child: Padding(padding: const EdgeInsets.symmetric(vertical: 24), child: child),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The selected workspace has no conversations yet.
+class _WorkspaceEmptyState extends ConsumerWidget {
+  const _WorkspaceEmptyState();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
+    return _Centered(
+      child: EmptyView(
+        compact: true,
+        icon: AppIcons.folderOpen,
+        title: l10n.shellWorkspaceNoChats,
+        message: l10n.shellWorkspaceNewChatsHint,
+        actionLabel: l10n.remoteWorkspaceAllChats,
+        onAction: () => ref.read(workspacePrefsProvider.notifier).select(null),
+      ),
+    );
+  }
+}
+
+/// No sessions: either the engine (or remote host) isn't up yet, or there
+/// simply are none.
+class _EmptyState extends ConsumerWidget {
+  const _EmptyState();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
+    final host = ref.watch(activeHostProvider);
+    if (!host.isLocal) return _RemoteEmptyState(host: host);
+    final status = ref.watch(localRuntimeProvider.select((s) => s.status));
+    if (status.rootMaintenanceEnabled) {
+      return _Centered(
+        child: EmptyView(
+          compact: true,
+          icon: AppIcons.tool,
+          title: l10n.fileSharingBannerTitle,
+          message: l10n.fileSharingBannerBody,
+          actionLabel: l10n.fileSharingBannerExitAndStart,
+          onAction: () => unawaited(FileSharingActions.disableRootMaintenance(context, restart: true)),
+        ),
+      );
+    }
+    if (EngineFailureCard.visibleFor(status)) {
+      return const SingleChildScrollView(padding: EdgeInsets.fromLTRB(10, 8, 10, 16), child: EngineFailureCard());
+    }
+    final view = switch (status.phase) {
+      RuntimePhase.running => EmptyView(
+        compact: true,
+        icon: AppIcons.chat,
+        title: l10n.shellNoChatsYet,
+        message: l10n.shellNewChatsHint,
+      ),
+      RuntimePhase.starting => EmptyView(
+        compact: true,
+        icon: AppIcons.loading,
+        title: l10n.shellEngineStarting,
+        message: l10n.shellChatsAfterStarting,
+      ),
+      RuntimePhase.installed || RuntimePhase.error => EmptyView(
+        compact: true,
+        icon: AppIcons.power,
+        title: l10n.shellEngineNotRunning,
+        message: l10n.shellChatsAfterStarting,
+        actionLabel: l10n.shellStartEngine,
+        onAction: () => unawaited(EngineControl.ensureStarted(ProviderScope.containerOf(context))),
+      ),
+      RuntimePhase.notInstalled when status.runtimeMissing => switch (localMissingCopy(
+        l10n,
+        available: ref.watch(localRuntimeProvider.select((s) => s.available)),
+      )) {
+        final copy => EmptyView(
+          compact: true,
+          icon: AppIcons.thisPhone,
+          title: copy.title,
+          actionLabel: copy.action,
+          onAction: () => unawaited(openLocalInstall(context)),
+        ),
+      },
+      _ => EmptyView(
+        compact: true,
+        icon: AppIcons.power,
+        title: l10n.shellEngineNotRunning,
+        message: l10n.shellEngineStatusHint,
+      ),
+    };
+    return _Centered(child: view);
+  }
+}
+
+/// Empty list on a remote host: connecting, failed (with the reason and a
+/// retry), or connected with no conversations yet.
+class _RemoteEmptyState extends ConsumerWidget {
+  const _RemoteEmptyState({required this.host});
+
+  final HostRef host;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
+    final name = ref.watch(hostNameProvider(host)) ?? l10n.commonRemoteHost;
+    final status = ref.watch(hostLinkStatusProvider(host)).value ?? HostLinkStatus.idle;
+    final liveConnected = ref.watch(
+      activeConnectionProvider.select(
+        (c) =>
+            !c.isLoading &&
+            !c.hasError &&
+            c.value != null &&
+            c.value!.hasDsh &&
+            c.value!.kind == host.kind &&
+            c.value!.hostId == host.id,
+      ),
+    );
+    void retry() => ref.read(remoteConnectionProvider(host).notifier).retry();
+    final effectivePhase =
+        status.phase == HostLinkPhase.idle && liveConnected ? HostLinkPhase.connected : status.phase;
+    final view = switch (effectivePhase) {
+      HostLinkPhase.connected => EmptyView(
+        compact: true,
+        icon: AppIcons.chat,
+        title: l10n.shellNoChatsYet,
+        message: l10n.shellNewChatsHint,
+      ),
+      HostLinkPhase.failed => EmptyView(
+        compact: true,
+        icon: AppIcons.disconnected,
+        title: l10n.shellHostUnreachable(name),
+        message: status.error?.message ?? l10n.commonConnectionFailed,
+        actionLabel: status.error?.retryable ?? true ? l10n.commonRetry : null,
+        onAction: retry,
+      ),
+      HostLinkPhase.reconnecting => EmptyView(
+        compact: true,
+        icon: AppIcons.reconnecting,
+        title: l10n.shellHostReconnecting(name),
+        message: status.error?.message,
+        actionLabel: l10n.shellRetryNow,
+        onAction: retry,
+      ),
+      _ => EmptyView(
+        compact: true,
+        icon: AppIcons.reconnecting,
+        title: l10n.shellHostConnecting(name),
+        message: status.step == null ? l10n.shellHostChatsAfterConnecting : '${status.step!.label}…',
+      ),
+    };
+    return _Centered(child: view);
+  }
+}
+
+/// The drawer's footer: the host icon opens its details; the name and dropdown
+/// switch hosts. 全部功能 and 设置 follow as two equal round buttons.
+class IdentityBar extends ConsumerWidget {
+  const IdentityBar({
+    super.key,
+    required this.onHost,
+    required this.onFeatures,
+    required this.onSettings,
+    this.onSettingsHold,
+    this.onLocalDetails,
+  });
+
+  final VoidCallback onHost;
+
+  /// Local hosts have engine details, not a remote network path.
+  final VoidCallback? onLocalDetails;
+
+  /// 全部功能: what there is to do now. (网页版 is in 全部功能, in 设置 ›
+  /// 界面 and in 模式.)
+  final VoidCallback onFeatures;
+  final VoidCallback onSettings;
+
+  /// ⚙ held down: straight to settings search.
+  final VoidCallback? onSettingsHold;
+
+  /// The round keys, and the host pill's height beside them.
+  static const keySize = 44.0;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final colors = DshColors.of(context);
+    final host = ref.watch(activeHostProvider);
+    final name = ref.watch(hostNameProvider(host)) ?? (host.isLocal ? l10n.commonThisPhone : l10n.commonRemoteHost);
+    final view = watchHostStatus(ref, host, showRelayPath: true);
+    final statusLabel = view.label;
+    final edu = ref.watch(eduEditionProvider);
+    final tint = hostKindTint(host.kind);
+    if (edu) {
+      final eduStatusLabel = view.tone == StatusTone.ok ? '学伴已就绪' : statusLabel;
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(10, 9, 10, 13),
+        child: Row(
+          children: [
+            const SizedBox(width: 10),
+            StatusDot(tone: view.tone, size: 7),
+            const SizedBox(width: 8),
+            Expanded(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: onLocalDetails,
+                child: Text(
+                  eduStatusLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            _RoundButton(
+              icon: AppIcons.settings,
+              tooltip: l10n.commonSettings,
+              onTap: onSettings,
+              onLongPress: onSettingsHold,
+            ),
+          ],
+        ),
+      );
+    }
+    return Padding(
+      // Same 10 / 20 grid as the rows above: the highlight's edge at 10, the
+      // avatar on the 20 text line, the last button's edge at 10. The host
+      // pill is as tall as the round keys beside it (44; taller only for
+      // large text).
+      padding: const EdgeInsets.fromLTRB(10, 9, 10, 13),
+      child: Row(
+        children: [
+          Expanded(
+            child: Row(
+              key: const ValueKey('identity-host-controls'),
+              children: [
+                const SizedBox(width: 6),
+                IconButton(
+                  key: const ValueKey('identity-host-details'),
+                  tooltip: host.isLocal ? l10n.phoneEngineTitle : l10n.remoteNetworkDetails,
+                  onPressed: host.isLocal ? onLocalDetails : () => showRemoteNetworkDetails(context, host),
+                  padding: const EdgeInsets.all(4),
+                  constraints: const BoxConstraints.tightFor(width: keySize, height: keySize),
+                  style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+                  icon: DecoratedBox(
+                    decoration: ShapeDecoration(color: colors.identity[tint], shape: const CircleBorder()),
+                    child: SizedBox.square(
+                      dimension: 36,
+                      child: Icon(hostKindIcon(host.kind), size: 19, color: colors.onIdentity[tint]),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Semantics(
+                    button: true,
+                    label: l10n.shellCurrentHostLabel(name, statusLabel),
+                    onTap: onHost,
+                    excludeSemantics: true,
+                    child: InkWell(
+                      key: const ValueKey('identity-host-switcher'),
+                      onTap: onHost,
+                      customBorder: Squircle.border(AppShape.md),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: IdentityBar.keySize),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          child: Row(
+                            children: [
+                              Flexible(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.titleSmall,
+                                    ),
+                                    Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        StatusDot(tone: view.tone, size: 6),
+                                        const SizedBox(width: 6),
+                                        Flexible(
+                                          child: AnimatedSwitcher(
+                                            duration: AppMotion.of(context, AppMotion.quick),
+                                            layoutBuilder: (current, previous) => Stack(
+                                              alignment: Alignment.centerLeft,
+                                              children: [...previous, ?current],
+                                            ),
+                                            child: Text(
+                                              statusLabel,
+                                              key: ValueKey(statusLabel),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: AppType.tabular(
+                                                theme.textTheme.bodySmall!.copyWith(color: colors.textTertiary),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              Icon(AppIcons.dropdown, size: 18, color: colors.textTertiary),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          _RoundButton(icon: AppIcons.allFeatures, tooltip: l10n.hubSettingsAllFeatures, onTap: onFeatures),
+          const SizedBox(width: 8),
+          _RoundButton(
+            icon: AppIcons.settings,
+            tooltip: l10n.commonSettings,
+            onTap: onSettings,
+            onLongPress: onSettingsHold,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 44dp pill-glass circle (no blur: the drawer is already glass).
+class _RoundButton extends StatelessWidget {
+  const _RoundButton({required this.icon, required this.tooltip, required this.onTap, this.onLongPress});
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final hold = onLongPress;
+    Widget button = SizedBox.square(
+      dimension: IdentityBar.keySize,
+      child: GlassSurface(
+        tier: GlassTier.pill,
+        circle: true,
+        onTap: onTap,
+        child: Center(child: Icon(icon, size: 22, color: Theme.of(context).colorScheme.onSurface)),
+      ),
+    );
+    if (hold != null) {
+      button = GestureDetector(
+        onLongPress: () {
+          Feel.press();
+          hold();
+        },
+        child: button,
+      );
+    }
+    return Tooltip(
+      message: tooltip,
+      // Holding it does something of its own.
+      triggerMode: hold == null ? null : TooltipTriggerMode.manual,
+      child: Semantics(
+        button: true,
+        label: tooltip,
+        onTap: onTap,
+        onLongPress: hold,
+        excludeSemantics: true,
+        child: button,
+      ),
+    );
+  }
+}
+
+// ── DSH-EDU 「我的书桌 · 科目书架」 drawer integration ─────────────────────────
+
+class _EduSubjectBucket {
+  _EduSubjectBucket({
+    required this.id,
+    required this.name,
+    this.daysUntilExam,
+    List<EduDrawerMaterialItem>? materials,
+    List<EduDrawerBoardItem>? boards,
+    List<StudyLedgerItem>? ledgerItems,
+  }) : materials = materials ?? <EduDrawerMaterialItem>[],
+       boards = boards ?? <EduDrawerBoardItem>[],
+       ledgerItems = ledgerItems ?? <StudyLedgerItem>[];
+
+  final String id;
+  final String name;
+  int? daysUntilExam;
+  final List<EduDrawerMaterialItem> materials;
+  final List<EduDrawerBoardItem> boards;
+  final List<StudyLedgerItem> ledgerItems;
+  final Set<String> seenBoardIds = <String>{};
+}
+
+List<EduDrawerSubjectGroup> _buildEduSubjectGroups({
+  required EduBookshelfState bookshelf,
+  required StudyLedger ledger,
+  required List<EduBoardSnapshot> archivedBoards,
+  required DateTime now,
+}) {
+  final bucketsByNormName = <String, _EduSubjectBucket>{};
+  final bucketsByBookId = <String, _EduSubjectBucket>{};
+  final boardIdToBookId = <String, String>{};
+  final ordered = <_EduSubjectBucket>[];
+
+  _EduSubjectBucket ensureBucket({required String id, required String name, int? daysUntilExam}) {
+    final norm = normalizeEduSubjectName(name);
+    final existing = bucketsByNormName[norm];
+    if (existing != null) {
+      existing.daysUntilExam ??= daysUntilExam;
+      return existing;
+    }
+    final bucket = _EduSubjectBucket(id: id, name: name, daysUntilExam: daysUntilExam);
+    bucketsByNormName[norm] = bucket;
+    ordered.add(bucket);
+    return bucket;
+  }
+
+  for (final book in bookshelf.activeBooks) {
+    final bucket = ensureBucket(
+      id: book.id,
+      name: book.name,
+      daysUntilExam: book.daysUntilExam(now),
+    );
+    bucketsByBookId[book.id] = bucket;
+    for (final material in book.materials) {
+      bucket.materials.add(
+        EduDrawerMaterialItem(
+          id: material.id,
+          fileName: material.fileName,
+          pageCount: material.pageCount,
+          questionCount: material.questionCount,
+        ),
+      );
+    }
+    for (final boardId in book.boardIds) {
+      boardIdToBookId.putIfAbsent(boardId, () => book.id);
+    }
+  }
+
+  for (final subject in ledger.subjects) {
+    final bucket = ensureBucket(id: 'ledger-${subject.name}', name: subject.name);
+    bucket.ledgerItems.addAll(subject.items);
+  }
+
+  for (final snap in archivedBoards) {
+    final boardItem = EduDrawerBoardItem(
+      id: snap.id,
+      title: snap.title,
+      stepCount: snap.stepCount,
+      inkCount: snap.inkStrokeCount,
+    );
+    _EduSubjectBucket? target;
+    final linkedBookId = boardIdToBookId[snap.id];
+    if (linkedBookId != null) {
+      target = bucketsByBookId[linkedBookId];
+    }
+    if (target == null) {
+      final rawSubject = snap.subject?.trim();
+      if (rawSubject != null && rawSubject.isNotEmpty) {
+        final norm = normalizeEduSubjectName(rawSubject);
+        target = bucketsByNormName[norm] ?? ensureBucket(id: 'board-subj-$norm', name: rawSubject);
+      } else {
+        target = ensureBucket(id: 'board-subj-unfiled', name: '白板笔记');
+      }
+    }
+    if (target.seenBoardIds.add(snap.id)) {
+      target.boards.add(boardItem);
+    }
+  }
+
+  return [
+    for (final b in ordered)
+      EduDrawerSubjectGroup(
+        id: b.id,
+        name: b.name,
+        daysUntilExam: b.daysUntilExam,
+        dueRetestCount: b.ledgerItems.where((item) => item.isDueForRetest(now)).length,
+        materials: List.unmodifiable(b.materials),
+        boards: List.unmodifiable(b.boards),
+        ledgerItems: List.unmodifiable(b.ledgerItems),
+      ),
+  ];
+}
+
+String _ledgerKeyForBoard(EduBoardDoc doc) {
+  final explicit = doc.ledgerKey?.trim();
+  if (explicit != null && explicit.isNotEmpty) return explicit;
+  final subject = doc.subject?.trim();
+  final title = doc.title.trim();
+  if (subject != null && subject.isNotEmpty && title.isNotEmpty) {
+    return '$subject/$title';
+  }
+  return title.isNotEmpty ? title : doc.id;
+}
+
+final RegExp _kAnswerSectionHeaderRe = RegExp(
+  r'^\s*(?:#{1,6}\s*)?[【\[]?(?:参考答案(?:及解析)?|标准答案|答案汇总|答案及解析|answer\s*key|answers)[】\]]?\s*[:：]?\s*$',
+  caseSensitive: false,
+);
+final RegExp _kStandaloneAnswerOrExplRe = RegExp(
+  r'^\s*(?:#{1,6}\s*)?(?:[【\[]?(?:参考答案|正确答案|标准答案|答案汇总|答案及解析|答案解析|参考解析|答案|解析|详解|解答|解题思路|answer\s*key|answers?|solution|explanation)[】\]]?\s*[:：]?|答\s*[:：]|解\s*[:：])',
+  caseSensitive: false,
+);
+final RegExp _kInlineParenthesizedAnswerRe = RegExp(
+  r'[（(]\s*(?:参考答案|正确答案|标准答案|答案|答|\banswer|\bans)\s*[:：]\s*([^）)]+?)\s*[）)]',
+  caseSensitive: false,
+);
+final RegExp _kInlineTrailingAnswerRe = RegExp(
+  r'(?:[【\[](?:参考答案|正确答案|标准答案|答案解析|参考解析|答案|解析|详解)[】\]]\s*[:：]?|(?:参考答案|正确答案|标准答案|答案解析|参考解析|答案|解析|详解|\banswer|\bsolution|\bexplanation)\s*[:：])',
+  caseSensitive: false,
+);
+final RegExp _kOptionStartLineRe = RegExp(r'^\s*(?:[（(][A-H][）)]|[A-H][.．、:：)）])\s*');
+final RegExp _kNewQuestionStemRe = RegExp(
+  r'^\s*(?:第\s*\d{1,4}\s*题|[（(]\d{1,4}[）)]|\d{1,4}[.．、)）:：])\s*(?![A-H](?:\s|$))(?:.*[?？]|.{6,})',
+);
+
+/// Separates answer/explanation text out of raw material pages into
+/// [maskedAnswer] so [EduSourceViewerSheet] NEVER renders raw `参考答案` unmasked.
+({String safePageText, String? maskedAnswer}) _redactMaterialPages(
+  List<EduSourcePageRecord> pages,
+  List<EduParsedQuestion> parsedQuestions,
+) {
+  final safePageChunks = <String>[];
+  final redactedLines = <String>[];
+  var inAnswerSection = false;
+
+  for (final page in pages) {
+    final keptLines = <String>[];
+    var inInlineAnswerBlock = false;
+    final lines = page.text.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n');
+
+    for (final rawLine in lines) {
+      final norm = normalizeHalfWidth(rawLine);
+      final trimmed = norm.trim();
+
+      if (trimmed.isEmpty) {
+        inInlineAnswerBlock = false;
+        if (!inAnswerSection && keptLines.isNotEmpty && keptLines.last.isNotEmpty) {
+          keptLines.add('');
+        }
+        continue;
+      }
+
+      if (_kAnswerSectionHeaderRe.hasMatch(trimmed)) {
+        inAnswerSection = true;
+        inInlineAnswerBlock = false;
+        redactedLines.add(trimmed);
+        continue;
+      }
+
+      if (inAnswerSection) {
+        if (_kNewQuestionStemRe.hasMatch(trimmed) && (trimmed.contains('？') || trimmed.contains('?'))) {
+          inAnswerSection = false;
+        } else {
+          redactedLines.add(rawLine.trim());
+          continue;
+        }
+      }
+
+      if (_kStandaloneAnswerOrExplRe.hasMatch(trimmed)) {
+        inInlineAnswerBlock = true;
+        redactedLines.add(rawLine.trim());
+        continue;
+      }
+
+      if (inInlineAnswerBlock) {
+        if (_kOptionStartLineRe.hasMatch(trimmed) || _kNewQuestionStemRe.hasMatch(trimmed)) {
+          inInlineAnswerBlock = false;
+        } else {
+          redactedLines.add(rawLine.trim());
+          continue;
+        }
+      }
+
+      var line = rawLine;
+      line = line.replaceAllMapped(_kInlineParenthesizedAnswerRe, (m) {
+        final captured = m.group(1)?.trim();
+        if (captured != null && captured.isNotEmpty) {
+          redactedLines.add('参考答案：$captured');
+        }
+        return '';
+      });
+
+      final trailing = _kInlineTrailingAnswerRe.firstMatch(line);
+      if (trailing != null) {
+        final head = line.substring(0, trailing.start).trimRight();
+        final tail = line.substring(trailing.start).trim();
+        if (tail.isNotEmpty) redactedLines.add(tail);
+        if (head.trim().isNotEmpty) {
+          keptLines.add(head);
+        }
+        continue;
+      }
+
+      if (line.trim().isNotEmpty) {
+        keptLines.add(line);
+      }
+    }
+
+    while (keptLines.isNotEmpty && keptLines.last.isEmpty) {
+      keptLines.removeLast();
+    }
+    if (keptLines.isNotEmpty) {
+      final body = keptLines.join('\n');
+      safePageChunks.add(pages.length == 1 ? body : '── ${page.displayLabel} ──\n$body');
+    }
+  }
+
+  final structuredAnswers = <String>[];
+  for (final q in parsedQuestions) {
+    final ans = q.maskedAnswer?.trim() ?? '';
+    final expl = q.maskedExplanation?.trim() ?? '';
+    if (ans.isEmpty && expl.isEmpty) continue;
+    final parts = <String>[
+      if (ans.isNotEmpty) '第 ${q.numberLabel} 题：$ans',
+      if (expl.isNotEmpty) (ans.isEmpty ? '第 ${q.numberLabel} 题解析：$expl' : '解析：$expl'),
+    ];
+    structuredAnswers.add(parts.join('\n'));
+  }
+
+  final maskedAnswer = structuredAnswers.isNotEmpty
+      ? structuredAnswers.join('\n\n')
+      : (redactedLines.isNotEmpty ? redactedLines.join('\n') : null);
+
+  final safePageText = safePageChunks.isNotEmpty
+      ? safePageChunks.join('\n\n')
+      : (maskedAnswer != null
+            ? '（本页为原卷参考答案，已自动遮挡；如需核对请点击下方「查看原卷参考答案」）'
+            : '');
+
+  return (safePageText: safePageText, maskedAnswer: maskedAnswer);
+}
+
+/// Shared DSH-EDU 「我的书桌 · 科目书架」 drawer/sidebar host connecting
+/// [eduBookshelfProvider], [studyLedgerProvider], [eduBoardSnapshotsProvider],
+/// [EduMaterialIntakePipeline], [EduSourceViewerSheet], and [EduBoardPage].
+class EduBookshelfDrawerHost extends ConsumerStatefulWidget {
+  const EduBookshelfDrawerHost({
+    super.key,
+    required this.onClose,
+    this.now,
+    this.showStudioHeader = true,
+    this.showChatsSearchBar = true,
+    this.onGoDesk,
+  });
+
+  final VoidCallback onClose;
+  final DateTime? now;
+  final bool showStudioHeader;
+  final bool showChatsSearchBar;
+  final VoidCallback? onGoDesk;
+
+  @override
+  ConsumerState<EduBookshelfDrawerHost> createState() => _EduBookshelfDrawerHostState();
+}
+
+class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost> {
+  EduDrawerTab? _selectedTab;
+
+  Future<EduIntakePreview> _analyzeIntakePreview(String name, Uint8List? bytes, String? text) async {
+    final isImage = bytes != null && bytes.isNotEmpty && inlineImageType(bytes) != null;
+    if (isImage && (text == null || text.trim().isEmpty)) {
+      return EduIntakePreview(
+        pageCount: 1,
+        questionCount: 1,
+        firstQuestionStem: '已载入题目图片「$name」，进入后自动识题并遮挡参考答案。',
+      );
+    }
+    final analyzed = EduMaterialIntakePipeline.analyze(
+      fileName: name,
+      bytes: bytes,
+      rawText: text,
+    );
+    return EduIntakePreview(
+      pageCount: analyzed.pageCount > 0 ? analyzed.pageCount : 1,
+      questionCount: analyzed.questionCount,
+      firstQuestionStem: analyzed.firstQuestionStem,
+      warning: analyzed.warning,
+    );
+  }
+
+  Future<void> _importMaterial() async {
+    final bookshelfState = ref.read(eduBookshelfProvider);
+    final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
+    final subjects = <String>[];
+    final seen = <String>{};
+    for (final book in bookshelfState.activeBooks) {
+      if (seen.add(book.normalizedName)) subjects.add(book.name);
+    }
+    for (final s in ledger.subjects) {
+      final norm = normalizeEduSubjectName(s.name);
+      if (norm.isNotEmpty && seen.add(norm)) subjects.add(s.name);
+    }
+
+    final result = await showEduMaterialIntakeSheet(
+      context,
+      existingSubjects: subjects,
+      onAnalyzePreview: _analyzeIntakePreview,
+      onPickFile: () async {
+        final picked = await ref.read(attachmentPickerProvider).pickFiles(limit: 1);
+        final first = picked.attachments.firstOrNull;
+        if (first == null) return null;
+        return (name: first.name, bytes: first.bytes);
+      },
+      onPickPhoto: () async {
+        final picker = ref.read(attachmentPickerProvider);
+        DraftAttachment? picked;
+        if (!isDesktop) {
+          try {
+            picked = await picker.takePhoto();
+          } catch (_) {
+            picked = (await picker.pickImages(limit: 1)).firstOrNull;
+          }
+        } else {
+          picked = (await picker.pickImages(limit: 1)).firstOrNull;
+        }
+        if (picked == null) return null;
+        return (name: picked.name, bytes: picked.bytes);
+      },
+    );
+    if (result == null || !mounted) return;
+
+    final analyzed = EduMaterialIntakePipeline.analyze(
+      fileName: result.sourceName,
+      bytes: result.imageBytes,
+      rawText: result.rawText,
+    );
+    try {
+      await EduMaterialIntakePipeline.persistToBookshelf(
+        bookshelf: ref.read(eduBookshelfProvider.notifier),
+        subjectName: result.subject,
+        analyzed: analyzed,
+      );
+      final book = ref.read(eduBookshelfProvider).bookByName(result.subject);
+      if (book != null) {
+        await ref.read(eduBookshelfProvider.notifier).setActiveSubject(book.id);
+      }
+    } on Object {
+      // Best-effort offline persistence when filesystem is unavailable.
+    }
+    if (!mounted) return;
+
+    final prompt = EduMaterialIntakePipeline.buildIntakePrompt(
+      subject: result.subject,
+      analyzed: analyzed,
+      modeName: result.mode.name,
+    );
+
+    setState(() => _selectedTab = EduDrawerTab.bookshelf);
+    ref.read(currentSessionProvider.notifier).select(null);
+
+    final rawBytes = result.imageBytes;
+    if (rawBytes != null && rawBytes.isNotEmpty) {
+      final rawName = (result.imageName ?? result.sourceName).trim();
+      final attachment = DraftAttachment.sniff(rawName.isEmpty ? '题目图片.png' : rawName, rawBytes);
+      if (attachment.isImage || !analyzed.hasText) {
+        ref.read(composeInboxProvider.notifier).push(
+          ComposeRequest(text: prompt, attachments: [attachment]),
+        );
+        widget.onClose();
+        return;
+      }
+    }
+
+    ref.read(composerInsertProvider.notifier).request(
+      ComposerInsert(token: prompt, sessionId: null),
+    );
+    widget.onClose();
+  }
+
+  Future<void> _addSubject() async {
+    final name = await showTextPrompt(
+      context,
+      title: '新建科目',
+      hint: '例如：高等数学、概率论、商法',
+      confirm: '添加',
+      maxLength: 32,
+    );
+    if (name == null || name.trim().isEmpty || !mounted) return;
+    final bookshelf = ref.read(eduBookshelfProvider.notifier);
+    final book = await bookshelf.ensureSubject(name.trim());
+    await bookshelf.setActiveSubject(book.id);
+    if (mounted) setState(() => _selectedTab = EduDrawerTab.bookshelf);
+  }
+
+  void _openBoardDoc(EduBoardDoc doc, {String? sessionId, String? rawBoardJson}) {
+    final shellWindow = AdaptiveChrome.layoutOf(context)?.window ?? MediaQuery.sizeOf(context);
+    final splitCapable = WindowClass.ofSize(shellWindow) == WindowClass.expanded;
+    final effectiveSessionId = sessionId ?? ref.read(currentSessionProvider);
+    if (splitCapable) {
+      ref.read(eduBoardSplitOpenProvider.notifier).openWith(
+        doc: doc,
+        autoStartLecture: false,
+        sessionId: effectiveSessionId,
+      );
+      widget.onClose();
+      return;
+    }
+
+    final container = ProviderScope.containerOf(context, listen: false);
+    final host = ref.read(activeHostProvider);
+    final archive = ref.read(eduBoardArchiveProvider);
+    final ledgerKey = _ledgerKeyForBoard(doc);
+    var pinnedSessionId = effectiveSessionId;
+
+    CallConversation callFactory() => ChatCallConversation(container, () async {
+      try {
+        if (container.read(activeHostProvider) != host) return null;
+        final existing = pinnedSessionId ?? container.read(currentSessionProvider);
+        if (existing != null && existing.isNotEmpty) {
+          pinnedSessionId = existing;
+          return existing;
+        }
+        final created = await container.read(sessionsProvider.notifier).create();
+        pinnedSessionId = created;
+        container.read(currentSessionProvider.notifier).select(created);
+        return created;
+      } on Object {
+        return null;
+      }
+    });
+
+    void handleAssistReveal(EduBoardStep step) {
+      if (EduBoardExpandPolicyController.isTutorialBoardId(doc.id)) return;
+      unawaited(
+        recordLocalAssist(
+          container,
+          key: ledgerKey,
+          sessionId: effectiveSessionId,
+          boardId: doc.id,
+          note: '白板展开提示/结论：${step.title}',
+        ).catchError((Object _) => const StudyLedgerWriteResult(ok: false)),
+      );
+    }
+
+    void handleClosedBookResult(EduClosedBookResult result) {
+      if (result.outcome == EduGateOutcome.skipped) return;
+      final origKey = result.originalKey.trim().isNotEmpty ? result.originalKey.trim() : ledgerKey;
+      final variantKey = result.variantKey.trim().isNotEmpty ? result.variantKey.trim() : '${origKey}_retest';
+      final writer = container.read(studyLedgerWriterProvider);
+
+      unawaited(() async {
+        try {
+          final StudyLedgerWriteResult res;
+          switch (result.outcome) {
+            case EduGateOutcome.independentPass:
+              res = await writer.recordIndependentPass(
+                key: variantKey,
+                variantOf: variantKey == origKey ? null : origKey,
+                sessionId: effectiveSessionId,
+                boardId: doc.id,
+                note: '白板闭卷复测独立通过',
+              );
+            case EduGateOutcome.selfChecked:
+              res = await writer.recordSelfCheck(
+                key: origKey,
+                ok: true,
+                sessionId: effectiveSessionId,
+                boardId: doc.id,
+                note: '白板闭卷自核要点齐全',
+              );
+            case EduGateOutcome.needsReview:
+              res = await writer.recordNeedsReview(
+                key: origKey,
+                sessionId: effectiveSessionId,
+                boardId: doc.id,
+                mistake: result.mistakeReason,
+                note: '白板闭卷复测待复习',
+              );
+              if (variantKey != origKey) {
+                await writer.recordAssist(
+                  key: variantKey,
+                  sessionId: effectiveSessionId,
+                  boardId: doc.id,
+                  mistake: result.mistakeReason,
+                  note: '白板闭卷复测未通过',
+                );
+                await writer.recordNeedsReview(
+                  key: variantKey,
+                  sessionId: effectiveSessionId,
+                  boardId: doc.id,
+                  mistake: result.mistakeReason,
+                  note: '白板闭卷复测未通过',
+                );
+              }
+            case EduGateOutcome.peekedHint:
+              res = await writer.recordAssist(
+                key: origKey,
+                sessionId: effectiveSessionId,
+                boardId: doc.id,
+                note: '白板闭卷复测偷看提示',
+              );
+              if (variantKey != origKey) {
+                await writer.recordAssist(
+                  key: variantKey,
+                  sessionId: effectiveSessionId,
+                  boardId: doc.id,
+                  note: '白板闭卷复测偷看提示',
+                );
+              }
+            case EduGateOutcome.skipped:
+              return;
+          }
+
+          bumpStudyLedger(container);
+          final activeSprint = container.read(eduSprintControllerProvider);
+          final currentQ = activeSprint?.currentQuestion;
+          if (currentQ != null) {
+            final sprintCtrl = container.read(eduSprintControllerProvider.notifier);
+            if (result.outcome == EduGateOutcome.independentPass) {
+              if (res.ok) {
+                sprintCtrl.markPassed(currentQ.id);
+              } else if (res.blocked == 'assisted_attempt') {
+                sprintCtrl.markAssisted(currentQ.id);
+              }
+            } else if (result.outcome == EduGateOutcome.peekedHint ||
+                result.outcome == EduGateOutcome.needsReview) {
+              sprintCtrl.markAssisted(currentQ.id);
+            }
+          }
+        } on Object {
+          // Best-effort offline write when guest filesystem or container is disposed.
+        }
+      }());
+    }
+
+    widget.onClose();
+    unawaited(
+      Navigator.of(context)
+          .push(
+            EduBoardPage.route(
+              doc: doc,
+              rawBoardJson: rawBoardJson,
+              archive: archive,
+              onQuote: (passage) {
+                container.read(composerInsertProvider.notifier).request(
+                  ComposerInsert(token: passage, sessionId: container.read(currentSessionProvider)),
+                );
+              },
+              onAssistReveal: handleAssistReveal,
+              onClosedBookResult: handleClosedBookResult,
+              callConversationFactory: callFactory,
+            ),
+          )
+          .whenComplete(() {
+            try {
+              bumpEduBoardArchive(container);
+            } on Object {
+              // Container may already be disposed during teardown.
+            }
+          }),
+    );
+  }
+
+  Future<void> _openArchivedBoard(EduDrawerBoardItem item) async {
+    EduBoardSnapshot? snap;
+    try {
+      snap = await ref.read(eduBoardArchiveProvider).loadSnapshot(item.id);
+    } catch (_) {
+      snap = null;
+    }
+    if (!mounted) return;
+    final doc = snap?.parseBoardDoc();
+    if (doc == null) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('未能读取该白板快照，请在原对话中重新打开')),
+      );
+      return;
+    }
+    _openBoardDoc(doc, sessionId: snap?.sessionId, rawBoardJson: snap?.rawBoardJson);
+  }
+
+  Future<void> _openMaterial(EduDrawerMaterialItem item) async {
+    final bookshelf = ref.read(eduBookshelfProvider);
+    EduSubjectBook? owningBook;
+    EduMaterialRecord? record;
+    for (final book in bookshelf.books) {
+      for (final m in book.materials) {
+        if (m.id == item.id) {
+          owningBook = book;
+          record = m;
+          break;
+        }
+      }
+      if (record != null) break;
+    }
+    if (record == null || !mounted) return;
+
+    final pages = record.pages;
+    final pageLabel = pages.isEmpty
+        ? '原件'
+        : (pages.length == 1 ? pages.first.displayLabel : '${pages.first.displayLabel} · 共 ${pages.length} 页');
+    final extracted = EduExtractedMaterial(
+      fileName: record.fileName,
+      format: record.format,
+      pages: [
+        for (final p in pages) EduMaterialPage(pageNumber: p.pageNumber, label: p.displayLabel, text: p.text),
+      ],
+      truncated: false,
+      warning: record.warning,
+    );
+    final parsedQuestions = pages.isEmpty ? const <EduParsedQuestion>[] : splitExamQuestions(extracted);
+    final redacted = pages.isEmpty
+        ? (safePageText: record.warning ?? '', maskedAnswer: null)
+        : _redactMaterialPages(pages, parsedQuestions);
+
+    final snippet = EduSourceSnippet(
+      fileName: record.fileName,
+      pageLabel: pageLabel,
+      pageText: redacted.safePageText,
+      maskedAnswer: redacted.maskedAnswer,
+      subject: owningBook?.name,
+    );
+
+    final container = ProviderScope.containerOf(context, listen: false);
+    final subjectName = owningBook?.name.trim() ?? '';
+    final ledgerKey = subjectName.isNotEmpty ? '$subjectName/${record.fileName}' : '未分科/${record.fileName}';
+    final fileName = record.fileName;
+
+    await showEduSourceViewerSheet(
+      context,
+      snippet: snippet,
+      onRevealMaskedAnswer: () {
+        unawaited(
+          recordLocalView(
+            container,
+            key: ledgerKey,
+            source: fileName,
+            sourceRef: pageLabel,
+            note: '在原页溯源层查看了参考答案',
+          ).catchError((Object _) => const StudyLedgerWriteResult(ok: false)),
+        );
+      },
+      onSendToBoard: (s) {
+        final trimmed = s.pageText.trim();
+        final excerpt = trimmed.length > 700 ? '${trimmed.substring(0, 700)}…' : trimmed;
+        final prompt = excerpt.isEmpty
+            ? '请把「${s.fileName} · ${s.pageLabel}」送上互动白板（```dsh-board）分步细讲。'
+            : '请把「${s.fileName} · ${s.pageLabel}」送上互动白板（```dsh-board）分步细讲，并保留原页溯源标签：\n$excerpt';
+        container.read(currentSessionProvider.notifier).select(null);
+        container.read(composerInsertProvider.notifier).request(
+          ComposerInsert(token: prompt, sessionId: null),
+        );
+        if (mounted) widget.onClose();
+      },
+    );
+  }
+
+  void _startRetest(EduDrawerSubjectGroup subject, DateTime effectiveNow) {
+    final dueKeys = [
+      for (final item in subject.ledgerItems)
+        if (item.isDueForRetest(effectiveNow)) item.key,
+    ];
+    final targetNote = dueKeys.isNotEmpty ? '（待复测：${dueKeys.take(5).join('、')}）' : '';
+    final prompt = '开始「${subject.name}」脱稿盲测复测$targetNote。请遮挡原答案，先出第 1 题换结构变式，等我独立给出思路后再核验。';
+    ref.read(currentSessionProvider.notifier).select(null);
+    ref.read(composerInsertProvider.notifier).request(
+      ComposerInsert(token: prompt, sessionId: null),
+    );
+    widget.onClose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final effectiveNow = widget.now ?? ref.watch(drawerClockProvider)();
+    final bookshelf = ref.watch(eduBookshelfProvider);
+    final ledger = ref.watch(studyLedgerProvider).value ?? StudyLedger.empty;
+    final archivedBoards = ref.watch(eduBoardSnapshotsProvider).value ?? const <EduBoardSnapshot>[];
+    final scope = ref.watch(drawerScopeProvider);
+    final hasExistingChats = scope != null && scope.sessions.isNotEmpty;
+
+    final subjects = _buildEduSubjectGroups(
+      bookshelf: bookshelf,
+      ledger: ledger,
+      archivedBoards: archivedBoards,
+      now: effectiveNow,
+    );
+
+    final effectiveTab =
+        _selectedTab ?? (subjects.isEmpty && hasExistingChats ? EduDrawerTab.chats : EduDrawerTab.bookshelf);
+    final initialExpanded = <String>{
+      if (subjects.isNotEmpty) subjects.first.id,
+      for (final s in subjects)
+        if (s.ledgerItems.isNotEmpty) s.id,
+    };
+
+    // In the 「对话」 tab, whenever any study subjects/ledger records exist (or
+    // on desktop sidebar), hide the legacy EDU pending DrawerFilterBar and pass
+    // showStudyLedger: false so real past chat conversations always display.
+    final showLegacyEmptyLedgerFilter =
+        widget.showChatsSearchBar && subjects.isEmpty && ref.watch(activeAgentBackendProvider) == null;
+    final chatsFallback = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (widget.showChatsSearchBar)
+          SessionSearchBar(
+            onClose: widget.onClose,
+            trailing: _ViewOptionsKey(onClose: widget.onClose, besideSearch: true),
+          ),
+        if (showLegacyEmptyLedgerFilter)
+          SmoothSize(
+            duration: AppMotion.of(context, AppMotion.standard),
+            curve: AppMotion.std,
+            alignment: Alignment.topCenter,
+            child: const DrawerFilterBar(),
+          ),
+        Expanded(
+          child: ScrollEdgeFade(
+            child: DrawerSessionList(
+              onClose: widget.onClose,
+              now: widget.now,
+              showStudyLedger: showLegacyEmptyLedgerFilter,
+            ),
+          ),
+        ),
+      ],
+    );
+
+    return EduBookshelfDrawerBody(
+      subjects: subjects,
+      selectedTab: effectiveTab,
+      showStudioHeader: widget.showStudioHeader,
+      onGoDesk: widget.onGoDesk,
+      onTabChanged: (tab) {
+        if (tab == EduDrawerTab.chats && !showLegacyEmptyLedgerFilter &&
+            ref.read(drawerFilterProvider) != DrawerFilter.all) {
+          ref.read(drawerFilterProvider.notifier).set(DrawerFilter.all);
+        }
+        setState(() => _selectedTab = tab);
+      },
+      initialExpandedSubjectIds: initialExpanded,
+      chatsFallback: chatsFallback,
+      onImportMaterial: () => unawaited(_importMaterial()),
+      onAddSubject: () => unawaited(_addSubject()),
+      onTrySampleBoard: () => _openBoardDoc(eduSampleBoard()),
+      onOpenMaterial: (m) => unawaited(_openMaterial(m)),
+      onOpenBoard: (b) => unawaited(_openArchivedBoard(b)),
+      onOpenLedgerItem: (item) {
+        resumeStudyLedgerItem(ref, item);
+        widget.onClose();
+      },
+      onStartRetest: (subject) => _startRetest(subject, effectiveNow),
+    );
+  }
+}

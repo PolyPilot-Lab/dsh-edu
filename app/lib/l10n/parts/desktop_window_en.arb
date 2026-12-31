@@ -1,0 +1,11 @@
+{
+  "desktopWindowTrayOpen": "Open",
+  "desktopWindowTrayPair": "Pair a phone",
+  "desktopWindowTrayQuit": "Quit",
+  "desktopWindowTrayTip": "DSH Go",
+  "desktopQuitAgentsTitle": "Agents are still working",
+  "desktopQuitAgentsBody": "{count, plural, one{An agent hasn't finished} other{{count} agents haven't finished}}, and quitting stops them. Their conversations are kept, and the next message picks up where they left off.",
+  "desktopQuitAgentsKeepMac": "To let them carry on, just close the window: DSH Go stays in the menu bar.",
+  "desktopQuitAgentsKeepTray": "To let them carry on, just close the window: DSH Go stays in the system tray.",
+  "desktopQuitAgentsStop": "Stop and quit"
+}

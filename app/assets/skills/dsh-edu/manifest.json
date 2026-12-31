@@ -1,0 +1,8 @@
+{
+  "name": "dsh-edu",
+  "files": {
+    "SKILL.md": "SKILL.md",
+    "ledger.mjs": "scripts/ledger.mjs",
+    "ui-preset.json": "ui-preset.json"
+  }
+}

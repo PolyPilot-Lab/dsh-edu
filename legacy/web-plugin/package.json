@@ -1,0 +1,52 @@
+{
+  "name": "dsh-polypilot-edu",
+  "version": "0.1.0",
+  "description": "PolyPilot 课堂 · Interactive whiteboard lessons for DeepSeek Harness",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/PolyPilot-Lab/dsh-edu-dev.git" },
+  "type": "module",
+  "engines": { "node": "^22.19.0 || >=24.0.0", "dsh": ">=0.3.0-rc.3 <0.4.0-0" },
+  "main": "./src/host.js",
+  "exports": {
+    ".": "./src/host.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": ["src", "lib", "cordis.patch.yml", "LICENSE", "NOTICE", "README.md", "CONTRACT.md"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-tool"
+      ]
+    }
+  },
+  "keywords": ["dsh", "dsh-plugin", "education", "whiteboard", "polypilot"],
+  "scripts": {
+    "build": "node scripts/build.js",
+    "test": "node --test tests/*.test.js",
+    "test:browser": "node scripts/browser-test.js",
+    "check": "pnpm build && pnpm test && pnpm test:browser"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.2.1",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.3 <0.4.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.3 <0.4.0-0"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.2.1",
+    "@deepseek-ai/dsh-commands": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.3",
+    "esbuild": "0.28.2",
+    "katex": "0.16.47",
+    "playwright-core": "1.66.1"
+  },
+  "packageManager": "pnpm@11.25.0"
+}

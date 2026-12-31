@@ -1,0 +1,16 @@
+DSH-EDU
+Copyright (c) 2026 PolyPilot-Lab / DSH-EDU Contributors
+
+This project is a derivative work based on:
+- DSH Go (https://github.com/ccch1mneyyy/dsh-go) by ccch1mneyyy, licensed under GNU AGPL-3.0.
+- DeepSeek Harness (https://github.com/deepseek-ai/deepseek-harness), underlying agent runtime.
+
+In accordance with AGPL-3.0 and the upstream repository's ASSETS.md:
+1. All source code modifications and original DSH-EDU replacement visual assets
+   in this repository are distributed under GNU AGPL-3.0 (see LICENSE and ASSETS.md),
+   except sdk/, examples/, and legacy/web-plugin/ which retain their MIT licenses.
+2. All non-AGPL brand marks, trademarks, and mascot assets from DSH Go / DSH-TUI have been removed
+   and replaced with original DSH-EDU visual assets (see ASSETS.md).
+3. Full third-party component notices are preserved in THIRD_PARTY_NOTICES.md.
+
+DSH-EDU is an independent open-source educational project and is not affiliated with DeepSeek.

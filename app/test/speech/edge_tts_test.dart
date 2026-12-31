@@ -1,0 +1,879 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:dsh_app/companion/companion_voice.dart';
+import 'package:dsh_app/companion/companion_voice_source.dart';
+import 'package:dsh_app/speech/edge_tts.dart';
+import 'package:dsh_app/speech/read_aloud.dart';
+import 'package:dsh_app/speech/speech_settings.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakeEdgeSocket implements EdgeTtsSocket {
+  _FakeEdgeSocket(this.frames, {this.autoClose = true});
+
+  final List<Object> frames;
+  final bool autoClose;
+  final sent = <String>[];
+  bool closed = false;
+  final _ctrl = StreamController<Object?>();
+
+  @override
+  Stream<Object?> get stream => _ctrl.stream;
+
+  @override
+  void send(String data) {
+    sent.add(data);
+    if (sent.length == 2 && autoClose) {
+      scheduleMicrotask(() {
+        for (final f in frames) {
+          _ctrl.add(f);
+        }
+        _ctrl.close();
+      });
+    }
+  }
+
+  @override
+  Future<void> close() async {
+    closed = true;
+    if (!_ctrl.isClosed) await _ctrl.close();
+  }
+}
+
+Uint8List _audioFrame(String header, List<int> payload) {
+  final h = utf8.encode(header);
+  final out = BytesBuilder()
+    ..add([(h.length >> 8) & 0xFF, h.length & 0xFF])
+    ..add(h)
+    ..add(payload);
+  return out.takeBytes();
+}
+
+String _wordBoundaryFrame(int offsetTicks, int durationTicks, String text) {
+  final payload = jsonEncode({
+    'Metadata': [
+      {
+        'Type': 'WordBoundary',
+        'Data': {
+          'Offset': offsetTicks,
+          'Duration': durationTicks,
+          'text': {'Text': text, 'Length': text.length, 'BoundaryType': 'WordBoundary'},
+        },
+      },
+    ],
+  });
+  return 'X-RequestId:1\r\nContent-Type:application/json; charset=utf-8\r\nPath:audio.metadata\r\n\r\n$payload';
+}
+
+class _LoopbackHttpOverrides extends HttpOverrides {}
+
+class _FixedSpeechVoiceSettings extends SpeechVoiceSettingsController {
+  _FixedSpeechVoiceSettings(this._settings);
+  final CompanionVoiceSettings _settings;
+
+  @override
+  CompanionVoiceSettings? build() => _settings;
+
+  @override
+  Future<CompanionVoiceSettings> ready() async => _settings;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    edgeTtsCache.clear();
+    setEdgeTtsDefaultSpeed(1.0);
+  });
+
+  tearDown(() {
+    edgeTtsCache.clear();
+    setEdgeTtsDefaultSpeed(1.0);
+  });
+
+  test('computeEdgeSecMsGec buckets to 5-minute windows deterministically', () {
+    final a = computeEdgeSecMsGec(DateTime.utc(2026, 12, 31, 10, 0, 1));
+    final b = computeEdgeSecMsGec(DateTime.utc(2026, 12, 31, 10, 4, 59));
+    final c = computeEdgeSecMsGec(DateTime.utc(2026, 12, 31, 10, 5, 0));
+    expect(a, hasLength(64));
+    expect(a, equals(a.toUpperCase()));
+    expect(a, equals(b));
+    expect(a, isNot(equals(c)));
+  });
+
+  test('escapeEdgeSsml escapes XML entities and strips illegal control chars', () {
+    expect(escapeEdgeSsml('a < b & "c" > \'d\'\x00e'), 'a &lt; b &amp; &quot;c&quot; &gt; &apos;d&apos; e');
+  });
+
+  test('edgeTtsRateForSpeed converts speed multipliers into Edge SSML rate percentages', () {
+    expect(edgeTtsRateForSpeed(0.8), '-20%');
+    expect(edgeTtsRateForSpeed(1.0), '+0%');
+    expect(edgeTtsRateForSpeed(1.25), '+25%');
+    expect(edgeTtsRateForSpeed(1.5), '+50%');
+    expect(edgeTtsRateForSpeed(0.75), '-25%');
+    expect(edgeTtsRateForSpeed(0.1), '-50%');
+    expect(edgeTtsRateForSpeed(5.0), '+100%');
+    expect(edgeTtsRateForSpeed(double.nan), '+0%');
+    expect(edgeTtsRateForSpeed(double.infinity), '+0%');
+  });
+
+  test('parseEdgeWordBoundaryFrame parses Path:audio.metadata frames and converts ticks to ms', () {
+    final frame = _wordBoundaryFrame(500000, 3250000, '注意');
+    final parsed = parseEdgeWordBoundaryFrame(frame);
+    expect(parsed, [
+      const EdgeWordBoundary(offsetMs: 50, durationMs: 325, text: '注意'),
+    ]);
+    expect(parsed.first.endMs, 375);
+
+    // Multi-entry metadata frame with LF headers and non-WordBoundary entries ignored.
+    const multiFrame =
+        'X-RequestId:abc\nPath:audio.metadata\n\n'
+        '{"Metadata":['
+        '{"Type":"SentenceBoundary","Data":{"Offset":0,"Duration":9000000,"text":{"Text":"ignore"}}},'
+        '{"Type":"WordBoundary","Data":{"Offset":1250000,"Duration":2500000,"text":{"Text":"negative"}}},'
+        '{"Type":"WordBoundary","Data":{"Offset":3750000,"Duration":1800000,"text":{"Text":"sign"}}}'
+        ']}';
+    expect(parseEdgeWordBoundaryFrame(multiFrame), const [
+      EdgeWordBoundary(offsetMs: 125, durationMs: 250, text: 'negative'),
+      EdgeWordBoundary(offsetMs: 375, durationMs: 180, text: 'sign'),
+    ]);
+
+    // Non-metadata and malformed frames return empty list safely.
+    expect(parseEdgeWordBoundaryFrame('Path:turn.end\r\n\r\n{}'), isEmpty);
+    expect(parseEdgeWordBoundaryFrame('Path:audio.metadata\r\n\r\nnot-json'), isEmpty);
+    expect(parseEdgeWordBoundaryFrame('no-separator'), isEmpty);
+  });
+
+  test('fetchEdgeTts sends muid cookie, enables wordBoundaryEnabled, and collects MP3 audio frames', () async {
+    final mp3 = [0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB];
+    final fake = _FakeEdgeSocket([
+      _audioFrame('X-RequestId:1\r\nPath:audio.metadata\r\n', [1, 2, 3]),
+      _wordBoundaryFrame(500000, 2000000, '求'),
+      _audioFrame('X-RequestId:1\r\nContent-Type:audio/mpeg\r\nPath:audio\r\n', mp3),
+      'X-RequestId:1\r\nPath:turn.end\r\n\r\n',
+    ]);
+    Uri? capturedUri;
+    Map<String, Object>? capturedHeaders;
+    final res = await fetchEdgeTts(
+      '求 x^2 < 4 的导数',
+      voice: 'zh-CN-YunxiNeural',
+      clock: () => DateTime.utc(2026, 12, 31, 10, 0, 0),
+      idGenerator: () => '0123456789abcdef0123456789abcdef',
+      connect: (uri, headers) async {
+        capturedUri = uri;
+        capturedHeaders = headers;
+        return fake;
+      },
+    );
+
+    expect(capturedUri?.queryParameters['Sec-MS-GEC'], hasLength(64));
+    expect(capturedUri?.queryParameters['Sec-MS-GEC-Version'], '1-143.0.3650.75');
+    expect(capturedHeaders?['Origin'], isNotEmpty);
+    expect(capturedHeaders?['Cookie'], 'muid=0123456789ABCDEF0123456789ABCDEF;');
+    expect(fake.sent, hasLength(2));
+    expect(fake.sent[0], contains('Path:speech.config'));
+    expect(fake.sent[0], contains('"wordBoundaryEnabled":"true"'));
+    expect(fake.sent[0], contains('"sentenceBoundaryEnabled":"false"'));
+    expect(fake.sent[1], contains('zh-CN-YunxiNeural'));
+    expect(fake.sent[1], contains('x^2 &lt; 4'));
+    expect(res.ext, 'mp3');
+    expect(res.bytes, Uint8List.fromList(mp3));
+    expect(fake.closed, isTrue);
+  });
+
+  test('fetchEdgeTtsWithTimings collects MP3 audio and real WordBoundary millisecond timings', () async {
+    final mp3 = [0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB];
+    final fake = _FakeEdgeSocket([
+      _wordBoundaryFrame(500000, 3000000, '注意'),
+      _audioFrame('X-RequestId:1\r\nContent-Type:audio/mpeg\r\nPath:audio\r\n', mp3.sublist(0, 4)),
+      _wordBoundaryFrame(3500000, 2200000, '负号'),
+      _audioFrame('X-RequestId:1\r\nContent-Type:audio/mpeg\r\nPath:audio\r\n', mp3.sublist(4)),
+      'X-RequestId:1\r\nPath:turn.end\r\n\r\n',
+    ]);
+    final cache = EdgeTtsCache(maxEntries: 8);
+    final res = await fetchEdgeTtsWithTimings(
+      '注意负号',
+      rate: '+25%',
+      cache: cache,
+      connect: (_, _) async => fake,
+    );
+
+    expect(fake.sent[0], contains('"wordBoundaryEnabled":"true"'));
+    expect(fake.sent[1], contains("rate='+25%'"));
+    expect(res.audio.ext, 'mp3');
+    expect(res.audio.bytes, Uint8List.fromList(mp3));
+    expect(res.boundaries, const [
+      EdgeWordBoundary(offsetMs: 50, durationMs: 300, text: '注意'),
+      EdgeWordBoundary(offsetMs: 350, durationMs: 220, text: '负号'),
+    ]);
+    expect(res.inferredDurationMs, 570);
+  });
+
+  test('EdgeTtsCache enforces bounded LRU eviction and promotes hits', () {
+    final cache = EdgeTtsCache(maxEntries: 2);
+    EdgeTtsSynthesisResult stub(int b) => EdgeTtsSynthesisResult(
+      audio: CompanionVoiceAudio(Uint8List.fromList([b]), 'mp3'),
+      boundaries: const [],
+    );
+
+    final k1 = EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: '第一句');
+    final k2 = EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: '第二句');
+    final k3 = EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: '第三句');
+
+    expect(k1, '$edgeTtsDefaultVoice|+0%|第一句');
+    expect(EdgeTtsCache.keyFor(voice: ' ', rate: ' ', text: '  第一句  '), k1);
+
+    cache.put(k1, stub(1));
+    cache.put(k2, stub(2));
+    expect(cache.length, 2);
+
+    // Access k1 so k2 becomes least-recently-used.
+    expect(cache.get(k1)?.audio.bytes, Uint8List.fromList([1]));
+
+    // Adding k3 evicts k2, keeping k1 and k3.
+    cache.put(k3, stub(3));
+    expect(cache.length, 2);
+    expect(cache.peek(k1), isNotNull);
+    expect(cache.peek(k2), isNull);
+    expect(cache.peek(k3), isNotNull);
+  });
+
+  test('prefetchEdgeTts deduplicates in-flight requests and warms 0ms cache hits', () async {
+    final mp3 = [0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB];
+    final cache = EdgeTtsCache(maxEntries: 8);
+    final connectGate = Completer<EdgeTtsSocket>();
+    var connectCalls = 0;
+
+    Future<EdgeTtsSocket> connector(Uri uri, Map<String, Object> headers) {
+      connectCalls++;
+      return connectGate.future;
+    }
+
+    // Launch two concurrent prefetches + a concurrent fetchEdgeTts for the same text.
+    final p1 = prefetchEdgeTts('预热这一步', rate: '+25%', cache: cache, connect: connector);
+    final p2 = prefetchEdgeTts('  预热这一步  ', rate: '+25%', cache: cache, connect: connector);
+    final f1 = fetchEdgeTts('预热这一步', rate: '+25%', cache: cache, connect: connector);
+    expect(connectCalls, 1);
+
+    connectGate.complete(
+      _FakeEdgeSocket([
+        _wordBoundaryFrame(1000000, 2500000, '预热'),
+        _audioFrame('X-RequestId:1\r\nPath:audio\r\n', mp3),
+        'X-RequestId:1\r\nPath:turn.end\r\n\r\n',
+      ]),
+    );
+
+    final results = await Future.wait([p1, p2]);
+    final audio = await f1;
+    expect(connectCalls, 1);
+    expect(results[0]?.audio.bytes, Uint8List.fromList(mp3));
+    expect(results[1]?.boundaries, const [EdgeWordBoundary(offsetMs: 100, durationMs: 250, text: '预热')]);
+    expect(audio.bytes, Uint8List.fromList(mp3));
+
+    // Subsequent fetchEdgeTts & fetchEdgeTtsWithTimings hit cache with zero network calls.
+    final cachedAudio = await fetchEdgeTts(
+      '预热这一步',
+      rate: '+25%',
+      cache: cache,
+      connect: (_, _) => throw StateError('cache should have hit'),
+    );
+    final cachedTimed = await fetchEdgeTtsWithTimings(
+      '预热这一步',
+      rate: '+25%',
+      cache: cache,
+      connect: (_, _) => throw StateError('cache should have hit'),
+    );
+    expect(cachedAudio.bytes, Uint8List.fromList(mp3));
+    expect(cachedTimed.boundaries, hasLength(1));
+  });
+
+  test('prefetchEdgeTts swallows errors silently and does not poison the cache', () async {
+    final cache = EdgeTtsCache(maxEntries: 4);
+    final failed = await prefetchEdgeTts(
+      '失败测试',
+      cache: cache,
+      connect: (_, _) async => throw const SocketException('offline'),
+    );
+    expect(failed, isNull);
+    expect(cache.isEmpty, isTrue);
+  });
+
+  test('cancelled fetchEdgeTts racing an in-flight prefetch aborts cleanly without breaking prefetch', () async {
+    final mp3 = [0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB];
+    final cache = EdgeTtsCache(maxEntries: 4);
+    final connectGate = Completer<EdgeTtsSocket>();
+    final cancel = Completer<void>();
+
+    final prefetchFuture = prefetchEdgeTts(
+      '并发取消测试',
+      cache: cache,
+      connect: (_, _) => connectGate.future,
+    );
+    final fetchFuture = fetchEdgeTts(
+      '并发取消测试',
+      cancel: cancel.future,
+      cache: cache,
+      connect: (_, _) => throw StateError('should join in-flight prefetch'),
+    );
+
+    cancel.complete();
+    await expectLater(fetchFuture, throwsA(isA<CompanionVoiceError>()));
+
+    connectGate.complete(
+      _FakeEdgeSocket([
+        _wordBoundaryFrame(0, 1500000, '并发'),
+        _audioFrame('X-RequestId:1\r\nPath:audio\r\n', mp3),
+        'X-RequestId:1\r\nPath:turn.end\r\n\r\n',
+      ]),
+    );
+    final prefetched = await prefetchFuture;
+    expect(prefetched?.audio.bytes, Uint8List.fromList(mp3));
+    expect(cache.length, 1);
+  });
+
+  test('fetchEdgeTts rejects premature stream close before Path:turn.end', () async {
+    final mp3 = [0x49, 0x44, 0x33, 0x03];
+    final fake = _FakeEdgeSocket([
+      _audioFrame('X-RequestId:1\r\nPath:audio\r\n', mp3),
+    ]);
+    await expectLater(
+      fetchEdgeTts('截断测试', connect: (_, _) async => fake),
+      throwsA(isA<CompanionVoiceError>()),
+    );
+    expect(fake.closed, isTrue);
+  });
+
+  test('fetchEdgeTts throws CompanionVoiceError on empty audio so speaker falls back to system TTS', () async {
+    final fake = _FakeEdgeSocket(['Path:turn.end\r\n\r\n']);
+    await expectLater(
+      fetchEdgeTts('测试', connect: (_, _) async => fake),
+      throwsA(isA<CompanionVoiceError>()),
+    );
+  });
+
+  test('fetchEdgeTts closes late-resolving socket on timeout and honors cancel signal', () async {
+    final connectCompleter = Completer<EdgeTtsSocket>();
+    final lateSocket = _FakeEdgeSocket(const [], autoClose: false);
+
+    await expectLater(
+      fetchEdgeTts(
+        '超时测试',
+        timeout: const Duration(milliseconds: 20),
+        connect: (_, _) => connectCompleter.future,
+      ),
+      throwsA(isA<CompanionVoiceError>()),
+    );
+    connectCompleter.complete(lateSocket);
+    await Future<void>.delayed(Duration.zero);
+    expect(lateSocket.closed, isTrue);
+
+    final cancel = Completer<void>();
+    final activeSocket = _FakeEdgeSocket(const [], autoClose: false);
+    final future = fetchEdgeTts(
+      '中断测试',
+      cancel: cancel.future,
+      connect: (_, _) async => activeSocket,
+    );
+    await Future<void>.delayed(Duration.zero);
+    cancel.complete();
+    await expectLater(future, throwsA(isA<CompanionVoiceError>()));
+    expect(activeSocket.closed, isTrue);
+  });
+
+  group('ReadAloudController speed, prefetch, and timing ticker', () {
+    const channel = MethodChannel('dsh/companion_voice');
+    late Directory tempDir;
+
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      tempDir = Directory.systemTemp.createTempSync('read-aloud-edge');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+        return switch (call.method) {
+          'ready' || 'play' || 'speak' => true,
+          _ => null,
+        };
+      });
+    });
+
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+
+    Future<void> emitNative(String type, String id) =>
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.handlePlatformMessage(
+          channel.name,
+          const StandardMethodCodec().encodeMethodCall(MethodCall('event', {'type': type, 'id': id})),
+          (_) {},
+        );
+
+    test('setPlaybackRate clamps 0.75..1.5 and syncs edgeTtsDefaultRate', () {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final ctrl = container.read(readAloudProvider.notifier);
+
+      expect(container.read(readAloudProvider).playbackRate, 1.0);
+      ctrl.setPlaybackRate(1.25);
+      expect(container.read(readAloudProvider).playbackRate, 1.25);
+      expect(edgeTtsDefaultRate, '+25%');
+
+      ctrl.setPlaybackRate(0.2);
+      expect(container.read(readAloudProvider).playbackRate, 0.75);
+      expect(edgeTtsDefaultRate, '-25%');
+
+      ctrl.setPlaybackRate(3.0);
+      expect(container.read(readAloudProvider).playbackRate, 1.5);
+      expect(edgeTtsDefaultRate, '+50%');
+    });
+
+    test('prefetch warms EdgeTtsCache silently, deduplicates calls, and skips non-Edge sources', () async {
+      final mp3 = [0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB];
+      var connectCalls = 0;
+      final gate = Completer<EdgeTtsSocket>();
+
+      final container = ProviderContainer(
+        overrides: [
+          speechVoiceSettingsProvider.overrideWith(
+            () => _FixedSpeechVoiceSettings(
+              const CompanionVoiceSettings(source: CompanionVoiceSource.edge, edgeVoice: 'zh-CN-XiaoxiaoNeural'),
+            ),
+          ),
+          edgeTtsPrefetchConnectorProvider.overrideWithValue((uri, headers) {
+            connectCalls++;
+            return gate.future;
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ctrl = container.read(readAloudProvider.notifier);
+      ctrl.setPlaybackRate(1.25);
+
+      final f1 = ctrl.prefetch('step-2', '**第二步**：注意负号');
+      final f2 = ctrl.prefetch('step-2', '**第二步**：注意负号');
+      await Future<void>.delayed(Duration.zero);
+      expect(connectCalls, 1);
+
+      gate.complete(
+        _FakeEdgeSocket([
+          _wordBoundaryFrame(200000, 2000000, '第二步'),
+          _wordBoundaryFrame(2400000, 3000000, '注意负号'),
+          _audioFrame('X-RequestId:1\r\nPath:audio\r\n', mp3),
+          'X-RequestId:1\r\nPath:turn.end\r\n\r\n',
+        ]),
+      );
+      await Future.wait([f1, f2]);
+      expect(connectCalls, 1);
+
+      final key = EdgeTtsCache.keyFor(voice: 'zh-CN-XiaoxiaoNeural', rate: '+25%', text: '第二步：注意负号');
+      expect(edgeTtsCache.peek(key)?.boundaries, hasLength(2));
+
+      // Non-Edge voice source skips prefetch cleanly.
+      var systemConnectCalls = 0;
+      final systemContainer = ProviderContainer(
+        overrides: [
+          speechVoiceSettingsProvider.overrideWith(
+            () => _FixedSpeechVoiceSettings(const CompanionVoiceSettings(source: CompanionVoiceSource.system)),
+          ),
+          edgeTtsPrefetchConnectorProvider.overrideWithValue((uri, headers) {
+            systemConnectCalls++;
+            throw StateError('should not fetch for system voice');
+          }),
+        ],
+      );
+      addTearDown(systemContainer.dispose);
+      await systemContainer.read(readAloudProvider.notifier).prefetch('step-3', '不会预热');
+      expect(systemConnectCalls, 0);
+    });
+
+    test('ticker advances elapsedMs & exposes activeBoundaries only while playing, stopping cleanly on stop', () async {
+      final mp3 = [0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB];
+      final playedNativeId = Completer<String>();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'play') {
+          final id = (call.arguments as Map)['id'] as String?;
+          if (id != null && !playedNativeId.isCompleted) {
+            playedNativeId.complete(id);
+          }
+        }
+        return switch (call.method) {
+          'ready' || 'play' || 'speak' => true,
+          _ => null,
+        };
+      });
+
+      // Pre-warm Edge cache so toggle hits 0ms cache without real network.
+      final key = EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: '注意负号');
+      edgeTtsCache.put(
+        key,
+        EdgeTtsSynthesisResult(
+          audio: CompanionVoiceAudio(Uint8List.fromList(mp3), 'mp3'),
+          boundaries: const [
+            EdgeWordBoundary(offsetMs: 0, durationMs: 250, text: '注意'),
+            EdgeWordBoundary(offsetMs: 250, durationMs: 300, text: '负号'),
+          ],
+        ),
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          companionVoiceClientProvider.overrideWithValue(
+            () => MockClient((_) async => throw StateError('unexpected HTTP call')),
+          ),
+          companionVoiceFolderProvider.overrideWithValue(() async => tempDir),
+          speechVoiceSettingsProvider.overrideWith(
+            () => _FixedSpeechVoiceSettings(const CompanionVoiceSettings(source: CompanionVoiceSource.edge)),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ctrl = container.read(readAloudProvider.notifier);
+      ctrl.setPlaybackRate(1.0);
+      await ctrl.toggle('msg-1', '注意负号', onError: (err) => fail('unexpected read-aloud error: $err'));
+
+      final nativeId = await playedNativeId.future.timeout(const Duration(seconds: 5));
+      expect(nativeId, isNotEmpty);
+
+      await emitNative('start', nativeId);
+      final waitClock = Stopwatch()..start();
+      while (container.read(readAloudProvider).elapsedMs < 50 && waitClock.elapsed < const Duration(seconds: 3)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+
+      final playingState = container.read(readAloudProvider);
+      expect(playingState.phase, ReadAloudPhase.playing);
+      expect(playingState.elapsedMs, greaterThanOrEqualTo(50));
+      expect(playingState.activeBoundaries, const [
+        EdgeWordBoundary(offsetMs: 0, durationMs: 250, text: '注意'),
+        EdgeWordBoundary(offsetMs: 250, durationMs: 300, text: '负号'),
+      ]);
+
+      ctrl.stop();
+      final stoppedState = container.read(readAloudProvider);
+      expect(stoppedState.phase, ReadAloudPhase.idle);
+      expect(stoppedState.elapsedMs, 0);
+      expect(stoppedState.activeBoundaries, isEmpty);
+      expect(stoppedState.playbackRate, 1.0);
+
+      // Confirm ticker is stopped (no further elapsedMs updates after stop).
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(container.read(readAloudProvider).elapsedMs, 0);
+    });
+
+    test('P1-7: prefetch breaks out of chunk loop immediately on stop() or setPlaybackRate()', () async {
+      final mp3 = [0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB];
+      final longMarkdown =
+          '第一段先写出已知条件和目标函数，再把边界点全部标出来。'
+          '第二段把原函数拆成两个可微部分，分别求导并检查符号，不要遗漏内层导数。'
+          '第三段代入临界点比较单调性变化，最后核对区间端点的取值并写出完整结论。';
+
+      // Case 1: stop() during chunk 1 aborts loop before chunk 2.
+      var connectCalls1 = 0;
+      final gate1 = Completer<EdgeTtsSocket>();
+      final container1 = ProviderContainer(
+        overrides: [
+          speechVoiceSettingsProvider.overrideWith(
+            () => _FixedSpeechVoiceSettings(const CompanionVoiceSettings(source: CompanionVoiceSource.edge)),
+          ),
+          edgeTtsPrefetchConnectorProvider.overrideWithValue((uri, headers) {
+            connectCalls1++;
+            return gate1.future;
+          }),
+        ],
+      );
+      addTearDown(container1.dispose);
+
+      final ctrl1 = container1.read(readAloudProvider.notifier);
+      final p1 = ctrl1.prefetch('msg-stop', longMarkdown);
+      await Future<void>.delayed(Duration.zero);
+      expect(connectCalls1, 1);
+
+      ctrl1.stop();
+      gate1.complete(
+        _FakeEdgeSocket([
+          _audioFrame('X-RequestId:1\r\nPath:audio\r\n', mp3),
+          'X-RequestId:1\r\nPath:turn.end\r\n\r\n',
+        ]),
+      );
+      await p1;
+      expect(connectCalls1, 1);
+
+      // Case 2: setPlaybackRate() during chunk 1 aborts loop before chunk 2.
+      edgeTtsCache.clear();
+      var connectCalls2 = 0;
+      final gate2 = Completer<EdgeTtsSocket>();
+      final container2 = ProviderContainer(
+        overrides: [
+          speechVoiceSettingsProvider.overrideWith(
+            () => _FixedSpeechVoiceSettings(const CompanionVoiceSettings(source: CompanionVoiceSource.edge)),
+          ),
+          edgeTtsPrefetchConnectorProvider.overrideWithValue((uri, headers) {
+            connectCalls2++;
+            return gate2.future;
+          }),
+        ],
+      );
+      addTearDown(container2.dispose);
+
+      final ctrl2 = container2.read(readAloudProvider.notifier);
+      final p2 = ctrl2.prefetch('msg-rate', longMarkdown);
+      await Future<void>.delayed(Duration.zero);
+      expect(connectCalls2, 1);
+
+      ctrl2.setPlaybackRate(1.5);
+      gate2.complete(
+        _FakeEdgeSocket([
+          _audioFrame('X-RequestId:1\r\nPath:audio\r\n', mp3),
+          'X-RequestId:1\r\nPath:turn.end\r\n\r\n',
+        ]),
+      );
+      await p2;
+      expect(connectCalls2, 1);
+    });
+
+    test('P1-7: mid-utterance setPlaybackRate preserves in-flight utterance rate and boundary lookups', () async {
+      final mp3 = [0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB];
+      final playedNativeId = Completer<String>();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'play') {
+          final id = (call.arguments as Map)['id'] as String?;
+          if (id != null && !playedNativeId.isCompleted) {
+            playedNativeId.complete(id);
+          }
+        }
+        return switch (call.method) {
+          'ready' || 'play' || 'speak' => true,
+          _ => null,
+        };
+      });
+
+      const chunk1 = '第一句先看边界条件，';
+      const chunk2 = '第二句把符号再核对一遍。';
+      const fullText = '$chunk1$chunk2';
+
+      // Pre-warm chunk 1 at +0%; keep chunk 2 in-flight at +0% so SpeakerOut joins it
+      // without real network and completes AFTER mid-utterance setPlaybackRate(1.5).
+      edgeTtsCache.put(
+        EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: chunk1),
+        EdgeTtsSynthesisResult(
+          audio: CompanionVoiceAudio(Uint8List.fromList(mp3), 'mp3'),
+          boundaries: const [EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句')],
+        ),
+      );
+      final chunk2Gate = Completer<EdgeTtsSynthesisResult>();
+      edgeTtsCache.trackInFlight(
+        EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: chunk2),
+        chunk2Gate.future,
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          companionVoiceClientProvider.overrideWithValue(
+            () => MockClient((_) async => throw StateError('unexpected HTTP call')),
+          ),
+          companionVoiceFolderProvider.overrideWithValue(() async => tempDir),
+          speechVoiceSettingsProvider.overrideWith(
+            () => _FixedSpeechVoiceSettings(const CompanionVoiceSettings(source: CompanionVoiceSource.edge)),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ctrl = container.read(readAloudProvider.notifier);
+      ctrl.setPlaybackRate(1.0);
+      await ctrl.toggle('msg-mid-rate', fullText, onError: (err) => fail('unexpected read-aloud error: $err'));
+
+      final nativeId = await playedNativeId.future.timeout(const Duration(seconds: 5));
+      expect(nativeId, isNotEmpty);
+      await emitNative('start', nativeId);
+
+      // Change playback rate mid-utterance: UI updates to 1.5, but active utterance stays pinned to +0%.
+      ctrl.setPlaybackRate(1.5);
+      expect(container.read(readAloudProvider).playbackRate, 1.5);
+      expect(edgeTtsDefaultRate, '+0%');
+
+      // Complete chunk 2 at the utterance's captured rate (+0%) and verify ticker merges its boundaries.
+      chunk2Gate.complete(
+        EdgeTtsSynthesisResult(
+          audio: CompanionVoiceAudio(Uint8List.fromList(mp3), 'mp3'),
+          boundaries: const [EdgeWordBoundary(offsetMs: 0, durationMs: 250, text: '第二句')],
+        ),
+      );
+      final waitClock = Stopwatch()..start();
+      while (container.read(readAloudProvider).activeBoundaries.length < 2 &&
+          waitClock.elapsed < const Duration(seconds: 3)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(container.read(readAloudProvider).activeBoundaries, const [
+        EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句'),
+        EdgeWordBoundary(offsetMs: 200, durationMs: 250, text: '第二句'),
+      ]);
+
+      // Stopping the utterance applies the pending 1.5 (+50%) default rate for future utterances.
+      ctrl.stop();
+      expect(edgeTtsDefaultRate, '+50%');
+    });
+  });
+
+  group('P1-7 EdgeTtsCache & connector concurrency regressions', () {
+    test('deduplicates in-flight requests even when cancel != null and only aborts when all waiters cancel', () async {
+      final mp3 = [0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB];
+      final cache = EdgeTtsCache(maxEntries: 4);
+      final connectGate = Completer<EdgeTtsSocket>();
+      var connectCalls = 0;
+
+      Future<EdgeTtsSocket> connector(Uri uri, Map<String, Object> headers) {
+        connectCalls++;
+        return connectGate.future;
+      }
+
+      final cancel1 = Completer<void>();
+      final cancel2 = Completer<void>();
+
+      final f1 = fetchEdgeTts('共享连接', cancel: cancel1.future, cache: cache, connect: connector);
+      final f2 = fetchEdgeTts('共享连接', cancel: cancel2.future, cache: cache, connect: connector);
+      expect(connectCalls, 1);
+
+      // Cancelling caller 1 must abort caller 1 without killing the shared WebSocket for caller 2.
+      cancel1.complete();
+      await expectLater(f1, throwsA(isA<CompanionVoiceError>()));
+
+      final socket = _FakeEdgeSocket([
+        _audioFrame('X-RequestId:1\r\nPath:audio\r\n', mp3),
+        'X-RequestId:1\r\nPath:turn.end\r\n\r\n',
+      ]);
+      connectGate.complete(socket);
+      final audio2 = await f2;
+      expect(audio2.bytes, Uint8List.fromList(mp3));
+      expect(connectCalls, 1);
+
+      // When ALL cancellable waiters cancel, the underlying socket closes and a later caller opens fresh.
+      final socketA = _FakeEdgeSocket(const [], autoClose: false);
+      final socketB = _FakeEdgeSocket([
+        _audioFrame('X-RequestId:2\r\nPath:audio\r\n', mp3),
+        'X-RequestId:2\r\nPath:turn.end\r\n\r\n',
+      ]);
+      var seq = 0;
+      Future<EdgeTtsSocket> seqConnector(Uri uri, Map<String, Object> headers) async =>
+          (++seq == 1) ? socketA : socketB;
+
+      final cA = Completer<void>();
+      final cB = Completer<void>();
+      final rA = fetchEdgeTts('全部取消', cancel: cA.future, cache: cache, connect: seqConnector);
+      final rB = fetchEdgeTts('全部取消', cancel: cB.future, cache: cache, connect: seqConnector);
+      await Future<void>.delayed(Duration.zero);
+      expect(seq, 1);
+
+      cA.complete();
+      await expectLater(rA, throwsA(isA<CompanionVoiceError>()));
+      expect(socketA.closed, isFalse);
+
+      cB.complete();
+      await expectLater(rB, throwsA(isA<CompanionVoiceError>()));
+      expect(socketA.closed, isTrue);
+
+      final fresh = await fetchEdgeTts('全部取消', cache: cache, connect: seqConnector);
+      expect(seq, 2);
+      expect(fresh.bytes, Uint8List.fromList(mp3));
+    });
+
+    test('EdgeTtsCache.trackInFlight does not resurrect stale entries after cache.clear()', () async {
+      final mp3 = [0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB];
+      final cache = EdgeTtsCache(maxEntries: 4);
+      final gate = Completer<EdgeTtsSocket>();
+
+      final inFlight = prefetchEdgeTts('清空测试', cache: cache, connect: (_, _) => gate.future);
+      await Future<void>.delayed(Duration.zero);
+
+      cache.clear();
+      gate.complete(
+        _FakeEdgeSocket([
+          _audioFrame('X-RequestId:1\r\nPath:audio\r\n', mp3),
+          'X-RequestId:1\r\nPath:turn.end\r\n\r\n',
+        ]),
+      );
+
+      final result = await inFlight;
+      expect(result?.audio.bytes, Uint8List.fromList(mp3));
+      expect(cache.isEmpty, isTrue);
+    });
+
+    test('_ioConnector closes HttpClient immediately when cancelled during handshake', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        final accepted = Completer<Socket>();
+        final serverClosed = Completer<void>();
+        final sub = server.listen((clientSocket) {
+          if (!accepted.isCompleted) accepted.complete(clientSocket);
+          clientSocket.listen(
+            (_) {},
+            onDone: () {
+              if (!serverClosed.isCompleted) serverClosed.complete();
+            },
+            onError: (_) {
+              if (!serverClosed.isCompleted) serverClosed.complete();
+            },
+          );
+        });
+        addTearDown(() async {
+          if (accepted.isCompleted) (await accepted.future).destroy();
+          await sub.cancel();
+          await server.close();
+        });
+
+        final cancel = Completer<void>();
+        final connector = debugEdgeTtsIoConnector(const Duration(seconds: 20), cancel: cancel.future);
+        final sw = Stopwatch()..start();
+        final connectFuture = connector(Uri.parse('ws://127.0.0.1:${server.port}/ws'), const {});
+
+        await accepted.future.timeout(const Duration(seconds: 2));
+        cancel.complete();
+
+        await expectLater(connectFuture, throwsA(anything));
+        sw.stop();
+        expect(sw.elapsedMilliseconds, lessThan(2000));
+        await serverClosed.future.timeout(const Duration(seconds: 2));
+      }, _LoopbackHttpOverrides());
+    });
+
+    test('synchronous throw from custom connector produces no unhandled async errors even with cancel', () async {
+      final zoneErrors = <Object>[];
+      await runZonedGuarded(
+        () async {
+          final cancel = Completer<void>()..complete();
+          await expectLater(
+            fetchEdgeTts(
+              '同步异常测试',
+              cancel: cancel.future,
+              useCache: false,
+              connect: (_, _) => throw StateError('sync connector boom'),
+            ),
+            throwsA(isA<CompanionVoiceError>()),
+          );
+
+          final pendingCancel = Completer<void>();
+          await expectLater(
+            fetchEdgeTts(
+              '同步异常测试2',
+              cancel: pendingCancel.future,
+              useCache: false,
+              connect: (_, _) => throw StateError('sync connector boom 2'),
+            ),
+            throwsA(isA<CompanionVoiceError>()),
+          );
+          pendingCancel.complete();
+          await Future<void>.delayed(Duration.zero);
+        },
+        (err, _) => zoneErrors.add(err),
+      );
+      expect(zoneErrors, isEmpty);
+    });
+  });
+}

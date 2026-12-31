@@ -1,0 +1,3638 @@
+// Fullscreen DSH-EDU Infinite Whiteboard Page:
+// - 2D multi-column infinite canvas (pan, focal pinch-zoom, 3 board surfaces, minimap, fit-all)
+// - Tablet Handwriting Focus Mode (92% pure writing surface + left-edge floating side pen case + auto palm rejection)
+// - Variable-width calligraphy nibs, 3 shapes (自由/直线/箭头), multiply highlighter, fading laser pointer, hover preview
+// - AI Teacher Dynamic Annotations layer (animated red circles, wavy underlines, curved callout arrows, laser sweeps)
+// - Embedded Full-Duplex Voice Lecture Dock (reusing VoiceCallController + AEC + two-stage barge-in + live cue sync)
+// - Tap / circle-to-ask lasso quoting back into the chat composer draft
+
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+
+import '../../board/edu_board_archive.dart';
+import '../../board/edu_board_cue.dart';
+import '../../board/edu_board_exporter.dart';
+import '../../board/edu_board_ink.dart';
+import '../../board/edu_board_layout.dart';
+import '../../board/edu_board_model.dart';
+import '../../board/edu_board_patch.dart' show EduBoardBranchLink;
+import '../../board/edu_board_store.dart';
+import '../../board/edu_board_timeref.dart';
+import '../../board/edu_board_vision_payload.dart';
+import '../../board/edu_math_expr.dart' show EduMathVerifier;
+import '../../edu/edu_bookshelf_store.dart' show eduBookshelfProvider;
+import '../../edu/edu_workspace_bridge.dart' show bumpEduBoardArchive, eduBoardArchiveProvider;
+import '../../feel/feel.dart';
+import '../../speech/call/voice_call.dart';
+import '../../speech/read_aloud.dart';
+import '../../state/attachments.dart' show DraftAttachment;
+import '../../state/study_ledger_state.dart' show StudyItemStatus, studyLedgerProvider;
+import '../edu/edu_source_viewer_sheet.dart';
+import '../speech/speech_ui.dart';
+import '../theme/app_icons.dart';
+import '../theme/theme.dart';
+import 'edu_board_canvas.dart';
+import 'edu_board_card.dart';
+import 'edu_board_controllers.dart';
+import 'edu_board_ink_snapshot.dart';
+import 'edu_board_minimap.dart';
+import 'edu_board_voice_dock.dart';
+import 'edu_closed_book_gate.dart';
+
+class EduBoardPage extends ConsumerStatefulWidget {
+  const EduBoardPage({
+    super.key,
+    required this.doc,
+    this.onQuote,
+    this.onAssistReveal,
+    this.callConversationFactory,
+    this.voiceControllerFactory,
+    this.initialCues = const [],
+    this.embedded = false,
+    this.onClose,
+    this.initialSurface,
+    this.onSurfaceChanged,
+    this.autoStartLecture = false,
+    this.chatRailCollapsed = false,
+    this.onToggleChatRail,
+    this.hasUnreadChat = false,
+    this.onSubmitInkVision,
+    this.onClosedBookResult,
+    this.branchLinks = const [],
+    this.isStreaming = false,
+    this.pendingStepTitle,
+    this.rawBoardJson,
+    this.archive,
+    this.onLabInteraction,
+  });
+
+  final EduBoardDoc doc;
+
+  /// Sends a quoted step excerpt back into the chat composer draft without auto-sending.
+  final ValueChanged<String>? onQuote;
+
+  /// Optional guardrail hook invoked when a hint/result step is revealed for the first time.
+  final ValueChanged<EduBoardStep>? onAssistReveal;
+
+  /// Optional live conversation factory enabling embedded full-duplex voice lecturing.
+  final CallConversation? Function()? callConversationFactory;
+
+  /// Optional test hook to inject a deterministic [VoiceCallController].
+  final EduBoardVoiceControllerFactory? voiceControllerFactory;
+
+  /// Optional initial AI teacher dynamic annotations to animate on entry.
+  final List<EduBoardCue> initialCues;
+
+  /// Renders as an embedded split-view pane instead of a standalone pushed route.
+  /// When true, close invokes [onClose] and quoting invokes [onQuote] without popping navigation.
+  final bool embedded;
+
+  /// Called when the close button is tapped while [embedded] is true.
+  final VoidCallback? onClose;
+
+  /// Optional initial surface preset overriding saved/system defaults.
+  final EduBoardSurface? initialSurface;
+
+  /// Notified on initial surface resolution and whenever the user switches board surfaces.
+  final ValueChanged<EduBoardSurface>? onSurfaceChanged;
+
+  /// When true, automatically starts the step-by-step teacher walkthrough (write -> laser -> circle -> read -> advance).
+  final bool autoStartLecture;
+
+  /// Whether the sibling right-hand chat rail is currently collapsed (embedded split mode).
+  final bool chatRailCollapsed;
+
+  /// Toggles collapsing/expanding the right-hand chat rail in embedded split mode.
+  final VoidCallback? onToggleChatRail;
+
+  /// Shows a subtle unread dot on the expand-chat button when an AI reply arrived while collapsed.
+  final bool hasUnreadChat;
+
+  /// Delivers a high-contrast cropped handwriting PNG attachment + surgical grading prompt to chat.
+  final void Function(DraftAttachment snapshot, String prompt)? onSubmitInkVision;
+
+  /// Reports honest mastery verification outcomes from [EduClosedBookGatePanel].
+  final void Function(EduClosedBookResult result)? onClosedBookResult;
+
+  /// Spatial side-branch connectors drawn as curved dashed arrows with label pills.
+  final List<EduBoardBranchLink> branchLinks;
+
+  /// Whether new steps are actively streaming onto this whiteboard.
+  final bool isStreaming;
+
+  /// Optional title of the next step currently being streamed.
+  final String? pendingStepTitle;
+
+  /// Optional raw JSON board source persisted in [EduBoardArchive] snapshots.
+  final String? rawBoardJson;
+
+  /// Optional file-backed archive instance (defaults to app-support `edu_boards/`).
+  final EduBoardArchive? archive;
+
+  /// Reports student interactions inside interactive labs or "先猜后看" micro-gates.
+  final ValueChanged<String>? onLabInteraction;
+
+  static Route<void> route({
+    required EduBoardDoc doc,
+    ValueChanged<String>? onQuote,
+    ValueChanged<EduBoardStep>? onAssistReveal,
+    CallConversation? Function()? callConversationFactory,
+    EduBoardVoiceControllerFactory? voiceControllerFactory,
+    List<EduBoardCue> initialCues = const [],
+    EduBoardSurface? initialSurface,
+    ValueChanged<EduBoardSurface>? onSurfaceChanged,
+    bool autoStartLecture = false,
+    void Function(DraftAttachment snapshot, String prompt)? onSubmitInkVision,
+    void Function(EduClosedBookResult result)? onClosedBookResult,
+    List<EduBoardBranchLink> branchLinks = const [],
+    bool isStreaming = false,
+    String? pendingStepTitle,
+    String? rawBoardJson,
+    EduBoardArchive? archive,
+    ValueChanged<String>? onLabInteraction,
+  }) => PageRouteBuilder<void>(
+    transitionDuration: const Duration(milliseconds: 240),
+    reverseTransitionDuration: const Duration(milliseconds: 190),
+    pageBuilder: (_, _, _) => EduBoardPage(
+      doc: doc,
+      onQuote: onQuote,
+      onAssistReveal: onAssistReveal,
+      callConversationFactory: callConversationFactory,
+      voiceControllerFactory: voiceControllerFactory,
+      initialCues: initialCues,
+      initialSurface: initialSurface,
+      onSurfaceChanged: onSurfaceChanged,
+      autoStartLecture: autoStartLecture,
+      onSubmitInkVision: onSubmitInkVision,
+      onClosedBookResult: onClosedBookResult,
+      branchLinks: branchLinks,
+      isStreaming: isStreaming,
+      pendingStepTitle: pendingStepTitle,
+      rawBoardJson: rawBoardJson,
+      archive: archive,
+      onLabInteraction: onLabInteraction,
+    ),
+    transitionsBuilder: (context, animation, _, child) {
+      if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) return child;
+      final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+      return FadeTransition(
+        opacity: curved,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.97, end: 1.0).animate(curved),
+          child: child,
+        ),
+      );
+    },
+  );
+
+  @override
+  ConsumerState<EduBoardPage> createState() => _EduBoardPageState();
+}
+
+class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProviderStateMixin {
+  final EduInkController _ink = EduInkController();
+  final Map<String, double> _measuredHeights = {};
+  final Map<String, Map<EduCueTarget, Rect>> _measuredAnchors = {};
+  int _anchorVersion = 0;
+  final Set<String> _reportedAssistIds = {};
+  final Set<String> _peekedVariantKeys = {};
+  int _inkVersion = 0;
+  int _restoreGeneration = 0;
+
+  late final EduBoardArchive _archive = widget.archive ?? ref.read(eduBoardArchiveProvider);
+  late final EduBoardCameraNotifier _cameraNotifier = EduBoardCameraNotifier();
+  late final EduBoardWritingNotifier _writingNotifier = EduBoardWritingNotifier(vsync: this);
+  late final EduBoardCueOverlayNotifier _cueOverlay = EduBoardCueOverlayNotifier(vsync: this)
+    ..addListener(_onCueOverlayChanged);
+  late final EduBoardAutoPlayNotifier _autoPlayNotifier = EduBoardAutoPlayNotifier(
+    vsync: this,
+    onStepComplete: _advanceAutoPlayStep,
+  );
+  final ValueNotifier<int> _cueCountNotifier = ValueNotifier<int>(0);
+
+  late EduBoardDoc _doc = widget.doc;
+  late int _revealedCount = widget.doc.revealStepByStep ? 1 : widget.doc.steps.length;
+  int _activeIndex = 0;
+  EduBoardTool _tool = EduBoardTool.pan;
+  EduBoardTool _lastPenTool = EduBoardTool.bluePen;
+  EduInkWeight _inkWeight = EduInkWeight.medium;
+  EduBoardSurface _surface = EduBoardSurface.whiteboard;
+  bool _surfaceInitialized = false;
+  bool _userChangedSurface = false;
+  EduBoardSurface? _lastNotifiedSurface;
+  late final ThemeData _boardLightTheme = buildLightTheme();
+  late final ThemeData _boardDarkTheme = buildDarkTheme();
+  bool _showInk = true;
+  EduStrokeShape _strokeShape = EduStrokeShape.freehand;
+  bool _stylusOnly = false;
+  final GlobalKey _voiceDockKey = GlobalKey();
+  bool _tabletHandwriteMode = false;
+  bool _penCaseOnRight = false;
+  bool _voiceCallActive = false;
+  Set<String> _circledStepIds = const {};
+
+  Size _viewport = Size.zero;
+  bool _initialFramed = false;
+  bool _detached = false;
+  bool _overview = false;
+  bool _autoPlayHeardSpeech = false;
+
+  // WordBoundary TimeRef synchronization state for the active utterance.
+  String? _timeRefStepId;
+  int _timeRefBoundaryCount = 0;
+  final Set<String> _timeRefFiredCueIds = {};
+
+  late final ReadAloudController _readAloud;
+
+  EduBoardCamera get _camera => _cameraNotifier.value;
+
+  String get _readPrefix => 'edu_board:${_doc.id}:';
+
+  String _readIdFor(EduBoardStep step) => '$_readPrefix${step.id}';
+
+  bool get _hasChapters => _doc.columns.length > 1;
+
+  bool get _isInkOrLasso => _tool != EduBoardTool.pan;
+
+  List<EduBoardBranchLink> get _effectiveBranchLinks {
+    if (_doc.branchLinks.isEmpty) return widget.branchLinks;
+    if (widget.branchLinks.isEmpty) return _doc.branchLinks;
+    final merged = <EduBoardBranchLink>[];
+    final seen = <String>{};
+    for (final link in [..._doc.branchLinks, ...widget.branchLinks]) {
+      if (seen.add('${link.fromStepId}=>${link.toColumnId}')) {
+        merged.add(link);
+      }
+    }
+    return merged;
+  }
+
+  bool _hasClosedBookFor(EduBoardStep step) =>
+      step.closedBook != null ||
+      (step.order == _doc.steps.length - 1 && _doc.ledgerKey != null && _doc.ledgerKey!.trim().isNotEmpty);
+
+  void _onCueOverlayChanged() {
+    final nextCount = _cueOverlay.length;
+    if (_cueCountNotifier.value != nextCount) {
+      _cueCountNotifier.value = nextCount;
+    }
+  }
+
+  /// The floating top chrome (title row + chapter/cue strip) covers the canvas, so
+  /// the focused column header must start below it, including the status-bar pad.
+  double get _focusTopInset {
+    final topPad = MediaQuery.paddingOf(context).top;
+    if (_tabletHandwriteMode) return topPad + 54;
+    final activeStep = _doc.steps[_activeIndex.clamp(0, _doc.steps.length - 1)];
+    final hasSub = _hasChapters || _cueOverlay.isNotEmpty || _hasClosedBookFor(activeStep);
+    return topPad + (hasSub ? 88 : 58);
+  }
+
+  double get _focusBottomInset => _tabletHandwriteMode ? 32.0 : 126.0;
+
+  EduBoardLayout get _layout => EduBoardLayout.compute(
+    _doc,
+    measuredHeights: _measuredHeights,
+    viewportBoardHeight: _viewport.height > 0 ? (_viewport.height - 170) / EduBoardCamera.baseZoomFor(_viewport) : 700,
+    visibleStepCount: _revealedCount,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _readAloud = ref.read(readAloudProvider.notifier);
+    unawaited(_restoreState());
+    _scheduleInitialPresentation();
+  }
+
+  void _notifySurfaceChangedPostFrame(EduBoardSurface surface) {
+    if (_lastNotifiedSurface == surface) return;
+    _lastNotifiedSurface = surface;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onSurfaceChanged?.call(surface);
+    });
+  }
+
+  void _stopReadAloudDeferred(String prefix) {
+    Future<void>.microtask(() {
+      try {
+        _readAloud.stopWhere((id) => id.startsWith(prefix));
+      } on StateError catch (_) {
+        // ProviderContainer already disposed during app/test teardown.
+      }
+    });
+  }
+
+  void _reportVisibleAssistedSteps() {
+    final cb = widget.onAssistReveal;
+    if (cb == null) return;
+    final limit = _revealedCount.clamp(0, _doc.steps.length);
+    for (var i = 0; i < limit; i++) {
+      final step = _doc.steps[i];
+      if (step.kind.isAssistedReveal && _reportedAssistIds.add(step.id)) {
+        cb(step);
+      }
+    }
+  }
+
+  void _scheduleInitialPresentation() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _reportVisibleAssistedSteps();
+      if (widget.autoStartLecture && _doc.steps.isNotEmpty) {
+        _startLectureWalkthrough(glideCamera: false);
+      } else if (widget.initialCues.isNotEmpty) {
+        var firstCueDelay = 0;
+        if (_doc.steps.isNotEmpty) {
+          final writeMs = _writingDurationMsFor(_doc.steps.first);
+          _startWritingForStep(_doc.steps.first, durationMs: writeMs);
+          firstCueDelay = (writeMs * 0.45).round();
+        }
+        _applyCues(widget.initialCues, initialDelayMs: firstCueDelay);
+      } else if (_doc.steps.isNotEmpty) {
+        _playStepChoreography(_doc.steps.first, glideCamera: false);
+      }
+    });
+  }
+
+  bool _sameCueList(List<EduBoardCue> a, List<EduBoardCue> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final ca = a[i];
+      final cb = b[i];
+      if (ca.id != cb.id ||
+          ca.kind != cb.kind ||
+          ca.stepId != cb.stepId ||
+          ca.stepOrder != cb.stepOrder ||
+          ca.target != cb.target ||
+          ca.note != cb.note ||
+          ca.color != cb.color ||
+          ca.reveal != cb.reveal) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  @override
+  void didUpdateWidget(covariant EduBoardPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialSurface != widget.initialSurface &&
+        widget.initialSurface != null &&
+        widget.initialSurface != _surface) {
+      _surface = widget.initialSurface!;
+      _notifySurfaceChangedPostFrame(_surface);
+    }
+    if (oldWidget.doc.id != widget.doc.id) {
+      final oldPrefix = _readPrefix;
+      _autoPlayNotifier.stop();
+      _autoPlayHeardSpeech = false;
+      _resetTimeRefState();
+      _cameraNotifier.stopGlide();
+      _writingNotifier.clear();
+      _stopReadAloudDeferred(oldPrefix);
+      _clearActiveCues(notify: false);
+      _measuredHeights.clear();
+      _measuredAnchors.clear();
+      _anchorVersion++;
+      _reportedAssistIds.clear();
+      _circledStepIds = const {};
+      _ink.loadJson('[]');
+      _inkVersion++;
+      _doc = widget.doc;
+      _revealedCount = widget.doc.revealStepByStep ? 1 : widget.doc.steps.length;
+      _activeIndex = 0;
+      _overview = false;
+      _detached = false;
+      if (_viewport.width > 0 && _viewport.height > 0) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _focusStep(0, instant: true);
+        });
+      } else {
+        _initialFramed = false;
+      }
+      unawaited(_restoreState());
+      _scheduleInitialPresentation();
+    } else if (!identical(oldWidget.doc, widget.doc)) {
+      final prevLen = _doc.steps.length;
+      final wasAllRevealed = _revealedCount >= prevLen;
+      _doc = widget.doc;
+      if (widget.isStreaming || !_doc.revealStepByStep || wasAllRevealed) {
+        _revealedCount = _doc.steps.length;
+      } else {
+        _revealedCount = _revealedCount.clamp(1, _doc.steps.length);
+      }
+      _activeIndex = _activeIndex.clamp(0, math.max(0, _doc.steps.length - 1));
+      if (widget.isStreaming && _doc.steps.length > prevLen) {
+        final newest = _doc.steps.last;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _reportVisibleAssistedSteps();
+          _startWritingForStep(newest);
+        });
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _reportVisibleAssistedSteps();
+        });
+      }
+    } else if (!oldWidget.autoStartLecture && widget.autoStartLecture && _doc.steps.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _startLectureWalkthrough(glideCamera: true);
+      });
+    } else if (widget.initialCues.isNotEmpty && !_sameCueList(oldWidget.initialCues, widget.initialCues)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _applyCues(widget.initialCues);
+      });
+    }
+  }
+
+  bool get _isTutorial => _doc.id.startsWith('edu-sample');
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_surfaceInitialized) {
+      _surfaceInitialized = true;
+      // Priority: explicit initialSurface -> saved pref (loaded in _restoreState) -> system brightness.
+      _surface = widget.initialSurface ??
+          (Theme.of(context).brightness == Brightness.dark
+              ? EduBoardSurface.chalkboard
+              : EduBoardSurface.whiteboard);
+      _notifySurfaceChangedPostFrame(_surface);
+    }
+  }
+
+  Future<void> _notifyArchiveSaved(EduBoardSnapshot saved) async {
+    if (!mounted) return;
+    try {
+      bumpEduBoardArchive(ref);
+    } catch (_) {}
+    final subj = (saved.subject ?? _doc.subject)?.trim();
+    if (subj != null && subj.isNotEmpty) {
+      try {
+        final bookshelf = ref.read(eduBookshelfProvider.notifier);
+        final book = await bookshelf.ensureSubject(subj);
+        if (!mounted) return;
+        await bookshelf.linkBoard(book.id, saved.id);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _restoreState() async {
+    final gen = ++_restoreGeneration;
+    final docId = _doc.id;
+    final docStepsLen = _doc.steps.length;
+    final revealStepByStep = _doc.revealStepByStep;
+    final legacyInk = await EduBoardStore.loadInk(docId);
+    final legacyReveal = revealStepByStep ? await EduBoardStore.loadRevealedCount(docId) : null;
+    final savedSurface = widget.initialSurface == null ? await EduBoardStore.loadSurface() : null;
+
+    // File-backed EduBoardArchive restore with automatic legacy SharedPreferences migration.
+    EduBoardSnapshot? archiveSnap;
+    try {
+      archiveSnap = await _archive.loadSnapshot(docId);
+      final hasLegacyData = (legacyInk != null && legacyInk.isNotEmpty && legacyInk != '[]') ||
+          (legacyReveal != null && legacyReveal > 0);
+      if (hasLegacyData) {
+        final migrated = await _archive.migrateLegacyInk(
+          docId,
+          legacyInkJson: legacyInk,
+          legacyReveal: legacyReveal,
+          title: _doc.title,
+          subject: _doc.subject,
+          ledgerKey: _doc.ledgerKey,
+          rawBoardJson: widget.rawBoardJson,
+          surface: _surface,
+        );
+        if (migrated != null) {
+          archiveSnap = migrated;
+          unawaited(_notifyArchiveSaved(migrated));
+          if (legacyInk != null && legacyInk.isNotEmpty && legacyInk != '[]') {
+            // Legacy ink is now durably stored on disk: remove duplicate SharedPreferences copy.
+            unawaited(EduBoardStore.saveInk(docId, '[]'));
+          }
+        }
+      } else if (archiveSnap == null && widget.rawBoardJson != null && widget.rawBoardJson!.trim().isNotEmpty) {
+        archiveSnap = await _archive.saveSnapshot(
+          EduBoardSnapshot.fromDoc(
+            _doc,
+            rawBoardJson: widget.rawBoardJson!,
+            inkJson: '[]',
+            revealedCount: _revealedCount,
+            surface: _surface,
+          ),
+        );
+        unawaited(_notifyArchiveSaved(archiveSnap));
+      }
+    } catch (_) {
+      // Headless tests without path_provider fall back gracefully to EduBoardStore.
+    }
+
+    // Ignore stale async disk loads if the embedded board switched documents mid-flight.
+    if (!mounted || gen != _restoreGeneration || _doc.id != docId) return;
+    final effectiveInk = (archiveSnap != null && archiveSnap.inkJson.trim().isNotEmpty && archiveSnap.inkJson.trim() != '[]')
+        ? archiveSnap.inkJson
+        : legacyInk;
+    final effectiveReveal = (revealStepByStep && archiveSnap != null && archiveSnap.revealedCount > 0)
+        ? archiveSnap.revealedCount
+        : legacyReveal;
+
+    var dirty = false;
+    var revealIncreased = false;
+    var surfaceUpdated = false;
+    if (effectiveInk != null && effectiveInk.isNotEmpty) {
+      _ink.loadJson(effectiveInk);
+      _inkVersion++;
+      dirty = true;
+    }
+    if (effectiveReveal != null) {
+      final clamped = effectiveReveal.clamp(1, docStepsLen);
+      if (clamped != _revealedCount) {
+        revealIncreased = clamped > _revealedCount;
+        _revealedCount = clamped;
+        dirty = true;
+      }
+    }
+    if (widget.initialSurface == null && savedSurface != null && !_userChangedSurface) {
+      final parsed = EduBoardSurface.parse(savedSurface);
+      if (parsed != _surface) {
+        _surface = parsed;
+        dirty = true;
+        surfaceUpdated = true;
+      }
+    }
+    if (dirty) setState(() {});
+    if (revealIncreased) _reportVisibleAssistedSteps();
+    if (surfaceUpdated) {
+      _lastNotifiedSurface = _surface;
+      widget.onSurfaceChanged?.call(_surface);
+    }
+  }
+
+  Future<void> _persistInk() async {
+    final encoded = _ink.encodeJson();
+    final strokeCount = _ink.strokes.length;
+    var archivedCleanly = false;
+    try {
+      var saved = await _archive.updateInk(_doc.id, encoded, strokeCount);
+      saved ??= await _archive.saveSnapshot(
+        EduBoardSnapshot.fromDoc(
+          _doc,
+          rawBoardJson: widget.rawBoardJson ?? '',
+          inkJson: encoded,
+          inkStrokeCount: strokeCount,
+          revealedCount: _revealedCount,
+          surface: _surface,
+        ),
+      );
+      archivedCleanly = true;
+      // Stop duplicating ink into SharedPreferences once archived cleanly on disk.
+      unawaited(EduBoardStore.saveInk(_doc.id, '[]'));
+      await _notifyArchiveSaved(saved);
+    } catch (_) {
+      // Headless tests without path_provider fall back to SharedPreferences below.
+    }
+    if (!archivedCleanly) {
+      await EduBoardStore.saveInk(_doc.id, encoded);
+    }
+  }
+
+  Future<void> _persistRevealedCount(int count) async {
+    var archivedCleanly = false;
+    try {
+      var saved = await _archive.updateRevealedCount(_doc.id, count);
+      if (saved == null && widget.rawBoardJson != null && widget.rawBoardJson!.trim().isNotEmpty) {
+        saved = await _archive.saveSnapshot(
+          EduBoardSnapshot.fromDoc(
+            _doc,
+            rawBoardJson: widget.rawBoardJson!,
+            inkJson: _ink.encodeJson(),
+            inkStrokeCount: _ink.strokes.length,
+            revealedCount: count,
+            surface: _surface,
+          ),
+        );
+      }
+      if (saved != null) {
+        archivedCleanly = true;
+        await _notifyArchiveSaved(saved);
+      }
+    } catch (_) {}
+    if (!archivedCleanly) {
+      await EduBoardStore.saveRevealedCount(_doc.id, count);
+    }
+  }
+
+  @override
+  void dispose() {
+    _cueOverlay.removeListener(_onCueOverlayChanged);
+    _cueOverlay.dispose();
+    _cueCountNotifier.dispose();
+    _autoPlayNotifier.dispose();
+    _writingNotifier.dispose();
+    _cameraNotifier.dispose();
+    _stopReadAloudDeferred(_readPrefix);
+    super.dispose();
+  }
+
+  void _resetTimeRefState() {
+    _timeRefStepId = null;
+    _timeRefBoundaryCount = 0;
+    _timeRefFiredCueIds.clear();
+    _cueOverlay.cancelScheduled();
+  }
+
+  void _clearActiveCues({bool notify = true}) {
+    _cueOverlay.clear(notify: notify);
+    if (_cueCountNotifier.value != 0) {
+      _cueCountNotifier.value = 0;
+    }
+  }
+
+  /// Immediately completes an in-progress writing animation without disturbing
+  /// scheduled laser/red-circle teacher cues (tap-to-skip for impatient students).
+  void _finishWritingNow() {
+    _writingNotifier.finishNow();
+  }
+
+  /// Scales progressive writing duration proportionally to the step's visible text length.
+  int _writingDurationMsFor(EduBoardStep step) => EduBoardWritingNotifier.durationMsForStep(step);
+
+  /// Starts the finite content-proportional progressive writing animation for [step].
+  void _startWritingForStep(EduBoardStep step, {int? durationMs}) {
+    _writingNotifier.startWritingForStep(
+      step,
+      vsync: this,
+      durationMs: durationMs,
+      reducedMotion: AppMotion.reduced(context),
+    );
+  }
+
+  /// Returns explicit cues on [step], or synthesizes a clean 2-cue sequence
+  /// (laser sweep + hand-drawn red circle/underline) so AI-generated boards that
+  /// omit `cues` still play a vivid teacher annotation walkthrough.
+  List<EduBoardCue> _cuesForStep(EduBoardStep step) {
+    if (step.cues.isNotEmpty) return step.cues;
+    final hasFormula = step.formula != null && step.formula!.trim().isNotEmpty;
+    final target = hasFormula ? EduCueTarget.formula : EduCueTarget.card;
+    return [
+      EduBoardCue(
+        id: 'auto_${step.id}_laser',
+        kind: EduCueKind.laser,
+        stepId: step.id,
+        target: target,
+        color: 'red',
+      ),
+      EduBoardCue(
+        id: 'auto_${step.id}_${hasFormula ? 'circle' : 'underline'}',
+        kind: hasFormula ? EduCueKind.circle : EduCueKind.underline,
+        stepId: step.id,
+        target: target,
+        color: 'red',
+      ),
+    ];
+  }
+
+  /// Plays the full choreographed teacher sequence for [step]:
+  /// content-proportional writing -> laser sweep (@ ~45% of write) -> red circle/underline/arrow (+450ms stagger).
+  void _playStepChoreography(
+    EduBoardStep step, {
+    bool glideCamera = false,
+    bool replayWriting = true,
+  }) {
+    if (!mounted) return;
+    final writeMs = _writingDurationMsFor(step);
+    if (replayWriting) {
+      _startWritingForStep(step, durationMs: writeMs);
+    }
+    _applyCues(
+      _cuesForStep(step),
+      glideCamera: glideCamera,
+      initialDelayMs: replayWriting ? (writeMs * 0.45).round() : 0,
+      staggerMs: 450,
+    );
+  }
+
+  /// Applies live AI teacher dynamic annotations (focus, red circle, wavy underline,
+  /// curved callout arrow, sweeping crimson laser, or clear).
+  void _applyCues(
+    List<EduBoardCue> cues, {
+    bool glideCamera = true,
+    int initialDelayMs = 0,
+    int staggerMs = 420,
+  }) {
+    if (!mounted || cues.isEmpty) return;
+    final result = _cueOverlay.applyCues(
+      cues,
+      doc: _doc,
+      vsync: this,
+      reducedMotion: AppMotion.reduced(context),
+      initialDelayMs: initialDelayMs,
+      staggerMs: staggerMs,
+    );
+
+    var needsRebuild = false;
+    for (final step in result.revealSteps) {
+      if (step.order + 1 > _revealedCount) {
+        _revealedCount = step.order + 1;
+        needsRebuild = true;
+        unawaited(_persistRevealedCount(_revealedCount));
+        if (step.kind.isAssistedReveal && _reportedAssistIds.add(step.id)) {
+          widget.onAssistReveal?.call(step);
+        }
+        _startWritingForStep(step);
+      }
+    }
+
+    final focusTarget = result.focusStepOrder;
+    if (focusTarget != null && glideCamera) {
+      _activeIndex = focusTarget;
+      _overview = false;
+      _detached = false;
+      needsRebuild = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_overview) _focusStep(focusTarget);
+      });
+    }
+    if (needsRebuild) setState(() {});
+  }
+
+  void _onLiveBoardUpdated(String rawReply) {
+    final updated = extractLatestEduBoard([rawReply], fallbackId: _doc.id);
+    if (updated == null || !mounted) return;
+    _stopAutoPlay();
+    _clearActiveCues(notify: false);
+    setState(() {
+      _doc = updated;
+      _revealedCount = updated.revealStepByStep ? 1 : updated.steps.length;
+      _activeIndex = 0;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _focusStep(0);
+      if (_doc.steps.isNotEmpty) {
+        _playStepChoreography(_doc.steps.first, glideCamera: false);
+      }
+    });
+  }
+
+  void _animateTo(EduBoardCamera target, {bool instant = false}) {
+    if (instant) {
+      _cameraNotifier.jumpTo(target);
+      return;
+    }
+    _cameraNotifier.glideTo(
+      target,
+      this,
+      reducedMotion: AppMotion.reduced(context),
+    );
+  }
+
+  void _focusStep(int index, {bool instant = false, bool resetDetached = true}) {
+    if (_viewport.width <= 0 || _viewport.height <= 0) return;
+    final clamped = index.clamp(0, _revealedCount - 1);
+    final step = _doc.steps[clamped];
+    final placed = _layout.steps[step.id];
+    if (placed == null) return;
+    if (resetDetached) {
+      _detached = false;
+      _overview = false;
+    }
+    final isTopOfColumn = placed.rect.top <= EduBoardMetrics.boardOriginY + EduBoardMetrics.columnHeaderHeight + 4;
+    final targetRect = isTopOfColumn
+        ? Rect.fromLTRB(
+            placed.rect.left,
+            placed.rect.top - EduBoardMetrics.columnHeaderHeight - 6,
+            placed.rect.right,
+            placed.rect.bottom,
+          )
+        : placed.rect;
+    _animateTo(
+      EduBoardCamera.focusRect(
+        targetRect,
+        _viewport,
+        topInset: _focusTopInset,
+        bottomInset: _focusBottomInset,
+      ),
+      instant: instant,
+    );
+  }
+
+  void _toggleOverview() {
+    Feel.tick();
+    _stopAutoPlay();
+    if (_overview) {
+      _focusStep(_activeIndex);
+      return;
+    }
+    if (_viewport.width <= 0 || _viewport.height <= 0) return;
+    var bounds = _layout.bounds;
+    if (_showInk) {
+      if (_ink.bounds() case final inkBounds?) {
+        bounds = bounds.expandToInclude(inkBounds);
+      }
+    }
+    setState(() {
+      _overview = true;
+      _detached = true;
+      if (!_tabletHandwriteMode) _tool = EduBoardTool.pan;
+    });
+    _animateTo(
+      EduBoardCamera.fitBounds(
+        bounds,
+        _viewport,
+        topInset: 58,
+        bottomInset: _tabletHandwriteMode ? 36 : 118,
+        pad: 18,
+      ),
+    );
+  }
+
+  void _zoomBy(double factor) {
+    if (_viewport.width <= 0 || _viewport.height <= 0) return;
+    Feel.tick();
+    final center = Offset(_viewport.width / 2, _viewport.height / 2);
+    setState(() {
+      _detached = true;
+      _overview = false;
+    });
+    _animateTo(_camera.zoomAround(center, factor));
+  }
+
+  void _resetZoom() {
+    if (_viewport.width <= 0 || _viewport.height <= 0) return;
+    final base = EduBoardCamera.baseZoomFor(_viewport);
+    _zoomBy(base / _camera.zoom);
+  }
+
+  void _cycleSurface() {
+    Feel.tick();
+    final next = _surface.next();
+    _userChangedSurface = true;
+    _lastNotifiedSurface = next;
+    setState(() => _surface = next);
+    widget.onSurfaceChanged?.call(next);
+    unawaited(EduBoardStore.saveSurface(next.name));
+  }
+
+  void _toggleTabletHandwriteMode() {
+    Feel.tick();
+    final next = !_tabletHandwriteMode;
+    setState(() {
+      _tabletHandwriteMode = next;
+      if (next) {
+        _stylusOnly = true;
+        _tool = _lastPenTool;
+        _showInk = true;
+      } else {
+        _tool = EduBoardTool.pan;
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_overview && !_detached) _focusStep(_activeIndex);
+    });
+  }
+
+  void _selectTool(EduBoardTool next) {
+    setState(() {
+      _tool = next;
+      if (next == EduBoardTool.bluePen || next == EduBoardTool.redPen || next == EduBoardTool.highlighter) {
+        _lastPenTool = next;
+      }
+      if (next == EduBoardTool.lasso) _circledStepIds = const {};
+      if (next != EduBoardTool.pan && next != EduBoardTool.lasso && next != EduBoardTool.laser && !_showInk) {
+        _showInk = true;
+      }
+    });
+  }
+
+  void _selectStep(
+    int index, {
+    bool speak = false,
+    bool silentIfUnconfigured = false,
+    bool replayWriting = true,
+  }) {
+    final target = index.clamp(0, _doc.steps.length - 1);
+    final needReveal = target + 1 > _revealedCount;
+    final step = _doc.steps[target];
+    setState(() {
+      if (needReveal) _revealedCount = target + 1;
+      _activeIndex = target;
+      _circledStepIds = const {};
+      _overview = false;
+      _detached = false;
+    });
+    if (needReveal) {
+      unawaited(_persistRevealedCount(_revealedCount));
+      if (step.kind.isAssistedReveal && _reportedAssistIds.add(step.id)) {
+        widget.onAssistReveal?.call(step);
+      }
+    }
+    _resetTimeRefState();
+    _playStepChoreography(step, glideCamera: false, replayWriting: replayWriting);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_overview) _focusStep(target);
+    });
+    if (speak) {
+      _speakStep(step, forceStart: true, silentIfUnconfigured: silentIfUnconfigured);
+    }
+  }
+
+  void _replayCurrentStep() {
+    if (_doc.steps.isEmpty) return;
+    Feel.tick();
+    _stopAutoPlay();
+    final step = _doc.steps[_activeIndex.clamp(0, _doc.steps.length - 1)];
+    setState(() {
+      _overview = false;
+      _detached = false;
+    });
+    _playStepChoreography(step, glideCamera: false, replayWriting: true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_overview) _focusStep(_activeIndex);
+    });
+  }
+
+  void _jumpToColumn(int columnIndex) {
+    Feel.tick();
+    _stopAutoPlay();
+    final col = _doc.columns[columnIndex.clamp(0, _doc.columns.length - 1)];
+    if (col.steps.isEmpty) return;
+    _selectStep(col.steps.first.order);
+  }
+
+  void _revealAll() {
+    Feel.tick();
+    _stopAutoPlay();
+    final total = _doc.steps.length;
+    setState(() => _revealedCount = total);
+    unawaited(_persistRevealedCount(total));
+    for (final s in _doc.steps) {
+      if (s.kind.isAssistedReveal && _reportedAssistIds.add(s.id)) {
+        widget.onAssistReveal?.call(s);
+      }
+    }
+  }
+
+  void _stopAutoPlay() {
+    _autoPlayHeardSpeech = false;
+    _autoPlayNotifier.stop();
+  }
+
+  void _prefetchNextStepFor(int stepIndex) {
+    final nextIndex = stepIndex + 1;
+    if (nextIndex < 0 || nextIndex >= _doc.steps.length) return;
+    final nextStep = _doc.steps[nextIndex];
+    final spoken = cleanSpokenMathForTts(nextStep.spokenText);
+    if (spoken.isEmpty) return;
+    unawaited(_readAloud.prefetch(_readIdFor(nextStep), spoken));
+  }
+
+  void _onReadAloudChanged(ReadAloudState? prev, ReadAloudState next) {
+    if (!mounted || _doc.steps.isEmpty) return;
+
+    // 1. WordBoundary TimeRef audio-visual cue alignment + next-step TTS prefetch.
+    if (next.phase == ReadAloudPhase.playing && next.id != null && next.id!.startsWith(_readPrefix)) {
+      EduBoardStep? playingStep;
+      for (final s in _doc.steps) {
+        if (_readIdFor(s) == next.id) {
+          playingStep = s;
+          break;
+        }
+      }
+      if (playingStep != null) {
+        final prevPhase = prev?.phaseOf(next.id!) ?? ReadAloudPhase.idle;
+        if (prevPhase != ReadAloudPhase.playing) {
+          _prefetchNextStepFor(playingStep.order);
+        }
+        if (next.activeBoundaries.isNotEmpty &&
+            (_timeRefStepId != playingStep.id || next.activeBoundaries.length > _timeRefBoundaryCount)) {
+          if (_timeRefStepId != playingStep.id) {
+            _timeRefFiredCueIds.clear();
+          }
+          _timeRefStepId = playingStep.id;
+          _timeRefBoundaryCount = next.activeBoundaries.length;
+          final timings = resolveCueTimings(
+            cues: _cuesForStep(playingStep),
+            spokenText: cleanSpokenMathForTts(playingStep.spokenText),
+            boundaries: next.activeBoundaries,
+            cuePhrases: playingStep.cuePhrases,
+          );
+          final hasPhraseMatch = timings.any((t) => t.matchedPhrase);
+          if (hasPhraseMatch) {
+            _cueOverlay.cancelScheduled();
+            for (final timing in timings) {
+              if (_timeRefFiredCueIds.contains(timing.cue.id)) continue;
+              final remainingMs = math.max(0, timing.triggerMs - next.elapsedMs);
+              _cueOverlay.scheduleTimedCue(
+                timing.cue,
+                remainingMs,
+                doc: _doc,
+                vsync: this,
+                reducedMotion: AppMotion.reduced(context),
+                onFired: () => _timeRefFiredCueIds.add(timing.cue.id),
+              );
+            }
+          }
+        }
+      }
+    } else if (next.phase == ReadAloudPhase.idle && _timeRefStepId != null) {
+      _resetTimeRefState();
+    }
+
+    // 2. AutoPlay speech-completion handoff.
+    if (!_autoPlayNotifier.active) return;
+    final step = _doc.steps[_activeIndex.clamp(0, _doc.steps.length - 1)];
+    if (_autoPlayNotifier.currentStepId != step.id) return;
+    final activeReadId = _readIdFor(step);
+    final prevPhase = prev?.phaseOf(activeReadId) ?? ReadAloudPhase.idle;
+    final nextPhase = next.phaseOf(activeReadId);
+
+    if (nextPhase == ReadAloudPhase.playing) {
+      _autoPlayHeardSpeech = true;
+      _autoPlayNotifier.pauseForSpeech(watchdogTimeout: const Duration(seconds: 45));
+    } else if (_autoPlayHeardSpeech &&
+        prevPhase == ReadAloudPhase.playing &&
+        nextPhase == ReadAloudPhase.idle) {
+      _autoPlayHeardSpeech = false;
+      _autoPlayNotifier.runCompletionBreath(
+        duration: const Duration(milliseconds: 600),
+        vsync: this,
+      );
+    }
+  }
+
+  void _advanceAutoPlayStep() {
+    if (!mounted || !_autoPlayNotifier.active) return;
+    if (_activeIndex + 1 >= _doc.steps.length) {
+      _stopAutoPlay();
+      return;
+    }
+    final nextStep = _doc.steps[_activeIndex + 1];
+    final stopAfterNext = nextStep.kind == EduStepKind.problem || nextStep.kind == EduStepKind.check;
+    _autoPlayHeardSpeech = false;
+    _selectStep(_activeIndex + 1, speak: true, silentIfUnconfigured: true);
+    if (stopAfterNext) {
+      _stopAutoPlay();
+    } else {
+      _scheduleAutoAdvance(forStep: nextStep);
+    }
+  }
+
+  void _startLectureWalkthrough({bool glideCamera = true}) {
+    if (_doc.steps.isEmpty || !mounted) return;
+    // If already at the final step of a multi-step board, restart cleanly from step 1.
+    final startIdx = _activeIndex >= _doc.steps.length - 1 && _doc.steps.length > 1 ? 0 : _activeIndex;
+    final step = _doc.steps[startIdx];
+    setState(() {
+      _activeIndex = startIdx;
+      _overview = false;
+      _detached = false;
+      _circledStepIds = const {};
+    });
+    _autoPlayHeardSpeech = false;
+    _playStepChoreography(step, glideCamera: false, replayWriting: true);
+    if (glideCamera) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_overview) _focusStep(startIdx);
+      });
+    }
+    _speakStep(step, forceStart: true, silentIfUnconfigured: true);
+    _scheduleAutoAdvance(forStep: step);
+  }
+
+  void _toggleAutoPlay() {
+    Feel.tick();
+    if (_autoPlayNotifier.active) {
+      _stopAutoPlay();
+      _readAloud.stopWhere((id) => id.startsWith(_readPrefix));
+      return;
+    }
+    _startLectureWalkthrough(glideCamera: true);
+  }
+
+  void _scheduleAutoAdvance({EduBoardStep? forStep}) {
+    if (!mounted || _doc.steps.isEmpty) return;
+    final step = forStep ?? _doc.steps[_activeIndex.clamp(0, _doc.steps.length - 1)];
+    final alreadyPlaying = ref.read(readAloudProvider).phaseOf(_readIdFor(step)) == ReadAloudPhase.playing;
+    if (alreadyPlaying || _autoPlayHeardSpeech) {
+      _autoPlayHeardSpeech = true;
+      _autoPlayNotifier.startStep(step.id, vsync: this, startProgress: false);
+      _autoPlayNotifier.pauseForSpeech(watchdogTimeout: const Duration(seconds: 45));
+      return;
+    }
+    final writeSec = _writingDurationMsFor(step) / 1000.0;
+    final textSec = (step.spokenText.length / 7.5).clamp(3.6, 8.0);
+    final fallbackMs = (math.max(textSec, writeSec + 1.4) * 1000).round();
+    _autoPlayNotifier.startStep(
+      step.id,
+      duration: Duration(milliseconds: fallbackMs),
+      vsync: this,
+      startProgress: true,
+    );
+  }
+
+  void _speakStep(
+    EduBoardStep step, {
+    bool forceStart = false,
+    bool silentIfUnconfigured = false,
+  }) {
+    final id = _readIdFor(step);
+    final current = ref.read(readAloudProvider).phaseOf(id);
+    if (forceStart && current != ReadAloudPhase.idle) return;
+    final spoken = cleanSpokenMathForTts(step.spokenText);
+    _prefetchNextStepFor(step.order);
+    if (silentIfUnconfigured) {
+      unawaited(_readAloud.toggle(id, spoken));
+    } else {
+      readAloudReply(context, id, spoken);
+    }
+  }
+
+  Future<void> _submitInkVision({
+    required Set<String> targetStepIds,
+    List<EduInkStroke>? overrideStrokes,
+    Size? scratchpadSize,
+    String? customQuestion,
+  }) async {
+    final onVision = widget.onSubmitInkVision;
+    final onQuote = widget.onQuote;
+    if (onVision == null && onQuote == null) return;
+    Feel.tick();
+
+    final List<EduInkStroke> strokes;
+    final List<EduBoardStep> steps;
+    final Rect worldRect;
+    final List<({EduBoardStep step, Rect rect})> stepHeaders;
+
+    if (overrideStrokes != null) {
+      strokes = overrideStrokes;
+      steps = [
+        for (final s in _doc.steps)
+          if (targetStepIds.contains(s.id)) s,
+      ];
+      final rawBounds = computeCaptureWorldRect(strokes: strokes, stepRects: const [], padding: 20.0);
+      final inkBounds = rawBounds == Rect.zero
+          ? Rect.fromLTWH(0, 0, scratchpadSize?.width ?? 320.0, scratchpadSize?.height ?? 196.0)
+          : rawBounds;
+      if (steps.isNotEmpty) {
+        final headerRect = Rect.fromLTWH(
+          inkBounds.left,
+          inkBounds.top - 78.0,
+          math.max(inkBounds.width, 320.0),
+          68.0,
+        );
+        stepHeaders = [(step: steps.first, rect: headerRect)];
+        worldRect = inkBounds.expandToInclude(headerRect).inflate(16.0);
+      } else {
+        stepHeaders = const [];
+        worldRect = inkBounds;
+      }
+    } else {
+      final stepRects = {for (final entry in _layout.steps.entries) entry.key: entry.value.rect};
+      final capture = captureEduInkRegion(
+        doc: _doc,
+        allStrokes: _ink.strokes,
+        stepRects: stepRects,
+        targetStepIds: targetStepIds,
+        studentIntent: customQuestion,
+      );
+      strokes = capture.strokes;
+      steps = capture.steps;
+      worldRect = capture.worldBounds;
+      stepHeaders = [
+        for (final s in steps)
+          if (stepRects[s.id] case final rect?) (step: s, rect: rect),
+      ];
+    }
+
+    final prompt = buildInkVisionPrompt(
+      doc: _doc,
+      steps: steps,
+      strokeCount: strokes.length,
+      surface: _surface,
+      customQuestion: customQuestion,
+    );
+
+    if (onVision != null) {
+      final attachment = await buildInkDraftAttachment(
+        worldRect: worldRect,
+        strokes: strokes,
+        stepHeaders: stepHeaders,
+        surface: _surface,
+        stepId: steps.isNotEmpty ? steps.first.id : null,
+      );
+      if (!mounted) return;
+      onVision(attachment, prompt);
+    } else if (onQuote != null) {
+      onQuote(prompt);
+    }
+
+    if (!mounted) return;
+    if (_circledStepIds.isNotEmpty) {
+      setState(() => _circledStepIds = const {});
+    }
+    if (!widget.embedded) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  EduClosedBookTask? _closedBookTaskFor(EduBoardStep step) {
+    final canonicalOriginalKey = _doc.effectiveLedgerKey;
+    if (step.closedBook case final spec?) {
+      final kind = switch (spec.kind.trim().toLowerCase()) {
+        'choice' => EduVariantKind.choice,
+        'essay' => EduVariantKind.essay,
+        _ => EduVariantKind.calculation,
+      };
+      return EduClosedBookTask(
+        variantKey: spec.variantKey,
+        originalKey: canonicalOriginalKey,
+        stem: spec.stem,
+        kind: kind,
+        options: spec.options,
+        correctOptionIndex: spec.correctOptionIndex,
+        expectedAnswer: spec.expectedAnswer,
+        referencePoints: spec.referencePoints,
+        structureNote: spec.structureNote,
+        hint: spec.hint ?? step.why,
+      );
+    }
+    if (step.order == _doc.steps.length - 1 && _doc.ledgerKey != null && _doc.ledgerKey!.trim().isNotEmpty) {
+      final key = canonicalOriginalKey;
+      final refParts = <String>[
+        if (step.formula != null && step.formula!.trim().isNotEmpty) '关键式子：${step.formula!.trim()}',
+        if (step.body.trim().isNotEmpty) step.body.trim(),
+        if (step.why != null && step.why!.trim().isNotEmpty) '易错点：${step.why!.trim()}',
+      ];
+      return EduClosedBookTask(
+        variantKey: '${key}_closed_book',
+        originalKey: key,
+        stem: '合上刚才的白板推导，请独立复述「${_doc.title}」的核心思路、关键条件与最终结论。',
+        kind: EduVariantKind.essay,
+        referencePoints: refParts.isEmpty ? null : refParts.join('\n'),
+        structureNote: '闭卷复述与迁移自检',
+        hint: step.why,
+      );
+    }
+    return null;
+  }
+
+  Future<void> _openClosedBook(EduBoardStep step) async {
+    final task = _closedBookTaskFor(step);
+    if (task == null || !mounted) return;
+    Feel.tick();
+    _stopAutoPlay();
+    _readAloud.stopWhere((id) => id.startsWith(_readPrefix));
+
+    final existing = ref.read(studyLedgerProvider).value?.findByKey(task.variantKey);
+    final initiallyPeeked = _peekedVariantKeys.contains(task.variantKey) ||
+        (existing != null &&
+            (existing.assisted || existing.seenAnswer || existing.status == StudyItemStatus.viewed));
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      constraints: const BoxConstraints(maxWidth: 640),
+      builder: (sheetCtx) => Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(sheetCtx).bottom),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 20),
+          child: EduClosedBookGatePanel(
+            task: task,
+            surface: _surface,
+            initiallyPeeked: initiallyPeeked,
+            verifier: (expected, actual) => EduMathVerifier.checkEquivalence(expected, actual).equivalent,
+            onPeekHint: () {
+              _peekedVariantKeys.add(task.variantKey);
+              widget.onClosedBookResult?.call(
+                EduClosedBookResult(
+                  variantKey: task.variantKey,
+                  originalKey: task.originalKey,
+                  outcome: EduGateOutcome.peekedHint,
+                ),
+              );
+            },
+            onCompleted: (result) {
+              if (result.outcome == EduGateOutcome.peekedHint ||
+                  result.outcome == EduGateOutcome.needsReview) {
+                _peekedVariantKeys.add(task.variantKey);
+              }
+              widget.onClosedBookResult?.call(result);
+            },
+            onReviewLecture: () {
+              Navigator.of(sheetCtx).maybePop();
+            },
+            onClose: () {
+              Navigator.of(sheetCtx).maybePop();
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  static String _safeExportTempStem(String rawId) {
+    final id = rawId.trim().isEmpty ? 'board' : rawId;
+    final sanitized = EduBoardArchive.sanitizeBoardId(id);
+    if (sanitized.length <= 40) return sanitized;
+    final hash = sanitized.substring(sanitized.length - 16);
+    final prefix = sanitized.substring(0, 40 - 17).replaceAll(RegExp(r'_+$'), '');
+    return prefix.isEmpty ? 'board_$hash' : '${prefix}_$hash';
+  }
+
+  static String _safeExportFileName(String rawTitle, String ext) {
+    var stem = rawTitle
+        .replaceAll(RegExp(r'[\x00-\x1F\x7F/\\:*?"<>|]+'), '_')
+        .replaceAll(RegExp(r'\.{2,}'), '_')
+        .replaceAll(RegExp(r'_+'), '_')
+        .replaceAll(RegExp(r'^[\s._]+|[\s._]+$'), '');
+    if (stem.isEmpty) stem = 'edu_board';
+    if (stem.length > 48) stem = stem.substring(0, 48).trimRight();
+    if (stem.isEmpty) stem = 'edu_board';
+    return '$stem.$ext';
+  }
+
+  Future<void> _showExportSheet(BuildContext context) async {
+    Feel.tick();
+    final theme = Theme.of(context);
+    final strokes = List<EduInkStroke>.unmodifiable(_ink.strokes);
+    final safeBase = _safeExportTempStem(_doc.id);
+
+    void showNotice(String msg) {
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(this.context)?.showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+
+    Future<void> shareContent({
+      required String content,
+      required String ext,
+      required String mimeType,
+      required String fallbackCopiedMsg,
+    }) async {
+      try {
+        final dir = await getTemporaryDirectory();
+        final file = File('${dir.path}${Platform.pathSeparator}dsh_edu_$safeBase.$ext');
+        await file.writeAsString(content, flush: true);
+        await SharePlus.instance.share(
+          ShareParams(
+            files: [XFile(file.path, mimeType: mimeType, name: _safeExportFileName(_doc.title, ext))],
+            subject: _doc.title,
+          ),
+        );
+      } catch (_) {
+        await Clipboard.setData(ClipboardData(text: content));
+        showNotice(fallbackCopiedMsg);
+      }
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (sheetCtx) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '导出学习单',
+                style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                '${_doc.title} · ${_doc.steps.length} 步'
+                '${strokes.isNotEmpty ? ' · ${strokes.length} 笔手写批注' : ''}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 10),
+              ListTile(
+                key: const ValueKey('edu-export-copy-md'),
+                leading: const Icon(AppIcons.copy),
+                title: const Text('复制 Markdown 学习单'),
+                subtitle: const Text('含全部推导步骤、易错点与手写摘要'),
+                onTap: () async {
+                  Navigator.of(sheetCtx).pop();
+                  final md = exportBoardToMarkdown(_doc, strokes: strokes);
+                  await Clipboard.setData(ClipboardData(text: md));
+                  showNotice('已复制 Markdown 学习单');
+                },
+              ),
+              ListTile(
+                key: const ValueKey('edu-export-share-md'),
+                leading: const Icon(AppIcons.shareFile),
+                title: const Text('分享 Markdown 文件 (.md)'),
+                subtitle: const Text('发送到笔记软件或电脑整理'),
+                onTap: () async {
+                  Navigator.of(sheetCtx).pop();
+                  final md = exportBoardToMarkdown(_doc, strokes: strokes);
+                  await shareContent(
+                    content: md,
+                    ext: 'md',
+                    mimeType: 'text/markdown',
+                    fallbackCopiedMsg: '已复制 Markdown 学习单',
+                  );
+                },
+              ),
+              ListTile(
+                key: const ValueKey('edu-export-share-html'),
+                leading: const Icon(AppIcons.share),
+                title: const Text('导出可打印 HTML（含矢量笔迹）'),
+                subtitle: const Text('离线单文件，保留板面风格与 SVG 手写批注'),
+                onTap: () async {
+                  Navigator.of(sheetCtx).pop();
+                  final html = exportBoardToHtml(_doc, strokes: strokes, surface: _surface);
+                  await shareContent(
+                    content: html,
+                    ext: 'html',
+                    mimeType: 'text/html',
+                    fallbackCopiedMsg: '已复制可打印 HTML 学习单',
+                  );
+                },
+              ),
+              ListTile(
+                key: const ValueKey('edu-export-copy-html'),
+                leading: const Icon(AppIcons.code),
+                title: const Text('复制可打印 HTML 源码'),
+                subtitle: const Text('离线打印或导出 PDF 复习单'),
+                onTap: () async {
+                  Navigator.of(sheetCtx).pop();
+                  final html = exportBoardToHtml(_doc, strokes: strokes, surface: _surface);
+                  await Clipboard.setData(ClipboardData(text: html));
+                  showNotice('已复制可打印 HTML 源码');
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _sendSourceSnippetToBoard(EduSourceSnippet snippet) {
+    final onQuote = widget.onQuote;
+    if (onQuote == null) return;
+    Feel.tick();
+    final excerpt = snippet.pageText.trim();
+    final quote = '请结合原页「${snippet.fileName} ${snippet.pageLabel}」送上白板细讲：\n$excerpt';
+    onQuote(quote);
+    if (!widget.embedded) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  void _handleLassoHits(List<String> hits) {
+    if (hits.isEmpty) {
+      setState(() => _circledStepIds = const {});
+      return;
+    }
+    Feel.tick();
+    setState(() {
+      _circledStepIds = hits.toSet();
+      if (!_tabletHandwriteMode) _tool = EduBoardTool.pan;
+    });
+  }
+
+  String get _closeTooltip => widget.embedded ? '收起白板' : '返回对话';
+
+  void _handleClose() {
+    _stopAutoPlay();
+    _readAloud.stopWhere((id) => id.startsWith(_readPrefix));
+    if (widget.embedded) {
+      widget.onClose?.call();
+    } else {
+      Navigator.of(context).pop();
+    }
+  }
+
+  void _quoteSteps(List<EduBoardStep> steps, {String? prefix}) {
+    final onQuote = widget.onQuote;
+    if (onQuote == null || steps.isEmpty) return;
+    Feel.tick();
+    final body = steps.map((s) => s.quoteExcerpt()).join('\n\n');
+    final quote = prefix == null ? body : '$prefix\n$body';
+    onQuote(quote);
+    if (!widget.embedded) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  String _voiceContext() {
+    final rects = {for (final entry in _layout.steps.entries) entry.key: entry.value.rect};
+    return buildBoardVoiceContext(
+      doc: _doc,
+      activeIndex: _activeIndex,
+      revealedCount: _revealedCount,
+      strokes: _ink.strokes,
+      cardRects: rects,
+      circledStepIds: _circledStepIds,
+      surfaceLabel: _surface.label,
+    );
+  }
+
+  String _toolHintText(bool narrow) => switch (_tool) {
+    EduBoardTool.bluePen || EduBoardTool.redPen => _stylusOnly
+        ? (narrow ? '仅笔书写 · 单指可拖' : '防掌触已开：手写笔直接写，单指平滑拖白板')
+        : switch (_strokeShape) {
+            EduStrokeShape.line => narrow ? '直线标尺吸附' : '直线/下划线标尺吸附 · 双指缩放',
+            EduStrokeShape.arrow => narrow ? '手绘箭头模式' : '拖出带笔锋的手绘箭头 · 双指缩放',
+            EduStrokeShape.freehand => narrow ? '直接手写演算' : '直接手写演算 · 笔触随速度出锋',
+          },
+    EduBoardTool.highlighter => narrow ? '荧光高亮公式' : '透底荧光高亮公式 · 双指缩放',
+    EduBoardTool.laser => narrow ? '激光指点（自动淡出）' : '拖出红色激光指示尾迹 · 1秒自动淡出不留痕',
+    EduBoardTool.eraser => narrow ? '划过笔迹擦除' : '划过笔迹即擦除 · 支持撤销',
+    EduBoardTool.lasso => narrow ? '圈选步骤追问' : '用手指圈出任意步骤卡片即可带入草稿追问',
+    EduBoardTool.pan => '',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen<ReadAloudState>(readAloudProvider, _onReadAloudChanged);
+    // Whiteboard/grid paper always pair with light theme & dark status-bar icons;
+    // chalkboard pairs with dark theme & light status-bar icons.
+    final boardTheme = _surface.isDarkBoard ? _boardDarkTheme : _boardLightTheme;
+    final overlayStyle = (_surface.isDarkBoard ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark).copyWith(
+      statusBarColor: Colors.transparent,
+      systemNavigationBarColor: Colors.transparent,
+      systemNavigationBarDividerColor: Colors.transparent,
+      systemNavigationBarIconBrightness: _surface.isDarkBoard ? Brightness.light : Brightness.dark,
+      systemNavigationBarContrastEnforced: false,
+      systemStatusBarContrastEnforced: false,
+    );
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: overlayStyle,
+      child: Theme(
+        data: boardTheme,
+        child: Builder(builder: _buildBoard),
+      ),
+    );
+  }
+
+  Widget _buildBoard(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = DshColors.of(context);
+    final scheme = theme.colorScheme;
+    final readState = ref.watch(readAloudProvider);
+    final pad = MediaQuery.paddingOf(context);
+    final topPad = pad.top;
+    final bottomPad = pad.bottom;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Use the allocated pane width so embedded split mode adapts to its real column width.
+        final width = constraints.maxWidth.isFinite ? constraints.maxWidth : screenWidth;
+        final narrow = width < 520;
+        final compactTop = width < 600;
+        final tabletOrWide = width >= 640;
+        final chalk = _surface == EduBoardSurface.chalkboard;
+
+    final layout = _layout;
+    final activeStep = _doc.steps[_activeIndex.clamp(0, _doc.steps.length - 1)];
+    final activeColIndex = activeStep.columnIndex;
+    final activeReadingPhase = readState.phaseOf(_readIdFor(activeStep));
+    final canRevealMore = _revealedCount < _doc.steps.length;
+    final hasClosedBook = _hasClosedBookFor(activeStep);
+    final canSubmitVision = widget.onSubmitInkVision != null || widget.onQuote != null;
+    final circledSteps = [
+      for (final step in _doc.steps)
+        if (_circledStepIds.contains(step.id)) step,
+    ];
+
+    final chromeBg = chalk
+        ? const Color(0xFF1F332B).withValues(alpha: 0.94)
+        : theme.colorScheme.surface.withValues(alpha: 0.94);
+    final chromeBorder = chalk ? const Color(0xFF3E5E52) : scheme.outlineVariant;
+    final chromeFg = chalk ? const Color(0xFFEEF5F0) : scheme.onSurface;
+    final chromeSubFg = chalk ? const Color(0xFFAEC5BA) : colors.textTertiary;
+    final chromeAccent = chalk ? const Color(0xFF7CC4FF) : scheme.primary;
+    final tonalBtnBg = chalk ? const Color(0xFF2B493E) : scheme.secondaryContainer;
+    final tonalBtnFg = chalk ? const Color(0xFFE7F6EF) : scheme.onSecondaryContainer;
+    final primaryPillBg = chalk ? const Color(0xFF2E5447) : scheme.primary;
+    final primaryPillFg = chalk ? const Color(0xFFF0F9F4) : scheme.onPrimary;
+
+    return Scaffold(
+      backgroundColor: switch (_surface) {
+        EduBoardSurface.chalkboard => const Color(0xFF182822),
+        EduBoardSurface.gridPaper => const Color(0xFFF6F9FC),
+        EduBoardSurface.whiteboard => const Color(0xFFFAF9F5),
+      },
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          // 1. 2D Infinite Canvas
+          EduBoardCanvas(
+            doc: _doc,
+            layout: layout,
+            camera: _camera,
+            cameraListenable: _cameraNotifier,
+            tool: _tool,
+            ink: _ink,
+            inkVersion: _inkVersion,
+            surface: _surface,
+            inkWeight: _inkWeight,
+            showInk: _showInk,
+            strokeShape: _strokeShape,
+            stylusOnly: _stylusOnly,
+            quickStylusTool: _lastPenTool,
+            branchLinks: _effectiveBranchLinks,
+            cueOverlayListenable: _cueOverlay,
+            teacherCuesGetter: () => _cueOverlay.visibleCues,
+            showTeacherCues: _cueOverlay.showCues,
+            stepAnchors: _measuredAnchors,
+            anchorVersion: _anchorVersion,
+            onInteractiveTouch: _finishWritingNow,
+            activeStepId: activeStep.id,
+            circledStepIds: _circledStepIds,
+            onCameraChanged: _cameraNotifier.jumpTo,
+            onUserMoved: () {
+              _stopAutoPlay();
+              if (!_detached || _overview) {
+                setState(() {
+                  _detached = true;
+                  _overview = false;
+                });
+              }
+            },
+            onInkChanged: () => setState(() => _inkVersion++),
+            onInkCommitted: () => unawaited(_persistInk()),
+            onCardMeasured: (id, h) {
+              final prev = _measuredHeights[id];
+              if (prev == null || (prev - h).abs() >= 2) {
+                setState(() => _measuredHeights[id] = h);
+                if (id == activeStep.id && !_detached && !_overview) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted && !_detached && !_overview) _focusStep(_activeIndex);
+                  });
+                }
+              }
+            },
+            onLassoHits: _handleLassoHits,
+            onViewportChanged: (size) {
+              _viewport = size;
+              if (!_initialFramed) {
+                _initialFramed = true;
+                _focusStep(_activeIndex, instant: true);
+              }
+            },
+            cardBuilder: (context, step, active) {
+              return EduBoardCard(
+                step: step,
+                active: active,
+                surface: _surface,
+                writeProgressListenable: _writingNotifier.progressFor(step.id),
+                readingPhase: readState.phaseOf(_readIdFor(step)),
+                onAnchorsMeasured: (anchors) {
+                  if (!mounted) return;
+                  setState(() {
+                    _measuredAnchors[step.id] = anchors;
+                    _anchorVersion++;
+                  });
+                },
+                onSelect: () {
+                  if (_writingNotifier.isWritingStep(step.id)) {
+                    _finishWritingNow();
+                    if (_activeIndex == step.order) return;
+                  }
+                  _stopAutoPlay();
+                  if (_activeIndex != step.order) {
+                    setState(() => _activeIndex = step.order);
+                    _playStepChoreography(step, glideCamera: false, replayWriting: false);
+                  }
+                },
+                onReadStep: () {
+                  _stopAutoPlay();
+                  setState(() => _activeIndex = step.order);
+                  _speakStep(step);
+                },
+                onAskStep: widget.onQuote == null ? null : () => _quoteSteps([step]),
+                onScratchpadSubmit: canSubmitVision
+                    ? (strokes, size) => unawaited(
+                          _submitInkVision(
+                            targetStepIds: {step.id},
+                            overrideStrokes: strokes,
+                            scratchpadSize: size,
+                          ),
+                        )
+                    : null,
+                onLabInteraction: widget.onLabInteraction,
+                onOpenClosedBook: _hasClosedBookFor(step) ? () => unawaited(_openClosedBook(step)) : null,
+                onSourceAnswerReveal: () {
+                  if (_reportedAssistIds.add('${step.id}:source_answer')) {
+                    widget.onAssistReveal?.call(step);
+                  }
+                },
+                onSendSourceToBoard: widget.onQuote == null ? null : _sendSourceSnippetToBoard,
+              );
+            },
+          ),
+
+          // 2. Top chrome bar (minimal in Tablet Handwriting Mode; full with chapters & voice dock otherwise)
+          Positioned(
+            top: topPad + 6,
+            left: 10,
+            right: 10,
+            child: _tabletHandwriteMode
+                ? Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _CircleGlassKey(
+                        key: const ValueKey('edu-board-close'),
+                        icon: widget.embedded ? AppIcons.close : AppIcons.back,
+                        tooltip: _closeTooltip,
+                        size: 38,
+                        bg: chromeBg,
+                        border: chromeBorder,
+                        fg: chromeFg,
+                        onTap: _handleClose,
+                      ),
+                      const SizedBox(width: 8),
+                      InkWell(
+                        key: const ValueKey('edu-board-tablet-handwrite'),
+                        onTap: _toggleTabletHandwriteMode,
+                        borderRadius: BorderRadius.circular(18),
+                        child: Container(
+                          height: 36,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          decoration: BoxDecoration(
+                            color: chromeBg,
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(color: chromeAccent),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(AppIcons.rename, size: 15, color: chromeAccent),
+                              const SizedBox(width: 6),
+                              Text(
+                                width < 960
+                                    ? '手写中（退出）'
+                                    : '平板手写中${_stylusOnly ? ' · 防掌触' : ''}（点此退出）',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: chromeFg,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      ValueListenableBuilder<int>(
+                        valueListenable: _cueCountNotifier,
+                        builder: (context, cueCount, _) {
+                          if (cueCount <= 0) return const SizedBox.shrink();
+                          return Padding(
+                            padding: const EdgeInsets.only(left: 6),
+                            child: _InlinePillChip(
+                              key: const ValueKey('edu-board-clear-cues'),
+                              label: width < 960 ? '清批注($cueCount)' : '清除老师批注 ($cueCount)',
+                              selected: false,
+                              accent: chromeAccent,
+                              fg: chromeFg,
+                              border: chromeBorder,
+                              onTap: () {
+                                Feel.tick();
+                                _clearActiveCues();
+                              },
+                            ),
+                          );
+                        },
+                      ),
+                      const SizedBox(width: 6),
+                      Tooltip(
+                        message: '切换纸面（暖白板 / 方格纸 / 黑板）',
+                        child: InkWell(
+                          key: const ValueKey('side-surface'),
+                          onTap: _cycleSurface,
+                          borderRadius: BorderRadius.circular(18),
+                          child: Container(
+                            height: 36,
+                            width: width >= 960 ? 84 : null,
+                            padding: EdgeInsets.symmetric(horizontal: width < 960 ? 8 : 10),
+                            decoration: BoxDecoration(
+                              color: chromeBg,
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(color: chromeBorder),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Container(
+                                  width: 10,
+                                  height: 10,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: switch (_surface) {
+                                      EduBoardSurface.whiteboard => const Color(0xFFF3EFE6),
+                                      EduBoardSurface.gridPaper => const Color(0xFFD6E6FA),
+                                      EduBoardSurface.chalkboard => const Color(0xFF1F4D3B),
+                                    },
+                                    border: Border.all(color: chromeAccent, width: 1.2),
+                                  ),
+                                ),
+                                if (width >= 960) ...[
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    _surface.label,
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: chromeFg,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.topRight,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Flexible(
+                                child: EduBoardVoiceDock(
+                                  key: _voiceDockKey,
+                                  boardTitle: _doc.title,
+                                  contextBuilder: _voiceContext,
+                                  onCues: _applyCues,
+                                  onBoardUpdated: _onLiveBoardUpdated,
+                                  onActiveChanged: (on) {
+                                    if (_voiceCallActive != on && mounted) {
+                                      setState(() => _voiceCallActive = on);
+                                    }
+                                  },
+                                  playbackSpeed: readState.playbackRate,
+                                  onPlaybackSpeedChanged: (next) {
+                                    _readAloud.setPlaybackRate(next);
+                                    _prefetchNextStepFor(_activeIndex);
+                                  },
+                                  conversationFactory: widget.callConversationFactory,
+                                  controllerFactory: widget.voiceControllerFactory,
+                                  chalk: chalk,
+                                  compact: width < 760,
+                                ),
+                              ),
+                              if (widget.embedded && widget.onToggleChatRail != null) ...[
+                                const SizedBox(width: 6),
+                                _RailTogglePill(
+                                  collapsed: widget.chatRailCollapsed,
+                                  hasUnread: widget.hasUnreadChat,
+                                  compact: width < 720,
+                                  bg: chromeBg,
+                                  border: chromeBorder,
+                                  fg: chromeFg,
+                                  accent: chromeAccent,
+                                  chalk: chalk,
+                                  onTap: () {
+                                    Feel.tick();
+                                    widget.onToggleChatRail!.call();
+                                  },
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _CircleGlassKey(
+                            key: const ValueKey('edu-board-close'),
+                            icon: widget.embedded ? AppIcons.close : AppIcons.back,
+                            tooltip: _closeTooltip,
+                            size: compactTop ? 36 : 42,
+                            bg: chromeBg,
+                            border: chromeBorder,
+                            fg: chromeFg,
+                            onTap: _handleClose,
+                          ),
+                          const SizedBox(width: 6),
+                          if (narrow && _voiceCallActive)
+                            Expanded(
+                              child: EduBoardVoiceDock(
+                                key: _voiceDockKey,
+                                boardTitle: _doc.title,
+                                contextBuilder: _voiceContext,
+                                onCues: _applyCues,
+                                onBoardUpdated: _onLiveBoardUpdated,
+                                onActiveChanged: (on) {
+                                  if (_voiceCallActive != on && mounted) {
+                                    setState(() => _voiceCallActive = on);
+                                  }
+                                },
+                                playbackSpeed: readState.playbackRate,
+                                onPlaybackSpeedChanged: (next) {
+                                  _readAloud.setPlaybackRate(next);
+                                  _prefetchNextStepFor(_activeIndex);
+                                },
+                                conversationFactory: widget.callConversationFactory,
+                                controllerFactory: widget.voiceControllerFactory,
+                                chalk: chalk,
+                                compact: true,
+                              ),
+                            )
+                          else ...[
+                            Expanded(
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(21),
+                                child: Container(
+                                  constraints: BoxConstraints(minHeight: compactTop ? 36 : 42),
+                                  decoration: BoxDecoration(
+                                    color: chromeBg,
+                                    borderRadius: BorderRadius.circular(21),
+                                    border: Border.all(color: chromeBorder),
+                                  ),
+                                  child: Stack(
+                                    alignment: Alignment.center,
+                                    children: [
+                                      Padding(
+                                        padding: EdgeInsets.symmetric(
+                                          horizontal: compactTop ? 10 : 14,
+                                          vertical: compactTop ? 4 : 5,
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            Expanded(
+                                              child: compactTop
+                                                  ? Row(
+                                                      children: [
+                                                        Expanded(
+                                                          child: Text(
+                                                            _doc.title,
+                                                            maxLines: 1,
+                                                            overflow: TextOverflow.ellipsis,
+                                                            style: theme.textTheme.labelMedium?.copyWith(
+                                                              color: chromeFg,
+                                                              fontWeight: FontWeight.w700,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                        const SizedBox(width: 4),
+                                                        Text(
+                                                          '${_activeIndex + 1}/${_doc.steps.length}',
+                                                          style: AppType.tabular(
+                                                            theme.textTheme.labelSmall!.copyWith(
+                                                              color: chromeSubFg,
+                                                              fontSize: 10.5,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    )
+                                                  : Column(
+                                                      mainAxisSize: MainAxisSize.min,
+                                                      mainAxisAlignment: MainAxisAlignment.center,
+                                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                                      children: [
+                                                        Text(
+                                                          _doc.title,
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow.ellipsis,
+                                                          style: theme.textTheme.titleSmall?.copyWith(
+                                                            color: chromeFg,
+                                                            fontWeight: FontWeight.w600,
+                                                          ),
+                                                        ),
+                                                        Text(
+                                                          '${_isTutorial ? '教程示例 · ' : ''}第 ${_activeIndex + 1} / ${_doc.steps.length} 步'
+                                                          '${canRevealMore ? '（已展示 $_revealedCount 步）' : ''}',
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow.ellipsis,
+                                                          style: AppType.tabular(
+                                                            theme.textTheme.labelSmall!.copyWith(color: chromeSubFg),
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                            ),
+                                            if (canRevealMore) ...[
+                                              const SizedBox(width: 4),
+                                              InkWell(
+                                                key: const ValueKey('edu-board-reveal-all'),
+                                                onTap: _revealAll,
+                                                borderRadius: BorderRadius.circular(10),
+                                                child: Padding(
+                                                  padding: EdgeInsets.symmetric(
+                                                    horizontal: compactTop ? 4 : 8,
+                                                    vertical: 3,
+                                                  ),
+                                                  child: Text(
+                                                    compactTop ? '全展' : '全部展开',
+                                                    style: theme.textTheme.labelSmall?.copyWith(
+                                                      color: chromeAccent,
+                                                      fontWeight: FontWeight.w700,
+                                                      fontSize: compactTop ? 11 : null,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ),
+                                      Positioned(
+                                        left: 0,
+                                        right: 0,
+                                        bottom: 0,
+                                        height: 2,
+                                        child: FractionallySizedBox(
+                                          alignment: Alignment.centerLeft,
+                                          widthFactor: ((_activeIndex + 1) / _doc.steps.length).clamp(0.0, 1.0),
+                                          child: ColoredBox(color: chromeAccent.withValues(alpha: 0.72)),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            if (tabletOrWide) ...[
+                              const SizedBox(width: 6),
+                              Tooltip(
+                                message: '开启平板手写专注模式（侧边笔盒 + 防掌触 + 最大书写区）',
+                                child: InkWell(
+                                  key: const ValueKey('edu-board-tablet-handwrite'),
+                                  onTap: _toggleTabletHandwriteMode,
+                                  borderRadius: BorderRadius.circular(11),
+                                  child: Container(
+                                    height: 36,
+                                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                                    decoration: BoxDecoration(
+                                      color: chromeBg,
+                                      borderRadius: BorderRadius.circular(11),
+                                      border: Border.all(color: chromeBorder),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(AppIcons.rename, size: 15, color: chromeAccent),
+                                        const SizedBox(width: 5),
+                                        Text(
+                                          '平板手写',
+                                          style: theme.textTheme.labelSmall?.copyWith(
+                                            color: chromeFg,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                            const SizedBox(width: 5),
+                            // Embedded Full-Duplex Voice Lecture Capsule + Playback Speed (0.8×–1.5×)
+                            EduBoardVoiceDock(
+                              key: _voiceDockKey,
+                              boardTitle: _doc.title,
+                              contextBuilder: _voiceContext,
+                              onCues: _applyCues,
+                              onBoardUpdated: _onLiveBoardUpdated,
+                              onActiveChanged: (on) {
+                                if (_voiceCallActive != on && mounted) {
+                                  setState(() => _voiceCallActive = on);
+                                }
+                              },
+                              playbackSpeed: readState.playbackRate,
+                              onPlaybackSpeedChanged: (next) {
+                                _readAloud.setPlaybackRate(next);
+                                _prefetchNextStepFor(_activeIndex);
+                              },
+                              conversationFactory: widget.callConversationFactory,
+                              controllerFactory: widget.voiceControllerFactory,
+                              chalk: chalk,
+                              compact: compactTop,
+                            ),
+                          ],
+                          const SizedBox(width: 5),
+                          // Board surface switcher: 暖白板 / 方格纸 / 黑板
+                          Tooltip(
+                            message: '切换纸面（暖白板 / 方格纸 / 黑板）',
+                            child: InkWell(
+                              key: const ValueKey('edu-board-surface'),
+                              onTap: _cycleSurface,
+                              borderRadius: BorderRadius.circular(11),
+                              child: Container(
+                                height: compactTop ? 32 : 36,
+                                width: compactTop ? null : 84,
+                                padding: EdgeInsets.symmetric(horizontal: compactTop ? 7 : 10),
+                                decoration: BoxDecoration(
+                                  color: chromeBg,
+                                  borderRadius: BorderRadius.circular(11),
+                                  border: Border.all(color: chromeBorder),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Container(
+                                      width: 10,
+                                      height: 10,
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: switch (_surface) {
+                                          EduBoardSurface.whiteboard => const Color(0xFFF3EFE6),
+                                          EduBoardSurface.gridPaper => const Color(0xFFD6E6FA),
+                                          EduBoardSurface.chalkboard => const Color(0xFF1F4D3B),
+                                        },
+                                        border: Border.all(color: chromeAccent, width: 1.2),
+                                      ),
+                                    ),
+                                    if (!compactTop) ...[
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        _surface.label,
+                                        style: theme.textTheme.labelSmall?.copyWith(
+                                          color: chromeFg,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (!(narrow && _voiceCallActive)) ...[
+                            const SizedBox(width: 5),
+                            // Compact Study-Sheet Exporter (Markdown & Print-ready HTML)
+                            Tooltip(
+                              message: '导出学习单（Markdown / 可打印 HTML）',
+                              child: InkWell(
+                                key: const ValueKey('edu-board-export'),
+                                onTap: () => unawaited(_showExportSheet(context)),
+                                borderRadius: BorderRadius.circular(11),
+                                child: Container(
+                                  width: compactTop ? 32 : 36,
+                                  height: compactTop ? 32 : 36,
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: chromeBg,
+                                    borderRadius: BorderRadius.circular(11),
+                                    border: Border.all(color: chromeBorder),
+                                  ),
+                                  child: Icon(AppIcons.share, size: 15, color: chromeFg),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 5),
+                            EduBoardMinimap(
+                              layout: layout,
+                              camera: _camera,
+                              cameraListenable: _cameraNotifier,
+                              viewport: _viewport,
+                              activeStepId: activeStep.id,
+                              compact: compactTop,
+                              surface: _surface,
+                              onTap: _toggleOverview,
+                            ),
+                          ],
+                          if (widget.embedded && widget.onToggleChatRail != null) ...[
+                            const SizedBox(width: 5),
+                            _RailTogglePill(
+                              collapsed: widget.chatRailCollapsed,
+                              hasUnread: widget.hasUnreadChat,
+                              compact: width < 680,
+                              bg: chromeBg,
+                              border: chromeBorder,
+                              fg: chromeFg,
+                              accent: chromeAccent,
+                              chalk: chalk,
+                              onTap: () {
+                                Feel.tick();
+                                widget.onToggleChatRail!.call();
+                              },
+                            ),
+                          ],
+                        ],
+                      ),
+                      // Clickable chapter strip + closed-book gate pill + teacher cue clear chip
+                      ValueListenableBuilder<int>(
+                        valueListenable: _cueCountNotifier,
+                        builder: (context, cueCount, _) {
+                          final showSub = !_overview && (_hasChapters || cueCount > 0 || hasClosedBook);
+                          if (!showSub) return const SizedBox.shrink();
+                          final chapterCount = _hasChapters ? _doc.columns.length : 0;
+                          final items = <Widget>[
+                            for (var idx = 0; idx < chapterCount; idx++)
+                              Builder(
+                                builder: (context) {
+                                  final col = _doc.columns[idx];
+                                  final selected = idx == activeColIndex;
+                                  final unlocked = col.steps.isNotEmpty && col.steps.first.order < _revealedCount;
+                                  return InkWell(
+                                    key: ValueKey('edu-board-chapter-$idx'),
+                                    onTap: () => _jumpToColumn(idx),
+                                    borderRadius: BorderRadius.circular(999),
+                                    child: Container(
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: narrow ? 9 : 10,
+                                        vertical: narrow ? 2 : 3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: selected ? chromeAccent.withValues(alpha: chalk ? 0.24 : 0.14) : chromeBg,
+                                        borderRadius: BorderRadius.circular(999),
+                                        border: Border.all(
+                                          color: selected ? chromeAccent : chromeBorder.withValues(alpha: 0.75),
+                                        ),
+                                      ),
+                                      child: Text(
+                                        col.title,
+                                        style: theme.textTheme.labelSmall?.copyWith(
+                                          fontSize: narrow ? 11 : null,
+                                          color: selected
+                                              ? chromeAccent
+                                              : unlocked
+                                              ? chromeFg
+                                              : chromeSubFg,
+                                          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                            if (hasClosedBook)
+                              InkWell(
+                                key: const ValueKey('edu-board-closed-book'),
+                                onTap: () => unawaited(_openClosedBook(activeStep)),
+                                borderRadius: BorderRadius.circular(999),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: chromeAccent.withValues(alpha: chalk ? 0.24 : 0.14),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(color: chromeAccent.withValues(alpha: 0.65)),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(AppIcons.verified, size: 12, color: chromeAccent),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        '闭卷自测',
+                                        style: theme.textTheme.labelSmall?.copyWith(
+                                          fontSize: narrow ? 10.5 : null,
+                                          color: chromeAccent,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            if (cueCount > 0)
+                              InkWell(
+                                key: const ValueKey('edu-board-clear-cues'),
+                                onTap: () {
+                                  Feel.tick();
+                                  _clearActiveCues();
+                                },
+                                borderRadius: BorderRadius.circular(999),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFE03E2D).withValues(alpha: chalk ? 0.24 : 0.12),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: const Color(0xFFE03E2D).withValues(alpha: 0.45),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    '清除老师批注 ($cueCount)',
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      fontSize: narrow ? 10.5 : null,
+                                      color: chalk ? const Color(0xFFFF9080) : const Color(0xFFD9402B),
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ];
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 5),
+                            child: SizedBox(
+                              key: const ValueKey('edu-board-chapters'),
+                              height: narrow ? 24 : 26,
+                              child: ListView.separated(
+                                scrollDirection: Axis.horizontal,
+                                itemCount: items.length,
+                                separatorBuilder: (_, _) => const SizedBox(width: 6),
+                                itemBuilder: (_, i) => items[i],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                      if (widget.isStreaming)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 5),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: Container(
+                              key: const ValueKey('edu-board-streaming-pill'),
+                              constraints: BoxConstraints(maxWidth: math.min(width - 24, 340)),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: chromeBg,
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(color: chromeAccent.withValues(alpha: 0.55)),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 7,
+                                    height: 7,
+                                    decoration: BoxDecoration(
+                                      color: chromeAccent,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
+                                      '正在边写边讲…'
+                                      '${widget.pendingStepTitle != null && widget.pendingStepTitle!.trim().isNotEmpty ? ' ${widget.pendingStepTitle!.trim()}' : ''}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.labelSmall?.copyWith(
+                                        color: chromeFg,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+          ),
+
+          // 2.5 Left/Right-Hand Floating Side Pen Case (Tablet Handwriting Focus Mode!)
+          if (_tabletHandwriteMode)
+            Positioned(
+              left: _penCaseOnRight ? null : 12,
+              right: _penCaseOnRight ? 12 : null,
+              top: topPad + 66,
+              bottom: bottomPad + 54,
+              child: Center(
+                child: Container(
+                  key: const ValueKey('edu-board-side-pencase'),
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: chromeBg,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: chromeBorder),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.10),
+                        blurRadius: 16,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _SideToolIcon(
+                          key: const ValueKey('side-tool-blue'),
+                          icon: AppIcons.edit,
+                          tooltip: chalk ? '蓝粉笔' : '蓝笔',
+                          tint: chalk ? const Color(0xFF7FD0FF) : const Color(0xFF2754C9),
+                          selected: _tool == EduBoardTool.bluePen,
+                          defaultFg: chromeFg,
+                          onTap: () => _selectTool(EduBoardTool.bluePen),
+                        ),
+                        _SideToolIcon(
+                          key: const ValueKey('side-tool-red'),
+                          icon: AppIcons.edit,
+                          tooltip: chalk ? '红粉笔' : '红笔',
+                          tint: chalk ? const Color(0xFFFF9080) : const Color(0xFFDB4B37),
+                          selected: _tool == EduBoardTool.redPen,
+                          defaultFg: chromeFg,
+                          onTap: () => _selectTool(EduBoardTool.redPen),
+                        ),
+                        _SideToolIcon(
+                          key: const ValueKey('side-tool-highlighter'),
+                          icon: AppIcons.tip,
+                          tooltip: '荧光笔',
+                          tint: const Color(0xFFD97706),
+                          selected: _tool == EduBoardTool.highlighter,
+                          defaultFg: chromeFg,
+                          onTap: () => _selectTool(EduBoardTool.highlighter),
+                        ),
+                        _SideToolIcon(
+                          key: const ValueKey('side-tool-laser'),
+                          icon: AppIcons.featured,
+                          tooltip: '红色激光指示笔',
+                          tint: const Color(0xFFFF3B30),
+                          selected: _tool == EduBoardTool.laser,
+                          defaultFg: chromeFg,
+                          onTap: () => _selectTool(EduBoardTool.laser),
+                        ),
+                        _SideToolIcon(
+                          key: const ValueKey('side-tool-eraser'),
+                          icon: AppIcons.clearAll,
+                          tooltip: '橡皮擦',
+                          selected: _tool == EduBoardTool.eraser,
+                          defaultFg: chromeFg,
+                          onTap: () => _selectTool(EduBoardTool.eraser),
+                        ),
+                        _SideToolIcon(
+                          key: const ValueKey('side-tool-lasso'),
+                          icon: AppIcons.quote,
+                          tooltip: '圈选追问',
+                          selected: _tool == EduBoardTool.lasso,
+                          defaultFg: chromeFg,
+                          onTap: () => _selectTool(EduBoardTool.lasso),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 5),
+                          child: Container(width: 22, height: 1, color: chromeBorder),
+                        ),
+                        // 3 nib weight dots
+                        for (final w in EduInkWeight.values)
+                          InkWell(
+                            key: ValueKey('side-weight-${w.name}'),
+                            onTap: () {
+                              Feel.tick();
+                              setState(() => _inkWeight = w);
+                            },
+                            borderRadius: BorderRadius.circular(999),
+                            child: Container(
+                              width: 28,
+                              height: 24,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: _inkWeight == w ? chromeAccent.withValues(alpha: 0.18) : null,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Container(
+                                width: switch (w) {
+                                  EduInkWeight.fine => 5,
+                                  EduInkWeight.medium => 8,
+                                  EduInkWeight.bold => 11.5,
+                                },
+                                height: switch (w) {
+                                  EduInkWeight.fine => 5,
+                                  EduInkWeight.medium => 8,
+                                  EduInkWeight.bold => 11.5,
+                                },
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: _inkWeight == w ? chromeAccent : chromeSubFg,
+                                ),
+                              ),
+                            ),
+                          ),
+                        const SizedBox(height: 4),
+                        _InlinePillChip(
+                          key: const ValueKey('side-stroke-shape'),
+                          label: _strokeShape.label,
+                          selected: _strokeShape != EduStrokeShape.freehand,
+                          accent: chromeAccent,
+                          fg: chromeFg,
+                          border: chromeBorder,
+                          onTap: () {
+                            Feel.tick();
+                            setState(() => _strokeShape = _strokeShape.next());
+                          },
+                        ),
+                        const SizedBox(height: 4),
+                        _InlinePillChip(
+                          key: const ValueKey('side-stylus-only'),
+                          label: '仅笔',
+                          selected: _stylusOnly,
+                          accent: chromeAccent,
+                          fg: chromeFg,
+                          border: chromeBorder,
+                          onTap: () {
+                            Feel.tick();
+                            setState(() => _stylusOnly = !_stylusOnly);
+                          },
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 5),
+                          child: Container(width: 22, height: 1, color: chromeBorder),
+                        ),
+                        _SideToolIcon(
+                          key: const ValueKey('side-tool-undo'),
+                          icon: AppIcons.skipBack,
+                          tooltip: '撤销',
+                          selected: false,
+                          defaultFg: _ink.canUndo ? chromeFg : chromeFg.withValues(alpha: 0.28),
+                          onTap: _ink.canUndo
+                              ? () {
+                                  if (_ink.undo()) {
+                                    setState(() => _inkVersion++);
+                                    unawaited(_persistInk());
+                                  }
+                                }
+                              : () {},
+                        ),
+                        _SideToolIcon(
+                          key: const ValueKey('side-tool-redo'),
+                          icon: AppIcons.retry,
+                          tooltip: '重做',
+                          selected: false,
+                          defaultFg: _ink.canRedo ? chromeFg : chromeFg.withValues(alpha: 0.28),
+                          onTap: _ink.canRedo
+                              ? () {
+                                  if (_ink.redo()) {
+                                    setState(() => _inkVersion++);
+                                    unawaited(_persistInk());
+                                  }
+                                }
+                              : () {},
+                        ),
+                        _SideToolIcon(
+                          icon: AppIcons.fullscreen,
+                          tooltip: '全览白板',
+                          selected: _overview,
+                          defaultFg: chromeFg,
+                          onTap: _toggleOverview,
+                        ),
+                        _SideToolIcon(
+                          key: const ValueKey('side-dock-flip'),
+                          icon: AppIcons.swap,
+                          tooltip: _penCaseOnRight ? '移至左侧（右手握笔推荐）' : '移至右侧（左手握笔推荐）',
+                          selected: false,
+                          defaultFg: chromeSubFg,
+                          onTap: () {
+                            Feel.tick();
+                            setState(() => _penCaseOnRight = !_penCaseOnRight);
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+
+          // 2.6 Minimal floating bottom-center Step Navigator in Tablet Handwriting Mode
+          if (_tabletHandwriteMode && _doc.steps.length > 1)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: bottomPad + 12,
+              child: Center(
+                child: Container(
+                  key: const ValueKey('edu-board-handwrite-stepper'),
+                  height: 36,
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  decoration: BoxDecoration(
+                    color: chromeBg,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: chromeBorder),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.08),
+                        blurRadius: 12,
+                        offset: const Offset(0, 3),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _SmallIconKey(
+                        key: const ValueKey('handwrite-prev'),
+                        icon: AppIcons.back,
+                        tooltip: '上一步',
+                        fg: chromeFg,
+                        accent: chromeAccent,
+                        onTap: _activeIndex > 0 ? () => _selectStep(_activeIndex - 1) : null,
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: Text(
+                          '第 ${_activeIndex + 1} / ${_doc.steps.length} 步',
+                          style: AppType.tabular(
+                            theme.textTheme.labelSmall!.copyWith(
+                              color: chromeFg,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                      _SmallIconKey(
+                        key: const ValueKey('handwrite-next'),
+                        icon: AppIcons.forward,
+                        tooltip: _activeIndex + 1 < _revealedCount ? '下一步' : '揭示下一步',
+                        fg: chromeFg,
+                        accent: chromeAccent,
+                        onTap: _activeIndex + 1 < _doc.steps.length ? () => _selectStep(_activeIndex + 1) : null,
+                      ),
+                      _SmallIconKey(
+                        key: const ValueKey('handwrite-replay'),
+                        icon: AppIcons.replay,
+                        tooltip: '重播板书与老师批注',
+                        fg: chromeFg,
+                        accent: chromeAccent,
+                        onTap: _replayCurrentStep,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
+          // 3. Floating Circle-to-Ask bar & Back-to-step pill
+          Positioned(
+            left: _tabletHandwriteMode && !_penCaseOnRight ? 72 : 10,
+            right: _tabletHandwriteMode && _penCaseOnRight ? 72 : 10,
+            bottom: bottomPad + (_tabletHandwriteMode ? 56 : 114),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (circledSteps.isNotEmpty)
+                  Align(
+                    alignment: Alignment.center,
+                    child: Container(
+                      key: const ValueKey('edu-board-lasso-bar'),
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: chromeBg,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: chromeAccent),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.14),
+                            blurRadius: 14,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            '已圈选：${circledSteps.map((s) => '第${s.order + 1}步').join('、')}',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: chromeFg,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          if (canSubmitVision)
+                            FilledButton.icon(
+                              key: const ValueKey('edu-board-lasso-vision'),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: primaryPillBg,
+                                foregroundColor: primaryPillFg,
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                              ),
+                              onPressed: () => unawaited(
+                                _submitInkVision(
+                                  targetStepIds: {for (final s in circledSteps) s.id},
+                                ),
+                              ),
+                              icon: const Icon(AppIcons.camera, size: 15),
+                              label: const Text('截图批改'),
+                            ),
+                          if (widget.onQuote != null)
+                            FilledButton.tonalIcon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: tonalBtnBg,
+                                foregroundColor: tonalBtnFg,
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                              ),
+                              onPressed: () => _quoteSteps(circledSteps, prefix: '我对白板上圈出来的这处有疑问，请结合这一步讲细一点：'),
+                              icon: const Icon(AppIcons.quote, size: 15),
+                              label: const Text('带入草稿追问'),
+                            ),
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              foregroundColor: chromeSubFg,
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            onPressed: () => setState(() => _circledStepIds = const {}),
+                            child: const Text('取消'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                if (_detached)
+                  FilledButton.icon(
+                    key: const ValueKey('edu-board-return-live'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: primaryPillBg,
+                      foregroundColor: primaryPillFg,
+                      side: chalk ? BorderSide(color: chromeAccent.withValues(alpha: 0.45)) : null,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                      shape: const StadiumBorder(),
+                    ),
+                    onPressed: () => _focusStep(_activeIndex),
+                    icon: const Icon(AppIcons.fullscreen, size: 15),
+                    label: const Text('回到当前步骤'),
+                  ),
+              ],
+            ),
+          ),
+
+          // 4. Bottom Dock (hidden in Tablet Handwriting Mode so writing canvas reaches ~92%!)
+          if (!_tabletHandwriteMode)
+            Positioned(
+              left: 10,
+              right: 10,
+              bottom: bottomPad + 8,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_isInkOrLasso)
+                    Container(
+                      key: const ValueKey('edu-board-tool-hint'),
+                      padding: EdgeInsets.symmetric(horizontal: narrow ? 8 : 12, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: chromeBg,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: chromeBorder),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.08),
+                            blurRadius: 12,
+                            offset: const Offset(0, 3),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        children: [
+                          if (_tool == EduBoardTool.bluePen ||
+                              _tool == EduBoardTool.redPen ||
+                              _tool == EduBoardTool.highlighter) ...[
+                            for (final w in EduInkWeight.values)
+                              InkWell(
+                                key: ValueKey('ink-weight-${w.name}'),
+                                onTap: () {
+                                  Feel.tick();
+                                  setState(() => _inkWeight = w);
+                                },
+                                borderRadius: BorderRadius.circular(999),
+                                child: Container(
+                                  width: 24,
+                                  height: 24,
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: _inkWeight == w ? chromeAccent.withValues(alpha: 0.18) : null,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: Container(
+                                    width: switch (w) {
+                                      EduInkWeight.fine => 5,
+                                      EduInkWeight.medium => 8,
+                                      EduInkWeight.bold => 11.5,
+                                    },
+                                    height: switch (w) {
+                                      EduInkWeight.fine => 5,
+                                      EduInkWeight.medium => 8,
+                                      EduInkWeight.bold => 11.5,
+                                    },
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: _inkWeight == w ? chromeAccent : chromeSubFg,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            const SizedBox(width: 4),
+                            _InlinePillChip(
+                              key: const ValueKey('ink-stroke-shape'),
+                              label: _strokeShape.label,
+                              selected: _strokeShape != EduStrokeShape.freehand,
+                              accent: chromeAccent,
+                              fg: chromeFg,
+                              border: chromeBorder,
+                              onTap: () {
+                                Feel.tick();
+                                setState(() => _strokeShape = _strokeShape.next());
+                              },
+                            ),
+                            if (!narrow) ...[
+                              const SizedBox(width: 4),
+                              _InlinePillChip(
+                                key: const ValueKey('ink-stylus-only'),
+                                label: '仅笔',
+                                selected: _stylusOnly,
+                                accent: chromeAccent,
+                                fg: chromeFg,
+                                border: chromeBorder,
+                                onTap: () {
+                                  Feel.tick();
+                                  setState(() => _stylusOnly = !_stylusOnly);
+                                },
+                              ),
+                            ],
+                            const SizedBox(width: 6),
+                          ],
+                          Expanded(
+                            child: Text(
+                              _toolHintText(narrow),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelSmall?.copyWith(color: chromeSubFg),
+                            ),
+                          ),
+                          if (_ink.strokes.isNotEmpty) ...[
+                            const SizedBox(width: 4),
+                            _InlinePillChip(
+                              key: const ValueKey('tool-toggle-ink'),
+                              label: _showInk ? '隐迹' : '显迹',
+                              selected: !_showInk,
+                              accent: chromeAccent,
+                              fg: chromeFg,
+                              border: chromeBorder,
+                              onTap: () {
+                                Feel.tick();
+                                setState(() => _showInk = !_showInk);
+                              },
+                            ),
+                            const SizedBox(width: 4),
+                            InkWell(
+                              key: const ValueKey('tool-clear-ink'),
+                              onTap: () {
+                                Feel.tick();
+                                if (_ink.clearAll()) {
+                                  setState(() => _inkVersion++);
+                                  unawaited(_persistInk());
+                                }
+                              },
+                              borderRadius: BorderRadius.circular(8),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                child: Text(
+                                  '清空',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: chalk ? const Color(0xFFFF9080) : const Color(0xFFDB4B37),
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                          const SizedBox(width: 4),
+                          FilledButton.tonal(
+                            key: const ValueKey('tool-finish-ink'),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: tonalBtnBg,
+                              foregroundColor: tonalBtnFg,
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              minimumSize: const Size(0, 28),
+                            ),
+                            onPressed: () => _selectTool(EduBoardTool.pan),
+                            child: const Text('完成'),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    Container(
+                      padding: EdgeInsets.symmetric(horizontal: narrow ? 8 : 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: chromeBg,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: chromeBorder),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.08),
+                            blurRadius: 12,
+                            offset: const Offset(0, 3),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        children: [
+                          _SmallIconKey(
+                            key: const ValueKey('edu-board-prev'),
+                            icon: AppIcons.back,
+                            tooltip: '上一步',
+                            fg: chromeFg,
+                            accent: chromeAccent,
+                            onTap: _activeIndex > 0
+                                ? () {
+                                    _stopAutoPlay();
+                                    _selectStep(_activeIndex - 1);
+                                  }
+                                : null,
+                          ),
+                          const SizedBox(width: 2),
+                          _SmallIconKey(
+                            key: const ValueKey('edu-board-speak'),
+                            icon: activeReadingPhase == ReadAloudPhase.idle ? AppIcons.readAloud : AppIcons.stop,
+                            tooltip: activeReadingPhase == ReadAloudPhase.idle ? '语音朗读当前步（Edge TTS）' : '停止朗读',
+                            active: activeReadingPhase != ReadAloudPhase.idle,
+                            fg: chromeFg,
+                            accent: chromeAccent,
+                            onTap: () {
+                              _stopAutoPlay();
+                              _speakStep(activeStep);
+                            },
+                          ),
+                          const SizedBox(width: 4),
+                          // Clear teacher lecture walkthrough CTA: write -> laser -> circle -> read -> advance
+                          ListenableBuilder(
+                            listenable: _autoPlayNotifier,
+                            builder: (context, _) {
+                              final autoPlay = _autoPlayNotifier.active;
+                              final autoProgress = _autoPlayNotifier.progress.clamp(0.0, 1.0);
+                              return Tooltip(
+                                message: autoPlay ? '暂停逐步板书讲解' : '开始逐步讲解（逐笔板书 + 激光红圈 + 朗读）',
+                                child: InkWell(
+                                  key: const ValueKey('edu-board-autoplay'),
+                                  onTap: _toggleAutoPlay,
+                                  borderRadius: BorderRadius.circular(14),
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(14),
+                                    child: Container(
+                                      height: 30,
+                                      decoration: BoxDecoration(
+                                        color: autoPlay
+                                            ? chromeAccent.withValues(alpha: chalk ? 0.28 : 0.16)
+                                            : primaryPillBg,
+                                        borderRadius: BorderRadius.circular(14),
+                                        border: Border.all(
+                                          color: autoPlay ? chromeAccent : primaryPillBg,
+                                        ),
+                                      ),
+                                      child: Stack(
+                                        alignment: Alignment.center,
+                                        children: [
+                                          Padding(
+                                            padding: EdgeInsets.symmetric(horizontal: narrow ? 8 : 10),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(
+                                                  autoPlay ? AppIcons.stop : AppIcons.play,
+                                                  size: 13,
+                                                  color: autoPlay ? chromeAccent : primaryPillFg,
+                                                ),
+                                                const SizedBox(width: 4),
+                                                Text(
+                                                  autoPlay
+                                                      ? (narrow ? '暂停' : '暂停讲解')
+                                                      : (narrow ? '讲解' : '开始讲解'),
+                                                  style: theme.textTheme.labelSmall?.copyWith(
+                                                    color: autoPlay ? chromeAccent : primaryPillFg,
+                                                    fontWeight: FontWeight.w700,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          if (autoPlay)
+                                            Positioned(
+                                              left: 0,
+                                              right: 0,
+                                              bottom: 0,
+                                              height: 2,
+                                              child: FractionallySizedBox(
+                                                alignment: Alignment.centerLeft,
+                                                widthFactor: autoProgress,
+                                                child: ColoredBox(color: chromeAccent),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                          const SizedBox(width: 4),
+                          if (width >= 680)
+                            Tooltip(
+                              message: '重播当前步板书、激光与红圈批注',
+                              child: InkWell(
+                                key: const ValueKey('edu-board-replay'),
+                                onTap: _replayCurrentStep,
+                                borderRadius: BorderRadius.circular(14),
+                                child: Container(
+                                  height: 30,
+                                  padding: const EdgeInsets.symmetric(horizontal: 9),
+                                  decoration: BoxDecoration(
+                                    color: Colors.transparent,
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(color: chromeBorder),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(AppIcons.replay, size: 13, color: chromeFg),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        '重播板书',
+                                        style: theme.textTheme.labelSmall?.copyWith(
+                                          color: chromeFg,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            )
+                          else
+                            _SmallIconKey(
+                              key: const ValueKey('edu-board-replay'),
+                              icon: AppIcons.replay,
+                              tooltip: '重播板书',
+                              fg: chromeFg,
+                              accent: chromeAccent,
+                              onTap: _replayCurrentStep,
+                            ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              activeStep.spokenText,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(color: chromeSubFg, height: 1.3),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          FilledButton.tonal(
+                            key: const ValueKey('edu-board-next'),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: tonalBtnBg,
+                              foregroundColor: tonalBtnFg,
+                              side: chalk ? BorderSide(color: chromeBorder) : null,
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.symmetric(horizontal: narrow ? 10 : 12, vertical: 7),
+                            ),
+                            onPressed: _activeIndex + 1 < _doc.steps.length
+                                ? () {
+                                    _stopAutoPlay();
+                                    _selectStep(_activeIndex + 1);
+                                  }
+                                : null,
+                            child: Text(
+                              _activeIndex + 1 < _revealedCount
+                                  ? '下一步'
+                                  : canRevealMore
+                                  ? (narrow ? '下一步' : '展开下一步')
+                                  : '已是末步',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  const SizedBox(height: 6),
+                  // Tool & Zoom Dock
+                  Container(
+                    padding: EdgeInsets.symmetric(horizontal: narrow ? 4 : 6, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: chromeBg,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: chromeBorder),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.08),
+                          blurRadius: 12,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _ToolKey(
+                            key: const ValueKey('tool-pan'),
+                            icon: AppIcons.phoneControl,
+                            label: '拖动',
+                            compact: narrow && _tool != EduBoardTool.pan,
+                            selected: _tool == EduBoardTool.pan,
+                            defaultFg: chromeFg,
+                            onTap: () => _selectTool(EduBoardTool.pan),
+                          ),
+                          _ToolKey(
+                            key: const ValueKey('tool-blue'),
+                            icon: AppIcons.edit,
+                            label: chalk ? '蓝粉笔' : '蓝笔',
+                            compact: narrow && _tool != EduBoardTool.bluePen,
+                            tint: chalk ? const Color(0xFF7FD0FF) : const Color(0xFF2754C9),
+                            selected: _tool == EduBoardTool.bluePen,
+                            defaultFg: chromeFg,
+                            onTap: () => _selectTool(EduBoardTool.bluePen),
+                          ),
+                          _ToolKey(
+                            key: const ValueKey('tool-red'),
+                            icon: AppIcons.edit,
+                            label: chalk ? '红粉笔' : '红笔',
+                            compact: narrow && _tool != EduBoardTool.redPen,
+                            tint: chalk ? const Color(0xFFFF9080) : const Color(0xFFDB4B37),
+                            selected: _tool == EduBoardTool.redPen,
+                            defaultFg: chromeFg,
+                            onTap: () => _selectTool(EduBoardTool.redPen),
+                          ),
+                          _ToolKey(
+                            key: const ValueKey('tool-highlighter'),
+                            icon: AppIcons.tip,
+                            label: '荧光',
+                            compact: narrow && _tool != EduBoardTool.highlighter,
+                            tint: const Color(0xFFD97706),
+                            selected: _tool == EduBoardTool.highlighter,
+                            defaultFg: chromeFg,
+                            onTap: () => _selectTool(EduBoardTool.highlighter),
+                          ),
+                          _ToolKey(
+                            key: const ValueKey('tool-laser'),
+                            icon: AppIcons.featured,
+                            label: '激光',
+                            compact: narrow && _tool != EduBoardTool.laser,
+                            tint: const Color(0xFFFF3B30),
+                            selected: _tool == EduBoardTool.laser,
+                            defaultFg: chromeFg,
+                            onTap: () => _selectTool(EduBoardTool.laser),
+                          ),
+                          _ToolKey(
+                            key: const ValueKey('tool-eraser'),
+                            icon: AppIcons.clearAll,
+                            label: '橡皮',
+                            compact: narrow && _tool != EduBoardTool.eraser,
+                            selected: _tool == EduBoardTool.eraser,
+                            defaultFg: chromeFg,
+                            onTap: () => _selectTool(EduBoardTool.eraser),
+                          ),
+                          _ToolKey(
+                            key: const ValueKey('tool-lasso'),
+                            icon: AppIcons.quote,
+                            label: '圈问',
+                            compact: narrow && _tool != EduBoardTool.lasso,
+                            selected: _tool == EduBoardTool.lasso,
+                            defaultFg: chromeFg,
+                            onTap: () => _selectTool(EduBoardTool.lasso),
+                          ),
+                          _DockDivider(color: chromeBorder),
+                          _SmallIconKey(
+                            key: const ValueKey('tool-undo'),
+                            icon: AppIcons.skipBack,
+                            tooltip: '撤销笔迹',
+                            fg: chromeFg,
+                            accent: chromeAccent,
+                            onTap: _ink.canUndo
+                                ? () {
+                                    if (_ink.undo()) {
+                                      setState(() => _inkVersion++);
+                                      unawaited(_persistInk());
+                                    }
+                                  }
+                                : null,
+                          ),
+                          if (!narrow) ...[
+                            _SmallIconKey(
+                              key: const ValueKey('tool-redo'),
+                              icon: AppIcons.skipForward,
+                              tooltip: '重做笔迹',
+                              fg: chromeFg,
+                              accent: chromeAccent,
+                              onTap: _ink.canRedo
+                                  ? () {
+                                      if (_ink.redo()) {
+                                        setState(() => _inkVersion++);
+                                        unawaited(_persistInk());
+                                      }
+                                    }
+                                  : null,
+                            ),
+                            _DockDivider(color: chromeBorder),
+                            ValueListenableBuilder<EduBoardCamera>(
+                              valueListenable: _cameraNotifier,
+                              builder: (context, cam, _) => Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  _SmallIconKey(
+                                    key: const ValueKey('tool-zoom-out'),
+                                    icon: AppIcons.decrement,
+                                    tooltip: '缩小',
+                                    fg: chromeFg,
+                                    accent: chromeAccent,
+                                    onTap: cam.zoom > EduBoardMetrics.minZoom + 0.01 ? () => _zoomBy(0.8) : null,
+                                  ),
+                                  InkWell(
+                                    onTap: _resetZoom,
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                                      child: Text(
+                                        '${(cam.zoom * 100).round()}%',
+                                        style: AppType.tabular(theme.textTheme.labelSmall!.copyWith(color: chromeFg)),
+                                      ),
+                                    ),
+                                  ),
+                                  _SmallIconKey(
+                                    key: const ValueKey('tool-zoom-in'),
+                                    icon: AppIcons.increment,
+                                    tooltip: '放大',
+                                    fg: chromeFg,
+                                    accent: chromeAccent,
+                                    onTap: cam.zoom < EduBoardMetrics.maxZoom - 0.01 ? () => _zoomBy(1.25) : null,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                          _ToolKey(
+                            key: const ValueKey('tool-fit'),
+                            icon: AppIcons.fullscreen,
+                            label: '全览',
+                            compact: narrow && !_overview,
+                            selected: _overview,
+                            defaultFg: chromeFg,
+                            onTap: _toggleOverview,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+      },
+    );
+  }
+}
+
+class _SideToolIcon extends StatelessWidget {
+  const _SideToolIcon({
+    super.key,
+    required this.icon,
+    required this.tooltip,
+    required this.selected,
+    required this.defaultFg,
+    required this.onTap,
+    this.tint,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final bool selected;
+  final Color defaultFg;
+  final VoidCallback onTap;
+  final Color? tint;
+
+  @override
+  Widget build(BuildContext context) {
+    final activeColor = tint ?? Theme.of(context).colorScheme.primary;
+    final fg = selected ? activeColor : (tint ?? defaultFg);
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: () {
+          Feel.tick();
+          onTap();
+        },
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          width: 34,
+          height: 34,
+          margin: const EdgeInsets.symmetric(vertical: 2),
+          decoration: BoxDecoration(
+            color: selected ? activeColor.withValues(alpha: 0.18) : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Icon(icon, size: 17, color: fg),
+        ),
+      ),
+    );
+  }
+}
+
+class _InlinePillChip extends StatelessWidget {
+  const _InlinePillChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.accent,
+    required this.fg,
+    required this.border,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final Color accent;
+  final Color fg;
+  final Color border;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        decoration: BoxDecoration(
+          color: selected ? accent.withValues(alpha: 0.18) : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: selected ? accent : border),
+        ),
+        child: Text(
+          label,
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: selected ? accent : fg,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CircleGlassKey extends StatelessWidget {
+  const _CircleGlassKey({
+    super.key,
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+    required this.bg,
+    required this.border,
+    required this.fg,
+    this.size = 42,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+  final Color bg;
+  final Color border;
+  final Color fg;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: tooltip,
+    child: InkWell(
+      onTap: onTap,
+      customBorder: const CircleBorder(),
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          color: bg,
+          shape: BoxShape.circle,
+          border: Border.all(color: border),
+        ),
+        child: Icon(icon, size: 18, color: fg),
+      ),
+    ),
+  );
+}
+
+class _SmallIconKey extends StatelessWidget {
+  const _SmallIconKey({
+    super.key,
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+    required this.fg,
+    required this.accent,
+    this.active = false,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onTap;
+  final Color fg;
+  final Color accent;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final disabled = onTap == null;
+    final color = disabled
+        ? fg.withValues(alpha: 0.28)
+        : active
+        ? accent
+        : fg;
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          width: 32,
+          height: 32,
+          decoration: active
+              ? BoxDecoration(
+                  color: accent.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(10),
+                )
+              : null,
+          child: Icon(icon, size: 17, color: color),
+        ),
+      ),
+    );
+  }
+}
+
+class _ToolKey extends StatelessWidget {
+  const _ToolKey({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    required this.defaultFg,
+    this.tint,
+    this.compact = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final Color defaultFg;
+  final Color? tint;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final activeColor = tint ?? theme.colorScheme.primary;
+    final fg = selected ? activeColor : (tint ?? defaultFg);
+    return Tooltip(
+      message: label,
+      child: InkWell(
+        onTap: () {
+          Feel.tick();
+          onTap();
+        },
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 9, vertical: 6),
+          decoration: BoxDecoration(
+            color: selected ? activeColor.withValues(alpha: 0.16) : Colors.transparent,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 16, color: fg),
+              if (!compact) ...[
+                const SizedBox(width: 4),
+                Text(
+                  label,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: fg,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DockDivider extends StatelessWidget {
+  const _DockDivider({required this.color});
+
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: 1,
+    height: 18,
+    margin: const EdgeInsets.symmetric(horizontal: 4),
+    color: color,
+  );
+}
+
+class _RailTogglePill extends StatelessWidget {
+  const _RailTogglePill({
+    required this.collapsed,
+    required this.hasUnread,
+    required this.compact,
+    required this.bg,
+    required this.border,
+    required this.fg,
+    required this.accent,
+    required this.chalk,
+    required this.onTap,
+  });
+
+  final bool collapsed;
+  final bool hasUnread;
+  final bool compact;
+  final Color bg;
+  final Color border;
+  final Color fg;
+  final Color accent;
+  final bool chalk;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final tooltip = collapsed ? '滑出右侧对话与讲解栏' : '收起右侧对话栏，专注白板书写';
+    final label = collapsed ? '展开讲解' : '收起对话';
+    final pillBg = collapsed ? accent.withValues(alpha: chalk ? 0.24 : 0.14) : bg;
+    final pillBorder = collapsed ? accent : border;
+    final contentColor = collapsed ? accent : fg;
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        key: const ValueKey('edu-board-toggle-rail'),
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          height: 36,
+          padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 11),
+          decoration: BoxDecoration(
+            color: pillBg,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: pillBorder),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Icon(AppIcons.sidebar, size: 16, color: contentColor),
+                  if (collapsed && hasUnread)
+                    Positioned(
+                      right: -3,
+                      top: -3,
+                      child: Container(
+                        key: const ValueKey('edu-board-rail-unread-dot'),
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: accent,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: bg, width: 1.1),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              if (!compact) ...[
+                const SizedBox(width: 5),
+                Text(
+                  label,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: contentColor,
+                    fontWeight: collapsed ? FontWeight.w700 : FontWeight.w600,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

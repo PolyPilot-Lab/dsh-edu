@@ -1,0 +1,142 @@
+name: DSH-EDU CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, 'feat/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dsh-edu-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  FLUTTER_VERSION: 3.47.7
+  NODE_VERSION: 22.24.0
+  TZ: Asia/Shanghai
+
+jobs:
+  checks:
+    name: Ledger, Skill & Compliance Checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Verify non-AGPL upstream assets stay removed
+        run: |
+          python3 - <<'PY'
+          import hashlib, os
+          forbidden = [
+              "app/assets/pets/deepy-whale",
+              "app/assets/pets/whale-girl",
+              "app/assets/pets/pink-fish",
+              "app/assets/star",
+              "app/assets/whale",
+              "app/assets/whale_island/covers",
+              "app/assets/whale_island/cutouts",
+              "app/tool/pet_src",
+              "app/tool/whale_src",
+              "app/test/pets/goldens",
+              "app/test/star/goldens",
+              "app/test/whale_island/goldens",
+              "app/test/launch/goldens",
+              "app/test/drawer/goldens",
+              "app/test/shell/goldens/welcome_light.png",
+              "app/test/shell/goldens/welcome_dark.png",
+              "app/test/chat/goldens/empty_light.png",
+              "app/test/chat/goldens/empty_dark.png",
+              "app/test/settings/goldens/app_icon_picker_light.png",
+              "app/test/settings/goldens/app_icon_picker_dark.png",
+              "tooling/companion/whale-girl.character.json",
+          ]
+          leaks = [p for p in forbidden if os.path.exists(p)]
+          assert not leaks, f"Forbidden upstream non-AGPL assets found: {leaks}"
+          ico_path = "app/windows/runner/resources/app_icon.ico"
+          ico_sha = hashlib.sha256(open(ico_path, "rb").read()).hexdigest()
+          assert ico_sha != "fb520583bc1c89c9c6e72f38a08deaaa0dd425dff3ac621a9874525799bb2611", (
+              "Upstream DSH Go whale app_icon.ico detected"
+          )
+          print("COMPLIANCE_AUDIT_OK")
+          PY
+      - name: Run study ledger unit tests
+        run: node --test runtime/tests/dsh-edu-ledger.test.mjs
+      - name: Run DSH-EDU backend optimization and anti-benchmaxxing tests
+        run: |
+          node --test runtime/tests/dsh-edu-opt.test.mjs
+          node runtime/edu-opt/edu-opt-cli.mjs --verify-anti-benchmax
+      - name: Validate dsh-edu UI preset
+        run: node app/assets/skills/dsh-go-ui/check.mjs app/assets/skills/dsh-edu/ui-preset.json
+      - name: Verify l10n parts are in sync
+        run: python3 app/tool/l10n_merge.py --check
+      - name: Verify documentation hygiene
+        run: python3 tooling/check_docs_hygiene.py
+
+  flutter:
+    name: Flutter Analyze & DSH-EDU Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      DSH_TEST_FONT_DIR: /usr/share/fonts/opentype/noto
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: Install Noto CJK test fonts
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk fonts-noto-cjk-extra
+      - name: Install Dart dependencies
+        run: flutter pub get --enforce-lockfile
+      - name: Static analysis
+        run: flutter analyze --no-pub
+      - name: Run DSH-EDU core test suites (eduEdition=true)
+        run: |
+          flutter test --no-pub --concurrency=4 \
+            test/state/study_ledger_state_test.dart \
+            test/chat/edu_study_empty_state_test.dart \
+            test/chat/edu_chat_cleanup_test.dart \
+            test/drawer/edu_ledger_drawer_test.dart \
+            test/settings/edge_tts_settings_test.dart \
+            test/settings/privacy_edu_test.dart \
+            test/shell/quick_panel_test.dart \
+            test/board/ \
+            test/edu/ \
+            test/shell/edu_shell_smoke_test.dart \
+            test/shell/shell_logic_test.dart \
+            test/shell/root_gate_autostart_test.dart \
+            test/desktop/desktop_render_perf_test.dart \
+            test/desktop/quit_agents_test.dart \
+            test/speech/edge_tts_test.dart \
+            test/companion/companion_voice_source_test.dart \
+            test/companion/companion_voice_boundaries_test.dart \
+            test/ui_config/schema_sync_test.dart \
+            test/ui_config/skill_install_test.dart \
+            test/arch/social_boundary_test.dart \
+            test/arch/import_direction_test.dart
+      - name: Run aligned upstream UI regression suites (non-golden)
+        run: |
+          flutter test --no-pub --concurrency=4 --name '^(?!goldens \()' \
+            test/drawer/drawer_flows_test.dart \
+            test/drawer/drawer_geometry_test.dart \
+            test/session/conversation_panel_test.dart \
+            test/session/session_detail_test.dart \
+            test/settings/about_page_test.dart \
+            test/settings/search/settings_search_test.dart \
+            test/settings/voice_settings_test.dart

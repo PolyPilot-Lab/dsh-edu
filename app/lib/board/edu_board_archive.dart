@@ -1,0 +1,775 @@
+// File-backed atomic Whiteboard Archive replacing fragile SharedPreferences
+// storage for DSH-EDU infinite whiteboards.
+// Stores a fast metadata index (index.json) alongside per-board JSON payloads
+// (boards/<safeId>.json) written atomically via temp file + rename.
+// Pure Dart outside lib/ui/ to obey test/arch/import_direction_test.dart.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:path_provider/path_provider.dart';
+
+import 'edu_board_ink.dart';
+import 'edu_board_model.dart';
+
+/// Immutable persisted snapshot of a single DSH-EDU whiteboard session.
+final class EduBoardSnapshot {
+  const EduBoardSnapshot({
+    required this.id,
+    required this.title,
+    this.subject,
+    this.ledgerKey,
+    this.sessionId,
+    required this.rawBoardJson,
+    this.inkJson = '[]',
+    this.revealedCount = 0,
+    this.surface = EduBoardSurface.whiteboard,
+    this.stepCount = 0,
+    this.inkStrokeCount = 0,
+    required this.updatedAt,
+  });
+
+  /// Builds a snapshot directly from a parsed [EduBoardDoc] and its raw JSON source.
+  factory EduBoardSnapshot.fromDoc(
+    EduBoardDoc doc, {
+    required String rawBoardJson,
+    String? sessionId,
+    String inkJson = '[]',
+    int? inkStrokeCount,
+    int? revealedCount,
+    EduBoardSurface surface = EduBoardSurface.whiteboard,
+    String? updatedAt,
+  }) {
+    final resolvedStrokeCount = inkStrokeCount ?? _countValidInkStrokes(inkJson);
+    final resolvedReveal = revealedCount ?? (doc.revealStepByStep ? (doc.steps.isEmpty ? 0 : 1) : doc.steps.length);
+    return EduBoardSnapshot(
+      id: doc.id,
+      title: doc.title,
+      subject: doc.subject,
+      ledgerKey: doc.ledgerKey,
+      sessionId: sessionId,
+      rawBoardJson: rawBoardJson,
+      inkJson: inkJson,
+      revealedCount: resolvedReveal < 0 ? 0 : resolvedReveal,
+      surface: surface,
+      stepCount: doc.steps.length,
+      inkStrokeCount: resolvedStrokeCount < 0 ? 0 : resolvedStrokeCount,
+      updatedAt: (updatedAt != null && updatedAt.trim().isNotEmpty)
+          ? updatedAt.trim()
+          : DateTime.now().toUtc().toIso8601String(),
+    );
+  }
+
+  final String id;
+  final String title;
+  final String? subject;
+  final String? ledgerKey;
+  final String? sessionId;
+  final String rawBoardJson;
+  final String inkJson;
+  final int revealedCount;
+  final EduBoardSurface surface;
+  final int stepCount;
+  final int inkStrokeCount;
+
+  /// ISO-8601 timestamp string (UTC recommended).
+  final String updatedAt;
+
+  /// Parsed UTC [DateTime] for [updatedAt], or null if malformed.
+  DateTime? get updatedAtDateTime => DateTime.tryParse(updatedAt)?.toUtc();
+
+  /// Whether this snapshot carries a non-empty board payload (vs index-only metadata).
+  bool get hasBoardPayload => rawBoardJson.trim().isNotEmpty;
+
+  /// Whether this snapshot records at least one handwritten stroke.
+  bool get hasInk => inkStrokeCount > 0;
+
+  /// Parses [rawBoardJson] back into an [EduBoardDoc], or null if absent/invalid.
+  EduBoardDoc? parseBoardDoc() {
+    if (rawBoardJson.trim().isEmpty) return null;
+    return parseEduBoard(rawBoardJson, fallbackId: id);
+  }
+
+  /// Decodes [inkJson] into sanitized world-space [EduInkStroke] instances.
+  List<EduInkStroke> decodeInkStrokes() {
+    if (inkJson.trim().isEmpty || inkJson.trim() == '[]') return const [];
+    final controller = EduInkController()..loadJson(inkJson);
+    return controller.strokes;
+  }
+
+  EduBoardSnapshot copyWith({
+    String? id,
+    String? title,
+    String? subject,
+    String? ledgerKey,
+    String? sessionId,
+    String? rawBoardJson,
+    String? inkJson,
+    int? revealedCount,
+    EduBoardSurface? surface,
+    int? stepCount,
+    int? inkStrokeCount,
+    String? updatedAt,
+  }) => EduBoardSnapshot(
+    id: id ?? this.id,
+    title: title ?? this.title,
+    subject: subject ?? this.subject,
+    ledgerKey: ledgerKey ?? this.ledgerKey,
+    sessionId: sessionId ?? this.sessionId,
+    rawBoardJson: rawBoardJson ?? this.rawBoardJson,
+    inkJson: inkJson ?? this.inkJson,
+    revealedCount: revealedCount ?? this.revealedCount,
+    surface: surface ?? this.surface,
+    stepCount: stepCount ?? this.stepCount,
+    inkStrokeCount: inkStrokeCount ?? this.inkStrokeCount,
+    updatedAt: updatedAt ?? this.updatedAt,
+  );
+
+  /// Full serialization for `boards/<safeId>.json`.
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'title': title,
+    if (subject != null) 'subject': subject,
+    if (ledgerKey != null) 'ledgerKey': ledgerKey,
+    if (sessionId != null) 'sessionId': sessionId,
+    'rawBoardJson': rawBoardJson,
+    'inkJson': inkJson,
+    'revealedCount': revealedCount,
+    'surface': surface.name,
+    'stepCount': stepCount,
+    'inkStrokeCount': inkStrokeCount,
+    'updatedAt': updatedAt,
+  };
+
+  /// Lightweight serialization for `index.json` (omits large board/ink payloads).
+  Map<String, Object?> toIndexJson({required String fileName}) => {
+    'id': id,
+    'fileName': fileName,
+    'title': title,
+    if (subject != null) 'subject': subject,
+    if (ledgerKey != null) 'ledgerKey': ledgerKey,
+    if (sessionId != null) 'sessionId': sessionId,
+    'revealedCount': revealedCount,
+    'surface': surface.name,
+    'stepCount': stepCount,
+    'inkStrokeCount': inkStrokeCount,
+    'updatedAt': updatedAt,
+  };
+
+  static EduBoardSnapshot? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final map = Map<String, Object?>.from(raw);
+    final id = _nonEmptyStr(map['id']);
+    if (id == null) return null;
+    final title = _nonEmptyStr(map['title']) ?? '互动白板';
+    final rawBoardJson = map['rawBoardJson'] is String ? map['rawBoardJson']! as String : '';
+    final inkJson = map['inkJson'] is String ? map['inkJson']! as String : '[]';
+    final revealedCount = _nonNegInt(map['revealedCount']);
+    final stepCount = _nonNegInt(map['stepCount']);
+    final inkStrokeCount = _nonNegInt(map['inkStrokeCount']);
+    final updatedAt = _nonEmptyStr(map['updatedAt']) ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true).toIso8601String();
+    return EduBoardSnapshot(
+      id: id,
+      title: title,
+      subject: _nonEmptyStr(map['subject']),
+      ledgerKey: _nonEmptyStr(map['ledgerKey']),
+      sessionId: _nonEmptyStr(map['sessionId']),
+      rawBoardJson: rawBoardJson,
+      inkJson: inkJson,
+      revealedCount: revealedCount,
+      surface: EduBoardSurface.parse(map['surface']),
+      stepCount: stepCount,
+      inkStrokeCount: inkStrokeCount,
+      updatedAt: updatedAt,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is EduBoardSnapshot &&
+          id == other.id &&
+          title == other.title &&
+          subject == other.subject &&
+          ledgerKey == other.ledgerKey &&
+          sessionId == other.sessionId &&
+          rawBoardJson == other.rawBoardJson &&
+          inkJson == other.inkJson &&
+          revealedCount == other.revealedCount &&
+          surface == other.surface &&
+          stepCount == other.stepCount &&
+          inkStrokeCount == other.inkStrokeCount &&
+          updatedAt == other.updatedAt;
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    title,
+    subject,
+    ledgerKey,
+    sessionId,
+    rawBoardJson,
+    inkJson,
+    revealedCount,
+    surface,
+    stepCount,
+    inkStrokeCount,
+    updatedAt,
+  );
+
+  @override
+  String toString() =>
+      'EduBoardSnapshot(id: $id, title: $title, subject: $subject, '
+      'steps: $stepCount, revealed: $revealedCount, inkStrokes: $inkStrokeCount, updatedAt: $updatedAt)';
+}
+
+/// File-backed atomic archive of DSH-EDU whiteboards.
+///
+/// Storage layout under [rootDir]:
+/// - `index.json`: versioned metadata index for fast listing and subject filtering.
+/// - `boards/<safeId>.json`: per-board atomic payload containing full board & ink JSON.
+class EduBoardArchive {
+  EduBoardArchive({
+    Future<Directory> Function()? rootDir,
+    int maxSnapshots = defaultMaxSnapshots,
+    DateTime Function()? clock,
+  }) : _rootDir = rootDir ?? _defaultRootDir,
+       maxSnapshots = maxSnapshots < 1 ? 1 : maxSnapshots,
+       _clock = clock ?? DateTime.now;
+
+  static const int schemaVersion = 1;
+  static const int defaultMaxSnapshots = 200;
+  static const int maxRawBoardBytes = 256 * 1024;
+  static const int maxInkJsonBytes = 512 * 1024;
+  static const String indexFileName = 'index.json';
+  static const String boardsDirName = 'boards';
+
+  static final RegExp _safeNameRe = RegExp(r'^[A-Za-z0-9_-]+$');
+  static final Map<String, Future<void>> _dirQueues = {};
+  static int _writeNonce = 0;
+
+  final Future<Directory> Function() _rootDir;
+  final int maxSnapshots;
+  final DateTime Function() _clock;
+
+  static Future<Directory> _defaultRootDir() async {
+    final support = await getApplicationSupportDirectory();
+    return Directory('${support.path}${Platform.pathSeparator}edu_boards');
+  }
+
+  /// Sanitizes an arbitrary logical board [id] into a collision-resistant,
+  /// strictly filesystem-safe basename without path separators or traversal segments.
+  ///
+  /// Throws [ArgumentError] if [id] is empty or whitespace-only.
+  static String sanitizeBoardId(String id) {
+    final trimmed = id.trim();
+    if (trimmed.isEmpty) {
+      throw ArgumentError.value(id, 'id', 'Board id must not be empty.');
+    }
+    final slug = trimmed
+        .replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_')
+        .replaceAll(RegExp(r'_+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    final prefix = slug.isEmpty
+        ? 'board'
+        : (slug.length > 40 ? slug.substring(0, 40) : slug);
+    final digest = sha256.convert(utf8.encode(trimmed)).toString().substring(0, 16);
+    return '${prefix}_$digest';
+  }
+
+  /// Atomically persists [snapshot] to `boards/<safeId>.json` and updates `index.json`.
+  /// Evicts oldest snapshots beyond [maxSnapshots] and cleans up their payload files.
+  Future<EduBoardSnapshot> saveSnapshot(EduBoardSnapshot snapshot) => _serialized((root) async {
+    final id = snapshot.id.trim();
+    if (id.isEmpty) {
+      throw ArgumentError.value(snapshot.id, 'snapshot.id', 'Board id must not be empty.');
+    }
+    _validatePayloadCaps(rawBoardJson: snapshot.rawBoardJson, inkJson: snapshot.inkJson);
+
+    final normalized = snapshot.copyWith(
+      id: id,
+      title: snapshot.title.trim().isEmpty ? '互动白板' : snapshot.title.trim(),
+      revealedCount: snapshot.revealedCount < 0 ? 0 : snapshot.revealedCount,
+      stepCount: snapshot.stepCount < 0 ? 0 : snapshot.stepCount,
+      inkStrokeCount: snapshot.inkStrokeCount < 0 ? 0 : snapshot.inkStrokeCount,
+      updatedAt: snapshot.updatedAt.trim().isEmpty ? _nowIso() : snapshot.updatedAt.trim(),
+    );
+
+    await _ensureRoot(root);
+    final boardFile = _boardFileForId(root, normalized.id);
+    await _atomicWriteJson(boardFile, {
+      'version': schemaVersion,
+      'snapshot': normalized.toJson(),
+    });
+
+    await _upsertIndexWithEviction(root, normalized);
+    return normalized;
+  });
+
+  /// Loads the full [EduBoardSnapshot] payload for [id], or null if missing/corrupt.
+  Future<EduBoardSnapshot?> loadSnapshot(String id) => _serialized((root) async {
+    final trimmed = id.trim();
+    if (trimmed.isEmpty) return null;
+    if (!await root.exists()) return null;
+    final file = _boardFileForId(root, trimmed);
+    final snap = await _readBoardPayloadFile(file);
+    if (snap == null || snap.id != trimmed) return null;
+    return snap;
+  });
+
+  /// Lists archived board snapshots sorted newest-first, optionally filtered by [subject].
+  ///
+  /// Reads the compact `index.json` by default (`includePayload: false`).
+  /// Pass `includePayload: true` to hydrate full [rawBoardJson] and [inkJson] from disk.
+  Future<List<EduBoardSnapshot>> listSnapshots({
+    String? subject,
+    bool includePayload = false,
+  }) => _serialized((root) async {
+    if (!await root.exists()) return const [];
+    final entries = await _readOrRebuildIndex(root);
+    final needle = subject?.trim().toLowerCase();
+
+    final filtered = <_IndexRecord>[
+      for (final entry in entries)
+        if (needle == null || needle.isEmpty || (entry.snapshot.subject?.trim().toLowerCase() == needle)) entry,
+    ];
+
+    if (!includePayload) {
+      return List.unmodifiable([for (final e in filtered) e.snapshot]);
+    }
+
+    final boardsDir = _boardsDir(root);
+    final hydrated = <EduBoardSnapshot>[];
+    for (final entry in filtered) {
+      final file = _boardFileFromFileName(boardsDir, entry.fileName);
+      final full = file == null ? null : await _readBoardPayloadFile(file);
+      hydrated.add(full ?? entry.snapshot);
+    }
+    return List.unmodifiable(hydrated);
+  });
+
+  /// Deletes the snapshot for [id] from both `boards/` and `index.json`.
+  /// Returns true if a board file or index entry was removed.
+  Future<bool> deleteSnapshot(String id) => _serialized((root) async {
+    final trimmed = id.trim();
+    if (trimmed.isEmpty) return false;
+    if (!await root.exists()) return false;
+
+    final file = _boardFileForId(root, trimmed);
+    var removed = false;
+    if (await file.exists()) {
+      await file.delete();
+      removed = true;
+    }
+
+    final entries = await _readOrRebuildIndex(root);
+    final before = entries.length;
+    entries.removeWhere((e) => e.snapshot.id == trimmed);
+    if (entries.length != before) {
+      removed = true;
+      await _writeIndex(root, entries);
+    }
+    return removed;
+  });
+
+  /// Atomically updates only the handwritten ink JSON and stroke count for an existing board.
+  /// Returns the updated [EduBoardSnapshot], or null if [id] does not exist.
+  Future<EduBoardSnapshot?> updateInk(String id, String inkJson, int strokeCount) => _serialized((root) async {
+    final trimmed = id.trim();
+    if (trimmed.isEmpty) return null;
+    _validatePayloadCaps(inkJson: inkJson);
+
+    if (!await root.exists()) return null;
+    final file = _boardFileForId(root, trimmed);
+    final existing = await _readBoardPayloadFile(file);
+    if (existing == null || existing.id != trimmed) return null;
+
+    final updated = existing.copyWith(
+      inkJson: inkJson,
+      inkStrokeCount: strokeCount < 0 ? 0 : strokeCount,
+      updatedAt: _nowIso(),
+    );
+    await _atomicWriteJson(file, {
+      'version': schemaVersion,
+      'snapshot': updated.toJson(),
+    });
+    await _upsertIndexOnly(root, updated);
+    return updated;
+  });
+
+  /// Atomically updates the revealed step progress for an existing board.
+  /// Returns the updated [EduBoardSnapshot], or null if [id] does not exist.
+  Future<EduBoardSnapshot?> updateRevealedCount(String id, int count) => _serialized((root) async {
+    final trimmed = id.trim();
+    if (trimmed.isEmpty) return null;
+
+    if (!await root.exists()) return null;
+    final file = _boardFileForId(root, trimmed);
+    final existing = await _readBoardPayloadFile(file);
+    if (existing == null || existing.id != trimmed) return null;
+
+    final updated = existing.copyWith(
+      revealedCount: count < 0 ? 0 : count,
+      updatedAt: _nowIso(),
+    );
+    await _atomicWriteJson(file, {
+      'version': schemaVersion,
+      'snapshot': updated.toJson(),
+    });
+    await _upsertIndexOnly(root, updated);
+    return updated;
+  });
+
+  /// Safely migrates legacy SharedPreferences ink strokes and reveal progress
+  /// for [boardId] into this file-backed archive without overwriting newer archive data.
+  ///
+  /// Corrupt or empty legacy ink JSON is ignored safely. Returns the migrated
+  /// (or existing up-to-date) [EduBoardSnapshot], or null if nothing needed migration.
+  Future<EduBoardSnapshot?> migrateLegacyInk(
+    String boardId, {
+    String? legacyInkJson,
+    int? legacyReveal,
+    String? title,
+    String? subject,
+    String? ledgerKey,
+    String? sessionId,
+    String? rawBoardJson,
+    EduBoardSurface surface = EduBoardSurface.whiteboard,
+  }) => _serialized((root) async {
+    final trimmed = boardId.trim();
+    if (trimmed.isEmpty) {
+      throw ArgumentError.value(boardId, 'boardId', 'Board id must not be empty.');
+    }
+
+    // Sanitize legacy ink through EduInkController so malformed JSON never crashes migration.
+    String? sanitizedInk;
+    var migratedStrokeCount = 0;
+    if (legacyInkJson != null && legacyInkJson.trim().isNotEmpty && legacyInkJson.trim() != '[]') {
+      final controller = EduInkController()..loadJson(legacyInkJson);
+      if (controller.strokes.isNotEmpty) {
+        final encoded = controller.encodeJson();
+        if (utf8.encode(encoded).length <= maxInkJsonBytes) {
+          sanitizedInk = encoded;
+          migratedStrokeCount = controller.strokes.length;
+        }
+      }
+    }
+    final validReveal = legacyReveal != null && legacyReveal > 0 ? legacyReveal : null;
+
+    if (sanitizedInk == null && validReveal == null) {
+      return null;
+    }
+
+    await _ensureRoot(root);
+    final file = _boardFileForId(root, trimmed);
+    final existing = await _readBoardPayloadFile(file);
+
+    if (existing != null && existing.id == trimmed) {
+      final existingHasInk =
+          existing.inkStrokeCount > 0 ||
+          (existing.inkJson.trim().isNotEmpty && existing.inkJson.trim() != '[]');
+      final nextInkJson = (!existingHasInk && sanitizedInk != null) ? sanitizedInk : existing.inkJson;
+      final nextStrokeCount = (!existingHasInk && sanitizedInk != null)
+          ? migratedStrokeCount
+          : existing.inkStrokeCount;
+      final nextReveal = (validReveal != null && existing.revealedCount == 0)
+          ? validReveal
+          : existing.revealedCount;
+
+      if (nextInkJson == existing.inkJson &&
+          nextStrokeCount == existing.inkStrokeCount &&
+          nextReveal == existing.revealedCount) {
+        return existing;
+      }
+
+      final updated = existing.copyWith(
+        inkJson: nextInkJson,
+        inkStrokeCount: nextStrokeCount,
+        revealedCount: nextReveal,
+        updatedAt: _nowIso(),
+      );
+      await _atomicWriteJson(file, {
+        'version': schemaVersion,
+        'snapshot': updated.toJson(),
+      });
+      await _upsertIndexOnly(root, updated);
+      return updated;
+    }
+
+    final effectiveRawBoard = rawBoardJson ?? '';
+    if (effectiveRawBoard.isNotEmpty) {
+      _validatePayloadCaps(rawBoardJson: effectiveRawBoard);
+    }
+    final parsedDoc = effectiveRawBoard.trim().isEmpty ? null : parseEduBoard(effectiveRawBoard, fallbackId: trimmed);
+    final created = EduBoardSnapshot(
+      id: trimmed,
+      title: (title != null && title.trim().isNotEmpty) ? title.trim() : (parsedDoc?.title ?? '已迁移白板'),
+      subject: subject ?? parsedDoc?.subject,
+      ledgerKey: ledgerKey ?? parsedDoc?.ledgerKey,
+      sessionId: sessionId,
+      rawBoardJson: effectiveRawBoard,
+      inkJson: sanitizedInk ?? '[]',
+      revealedCount: validReveal ?? 0,
+      surface: surface,
+      stepCount: parsedDoc?.steps.length ?? 0,
+      inkStrokeCount: migratedStrokeCount,
+      updatedAt: _nowIso(),
+    );
+
+    await _atomicWriteJson(file, {
+      'version': schemaVersion,
+      'snapshot': created.toJson(),
+    });
+    await _upsertIndexWithEviction(root, created);
+    return created;
+  });
+
+  // ---------------------------------------------------------------------------
+  // Internal helpers
+  // ---------------------------------------------------------------------------
+
+  static String _normalizeDirKey(Directory dir) {
+    var normalized = dir.absolute.uri.normalizePath().toFilePath();
+    while (normalized.length > 1 &&
+        (normalized.endsWith('/') || normalized.endsWith('\\'))) {
+      normalized = normalized.substring(0, normalized.length - 1);
+    }
+    return Platform.isWindows ? normalized.toLowerCase() : normalized;
+  }
+
+  Future<T> _serialized<T>(Future<T> Function(Directory root) action) async {
+    final root = await _rootDir();
+    final key = _normalizeDirKey(root);
+    final prev = _dirQueues[key] ?? Future<void>.value();
+    final done = Completer<void>();
+    final nextTail = done.future;
+    _dirQueues[key] = nextTail;
+    try {
+      await prev;
+      return await action(root);
+    } finally {
+      if (!done.isCompleted) done.complete();
+      if (identical(_dirQueues[key], nextTail)) {
+        _dirQueues.remove(key);
+      }
+    }
+  }
+
+  String _nowIso() => _clock().toUtc().toIso8601String();
+
+  Future<void> _ensureRoot(Directory root) async {
+    await root.create(recursive: true);
+    await _boardsDir(root).create(recursive: true);
+  }
+
+  Directory _boardsDir(Directory root) =>
+      Directory('${root.path}${Platform.pathSeparator}$boardsDirName');
+
+  File _indexFile(Directory root) =>
+      File('${root.path}${Platform.pathSeparator}$indexFileName');
+
+  File _boardFileForId(Directory root, String id) {
+    final safeId = sanitizeBoardId(id);
+    if (!_safeNameRe.hasMatch(safeId)) {
+      throw StateError('Sanitized board id failed safety check: $safeId');
+    }
+    final boardsDir = _boardsDir(root);
+    final file = File('${boardsDir.path}${Platform.pathSeparator}$safeId.json');
+    if (file.parent.path != boardsDir.path) {
+      throw StateError('Resolved board path escaped boards directory.');
+    }
+    return file;
+  }
+
+  File? _boardFileFromFileName(Directory boardsDir, String fileName) {
+    if (!fileName.endsWith('.json')) return null;
+    final base = fileName.substring(0, fileName.length - 5);
+    if (base.isEmpty || !_safeNameRe.hasMatch(base)) return null;
+    final file = File('${boardsDir.path}${Platform.pathSeparator}$fileName');
+    if (file.parent.path != boardsDir.path) return null;
+    return file;
+  }
+
+  Future<void> _deleteBoardFileSafe(Directory boardsDir, String fileName) async {
+    final file = _boardFileFromFileName(boardsDir, fileName);
+    if (file == null) return;
+    try {
+      if (await file.exists()) await file.delete();
+    } catch (_) {}
+  }
+
+  void _validatePayloadCaps({String? rawBoardJson, String? inkJson}) {
+    if (rawBoardJson != null && utf8.encode(rawBoardJson).length > maxRawBoardBytes) {
+      throw ArgumentError('rawBoardJson exceeds maximum cap of $maxRawBoardBytes bytes.');
+    }
+    if (inkJson != null && utf8.encode(inkJson).length > maxInkJsonBytes) {
+      throw ArgumentError('inkJson exceeds maximum cap of $maxInkJsonBytes bytes.');
+    }
+  }
+
+  Future<void> _atomicWriteJson(File target, Map<String, Object?> payload) async {
+    await target.parent.create(recursive: true);
+    final encoded = jsonEncode(payload);
+    final nonce = '${DateTime.now().microsecondsSinceEpoch}_${_writeNonce++}';
+    final tmp = File('${target.path}.$nonce.tmp');
+    try {
+      await tmp.writeAsString(encoded, flush: true);
+      await tmp.rename(target.path);
+    } catch (_) {
+      try {
+        if (await tmp.exists()) await tmp.delete();
+      } catch (_) {}
+      rethrow;
+    }
+  }
+
+  Future<EduBoardSnapshot?> _readBoardPayloadFile(File file) async {
+    try {
+      if (!await file.exists()) return null;
+      final raw = await file.readAsString();
+      if (raw.trim().isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final map = Map<String, Object?>.from(decoded);
+      if (map['snapshot'] is Map) {
+        return EduBoardSnapshot.fromJson(map['snapshot']);
+      }
+      return EduBoardSnapshot.fromJson(map);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<List<_IndexRecord>> _readOrRebuildIndex(Directory root) async {
+    final indexFile = _indexFile(root);
+    if (await indexFile.exists()) {
+      try {
+        final raw = await indexFile.readAsString();
+        final decoded = jsonDecode(raw);
+        if (decoded is Map && decoded['entries'] is List) {
+          final records = <_IndexRecord>[];
+          final seenIds = <String>{};
+          for (final item in decoded['entries'] as List) {
+            if (item is! Map) continue;
+            final snap = EduBoardSnapshot.fromJson(item);
+            if (snap == null || !seenIds.add(snap.id)) continue;
+            final rawName = _nonEmptyStr(item['fileName']) ?? '${sanitizeBoardId(snap.id)}.json';
+            records.add(_IndexRecord(snapshot: snap, fileName: rawName));
+          }
+          _sortRecordsNewestFirst(records);
+          return records;
+        }
+      } catch (_) {
+        // Corrupt index.json: fall through and rebuild from boards/*.json.
+      }
+    }
+    return _rebuildIndexFromDisk(root);
+  }
+
+  Future<List<_IndexRecord>> _rebuildIndexFromDisk(Directory root) async {
+    final boardsDir = _boardsDir(root);
+    if (!await boardsDir.exists()) return [];
+    final records = <_IndexRecord>[];
+    final seenIds = <String>{};
+    await for (final entity in boardsDir.list(followLinks: false)) {
+      if (entity is! File) continue;
+      final name = entity.uri.pathSegments.isEmpty ? '' : entity.uri.pathSegments.last;
+      if (!name.endsWith('.json')) continue;
+      final snap = await _readBoardPayloadFile(entity);
+      if (snap == null || !seenIds.add(snap.id)) continue;
+      // Strip heavy payloads for index entries.
+      final meta = snap.copyWith(rawBoardJson: '', inkJson: '[]');
+      records.add(_IndexRecord(snapshot: meta, fileName: name));
+    }
+    _sortRecordsNewestFirst(records);
+    if (records.isNotEmpty) {
+      await _writeIndex(root, records);
+    }
+    return records;
+  }
+
+  Future<void> _upsertIndexOnly(Directory root, EduBoardSnapshot snapshot) async {
+    final entries = await _readOrRebuildIndex(root);
+    final fileName = '${sanitizeBoardId(snapshot.id)}.json';
+    entries.removeWhere((e) => e.snapshot.id == snapshot.id);
+    entries.insert(0, _IndexRecord(snapshot: snapshot, fileName: fileName));
+    _sortRecordsNewestFirst(entries);
+    await _writeIndex(root, entries);
+  }
+
+  Future<void> _upsertIndexWithEviction(Directory root, EduBoardSnapshot snapshot) async {
+    final entries = await _readOrRebuildIndex(root);
+    final fileName = '${sanitizeBoardId(snapshot.id)}.json';
+    entries.removeWhere((e) => e.snapshot.id == snapshot.id);
+    entries.insert(0, _IndexRecord(snapshot: snapshot, fileName: fileName));
+    _sortRecordsNewestFirst(entries);
+    final evicted = <_IndexRecord>[];
+    if (entries.length > maxSnapshots) {
+      evicted.addAll(entries.sublist(maxSnapshots));
+      entries.removeRange(maxSnapshots, entries.length);
+    }
+    await _writeIndex(root, entries);
+    final boardsDir = _boardsDir(root);
+    for (final old in evicted) {
+      await _deleteBoardFileSafe(boardsDir, old.fileName);
+    }
+  }
+
+  Future<void> _writeIndex(Directory root, List<_IndexRecord> entries) async {
+    await _atomicWriteJson(_indexFile(root), {
+      'version': schemaVersion,
+      'entries': [
+        for (final entry in entries) entry.snapshot.toIndexJson(fileName: entry.fileName),
+      ],
+    });
+  }
+
+  void _sortRecordsNewestFirst(List<_IndexRecord> records) {
+    // Capture current order for stable tie-breaking when two snapshots share the same timestamp.
+    final originalOrder = <String, int>{
+      for (var i = 0; i < records.length; i++) records[i].snapshot.id: i,
+    };
+    records.sort((a, b) {
+      final ta = a.snapshot.updatedAtDateTime;
+      final tb = b.snapshot.updatedAtDateTime;
+      if (ta != null && tb != null) {
+        final cmp = tb.compareTo(ta);
+        if (cmp != 0) return cmp;
+      } else {
+        final cmp = b.snapshot.updatedAt.compareTo(a.snapshot.updatedAt);
+        if (cmp != 0) return cmp;
+      }
+      return (originalOrder[a.snapshot.id] ?? 0).compareTo(originalOrder[b.snapshot.id] ?? 0);
+    });
+  }
+}
+
+final class _IndexRecord {
+  const _IndexRecord({required this.snapshot, required this.fileName});
+
+  final EduBoardSnapshot snapshot;
+  final String fileName;
+}
+
+String? _nonEmptyStr(Object? v) {
+  if (v is! String) return null;
+  final trimmed = v.trim();
+  return trimmed.isEmpty ? null : trimmed;
+}
+
+int _nonNegInt(Object? v) {
+  if (v is int) return v < 0 ? 0 : v;
+  if (v is num && v.isFinite) {
+    final rounded = v.round();
+    return rounded < 0 ? 0 : rounded;
+  }
+  return 0;
+}
+
+int _countValidInkStrokes(String inkJson) {
+  if (inkJson.trim().isEmpty || inkJson.trim() == '[]') return 0;
+  final controller = EduInkController()..loadJson(inkJson);
+  return controller.strokes.length;
+}
