@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:val_latex_flutter/val_latex_flutter.dart';
 
+import '../../board/edu_board_handwritten_math.dart';
 import '../../theme/theme.dart';
 
 /// How much larger a formula is set than the text around it.
@@ -47,25 +48,44 @@ class MathFormula extends StatelessWidget {
     final color = style.color ?? Theme.of(context).colorScheme.onSurface;
     // A formula in a heading is set bold, like the words around it.
     final bold = (style.fontWeight?.value ?? 400) >= 600;
-    Widget math = Math.tex(
-      bold ? '\\boldsymbol{$tex}' : tex,
-      displayMode: display,
-      // Never Math's own full-width block: its width test is a LayoutBuilder,
-      // which cannot answer the intrinsic sizes a table cell asks for.
-      block: false,
-      wrap: false,
-      overflow: MathOverflow.visible,
-      textStyle: TextStyle(
-        fontSize: fontSize * mathScale,
-        color: color,
-        fontFamily: style.fontFamily,
-        fontFamilyFallback: style.fontFamilyFallback,
-      ),
-      // A closed formula is complete: an unfinished group is an error here,
-      // shown as source rather than half-drawn.
-      parseOptions: const ParseOptions(strict: Strict.ignore, streaming: false),
-      onError: (context, _) => MathSource(source: tex, style: style, display: display),
-    );
+    final effectiveTex = bold ? '\\boldsymbol{$tex}' : tex;
+    final boardHand = EduBoardHandwrittenMathScope.maybeOf(context);
+    Widget math = boardHand != null
+        ? EduBoardHandwrittenMathView(
+            effectiveTex,
+            displayMode: display,
+            chalk: boardHand.chalk,
+            bold: bold,
+            textStyle: TextStyle(
+              fontSize: fontSize * mathScale,
+              color: color,
+              fontFamily: style.fontFamily,
+              fontFamilyFallback: style.fontFamilyFallback ?? AppType.boardHandCnFallback,
+            ),
+            // A closed formula is complete: an unfinished group is an error here,
+            // shown as source rather than half-drawn.
+            parseOptions: const ParseOptions(strict: Strict.ignore, streaming: false),
+            onError: (context, _) => MathSource(source: tex, style: style, display: display),
+          )
+        : Math.tex(
+            effectiveTex,
+            displayMode: display,
+            // Never Math's own full-width block: its width test is a LayoutBuilder,
+            // which cannot answer the intrinsic sizes a table cell asks for.
+            block: false,
+            wrap: false,
+            overflow: MathOverflow.visible,
+            textStyle: TextStyle(
+              fontSize: fontSize * mathScale,
+              color: color,
+              fontFamily: style.fontFamily,
+              fontFamilyFallback: style.fontFamilyFallback,
+            ),
+            // A closed formula is complete: an unfinished group is an error here,
+            // shown as source rather than half-drawn.
+            parseOptions: const ParseOptions(strict: Strict.ignore, streaming: false),
+            onError: (context, _) => MathSource(source: tex, style: style, display: display),
+          );
     if (display) {
       // Mark the tight display formula box as an atomic reveal band so
       // EduBoardHandwriteReveal sweeps fractions/integrals intact left-to-right
