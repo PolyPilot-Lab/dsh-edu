@@ -48,7 +48,7 @@ void main() {
       final measured = EduBoardLayout.compute(doc, measuredHeights: const {'s1': 720, 's2': 720});
       expect(measured.steps['s2']!.rect.top, measured.steps['s1']!.rect.bottom + EduBoardMetrics.cardGap);
       expect(measured.steps['s3']!.rect, initial.steps['s3']!.rect);
-      expect(measured.columns.map((c) => c.left), [32, 448]);
+      expect(measured.columns.map((c) => c.left), [32, 460]);
       expect(measured.bounds.bottom, measured.steps['s2']!.rect.bottom);
     });
   });

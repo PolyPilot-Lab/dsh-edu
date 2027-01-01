@@ -78,6 +78,37 @@ final class EduInkStroke {
   final List<List<Offset>> extras;
   late Rect bounds;
 
+  // Retain world points for older readers. The origin records which layout
+  // the points belong to, including when a stroke is sitting in history.
+  ({String id, Offset origin})? _card;
+  String? get cardId => _card?.id;
+
+  void _anchorTo(Map<String, Rect> cards) {
+    final center = bounds.center;
+    for (final MapEntry(:key, :value) in cards.entries) {
+      if (!value.contains(center)) continue;
+      _card = (id: key, origin: value.topLeft);
+      return;
+    }
+  }
+
+  EduInkStroke atCardOrigin(Offset? origin) {
+    final card = _card;
+    if (card == null || origin == null || card.origin == origin) return this;
+    final delta = origin - card.origin;
+    // Geometry caches are keyed by stroke identity. Also leave snapshots
+    // taken before the move (including in-flight exports) untouched.
+    return EduInkStroke(
+      kind: kind,
+      width: width,
+      points: [for (final p in points) p + delta],
+      pressures: pressures,
+      extras: [
+        for (final wing in extras) [for (final p in wing) p + delta],
+      ],
+    ).._card = (id: card.id, origin: origin);
+  }
+
   EduInkStroke({
     required this.kind,
     required this.width,
@@ -128,6 +159,7 @@ final class EduInkStroke {
   }
 
   Map<String, Object?> toJson() => {
+    if (_card case final card?) 'card': [card.id, card.origin.dx, card.origin.dy],
     'c': kind.name,
     'w': _round1(width),
     'p': [
@@ -191,7 +223,11 @@ final class EduInkStroke {
         if (ok && wPts.length >= 2) extras.add(wPts);
       }
     }
-    return EduInkStroke(kind: kind, width: w.toDouble(), points: pts, pressures: prs, extras: extras);
+    final stroke = EduInkStroke(kind: kind, width: w.toDouble(), points: pts, pressures: prs, extras: extras);
+    if (raw['card'] case [String id, num x, num y] when x.abs() <= 1e7 && y.abs() <= 1e7) {
+      stroke._card = (id: id, origin: Offset(x.toDouble(), y.toDouble()));
+    }
+    return stroke;
   }
 
   /// Backward-compatible velocity-based pressure synthesis for legacy strokes.
@@ -223,6 +259,23 @@ class EduInkController {
   static const double _minZoom = 0.1;
   static const double _highlighterWidth = 16;
   static final double maxStrokeWidth = _round1(_highlighterWidth * EduInkWeight.bold.factor / _minZoom);
+
+  Map<String, Rect> _cards = const {};
+
+  /// Moving cards is not an ink edit. Project history only when restored,
+  /// so a size animation never walks the entire undo/redo stack.
+  void placeCards(Map<String, Rect> cards) {
+    _cards = cards;
+    _placeStrokes(_strokes);
+  }
+
+  List<EduInkStroke> _placeStrokes(List<EduInkStroke> strokes) {
+    for (var i = 0; i < strokes.length; i++) {
+      final stroke = strokes[i];
+      strokes[i] = stroke.atCardOrigin(_cards[stroke.cardId]?.topLeft);
+    }
+    return strokes;
+  }
 
   List<EduInkStroke> _strokes;
   final List<List<EduInkStroke>> _past = [];
@@ -409,7 +462,7 @@ class EduInkController {
     }
     if (_eraseSnapshot != null) {
       final restored = _eraseSnapshot!.length != _strokes.length;
-      _strokes = _eraseSnapshot!;
+      _strokes = _placeStrokes(_eraseSnapshot!);
       _eraseSnapshot = null;
       _lastErase = null;
       return restored;
@@ -425,7 +478,7 @@ class EduInkController {
     if (_activeStroke case final stroke?) {
       _activeStroke = null;
       _pushHistory(List.of(_strokes));
-      _strokes.add(stroke);
+      _strokes.add(stroke.._anchorTo(_cards));
       return true;
     }
     if (_eraseSnapshot case final before?) {
@@ -442,7 +495,7 @@ class EduInkController {
     cancel();
     if (_past.isEmpty) return false;
     _future.add(_strokes);
-    _strokes = _past.removeLast();
+    _strokes = _placeStrokes(_past.removeLast());
     return true;
   }
 
@@ -450,7 +503,7 @@ class EduInkController {
     cancel();
     if (_future.isEmpty) return false;
     _past.add(_strokes);
-    _strokes = _future.removeLast();
+    _strokes = _placeStrokes(_future.removeLast());
     return true;
   }
 

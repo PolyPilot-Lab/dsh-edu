@@ -9,9 +9,9 @@ import 'edu_board_model.dart';
 
 abstract final class EduBoardMetrics {
   static const double columnWidth = 380.0;
-  // Ink is archived in world coordinates. Only the camera adapts to the
-  // viewport, so the page and offline exports must share the same grid.
-  static const double columnGap = 36.0;
+  // Old archives have only world coordinates. Keep their default 428-unit
+  // pitch for both the page and exports, adapting only the camera to width.
+  static const double columnGap = 48.0;
   static const double columnHeight = 1435.0;
   static const double cardGap = 13.0;
   static const double columnHeaderHeight = 34.0;

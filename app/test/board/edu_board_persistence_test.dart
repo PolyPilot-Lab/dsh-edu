@@ -82,15 +82,38 @@ class _DelayedArchive extends EduBoardArchive {
   }
 }
 
-Widget _page(EduBoardDoc doc, EduBoardArchive archive, {bool streaming = false}) => ProviderScope(
-  child: MaterialApp(
-    localizationsDelegates: L10n.localizationsDelegates,
-    supportedLocales: L10n.supportedLocales,
-    locale: const Locale('zh'),
-    theme: buildLightTheme(),
-    home: EduBoardPage(doc: doc, rawBoardJson: _source(doc.id), archive: archive, isStreaming: streaming),
-  ),
-);
+Widget _page(EduBoardDoc doc, EduBoardArchive archive, {bool streaming = false, bool withVision = false}) =>
+    ProviderScope(
+      child: MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('zh'),
+        theme: buildLightTheme(),
+        home: EduBoardPage(
+          doc: doc,
+          rawBoardJson: _source(doc.id),
+          archive: archive,
+          isStreaming: streaming,
+          onSubmitInkVision: withVision ? (_, _) {} : null,
+        ),
+      ),
+    );
+
+EduBoardDoc _fourColumns() => parseEduBoard(
+  jsonEncode({
+    'id': 'four-columns',
+    'title': 'Four columns',
+    'reveal': 'all',
+    'columns': [
+      for (var i = 1; i <= 4; i++)
+        {
+          'steps': [
+            {'id': 's$i', 'title': 'Card $i', 'body': 'Content $i'},
+          ],
+        },
+    ],
+  }),
+)!;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -226,31 +249,133 @@ void main() {
     expect(encodeEduBoard(snap.parseBoardDoc()!), snap.rawBoardJson);
   });
 
+  test('a cancelled erase follows the moved card while ink in the margin stays put', () {
+    const before = Rect.fromLTWH(32, 200, 380, 120);
+    const after = Rect.fromLTWH(32, 396, 380, 120);
+    const dot = Offset(72, 204);
+    const margin = Offset(420, 204);
+    final ink = EduInkController()
+      ..placeCards({'s2': before})
+      ..begin(dot, EduBoardTool.bluePen, 1)
+      ..end()
+      ..begin(margin, EduBoardTool.bluePen, 1)
+      ..end()
+      ..begin(dot, EduBoardTool.eraser, 1);
+    expect(ink.strokes.single.points.single, margin);
+    ink
+      ..placeCards({'s2': after})
+      ..cancel();
+    expect(ink.strokes.first.points.single, const Offset(72, 400));
+    expect(ink.strokes.last.points.single, margin);
+    final restored = EduInkController()
+      ..loadJson(ink.encodeJson())
+      ..placeCards({'s2': before});
+    expect(restored.strokes.first.points.single, dot);
+    expect(restored.strokes.last.points.single, margin);
+  });
+
+  testWidgets('legacy 428-pitch ink at the right edge of column three stays on its card', (tester) async {
+    final doc = _fourColumns();
+    final archive = _DelayedArchive();
+    final saved = archive.boards[doc.id] = EduBoardSnapshot.fromDoc(
+      doc,
+      inkJson: '[{"c":"red","w":3.2,"p":[1264,86]}]',
+    );
+    await tester.pumpWidget(_page(doc, archive));
+    await tester.pumpAndSettle();
+    final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+    final point = canvas.ink.strokes.single.points.single;
+    expect(point, const Offset(1264, 86));
+    expect(point - canvas.layout.steps['s3']!.rect.topLeft, const Offset(376, 28));
+    final restored = saved.parseBoardDoc()!;
+    final strokes = saved.decodeInkStrokes();
+    expect(exportBoardToMarkdown(restored, strokes: strokes), contains('第 3 步「Card 3」：** 1 笔'));
+    final html = exportBoardToHtml(restored, strokes: strokes);
+    expect(html, contains('第 3 步「Card 3」：</strong>1 笔'));
+    expect(html, contains('<circle cx="1264" cy="86"'));
+  });
+
+  testWidgets('scratchpad reflow keeps annotations on step two through history, export and reopen', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 1000);
+    addTearDown(tester.view.reset);
+    final doc = parseEduBoard('''
+{"id":"reflow","reveal":"all","steps":[
+  {"id":"s1","title":"First","body":"Problem","scratchpad":true},
+  {"id":"s2","title":"Second","body":"Result"}
+]}
+''')!;
+    final archive = _DelayedArchive();
+    EduBoardCanvas canvas() => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+    Offset origin() => canvas().layout.steps['s2']!.rect.topLeft;
+    Future<void> toggle() async {
+      await tester.tap(find.byKey(const ValueKey('scratchpad-toggle-s1')));
+      await tester.pumpAndSettle();
+    }
+
+    await tester.pumpWidget(_page(doc, archive, withVision: true));
+    await tester.pumpAndSettle();
+    final collapsed = origin();
+    const local = Offset(40, 4);
+    final ink = canvas().ink
+      ..begin(collapsed + local, EduBoardTool.bluePen, 1)
+      ..end();
+    canvas().onInkCommitted();
+    await tester.pumpAndSettle();
+    ink
+      ..begin(collapsed + const Offset(60, 24), EduBoardTool.redPen, 1, shape: EduStrokeShape.arrow)
+      ..move(collapsed + const Offset(140, 24))
+      ..end();
+    final arrow = ink.strokes.last;
+    expect(ink.undo(), isTrue);
+    await toggle();
+    final expanded = origin();
+    final delta = expanded - collapsed;
+    expect(delta.dy, isPositive);
+    expect(ink.strokes.single.points.single, expanded + local);
+    expect(ink.redo(), isTrue);
+    expect(ink.strokes.last.points, arrow.points.map((p) => p + delta));
+    expect(ink.strokes.last.extras, [for (final wing in arrow.extras) wing.map((p) => p + delta)]);
+    expect(ink.strokes.last.bounds, rectMoreOrLessEquals(arrow.bounds.shift(delta)));
+    expect(ink.strokes.last.pressures, arrow.pressures);
+    expect(ink.undo(), isTrue);
+    expect(ink.strokes.single.points.single, expanded + local);
+    canvas().onInkCommitted();
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+    final saved = EduBoardSnapshot.fromJson(jsonDecode(jsonEncode(archive.boards[doc.id]!.toJson())))!;
+    final reopened = saved.parseBoardDoc()!;
+    final strokes = saved.decodeInkStrokes();
+    expect(EduBoardLayout.compute(reopened).steps['s2']!.rect.topLeft, expanded);
+    expect(strokes.single.points.single, expanded + local);
+    final collapsedDoc = reopened.copyWith(inkCardHeights: {'s1': reopened.inkCardHeights['s1']! - delta.dy});
+    final collapsedHtml = exportBoardToHtml(collapsedDoc, strokes: strokes);
+    expect(collapsedHtml, contains('<circle cx="72" cy="${(collapsed.dy + local.dy).toInt()}"'));
+    expect(exportBoardToMarkdown(reopened, strokes: strokes), contains('第 2 步「Second」：** 1 笔'));
+    final html = exportBoardToHtml(reopened, strokes: strokes);
+    expect(html, contains('第 2 步「Second」：</strong>1 笔'));
+    expect(html, contains('<circle cx="72" cy="${(expanded.dy + local.dy).toInt()}"'));
+
+    archive.boards[doc.id] = saved;
+    await tester.pumpWidget(_page(reopened, archive, withVision: true));
+    await tester.pumpAndSettle();
+    expect(origin(), collapsed);
+    expect(canvas().ink.strokes.single.points.single, collapsed + local);
+    await toggle();
+    expect(canvas().ink.strokes.single.points.single, expanded + local);
+  });
+
   testWidgets('fourth-column edge ink stays on step four across resize, reopen and export', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1600, 800);
     addTearDown(tester.view.reset);
-    final doc = parseEduBoard(
-      jsonEncode({
-        'id': 'four-columns',
-        'title': 'Four columns',
-        'reveal': 'all',
-        'columns': [
-          for (var i = 1; i <= 4; i++)
-            {
-              'steps': [
-                {'id': 's$i', 'title': 'Card $i', 'body': 'Content $i'},
-              ],
-            },
-        ],
-      }),
-    )!;
+    final doc = _fourColumns();
     final archive = _DelayedArchive();
     EduBoardCanvas canvas() => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
     await tester.pumpWidget(_page(doc, archive));
     await tester.pumpAndSettle();
     final origin = canvas().layout.steps['s4']!.rect.topLeft;
-    expect(origin.dx, 1280);
+    expect(origin.dx, 1316);
     expect(canvas().cameraListenable!.value.zoom, 1);
     const offset = Offset(4, 28);
     canvas().ink
@@ -274,8 +399,8 @@ void main() {
     final html = exportBoardToHtml(reopened, strokes: strokes);
     expect(md, contains('第 4 步「Card 4」：** 1 笔'));
     expect(html, contains('第 4 步「Card 4」：</strong>1 笔'));
-    expect(html, contains('<rect x="1280" y="58"'));
-    expect(html, contains('<circle cx="1284" cy="86"'));
+    expect(html, contains('<rect x="1316" y="58"'));
+    expect(html, contains('<circle cx="1320" cy="86"'));
   });
 
   for (final tallFirst in [true, false]) {

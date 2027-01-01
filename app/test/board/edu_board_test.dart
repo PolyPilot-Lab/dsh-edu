@@ -148,7 +148,7 @@ void main() {
       expect(layout.steps[doc.steps[10].id]!.visualColumn, 1);
       expect(layout.steps[doc.steps[11].id]!.visualColumn, 2);
       expect(layout.columns[1].isContinuation, isTrue);
-      expect(layout.columns.map((c) => c.left), [32, 448, 864]);
+      expect(layout.columns.map((c) => c.left), [32, 460, 888]);
       expect(layout.steps[doc.steps[10].id]!.rect, partial.steps[doc.steps[10].id]!.rect);
 
       const cam = EduBoardCamera(x: 40, y: -20, zoom: 1.0);

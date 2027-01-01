@@ -175,6 +175,9 @@ String exportBoardToHtml(
 }) {
   final palette = _SurfacePalette.forSurface(surface);
   final layout = EduBoardLayout.compute(doc);
+  strokes = [
+    for (final stroke in strokes) stroke.atCardOrigin(layout.steps[stroke.cardId]?.rect.topLeft),
+  ];
   final strokeSummary = strokes.isNotEmpty ? _summarizeStrokes(doc, strokes, layout) : null;
 
   final escapedTitle = escapeBoardHtml(doc.title);
@@ -599,7 +602,7 @@ _BoardInkSummary _summarizeStrokes(EduBoardDoc doc, List<EduInkStroke> strokes, 
       unassignedCount++;
       continue;
     }
-    final nearId = nearestStepIdForPoint(bounds.center, cardRects);
+    final nearId = stroke.cardId ?? nearestStepIdForPoint(bounds.center, cardRects);
     final nearStep = nearId == null ? null : stepById[nearId];
     final nearRect = nearId == null ? null : cardRects[nearId];
     if (nearStep == null || nearRect == null) {
@@ -608,7 +611,7 @@ _BoardInkSummary _summarizeStrokes(EduBoardDoc doc, List<EduInkStroke> strokes, 
     }
     perStepCounts[nearStep.id] = (perStepCounts[nearStep.id] ?? 0) + 1;
     final gesture = describeInkGesture(
-      stroke,
+      stroke.atCardOrigin(nearRect.topLeft),
       nearRect,
       hasLab: nearStep.lab != null || nearStep.uiJson != null,
     );

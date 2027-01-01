@@ -205,6 +205,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   final Set<String> _reportedAssistIds = {};
   final Set<String> _peekedVariantKeys = {};
   int _inkVersion = 0;
+  (EduBoardDoc, int)? _inkPlacement;
   int _restoreGeneration = 0;
   bool get _restoring => !_ink.inputEnabled;
   bool _revealChangedWhileRestoring = false;
@@ -572,10 +573,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     var surfaceUpdated = false;
     if (effectiveInk != null && effectiveInk.isNotEmpty) {
       _ink.loadJson(effectiveInk);
-      // Off-screen cards may never mount here. Their heights still determine
-      // the origin of every following card and continuation column.
-      if (archiveSnap != null) _measuredHeights.addAll(archiveSnap.inkCardHeights);
-      _inkVersion++;
+      _inkPlacement = null;
+      // Only seed off-screen heights. Mounted cards may already have been
+      // measured with a collapsed scratchpad while the archive was loading.
+      if (archiveSnap != null) {
+        for (final entry in archiveSnap.inkCardHeights.entries) {
+          _measuredHeights.putIfAbsent(entry.key, () => entry.value);
+        }
+      }
     }
     if (effectiveReveal != null && _doc.revealStepByStep && !_revealChangedWhileRestoring) {
       final clamped = effectiveReveal.clamp(1, _doc.steps.length);
@@ -1626,6 +1631,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         final chalk = _surface == EduBoardSurface.chalkboard;
 
     final layout = _layout;
+    // Batch all measurements from the last frame into the same placement
+    // the canvas will paint. Pen moves and camera changes reuse it.
+    if (_inkPlacement != (_doc, _revealedCount)) {
+      _ink.placeCards({for (final entry in layout.steps.entries) entry.key: entry.value.rect});
+      _inkPlacement = (_doc, _revealedCount);
+      _inkVersion++;
+    }
     final activeStep = _doc.steps[_activeIndex.clamp(0, _doc.steps.length - 1)];
     final activeColIndex = activeStep.columnIndex;
     final activeReadingPhase = readState.phaseOf(_readIdFor(activeStep));
@@ -1698,7 +1710,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             onCardMeasured: (id, h) {
               final prev = _measuredHeights[id];
               if (prev == null || (prev - h).abs() >= 2) {
-                setState(() => _measuredHeights[id] = h);
+                setState(() {
+                  _measuredHeights[id] = h;
+                  _inkPlacement = null;
+                });
                 if (id == activeStep.id && !_detached && !_overview) {
                   WidgetsBinding.instance.addPostFrameCallback((_) {
                     if (mounted && !_detached && !_overview) _focusStep(_activeIndex);
