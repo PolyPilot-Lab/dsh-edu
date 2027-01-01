@@ -411,10 +411,13 @@ class _RingPainter extends CustomPainter {
 /// hidden. Hidden or not, it keeps its size, so nothing around it moves.
 /// Tap: [showSetupStatusSheet].
 class SetupProgressCapsule extends ConsumerStatefulWidget {
-  const SetupProgressCapsule({super.key, this.onRemote});
+  const SetupProgressCapsule({super.key, this.onRemote, this.canInteract});
 
   /// 「改用远程主机」 in the status sheet when the unpack failed.
   final VoidCallback? onRemote;
+
+  /// Recheck the enclosing step when a previously started tap is released.
+  final bool Function()? canInteract;
 
   static const inset = 10.0;
   static const gap = 8.0;
@@ -428,6 +431,11 @@ class _SetupProgressCapsuleState extends ConsumerState<SetupProgressCapsule> {
   /// Showing the done state: set when the unpack finishes in view.
   bool _celebrating = false;
   Timer? _hold;
+
+  void _showStatus() {
+    if (!mounted || widget.canInteract?.call() == false) return;
+    unawaited(showSetupStatusSheet(context, onRemote: widget.onRemote));
+  }
 
   @override
   void dispose() {
@@ -496,7 +504,7 @@ class _SetupProgressCapsuleState extends ConsumerState<SetupProgressCapsule> {
       key: const ValueKey('setup-capsule'),
       tier: GlassTier.pill,
       stadium: true,
-      onTap: visible ? () => unawaited(showSetupStatusSheet(context, onRemote: widget.onRemote)) : null,
+      onTap: visible ? _showStatus : null,
       padding: const EdgeInsets.all(SetupProgressCapsule.inset),
       child: Row(
         key: const ValueKey('setup-capsule-content'),
@@ -645,6 +653,7 @@ class _SetupStatusSheet extends ConsumerWidget {
                 onRetry: () => unawaited(ref.read(runtimeInstallProvider.notifier).install()),
                 onRemote: switch (onRemote) {
                   final remote? => () {
+                    if (!context.mounted || ModalRoute.isCurrentOf(context) == false) return;
                     navigator.pop();
                     remote();
                   },

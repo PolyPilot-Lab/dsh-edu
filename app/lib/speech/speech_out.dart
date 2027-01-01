@@ -13,6 +13,8 @@ import 'dart:io' show Platform;
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
+
 import '../diagnostics/diagnostics_channel.dart';
 import '../companion/companion_voice.dart';
 import '../companion/companion_voice_source.dart';
@@ -38,13 +40,17 @@ final class SpeechOutStarted extends SpeechOutEvent {
 
 /// One chunk in a multi-chunk utterance started playing natively.
 final class SpeechOutChunkStarted extends SpeechOutEvent {
-  const SpeechOutChunkStarted(this.chunkIndex, {this.fallback = false});
+  const SpeechOutChunkStarted(this.chunkIndex, {this.fallback = false, this.positionMs});
 
   /// Zero-based index of the chunk within this utterance.
   final int chunkIndex;
 
   /// True when this chunk fell back from an external voice to system TTS.
   final bool fallback;
+
+  /// Audio position at native start, excluding waits between chunks.
+  /// Null for outputs that do not expose a playback clock.
+  final int? positionMs;
 }
 
 /// One chunk fell back from an external voice to system TTS before playback,
@@ -77,6 +83,175 @@ final class SpeechOutDone extends SpeechOutEvent {
 final class SpeechOutFailed extends SpeechOutEvent {
   const SpeechOutFailed(this.error);
   final Object error;
+}
+
+/// Live word-level progress reported while speech plays (e.g. from native
+/// system TTS `onRangeStart` on Android or `willSpeakRangeOfSpeechString` on
+/// iOS/macOS via [CompanionVoiceEventType.range]).
+final class SpeechWordProgress {
+  const SpeechWordProgress({
+    required this.text,
+    required this.start,
+    required this.end,
+    required this.word,
+    required this.elapsedMs,
+  });
+
+  /// Full text of the active spoken line.
+  final String text;
+
+  /// Inclusive UTF-16 start offset of [word] within [text].
+  final int start;
+
+  /// Exclusive UTF-16 end offset of [word] within [text].
+  final int end;
+
+  /// Spoken substring `text.substring(start, end)`.
+  final String word;
+
+  /// Monotonic elapsed milliseconds since playback started for this output.
+  final int elapsedMs;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SpeechWordProgress &&
+          other.text == text &&
+          other.start == start &&
+          other.end == end &&
+          other.word == word &&
+          other.elapsedMs == elapsedMs;
+
+  @override
+  int get hashCode => Object.hash(text, start, end, word, elapsedMs);
+
+  @override
+  String toString() => 'SpeechWordProgress($start..$end "$word" @${elapsedMs}ms)';
+}
+
+/// Live audio playback position and known total duration in milliseconds.
+final class SpeechPlaybackPosition {
+  const SpeechPlaybackPosition({
+    required this.positionMs,
+    this.durationMs,
+  });
+
+  /// Monotonic playback position in milliseconds (`>= 0`).
+  final int positionMs;
+
+  /// Known total duration in milliseconds, or `null` when unavailable.
+  final int? durationMs;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SpeechPlaybackPosition &&
+          other.positionMs == positionMs &&
+          other.durationMs == durationMs;
+
+  @override
+  int get hashCode => Object.hash(positionMs, durationMs);
+
+  @override
+  String toString() => 'SpeechPlaybackPosition(${positionMs}ms / ${durationMs ?? "?"}ms)';
+}
+
+/// Optional live progress streams implemented by [SpeechOut] backends that
+/// emit native word-boundary progress and/or audio playback position.
+abstract interface class SpeechOutProgressSource {
+  Stream<SpeechWordProgress>? get wordProgress;
+  Stream<SpeechPlaybackPosition>? get playbackPosition;
+}
+
+/// Non-breaking accessors for live word-boundary progress and audio playback
+/// position on any [SpeechOut], returning `null` for implementations (such as
+/// HarmonyOS outputs or minimal test fakes) that do not expose them.
+extension SpeechOutProgress on SpeechOut {
+  Stream<SpeechWordProgress>? get wordProgress => switch (this) {
+    final SpeechOutProgressSource source => source.wordProgress,
+    _ => null,
+  };
+
+  Stream<SpeechPlaybackPosition>? get playbackPosition => switch (this) {
+    final SpeechOutProgressSource source => source.playbackPosition,
+    _ => null,
+  };
+}
+
+/// Monotonic broadcast stream + on-demand 50 ms ticker shared by [DeepSeekOut]
+/// and [SpeakerOut] (allocates no timer when idle or unlistened).
+class _PositionChannel {
+  _PositionChannel({
+    required this.sample,
+    required this.isPlaying,
+    required this.needsTimer,
+  });
+
+  static const _interval = Duration(milliseconds: 50);
+
+  final SpeechPlaybackPosition Function() sample;
+  final bool Function() isPlaying;
+  final bool Function() needsTimer;
+  late final _controller = StreamController<SpeechPlaybackPosition>.broadcast(
+    onListen: _onListen,
+    onCancel: _onCancel,
+  );
+  Timer? _timer;
+  bool _closed = false;
+  int _maxPos = 0;
+  int? _lastPos;
+  int? _lastDur;
+
+  Stream<SpeechPlaybackPosition> get stream => _controller.stream;
+  int get maxPositionMs => _maxPos;
+
+  void emit({int? positionMs, int? durationMs, bool useSampledDuration = true}) {
+    if (_closed || _controller.isClosed) return;
+    final sampled = (positionMs == null || (durationMs == null && useSampledDuration)) ? sample() : null;
+    final pos = max(_maxPos, max(0, positionMs ?? sampled!.positionMs));
+    _maxPos = pos;
+    final rawDur = useSampledDuration ? (durationMs ?? sampled?.durationMs) : durationMs;
+    final dur = rawDur == null ? null : max(pos, rawDur);
+    if (!_controller.hasListener) return;
+    if (pos == _lastPos && dur == _lastDur) return;
+    _lastPos = pos;
+    _lastDur = dur;
+    _controller.add(SpeechPlaybackPosition(positionMs: pos, durationMs: dur));
+  }
+
+  void syncTimer() {
+    if (_closed || !_controller.hasListener || !needsTimer()) {
+      stopTimer();
+      return;
+    }
+    _timer ??= Timer.periodic(_interval, (_) => emit());
+  }
+
+  void stopTimer() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  void _onListen() {
+    if (_closed || !isPlaying()) return;
+    syncTimer();
+    scheduleMicrotask(() {
+      if (isPlaying()) emit();
+    });
+  }
+
+  void _onCancel() {
+    stopTimer();
+    _lastPos = null;
+    _lastDur = null;
+  }
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    stopTimer();
+    if (!_controller.isClosed) unawaited(_controller.close());
+  }
 }
 
 abstract class SpeechOut {
@@ -290,7 +465,7 @@ int _streams = 0;
 
 /// DeepSeek's voice, streamed into one native PCM stream. [call] plays it as
 /// the voice of a call; [levels] reports its loudness.
-class DeepSeekOut implements SpeechOut {
+class DeepSeekOut implements SpeechOut, SpeechOutProgressSource {
   DeepSeekOut(
     this._resolve,
     this._audio, {
@@ -317,6 +492,11 @@ class DeepSeekOut implements SpeechOut {
   final _chunker = SpeechChunker();
   final _pieces = Queue<_Piece>();
   final _events = StreamController<SpeechOutEvent>.broadcast();
+  late final _positions = _PositionChannel(
+    sample: _samplePosition,
+    isPlaying: () => _playing,
+    needsTimer: () => _playing && !levels && !_sawLevelTicks,
+  );
   late final StreamSubscription<SpeechAudioEvent> _sub;
   Future<DeepSeekSpeech?>? _speech;
   bool _finished = false;
@@ -325,15 +505,26 @@ class DeepSeekOut implements SpeechOut {
   bool _opened = false;
   bool _writing = false;
   bool _endSent = false;
+  bool _playing = false;
+  bool _sawLevelTicks = false;
   final _spans = <_Span>[];
   int _written = 0;
   int _played = 0;
+  Stopwatch? _playClock;
 
   /// Each level tick is 40 ms heard (the native PcmStream posts it when that audio plays).
   static const _tickBytes = deepSeekTtsRate * 2 * 40 ~/ 1000;
 
+  static int _pcmMs(int bytes) => bytes * 1000 ~/ (deepSeekTtsRate * 2);
+
   @override
   Stream<SpeechOutEvent> get events => _events.stream;
+
+  @override
+  Stream<SpeechWordProgress>? get wordProgress => null;
+
+  @override
+  Stream<SpeechPlaybackPosition> get playbackPosition => _positions.stream;
 
   @override
   bool get ended => _ended;
@@ -436,6 +627,7 @@ class DeepSeekOut implements SpeechOut {
               }
             }
             var waiting = await _audio.write(id, chunk);
+            if (_playing) _positions.emit();
             while (waiting > _waitingBytes && !_stopped) {
               await Future<void>.delayed(const Duration(milliseconds: 150));
               waiting = await _audio.waiting(id);
@@ -518,15 +710,29 @@ class DeepSeekOut implements SpeechOut {
     unawaited(_speech?.then((s) => s?.close()));
   }
 
+  SpeechPlaybackPosition _samplePosition() {
+    final dur = _written > 0 ? _pcmMs(_written) : null;
+    final raw = (_sawLevelTicks || levels) ? _pcmMs(_played) : max(0, _playClock?.elapsedMilliseconds ?? 0);
+    return SpeechPlaybackPosition(positionMs: dur == null ? raw : min(raw, dur), durationMs: dur);
+  }
+
   void _heard(SpeechAudioEvent event) {
+    if (_ended) return;
     switch (event) {
       case PlayEvent(id: final which, :final phase) when which == id:
         switch (phase) {
           case PlayPhase.start:
+            _playing = true;
+            _playClock ??= clock.stopwatch()..start();
             unawaited(const DiagnosticsChannel().recordVoiceStage('playback_started', backend: 'deepseek'));
             if (!_events.isClosed) _events.add(const SpeechOutStarted());
+            _positions
+              ..emit()
+              ..syncTimer();
           case PlayPhase.done:
             _played = _written;
+            final totalMs = _pcmMs(_written);
+            _positions.emit(positionMs: totalMs, durationMs: totalMs, useSampledDuration: false);
             _close(const SpeechOutDone());
           case PlayPhase.stopped:
             _close(const SpeechOutDone(natural: false));
@@ -535,6 +741,10 @@ class DeepSeekOut implements SpeechOut {
         }
       case PlayLevel(id: final which, :final value) when which == id:
         _played += _tickBytes;
+        _sawLevelTicks = true;
+        _positions
+          ..stopTimer()
+          ..emit();
         if (!_events.isClosed) _events.add(SpeechOutLevel(value));
       default:
         break;
@@ -546,6 +756,10 @@ class DeepSeekOut implements SpeechOut {
     if (last is SpeechOutFailed) unawaited(const DiagnosticsChannel().recordVoiceStage('failed', backend: 'deepseek'));
     _ended = true;
     _stopped = true;
+    _playing = false;
+    _playClock?.stop();
+    _playClock = null;
+    _positions.close();
     if (!_events.isClosed) {
       _events.add(last);
       unawaited(_events.close());
@@ -561,7 +775,7 @@ int _lines = 0;
 
 /// Another voice (the phone's own, a preset service, an OpenAI-compatible or
 /// custom API) through [speaker], which the caller has set up with its settings.
-class SpeakerOut implements SpeechOut {
+class SpeakerOut implements SpeechOut, SpeechOutProgressSource {
   SpeakerOut(this._speaker, {this.onPlaying, bool streaming = false})
     : _chunker = SpeechChunker.forSpeakerOut(streaming: streaming) {
     _sub = _speaker.events.listen(_heard);
@@ -582,6 +796,12 @@ class SpeakerOut implements SpeechOut {
   final void Function(bool playing)? onPlaying;
   final SpeechChunker _chunker;
   final _events = StreamController<SpeechOutEvent>.broadcast();
+  final _wordProgress = StreamController<SpeechWordProgress>.broadcast();
+  late final _positions = _PositionChannel(
+    sample: _samplePosition,
+    isPlaying: () => _activeLineId != null,
+    needsTimer: () => _activeLineId != null,
+  );
   late final StreamSubscription<CompanionVoiceEvent> _sub;
   final _open = <String>{};
   final _startedIds = <String>{};
@@ -601,9 +821,21 @@ class SpeakerOut implements SpeechOut {
   int _failed = 0;
   int _said = 0;
   Timer? _levels;
+  Stopwatch? _playClock;
+  Stopwatch? _lineClock;
+  String? _activeLineId;
+  int? _activeLineDurationMs;
+  int _completedDurationMs = 0;
+  int _lastWordElapsedMs = 0;
 
   @override
   Stream<SpeechOutEvent> get events => _events.stream;
+
+  @override
+  Stream<SpeechWordProgress> get wordProgress => _wordProgress.stream;
+
+  @override
+  Stream<SpeechPlaybackPosition> get playbackPosition => _positions.stream;
 
   @override
   bool get ended => _ended;
@@ -662,31 +894,122 @@ class SpeakerOut implements SpeechOut {
     _speaker.speak(id, text, flush: flush);
   }
 
+  static int? _lineDuration(CompanionVoiceEvent event) {
+    if (event.boundaries case final boundaries? when boundaries.isNotEmpty) {
+      var maxEnd = 0;
+      for (final b in boundaries) {
+        if (b.endMs > maxEnd) maxEnd = b.endMs;
+      }
+      if (maxEnd > 0) return maxEnd;
+    }
+    if (event.loudness case final levels? when levels.isNotEmpty) {
+      return levels.length * 40;
+    }
+    return null;
+  }
+
+  SpeechPlaybackPosition _samplePosition() {
+    final lineElapsed = max(0, _lineClock?.elapsedMilliseconds ?? 0);
+    final lineDur = _activeLineDurationMs;
+    final clampedLine = lineDur == null ? lineElapsed : min(lineElapsed, lineDur);
+    return SpeechPlaybackPosition(
+      positionMs: _completedDurationMs + clampedLine,
+      durationMs: lineDur == null ? null : _completedDurationMs + lineDur,
+    );
+  }
+
+  // Snap to the known end only on a successful completion. On interruption
+  // retain the part actually played, including any time since the last tick.
+  void _finishActiveLine({bool completed = false}) {
+    if (_activeLineId == null) return;
+    _levels?.cancel();
+    _positions.stopTimer();
+    final sample = _samplePosition();
+    _completedDurationMs = max(
+      _positions.maxPositionMs,
+      completed ? (sample.durationMs ?? sample.positionMs) : sample.positionMs,
+    );
+    _lineClock?.stop();
+    _lineClock = null;
+    _activeLineId = null;
+    _activeLineDurationMs = null;
+    if (completed) {
+      _positions.emit(
+        positionMs: _completedDurationMs,
+        durationMs: sample.durationMs,
+        useSampledDuration: false,
+      );
+    }
+  }
+
+  void _emitWordProgress(CompanionVoiceEvent event) {
+    if (_ended || _wordProgress.isClosed || !_wordProgress.hasListener) return;
+    final rawStart = event.start;
+    final rawEnd = event.end;
+    if (rawStart == null || rawEnd == null) return;
+    final text = _lineText[event.id];
+    if (text == null || text.isEmpty) return;
+    // External native TTS engines can report out-of-bounds or inverted ranges.
+    final start = rawStart.clamp(0, text.length);
+    final end = rawEnd.clamp(start, text.length);
+    if (end <= start) return;
+    _playClock ??= clock.stopwatch()..start();
+    final elapsedMs = max(_lastWordElapsedMs, max(0, _playClock!.elapsedMilliseconds));
+    _lastWordElapsedMs = elapsedMs;
+    _wordProgress.add(
+      SpeechWordProgress(
+        text: text,
+        start: start,
+        end: end,
+        word: text.substring(start, end),
+        elapsedMs: elapsedMs,
+      ),
+    );
+  }
+
   void _heard(CompanionVoiceEvent event) {
-    if (!_open.contains(event.id)) return;
+    if (_ended || !_open.contains(event.id)) return;
     switch (event.type) {
       case CompanionVoiceEventType.start:
         _startedIds.add(event.id);
         if (!_started) {
           unawaited(const DiagnosticsChannel().recordVoiceStage('playback_started'));
           _started = true;
+          _playClock ??= clock.stopwatch()..start();
           if (!_events.isClosed) _events.add(SpeechOutStarted(fallbackToSystem: _fellBackToSystem));
+        }
+        final fallback = _fallbackIds.contains(event.id);
+        if (_activeLineId != event.id) {
+          _finishActiveLine();
+          _activeLineId = event.id;
+          // The system voice reuses the failed file's ID. Cached Edge word
+          // boundaries and WAV levels say nothing about its actual duration.
+          _activeLineDurationMs = fallback ? null : _lineDuration(event);
+          _lineClock = clock.stopwatch()..start();
+          _positions
+            ..emit()
+            ..syncTimer();
         }
         if (_lineIndex[event.id] case final chunkIndex?) {
           if (!_events.isClosed) {
             _events.add(
               SpeechOutChunkStarted(
                 chunkIndex,
-                fallback: _fallbackIds.contains(event.id),
+                fallback: fallback,
+                positionMs: _completedDurationMs,
               ),
             );
           }
         }
         onPlaying?.call(true);
-        _animate(event.loudness);
+        _animate(fallback ? null : event.loudness);
       case CompanionVoiceEventType.done || CompanionVoiceEventType.stopped || CompanionVoiceEventType.error:
+        final lineText = _lineText.remove(event.id);
         if (event.type == CompanionVoiceEventType.error) _failed++;
-        if (event.type == CompanionVoiceEventType.done) _saidLines.add(_lineText[event.id] ?? '');
+        if (event.type == CompanionVoiceEventType.done) _saidLines.add(lineText ?? '');
+        if (_activeLineId == event.id) {
+          _finishActiveLine(completed: event.type == CompanionVoiceEventType.done);
+        }
         _open.remove(event.id);
         final started = _startedIds.remove(event.id);
         final chunkIndex = _lineIndex.remove(event.id);
@@ -700,17 +1023,24 @@ class SpeakerOut implements SpeechOut {
         _release();
         if (_open.isEmpty) {
           _levels?.cancel();
+          _positions.stopTimer();
           onPlaying?.call(false);
           if (_finished) {
             _finishLines();
           }
         }
       case CompanionVoiceEventType.range:
+        if (_activeLineId != event.id) return;
+        _emitWordProgress(event);
         // The phone's voice: a rough level while it speaks.
         if (!_events.isClosed) _events.add(SpeechOutLevel(0.4 + Random().nextDouble() * 0.4));
       case CompanionVoiceEventType.fallback:
         _fellBackToSystem = true;
-        _fallbackIds.add(event.id);
+        if (_fallbackIds.add(event.id) && _activeLineId == event.id) {
+          // The failed player may have reported a start before handing off.
+          // Wait for the system's own start before advancing again.
+          _finishActiveLine();
+        }
         if (_lineIndex[event.id] case final chunkIndex?) {
           if (!_events.isClosed) _events.add(SpeechOutChunkFallback(chunkIndex));
         }
@@ -768,10 +1098,19 @@ class SpeakerOut implements SpeechOut {
     _lineIndex.clear();
     _fallbackIds.clear();
     _levels?.cancel();
+    _playClock?.stop();
+    _playClock = null;
+    _lineClock?.stop();
+    _lineClock = null;
+    _activeLineId = null;
+    _activeLineDurationMs = null;
+    _lineText.clear();
+    _positions.close();
     if (!_events.isClosed) {
       _events.add(last);
       unawaited(_events.close());
     }
+    if (!_wordProgress.isClosed) unawaited(_wordProgress.close());
     unawaited(_sub.cancel());
   }
 }

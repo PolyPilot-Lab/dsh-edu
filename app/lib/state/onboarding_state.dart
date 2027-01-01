@@ -63,6 +63,10 @@ enum SetupStep {
   /// 想让 DSH Go 帮你做哪些事, and the permissions that takes.
   access,
 
+  /// DSH-EDU first-run studio forging (stage, subjects, exam countdown, tutor
+  /// rigor & paper texture) running productively while the runtime unpacks.
+  studyProfile,
+
   /// 连接 DeepSeek.
   connect,
 

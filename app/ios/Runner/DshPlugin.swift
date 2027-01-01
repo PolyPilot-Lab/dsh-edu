@@ -605,10 +605,11 @@ private final class FilesChannel: NSObject, QLPreviewControllerDataSource {
       guard let document = self.document(path) else {
         return onMain { result(FlutterError(code: "missing", message: "no such PDF", details: nil)) }
       }
-      let pages: [[String: Int]] = (0..<document.pageCount).compactMap { index in
-        guard let page = document.page(at: index) else { return nil }
+      // Keep 1:1 page-index mapping even if a damaged page returns nil.
+      let pages: [[String: Int]] = (0..<document.pageCount).map { index in
+        guard let page = document.page(at: index) else { return ["width": 1, "height": 1] }
         let size = Self.size(of: page)
-        return ["width": Int(size.width.rounded()), "height": Int(size.height.rounded())]
+        return ["width": max(1, Int(size.width.rounded())), "height": max(1, Int(size.height.rounded()))]
       }
       onMain { result(pages) }
     }
@@ -623,8 +624,20 @@ private final class FilesChannel: NSObject, QLPreviewControllerDataSource {
       guard size.width > 0, size.height > 0 else {
         return onMain { result(FlutterError(code: "failed", message: "empty page", details: nil)) }
       }
-      let scale = CGFloat(width) / size.width
-      let target = CGSize(width: CGFloat(width), height: (size.height * scale).rounded())
+      // Match Android PdfPages raster budget (64..2400 px wide, <= 4800 px tall) to prevent OOM on tall pages.
+      let clampedWidth = CGFloat(min(max(width, 64), 2400))
+      let maxHeight: CGFloat = 4800
+      let rawScale = clampedWidth / size.width
+      let rawHeight = size.height * rawScale
+      let scale: CGFloat
+      let target: CGSize
+      if rawHeight <= maxHeight {
+        scale = rawScale
+        target = CGSize(width: max(1, clampedWidth.rounded()), height: max(1, rawHeight.rounded()))
+      } else {
+        scale = maxHeight / size.height
+        target = CGSize(width: max(1, (size.width * scale).rounded()), height: maxHeight)
+      }
       let format = UIGraphicsImageRendererFormat()
       format.scale = 1
       format.opaque = true

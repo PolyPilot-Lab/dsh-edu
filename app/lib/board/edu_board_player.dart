@@ -12,7 +12,29 @@ import 'edu_board_store.dart' show EduBoardWritePace;
 import 'edu_board_timeref.dart';
 
 /// Lifecycle phase of [EduBoardPlayer].
-enum EduPlayerPhase { idle, awaitingVoice, writing, speaking, interrupted, done }
+enum EduPlayerPhase { idle, awaitingVoice, writing, speaking, interrupted, paused, stepPaused, done }
+
+/// Controls whether [EduBoardPlayer] auto-advances across steps or pauses after
+/// each step until the student explicitly continues.
+enum EduLectureAdvanceMode {
+  continuous(label: '连着讲', description: '讲完当前步后自动停顿片刻并继续下一步'),
+  stepByStep(label: '一步一停', description: '每讲完一步自动停下，等你消化好再继续下一段');
+
+  const EduLectureAdvanceMode({
+    required this.label,
+    required this.description,
+  });
+
+  final String label;
+  final String description;
+
+  bool get pausesAfterStep => this == EduLectureAdvanceMode.stepByStep;
+
+  static EduLectureAdvanceMode fromName(String? raw) => switch (raw?.trim()) {
+    'stepByStep' => EduLectureAdvanceMode.stepByStep,
+    _ => EduLectureAdvanceMode.continuous,
+  };
+}
 
 /// Deterministic side-effect emitted by [EduBoardPlayer] for the UI/audio host.
 sealed class EduBoardPlayerEffect {
@@ -185,6 +207,34 @@ final class EduPlayerResumeEffect extends EduBoardPlayerEffect {
       'progress: ${writeProgress.toStringAsFixed(2)}, restored: ${restoredPhase.name})';
 }
 
+/// Signals that the current step finished under [EduLectureAdvanceMode.stepByStep]
+/// and playback paused before entering [nextIndex] until the student continues.
+final class EduPlayerStepPausedEffect extends EduBoardPlayerEffect {
+  const EduPlayerStepPausedEffect({
+    required this.stepId,
+    required this.stepOrder,
+    required this.nextIndex,
+  });
+
+  final String stepId;
+  final int stepOrder;
+  final int nextIndex;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is EduPlayerStepPausedEffect &&
+          other.stepId == stepId &&
+          other.stepOrder == stepOrder &&
+          other.nextIndex == nextIndex;
+
+  @override
+  int get hashCode => Object.hash(stepId, stepOrder, nextIndex);
+
+  @override
+  String toString() => 'EduPlayerStepPausedEffect(stepId: $stepId, stepOrder: $stepOrder, nextIndex: $nextIndex)';
+}
+
 /// Signals that the final step on the board has finished and the player is done.
 final class EduPlayerCompleteEffect extends EduBoardPlayerEffect {
   const EduPlayerCompleteEffect({required this.lastStepId});
@@ -287,6 +337,7 @@ final class EduBoardPlayer {
     int minWriteMs = 700,
     int maxWriteMs = 2600,
     this.pace,
+    this._advanceMode = EduLectureAdvanceMode.continuous,
   }) : gateMs = math.max(0, gateMs),
        gapMs = math.max(0, gapMs),
        breathMs = math.max(0, breathMs),
@@ -326,6 +377,7 @@ final class EduBoardPlayer {
   /// legacy [charsPerSecond]/[minWriteMs]/[maxWriteMs] defaults.
   final EduBoardWritePace? pace;
 
+  EduLectureAdvanceMode _advanceMode;
   EduPlayerPhase _phase = EduPlayerPhase.idle;
   int _currentIndex = -1;
   bool _disposed = false;
@@ -357,7 +409,34 @@ final class EduBoardPlayer {
   final Set<String> _emittedCueIds = <String>{};
   final List<_InternalCheckpoint> _breakStack = <_InternalCheckpoint>[];
 
+  EduLectureAdvanceMode get advanceMode => _advanceMode;
+
+  /// Updates the step-advance mode dynamically without resetting the current
+  /// step's timeline.
+  void setAdvanceMode(EduLectureAdvanceMode mode) {
+    if (_advanceMode == mode) return;
+    _advanceMode = mode;
+    if (_advanceArmed && currentStep != null) {
+      _advanceTargetMs = _pauseMsAfter(currentStep!);
+    }
+  }
+
   EduPlayerPhase get phase => _phase;
+
+  /// Whether the player is actively advancing a step timeline (awaiting voice,
+  /// writing, or speaking).
+  bool get isActive =>
+      !_disposed &&
+      (_phase == EduPlayerPhase.awaitingVoice ||
+          _phase == EduPlayerPhase.writing ||
+          _phase == EduPlayerPhase.speaking);
+
+  /// Next step index awaiting user confirmation when [phase] is
+  /// [EduPlayerPhase.stepPaused], or `null` otherwise.
+  int? get pausedNextIndex =>
+      _phase == EduPlayerPhase.stepPaused && _currentIndex >= 0 && _currentIndex + 1 < doc.steps.length
+          ? _currentIndex + 1
+          : null;
 
   int get currentIndex => _currentIndex;
 
@@ -425,10 +504,7 @@ final class EduBoardPlayer {
 
   /// Advances the timeline deterministically to [nowMs].
   List<EduBoardPlayerEffect> tick(int nowMs) {
-    if (_disposed) return const [];
-    if (_phase == EduPlayerPhase.idle || _phase == EduPlayerPhase.done || _phase == EduPlayerPhase.interrupted) {
-      return const [];
-    }
+    if (!isActive) return const [];
 
     final step = currentStep;
     if (step == null) return const [];
@@ -446,7 +522,7 @@ final class EduBoardPlayer {
       }
       if (_gateElapsedMs >= gateMs) {
         _gateTimedOut = true;
-        effects.addAll(_beginWriting(step, fromGateFallback: true));
+        effects.addAll(_openVoiceGate(step, fromGateFallback: true));
       }
       return effects;
     }
@@ -477,12 +553,7 @@ final class EduBoardPlayer {
     required bool loading,
     required int nowMs,
   }) {
-    if (_disposed ||
-        _phase == EduPlayerPhase.idle ||
-        _phase == EduPlayerPhase.done ||
-        _phase == EduPlayerPhase.interrupted) {
-      return const [];
-    }
+    if (!isActive) return const [];
     final step = currentStep;
     if (step == null || step.id != stepId || _voiceStarted || _voiceEnded) return const [];
     if (_voiceLoading == loading) return const [];
@@ -493,7 +564,7 @@ final class EduBoardPlayer {
 
     final effects = <EduBoardPlayerEffect>[];
     var overflowDt = 0;
-    if (_writingStarted) {
+    if (_phase != EduPlayerPhase.awaitingVoice) {
       overflowDt = _accumulateActiveDelta(dt);
       effects.addAll(_emitDueCues(step));
       if (_phase == EduPlayerPhase.writing && _writeElapsedMs >= _writeDurationMs) {
@@ -520,13 +591,13 @@ final class EduBoardPlayer {
       if (_voiceLoadHoldActive) {
         _disarmAdvance();
       }
-    } else if (_writingCompleted && _canAutoAdvance) {
+    } else if (_phase != EduPlayerPhase.awaitingVoice && _writingCompleted && _canAutoAdvance) {
       effects.addAll(_flushRemainingCues(step));
       _armAdvanceIfNeeded(initialElapsedMs: overflowDt);
       if (_advanceArmed && _advanceElapsedMs >= _advanceTargetMs) {
         effects.add(_advanceOrComplete(step));
       }
-    } else if (_writingStarted && !_writingCompleted) {
+    } else if (_phase != EduPlayerPhase.awaitingVoice && !_writingCompleted) {
       effects.addAll(_emitDueCues(step));
     }
     return effects;
@@ -534,12 +605,7 @@ final class EduBoardPlayer {
 
   /// Voice gate opening: begins handwriting immediately for the active [stepId].
   List<EduBoardPlayerEffect> onVoiceStarted(String stepId, {required int nowMs}) {
-    if (_disposed ||
-        _phase == EduPlayerPhase.idle ||
-        _phase == EduPlayerPhase.done ||
-        _phase == EduPlayerPhase.interrupted) {
-      return const [];
-    }
+    if (!isActive) return const [];
     final step = currentStep;
     if (step == null || step.id != stepId || _voiceStarted) return const [];
 
@@ -554,8 +620,10 @@ final class EduBoardPlayer {
       _disarmAdvance();
     }
 
-    if (!_writingStarted) {
-      return _beginWriting(step, fromGateFallback: false);
+    if (_phase == EduPlayerPhase.awaitingVoice) {
+      _voiceElapsedMs = 0;
+      _voiceElapsedFloorMs = 0;
+      return _openVoiceGate(step, fromGateFallback: false);
     }
 
     // Gate fallback already started writing; sync active delta first, then
@@ -574,12 +642,7 @@ final class EduBoardPlayer {
   /// Marks voice output finished for [stepId]. When [natural] is true and
   /// writing has also finished, arms the post-step pause before advancing.
   List<EduBoardPlayerEffect> onVoiceEnded(String stepId, {required int nowMs, bool natural = true}) {
-    if (_disposed ||
-        _phase == EduPlayerPhase.idle ||
-        _phase == EduPlayerPhase.done ||
-        _phase == EduPlayerPhase.interrupted) {
-      return const [];
-    }
+    if (!isActive) return const [];
     final step = currentStep;
     if (step == null || step.id != stepId || _voiceEnded) return const [];
 
@@ -588,7 +651,7 @@ final class EduBoardPlayer {
     _lastNowMs = safeNow;
 
     final effects = <EduBoardPlayerEffect>[];
-    if (_writingStarted) {
+    if (_phase != EduPlayerPhase.awaitingVoice) {
       _accumulateActiveDelta(dt);
       effects.addAll(_emitDueCues(step));
       if (_phase == EduPlayerPhase.writing && _writeElapsedMs >= _writeDurationMs) {
@@ -605,15 +668,20 @@ final class EduBoardPlayer {
 
     if (!natural) {
       _disarmAdvance();
-      if (_writingCompleted) {
-        effects.addAll(_flushRemainingCues(step));
-      } else if (_writingStarted) {
-        effects.addAll(_emitDueCues(step));
+      if (_phase != EduPlayerPhase.awaitingVoice) {
+        if (_writingCompleted) {
+          effects.addAll(_flushRemainingCues(step));
+        } else {
+          effects.addAll(_emitDueCues(step));
+        }
       }
       return effects;
     }
 
     if (_writingCompleted) {
+      if (_phase == EduPlayerPhase.awaitingVoice) {
+        _phase = EduPlayerPhase.speaking;
+      }
       effects.addAll(_flushRemainingCues(step));
       // Post-step pause starts from voice end (the later completion instant),
       // never crediting speaking-after-writing time toward gapMs/breathMs.
@@ -621,7 +689,7 @@ final class EduBoardPlayer {
       if (_advanceArmed && _advanceElapsedMs >= _advanceTargetMs) {
         effects.add(_advanceOrComplete(step));
       }
-    } else if (_writingStarted) {
+    } else if (_phase != EduPlayerPhase.awaitingVoice) {
       effects.addAll(_emitDueCues(step));
     }
 
@@ -638,12 +706,7 @@ final class EduBoardPlayer {
     int nowMs = 0,
     bool boundariesComplete = false,
   }) {
-    if (_disposed ||
-        _phase == EduPlayerPhase.idle ||
-        _phase == EduPlayerPhase.done ||
-        _phase == EduPlayerPhase.interrupted) {
-      return const [];
-    }
+    if (!isActive) return const [];
     final step = currentStep;
     if (step == null || step.id != stepId) return const [];
 
@@ -673,7 +736,7 @@ final class EduBoardPlayer {
     if (nowMs > _lastNowMs) {
       final dt = nowMs - _lastNowMs;
       _lastNowMs = nowMs;
-      if (_writingStarted) {
+      if (_phase != EduPlayerPhase.awaitingVoice) {
         overflowDt = _accumulateActiveDelta(dt);
       } else {
         _gateElapsedMs += dt;
@@ -688,7 +751,7 @@ final class EduBoardPlayer {
     }
 
     // Do not fire prefetched cues before the voice gate or fallback has opened.
-    if (!_writingStarted) return const [];
+    if (_phase == EduPlayerPhase.awaitingVoice) return const [];
 
     final effects = _emitDueCues(step);
     if (_phase == EduPlayerPhase.writing && _writeElapsedMs >= _writeDurationMs) {
@@ -720,10 +783,84 @@ final class EduBoardPlayer {
     return effects;
   }
 
+  /// Freezes active playback for a user-initiated manual pause without pushing
+  /// onto [breakStack]. Preserves board writing progress and [emittedCueIds]
+  /// so [resumeFromPause] can restart speech cleanly without rewinding writing
+  /// or replaying already-emitted cues.
+  void pause({required int nowMs}) {
+    if (!isActive) return;
+    final step = currentStep;
+    if (step == null) return;
+
+    final safeNow = _clampNow(nowMs);
+    final dt = safeNow - _lastNowMs;
+    _lastNowMs = safeNow;
+
+    if (_phase != EduPlayerPhase.awaitingVoice) {
+      _accumulateActiveDelta(dt);
+      if (_phase == EduPlayerPhase.writing && _writeElapsedMs >= _writeDurationMs) {
+        _writingCompleted = true;
+      }
+    } else {
+      _gateElapsedMs += dt;
+      if (_voiceLoadHoldActive) {
+        _voiceLoadElapsedMs = math.min(maxVoiceLoadWaitMs, _voiceLoadElapsedMs + dt);
+      }
+    }
+
+    _disarmAdvance();
+    _phase = EduPlayerPhase.paused;
+  }
+
+  /// Resumes from a manual [pause] on the current step, keeping written
+  /// progress and [emittedCueIds] intact while re-opening the voice gate so the
+  /// host can speak the current step freshly.
+  bool resumeFromPause({required int nowMs}) {
+    if (_disposed || _phase != EduPlayerPhase.paused || currentStep == null) {
+      return false;
+    }
+    _lastNowMs = _clampNow(nowMs);
+    _gateElapsedMs = 0;
+    _gateTimedOut = false;
+    _voiceStarted = false;
+    _voiceEnded = false;
+    _voiceEndedNaturally = false;
+    _voiceLoading = false;
+    _voiceLoadElapsedMs = 0;
+    _voiceElapsedMs = 0;
+    _voiceElapsedFloorMs = 0;
+    _hasWordBoundaries = false;
+    _boundariesExhausted = false;
+    _disarmAdvance();
+    _phase = EduPlayerPhase.awaitingVoice;
+    return true;
+  }
+
+  /// Advances from [EduPlayerPhase.stepPaused] into the next step and emits the
+  /// standard [EduPlayerAdvanceEffect] so the host reuses its authorization and
+  /// voice-gate transition pipeline.
+  EduBoardPlayerEffect? continueFromStepPause({required int nowMs}) {
+    if (_disposed || _phase != EduPlayerPhase.stepPaused) return null;
+    final finishedStep = currentStep;
+    final nextIdx = pausedNextIndex;
+    if (finishedStep == null || nextIdx == null) return null;
+    _lastNowMs = _clampNow(nowMs);
+    final nextStep = doc.steps[nextIdx];
+    final pauseMs = _pauseMsAfter(finishedStep);
+    _enterStep(nextIdx);
+    return EduPlayerAdvanceEffect(
+      fromStepId: finishedStep.id,
+      toStepId: nextStep.id,
+      toStepOrder: nextStep.order,
+      toIndex: nextIdx,
+      pauseMs: pauseMs,
+    );
+  }
+
   /// Pushes the active playback point onto the LIFO [breakStack] and freezes
   /// the timeline while a student question is handled. Supports nested calls.
   List<EduBoardPlayerEffect> onInterrupt({required int nowMs}) {
-    if (_disposed || _phase == EduPlayerPhase.idle || _phase == EduPlayerPhase.done) {
+    if (_disposed || (!isActive && _phase != EduPlayerPhase.interrupted)) {
       return const [];
     }
     final step = currentStep;
@@ -737,7 +874,7 @@ final class EduBoardPlayer {
     // already paused must not advance the frozen step clocks. Do not silently
     // complete writing here so un-emitted cues still flush on the next tick.
     if (_phase != EduPlayerPhase.interrupted) {
-      if (_writingStarted) {
+      if (_phase != EduPlayerPhase.awaitingVoice) {
         _accumulateActiveDelta(dt);
       } else {
         _gateElapsedMs += dt;
@@ -826,6 +963,10 @@ final class EduBoardPlayer {
     _emittedCueIds
       ..clear()
       ..addAll(cp.emittedCueIds);
+
+    if (_advanceArmed && currentStep != null) {
+      _advanceTargetMs = _pauseMsAfter(currentStep!);
+    }
 
     if (voiceStopped && _phase != EduPlayerPhase.interrupted && (_voiceStarted || _voiceLoading) && !_voiceEnded) {
       _voiceStarted = false;
@@ -981,6 +1122,50 @@ final class EduBoardPlayer {
     }
   }
 
+  List<EduBoardPlayerEffect> _openVoiceGate(EduBoardStep step, {required bool fromGateFallback}) {
+    if (!_writingStarted) {
+      return _beginWriting(step, fromGateFallback: fromGateFallback);
+    }
+    if (_writingCompleted || _writeDurationMs <= 0 || _writeElapsedMs >= _writeDurationMs) {
+      _writingCompleted = true;
+      _phase = EduPlayerPhase.speaking;
+      final effects = <EduBoardPlayerEffect>[];
+      if (!_hasWordBoundaries) {
+        final candidates = _cuesForSchedule(step, hasBoundaries: false);
+        _scheduledCues = _buildFallbackTimings(step, candidates, _writeDurationMs);
+        effects.addAll(_flushRemainingCues(step, skipDeferred: true));
+      }
+      if (_canAutoAdvance) {
+        effects.addAll(_flushRemainingCues(step));
+        _armAdvanceIfNeeded(initialElapsedMs: 0);
+        if (_advanceArmed && _advanceElapsedMs >= _advanceTargetMs) {
+          effects.add(_advanceOrComplete(step));
+        }
+      }
+      return effects;
+    }
+
+    // Manual resume mid-write: preserve _writeElapsedMs & _emittedCueIds so
+    // writing continues from the saved point without replaying emitted cues.
+    _phase = EduPlayerPhase.writing;
+    if (!_hasWordBoundaries) {
+      final candidates = _cuesForSchedule(step, hasBoundaries: false);
+      _scheduledCues = _buildFallbackTimings(step, candidates, _writeDurationMs);
+    }
+    final remainingMs = math.max(0, _writeDurationMs - _writeElapsedMs);
+    final effects = <EduBoardPlayerEffect>[
+      EduPlayerStartWritingEffect(
+        stepId: step.id,
+        stepOrder: step.order,
+        durationMs: remainingMs,
+        fromGateFallback: fromGateFallback,
+        isResume: true,
+      ),
+    ];
+    effects.addAll(_emitDueCues(step));
+    return effects;
+  }
+
   List<EduBoardPlayerEffect> _beginWriting(EduBoardStep step, {required bool fromGateFallback}) {
     _writingStarted = true;
     _writingCompleted = false;
@@ -1091,6 +1276,7 @@ final class EduBoardPlayer {
   }
 
   int _pauseMsAfter(EduBoardStep step) {
+    if (_advanceMode == EduLectureAdvanceMode.stepByStep) return gapMs;
     final nextIdx = _currentIndex + 1;
     if (nextIdx >= doc.steps.length) return gapMs;
     final nextStep = doc.steps[nextIdx];
@@ -1110,6 +1296,15 @@ final class EduBoardPlayer {
     final nextIdx = _currentIndex + 1;
     final pauseMs = _pauseMsAfter(finishedStep);
     if (nextIdx < doc.steps.length) {
+      if (_advanceMode == EduLectureAdvanceMode.stepByStep) {
+        _disarmAdvance();
+        _phase = EduPlayerPhase.stepPaused;
+        return EduPlayerStepPausedEffect(
+          stepId: finishedStep.id,
+          stepOrder: finishedStep.order,
+          nextIndex: nextIdx,
+        );
+      }
       final nextStep = doc.steps[nextIdx];
       _enterStep(nextIdx);
       return EduPlayerAdvanceEffect(

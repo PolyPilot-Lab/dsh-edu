@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../board/edu_board_archive.dart' show EduBoardArchive, EduBoardSnapshot;
 import '../../board/edu_board_exporter.dart';
 import '../../board/edu_board_ink.dart' show EduBoardSurface;
+import '../../board/edu_board_player.dart' show EduLectureAdvanceMode;
 import '../../board/edu_board_store.dart' show EduBoardWritePace;
 import '../../desktop/platform.dart';
 import '../../desktop/ui/desktop_bits.dart';
@@ -701,6 +702,7 @@ class _EduBoardAndStudySectionState extends ConsumerState<_EduBoardAndStudySecti
   Widget build(BuildContext context) {
     final boardAutoExpand = ref.watch(eduBoardExpandPolicyProvider.select((s) => s.autoExpands));
     final boardWritePace = ref.watch(eduBoardWritePaceProvider);
+    final boardAdvanceMode = ref.watch(eduBoardAdvanceModeProvider);
     final activeSurface = ref.watch(eduBoardActiveSurfaceProvider);
     final resolvedSurface = resolveEduBoardSurface(activeSurface, Theme.of(context).brightness);
     final snapshots = ref.watch(eduBoardSnapshotsProvider).asData?.value ?? const <EduBoardSnapshot>[];
@@ -746,6 +748,16 @@ class _EduBoardAndStudySectionState extends ConsumerState<_EduBoardAndStudySecti
           segments: [for (final p in EduBoardWritePace.values) PillSegment(p, p.label)],
           selected: boardWritePace,
           onChanged: (pace) => ref.read(eduBoardWritePaceProvider.notifier).select(pace),
+        ),
+        SettingsSegmentTile<EduLectureAdvanceMode>(
+          key: const ValueKey('edu-settings-board-advance-mode'),
+          icon: AppIcons.paused,
+          tint: SettingsHues.appearance,
+          title: '讲解推进节奏',
+          subtitle: boardAdvanceMode.description,
+          segments: [for (final m in EduLectureAdvanceMode.values) PillSegment(m, m.label)],
+          selected: boardAdvanceMode,
+          onChanged: (mode) => ref.read(eduBoardAdvanceModeProvider.notifier).select(mode),
         ),
         SettingsTile(
           key: const ValueKey('edu-settings-board-archive'),

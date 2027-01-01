@@ -22,6 +22,7 @@ import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'edu_image_crop_sheet.dart';
 import 'edu_mastery_tier_selector.dart';
+import 'edu_pdf_page_picker.dart';
 
 /// Concrete managed skills invoked via space-delimited `/<skill> ` badges on
 /// material intake so both the composer badge and DSH Host's `dsh-tool-skill`
@@ -222,14 +223,42 @@ final class EduIntakePreview {
   const EduIntakePreview({
     required this.pageCount,
     required this.questionCount,
+    this.inspectedPageCount,
+    this.extractedTextPageCount,
     this.firstQuestionStem,
     this.warning,
   });
 
+  factory EduIntakePreview.fromAnalyzed(EduAnalyzedIntake analyzed) => EduIntakePreview(
+    pageCount: analyzed.pageCount > 0 ? analyzed.pageCount : 1,
+    questionCount: analyzed.questionCount,
+    inspectedPageCount: analyzed.extracted.sourcePageCount != null ? analyzed.inspectedPageCount : null,
+    extractedTextPageCount: analyzed.extracted.sourcePageCount != null ? analyzed.extractedTextPageCount : null,
+    firstQuestionStem: analyzed.firstQuestionStem,
+    warning: analyzed.warning,
+  );
+
   final int pageCount;
   final int questionCount;
+
+  /// Number of source pages actually inspected when a large document hits the
+  /// offline per-file page cap.
+  final int? inspectedPageCount;
+
+  /// Number of inspected source pages that yielded extractable text, when
+  /// distinct from [pageCount] (e.g. mixed or scanned PDFs).
+  final int? extractedTextPageCount;
   final String? firstQuestionStem;
   final String? warning;
+
+  int get resolvedInspectedPageCount => (inspectedPageCount ?? pageCount).clamp(0, math.max(0, pageCount));
+
+  int get resolvedExtractedTextPageCount =>
+      (extractedTextPageCount ?? resolvedInspectedPageCount).clamp(0, resolvedInspectedPageCount);
+
+  int get missingTextPageCount => math.max(0, resolvedInspectedPageCount - resolvedExtractedTextPageCount);
+
+  bool get hasMissingTextPages => extractedTextPageCount != null && missingTextPageCount > 0;
 
   @override
   bool operator ==(Object other) =>
@@ -237,16 +266,49 @@ final class EduIntakePreview {
       other is EduIntakePreview &&
           pageCount == other.pageCount &&
           questionCount == other.questionCount &&
+          inspectedPageCount == other.inspectedPageCount &&
+          extractedTextPageCount == other.extractedTextPageCount &&
           firstQuestionStem == other.firstQuestionStem &&
           warning == other.warning;
 
   @override
-  int get hashCode => Object.hash(pageCount, questionCount, firstQuestionStem, warning);
+  int get hashCode =>
+      Object.hash(pageCount, questionCount, inspectedPageCount, extractedTextPageCount, firstQuestionStem, warning);
 
   @override
   String toString() =>
-      'EduIntakePreview(pageCount: $pageCount, questionCount: $questionCount, firstQuestionStem: $firstQuestionStem, warning: $warning)';
+      'EduIntakePreview(pageCount: $pageCount, inspectedPageCount: $inspectedPageCount, '
+      'extractedTextPageCount: $extractedTextPageCount, '
+      'questionCount: $questionCount, firstQuestionStem: $firstQuestionStem, warning: $warning)';
 }
+
+/// Shared preview builder for both `ChatScreen` and `EduBookshelfDrawerHost` so
+/// cropped/picked images (including PNG/JPG outputs from PDF page picking)
+/// bypass document text parsing instead of reporting unsupported formats.
+EduIntakePreview previewEduIntakeMaterial(String name, Uint8List? bytes, String? text) {
+  final isImage = bytes != null && bytes.isNotEmpty && inlineImageType(bytes) != null;
+  if (isImage && (text == null || text.trim().isEmpty)) {
+    return EduIntakePreview(
+      pageCount: 1,
+      questionCount: 1,
+      firstQuestionStem: '已载入题目图片「$name」，进入后自动识题并遮挡参考答案。',
+    );
+  }
+  final analyzed = EduMaterialIntakePipeline.analyze(
+    fileName: name,
+    bytes: bytes,
+    rawText: text,
+  );
+  return EduIntakePreview.fromAnalyzed(analyzed);
+}
+
+/// Callback signature for selecting and optionally cropping a single page from
+/// a picked PDF into a standalone question image.
+typedef EduIntakePdfPagePicker = Future<({String name, Uint8List bytes})?> Function(
+  BuildContext context, {
+  required String fileName,
+  required Uint8List pdfBytes,
+});
 
 /// Opens the zero-friction material intake studio sheet and returns an
 /// [EduIntakeResult] when the learner launches, or `null` if dismissed.
@@ -258,6 +320,7 @@ Future<EduIntakeResult?> showEduMaterialIntakeSheet(
   Future<EduIntakePreview> Function(String name, Uint8List? bytes, String? text)? onAnalyzePreview,
   Future<({String name, Uint8List bytes})?> Function()? onPickFile,
   Future<({String name, Uint8List bytes})?> Function()? onPickPhoto,
+  EduIntakePdfPagePicker? onPickPdfPage,
 }) {
   final size = MediaQuery.sizeOf(context);
   final reduced = AppMotion.reduced(context);
@@ -285,6 +348,7 @@ Future<EduIntakeResult?> showEduMaterialIntakeSheet(
               onAnalyzePreview: onAnalyzePreview,
               onPickFile: onPickFile,
               onPickPhoto: onPickPhoto,
+              onPickPdfPage: onPickPdfPage,
             ),
           ),
         ),
@@ -329,6 +393,7 @@ Future<EduIntakeResult?> showEduMaterialIntakeSheet(
             onAnalyzePreview: onAnalyzePreview,
             onPickFile: onPickFile,
             onPickPhoto: onPickPhoto,
+            onPickPdfPage: onPickPdfPage,
           ),
         ),
       );
@@ -349,6 +414,7 @@ class EduMaterialIntakeSheet extends StatefulWidget {
     this.onAnalyzePreview,
     this.onPickFile,
     this.onPickPhoto,
+    this.onPickPdfPage,
   });
 
   final bool isDialog;
@@ -358,6 +424,7 @@ class EduMaterialIntakeSheet extends StatefulWidget {
   final Future<EduIntakePreview> Function(String name, Uint8List? bytes, String? text)? onAnalyzePreview;
   final Future<({String name, Uint8List bytes})?> Function()? onPickFile;
   final Future<({String name, Uint8List bytes})?> Function()? onPickPhoto;
+  final EduIntakePdfPagePicker? onPickPdfPage;
 
   @visibleForTesting
   static EduIntakePreview localFallbackPreviewForText(String text, {String name = '粘贴题目'}) =>
@@ -603,6 +670,60 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
       setState(() {
         _picking = false;
         _pickerNotice = error is EduIntakePickFailure ? error.reason : '未能读取所选图片，请重试或改用「粘贴题目」。';
+      });
+    }
+  }
+
+  bool get _isCurrentFilePdf {
+    final name = _fileName?.trim().toLowerCase() ?? '';
+    final bytes = _fileBytes;
+    if (bytes == null || bytes.isEmpty) return false;
+    if (name.endsWith('.pdf')) return true;
+    return bytes.length >= 5 &&
+        bytes[0] == 0x25 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x44 &&
+        bytes[3] == 0x46 &&
+        bytes[4] == 0x2D;
+  }
+
+  bool get _shouldHighlightPdfPagePicker {
+    if (!_isCurrentFilePdf) return false;
+    final preview = _preview;
+    if (preview == null) return false;
+    if (preview.hasMissingTextPages || preview.questionCount == 0) return true;
+    final warning = preview.warning ?? '';
+    return warning.contains('未提取到文字') || warning.contains('扫描') || warning.contains('缺少文字层');
+  }
+
+  Future<void> _triggerPickPdfPage() async {
+    final name = _fileName;
+    final bytes = _fileBytes;
+    if (name == null || bytes == null || !_isCurrentFilePdf || _picking) return;
+    setState(() {
+      _picking = true;
+      _pickerNotice = null;
+    });
+    try {
+      final launcher = widget.onPickPdfPage ?? showEduPdfPagePicker;
+      final pickedImage = await launcher(context, fileName: name, pdfBytes: bytes);
+      if (!mounted) return;
+      if (pickedImage != null) {
+        setState(() {
+          _activeTab = _IntakeTab.photo;
+          _photoName = pickedImage.name;
+          _photoBytes = pickedImage.bytes;
+          _picking = false;
+        });
+        await _analyzeCurrentInput();
+      } else {
+        setState(() => _picking = false);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _picking = false;
+        _pickerNotice = '未能按页截取 PDF，请截单题图后切换到「拍照/选图」导入。';
       });
     }
   }
@@ -961,6 +1082,11 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
         questionCount: 1,
         firstQuestionStem: '已载入题目图片「$name」，进入后自动识题并遮挡参考答案。',
       );
+    }
+
+    if (tab == _IntakeTab.file && bytes != null && bytes.isNotEmpty && name.toLowerCase().endsWith('.pdf')) {
+      final analyzed = EduMaterialIntakePipeline.analyze(fileName: name, bytes: bytes);
+      return EduIntakePreview.fromAnalyzed(analyzed);
     }
 
     return EduIntakePreview(
@@ -1390,60 +1516,125 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
       );
     }
 
+    final isPdf = _isCurrentFilePdf;
+    final highlightPdfCrop = _shouldHighlightPdfPagePicker;
     return Container(
       padding: const EdgeInsets.all(AppSpace.md),
       decoration: ShapeDecoration(
         color: palette.cardBg,
         shape: AppShape.outlined(palette.accentBorder, radius: AppShape.lg),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: ShapeDecoration(
-              color: palette.accentSoft,
-              shape: const SquircleBorder(borderRadius: AppShape.radiusSm),
-            ),
-            child: Icon(
-              _fileName!.toLowerCase().endsWith('.pdf') ? AppIcons.pdf : AppIcons.document,
-              size: 20,
-              color: palette.accent,
-            ),
+          Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: ShapeDecoration(
+                  color: palette.accentSoft,
+                  shape: const SquircleBorder(borderRadius: AppShape.radiusSm),
+                ),
+                child: Icon(
+                  isPdf ? AppIcons.pdf : AppIcons.document,
+                  size: 20,
+                  color: palette.accent,
+                ),
+              ),
+              const SizedBox(width: AppSpace.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _fileName!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _formatBytes(_fileBytes!.length),
+                      style: AppType.monoLabel(color: palette.mutedInk),
+                    ),
+                  ],
+                ),
+              ),
+              if (!isPdf) ...[
+                TextButton(
+                  onPressed: _triggerPickFile,
+                  child: const Text('更换'),
+                ),
+                if (_isCreateSubject)
+                  TextButton(
+                    onPressed: _clearFile,
+                    style: TextButton.styleFrom(foregroundColor: palette.mutedInk),
+                    child: const Text('移除'),
+                  ),
+              ],
+            ],
           ),
-          const SizedBox(width: AppSpace.md),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          if (isPdf) ...[
+            const SizedBox(height: AppSpace.sm),
+            Wrap(
+              spacing: AppSpace.sm,
+              runSpacing: 6,
+              alignment: WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text(
-                  _fileName!,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleSmall?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
+                if (highlightPdfCrop)
+                  FilledButton.icon(
+                    key: const ValueKey('edu_intake_pick_pdf_page'),
+                    onPressed: _picking ? null : _triggerPickPdfPage,
+                    icon: const Icon(AppIcons.fullscreen, size: 15),
+                    label: const Text('按页截图裁题'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: palette.accent,
+                      foregroundColor: palette.onAccent,
+                      shape: const SquircleBorder(borderRadius: AppShape.radiusSm),
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    ),
+                  )
+                else
+                  FilledButton.tonalIcon(
+                    key: const ValueKey('edu_intake_pick_pdf_page'),
+                    onPressed: _picking ? null : _triggerPickPdfPage,
+                    icon: const Icon(AppIcons.fullscreen, size: 15),
+                    label: const Text('按页截图裁题'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: palette.accentSoft,
+                      foregroundColor: palette.accent,
+                      shape: AppShape.outlined(palette.accentBorder, radius: AppShape.sm),
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    ),
+                  ),
+                TextButton(
+                  onPressed: _picking ? null : _triggerPickFile,
+                  style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                  child: const Text('更换'),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  _formatBytes(_fileBytes!.length),
-                  style: AppType.monoLabel(color: palette.mutedInk),
-                ),
-                if (_pickerNotice != null) ...[
-                  const SizedBox(height: 2),
-                  Text(_pickerNotice!, style: theme.textTheme.bodySmall?.copyWith(color: palette.warningInk)),
-                ],
+                if (_isCreateSubject)
+                  TextButton(
+                    onPressed: _picking ? null : _clearFile,
+                    style: TextButton.styleFrom(
+                      foregroundColor: palette.mutedInk,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: const Text('移除'),
+                  ),
               ],
             ),
-          ),
-          TextButton(
-            onPressed: _triggerPickFile,
-            child: const Text('更换'),
-          ),
-          if (_isCreateSubject)
-            TextButton(
-              onPressed: _clearFile,
-              style: TextButton.styleFrom(foregroundColor: palette.mutedInk),
-              child: const Text('移除'),
+          ],
+          if (_pickerNotice != null) ...[
+            const SizedBox(height: AppSpace.sm),
+            Text(
+              _pickerNotice!,
+              style: theme.textTheme.bodySmall?.copyWith(color: palette.warningInk),
             ),
+          ],
         ],
       ),
     );
@@ -1850,9 +2041,19 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
     final preview = _preview;
     if (preview == null) return const SizedBox.shrink();
 
-    final summaryText = preview.questionCount > 0
-        ? '共 ${preview.pageCount} 页 · 识别 ${preview.questionCount} 题'
+    final pageSummary = preview.hasMissingTextPages
+        ? '共 ${preview.pageCount} 页（已提取 ${preview.resolvedExtractedTextPageCount} 页文字）'
         : '共 ${preview.pageCount} 页';
+    final summaryText = preview.questionCount > 0
+        ? '$pageSummary · 识别 ${preview.questionCount} 题'
+        : pageSummary;
+    final rawWarning = preview.warning?.trim();
+    final effectiveWarning = (rawWarning != null && rawWarning.isNotEmpty)
+        ? rawWarning
+        : (preview.hasMissingTextPages
+              ? '共 ${preview.pageCount} 页，提取到 ${preview.resolvedExtractedTextPageCount} 页文字，'
+                    '另有 ${preview.missingTextPageCount} 页疑似扫描/图片页，建议按页截图框选单题'
+              : null);
 
     return Container(
       padding: const EdgeInsets.all(AppSpace.md),
@@ -1874,12 +2075,14 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                 children: [
                   Icon(AppIcons.document, size: 15, color: palette.mutedInk),
                   const SizedBox(width: 6),
-                  Text(
-                    summaryText,
-                    style: AppType.tabular(
-                      (theme.textTheme.labelMedium ?? const TextStyle(fontSize: 12)).copyWith(
-                        color: palette.ink,
-                        fontWeight: FontWeight.w600,
+                  Flexible(
+                    child: Text(
+                      summaryText,
+                      style: AppType.tabular(
+                        (theme.textTheme.labelMedium ?? const TextStyle(fontSize: 12)).copyWith(
+                          color: palette.ink,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ),
@@ -1934,7 +2137,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
               ),
             ),
           ],
-          if (preview.warning != null && preview.warning!.trim().isNotEmpty) ...[
+          if (effectiveWarning != null) ...[
             const SizedBox(height: AppSpace.sm),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: AppSpace.md, vertical: 8),
@@ -1952,7 +2155,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      preview.warning!.trim(),
+                      effectiveWarning,
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: palette.warningInk,
                         height: 1.4,

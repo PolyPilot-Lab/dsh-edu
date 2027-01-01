@@ -17,6 +17,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../board/edu_board_ink.dart';
+import '../../edu/edu_onboarding_profile.dart';
 import '../../feel/feel.dart';
 import '../../state/study_ledger_state.dart';
 import '../board/edu_board_hero_tile.dart';
@@ -24,6 +25,7 @@ import '../common/fade_in.dart';
 import '../common/pressable.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'edu_first_day_checklist.dart';
 
 /// Lightweight summary of a subject notebook shown on [EduStudyDesk]'s shelf.
 @immutable
@@ -221,6 +223,10 @@ class EduStudyDesk extends StatelessWidget {
     this.boardSurface,
     this.now,
     this.dueRetestCount,
+    this.onboardingProfile,
+    this.onTriggerMilestone,
+    this.onDismissFirstDayChecklist,
+    this.onReplayOnboarding,
   });
 
   static const resumePillKey = ValueKey('edu-desk-resume-pill');
@@ -270,6 +276,13 @@ class EduStudyDesk extends StatelessWidget {
   /// Optional explicit count for the due-retest pill; defaults to summing [subjects].
   final int? dueRetestCount;
 
+  /// Optional onboarding profile powering the collapsible day-one exploration
+  /// checklist on non-rail Study Desk layouts.
+  final EduOnboardingProfile? onboardingProfile;
+  final ValueChanged<EduFirstDayMilestone>? onTriggerMilestone;
+  final VoidCallback? onDismissFirstDayChecklist;
+  final VoidCallback? onReplayOnboarding;
+
   /// Effective count of due spaced-retest items shown in the amber status pill.
   int get effectiveDueRetestCount {
     if (dueRetestCount != null) return math.max(0, dueRetestCount!);
@@ -317,6 +330,55 @@ class EduStudyDesk extends StatelessWidget {
 
         final banner = _buildConnectionSection(context, palette, isRail: isRail);
 
+        final showChecklist =
+            !compactRail && onboardingProfile != null && onboardingProfile!.shouldShowFirstDayChecklist;
+        final showStandaloneReplayEntry = !compactRail && !showChecklist && onReplayOnboarding != null;
+        final english = Localizations.localeOf(context).languageCode == 'en';
+
+        Widget buildOnboardingFooter(double topGap) {
+          if (showChecklist) {
+            return Padding(
+              padding: EdgeInsets.only(top: topGap),
+              child: enter(
+                EduFirstDayChecklist(
+                  profile: onboardingProfile!,
+                  english: english,
+                  onTriggerMilestone: onTriggerMilestone ?? (_) {},
+                  onDismiss: onDismissFirstDayChecklist ?? () {},
+                  onReplayOnboarding: onReplayOnboarding,
+                ),
+              ),
+            );
+          }
+          if (showStandaloneReplayEntry) {
+            return Padding(
+              padding: EdgeInsets.only(top: topGap * 0.75),
+              child: enter(
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    key: const ValueKey('edu-desk-replay-onboarding'),
+                    onPressed: onReplayOnboarding,
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      minimumSize: const Size(0, 28),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: Text(
+                      english ? 'Revisit studio setup' : '重新定制书桌偏好',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: palette.inkMuted,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }
+          return const SizedBox.shrink();
+        }
+
         final deskBody = AnimatedOpacity(
           opacity: connected ? 1.0 : 0.54,
           duration: reducedMotion ? Duration.zero : AppMotion.quick,
@@ -357,6 +419,7 @@ class EduStudyDesk extends StatelessWidget {
                     onStartSprint: onStartSprint,
                   ),
                 ),
+                buildOnboardingFooter(12),
               ] else if (isPhone) ...[
                 enter(
                   _PhoneImportPrimaryAction(
@@ -396,6 +459,7 @@ class EduStudyDesk extends StatelessWidget {
                     onStartSprint: onStartSprint,
                   ),
                 ),
+                buildOnboardingFooter(14),
               ] else ...[
                 enter(
                   _buildWideCenterpiece(
@@ -423,6 +487,7 @@ class EduStudyDesk extends StatelessWidget {
                     onStartSprint: onStartSprint,
                   ),
                 ),
+                buildOnboardingFooter(16),
               ],
             ],
           ),

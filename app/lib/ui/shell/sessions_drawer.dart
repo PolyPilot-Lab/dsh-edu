@@ -14,6 +14,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../remote/agent_engine_bar.dart';
 import '../../board/edu_board_archive.dart';
 import '../../board/edu_board_model.dart';
+import '../../edu/edu_bookshelf_batch_import.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
 import '../../edu/edu_source_redaction.dart';
@@ -26,7 +27,7 @@ import '../../runtime/local_footprint.dart';
 import '../../speech/call/chat_call.dart';
 import '../../speech/call/voice_call.dart' show CallConversation;
 import '../../state/agent_backend_state.dart';
-import '../../state/attachments.dart' show attachmentPickerProvider, inlineImageType;
+import '../../state/attachments.dart' show attachmentPickerProvider;
 import '../../state/bots_state.dart';
 import '../../state/compose_inbox.dart';
 import '../../state/composer_insert.dart';
@@ -51,6 +52,7 @@ import '../bots/bots_page.dart' show BotsPage, UnreadBadge;
 import '../chat/media/media_format.dart' show chatTitleShown;
 import '../companion/companion_drawer_row.dart';
 import '../companion/companion_page.dart';
+import '../common/app_dialog.dart';
 import '../common/app_sheet.dart';
 import '../common/empty_view.dart';
 import '../common/pressable.dart';
@@ -60,6 +62,7 @@ import '../common/read_list_status.dart';
 import '../common/status_dot.dart';
 import '../edu/edu_bookshelf_drawer.dart';
 import '../edu/edu_bookshelf_material_actions.dart';
+import '../edu/edu_bookshelf_views.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_media_source_picker.dart';
 import '../edu/edu_source_viewer_sheet.dart';
@@ -1354,6 +1357,7 @@ class _EduSubjectBucket {
     required this.id,
     required this.name,
     this.daysUntilExam,
+    this.canRename = false,
     List<EduDrawerMaterialItem>? materials,
     List<EduDrawerBoardItem>? boards,
     List<StudyLedgerItem>? ledgerItems,
@@ -1364,31 +1368,66 @@ class _EduSubjectBucket {
   final String id;
   final String name;
   int? daysUntilExam;
+  bool canRename;
   final List<EduDrawerMaterialItem> materials;
   final List<EduDrawerBoardItem> boards;
   final List<StudyLedgerItem> ledgerItems;
   final Set<String> seenBoardIds = <String>{};
 }
 
-List<EduDrawerSubjectGroup> _buildEduSubjectGroups({
+@visibleForTesting
+({List<EduDrawerSubjectGroup> active, List<EduDrawerArchivedSubject> archived}) buildEduBookshelfSectionsForTest({
+  required EduBookshelfState bookshelf,
+  required StudyLedger ledger,
+  required List<EduBoardSnapshot> archivedBoards,
+  required DateTime now,
+}) => _buildEduBookshelfSections(
+  bookshelf: bookshelf,
+  ledger: ledger,
+  archivedBoards: archivedBoards,
+  now: now,
+);
+
+({List<EduDrawerSubjectGroup> active, List<EduDrawerArchivedSubject> archived}) _buildEduBookshelfSections({
   required EduBookshelfState bookshelf,
   required StudyLedger ledger,
   required List<EduBoardSnapshot> archivedBoards,
   required DateTime now,
 }) {
+  final archivedNormNames = <String>{
+    for (final book in bookshelf.archivedBooks) ...[
+      book.normalizedName,
+      if (book.ledgerSubject != null) normalizeEduSubjectName(book.effectiveLedgerSubject),
+    ],
+  };
+  final archivedBoardIds = <String>{
+    for (final book in bookshelf.archivedBooks) ...book.boardIds,
+  };
+
   final bucketsByNormName = <String, _EduSubjectBucket>{};
   final bucketsByBookId = <String, _EduSubjectBucket>{};
   final boardIdToBookId = <String, String>{};
   final ordered = <_EduSubjectBucket>[];
 
-  _EduSubjectBucket ensureBucket({required String id, required String name, int? daysUntilExam}) {
+  _EduSubjectBucket ensureBucket({
+    required String id,
+    required String name,
+    int? daysUntilExam,
+    bool canRename = false,
+  }) {
     final norm = normalizeEduSubjectName(name);
     final existing = bucketsByNormName[norm];
     if (existing != null) {
       existing.daysUntilExam ??= daysUntilExam;
+      existing.canRename = existing.canRename || canRename;
       return existing;
     }
-    final bucket = _EduSubjectBucket(id: id, name: name, daysUntilExam: daysUntilExam);
+    final bucket = _EduSubjectBucket(
+      id: id,
+      name: name,
+      daysUntilExam: daysUntilExam,
+      canRename: canRename,
+    );
     bucketsByNormName[norm] = bucket;
     ordered.add(bucket);
     return bucket;
@@ -1399,8 +1438,15 @@ List<EduDrawerSubjectGroup> _buildEduSubjectGroups({
       id: book.id,
       name: book.name,
       daysUntilExam: book.daysUntilExam(now),
+      canRename: true,
     );
     bucketsByBookId[book.id] = bucket;
+    if (book.ledgerSubject != null) {
+      final ledgerNorm = normalizeEduSubjectName(book.effectiveLedgerSubject);
+      if (ledgerNorm.isNotEmpty) {
+        bucketsByNormName.putIfAbsent(ledgerNorm, () => bucket);
+      }
+    }
     for (final material in book.materials) {
       bucket.materials.add(
         EduDrawerMaterialItem(
@@ -1417,12 +1463,25 @@ List<EduDrawerSubjectGroup> _buildEduSubjectGroups({
     }
   }
 
+  // Archived bookshelf subjects MUST NOT be resurrected into the active list
+  // by historical StudyLedger entries carrying the same subject name.
   for (final subject in ledger.subjects) {
+    final norm = normalizeEduSubjectName(subject.name);
+    if (norm.isEmpty || archivedNormNames.contains(norm)) continue;
     final bucket = ensureBucket(id: 'ledger-${subject.name}', name: subject.name);
     bucket.ledgerItems.addAll(subject.items);
   }
 
   for (final snap in archivedBoards) {
+    if (archivedBoardIds.contains(snap.shelfKey)) continue;
+    final linkedBookId = boardIdToBookId[snap.shelfKey];
+    final rawSubject = snap.subject?.trim();
+    final hasExplicitSubject = rawSubject != null && rawSubject.isNotEmpty;
+    final effectiveSubject = hasExplicitSubject ? rawSubject : '白板笔记';
+    final effectiveNorm = normalizeEduSubjectName(effectiveSubject);
+    if (linkedBookId == null && archivedNormNames.contains(effectiveNorm)) {
+      continue;
+    }
     final boardItem = EduDrawerBoardItem(
       id: snap.id,
       sessionId: snap.sessionId,
@@ -1436,25 +1495,21 @@ List<EduDrawerSubjectGroup> _buildEduSubjectGroups({
       updatedAtLabel: formatEduRecordTimeLabel(snap.updatedAtDateTime, now),
     );
     _EduSubjectBucket? target;
-    final linkedBookId = boardIdToBookId[snap.shelfKey];
     if (linkedBookId != null) {
       target = bucketsByBookId[linkedBookId];
     }
-    if (target == null) {
-      final rawSubject = snap.subject?.trim();
-      if (rawSubject != null && rawSubject.isNotEmpty) {
-        final norm = normalizeEduSubjectName(rawSubject);
-        target = bucketsByNormName[norm] ?? ensureBucket(id: 'board-subj-$norm', name: rawSubject);
-      } else {
-        target = ensureBucket(id: 'board-subj-unfiled', name: '白板笔记');
-      }
-    }
+    target ??=
+        bucketsByNormName[effectiveNorm] ??
+        ensureBucket(
+          id: hasExplicitSubject ? 'board-subj-$effectiveNorm' : 'board-subj-unfiled',
+          name: effectiveSubject,
+        );
     if (target.seenBoardIds.add(snap.shelfKey)) {
       target.boards.add(boardItem);
     }
   }
 
-  return [
+  final active = [
     for (final b in ordered)
       EduDrawerSubjectGroup(
         id: b.id,
@@ -1464,8 +1519,21 @@ List<EduDrawerSubjectGroup> _buildEduSubjectGroups({
         materials: List.unmodifiable(b.materials),
         boards: List.unmodifiable(b.boards),
         ledgerItems: List.unmodifiable(b.ledgerItems),
+        canRename: b.canRename,
       ),
   ];
+
+  final archived = [
+    for (final book in bookshelf.archivedBooks)
+      EduDrawerArchivedSubject(
+        id: book.id,
+        name: book.name,
+        materialCount: book.totalMaterials,
+        boardCount: book.boardIds.length,
+      ),
+  ];
+
+  return (active: active, archived: archived);
 }
 
 /// Shared DSH-EDU 「我的书桌 · 科目书架」 drawer/sidebar host connecting
@@ -1493,28 +1561,10 @@ class EduBookshelfDrawerHost extends ConsumerStatefulWidget {
 
 class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost> {
   EduDrawerTab? _selectedTab;
+  bool _batchImporting = false;
 
-  Future<EduIntakePreview> _analyzeIntakePreview(String name, Uint8List? bytes, String? text) async {
-    final isImage = bytes != null && bytes.isNotEmpty && inlineImageType(bytes) != null;
-    if (isImage && (text == null || text.trim().isEmpty)) {
-      return EduIntakePreview(
-        pageCount: 1,
-        questionCount: 1,
-        firstQuestionStem: '已载入题目图片「$name」，进入后自动识题并遮挡参考答案。',
-      );
-    }
-    final analyzed = EduMaterialIntakePipeline.analyze(
-      fileName: name,
-      bytes: bytes,
-      rawText: text,
-    );
-    return EduIntakePreview(
-      pageCount: analyzed.pageCount > 0 ? analyzed.pageCount : 1,
-      questionCount: analyzed.questionCount,
-      firstQuestionStem: analyzed.firstQuestionStem,
-      warning: analyzed.warning,
-    );
-  }
+  Future<EduIntakePreview> _analyzeIntakePreview(String name, Uint8List? bytes, String? text) async =>
+      previewEduIntakeMaterial(name, bytes, text);
 
   Future<void> _importMaterial() => _openMaterialIntake(intent: EduIntakeIntent.importMaterial);
 
@@ -1537,15 +1587,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     if (!mounted || !current()) return;
     final bookshelfState = ref.read(eduBookshelfProvider);
     final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
-    final subjects = <String>[];
-    final seen = <String>{};
-    for (final book in bookshelfState.activeBooks) {
-      if (seen.add(book.normalizedName)) subjects.add(book.name);
-    }
-    for (final s in ledger.subjects) {
-      final norm = normalizeEduSubjectName(s.name);
-      if (norm.isNotEmpty && seen.add(norm)) subjects.add(s.name);
-    }
+    final subjects = bookshelfState.selectableSubjectNames(ledger.subjects.map((s) => s.name));
 
     final result = await showEduMaterialIntakeSheet(
       context,
@@ -1579,7 +1621,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         analyzed: analyzed,
       );
       if (!current()) return;
-      final book = ref.read(eduBookshelfProvider).bookByName(result.subject);
+      final book = ref.read(eduBookshelfProvider).bookByNameOrLedgerSubject(result.subject);
       if (book != null) {
         await ref.read(eduBookshelfProvider.notifier).setActiveSubject(book.id);
       }
@@ -1593,7 +1635,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       result,
       analyzed,
       origin: target,
-      subject: ref.read(eduBookshelfProvider).bookByName(result.subject)?.name ?? result.subject,
+      subject: ref.read(eduBookshelfProvider).ledgerSubjectForName(result.subject),
       savedMaterial: savedMaterial,
     );
     if (request == null) return;
@@ -1724,9 +1766,9 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     );
 
     final container = ProviderScope.containerOf(context, listen: false);
-    final subjectName = owningBook.name.trim();
+    final ledgerSubject = owningBook.effectiveLedgerSubject.trim();
     final sourceTag = record.scopedKeys && parsedQuestions.isEmpty ? '·${record.paperTag}' : '';
-    final ledgerKey = '${subjectName.isEmpty ? '未分科' : subjectName}/${record.fileName}$sourceTag';
+    final ledgerKey = '${ledgerSubject.isEmpty ? '未分科' : ledgerSubject}/${record.fileName}$sourceTag';
     final fileName = record.fileName;
 
     final materialId = record.id;
@@ -1750,7 +1792,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         recordView: (question) async {
           // A raw key with no reliable mapping can expose the whole paper.
           final viewed = question == null ? parsedQuestions : [question];
-          final keys = viewed.map((q) => eduLedgerKeyForQuestion(subject: subjectName, question: q));
+          final keys = viewed.map((q) => eduLedgerKeyForQuestion(subject: ledgerSubject, question: q));
           final result = await container.read(studyLedgerWriterProvider).recordView(
             key: keys.firstOrNull ?? ledgerKey,
             relatedKeys: keys.skip(1),
@@ -1775,6 +1817,289 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       },
     );
   }
+
+  Future<bool> _renameSubject(EduDrawerSubjectGroup subject) async {
+    final bookshelfState = ref.read(eduBookshelfProvider);
+    final book = bookshelfState.bookById(subject.id);
+    if (book == null || !mounted) return false;
+    final colliding = {
+      for (final other in bookshelfState.books)
+        if (other.id != book.id) other.normalizedName,
+    };
+    final nextName = await showRenameEduSubjectDialog(
+      context,
+      currentName: book.name,
+      collidingNormalizedNames: colliding,
+    );
+    if (nextName == null || nextName == book.name || !mounted) return false;
+
+    final scaffold = Scaffold.maybeOf(context);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    try {
+      final renamed = await ref.read(eduBookshelfProvider.notifier).renameSubject(book.id, nextName);
+      if (renamed && scaffold?.mounted == true && messenger != null && messenger.mounted) {
+        messenger
+          ..clearSnackBars()
+          ..removeCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            key: const ValueKey('edu-subject-rename-success'),
+            content: Text('已将科目重命名为「$nextName」'),
+          ),
+        );
+      }
+      return renamed;
+    } on Object catch (error) {
+      if (scaffold?.mounted == true && messenger != null && messenger.mounted) {
+        messenger
+          ..clearSnackBars()
+          ..removeCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            key: const ValueKey('edu-subject-rename-error'),
+            content: Text(
+              error is EduBookshelfReadException ? '重命名失败：书架暂时无法读取，请稍后重试' : '重命名失败：未能保存到本地书架',
+            ),
+          ),
+        );
+      }
+      return false;
+    }
+  }
+
+  Future<bool> _archiveSubject(EduDrawerSubjectGroup subject) async {
+    final scaffold = Scaffold.maybeOf(context);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final notifier = ref.read(eduBookshelfProvider.notifier);
+    final existingBook = ref.read(eduBookshelfProvider).bookById(subject.id);
+    try {
+      final archived = existingBook != null
+          ? await notifier.archiveSubject(existingBook.id, true)
+          : await notifier.archiveSubjectByName(subject.name, true);
+      if (archived) {
+        Feel.tick();
+        if (scaffold?.mounted == true && messenger != null && messenger.mounted) {
+          messenger
+            ..clearSnackBars()
+            ..removeCurrentSnackBar();
+          messenger.showSnackBar(
+            SnackBar(
+              key: const ValueKey('edu-subject-archive-success'),
+              content: Text('已归档「${subject.name}」，可在底部「已归档科目」恢复'),
+            ),
+          );
+        }
+      }
+      return archived;
+    } on Object catch (error) {
+      if (scaffold?.mounted == true && messenger != null && messenger.mounted) {
+        messenger
+          ..clearSnackBars()
+          ..removeCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            key: const ValueKey('edu-subject-archive-error'),
+            content: Text(
+              error is EduBookshelfReadException ? '归档失败：书架暂时无法读取，请稍后重试' : '归档失败：未能保存到本地书架',
+            ),
+          ),
+        );
+      }
+      return false;
+    }
+  }
+
+  Future<bool> _unarchiveSubject(EduDrawerArchivedSubject subject) async {
+    final scaffold = Scaffold.maybeOf(context);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    try {
+      final restored = await ref.read(eduBookshelfProvider.notifier).archiveSubject(subject.id, false);
+      if (restored) {
+        Feel.tick();
+        if (scaffold?.mounted == true && messenger != null && messenger.mounted) {
+          messenger
+            ..clearSnackBars()
+            ..removeCurrentSnackBar();
+          messenger.showSnackBar(
+            SnackBar(
+              key: const ValueKey('edu-subject-unarchive-success'),
+              content: Text('已恢复「${subject.name}」到书架'),
+            ),
+          );
+        }
+      }
+      return restored;
+    } on Object catch (error) {
+      if (scaffold?.mounted == true && messenger != null && messenger.mounted) {
+        messenger
+          ..clearSnackBars()
+          ..removeCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            key: const ValueKey('edu-subject-unarchive-error'),
+            content: Text(
+              error is EduBookshelfReadException ? '取消归档失败：书架暂时无法读取，请稍后重试' : '取消归档失败：未能保存到本地书架',
+            ),
+          ),
+        );
+      }
+      return false;
+    }
+  }
+
+  Future<void> _batchImportFromTopBar() async {
+    if (_batchImporting) return;
+    try {
+      await ref.read(eduBookshelfProvider.notifier).ready;
+    } on EduBookshelfReadException {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(
+            key: ValueKey('edu-batch-import-error'),
+            content: Text('书架暂时无法读取，请稍后重试'),
+          ),
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
+    final bookshelfState = ref.read(eduBookshelfProvider);
+    final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
+    final activeSubjects = bookshelfState.selectableSubjectNames(ledger.subjects.map((s) => s.name));
+    final activeBook = bookshelfState.activeSubject;
+    final initial = (activeBook != null && !activeBook.archived) ? activeBook.name : activeSubjects.firstOrNull;
+    final chosen = await showBatchImportSubjectPickerDialog(
+      context,
+      activeSubjects: activeSubjects,
+      initialSubject: initial,
+    );
+    if (chosen == null || !mounted) return;
+    await _batchImportToSubjectName(chosen);
+  }
+
+  Future<void> _batchImportToSubjectName(String subjectName) async {
+    if (_batchImporting) return;
+    _batchImporting = true;
+    final scaffold = Scaffold.maybeOf(context);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final notifier = ref.read(eduBookshelfProvider.notifier);
+    final runner = ref.read(eduBatchImportRunnerProvider);
+    try {
+      await notifier.ready;
+      if (!mounted) return;
+      final report = await runner(
+        (sources) => EduBookshelfBatchImporter.importSources(
+          bookshelf: notifier,
+          subjectName: subjectName,
+          sources: sources,
+        ),
+      );
+      if (report == null) return;
+
+      var activeSubjectWriteFailed = false;
+      if (report.hasSuccess && mounted) {
+        final book = ref.read(eduBookshelfProvider).bookByNameOrLedgerSubject(report.subjectName);
+        if (book != null) {
+          if (book.archived) {
+            try {
+              await notifier.archiveSubject(book.id, false);
+            } on Object {
+              // Non-fatal if unarchive write fails after import.
+            }
+          }
+          try {
+            await notifier.setActiveSubject(book.id);
+          } on Object {
+            // Non-fatal: imported materials are already persisted on disk.
+            activeSubjectWriteFailed = true;
+          }
+        }
+        if (mounted) setState(() => _selectedTab = EduDrawerTab.bookshelf);
+      }
+
+      if (scaffold?.mounted == true && messenger != null && messenger.mounted) {
+        messenger
+          ..clearSnackBars()
+          ..removeCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            key: const ValueKey('edu-batch-import-summary'),
+            content: Text(
+              activeSubjectWriteFailed
+                  ? '${report.formatSummary()}（当前科目切换未保存）'
+                  : report.formatSummary(),
+            ),
+            duration: const Duration(seconds: 5),
+            persist: false,
+            action: report.failed.length > 1
+                ? SnackBarAction(
+                    label: '详情',
+                    onPressed: () {
+                      if (mounted) unawaited(_showBatchImportReportDialog(report));
+                    },
+                  )
+                : null,
+          ),
+        );
+      }
+    } on EduBookshelfReadException {
+      if (scaffold?.mounted == true && messenger != null && messenger.mounted) {
+        messenger
+          ..clearSnackBars()
+          ..removeCurrentSnackBar();
+        messenger.showSnackBar(
+          const SnackBar(
+            key: ValueKey('edu-batch-import-error'),
+            content: Text('书架暂时无法读取，请稍后重试'),
+          ),
+        );
+      }
+    } on Object {
+      if (scaffold?.mounted == true && messenger != null && messenger.mounted) {
+        messenger
+          ..clearSnackBars()
+          ..removeCurrentSnackBar();
+        messenger.showSnackBar(
+          const SnackBar(
+            key: ValueKey('edu-batch-import-error'),
+            content: Text('批量导入失败：无法读取所选文件'),
+          ),
+        );
+      }
+    } finally {
+      _batchImporting = false;
+    }
+  }
+
+  Future<void> _showBatchImportReportDialog(EduBatchImportReport report) => showAppDialog<void>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      key: const ValueKey('edu-batch-import-report-dialog'),
+      title: Text('批量导入结果 · ${report.subjectName}'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (report.succeeded.isNotEmpty) ...[
+              Text('已导入 ${report.succeeded.length} 份：', style: Theme.of(dialog).textTheme.labelMedium),
+              const SizedBox(height: 4),
+              for (final item in report.succeeded) Text('· ${item.fileName}'),
+            ],
+            if (report.failed.isNotEmpty) ...[
+              if (report.succeeded.isNotEmpty) const SizedBox(height: 10),
+              Text('失败 ${report.failed.length} 份：', style: Theme.of(dialog).textTheme.labelMedium),
+              const SizedBox(height: 4),
+              for (final item in report.failed) Text('· ${item.fileName}：${item.reason}'),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('知道了')),
+      ],
+    ),
+  );
 
   Future<bool> _deleteMaterial(String subjectId, EduDrawerMaterialItem item) => deleteEduMaterialsWithUndo(
     context,
@@ -1818,16 +2143,21 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     final scope = ref.watch(drawerScopeProvider);
     final hasExistingChats = scope != null && scope.sessions.isNotEmpty;
 
-    final subjects = _buildEduSubjectGroups(
+    final sections = _buildEduBookshelfSections(
       bookshelf: bookshelf,
       ledger: ledger,
       archivedBoards: archivedBoards,
       now: effectiveNow,
     );
+    final subjects = sections.active;
+    final archivedSubjects = sections.archived;
 
-    final effectiveTab =
-        _selectedTab ?? (subjects.isEmpty && hasExistingChats ? EduDrawerTab.chats : EduDrawerTab.bookshelf);
+    final effectiveTab = _selectedTab ??
+        (subjects.isEmpty && archivedSubjects.isEmpty && hasExistingChats
+            ? EduDrawerTab.chats
+            : EduDrawerTab.bookshelf);
     final initialExpanded = <String>{
+      if (bookshelf.activeSubjectId != null) bookshelf.activeSubjectId!,
       if (subjects.isNotEmpty) subjects.first.id,
       for (final s in subjects)
         if (s.ledgerItems.isNotEmpty) s.id,
@@ -1867,6 +2197,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
 
     return EduBookshelfDrawerBody(
       subjects: subjects,
+      archivedSubjects: archivedSubjects,
       selectedTab: effectiveTab,
       showStudioHeader: widget.showStudioHeader,
       onGoDesk: widget.onGoDesk,
@@ -1880,7 +2211,12 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       initialExpandedSubjectIds: initialExpanded,
       chatsFallback: chatsFallback,
       onImportMaterial: () => unawaited(_importMaterial()),
+      onBatchImport: () => unawaited(_batchImportFromTopBar()),
       onAddSubject: () => unawaited(_addSubject()),
+      onRenameSubject: _renameSubject,
+      onArchiveSubject: _archiveSubject,
+      onUnarchiveSubject: _unarchiveSubject,
+      onBatchImportToSubject: (s) => _batchImportToSubjectName(s.name),
       onTrySampleBoard: () => _openBoardDoc(eduSampleBoard()),
       onOpenMaterial: (m) => unawaited(_openMaterial(m)),
       onDeleteMaterial: _deleteMaterial,

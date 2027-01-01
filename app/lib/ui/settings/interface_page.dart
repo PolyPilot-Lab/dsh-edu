@@ -9,6 +9,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../board/edu_board_player.dart' show EduLectureAdvanceMode;
 import '../../board/edu_board_store.dart' show EduBoardWritePace;
 import '../../desktop/platform.dart';
 import '../../feel/feel.dart';
@@ -65,6 +66,7 @@ class InterfacePage extends ConsumerWidget {
     final edu = ref.watch(eduEditionProvider);
     final boardAutoExpand = edu && ref.watch(eduBoardExpandPolicyProvider.select((s) => s.autoExpands));
     final boardWritePace = edu ? ref.watch(eduBoardWritePaceProvider) : EduBoardWritePace.normal;
+    final boardAdvanceMode = edu ? ref.watch(eduBoardAdvanceModeProvider) : EduLectureAdvanceMode.continuous;
     final desktop = isDesktop;
     final sounds = os != 'ohos';
     return AppPage.list(
@@ -143,6 +145,14 @@ class InterfacePage extends ConsumerWidget {
                 segments: [for (final p in EduBoardWritePace.values) PillSegment(p, p.label)],
                 selected: boardWritePace,
                 onChanged: (pace) => ref.read(eduBoardWritePaceProvider.notifier).select(pace),
+              ),
+              SettingsSegmentTile<EduLectureAdvanceMode>(
+                key: const ValueKey('edu-board-advance-mode-segment'),
+                title: '讲解推进节奏',
+                subtitle: boardAdvanceMode.description,
+                segments: [for (final m in EduLectureAdvanceMode.values) PillSegment(m, m.label)],
+                selected: boardAdvanceMode,
+                onChanged: (mode) => ref.read(eduBoardAdvanceModeProvider.notifier).select(mode),
               ),
             ],
           ),
