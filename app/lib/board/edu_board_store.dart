@@ -5,6 +5,62 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// Handwriting stroke reveal speed preset for DSH-EDU infinite whiteboard steps.
+///
+/// The fastest preset ([upstream]) disables artificial stroke throttling so each
+/// step reveals immediately at the upstream LLM's output speed.
+enum EduBoardWritePace {
+  /// Calm, deliberate chalk/pen writing (~5 chars/s).
+  slow(label: '偏慢', charsPerSecond: 5, minMs: 1800, maxMs: 8000),
+
+  /// Default balanced pace (~8 chars/s — calmer and easier to follow line-by-line).
+  normal(label: '适中', charsPerSecond: 8, minMs: 1200, maxMs: 5200),
+
+  /// Brisk review pace (~14 chars/s).
+  fast(label: '较快', charsPerSecond: 14, minMs: 700, maxMs: 2600),
+
+  /// Fastest mode: follows upstream LLM generation speed without artificial delay.
+  upstream(label: '最快', charsPerSecond: 0, minMs: 0, maxMs: 0);
+
+  const EduBoardWritePace({
+    required this.label,
+    required this.charsPerSecond,
+    required this.minMs,
+    required this.maxMs,
+  });
+
+  final String label;
+  final int charsPerSecond;
+  final int minMs;
+  final int maxMs;
+
+  /// Whether stroke output runs directly at the upstream LLM's output speed.
+  bool get isUpstreamSpeed => this == EduBoardWritePace.upstream;
+
+  /// Human-readable description for Settings, always noting that the fastest
+  /// setting matches the upstream LLM's output speed.
+  String get description => switch (this) {
+    EduBoardWritePace.slow => '从容逐笔板书（约 5 字/秒），适合边听边记；最快档为上游大模型速度',
+    EduBoardWritePace.normal => '自然手写节奏（约 8 字/秒，默认偏慢更跟眼）；最快档为上游大模型速度',
+    EduBoardWritePace.fast => '较快板书节奏（约 14 字/秒）；最快档为上游大模型速度',
+    EduBoardWritePace.upstream => '最快速度即为上游大模型输出速度，收到内容即刻落板，不额外限速',
+  };
+
+  /// Computes the step writing duration in milliseconds for [charCount].
+  int durationMsForChars(int charCount) {
+    if (isUpstreamSpeed || charsPerSecond <= 0) return 0;
+    final safeChars = charCount < 0 ? 0 : charCount;
+    return (safeChars * 1000 / charsPerSecond).round().clamp(minMs, maxMs);
+  }
+
+  static EduBoardWritePace parse(String? raw) => switch (raw) {
+    'slow' => EduBoardWritePace.slow,
+    'fast' => EduBoardWritePace.fast,
+    'upstream' => EduBoardWritePace.upstream,
+    _ => EduBoardWritePace.normal,
+  };
+}
+
 abstract final class EduBoardStore {
   // Legacy preferences have no ownership metadata. Never import them into a
   // named conversation, even when the model chose the same board ID.
@@ -18,8 +74,25 @@ abstract final class EduBoardStore {
   }
 
   static const _surfaceKey = 'edu_board.surface.v1';
+  static const _writePaceKey = 'edu_board.write_pace.v1';
   static const _expandPolicyKey = 'edu_board.expand_policy.v1';
   static const _expandStreakKey = 'edu_board.expand_streak.v1';
+
+  static Future<String?> loadWritePace() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getString(_writePaceKey);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> saveWritePace(String paceName) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_writePaceKey, paceName);
+    } catch (_) {}
+  }
 
   static Future<String?> loadExpandPolicy() async {
     try {

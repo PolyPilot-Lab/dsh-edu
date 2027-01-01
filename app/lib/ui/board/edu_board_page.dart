@@ -983,8 +983,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _writingNotifier.finishNow();
   }
 
-  /// Scales progressive writing duration proportionally to the step's visible text length.
-  int _writingDurationMsFor(EduBoardStep step) => EduBoardWritingNotifier.durationMsForStep(step);
+  EduBoardWritePace _currentWritePace() => ref.read(eduBoardWritePaceProvider);
+
+  /// Scales progressive writing duration proportionally to the step's visible text length
+  /// using the active [EduBoardWritePace] preference.
+  int _writingDurationMsFor(EduBoardStep step) =>
+      EduBoardWritingNotifier.durationMsForStep(step, pace: _currentWritePace());
 
   /// Starts the finite content-proportional progressive writing animation for [step].
   void _startWritingForStep(EduBoardStep step, {int? durationMs}) {
@@ -992,6 +996,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       step,
       vsync: this,
       durationMs: durationMs,
+      pace: _currentWritePace(),
       reducedMotion: AppMotion.reduced(context),
     );
   }
@@ -1771,7 +1776,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
     _stopPlayer();
     _playerEpochMs = clock.now().millisecondsSinceEpoch;
-    final player = EduBoardPlayer(doc: _doc)..start(fromIndex: startIdx, nowMs: 0);
+    final player = EduBoardPlayer(doc: _doc, pace: _currentWritePace())..start(fromIndex: startIdx, nowMs: 0);
     _player = player;
     _writingNotifier.holdForVoice(step.id);
     _clearActiveCues(immediate: true);

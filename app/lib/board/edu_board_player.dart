@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import '../speech/edge_tts.dart' show EdgeWordBoundary;
 import 'edu_board_cue.dart';
 import 'edu_board_model.dart';
+import 'edu_board_store.dart' show EduBoardWritePace;
 import 'edu_board_timeref.dart';
 
 /// Lifecycle phase of [EduBoardPlayer].
@@ -277,6 +278,7 @@ final class EduBoardPlayer {
     int charsPerSecond = 14,
     int minWriteMs = 700,
     int maxWriteMs = 2600,
+    this.pace,
   }) : gateMs = math.max(0, gateMs),
        gapMs = math.max(0, gapMs),
        breathMs = math.max(0, breathMs),
@@ -291,6 +293,10 @@ final class EduBoardPlayer {
   final int charsPerSecond;
   final int minWriteMs;
   final int maxWriteMs;
+
+  /// Optional user-selected handwriting pace preset. When set, overrides the
+  /// legacy [charsPerSecond]/[minWriteMs]/[maxWriteMs] defaults.
+  final EduBoardWritePace? pace;
 
   EduPlayerPhase _phase = EduPlayerPhase.idle;
   int _currentIndex = -1;
@@ -349,8 +355,8 @@ final class EduBoardPlayer {
 
   bool get isDisposed => _disposed;
 
-  /// Computes handwriting reveal duration from written board content at
-  /// [charsPerSecond], clamped to `[minWriteMs, maxWriteMs]`.
+  /// Computes handwriting reveal duration from written board content using
+  /// [pace] when configured, else [charsPerSecond] clamped to `[minWriteMs, maxWriteMs]`.
   int computeWriteDurationMs(EduBoardStep step) {
     final visible = <String>[
       if (step.title.trim().isNotEmpty) step.title.trim(),
@@ -359,6 +365,9 @@ final class EduBoardPlayer {
       if (step.why != null && step.why!.trim().isNotEmpty) step.why!.trim(),
     ].join();
     final content = visible.isNotEmpty ? visible : step.spokenText.trim();
+    if (pace case final p?) {
+      return p.durationMsForChars(content.runes.length);
+    }
     final rawMs = (content.runes.length * 1000 / charsPerSecond).round();
     return rawMs.clamp(minWriteMs, maxWriteMs);
   }

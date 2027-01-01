@@ -712,6 +712,37 @@ final eduBoardSplitOpenProvider = NotifierProvider<EduBoardSplitOpenController, 
   EduBoardSplitOpenController.new,
 );
 
+/// Persisted whiteboard handwriting stroke speed preference (default: [EduBoardWritePace.normal]).
+class EduBoardWritePaceController extends Notifier<EduBoardWritePace> {
+  bool _mutatedLocally = false;
+
+  @override
+  EduBoardWritePace build() {
+    _mutatedLocally = false;
+    var disposed = false;
+    ref.onDispose(() => disposed = true);
+    unawaited(_hydrate(() => !disposed));
+    return EduBoardWritePace.normal;
+  }
+
+  Future<void> _hydrate(bool Function() isAlive) async {
+    final saved = await EduBoardStore.loadWritePace();
+    if (!isAlive() || _mutatedLocally || saved == null || saved.isEmpty) return;
+    final parsed = EduBoardWritePace.parse(saved);
+    if (state != parsed) state = parsed;
+  }
+
+  void select(EduBoardWritePace pace) {
+    _mutatedLocally = true;
+    if (state != pace) state = pace;
+    unawaited(EduBoardStore.saveWritePace(pace.name));
+  }
+}
+
+final eduBoardWritePaceProvider = NotifierProvider<EduBoardWritePaceController, EduBoardWritePace>(
+  EduBoardWritePaceController.new,
+);
+
 /// Right-hand live chat & explanation rail width in split mode (~30% of width,
 /// clamped to 320..420dp so formulas, cards and composer breathe cleanly).
 double eduBoardChatRailWidth(double totalWidth) => (totalWidth * 0.30).clamp(320.0, 420.0);

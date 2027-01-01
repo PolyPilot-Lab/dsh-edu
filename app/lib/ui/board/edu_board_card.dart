@@ -281,11 +281,20 @@ class _EduBoardCardState extends State<EduBoardCard> {
     final whyUnderFormula = hasWhy && hasFormula;
     // Allocate contiguous timeline slices across present sections so exactly
     // one section holds the moving pen/chalk nib at every instant in (0, 1).
+    // Scale prose body/why weights with their text length so multi-line
+    // explanations get proportional time instead of rushing past in < 1s, while
+    // preserving the exact 0.18:0.34 title/formula ratio when body is absent.
     const titleWeight = 0.18;
     final formulaWeight = hasFormula ? 0.34 : 0.0;
-    final whyFormulaWeight = whyUnderFormula ? 0.12 : 0.0;
-    final bodyWeight = hasBody ? 0.36 : 0.0;
-    final whyWeight = hasWhy && !whyUnderFormula ? 0.14 : 0.0;
+    final whyFormulaWeight = whyUnderFormula
+        ? (step.why!.trim().runes.length / 36.0).clamp(0.12, 0.50)
+        : 0.0;
+    final bodyWeight = hasBody
+        ? (step.body.trim().runes.length / 24.0).clamp(0.36, 1.80)
+        : 0.0;
+    final whyWeight = hasWhy && !whyUnderFormula
+        ? (step.why!.trim().runes.length / 36.0).clamp(0.14, 0.72)
+        : 0.0;
     final interactiveWeight = step.lab != null ? 0.26 : (hasInteractive ? 0.16 : 0.0);
     final totalWeight = titleWeight + formulaWeight + whyFormulaWeight + bodyWeight + whyWeight + interactiveWeight;
 
