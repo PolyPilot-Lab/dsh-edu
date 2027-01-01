@@ -183,6 +183,14 @@ void main() {
       expect(queue.map((e) => e.id).toList(), ['dup-high', 'other-1']);
     });
 
+    test('keeps factorials and decimal points distinct while folding equivalent typography', () {
+      const prompts = ['求 5! 的值', '求 5 的值', '计算 1.2+3', '计算 12+3', '求５！的值。', '计算１．２＋３？'];
+      final queue = buildQueue([
+        for (final (i, prompt) in prompts.indexed) _makeItem(id: '$i', subject: '数学', prompt: prompt),
+      ], now: _fixedNow);
+      expect(queue.map((item) => item.prompt), prompts.take(4));
+    });
+
     test('caps queue strictly by timeBudget and maxItems while fitting smaller items', () {
       final pool = <EduMicroRetestItem>[
         _makeItem(
@@ -359,6 +367,27 @@ void main() {
       final firstTry = EduMicroRetestSession(queue: [_aliasOnly]).submitAnswer('6*7');
       expect(firstTry.independentPass, isTrue);
       expect(firstTry.verification.detail, isNot(contains('42')));
+    });
+
+    test('returning to a skipped card keeps the reveal but resets the draft and tag', () {
+      final other = _makeItem(id: 'other', subject: '数学', prompt: '计算 2+2', expectedAnswer: '4');
+      final session = EduMicroRetestSession(queue: [_aliasOnly, other, _aliasOnly.copyWith(pastAttempts: 1)]);
+      session.submitAnswer('41');
+      session.selectMistakeCategory(EduMistakeCategory.entryStuck);
+      session.skipCurrentItem();
+      expect(session.submitAnswer('4').independentPass, isTrue);
+      session.commitCurrentItem();
+
+      expect(session.currentAnswerRevealed, isTrue);
+      expect(session.currentSubmittedAnswer, isEmpty);
+      expect(session.selectedMistakeCategory, isNull);
+      expect(session.submitAnswer('42').blockedByReveal, isTrue);
+      expect(session.canCommitCurrent, isFalse);
+      session.selectMistakeCategory(EduMistakeCategory.signOrArithmetic);
+      final attempt = session.commitCurrentItem();
+      expect(attempt.outcome, EduRetestOutcome.revealedMiss);
+      expect(attempt.revealedAnswer, isTrue);
+      expect(session.buildSummary().independentPassCount, 1);
     });
 
     test('EduMicroRetestAttempt constructor and JSON parser enforce anti-self-deception invariant', () {
@@ -777,6 +806,69 @@ void main() {
       expect(tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.nextButtonKey)).onPressed, isNull);
       await show(auto: true, maxItems: 0);
       expect(find.text('今日暂无到期微复测题目'), findsOneWidget);
+    });
+
+    group('same-session reveal history', () {
+      final a = flowItems.first.copyWith(dueAt: _fixedNow);
+      final b = flowItems.last;
+      Future<void> showPool(
+        WidgetTester tester,
+        List<EduMicroRetestItem> pool, {
+        int maxItems = 1,
+        String owner = 'A',
+      }) {
+        return tester.pumpWidget(
+          _wrapStudio(
+            EduMicroRetestSheet(
+              sessionId: owner,
+              items: pool,
+              maxItems: maxItems,
+              enableCountdownTimer: false,
+              now: _fixedNow,
+            ),
+          ),
+        );
+      }
+
+      for (final (change, pool, limit) in [
+        ('increasing maxItems', [a, b], 2),
+        ('refreshing pastAttempts', [a.copyWith(pastAttempts: a.pastAttempts + 1), b], 1),
+      ]) {
+        testWidgets('$change keeps the revealed card in guided practice', (tester) async {
+          _setViewport(tester, const Size(768, 1024));
+          await showPool(tester, [a, b]);
+          await tester.tap(find.byKey(EduMicroRetestSheet.revealButtonKey));
+          await tester.pumpAndSettle();
+          await showPool(tester, pool, maxItems: limit);
+          expect(find.text('第 1 / $limit 题'), findsOneWidget);
+          expect(find.text(a.prompt), findsOneWidget);
+          await submit(tester, a.expectedAnswer!);
+          expect(find.text('已查看解析 · 本题不计入独立过关'), findsOneWidget);
+          expect(tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.nextButtonKey)).onPressed, isNull);
+        });
+      }
+
+      testWidgets('wrong-answer feedback follows the card when it leaves and rejoins the queue', (tester) async {
+        _setViewport(tester, const Size(768, 1024));
+        await showPool(tester, [b]);
+        await submit(tester, '9');
+        expect(find.text('参考答案：2'), findsOneWidget);
+
+        await showPool(tester, [a]);
+        await showPool(tester, [a, b], maxItems: 2);
+        await submit(tester, a.expectedAnswer!);
+        expect(find.text('独立过关 · 记忆已巩固'), findsOneWidget);
+        await tester.tap(find.byKey(EduMicroRetestSheet.nextButtonKey));
+        await tester.pumpAndSettle();
+        expect(find.text(b.prompt), findsOneWidget);
+        await submit(tester, '2');
+        expect(find.text('已查看解析 · 本题不计入独立过关'), findsOneWidget);
+
+        await showPool(tester, [b], owner: 'B');
+        expect(find.text('参考答案：2'), findsNothing);
+        await submit(tester, '2');
+        expect(find.text('独立过关 · 记忆已巩固'), findsOneWidget);
+      });
     });
 
     testWidgets('omitting the factorial cannot earn an independent pass', (tester) async {

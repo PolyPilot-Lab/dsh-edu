@@ -1256,12 +1256,18 @@ EduAnswerVerification verifyMicroRetestAnswer(
 /// 2. **Mandatory Root-Cause Tagging**: missed or revealed items require one of
 ///    the 5 [EduMistakeCategory] tags before [commitCurrentItem] can advance.
 final class EduMicroRetestSession {
+  /// Pass [previousRun] only when rebuilding the queue in the same conversation.
+  /// Only exposure follows a card across runs, never its answer, rating or score.
   EduMicroRetestSession({
     required List<EduMicroRetestItem> queue,
     this.timeBudget = eduDefaultMicroRetestBudget,
     DateTime? startedAt,
+    EduMicroRetestSession? previousRun,
   }) : queue = List<EduMicroRetestItem>.unmodifiable(queue),
-       startedAt = (startedAt ?? DateTime.now()).toUtc();
+       startedAt = (startedAt ?? DateTime.now()).toUtc(),
+       _revealedItemIds = {...?previousRun?._revealedItemIds} {
+    _resetCurrentCard();
+  }
 
   /// Convenience factory that builds the interleaved, time-boxed queue from
   /// [pool] and immediately starts a session.
@@ -1293,7 +1299,7 @@ final class EduMicroRetestSession {
   final List<EduMicroRetestAttempt> _attempts = <EduMicroRetestAttempt>[];
   int _currentIndex = 0;
 
-  bool _currentRevealed = false;
+  final Set<String> _revealedItemIds;
   String _currentSubmittedAnswer = '';
   EduAnswerVerification? _currentVerification;
   EduRetestOutcome? _currentPendingOutcome;
@@ -1315,7 +1321,7 @@ final class EduMicroRetestSession {
 
   EduMicroRetestItem? get currentItem => isCompleted ? null : queue[_currentIndex];
 
-  bool get currentAnswerRevealed => _currentRevealed;
+  bool get currentAnswerRevealed => _revealedItemIds.contains(currentItem?.id.trim());
 
   String get currentSubmittedAnswer => _currentSubmittedAnswer;
 
@@ -1329,7 +1335,8 @@ final class EduMicroRetestSession {
 
   bool get hasSubmittedOrRevealed => _currentPendingOutcome != null;
 
-  bool get isCurrentIndependentPass => _currentPendingOutcome == EduRetestOutcome.independentPass && !_currentRevealed;
+  bool get isCurrentIndependentPass =>
+      _currentPendingOutcome == EduRetestOutcome.independentPass && !currentAnswerRevealed;
 
   bool get requiresMistakeTag =>
       _currentPendingOutcome != null &&
@@ -1360,7 +1367,7 @@ final class EduMicroRetestSession {
     );
     _currentVerification = verification;
 
-    if (_currentRevealed) {
+    if (currentAnswerRevealed) {
       _currentPendingOutcome = EduRetestOutcome.revealedMiss;
       _selectedRecallRating ??= EduRecallRating.hard;
       return EduRetestCheckOutcome(
@@ -1387,7 +1394,9 @@ final class EduMicroRetestSession {
 
     // Feedback ends the independent attempt even when the only answer key
     // is a hidden alias. A correct retry is guided practice.
-    _currentRevealed = item.hasReference || item.acceptedAliases.any((alias) => alias.trim().isNotEmpty);
+    if (item.hasReference || item.acceptedAliases.any((alias) => alias.trim().isNotEmpty)) {
+      _revealedItemIds.add(item.id.trim());
+    }
     if (verification.isCorrect == false) {
       _currentPendingOutcome = EduRetestOutcome.incorrectAttempt;
       _selectedRecallRating ??= EduRecallRating.again;
@@ -1419,7 +1428,7 @@ final class EduMicroRetestSession {
     if (isCompleted) {
       throw StateError('No active micro-retest item to reveal.');
     }
-    _currentRevealed = true;
+    _revealedItemIds.add(currentItem!.id.trim());
     if (_currentPendingOutcome == null || _currentPendingOutcome == EduRetestOutcome.independentPass) {
       _currentPendingOutcome = EduRetestOutcome.revealedMiss;
     }
@@ -1456,7 +1465,7 @@ final class EduMicroRetestSession {
     if (outcome == null) {
       throw StateError('Cannot commit before submitting an answer or revealing the solution.');
     }
-    if (_currentRevealed && outcome == EduRetestOutcome.independentPass) {
+    if (currentAnswerRevealed && outcome == EduRetestOutcome.independentPass) {
       throw StateError('Anti-self-deception invariant: revealed items cannot commit independentPass.');
     }
     if (requiresMistakeTag && _selectedMistakeCategory == null) {
@@ -1480,7 +1489,7 @@ final class EduMicroRetestSession {
       studentAnswer: _currentSubmittedAnswer,
       expectedAnswer: item.expectedAnswer,
       outcome: outcome,
-      revealedAnswer: _currentRevealed,
+      revealedAnswer: currentAnswerRevealed,
       mistakeCategory: outcome == EduRetestOutcome.independentPass ? null : _selectedMistakeCategory,
       recallRating: rating,
       elapsedSeconds: math.max(0, elapsedSeconds),
@@ -1509,7 +1518,7 @@ final class EduMicroRetestSession {
       studentAnswer: _currentSubmittedAnswer,
       expectedAnswer: item.expectedAnswer,
       outcome: EduRetestOutcome.skipped,
-      revealedAnswer: _currentRevealed,
+      revealedAnswer: currentAnswerRevealed,
       mistakeCategory: _selectedMistakeCategory,
       recallRating: EduRecallRating.again,
       elapsedSeconds: math.max(0, elapsedSeconds),
@@ -1531,12 +1540,16 @@ final class EduMicroRetestSession {
 
   void _advanceToNext() {
     _currentIndex += 1;
-    _currentRevealed = false;
+    _resetCurrentCard();
+  }
+
+  void _resetCurrentCard() {
+    final revealed = currentAnswerRevealed;
     _currentSubmittedAnswer = '';
     _currentVerification = null;
-    _currentPendingOutcome = null;
+    _currentPendingOutcome = revealed ? EduRetestOutcome.revealedMiss : null;
     _selectedMistakeCategory = null;
-    _selectedRecallRating = null;
+    _selectedRecallRating = revealed ? EduRecallRating.again : null;
   }
 }
 
@@ -1670,7 +1683,8 @@ String _normalizeStemFingerprint(String input) {
       .replaceAll('–', '-')
       .replaceAll('—', '-')
       .replaceAll(RegExp(r'[\s\u3000]+'), '')
-      .replaceAll(RegExp(r'[。．\.，,；;：:！!？?、]+'), '');
+      // Keep factorials and decimal points, including leading decimals like .5.
+      .replaceAll(RegExp(r'[。，,；;：:？?、]+|\.(?!\d)'), '');
   return s;
 }
 

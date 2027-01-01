@@ -209,9 +209,8 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
         buildSettingsChanged ||
         !listEquals(widget.items, _sourceItems)) {
       final queue = _resolveQueue();
-      // Rebuilding the same cards must not undo a reveal in this conversation.
       if (ownerChanged || !listEquals(queue, _session.queue)) {
-        _initSession(queue);
+        _initSession(queue, previousRun: ownerChanged ? null : _session);
         return;
       }
     }
@@ -232,8 +231,13 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
     );
   }
 
-  void _initSession(List<EduMicroRetestItem> queue) {
-    _session = EduMicroRetestSession(queue: queue, timeBudget: widget.timeBudget, startedAt: widget.now);
+  void _initSession(List<EduMicroRetestItem> queue, {EduMicroRetestSession? previousRun}) {
+    _session = EduMicroRetestSession(
+      queue: queue,
+      timeBudget: widget.timeBudget,
+      startedAt: widget.now,
+      previousRun: previousRun,
+    );
     _totalElapsedSeconds = 0;
     _cardElapsedSeconds = 0;
     _summary = null;
