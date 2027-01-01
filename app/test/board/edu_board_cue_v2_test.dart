@@ -252,29 +252,34 @@ void main() {
       }
     });
 
-    test('computeEduCueArrowGeometry keeps formula arrows on upper-right shoulder clear of equation tags', () {
+    test('only a numbered formula moves the arrow above the tag', () {
       const cardRect = Rect.fromLTWH(0, 0, 320, 140);
-      const targetRect = Rect.fromLTWH(20, 48, 280, 44);
+      const targetRect = Rect.fromLTWH(20, 48, 238, 44);
+      const tag = Rect.fromLTWH(258, 62, 50, 16);
 
       final formula = computeEduCueArrowGeometry(
         cardRect: cardRect,
         targetRect: targetRect,
         target: EduCueTarget.formula,
+        formulaTag: tag,
       );
       final body = computeEduCueArrowGeometry(
         cardRect: cardRect,
         targetRect: targetRect,
         target: EduCueTarget.body,
+        formulaTag: tag,
+      );
+      final unnumbered = computeEduCueArrowGeometry(
+        cardRect: cardRect,
+        targetRect: targetRect,
+        target: EduCueTarget.formula,
       );
 
-      // Formula arrow lands above the vertical center and stays left of the right-aligned equation tag margin.
-      expect(formula.tip.dy, lessThan(targetRect.center.dy));
-      expect(formula.tip.dx, lessThanOrEqualTo(cardRect.right - 22));
+      expect(formula.tip.dy, lessThan(tag.top));
+      expect(formula.tip.dx, lessThan(tag.left));
       expect(formula.tail.dy, lessThan(targetRect.top));
-
-      // Non-formula arrows preserve the standard right-center callout geometry.
-      expect(body.tip.dy, targetRect.center.dy);
-      expect(body.tip.dx, greaterThan(formula.tip.dx));
+      expect(unnumbered, body);
+      expect(body, (tail: const Offset(334, 46), ctrl: const Offset(340, 60), tip: const Offset(262, 70)));
     });
   });
 }
