@@ -223,8 +223,10 @@ Future<bool> deleteEduMaterialsWithUndo(
     } else {
       removedBySubject = await bookshelf.removeMaterialsBySubject(normalized);
     }
-  } on Object {
-    const message = '删除失败：未能保存到本地书架，资料未移除';
+  } on Object catch (error) {
+    final message = error is EduBookshelfReadException
+        ? '删除失败：书架暂时无法读取，资料未移除，请稍后重试'
+        : '删除失败：未能保存到本地书架，资料未移除';
     if (onError != null) {
       onError(message);
     } else if (scaffold?.mounted == true && messenger != null && messenger.mounted) {
@@ -232,7 +234,7 @@ Future<bool> deleteEduMaterialsWithUndo(
         ..clearSnackBars()
         ..removeCurrentSnackBar()
         ..showSnackBar(
-          const SnackBar(key: ValueKey('edu-material-delete-error'), content: Text(message)),
+          SnackBar(key: const ValueKey('edu-material-delete-error'), content: Text(message)),
         );
     }
     return false;
@@ -328,15 +330,15 @@ Future<void> _undoRemovedMaterials(
         ),
       );
     }
-  } on Object {
+  } on Object catch (error) {
     if (scaffold.mounted && messenger.mounted) {
       messenger
         ..clearSnackBars()
         ..removeCurrentSnackBar();
       messenger.showSnackBar(
-        const SnackBar(
-          key: ValueKey('edu-material-undo-error'),
-          content: Text('撤销失败：未能保存到本地书架'),
+        SnackBar(
+          key: const ValueKey('edu-material-undo-error'),
+          content: Text(error is EduBookshelfReadException ? '撤销失败：书架暂时无法读取' : '撤销失败：未能保存到本地书架'),
         ),
       );
     }

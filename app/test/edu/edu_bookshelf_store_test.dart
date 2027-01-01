@@ -185,8 +185,8 @@ void main() {
       }
     });
 
-    ProviderContainer createContainer() {
-      final repo = EduBookshelfRepository(rootDir: () async => tempDir);
+    ProviderContainer createContainer({EduBookshelfRootDirProvider? rootDir}) {
+      final repo = EduBookshelfRepository(rootDir: rootDir ?? () async => tempDir);
       return ProviderContainer(
         overrides: [
           eduBookshelfRepoProvider.overrideWithValue(repo),
@@ -239,6 +239,113 @@ void main() {
       expect(reloaded.books.first.totalMaterials, 1);
       expect(reloaded.books.first.totalPages, 2);
       expect(reloaded.books.first.boardIds, ['board_calc_14']);
+    });
+
+    const oldMaterial = EduMaterialRecord(
+      id: 'old',
+      fileName: 'midterm.pdf',
+      format: 'pdf',
+      importedAt: '2026-05-10T12:00:00Z',
+      questionCount: 2,
+    );
+
+    Future<EduSubjectBook> seedShelf() async {
+      final container = createContainer();
+      addTearDown(container.dispose);
+      final shelf = container.read(eduBookshelfProvider.notifier);
+      final book = await shelf.ensureSubject('数学', examDateIso: '2027-02-01');
+      await shelf.addMaterial(book.id, oldMaterial);
+      return container.read(eduBookshelfProvider).bookById(book.id)!;
+    }
+
+    test('concurrent imports share recovery after a failed initial read and preserve existing data', () async {
+      final original = await seedShelf();
+      var reads = 0;
+      final container = createContainer(rootDir: () async {
+        // A missing support directory lookup is not proof the shelf file is absent.
+        if (++reads == 1) throw const PathNotFoundException('support', OSError('missing', 2));
+        return tempDir;
+      });
+      addTearDown(container.dispose);
+      final shelf = container.read(eduBookshelfProvider.notifier);
+      final results = await Future.wait([shelf.ensureSubject('物理'), shelf.ensureSubject('化学')]);
+      await shelf.addMaterial(results.first.id, oldMaterial.copyWith(id: 'new'));
+
+      final persisted = await EduBookshelfRepository(rootDir: () async => tempDir).load();
+      expect(persisted, container.read(eduBookshelfProvider));
+      expect(persisted.bookById(original.id), original);
+      expect(persisted.activeSubjectId, original.id);
+      expect(persisted.bookByName('物理')!.materials.single.id, 'new');
+      expect(persisted.bookByName('化学'), isNotNull);
+    });
+
+    test('persistent read failure blocks writes until recovery, including after reload', () async {
+      final original = await seedShelf();
+      final file = await EduBookshelfRepository(rootDir: () async => tempDir).storageFile();
+      final before = await file.readAsBytes();
+      var unavailable = true;
+      final container = createContainer(rootDir: () async {
+        if (unavailable) throw const FileSystemException('storage unavailable');
+        return tempDir;
+      });
+      addTearDown(container.dispose);
+      final shelf = container.read(eduBookshelfProvider.notifier);
+      await expectLater(shelf.ensureSubject('物理'), throwsA(isA<EduBookshelfReadException>()));
+      expect(container.read(eduBookshelfProvider).books, isEmpty);
+      unavailable = false;
+      await shelf.ready;
+      expect(container.read(eduBookshelfProvider).books, [original]);
+
+      unavailable = true;
+      await expectLater(shelf.reload(), throwsA(isA<EduBookshelfReadException>()));
+      await expectLater(shelf.removeMaterial(original.id, 'old'), throwsA(isA<EduBookshelfReadException>()));
+      expect(container.read(eduBookshelfProvider).books, [original]);
+      expect(await file.readAsBytes(), before);
+
+      unavailable = false;
+      await shelf.ensureSubject('物理');
+      final reopened = await EduBookshelfRepository(rootDir: () async => tempDir).load();
+      expect(reopened.books.first, original);
+      expect(reopened.books.last.name, '物理');
+    });
+
+    test('batch deletion and undo retry failed reads without overwriting unseen imports', () async {
+      final original = await seedShelf();
+      final repo = EduBookshelfRepository(rootDir: () async => tempDir);
+      var unavailable = true;
+      final container = createContainer(rootDir: () async {
+        if (unavailable) throw const FileSystemException('storage unavailable');
+        return tempDir;
+      });
+      addTearDown(container.dispose);
+      final shelf = container.read(eduBookshelfProvider.notifier);
+      final selection = {original.id: {'old'}};
+      await expectLater(shelf.removeMaterialsBySubject(selection), throwsA(isA<EduBookshelfReadException>()));
+      expect((await repo.load()).books, [original]);
+
+      unavailable = false;
+      final deleting = shelf.removeMaterialsBySubject(selection);
+      final reload = shelf.reload();
+      final removed = await deleting;
+      expect(removed[original.id], [oldMaterial]);
+      final deleted = await reload;
+      expect(deleted.bookById(original.id)!.materials, isEmpty);
+
+      unavailable = true;
+      await expectLater(shelf.reload(), throwsA(isA<EduBookshelfReadException>()));
+      final added = oldMaterial.copyWith(id: 'other');
+      final updated = deleted.copyWith(books: [original.copyWith(materials: [added])]);
+      await repo.save(updated);
+      await expectLater(shelf.restoreMaterialsBySubject(removed), throwsA(isA<EduBookshelfReadException>()));
+      expect(container.read(eduBookshelfProvider), deleted);
+      expect(await repo.load(), updated);
+
+      unavailable = false;
+      final restoring = shelf.restoreMaterialsBySubject(removed);
+      await shelf.ready;
+      expect(container.read(eduBookshelfProvider).bookById(original.id)!.materials, [oldMaterial, added]);
+      expect(await restoring, isTrue);
+      expect(await repo.load(), container.read(eduBookshelfProvider));
     });
 
     test('corrupt on-disk files recover cleanly to empty and allow fresh atomic saves', () async {

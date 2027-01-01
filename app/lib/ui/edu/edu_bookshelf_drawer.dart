@@ -25,12 +25,16 @@ enum EduDrawerTab { bookshelf, pending, chats }
 class EduDrawerMaterialItem {
   const EduDrawerMaterialItem({
     required this.id,
+    this.subjectId,
     required this.fileName,
     required this.pageCount,
     required this.questionCount,
   });
 
   final String id;
+
+  /// Persisted material IDs need only be unique within their subject.
+  final String? subjectId;
   final String fileName;
   final int pageCount;
   final int questionCount;
@@ -40,12 +44,13 @@ class EduDrawerMaterialItem {
       identical(this, other) ||
       other is EduDrawerMaterialItem &&
           other.id == id &&
+          other.subjectId == subjectId &&
           other.fileName == fileName &&
           other.pageCount == pageCount &&
           other.questionCount == questionCount;
 
   @override
-  int get hashCode => Object.hash(id, fileName, pageCount, questionCount);
+  int get hashCode => Object.hash(id, subjectId, fileName, pageCount, questionCount);
 
   @override
   String toString() =>

@@ -35,11 +35,15 @@ class _ControllableBookshelfRepo extends EduBookshelfRepository {
 
   EduBookshelfState _disk;
   Completer<void>? holdSave;
+  bool failLoad = false;
   bool failSave = false;
   int saveCalls = 0;
 
   @override
-  Future<EduBookshelfState> load() async => _disk;
+  Future<EduBookshelfState> load() async {
+    if (failLoad) throw const FileSystemException('simulated read failure');
+    return _disk;
+  }
 
   @override
   Future<void> save(EduBookshelfState state) async {
@@ -424,6 +428,55 @@ void main() {
     expect(repo.saveCalls - savesBeforeUndo, 1);
     expect(container.read(eduBookshelfProvider).bookById('subj-math')!.materials.map((m) => m.id), ['mat-1', 'mat-2']);
     expect((await repo.load()).bookById('subj-math')!.materials.map((m) => m.id), ['mat-1', 'mat-2']);
+  });
+
+  testWidgets('source viewer deletes and restores only the selected subject when material IDs repeat', (tester) async {
+    final seed = _seedState();
+    final math = seed.books.first;
+    final law = seed.books.last.copyWith(materials: [_mat3.copyWith(id: _mat1.id)]);
+    final (:container, :repo) = await _pumpHost(tester, initial: seed.copyWith(books: [math, law]));
+    final drawer = tester.widget<EduBookshelfDrawerBody>(find.byType(EduBookshelfDrawerBody));
+    drawer.onOpenMaterial!(drawer.subjects.singleWhere((subject) => subject.id == law.id).materials.single);
+    await tester.pumpAndSettle();
+    final viewer = tester.widget<EduSourceViewerSheet>(find.byType(EduSourceViewerSheet));
+    expect(viewer.snippet.fileName, _mat3.fileName);
+    expect(viewer.snippet.subject, law.name);
+
+    await tester.tap(find.byKey(const ValueKey('edu-source-viewer-delete')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('edu-material-delete-confirm')));
+    await tester.pumpAndSettle();
+    expect((await repo.load()).bookById(law.id)!.materials, isEmpty);
+    expect((await repo.load()).bookById(math.id), math);
+
+    await tester.tap(find.text('撤销'));
+    await tester.pumpAndSettle();
+    expect((await repo.load()).bookById(law.id)!.materials, law.materials);
+    expect(container.read(eduBookshelfProvider).bookById(math.id), math);
+  });
+
+  testWidgets('unreadable shelf blocks deletion and undo with a read-specific error', (tester) async {
+    final (:container, :repo) = await _pumpHost(tester);
+    final shelf = container.read(eduBookshelfProvider.notifier);
+    repo.failLoad = true;
+    await expectLater(shelf.reload(), throwsA(isA<EduBookshelfReadException>()));
+    await _confirmFirstRemoval(tester);
+    expect(find.textContaining('删除失败：书架暂时无法读取'), findsOneWidget);
+    expect(find.byKey(const ValueKey('edu-material-mat-1')), findsOneWidget);
+    expect(find.text('撤销'), findsNothing);
+    expect(repo.saveCalls, 0);
+
+    repo.failLoad = false;
+    await _confirmFirstRemoval(tester);
+    expect(find.byKey(const ValueKey('edu-material-mat-1')), findsNothing);
+    expect(repo.saveCalls, 1);
+    repo.failLoad = true;
+    await expectLater(shelf.reload(), throwsA(isA<EduBookshelfReadException>()));
+    await tester.tap(find.text('撤销'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('撤销失败：书架暂时无法读取'), findsOneWidget);
+    expect(find.byKey(const ValueKey('edu-material-mat-1')), findsNothing);
+    expect(repo.saveCalls, 1);
   });
 
   testWidgets('persistence failure keeps memory state intact and shows error instead of false success', (tester) async {
