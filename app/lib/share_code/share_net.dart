@@ -44,8 +44,8 @@ abstract class ShareNet {
   /// Uploads [content] as a secret Gist with one file; returns its id.
   Future<String> createGist({required String token, required String fileName, required String content});
 
-  /// The text of the Gist's `.dshgo` file.
-  Future<String> fetchGist(String id);
+  /// Read candidates lazily so a match stops any further raw downloads.
+  Stream<String> fetchGistFiles(String id);
 }
 
 class HttpShareNet implements ShareNet {
@@ -120,23 +120,34 @@ class HttpShareNet implements ShareNet {
   }
 
   @override
-  Future<String> fetchGist(String id) async {
+  Stream<String> fetchGistFiles(String id) async* {
     try {
       final text = await _getText(Uri.parse('https://api.github.com/gists/$id'), timeout: const Duration(seconds: 15));
       final json = await compute(jsonDecode, text);
       final files = json is Map ? json['files'] : null;
       if (files is! Map) throw GistException(appL10n.pluginsGistNotFound);
+      var found = false;
+      HttpException? rawError;
       for (final file in files.values) {
         if (file is! Map) continue;
         final name = file['filename'];
         if (name is! String || !name.endsWith('.dshgo')) continue;
-        if (file['truncated'] != true && file['content'] is String) return file['content'] as String;
-        final raw = file['raw_url'];
-        if (raw is String && raw.startsWith('https://gist.githubusercontent.com/')) {
-          return await _getText(Uri.parse(raw), timeout: const Duration(seconds: 20));
+        if (file['truncated'] != true && file['content'] is String) {
+          yield file['content'] as String;
+        } else {
+          final raw = file['raw_url'];
+          if (raw is! String || !raw.startsWith('https://gist.githubusercontent.com/')) continue;
+          try {
+            yield await _getText(Uri.parse(raw), timeout: const Duration(seconds: 20));
+          } on HttpException catch (error) {
+            // A missing raw file need not invalidate a later match.
+            rawError = error;
+            continue;
+          }
         }
+        found = true;
       }
-      throw GistException(appL10n.pluginsGistNoProfile);
+      if (!found) throw rawError ?? GistException(appL10n.pluginsGistNoProfile);
     } on GistException {
       rethrow;
     } on SocketException {

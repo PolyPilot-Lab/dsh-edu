@@ -34,10 +34,11 @@ Future<SharePayload> resolveShareLink(ShareLink link, ShareNet net) async =>
 /// carries.
 Future<String> fetchShareLinkText(ShareLink link, ShareNet net) async {
   if (!link.isGist) return link.code!;
-  final text = await net.fetchGist(link.gistId!);
-  final code = await compute(_codeOf, text);
-  if (code == null || !code.endsWith('.${link.gistSum}')) throw const ShareDecodeException('gist changed');
-  return text;
+  await for (final text in net.fetchGistFiles(link.gistId!)) {
+    final code = await compute(_codeOf, text);
+    if (code != null && code.endsWith('.${link.gistSum}')) return text;
+  }
+  throw const ShareDecodeException('gist changed');
 }
 
 String? _codeOf(String fileText) {

@@ -34,7 +34,7 @@ function build() {
 const { html, js } = build();
 
 // Run the shipped scripts in page order, with no network or browser dependencies.
-async function visit(hash, gistContent) {
+async function visit(hash, gistContent, precedingFiles = {}) {
   const created = [], requests = [];
   const main = {};
   const ids = {};
@@ -56,7 +56,7 @@ async function visit(hash, gistContent) {
     crypto: webcrypto, URLSearchParams, atob, btoa, DecompressionStream, Blob, TextDecoder,
     async fetch(url) {
       requests.push({ url, openHidden: ids.open.hidden });
-      return Response.json({ files: { file: { filename: 'sample.dshgo', content: gistContent } } });
+      return Response.json({ files: { ...precedingFiles, file: { filename: 'sample.dshgo', content: gistContent } } });
     },
   });
   return { ...ids, document, main, created, requests };
@@ -126,6 +126,18 @@ test('a Gist profile accepts a bare code or escaped JSON and forwards only the r
     assert.equal(page.open.hidden, false);
     assert.equal(page.open.href, 'dshgo://share/profile?' + gistParams);
   }
+});
+
+test('a Gist with several files opens only the profile matching the link checksum', async () => {
+  const preceding = {
+    other: { filename: 'other.dshgo', content: encode({ kind: 'profile', name: 'other' }) },
+    broken: { filename: 'broken.dshgo', content: '{"dshgo":1,"code":' },
+    note: { filename: 'note.txt', content: profile },
+  };
+  const page = await visit('#' + gistParams, profile, preceding);
+  assert.equal(page.title.textContent, '练习配置');
+  assert.equal(page.open.href, 'dshgo://share/profile?' + gistParams);
+  assert.equal((await visit('#' + gistParams, plugin, preceding)).open.hidden, true);
 });
 
 test('a Gist with the wrong checksum or kind never offers an app link', async () => {
