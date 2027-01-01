@@ -7,6 +7,7 @@ import 'package:dsh_app/companion/companion_voice.dart';
 import 'package:dsh_app/companion/companion_voice_source.dart';
 import 'package:dsh_app/speech/edge_tts.dart';
 import 'package:dsh_app/speech/read_aloud.dart';
+import 'package:dsh_app/speech/speech_out.dart' show chunkForSpeakerOut;
 import 'package:dsh_app/speech/speech_settings.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -733,12 +734,11 @@ void main() {
     test('P1-7: mid-utterance setPlaybackRate preserves in-flight utterance rate and boundary lookups', () async {
       final mp3 = [0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB];
       final playedNativeId = Completer<String>();
+      final secondNativeId = Completer<String>();
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
         if (call.method == 'play') {
-          final id = (call.arguments as Map)['id'] as String?;
-          if (id != null && !playedNativeId.isCompleted) {
-            playedNativeId.complete(id);
-          }
+          final id = (call.arguments as Map)['id'] as String;
+          (playedNativeId.isCompleted ? secondNativeId : playedNativeId).complete(id);
         }
         return switch (call.method) {
           'ready' || 'play' || 'speak' => true,
@@ -746,9 +746,10 @@ void main() {
         };
       });
 
-      const chunk1 = '第一句先看边界条件，';
+      const chunk1 = '第一句先完整检查已知边界条件、定义域与区间限制。';
       const chunk2 = '第二句把符号再核对一遍。';
       const fullText = '$chunk1$chunk2';
+      expect(chunkForSpeakerOut(fullText), [chunk1, chunk2]);
 
       // Pre-warm chunk 1 at +0%; keep chunk 2 in-flight at +0% so SpeakerOut joins it
       // without real network and completes AFTER mid-utterance setPlaybackRate(1.5).
@@ -791,22 +792,25 @@ void main() {
       expect(container.read(readAloudProvider).playbackRate, 1.5);
       expect(edgeTtsDefaultRate, '+0%');
 
-      // Complete chunk 2 at the utterance's captured rate (+0%) and verify ticker merges its boundaries.
+      // Completing the +0% synthesis does not start the second playback clock.
       chunk2Gate.complete(
         EdgeTtsSynthesisResult(
           audio: CompanionVoiceAudio(Uint8List.fromList(mp3), 'mp3'),
           boundaries: const [EdgeWordBoundary(offsetMs: 0, durationMs: 250, text: '第二句')],
         ),
       );
-      final waitClock = Stopwatch()..start();
-      while (container.read(readAloudProvider).activeBoundaries.length < 2 &&
-          waitClock.elapsed < const Duration(seconds: 3)) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
+      await emitNative('done', nativeId);
+      final nextId = await secondNativeId.future.timeout(const Duration(seconds: 5));
       expect(container.read(readAloudProvider).activeBoundaries, const [
         EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句'),
-        EdgeWordBoundary(offsetMs: 200, durationMs: 250, text: '第二句'),
       ]);
+      expect(container.read(readAloudProvider).boundariesComplete, isFalse);
+      await emitNative('start', nextId);
+      await Future<void>.delayed(Duration.zero);
+      final playing = container.read(readAloudProvider);
+      expect(playing.activeBoundaries.map((b) => b.text), ['第一句', '第二句']);
+      expect(playing.activeBoundaries.last.durationMs, 250);
+      expect(playing.boundariesComplete, isTrue);
 
       // Stopping the utterance applies the pending 1.5 (+50%) default rate for future utterances.
       ctrl.stop();
@@ -1341,7 +1345,7 @@ void main() {
 
       final ctrl = container.read(readAloudProvider.notifier);
       ctrl.setPlaybackRate(1.5);
-      await ctrl.toggle('step-1', '第一句先讲切线斜率的几何意义，第二句再看导数的定义与单调性判定。');
+      await ctrl.toggle('step-1', '第一句先完整讲解切线斜率的几何意义与割线极限过程。第二句再看导数的定义与单调性判定。');
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
       expect(speakCalls.length, greaterThanOrEqualTo(2));
@@ -1359,7 +1363,7 @@ void main() {
 
       // Starting a fresh utterance after natural completion still flushes only its first chunk.
       final beforeSecond = speakCalls.length;
-      await ctrl.toggle('step-2', '第二步骤先列方程找临界点，再代入端点比较最大值与最小值。');
+      await ctrl.toggle('step-2', '第二步骤先列出导数为零的方程并找出全部临界点位置。再代入区间端点比较最大值与最小值。');
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
       expect(speakCalls.length, greaterThanOrEqualTo(beforeSecond + 2));
@@ -1370,7 +1374,7 @@ void main() {
 
       // Interrupting mid-utterance also sends flush=true on the replacement's first chunk only.
       final beforeThird = speakCalls.length;
-      await ctrl.toggle('step-3', '切回上一步重新检查符号，确认区间端点取值没有遗漏。');
+      await ctrl.toggle('step-3', '切回上一步重新仔细检查每一项的正负号与边界条件。确认区间端点取值没有遗漏。');
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
       expect(speakCalls.length, greaterThanOrEqualTo(beforeThird + 2));
@@ -1438,7 +1442,7 @@ void main() {
 
       final ctrl = container.read(readAloudProvider.notifier);
       ctrl.setPlaybackRate(1.25);
-      await ctrl.toggle('edge-403-step', '第一句先讲切线斜率的几何意义，第二句再看导数的定义与单调性判定。');
+      await ctrl.toggle('edge-403-step', '第一句先完整讲解切线斜率的几何意义与割线极限过程。第二句再看导数的定义与单调性判定。');
 
       final wait = Stopwatch()..start();
       while (speakCalls.length < 2 && wait.elapsed < const Duration(seconds: 2)) {

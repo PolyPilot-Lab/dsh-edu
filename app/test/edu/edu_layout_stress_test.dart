@@ -907,7 +907,14 @@ void main() {
         }
 
         expect(_shellContainer(tester).read(eduBoardSplitOpenProvider), isTrue);
+        expect(_shellContainer(tester).read(eduBoardChatRailCollapsedProvider), isTrue);
         expect(find.byType(EduBoardPage), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('edu-board-toggle-rail')));
+        for (var i = 0; i < 8; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+          guard.checkpoint(tester, '840x600 $mode split rail expand frame #$i');
+        }
         expect(tester.getRect(find.byKey(const ValueKey('edu-board-split-slot'))).width, closeTo(520.0, 1.0));
         expect(tester.getRect(find.byKey(const ValueKey('edu-chat-split-slot'))).width, closeTo(320.0, 1.0));
 
@@ -958,17 +965,29 @@ void main() {
         guard.checkpoint(tester, '1024x768 $mode left sidebar re-expanded');
         expect(find.byKey(const ValueKey('persistent-sidebar')), findsOneWidget);
 
-        // Open split whiteboard.
+        // Open split whiteboard -> right chat rail auto-hides so board fills 1024dp.
         await tester.tap(find.byKey(const ValueKey('chat-edu-board')));
-        for (var i = 0; i < 12; i++) {
+        for (var i = 0; i < 28; i++) {
           await tester.pump(const Duration(milliseconds: 50));
           guard.checkpoint(tester, '1024x768 $mode split open frame #$i');
         }
         expect(_shellContainer(tester).read(eduBoardSplitOpenProvider), isTrue);
+        expect(_shellContainer(tester).read(eduBoardChatRailCollapsedProvider), isTrue);
         expect(find.byType(EduBoardPage), findsOneWidget);
         expect(find.byKey(const ValueKey('edu-board-toggle-rail')), findsOneWidget);
+        expect(tester.getRect(find.byKey(const ValueKey('edu-board-split-slot'))).width, closeTo(1024.0, 1.0));
+        expect(tester.getRect(find.byKey(const ValueKey('edu-chat-split-slot'))).width, closeTo(0.0, 1.0));
 
-        // Collapse right chat rail -> board fills 1024dp.
+        // Expand right chat rail -> reveals >= 320dp chat rail.
+        await tester.tap(find.byKey(const ValueKey('edu-board-toggle-rail')));
+        for (var i = 0; i < 8; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+          guard.checkpoint(tester, '1024x768 $mode split chat rail expand frame #$i');
+        }
+        expect(_shellContainer(tester).read(eduBoardChatRailCollapsedProvider), isFalse);
+        expect(tester.getRect(find.byKey(const ValueKey('edu-chat-split-slot'))).width, greaterThanOrEqualTo(320.0));
+
+        // Collapse right chat rail back -> board fills 1024dp again.
         await tester.tap(find.byKey(const ValueKey('edu-board-toggle-rail')));
         for (var i = 0; i < 8; i++) {
           await tester.pump(const Duration(milliseconds: 50));
@@ -977,15 +996,6 @@ void main() {
         expect(_shellContainer(tester).read(eduBoardChatRailCollapsedProvider), isTrue);
         expect(tester.getRect(find.byKey(const ValueKey('edu-board-split-slot'))).width, closeTo(1024.0, 1.0));
         expect(tester.getRect(find.byKey(const ValueKey('edu-chat-split-slot'))).width, closeTo(0.0, 1.0));
-
-        // Expand right chat rail back.
-        await tester.tap(find.byKey(const ValueKey('edu-board-toggle-rail')));
-        for (var i = 0; i < 8; i++) {
-          await tester.pump(const Duration(milliseconds: 50));
-          guard.checkpoint(tester, '1024x768 $mode split chat rail expand frame #$i');
-        }
-        expect(_shellContainer(tester).read(eduBoardChatRailCollapsedProvider), isFalse);
-        expect(tester.getRect(find.byKey(const ValueKey('edu-chat-split-slot'))).width, greaterThanOrEqualTo(320.0));
 
         // Close split whiteboard.
         await tester.tap(find.byKey(const ValueKey('edu-board-close')));
@@ -1079,7 +1089,13 @@ void main() {
           guard.checkpoint(tester, '1280x818 $mode split open with active sprint frame #$i');
         }
         expect(_shellContainer(tester).read(eduBoardSplitOpenProvider), isTrue);
+        expect(_shellContainer(tester).read(eduBoardChatRailCollapsedProvider), isTrue);
         expect(find.byType(EduBoardPage), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('edu-board-toggle-rail')));
+        for (var i = 0; i < 8; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+          guard.checkpoint(tester, '1280x818 $mode split rail expand with active sprint frame #$i');
+        }
         expect(find.byType(EduSprintBar), findsOneWidget);
         expect(tester.getRect(find.byKey(const ValueKey('edu-board-split-slot'))).width, closeTo(896.0, 1.0));
         expect(tester.getRect(find.byKey(const ValueKey('edu-chat-split-slot'))).width, closeTo(384.0, 1.0));

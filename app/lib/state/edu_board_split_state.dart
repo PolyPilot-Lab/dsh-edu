@@ -601,6 +601,7 @@ class EduBoardRailCollapsedController extends Notifier<bool> {
     state = collapsed;
     if (!collapsed) {
       ref.read(eduBoardChatRailUnreadProvider.notifier).clear();
+      ref.read(eduBoardChatRailHintProvider.notifier).dismiss();
     }
   }
 
@@ -610,6 +611,56 @@ class EduBoardRailCollapsedController extends Notifier<bool> {
 final eduBoardChatRailCollapsedProvider =
     NotifierProvider<EduBoardRailCollapsedController, bool>(
       EduBoardRailCollapsedController.new,
+    );
+
+/// Tracks whether the one-time first-entry elastic peek & "对话在这里" hint
+/// is currently displayed after the right chat rail auto-hides on board open.
+class EduBoardRailHintController extends Notifier<bool> {
+  bool _seen = false;
+  bool _hydrated = false;
+  Future<void>? _hydrateFuture;
+
+  @override
+  bool build() {
+    _seen = false;
+    _hydrated = false;
+    var disposed = false;
+    ref.onDispose(() => disposed = true);
+    _hydrateFuture = _hydrate(() => !disposed);
+    return false;
+  }
+
+  Future<void> _hydrate(bool Function() isAlive) async {
+    try {
+      final saved = await EduBoardStore.loadChatRailHintSeen();
+      if (!isAlive() || _seen) return;
+      _seen = saved;
+    } finally {
+      if (isAlive()) _hydrated = true;
+    }
+  }
+
+  Future<void> triggerIfFirstTime() async {
+    if (_seen) return;
+    if (!_hydrated) {
+      await _hydrateFuture;
+    }
+    if (_seen) return;
+    // Abort if the user already expanded the rail or closed the board before hydration finished.
+    if (!ref.read(eduBoardSplitOpenProvider) || !ref.read(eduBoardChatRailCollapsedProvider)) return;
+    _seen = true;
+    unawaited(EduBoardStore.saveChatRailHintSeen());
+    state = true;
+  }
+
+  void dismiss() {
+    if (state) state = false;
+  }
+}
+
+final eduBoardChatRailHintProvider =
+    NotifierProvider<EduBoardRailHintController, bool>(
+      EduBoardRailHintController.new,
     );
 
 /// Tracks whether a new AI reply arrived while the right-hand chat rail was collapsed.
@@ -639,10 +690,18 @@ class EduBoardSplitOpenController extends Notifier<bool> {
     return false;
   }
 
+  void _autoHideRailOnFreshOpen(bool wasOpen) {
+    if (wasOpen) return;
+    ref.read(eduBoardChatRailCollapsedProvider.notifier).set(true);
+    unawaited(ref.read(eduBoardChatRailHintProvider.notifier).triggerIfFirstTime());
+  }
+
   void open() {
+    final wasOpen = state;
     ref.read(eduBoardQuickExitPromptProvider.notifier).dismiss();
     ref.read(eduBoardAutoPromptProvider.notifier).clear();
     state = true;
+    _autoHideRailOnFreshOpen(wasOpen);
   }
 
   /// Opens the split whiteboard for an optional explicit [doc] and/or [autoStartLecture].
@@ -654,6 +713,7 @@ class EduBoardSplitOpenController extends Notifier<bool> {
     String? sessionId,
     bool triggeredAutomatically = false,
   }) {
+    final wasOpen = state;
     ref.read(eduBoardQuickExitPromptProvider.notifier).dismiss();
     ref.read(eduBoardAutoPromptProvider.notifier).clear();
     ref.read(eduBoardSplitRequestProvider.notifier).set(
@@ -666,6 +726,7 @@ class EduBoardSplitOpenController extends Notifier<bool> {
           openedAt: eduBoardSplitClock(),
         );
     state = true;
+    _autoHideRailOnFreshOpen(wasOpen);
   }
 
   void close() {
@@ -686,6 +747,7 @@ class EduBoardSplitOpenController extends Notifier<bool> {
       }
     }
     ref.read(eduBoardSplitRequestProvider.notifier).clear();
+    ref.read(eduBoardChatRailHintProvider.notifier).dismiss();
     ref.read(eduBoardChatRailCollapsedProvider.notifier).set(false);
     ref.read(eduBoardChatRailUnreadProvider.notifier).clear();
     state = false;

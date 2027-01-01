@@ -193,9 +193,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     vsync: this,
     duration: const Duration(milliseconds: 220),
   );
+  late final AnimationController _railPeekAnim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 980),
+  );
+  Timer? _railPeekDelayTimer;
   bool _lastSplitActive = false;
   bool _splitMounted = false;
   bool _lastRailCollapsed = false;
+  bool _lastRailHintActive = false;
   double _stableBoardLayoutW = 0.0;
 
   String? _boardTrackedSessionId;
@@ -342,9 +348,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
-  void _syncRailCollapseAnimation(BuildContext context, bool railCollapsed) {
+  void _syncRailCollapseAnimation(BuildContext context, bool railCollapsed, {required bool openingFreshSplit}) {
     final reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    if (reduced) {
+    if (reduced || (openingFreshSplit && railCollapsed)) {
       _lastRailCollapsed = railCollapsed;
       final target = railCollapsed ? 1.0 : 0.0;
       if (_railCollapseAnim.isAnimating || _railCollapseAnim.value != target) {
@@ -365,6 +371,42 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         _railCollapseAnim.reverse();
       }
     });
+  }
+
+  void _syncRailPeekAnimation(BuildContext context, bool hintActive) {
+    final reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (reduced || !hintActive) {
+      _lastRailHintActive = false;
+      _railPeekDelayTimer?.cancel();
+      _railPeekDelayTimer = null;
+      if (_railPeekAnim.isAnimating || _railPeekAnim.value != 0.0) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _lastRailHintActive) return;
+          _railPeekAnim.stop();
+          _railPeekAnim.value = 0.0;
+        });
+      }
+      return;
+    }
+    if (_lastRailHintActive) return;
+    _lastRailHintActive = true;
+    _railPeekDelayTimer?.cancel();
+    _railPeekDelayTimer = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted || !_lastRailHintActive || !_lastSplitActive || !_lastRailCollapsed) return;
+      _railPeekAnim.forward(from: 0.0);
+    });
+  }
+
+  /// Elastic peek width (in logical pixels) for the first-time right-rail bounce.
+  static double _railPeekWidth(double v) {
+    if (v <= 0.0 || v >= 1.0) return 0.0;
+    const maxPeek = 56.0;
+    if (v < 0.42) {
+      return (Curves.elasticOut.transform(v / 0.42) * maxPeek).clamp(0.0, maxPeek * 1.18);
+    }
+    if (v < 0.72) return maxPeek;
+    final back = Curves.easeInCubic.transform((v - 0.72) / 0.28);
+    return (maxPeek * (1.0 - back)).clamp(0.0, maxPeek);
   }
 
   void _syncSplitAnimation(BuildContext context, bool splitActive) {
@@ -868,6 +910,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _sprintTimer = null;
     _splitAnim.dispose();
     _railCollapseAnim.dispose();
+    _railPeekDelayTimer?.cancel();
+    _railPeekDelayTimer = null;
+    _railPeekAnim.dispose();
     _dropPreparedPhoneSkill();
     WidgetsBinding.instance.removeObserver(this);
     _endInteraction?.call();
@@ -1411,9 +1456,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     });
   }
 
+  void _revealBoardComposer() {
+    if (_currentSplitCapable && ref.read(eduBoardSplitOpenProvider)) {
+      ref.read(eduBoardChatRailCollapsedProvider.notifier).set(false);
+    }
+  }
+
   void _injectInkVision(DraftAttachment snapshot, String prompt) {
     if (!mounted) return;
     if (!_addDrafts([snapshot])) return;
+    _revealBoardComposer();
     _compose(prompt, quoteChip: false);
     _composerToast('已截取手写板书附到输入框，核对后点击发送');
   }
@@ -3058,7 +3110,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // Match HomeShell's window class so tablet insets at the 840dp edge cannot
     // disagree on whether the split whiteboard is active.
     final shellWindow = edu ? (AdaptiveChrome.maybeOf(context)?.layout.window ?? MediaQuery.sizeOf(context)) : Size.zero;
-    final splitCapable = edu && widget.back == null && WindowClass.ofSize(shellWindow) == WindowClass.expanded;
+    final splitHost = edu && widget.back == null;
+    final splitCapable = splitHost && WindowClass.ofSize(shellWindow) == WindowClass.expanded;
     _currentSplitCapable = splitCapable;
     final hostScope = ref.watch(eduHostScopeProvider);
     if (sessionId != _boardTrackedSessionId || hostScope != _boardTrackedHost) {
@@ -3076,10 +3129,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         }
       }
     }
-    final splitActive = splitCapable && ref.watch(eduBoardSplitOpenProvider);
+    final splitOpen = splitHost && ref.watch(eduBoardSplitOpenProvider);
+    final splitActive = splitCapable && splitOpen;
+    final openingFreshSplit = splitActive && !_lastSplitActive;
     _syncSplitAnimation(context, splitActive);
     final railCollapsed = splitActive && ref.watch(eduBoardChatRailCollapsedProvider);
-    _syncRailCollapseAnimation(context, railCollapsed);
+    _syncRailCollapseAnimation(context, railCollapsed, openingFreshSplit: openingFreshSplit);
+    // Resizing below 840dp unmounts the bubble and cancels its timer, but keeps
+    // the split request alive. Retire the hint even if it loads after resize.
+    final railHint = splitOpen && ref.watch(eduBoardChatRailHintProvider);
+    if (railHint && !splitCapable) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_currentSplitCapable) ref.read(eduBoardChatRailHintProvider.notifier).dismiss();
+      });
+    }
+    _syncRailPeekAnimation(context, railCollapsed && railHint);
     final splitVisual = splitActive || _splitMounted;
     final baseTheme = Theme.of(context);
     final activeSurface = edu
@@ -3913,7 +3977,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             key: ValueKey(hostScope),
             sessionId: sessionId,
             onClose: () => ref.read(eduBoardSplitOpenProvider.notifier).close(),
-            onQuote: (passage) => _quote(hostScope, sessionId, passage),
+            onQuote: (passage) {
+              if (!_ownsComposer(hostScope, sessionId)) return;
+              _revealBoardComposer();
+              _quote(hostScope, sessionId, passage);
+            },
             onSubmitInkVision: _injectInkVision,
             callConversationFactory: _eduBoardCallFactory,
           )
@@ -3938,14 +4006,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           final outerOrigin = outerFrame?.origin ?? Offset.zero;
           final outerArea = outerFrame?.area ?? media.size;
           return AnimatedBuilder(
-            animation: Listenable.merge([_splitAnim, _railCollapseAnim]),
+            animation: Listenable.merge([_splitAnim, _railCollapseAnim, _railPeekAnim]),
             child: SkillBadgeScope(labels: _catalogSkills, child: railChild),
             builder: (context, child) {
               final t = reducedMotion ? (splitActive ? 1.0 : 0.0) : _splitAnim.value;
               final collapseT = reducedMotion
                   ? (railCollapsed ? 1.0 : 0.0)
                   : Curves.easeOutCubic.transform(_railCollapseAnim.value);
-              final effectiveChatW = targetChatW * (1.0 - collapseT);
+              final peekPx = (splitActive && railCollapsed && !reducedMotion)
+                  ? _railPeekWidth(_railPeekAnim.value)
+                  : 0.0;
+              final effectiveChatW = math.max(targetChatW * (1.0 - collapseT), peekPx);
               final effectiveBoardTargetW = math.max(0.0, totalW - effectiveChatW);
               final reversing = !splitActive && _splitAnim.status == AnimationStatus.reverse;
               final double slotBoardW;
@@ -3974,7 +4045,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     ? (1.0 - const Interval(0.10, 0.42, curve: Curves.easeOut).transform(t) * 0.42)
                     : (0.58 + 0.42 * railT);
               }
-              final effectiveRailOpacity = (railOpacity * (1.0 - collapseT)).clamp(0.0, 1.0);
+              final effectiveRailOpacity = math.max(
+                (railOpacity * (1.0 - collapseT)).clamp(0.0, 1.0),
+                (peekPx / 56.0).clamp(0.0, 0.96),
+              );
               final railHidden = splitVisual && collapseT > 0.95;
               final slotChatW = math.max(0.0, totalW - slotBoardW);
               final layoutChatW = math.max(slotChatW, math.min(totalW, targetChatW));
@@ -4801,6 +4875,7 @@ class _EduBoardSplitPaneState extends ConsumerState<_EduBoardSplitPane> {
     final initialSurface = ref.watch(eduBoardActiveSurfaceProvider);
     final railCollapsed = ref.watch(eduBoardChatRailCollapsedProvider);
     final hasUnreadChat = ref.watch(eduBoardChatRailUnreadProvider);
+    final showChatRailHint = ref.watch(eduBoardChatRailHintProvider);
 
     return EduBoardPage(
       key: ValueKey(pageKey),
@@ -4822,6 +4897,8 @@ class _EduBoardSplitPaneState extends ConsumerState<_EduBoardSplitPane> {
       autoStartLecture: autoStartLecture,
       chatRailCollapsed: railCollapsed,
       hasUnreadChat: hasUnreadChat,
+      showChatRailHint: showChatRailHint,
+      onDismissChatRailHint: () => ref.read(eduBoardChatRailHintProvider.notifier).dismiss(),
       onToggleChatRail: () => ref.read(eduBoardChatRailCollapsedProvider.notifier).toggle(),
     );
   }
