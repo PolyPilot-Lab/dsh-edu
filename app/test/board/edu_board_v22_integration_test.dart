@@ -500,7 +500,10 @@ void main() {
       expect(find.textContaining('已圈选：第1步'), findsOneWidget);
 
       await tester.pumpAndSettle();
-      await tester.tap(find.text('带入草稿追问'));
+      await tester.tap(find.byKey(const ValueKey('edu-board-lasso-followup')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-board-followup-box')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('edu-board-followup-submit')));
       await tester.pumpAndSettle();
 
       expect(quoted, isNotNull);

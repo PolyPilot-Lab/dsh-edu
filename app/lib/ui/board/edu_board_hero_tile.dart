@@ -18,6 +18,7 @@ import '../../state/edu_board_split_state.dart';
 import '../common/pressable.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'edu_board_followup_box.dart' show EduBoardFollowUpHandler;
 import 'edu_board_stroke_font.dart';
 
 /// Announces to descendant widgets (such as inline [EduBoardBlock] cards)
@@ -28,11 +29,13 @@ class EduBoardSplitHostScope extends InheritedWidget {
     super.key,
     required this.canSplit,
     this.onSubmitInkVision,
+    this.onFollowUp,
     required super.child,
   });
 
   final bool canSplit;
   final void Function(DraftAttachment snapshot, String prompt)? onSubmitInkVision;
+  final EduBoardFollowUpHandler? onFollowUp;
 
   static EduBoardSplitHostScope? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<EduBoardSplitHostScope>();
@@ -41,7 +44,9 @@ class EduBoardSplitHostScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(EduBoardSplitHostScope oldWidget) =>
-      oldWidget.canSplit != canSplit || oldWidget.onSubmitInkVision != onSubmitInkVision;
+      oldWidget.canSplit != canSplit ||
+      oldWidget.onSubmitInkVision != onSubmitInkVision ||
+      oldWidget.onFollowUp != onFollowUp;
 }
 
 /// Visual tokens for a whiteboard/chalkboard desk tile across all 3 board surfaces.

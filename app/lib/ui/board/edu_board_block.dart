@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../board/edu_board_cue.dart';
 import '../../board/edu_board_fences.dart' show extractEduBoardFences;
 import '../../board/edu_board_model.dart';
+import '../../board/edu_board_patch.dart';
 import '../../board/edu_board_stream.dart';
 import '../../edu/edu_workspace_bridge.dart' show eduBoardArchiveProvider;
 import '../../feel/feel.dart';
@@ -32,55 +33,128 @@ import 'edu_board_page.dart';
 import 'edu_board_study.dart';
 
 // The page outlives its chat tile. A final document ID can arrive after
-// the steps, so bind the route to the original row and zero-based fence.
+// the steps, and follow-up `dsh-board-patch` fences can stream in later
+// assistant rows, so fold both onto the opened board seamlessly.
 Widget _followPhoneBoard(
   ProviderContainer container,
   DshUiScope scope,
+  EduBoardDoc fallbackDoc,
   String raw,
   int fenceIndex,
-  EduBoardPage Function(EduBoardStreamSnapshot?) page,
+  bool baseClosed,
+  EduBoardPage Function(
+    EduBoardDoc doc, {
+    required bool isStreaming,
+    String? pendingStepTitle,
+    String? rawBoardJson,
+    required bool followUpRunning,
+  }) page,
 ) {
   final sessionId = scope.sessionId;
   final rowKey = scope.rowKey ?? scope.messageId;
   final fallbackId = '${sessionId}_$rowKey';
   final source = scope.liveBoardSource;
   final host = source?.host ?? container.read(eduHostScopeProvider);
+  final payload = raw.trim();
   final rowProvider = chatProvider(sessionId).select(
     (state) => state.items.reversed.whereType<AssistantChatItem>().where((row) => row.key == rowKey).firstOrNull,
   );
-  final text = source?.text ?? container.read(rowProvider)?.text;
-  final payload = raw.trim();
-  if (text == null || payload.isEmpty) return page(null);
-  // The renderer strips list/quote prefixes from code lines. Match the
-  // rendered payload rather than looking for that substring in raw Markdown.
-  final fences = extractEduBoardFences(text);
-  if (fenceIndex >= fences.length || !fences[fenceIndex].payload.trim().startsWith(payload)) return page(null);
-  if (fences.where((f) => f.payload.trim().startsWith(payload)).length != 1) return page(null);
-  final initial = parseStreamingEduBoard(text, fallbackId: fallbackId, fenceIndex: fenceIndex);
-  if (initial == null) return page(null);
+  final initialText = source?.text ?? container.read(rowProvider)?.text;
+  var followBase = !baseClosed && payload.isNotEmpty && initialText != null;
+  EduBoardStreamSnapshot? initial;
+  if (followBase) {
+    final fences = extractEduBoardFences(initialText);
+    if (fenceIndex < fences.length &&
+        fences[fenceIndex].payload.trim().startsWith(payload) &&
+        fences.where((f) => f.payload.trim().startsWith(payload)).length == 1) {
+      initial = parseStreamingEduBoard(initialText, fallbackId: fallbackId, fenceIndex: fenceIndex);
+    }
+    if (initial == null) followBase = false;
+  }
 
-  var current = initial;
-  var following = true;
+  var currentBase = initial;
+  var followingBase = followBase;
   return Consumer(
     builder: (_, ref, _) {
-      if (!following) return page(current);
       if (ref.watch(eduHostScopeProvider) != host || ref.watch(currentSessionProvider) != sessionId) {
-        following = false;
-        return page(current);
+        followingBase = false;
+        final doc = currentBase?.doc ?? fallbackDoc;
+        return page(
+          doc,
+          isStreaming: false,
+          pendingStepTitle: null,
+          rawBoardJson: currentBase?.fence?.payload ?? raw,
+          followUpRunning: false,
+        );
       }
-      final row = ref.watch(rowProvider);
-      if (row == null) return page(current);
-      final next = parseStreamingEduBoard(
-        row.text,
-        fenceIndex: fenceIndex,
-        fallbackId: '${sessionId}_${row.key}',
-        legacyFallbackId: row.rowKey == null || row.streaming ? null : '${sessionId}_${row.id}',
+      final running = ref.watch(chatProvider(sessionId).select((s) => s.running));
+      final items = ref.watch(
+        chatProvider(sessionId).select((s) {
+          final assistant = [for (final item in s.items) if (item is AssistantChatItem) item];
+          return assistant;
+        }),
       );
-      if (next != null && (next.fence?.payload.startsWith(payload) ?? false)) {
-        current = next;
-        following = !next.isComplete;
+      var boardIdx = -1;
+      for (var i = items.length - 1; i >= 0; i--) {
+        if (items[i].key == rowKey) {
+          boardIdx = i;
+          break;
+        }
       }
-      return page(current);
+      if (followingBase && boardIdx >= 0) {
+        final row = items[boardIdx];
+        final next = parseStreamingEduBoard(
+          row.text,
+          fenceIndex: fenceIndex,
+          fallbackId: '${sessionId}_${row.key}',
+          legacyFallbackId: row.rowKey == null || row.streaming ? null : '${sessionId}_${row.id}',
+        );
+        if (next != null && (next.fence?.payload.startsWith(payload) ?? false)) {
+          currentBase = next;
+          followingBase = !next.isComplete;
+        }
+      }
+      var effectiveDoc = currentBase?.doc ?? fallbackDoc;
+      var streaming = currentBase != null && !currentBase!.isComplete;
+      var pendingTitle = streaming ? currentBase!.pendingStepTitle : null;
+
+      if (boardIdx >= 0) {
+        final patches = <EduBoardPatchOp>[];
+        final trailing = currentBase?.fence?.trailing ?? '';
+        if (trailing.contains('dsh-board-patch')) {
+          final pSnap = extractStreamingEduBoardPatches(trailing);
+          patches.addAll(pSnap.ops);
+          if (pSnap.isStreaming) {
+            streaming = true;
+            pendingTitle ??= pSnap.pendingStepTitle;
+          }
+        }
+        for (var i = boardIdx + 1; i < items.length; i++) {
+          final t = items[i].text;
+          if (!t.contains('dsh-board-patch')) continue;
+          final pSnap = extractStreamingEduBoardPatches(t);
+          patches.addAll(pSnap.ops);
+          if (pSnap.isStreaming) {
+            streaming = true;
+            pendingTitle = pSnap.pendingStepTitle ?? pendingTitle;
+          }
+        }
+        if (patches.isNotEmpty) {
+          final applied = applyEduBoardPatches(
+            effectiveDoc,
+            patches,
+            existingLinks: effectiveDoc.branchLinks,
+          );
+          effectiveDoc = applied.doc.copyWith(branchLinks: applied.branchLinks);
+        }
+      }
+      return page(
+        effectiveDoc,
+        isStreaming: streaming,
+        pendingStepTitle: pendingTitle,
+        rawBoardJson: currentBase?.fence?.payload ?? raw,
+        followUpRunning: running,
+      );
     },
   );
 }
@@ -188,26 +262,39 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
     final archive = container?.read(eduBoardArchiveProvider);
     final study = container == null ? null : EduBoardStudy(container, scope?.sessionId);
     final raw = widget.source;
-    EduBoardPage page(EduBoardStreamSnapshot? snapshot) => EduBoardPage(
-      doc: snapshot?.doc ?? doc,
-      branchLinks: (snapshot?.doc ?? doc).branchLinks,
+    EduBoardPage page(
+      EduBoardDoc currentDoc, {
+      required bool isStreaming,
+      String? pendingStepTitle,
+      String? rawBoardJson,
+      required bool followUpRunning,
+    }) => EduBoardPage(
+      doc: currentDoc,
+      branchLinks: currentDoc.branchLinks,
       autoStartLecture: autoStartLecture,
       onQuote: scope?.onQuote,
+      onFollowUp: hostScope?.onFollowUp,
+      followUpRunning: followUpRunning,
       study: study,
       onSubmitInkVision: hostScope?.onSubmitInkVision,
       archive: archive,
-      rawBoardJson: snapshot?.fence?.payload ?? raw,
-      isStreaming: snapshot == null ? isStreaming : !snapshot.isComplete,
-      pendingStepTitle: snapshot == null ? pendingStepTitle : snapshot.pendingStepTitle,
+      rawBoardJson: rawBoardJson ?? raw,
+      isStreaming: isStreaming,
+      pendingStepTitle: pendingStepTitle,
       callConversationFactory: container == null || scope == null
           ? null
           : () => ChatCallConversation(container!, () async => scope.sessionId),
     );
 
-    // A syntactically complete JSON object can still be in an open fence.
-    final content = !widget.closed && container != null && scope != null && (widget.streaming || origin != null)
-        ? _followPhoneBoard(container, scope, raw, widget.fenceIndex, page)
-        : page(null);
+    final content = container != null && scope != null && (!widget.closed || hostScope?.onFollowUp != null)
+        ? _followPhoneBoard(container, scope, doc, raw, widget.fenceIndex, widget.closed, page)
+        : page(
+            doc,
+            isStreaming: isStreaming,
+            pendingStepTitle: pendingStepTitle,
+            rawBoardJson: raw,
+            followUpRunning: false,
+          );
     Navigator.of(context).push(EduBoardPage.routeFor(content));
   }
 

@@ -774,8 +774,9 @@ class _EduBoardCardState extends State<EduBoardCard> {
                         const Spacer(),
                         if (widget.onAskStep != null)
                           _CardChipButton(
+                            key: ValueKey('edu-card-ask-${step.id}'),
                             icon: AppIcons.quote,
-                            label: '问这一步',
+                            label: '追问',
                             onTap: widget.onAskStep!,
                           ),
                       ],

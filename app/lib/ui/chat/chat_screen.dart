@@ -25,6 +25,7 @@ import '../../edu/edu_exam_splitter.dart';
 import '../../edu/edu_workspace_bridge.dart';
 import '../../speech/call/chat_call.dart';
 import '../../speech/call/voice_call.dart' show CallConversation;
+import '../board/edu_board_followup_box.dart';
 import '../board/edu_board_hero_tile.dart';
 import '../board/edu_board_page.dart';
 import '../board/edu_board_study.dart';
@@ -1375,6 +1376,41 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     });
   }
 
+  Future<bool> _sendEduBoardFollowUp(EduBoardFollowUpRequest request, {String? sessionId}) async {
+    if (!mounted) return false;
+    final client = ref.read(activeConnectionProvider).value?.client;
+    if (client == null) return false;
+    final generation = client.mux.generation;
+    final scope = _draftScope;
+    bool ownsDraft() => mounted && identical(_draftScope, scope) && _sameConnection(client, generation);
+
+    final targetSessionId = sessionId ?? ref.read(currentSessionProvider) ?? await _ensureSession(isCurrent: ownsDraft);
+    if (targetSessionId == null || !mounted || !_sameConnection(client, generation)) return false;
+
+    final chat = ref.read(chatProvider(targetSessionId).notifier);
+    if (!ref.read(chatProvider(targetSessionId)).controlReady) {
+      final ready = await chat.waitForSync(isCurrent: () => mounted && _sameConnection(client, generation));
+      if (!ready || !mounted || !_sameConnection(client, generation)) return false;
+    }
+
+    ref.read(readAloudProvider.notifier).stop();
+    final payload = buildEduBoardFollowUpPayload(
+      steps: request.steps,
+      regionLabel: request.regionLabel,
+      question: request.question,
+    );
+    final wireMessage = '${payload.visibleMessage}\n${appNote(payload.modelNote)}';
+    final ok = await _sendVersionPrompt(
+      chat,
+      targetSessionId,
+      wireMessage,
+      client,
+      attachments: const [],
+    );
+    if (ok) Feel.cue(Cue.send);
+    return ok;
+  }
+
   void _injectInkVision(DraftAttachment snapshot, String prompt) {
     if (!mounted) return;
     if (!_addDrafts([snapshot])) return;
@@ -1805,7 +1841,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           );
     final archive = ref.read(eduBoardArchiveProvider);
     final study = EduBoardStudy(ProviderScope.containerOf(context, listen: false), sessionId);
-    EduBoardPage page(_ResolvedEduBoard board) => EduBoardPage(
+    EduBoardPage page(_ResolvedEduBoard board, {required bool followUpRunning}) => EduBoardPage(
       doc: board.doc,
       initialCues: board.cues,
       branchLinks: board.branchLinks,
@@ -1821,41 +1857,41 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           _compose(passage, quoteChip: false);
         }
       },
+      onFollowUp: (req) => _sendEduBoardFollowUp(req, sessionId: sessionId),
+      followUpRunning: followUpRunning,
       study: study,
       onSubmitInkVision: _injectInkVision,
       callConversationFactory: _eduBoardCallFactory,
     );
 
-    // A phone route lives outside ChatScreen's rebuilds. Follow just the board
-    // that opened it, then stop listening once its fence closes.
+    // A phone route lives outside ChatScreen's rebuilds. Follow live board updates
+    // and streaming `dsh-board-patch` replies so follow-up lecturing starts in-place.
     final boardHost = ref.read(eduHostScopeProvider);
     final source = resolved.source;
     var current = resolved;
-    final content = sessionId != null && source != null && resolved.isStreaming
+    final content = sessionId != null
         ? Consumer(
             builder: (_, ref, _) {
-              if (current.isStreaming &&
+              final running = ref.watch(chatProvider(sessionId).select((s) => s.running));
+              final sig = ref.watch(chatProvider(sessionId).select((s) => _eduBoardSignature(s.items)));
+              if (sig.isNotEmpty &&
                   ref.watch(eduHostScopeProvider) == boardHost &&
                   ref.watch(currentSessionProvider) == sessionId) {
-                // The final ID can follow steps in the JSON. Only the row and
-                // fence that opened this route may replace its live preview.
-                final row = ref.watch(
-                  chatProvider(sessionId).select(
-                    (s) => s.items.reversed
-                        .whereType<AssistantChatItem>()
-                        .where((item) => item.key == source.rowKey)
-                        .firstOrNull,
-                  ),
+                final items = ref.read(chatProvider(sessionId)).items;
+                final latest = _resolveEduBoard(
+                  sessionId,
+                  items,
+                  fenceIndex: source?.fenceIndex,
+                  sourceRowKey: source?.rowKey,
                 );
-                if (row != null) {
-                  final latest = _resolveEduBoard(sessionId, [row], fenceIndex: source.fenceIndex);
-                  if (latest.source == source) current = latest;
+                if (source == null ? latest.source != null : latest.source == source) {
+                  current = latest;
                 }
               }
-              return page(current);
+              return page(current, followUpRunning: running);
             },
           )
-        : page(resolved);
+        : page(resolved, followUpRunning: false);
     unawaited(Navigator.of(context).push(EduBoardPage.routeFor(content)));
   }
 
@@ -3172,6 +3208,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       child: EduBoardSplitHostScope(
         canSplit: splitCapable,
         onSubmitInkVision: _injectInkVision,
+        onFollowUp: (req) => _sendEduBoardFollowUp(req),
         child: Builder(
           builder: (railContext) {
             final railEffectiveTheme = Theme.of(railContext);
@@ -3885,6 +3922,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 _compose(passage, quoteChip: false);
               }
             },
+            onFollowUp: (req) => _sendEduBoardFollowUp(req, sessionId: sessionId),
             onSubmitInkVision: _injectInkVision,
             callConversationFactory: _eduBoardCallFactory,
           )
@@ -4606,7 +4644,12 @@ final class _ResolvedEduBoard {
   final String? rawBoardJson;
 }
 
-_ResolvedEduBoard _resolveEduBoard(String? sessionId, List<ChatItem> items, {int? fenceIndex}) {
+_ResolvedEduBoard _resolveEduBoard(
+  String? sessionId,
+  List<ChatItem> items, {
+  int? fenceIndex,
+  String? sourceRowKey,
+}) {
   EduBoardStreamSnapshot? latestSnap;
   var boardMsgIdx = -1;
   String? rawBoardJson;
@@ -4622,6 +4665,7 @@ _ResolvedEduBoard _resolveEduBoard(String? sessionId, List<ChatItem> items, {int
     // 1. Locate the latest parseable closed or streaming board (as soon as step 1 closes).
     for (var i = assistantItems.length - 1; i >= 0; i--) {
       final item = assistantItems[i];
+      if (sourceRowKey != null && item.key != sourceRowKey) continue;
       if (!item.text.contains('dsh-board')) continue;
       final snap = _messageBoard(sessionId, item, fenceIndex: fenceIndex);
       if (snap != null && snap.completedStepCount > 0) {
@@ -4643,19 +4687,33 @@ _ResolvedEduBoard _resolveEduBoard(String? sessionId, List<ChatItem> items, {int
         }
       }
 
-      // Fold all dsh-board-patch fences emitted after the latest board.
+      // Fold all closed and still-streaming dsh-board-patch fences emitted after the latest board.
       final patches = <EduBoardPatchOp>[];
+      var patchStreaming = false;
+      String? patchPendingTitle;
       if (sameMsgTrailing.contains('dsh-board-patch')) {
-        patches.addAll(extractEduBoardPatches(sameMsgTrailing));
+        final snap = extractStreamingEduBoardPatches(sameMsgTrailing);
+        patches.addAll(snap.ops);
+        if (snap.isStreaming) {
+          patchStreaming = true;
+          patchPendingTitle = snap.pendingStepTitle ?? patchPendingTitle;
+        }
       }
       for (var i = boardMsgIdx + 1; i < assistantItems.length; i++) {
         final text = assistantItems[i].text;
         if (text.contains('dsh-board-patch')) {
-          patches.addAll(extractEduBoardPatches(text));
+          final snap = extractStreamingEduBoardPatches(text);
+          patches.addAll(snap.ops);
+          if (snap.isStreaming) {
+            patchStreaming = true;
+            patchPendingTitle = snap.pendingStepTitle ?? patchPendingTitle;
+          }
         }
       }
       final source = (rowKey: assistantItems[boardMsgIdx].key, fenceIndex: latestSnap.fence?.index);
       final baseDoc = latestSnap.doc;
+      final isStreaming = !latestSnap.isComplete || patchStreaming;
+      final pendingTitle = (!latestSnap.isComplete ? latestSnap.pendingStepTitle : null) ?? patchPendingTitle;
       if (patches.isNotEmpty) {
         final patched = applyEduBoardPatches(
           baseDoc,
@@ -4667,8 +4725,8 @@ _ResolvedEduBoard _resolveEduBoard(String? sessionId, List<ChatItem> items, {int
           doc: patched.doc.copyWith(branchLinks: patched.branchLinks),
           cues: initialCues,
           branchLinks: patched.branchLinks,
-          isStreaming: !latestSnap.isComplete,
-          pendingStepTitle: latestSnap.isComplete ? null : latestSnap.pendingStepTitle,
+          isStreaming: isStreaming,
+          pendingStepTitle: pendingTitle,
           rawBoardJson: rawBoardJson,
         );
       }
@@ -4677,8 +4735,8 @@ _ResolvedEduBoard _resolveEduBoard(String? sessionId, List<ChatItem> items, {int
         doc: baseDoc,
         cues: initialCues,
         branchLinks: baseDoc.branchLinks,
-        isStreaming: !latestSnap.isComplete,
-        pendingStepTitle: latestSnap.isComplete ? null : latestSnap.pendingStepTitle,
+        isStreaming: isStreaming,
+        pendingStepTitle: pendingTitle,
         rawBoardJson: rawBoardJson,
       );
     }
@@ -4711,6 +4769,7 @@ class _EduBoardSplitPane extends ConsumerStatefulWidget {
     required this.sessionId,
     required this.onClose,
     required this.onQuote,
+    required this.onFollowUp,
     required this.onSubmitInkVision,
     required this.callConversationFactory,
   });
@@ -4718,6 +4777,7 @@ class _EduBoardSplitPane extends ConsumerStatefulWidget {
   final String? sessionId;
   final VoidCallback onClose;
   final ValueChanged<String> onQuote;
+  final EduBoardFollowUpHandler onFollowUp;
   final void Function(DraftAttachment snapshot, String prompt) onSubmitInkVision;
   final CallConversation Function({String? sessionId}) callConversationFactory;
 
@@ -4772,6 +4832,8 @@ class _EduBoardSplitPaneState extends ConsumerState<_EduBoardSplitPane> {
     final initialSurface = ref.watch(eduBoardActiveSurfaceProvider);
     final railCollapsed = ref.watch(eduBoardChatRailCollapsedProvider);
     final hasUnreadChat = ref.watch(eduBoardChatRailUnreadProvider);
+    final followUpRunning =
+        sessionId != null && ref.watch(chatProvider(sessionId).select((s) => s.running));
 
     return EduBoardPage(
       key: ValueKey(pageKey),
@@ -4785,6 +4847,8 @@ class _EduBoardSplitPaneState extends ConsumerState<_EduBoardSplitPane> {
       embedded: true,
       onClose: widget.onClose,
       onQuote: widget.onQuote,
+      onFollowUp: widget.onFollowUp,
+      followUpRunning: followUpRunning,
       study: EduBoardStudy(ProviderScope.containerOf(context, listen: false), ownerSessionId),
       onSubmitInkVision: widget.onSubmitInkVision,
       callConversationFactory: () => widget.callConversationFactory(sessionId: ownerSessionId),
