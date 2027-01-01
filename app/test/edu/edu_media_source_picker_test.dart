@@ -371,6 +371,43 @@ void main() {
       expect(picked?.bytes, _samplePhotoBytes);
     });
 
+    testWidgets('a failed file replacement shows the reason and keeps the original file', (tester) async {
+      await _setViewport(tester, const Size(390, 844));
+      var picks = 0;
+      EduIntakeResult? result;
+      await tester.pumpWidget(
+        _wrapHost(
+          builder: (context) => ElevatedButton(
+            onPressed: () async {
+              result = await showEduMaterialIntakeSheet(
+                context,
+                onPickFile: () async {
+                  picks++;
+                  if (picks == 1) return (name: 'practice.txt', bytes: Uint8List.fromList('1. 2 + 2 = ?'.codeUnits));
+                  if (picks == 2) throw const EduIntakePickFailure('新文件超过大小限制');
+                  return null;
+                },
+              );
+            },
+            child: const Text('打开导入'),
+          ),
+        ),
+      );
+      for (final label in ['打开导入', '点击选择试卷或课件文件', '更换']) {
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('新文件超过大小限制').hitTestable(), findsOneWidget);
+      expect(find.text('practice.txt'), findsOneWidget);
+      await tester.tap(find.text('更换'));
+      await tester.pumpAndSettle();
+      expect(find.text('新文件超过大小限制'), findsNothing);
+      await tester.tap(find.text('遮答案先试做'));
+      await tester.pumpAndSettle();
+      expect(result?.sourceName, 'practice.txt');
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('a failed re-selection keeps the original photo ready for intake', (tester) async {
       await _setViewport(tester, const Size(390, 844));
       final picker = _RecordingPicker(
