@@ -19,11 +19,14 @@ import 'package:flutter/material.dart';
 import '../../board/edu_board_ink.dart';
 import '../../feel/feel.dart';
 import '../common/pressable.dart';
+import '../common/smooth_size.dart';
 import '../theme/app_icons.dart';
 import '../theme/motion.dart';
 import '../theme/typography.dart';
 import 'edu_board_hero_tile.dart';
+import 'edu_board_ink_renderer.dart';
 import 'edu_board_labs.dart';
+import 'edu_board_motion.dart';
 
 /// Tactile ruled/grid student scratchpad ("我的演算纸") designed to sit right
 /// beside a whiteboard problem or derivation step.
@@ -333,14 +336,12 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
         ),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(11),
-          child: disableAnimations
-              ? content
-              : AnimatedSize(
-                  duration: AppMotion.collapse,
-                  curve: AppMotion.collapseCurve,
-                  alignment: Alignment.topCenter,
-                  child: content,
-                ),
+          child: SmoothSize(
+            duration: EduBoardMotion.of(context, AppMotion.collapse),
+            curve: AppMotion.collapseCurve,
+            alignment: Alignment.topCenter,
+            child: content,
+          ),
         ),
       ),
     );
@@ -455,18 +456,20 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
                         child: Stack(
                           fit: StackFit.expand,
                           children: [
-                            CustomPaint(
-                              painter: _ScratchpadPainter(
-                                surface: widget.surface,
-                                palette: palette,
-                                ink: _ink,
-                                version: _inkVersion,
-                                showMarginLine: widget.showMarginLine,
-                                activeTool: _hoverIsInvertedStylus ? EduBoardTool.eraser : _tool,
-                                activeTip: _activeTip,
-                                hoverPos: _hoverPos,
-                                blueInk: _blueInkColor(palette.isDark),
-                                redInk: _redInkColor(palette.isDark),
+                            RepaintBoundary(
+                              child: CustomPaint(
+                                painter: _ScratchpadPainter(
+                                  surface: widget.surface,
+                                  palette: palette,
+                                  ink: _ink,
+                                  version: _inkVersion,
+                                  showMarginLine: widget.showMarginLine,
+                                  activeTool: _hoverIsInvertedStylus ? EduBoardTool.eraser : _tool,
+                                  activeTip: _activeTip,
+                                  hoverPos: _hoverPos,
+                                  blueInk: _blueInkColor(palette.isDark),
+                                  redInk: _redInkColor(palette.isDark),
+                                ),
                               ),
                             ),
                             if (!hasStrokes && !_drawing)
@@ -477,10 +480,11 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
                                     (prompt != null && prompt.isNotEmpty) ? prompt : '在此演算关键推导步骤…',
                                     maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
-                                    style: textTheme.bodySmall?.copyWith(
+                                    style: AppType.boardHandStyle(
+                                      size: 13.0,
+                                      weight: FontWeight.w500,
+                                      height: 28 / 13,
                                       color: palette.inkMuted.withValues(alpha: palette.isDark ? 0.68 : 0.72),
-                                      fontSize: 12,
-                                      height: 28 / 12,
                                     ),
                                   ),
                                 ),
@@ -925,11 +929,13 @@ class _ScratchpadPainter extends CustomPainter {
   static const double _gridSpacing = 24.0;
   static const double _marginX = 32.0;
 
-  Color _colorFor(EduInkKind kind) => switch (kind) {
-    EduInkKind.blue => blueInk,
-    EduInkKind.red => redInk,
-    EduInkKind.highlighter => const Color(0xFFFFDF59).withValues(alpha: palette.isDark ? 0.30 : 0.44),
-  };
+  EduInkRenderStyle get _inkStyle => EduInkRenderStyle(
+    blueColor: blueInk,
+    redColor: redInk,
+    highlighterColor: const Color(0xFFFFDF59).withValues(alpha: palette.isDark ? 0.30 : 0.44),
+    darkBoard: palette.isDark,
+    chalk: surface == EduBoardSurface.chalkboard,
+  );
 
   void _paintPaperRules(Canvas canvas, Size size) {
     switch (surface) {
@@ -972,66 +978,6 @@ class _ScratchpadPainter extends CustomPainter {
     }
   }
 
-  void _drawStroke(Canvas canvas, EduInkStroke stroke) {
-    final pts = stroke.points;
-    if (pts.isEmpty) return;
-    final color = _colorFor(stroke.kind);
-
-    if (stroke.kind == EduInkKind.highlighter) {
-      final paint = Paint()
-        ..color = color
-        ..strokeWidth = stroke.width
-        ..strokeCap = StrokeCap.square
-        ..strokeJoin = StrokeJoin.round
-        ..style = PaintingStyle.stroke
-        ..blendMode = palette.isDark ? BlendMode.srcOver : BlendMode.multiply;
-      if (pts.length == 1) {
-        canvas.drawCircle(pts.first, stroke.width / 2, Paint()..color = color);
-        return;
-      }
-      final path = Path()..moveTo(pts.first.dx, pts.first.dy);
-      for (var i = 1; i < pts.length - 1; i++) {
-        final mid = (pts[i] + pts[i + 1]) / 2;
-        path.quadraticBezierTo(pts[i].dx, pts[i].dy, mid.dx, mid.dy);
-      }
-      path.lineTo(pts.last.dx, pts.last.dy);
-      canvas.drawPath(path, paint);
-      return;
-    }
-
-    if (pts.length == 1) {
-      canvas.drawCircle(pts.first, stroke.width * 0.48, Paint()..color = color);
-      return;
-    }
-
-    void fillTapered(List<Offset> segPts, List<double> segPrs, double w) {
-      final outline = buildTaperedStrokeOutline(segPts, segPrs, w);
-      if (outline.length < 3) return;
-      final path = Path()..moveTo(outline.first.dx, outline.first.dy);
-      for (var i = 1; i < outline.length; i++) {
-        final prev = outline[i - 1];
-        final curr = outline[i];
-        final mid = Offset((prev.dx + curr.dx) / 2, (prev.dy + curr.dy) / 2);
-        path.quadraticBezierTo(prev.dx, prev.dy, mid.dx, mid.dy);
-      }
-      path.close();
-      canvas.drawPath(
-        path,
-        Paint()
-          ..color = color
-          ..style = PaintingStyle.fill
-          ..isAntiAlias = true,
-      );
-    }
-
-    fillTapered(pts, stroke.pressures, stroke.width);
-    for (final wing in stroke.extras) {
-      if (wing.length >= 2) {
-        fillTapered(wing, List.filled(wing.length, 0.92), stroke.width * 0.92);
-      }
-    }
-  }
-
   void _paintCursor(Canvas canvas) {
     final pos = activeTip ?? hoverPos;
     if (pos == null) return;
@@ -1064,19 +1010,12 @@ class _ScratchpadPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     _paintPaperRules(canvas, size);
 
-    // Highlighters beneath pen strokes, matching main board ink order.
-    for (final s in ink.strokes) {
-      if (s.kind == EduInkKind.highlighter) _drawStroke(canvas, s);
-    }
-    if (ink.activeStroke case final active? when active.kind == EduInkKind.highlighter) {
-      _drawStroke(canvas, active);
-    }
-    for (final s in ink.strokes) {
-      if (s.kind != EduInkKind.highlighter) _drawStroke(canvas, s);
-    }
-    if (ink.activeStroke case final active? when active.kind != EduInkKind.highlighter) {
-      _drawStroke(canvas, active);
-    }
+    EduInkStrokeRenderer.paintStrokes(
+      canvas,
+      ink.strokes,
+      style: _inkStyle,
+      activeStroke: ink.activeStroke,
+    );
 
     _paintCursor(canvas);
   }
