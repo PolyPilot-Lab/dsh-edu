@@ -663,9 +663,27 @@ class MarkdownBody extends StatefulWidget {
   /// formulas are left to the library's own hold, while table headers become
   /// bold as their delimiter arrives, so columns do not change on completion.
   static String _prepareMarkdown(String text, {required bool repairBareViews, bool streaming = false}) {
-    final repaired = repairBareViews ? fenceBareDshUiViews(text) : text;
-    String prepareSyntax(String source) => prepareTables(normalizeMath(source, streaming: streaming));
-    return prepareSyntax(normalizeWindowsMarkdownPaths(repaired, prepare: prepareSyntax, html: _markdownHtml));
+    String prepareProse(String prose) {
+      if (prose.isEmpty) return prose;
+      final repaired = repairBareViews ? fenceBareDshUiViews(prose) : prose;
+      String prepareSyntax(String source) => prepareTables(normalizeMath(source, streaming: streaming));
+      return prepareSyntax(normalizeWindowsMarkdownPaths(repaired, prepare: prepareSyntax, html: _markdownHtml));
+    }
+
+    // The rendered card and its live row must see exactly the same JSON.
+    // Prose transforms can otherwise rewrite dollar math inside list fences.
+    final fences = extractEduBoardFences(text);
+    if (fences.isEmpty) return prepareProse(text);
+    final result = StringBuffer();
+    var cursor = 0;
+    for (final fence in fences) {
+      result
+        ..write(prepareProse(text.substring(cursor, fence.start)))
+        ..write(text.substring(fence.start, fence.end));
+      cursor = fence.end;
+    }
+    result.write(prepareProse(text.substring(cursor)));
+    return result.toString();
   }
 
   static InlineSpan _inlineCodeBuilder(BuildContext context, String code, TextStyle style, InlineCodeStyle codeStyle) =>
@@ -696,7 +714,11 @@ class _MarkdownBodyState extends State<MarkdownBody> {
     if (widget.streaming && widget.text.length >= MarkdownBody.blockLength) {
       _preparation ??= StreamingMarkdownPreparation(prepare);
     }
-    final source = _preparation?.prepare(widget.text) ?? prepare(widget.text);
+    // Board boundaries depend on the containing list/quote, which can
+    // begin before the incrementally prepared suffix.
+    final source = widget.text.contains('dsh-board')
+        ? prepare(widget.text)
+        : _preparation?.prepare(widget.text) ?? prepare(widget.text);
     _repair = streaming ? (_repair ?? StreamingMarkdownRepair()) : null;
     // A card already displays its own live progress. Inline tail repair
     // can add synthetic closing backticks or a cursor inside list JSON.

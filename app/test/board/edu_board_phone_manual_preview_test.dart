@@ -8,6 +8,7 @@ import 'package:dsh_app/state/edu_host_scope.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/chat/chat_list.dart';
+import 'package:dsh_app/ui/chat/render/markdown_body.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -191,6 +192,28 @@ void main() {
     expect(_board(tester).doc.id, 'final-id');
     expect(_board(tester).doc.steps.last.body, '第二步');
     expect(_board(tester).isStreaming, isFalse);
+  });
+
+  test('prose math is prepared around untouched board JSON in multiple containers', () {
+    const list = '- ```dsh-board\n  ' r'{"steps":[{"body":"$x$"}]}' '\n  ```';
+    const quote = '> ~~~dsh-board\n> ' r'{"steps":[{"body":"$y$"}]}' '\n> ~~~';
+    const text = r'$a$' '\n\n$list\n\n' r'$b$' '\n\n$quote\n\n' r'$c$';
+    final prepared = MarkdownBody.prepareSource(text, repairBareViews: true);
+    expect(prepared, r'\(a\)' '\n\n$list\n\n' r'\(b\)' '\n\n$quote\n\n' r'\(c\)');
+  });
+
+  testWidgets('manual list preview preserves dollar math while the second step is streaming', (tester) async {
+    const formula = r'{"id":"s2","body":"求 $x$ 的值"';
+    final first = '- ${_start.replaceAll('\n', '\n  ')}$formula';
+    final finalText = '$first}],"id":"math-final"}\n  ```';
+    final chat = await _open(tester, text: first);
+    chat.emit(_state([_row(finalText, done: true)]));
+    await pumpFrames(tester);
+    final board = _board(tester);
+    expect(board.doc.id, 'math-final');
+    expect(board.doc.steps.last.body, r'求 $x$ 的值');
+    expect(board.rawBoardJson, contains(r'$x$'));
+    expect(board.isStreaming, isFalse);
   });
 
   testWidgets('a repeated payload is not enough to choose a different fence', (tester) async {
