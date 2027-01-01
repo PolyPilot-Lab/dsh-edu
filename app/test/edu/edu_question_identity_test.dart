@@ -124,6 +124,21 @@ void main() {
       expect(prompt, contains('「$oldKey」'));
     });
 
+    test('repeated numbers in another paper never owned a unique legacy key', () async {
+      await seed([
+        legacy('a', '1. 求 3+4 的结果是多少？\n1. 求 4+5 的结果是多少？\n2. 求 5+6 的结果是多少？'),
+        legacy('b', '1. 求 6+7 的结果是多少？'),
+      ]);
+      expect((await writer.recordView(key: oldKey)).ok, isTrue);
+      final book = (await repo.load()).bookByName('数学')!;
+      final repeated = eduQuestionsFromRecord(book.materials.first);
+      expect(repeated.map(_key).toSet(), hasLength(3));
+      expect(repeated.map(_key), isNot(contains(oldKey)));
+      final key = _key(eduQuestionsFromRecord(book.materials.last).single);
+      expect(key, oldKey);
+      expect((await writer.recordIndependentPass(key: key)).blocked, 'assisted_attempt');
+    });
+
     test('different numbers on legacy namesakes retain their original view history', () async {
       await seed([legacy('a', '1. 计算 1+2 的结果是多少？\n答案：3'), legacy('b', '2. 计算 4+5 的结果是多少？\n答案：9')]);
       const secondKey = '数学/试卷.csv·第2题';

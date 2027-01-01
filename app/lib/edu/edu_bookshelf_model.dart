@@ -397,7 +397,11 @@ final class EduSubjectBook {
       final counts = <String, int>{};
       final numbers = {
         for (final copies in papers.values)
-          copies: [for (final q in eduQuestionsFromRecord(materials[copies.first])) q.numberLabel],
+          // Repeated labels already used distinct tagged keys on the old shelf.
+          copies: [
+            for (final q in eduQuestionsFromRecord(materials[copies.first]))
+              if (q.ledgerTag == null) q.numberLabel,
+          ],
       };
       for (final number in numbers.values.expand((labels) => labels)) {
         counts[number] = (counts[number] ?? 0) + 1;
