@@ -10,7 +10,12 @@ import 'dart:ui' as ui;
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../board/edu_board_archive.dart';
+import '../board/edu_board_encoding.dart';
+import '../board/edu_board_model.dart';
+import '../board/edu_board_stream.dart';
 import '../edu/edu_session_record.dart';
+import '../edu/edu_workspace_bridge.dart' show bumpEduBoardArchive, eduBoardArchiveProvider;
 import 'attachments.dart';
 import 'edu_edition.dart';
 import 'edu_host_scope.dart';
@@ -159,12 +164,11 @@ class EduSessionRecordsController extends Notifier<Map<String, EduSessionRecord>
     }
   }
 
-  // Only the board owner writes archive payloads, ink and reveal progress.
-  void syncFromChat({
+  Future<void> syncFromChat({
     required String sessionId,
     required List<ChatItem> items,
     String? rawTitle,
-  }) {
+  }) async {
     if (sessionId.trim().isEmpty || items.isEmpty || _deleted(sessionId)) return;
     final hostKey = _hostKey;
     final existing = state[sessionId];
@@ -178,6 +182,38 @@ class EduSessionRecordsController extends Notifier<Map<String, EduSessionRecord>
       _putInMemory(next);
       unawaited(_persistRecord(hostKey, next));
     }
+    await _archiveClosedBoards(hostKey, sessionId, items);
+  }
+
+  Future<void> _archiveClosedBoards(String hostKey, String sessionId, List<ChatItem> items) async {
+    final owner = ref;
+    final store = owner.read(eduSessionRecordStoreProvider);
+    final archive = owner.read(eduBoardArchiveProvider);
+    final boards = <String, EduBoardDoc>{};
+    for (final item in items.whereType<AssistantChatItem>()) {
+      if (item.streaming || item.interrupted || !item.text.contains('dsh-board')) continue;
+      final fallbackId = '${sessionId}_${item.id}';
+      for (final doc in completedEduBoardFences(item.text, fallbackId: fallbackId)) {
+        boards[doc.id] = doc;
+      }
+    }
+
+    var changed = false;
+    for (final doc in boards.values) {
+      if (!owner.mounted || _hostKey != hostKey || store.wasDeleted(hostKey, sessionId)) return;
+      if (doc.id.startsWith('edu-sample')) continue;
+      try {
+        // saveDocument serializes with ink/progress updates and encodes this
+        // resolved doc, even when the message contains several fences.
+        final saved = await archive.saveDocument(
+          EduBoardSnapshot.fromDoc(doc, rawBoardJson: encodeEduBoard(doc), sessionId: sessionId),
+        );
+        if (saved != null) changed = true;
+      } catch (_) {
+        // A failed local archive must not interrupt the chat or other boards.
+      }
+    }
+    if (changed && owner.mounted && _hostKey == hostKey) bumpEduBoardArchive(owner);
   }
 
   void _putInMemory(EduSessionRecord record) {
@@ -199,8 +235,8 @@ final eduSessionRecordsProvider =
       EduSessionRecordsController.new,
     );
 
-// Archive entries lack a Host identity. A matching session id alone cannot
-// associate their title or ink with the selected Host.
+// The preview is derived from the host's transcript. Its summary must not
+// depend on whether a board has been opened or fully revealed.
 EduSessionRecord? resolveEduSessionPreview({
   required SessionSummary summary,
   EduSessionRecord? stored,

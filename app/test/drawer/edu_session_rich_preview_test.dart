@@ -5,7 +5,7 @@ import 'dart:typed_data';
 
 import 'package:dsh_app/board/edu_board_archive.dart';
 import 'package:dsh_app/edu/edu_session_record.dart';
-import 'package:dsh_app/edu/edu_workspace_bridge.dart' show eduBoardArchiveProvider, eduBoardSnapshotsProvider;
+import 'package:dsh_app/edu/edu_workspace_bridge.dart' show eduBoardArchiveProvider, eduBoardSnapshotsProvider, eduBoardSupportDirectoryProvider;
 import 'package:dsh_app/state/attachments.dart';
 import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/edu_session_records_state.dart';
@@ -221,15 +221,62 @@ void main() {
       final host = container.read(eduSessionPreviewKeyProvider);
       final reply = _kBoardReply.replaceFirst('代入上下限求值', '答案 x=4');
       final controller = container.read(eduSessionRecordsProvider.notifier);
-      controller.syncFromChat(
+      await controller.syncFromChat(
         sessionId: 'B',
         items: [AssistantChatItem(id: 'a2', text: reply, reasoning: '', seq: 2)],
       );
       final cached = (await store.loadAll(host))['B']!;
       expect(cached.description, contains('识别分部积分结构'));
       expect(jsonEncode(cached.toJson()), isNot(contains('答案 x=4')));
-      expect(await archive.loadSnapshot(original.id), original);
-      expect((await archive.listSnapshots()).single.sessionId, 'A');
+      expect(await archive.loadSnapshot(original.id, sessionId: 'A'), original);
+      final archived = (await archive.loadSnapshot(original.id, sessionId: 'B'))!;
+      expect(archived.inkStrokeCount, 0);
+      expect(archived.parseBoardDoc()!.steps.last.title, '答案 x=4');
+      expect((await archive.listSnapshots()).map((s) => s.sessionId), unorderedEquals(['A', 'B']));
+    });
+
+    test('closed boards keep their own payloads, ink and progress per host and session', () async {
+      SharedPreferences.setMockInitialValues({});
+      final container = ProviderContainer(overrides: [
+        eduBoardSupportDirectoryProvider.overrideWithValue(() async => tempDir),
+        eduSessionRecordStoreProvider.overrideWithValue(EduSessionRecordStore(rootDir: () async => tempDir)),
+      ]);
+      addTearDown(container.dispose);
+      Future<void> sync(String text, {bool streaming = false}) =>
+          container.read(eduSessionRecordsProvider.notifier).syncFromChat(
+            sessionId: 'same',
+            items: [AssistantChatItem(id: 'a2', text: text, reasoning: '', seq: 2, streaming: streaming)],
+          );
+
+      final local = container.read(eduBoardArchiveProvider);
+      await sync(_kBoardReply, streaming: true);
+      expect(await local.listSnapshots(), isEmpty);
+      final second = _kBoardReply.replaceFirst('board-int-1', 'other').replaceFirst('分部积分与定积分技巧', '另一块板');
+      final streamed = _kBoardReply.replaceFirst('dsh-board', 'dsh-board-stream');
+      await sync('$streamed\n$second');
+      expect((await local.listSnapshots()), hasLength(2));
+      final first = (await local.loadSnapshot('board-int-1', sessionId: 'same'))!;
+      expect(first.parseBoardDoc()!.id, 'board-int-1');
+      final other = (await local.loadSnapshot('other', sessionId: 'same'))!;
+      expect(other.parseBoardDoc()!.title, '另一块板');
+      await local.saveSnapshot(first.copyWith(inkJson: '[{"stroke":1}]', inkStrokeCount: 1, revealedCount: 0));
+      await sync(_kBoardReply.replaceFirst('分部积分与定积分技巧', '订正'));
+      final revised = (await local.loadSnapshot('board-int-1', sessionId: 'same'))!;
+      expect(revised.title, '订正');
+      expect(revised.inkStrokeCount, 1);
+      expect(revised.revealedCount, 0);
+
+      container.read(activeHostProvider.notifier).select(const HostRef.ssh('a/b'));
+      final remote = container.read(eduBoardArchiveProvider);
+      expect(await remote.listSnapshots(), isEmpty);
+      await sync(_kBoardReply);
+      final remoteBoard = (await remote.loadSnapshot(first.id, sessionId: 'same'))!;
+      expect(remoteBoard.inkStrokeCount, 0);
+      expect(remoteBoard.title, first.title);
+      container.read(activeHostProvider.notifier).select(const HostRef.relay('a/b'));
+      expect(await container.read(eduBoardArchiveProvider).listSnapshots(), isEmpty);
+      container.read(activeHostProvider.notifier).select(HostRef.local);
+      expect(await container.read(eduBoardArchiveProvider).loadSnapshot(first.id, sessionId: 'same'), revised);
     });
 
     test('opening assisted card is not used as the image excerpt or the board summary', () {

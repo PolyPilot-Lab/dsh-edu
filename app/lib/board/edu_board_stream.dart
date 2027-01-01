@@ -44,6 +44,29 @@ final class _ExtractedFence {
   final bool isStreamHint;
 }
 
+/// Parse each complete board separately, keeping fallback ids in message
+/// order even if the author mixes regular JSON and NDJSON fences.
+Iterable<EduBoardDoc> completedEduBoardFences(String text, {required String fallbackId}) sync* {
+  final fences = _extractBoardFences(text);
+  for (var index = 0; index < fences.length; index++) {
+    final fence = fences[index];
+    if (!fence.isClosed) continue;
+    try {
+      final parsed = _parsePayload(
+        fence.payload,
+        fallbackId: index == 0 ? fallbackId : '${fallbackId}_${index + 1}',
+        hasFence: true,
+        isFenceClosed: true,
+        preferNdjson: fence.isStreamHint,
+      );
+      if (parsed != null && parsed.isComplete) yield parsed.doc;
+    } catch (_) {
+      // A malformed fence must not discard the other boards in the message.
+      continue;
+    }
+  }
+}
+
 /// Incrementally parses a streaming or completed whiteboard payload from either:
 /// - Markdown containing a closed or still-open ```` ```dsh-board ```` / ```` ```dsh-board-stream ```` fence
 /// - Raw streaming JSON (`{"title": ..., "columns": [...]}` or `{"title": ..., "steps": [...]}`)

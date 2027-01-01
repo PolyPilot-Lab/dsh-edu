@@ -661,8 +661,8 @@ abstract final class EduSessionRecordExtractor {
       final item = items[i];
       if (item is! AssistantChatItem) continue;
       if (latestBoard == null && item.text.contains('dsh-board')) {
-        final fallbackId = '${sessionId}_${item.key}';
-        final closed = extractEduBoardsFromMessage(item.text, fallbackId: fallbackId);
+        final fallbackId = '${sessionId}_${item.id}';
+        final closed = completedEduBoardFences(item.text, fallbackId: fallbackId).toList();
         if (closed.isNotEmpty) {
           latestBoard = closed.last;
         } else {

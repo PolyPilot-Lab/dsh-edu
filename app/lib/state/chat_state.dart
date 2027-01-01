@@ -1384,10 +1384,12 @@ class ChatController extends Notifier<ChatState> {
       final key = '${items.length}|$running|${title ?? ''}|${last.key}';
       if (key == _lastEduRecordSyncKey) return;
       _lastEduRecordSyncKey = key;
-      ref.read(eduSessionRecordsProvider.notifier).syncFromChat(
-        sessionId: sessionId,
-        items: items,
-        rawTitle: title,
+      unawaited(
+        ref.read(eduSessionRecordsProvider.notifier).syncFromChat(
+          sessionId: sessionId,
+          items: items,
+          rawTitle: title,
+        ),
       );
     } catch (_) {
       // Never disturb chat state if an isolated test container omits EDU providers.
