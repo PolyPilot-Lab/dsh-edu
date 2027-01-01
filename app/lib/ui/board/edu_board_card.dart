@@ -42,6 +42,7 @@ class EduBoardCard extends StatefulWidget {
     double writeProgress = 1.0,
     bool writingActive = false,
     this.restingNib = false,
+    this.lecturePaused = false,
     this.writeProgressListenable,
     this.onAnchorsMeasured,
     this.onScratchpadSubmit,
@@ -56,6 +57,7 @@ class EduBoardCard extends StatefulWidget {
 
   final EduBoardStep step;
   final bool active;
+  final bool lecturePaused;
   final ReadAloudPhase readingPhase;
   final VoidCallback onSelect;
   final VoidCallback onReadStep;
@@ -780,12 +782,26 @@ class _EduBoardCardState extends State<EduBoardCard> {
 
     // Waiting for speech is a visibility gate, independent of motion preferences.
     // Retain geometry for camera targeting without exposing controls or semantics.
-    final gatedCard = Visibility(
-      visible: rawProgress > 0,
-      maintainState: true,
-      maintainAnimation: true,
-      maintainSize: true,
-      child: cardContent,
+    final gatedCard = Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Visibility(
+          visible: rawProgress > 0,
+          maintainState: true,
+          maintainAnimation: true,
+          maintainSize: true,
+          child: cardContent,
+        ),
+        if (active && widget.lecturePaused && rawProgress == 0)
+          Positioned.fill(
+            child: Center(
+              child: Text(
+                '第 ${step.order + 1} 步已暂停',
+                style: theme.textTheme.titleMedium?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ),
+          ),
+      ],
     );
     final enterDuration = EduBoardMotion.of(context, EduBoardMotion.cardEnter);
     return GestureDetector(

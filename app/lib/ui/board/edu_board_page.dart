@@ -2552,6 +2552,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                 step: step,
                 active: active,
                 surface: _surface,
+                lecturePaused: _player?.hasCheckpoint ?? false,
                 writeProgressListenable: _writingNotifier.progressFor(step.id),
                 readingPhase: readState.phaseOf(_readIdFor(step)),
                 onAnchorsMeasured: (anchors) {
