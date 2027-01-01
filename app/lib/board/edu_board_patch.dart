@@ -487,7 +487,12 @@ EduBoardPatchStreamSnapshot extractStreamingEduBoardPatches(String text) {
     return EduBoardPatchStreamSnapshot(ops: List.unmodifiable(ops), isStreaming: true);
   }
 
-  final partial = _parseStreamingPatchPayload(openBody);
+  // While the closing delimiter arrives character by character, the JSON
+  // immediately above it is already complete (including inline append_step).
+  final lastLine = openBody.lastIndexOf('\n');
+  final closing = lastLine < 0 ? '' : openBody.substring(lastLine + 1).trim();
+  final partialFence = closing.isNotEmpty && openMatch.group(1)!.startsWith(closing);
+  final partial = _parseStreamingPatchPayload(partialFence ? openBody.substring(0, lastLine) : openBody);
   if (partial.ops.isNotEmpty) {
     ops.addAll(partial.ops);
   }
