@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -12,6 +13,7 @@ import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/edu_board_split_state.dart';
 import 'package:dsh_app/state/edu_edition.dart';
+import 'package:dsh_app/state/edu_host_scope.dart';
 import 'package:dsh_app/state/edu_onboarding_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/media_generation.dart';
@@ -162,6 +164,71 @@ void main() {
         find.descendant(of: find.byKey(_capsuleKey), matching: find.text('运行环境 45%')),
         findsOneWidget,
       );
+    });
+
+    testWidgets('a held progress capsule cannot open a sheet during save or after leaving the profile step', (
+      tester,
+    ) async {
+      final save = Completer<bool>();
+      final rig = await pumpGate(
+        tester,
+        runtime: const LocalRuntimeState(loaded: true, status: missingStatus),
+        prefs: _seenPrefs.copyWith(setupStep: SetupStep.studyProfile),
+        overrides: [
+          eduEditionProvider.overrideWithValue(true),
+          eduOnboardingPrefsWriterProvider.overrideWithValue((_, _) => save.future),
+        ],
+      );
+      rig.runtime.unpack(0.45);
+      await frames(tester, 3);
+      final capsule = find.byKey(_capsuleKey);
+      final open = tester.widget<GlassSurface>(capsule).onTap!;
+      final held = await tester.startGesture(tester.getCenter(capsule));
+      await tester.tap(find.byKey(const ValueKey('edu-wizard-skip')));
+      await tester.pump();
+      expect(tester.widget<TextButton>(find.byKey(const ValueKey('edu-wizard-skip'))).onPressed, isNull);
+      await held.up();
+      open();
+      await frames(tester, 3);
+      expect(find.byKey(const ValueKey('setup-status-sheet')), findsNothing);
+      expect(rig.prefs.setupStep, SetupStep.studyProfile);
+
+      save.complete(true);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      open();
+      await frames(tester);
+      expect(find.byKey(const ValueKey('setup-status-sheet')), findsNothing);
+      expect(rig.prefs.setupStep, SetupStep.connect);
+      expect(find.byType(RemoteScreen), findsNothing);
+    });
+
+    testWidgets('an open failure sheet cannot switch to a remote host once profile saving starts', (tester) async {
+      final save = Completer<bool>();
+      final rig = await pumpGate(
+        tester,
+        prefs: _seenPrefs.copyWith(setupStep: SetupStep.studyProfile),
+        overrides: [
+          eduEditionProvider.overrideWithValue(true),
+          eduOnboardingPrefsWriterProvider.overrideWithValue((_, _) => save.future),
+        ],
+      );
+      rig.runtime.fail();
+      await frames(tester, 3);
+      final skip = tester.widget<TextButton>(find.byKey(const ValueKey('edu-wizard-skip'))).onPressed!;
+      await tester.tap(find.byKey(_capsuleKey));
+      await frames(tester, 6);
+      final remote = find.byKey(const ValueKey('setup-use-remote'));
+      expect(remote, findsOneWidget);
+      skip();
+      await tester.pump();
+      await tester.tap(remote);
+      await frames(tester);
+      expect(find.byType(RemoteScreen), findsNothing);
+      expect(rig.prefs.setupStep, SetupStep.studyProfile);
+      save.complete(false);
+      await frames(tester);
+      expect(find.byKey(const ValueKey('edu-wizard-save-error')), findsOneWidget);
     });
 
     testWidgets('existing EDU user with installed runtime & key goes straight home untouched', (tester) async {
@@ -410,6 +477,12 @@ void main() {
       expect(find.byKey(const ValueKey('edu-desk-replay-onboarding')), findsOneWidget);
     });
 
+    test('a joke request with 帮我讲 is still casual chat, but a real explanation counts', () {
+      expect(eduCountsAsStudySubmission('帮我讲个笑话'), isFalse);
+      expect(eduCountsAsStudySubmission('请帮我讲一个笑话吧！'), isFalse);
+      expect(eduCountsAsStudySubmission('帮我讲个微积分例题'), isTrue);
+    });
+
     testWidgets('R2: excludes ordinary chat, host questions, media generation & unaccepted drafts from importOrAskQuestion', (
       tester,
     ) async {
@@ -471,6 +544,8 @@ void main() {
       );
       await sendMessage('你的名字是什么？');
       expect(chatCtrl.sent.length, 2);
+      await sendMessage('帮我讲个笑话');
+      expect(chatCtrl.sent.length, 3);
       expect(
         container.read(eduOnboardingProvider).profile.completedMilestones,
         isNot(contains(EduFirstDayMilestone.importOrAskQuestion)),
@@ -511,7 +586,7 @@ void main() {
           .set(sessionId, GenerateParams(kind: GenerateKind.image, model: imageEntry.ref));
       await pumpFrames(tester, 2);
       await sendMessage('帮我讲解微积分并画一张示意图');
-      expect(chatCtrl.sent.length, 3);
+      expect(chatCtrl.sent.length, 4);
       expect(
         container.read(eduOnboardingProvider).profile.completedMilestones,
         isNot(contains(EduFirstDayMilestone.importOrAskQuestion)),
@@ -526,7 +601,7 @@ void main() {
       expect(detectEduLearningIntent(hintDerivativePrompt).isLearning, isFalse);
       await tester.enterText(find.byType(TextField).first, hintDerivativePrompt);
       await pumpFrames(tester, 4);
-      expect(chatCtrl.sent.length, 3);
+      expect(chatCtrl.sent.length, 4);
       expect(
         container.read(eduOnboardingProvider).profile.completedMilestones,
         isNot(contains(EduFirstDayMilestone.importOrAskQuestion)),
@@ -535,7 +610,7 @@ void main() {
       // 5. Sending Study Desk "只给一步提示" + real derivative problem -> marks importOrAskQuestion!
       await tester.tap(find.byIcon(AppIcons.send).last);
       await pumpFrames(tester, 6);
-      expect(chatCtrl.sent.length, 4);
+      expect(chatCtrl.sent.length, 5);
       expect(
         container.read(eduOnboardingProvider).profile.completedMilestones,
         contains(EduFirstDayMilestone.importOrAskQuestion),
@@ -767,6 +842,66 @@ void main() {
       expect(find.byType(EduOnboardingWizard), findsNothing);
     });
 
+    for (final change in ['host', 'session', 'none']) {
+      testWidgets('replay starter checks the original host and session after save (change: $change)', (tester) async {
+        const profile = EduOnboardingProfile(completed: true, voiceLecturingEnabled: false);
+        SharedPreferences.setMockInitialValues({EduOnboardingController.prefsKey: jsonEncode(profile.toJson())});
+        tester.view.physicalSize = const Size(1280, 820);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        mockClipboard(tester);
+        final save = Completer<bool>();
+        var hostScope = 'original';
+        final harness = ChatHarness();
+        await tester.pumpWidget(
+          testApp(
+            const ChatScreen(),
+            overrides: [
+              ...harness.overrides,
+              eduEditionProvider.overrideWithValue(true),
+              eduHostScopeProvider.overrideWith((ref) => hostScope),
+              eduBookshelfRepoProvider.overrideWithValue(_InMemoryBookshelfRepo()),
+              studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
+              eduOnboardingPrefsWriterProvider.overrideWithValue((_, _) => save.future),
+            ],
+          ),
+        );
+        await pumpFrames(tester, 10);
+        final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+        final replay = find.byKey(const ValueKey('edu-checklist-replay'));
+        await tester.ensureVisible(replay);
+        await pumpFrames(tester, 2);
+        await tester.tap(replay);
+        await pumpFrames(tester, 6);
+        for (var i = 0; i < 3; i++) {
+          await tester.tap(find.byKey(const ValueKey('edu-wizard-next')));
+          await pumpFrames(tester, 4);
+        }
+        await tester.tap(find.byKey(const ValueKey('edu-wizard-launch-starter')));
+        await tester.pump();
+        expect(find.byType(EduOnboardingWizard), findsOneWidget);
+        if (change == 'host') {
+          // A repointed SSH profile can keep its host ID and selection.
+          hostScope = 'repointed';
+          container.invalidate(eduHostScopeProvider);
+        } else if (change == 'session') {
+          container.read(currentSessionProvider.notifier).select('other-session');
+        }
+        save.complete(true);
+        await pumpFrames(tester, 10);
+        expect(find.byType(EduOnboardingWizard), findsNothing);
+        if (change == 'none') {
+          expect(container.read(eduBoardSplitOpenProvider), isTrue);
+          expect(container.read(eduBoardSplitRequestProvider)?.doc?.id, profile.recommendedStarterLesson.id);
+          expect(container.read(eduBoardSplitRequestProvider)?.autoStartLecture, isFalse);
+          return;
+        }
+        expect(container.read(eduBoardSplitRequestProvider), isNull);
+        expect(container.read(eduBoardSplitOpenProvider), isFalse);
+        expect(container.read(eduOnboardingProvider).profile.completedMilestones, isEmpty);
+      });
+    }
+
     testWidgets('ChatScreen automatically opens pending starter lesson queued from onboarding wizard', (tester) async {
       SharedPreferences.setMockInitialValues({});
       tester.view.physicalSize = const Size(1280, 820);
@@ -796,6 +931,13 @@ void main() {
       await pumpFrames(tester, 6);
 
       final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+      // A second explicit new-chat selection can have the same null session ID.
+      container.read(eduPendingStarterLessonProvider.notifier).queue(starter);
+      container.read(currentSessionProvider.notifier).select(null);
+      await pumpFrames(tester, 3);
+      expect(container.read(eduPendingStarterLessonProvider), isNull);
+      expect(container.read(eduBoardSplitOpenProvider), isFalse);
+
       container.read(eduPendingStarterLessonProvider.notifier).queue(starter);
       await pumpFrames(tester, 6);
 

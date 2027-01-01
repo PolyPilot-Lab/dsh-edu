@@ -4,7 +4,9 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../edu/edu_onboarding_profile.dart';
+import '../../state/edu_host_scope.dart';
 import '../../state/edu_onboarding_state.dart';
+import '../../state/sessions_state.dart';
 
 /// Returns `true` only when the student actually completed (and did not skip)
 /// onboarding and still has unfinished day-one checklist items.
@@ -46,7 +48,8 @@ final RegExp _kStudyUtilityUploadRe = RegExp(
 final RegExp _kStudyChitchatRe = RegExp(
   r'^(?:'
   r'好(?:的|呀|啦|吧|哦|噢)?|行(?:吧)?|可以|收到|明白(?:了)?|懂了|知道了|了解|没问题|谢谢(?:你|老师)?|多谢|感谢|嗯(?:嗯)?|哦(?:哦)?|继续|下一步|下一题|下一个|跳过|算了|不用了|再见|拜拜|你好|嗨|哈喽|在吗|吃了吗'
-  r'|你的名字是什么|你叫什么(?:名字)?|你是谁|你是哪(?:个|家)模型|今天天气怎么样|讲个笑话'
+  r'|你的名字是什么|你叫什么(?:名字)?|你是谁|你是哪(?:个|家)模型|今天天气怎么样'
+  r'|(?:请\s*)?(?:帮我\s*)?讲一?个笑话(?:吧|吗)?'
   r'|ok(?:ay)?|yes|yep|yeah|no|nope|thanks?|thank you|thx|got it|understood|clear|next|continue|skip|bye|hi|hello'
   r"|what(?:'s| is) your name|who are you|how are you|tell me a joke"
   r'|[A-Ha-h]'
@@ -154,15 +157,28 @@ String eduDeskPromptWithTutorStyle(
 /// Holds a one-shot starter lesson requested from [EduOnboardingWizard] so
 /// [ChatScreen] opens that interactive whiteboard as soon as the desk mounts.
 class EduPendingStarterLessonController extends Notifier<EduOnboardingStarterLesson?> {
-  @override
-  EduOnboardingStarterLesson? build() => null;
+  int? _selectionRevision;
 
-  void queue(EduOnboardingStarterLesson lesson) => state = lesson;
+  @override
+  EduOnboardingStarterLesson? build() {
+    // A queued board belongs to the host and conversation that requested it.
+    ref.watch(eduHostScopeProvider);
+    ref.watch(currentSessionProvider);
+    return null;
+  }
+
+  void queue(EduOnboardingStarterLesson lesson) {
+    _selectionRevision = ref.read(currentSessionProvider.notifier).selectionRevision;
+    state = lesson;
+  }
 
   EduOnboardingStarterLesson? take() {
     final current = state;
-    if (current != null) state = null;
-    return current;
+    if (current == null) return null;
+    // Explicitly selecting another new chat can leave both session IDs null.
+    final sameSelection = _selectionRevision == ref.read(currentSessionProvider.notifier).selectionRevision;
+    state = null;
+    return sameSelection ? current : null;
   }
 }
 

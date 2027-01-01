@@ -816,8 +816,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   void _takePendingStarterLesson() {
+    if (!mounted || !ref.read(eduEditionProvider)) return;
     final lesson = ref.read(eduPendingStarterLessonProvider.notifier).take();
-    if (lesson == null || !mounted) return;
+    if (lesson == null) return;
     _openStarterLessonBoard(ref.read(eduOnboardingProvider).profile, lesson: lesson);
   }
 
@@ -838,6 +839,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Future<void> _replayEduOnboarding() async {
+    final origin = ComposeOrigin.capture(ref);
+    final hostScope = ref.read(eduHostScopeProvider);
     EduOnboardingStarterLesson? pendingStarter;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -849,7 +852,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         ),
       ),
     );
-    if (!mounted || pendingStarter == null) return;
+    if (!mounted || pendingStarter == null || !ref.read(eduEditionProvider)) return;
+    if (!origin.isCurrent(ref) || ref.read(eduHostScopeProvider) != hostScope) return;
     _openStarterLessonBoard(ref.read(eduOnboardingProvider).profile, lesson: pendingStarter);
   }
 

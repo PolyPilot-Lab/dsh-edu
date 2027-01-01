@@ -102,6 +102,26 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow> {
     if (oldWidget.step != widget.step) _since = DateTime.now();
   }
 
+  Widget _studyProgress(BuildContext footer) {
+    // The wizard locks its footer focus scope while saving. Both a held
+    // pointer and an open status sheet can outlive the step that created them.
+    bool canInteract() =>
+        mounted &&
+        widget.step == OnboardingStep.studyProfile &&
+        footer.mounted &&
+        FocusScope.of(footer, createDependency: false).canRequestFocus;
+    return Center(
+      child: SetupProgressCapsule(
+        canInteract: canInteract,
+        onRemote: widget.onRemote == null
+            ? null
+            : () {
+                if (canInteract()) widget.onRemote?.call();
+              },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final step = widget.step;
@@ -120,9 +140,7 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow> {
       OnboardingStep.access => AccessStepPage(onDone: widget.onAccessDone ?? () {}),
       OnboardingStep.studyProfile => EduOnboardingWizard(
         includeWelcomeSandbox: false,
-        statusFooter: widget.beside
-            ? Center(child: SetupProgressCapsule(onRemote: widget.onRemote))
-            : null,
+        statusFooter: widget.beside ? Builder(builder: _studyProgress) : null,
         onLaunchStarterLesson: (lesson) => ref.read(eduPendingStarterLessonProvider.notifier).queue(lesson),
         onComplete: widget.onStudyProfileDone ?? () {},
       ),
