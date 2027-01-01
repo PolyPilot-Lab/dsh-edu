@@ -2,7 +2,8 @@ name: DSH-EDU CI
 
 on:
   pull_request:
-    branches: [main]
+    # Stacked PRs need a merge check against their parent and after retargeting.
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   push:
     branches: [main, 'feat/**']
   workflow_dispatch:
