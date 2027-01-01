@@ -71,7 +71,7 @@ void main() {
         revealedCount: 2,
         updatedAt: '2027-01-01T06:00:00Z',
       );
-      expect(snap.summary, '观察切线斜率变化 → 幂函数求导法则 → 写出点斜式切线');
+      expect(snap.summary, '观察切线斜率变化 → 幂函数求导法则');
       expect(snap.labLabels, ['切线可动实验']);
       expect(snap.sourceFileName, '高数期末模拟卷A.pdf');
       expect(snap.sourceFileExt, 'PDF');
@@ -82,13 +82,34 @@ void main() {
       final listed = await archive.listSnapshots();
       expect(listed, hasLength(1));
       final meta = listed.single;
-      expect(meta.summary, '观察切线斜率变化 → 幂函数求导法则 → 写出点斜式切线');
+      expect(meta.summary, '观察切线斜率变化 → 幂函数求导法则');
       expect(meta.labLabels, ['切线可动实验']);
       expect(meta.sourceFileName, '高数期末模拟卷A.pdf');
       expect(meta.sourceFileExt, 'PDF');
       expect(meta.revealedCount, 2);
       expect(meta.stepCount, 3);
       expect(meta.sessionId, 'sess-1');
+    });
+
+    test('summary and index never expose a locked step or an assisted result', () async {
+      final raw = _sampleBoardJson.replaceAll('幂函数求导法则', '推导机密').replaceAll('写出点斜式切线', '答案 x=4');
+      final doc = parseEduBoard(raw)!;
+      final snap = EduBoardSnapshot.fromDoc(doc, rawBoardJson: raw);
+      expect(snap.summary, contains('观察切线斜率变化'));
+      expect(snap.summary, isNot(contains('推导机密')));
+      expect(snap.summary, isNot(contains('答案 x=4')));
+      expect(summarizeEduBoardDoc(doc, revealedCount: 3), isNot(contains('答案 x=4')));
+      expect(summarizeEduBoardDoc(doc, revealedCount: 0), isNull);
+      final hintFirst = parseEduBoard(raw.replaceFirst('"problem"', '"hint"'))!;
+      expect(summarizeEduBoardDoc(hintFirst, revealedCount: 1), isNull);
+
+      final archive = EduBoardArchive(rootDir: () async => tempDir);
+      await archive.saveSnapshot(snap);
+      final index = File('${tempDir.path}/index.json');
+      expect(await index.readAsString(), isNot(contains('答案 x=4')));
+      await archive.updateRevealedCount(doc.id, 0);
+      expect((await archive.listSnapshots()).single.summary, isNull);
+      expect((await archive.loadSnapshot(doc.id))!.summary, isNull);
     });
 
     test('upsertSnapshotPreservingInk enriches record metadata without clobbering existing handwritten ink', () async {
@@ -145,6 +166,7 @@ void main() {
               'id': 'legacy-1',
               'fileName': 'legacy-1.json',
               'title': '旧版白板',
+              'summary': '旧缓存 → 答案 x=4',
               'subject': '代数',
               'revealedCount': 1,
               'surface': 'chalkboard',
@@ -182,7 +204,9 @@ void main() {
     testWidgets('renders summary, step progress, ink count, lab badge, source file badge, and time without overflow', (
       tester,
     ) async {
-      const subjects = [
+      final raw = _sampleBoardJson.replaceFirst('写出点斜式切线', '答案 x=4');
+      final snap = EduBoardSnapshot.fromDoc(parseEduBoard(raw)!, rawBoardJson: raw, revealedCount: 2);
+      final subjects = [
         EduDrawerSubjectGroup(
           id: 'subj-math',
           name: '高等数学',
@@ -193,7 +217,7 @@ void main() {
               stepCount: 5,
               revealedCount: 2,
               inkCount: 8,
-              summary: '观察切线斜率变化 → 幂函数求导法则 → 写出点斜式切线方程并验证几何意义',
+              summary: snap.summary,
               labLabels: ['切线可动实验'],
               sourceFileName: '高数期末模拟卷A.pdf',
               updatedAtLabel: '5分钟前',
@@ -238,6 +262,8 @@ void main() {
           await tester.pump();
           expect(tester.takeException(), isNull, reason: 'overflow at $width ($brightness)');
           expect(find.byKey(const ValueKey('edu-board-summary-b-rich')), findsOneWidget);
+          expect(find.textContaining('答案 x=4'), findsNothing);
+          expect(find.bySemanticsLabel(RegExp('答案 x=4')), findsNothing);
           expect(find.byKey(const ValueKey('edu-board-progress-b-rich')), findsOneWidget);
           expect(find.text('已讲 2/5步'), findsOneWidget);
           expect(find.byKey(const ValueKey('edu-board-ink-b-rich')), findsOneWidget);

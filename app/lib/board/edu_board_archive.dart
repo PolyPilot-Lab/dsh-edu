@@ -44,7 +44,6 @@ final class EduBoardSnapshot {
     int? inkStrokeCount,
     int? revealedCount,
     EduBoardSurface surface = EduBoardSurface.whiteboard,
-    String? summary,
     List<String>? labLabels,
     String? sourceFileName,
     String? sourceFileExt,
@@ -52,7 +51,7 @@ final class EduBoardSnapshot {
   }) {
     final resolvedStrokeCount = inkStrokeCount ?? _countValidInkStrokes(inkJson);
     final resolvedReveal = revealedCount ?? (doc.revealStepByStep ? (doc.steps.isEmpty ? 0 : 1) : doc.steps.length);
-    final resolvedSummary = _nonEmptyStr(summary) ?? summarizeEduBoardDoc(doc);
+    final resolvedSummary = summarizeEduBoardDoc(doc, revealedCount: resolvedReveal);
     final resolvedLabs = labLabels ?? extractEduBoardLabLabels(doc);
     final resolvedSourceFile = _nonEmptyStr(sourceFileName) ?? extractEduBoardSourceFile(doc);
     final resolvedSourceExt = _nonEmptyStr(sourceFileExt)?.toUpperCase() ??
@@ -157,7 +156,7 @@ final class EduBoardSnapshot {
     surface: surface ?? this.surface,
     stepCount: stepCount ?? this.stepCount,
     inkStrokeCount: inkStrokeCount ?? this.inkStrokeCount,
-    summary: summary ?? this.summary,
+    summary: summary ?? (revealedCount != null && revealedCount < this.revealedCount ? null : this.summary),
     labLabels: labLabels != null ? List.unmodifiable(labLabels) : this.labLabels,
     sourceFileName: sourceFileName ?? this.sourceFileName,
     sourceFileExt: sourceFileExt ?? this.sourceFileExt,
@@ -177,7 +176,7 @@ final class EduBoardSnapshot {
     'surface': surface.name,
     'stepCount': stepCount,
     'inkStrokeCount': inkStrokeCount,
-    'summary': ?summary,
+    'visibleSummary': ?summary,
     if (labLabels.isNotEmpty) 'labLabels': labLabels,
     'sourceFileName': ?sourceFileName,
     'sourceFileExt': ?sourceFileExt,
@@ -196,7 +195,7 @@ final class EduBoardSnapshot {
     'surface': surface.name,
     'stepCount': stepCount,
     'inkStrokeCount': inkStrokeCount,
-    'summary': ?summary,
+    'visibleSummary': ?summary,
     if (labLabels.isNotEmpty) 'labLabels': labLabels,
     'sourceFileName': ?sourceFileName,
     'sourceFileExt': ?sourceFileExt,
@@ -235,7 +234,8 @@ final class EduBoardSnapshot {
       surface: EduBoardSurface.parse(map['surface']),
       stepCount: stepCount,
       inkStrokeCount: inkStrokeCount,
-      summary: _nonEmptyStr(map['summary']),
+      // Older summaries included locked steps. Do not restore them from either cache.
+      summary: _nonEmptyStr(map['visibleSummary']),
       labLabels: List.unmodifiable(labs),
       sourceFileName: sourceFileName,
       sourceFileExt: sourceFileExt,
@@ -929,12 +929,15 @@ String _cleanBoardText(String raw) => raw
 
 /// Builds a concise, human-readable 1-line summary of what [doc] explains
 /// (used in whiteboard explanation records & bookshelf cards).
-String? summarizeEduBoardDoc(EduBoardDoc doc, {int maxChars = 64}) {
-  if (doc.steps.isEmpty) return null;
+String? summarizeEduBoardDoc(EduBoardDoc doc, {required int revealedCount, int maxChars = 64}) {
+  if (revealedCount <= 0) return null;
+  // Apply the reveal boundary before filtering, including when the first card is a hint.
+  final visible = doc.steps.take(revealedCount).where((step) => !step.kind.isAssistedReveal);
+  if (visible.isEmpty) return null;
 
   final stepTitles = <String>[];
   final seenTitles = <String>{};
-  for (final step in doc.steps) {
+  for (final step in visible) {
     final cleaned = _cleanBoardText(step.title);
     if (cleaned.isEmpty || cleaned == doc.title.trim()) continue;
     if (seenTitles.add(cleaned)) stepTitles.add(cleaned);
@@ -945,7 +948,7 @@ String? summarizeEduBoardDoc(EduBoardDoc doc, {int maxChars = 64}) {
   if (stepTitles.length >= 2) {
     candidate = stepTitles.join(' → ');
   } else {
-    final first = doc.steps.first;
+    final first = visible.first;
     final body = _cleanBoardText(first.body);
     final say = _cleanBoardText(first.say ?? '');
     final title = stepTitles.isNotEmpty ? stepTitles.first : '';
