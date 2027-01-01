@@ -148,6 +148,19 @@ print('不读');
       expect(out.ended, isTrue);
     });
 
+    test('a native stop is terminal but cannot be used as natural completion', () async {
+      final audio = FakeAudio();
+      final out = DeepSeekOut(() async => FakeDeepSeek(), audio);
+      final last = out.events.last;
+      out
+        ..add('读到一半被打断。')
+        ..finish();
+      await pumpEventQueue();
+      audio.emit(PlayEvent(out.id, PlayPhase.start));
+      audio.emit(PlayEvent(out.id, PlayPhase.stopped));
+      expect((await last as SpeechOutDone).natural, isFalse);
+    });
+
     test('what was heard follows playback: whole pieces, then the share of the one playing', () async {
       final audio = FakeAudio();
       final out = DeepSeekOut(() async => _Seconds(), audio, call: true, levels: true);
