@@ -80,8 +80,10 @@ jobs:
         run: node app/assets/skills/dsh-go-ui/check.mjs app/assets/skills/dsh-edu/ui-preset.json
       - name: Verify l10n parts are in sync
         run: python3 app/tool/l10n_merge.py --check
-      - name: Verify offline viewer sources
-        run: python3 app/tool/make_replay_viewer.py --check
+      - name: Verify offline viewer and share landing page
+        run: |
+          python3 app/tool/make_replay_viewer.py --check
+          node --test tooling/tests/share-landing.test.mjs
       - name: Verify documentation hygiene
         run: python3 tooling/check_docs_hygiene.py
 
@@ -116,6 +118,9 @@ jobs:
           flutter test --no-pub --concurrency=4 \
             test/state/study_ledger_state_test.dart \
             test/chat/edu_study_empty_state_test.dart \
+            test/state/composer_insert_test.dart \
+            test/chat/composer_insert_flow_test.dart \
+            test/chat/draft_store_test.dart \
             test/chat/edu_chat_cleanup_test.dart \
             test/drawer/edu_ledger_drawer_test.dart \
             test/settings/edge_tts_settings_test.dart \
