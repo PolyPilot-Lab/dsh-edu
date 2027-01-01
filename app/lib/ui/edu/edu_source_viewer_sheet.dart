@@ -212,6 +212,7 @@ class EduSourceBadgeChip extends StatelessWidget {
 Future<void> showEduSourceViewerSheet(
   BuildContext context, {
   required EduSourceSnippet snippet,
+  bool Function()? isCurrent,
   Future<bool> Function()? onRevealMaskedAnswer,
   ValueChanged<EduSourceSnippet>? onSendToBoard,
 }) {
@@ -235,6 +236,7 @@ Future<void> showEduSourceViewerSheet(
           child: EduSourceViewerSheet(
             snippet: snippet,
             isSideDrawer: true,
+            isCurrent: isCurrent,
             onRevealMaskedAnswer: onRevealMaskedAnswer,
             onSendToBoard: onSendToBoard,
           ),
@@ -269,6 +271,7 @@ Future<void> showEduSourceViewerSheet(
       child: EduSourceViewerSheet(
         snippet: snippet,
         isSideDrawer: false,
+        isCurrent: isCurrent,
         onRevealMaskedAnswer: onRevealMaskedAnswer,
         onSendToBoard: onSendToBoard,
       ),
@@ -283,12 +286,14 @@ class EduSourceViewerSheet extends StatefulWidget {
     super.key,
     required this.snippet,
     this.isSideDrawer = false,
+    this.isCurrent,
     this.onRevealMaskedAnswer,
     this.onSendToBoard,
   });
 
   final EduSourceSnippet snippet;
   final bool isSideDrawer;
+  final bool Function()? isCurrent;
   final Future<bool> Function()? onRevealMaskedAnswer;
   final ValueChanged<EduSourceSnippet>? onSendToBoard;
 
@@ -303,13 +308,21 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
   bool _logging = false;
   bool _logFailed = false;
 
+  bool get _isCurrent => widget.isCurrent?.call() ?? true;
+
   Future<void> _handleRevealAnswer() async {
     if (_logging) return;
+    // The previous write suppresses duplicate logging, not the ownership check.
+    if (!_isCurrent) {
+      setState(() => _logFailed = true);
+      return;
+    }
     final record = widget.onRevealMaskedAnswer;
     if (!_hasLoggedReveal && record != null) {
       setState(() => _logging = true);
-      final saved = await record().catchError((Object _) => false);
+      final recorded = await record().catchError((Object _) => false);
       if (!mounted) return;
+      final saved = recorded && _isCurrent;
       setState(() {
         _logging = false;
         _logFailed = !saved;
@@ -333,7 +346,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
     if (nav.canPop()) {
       nav.pop();
     }
-    widget.onSendToBoard?.call(widget.snippet);
+    if (_isCurrent) widget.onSendToBoard?.call(widget.snippet);
   }
 
   IconData _fileIcon(String name) {
