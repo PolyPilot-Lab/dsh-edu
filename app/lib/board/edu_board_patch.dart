@@ -746,6 +746,7 @@ EduBoardPatchedResult applyEduBoardPatches(
 
   final nextDoc = EduBoardDoc(
     id: base.id,
+    legacyId: base.legacyId,
     title: base.title,
     subject: base.subject,
     ledgerKey: base.ledgerKey,

@@ -171,10 +171,8 @@ class EduBoardPage extends ConsumerStatefulWidget {
     String? rawBoardJson,
     EduBoardArchive? archive,
     ValueChanged<String>? onLabInteraction,
-  }) => PageRouteBuilder<void>(
-    transitionDuration: const Duration(milliseconds: 240),
-    reverseTransitionDuration: const Duration(milliseconds: 190),
-    pageBuilder: (_, _, _) => EduBoardPage(
+  }) => routeFor(
+    EduBoardPage(
       doc: doc,
       onQuote: onQuote,
       onAssistReveal: onAssistReveal,
@@ -194,6 +192,12 @@ class EduBoardPage extends ConsumerStatefulWidget {
       archive: archive,
       onLabInteraction: onLabInteraction,
     ),
+  );
+
+  static Route<void> routeFor(Widget page) => PageRouteBuilder<void>(
+    transitionDuration: const Duration(milliseconds: 240),
+    reverseTransitionDuration: const Duration(milliseconds: 190),
+    pageBuilder: (_, _, _) => page,
     transitionsBuilder: (context, animation, _, child) {
       if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) return child;
       final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
@@ -226,11 +230,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   int _inkVersion = 0;
   (EduBoardDoc, int)? _inkPlacement;
   int _restoreGeneration = 0;
+  String? _legacyStorageId;
   late Future<void> _restoration;
   late HostRef _restoreHost;
   late EduBoardArchive _archive;
   EduBoardSnapshot? _retestSource;
-  EduBoardSnapshot? _legacyRetestSource;
+  final _legacyRetestSources = <EduBoardSnapshot>[];
 
   ProviderContainer get _owner => widget.study?.container ?? ProviderScope.containerOf(context, listen: false);
 
@@ -238,8 +243,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   // current session has saved a canonical copy of the base document.
   EduBoardRetestHistory? get _pendingRetests {
     final sessionId = widget.study?.sessionId;
-    return _retestSource?.retestHistoryFor(_doc, sessionId: sessionId) ??
-        _legacyRetestSource?.retestHistoryFor(_doc, sessionId: sessionId);
+    final doc = _archiveDoc;
+    final scoped = _retestSource?.retestHistoryFor(doc, sessionId: sessionId);
+    if (scoped != null) return scoped;
+    for (final source in _legacyRetestSources) {
+      // Use the storage identity for validation, keeping the chat row's ID
+      // stable on screen. The ledger still verifies both rows and the session.
+      if (source.id != doc.id && source.id != _doc.legacyId) continue;
+      final candidate = source.id == doc.id ? doc : doc.copyWith(id: source.id);
+      final history = source.retestHistoryFor(candidate, sessionId: sessionId);
+      if (history != null) return history;
+    }
+    return null;
   }
 
   bool _ownsRestore(int gen) => gen == _restoreGeneration && _owner.read(activeHostProvider) == _restoreHost;
@@ -394,7 +409,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   Future<bool> _recordAssist(EduBoardDoc doc, EduBoardStep step) async {
     try {
-      return await widget.study!.reveal(doc, step);
+      if (doc.legacyId != null && _restoring) {
+        final gen = _restoreGeneration;
+        await _restoration;
+        if (!mounted || !_ownsRestore(gen) || !identical(doc, _doc)) return false;
+      }
+      return await widget.study!.reveal(_legacyStorageId == null ? doc : _archiveDoc, step);
     } on Object {
       return false;
     }
@@ -573,9 +593,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _switchDocument(widget.doc, liveUpdate: !ownerChanged && oldWidget.isStreaming && !widget.isStreaming);
       _scheduleInitialPresentation();
     } else if (!identical(oldWidget.doc, widget.doc) || (oldWidget.isStreaming && !widget.isStreaming)) {
+      final receivedAlias = oldWidget.doc.legacyId == null && widget.doc.legacyId != null;
+      // The committed message can arrive after an in-place voice correction.
+      // Its newly available storage alias does not supersede that correction.
+      if (receivedAlias && !identical(_doc, oldWidget.doc)) return;
       if (_player != null && !identical(_doc, widget.doc)) _stopAutoPlay();
       final prevLen = _doc.steps.length;
-      final replacing = !widget.isStreaming && !oldWidget.isStreaming && !sameEduBoardStepPrefix(_doc, widget.doc);
+      final replacing = (receivedAlias || (!widget.isStreaming && !oldWidget.isStreaming)) &&
+          !sameEduBoardStepPrefix(_doc, widget.doc);
       _doc = widget.doc;
       if (replacing) {
         // A delayed focus on the previous answer can still resolve to the same step ID.
@@ -583,6 +608,16 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         _resetAssistAuthorization();
       }
       final doc = _doc;
+      if (receivedAlias && !_ink.hasActive && !_ink.hasPendingTap &&
+          !_ink.canUndo && !_ink.canRedo && _ink.strokes.isEmpty) {
+        // A draft knows its row, but not the final message key. Resolve the
+        // latter before creating an empty row snapshot that would mask it.
+        _assistWrites.clear();
+        _revealedCount = _authorizedPrefix(replacing ? _openingCount : _revealedCount.clamp(0, doc.steps.length));
+        _activeIndex = _activeIndex.clamp(0, math.max(0, _revealedCount - 1));
+        _restoration = _restoreState(liveUpdate: oldWidget.isStreaming, receivedAlias: true);
+        return;
+      }
       final target = widget.isStreaming || oldWidget.isStreaming || !doc.revealStepByStep
           ? doc.steps.length
           : replacing ? 1 : _revealedCount.clamp(1, doc.steps.length);
@@ -686,7 +721,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   EduBoardDoc get _archiveDoc {
     final links = _effectiveBranchLinks;
-    return identical(links, _doc.branchLinks) ? _doc : _doc.copyWith(branchLinks: links);
+    if (_legacyStorageId == null && identical(links, _doc.branchLinks)) return _doc;
+    return _doc.copyWith(id: _legacyStorageId, branchLinks: links);
   }
 
   void _saveDocument({bool liveUpdate = false}) {
@@ -729,39 +765,40 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
   }
 
-  Future<void> _restoreState({bool liveUpdate = false}) async {
+  Future<void> _restoreState({bool liveUpdate = false, bool receivedAlias = false}) async {
     final gen = ++_restoreGeneration;
     _restoreHost = _owner.read(activeHostProvider);
     _archive = widget.archive ?? _owner.read(eduBoardArchiveProvider);
     _retestSource = null;
-    _legacyRetestSource = null;
+    _legacyRetestSources.clear();
+    _revealChangedWhileRestoring = receivedAlias && _restoring && _revealChangedWhileRestoring;
     _ink.inputEnabled = false;
-    _revealChangedWhileRestoring = false;
     _liveUpdateWhileRestoring = liveUpdate;
+    _legacyStorageId = null;
+    final pageDoc = _doc;
     final doc = _archiveDoc;
-    final docId = doc.id;
     final revealStepByStep = doc.revealStepByStep;
     final archive = _archive;
     final sessionId = widget.study?.sessionId;
-    final legacyInk = await EduBoardStore.loadInk(docId, sessionId: sessionId, hostScope: archive.hostScope);
-    final legacyReveal = revealStepByStep
-        ? await EduBoardStore.loadRevealedCount(docId, sessionId: sessionId, hostScope: archive.hostScope)
-        : null;
-    if (!mounted || !_ownsRestore(gen)) return;
 
-    // File-backed EduBoardArchive restore with automatic legacy SharedPreferences migration.
-    EduBoardSnapshot? archiveSnap;
+    final data = await archive.loadDocumentState(doc, sessionId: sessionId);
+    if (!mounted || !_ownsRestore(gen)) return;
+    final previous = doc.legacyId;
+    final docId = data.id;
+    if (docId != doc.id) _legacyStorageId = docId;
+    final legacyInk = data.ink;
+    final legacyReveal = data.reveal;
+    var archiveSnap = data.snapshot;
     try {
-      archiveSnap = await archive.loadSnapshot(docId, sessionId: sessionId);
-      if (!mounted || !_ownsRestore(gen)) return;
-      if (archiveSnap?.sessionId != sessionId) archiveSnap = null;
       if (sessionId != null) {
-        // Read only this host's sessionless fence. It can supply aliases for
-        // ledger verification, never the current session's ink or progress.
-        final legacy = await archive.loadSnapshot(docId);
-        if (!mounted || !_ownsRestore(gen)) return;
-        if (legacy != null && legacy.sessionId == null && legacy.id == docId) {
-          _legacyRetestSource = legacy;
+        // An old message-keyed fence can still be the only evidence for a
+        // late retest. Sessionless snapshots never supply ink or progress.
+        for (final id in {docId, ?previous}) {
+          final legacy = await archive.loadSnapshot(id);
+          if (!mounted || !_ownsRestore(gen)) return;
+          if (legacy != null && legacy.sessionId == null && legacy.id == id) {
+            _legacyRetestSources.add(legacy);
+          }
         }
       }
       final hasLegacyData = (legacyInk != null && legacyInk.isNotEmpty && legacyInk != '[]') ||
@@ -774,11 +811,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           title: doc.title,
           subject: doc.subject,
           ledgerKey: doc.ledgerKey,
-          rawBoardJson: encodeEduBoard(doc),
+          rawBoardJson: encodeEduBoard(doc.copyWith(id: docId)),
           sessionId: sessionId,
           surface: _surface,
         );
-        if (migrated != null) {
+        if (!mounted || !_ownsRestore(gen)) return;
+        if (migrated != null && migrated.id == docId && migrated.sessionId == sessionId) {
           archiveSnap = migrated;
           unawaited(_notifyArchiveSaved(migrated));
           if (legacyInk != null && legacyInk == migrated.inkJson) {
@@ -792,7 +830,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
 
     // Ignore stale async disk loads if the embedded board switched documents mid-flight.
-    if (!mounted || !_ownsRestore(gen) || _doc.id != docId) return;
+    if (!mounted || !_ownsRestore(gen) || _doc.id != doc.id) return;
     _retestSource = archiveSnap;
     final effectiveInk = (archiveSnap != null && archiveSnap.inkJson.trim().isNotEmpty && archiveSnap.inkJson.trim() != '[]')
         ? archiveSnap.inkJson
@@ -816,12 +854,19 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (effectiveReveal != null && _doc.revealStepByStep && !_revealChangedWhileRestoring) {
       final limit = archiveSnap == null
           ? _doc.steps.length
-          : sharedEduBoardStepCount(archiveSnap.parseBoardDoc(), _doc);
+          : sharedEduBoardStepCount(archiveSnap.parseBoardDoc(), _archiveDoc);
       if (limit != null && limit > 0) restoreCount = effectiveReveal.clamp(1, limit);
     }
     setState(() => _ink.inputEnabled = true);
-    _saveDocument(liveUpdate: _liveUpdateWhileRestoring);
+    final resolvedAlias = receivedAlias && identical(pageDoc, _doc);
+    // Recovering an existing archive must not roll a voice revision back to
+    // the original fence. A subsequent live change still has write authority.
+    _saveDocument(liveUpdate: _liveUpdateWhileRestoring && !(resolvedAlias && archiveSnap != null));
     if (_revealChangedWhileRestoring) unawaited(_persistRevealedCount(_revealedCount));
+    if (resolvedAlias) {
+      final target = liveUpdate && archiveSnap == null ? _doc.steps.length : _openingCount;
+      unawaited(_revealThrough(target));
+    }
     if (restoreCount != null && restoreCount > _revealedCount) {
       unawaited(_revealThrough(restoreCount, persist: false));
     }
@@ -870,11 +915,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _revealChangedWhileRestoring = true;
       return;
     }
-    final docId = _doc.id;
+    final doc = _archiveDoc;
+    final docId = doc.id;
     final sessionId = widget.study?.sessionId;
     final archive = _archive;
     try {
-      final saved = await archive.updateRevealedCount(docId, count, sessionId: sessionId, source: _doc);
+      final saved = await archive.updateRevealedCount(docId, count, sessionId: sessionId, source: doc);
       if (saved != null) {
         await _notifyArchiveSaved(saved);
         return;
@@ -1943,7 +1989,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final gen = _restoreGeneration;
     bool current() => mounted && _ownsRestore(gen) && identical(board, _doc);
     if (!current()) return;
-    final save = widget.study?.openGate(board);
+    final save = widget.study?.openGate(_archiveDoc);
     final anonymous = step.closedBook?.anonymousKeyFor(task.originalKey) == task.variantKey;
     if (anonymous) await _restoration;
     if (!current()) return;

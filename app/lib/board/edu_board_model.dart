@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:crypto/crypto.dart';
 
 import 'edu_board_cue.dart';
+import 'edu_board_fences.dart';
 import 'edu_board_patch.dart' show EduBoardBranchLink;
 import 'edu_lab_calculus_spec.dart' hide EduMathExpr;
 import 'edu_lab_humanities_spec.dart';
@@ -688,6 +689,7 @@ final class EduBoardColumn {
 final class EduBoardDoc {
   const EduBoardDoc({
     required this.id,
+    this.legacyId,
     required this.title,
     this.subject,
     this.ledgerKey,
@@ -699,6 +701,10 @@ final class EduBoardDoc {
   });
 
   final String id;
+
+  /// Previous message-based storage key, only for chat boards with no explicit ID.
+  /// Never read from the wire or serialized as part of the board.
+  final String? legacyId;
   final String title;
   final String? subject;
   final String? ledgerKey;
@@ -730,6 +736,7 @@ final class EduBoardDoc {
     Map<String, double>? inkCardHeights,
   }) => EduBoardDoc(
     id: id ?? this.id,
+    legacyId: id == null ? legacyId : null,
     title: title ?? this.title,
     subject: subject ?? this.subject,
     ledgerKey: ledgerKey ?? this.ledgerKey,
@@ -747,7 +754,7 @@ final class EduBoardDoc {
 }
 
 /// Parses a ```` ```dsh-board ```` JSON block into [EduBoardDoc], or null if invalid.
-EduBoardDoc? parseEduBoard(String source, {String? fallbackId}) {
+EduBoardDoc? parseEduBoard(String source, {String? fallbackId, String? legacyFallbackId}) {
   final trimmed = source.trim();
   if (trimmed.isEmpty || trimmed.length > 64 * 1024) return null;
   final Object? decoded;
@@ -757,7 +764,11 @@ EduBoardDoc? parseEduBoard(String source, {String? fallbackId}) {
     return null;
   }
   if (decoded is! Map) return null;
-  return parseEduBoardMap(Map<String, Object?>.from(decoded), fallbackId: fallbackId);
+  return parseEduBoardMap(
+    Map<String, Object?>.from(decoded),
+    fallbackId: fallbackId,
+    legacyFallbackId: legacyFallbackId,
+  );
 }
 
 String _originalKey(String? ledgerKey, String? subject, String title) =>
@@ -765,7 +776,12 @@ String _originalKey(String? ledgerKey, String? subject, String title) =>
 
 /// Streams supply complete step maps. Archives may combine several bounded
 /// messages and patches, so only wire inputs use the single-message limits.
-EduBoardDoc? parseEduBoardMap(Map<String, Object?> map, {String? fallbackId, bool archived = false}) {
+EduBoardDoc? parseEduBoardMap(
+  Map<String, Object?> map, {
+  String? fallbackId,
+  String? legacyFallbackId,
+  bool archived = false,
+}) {
   final title = _str(map['title']) ?? '互动白板';
   final subject = _str(map['subject']);
   final ledgerKey = _str(map['ledgerKey'] ?? map['key']);
@@ -869,9 +885,10 @@ EduBoardDoc? parseEduBoardMap(Map<String, Object?> map, {String? fallbackId, boo
 
   if (allSteps.isEmpty) return null;
   final branchLinks = _parseBranchLinks(map['branchLinks'] ?? map['branch_links'], archived: archived);
-  final id = _str(map['id']) ?? fallbackId ?? _stableId(title, allSteps.length);
+  final explicitId = _str(map['id']);
   return EduBoardDoc(
-    id: id,
+    id: explicitId ?? fallbackId ?? _stableId(title, allSteps.length),
+    legacyId: explicitId == null ? legacyFallbackId : null,
     title: title,
     subject: subject,
     ledgerKey: ledgerKey,
@@ -948,32 +965,29 @@ List<EduBoardBranchLink> _parseBranchLinks(Object? raw, {required bool archived}
   return out;
 }
 
-final _boardFenceRe = RegExp(
-  r'^[ \t]*(`{3,}|~{3,})[ \t]*dsh-board[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\1[ \t]*$',
-  multiLine: true,
-);
-
-/// Extracts all valid closed ```` ```dsh-board ```` blocks from a single message.
-List<EduBoardDoc> extractEduBoardsFromMessage(String text, {String? fallbackId}) {
-  if (!text.contains('dsh-board')) return const [];
+/// Extract standard JSON cards, reserving the positions of streaming
+/// fences as well so an anonymous card has the same ID in every view.
+List<EduBoardDoc> extractEduBoardsFromMessage(String text, {String? fallbackId, String? legacyFallbackId}) {
   final boards = <EduBoardDoc>[];
-  var count = 0;
-  for (final match in _boardFenceRe.allMatches(text)) {
-    count++;
-    final id = fallbackId == null ? null : (count == 1 ? fallbackId : '${fallbackId}_$count');
-    final parsed = parseEduBoard(match.group(2) ?? '', fallbackId: id);
+  for (final (index, fence) in extractEduBoardFences(text).indexed) {
+    if (!fence.isClosed || fence.isStreamHint) continue;
+    final parsed = parseEduBoard(
+      fence.payload,
+      fallbackId: numberedEduBoardId(fallbackId, index),
+      legacyFallbackId: numberedEduBoardId(legacyFallbackId, index),
+    );
     if (parsed != null) boards.add(parsed);
   }
   return boards;
 }
 
-/// Extracts the latest valid ```` ```dsh-board ```` block from message texts.
+/// Voice corrections without an explicit ID keep the active document ID.
 EduBoardDoc? extractLatestEduBoard(Iterable<String> messages, {String? fallbackId}) {
   EduBoardDoc? latest;
   for (final text in messages) {
-    if (!text.contains('dsh-board')) continue;
-    for (final match in _boardFenceRe.allMatches(text)) {
-      final parsed = parseEduBoard(match.group(2) ?? '', fallbackId: fallbackId);
+    for (final fence in extractEduBoardFences(text)) {
+      if (!fence.isClosed || fence.isStreamHint) continue;
+      final parsed = parseEduBoard(fence.payload, fallbackId: fallbackId);
       if (parsed != null) latest = parsed;
     }
   }

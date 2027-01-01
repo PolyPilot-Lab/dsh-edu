@@ -5,17 +5,22 @@
 
 import 'dart:convert';
 
+import 'package:dsh_client/dsh_client.dart' show AssistantChatItem;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../board/edu_board_cue.dart';
+import '../../board/edu_board_fences.dart' show extractEduBoardFences;
 import '../../board/edu_board_model.dart';
 import '../../board/edu_board_stream.dart';
 import '../../edu/edu_workspace_bridge.dart' show eduBoardArchiveProvider;
 import '../../feel/feel.dart';
 import '../../speech/call/chat_call.dart';
+import '../../state/chat_state.dart' show chatProvider;
 import '../../state/edu_board_split_state.dart';
 import '../../state/edu_edition.dart';
+import '../../state/edu_host_scope.dart' show eduHostScopeProvider;
+import '../../state/sessions_state.dart' show currentSessionProvider;
 import '../chat/dsh_ui/dsh_ui_scope.dart';
 import '../chat/render/code_block.dart';
 import '../common/pressable.dart';
@@ -26,15 +31,71 @@ import 'edu_board_hero_tile.dart';
 import 'edu_board_page.dart';
 import 'edu_board_study.dart';
 
+// The page outlives its chat tile. A final document ID can arrive after
+// the steps, so bind the route to the original row and zero-based fence.
+Widget _followPhoneBoard(
+  ProviderContainer container,
+  DshUiScope scope,
+  String raw,
+  int fenceIndex,
+  EduBoardPage Function(EduBoardStreamSnapshot?) page,
+) {
+  final sessionId = scope.sessionId;
+  final rowKey = scope.rowKey ?? scope.messageId;
+  final fallbackId = '${sessionId}_$rowKey';
+  final source = scope.liveBoardSource;
+  final host = source?.host ?? container.read(eduHostScopeProvider);
+  final rowProvider = chatProvider(sessionId).select(
+    (state) => state.items.reversed.whereType<AssistantChatItem>().where((row) => row.key == rowKey).firstOrNull,
+  );
+  final text = source?.text ?? container.read(rowProvider)?.text;
+  final payload = raw.trim();
+  if (text == null || payload.isEmpty) return page(null);
+  // The renderer strips list/quote prefixes from code lines. Match the
+  // rendered payload rather than looking for that substring in raw Markdown.
+  final fences = extractEduBoardFences(text);
+  if (fenceIndex >= fences.length || !fences[fenceIndex].payload.trim().startsWith(payload)) return page(null);
+  if (fences.where((f) => f.payload.trim().startsWith(payload)).length != 1) return page(null);
+  final initial = parseStreamingEduBoard(text, fallbackId: fallbackId, fenceIndex: fenceIndex);
+  if (initial == null) return page(null);
+
+  var current = initial;
+  var following = true;
+  return Consumer(
+    builder: (_, ref, _) {
+      if (!following) return page(current);
+      if (ref.watch(eduHostScopeProvider) != host || ref.watch(currentSessionProvider) != sessionId) {
+        following = false;
+        return page(current);
+      }
+      final row = ref.watch(rowProvider);
+      if (row == null) return page(current);
+      final next = parseStreamingEduBoard(
+        row.text,
+        fenceIndex: fenceIndex,
+        fallbackId: '${sessionId}_${row.key}',
+        legacyFallbackId: row.rowKey == null || row.streaming ? null : '${sessionId}_${row.id}',
+      );
+      if (next != null && (next.fence?.payload.startsWith(payload) ?? false)) {
+        current = next;
+        following = !next.isComplete;
+      }
+      return page(current);
+    },
+  );
+}
+
 class EduBoardBlock extends ConsumerStatefulWidget {
   const EduBoardBlock({
     super.key,
     required this.source,
+    this.fenceIndex = 0,
     this.streaming = false,
     this.closed = true,
   });
 
   final String source;
+  final int fenceIndex;
   final bool streaming;
   final bool closed;
 
@@ -97,6 +158,11 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
       container = null;
     }
 
+    final origin = scope?.liveBoardSource;
+    if (origin != null && container != null &&
+        (container.read(eduHostScopeProvider) != origin.host || container.read(currentSessionProvider) != scope?.sessionId)) {
+      return;
+    }
     container?.read(eduBoardExpandPolicyProvider.notifier).recordManualExpand(doc.id);
 
     final shellWindow = AdaptiveChrome.maybeOf(context)?.layout.window ?? MediaQuery.sizeOf(context);
@@ -120,22 +186,29 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
     }
 
     final archive = container?.read(eduBoardArchiveProvider);
-    Navigator.of(context).push(
-      EduBoardPage.route(
-        doc: doc,
-        autoStartLecture: autoStartLecture,
-        onQuote: scope?.onQuote,
-        study: container == null ? null : EduBoardStudy(container, scope?.sessionId),
-        onSubmitInkVision: hostScope?.onSubmitInkVision,
-        archive: archive,
-        rawBoardJson: widget.source,
-        isStreaming: isStreaming,
-        pendingStepTitle: pendingStepTitle,
-        callConversationFactory: container == null || scope == null
-            ? null
-            : () => ChatCallConversation(container!, () async => scope.sessionId),
-      ),
+    final study = container == null ? null : EduBoardStudy(container, scope?.sessionId);
+    final raw = widget.source;
+    EduBoardPage page(EduBoardStreamSnapshot? snapshot) => EduBoardPage(
+      doc: snapshot?.doc ?? doc,
+      branchLinks: (snapshot?.doc ?? doc).branchLinks,
+      autoStartLecture: autoStartLecture,
+      onQuote: scope?.onQuote,
+      study: study,
+      onSubmitInkVision: hostScope?.onSubmitInkVision,
+      archive: archive,
+      rawBoardJson: snapshot?.fence?.payload ?? raw,
+      isStreaming: snapshot == null ? isStreaming : !snapshot.isComplete,
+      pendingStepTitle: snapshot == null ? pendingStepTitle : snapshot.pendingStepTitle,
+      callConversationFactory: container == null || scope == null
+          ? null
+          : () => ChatCallConversation(container!, () async => scope.sessionId),
     );
+
+    // A syntactically complete JSON object can still be in an open fence.
+    final content = !widget.closed && container != null && scope != null && (widget.streaming || origin != null)
+        ? _followPhoneBoard(container, scope, raw, widget.fenceIndex, page)
+        : page(null);
+    Navigator.of(context).push(EduBoardPage.routeFor(content));
   }
 
   @override
@@ -144,9 +217,11 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
     final activeSurface = ref.watch(eduBoardActiveSurfaceProvider);
     final palette = EduBoardTilePalette.forContext(context, activeSurface);
     final scope = DshUiScope.maybeOf(context);
-    final fallbackId = scope == null ? null : '${scope.sessionId}_${scope.messageId}';
+    final fallbackId = scope == null
+        ? null
+        : numberedEduBoardId('${scope.sessionId}_${scope.rowKey ?? scope.messageId}', widget.fenceIndex);
 
-    if (!widget.closed && widget.streaming) {
+    if (!widget.closed && (widget.streaming || scope?.liveBoardSource != null)) {
       final streamSnap = parseStreamingEduBoard(widget.source, fallbackId: fallbackId);
       if (streamSnap == null || streamSnap.completedStepCount == 0) {
         return Container(
@@ -321,8 +396,12 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
       );
     }
 
-    final doc = parseEduBoard(widget.source, fallbackId: fallbackId) ??
-        parseStreamingEduBoard(widget.source, fallbackId: fallbackId)?.doc;
+    // A closed card may still belong to a draft. Only the committed row
+    // can point to an older message-based archive.
+    final legacyId = scope == null || scope.rowKey == null || widget.streaming || scope.liveBoardSource != null
+        ? null
+        : numberedEduBoardId('${scope.sessionId}_${scope.messageId}', widget.fenceIndex);
+    final doc = parseStreamingEduBoard(widget.source, fallbackId: fallbackId, legacyFallbackId: legacyId)?.doc;
     if (doc == null) {
       return CodeBlock(code: widget.source, language: 'dsh-board', replyActions: true);
     }

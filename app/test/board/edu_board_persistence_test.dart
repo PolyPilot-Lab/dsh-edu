@@ -159,7 +159,8 @@ EduBoardDoc _fourColumns() => parseEduBoard(
     ],
   }),
 )!;
-(EduBoardSnapshot, EduBoardDoc, EduBoardDoc) _legacyAppend() {
+
+(EduBoardSnapshot, EduBoardDoc, EduBoardDoc) _legacyAppend({String? rowId}) {
   const raw = '{"id":"board","ledgerKey":"math/1","steps":[{"id":"base","body":"Problem"}]}';
   final old = EduBoardSnapshot.fromJson({
     'id': 'board',
@@ -168,7 +169,9 @@ EduBoardDoc _fourColumns() => parseEduBoard(
     'stepCount': 2,
     'updatedAt': '2026-01-02T03:04:05Z',
   })!;
-  final base = parseEduBoard(raw)!;
+  final base = rowId == null
+      ? parseEduBoard(raw)!
+      : parseEduBoard(raw.replaceFirst('"id":"board",', ''), fallbackId: rowId, legacyFallbackId: old.id)!;
   final replay = applyEduBoardPatches(
     base,
     EduBoardPatchOp.parseList({
@@ -1214,6 +1217,120 @@ void main() {
     expect(result.blocked, 'assisted_attempt');
     expect(result.item?.seenAnswer, isTrue);
     expect(result.item?.sessionId, 'A');
+  });
+
+  testWidgets('message-keyed progress validates and updates under the old ID while the canvas uses the row ID', (
+    tester,
+  ) async {
+    const raw = '{"title":"Replay","steps":[{"body":"One"},{"body":"Two"},{"body":"Three"}]}';
+    final doc = parseEduBoard(raw, fallbackId: 'row', legacyFallbackId: 'B')!;
+    final archive = _DelayedArchive();
+    archive.boards['B'] = EduBoardSnapshot.fromDoc(doc.copyWith(id: 'B'), revealedCount: 2);
+    archive.loadB.complete();
+    await tester.pumpWidget(_page(doc, archive));
+    await tester.pumpAndSettle();
+    final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+    expect(canvas.doc.id, 'row');
+    expect(canvas.layout.steps, hasLength(2));
+    await tester.tap(find.byKey(const ValueKey('edu-board-reveal-all')));
+    await tester.pumpAndSettle();
+    expect(archive.progressSource?.id, 'B');
+    expect(sharedEduBoardStepCount(archive.boards['B']!.parseBoardDoc(), archive.progressSource), 3);
+    expect(archive.boards.containsKey('row'), isFalse);
+  });
+
+  const anonymous = '{"title":"Replay","steps":[{"body":"One"},{"body":"Two"},{"body":"Three"}]}';
+  final draft = parseEduBoard(anonymous, fallbackId: 'row')!;
+  final delivered = parseEduBoard(anonymous, fallbackId: 'row', legacyFallbackId: 'B')!;
+
+  testWidgets('a row opened during streaming resolves its late message ID before writing', (tester) async {
+    final archive = _DelayedArchive();
+    archive.boards['B'] = EduBoardSnapshot.fromDoc(draft.copyWith(id: 'B'), inkJson: _stroke(76), revealedCount: 2);
+    await tester.pumpWidget(_page(draft, archive, streaming: true));
+    await tester.pumpAndSettle();
+    EduBoardCanvas canvas() => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+    expect(canvas().ink.strokes, isEmpty);
+    await tester.pumpWidget(_page(delivered, archive));
+    await tester.pumpAndSettle();
+    expect(archive.documentWrites, isEmpty);
+    expect(canvas().ink.inputEnabled, isFalse);
+    archive.loadB.complete();
+    await tester.pumpAndSettle();
+    expect(canvas().doc.id, 'row');
+    expect(canvas().layout.steps, hasLength(2));
+    expect(canvas().ink.strokes.single.points.first.dx, 76);
+    expect(archive.documentWrites, [false]);
+    expect(archive.boards.containsKey('row'), isFalse);
+    await tester.tap(find.byKey(const ValueKey('edu-board-reveal-all')));
+    await tester.pumpAndSettle();
+    expect(archive.progressSource?.id, 'B');
+  });
+
+  testWidgets('a late message ID does not reload over a new stroke or its undo history', (tester) async {
+    final archive = _DelayedArchive();
+    archive.boards['row'] = EduBoardSnapshot.fromDoc(draft);
+    await tester.pumpWidget(_page(draft, archive, streaming: true));
+    await tester.pumpAndSettle();
+    EduBoardCanvas canvas() => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+    canvas().ink
+      ..begin(const Offset(35, 0), EduBoardTool.bluePen, 1)
+      ..end();
+    canvas().onInkCommitted();
+    await tester.pumpWidget(_page(delivered, archive));
+    await tester.pumpAndSettle();
+    expect(canvas().ink.strokes.single.points.first.dx, 35);
+    expect(canvas().ink.canUndo, isTrue);
+    expect(archive.boards['row']!.decodeInkStrokes().single.points.first.dx, 35);
+  });
+
+  testWidgets('a voice replacement during a delayed alias read retains its authority and own reveal limit', (
+    tester,
+  ) async {
+    final archive = _DelayedArchive();
+    archive.boards['B'] = EduBoardSnapshot.fromDoc(draft.copyWith(id: 'B'), inkJson: _stroke(76), revealedCount: 3);
+    await tester.pumpWidget(_page(draft, archive, streaming: true));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(_page(delivered, archive));
+    await tester.pumpAndSettle();
+    final dock = tester.widget<EduBoardVoiceDock>(find.byType(EduBoardVoiceDock));
+    final revision = encodeEduBoard(delivered).replaceFirst('Three', 'Changed');
+    dock.onBoardUpdated!('```dsh-board\n$revision\n```');
+    await tester.pump();
+    archive.loadB.complete();
+    await tester.pumpAndSettle();
+    final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+    expect(canvas.doc.steps.last.body, 'Changed');
+    expect(canvas.layout.steps, hasLength(1));
+    expect(canvas.ink.strokes.single.points.first.dx, 76);
+    expect(archive.documentWrites, [true]);
+    expect(archive.boards['B']!.parseBoardDoc()!.steps.last.body, 'Changed');
+    expect(archive.boards.containsKey('row'), isFalse);
+  });
+
+  testWidgets('a sessionless message ID supplies only retest evidence for a late append on a new row', (tester) async {
+    final root = Directory.systemTemp.createTempSync('board-retest-row-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final fs = GuestFs(root);
+    final writer = StudyLedgerLocalWriter.forFs(fs);
+    final (snapshot, base, replay) = _legacyAppend(rowId: 'A_m1.0');
+    final old = snapshot.copyWith(inkJson: _stroke(77), inkStrokeCount: 1, revealedCount: 2);
+    final archive = _RetestArchive()..rows[(old.id, null)] = old;
+    await writer.recordAssist(key: base.effectiveLedgerKey, boardId: old.id, sessionId: 'A');
+    await writer.recordView(key: 'variant_1', boardId: old.id, sessionId: 'A');
+    for (final doc in [base, replay]) {
+      await tester.pumpWidget(_studyPage(doc, archive, 'A', fs));
+      await tester.pumpAndSettle();
+      final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+      expect(canvas.doc.id, 'A_m1.0');
+      expect(canvas.layout.steps, hasLength(1));
+      expect(canvas.ink.strokes, isEmpty);
+      expect(archive.rows[(old.id, null)], old);
+    }
+    expect(archive.rows[('A_m1.0', 'A')]!.stepCount, 2);
+    final key = replay.steps.last.closedBook!.variantKey;
+    final attempt = await writer.recordIndependentPass(key: key, variantOf: base.effectiveLedgerKey);
+    expect(attempt.blocked, 'assisted_attempt');
+    expect(attempt.item?.sessionId, 'A');
   });
 
   testWidgets('a delayed restore cannot overwrite a different session with the same board ID', (tester) async {

@@ -10,7 +10,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../board/edu_board_fences.dart' show extractEduBoardFences;
 import '../../../board/edu_board_patch.dart';
+import '../../../board/edu_board_stream.dart' show numberEduBoardCards;
 import '../../../l10n/l10n.dart';
 import '../../../links/page_links.dart' show openReplyPageLink;
 import '../../../state/artifacts.dart';
@@ -469,6 +471,7 @@ class MarkdownBody extends StatefulWidget {
     'ink',
   };
 
+  static final _boardOrdinal = RegExp(r' dsh-card=([0-9]+)$');
   static final _hostLabel = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
   static final _whitespace = RegExp(r'\s');
   static final _whitespaceRun = RegExp(r'\s+');
@@ -548,6 +551,7 @@ class MarkdownBody extends StatefulWidget {
     // An infinite whiteboard (dsh-board / dsh-board-stream): native preview card opening EduBoardPage.
     if (language == 'dsh-board' || language == 'dsh-board-stream') {
       return EduBoardBlock(
+        fenceIndex: int.tryParse(_boardOrdinal.firstMatch(info)?.group(1) ?? '') ?? 0,
         source: code.replaceAll(_cursorSentinel, ''),
         streaming: !closed && (code.contains(_cursorSentinel) || _RevealStreaming.of(context)),
         closed: closed,
@@ -659,9 +663,27 @@ class MarkdownBody extends StatefulWidget {
   /// formulas are left to the library's own hold, while table headers become
   /// bold as their delimiter arrives, so columns do not change on completion.
   static String _prepareMarkdown(String text, {required bool repairBareViews, bool streaming = false}) {
-    final repaired = repairBareViews ? fenceBareDshUiViews(text) : text;
-    String prepareSyntax(String source) => prepareTables(normalizeMath(source, streaming: streaming));
-    return prepareSyntax(normalizeWindowsMarkdownPaths(repaired, prepare: prepareSyntax, html: _markdownHtml));
+    String prepareProse(String prose) {
+      if (prose.isEmpty) return prose;
+      final repaired = repairBareViews ? fenceBareDshUiViews(prose) : prose;
+      String prepareSyntax(String source) => prepareTables(normalizeMath(source, streaming: streaming));
+      return prepareSyntax(normalizeWindowsMarkdownPaths(repaired, prepare: prepareSyntax, html: _markdownHtml));
+    }
+
+    // The rendered card and its live row must see exactly the same JSON.
+    // Prose transforms can otherwise rewrite dollar math inside list fences.
+    final fences = extractEduBoardFences(text);
+    if (fences.isEmpty) return prepareProse(text);
+    final result = StringBuffer();
+    var cursor = 0;
+    for (final fence in fences) {
+      result
+        ..write(prepareProse(text.substring(cursor, fence.start)))
+        ..write(text.substring(fence.start, fence.end));
+      cursor = fence.end;
+    }
+    result.write(prepareProse(text.substring(cursor)));
+    return result.toString();
   }
 
   static InlineSpan _inlineCodeBuilder(BuildContext context, String code, TextStyle style, InlineCodeStyle codeStyle) =>
@@ -692,9 +714,22 @@ class _MarkdownBodyState extends State<MarkdownBody> {
     if (widget.streaming && widget.text.length >= MarkdownBody.blockLength) {
       _preparation ??= StreamingMarkdownPreparation(prepare);
     }
-    final source = _preparation?.prepare(widget.text) ?? prepare(widget.text);
+    // Board boundaries depend on the containing list/quote, which can
+    // begin before the incrementally prepared suffix.
+    final source = widget.text.contains('dsh-board')
+        ? prepare(widget.text)
+        : _preparation?.prepare(widget.text) ?? prepare(widget.text);
     _repair = streaming ? (_repair ?? StreamingMarkdownRepair()) : null;
-    return _repair == null ? source : _repair!.repair(source, cursor: _cursorSentinel);
+    // A card already displays its own live progress. Inline tail repair
+    // can add synthetic closing backticks or a cursor inside list JSON.
+    if (streaming && repairBareViews && source.contains('dsh-board')) {
+      final last = extractEduBoardFences(source).lastOrNull;
+      if (last != null && !last.isClosed && last.end == source.length && last.payload.isNotEmpty) {
+        return numberEduBoardCards(source);
+      }
+    }
+    final rendered = _repair == null ? source : _repair!.repair(source, cursor: _cursorSentinel);
+    return numberEduBoardCards(rendered);
   }
 
   /// 这棵树里有没有 ProviderScope。只在依赖变化时向上找一次 —— 正文随流式
