@@ -721,7 +721,12 @@ EduBoardDoc? parseEduBoard(String source, {String? fallbackId}) {
     return null;
   }
   if (decoded is! Map) return null;
-  final map = Map<String, Object?>.from(decoded);
+  return parseEduBoardMap(Map<String, Object?>.from(decoded), fallbackId: fallbackId);
+}
+
+/// Streams supply complete step maps. Archives may combine several bounded
+/// messages and patches, so only wire inputs use the single-message limits.
+EduBoardDoc? parseEduBoardMap(Map<String, Object?> map, {String? fallbackId, bool archived = false}) {
   final title = _str(map['title']) ?? '互动白板';
   final subject = _str(map['subject']);
   final ledgerKey = _str(map['ledgerKey'] ?? map['key']);
@@ -736,8 +741,9 @@ EduBoardDoc? parseEduBoard(String source, {String? fallbackId}) {
     var candidate = rawId ?? '${colId}_s${indexInCol + 1}';
     if (!seenStepIds.add(candidate)) {
       candidate = '${colId}_$candidate';
+      var suffix = 2;
       while (!seenStepIds.add(candidate)) {
-        candidate = '${colId}_s${allSteps.length + 1}_${seenStepIds.length}';
+        candidate = '${colId}_s${allSteps.length + 1}_${suffix++}';
       }
     }
     return candidate;
@@ -745,7 +751,7 @@ EduBoardDoc? parseEduBoard(String source, {String? fallbackId}) {
 
   void parseStepList(List<Object?> rawList, int colIdx, String colId, String colTitle) {
     final colSteps = <EduBoardStep>[];
-    for (final (i, item) in rawList.take(24).indexed) {
+    for (final (i, item) in (archived ? rawList : rawList.take(24)).indexed) {
       if (item is! Map) continue;
       final m = Map<String, Object?>.from(item);
       final stepTitle = _str(m['title']) ?? '第 ${allSteps.length + 1} 步';
@@ -803,7 +809,7 @@ EduBoardDoc? parseEduBoard(String source, {String? fallbackId}) {
   }
 
   if (rawColumns is List && rawColumns.isNotEmpty) {
-    for (final (cIdx, rawCol) in rawColumns.take(12).indexed) {
+    for (final (cIdx, rawCol) in (archived ? rawColumns : rawColumns.take(12)).indexed) {
       if (rawCol is! Map) continue;
       final cm = Map<String, Object?>.from(rawCol);
       final rawSteps = cm['steps'] ?? cm['cards'];
@@ -820,7 +826,7 @@ EduBoardDoc? parseEduBoard(String source, {String? fallbackId}) {
   }
 
   if (allSteps.isEmpty) return null;
-  final branchLinks = _parseBranchLinks(map['branchLinks'] ?? map['branch_links']);
+  final branchLinks = _parseBranchLinks(map['branchLinks'] ?? map['branch_links'], archived: archived);
   final id = _str(map['id']) ?? fallbackId ?? _stableId(title, allSteps.length);
   return EduBoardDoc(
     id: id,
@@ -861,6 +867,11 @@ List<EduBoardCue> _parseStepCuesWithPhrases(
       note: parsed.note,
       color: parsed.color,
       reveal: parsed.reveal,
+      until: parsed.until,
+      leadMs: parsed.leadMs,
+      word: parsed.word,
+      toStepId: parsed.toStepId,
+      toTarget: parsed.toTarget,
     );
     out.add(bound);
     final phrase = _str(m['atPhrase'] ?? m['at_phrase'] ?? m['phrase']);
@@ -871,10 +882,10 @@ List<EduBoardCue> _parseStepCuesWithPhrases(
   return out;
 }
 
-List<EduBoardBranchLink> _parseBranchLinks(Object? raw) {
+List<EduBoardBranchLink> _parseBranchLinks(Object? raw, {required bool archived}) {
   if (raw is! List) return const [];
   final out = <EduBoardBranchLink>[];
-  for (final item in raw.take(24)) {
+  for (final item in archived ? raw : raw.take(24)) {
     if (item is! Map) continue;
     final m = Map<String, Object?>.from(item);
     final fromStepId = _str(m['fromStepId'] ?? m['from_step_id'] ?? m['from']);
