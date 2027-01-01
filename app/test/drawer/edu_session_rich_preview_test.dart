@@ -238,6 +238,10 @@ void main() {
       expect((await archive.listSnapshots()).map((s) => s.sessionId), unorderedEquals(['A', 'B']));
     });
 
+    AssistantChatItem board(int seq, String id) => AssistantChatItem(
+      seq: seq, id: 'a$seq', reasoning: '', text: _kBoardReply.replaceFirst('board-int-1', id),
+    );
+
     test('replaying a full archive and ordinary messages leaves all ink and progress intact', () async {
       SharedPreferences.setMockInitialValues({});
       final archive = EduBoardArchive(rootDir: () async => tempDir, maxSnapshots: 2);
@@ -251,9 +255,6 @@ void main() {
         return container;
       }
 
-      AssistantChatItem board(int seq, String id) => AssistantChatItem(
-        seq: seq, id: 'a$seq', reasoning: '', text: _kBoardReply.replaceFirst('board-int-1', id),
-      );
       final history = <ChatItem>[board(1, 'X'), board(2, 'A'), board(3, 'B')];
       for (final item in history.whereType<AssistantChatItem>()) {
         final doc = completedEduBoardFences(item.text, fallbackId: item.id).single;
@@ -337,6 +338,45 @@ void main() {
       expect((await archive.listSnapshots()).single.title, '同一条消息的订正');
     });
 
+    for (final followCursor in [2, null]) {
+      test('a restored cursor cannot turn offline boards into live replies (followCursor=$followCursor)', () async {
+        SharedPreferences.setMockInitialValues({});
+        final store = EduSessionRecordStore(rootDir: () async => tempDir);
+        final archive = EduBoardArchive(rootDir: () async => tempDir, maxSnapshots: 1);
+        final container = ProviderContainer(overrides: [
+          eduBoardArchiveProvider.overrideWithValue(archive),
+          eduSessionRecordStoreProvider.overrideWithValue(store),
+        ]);
+        addTearDown(container.dispose);
+        final host = container.read(eduSessionPreviewKeyProvider);
+        final first = board(1, 'first');
+        await store.upsert(host, EduSessionRecordExtractor.fromChatItems(sessionId: 's', items: [first])!);
+        final ink = EduInkController()
+          ..begin(const Offset(1, 2), EduBoardTool.bluePen, 1)
+          ..end();
+        final original = await archive.saveSnapshot(EduBoardSnapshot.fromDoc(
+          completedEduBoardFences(first.text, fallbackId: first.id).single,
+          sessionId: 's', rawBoardJson: first.text, inkJson: ink.encodeJson(), revealedCount: 0,
+        ));
+
+        final controller = container.read(eduSessionRecordsProvider.notifier);
+        final items = [first, board(2, 'offline')];
+        await controller.syncFromChat(sessionId: 's', items: items, followCursor: followCursor);
+        expect(await archive.listSnapshots(includePayload: true), [original]);
+        expect(container.read(eduBoardArchiveRevisionProvider), 0);
+        expect((await store.loadAll(host))['s']!.lastMessageSeq, 2);
+
+        items.add(board(3, 'live'));
+        await controller.syncFromChat(sessionId: 's', items: items, followCursor: followCursor);
+        expect((await archive.listSnapshots()).single.id, 'live');
+
+        items.add(board(4, 'offline-again'));
+        await controller.syncFromChat(sessionId: 's', items: items, followCursor: 4);
+        expect((await archive.listSnapshots()).single.id, 'live');
+        expect(container.read(eduBoardArchiveRevisionProvider), 1);
+      });
+    }
+
     test('a first live reply after an empty follow can replace the oldest board', () async {
       SharedPreferences.setMockInitialValues({});
       final archive = EduBoardArchive(rootDir: () async => tempDir, maxSnapshots: 1);
@@ -366,7 +406,7 @@ void main() {
       final sibling = _kBoardReply.replaceFirst('board-int-1', 'sibling');
       Future<void> sync(String title, {bool interrupted = false}) {
         final board = _kBoardReply.replaceFirst('分部积分与定积分技巧', title);
-        return controller.syncFromChat(sessionId: 's', items: [
+        return controller.syncFromChat(sessionId: 's', followCursor: 1, items: [
           AssistantChatItem(seq: 1, id: 'a1', reasoning: '', text: '$sibling\n$board', interrupted: interrupted),
         ]);
       }

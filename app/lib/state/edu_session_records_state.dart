@@ -39,7 +39,7 @@ class EduSessionRecordsController extends Notifier<Map<String, EduSessionRecord>
   final Map<String, Uint8List> _memoryThumbnails = {};
   // Only the current delivery needs per-fence comparison. Older messages are
   // below the durable position stored in the host's session preview.
-  final _boardHeads = <String, ({int? seq, String? id, List<String> sources})>{};
+  final _boardHeads = <String, ({int? seq, String? id, List<String> sources, bool observed})>{};
   Future<void>? _loading;
 
   void forget(String hostKey, String sessionId) {
@@ -80,7 +80,7 @@ class EduSessionRecordsController extends Notifier<Map<String, EduSessionRecord>
       final merged = Map<String, EduSessionRecord>.of(loaded)..removeWhere((id, _) => _deleted(id));
       for (final record in merged.values) {
         if (record.lastMessageSeq case final seq?) {
-          _boardHeads[record.sessionId] = (seq: seq, id: null, sources: record.lastBoardSources);
+          _boardHeads[record.sessionId] = (seq: seq, id: null, sources: record.lastBoardSources, observed: false);
         }
       }
       for (final entry in state.entries) {
@@ -214,10 +214,18 @@ class EduSessionRecordsController extends Notifier<Map<String, EduSessionRecord>
 
     final previous = _boardHeads[sessionId];
     final boundary = previous?.seq;
+    final observed = previous?.observed == true;
     final through = next.lastMessageSeq;
     // The first preview may have been extracted before its saved position loaded.
     if (boundary != null && (through ?? -1) < boundary) return;
-    if (boundary != null && through == boundary && listEquals(previous!.sources, next.lastBoardSources)) return;
+    void observe(String? id) {
+      _boardHeads[sessionId] = (seq: through, id: id, sources: next.lastBoardSources, observed: true);
+    }
+
+    if (boundary != null && through == boundary && listEquals(previous!.sources, next.lastBoardSources)) {
+      if (!observed) observe(previous.id);
+      return;
+    }
     final boards = <String, ({EduBoardDoc doc, bool history})>{};
     String? lastId;
     // Walk only new deliveries, newest first. A replacement may change just
@@ -230,7 +238,11 @@ class EduSessionRecordsController extends Notifier<Map<String, EduSessionRecord>
       final same = seq != null ? seq == boundary : item.id == previous?.id;
       if (same && through != boundary) break;
       lastId ??= item.id;
-      final history = previous == null && (followCursor == null || seq == null || seq <= followCursor);
+      // A saved position only deduplicates history. A later follow can include
+      // offline deliveries, while a changed fence on an observed row is an update.
+      final history = followCursor == null || seq == null
+          ? !observed
+          : seq <= followCursor && !(same && observed);
       final docs = completedEduBoardFences(item.text, fallbackId: '${sessionId}_${item.id}');
       for (final doc in docs.toList().reversed) {
         if (doc.id.startsWith('edu-sample') || boards.containsKey(doc.id)) continue;
@@ -239,9 +251,7 @@ class EduSessionRecordsController extends Notifier<Map<String, EduSessionRecord>
       }
       if (same || boards.length >= archive.maxSnapshots) break;
     }
-    if (through != null || lastId != null) {
-      _boardHeads[sessionId] = (seq: through, id: lastId, sources: next.lastBoardSources);
-    }
+    if (through != null || lastId != null) observe(lastId);
 
     var changed = false;
     for (final (:doc, :history) in boards.values.take(archive.maxSnapshots).toList().reversed) {
