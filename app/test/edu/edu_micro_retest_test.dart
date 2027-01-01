@@ -1,0 +1,832 @@
+// Comprehensive unit, widget, and responsive layout tests for the DSH-EDU
+// 3-Minute Micro-Retest Flash Queue & 5-Class Cognitive Mistake Taxonomy Engine.
+
+import 'dart:convert';
+
+import 'package:dsh_app/edu/edu_micro_retest_queue.dart';
+import 'package:dsh_app/ui/edu/edu_micro_retest_sheet.dart';
+import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../chat/support/harness.dart';
+
+final _fixedNow = DateTime.utc(2026, 5, 10, 9, 0);
+
+EduMicroRetestItem _makeItem({
+  required String id,
+  required String subject,
+  required String prompt,
+  String topic = '核心微复测',
+  String? formulaPreview,
+  String? expectedAnswer,
+  List<String> acceptedAliases = const [],
+  String solutionSteps = '按步骤核验并检查边界条件。',
+  String? sourceRef,
+  int estimatedSeconds = 30,
+  DateTime? dueAt,
+  int pastAttempts = 2,
+  int pastMistakes = 1,
+  Map<EduMistakeCategory, int> pastMistakeCounts = const {},
+  double masteryScore = 0.35,
+}) => EduMicroRetestItem(
+  id: id,
+  subject: subject,
+  topic: topic,
+  prompt: prompt,
+  formulaPreview: formulaPreview,
+  expectedAnswer: expectedAnswer,
+  acceptedAliases: acceptedAliases,
+  solutionSteps: solutionSteps,
+  sourceRef: sourceRef,
+  estimatedSeconds: estimatedSeconds,
+  dueAt: dueAt,
+  pastAttempts: pastAttempts,
+  pastMistakes: pastMistakes,
+  pastMistakeCounts: pastMistakeCounts,
+  masteryScore: masteryScore,
+);
+
+void _setViewport(WidgetTester tester, Size size) {
+  tester.view.devicePixelRatio = 1.0;
+  tester.view.physicalSize = size;
+  tester.view.padding = FakeViewPadding.zero;
+  tester.view.viewPadding = FakeViewPadding.zero;
+  addTearDown(tester.view.reset);
+}
+
+Widget _wrapStudio(Widget child, {Brightness brightness = Brightness.light, double textScale = 1.0}) {
+  final theme = applyEduStudioTheme(testTheme(brightness));
+  return MaterialApp(
+    debugShowCheckedModeBanner: false,
+    theme: theme,
+    home: Builder(
+      builder: (context) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(disableAnimations: true, textScaler: TextScaler.linear(textScale)),
+        child: Scaffold(body: child),
+      ),
+    ),
+  );
+}
+
+void main() {
+  setUpAll(() async {
+    await loadTestFonts();
+  });
+
+  group('EduMicroRetestQueue.buildQueue', () {
+    test('prioritizes overdue urgency and mistake density while interleaving subjects', () {
+      final pool = <EduMicroRetestItem>[
+        _makeItem(
+          id: 'math-1',
+          subject: '高等数学',
+          prompt: '求 x^2 - 1 的因式分解',
+          dueAt: _fixedNow.subtract(const Duration(hours: 36)),
+          pastAttempts: 3,
+          pastMistakes: 3,
+          masteryScore: 0.15,
+        ),
+        _makeItem(
+          id: 'math-2',
+          subject: '高等数学',
+          prompt: '求 sin(x)/x 在 x->0 的极限',
+          dueAt: _fixedNow.subtract(const Duration(hours: 24)),
+          pastAttempts: 4,
+          pastMistakes: 3,
+          masteryScore: 0.25,
+        ),
+        _makeItem(
+          id: 'math-3',
+          subject: '高等数学',
+          prompt: '求 ln(x) 的导数',
+          dueAt: _fixedNow.subtract(const Duration(hours: 12)),
+          pastAttempts: 3,
+          pastMistakes: 2,
+          masteryScore: 0.40,
+        ),
+        _makeItem(
+          id: 'la-1',
+          subject: '线性代数',
+          prompt: '求二阶对角阵的特征值之和',
+          dueAt: _fixedNow.subtract(const Duration(hours: 30)),
+          pastAttempts: 2,
+          pastMistakes: 2,
+          masteryScore: 0.20,
+        ),
+        _makeItem(
+          id: 'la-2',
+          subject: '线性代数',
+          prompt: '判断奇异矩阵的行列式值',
+          dueAt: _fixedNow.subtract(const Duration(hours: 10)),
+          pastAttempts: 3,
+          pastMistakes: 2,
+          masteryScore: 0.35,
+        ),
+        _makeItem(
+          id: 'prob-1',
+          subject: '概率统计',
+          prompt: '写出标准正态分布的均值与方差',
+          dueAt: _fixedNow.add(const Duration(hours: 48)),
+          pastAttempts: 4,
+          pastMistakes: 0,
+          masteryScore: 0.85,
+        ),
+      ];
+
+      final queue = EduMicroRetestQueue.buildQueue(pool, maxItems: 6, now: _fixedNow);
+
+      expect(queue, hasLength(6));
+      // Most urgent overdue high-mistake item leads.
+      expect(queue.first.id, 'math-1');
+      // Interleaving guarantees no two consecutive items share the same subject here.
+      for (var i = 1; i < queue.length; i++) {
+        expect(
+          queue[i].normalizedSubject,
+          isNot(queue[i - 1].normalizedSubject),
+          reason: 'Expected interleaved subjects at index $i: ${queue.map((e) => e.subject).toList()}',
+        );
+      }
+      // Future mastered item with zero mistakes is ranked last.
+      expect(queue.last.id, 'prob-1');
+    });
+
+    test('deduplicates repeated stems keeping the highest-urgency variant', () {
+      final pool = <EduMicroRetestItem>[
+        _makeItem(
+          id: 'dup-low',
+          subject: '高等数学',
+          prompt: '求函数 f(x) = ln(x - 1) 的定义域。',
+          dueAt: _fixedNow.add(const Duration(days: 2)),
+          pastAttempts: 2,
+          pastMistakes: 0,
+          masteryScore: 0.8,
+        ),
+        _makeItem(
+          id: 'dup-high',
+          subject: '高等数学',
+          prompt: '  求函数 f(x) ＝ ln(x − 1) 的定义域  ',
+          dueAt: _fixedNow.subtract(const Duration(days: 3)),
+          pastAttempts: 3,
+          pastMistakes: 3,
+          masteryScore: 0.1,
+        ),
+        _makeItem(
+          id: 'other-1',
+          subject: '线性代数',
+          prompt: '单位矩阵 I_3 的秩是多少？',
+          dueAt: _fixedNow.subtract(const Duration(hours: 4)),
+        ),
+      ];
+
+      final queue = buildQueue(pool, now: _fixedNow);
+      expect(queue.map((e) => e.id).toList(), ['dup-high', 'other-1']);
+    });
+
+    test('caps queue strictly by timeBudget and maxItems while fitting smaller items', () {
+      final pool = <EduMicroRetestItem>[
+        _makeItem(
+          id: 'too-long',
+          subject: '高等数学',
+          prompt: '超长综合大题',
+          estimatedSeconds: 120,
+          dueAt: _fixedNow.subtract(const Duration(days: 5)),
+          pastMistakes: 5,
+        ),
+        _makeItem(
+          id: 'fit-1',
+          subject: '线性代数',
+          prompt: '快速闪测 A',
+          estimatedSeconds: 40,
+          dueAt: _fixedNow.subtract(const Duration(days: 2)),
+        ),
+        _makeItem(
+          id: 'fit-2',
+          subject: '概率统计',
+          prompt: '快速闪测 B',
+          estimatedSeconds: 45,
+          dueAt: _fixedNow.subtract(const Duration(days: 1)),
+        ),
+        _makeItem(
+          id: 'fit-3',
+          subject: '离散数学',
+          prompt: '快速闪测 C',
+          estimatedSeconds: 30,
+          dueAt: _fixedNow.subtract(const Duration(hours: 6)),
+        ),
+      ];
+
+      final queue = EduMicroRetestQueue.buildQueue(
+        pool,
+        maxItems: 5,
+        timeBudget: const Duration(seconds: 90),
+        now: _fixedNow,
+      );
+
+      final totalSeconds = queue.fold<int>(0, (sum, e) => sum + e.estimatedSeconds);
+      expect(totalSeconds, lessThanOrEqualTo(90));
+      expect(queue.map((e) => e.id), isNot(contains('too-long')));
+      expect(queue.map((e) => e.id).toList(), ['fit-1', 'fit-2']);
+
+      final maxCapped = EduMicroRetestQueue.buildQueue(
+        pool,
+        maxItems: 1,
+        timeBudget: const Duration(minutes: 10),
+        now: _fixedNow,
+      );
+      expect(maxCapped, hasLength(1));
+    });
+
+    test('boosts focusSubject to lead the sprint queue', () {
+      final pool = <EduMicroRetestItem>[
+        _makeItem(id: 'math-due', subject: '高等数学', prompt: '高数题目', dueAt: _fixedNow.subtract(const Duration(hours: 8))),
+        _makeItem(id: 'la-focus', subject: '线性代数', prompt: '线代题目', dueAt: _fixedNow.subtract(const Duration(hours: 2))),
+      ];
+
+      final queue = EduMicroRetestQueue.buildQueue(pool, focusSubject: '线性代数', now: _fixedNow);
+      expect(queue.first.id, 'la-focus');
+    });
+  });
+
+  group('verifyMicroRetestAnswer', () {
+    test('verifies algebraic equivalence and exact rationals via EduMathVerifier', () {
+      final polyMatch = verifyMicroRetestAnswer('x^2 - 1', '(x-1)(x+1)');
+      expect(polyMatch.isCorrect, isTrue);
+      expect(polyMatch.method, EduAnswerMatchMethod.mathEquivalence);
+
+      final rationalMatch = verifyMicroRetestAnswer('3/8', '37.5%');
+      expect(rationalMatch.isCorrect, isTrue);
+      expect(rationalMatch.exactRational, isTrue);
+
+      final eqMatch = verifyMicroRetestAnswer('2x = 6', 'x - 3 = 0');
+      expect(eqMatch.isCorrect, isTrue);
+
+      final assignmentMatch = verifyMicroRetestAnswer('2', 'x = 2');
+      expect(assignmentMatch.isCorrect, isTrue);
+
+      final mismatch = verifyMicroRetestAnswer('x^2 - 1', '(x-1)(x-1)');
+      expect(mismatch.isCorrect, isFalse);
+      expect(mismatch.method, EduAnswerMatchMethod.mathEquivalence);
+    });
+
+    test('falls back to normalized text match for conceptual non-math answers', () {
+      final textMatch = verifyMicroRetestAnswer('拉格朗日中值定理', '  拉格朗日中值定理。 ');
+      expect(textMatch.isCorrect, isTrue);
+      expect(textMatch.method, EduAnswerMatchMethod.normalizedText);
+
+      final aliasMatch = verifyMicroRetestAnswer('必要不充分条件', '必要条件非充分', acceptedAliases: const ['必要条件非充分']);
+      expect(aliasMatch.isCorrect, isTrue);
+
+      final wrongText = verifyMicroRetestAnswer('必要不充分条件', '充分不必要条件');
+      expect(wrongText.isCorrect, isFalse);
+    });
+  });
+
+  group('Anti-self-deception invariant & session state machine', () {
+    test('revealed item can never record independentPass even after entering the exact right answer', () {
+      final item = _makeItem(id: 'guard-1', subject: '高等数学', prompt: '因式分解 x^2 - 1', expectedAnswer: 'x^2 - 1');
+      final session = EduMicroRetestSession(queue: [item], startedAt: _fixedNow);
+
+      session.revealAnswer();
+      expect(session.currentAnswerRevealed, isTrue);
+      expect(session.isCurrentIndependentPass, isFalse);
+      expect(session.requiresMistakeTag, isTrue);
+
+      // Even submitting the exact right answer after reveal stays blocked.
+      final check = session.submitAnswer('(x-1)(x+1)');
+      expect(check.verification.isCorrect, isTrue);
+      expect(check.independentPass, isFalse);
+      expect(check.blockedByReveal, isTrue);
+      expect(check.outcome, EduRetestOutcome.revealedMiss);
+
+      // Cannot commit without selecting a cognitive mistake tag.
+      expect(session.canCommitCurrent, isFalse);
+      expect(() => session.commitCurrentItem(now: _fixedNow), throwsStateError);
+
+      session.selectMistakeCategory(EduMistakeCategory.entryStuck);
+      session.selectRecallRating(EduRecallRating.hard);
+      expect(session.canCommitCurrent, isTrue);
+
+      final attempt = session.commitCurrentItem(elapsedSeconds: 25, now: _fixedNow);
+      expect(attempt.independentPass, isFalse);
+      expect(attempt.revealedAnswer, isTrue);
+      expect(attempt.outcome, EduRetestOutcome.revealedMiss);
+      expect(attempt.mistakeCategory, EduMistakeCategory.entryStuck);
+      expect(attempt.masteryDelta, lessThan(0));
+    });
+
+    test('EduMicroRetestAttempt constructor and JSON parser enforce anti-self-deception invariant', () {
+      expect(
+        () => EduMicroRetestAttempt(
+          itemId: 'bad',
+          subject: '高数',
+          prompt: 'test',
+          outcome: EduRetestOutcome.independentPass,
+          revealedAnswer: true,
+          recallRating: EduRecallRating.instant,
+          attemptedAt: _fixedNow,
+        ),
+        throwsArgumentError,
+      );
+
+      final tampered = EduMicroRetestAttempt.tryFromJson({
+        'itemId': 'tampered-1',
+        'subject': '高数',
+        'prompt': 'test',
+        'outcome': 'independent_pass',
+        'revealedAnswer': true,
+        'recallRating': 'instant',
+        'attemptedAt': _fixedNow.toIso8601String(),
+      });
+      expect(tampered, isNotNull);
+      expect(tampered!.independentPass, isFalse);
+      expect(tampered.outcome, EduRetestOutcome.revealedMiss);
+    });
+  });
+
+  group('Mistake taxonomy, summary aggregation, tutor prompt & JSON round-trip', () {
+    test('exposes all 5 cognitive mistake categories with labels, hints, and tutor fragments', () {
+      expect(EduMistakeCategory.values, hasLength(5));
+      expect(EduMistakeCategory.values.map((c) => c.label).toList(), [
+        '概念混淆',
+        '符号与计算失误',
+        '定义域与边界遗漏',
+        '解题切入点卡壳',
+        '审题漏条件',
+      ]);
+      for (final category in EduMistakeCategory.values) {
+        expect(category.shortLabel, isNotEmpty);
+        expect(category.diagnosticHint, isNotEmpty);
+        expect(category.tutorWarningFragment, isNotEmpty);
+        expect(EduMistakeCategory.tryParse(category.wireValue), category);
+        expect(EduMistakeCategory.tryParse(category.label), category);
+        expect(EduMistakeCategory.tryParse(category.shortLabel), category);
+      }
+    });
+
+    test('aggregates summary stats, weak-point heatmap, and targeted tutor prompt', () {
+      final attempts = <EduMicroRetestAttempt>[
+        EduMicroRetestAttempt(
+          itemId: 'q1',
+          subject: '高等数学',
+          topic: '因式分解',
+          prompt: '化简 (x^2 - 1)',
+          studentAnswer: '(x-1)(x+1)',
+          expectedAnswer: 'x^2 - 1',
+          outcome: EduRetestOutcome.independentPass,
+          revealedAnswer: false,
+          recallRating: EduRecallRating.instant,
+          elapsedSeconds: 18,
+          masteryBefore: 0.40,
+          masteryAfter: 0.62,
+          attemptedAt: _fixedNow,
+        ),
+        EduMicroRetestAttempt(
+          itemId: 'q2',
+          subject: '高等数学',
+          topic: '对数定义域',
+          prompt: '求 ln(x^2 - 4) 的定义域',
+          studentAnswer: 'x > 2',
+          expectedAnswer: '|x| > 2',
+          outcome: EduRetestOutcome.incorrectAttempt,
+          revealedAnswer: false,
+          mistakeCategory: EduMistakeCategory.domainOrBoundary,
+          recallRating: EduRecallRating.again,
+          elapsedSeconds: 32,
+          masteryBefore: 0.50,
+          masteryAfter: 0.40,
+          attemptedAt: _fixedNow,
+        ),
+        EduMicroRetestAttempt(
+          itemId: 'q3',
+          subject: '线性代数',
+          topic: '矩阵可逆条件',
+          prompt: '参数 a 为何值时矩阵可逆',
+          studentAnswer: '',
+          expectedAnswer: 'a != 0',
+          outcome: EduRetestOutcome.revealedMiss,
+          revealedAnswer: true,
+          mistakeCategory: EduMistakeCategory.domainOrBoundary,
+          recallRating: EduRecallRating.hard,
+          elapsedSeconds: 28,
+          masteryBefore: 0.35,
+          masteryAfter: 0.30,
+          attemptedAt: _fixedNow,
+        ),
+      ];
+
+      final summary = EduMicroRetestSummary(attempts: attempts, totalQueuedItems: 3, totalElapsedSeconds: 78);
+
+      expect(summary.completedCount, 3);
+      expect(summary.independentPassCount, 1);
+      expect(summary.revealedCount, 1);
+      expect(summary.missedCount, 2);
+      expect(summary.independentPassRate, closeTo(1 / 3, 1e-6));
+      expect(summary.dominantMistakeCategory, EduMistakeCategory.domainOrBoundary);
+      expect(summary.weakPointHeatmap['高等数学 · 对数定义域'], 1);
+      expect(summary.weakPointHeatmap['线性代数 · 矩阵可逆条件'], 1);
+      expect(summary.masteryDelta, closeTo((0.22 - 0.10 - 0.05) / 3, 1e-6));
+
+      final tutorPrompt = summary.buildTargetedTutorPrompt(studentGoal: '考前扫清定义域失分');
+      expect(tutorPrompt, contains('独立过关 1 / 3 题'));
+      expect(tutorPrompt, contains('定义域与边界遗漏×2'));
+      expect(tutorPrompt, contains(EduMistakeCategory.domainOrBoundary.tutorWarningFragment));
+      expect(tutorPrompt, contains('高等数学·对数定义域'));
+      expect(tutorPrompt, contains('考前扫清定义域失分'));
+
+      // Merging two profiles accumulates category and per-subject counts accurately.
+      final secondProfile = EduMistakeProfile(
+        countsByCategory: const {EduMistakeCategory.signOrArithmetic: 3, EduMistakeCategory.domainOrBoundary: 1},
+        countsBySubject: const {
+          '高等数学': {EduMistakeCategory.signOrArithmetic: 3},
+        },
+      );
+      final merged = summary.mistakeProfile.merge(secondProfile);
+      expect(merged.totalMistakes, 6);
+      expect(merged.countFor(EduMistakeCategory.domainOrBoundary), 3);
+      expect(merged.countFor(EduMistakeCategory.signOrArithmetic), 3);
+      expect(merged.countsBySubject['高等数学']?[EduMistakeCategory.signOrArithmetic], 3);
+      expect(merged.countsBySubject['高等数学']?[EduMistakeCategory.domainOrBoundary], 1);
+
+      // Zero-mistake 100% pass summary produces an advanced-challenge tutor prompt.
+      final perfectSummary = EduMicroRetestSummary(
+        attempts: [attempts.first],
+        totalQueuedItems: 1,
+        totalElapsedSeconds: 18,
+      );
+      expect(perfectSummary.independentPassRate, 1.0);
+      expect(perfectSummary.dominantMistakeCategory, isNull);
+      final perfectPrompt = perfectSummary.buildTargetedTutorPrompt();
+      expect(perfectPrompt, contains('本轮零错因全部独立过关'));
+      expect(perfectPrompt, contains('换结构进阶变式'));
+    });
+
+    test('round-trips items, attempts, mistake profiles, summaries, and logs through JSON', () {
+      final item = _makeItem(
+        id: 'json-1',
+        subject: '概率统计',
+        topic: '条件概率',
+        prompt: '已知 P(A)=0.5, P(AB)=0.25，求 P(B|A)',
+        formulaPreview: 'P(B|A) = P(AB) / P(A)',
+        expectedAnswer: '1/2',
+        acceptedAliases: const ['0.5', '50%'],
+        solutionSteps: '直接套用条件概率定义：0.25 / 0.5 = 0.5。',
+        sourceRef: '概率论 P.18',
+        dueAt: _fixedNow,
+        pastAttempts: 4,
+        pastMistakes: 2,
+        pastMistakeCounts: const {EduMistakeCategory.misreadCondition: 2},
+        masteryScore: 0.45,
+      );
+      final decodedItem = EduMicroRetestItem.fromJson(jsonDecode(jsonEncode(item.toJson())) as Map<String, Object?>);
+      expect(decodedItem, item);
+
+      final attempt = EduMicroRetestAttempt(
+        itemId: 'json-1',
+        subject: '概率统计',
+        topic: '条件概率',
+        prompt: item.prompt,
+        studentAnswer: '0.25',
+        expectedAnswer: '1/2',
+        outcome: EduRetestOutcome.incorrectAttempt,
+        revealedAnswer: false,
+        mistakeCategory: EduMistakeCategory.misreadCondition,
+        recallRating: EduRecallRating.again,
+        elapsedSeconds: 22,
+        masteryBefore: 0.45,
+        masteryAfter: 0.35,
+        attemptedAt: _fixedNow,
+        note: '看反了条件事件',
+      );
+      final summary = EduMicroRetestSummary(attempts: [attempt], totalQueuedItems: 1, totalElapsedSeconds: 22);
+      final decodedSummary = EduMicroRetestSummary.fromJson(
+        jsonDecode(jsonEncode(summary.toJson())) as Map<String, Object?>,
+      );
+      expect(decodedSummary, summary);
+
+      final log = EduMicroRetestLog(attempts: [attempt], updatedAt: _fixedNow);
+      final decodedLog = EduMicroRetestLog.tryFromJsonString(log.toJsonString());
+      expect(decodedLog, log);
+      expect(decodedLog!.profile.dominantCategory, EduMistakeCategory.misreadCondition);
+    });
+  });
+
+  group('EduMicroRetestSheet widget flows', () {
+    final flowItems = <EduMicroRetestItem>[
+      _makeItem(
+        id: 'w-1',
+        subject: '高等数学',
+        topic: '平方差分解',
+        prompt: '请写出与 x^2 - 1 等价的因式分解形式',
+        formulaPreview: 'x^2 - 1',
+        expectedAnswer: 'x^2 - 1',
+        solutionSteps: '利用平方差公式 a^2 - b^2 = (a - b)(a + b)，得 (x - 1)(x + 1)。',
+        sourceRef: '高数讲义 P.12',
+      ),
+      _makeItem(
+        id: 'w-2',
+        subject: '线性代数',
+        topic: '对数与定义域边界',
+        prompt: '若 1/(x - 2) 有意义，x 不能取哪个值？',
+        formulaPreview: 'f(x) = 1 / (x - 2)',
+        expectedAnswer: '2',
+        solutionSteps: '分母不能为零，即 x - 2 != 0，因此 x 不能取 2。',
+        sourceRef: '微积分基础 P.7',
+      ),
+    ];
+
+    testWidgets(
+      'completes multi-item flow (1 independent pass + 1 revealed miss with mistake tag -> summary & tutor CTA)',
+      (tester) async {
+        _setViewport(tester, const Size(768, 1024));
+        EduMicroRetestSummary? completedSummary;
+        String? sentTutorPrompt;
+
+        await tester.pumpWidget(
+          _wrapStudio(
+            EduMicroRetestSheet(
+              items: flowItems,
+              autoBuildQueue: false,
+              enableCountdownTimer: false,
+              now: _fixedNow,
+              onCompleted: (summary) => completedSummary = summary,
+              onSendWeaknessToTutor: (prompt) => sentTutorPrompt = prompt,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Card 1: header progress, countdown pill, subject pill.
+        expect(find.text('第 1 / 2 题'), findsOneWidget);
+        expect(find.text('03:00'), findsOneWidget);
+        expect(find.text('高等数学'), findsOneWidget);
+
+        // Submit equivalent algebraic answer "(x-1)(x+1)" -> green independent pass.
+        await tester.enterText(find.byKey(EduMicroRetestSheet.answerFieldKey), '(x-1)(x+1)');
+        await tester.pump();
+        await tester.tap(find.byKey(EduMicroRetestSheet.submitButtonKey));
+        await tester.pumpAndSettle();
+
+        expect(find.text('独立过关 · 记忆已巩固'), findsOneWidget);
+        await tester.tap(find.byKey(EduMicroRetestSheet.ratingButtonKey(EduRecallRating.instant)));
+        await tester.pump();
+        await tester.tap(find.byKey(EduMicroRetestSheet.nextButtonKey));
+        await tester.pumpAndSettle();
+
+        // Card 2: reveal solution -> anti-self-deception banner & mandatory mistake tag.
+        expect(find.text('第 2 / 2 题'), findsOneWidget);
+        expect(find.text('线性代数'), findsOneWidget);
+
+        await tester.tap(find.byKey(EduMicroRetestSheet.revealButtonKey));
+        await tester.pumpAndSettle();
+
+        expect(find.text('已展开解析（记为提示）'), findsOneWidget);
+        expect(find.text('标出本次错因标签（必选）'), findsOneWidget);
+
+        // Next button must be disabled until one of the 5 mistake chips is selected.
+        final nextBtnBefore = tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.nextButtonKey));
+        expect(nextBtnBefore.onPressed, isNull);
+
+        // Select '边界遗漏' + '再练' -> button becomes active.
+        await tester.ensureVisible(find.byKey(EduMicroRetestSheet.mistakeChipKey(EduMistakeCategory.domainOrBoundary)));
+        await tester.tap(find.byKey(EduMicroRetestSheet.mistakeChipKey(EduMistakeCategory.domainOrBoundary)));
+        await tester.pumpAndSettle();
+        expect(find.text(EduMistakeCategory.domainOrBoundary.diagnosticHint), findsOneWidget);
+
+        await tester.ensureVisible(find.byKey(EduMicroRetestSheet.ratingButtonKey(EduRecallRating.again)));
+        await tester.tap(find.byKey(EduMicroRetestSheet.ratingButtonKey(EduRecallRating.again)));
+        await tester.pump();
+
+        await tester.ensureVisible(find.byKey(EduMicroRetestSheet.nextButtonKey));
+        await tester.tap(find.byKey(EduMicroRetestSheet.nextButtonKey));
+        await tester.pumpAndSettle();
+
+        // Summary report card rendered with accurate stats & mistake breakdown.
+        expect(find.byKey(EduMicroRetestSheet.summaryCardKey), findsOneWidget);
+        expect(find.text('3 分钟微复测 · 复盘战报'), findsOneWidget);
+        expect(find.text('50%'), findsOneWidget);
+        expect(find.text('1 / 2 题'), findsOneWidget);
+        expect(find.text('定义域与边界遗漏'), findsWidgets);
+
+        expect(completedSummary, isNotNull);
+        expect(completedSummary!.independentPassCount, 1);
+        expect(completedSummary!.revealedCount, 1);
+        expect(completedSummary!.independentPassRate, closeTo(0.5, 1e-6));
+        expect(completedSummary!.dominantMistakeCategory, EduMistakeCategory.domainOrBoundary);
+
+        // Tap AI tutor CTA -> passes targeted prompt.
+        await tester.ensureVisible(find.byKey(EduMicroRetestSheet.sendToTutorButtonKey));
+        await tester.tap(find.byKey(EduMicroRetestSheet.sendToTutorButtonKey));
+        await tester.pump();
+
+        expect(sentTutorPrompt, isNotNull);
+        expect(sentTutorPrompt, contains('定义域与边界遗漏'));
+        expect(sentTutorPrompt, contains('线性代数·对数与定义域边界'));
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets('empty queue renders calm empty studio state cleanly', (tester) async {
+      _setViewport(tester, const Size(360, 640));
+      var closed = false;
+
+      await tester.pumpWidget(
+        _wrapStudio(EduMicroRetestSheet(items: const [], enableCountdownTimer: false, onClose: () => closed = true)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('今日暂无到期微复测题目'), findsOneWidget);
+      await tester.tap(find.text('返回书桌'));
+      await tester.pump();
+      expect(closed, isTrue);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('anti-self-deception UI blocks independentPass when right answer is submitted after reveal', (
+      tester,
+    ) async {
+      _setViewport(tester, const Size(768, 1024));
+
+      await tester.pumpWidget(
+        _wrapStudio(
+          EduMicroRetestSheet(
+            items: [flowItems.first],
+            autoBuildQueue: false,
+            enableCountdownTimer: false,
+            now: _fixedNow,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Reveal answer first.
+      await tester.tap(find.byKey(EduMicroRetestSheet.revealButtonKey));
+      await tester.pumpAndSettle();
+
+      // Now enter the exact mathematically equivalent answer and submit.
+      await tester.enterText(find.byKey(EduMicroRetestSheet.answerFieldKey), '(x-1)(x+1)');
+      await tester.pump();
+      await tester.tap(find.byKey(EduMicroRetestSheet.submitButtonKey));
+      await tester.pumpAndSettle();
+
+      expect(find.text('已查看解析 · 本题不计入独立过关'), findsOneWidget);
+      expect(find.text('独立过关 · 记忆已巩固'), findsNothing);
+      final nextBtn = tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.nextButtonKey));
+      expect(nextBtn.onPressed, isNull);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('countdown timer ticks cleanly and disposes without pending timers', (tester) async {
+      _setViewport(tester, const Size(768, 1024));
+
+      await tester.pumpWidget(
+        _wrapStudio(
+          EduMicroRetestSheet(
+            items: [flowItems.first],
+            autoBuildQueue: false,
+            timeBudget: const Duration(minutes: 3),
+            enableCountdownTimer: true,
+            now: _fixedNow,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('03:00'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.text('02:58'), findsOneWidget);
+
+      // Disposing unmounts the sheet and cancels its periodic timer cleanly.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('showEduMicroRetestSheet launches cleanly on narrow (bottom sheet) and wide (dialog) viewports', (
+      tester,
+    ) async {
+      for (final size in const [Size(360, 640), Size(1280, 800)]) {
+        _setViewport(tester, size);
+        await tester.pumpWidget(
+          _wrapStudio(
+            Builder(
+              builder: (context) => Center(
+                child: FilledButton(
+                  onPressed: () {
+                    showEduMicroRetestSheet(
+                      context,
+                      items: [flowItems.first],
+                      autoBuildQueue: false,
+                      enableCountdownTimer: false,
+                      now: _fixedNow,
+                    );
+                  },
+                  child: const Text('启动闪测'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('启动闪测'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('第 1 / 1 题'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        await tester.tap(find.byTooltip('关闭微复测'));
+        await tester.pumpAndSettle();
+        expect(find.text('第 1 / 1 题'), findsNothing);
+      }
+    });
+  });
+
+  group('EduMicroRetestSheet responsive layout smoke (zero overflow)', () {
+    final viewports = <({String name, Size size})>[
+      (name: '360x640 narrow phone', size: const Size(360, 640)),
+      (name: '768x1024 tablet', size: const Size(768, 1024)),
+      (name: '1280x800 desktop', size: const Size(1280, 800)),
+    ];
+
+    final stressItems = <EduMicroRetestItem>[
+      _makeItem(
+        id: 'layout-1',
+        subject: '高等数学（多元微积分冲刺）',
+        topic: '极坐标与定义域边界讨论',
+        prompt: '计算函数 f(x) = ln(x^2 - 1) 的定义域，并说明为何不能忽略负半轴区间。',
+        formulaPreview: 'f(x) = ln(x^2 - 1),  x^2 - 1 > 0',
+        expectedAnswer: '2',
+        solutionSteps: '先列真数严格大于零条件 x^2 - 1 > 0，解得 x < -1 或 x > 1，不可漏掉左侧开区间。',
+        sourceRef: '期末模拟卷A P.14',
+      ),
+    ];
+
+    for (final vp in viewports) {
+      for (final brightness in [Brightness.light, Brightness.dark]) {
+        final modeLabel = brightness == Brightness.dark ? 'dark' : 'light';
+        testWidgets('${vp.name} in $modeLabel renders active, feedback, and summary states with zero overflow', (
+          tester,
+        ) async {
+          _setViewport(tester, vp.size);
+          await tester.pumpWidget(
+            _wrapStudio(
+              EduMicroRetestSheet(
+                items: stressItems,
+                autoBuildQueue: false,
+                enableCountdownTimer: false,
+                now: _fixedNow,
+                onSendWeaknessToTutor: (_) {},
+              ),
+              brightness: brightness,
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+
+          // Trigger miss feedback state with all 5 mistake chips + 4 recall pills.
+          await tester.enterText(find.byKey(EduMicroRetestSheet.answerFieldKey), '5');
+          await tester.pump();
+          await tester.tap(find.byKey(EduMicroRetestSheet.submitButtonKey));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+
+          // Tag a mistake and advance to summary card.
+          await tester.ensureVisible(
+            find.byKey(EduMicroRetestSheet.mistakeChipKey(EduMistakeCategory.signOrArithmetic)),
+          );
+          await tester.tap(find.byKey(EduMicroRetestSheet.mistakeChipKey(EduMistakeCategory.signOrArithmetic)));
+          await tester.pumpAndSettle();
+
+          await tester.ensureVisible(find.byKey(EduMicroRetestSheet.nextButtonKey));
+          await tester.tap(find.byKey(EduMicroRetestSheet.nextButtonKey));
+          await tester.pumpAndSettle();
+
+          expect(find.byKey(EduMicroRetestSheet.summaryCardKey), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        });
+      }
+    }
+
+    testWidgets('360x640 narrow phone at 1.3x textScale renders with zero overflow', (tester) async {
+      _setViewport(tester, const Size(360, 640));
+      await tester.pumpWidget(
+        _wrapStudio(
+          EduMicroRetestSheet(
+            items: stressItems,
+            autoBuildQueue: false,
+            enableCountdownTimer: false,
+            now: _fixedNow,
+            onSendWeaknessToTutor: (_) {},
+          ),
+          textScale: 1.3,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byKey(EduMicroRetestSheet.revealButtonKey));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+  });
+}
