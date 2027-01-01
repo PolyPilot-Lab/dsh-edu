@@ -1,5 +1,6 @@
 import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/board/edu_board_store.dart';
+import 'package:dsh_app/edu/edu_workspace_bridge.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/composer_quote.dart';
 import 'package:dsh_app/state/edu_board_split_state.dart';
@@ -554,6 +555,36 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(_container(tester).read(eduBoardSplitOpenProvider), isFalse);
     expect(_container(tester).read(eduBoardSplitRequestProvider), isNull);
+  });
+
+  testWidgets('sprint summary opened from the chalkboard rail keeps dark glass and light text', (tester) async {
+    _useTabletView(tester);
+    await _pumpShell(tester, harness: ChatHarness(session: 's1'));
+    final container = _container(tester);
+    container.read(eduBoardActiveSurfaceProvider.notifier).set(EduBoardSurface.chalkboard);
+    await tester.tap(find.byKey(const ValueKey('chat-edu-board')));
+    await pumpFrames(tester);
+    final intake = EduMaterialIntakePipeline.analyze(fileName: 'exam.txt', rawText: '1. 求 2 + 3 的值。');
+    container.read(eduSprintControllerProvider.notifier).start(
+      subject: '数学',
+      allQuestions: intake.questions,
+      minutes: 15,
+    );
+    await pumpFrames(tester);
+    final summary = find.text('看复习单');
+    expect(Theme.of(tester.element(find.byType(ChatScreen))).brightness, Brightness.light);
+    expect(Theme.of(tester.element(summary)).brightness, Brightness.dark);
+    await tester.tap(summary);
+    await pumpFrames(tester);
+
+    final title = find.text('数学 · 冲刺复习单');
+    final glass = find.ancestor(of: title, matching: find.byType(GlassSurface)).first;
+    final fill = tester.widget<GlassSurface>(glass).resolveFinish(tester.element(glass)).fill;
+    expect(fill.computeLuminance(), lessThan(0.15));
+    expect(tester.widget<Text>(title).style!.color!.computeLuminance(), greaterThan(0.65));
+    final body = find.descendant(of: glass, matching: find.byType(SelectableText));
+    expect(tester.widget<SelectableText>(body).style!.color!.computeLuminance(), greaterThan(0.65));
+    expect(container.read(eduSprintControllerProvider), isNull);
   });
 
   testWidgets('1280x818 split right chat rail theme & inline EduBoardBlock synchronize live across all 3 surfaces', (
