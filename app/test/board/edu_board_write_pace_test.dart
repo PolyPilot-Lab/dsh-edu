@@ -107,7 +107,13 @@ class _FakeSystemCompanionVoice extends CompanionVoice {
   Future<bool> ready({String language = 'zh-CN'}) async => true;
 
   @override
-  Future<bool> speak(String id, String text, {bool flush = false, bool ohosCall = false}) async {
+  Future<bool> speak(
+    String id,
+    String text, {
+    bool flush = false,
+    bool ohosCall = false,
+    double rate = CompanionVoice.rate,
+  }) async {
     scheduleMicrotask(() {
       if (!_fakeEvents.isClosed) {
         _fakeEvents.add(CompanionVoiceEvent(CompanionVoiceEventType.start, id));

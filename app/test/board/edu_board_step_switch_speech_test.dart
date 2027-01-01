@@ -44,6 +44,7 @@ class _TrackingReadAloud extends ReadAloudController {
 }
 
 class _Speaker extends Fake implements CompanionSpeaker {
+  @override
   double speechRate = 1.0;
 
   final output = StreamController<CompanionVoiceEvent>.broadcast();
