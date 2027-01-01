@@ -146,16 +146,26 @@ Future<String> checkEduSkills(
   }
   await bridge.start().timeout(const Duration(minutes: 4));
   final active = await _running(container);
+  // The app deliberately installs again on every new run. This probe owns
+  // only the first run, so retire its installer before it can queue a successor.
+  final retired = Completer<void>();
+  final guard = container.listen(localRuntimeProvider.select((runtime) => runtime.status), (_, status) {
+    if (retired.isCompleted || _sameRun(active, status)) return;
+    container.invalidate(uiSkillAutoInstallProvider);
+    retired.complete();
+  }, fireImmediately: true);
   try {
+    if (retired.isCompleted) throw const SkillCheckFailure('engine changed');
     // The primary skill publishes before the education and visual bundles finish.
     final batch = container.read(uiSkillAutoInstallProvider.notifier).running;
     if (batch == null) throw const SkillCheckFailure('no install batch');
-    await batch.timeout(const Duration(minutes: 2));
-    await _checkFiles(await resolve());
+    await Future.any([batch, retired.future]).timeout(const Duration(minutes: 2));
+    if (!retired.isCompleted) await _checkFiles(await resolve());
   } finally {
-    // Drop the live listener before waiting for shutdown. A replacement
-    // must not trigger another install while the probe verifies the stop.
+    guard.close();
     container.invalidate(uiSkillAutoInstallProvider);
+    // An intervening run invalidates the probe even if the old status returns.
+    if (retired.isCompleted) throw const SkillCheckFailure('engine changed');
     final now = await bridge.status().timeout(queryLimit);
     if (!_sameRun(active, now)) throw const SkillCheckFailure('engine changed');
     await _stopAndConfirm(bridge, active, stopLimit);

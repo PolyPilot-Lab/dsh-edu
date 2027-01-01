@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dsh_app/runtime/runtime_bridge.dart';
@@ -24,8 +25,41 @@ class _ProbeBridge extends SkillFileBridge {
   void Function()? onStatus;
   void Function()? onStop;
 
+  final updates = StreamController<RuntimeEvent>.broadcast(sync: true);
+  final requests = <(String, int?)>[];
+  Future<void> Function()? onFirstRequest;
+
   @override
-  Stream<RuntimeEvent> get events => const Stream.empty();
+  Stream<RuntimeEvent> get events => updates.stream;
+
+  Future<void> emitGeneration(int next) async {
+    generation = next;
+    updates.add(RuntimeStatusEvent(await status()));
+  }
+
+  @override
+  Future<ManagedSkillInstallResponse> installManagedSkill({
+    required String requestId,
+    required String expectedRoot,
+    required String expectedToken,
+    required int? expectedGeneration,
+    required String name,
+    required Map<String, String> files,
+  }) async {
+    requests.add((name, expectedGeneration));
+    if (requests.length == 1 && onFirstRequest != null) {
+      await onFirstRequest!();
+      return const ManagedSkillInstallResponse(current: false);
+    }
+    return super.installManagedSkill(
+      requestId: requestId,
+      expectedRoot: expectedRoot,
+      expectedToken: expectedToken,
+      expectedGeneration: expectedGeneration,
+      name: name,
+      files: files,
+    );
+  }
 
   @override
   Future<RuntimeLogSnapshot> logSnapshot({int lines = 300}) async => const RuntimeLogSnapshot([], 0);
@@ -79,7 +113,10 @@ void main() {
       root = tempRootfs(withHome: false);
       bridge = _ProbeBridge(root);
     });
-    tearDown(() => root.deleteSync(recursive: true));
+    tearDown(() async {
+      await bridge.updates.close();
+      root.deleteSync(recursive: true);
+    });
 
     Future<String> launch({
       bool install = true,
@@ -155,6 +192,19 @@ void main() {
       await expectLater(launch(), failure('engine changed'));
       expect(bridge.changes, ['install']);
     });
+
+    for (final switchBack in [false, true]) {
+      test('running event during a native install retires the probe (switch back: $switchBack)', () async {
+        bridge.onFirstRequest = () async {
+          await bridge.emitGeneration(2);
+          if (switchBack) await bridge.emitGeneration(1);
+        };
+        await expectLater(launch(), failure('engine changed'));
+        expect(bridge.requests, [(uiSkillName, 1)]);
+        expect(bridge.changes, ['install', 'start']);
+        expect(Directory('${root.path}/root/.dsh/skills').existsSync(), isFalse);
+      });
+    }
 
     test('does not certify an engine replacement during shutdown or issue another stop', () async {
       bridge.onStop = () {
