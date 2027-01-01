@@ -206,7 +206,7 @@ class ConversationExport {
           if (start == null) continue;
           final model = item.model ?? span?.model;
           if (model != null) lastModel = model;
-          final plain = item.text.contains('dsh-ui')
+          final plain = item.text.contains('dsh-ui') || item.text.contains('dsh-board')
               ? markdownWithoutImages(redactText(dshUiPlainText(item.text)))
               : null;
           timed.add((
