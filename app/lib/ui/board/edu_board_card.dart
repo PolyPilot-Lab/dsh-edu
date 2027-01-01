@@ -287,13 +287,13 @@ class _EduBoardCardState extends State<EduBoardCard> {
     const titleWeight = 0.18;
     final formulaWeight = hasFormula ? 0.34 : 0.0;
     final whyFormulaWeight = whyUnderFormula
-        ? (step.why!.trim().runes.length / 36.0).clamp(0.12, 0.50)
+        ? (step.why!.trim().runes.length / 32.0).clamp(0.12, 0.85)
         : 0.0;
     final bodyWeight = hasBody
-        ? (step.body.trim().runes.length / 24.0).clamp(0.36, 1.80)
+        ? (step.body.trim().runes.length / 22.0).clamp(0.36, 3.20)
         : 0.0;
     final whyWeight = hasWhy && !whyUnderFormula
-        ? (step.why!.trim().runes.length / 36.0).clamp(0.14, 0.72)
+        ? (step.why!.trim().runes.length / 32.0).clamp(0.14, 1.10)
         : 0.0;
     final interactiveWeight = step.lab != null ? 0.26 : (hasInteractive ? 0.16 : 0.0);
     final totalWeight = titleWeight + formulaWeight + whyFormulaWeight + bodyWeight + whyWeight + interactiveWeight;

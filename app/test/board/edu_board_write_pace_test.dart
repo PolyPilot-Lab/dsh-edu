@@ -45,6 +45,22 @@ void main() {
       expect(normalMs, inInclusiveRange(EduBoardWritePace.normal.minMs, EduBoardWritePace.normal.maxMs));
       expect(upstreamMs, 0);
       expect(EduBoardWritePace.upstream.description, contains('上游大模型'));
+
+      // Real 120-char steps must NOT be crushed down to ~5s (which would race at >20 chars/s).
+      const longStep = EduBoardStep(
+        id: 's-real-long',
+        columnIndex: 0,
+        order: 0,
+        kind: EduStepKind.derivation,
+        title: '切线方程完整推导',
+        formula: "f'(x)=2x \\Rightarrow f'(1)=2",
+        body: '第一步按幂函数求导法则写出导函数；第二步把切点横坐标代入导函数求得切线斜率；第三步确认切点纵坐标并带入点斜式方程，最后整理成斜截式。',
+      );
+      expect(EduBoardWritingNotifier.durationMsForStep(longStep), greaterThanOrEqualTo(10000));
+      expect(
+        EduBoardWritingNotifier.durationMsForStep(longStep, pace: EduBoardWritePace.slow),
+        greaterThanOrEqualTo(16000),
+      );
     });
 
     test('EduBoardWritePaceController hydrates persisted pace and respects race guard', () async {

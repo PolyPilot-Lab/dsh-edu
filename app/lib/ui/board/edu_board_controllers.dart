@@ -179,10 +179,10 @@ final class EduBoardWritingNotifier extends ChangeNotifier {
   bool get isWriting => _activeStepId != null && _progress < 0.999;
 
   /// Default board-writing pace: ~8 characters per second (calmer than legacy 14),
-  /// bounded so tiny and long steps both stay readable.
+  /// bounded so tiny and long steps both stay genuinely readable line-by-line.
   static const int writingCharsPerSecond = 8;
   static const int minWritingMs = 1200;
-  static const int maxWritingMs = 5200;
+  static const int maxWritingMs = 16000;
 
   /// Scales progressive writing duration proportionally to visible step text length
   /// using [pace] (default: [EduBoardWritePace.normal]).

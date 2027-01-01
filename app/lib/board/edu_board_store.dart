@@ -11,13 +11,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// step reveals immediately at the upstream LLM's output speed.
 enum EduBoardWritePace {
   /// Calm, deliberate chalk/pen writing (~5 chars/s).
-  slow(label: '偏慢', charsPerSecond: 5, minMs: 1800, maxMs: 8000),
+  slow(label: '偏慢', charsPerSecond: 5, minMs: 1800, maxMs: 24000),
 
-  /// Default balanced pace (~8 chars/s — calmer and easier to follow line-by-line).
-  normal(label: '适中', charsPerSecond: 8, minMs: 1200, maxMs: 5200),
+  /// Default balanced pace (~8 chars/s — stays genuinely 8 chars/s even on 120-char steps).
+  normal(label: '适中', charsPerSecond: 8, minMs: 1200, maxMs: 16000),
 
   /// Brisk review pace (~14 chars/s).
-  fast(label: '较快', charsPerSecond: 14, minMs: 700, maxMs: 2600),
+  fast(label: '较快', charsPerSecond: 14, minMs: 700, maxMs: 6500),
 
   /// Fastest mode: follows upstream LLM generation speed without artificial delay.
   upstream(label: '最快', charsPerSecond: 0, minMs: 0, maxMs: 0);
