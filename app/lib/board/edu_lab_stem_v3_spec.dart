@@ -57,13 +57,13 @@ enum EduAlgorithmKind {
   binarySearch,
   bfsGrid;
 
-  static EduAlgorithmKind parse(Object? raw) {
-    if (raw is! String) return EduAlgorithmKind.bubbleSort;
-    return switch (raw.trim().toLowerCase()) {
+  static EduAlgorithmKind? tryParse(Object? raw) {
+    return switch (_str(raw)?.toLowerCase()) {
+      'bubble' || 'bubble_sort' || 'bubblesort' => EduAlgorithmKind.bubbleSort,
       'insertion' || 'insertion_sort' || 'insertionsort' => EduAlgorithmKind.insertionSort,
       'binary' || 'binary_search' || 'binarysearch' || 'bsearch' => EduAlgorithmKind.binarySearch,
       'bfs' || 'bfs_grid' || 'bfsgrid' || 'shortest_path' || 'graph_bfs' => EduAlgorithmKind.bfsGrid,
-      _ => EduAlgorithmKind.bubbleSort,
+      _ => null,
     };
   }
 
@@ -102,10 +102,10 @@ final class EduGridPoint {
 
   static EduGridPoint? tryParse(Object? raw) {
     if (raw is Map) {
-      final r = _int(raw['row'] ?? raw['r']);
-      final c = _int(raw['col'] ?? raw['c']);
+      final r = _option(raw, const ['row', 'r'], _int);
+      final c = _option(raw, const ['col', 'c'], _int);
       if (r != null && c != null) return EduGridPoint(r, c);
-    } else if (raw is List && raw.length >= 2) {
+    } else if (raw is List && raw.length == 2) {
       final r = _int(raw[0]);
       final c = _int(raw[1]);
       if (r != null && c != null) return EduGridPoint(r, c);
@@ -293,42 +293,47 @@ final class EduAlgorithmLabSpec extends EduStemV3LabSpec {
     };
     if (rawType == null || !accepted.contains(rawType)) return null;
 
-    final EduAlgorithmKind kind;
-    if (rawType == 'bubble_sort' || rawType == 'insertion_sort' || rawType == 'binary_search' || rawType == 'bfs' || rawType == 'bfs_grid' || rawType == 'shortest_path') {
-      kind = EduAlgorithmKind.parse(rawType);
-    } else {
-      kind = EduAlgorithmKind.parse(map['kind'] ?? map['algorithm'] ?? map['mode']);
-    }
+    final kind = _option(
+      map,
+      const ['kind', 'algorithm', 'mode', 'name'],
+      EduAlgorithmKind.tryParse,
+      implied: EduAlgorithmKind.tryParse(rawType),
+      fallback: EduAlgorithmKind.bubbleSort,
+    );
+    if (kind == null) return null;
 
-    final rawArr = map['array'] ?? map['initialArray'] ?? map['values'];
-    final parsedArray = <int>[];
-    if (rawArr is List) {
-      for (final item in rawArr) {
-        final v = _int(item);
-        if (v != null) parsedArray.add(v);
-      }
-    }
+    final array = _listOption(map, const ['array', 'initialArray', 'values'], _int, defaultArray);
+    final target = _option(map, const ['target'], _int, fallback: 7);
+    final rows = _option(map, const ['gridRows', 'rows'], _int, fallback: 5);
+    final cols = _option(map, const ['gridCols', 'cols'], _int, fallback: 6);
+    if (array == null || target == null || rows == null || cols == null) return null;
+    final start = _option(map, const ['start'], EduGridPoint.tryParse, fallback: const EduGridPoint(0, 0));
+    final goal = _option(map, const ['goal'], EduGridPoint.tryParse, fallback: EduGridPoint(rows - 1, cols - 1));
+    const wallKeys = ['walls', 'obstacles'];
+    final walls = _listOption(map, wallKeys, EduGridPoint.tryParse, defaultWalls);
+    if (start == null || goal == null || walls == null) return null;
 
-    final rawWalls = map['walls'] ?? map['obstacles'];
-    final parsedWalls = <EduGridPoint>[];
-    if (rawWalls is List) {
-      for (final item in rawWalls) {
-        final pt = EduGridPoint.tryParse(item);
-        if (pt != null) parsedWalls.add(pt);
-      }
-    }
-
-    return EduAlgorithmLabSpec(
+    final spec = EduAlgorithmLabSpec(
       kind: kind,
-      initialArray: parsedArray.length >= 2 ? parsedArray : defaultArray,
-      target: _int(map['target']) ?? 7,
-      gridRows: _int(map['gridRows'] ?? map['rows']) ?? 5,
-      gridCols: _int(map['gridCols'] ?? map['cols']) ?? 6,
-      start: EduGridPoint.tryParse(map['start']),
-      goal: EduGridPoint.tryParse(map['goal']),
-      walls: rawWalls is List ? parsedWalls : defaultWalls,
+      initialArray: array,
+      target: target,
+      gridRows: rows,
+      gridCols: cols,
+      start: start,
+      goal: goal,
+      walls: walls,
       label: _str(map['label']),
     );
+    // Preset walls can fall outside a custom grid. Only explicit walls are binding.
+    if (!_listEq(spec.initialArray, array) ||
+        spec.gridRows != rows ||
+        spec.gridCols != cols ||
+        spec.start != start ||
+        spec.goal != goal ||
+        (wallKeys.any(map.containsKey) && !_listEq(spec.walls, walls))) {
+      return null;
+    }
+    return spec;
   }
 
   @override
@@ -373,7 +378,7 @@ final class EduAlgorithmLabSpec extends EduStemV3LabSpec {
 
   static List<int> _sanitizeArray(List<int> raw) {
     final list = raw.isEmpty ? defaultArray : raw;
-    final trimmed = list.take(14).map((e) => e.clamp(-99, 999)).toList();
+    final trimmed = list.take(14).toList();
     if (trimmed.length == 1) return [...trimmed, trimmed.first + 1];
     return trimmed;
   }
@@ -945,11 +950,18 @@ enum EduPhysicsCircuitMode {
   inclinedPlane,
   dcRcCircuit;
 
-  static EduPhysicsCircuitMode parse(Object? raw) {
-    if (raw is! String) return EduPhysicsCircuitMode.inclinedPlane;
-    return switch (raw.trim().toLowerCase()) {
-      'circuit' || 'dc' || 'rc' || 'rc_circuit' || 'dc_rc' || 'dcrccircuit' => EduPhysicsCircuitMode.dcRcCircuit,
-      _ => EduPhysicsCircuitMode.inclinedPlane,
+  static EduPhysicsCircuitMode? tryParse(Object? raw) {
+    return switch (_str(raw)?.toLowerCase()) {
+      'inclined_plane' || 'inclinedplane' || 'incline' || 'force_vectors' => EduPhysicsCircuitMode.inclinedPlane,
+      'circuit' ||
+      'dc' ||
+      'rc' ||
+      'rc_circuit' ||
+      'dc_circuit' ||
+      'dc_rc' ||
+      'dc_rc_circuit' ||
+      'dcrccircuit' => EduPhysicsCircuitMode.dcRcCircuit,
+      _ => null,
     };
   }
 
@@ -965,12 +977,12 @@ enum EduCircuitTopology {
   parallel,
   rcCharging;
 
-  static EduCircuitTopology parse(Object? raw) {
-    if (raw is! String) return EduCircuitTopology.rcCharging;
-    return switch (raw.trim().toLowerCase()) {
+  static EduCircuitTopology? tryParse(Object? raw) {
+    return switch (_str(raw)?.toLowerCase()) {
       'series' || 'dc_series' => EduCircuitTopology.series,
       'parallel' || 'dc_parallel' => EduCircuitTopology.parallel,
-      _ => EduCircuitTopology.rcCharging,
+      'rc' || 'rc_charging' || 'rccharging' || 'rc_circuit' => EduCircuitTopology.rcCharging,
+      _ => null,
     };
   }
 
@@ -1115,7 +1127,14 @@ final class EduPhysicsCircuitLabSpec extends EduStemV3LabSpec {
   final double _requestedTimeMs;
 
   /// Recompute the five-time-constant window after clamping R and C.
-  double get maxTimeMs => 5.0 * EduPhysicsCircuitSolver._rcTauMs(r1Ohm, capacitanceUf);
+  double get maxTimeMs {
+    final limit = 5.0 * EduPhysicsCircuitSolver._rcTauMs(r1Ohm, capacitanceUf);
+    // Decimal inputs can put 5τ a few ulps below the requested endpoint.
+    // Keep both the slider and the solver at that same endpoint.
+    final excess = _requestedTimeMs - limit;
+    return excess > 0 && excess <= limit * 1e-15 ? _requestedTimeMs : limit;
+  }
+
   double get timeMs => _requestedTimeMs.clamp(0.0, topology == EduCircuitTopology.rcCharging ? maxTimeMs : 5000.0);
 
   @override
@@ -1164,7 +1183,9 @@ final class EduPhysicsCircuitLabSpec extends EduStemV3LabSpec {
     r1Ohm: r1Ohm ?? this.r1Ohm,
     r2Ohm: r2Ohm ?? this.r2Ohm,
     capacitanceUf: capacitanceUf ?? this.capacitanceUf,
-    timeMs: timeMs ?? this.timeMs,
+    // Only a DC detour needs the hidden RC cursor. While in RC mode the
+    // visible, archived value is the starting point for the next adjustment.
+    timeMs: timeMs ?? (this.topology == EduCircuitTopology.rcCharging ? this.timeMs : _requestedTimeMs),
     label: label ?? this.label,
   );
 
@@ -1181,34 +1202,50 @@ final class EduPhysicsCircuitLabSpec extends EduStemV3LabSpec {
     };
     if (rawType == null || !accepted.contains(rawType)) return null;
 
-    final EduPhysicsCircuitMode mode;
-    if (rawType == 'circuit' || rawType == 'dc_circuit' || rawType == 'rc_circuit') {
-      mode = EduPhysicsCircuitMode.dcRcCircuit;
-    } else if (rawType == 'inclined_plane' || rawType == 'force_vectors') {
-      mode = EduPhysicsCircuitMode.inclinedPlane;
-    } else {
-      mode = EduPhysicsCircuitMode.parse(map['mode']);
-    }
+    // The solver only supports the built-in topologies, not arbitrary networks.
+    if (map.containsKey('components') || map.containsKey('connections')) return null;
+    const topologyKeys = ['topology', 'circuitType'];
+    const voltageKeys = ['voltageV', 'voltage', 'v'];
+    const r1Keys = ['r1Ohm', 'r1'];
+    const r2Keys = ['r2Ohm', 'r2'];
+    const capacitanceKeys = ['capacitanceUf', 'cUf', 'c'];
+    const timeKeys = ['timeMs', 'tMs', 't'];
+    const circuitKeys = [...topologyKeys, ...voltageKeys, ...r1Keys, ...r2Keys, ...capacitanceKeys, ...timeKeys];
+    final topology = _option(
+      map,
+      topologyKeys,
+      EduCircuitTopology.tryParse,
+      implied: rawType == 'rc_circuit' ? EduCircuitTopology.rcCharging : null,
+      fallback: EduCircuitTopology.rcCharging,
+    );
+    final mode = _option(
+      map,
+      const ['mode'],
+      EduPhysicsCircuitMode.tryParse,
+      implied: EduPhysicsCircuitMode.tryParse(rawType),
+      fallback: circuitKeys.any(map.containsKey)
+          ? EduPhysicsCircuitMode.dcRcCircuit
+          : EduPhysicsCircuitMode.inclinedPlane,
+    );
+    if (mode == null || topology == null) return null;
 
-    final topology = rawType == 'rc_circuit'
-        ? EduCircuitTopology.rcCharging
-        : EduCircuitTopology.parse(map['topology'] ?? map['circuitType']);
-
-    return EduPhysicsCircuitLabSpec(
+    final inputs = _LabNumbers(map);
+    final spec = EduPhysicsCircuitLabSpec(
       mode: mode,
-      massKg: _num(map['massKg'] ?? map['mass'] ?? map['m']) ?? 2.0,
-      angleDeg: _num(map['angleDeg'] ?? map['angle'] ?? map['theta']) ?? 30.0,
-      frictionMu: _num(map['frictionMu'] ?? map['mu'] ?? map['friction']) ?? 0.25,
-      gravity: _num(map['gravity'] ?? map['g']) ?? 9.8,
-      slopeLengthM: _num(map['slopeLengthM'] ?? map['slopeLength'] ?? map['length']) ?? 4.0,
+      massKg: inputs.number(const ['massKg', 'mass', 'm'], 2.0),
+      angleDeg: inputs.number(const ['angleDeg', 'angle', 'theta'], 30.0),
+      frictionMu: inputs.number(const ['frictionMu', 'mu', 'friction'], 0.25),
+      gravity: inputs.number(const ['gravity', 'g'], 9.8),
+      slopeLengthM: inputs.number(const ['slopeLengthM', 'slopeLength', 'length'], 4.0),
       topology: topology,
-      voltageV: _num(map['voltageV'] ?? map['voltage'] ?? map['v']) ?? 12.0,
-      r1Ohm: _num(map['r1Ohm'] ?? map['r1']) ?? 100.0,
-      r2Ohm: _num(map['r2Ohm'] ?? map['r2']) ?? 200.0,
-      capacitanceUf: _num(map['capacitanceUf'] ?? map['cUf'] ?? map['c']) ?? 500.0,
-      timeMs: _num(map['timeMs'] ?? map['tMs'] ?? map['t']) ?? 50.0,
+      voltageV: inputs.number(voltageKeys, 12.0),
+      r1Ohm: inputs.number(r1Keys, 100.0),
+      r2Ohm: inputs.number(r2Keys, 200.0),
+      capacitanceUf: inputs.number(capacitanceKeys, 500.0),
+      timeMs: inputs.number(timeKeys, 50.0),
       label: _str(map['label']),
     );
+    return inputs.preservedBy(spec) ? spec : null;
   }
 
   @override
@@ -1416,11 +1453,11 @@ enum EduChemistryMode {
   titration,
   equilibrium;
 
-  static EduChemistryMode parse(Object? raw) {
-    if (raw is! String) return EduChemistryMode.titration;
-    return switch (raw.trim().toLowerCase()) {
+  static EduChemistryMode? tryParse(Object? raw) {
+    return switch (_str(raw)?.toLowerCase()) {
+      'titration' || 'acid_base' || 'ph_titration' => EduChemistryMode.titration,
       'equilibrium' || 'le_chatelier' || 'lechatelier' || 'shift' => EduChemistryMode.equilibrium,
-      _ => EduChemistryMode.titration,
+      _ => null,
     };
   }
 
@@ -1435,11 +1472,13 @@ enum EduAcidStrength {
   strong,
   weak;
 
-  static EduAcidStrength parse(Object? raw) {
-    if (raw is! String) return EduAcidStrength.weak;
-    return switch (raw.trim().toLowerCase()) {
+  static EduAcidStrength parse(Object? raw) => tryParse(raw) ?? EduAcidStrength.weak;
+
+  static EduAcidStrength? tryParse(Object? raw) {
+    return switch (_str(raw)?.toLowerCase()) {
       'strong' || 'hcl' || 'strong_acid' => EduAcidStrength.strong,
-      _ => EduAcidStrength.weak,
+      'weak' || 'ch3cooh' || 'ch₃cooh' || 'weak_acid' => EduAcidStrength.weak,
+      _ => null,
     };
   }
 
@@ -1647,37 +1686,47 @@ final class EduChemistryLabSpec extends EduStemV3LabSpec {
     };
     if (rawType == null || !accepted.contains(rawType)) return null;
 
-    final EduChemistryMode mode;
-    if (rawType == 'equilibrium' || rawType == 'le_chatelier') {
-      mode = EduChemistryMode.equilibrium;
-    } else if (rawType == 'titration' || rawType == 'acid_base' || rawType == 'ph_titration') {
-      mode = EduChemistryMode.titration;
-    } else {
-      mode = EduChemistryMode.parse(map['mode']);
-    }
+    final mode = _option(
+      map,
+      const ['mode'],
+      EduChemistryMode.tryParse,
+      implied: EduChemistryMode.tryParse(rawType),
+      fallback: EduChemistryMode.titration,
+    );
+    final strength = _option(
+      map,
+      const ['acidStrength', 'acid'],
+      EduAcidStrength.tryParse,
+      fallback: EduAcidStrength.weak,
+    );
+    final equation = _option(map, const ['reactionEquation', 'equation'], _str, fallback: 'N₂(g) + 3H₂(g) ⇌ 2NH₃(g)');
+    if (mode == null || strength == null || equation == null) return null;
 
-    return EduChemistryLabSpec(
+    final inputs = _LabNumbers(map);
+    final volume = inputs.number(const ['titrantVolumeMl', 'vb'], 12.5);
+    final spec = EduChemistryLabSpec(
       mode: mode,
-      acidStrength: EduAcidStrength.parse(map['acidStrength'] ?? map['acid']),
-      acidVolumeMl: _num(map['acidVolumeMl'] ?? map['va']) ?? 25.0,
-      acidMolarity: _num(map['acidMolarity'] ?? map['ca']) ?? 0.10,
-      baseMolarity: _num(map['baseMolarity'] ?? map['cb']) ?? 0.10,
-      acidKa: _num(map['acidKa'] ?? map['ka']) ?? 1.8e-5,
-      titrantVolumeMl: _num(map['titrantVolumeMl'] ?? map['vb']) ?? 12.5,
-      maxTitrantMl: _num(map['maxTitrantMl']) ?? 50.0,
-      reactionEquation: _str(map['reactionEquation'] ?? map['equation']) ?? 'N₂(g) + 3H₂(g) ⇌ 2NH₃(g)',
-      coeffA: _int(map['coeffA'] ?? map['a']) ?? 1,
-      coeffB: _int(map['coeffB'] ?? map['b']) ?? 3,
-      coeffC: _int(map['coeffC'] ?? map['c']) ?? 2,
-      coeffD: _int(map['coeffD'] ?? map['d']) ?? 0,
-      deltaHKj: _num(map['deltaHKj'] ?? map['deltaH']) ?? -92.4,
-      referenceTempK: _num(map['referenceTempK'] ?? map['tRef']) ?? 298.0,
-      referenceK: _num(map['referenceK'] ?? map['kRef']) ?? 1.0,
-      temperatureK: _num(map['temperatureK'] ?? map['temperature'] ?? map['tempK']) ?? 298.0,
-      pressureAtm: _num(map['pressureAtm'] ?? map['pressure']) ?? 1.0,
-      reactantFactor: _num(map['reactantFactor'] ?? map['concentrationFactor']) ?? 1.0,
+      acidStrength: strength,
+      acidVolumeMl: inputs.number(const ['acidVolumeMl', 'va'], 25.0),
+      acidMolarity: inputs.number(const ['acidMolarity', 'ca'], 0.10),
+      baseMolarity: inputs.number(const ['baseMolarity', 'cb'], 0.10),
+      acidKa: inputs.number(const ['acidKa', 'ka'], 1.8e-5),
+      titrantVolumeMl: volume,
+      maxTitrantMl: inputs.number(const ['maxTitrantMl'], math.max(50.0, volume)),
+      reactionEquation: equation,
+      coeffA: inputs.integer(const ['coeffA', 'a'], 1),
+      coeffB: inputs.integer(const ['coeffB', 'b'], 3),
+      coeffC: inputs.integer(const ['coeffC', 'c'], 2),
+      coeffD: inputs.integer(const ['coeffD', 'd'], 0),
+      deltaHKj: inputs.number(const ['deltaHKj', 'deltaH'], -92.4),
+      referenceTempK: inputs.number(const ['referenceTempK', 'tRef'], 298.0),
+      referenceK: inputs.number(const ['referenceK', 'kRef'], 1.0),
+      temperatureK: inputs.number(const ['temperatureK', 'temperature', 'tempK'], 298.0),
+      pressureAtm: inputs.number(const ['pressureAtm', 'pressure'], 1.0),
+      reactantFactor: inputs.number(const ['reactantFactor', 'concentrationFactor'], 1.0),
       label: _str(map['label']),
     );
+    return inputs.preservedBy(spec) ? spec : null;
   }
 
   @override
@@ -1969,7 +2018,7 @@ final class EduGeoPoint {
       final x = _num(raw['x']);
       final y = _num(raw['y']);
       if (x != null && y != null) return EduGeoPoint(x, y);
-    } else if (raw is List && raw.length >= 2) {
+    } else if (raw is List && raw.length == 2) {
       final x = _num(raw[0]);
       final y = _num(raw[1]);
       if (x != null && y != null) return EduGeoPoint(x, y);
@@ -2133,30 +2182,72 @@ final class EduGeometryLabSpec extends EduStemV3LabSpec {
     };
     if (rawType == null || !accepted.contains(rawType)) return null;
 
-    (double, double) bounds(String axis, double halfSpan) {
-      final min = _num(map['${axis}Min']) ?? -halfSpan;
-      final max = _num(map['${axis}Max']) ?? halfSpan;
-      final upper = max > min + 1.0 ? max : min + 2 * halfSpan;
-      // Finite endpoints can overflow on subtraction, or round to the same double.
-      if (upper <= min || !(upper - min).isFinite) return (-halfSpan, halfSpan);
-      return (min, upper);
+    if (map.containsKey('shape') && _str(map['shape'])?.toLowerCase() != 'triangle') return null;
+    if (map.containsKey('d') || map.containsKey('D')) return null;
+    final named = const ['a', 'A', 'b', 'B', 'c', 'C'].where(map.containsKey);
+    if (named.isNotEmpty && named.length != 3) return null;
+    final sources = [
+      if (named.isNotEmpty) [map['a'] ?? map['A'], map['b'] ?? map['B'], map['c'] ?? map['C']],
+      if (map.containsKey('vertices')) map['vertices'],
+      if (map.containsKey('points')) map['points'],
+    ];
+    if (sources.length > 1) return null;
+    const preset = EduGeometryLabSpec();
+    var (a, b, c) = (preset.a, preset.b, preset.c);
+    if (sources.isNotEmpty) {
+      final vertices = sources.single;
+      if (vertices is! List || vertices.length != 3) return null;
+      final points = vertices.map(EduGeoPoint.tryParse).whereType<EduGeoPoint>().toList();
+      if (points.length != 3) return null;
+      [a, b, c] = points;
+      final metrics = EduGeometrySolver.analyze(a, b, c);
+      if (metrics.isDegenerate || !metrics.area.isFinite || !metrics.circumradius.isFinite) return null;
     }
 
-    final (xMin, xMax) = bounds('x', 6.0);
-    final (yMin, yMax) = bounds('y', 5.0);
+    (double, double)? bounds(String axis, double halfSpan, List<double> coordinates) {
+      final lower = _num(map['${axis}Min']);
+      final upper = _num(map['${axis}Max']);
+      if ((map.containsKey('${axis}Min') && lower == null) || (map.containsKey('${axis}Max') && upper == null)) {
+        return null;
+      }
+      if (lower != null && upper != null && lower >= upper) return null;
+      final low = coordinates.reduce(math.min);
+      final high = coordinates.reduce(math.max);
+      // Keep familiar axes when they fit. Translate distant triangles instead
+      // of zooming out to include the origin and shrinking the drag targets.
+      final fits = low >= -halfSpan + 0.3 && high <= halfSpan - 0.3;
+      final center = fits ? 0.0 : low + (high - low) / 2;
+      final radius = fits ? halfSpan : math.max(halfSpan, (high - low) * 0.625);
+      var min = lower ?? center - radius;
+      var max = upper ?? center + radius;
+      if (lower == null && upper != null) min = math.min(min, upper - 2 * radius);
+      if (upper == null && lower != null) max = math.max(max, lower + 2 * radius);
+      // Finite endpoints can overflow on subtraction, or round to the same double.
+      if (max <= min || !(max - min).isFinite) return (center - radius, center + radius);
+      return (min, max);
+    }
+
+    final x = bounds('x', 6.0, [a.x, b.x, c.x]);
+    final y = bounds('y', 5.0, [a.y, b.y, c.y]);
+    if (x == null || y == null) return null;
+    final circle = _option(map, const ['showCircumcircle'], _bool, fallback: preset.showCircumcircle);
+    final ortho = _option(map, const ['showOrthocenter'], _bool, fallback: preset.showOrthocenter);
+    final euler = _option(map, const ['showEulerLine'], _bool, fallback: preset.showEulerLine);
+    final altitudes = _option(map, const ['showAltitudes'], _bool, fallback: preset.showAltitudes);
+    if (circle == null || ortho == null || euler == null || altitudes == null) return null;
 
     return EduGeometryLabSpec(
-      a: EduGeoPoint.tryParse(map['a'] ?? map['A']) ?? const EduGeoPoint(-3.0, -2.0),
-      b: EduGeoPoint.tryParse(map['b'] ?? map['B']) ?? const EduGeoPoint(4.0, -2.0),
-      c: EduGeoPoint.tryParse(map['c'] ?? map['C']) ?? const EduGeoPoint(1.2, 3.2),
-      showCircumcircle: _bool(map['showCircumcircle']) ?? true,
-      showOrthocenter: _bool(map['showOrthocenter']) ?? true,
-      showEulerLine: _bool(map['showEulerLine']) ?? true,
-      showAltitudes: _bool(map['showAltitudes']) ?? false,
-      xMin: xMin,
-      xMax: xMax,
-      yMin: yMin,
-      yMax: yMax,
+      a: a,
+      b: b,
+      c: c,
+      showCircumcircle: circle,
+      showOrthocenter: ortho,
+      showEulerLine: euler,
+      showAltitudes: altitudes,
+      xMin: x.$1,
+      xMax: x.$2,
+      yMin: y.$1,
+      yMax: y.$2,
       label: _str(map['label']),
     );
   }
@@ -2336,6 +2427,67 @@ abstract final class EduGeometrySolver {
 
 // ── Shared Parsing & Math Utilities ─────────────────────────────────────────
 
+// Only omission permits a default. Explicit aliases must agree with each other
+// and with the choice implied by a shorthand type such as "binary_search".
+T? _option<T extends Object>(
+  Map<Object?, Object?> map,
+  List<String> keys,
+  T? Function(Object?) parse, {
+  T? implied,
+  T? fallback,
+}) {
+  var value = implied;
+  for (final key in keys) {
+    if (!map.containsKey(key)) continue;
+    final parsed = parse(map[key]);
+    if (parsed == null || (value != null && value != parsed)) return null;
+    value = parsed;
+  }
+  return value ?? fallback;
+}
+
+// Constructors clamp interactive edits. At the JSON boundary, only omitted
+// fields may take defaults or be clamped. Each alias list starts with the archive key.
+final class _LabNumbers {
+  _LabNumbers(this.map);
+
+  final Map<String, Object?> map;
+  final _explicit = <String, num?>{};
+
+  double number(List<String> keys, double fallback) => _read(keys, _num, fallback);
+  int integer(List<String> keys, int fallback) => _read(keys, _int, fallback);
+
+  T _read<T extends num>(List<String> keys, T? Function(Object?) parse, T fallback) {
+    if (!keys.any(map.containsKey)) return fallback;
+    final value = _option(map, keys, parse, fallback: fallback);
+    _explicit[keys.first] = value;
+    return value ?? fallback;
+  }
+
+  bool preservedBy(EduStemV3LabSpec spec) {
+    final fields = spec.toJson();
+    return _explicit.entries.every((e) => e.value != null && fields[e.key] == e.value);
+  }
+}
+
+List<T>? _listOption<T extends Object>(
+  Map<String, Object?> map,
+  List<String> keys,
+  T? Function(Object?) parse,
+  List<T> fallback,
+) {
+  List<T>? value;
+  for (final key in keys) {
+    if (!map.containsKey(key)) continue;
+    final raw = map[key];
+    if (raw is! List) return null;
+    final items = raw.map(parse).whereType<T>().toList();
+    if (items.length != raw.length || (value != null && !_listEq(value, items))) return null;
+    value = items;
+  }
+  return value ?? fallback;
+}
+
 double _log10(double v) => math.log(v) / math.ln10;
 
 String? _str(Object? v) {
@@ -2355,7 +2507,7 @@ double? _num(Object? v) {
 
 int? _int(Object? v) {
   if (v is int) return v;
-  if (v is num && v.isFinite) return v.round();
+  if (v is num && v.isFinite && v == v.toInt()) return v.toInt();
   if (v is String) return int.tryParse(v.trim());
   return null;
 }

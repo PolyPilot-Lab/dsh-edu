@@ -13,6 +13,7 @@ import 'edu_board_patch.dart' show EduBoardBranchLink;
 import 'edu_lab_calculus_spec.dart' hide EduMathExpr;
 import 'edu_lab_humanities_spec.dart';
 import 'edu_lab_prob_matrix_spec.dart';
+import 'edu_lab_stem_v3_spec.dart';
 
 /// Pedagogical role of one card on the infinite whiteboard.
 enum EduStepKind {
@@ -67,8 +68,9 @@ sealed class EduLabSpec {
   static EduLabSpec? tryParse(Object? raw) {
     if (raw is! Map) return null;
     final map = Map<String, Object?>.from(raw);
-    final type = (map['type'] as String? ?? '').trim().toLowerCase();
-    return switch (type) {
+    final type = map['type'];
+    if (type is! String) return null;
+    return switch (type.trim().toLowerCase()) {
       'tangent' => EduLabTangent.tryParse(map),
       'integral' => EduLabIntegral.tryParse(map),
       'vector_plane' || 'plane' || 'vectors' => EduLabVectorPlane.tryParse(map),
@@ -88,7 +90,7 @@ sealed class EduLabSpec {
       'matrix_steps' || 'matrix' || 'gauss' || 'rref' => EduLabMatrixSteps.tryParse(map),
       'concept_map' || 'graph' || 'timeline' => EduLabConceptMap.tryParse(map),
       'cloze_recall' || 'cloze' || 'recall' => EduLabClozeRecall.tryParse(map),
-      _ => null,
+      _ => EduLabStemV3.tryParse(map),
     };
   }
 
@@ -387,6 +389,26 @@ final class EduLabClozeRecall extends EduLabSpec {
   static EduLabClozeRecall? tryParse(Map<String, Object?> map) {
     final parsed = EduLabClozeRecallSpec.tryParse(map);
     return parsed == null ? null : EduLabClozeRecall(parsed);
+  }
+}
+
+final class EduLabStemV3 extends EduLabSpec {
+  const EduLabStemV3(this.spec);
+
+  final EduStemV3LabSpec spec;
+
+  @override
+  String get typeLabel => switch (spec) {
+    EduAlgorithmLabSpec(:final kind) => kind.label,
+    EduPhysicsCircuitLabSpec(:final mode, :final topology) =>
+      mode == EduPhysicsCircuitMode.inclinedPlane ? mode.label : topology.label,
+    EduChemistryLabSpec(:final mode) => mode.label,
+    EduGeometryLabSpec() => '动态几何',
+  };
+
+  static EduLabStemV3? tryParse(Map<String, Object?> map) {
+    final parsed = EduStemV3LabSpec.tryParse(map);
+    return parsed == null ? null : EduLabStemV3(parsed);
   }
 }
 

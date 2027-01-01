@@ -16,6 +16,7 @@ import 'edu_board_model.dart';
 import 'edu_board_vision_payload.dart';
 import 'edu_lab_humanities_spec.dart' show EduPredictChallenge;
 import 'edu_lab_prob_matrix_spec.dart' show EduProbabilityMode;
+import 'edu_lab_stem_v3_spec.dart';
 
 /// Escapes untrusted text for safe insertion into HTML body text and quoted attributes.
 String escapeBoardHtml(String input) {
@@ -717,6 +718,8 @@ String? _describeLabForStudySheet(EduLabSpec? lab, String? uiJson) {
         '${spec.typeLabel}：${spec.nodes.map((n) => n.label).take(6).join(' → ')}',
       EduLabClozeRecall(:final spec) =>
         '${spec.typeLabel}：${spec.prompt}（${spec.blankCount} 处主动回忆空）',
+      EduLabStemV3(:final spec) =>
+        '${lab.typeLabel}：${_describeStemLab(spec)}${spec.label != null ? '（${spec.label}）' : ''}',
     };
   }
   if (uiJson != null && uiJson.trim().isNotEmpty) {
@@ -729,6 +732,45 @@ String? _describeLabForStudySheet(EduLabSpec? lab, String? uiJson) {
     return '嵌入交互组件（dsh-ui）';
   }
   return null;
+}
+
+String _describeStemLab(EduStemV3LabSpec spec) {
+  // Preserve supplied precision, especially small Ka values and near-coincident vertices.
+  String number(double value) {
+    final text = value.toString();
+    return text.endsWith('.0') ? text.substring(0, text.length - 2) : text;
+  }
+
+  String point(EduGeoPoint p) => '(${number(p.x)}, ${number(p.y)})';
+
+  return switch (spec) {
+    EduAlgorithmLabSpec() when spec.kind == EduAlgorithmKind.bfsGrid =>
+      '${spec.gridRows}×${spec.gridCols} 网格，起点 ${spec.start}，终点 ${spec.goal}，'
+          '障碍 ${spec.walls.isEmpty ? '无' : spec.walls.join('、')}',
+    EduAlgorithmLabSpec() when spec.kind == EduAlgorithmKind.binarySearch =>
+      '输入 ${spec.initialArray}，升序排列后查找目标 ${spec.target}',
+    EduAlgorithmLabSpec() => '初始数组 ${spec.initialArray}',
+    EduPhysicsCircuitLabSpec() when spec.mode == EduPhysicsCircuitMode.inclinedPlane =>
+      '质量 ${number(spec.massKg)} kg，倾角 ${number(spec.angleDeg)}°，摩擦系数 ${number(spec.frictionMu)}，'
+          '斜面长 ${number(spec.slopeLengthM)} m，g = ${number(spec.gravity)} m/s²',
+    EduPhysicsCircuitLabSpec() when spec.topology == EduCircuitTopology.rcCharging =>
+      '电源 ${number(spec.voltageV)} V，R = ${number(spec.r1Ohm)} Ω，C = ${number(spec.capacitanceUf)} μF，'
+          't = ${number(spec.timeMs)} ms，电容电压 ≈ ${_fmtNum(spec.solveCircuit().capacitorVoltageV)} V',
+    EduPhysicsCircuitLabSpec() =>
+      '电源 ${number(spec.voltageV)} V，R₁ = ${number(spec.r1Ohm)} Ω，R₂ = ${number(spec.r2Ohm)} Ω，'
+          '等效电阻 ≈ ${_fmtNum(spec.solveCircuit().equivalentResistanceOhm)} Ω',
+    EduChemistryLabSpec() when spec.mode == EduChemistryMode.equilibrium =>
+      '${spec.reactionEquation}，ΔH = ${number(spec.deltaHKj)} kJ/mol，'
+          '温度 ${number(spec.temperatureK)} K，压强 ${number(spec.pressureAtm)} atm，'
+          '反应物浓度倍数 ${number(spec.reactantFactor)}',
+    EduChemistryLabSpec() =>
+      '${spec.acidStrength == EduAcidStrength.strong ? '强酸' : '弱酸（Ka = ${number(spec.acidKa)}）'} '
+          '${number(spec.acidVolumeMl)} mL（${number(spec.acidMolarity)} mol/L），'
+          '加入强碱 ${number(spec.titrantVolumeMl)} mL（${number(spec.baseMolarity)} mol/L），'
+          'pH ≈ ${_fmtNum(spec.solveTitration().pH)}',
+    EduGeometryLabSpec() =>
+      '三角形 A${point(spec.a)}，B${point(spec.b)}，C${point(spec.c)}，面积 ${number(spec.analyze().area)}',
+  };
 }
 
 String _describeVectorPlane(EduLabVectorPlane lab) {
