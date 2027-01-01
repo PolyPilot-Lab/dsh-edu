@@ -40,6 +40,7 @@ UNTRACKED_OR_RULE_PATHS = frozenset({
     "app/android/build",
     "app/android/key.properties",
     "app/ios/Engine",
+    "dist",
     "docs/_wip",
     "runtime/out",
     "site/build",
@@ -49,12 +50,15 @@ UNTRACKED_PREFIXES = (
     "app/build/",
     "app/android/build/",
     "app/ios/Engine/",
+    "dist/",
     "docs/_wip/",
     "runtime/out/",
     "site/build/",
 )
 
 CORE_ENTRY_FILES = (
+    "README.md",
+    "README.en.md",
     "AGENTS.md",
     "CONTRIBUTING.md",
     "CONTRIBUTING.en.md",
@@ -135,9 +139,22 @@ SLASH_COMMENT_EXTS = frozenset({
 HASH_COMMENT_EXTS = frozenset({".sh", ".bash", ".yml", ".yaml", ".toml"})
 XML_COMMENT_EXTS = frozenset({".xml", ".html"})
 
-FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 INLINE_CODE_RE = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
 MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\n]+)\)")
+MD_IMG_RE = re.compile(r"!\[[^\]]*\]\(([^)\n]+)\)")
+HTML_ATTR_PATH_RE = re.compile(
+    r"""<(?:a|img|source)\b[^>]*?\b(href|src|srcset)=["']([^"']+)["']""",
+    re.IGNORECASE,
+)
+HTML_IMG_SRC_RE = re.compile(
+    r"""<(?:img|source)\b[^>]*?\b(?:src|srcset)=["']([^"']+)["']""",
+    re.IGNORECASE,
+)
+MD_HEADING_RE = re.compile(r"^(#{1,6})\s+\S")
+HTML_H1_RE = re.compile(r"<h1\b", re.IGNORECASE)
+DETAILS_OPEN_RE = re.compile(r"<details\b", re.IGNORECASE)
+BASH_PATH_PREFIXES = ("app/", "runtime/", "tooling/", "sdk/", "packages/", "test/")
 DOC_MD_REF_RE = re.compile(
     r"(?<![A-Za-z0-9_:/.-])(docs/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.md)\b"
 )
@@ -174,16 +191,81 @@ def _iter_non_fenced_lines(text: str) -> Iterator[tuple[int, str]]:
         m = FENCE_RE.match(line)
         if m:
             fence = m.group(1)
+            trailing = m.group(2).strip()
             if not in_fence_char:
                 in_fence_char = fence[0]
                 in_fence_len = len(fence)
                 continue
-            if fence[0] == in_fence_char and len(fence) >= in_fence_len and not line[m.end():].strip():
+            if fence[0] == in_fence_char and len(fence) >= in_fence_len and not trailing:
                 in_fence_char = ""
                 in_fence_len = 0
                 continue
         if not in_fence_char:
             yield lineno, line
+
+
+def _iter_fenced_blocks(text: str) -> Iterator[tuple[str, list[tuple[int, str]]]]:
+    in_fence_char = ""
+    in_fence_len = 0
+    lang = ""
+    block: list[tuple[int, str]] = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        m = FENCE_RE.match(line)
+        if m:
+            fence = m.group(1)
+            trailing = m.group(2).strip()
+            if not in_fence_char:
+                in_fence_char = fence[0]
+                in_fence_len = len(fence)
+                lang = trailing.split()[0].lower() if trailing else ""
+                block = []
+                continue
+            if fence[0] == in_fence_char and len(fence) >= in_fence_len and not trailing:
+                yield lang, block
+                in_fence_char = ""
+                in_fence_len = 0
+                lang = ""
+                block = []
+                continue
+        if in_fence_char:
+            block.append((lineno, line))
+
+
+def _check_local_target(
+    repo_root: Path,
+    root_resolved: Path,
+    md_file: Path,
+    rel: str,
+    lineno: int,
+    raw_target: str,
+    kind: str,
+) -> Violation | None:
+    target = raw_target.strip()
+    if not target or target.startswith("#"):
+        return None
+    if target.startswith("<") and ">" in target:
+        target = target[1:target.index(">")].strip()
+    else:
+        target = target.split()[0]
+    if URL_SCHEME_RE.match(target):
+        return None
+    target = target.split("#", 1)[0].split("?", 1)[0]
+    if not target or "..." in target or any(ch in PLACEHOLDER_CHARS for ch in target):
+        return None
+    resolved = (md_file.parent / target).resolve()
+    try:
+        resolved.relative_to(root_resolved)
+    except ValueError:
+        return Violation(
+            rel, lineno, "entry-links",
+            f"{kind} `{raw_target}` escapes repository root",
+        )
+    if not resolved.exists():
+        return Violation(
+            rel, lineno, "entry-links",
+            f"broken {kind} `{target}`",
+        )
+    return None
 
 
 def _is_untracked_or_rule_path(clean: str) -> bool:
@@ -217,36 +299,26 @@ def _check_entry_file(repo_root: Path, md_file: Path) -> list[Violation]:
     text = _read_text(md_file)
 
     for lineno, line in _iter_non_fenced_lines(text):
-        # 1a. Markdown links outside inline code spans.
+        # 1a. Markdown links and HTML href/src/srcset paths outside inline code spans.
         no_code = INLINE_CODE_RE.sub("", line)
         for m in MD_LINK_RE.finditer(no_code):
-            raw_target = m.group(1).strip()
-            if not raw_target or raw_target.startswith("#"):
-                continue
-            # Strip optional title: [text](path "title")
-            if raw_target.startswith("<") and ">" in raw_target:
-                target = raw_target[1:raw_target.index(">")].strip()
-            else:
-                target = raw_target.split()[0]
-            if URL_SCHEME_RE.match(target):
-                continue
-            target = target.split("#", 1)[0].split("?", 1)[0]
-            if not target or "..." in target or any(ch in PLACEHOLDER_CHARS for ch in target):
-                continue
-            resolved = (md_file.parent / target).resolve()
-            try:
-                resolved.relative_to(root_resolved)
-            except ValueError:
-                violations.append(Violation(
-                    rel, lineno, "entry-links",
-                    f"markdown link `{raw_target}` escapes repository root",
-                ))
-                continue
-            if not resolved.exists():
-                violations.append(Violation(
-                    rel, lineno, "entry-links",
-                    f"broken markdown link `{target}`",
-                ))
+            v = _check_local_target(
+                repo_root, root_resolved, md_file, rel, lineno, m.group(1), "markdown link",
+            )
+            if v is not None:
+                violations.append(v)
+
+        for m in HTML_ATTR_PATH_RE.finditer(no_code):
+            attr = m.group(1).lower()
+            raw_val = m.group(2)
+            # srcset may carry comma-separated candidates like "a.png 1x, b.png 2x".
+            candidates = [c.strip() for c in raw_val.split(",")] if attr == "srcset" else [raw_val]
+            for cand in candidates:
+                v = _check_local_target(
+                    repo_root, root_resolved, md_file, rel, lineno, cand, f"HTML {attr}",
+                )
+                if v is not None:
+                    violations.append(v)
 
         # 1b. Repo-root backticked paths (both standalone and inside inline commands).
         for m in INLINE_CODE_RE.finditer(line):
@@ -711,6 +783,126 @@ def check_skill_registry(repo_root: Path) -> list[Violation]:
     return violations
 
 
+def _readme_structure(text: str) -> tuple[list[str], int, list[str], set[str]]:
+    headings: list[str] = []
+    details_count = 0
+    local_images: set[str] = set()
+    for _, line in _iter_non_fenced_lines(text):
+        no_code = INLINE_CODE_RE.sub("", line)
+        if HTML_H1_RE.search(no_code):
+            headings.append("h1")
+        else:
+            hm = MD_HEADING_RE.match(line)
+            if hm:
+                headings.append(f"h{len(hm.group(1))}")
+        details_count += len(DETAILS_OPEN_RE.findall(no_code))
+        for m in MD_IMG_RE.finditer(no_code):
+            tgt = m.group(1).strip().split()[0].split("#", 1)[0].split("?", 1)[0]
+            if tgt and not URL_SCHEME_RE.match(tgt):
+                local_images.add(tgt)
+        for m in HTML_IMG_SRC_RE.finditer(no_code):
+            for cand in m.group(1).split(","):
+                tgt = cand.strip().split()[0].split("#", 1)[0].split("?", 1)[0]
+                if tgt and not URL_SCHEME_RE.match(tgt):
+                    local_images.add(tgt)
+    fence_langs = [lang for lang, _ in _iter_fenced_blocks(text)]
+    return headings, details_count, fence_langs, local_images
+
+
+def _check_readme_bash_paths(repo_root: Path, md_file: Path) -> list[Violation]:
+    violations: list[Violation] = []
+    rel = _to_posix(md_file, repo_root)
+    text = _read_text(md_file)
+    for lang, lines in _iter_fenced_blocks(text):
+        if lang not in ("bash", "sh", "shell"):
+            continue
+        in_app_dir = False
+        for lineno, line in lines:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if re.match(r"^cd\s+app(?:\s|$)", stripped):
+                in_app_dir = True
+                continue
+            if re.match(r"^cd\s+", stripped):
+                in_app_dir = False
+                continue
+            for raw_tok in stripped.split():
+                tok = raw_tok.strip("\"'()[]{}.,:;")
+                if not tok or URL_SCHEME_RE.match(tok):
+                    continue
+                if any(ch in PLACEHOLDER_CHARS for ch in tok) or "=" in tok:
+                    continue
+                if not tok.startswith(BASH_PATH_PREFIXES):
+                    continue
+                clean = tok.rstrip("/")
+                if not clean or _is_untracked_or_rule_path(clean):
+                    continue
+                if clean.startswith("test/"):
+                    if not in_app_dir:
+                        continue
+                    candidate = repo_root / "app" / clean
+                else:
+                    candidate = repo_root / clean
+                if not candidate.exists():
+                    violations.append(Violation(
+                        rel, lineno, "readme-parity",
+                        f"missing path `{clean}` in {lang} verification block",
+                    ))
+    return violations
+
+
+def check_readme_parity(repo_root: Path) -> list[Violation]:
+    """Rule 6: Keep README.md and README.en.md structurally synced and commands valid."""
+    zh = repo_root / "README.md"
+    en = repo_root / "README.en.md"
+    if not (zh.is_file() and en.is_file()):
+        return []
+
+    violations: list[Violation] = []
+    zh_text = _read_text(zh)
+    en_text = _read_text(en)
+
+    if "README.en.md" not in zh_text:
+        violations.append(Violation(
+            "README.md", 1, "readme-parity",
+            "missing cross-link to `README.en.md`",
+        ))
+    if "README.md" not in en_text:
+        violations.append(Violation(
+            "README.en.md", 1, "readme-parity",
+            "missing cross-link to `README.md`",
+        ))
+
+    zh_headings, zh_details, zh_fences, zh_imgs = _readme_structure(zh_text)
+    en_headings, en_details, en_fences, en_imgs = _readme_structure(en_text)
+
+    if zh_headings != en_headings:
+        violations.append(Violation(
+            "README.en.md", 0, "readme-parity",
+            f"heading structure mismatch with README.md: CN={zh_headings} vs EN={en_headings}",
+        ))
+    if zh_details != en_details:
+        violations.append(Violation(
+            "README.en.md", 0, "readme-parity",
+            f"<details> block count mismatch with README.md: CN={zh_details} vs EN={en_details}",
+        ))
+    if zh_fences != en_fences:
+        violations.append(Violation(
+            "README.en.md", 0, "readme-parity",
+            f"fenced code block sequence mismatch with README.md: CN={zh_fences} vs EN={en_fences}",
+        ))
+    if zh_imgs != en_imgs:
+        violations.append(Violation(
+            "README.en.md", 0, "readme-parity",
+            f"local image set mismatch with README.md: CN={sorted(zh_imgs)} vs EN={sorted(en_imgs)}",
+        ))
+
+    violations.extend(_check_readme_bash_paths(repo_root, zh))
+    violations.extend(_check_readme_bash_paths(repo_root, en))
+    return violations
+
+
 def check_repo(repo_root: Path) -> list[Violation]:
     root = repo_root.resolve()
     violations: list[Violation] = []
@@ -720,6 +912,7 @@ def check_repo(repo_root: Path) -> list[Violation]:
     violations.extend(check_design_registry(root))
     violations.extend(check_private_residue(root))
     violations.extend(check_skill_registry(root))
+    violations.extend(check_readme_parity(root))
     return violations
 
 
