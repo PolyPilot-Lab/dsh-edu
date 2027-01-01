@@ -46,6 +46,7 @@ import '../../state/edu_board_split_state.dart';
 import '../../state/hosts_state.dart' show HostRef, activeHostProvider;
 import '../../state/sessions_state.dart' show currentSessionProvider;
 import '../../state/study_ledger_state.dart' show StudyItemStatus, studyLedgerProvider, studyLedgerWriterProvider;
+import '../chat/dsh_ui/dsh_ui_model.dart' show DshUiParsed, parseDshUi;
 import '../edu/edu_source_viewer_sheet.dart';
 import '../speech/speech_ui.dart';
 import '../theme/app_icons.dart';
@@ -61,6 +62,9 @@ import 'edu_board_rail_hint.dart';
 import 'edu_board_voice_dock.dart';
 import 'edu_board_study.dart';
 import 'edu_closed_book_gate.dart';
+import 'labs/edu_lab_humanities.dart' show EduPredictResponse;
+
+bool _canRenderUi(String json) => parseDshUi(json) is DshUiParsed;
 
 /// Pushes a nested lecture interrupt checkpoint onto [EduBoardPage]'s active
 /// [EduBoardPlayer] for regression testing multi-level resume behavior.
@@ -366,7 +370,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   EduLassoGesture? _activeLassoGesture;
   List<EduInkStroke> _circledInkStrokes = const [];
   double _activeLassoZoom = 1.0;
-  final Set<String> _unlockedPredictStepIds = <String>{};
+  final Map<String, EduPredictResponse> _unlockedPredictions = {};
 
   void _clearLassoSelection() {
     _circledStepIds = const {};
@@ -886,24 +890,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     // A new document or session never receives the previous page's work.
     if (previous == null) {
       _scratchpads.clear();
-      _unlockedPredictStepIds.clear();
+      _unlockedPredictions.clear();
     } else {
       final before = {for (final step in previous.steps) step.id: step};
       final after = {for (final step in _doc.steps) step.id: step};
-      if (_scratchpads.isNotEmpty) {
-        _scratchpads.removeWhere((id, _) {
-          final oldStep = before[id];
-          final newStep = after[id];
-          return oldStep == null || newStep == null || !sameEduBoardStepContent(oldStep, newStep);
-        });
+      bool changed(String id) {
+        final oldStep = before[id];
+        final newStep = after[id];
+        return oldStep == null || newStep == null || !sameEduBoardStepContent(oldStep, newStep);
       }
-      if (_unlockedPredictStepIds.isNotEmpty) {
-        _unlockedPredictStepIds.removeWhere((id) {
-          final oldStep = before[id];
-          final newStep = after[id];
-          return oldStep == null || newStep == null || !sameEduBoardStepContent(oldStep, newStep);
-        });
-      }
+
+      _scratchpads.removeWhere((id, _) => changed(id));
+      _unlockedPredictions.removeWhere((id, _) => changed(id));
     }
     _clearLassoSelection();
     _furthestReveal = 0;
@@ -2169,6 +2167,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             boundaries: next.playbackBoundaries,
             totalAudioMs: duration,
             followCardOrder: true,
+            includeEmbeddedUi: step.uiJson != null && _canRenderUi(step.uiJson!),
             boundariesComplete: next.boundariesComplete,
           );
           if (timeline.hasMatchedBeats) _audioBeatTimeline = timeline;
@@ -2692,7 +2691,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _doc,
       revealedCount: _revealedCount,
       stepWriteProgress: _visionWriteProgressMap(),
-      unlockedPredictStepIds: _unlockedPredictStepIds,
+      unlockedPredictStepIds: _unlockedPredictions.keys.toSet(),
+      canRenderUi: _canRenderUi,
     );
     final allStepRects = {for (final entry in _layout.steps.entries) entry.key: entry.value.rect};
     return (
@@ -2984,10 +2984,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       doc,
       _revealedCount,
       stepWriteProgress: _visionWriteProgressMap(),
-      unlockedPredictStepIds: _unlockedPredictStepIds,
+      unlockedPredictStepIds: _unlockedPredictions.keys.toSet(),
+      canRenderUi: _canRenderUi,
     );
     // Freeze geometry and ink at the same reveal boundary as the exported text.
-    final strokes = visibleInkStrokesForDoc(_ink.strokes, visibleDoc);
+    final strokes = _showInk ? visibleInkStrokesForDoc(_ink.strokes, visibleDoc) : const <EduInkStroke>[];
     final surface = _surface;
     final safeBase = _safeExportTempStem(visibleDoc.id);
 
@@ -3586,6 +3587,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
               if (!_detached) _focusStep(_activeIndex, instant: true);
             },
             cardBuilder: (context, step, active) {
+              final revision = _contentRevision;
+              final response = step.predict != null || step.lab?.predict != null
+                  ? _unlockedPredictions[step.id] ?? EduPredictResponse()
+                  : null;
               return EduBoardCard(
                 step: step,
                 scratchpadController: () => _scratchpads.putIfAbsent(step.id, EduInkController.new),
@@ -3633,13 +3638,17 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                         )
                     : null,
                 onLabInteraction: widget.onLabInteraction,
-                onPredictUnlockedChanged: (unlocked) {
-                  if (unlocked) {
-                    _unlockedPredictStepIds.add(step.id);
-                  } else {
-                    _unlockedPredictStepIds.remove(step.id);
-                  }
-                },
+                predictResponse: response,
+                onPredictUnlockedChanged: response == null
+                    ? null
+                    : (unlocked) {
+                        if (!mounted || revision != _contentRevision) return;
+                        if (unlocked && response.revealed) {
+                          _unlockedPredictions[step.id] = response;
+                        } else if (identical(_unlockedPredictions[step.id], response)) {
+                          _unlockedPredictions.remove(step.id);
+                        }
+                      },
                 onOpenClosedBook: _hasClosedBookFor(step) ? () => unawaited(_openClosedBook(step)) : null,
                 onOpenSource: (snippet) => _openSource(step, snippet),
               );

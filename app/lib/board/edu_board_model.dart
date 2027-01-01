@@ -56,6 +56,13 @@ sealed class EduLabSpec {
 
   String get typeLabel;
 
+  /// A step-level prediction supersedes this lab-only gate.
+  EduPredictChallenge? get predict => switch (this) {
+    EduLabConceptMap(:final spec) => spec.predict,
+    EduLabClozeRecall(:final spec) => spec.predict,
+    _ => null,
+  };
+
   static EduLabSpec? tryParse(Object? raw) {
     if (raw is! Map) return null;
     final map = Map<String, Object?>.from(raw);

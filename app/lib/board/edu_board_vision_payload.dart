@@ -7,6 +7,7 @@
 import 'dart:math' as math;
 import 'dart:ui' show Offset, Rect;
 
+import 'edu_board_beats.dart';
 import 'edu_board_cue.dart';
 import 'edu_board_ink.dart';
 import 'edu_board_lasso.dart';
@@ -43,13 +44,31 @@ final class EduInkRegionCapture {
 /// For a step still mid-writing (`0 < progress < 0.999`), unrevealed `body`,
 /// `why`, and `say` are omitted (and `formula` is kept only once its writing
 /// slice has begun), so only publicly visible content is exposed.
-/// [formatPredictionBody] can render quiz feedback for text-only consumers.
-/// It only receives completed, unlocked predictions.
+/// Only UI accepted by the card renderer can move a prompt outside its gate.
 EduBoardDoc visibleBoardForVision(
   EduBoardDoc doc, {
   required int revealedCount,
   Map<String, double> stepWriteProgress = const {},
   Set<String> unlockedPredictStepIds = const {},
+  bool Function(String json)? canRenderUi,
+}) => visibleBoardSnapshot(
+  doc,
+  revealedCount: revealedCount,
+  stepWriteProgress: stepWriteProgress,
+  unlockedPredictStepIds: unlockedPredictStepIds,
+  canRenderUi: canRenderUi,
+  forStudySheet: false,
+);
+
+/// Resolve targets against the original document before trimming either view.
+/// Archives have no live gate state and retain their saved UI payloads.
+EduBoardDoc visibleBoardSnapshot(
+  EduBoardDoc doc, {
+  required int revealedCount,
+  required Map<String, double> stepWriteProgress,
+  required Set<String>? unlockedPredictStepIds,
+  required bool Function(String json)? canRenderUi,
+  required bool forStudySheet,
   String Function(String body, EduPredictChallenge predict)? formatPredictionBody,
 }) {
   final limit = revealedCount.clamp(0, doc.steps.length);
@@ -71,7 +90,9 @@ EduBoardDoc visibleBoardForVision(
       step,
       visibleIdSet: visibleIdSet,
       writeProgress: progress,
-      predictUnlocked: unlockedPredictStepIds.contains(step.id),
+      predictUnlocked: unlockedPredictStepIds?.contains(step.id) ?? true,
+      hasUi: step.uiJson != null && (unlockedPredictStepIds == null || canRenderUi?.call(step.uiJson!) == true),
+      forStudySheet: forStudySheet,
       formatPredictionBody: formatPredictionBody,
     );
     visibleSteps.add(sanitized);
@@ -421,38 +442,49 @@ EduBoardStep _sanitizeVisibleStep(
   required Set<String> visibleIdSet,
   required double writeProgress,
   required bool predictUnlocked,
+  required bool hasUi,
+  required bool forStudySheet,
   required String Function(String body, EduPredictChallenge predict)? formatPredictionBody,
 }) {
   final fullyRevealed = writeProgress >= 0.999;
   final predictLocked = step.predict != null && !predictUnlocked;
+  final labLocked = !predictUnlocked && step.lab?.predict != null;
   final complete = fullyRevealed && !predictLocked;
   final hasFormula = step.formula != null && step.formula!.trim().isNotEmpty;
-  final hasBody = step.body.trim().isNotEmpty;
-  final hasInteractive = step.lab != null || step.uiJson != null;
-  final predictHasMedia = step.predict != null && (hasFormula || hasInteractive);
-  final predictWrapsMedia = predictLocked && (hasFormula || hasInteractive);
-  final predictWrapsBodyOnly = predictLocked && !predictWrapsMedia && hasBody;
-  final slices = _writingSliceStarts(step, predictHasMedia: predictHasMedia);
-  final formulaVisible =
-      !predictWrapsMedia && hasFormula && (fullyRevealed || writeProgress > slices.formulaStart + 0.001);
-  // When predict wraps the formula/lab, EduBoardCard renders and writes the
-  // prompt body above the gate before the formula slice begins.
+  final predictHasMedia = step.predict != null && (hasFormula || step.lab != null || hasUi);
+  final windows = fullyRevealed
+      ? const <EduBoardBeatSlot, EduBoardBeatWindow>{}
+      : resolveStepBeatTimeline(step, boundaries: const [], followCardOrder: true, includeEmbeddedUi: hasUi).windows;
+  bool started(EduBoardBeatSlot slot) => writeProgress > (windows[slot]?.startRatio ?? 1.0) + 0.001;
+  bool finished(EduBoardBeatSlot slot) => writeProgress >= (windows[slot]?.endRatio ?? 1.0);
+
+  // Vision accepts a started formula or public prompt, but omits ordinary
+  // prose until card completion. A sheet can also keep finished prose blocks.
+  final formulaVisible = !predictLocked && hasFormula && (fullyRevealed || started(EduBoardBeatSlot.formula));
   final bodyVisible =
-      !predictWrapsBodyOnly &&
-      hasBody &&
-      (fullyRevealed || (predictHasMedia && writeProgress > slices.bodyStart + 0.001));
+      (!predictLocked || predictHasMedia) &&
+      (fullyRevealed ||
+          (predictHasMedia && started(EduBoardBeatSlot.body)) ||
+          (forStudySheet && finished(EduBoardBeatSlot.body)));
+  final whyVisible = !predictLocked && (fullyRevealed || (forStudySheet && finished(EduBoardBeatSlot.why)));
+  final lab = complete && !labLocked ? step.lab : null;
+  final uiJson = complete && hasUi ? step.uiJson : null;
   final visibleCues = <EduBoardCue>[
     for (final cue in step.cues)
-      if (_cueTargetsVisibleIds(fullDoc, cue, owner: step, visibleIdSet: visibleIdSet)) cue,
+      if ((!forStudySheet || cue.kind != EduCueKind.clear) &&
+          _cueTargetsVisibleIds(fullDoc, cue, owner: step, visibleIdSet: visibleIdSet)) cue,
   ];
   final visiblePhrases = {
     for (final cue in visibleCues) cue.id: ?step.cuePhrases[cue.id],
   };
   final predict = complete ? step.predict : null;
-  final body = predict != null && formatPredictionBody != null
-      ? formatPredictionBody(step.body, predict)
+  final feedback = predict ?? lab?.predict;
+  final body = feedback != null && formatPredictionBody != null
+      ? formatPredictionBody(step.body, feedback)
       : (bodyVisible ? step.body : '');
   if (complete &&
+      lab == step.lab &&
+      uiJson == step.uiJson &&
       body == step.body &&
       visibleCues.length == step.cues.length &&
       visiblePhrases.length == step.cuePhrases.length) {
@@ -466,11 +498,11 @@ EduBoardStep _sanitizeVisibleStep(
     title: step.title,
     body: body,
     formula: formulaVisible ? step.formula : null,
-    why: complete ? step.why : null,
+    why: whyVisible ? step.why : null,
     tag: formulaVisible ? step.tag : null,
     say: complete ? step.say : null,
-    lab: fullyRevealed && !predictWrapsMedia ? step.lab : null,
-    uiJson: fullyRevealed && !predictWrapsMedia ? step.uiJson : null,
+    lab: lab,
+    uiJson: uiJson,
     cues: List.unmodifiable(visibleCues),
     cuePhrases: Map.unmodifiable(visiblePhrases),
     blockPhrases: complete ? step.blockPhrases : const {},
@@ -478,37 +510,6 @@ EduBoardStep _sanitizeVisibleStep(
     sourceRef: step.sourceRef,
     closedBook: step.closedBook,
     allowScratchpad: step.allowScratchpad,
-  );
-}
-
-/// Mirrors `EduBoardCard`'s visual top-to-bottom section timeline weights so
-/// mid-write vision/quote trimming never reveals a formula before its writing
-/// slice begins (including body-first ordering when `predict` wraps media).
-({double bodyStart, double formulaStart}) _writingSliceStarts(
-  EduBoardStep step, {
-  required bool predictHasMedia,
-}) {
-  final hasFormula = step.formula != null && step.formula!.trim().isNotEmpty;
-  final hasBody = step.body.trim().isNotEmpty;
-  final hasWhy = step.why != null && step.why!.trim().isNotEmpty;
-  final hasInteractive = step.lab != null || step.uiJson != null;
-  final whyUnderFormula = hasWhy && hasFormula;
-  const titleWeight = 0.18;
-  final formulaWeight = hasFormula ? 0.34 : 0.0;
-  final whyFormulaWeight = whyUnderFormula ? (step.why!.trim().runes.length / 32.0).clamp(0.12, 0.85) : 0.0;
-  final bodyWeight = hasBody ? (step.body.trim().runes.length / 22.0).clamp(0.36, 3.20) : 0.0;
-  final whyWeight = hasWhy && !whyUnderFormula ? (step.why!.trim().runes.length / 32.0).clamp(0.14, 1.10) : 0.0;
-  final interactiveWeight = step.lab != null ? 0.26 : (hasInteractive ? 0.16 : 0.0);
-  final totalWeight = titleWeight + formulaWeight + whyFormulaWeight + bodyWeight + whyWeight + interactiveWeight;
-  if (predictHasMedia) {
-    return (
-      bodyStart: titleWeight / totalWeight,
-      formulaStart: (titleWeight + bodyWeight) / totalWeight,
-    );
-  }
-  return (
-    bodyStart: (titleWeight + formulaWeight + whyFormulaWeight) / totalWeight,
-    formulaStart: titleWeight / totalWeight,
   );
 }
 

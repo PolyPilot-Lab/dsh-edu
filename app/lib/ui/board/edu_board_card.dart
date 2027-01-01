@@ -29,7 +29,7 @@ import 'edu_board_motion.dart';
 import 'edu_board_scratchpad.dart';
 import 'edu_board_stroke_font.dart';
 import 'edu_board_title_brush.dart';
-import 'labs/edu_lab_humanities.dart' show EduPredictGateCard;
+import 'labs/edu_lab_humanities.dart' show EduPredictGateCard, EduPredictResponse;
 
 class EduBoardCard extends StatefulWidget {
   const EduBoardCard({
@@ -51,6 +51,7 @@ class EduBoardCard extends StatefulWidget {
     this.scratchpadController,
     this.onScratchpadSubmit,
     this.onLabInteraction,
+    this.predictResponse,
     this.onPredictUnlockedChanged,
     this.onOpenClosedBook,
     this.onOpenSource,
@@ -101,6 +102,8 @@ class EduBoardCard extends StatefulWidget {
 
   /// Fired when the student interacts with an embedded lab or predict micro-gate.
   final ValueChanged<String>? onLabInteraction;
+
+  final EduPredictResponse? predictResponse;
 
   /// Fired whenever a `predict` micro-gate changes its revealed state
   /// (`true` on pick/skip, `false` when the student taps re-guess).
@@ -453,6 +456,8 @@ class _EduBoardCardState extends State<EduBoardCard> {
         drawProgress: revealRunning ? interactiveProgress : 1.0,
         onInteractionReport: widget.onLabInteraction,
         suppressLabPredictGate: step.predict != null,
+        predictResponse: widget.predictResponse,
+        onPredictUnlockedChanged: widget.onPredictUnlockedChanged,
       );
       labWidget = KeyedSubtree(
         key: _labKey,
@@ -684,6 +689,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
                     EduPredictGateCard(
                       key: ValueKey('edu-card-predict-${step.id}'),
                       challenge: predict,
+                      response: widget.predictResponse,
                       onRevealedChanged: widget.onPredictUnlockedChanged,
                       onPicked: (idx) {
                         widget.onLabInteraction?.call(
@@ -732,6 +738,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
                         EduPredictGateCard(
                           key: ValueKey('edu-card-predict-${step.id}'),
                           challenge: predict,
+                          response: widget.predictResponse,
                           onRevealedChanged: widget.onPredictUnlockedChanged,
                           onPicked: (idx) {
                             widget.onLabInteraction?.call(

@@ -95,6 +95,8 @@ class EduLabView extends StatelessWidget {
     this.drawProgress = 1.0,
     this.onInteractionReport,
     this.suppressLabPredictGate = false,
+    this.predictResponse,
+    this.onPredictUnlockedChanged,
   });
 
   final EduLabSpec spec;
@@ -107,6 +109,8 @@ class EduLabView extends StatelessWidget {
 
   /// Avoids nesting a second [EduPredictGateCard] when the enclosing card already wraps this lab.
   final bool suppressLabPredictGate;
+  final EduPredictResponse? predictResponse;
+  final ValueChanged<bool>? onPredictUnlockedChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -146,14 +150,12 @@ class EduLabView extends StatelessWidget {
     };
 
     if (!suppressLabPredictGate) {
-      final predict = switch (spec) {
-        EduLabConceptMap(:final spec) => spec.predict,
-        EduLabClozeRecall(:final spec) => spec.predict,
-        _ => null,
-      };
+      final predict = spec.predict;
       if (predict != null) {
         inner = EduPredictGateCard(
           challenge: predict,
+          response: predictResponse,
+          onRevealedChanged: onPredictUnlockedChanged,
           onPicked: (idx) => onInteractionReport?.call('先猜后看：选择了「${predict.options[idx]}」'),
           child: inner,
         );

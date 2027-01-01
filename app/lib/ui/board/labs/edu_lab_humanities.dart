@@ -1164,18 +1164,28 @@ class _SelfMarkPill extends StatelessWidget {
 
 // ── 3. Predict-Observe-Explain ("先猜后看") Gate Card ────────────────────────
 
+/// Owned by the page while a card is culled from the viewport.
+final class EduPredictResponse {
+  int? _pickedIndex;
+  bool _skipped = false;
+
+  bool get revealed => _pickedIndex != null || _skipped;
+}
+
 /// Wraps any step or interactive lab with a 5-second "先猜后看" intuition check
 /// before revealing [child] and [EduPredictChallenge.revealExplanation].
 class EduPredictGateCard extends StatefulWidget {
   const EduPredictGateCard({
     super.key,
     required this.challenge,
+    this.response,
     this.onPicked,
     this.onRevealedChanged,
     required this.child,
   });
 
   final EduPredictChallenge challenge;
+  final EduPredictResponse? response;
   final ValueChanged<int>? onPicked;
   final ValueChanged<bool>? onRevealedChanged;
   final Widget child;
@@ -1185,44 +1195,27 @@ class EduPredictGateCard extends StatefulWidget {
 }
 
 class _EduPredictGateCardState extends State<EduPredictGateCard> {
-  int? _pickedIndex;
-  bool _skipped = false;
-
-  bool get _revealed => _pickedIndex != null || _skipped;
+  late EduPredictResponse _local = EduPredictResponse();
+  EduPredictResponse get _response => widget.response ?? _local;
+  int? get _pickedIndex => _response._pickedIndex;
+  bool get _skipped => _response._skipped;
+  bool get _revealed => _response.revealed;
 
   @override
   void didUpdateWidget(covariant EduPredictGateCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.challenge != widget.challenge) {
-      _pickedIndex = null;
-      _skipped = false;
-    }
+    if (oldWidget.challenge != widget.challenge) _local = EduPredictResponse();
   }
 
-  void _pick(int index) {
-    if (_pickedIndex != null) return;
+  void _respond({int? pickedIndex, bool skipped = false}) {
+    if (_revealed && (pickedIndex != null || skipped)) return;
     Feel.tick();
     setState(() {
-      _pickedIndex = index;
-      _skipped = false;
+      _response._pickedIndex = pickedIndex;
+      _response._skipped = skipped;
     });
-    widget.onRevealedChanged?.call(true);
-    widget.onPicked?.call(index);
-  }
-
-  void _skip() {
-    Feel.tick();
-    setState(() => _skipped = true);
-    widget.onRevealedChanged?.call(true);
-  }
-
-  void _reset() {
-    Feel.tick();
-    setState(() {
-      _pickedIndex = null;
-      _skipped = false;
-    });
-    widget.onRevealedChanged?.call(false);
+    widget.onRevealedChanged?.call(_revealed);
+    if (pickedIndex != null) widget.onPicked?.call(pickedIndex);
   }
 
   @override
@@ -1295,7 +1288,7 @@ class _EduPredictGateCardState extends State<EduPredictGateCard> {
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           minimumSize: const Size(0, 26),
                         ),
-                        onPressed: _skip,
+                        onPressed: () => _respond(skipped: true),
                         child: const Text('跳过直看'),
                       )
                     else
@@ -1306,7 +1299,7 @@ class _EduPredictGateCardState extends State<EduPredictGateCard> {
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           minimumSize: const Size(0, 26),
                         ),
-                        onPressed: _reset,
+                        onPressed: _respond,
                         child: const Text('重猜'),
                       ),
                   ],
@@ -1334,7 +1327,7 @@ class _EduPredictGateCardState extends State<EduPredictGateCard> {
                         revealed: _revealed,
                         isCorrectOption: challenge.correctIndex == i,
                         hasCorrectAnswer: challenge.hasCorrectAnswer,
-                        onTap: _revealed ? null : () => _pick(i),
+                        onTap: _revealed ? null : () => _respond(pickedIndex: i),
                       ),
                     ],
                   ],

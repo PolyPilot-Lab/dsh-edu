@@ -43,17 +43,22 @@ String escapeBoardHtml(String input) {
 /// Freeze the same visible cards and writing slices as the live board.
 /// Archives have no prediction state. Only an explicit set (even an empty
 /// one) applies live prediction gates and includes revealed quiz feedback.
+/// Live callers pass the renderer’s [canRenderUi] predicate. Without it,
+/// an unverified UI cannot make a protected body public.
 EduBoardDoc visibleBoardForExport(
   EduBoardDoc doc,
   int revealedCount, {
   Map<String, double> stepWriteProgress = const {},
   Set<String>? unlockedPredictStepIds,
+  bool Function(String json)? canRenderUi,
 }) {
-  return visibleBoardForVision(
+  return visibleBoardSnapshot(
     doc,
     revealedCount: revealedCount,
     stepWriteProgress: stepWriteProgress,
-    unlockedPredictStepIds: unlockedPredictStepIds ?? {for (final step in doc.steps) step.id},
+    unlockedPredictStepIds: unlockedPredictStepIds,
+    canRenderUi: canRenderUi,
+    forStudySheet: true,
     formatPredictionBody: unlockedPredictStepIds == null ? null : _visibleExportStep,
   );
 }
@@ -70,7 +75,10 @@ String _visibleExportStep(String body, EduPredictChallenge predict) {
 
 List<String> _visibleCueNotes(EduBoardDoc doc, EduBoardStep step) => [
   for (final cue in step.cues)
-    if (cue.note != null && cue.note!.trim().isNotEmpty && cue.targetsVisible(doc, doc.steps.length, owner: step))
+    if (cue.kind != EduCueKind.clear &&
+        cue.note != null &&
+        cue.note!.trim().isNotEmpty &&
+        cue.targetsVisible(doc, doc.steps.length, owner: step))
       cue.note!.trim(),
 ];
 
