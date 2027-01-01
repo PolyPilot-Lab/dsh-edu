@@ -56,6 +56,7 @@ final class EduBoardSnapshot {
     this.sourceFileName,
     this.sourceFileExt,
     required this.updatedAt,
+    this.supersededDigest,
   });
 
   /// The effective document takes precedence over a caller's original chat fence.
@@ -133,6 +134,10 @@ final class EduBoardSnapshot {
 
   /// ISO-8601 timestamp string (UTC recommended).
   final String updatedAt;
+
+  /// The last document shortened by a live edit can include patches that
+  /// were never part of the original chat fence represented by sourceDigest.
+  final String? supersededDigest;
 
   /// Parsed UTC [DateTime] for [updatedAt], or null if malformed.
   DateTime? get updatedAtDateTime => DateTime.tryParse(updatedAt)?.toUtc();
@@ -241,6 +246,7 @@ final class EduBoardSnapshot {
     int? stepCount,
     int? inkStrokeCount,
     String? updatedAt,
+    String? supersededDigest,
   }) {
     final count = revealedCount ?? this.revealedCount;
     final payload = rawBoardJson ?? this.rawBoardJson;
@@ -268,6 +274,7 @@ final class EduBoardSnapshot {
       sourceFileName: preview.source,
       sourceFileExt: preview.source == null ? null : _extractFileExt(preview.source!),
       updatedAt: updatedAt ?? this.updatedAt,
+      supersededDigest: supersededDigest ?? this.supersededDigest,
     );
   }
 
@@ -298,6 +305,7 @@ final class EduBoardSnapshot {
     'inkStrokeCount': inkStrokeCount,
     'visiblePreview': _previewJson,
     'updatedAt': updatedAt,
+    if (supersededDigest != null) 'supersededDigest': supersededDigest,
   };
 
   /// Lightweight serialization for `index.json` (omits large board/ink payloads).
@@ -362,6 +370,7 @@ final class EduBoardSnapshot {
       sourceFileName: preview.source,
       sourceFileExt: preview.source == null ? null : _extractFileExt(preview.source!),
       updatedAt: updatedAt,
+      supersededDigest: _nonEmptyStr(map['supersededDigest']),
     );
   }
 
@@ -385,7 +394,8 @@ final class EduBoardSnapshot {
           _stringListEquals(labLabels, other.labLabels) &&
           sourceFileName == other.sourceFileName &&
           sourceFileExt == other.sourceFileExt &&
-          updatedAt == other.updatedAt;
+          updatedAt == other.updatedAt &&
+          supersededDigest == other.supersededDigest;
 
   @override
   int get hashCode => Object.hash(
@@ -406,6 +416,7 @@ final class EduBoardSnapshot {
     sourceFileName,
     sourceFileExt,
     updatedAt,
+    supersededDigest,
   );
 
   @override
@@ -499,7 +510,7 @@ class EduBoardArchive {
       // a different, older fence for the same ID. Neither can supersede an edit.
       // The original fence can be longer after a voice correction. Compare the
       // payload, not just its length or origin: a real append has a new digest.
-      if (incoming == previous.sourceDigest) return null;
+      if (incoming == previous.sourceDigest || incoming == previous.supersededDigest) return null;
       if (oldLength == newLength && document.sourceDigest == null) return null;
       if (oldLength == newLength &&
           incoming == document.sourceDigest &&
@@ -513,7 +524,8 @@ class EduBoardArchive {
     // A non-final column insertion changes the flattened prefix even when the board grows.
     final limit = shorter ? null : sharedEduBoardStepCount(prior, next);
     return _saveSnapshot(root, document.copyWith(
-      sourceDigest: document.sourceDigest ?? previous.sourceDigest ?? (shorter ? _boardDigest(previous.rawBoardJson) : null),
+      sourceDigest: document.sourceDigest ?? previous.sourceDigest,
+      supersededDigest: shorter ? _boardDigest(previous.rawBoardJson) : previous.supersededDigest,
       inkJson: previous.inkJson,
       inkStrokeCount: previous.inkStrokeCount,
       surface: previous.surface,
