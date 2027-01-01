@@ -95,7 +95,7 @@ flowchart TB
 | `examples/plugins/` | 原生插件示例包与 `e2e/` 宿主端到端测试 | `examples/plugins/e2e/host-e2e.mjs` |
 | `tooling/` | 跨端打包、热重载、发布、三端门禁、鲸屿 3D 构建、文档检查与手机评测工具 | `tooling/build-apk.sh`、`tooling/dev-run.sh`、`tooling/ios/`、`tooling/ohos/`、`tooling/whale-island/` |
 | `docs/` | 架构地图（本文）、设计规范、用户指南、插件/宠物/Live2D 指南、发版说明 | `docs/architecture.md`、`docs/release.md`（详见 §5） |
-| `site/` | 官网 dsh-edu.com（Astro 纯静态，零境外依赖；首屏活体白板、滚动叙事与可动实验） | `site/src/pages/index.astro`、`site/src/scripts/hero.ts`、`site/tools/subset-fonts.py` |
+| `site/` | 官网 dsh-edu.com（Astro 纯静态，零境外依赖；首页独立复测、练习记录与工具示例） | `site/src/pages/index.astro`、`site/src/scripts/practice.ts`、`site/src/pages/tools.astro`、`site/tools/subset-fonts.py` |
 | `.github/workflows/` | 通用 CI、三端构建、发布、官网与门禁工作流 | `.github/workflows/ci.yml`、`.github/workflows/site.yml`、`.github/workflows/pr-gate.yml` |
 | `.agents/skills/` | 内部流程技能（`pr` / `review` / `audit` / `bug` / `vuln-check` / `flutter-motion`） | `.agents/skills/review/SKILL.md` |
 
