@@ -945,7 +945,7 @@ function domainGuards(root) {
   return guards;
 }
 
-function checkBoundaries(expected, actual, vars, equation) {
+function checkBoundaries(expected, actual, vars, equation, refRatio) {
   const reference = domainGuards(expected);
   const answer = domainGuards(actual);
   const env = (x) => Object.fromEntries(vars.map((v) => [v, x]));
@@ -974,6 +974,15 @@ function checkBoundaries(expected, actual, vars, equation) {
       if (equation) {
         if ((a === 0) !== (b === 0) && (!both || Math.abs(a - b) > 1e-7)) {
           return { ok: true, equivalent: false, reason: "equation_solution_lost" };
+        }
+        // Losing proportionality is not proof of a lost root. Withhold credit
+        // if a branch breaks the sampled ratio or a presumed identity.
+        if (both && Math.max(Math.abs(a), Math.abs(b)) > 1e-9) {
+          const ratio = a / b;
+          if (refRatio === null || !Number.isFinite(ratio) || ratio === 0 ||
+              Math.abs(ratio - refRatio) > 1e-7 * Math.max(Math.abs(ratio), Math.abs(refRatio))) {
+            uncertain = true;
+          }
         }
       } else if (both && Math.abs(a - b) > 1e-7 * Math.max(1, Math.abs(a), Math.abs(b))) {
         return { ok: true, equivalent: false, reason: "branch_mismatch" };
@@ -1118,7 +1127,7 @@ function compareEquations(expEq, actEq) {
     if (anyOverflow || anyUnderflow) {
       return { ok: true, equivalent: null, reason: "numeric_overflow_or_underflow" };
     }
-    return checkBoundaries(diff1, diff2, allVars, true)
+    return checkBoundaries(diff1, diff2, allVars, true, refRatio)
       ?? { ok: true, equivalent: true, reason: "equation_identity_equal" };
   }
   if (oneValidOverflow > 0) {
@@ -1132,7 +1141,7 @@ function compareEquations(expEq, actEq) {
   if (f1Const && f2Const) {
     return { ok: true, equivalent: false, reason: "equation_false_constants" };
   }
-  return checkBoundaries(diff1, diff2, allVars, true)
+  return checkBoundaries(diff1, diff2, allVars, true, refRatio)
     ?? { ok: true, equivalent: true, reason: "equation_equivalent" };
 }
 
