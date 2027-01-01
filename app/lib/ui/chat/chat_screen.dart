@@ -22,7 +22,6 @@ import '../../board/edu_board_stream.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
 import '../../edu/edu_exam_splitter.dart';
-import '../../edu/edu_material_parser.dart';
 import '../../edu/edu_workspace_bridge.dart';
 import '../../speech/call/chat_call.dart';
 import '../../speech/call/voice_call.dart' show CallConversation;
@@ -62,6 +61,7 @@ import '../../state/draft_store.dart';
 import '../../state/drawer_view_state.dart';
 import '../../state/edu_board_split_state.dart';
 import '../../state/edu_edition.dart';
+import '../../state/edu_host_scope.dart';
 import '../../state/engine_control.dart';
 import '../../state/engine_settings_state.dart' show engineSettingsProvider;
 import '../../state/exec_host_state.dart' show execHostStateProvider;
@@ -193,6 +193,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   double _stableBoardLayoutW = 0.0;
 
   String? _boardTrackedSessionId;
+  String? _boardTrackedHost;
   bool _boardBaselineReady = false;
   final Set<String> _seenBoardDocIds = {};
   bool _currentSplitCapable = false;
@@ -1308,8 +1309,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       rawText: result.rawText,
     );
 
+    EduMaterialRecord? savedMaterial;
     try {
-      await EduMaterialIntakePipeline.persistToBookshelf(
+      savedMaterial = await EduMaterialIntakePipeline.persistToBookshelf(
         bookshelf: ref.read(eduBookshelfProvider.notifier),
         subjectName: result.subject,
         analyzed: analyzed,
@@ -1329,9 +1331,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
 
     final prompt = EduMaterialIntakePipeline.buildIntakePrompt(
-      subject: result.subject,
+      subject: ref.read(eduBookshelfProvider).bookByName(result.subject)?.name ?? result.subject,
       analyzed: analyzed,
       modeName: result.mode.name,
+      savedMaterial: savedMaterial,
     );
     _compose(prompt, quoteChip: false);
     _composerToast('已载入《${result.sourceName}》到输入框，核对后点击发送');
@@ -1485,19 +1488,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     var sprintSubject = chosenBook?.name ?? '';
 
     if (chosenBook != null && chosenBook.materials.isNotEmpty) {
-      for (final mat in chosenBook.materials) {
-        if (mat.pages.isEmpty) continue;
-        final extracted = EduExtractedMaterial(
-          fileName: mat.fileName,
-          format: mat.format,
-          pages: [
-            for (final p in mat.pages) EduMaterialPage(pageNumber: p.pageNumber, label: p.displayLabel, text: p.text),
-          ],
-          truncated: false,
-          warning: mat.warning,
-        );
-        parsedQuestions.addAll(splitExamQuestions(extracted));
-      }
+      parsedQuestions.addAll(eduSprintQuestionsForBook(chosenBook));
     }
 
     if (parsedQuestions.isEmpty) {
@@ -2819,7 +2810,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final shellWindow = edu ? (AdaptiveChrome.maybeOf(context)?.layout.window ?? MediaQuery.sizeOf(context)) : Size.zero;
     final splitCapable = edu && widget.back == null && WindowClass.ofSize(shellWindow) == WindowClass.expanded;
     _currentSplitCapable = splitCapable;
-    if (sessionId != _boardTrackedSessionId) {
+    final boardHost = edu ? ref.watch(eduHostScopeProvider) : null;
+    if (sessionId != _boardTrackedSessionId || boardHost != _boardTrackedHost) {
+      _boardTrackedHost = boardHost;
       _boardTrackedSessionId = sessionId;
       _seenBoardDocIds.clear();
       _boardBaselineReady = false;
@@ -3649,6 +3642,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     );
     final boardPane = splitVisual
         ? _EduBoardSplitPane(
+            key: ValueKey(boardHost),
             sessionId: sessionId,
             onClose: () => ref.read(eduBoardSplitOpenProvider.notifier).close(),
             onQuote: (passage) {
@@ -4437,17 +4431,17 @@ _ResolvedEduBoard _resolveEduBoard(String? sessionId, List<ChatItem> items) {
       }
     }
 
-    // 2. Collect latest teacher cues.
-    for (var i = assistantItems.length - 1; i >= 0; i--) {
-      final cues = extractEduBoardCues(assistantItems[i].text);
-      if (cues.isNotEmpty) {
-        initialCues = cues;
-        break;
-      }
-    }
-
-    // 3. Fold all dsh-board-patch fences emitted after the latest board.
     if (latestSnap != null) {
+      // Step IDs are local to one board. Ignore even same-message cues preceding its fence.
+      for (var i = assistantItems.length - 1; i >= boardMsgIdx; i--) {
+        final cues = extractEduBoardCues(i == boardMsgIdx ? sameMsgTrailing : assistantItems[i].text);
+        if (cues.isNotEmpty) {
+          initialCues = cues;
+          break;
+        }
+      }
+
+      // Fold all dsh-board-patch fences emitted after the latest board.
       final patches = <EduBoardPatchOp>[];
       if (sameMsgTrailing.contains('dsh-board-patch')) {
         patches.addAll(extractEduBoardPatches(sameMsgTrailing));
@@ -4508,6 +4502,7 @@ String _eduBoardSignature(List<ChatItem> items) {
 /// unrelated streaming tokens in the right-hand chat rail do not rebuild it.
 class _EduBoardSplitPane extends ConsumerStatefulWidget {
   const _EduBoardSplitPane({
+    super.key,
     required this.sessionId,
     required this.onClose,
     required this.onQuote,

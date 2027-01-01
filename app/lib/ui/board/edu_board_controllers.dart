@@ -211,6 +211,21 @@ final class EduBoardWritingNotifier extends ChangeNotifier {
   /// Whether [stepId] currently has an active moving writing nib.
   bool isWritingStep(String stepId) => _activeStepId == stepId && _progress < 0.999;
 
+  /// Reserve the next card before its first frame without running a ticker.
+  /// Voice start (or the silent fallback) opens the gate via [startWriting].
+  void holdForVoice(String stepId) {
+    if (_disposed) return;
+    _controller?.stop();
+    final previousId = _activeStepId;
+    if (previousId != null && previousId != stepId) {
+      _stepNotifiers[previousId]?.value = 1.0;
+    }
+    _activeStepId = stepId;
+    _progress = 0;
+    _stepNotifiers[stepId]?.value = 0;
+    notifyListeners();
+  }
+
   /// Starts progressive writing reveal for [stepId].
   ///
   /// Any previously active step is snapped cleanly to `1.0`.
@@ -416,7 +431,6 @@ final class _ActiveCueEntry {
     required this.cue,
     required this.resolvedStepId,
     required this.anim,
-    required this.delayMs,
     required this.drawMs,
     this.holdMs = 0,
     this.fadeMs = 0,
@@ -425,7 +439,6 @@ final class _ActiveCueEntry {
   final EduBoardCue cue;
   final String resolvedStepId;
   final AnimationController? anim;
-  final int delayMs;
   final int drawMs;
   final int holdMs;
   final int fadeMs;
@@ -436,20 +449,11 @@ final class _ActiveCueEntry {
 
   bool get isFadingOut => fadeOutAnim != null;
 
-  int get totalMs => delayMs + drawMs + holdMs + fadeMs;
+  int get totalMs => drawMs + holdMs + fadeMs;
 
   EduTeacherCueState toState() {
     final animValue = anim?.value ?? 1.0;
-    final elapsed = animValue * totalMs;
-    if (elapsed < delayMs) {
-      return EduTeacherCueState(
-        cue: cue,
-        resolvedStepId: resolvedStepId,
-        progress: 0.0,
-        opacity: 0.0,
-      );
-    }
-    final activeElapsed = elapsed - delayMs;
+    final activeElapsed = animValue * totalMs;
     final progress = drawMs <= 0 ? 1.0 : (activeElapsed / drawMs).clamp(0.0, 1.0);
     var opacity = 1.0;
     if (fadeMs > 0) {
@@ -543,18 +547,21 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
     return ((index / haystack.length) * totalDurationMs).round().clamp(0, totalDurationMs);
   }
 
-  /// Applies a batch of teacher cues with optional stagger timing.
+  /// Only cues that fire now contribute to the returned focus and reveal.
+  /// [onDelayed] delivers later actions together with their visual marks.
   ///
   /// When [doc] is provided, each cue's target step is resolved via
   /// [EduBoardCue.resolveStep]. Otherwise [resolveStepId] or `cue.stepId` is used.
   EduCueApplyResult applyCues(
     List<EduBoardCue> cues, {
     EduBoardDoc? doc,
+    EduBoardDoc Function()? currentDoc,
     String? Function(EduBoardCue cue)? resolveStepId,
     TickerProvider? vsync,
     bool reducedMotion = false,
     int initialDelayMs = 0,
-    int staggerMs = 420,
+    int? staggerMs,
+    ValueChanged<EduCueApplyResult>? onDelayed,
   }) {
     if (_disposed || cues.isEmpty) return const EduCueApplyResult();
 
@@ -575,24 +582,34 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
         continue;
       }
 
-      String? resolvedStepId;
-      if (resolveStepId != null) {
-        resolvedStepId = resolveStepId(cue);
-      } else if (doc != null) {
-        final step = cue.resolveStep(doc);
-        if (step == null) continue;
-        resolvedStepId = step.id;
-        focusStepOrder = step.order;
-        if (cue.reveal) {
-          revealSteps.add(step);
-        }
-      } else {
-        final rawId = cue.stepId?.trim();
-        resolvedStepId = (rawId != null && rawId.isNotEmpty) ? rawId : null;
-      }
-
+      final step = doc != null && resolveStepId == null ? cue.resolveStep(doc) : null;
+      final resolvedStepId = resolveStepId != null
+          ? resolveStepId(cue)
+          : doc != null
+          ? step?.id
+          : cue.stepId?.trim();
       if (resolvedStepId == null || resolvedStepId.isEmpty) continue;
+
+      final delayMs = initialDelayMs + visualStagger * (staggerMs ?? (reducedMotion ? 0 : 420));
+      if (cue.kind != EduCueKind.focus && !(reducedMotion && cue.kind == EduCueKind.laser)) {
+        visualStagger++;
+      }
+      if (delayMs > 0) {
+        scheduleTimedCue(
+          cue,
+          delayMs,
+          doc: doc,
+          currentDoc: currentDoc,
+          resolveStepId: resolveStepId,
+          vsync: vsync,
+          reducedMotion: reducedMotion,
+          onApplied: onDelayed,
+        );
+        continue;
+      }
       focusStepId = resolvedStepId;
+      focusStepOrder = step?.order;
+      if (step != null && cue.reveal) revealSteps.add(step);
       if (cue.kind == EduCueKind.focus) continue;
 
       // Replace duplicate cue with same id, a prior transient sentence cue on the
@@ -636,12 +653,10 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
       // Under reduced motion, skip ephemeral fading lasers and snap other marks immediately.
       if (reducedMotion && isLaser) continue;
 
-      final delayMs = reducedMotion ? 0 : math.max(0, initialDelayMs + visualStagger * staggerMs);
       final drawMs = EduBoardMotion.cueDurationFor(cue.kind, reducedMotion: false).inMilliseconds;
       final holdMs = isLaser ? 300 : (isSentenceTransient ? 1800 : 0);
       final fadeMs = isLaser ? 620 : (isSentenceTransient ? EduBoardMotion.cueRetireFade.inMilliseconds : 0);
-      final totalMs = delayMs + drawMs + holdMs + fadeMs;
-      visualStagger++;
+      final totalMs = drawMs + holdMs + fadeMs;
 
       AnimationController? anim;
       if (!reducedMotion) {
@@ -661,7 +676,6 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
         cue: cue,
         resolvedStepId: resolvedStepId,
         anim: anim,
-        delayMs: delayMs,
         drawMs: drawMs,
         holdMs: holdMs,
         fadeMs: fadeMs,
@@ -709,38 +723,49 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
     EduBoardCue cue,
     int delayMs, {
     EduBoardDoc? doc,
+    EduBoardDoc Function()? currentDoc,
     String? Function(EduBoardCue cue)? resolveStepId,
     TickerProvider? vsync,
     bool reducedMotion = false,
     VoidCallback? onFired,
+    VoidCallback? onDue,
+    ValueChanged<EduCueApplyResult>? onApplied,
   }) {
     if (_disposed) return () {};
-    if (delayMs <= 0) {
-      applyCues(
+    void fire() {
+      if (_disposed) return;
+      // Patches can remove or reorder steps without changing the board ID.
+      // Resolve again before mutating either the overlay or the visible range.
+      final live = currentDoc?.call() ?? doc;
+      if (doc != null && live != null && !identical(doc, live)) {
+        final target = cue.resolveStep(doc)?.id;
+        if (target == null || cue.resolveStep(live)?.id != target) return;
+      }
+      if (onDue != null) {
+        onDue();
+        onFired?.call();
+        return;
+      }
+      final result = applyCues(
         [cue],
-        doc: doc,
+        doc: live,
         resolveStepId: resolveStepId,
         vsync: vsync,
         reducedMotion: reducedMotion,
-        initialDelayMs: 0,
       );
+      onApplied?.call(result);
       onFired?.call();
+    }
+
+    if (delayMs <= 0) {
+      fire();
       return () {};
     }
 
     late final Timer timer;
     timer = Timer(Duration(milliseconds: delayMs), () {
       _scheduledTimers.remove(timer);
-      if (_disposed) return;
-      applyCues(
-        [cue],
-        doc: doc,
-        resolveStepId: resolveStepId,
-        vsync: vsync,
-        reducedMotion: reducedMotion,
-        initialDelayMs: 0,
-      );
-      onFired?.call();
+      fire();
     });
     _scheduledTimers.add(timer);
     return () {

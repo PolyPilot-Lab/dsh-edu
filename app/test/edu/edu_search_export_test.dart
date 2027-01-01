@@ -250,6 +250,23 @@ void main() {
       }
     });
 
+    test('per-question answers stay out of multi-page search even without an aggregate answer key', () {
+      final material = _sampleMaterial().copyWith(
+        pages: const [
+          EduSourcePageRecord(pageNumber: 1, text: '1. 求函数的导数？\n答案：HiddenAlpha'),
+          EduSourcePageRecord(pageNumber: 2, text: '2. 求函数的积分？\n答案：HiddenBeta'),
+        ],
+      );
+      final index = EduKnowledgeSearchIndex()..addBookshelfMaterial(material);
+      expect(index.search('导数').single.document.metadata['pageNumber'], 1);
+      expect(index.search('积分').single.document.metadata['pageNumber'], 2);
+      for (final page in material.pages) {
+        expect(EduSearchDocument.fromSourcePage(material, page).body, isNot(contains('Hidden')));
+      }
+      expect(index.search('HiddenAlpha'), isEmpty);
+      expect(index.search('HiddenBeta'), isEmpty);
+    });
+
     test('masked source search handles cross-page keys and quoted answer continuations', () {
       final material = _sampleMaterial().copyWith(
         pages: const [

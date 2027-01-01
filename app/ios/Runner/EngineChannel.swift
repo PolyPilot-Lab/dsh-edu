@@ -560,8 +560,8 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
   private var lastToken = ""
   private var lastExitCode: Int?
   private var lastErrorCode = ""
-  private var queuedStart: (env: [String: String], visualReplies: Bool)?
-  private var lastStart: (env: [String: String], visualReplies: Bool)?
+  private var queuedStart: (env: [String: String], visualReplies: Bool, eduEdition: Bool)?
+  private var lastStart: (env: [String: String], visualReplies: Bool, eduEdition: Bool)?
   private var initialized = false
 
   private var logSequence = 0
@@ -794,7 +794,8 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
         case "start":
           try start(
             env: arguments["env"] as? [String: Any], phoneStorage: arguments["phoneStorage"] as? Bool ?? false,
-            mode: arguments["mode"] as? String, visualReplies: arguments["visualReplies"] as? Bool ?? true)
+            mode: arguments["mode"] as? String, visualReplies: arguments["visualReplies"] as? Bool ?? true,
+            eduEdition: arguments["eduEdition"] as? Bool ?? false)
           reply(nil)
         case "stop":
           stop()
@@ -1131,7 +1132,7 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
 
   // MARK: Start and stop
 
-  private func start(env: [String: Any]?, phoneStorage: Bool, mode: String?, visualReplies: Bool) throws {
+  private func start(env: [String: Any]?, phoneStorage: Bool, mode: String?, visualReplies: Bool, eduEdition: Bool) throws {
     if phoneStorage {
       throw EngineFailure("ios_unsupported", "iOS 不提供全盘挂载，请用系统文件选择器导入或导出。")
     }
@@ -1144,7 +1145,7 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
     if pending != nil { throw EngineFailure("start_busy", "运行时正在安装。") }
     if phase == "stopping" {
       // Started right after a stop: the Environment has to finish going away first.
-      queuedStart = (environment, visualReplies)
+      queuedStart = (environment, visualReplies, eduEdition)
       emitStatus()
       return
     }
@@ -1153,10 +1154,10 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
     finishGuestStartupTemporary(phase: phase)
     // The latest request replaces one still queued from before the engine finished stopping.
     queuedStart = nil
-    try begin(environment, visualReplies: visualReplies)
+    try begin(environment, visualReplies: visualReplies, eduEdition: eduEdition)
   }
 
-  private func begin(_ environment: [String: String], visualReplies: Bool) throws {
+  private func begin(_ environment: [String: String], visualReplies: Bool, eduEdition: Bool) throws {
     var pendingGuestTemporary: GuestStartupTemporary?
     pending = "start"
     lastError = nil
@@ -1172,7 +1173,7 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
       for directory in [dshHome, agentsHome, outputs, cache] {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
       }
-      try writeInstructions(visualReplies: visualReplies)
+      try writeInstructions(visualReplies: visualReplies, eduEdition: eduEdition)
       let migrated = ProfilePatchMigration.migrate(dshHome: dshHome)
       if !migrated.isEmpty {
         _ = appendLog("[dsh-app] migrated deprecated DSH 0.3 config key(s): " + migrated.joined(separator: ", "), stream: "system")
@@ -1183,7 +1184,7 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
       }
       requestedStop = false
       runtimeGeneration += 1
-      lastStart = (environment, visualReplies)
+      lastStart = (environment, visualReplies, eduEdition)
       if (try? preparePhone()) == nil {
         try Data("[]".utf8).write(to: dshHome.appendingPathComponent("ios-host.patch.json"), options: .atomic)
       }
@@ -1356,7 +1357,7 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
     if phase == "exited" || phase == "error", let next = queuedStart {
       queuedStart = nil
       do {
-        try begin(next.env, visualReplies: next.visualReplies)
+        try begin(next.env, visualReplies: next.visualReplies, eduEdition: next.eduEdition)
       } catch {
         emitStatus()
       }
@@ -1430,7 +1431,7 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
     }
   }
 
-  private func writeInstructions(visualReplies: Bool) throws {
+  private func writeInstructions(visualReplies: Bool, eduEdition: Bool) throws {
     let file = dshHome.appendingPathComponent("AGENTS.md")
     let marker = "<!-- dsh-app:managed"
     if let existing = try? String(contentsOf: file, encoding: .utf8), !existing.hasPrefix(marker) { return }
@@ -1468,6 +1469,23 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
         ```
         - 含 options 或 confirm 的卡片放在回复最后，然后结束这一轮；用户的选择会以 "[dsh-ui reply]" 开头的消息发回来。只问一个简单问题时用 ask_user_question。不要用卡片收集密码、密钥或验证码。
         - 要写交互卡（"v":2，滑块、输入、公式）、题目或表单、函数图 plot、计时器 / 倒计时 / 清单、bar/hbar/line/area/donut 以外的图表，或 ```dsh-app 单文件 HTML 小应用（游戏、动画模拟这类 dsh-ui 做不到的）时，先加载 `dsh-go-visual` 技能，照它写。
+
+        """
+    }
+    if eduEdition {
+      text += """
+
+        ## 教学互动白板（dsh-board）
+
+        - 在 DSH-EDU 中讲新概念、公式推导、例题拆解、复习，或用户明确要求「白板 / 秒讲」时，直接把回复里单个 ```dsh-board 围栏的 JSON 画成原生互动白板。
+        - 严禁为了讲题或画白板调用工具去创建 `board.html`、网页、独立 HTML 文件或附件；题意清楚就直接从围栏开始，不要在写出第 1 步之前先报计划或做无关工具探索。
+        - 首步预览：先写 `"title"`、`"reveal":"step"`，再写 `"steps":[...]`，尽快闭合一个简短、有用的 `steps[0]`（唯一 `id`、`title`、`body`、一句口语 `say`）。客户端即可解析并预览第 1 步，是否展开白板遵循客户端设置。继续在同一 `steps` 数组续写后续步骤；按需补 `formula`、`cues`、`lab`、`sourceRef`。
+        - 例：
+        ```dsh-board
+        {"title":"幂函数求导","reveal":"step","steps":[{"id":"s1","title":"套用幂法则","body":"求 f(x)=x² 的导函数，先把指数 2 移到系数前再把指数减 1。","formula":"(x^n)'=nx^{n-1}","say":"我们先看 x 的平方，套用幂法则把指数 2 移到前面，指数减 1。"}]}
+        ```
+        - 已有白板上的追问、补证或举反例，不要重画整块白板，改用 ```dsh-board-patch 增量分支；实时朗读批注用 ```dsh-board-cue。
+        - 仅要提示、闭卷练题、原页速查，或用户明确只要纯文字 / HTML 时遵从原请求。完整可动实验（`lab`）、`predict` 与防自欺账本规则见 `dsh-edu` 技能。
 
         """
     }

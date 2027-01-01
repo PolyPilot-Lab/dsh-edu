@@ -40,7 +40,10 @@ final class SpeechOutLevel extends SpeechOutEvent {
 
 /// Everything given was spoken (or [stop] ended it).
 final class SpeechOutDone extends SpeechOutEvent {
-  const SpeechOutDone();
+  const SpeechOutDone({this.natural = true});
+
+  /// False if the output stopped or skipped part of the utterance.
+  final bool natural;
 }
 
 final class SpeechOutFailed extends SpeechOutEvent {
@@ -428,7 +431,7 @@ class DeepSeekOut implements SpeechOut {
     _stopped = true;
     _cancelFetches();
     if (_opened) unawaited(_audio.stop());
-    _close(const SpeechOutDone());
+    _close(const SpeechOutDone(natural: false));
   }
 
   @override
@@ -474,7 +477,7 @@ class DeepSeekOut implements SpeechOut {
             _played = _written;
             _close(const SpeechOutDone());
           case PlayPhase.stopped:
-            _close(const SpeechOutDone());
+            _close(const SpeechOutDone(natural: false));
           case PlayPhase.error:
             _close(const SpeechOutFailed('playback'));
         }
@@ -553,8 +556,16 @@ class SpeakerOut implements SpeechOut {
     _finished = true;
     _say(_chunker.take(final_: true));
     if (_open.isEmpty && _held.isEmpty) {
-      _close(_said > 0 && _failed == _said ? const SpeechOutFailed('voice') : const SpeechOutDone());
+      _finishLines();
     }
+  }
+
+  void _finishLines() {
+    _close(
+      _said > 0 && _failed == _said
+          ? const SpeechOutFailed('voice')
+          : SpeechOutDone(natural: _saidLines.length == _said),
+    );
   }
 
   void _say(List<String> pieces) {
@@ -594,7 +605,7 @@ class SpeakerOut implements SpeechOut {
           _levels?.cancel();
           onPlaying?.call(false);
           if (_finished) {
-            _close(_failed == _said ? const SpeechOutFailed('voice') : const SpeechOutDone());
+            _finishLines();
           }
         }
       case CompanionVoiceEventType.range:
@@ -636,7 +647,7 @@ class SpeakerOut implements SpeechOut {
     _open.clear();
     _held.clear();
     onPlaying?.call(false);
-    _close(const SpeechOutDone());
+    _close(const SpeechOutDone(natural: false));
   }
 
   void _close(SpeechOutEvent last) {

@@ -248,7 +248,9 @@ final class EduSearchDocument {
     );
     final view = redactMaterialPages(pages, questions);
     if (pages.length == 1) return {pages.single.pageNumber: view.safePageText.trim()};
-    if (view.maskedAnswer == null) {
+    // Mapped answers are held on the individual questions. Only an unmapped
+    // key uses the page-level field, so both must be empty to index raw text.
+    if (view.maskedAnswer == null && !questions.any((q) => q.hasMaskedSolution)) {
       return {for (final page in pages) page.pageNumber: page.text.trim()};
     }
 

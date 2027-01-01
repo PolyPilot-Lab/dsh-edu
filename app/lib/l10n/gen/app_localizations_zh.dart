@@ -11184,6 +11184,39 @@ class L10nZh extends L10n {
   String get systemImeMemory => '证据只放内存、重启即清，新采集会覆盖旧的。仅在手动「让 AI 看诊断」或导出 ZIP 时附带；清除不影响已导出的文件。';
 
   @override
+  String eduSourceRevealOne(String number) {
+    return '查看第 $number 题答案';
+  }
+
+  @override
+  String eduSourceTitle(String number) {
+    return '第 $number 题';
+  }
+
+  @override
+  String get eduSourceOneNotice => '查看答案只会把当前题记为已看。其余题目保持遮挡。';
+
+  @override
+  String get eduSourceGroupNotice => '无法按题号拆分这组答案。查看后，这份材料里已识别的题目会全部记为已看。';
+
+  @override
+  String get eduSourceFileNotice => '无法按题号拆分这组答案。查看后，这份材料会记为已看。';
+
+  @override
+  String get eduSourceSaved => '已记为已看';
+
+  @override
+  String get eduSourceSaveFailed => '未能保存查看记录，答案仍然遮挡。请重试。';
+
+  @override
+  String get eduSourceHide => '重新遮挡';
+
+  @override
+  String eduSourceExplanation(String text) {
+    return '解析：$text';
+  }
+
+  @override
   String get engineNewChatDefaultsLast => '新对话默认（上次选择）';
 
   @override
