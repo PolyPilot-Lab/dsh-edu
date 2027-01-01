@@ -603,7 +603,10 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
         // Generated cue IDs can repeat across replies and omit the target.
         // A mark on a different region must not retire a sticky annotation.
         if (existing.cue.until == EduCueLifetime.sticky &&
-            (existing.resolvedStepId != resolvedStepId || existing.cue.target != cue.target)) {
+            (existing.resolvedStepId != resolvedStepId ||
+                existing.cue.target != cue.target ||
+                existing.cue.toStepId != cue.toStepId ||
+                existing.cue.toTarget != cue.toTarget)) {
           continue;
         }
         final sameId = existing.cue.id == cue.id;

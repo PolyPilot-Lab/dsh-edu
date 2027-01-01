@@ -118,6 +118,29 @@ void main() {
       expect(notifier.cues, isEmpty);
     });
 
+    test('sticky links with the same start and ID keep distinct destinations', () {
+      final notifier = EduBoardCueOverlayNotifier();
+      addTearDown(notifier.dispose);
+      EduBoardCue link(String step, EduCueTarget target) => EduBoardCue(
+        id: 'same',
+        kind: EduCueKind.link,
+        stepId: 's1',
+        toStepId: step,
+        toTarget: target,
+        until: EduCueLifetime.sticky,
+      );
+      final title = link('s2', EduCueTarget.title);
+      final body = link('s2', EduCueTarget.body);
+      final next = link('s3', EduCueTarget.body);
+      for (final cue in [title, body, next]) {
+        notifier.applyCues([cue], reducedMotion: true);
+      }
+      expect(notifier.visibleCues.map((e) => e.cue), [title, body, next]);
+      final replacement = link('s2', EduCueTarget.body);
+      notifier.applyCues([replacement], reducedMotion: true);
+      expect(notifier.visibleCues.map((e) => e.cue), [title, next, replacement]);
+    });
+
     testWidgets('EduBoardCanvas paints spotlight, cross, and link cues cleanly on whiteboard and chalkboard', (
       tester,
     ) async {
