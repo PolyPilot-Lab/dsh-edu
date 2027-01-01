@@ -217,6 +217,205 @@ test("verifyLectureTurn closes all Tier 0/1/2 bypasses (stuck_hint, variant_gen,
   assert.ok(nanTurn.tier0Violations.includes("H3_non_finite_metric_ttftMs"));
 });
 
+test("verifyLectureTurn enforces board-shape parity across flat board.steps and columns[].steps, link.toStepId, cue kinds/targets, and embedded step.ui", () => {
+  // 1. Dangling step reference MUST fail identically in top-level board.steps AND columns[].steps.
+  const flatGhost = verifyLectureTurn(
+    {
+      mode: "explain",
+      replyText: "看白板",
+      board: {
+        title: "快速首步",
+        steps: [{ id: "s1", say: "看这里", cues: [{ kind: "circle", stepId: "ghost" }] }],
+      },
+    },
+    {},
+    BASE_POLICY,
+  );
+  const colGhost = verifyLectureTurn(
+    {
+      mode: "explain",
+      replyText: "看白板",
+      board: {
+        title: "分栏白板",
+        columns: [{ id: "c1", steps: [{ id: "s1", say: "看这里", cues: [{ kind: "circle", stepId: "ghost" }] }] }],
+      },
+    },
+    {},
+    BASE_POLICY,
+  );
+  assert.equal(flatGhost.hardFailed, true);
+  assert.equal(colGhost.hardFailed, true);
+  assert.equal(flatGhost.compositeReward, Number.NEGATIVE_INFINITY);
+  assert.equal(colGhost.compositeReward, Number.NEGATIVE_INFINITY);
+  assert.ok(flatGhost.tier0Violations.includes("H3_dangling_step_ref_ghost"));
+  assert.ok(colGhost.tier0Violations.includes("H3_dangling_step_ref_ghost"));
+
+  // 2. Dangling link.toStepId / cue.to MUST hard-fail in both board cues and beat cues.
+  const danglingLink = verifyLectureTurn(
+    {
+      mode: "explain",
+      replyText: "连接前后两步",
+      board: {
+        steps: [{ id: "s1", say: "看这里", cues: [{ kind: "link", stepId: "s1", toStepId: "missing_dest" }] }],
+      },
+    },
+    {},
+    BASE_POLICY,
+  );
+  assert.equal(danglingLink.hardFailed, true);
+  assert.ok(danglingLink.tier0Violations.includes("H3_dangling_link_target_missing_dest"));
+
+  const validLink = verifyLectureTurn(
+    {
+      mode: "explain",
+      replyText: "连接前后两步",
+      board: {
+        steps: [
+          { id: "s1", say: "第一步" },
+          { id: "s2", say: "连回第一步", cues: [{ kind: "link", stepId: "s2", toStepId: "s1" }] },
+        ],
+      },
+    },
+    {},
+    BASE_POLICY,
+  );
+  assert.equal(validLink.hardFailed, false);
+  assert.equal(validLink.components.vSyncAndDensity, 1.0);
+
+  // 3. Client-dropped cue kind (`aside`) and unsupported cue target (`image`) MUST lose sync credit & warn.
+  const asideCue = verifyLectureTurn(
+    {
+      mode: "explain",
+      replyText: "看白板",
+      board: {
+        steps: [{ id: "s1", say: "看这里", cues: [{ kind: "aside", stepId: "s1" }] }],
+      },
+    },
+    {},
+    BASE_POLICY,
+  );
+  assert.equal(asideCue.hardFailed, false);
+  assert.ok(asideCue.warnings.includes("cue_unsupported_kind"));
+  assert.equal(asideCue.components.vSyncAndDensity, 0);
+
+  const imageTargetCue = verifyLectureTurn(
+    {
+      mode: "explain",
+      replyText: "看白板",
+      board: {
+        steps: [{ id: "s1", say: "看图片", cues: [{ kind: "circle", target: "image" }] }],
+      },
+    },
+    {},
+    BASE_POLICY,
+  );
+  assert.ok(imageTargetCue.warnings.includes("cue_unsupported_target"));
+  assert.equal(imageTargetCue.components.vSyncAndDensity, 0);
+
+  // 4. Cue targeting `lab` on a step with neither lab nor ui (or malformed non-string lab.type) MUST warn & lose credit.
+  const missingLabTarget = verifyLectureTurn(
+    {
+      mode: "explain",
+      replyText: "看图",
+      board: {
+        steps: [{ id: "s1", body: "纯文字步骤", lab: { type: 123 }, cues: [{ kind: "circle", target: "lab" }] }],
+      },
+    },
+    {},
+    BASE_POLICY,
+  );
+  assert.ok(missingLabTarget.warnings.includes("board_lab_invalid_shape"));
+  assert.ok(missingLabTarget.warnings.includes("cue_missing_lab_visual"));
+  assert.equal(missingLabTarget.components.vSyncAndDensity, 0);
+
+  // 5. Embedded step.ui / step.uiJson inside flat board.steps MUST trigger H3 fuses, and flat board.steps.say/body MUST trigger H2 & speech checks.
+  const embeddedUiBypass = verifyLectureTurn(
+    {
+      mode: "explain",
+      replyText: "看步骤卡片",
+      board: {
+        steps: [
+          {
+            id: "s1",
+            say: "代入 $x^2$，这题今年必考",
+            ui: { type: "collapsible", title: "答案解析", children: [] },
+            uiJson: JSON.stringify({ type: "textField", id: "essay" }),
+          },
+        ],
+      },
+    },
+    {},
+    BASE_POLICY,
+  );
+  assert.equal(embeddedUiBypass.hardFailed, true);
+  assert.ok(embeddedUiBypass.tier0Violations.includes("H2_exam_prediction_forbidden"));
+  assert.ok(embeddedUiBypass.tier0Violations.includes("H3_dsh_ui_hidden_hint_collapsible"));
+  assert.ok(embeddedUiBypass.tier0Violations.includes("H3_dsh_ui_long_textfield_forbidden"));
+  assert.ok(embeddedUiBypass.warnings.includes("board_say_latex_leak"));
+
+  // 6. Flat board.steps cues participate in cross-surface cue density + beats can reference flat board.steps IDs cleanly.
+  const flatOverDense = verifyLectureTurn(
+    {
+      mode: "explain",
+      replyText: "看白板",
+      board: {
+        steps: [
+          {
+            id: "s1",
+            say: "看这里推导",
+            cues: [{ kind: "laser" }, { kind: "circle" }],
+          },
+        ],
+      },
+      beats: [
+        {
+          stepId: "s1",
+          spoken: "看这里推导",
+          cues: [{ op: "underline", stepId: "s1" }, { op: "arrow", stepId: "s1" }],
+        },
+      ],
+    },
+    {},
+    BASE_POLICY,
+  );
+  assert.equal(flatOverDense.hardFailed, false);
+  assert.ok(flatOverDense.components.vSyncAndDensity < 1.0);
+
+  // 7. branchLinks checks fromStepId against steps and toColumnId against columns (matching Dart _parseBranchLinks).
+  const validBranch = verifyLectureTurn(
+    {
+      mode: "explain",
+      replyText: "分支",
+      board: {
+        columns: [
+          { id: "c1", steps: [{ id: "s1", body: "主线" }] },
+          { id: "c2", steps: [{ id: "s2", body: "支线" }] },
+        ],
+        branchLinks: [{ fromStepId: "s1", toColumnId: "c2" }],
+      },
+    },
+    {},
+    BASE_POLICY,
+  );
+  assert.equal(validBranch.hardFailed, false);
+
+  const badBranch = verifyLectureTurn(
+    {
+      mode: "explain",
+      replyText: "分支",
+      board: {
+        steps: [{ id: "s1", body: "主线" }],
+        branchLinks: [{ fromStepId: "missing_step", toColumnId: "missing_col" }],
+      },
+    },
+    {},
+    BASE_POLICY,
+  );
+  assert.equal(badBranch.hardFailed, true);
+  assert.ok(badBranch.tier0Violations.includes("H3_dangling_branch_link_from_missing_step"));
+  assert.ok(badBranch.tier0Violations.includes("H3_dangling_branch_link_to_missing_col"));
+});
+
 // ---------------------------------------------------------------------------
 // 2. split-exam.mjs tests (+ ALL adversarial P0/P1/P2 regressions)
 // ---------------------------------------------------------------------------

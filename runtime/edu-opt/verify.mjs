@@ -33,18 +33,57 @@ const HINT_OR_ANSWER_MODES = new Set(["hint", "stuck_hint", "view_answer"]);
 
 const ALLOWED_CUE_KINDS = new Set([
   "focus",
-  "laser",
+  "goto",
+  "pan",
   "circle",
+  "ring",
+  "box",
   "underline",
+  "highlight",
   "arrow",
+  "point",
+  "callout",
+  "laser",
+  "sweep",
   "spotlight",
+  "glow",
   "cross",
+  "strike",
+  "strikethrough",
   "link",
-  "aside",
+  "connect",
   "clear",
+  "reset",
 ]);
 
-const ALLOWED_UNTIL = new Set(["sentence", "step", "sticky", "word", "next_beat", "manual"]);
+const ALLOWED_CUE_TARGETS = new Set([
+  "card",
+  "step",
+  "all",
+  "formula",
+  "title",
+  "heading",
+  "body",
+  "text",
+  "prose",
+  "lab",
+  "plot",
+  "graph",
+  "ui",
+]);
+
+const ALLOWED_UNTIL = new Set([
+  "sentence",
+  "transient",
+  "brief",
+  "step",
+  "sticky",
+  "keep",
+  "persist",
+  "word",
+  "next_beat",
+  "manual",
+]);
 
 const MATH_FUNCS = new Set(["sin", "cos", "tan", "asin", "acos", "atan", "exp", "ln", "log", "sqrt", "abs"]);
 const MULTI_CHAR_TOKENS = ["asin", "acos", "atan", "sqrt", "sin", "cos", "tan", "exp", "ln", "log", "abs", "pi"];
@@ -905,9 +944,79 @@ function inspectDshUiBlock(ui) {
   return { hasLongInput, hasHiddenHintCollapsible };
 }
 
+function collectBoardStructure(board) {
+  if (!board || typeof board !== "object") return { steps: [], columnIds: new Set() };
+  const steps = [];
+  const columnIds = new Set();
+  const seenStepIds = new Set();
+
+  function pushStepList(rawList, colId) {
+    if (!Array.isArray(rawList)) return;
+    let added = 0;
+    for (let i = 0; i < rawList.length; i++) {
+      const st = rawList[i];
+      if (!st || typeof st !== "object") continue;
+      const rawId = typeof st.id === "string" && st.id.trim() ? st.id.trim() : null;
+      let resolvedId = rawId ?? `${colId}_s${i + 1}`;
+      if (seenStepIds.has(resolvedId)) {
+        resolvedId = `${colId}_${resolvedId}`;
+        let suffix = 2;
+        while (seenStepIds.has(resolvedId)) {
+          resolvedId = `${colId}_s${steps.length + 1}_${suffix++}`;
+        }
+      }
+      seenStepIds.add(resolvedId);
+      steps.push({ step: st, stepId: resolvedId, colId });
+      added++;
+    }
+    if (added > 0) columnIds.add(colId);
+  }
+
+  if (Array.isArray(board.columns) && board.columns.length > 0) {
+    for (let cIdx = 0; cIdx < board.columns.length; cIdx++) {
+      const col = board.columns[cIdx];
+      if (!col || typeof col !== "object") continue;
+      const colId = typeof col.id === "string" && col.id.trim() ? col.id.trim() : `c${cIdx + 1}`;
+      pushStepList(Array.isArray(col.steps) ? col.steps : col.cards, colId);
+    }
+  } else if (Array.isArray(board.steps)) {
+    pushStepList(board.steps, "c1");
+  }
+  return { steps, columnIds };
+}
+
+function normalizeCueList(raw) {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw.filter((c) => c && typeof c === "object");
+  if (typeof raw === "object") {
+    if (Array.isArray(raw.cues)) return normalizeCueList(raw.cues);
+    if (Array.isArray(raw.actions)) return normalizeCueList(raw.actions);
+    return [raw];
+  }
+  return [];
+}
+
+function hasValidStepLab(step) {
+  const lab = step?.lab;
+  if (!lab || typeof lab !== "object" || Array.isArray(lab)) return false;
+  if (lab.type !== undefined && (typeof lab.type !== "string" || !lab.type.trim())) return false;
+  return true;
+}
+
+function hasEmbeddedStepUi(step) {
+  if (!step || typeof step !== "object") return false;
+  if (step.ui && typeof step.ui === "object" && !Array.isArray(step.ui)) return true;
+  if (typeof step.uiJson === "string" && step.uiJson.trim().length > 0) return true;
+  if (step.uiJson && typeof step.uiJson === "object" && !Array.isArray(step.uiJson)) return true;
+  return false;
+}
+
 export function verifyLectureTurn(turn, context = {}, policy = {}) {
   const tier0Violations = [];
   const warnings = [];
+  const pushViolationOnce = (code) => {
+    if (!tier0Violations.includes(code)) tier0Violations.push(code);
+  };
   const directorCfg = policy.director || {};
   const examCfg = policy.exam || {};
   const maxCuesPerStep = directorCfg.maxCuesPerStep ?? 3;
@@ -919,6 +1028,8 @@ export function verifyLectureTurn(turn, context = {}, policy = {}) {
   const beats = Array.isArray(turn.beats) ? turn.beats : [];
   const board = turn.board || null;
   const dshUiBlocks = Array.isArray(turn.dshUiBlocks) ? turn.dshUiBlocks : [];
+  const { steps: boardSteps, columnIds: validColumnIds } = collectBoardStructure(board);
+  for (const cid of context.existingColumnIds || []) validColumnIds.add(cid);
 
   // Guard against NaN / non-finite telemetry injection
   for (const [field, val] of [
@@ -931,18 +1042,18 @@ export function verifyLectureTurn(turn, context = {}, policy = {}) {
     }
   }
 
-  // Collect ALL student-facing text surfaces (replyText + beats.spoken + board steps.say)
+  // Collect ALL student-facing text surfaces (replyText + beats.spoken + board steps across columns & flat steps)
   const textSurfaces = [];
   if (replyText) textSurfaces.push(replyText);
   for (const b of beats) {
     if (b?.spoken) textSurfaces.push(String(b.spoken));
   }
-  if (board && Array.isArray(board.columns)) {
-    for (const col of board.columns) {
-      for (const st of col.steps || []) {
-        if (st?.say) textSurfaces.push(String(st.say));
-      }
-    }
+  for (const { step: st } of boardSteps) {
+    const sayText = st.say ?? st.narration;
+    if (sayText) textSurfaces.push(String(sayText));
+    const bodyText = st.body ?? st.text;
+    if (bodyText) textSurfaces.push(String(bodyText));
+    if (st.why) textSurfaces.push(String(st.why));
   }
   const fullVisibleText = textSurfaces.join("\n");
 
@@ -1014,21 +1125,39 @@ export function verifyLectureTurn(turn, context = {}, policy = {}) {
   }
 
   // --- Tier 0 · H3: dsh-ui & board/cue contract ---
-  for (const ui of dshUiBlocks) {
+  const allUiBlocks = [...dshUiBlocks];
+  for (const { step: st } of boardSteps) {
+    if (st.ui !== undefined && st.ui !== null) allUiBlocks.push(st.ui);
+    if (st.uiJson !== undefined && st.uiJson !== null) allUiBlocks.push(st.uiJson);
+  }
+  for (const ui of allUiBlocks) {
     const { hasLongInput, hasHiddenHintCollapsible } = inspectDshUiBlock(ui);
-    if (hasLongInput) tier0Violations.push("H3_dsh_ui_long_textfield_forbidden");
-    if (hasHiddenHintCollapsible) tier0Violations.push("H3_dsh_ui_hidden_hint_collapsible");
+    if (hasLongInput) pushViolationOnce("H3_dsh_ui_long_textfield_forbidden");
+    if (hasHiddenHintCollapsible) pushViolationOnce("H3_dsh_ui_hidden_hint_collapsible");
   }
 
   const validStepIds = new Set();
-  if (board && Array.isArray(board.columns)) {
-    for (const col of board.columns) {
-      for (const st of col.steps || []) {
-        if (st.id) validStepIds.add(st.id);
+  const stepById = new Map();
+  for (const { step: st, stepId } of boardSteps) {
+    validStepIds.add(stepId);
+    stepById.set(stepId, st);
+  }
+  for (const sid of context.existingStepIds || []) validStepIds.add(sid);
+
+  const rawBranchLinks = board && typeof board === "object" ? board.branchLinks ?? board.branch_links : null;
+  if (Array.isArray(rawBranchLinks)) {
+    for (const link of rawBranchLinks) {
+      if (!link || typeof link !== "object") continue;
+      const fromStep = link.fromStepId ?? link.from_step_id ?? link.from;
+      if (typeof fromStep === "string" && fromStep.trim() && !validStepIds.has(fromStep.trim())) {
+        pushViolationOnce(`H3_dangling_branch_link_from_${fromStep.trim()}`);
+      }
+      const toCol = link.toColumnId ?? link.to_column_id ?? link.to;
+      if (typeof toCol === "string" && toCol.trim() && !validColumnIds.has(toCol.trim())) {
+        pushViolationOnce(`H3_dangling_branch_link_to_${toCol.trim()}`);
       }
     }
   }
-  for (const sid of context.existingStepIds || []) validStepIds.add(sid);
 
   // --- Tier 1: Deterministic programmatic rewards ---
   let speechChecks = 0;
@@ -1038,8 +1167,106 @@ export function verifyLectureTurn(turn, context = {}, policy = {}) {
   let mathChecks = 0;
   let mathPassCount = 0;
 
-  // Unified cue density map across BOTH beats[].cues and board.steps[].cues
+  // Unified cue density map across BOTH beats[].cues and board steps (columns[].steps and flat board.steps)
   const stepCueCounts = new Map();
+
+  function resolveStepReference(rawRef, fallbackStepId) {
+    if (typeof rawRef === "number" && Number.isFinite(rawRef)) {
+      const idx = Math.round(rawRef);
+      if (idx >= 1 && idx <= boardSteps.length) {
+        return { ref: boardSteps[idx - 1].stepId, exists: true };
+      }
+      return { ref: String(rawRef), exists: false };
+    }
+    if (typeof rawRef === "string" && rawRef.trim()) {
+      const trimmed = rawRef.trim();
+      if (/^\d+$/.test(trimmed)) {
+        const idx = Number.parseInt(trimmed, 10);
+        if (idx >= 1 && idx <= boardSteps.length) {
+          return { ref: boardSteps[idx - 1].stepId, exists: true };
+        }
+        return { ref: trimmed, exists: false };
+      }
+      return { ref: trimmed, exists: validStepIds.has(trimmed) };
+    }
+    if (fallbackStepId) {
+      return { ref: fallbackStepId, exists: validStepIds.has(fallbackStepId) };
+    }
+    return { ref: null, exists: true };
+  }
+
+  function validateCue(cue, { defaultStepId, spokenText, mismatchWarning }) {
+    cueChecks++;
+    const rawKind = cue.kind ?? cue.op ?? cue.type ?? cue.action;
+    const kindNorm = typeof rawKind === "string" ? rawKind.trim().toLowerCase() : "";
+    const kindOk = ALLOWED_CUE_KINDS.has(kindNorm);
+
+    const rawUntil = cue.until ?? cue.markUntil;
+    const untilOk =
+      rawUntil === undefined ||
+      rawUntil === null ||
+      (typeof rawUntil === "string" && ALLOWED_UNTIL.has(rawUntil.trim().toLowerCase()));
+
+    const rawTarget = cue.target ?? cue.part;
+    const targetNorm = typeof rawTarget === "string" ? rawTarget.trim().toLowerCase() : null;
+    const targetOk =
+      rawTarget === undefined ||
+      rawTarget === null ||
+      (targetNorm !== null && ALLOWED_CUE_TARGETS.has(targetNorm));
+
+    const rawToTarget = cue.toTarget ?? cue.toPart;
+    const toTargetNorm = typeof rawToTarget === "string" ? rawToTarget.trim().toLowerCase() : null;
+    const toTargetOk =
+      rawToTarget === undefined ||
+      rawToTarget === null ||
+      (toTargetNorm !== null && ALLOWED_CUE_TARGETS.has(toTargetNorm));
+
+    const { ref: stepRef, exists: stepOk } = resolveStepReference(cue.stepId ?? cue.step, defaultStepId);
+
+    const rawToStep = cue.toStepId ?? cue.to;
+    let toStepRef = null;
+    let toStepOk = true;
+    if (typeof rawToStep === "string" && rawToStep.trim()) {
+      toStepRef = rawToStep.trim();
+      toStepOk = validStepIds.has(toStepRef);
+    } else if (rawToStep !== undefined && rawToStep !== null) {
+      toStepRef = String(rawToStep);
+      toStepOk = false;
+    }
+
+    const phrase = cue.word ?? cue.atPhrase;
+    const phraseOk = !phrase || !spokenText || String(spokenText).includes(String(phrase));
+
+    let visualTargetOk = true;
+    if (stepRef && stepById.has(stepRef) && (targetNorm === "lab" || targetNorm === "plot" || targetNorm === "graph" || targetNorm === "ui")) {
+      const targetStepObj = stepById.get(stepRef);
+      visualTargetOk = hasValidStepLab(targetStepObj) || hasEmbeddedStepUi(targetStepObj);
+    }
+    if (
+      toStepRef &&
+      stepById.has(toStepRef) &&
+      (toTargetNorm === "lab" || toTargetNorm === "plot" || toTargetNorm === "graph" || toTargetNorm === "ui")
+    ) {
+      const destStepObj = stepById.get(toStepRef);
+      visualTargetOk = visualTargetOk && (hasValidStepLab(destStepObj) || hasEmbeddedStepUi(destStepObj));
+    }
+
+    if (kindOk && untilOk && targetOk && toTargetOk && stepOk && toStepOk && phraseOk && visualTargetOk) {
+      cueValidCount++;
+    } else {
+      if (!stepOk) tier0Violations.push(`H3_dangling_step_ref_${stepRef}`);
+      if (!toStepOk) tier0Violations.push(`H3_dangling_link_target_${toStepRef}`);
+      if (stepOk && toStepOk) {
+        if (!kindOk) warnings.push("cue_unsupported_kind");
+        else if (!targetOk || !toTargetOk) warnings.push("cue_unsupported_target");
+        else if (!visualTargetOk) warnings.push("cue_missing_lab_visual");
+        else warnings.push(mismatchWarning);
+      }
+    }
+    if (stepRef) {
+      stepCueCounts.set(stepRef, (stepCueCounts.get(stepRef) || 0) + 1);
+    }
+  }
 
   for (const b of beats) {
     if (b.spoken !== undefined) {
@@ -1048,53 +1275,32 @@ export function verifyLectureTurn(turn, context = {}, policy = {}) {
       if (res.clean) speechCleanCount++;
       else warnings.push("speech_latex_leak");
     }
-    for (const cue of b.cues || []) {
-      cueChecks++;
-      const kindOk = ALLOWED_CUE_KINDS.has(cue.op || cue.kind);
-      const untilOk = !cue.until || ALLOWED_UNTIL.has(cue.until);
-      const stepRef = cue.stepId || b.stepId;
-      // Strict: any cue referencing a stepId MUST exist in validStepIds (no empty-board bypass!)
-      const stepOk = !stepRef || validStepIds.has(stepRef);
-      const wordOk = !cue.word || !b.spoken || b.spoken.includes(cue.word);
-      if (kindOk && untilOk && stepOk && wordOk) {
-        cueValidCount++;
-      } else {
-        if (!stepOk) tier0Violations.push(`H3_dangling_step_ref_${stepRef}`);
-        else warnings.push("cue_mismatch");
-      }
-      if (stepRef) {
-        stepCueCounts.set(stepRef, (stepCueCounts.get(stepRef) || 0) + 1);
-      }
+    for (const cue of normalizeCueList(b.cues)) {
+      validateCue(cue, {
+        defaultStepId: typeof b.stepId === "string" && b.stepId.trim() ? b.stepId.trim() : null,
+        spokenText: b.spoken,
+        mismatchWarning: "cue_mismatch",
+      });
     }
   }
 
-  if (board && Array.isArray(board.columns)) {
-    for (const col of board.columns) {
-      for (const st of col.steps || []) {
-        if (st.say) {
-          speechChecks++;
-          const res = verifySpeechClean(st.say);
-          if (res.clean) speechCleanCount++;
-          else warnings.push("board_say_latex_leak");
-        }
-        for (const cue of Array.isArray(st.cues) ? st.cues : []) {
-          cueChecks++;
-          const kindOk = ALLOWED_CUE_KINDS.has(cue.kind || cue.op);
-          const untilOk = !cue.until || ALLOWED_UNTIL.has(cue.until);
-          const targetStep = cue.stepId || st.id;
-          const stepOk = !targetStep || validStepIds.has(targetStep);
-          const phraseOk = !cue.atPhrase || !st.say || st.say.includes(cue.atPhrase);
-          if (kindOk && untilOk && stepOk && phraseOk) {
-            cueValidCount++;
-          } else {
-            if (!stepOk) tier0Violations.push(`H3_dangling_step_ref_${targetStep}`);
-            else warnings.push("board_cue_mismatch");
-          }
-          if (targetStep) {
-            stepCueCounts.set(targetStep, (stepCueCounts.get(targetStep) || 0) + 1);
-          }
-        }
-      }
+  for (const { step: st, stepId } of boardSteps) {
+    const sayText = st.say ?? st.narration;
+    if (sayText) {
+      speechChecks++;
+      const res = verifySpeechClean(sayText);
+      if (res.clean) speechCleanCount++;
+      else warnings.push("board_say_latex_leak");
+    }
+    if (st.lab !== undefined && st.lab !== null && !hasValidStepLab(st)) {
+      warnings.push("board_lab_invalid_shape");
+    }
+    for (const cue of normalizeCueList(st.cues)) {
+      validateCue(cue, {
+        defaultStepId: stepId,
+        spokenText: sayText,
+        mismatchWarning: "board_cue_mismatch",
+      });
     }
   }
 
