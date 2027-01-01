@@ -173,6 +173,15 @@ void main() {
       expect(eduSprintQuestionsForBook(book).map(_key), [namesakeKey, oldKey]);
     });
 
+    test('repeated labels with their own tagged keys never reserve a file-level key', () async {
+      final original = legacy('old', '1. 求 3+4 的结果是多少？\n1. 求 4+5 的结果是多少？');
+      await seed([original]);
+      final shelf = await openShelf();
+      expect(eduQuestionsFromRecord(original), hasLength(2));
+      expect(await shelf.removeMaterial('math', original.id), isTrue);
+      expect((await repo.load()).bookById('math')!.removedLegacyNumbers, isEmpty);
+    });
+
     test('a remaining copy or undo keeps legacy numbers on the material alone', () async {
       final original = legacy('a', '1. 求 3+4 的结果是多少？\n1. 求 4+5 的结果是多少？\n2. 求 5+6 的结果是多少？');
       await seed([original, original.copyWith(id: 'copy')]);
