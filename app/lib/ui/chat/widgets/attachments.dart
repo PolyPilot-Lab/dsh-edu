@@ -132,7 +132,13 @@ class _AttachButtonState extends State<AttachButton> {
 
 /// Picked-but-unsent attachments, in a strip above the composer's text.
 class ComposerTray extends StatelessWidget {
-  const ComposerTray({super.key, required this.items, required this.onRemove, this.labels = const []});
+  const ComposerTray({
+    super.key,
+    required this.items,
+    required this.onRemove,
+    this.labels = const [],
+    this.onCropDraft,
+  });
 
   final List<DraftAttachment> items;
   final ValueChanged<DraftAttachment> onRemove;
@@ -140,6 +146,10 @@ class ComposerTray extends StatelessWidget {
   /// A small label on the tile at the same position (generation mode's
   /// 首帧 / 尾帧), 6 in from its bottom-left corner.
   final List<Widget?> labels;
+
+  /// Optional crop/edit callback surfaced in the draft image preview bar while
+  /// keeping the tap-to-preview flow unchanged.
+  final ValueChanged<DraftAttachment>? onCropDraft;
 
   static const height = 56 + _overhang;
 
@@ -163,7 +173,18 @@ class ComposerTray extends StatelessWidget {
                     size: const Size.square(56),
                     heroTag: 'draft-${a.id}',
                     image: MemoryImage(a.bytes),
-                    onTap: () => openAttachmentGallery(context, gallery, initialPage: images.indexOf(a)),
+                    onTap: () => openAttachmentGallery(
+                      context,
+                      gallery,
+                      initialPage: images.indexOf(a),
+                      onCrop: onCropDraft == null
+                          ? null
+                          : (pageIndex) {
+                              if (pageIndex >= 0 && pageIndex < images.length) {
+                                onCropDraft!(images[pageIndex]);
+                              }
+                            },
+                    ),
                   )
                 : FileCard(name: a.name, bytes: a.size, height: 56, tinted: true);
             final label = i < labels.length ? labels[i] : null;
@@ -567,29 +588,42 @@ Future<void> openImageViewer(BuildContext context, ImageProvider image, {require
     openAttachmentGallery(context, [ViewerImage(name: name ?? '', image: image, heroTag: heroTag)]);
 
 /// Pictures of one draft/message, including stored pictures not loaded yet.
-Future<void> openAttachmentGallery(BuildContext context, List<ViewerImage> images, {int initialPage = 0}) {
-  if (images.isEmpty) return Future.value();
+Future<void> openAttachmentGallery(
+  BuildContext context,
+  List<ViewerImage> images, {
+  int initialPage = 0,
+  ValueChanged<int>? onCrop,
+}) async {
+  if (images.isEmpty) return;
   // Returning from a picture must not restore the composer's hidden keyboard.
   FocusManager.instance.primaryFocus?.unfocus();
-  return Navigator.of(context).push(
-    PageRouteBuilder<void>(
+  final cropIndex = await Navigator.of(context).push<int>(
+    PageRouteBuilder<int>(
       opaque: false,
       barrierColor: Colors.black.withValues(alpha: 0.92),
       transitionDuration: AppMotion.of(context, AppMotion.standard),
       reverseTransitionDuration: AppMotion.of(context, AppMotion.quick),
       pageBuilder: (context, animation, _) => FadeTransition(
         opacity: animation,
-        child: _ImageViewer(images: List.unmodifiable(images), initialPage: initialPage.clamp(0, images.length - 1)),
+        child: _ImageViewer(
+          images: List.unmodifiable(images),
+          initialPage: initialPage.clamp(0, images.length - 1),
+          canCrop: onCrop != null,
+        ),
       ),
     ),
   );
+  if (cropIndex != null && onCrop != null) {
+    onCrop(cropIndex);
+  }
 }
 
 class _ImageViewer extends StatefulWidget {
-  const _ImageViewer({required this.images, required this.initialPage});
+  const _ImageViewer({required this.images, required this.initialPage, this.canCrop = false});
 
   final List<ViewerImage> images;
   final int initialPage;
+  final bool canCrop;
 
   @override
   State<_ImageViewer> createState() => _ImageViewerState();
@@ -710,6 +744,16 @@ class _ImageViewerState extends State<_ImageViewer> {
                       ),
                     ),
                     const SizedBox(width: 12),
+                    if (widget.canCrop) ...[
+                      GlassIconButton(
+                        key: const ValueKey('attachment-gallery-crop'),
+                        icon: AppIcons.fullscreen,
+                        tooltip: '裁剪',
+                        grouped: false,
+                        onPressed: () => Navigator.of(context).pop(index),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
                     GallerySaveButton(
                       key: ValueKey(index),
                       load: () => _bytes(index),
