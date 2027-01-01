@@ -175,9 +175,10 @@ enum EduPaperPreference {
   String label({required bool english}) => english ? labelEn : labelZh;
 
   static EduPaperPreference parse(Object? raw) => switch (raw) {
+    'plain' || 'whiteboard' => EduPaperPreference.plain,
     'dot_grid' || 'dotGrid' || 'dot' => EduPaperPreference.dotGrid,
-    'graph_grid' || 'graphGrid' || 'graph' => EduPaperPreference.graphGrid,
-    'cornell' => EduPaperPreference.cornell,
+    'graph_grid' || 'graphGrid' || 'graph' || 'gridPaper' => EduPaperPreference.graphGrid,
+    'cornell' || 'cornellNotes' => EduPaperPreference.cornell,
     'chalkboard' || 'slateChalk' || 'slate_chalk' => EduPaperPreference.chalkboard,
     _ => EduPaperPreference.dotGrid,
   };
@@ -314,7 +315,7 @@ EduOnboardingStarterLesson eduStarterLessonFor({
         'title': '首节互动课：导数切线与极值直觉',
         'subject': effectiveSubject,
         'ledgerKey': '$effectiveSubject::导数切线与极值直觉',
-        'revealStepByStep': true,
+        'reveal': 'step',
         'columns': [
           {
             'id': 'intuition',
@@ -327,12 +328,16 @@ EduOnboardingStarterLesson eduStarterLessonFor({
                 'body': '拖动下方实验中的切点 x₀：当切线从下坡变水平再变上坡时，导数 f\'(x₀) 正好跨过 0。',
                 'formula': r"f(x) = x^2 - 2x - 3,\quad f'(x_0) = 2x_0 - 2",
                 'lab': {
-                  'kind': 'tangent',
-                  'title': '动手拖切点找斜率为 0 的驻点',
+                  'type': 'expr_calculus',
+                  'mode': 'tangent',
+                  'label': '动手拖切点找斜率为 0 的驻点',
                   'fn': 'x^2 - 2*x - 3',
-                  'x': 2.0,
+                  'at': 2.0,
                   'xMin': -2.5,
                   'xMax': 4.5,
+                  'goalPrompt': '把切点拖到斜率为 0 的驻点',
+                  'goalTargetX': 1.0,
+                  'goalTolerance': 0.15,
                 },
               },
               {
@@ -354,8 +359,9 @@ EduOnboardingStarterLesson eduStarterLessonFor({
                 'title': '无提示求极值点',
                 'body': '试着独立找出 g(x) = x² - 4x + 5 的驻点 x₀。',
                 'closedBook': {
-                  'prompt': '求 g(x) = x^2 - 4x + 5 导数为 0 的点 x =',
-                  'expected': '2',
+                  'stem': '求 g(x) = x^2 - 4x + 5 导数为 0 的点 x =',
+                  'kind': 'calculation',
+                  'expectedAnswer': '2',
                   'hint': '先求一阶导数 g\'(x) = 2x - 4，再令它等于 0。',
                   'variantKey': '$effectiveSubject::导数切线与极值直觉::v1',
                 },
@@ -380,7 +386,7 @@ EduOnboardingStarterLesson eduStarterLessonFor({
         'title': '首节互动课：线性变换与行列式面积缩放',
         'subject': normalized,
         'ledgerKey': '$normalized::线性变换与行列式面积缩放',
-        'revealStepByStep': true,
+        'reveal': 'step',
         'columns': [
           {
             'id': 'transform',
@@ -393,11 +399,13 @@ EduOnboardingStarterLesson eduStarterLessonFor({
                 'body': '拖动向量端点观察平行四边形面积变化：当两列共线时，面积塌缩为 0，行列式也为 0。',
                 'formula': r'A = \begin{pmatrix} 2 & 1 \\ 0 & 1.5 \end{pmatrix},\quad \det(A) = 3',
                 'lab': {
-                  'kind': 'vectorPlane',
-                  'title': '拖动基向量观察行列式面积',
+                  'type': 'vector_plane',
+                  'label': '拖动基向量观察行列式面积',
+                  'matrix': [2.0, 1.0, 0.0, 1.5],
+                  'showUnitSquare': true,
                   'vectors': [
-                    {'label': 'v₁', 'x': 2.0, 'y': 0.5},
-                    {'label': 'v₂', 'x': 0.5, 'y': 2.0},
+                    {'name': 'v1', 'label': 'v₁', 'x': 2.0, 'y': 0.0},
+                    {'name': 'v2', 'label': 'v₂', 'x': 1.0, 'y': 1.5},
                   ],
                 },
               },
@@ -413,8 +421,9 @@ EduOnboardingStarterLesson eduStarterLessonFor({
                 'title': '独立计算 2×2 行列式',
                 'body': '计算矩阵 [[3, 1], [2, 4]] 的行列式值。',
                 'closedBook': {
-                  'prompt': 'det([[3, 1], [2, 4]]) =',
-                  'expected': '10',
+                  'stem': 'det([[3, 1], [2, 4]]) =',
+                  'kind': 'calculation',
+                  'expectedAnswer': '10',
                   'hint': '主对角线乘积减去副对角线乘积：3×4 - 1×2。',
                   'variantKey': '$normalized::线性变换与行列式面积缩放::v1',
                 },
@@ -439,7 +448,7 @@ EduOnboardingStarterLesson eduStarterLessonFor({
         'title': '首节互动课：循环不变量消灭二分死循环',
         'subject': normalized,
         'ledgerKey': '$normalized::二分查找循环不变量',
-        'revealStepByStep': true,
+        'reveal': 'step',
         'columns': [
           {
             'id': 'invariant',
@@ -470,8 +479,9 @@ EduOnboardingStarterLesson eduStarterLessonFor({
                 'title': '最大比较次数估算',
                 'body': '对 1024 个有序元素做标准二分查找，最坏只需几次区间对半？',
                 'closedBook': {
-                  'prompt': 'log2(1024) =',
-                  'expected': '10',
+                  'stem': 'log2(1024) =',
+                  'kind': 'calculation',
+                  'expectedAnswer': '10',
                   'hint': '2 的几次方等于 1024？',
                   'variantKey': '$normalized::二分查找循环不变量::v1',
                 },
@@ -496,7 +506,7 @@ EduOnboardingStarterLesson eduStarterLessonFor({
       'title': '首节互动课：$fallbackSubject 拆题与防自欺闭环',
       'subject': fallbackSubject,
       'ledgerKey': '$fallbackSubject::拆题与防自欺闭环',
-      'revealStepByStep': true,
+      'reveal': 'step',
       'columns': [
         {
           'id': 'method',
