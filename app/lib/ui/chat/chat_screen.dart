@@ -29,6 +29,7 @@ import '../board/edu_board_hero_tile.dart';
 import '../board/edu_board_page.dart';
 import '../board/edu_board_study.dart';
 import '../common/app_sheet.dart';
+import '../edu/edu_chat_selection_actions.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_media_source_picker.dart';
 import '../edu/edu_sprint_bar.dart';
@@ -691,15 +692,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // Start reading what earlier sessions still owe before the first send.
     ref.read(owedSetupsProvider.notifier);
     // Load a saved manual lock before the first lecture is requested.
-    if (ref.read(eduEditionProvider)) {
-      ref.read(eduBoardExpandPolicyProvider);
-      ref.listenManual(eduHostScopeProvider, (_, _) {
-        _sendingLessons.clear();
-        _declinedBoardTurns.clear();
-        _boardTurn = null;
-        ref.read(eduBoardAutoPromptProvider.notifier).clear();
-      });
-    }
+    if (ref.read(eduEditionProvider)) ref.read(eduBoardExpandPolicyProvider);
     _input.addListener(_updateSlashDraft);
     _showDraft(ref.read(draftStoreProvider).drafts[_draftKey]);
     _input.addListener(_saveDraft);
@@ -716,7 +709,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       ref.read(eduBoardChatRailUnreadProvider.notifier).clear();
       _switchDraft(next);
     });
-    ref.listenManual(activeConnectionProvider.select((c) => c.value?.client), (_, _) {
+    // Repointing an SSH profile can keep both the client and the session ID.
+    void retireConnection() {
       _dropPreparedPhoneSkill();
       _draftScope = Object();
       _sendingLessons.clear();
@@ -733,7 +727,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           _localError = null;
         });
       }
-    });
+    }
+
+    ref.listenManual(eduHostScopeProvider, (_, _) => retireConnection());
+    ref.listenManual(activeConnectionProvider.select((c) => c.value?.client), (_, _) => retireConnection());
     // A create, and its failure, belong to their host, and another host may
     // keep the client (an unknown SSH host falls back to this one).
     ref.listenManual(activeHostProvider, (previous, next) {
@@ -920,8 +917,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final presets = ref.read(agentPresetsProvider).value;
     final picked = ref.read(pendingNewChatModesProvider).preset;
     final preset = newChatPresetToApply(presets, picked);
+    final hostScope = ref.read(eduHostScopeProvider);
     final attempt = Object();
-    bool ownsCreation() => identical(_creating, attempt) && isCurrent();
+    bool ownsCreation() => identical(_creating, attempt) && _matchesHostScope(hostScope) && isCurrent();
     setState(() {
       _creating = attempt;
       _localError = null;
@@ -1078,7 +1076,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (client == null) return;
     final generation = client.mux.generation;
     final scope = _draftScope;
-    bool ownsDraft() => identical(_draftScope, scope) && _sameConnection(client, generation);
+    final hostScope = ref.read(eduHostScopeProvider);
+    bool ownsDraft() =>
+        _matchesHostScope(hostScope) && identical(_draftScope, scope) && _sameConnection(client, generation);
     // 引用追问: the passage above the composer goes in front, as a quote.
     final quote = ref.read(composerQuoteProvider)[_draftKey];
     final asked = quote == null ? typed : withQuote(quote, typed);
@@ -1178,6 +1178,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               typed,
               hasAttachments: drafts.isNotEmpty,
               attachmentNames: [for (final d in drafts) d.name],
+              quotedText: quote,
             )
           : EduLearningIntent.none;
       // A quote or @file usually asks about existing work, not a new lesson.
@@ -1243,7 +1244,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     // The send sound once it has really gone: not for a slash command, an @ pick, or a failed send.
     if (ok) Feel.cue(Cue.send);
-    if (!ok && _sameHost(client)) _giveBack(sessionId, typed, drafts, quote: quote, handedSkills: handedSkills);
+    if (!ok && _sameHost(client, hostScope)) {
+      _giveBack(sessionId, typed, drafts, quote: quote, handedSkills: handedSkills);
+    }
   }
 
   // A failed send belongs to the Host that accepted it. The controller may
@@ -1256,7 +1259,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   /// A send that did not go out (`send` is false only then) comes back on the Host that had
   /// it, over a reconnect too (#1416); never into a replacement Host.
-  bool _sameHost(DshClient client) => mounted && identical(ref.read(activeConnectionProvider).value?.client, client);
+  bool _sameHost(DshClient client, String scope) =>
+      _matchesHostScope(scope) && identical(ref.read(activeConnectionProvider).value?.client, client);
+
+  bool _matchesHostScope(String scope) => mounted && ref.read(eduHostScopeProvider) == scope;
+
+  bool _ownsComposer(String scope, String? sessionId) =>
+      _matchesHostScope(scope) && ref.read(currentSessionProvider) == sessionId;
 
   /// 没发出去:把字、附件和引用还给那个对话(用户还没开始打新的才还)。
   void _giveBack(
@@ -1343,21 +1352,47 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   /// Send the original prompt in the new version. A failed send keeps its
   /// draft; [send] false only puts it there.
-  Future<void> _resend(String sessionId, String text, List<DraftAttachment> images, {bool send = true}) async {
+  Future<void> _resend(
+    String hostScope,
+    String sessionId,
+    String text,
+    List<DraftAttachment> images, {
+    bool send = true,
+  }) async {
+    if (!_matchesHostScope(hostScope)) return;
     if (send) {
       final client = ref.read(activeConnectionProvider).value?.client;
       if (client == null) return;
       final chat = ref.read(chatProvider(sessionId).notifier);
       final ok = await _sendVersionPrompt(chat, sessionId, text, client, attachments: images);
-      if (ok || !_sameHost(client)) return;
+      if (ok || !_sameHost(client, hostScope)) return;
     }
     final (:quote, :body) = splitQuote(withoutAppNotes(text));
     _giveBack(sessionId, body, images, quote: quote);
   }
 
-  /// 「引用」 on a reply of [sessionId]: the passage above its composer.
-  void _quote(String sessionId, String passage) {
+  /// A selection sheet or board route can survive switching conversations.
+  void _quote(String hostScope, String? sessionId, String passage) {
+    if (!_ownsComposer(hostScope, sessionId)) return;
+    if (sessionId == null) {
+      _compose(passage, quoteChip: false);
+      return;
+    }
     ref.read(composerQuoteProvider.notifier).set(sessionId, passage);
+    _focus.requestFocus();
+  }
+
+  void _applyEduSelectionPlan(String hostScope, String sessionId, EduSelectionDraftPlan? plan) {
+    if (plan == null || !_ownsComposer(hostScope, sessionId)) return;
+    ref.read(composerQuoteProvider.notifier).set(sessionId, plan.quote);
+    if (plan.skillName case final skill?) _rememberSkill(skill);
+    if (_draftKey == sessionId && plan.draftValue.text != _input.text) {
+      _input.restoreDraft(plan.draftValue.text);
+      if (plan.draftValue.selection.isValid) {
+        _input.selection = plan.draftValue.selection;
+      }
+      _saveDraft();
+    }
     _focus.requestFocus();
   }
 
@@ -1802,6 +1837,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           );
     final archive = ref.read(eduBoardArchiveProvider);
     final study = EduBoardStudy(ProviderScope.containerOf(context, listen: false), sessionId);
+    final boardHost = ref.read(eduHostScopeProvider);
     EduBoardPage page(_ResolvedEduBoard board) => EduBoardPage(
       doc: board.doc,
       initialCues: board.cues,
@@ -1811,13 +1847,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       rawBoardJson: board.rawBoardJson,
       archive: archive,
       autoStartLecture: autoStartLecture,
-      onQuote: (passage) {
-        if (sessionId != null) {
-          _quote(sessionId, passage);
-        } else {
-          _compose(passage, quoteChip: false);
-        }
-      },
+      onQuote: (passage) => _quote(boardHost, sessionId, passage),
       study: study,
       onSubmitInkVision: _injectInkVision,
       callConversationFactory: _eduBoardCallFactory,
@@ -1825,7 +1855,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
     // A phone route lives outside ChatScreen's rebuilds. Follow just the board
     // that opened it, then stop listening once its fence closes.
-    final boardHost = ref.read(eduHostScopeProvider);
     final source = resolved.source;
     var current = resolved;
     final content = sessionId != null && source != null && resolved.isStreaming
@@ -2025,14 +2054,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   /// 「立即发送」 / 「发送」 on a waiting message.
-  Future<void> _sendNow(PendingPrompt prompt) async {
-    final sessionId = ref.read(currentSessionProvider);
-    if (sessionId == null) return;
+  Future<void> _sendNow(String hostScope, String sessionId, PendingPrompt prompt) async {
+    if (!_ownsComposer(hostScope, sessionId)) return;
     final client = ref.read(activeConnectionProvider).value?.client;
     if (client == null) return;
     final generation = client.mux.generation;
     final lost = await ref.read(chatProvider(sessionId).notifier).sendNow(prompt);
-    if (_sameConnection(client, generation)) _giveBackLost(sessionId, lost);
+    if (_matchesHostScope(hostScope) && _sameConnection(client, generation)) _giveBackLost(sessionId, lost);
   }
 
   /// A waiting message taken out to go again did not make it back: into the
@@ -2046,16 +2074,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   /// "撤回" on a queued message: out of the inbox and back into the composer
   /// (unless the person already started typing something new).
-  Future<void> _withdraw(PendingPrompt prompt) async {
-    final sessionId = ref.read(currentSessionProvider);
-    if (sessionId == null) return;
+  Future<void> _withdraw(String hostScope, String sessionId, PendingPrompt prompt) async {
+    if (!_ownsComposer(hostScope, sessionId)) return;
     final client = ref.read(activeConnectionProvider).value?.client;
     if (client == null) return;
     final generation = client.mux.generation;
     final readyNumber = client.mux.lastReadyGenerationNumber;
     final ok = await ref.read(chatProvider(sessionId).notifier).withdrawQueued(prompt);
-    if (!ok ||
-        !mounted ||
+    if (!mounted ||
+        !ok ||
+        !_matchesHostScope(hostScope) ||
         !_sameConnection(client, generation) ||
         client.mux.lastReadyGenerationNumber != readyNumber) {
       return;
@@ -2594,8 +2622,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final client = ref.read(activeConnectionProvider).value?.client;
     if (client == null) return;
     final generation = client.mux.generation;
+    final hostScope = ref.read(eduHostScopeProvider);
     final lost = await ref.read(chatProvider(sessionId).notifier).cancel();
-    if (_sameConnection(client, generation)) _giveBackLost(sessionId, lost);
+    if (_matchesHostScope(hostScope) && _sameConnection(client, generation)) _giveBackLost(sessionId, lost);
   }
 
   /// The engine could not be reached: try again.
@@ -3039,9 +3068,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final shellWindow = edu ? (AdaptiveChrome.maybeOf(context)?.layout.window ?? MediaQuery.sizeOf(context)) : Size.zero;
     final splitCapable = edu && widget.back == null && WindowClass.ofSize(shellWindow) == WindowClass.expanded;
     _currentSplitCapable = splitCapable;
-    final boardHost = edu ? ref.watch(eduHostScopeProvider) : null;
-    if (sessionId != _boardTrackedSessionId || boardHost != _boardTrackedHost) {
-      _boardTrackedHost = boardHost;
+    final hostScope = ref.watch(eduHostScopeProvider);
+    if (sessionId != _boardTrackedSessionId || hostScope != _boardTrackedHost) {
+      _boardTrackedHost = hostScope;
       _boardTrackedSessionId = sessionId;
       _seenBoardDocIds.clear();
       _boardBaselineReady = false;
@@ -3428,17 +3457,34 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                           return false;
                                         },
                                         child: ChatList(
-                                          key: ValueKey(sessionId),
+                                          key: ValueKey((hostScope, sessionId)),
                                           sessionId: sessionId,
                                           toTop: _toTop,
                                           topInset: headerHeight + sprintTopInset,
                                           bottomInset: ChatLayout.overlap,
                                           scrolledUnder: _edges.scrolledUnder,
-                                          onWithdraw: _withdraw,
-                                          onSendNow: _sendNow,
-                                          onEditPrompt: _compose,
-                                          onResend: _resend,
-                                          onQuote: readOnly ? null : (passage) => _quote(sessionId, passage),
+                                          onWithdraw: (prompt) => _withdraw(hostScope, sessionId, prompt),
+                                          onSendNow: (prompt) => _sendNow(hostScope, sessionId, prompt),
+                                          onEditPrompt: (text) {
+                                            if (_matchesHostScope(hostScope)) _compose(text);
+                                          },
+                                          onResend: (id, text, images, {send = true}) =>
+                                              _resend(hostScope, id, text, images, send: send),
+                                          onQuote: readOnly ? null : (passage) => _quote(hostScope, sessionId, passage),
+                                          onEduAskSelection: edu && !readOnly && widget.back == null && !isChild
+                                              ? (passage) => _applyEduSelectionPlan(
+                                                  hostScope,
+                                                  sessionId,
+                                                  planEduAskSelection(selected: passage, currentDraft: _input.value),
+                                                )
+                                              : null,
+                                          onEduBoardSelection: edu && !readOnly && widget.back == null && !isChild
+                                              ? (passage) => _applyEduSelectionPlan(
+                                                  hostScope,
+                                                  sessionId,
+                                                  planEduBoardSelection(selected: passage, currentDraft: _input.value),
+                                                )
+                                              : null,
                                           onToast: _composerToast,
                                           onSwitchModel: readOnly ? null : _switchModel,
                                         ),
@@ -3771,7 +3817,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                 panel: SendModeToolbar(onPick: _pickSendToolbarMode, onDictate: _dictateMore),
                                 bar: Composer(
                                   // Same-host reconnects must not detach an active hold or its editor.
-                                  key: ValueKey((host, sessionId)),
+                                  key: ValueKey((hostScope, sessionId)),
                                   fullscreen: _fullscreenDraft,
                                   onFullscreenChanged: _setDraftEditor,
                                   hardwareEnterSends: ref.watch(settingsProvider.select((s) => s.hardwareEnterSends)),
@@ -3841,6 +3887,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                       final quote? => QuoteChip(
                                         quote: quote,
                                         onRemove: () {
+                                          if (!_ownsComposer(hostScope, sessionId)) return;
                                           _dismissSendToolbar();
                                           ref.read(composerQuoteProvider.notifier).clear(_draftKey);
                                         },
@@ -3871,17 +3918,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     );
     final boardPane = splitVisual
         ? _EduBoardSplitPane(
-            key: ValueKey(boardHost),
+            key: ValueKey(hostScope),
             sessionId: sessionId,
             onClose: () => ref.read(eduBoardSplitOpenProvider.notifier).close(),
-            onQuote: (passage) {
-              final active = ref.read(currentSessionProvider);
-              if (active != null) {
-                _quote(active, passage);
-              } else {
-                _compose(passage, quoteChip: false);
-              }
-            },
+            onQuote: (passage) => _quote(hostScope, sessionId, passage),
             onSubmitInkVision: _injectInkVision,
             callConversationFactory: _eduBoardCallFactory,
           )
