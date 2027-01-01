@@ -42,6 +42,35 @@
 | Slide answers spoil the problem | Pasting a full slide reveals the solution | Offline exam splitter masks answers per question with one-tap original-page provenance |
 | AI guesses whether your algebra matches | Hallucinates equivalence or misses the first error | Local exact math equivalence verifier (`verify-math`) + handwritten scratchpad mistake-first grading |
 
+### Interface preview
+
+The preview below automatically adapts to GitHub's light and dark themes:
+
+<table>
+  <tr>
+    <td width="74%" align="center" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/edu-board-showcase-dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/edu-board-showcase-light.png">
+        <img src="docs/assets/edu-board-showcase-light.png" alt="DSH-EDU interactive whiteboard showing two-column calculus labs (tangent slope and Riemann sum) with a red callout cue and voice narration bar" width="100%">
+      </picture>
+      <br>
+      <b>Interactive Whiteboard &amp; Live Labs</b><br>
+      <sub>Two-column calculus board (tangent slope &amp; Riemann sum) with dynamic callout cues, ink lasso, and voice narration</sub>
+    </td>
+    <td width="26%" align="center" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/edu-source-reveal-dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/edu-source-reveal-light.png">
+        <img src="docs/assets/edu-source-reveal-light.png" alt="DSH-EDU verbatim source viewer sheet for university calculus with per-question masked answers, viewed status logging, and a draft request for a whiteboard explanation" width="100%">
+      </picture>
+      <br>
+      <b>Verbatim Source &amp; Masked Answers</b><br>
+      <sub>Highlights original slide pages, keeps each answer masked until revealed (logged as viewed), and prepares a whiteboard request for you to review and send</sub>
+    </td>
+  </tr>
+</table>
+
 ## Features and implementation
 
 <details>
