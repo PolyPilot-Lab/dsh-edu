@@ -289,6 +289,7 @@ class EduInkController {
   final List<List<EduInkStroke>> _past = [];
   final List<List<EduInkStroke>> _future = [];
 
+  void Function(bool commit)? _pendingTap;
   EduInkStroke? _activeStroke;
   List<EduInkStroke>? _eraseSnapshot;
   List<EduInkStroke> _lastErased = const [];
@@ -309,7 +310,8 @@ class EduInkController {
   List<EduInkStroke> get strokes => List.unmodifiable(_strokes);
   EduInkStroke? get activeStroke => _activeStroke;
   bool get hasActive => _activeStroke != null || _eraseSnapshot != null;
-  bool get canUndo => _past.isNotEmpty;
+  bool get hasPendingTap => _pendingTap != null;
+  bool get canUndo => _past.isNotEmpty || (hasPendingTap && (_activeStroke != null || _strokes.isNotEmpty));
   bool get canRedo => _future.isNotEmpty;
   double get activeEraseRadius => _eraseRadius;
 
@@ -328,6 +330,19 @@ class EduInkController {
     return r;
   }
 
+  /// A lifted stylus tap waits for a possible double-tap. History must see
+  /// it before taking a step, while cancellation and restore must discard it.
+  void deferTap(void Function(bool commit) resolve) => _pendingTap = resolve;
+
+  void commitPendingTap() => _resolveTap(true);
+
+  void _resolveTap(bool commit) {
+    // Detach first: replaying an eraser starts another begin/cancel cycle.
+    final resolve = _pendingTap;
+    _pendingTap = null;
+    resolve?.call(commit);
+  }
+
   /// Starts a pen/highlighter/eraser gesture at world coordinate [world].
   /// Returns false if storage capacity is full or tool is not an ink tool.
   bool begin(
@@ -341,6 +356,7 @@ class EduInkController {
     int? timestampMicros,
   }) {
     if (!inputEnabled) return false;
+    commitPendingTap();
     cancel();
     _lastErased = const [];
     final k = zoom.isFinite && zoom > 0 ? zoom.clamp(_minZoom, 12.0) : 1.0;
@@ -468,6 +484,7 @@ class EduInkController {
   /// Cancels an in-flight stroke/erase cleanly (e.g. when a 2nd finger lands
   /// to start pinch-zoom), keeping history untouched.
   bool cancel() {
+    _resolveTap(false);
     _smoothedWorld = null;
     _activeShape = EduStrokeShape.freehand;
     _straightStart = null;
@@ -509,6 +526,7 @@ class EduInkController {
   }
 
   bool undo() {
+    commitPendingTap();
     cancel();
     if (_past.isEmpty) return false;
     _future.add(_strokes);
@@ -517,6 +535,7 @@ class EduInkController {
   }
 
   bool redo() {
+    commitPendingTap();
     cancel();
     if (_future.isEmpty) return false;
     _past.add(_strokes);
@@ -525,6 +544,7 @@ class EduInkController {
   }
 
   bool clearAll() {
+    commitPendingTap();
     cancel();
     if (_strokes.isEmpty) return false;
     _pushHistory(List.of(_strokes));

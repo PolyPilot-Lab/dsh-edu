@@ -1,6 +1,10 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:dsh_app/edu/edu_session_record.dart';
 import 'package:dsh_app/state/composer_quote.dart';
+import 'package:dsh_app/state/edu_session_records_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/draft_store.dart';
 import 'package:dsh_app/state/drawer_view_state.dart';
@@ -64,6 +68,7 @@ void main() {
   Future<(ProviderContainer, FakeWorkspaceHost, _Backend)> start({
     bool running = false,
     ImageSnapshots? snapshots,
+    EduSessionRecordStore? previews,
   }) async {
     final host = FakeWorkspaceHost();
     host.seedSession('s1', 'First', DateTime.now(), running: running);
@@ -78,6 +83,7 @@ void main() {
         activeHostProvider.overrideWith(_SwitchHost.new),
         readListIdentityProvider.overrideWithValue(null),
         sessionDeletionBackendProvider.overrideWithValue(backend),
+        if (previews != null) eduSessionRecordStoreProvider.overrideWithValue(previews),
         imageSnapshotsProvider.overrideWithValue(snapshots ?? _Snapshots()),
       ],
     );
@@ -96,6 +102,70 @@ void main() {
     addTearDown(value.close);
     return value;
   }
+
+  test('confirmed deletion forgets only the captured host and rejects late preview writes', () async {
+    final root = await Directory.systemTemp.createTemp('edu_delete_');
+    addTearDown(() => root.delete(recursive: true));
+    final store = EduSessionRecordStore(rootDir: () async => root);
+    final (container, _, backend) = await start(previews: store);
+    final hostKey = container.read(eduSessionPreviewKeyProvider);
+    const otherKey = 'relay:pc';
+    final records = container.read(eduSessionRecordsProvider.notifier);
+    records.recordOutgoing(sessionId: 's1', text: '本机内容');
+    final record = container.read(eduSessionRecordsProvider)['s1']!;
+    await store.upsert(otherKey, record);
+    final thumbnail = await store.saveThumbnail(
+      hostKey: hostKey,
+      sessionId: 's1',
+      bytes: Uint8List.fromList([1, 2]),
+    );
+    backend.failures['s1'] = const DshRemoteException('unavailable', 'controlled refusal');
+    final refused = await container.read(sessionDeletionProvider.notifier).delete(['s1'], owner: owner(container));
+    expect(refused.deleted, isEmpty);
+    expect((await store.loadAll(hostKey)).keys, contains('s1'));
+    expect(File(thumbnail!).existsSync(), isTrue);
+
+    backend.failures.clear();
+    final deleted = await container.read(sessionDeletionProvider.notifier).delete(['s1'], owner: owner(container));
+    expect(deleted.deleted, ['s1']);
+    records.recordOutgoing(sessionId: 's1', text: '已删预览迟到');
+    expect(container.read(eduSessionRecordsProvider), isEmpty);
+    await store.upsert(hostKey, record);
+    final restarted = EduSessionRecordStore(rootDir: () async => root);
+    expect(await restarted.loadAll(hostKey), isEmpty);
+    expect(File(thumbnail).existsSync(), isFalse);
+    expect((await restarted.loadAll(otherKey)).keys, contains('s1'));
+  });
+
+  test('a late SSH delete cleans the captured preview even if the same profile now points elsewhere', () async {
+    final root = await Directory.systemTemp.createTemp('edu_delete_ssh_');
+    addTearDown(() => root.delete(recursive: true));
+    final store = EduSessionRecordStore(rootDir: () async => root);
+    final (container, _, backend) = await start(previews: store);
+    const ssh = SshHostConfig(id: 'lab', name: 'Lab', host: 'private.example', user: 'teacher');
+    final hosts = container.read(hostsProvider.notifier);
+    await hosts.saveSsh(ssh);
+    (container.read(activeHostProvider.notifier) as _SwitchHost).set(const HostRef.ssh('lab'));
+    final client = container.read(activeConnectionProvider).value!.client;
+    container.read(switchConnectionProvider.notifier).set(
+      HostConnection(client: client, isLocal: false, kind: HostKind.ssh, hostId: ssh.id),
+    );
+    await container.read(sessionsProvider.future);
+    final first = container.read(eduSessionPreviewKeyProvider);
+    container.read(eduSessionRecordsProvider.notifier).recordOutgoing(sessionId: 's1', text: 'first');
+    expect((await store.loadAll(first)).keys, contains('s1'));
+    final gate = backend.gates['s1'] = Completer<void>();
+    final deletion = container.read(sessionDeletionProvider.notifier).delete(['s1'], owner: owner(container));
+    expect(backend.calls, ['s1']);
+    await hosts.saveSsh(ssh.copyWith(port: 2222));
+    final second = container.read(eduSessionPreviewKeyProvider);
+    container.read(eduSessionRecordsProvider.notifier).recordOutgoing(sessionId: 's1', text: 'second');
+    gate.complete();
+    expect((await deletion).retired, isTrue);
+    expect(await store.loadAll(first), isEmpty);
+    expect((await store.loadAll(second)).keys, contains('s1'));
+    expect(container.read(eduSessionRecordsProvider).keys, contains('s1'));
+  });
 
   test('snapshot cleanup cannot delay the deletion receipt or the next batch item', () async {
     final cleanup = Completer<void>();

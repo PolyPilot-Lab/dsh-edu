@@ -384,6 +384,50 @@ void main() {
     }
   });
 
+  test('editing a saved SSH destination retires pinned boards, archive data and fallback ink together', () async {
+    final support = await Directory.systemTemp.createTemp('edu-ssh-');
+    addTearDown(() => support.delete(recursive: true));
+    final container = ProviderContainer(
+      overrides: [eduBoardSupportDirectoryProvider.overrideWithValue(() async => support)],
+    );
+    addTearDown(container.dispose);
+    const ssh = SshHostConfig(id: 'school', name: 'Lab', host: 'private.example', user: 'teacher');
+    final hosts = container.read(hostsProvider.notifier);
+    await hosts.saveSsh(ssh);
+    container.read(activeHostProvider.notifier).select(const HostRef.ssh('school'));
+    EduBoardArchive archive() => container.read(eduBoardArchiveProvider);
+    final original = archive();
+    final doc = _board('same');
+    final snapshot = EduBoardSnapshot.fromDoc(doc, sessionId: 'chat', inkJson: _stroke(10));
+    await original.saveSnapshot(snapshot);
+    await EduBoardStore.saveInk(doc.id, _stroke(10), sessionId: 'chat', hostScope: original.hostScope);
+    await EduBoardStore.saveRevealedCount(doc.id, 1, sessionId: 'chat', hostScope: original.hostScope);
+    container.read(eduBoardSplitOpenProvider.notifier).openWith(doc: doc, archivedSnapshot: snapshot, sessionId: 'chat');
+    await hosts.saveSsh(ssh.copyWith(name: 'Renamed'));
+    expect(archive(), same(original));
+    expect(container.read(eduBoardSplitOpenProvider), isTrue);
+    for (final other in [ssh.copyWith(host: 'second.example'), ssh.copyWith(port: 2222), ssh.copyWith(user: 'pupil')]) {
+      await hosts.saveSsh(other);
+      expect(container.read(eduBoardSplitRequestProvider), isNull);
+      expect(container.read(eduBoardSplitOpenProvider), isFalse);
+      final current = archive();
+      expect(await current.listSnapshots(), isEmpty);
+      expect(await EduBoardStore.loadInk(doc.id, sessionId: 'chat', hostScope: current.hostScope), isNull);
+      expect(await EduBoardStore.loadRevealedCount(doc.id, sessionId: 'chat', hostScope: current.hostScope), isNull);
+      await current.saveSnapshot(snapshot.copyWith(inkJson: _stroke(20)));
+      await EduBoardStore.saveInk(doc.id, _stroke(20), sessionId: 'chat', hostScope: current.hostScope);
+    }
+    await hosts.saveSsh(ssh);
+    expect(await archive().loadSnapshot(doc.id, sessionId: 'chat'), snapshot);
+    expect(await EduBoardStore.loadInk(doc.id, sessionId: 'chat', hostScope: archive().hostScope), _stroke(10));
+    expect(await EduBoardStore.loadRevealedCount(doc.id, sessionId: 'chat', hostScope: archive().hostScope), 1);
+    expect(archive().hostScope, matches(RegExp(r'^[0-9a-f]{64}$')));
+    await for (final entry in support.list(recursive: true)) {
+      expect(entry.path, isNot(contains(ssh.host)));
+      if (entry is File) expect(await entry.readAsString(), isNot(contains(ssh.host)));
+    }
+  });
+
   test('legacy and scoped preference fallbacks cannot overwrite another conversation', () async {
     await EduBoardStore.saveInk('shared', _stroke(10));
     await EduBoardStore.saveRevealedCount('shared', 1);

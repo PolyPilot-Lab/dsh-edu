@@ -79,7 +79,9 @@ void main() {
       final view = redactMaterialPages([EduSourcePageRecord(pageNumber: 1, text: source)], analyzed.questions);
       expect(view.safePageText, contains(q.stem));
       expect(view.safePageText, isNot(contains('4')), reason: row);
-      expect(view.maskedAnswer, contains('第 2 题：4'));
+      // The source viewer reveals each parsed key on its own question.
+      expect(view.maskedAnswer, isNull);
+      expect(q.hasMaskedSolution, isTrue);
       final prompt = EduMaterialIntakePipeline.buildQuestionPrompt(subject: '数学', question: q);
       expect(prompt, isNot(contains('4')), reason: row);
     }
