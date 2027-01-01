@@ -323,6 +323,54 @@ void main() {
     expect(replaced.inkJson, _stroke(10));
   });
 
+  for (final patched in [false, true]) {
+    test('a longer chat replay (patched: $patched) cannot roll back a shorter voice edit, but new steps still append', () async {
+      final root = await Directory.systemTemp.createTemp('dsh-board-voice-replay-');
+      addTearDown(() => root.delete(recursive: true));
+      final archive = EduBoardArchive(rootDir: () async => root);
+      final original = _branch(_board('A'));
+      final raw = patched ? _source('A') : encodeEduBoard(original);
+      final card = EduBoardSnapshot.fromDoc(original, rawBoardJson: raw, inkJson: _stroke(20));
+      final voice = parseEduBoard(_source('A').replaceFirst('Problem A', 'New solution'))!;
+      await archive.saveDocument(card);
+      await archive.saveDocument(EduBoardSnapshot.fromDoc(voice), liveUpdate: true);
+      final reopened = EduBoardArchive(rootDir: () async => root);
+      await reopened.updateRevealedCount('A', 1);
+      expect(await reopened.saveDocument(card), isNull);
+      expect(await reopened.saveDocument(EduBoardSnapshot.fromDoc(original)), isNull);
+      final saved = (await reopened.loadSnapshot('A'))!;
+      expect(saved.parseBoardDoc()!.steps.single.body, 'New solution');
+      expect(saved.inkJson, _stroke(20));
+      final appended = await reopened.saveDocument(EduBoardSnapshot.fromDoc(_branch(voice)));
+      expect(appended!.stepCount, 2);
+      expect(appended.parseBoardDoc()!.steps.first.body, 'New solution');
+    });
+  }
+
+  for (final withFence in [false, true]) {
+    test('consecutive voice corrections reject every prior resolved replay (fence: $withFence)', () async {
+      final root = await Directory.systemTemp.createTemp('dsh-board-repeat-');
+      addTearDown(() => root.delete(recursive: true));
+      final archive = EduBoardArchive(rootDir: () async => root);
+      final two = _branch(_board('A'));
+      final three = applyEduBoardPatches(two, const [
+        EduBoardAppendStepPatch(columnId: 'alternative', steps: [EduBoardStepDraft(id: 's3', body: 'Third')]),
+      ]).doc;
+      expect(three.steps, hasLength(3));
+      final before = EduBoardSnapshot.fromDoc(three, rawBoardJson: withFence ? _source('A') : null);
+      final intermediate = EduBoardSnapshot.fromDoc(two);
+      final latest = parseEduBoard(_source('A').replaceFirst('Problem A', 'Corrected'))!;
+      await archive.saveDocument(before);
+      await archive.saveDocument(intermediate, liveUpdate: true);
+      await archive.saveDocument(EduBoardSnapshot.fromDoc(latest), liveUpdate: true);
+      final reopened = EduBoardArchive(rootDir: () async => root);
+      expect(await reopened.saveDocument(before), isNull);
+      expect(await reopened.saveDocument(intermediate), isNull);
+      expect((await reopened.loadSnapshot('A'))!.parseBoardDoc()!.steps.single.body, 'Corrected');
+      expect(await reopened.saveDocument(EduBoardSnapshot.fromDoc(_branch(latest))), isNotNull);
+    });
+  }
+
   test('raw chat replays preserve same-length updates and still allow subsequent replacements', () async {
     final root = await Directory.systemTemp.createTemp('dsh-board-revisions-');
     addTearDown(() => root.delete(recursive: true));

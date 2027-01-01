@@ -56,6 +56,7 @@ final class EduBoardSnapshot {
     this.sourceFileName,
     this.sourceFileExt,
     required this.updatedAt,
+    this.supersededDigests = const [],
   });
 
   /// The effective document takes precedence over a caller's original chat fence.
@@ -133,6 +134,10 @@ final class EduBoardSnapshot {
 
   /// ISO-8601 timestamp string (UTC recommended).
   final String updatedAt;
+
+  /// Resolved documents may differ from their source fence after patches.
+  /// Consecutive corrections must retire each of those payloads independently.
+  final List<String> supersededDigests;
 
   /// Parsed UTC [DateTime] for [updatedAt], or null if malformed.
   DateTime? get updatedAtDateTime => DateTime.tryParse(updatedAt)?.toUtc();
@@ -241,6 +246,7 @@ final class EduBoardSnapshot {
     int? stepCount,
     int? inkStrokeCount,
     String? updatedAt,
+    List<String>? supersededDigests,
   }) {
     final count = revealedCount ?? this.revealedCount;
     final payload = rawBoardJson ?? this.rawBoardJson;
@@ -268,11 +274,12 @@ final class EduBoardSnapshot {
       sourceFileName: preview.source,
       sourceFileExt: preview.source == null ? null : _extractFileExt(preview.source!),
       updatedAt: updatedAt ?? this.updatedAt,
+      supersededDigests: supersededDigests ?? this.supersededDigests,
     );
   }
 
   // Earlier previews could count a later column too soon after clipping the first.
-  static const _previewVersion = 2;
+  static const _previewVersion = 3;
 
   Map<String, Object?> get _previewJson => {
     'version': _previewVersion,
@@ -298,6 +305,7 @@ final class EduBoardSnapshot {
     'inkStrokeCount': inkStrokeCount,
     'visiblePreview': _previewJson,
     'updatedAt': updatedAt,
+    if (supersededDigests.isNotEmpty) 'supersededDigests': supersededDigests,
   };
 
   /// Lightweight serialization for `index.json` (omits large board/ink payloads).
@@ -362,6 +370,10 @@ final class EduBoardSnapshot {
       sourceFileName: preview.source,
       sourceFileExt: preview.source == null ? null : _extractFileExt(preview.source!),
       updatedAt: updatedAt,
+      supersededDigests: switch (map['supersededDigests']) {
+        final List digests => List<String>.unmodifiable(digests.whereType<String>().toSet()),
+        _ => const [],
+      },
     );
   }
 
@@ -385,7 +397,8 @@ final class EduBoardSnapshot {
           _stringListEquals(labLabels, other.labLabels) &&
           sourceFileName == other.sourceFileName &&
           sourceFileExt == other.sourceFileExt &&
-          updatedAt == other.updatedAt;
+          updatedAt == other.updatedAt &&
+          _stringListEquals(supersededDigests, other.supersededDigests);
 
   @override
   int get hashCode => Object.hash(
@@ -406,6 +419,7 @@ final class EduBoardSnapshot {
     sourceFileName,
     sourceFileExt,
     updatedAt,
+    Object.hashAll(supersededDigests),
   );
 
   @override
@@ -493,12 +507,17 @@ class EduBoardArchive {
     final newLength = next?.steps.length ?? document.stepCount;
     final shorter = previous.hasBoardPayload && oldLength > newLength;
     if (shorter && !liveUpdate) return null;
-    if (!liveUpdate && previous.hasBoardPayload && oldLength == newLength) {
+    if (!liveUpdate && previous.hasBoardPayload) {
       final incoming = _boardDigest(document.rawBoardJson);
       // A decoded replay may lack a fence. A full-screen card may instead carry
       // a different, older fence for the same ID. Neither can supersede an edit.
-      if (document.sourceDigest == null || incoming == previous.sourceDigest) return null;
-      if (incoming == document.sourceDigest && previous.sourceDigest != _boardDigest(previous.rawBoardJson)) {
+      // The original fence can be longer after a voice correction. Compare the
+      // payload, not just its length or origin: a real append has a new digest.
+      if (incoming == previous.sourceDigest || previous.supersededDigests.contains(incoming)) return null;
+      if (oldLength == newLength && document.sourceDigest == null) return null;
+      if (oldLength == newLength &&
+          incoming == document.sourceDigest &&
+          previous.sourceDigest != _boardDigest(previous.rawBoardJson)) {
         // Only enrich a legacy snapshot if its complete canonical content is unchanged.
         if (previous.sourceDigest != null || prior == null || encodeEduBoard(prior) != document.rawBoardJson) {
           return null;
@@ -509,6 +528,9 @@ class EduBoardArchive {
     final limit = shorter ? null : sharedEduBoardStepCount(prior, next);
     return _saveSnapshot(root, document.copyWith(
       sourceDigest: document.sourceDigest ?? previous.sourceDigest,
+      supersededDigests: shorter
+          ? List<String>.unmodifiable({...previous.supersededDigests, _boardDigest(previous.rawBoardJson)})
+          : previous.supersededDigests,
       inkJson: previous.inkJson,
       inkStrokeCount: previous.inkStrokeCount,
       surface: previous.surface,
@@ -1042,7 +1064,7 @@ String _cleanBoardText(String raw) => raw
 
 // Apply the reveal boundary before filtering, including when the first card is a hint.
 Iterable<EduBoardStep> _visibleSteps(EduBoardDoc doc, int count) =>
-    doc.steps.take(count < 0 ? 0 : count).where((step) => !step.kind.isAssistedReveal);
+    doc.steps.take(count < 0 ? 0 : count).where((step) => !step.kind.isAssistedReveal && step.predict == null);
 
 ({String? summary, List<String> labs, String? source}) _visiblePreview(EduBoardDoc? doc, int count) {
   if (doc == null || count <= 0) return (summary: null, labs: const [], source: null);
