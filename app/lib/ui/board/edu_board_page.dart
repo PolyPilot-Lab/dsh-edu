@@ -219,8 +219,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   int _restoreGeneration = 0;
   bool get _restoring => !_ink.inputEnabled;
   bool _revealChangedWhileRestoring = false;
+  bool _liveUpdateWhileRestoring = false;
 
-  late final EduBoardArchive _archive = widget.archive ?? ref.read(eduBoardArchiveProvider);
+  late final EduBoardArchive _initialArchive = ref.read(eduBoardArchiveProvider);
+  EduBoardArchive get _archive => widget.archive ?? _initialArchive;
   late final EduBoardCameraNotifier _cameraNotifier = EduBoardCameraNotifier();
   late final EduBoardWritingNotifier _writingNotifier = EduBoardWritingNotifier(vsync: this);
   late final EduBoardCueOverlayNotifier _cueOverlay = EduBoardCueOverlayNotifier(vsync: this)
@@ -247,7 +249,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   bool _showInk = true;
   EduStrokeShape _strokeShape = EduStrokeShape.freehand;
   bool _stylusOnly = false;
-  final GlobalKey _voiceDockKey = GlobalKey();
+  GlobalKey _voiceDockKey = GlobalKey();
   bool _tabletHandwriteMode = false;
   bool _penCaseOnRight = false;
   bool _voiceCallActive = false;
@@ -506,8 +508,16 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _surface = widget.initialSurface!;
       _notifySurfaceChangedPostFrame(_surface);
     }
-    if (oldWidget.study?.sessionId != widget.study?.sessionId ||
-        oldWidget.study?.container != widget.study?.container ||
+    final ownerChanged =
+        oldWidget.archive != widget.archive ||
+        oldWidget.study?.sessionId != widget.study?.sessionId ||
+        oldWidget.study?.container != widget.study?.container;
+    if (ownerChanged) {
+      // Unmount the previous call and invalidate its callbacks, even on a later return to the same session.
+      _voiceDockKey = GlobalKey();
+      _voiceCallActive = false;
+    }
+    if (ownerChanged ||
         (!identical(oldWidget.doc, widget.doc) &&
             (_doc.id != widget.doc.id || _doc.effectiveLedgerKey != widget.doc.effectiveLedgerKey))) {
       _switchDocument(widget.doc);
@@ -522,7 +532,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           : _revealedCount.clamp(1, doc.steps.length);
       _revealedCount = _authorizedPrefix(target);
       _activeIndex = _activeIndex.clamp(0, math.max(0, _revealedCount - 1));
-      _saveDocument();
+      // A complete replacement can arrive in one frame. Rebuilding the
+      // embedded view for the same fence does not confer write authority.
+      final newFence = widget.embedded && widget.rawBoardJson != null && oldWidget.rawBoardJson != widget.rawBoardJson;
+      _saveDocument(liveUpdate: oldWidget.isStreaming || newFence);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !identical(doc, _doc)) return;
         unawaited(_revealThrough(target, onReady: () {
@@ -552,6 +565,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _measuredAnchors.clear();
     _anchorVersion++;
     _reportedAssistIds.clear();
+    _peekedVariantKeys.clear();
+    _missedChoiceKeys.clear();
     _assistWrites.clear();
     _assistFailed = false;
     _circledStepIds = const {};
@@ -599,7 +614,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         final bookshelf = ref.read(eduBookshelfProvider.notifier);
         final book = await bookshelf.ensureSubject(subj);
         if (!mounted) return;
-        await bookshelf.linkBoard(book.id, saved.id);
+        await bookshelf.linkBoard(book.id, saved.shelfKey);
       } catch (_) {}
     }
   }
@@ -609,20 +624,26 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     return identical(links, _doc.branchLinks) ? _doc : _doc.copyWith(branchLinks: links);
   }
 
-  void _saveDocument() {
-    if (_restoring || _isTutorial || (identical(_doc, widget.doc) && widget.isStreaming)) return;
+  void _saveDocument({bool liveUpdate = false}) {
+    if (_isTutorial || (identical(_doc, widget.doc) && widget.isStreaming)) return;
+    if (_restoring) {
+      // If the stream closes before the disk read returns, the final write is still a live update.
+      _liveUpdateWhileRestoring = liveUpdate;
+      return;
+    }
     final snapshot = EduBoardSnapshot.fromDoc(
       _archiveDoc,
+      rawBoardJson: identical(_doc, widget.doc) ? widget.rawBoardJson : null,
       sessionId: widget.study?.sessionId,
       revealedCount: _revealedCount,
       surface: _surface,
     );
-    unawaited(_writeDocument(snapshot));
+    unawaited(_writeDocument(snapshot, liveUpdate: liveUpdate || !identical(_doc, widget.doc)));
   }
 
-  Future<void> _writeDocument(EduBoardSnapshot snapshot) async {
+  Future<void> _writeDocument(EduBoardSnapshot snapshot, {required bool liveUpdate}) async {
     try {
-      final saved = await _archive.saveDocument(snapshot);
+      final saved = await _archive.saveDocument(snapshot, liveUpdate: liveUpdate);
       if (saved != null) await _notifyArchiveSaved(saved);
     } catch (_) {
       // Ink and progress can still use the legacy store if the archive is unavailable.
@@ -633,20 +654,24 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final gen = ++_restoreGeneration;
     _ink.inputEnabled = false;
     _revealChangedWhileRestoring = false;
+    _liveUpdateWhileRestoring = false;
     final doc = _archiveDoc;
     final docId = doc.id;
     final revealStepByStep = doc.revealStepByStep;
     final loadSurface = widget.initialSurface == null;
     final archive = _archive;
-    final legacyInk = await EduBoardStore.loadInk(docId);
-    final legacyReveal = revealStepByStep ? await EduBoardStore.loadRevealedCount(docId) : null;
+    final sessionId = widget.study?.sessionId;
+    final legacyInk = await EduBoardStore.loadInk(docId, sessionId: sessionId, hostScope: archive.hostScope);
+    final legacyReveal = revealStepByStep
+        ? await EduBoardStore.loadRevealedCount(docId, sessionId: sessionId, hostScope: archive.hostScope)
+        : null;
     final savedSurface = loadSurface ? await EduBoardStore.loadSurface() : null;
     if (!mounted || gen != _restoreGeneration) return;
 
     // File-backed EduBoardArchive restore with automatic legacy SharedPreferences migration.
     EduBoardSnapshot? archiveSnap;
     try {
-      archiveSnap = await archive.loadSnapshot(docId);
+      archiveSnap = await archive.loadSnapshot(docId, sessionId: sessionId);
       if (!mounted || gen != _restoreGeneration) return;
       final hasLegacyData = (legacyInk != null && legacyInk.isNotEmpty && legacyInk != '[]') ||
           (legacyReveal != null && legacyReveal > 0);
@@ -659,15 +684,15 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           subject: doc.subject,
           ledgerKey: doc.ledgerKey,
           rawBoardJson: encodeEduBoard(doc),
-          sessionId: widget.study?.sessionId,
+          sessionId: sessionId,
           surface: _surface,
         );
         if (migrated != null) {
           archiveSnap = migrated;
           unawaited(_notifyArchiveSaved(migrated));
-          if (legacyInk != null && legacyInk.isNotEmpty && legacyInk != '[]') {
-            // Legacy ink is now durably stored on disk: remove duplicate SharedPreferences copy.
-            unawaited(EduBoardStore.saveInk(docId, '[]'));
+          if (legacyInk != null && legacyInk == migrated.inkJson) {
+            // A legacy merge may retain the existing archive instead of our fallback.
+            unawaited(EduBoardStore.saveInk(docId, '[]', sessionId: sessionId, hostScope: archive.hostScope));
           }
         }
       }
@@ -701,7 +726,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       }
     }
     setState(() => _ink.inputEnabled = true);
-    _saveDocument();
+    _saveDocument(liveUpdate: _liveUpdateWhileRestoring);
     if (_revealChangedWhileRestoring) unawaited(_persistRevealedCount(_revealedCount));
     if (restoreCount != null && restoreCount > _revealedCount) {
       unawaited(_revealThrough(restoreCount, persist: false));
@@ -715,16 +740,19 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   Future<void> _persistInk() async {
     if (_restoring) return;
     final doc = _archiveDoc;
+    final source = identical(_doc, widget.doc) ? widget.rawBoardJson : null;
     final reveal = _revealedCount;
     final surface = _surface;
+    final archive = _archive;
     final encoded = _ink.encodeJson();
     final strokeCount = _ink.strokes.length;
     final sessionId = widget.study?.sessionId;
     try {
-      var saved = await _archive.updateInk(doc.id, encoded, strokeCount);
-      saved ??= await _archive.saveSnapshot(
+      var saved = await archive.updateInk(doc.id, encoded, strokeCount, sessionId: sessionId);
+      saved ??= await archive.saveSnapshot(
         EduBoardSnapshot.fromDoc(
           doc,
+          rawBoardJson: source,
           sessionId: sessionId,
           inkJson: encoded,
           inkStrokeCount: strokeCount,
@@ -732,10 +760,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           surface: surface,
         ),
       );
-      unawaited(EduBoardStore.saveInk(doc.id, '[]'));
+      unawaited(EduBoardStore.saveInk(doc.id, '[]', sessionId: sessionId, hostScope: archive.hostScope));
       await _notifyArchiveSaved(saved);
     } catch (_) {
-      await EduBoardStore.saveInk(doc.id, encoded);
+      await EduBoardStore.saveInk(doc.id, encoded, sessionId: sessionId, hostScope: archive.hostScope);
     }
   }
 
@@ -745,14 +773,16 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       return;
     }
     final docId = _doc.id;
+    final sessionId = widget.study?.sessionId;
+    final archive = _archive;
     try {
-      final saved = await _archive.updateRevealedCount(docId, count);
+      final saved = await archive.updateRevealedCount(docId, count, sessionId: sessionId);
       if (saved != null) {
         await _notifyArchiveSaved(saved);
         return;
       }
     } catch (_) {}
-    await EduBoardStore.saveRevealedCount(docId, count);
+    await EduBoardStore.saveRevealedCount(docId, count, sessionId: sessionId, hostScope: archive.hostScope);
   }
 
   @override
@@ -888,8 +918,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _overview = false;
       _detached = false;
       needsRebuild = true;
+      final generation = _restoreGeneration;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_overview) _focusStep(focusTarget);
+        if (mounted && generation == _restoreGeneration && !_overview) _focusStep(focusTarget);
       });
     }
     if (needsRebuild) setState(() {});
@@ -1791,6 +1822,37 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         final tabletOrWide = width >= 640;
         final chalk = _surface == EduBoardSurface.chalkboard;
 
+        EduBoardVoiceDock voiceDock({required bool compact}) {
+          // A live conversation retains these callbacks across rebuilds and may finish after hang-up.
+          final key = _voiceDockKey;
+          bool isCurrent() => mounted && identical(_voiceDockKey, key);
+          final factory = widget.callConversationFactory;
+          return EduBoardVoiceDock(
+            key: key,
+            boardTitle: _doc.title,
+            contextBuilder: () => isCurrent() ? _voiceContext() : '',
+            onCues: (cues) {
+              if (isCurrent()) _applyCues(cues);
+            },
+            onBoardUpdated: (reply) {
+              if (isCurrent()) _onLiveBoardUpdated(reply);
+            },
+            onActiveChanged: (on) {
+              if (isCurrent() && _voiceCallActive != on) setState(() => _voiceCallActive = on);
+            },
+            playbackSpeed: readState.playbackRate,
+            onPlaybackSpeedChanged: (next) {
+              if (!isCurrent()) return;
+              _readAloud.setPlaybackRate(next);
+              _prefetchNextStepFor(_activeIndex);
+            },
+            conversationFactory: factory == null ? null : () => isCurrent() ? factory() : null,
+            controllerFactory: widget.voiceControllerFactory,
+            chalk: chalk,
+            compact: compact,
+          );
+        }
+
     final layout = _layout;
     final activeStep = _doc.steps[_activeIndex.clamp(0, _doc.steps.length - 1)];
     final activeColIndex = activeStep.columnIndex;
@@ -1826,7 +1888,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         children: [
           // 1. 2D Infinite Canvas
           EduBoardCanvas(
-            key: ValueKey(_doc.id),
+            // A pending stylus tap belongs to its original host and session, even when the document ID is reused.
+            key: ValueKey((_doc.id, _restoreGeneration)),
             doc: _doc,
             layout: layout,
             camera: _camera,
@@ -2054,27 +2117,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Flexible(
-                                child: EduBoardVoiceDock(
-                                  key: _voiceDockKey,
-                                  boardTitle: _doc.title,
-                                  contextBuilder: _voiceContext,
-                                  onCues: _applyCues,
-                                  onBoardUpdated: _onLiveBoardUpdated,
-                                  onActiveChanged: (on) {
-                                    if (_voiceCallActive != on && mounted) {
-                                      setState(() => _voiceCallActive = on);
-                                    }
-                                  },
-                                  playbackSpeed: readState.playbackRate,
-                                  onPlaybackSpeedChanged: (next) {
-                                    _readAloud.setPlaybackRate(next);
-                                    _prefetchNextStepFor(_activeIndex);
-                                  },
-                                  conversationFactory: widget.callConversationFactory,
-                                  controllerFactory: widget.voiceControllerFactory,
-                                  chalk: chalk,
-                                  compact: width < 760,
-                                ),
+                                child: voiceDock(compact: width < 760),
                               ),
                               if (widget.embedded && widget.onToggleChatRail != null) ...[
                                 const SizedBox(width: 6),
@@ -2119,27 +2162,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                           const SizedBox(width: 6),
                           if (narrow && _voiceCallActive)
                             Expanded(
-                              child: EduBoardVoiceDock(
-                                key: _voiceDockKey,
-                                boardTitle: _doc.title,
-                                contextBuilder: _voiceContext,
-                                onCues: _applyCues,
-                                onBoardUpdated: _onLiveBoardUpdated,
-                                onActiveChanged: (on) {
-                                  if (_voiceCallActive != on && mounted) {
-                                    setState(() => _voiceCallActive = on);
-                                  }
-                                },
-                                playbackSpeed: readState.playbackRate,
-                                onPlaybackSpeedChanged: (next) {
-                                  _readAloud.setPlaybackRate(next);
-                                  _prefetchNextStepFor(_activeIndex);
-                                },
-                                conversationFactory: widget.callConversationFactory,
-                                controllerFactory: widget.voiceControllerFactory,
-                                chalk: chalk,
-                                compact: true,
-                              ),
+                              child: voiceDock(compact: true),
                             )
                           else ...[
                             Expanded(
@@ -2292,27 +2315,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                             ],
                             const SizedBox(width: 5),
                             // Embedded Full-Duplex Voice Lecture Capsule + Playback Speed (0.8×–1.5×)
-                            EduBoardVoiceDock(
-                              key: _voiceDockKey,
-                              boardTitle: _doc.title,
-                              contextBuilder: _voiceContext,
-                              onCues: _applyCues,
-                              onBoardUpdated: _onLiveBoardUpdated,
-                              onActiveChanged: (on) {
-                                if (_voiceCallActive != on && mounted) {
-                                  setState(() => _voiceCallActive = on);
-                                }
-                              },
-                              playbackSpeed: readState.playbackRate,
-                              onPlaybackSpeedChanged: (next) {
-                                _readAloud.setPlaybackRate(next);
-                                _prefetchNextStepFor(_activeIndex);
-                              },
-                              conversationFactory: widget.callConversationFactory,
-                              controllerFactory: widget.voiceControllerFactory,
-                              chalk: chalk,
-                              compact: compactTop,
-                            ),
+                            voiceDock(compact: compactTop),
                           ],
                           const SizedBox(width: 5),
                           // Board surface switcher: 暖白板 / 方格纸 / 黑板

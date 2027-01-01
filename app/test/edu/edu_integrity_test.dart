@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/desktop/local_computer.dart';
@@ -138,6 +140,72 @@ void main() {
     final result = redactMaterialPages(const [EduSourcePageRecord(pageNumber: 1, text: source)], const []);
     expect(result.safePageText, isNot(contains('木星')));
     expect(result.maskedAnswer, contains('木星'));
+  });
+
+  test('quoted CSV separates the prompt from the key and explanation before practice and sprint previews', () {
+    const source =
+        '"题目","答案","解析"\r\n'
+        '"最大行星？","木星","气态巨行星"\r\n\r\n'
+        '"地球,又称""蓝星"",卫星是？",月球,"天然,又称""太阴"""';
+    final analyzed = EduMaterialIntakePipeline.analyze(
+      fileName: '练习.csv',
+      bytes: Uint8List.fromList(utf8.encode(source)),
+    );
+    expect(analyzed.questions, hasLength(2));
+    final ctrl = container.read(eduSprintControllerProvider.notifier);
+    ctrl.start(subject: '地理', allQuestions: analyzed.questions, minutes: 15);
+    final sprint = ctrl.activeSprint!;
+    final previews = [
+      analyzed.firstQuestionStem!,
+      for (final mode in ['practiceMasked', 'whiteboardLecture', 'quickReference'])
+        EduMaterialIntakePipeline.buildIntakePrompt(subject: '地理', analyzed: analyzed, modeName: mode),
+      sprint.nextQuestionPreview!,
+      sprint.summaryMarkdown(),
+    ];
+    for (final preview in previews) {
+      expect(preview, isNot(matches(RegExp('木星|气态巨行星|月球|天然|太阴'))));
+    }
+    expect(analyzed.firstQuestionStem, '最大行星？');
+    expect(analyzed.questions.first.maskedAnswer, '木星');
+    expect(analyzed.questions.first.maskedExplanation, '气态巨行星');
+    expect(sprint.nextQuestionPreview, contains('地球,又称"蓝星",卫星是？'));
+    expect(analyzed.questions.last.maskedAnswer, '月球');
+    expect(analyzed.questions.last.maskedExplanation, '天然,又称"太阴"');
+  });
+
+  test('mixed pages keep quoted CSV keys hidden alongside an ordinary numbered question', () {
+    const source = '"题目","答案","解析"\n"最大行星？","木星","气态巨行星"\n\n2. 请计算 "4,5" 中两数之和？\n答案：9';
+    final analyzed = EduMaterialIntakePipeline.analyze(fileName: '卷子.csv', rawText: source);
+    final view = redactMaterialPages(const [EduSourcePageRecord(pageNumber: 1, text: source)], analyzed.questions);
+    expect(view.safePageText, contains('最大行星？'));
+    expect(view.safePageText, contains('请计算 "4,5" 中两数之和？'));
+    expect(view.safePageText, isNot(contains('木星')));
+    expect(view.safePageText, isNot(contains('气态巨行星')));
+    expect(view.maskedAnswer, contains('木星'));
+    expect(view.maskedAnswer, contains('气态巨行星'));
+    expect(analyzed.questions.last.maskedAnswer, '9');
+  });
+
+  test('ambiguous CSV rows and multiline continuations never become free-text questions', () {
+    for (final source in [
+      '"题目","答案","解析"\n"最大行星？","SECRET","未闭合',
+      '题目,答案,解析\n"最大行星？"oops,"SECRET","解析"',
+      '题目,答案,解析\n"最大行星？""SECRET","解析"',
+      '题目,答案,解析\n"最大行星？","SECRET","第一行\n1. SECRET 是什么？\n末行"',
+      '"题目","答案","解析\n"最大行星？","SECRET","解析"',
+      '"题目,答案,解析"\n"最大行星？","SECRET","解析"',
+    ]) {
+      final analyzed = EduMaterialIntakePipeline.analyze(fileName: '卷子.csv', rawText: source);
+      expect(analyzed.questions, isEmpty, reason: source);
+      final prompt = EduMaterialIntakePipeline.buildIntakePrompt(
+        subject: '地理',
+        analyzed: analyzed,
+        modeName: 'practiceMasked',
+      );
+      expect(prompt, isNot(contains('SECRET')), reason: source);
+      final view = redactMaterialPages([EduSourcePageRecord(pageNumber: 1, text: source)], analyzed.questions);
+      expect(view.safePageText, isNot(contains('SECRET')), reason: source);
+    }
   });
 
   test('sprint triage uses canonical ledger keys and requests the same key from the tutor', () async {

@@ -15,10 +15,6 @@ final RegExp _kAnswerSectionHeaderRe = RegExp(
   r'^\s*(?:#{1,6}\s*)?[【\[]?(?:参考答案(?:及解析)?|标准答案|答案汇总|答案及解析|answer\s*key|answers)[】\]]?\s*[:：]?\s*$',
   caseSensitive: false,
 );
-final RegExp _kStandaloneAnswerOrExplRe = RegExp(
-  r'^\s*(?:#{1,6}\s*)?(?:[【\[]?(?:参考答案|正确答案|标准答案|答案汇总|答案及解析|答案解析|参考解析|答案|解析|详解|解答|解题思路|answer\s*key|answers?|solution|explanation)[】\]]?\s*[:：]?|答\s*[:：]|解\s*[:：])',
-  caseSensitive: false,
-);
 final RegExp _kInlineParenthesizedAnswerRe = RegExp(
   r'[（(]\s*(?:参考答案|正确答案|标准答案|答案|答|\banswer|\bans)\s*[:：]\s*([^）)]+?)\s*[）)]',
   caseSensitive: false,
@@ -100,7 +96,7 @@ final RegExp _kNewQuestionStemRe = RegExp(
         }
       }
 
-      if (_kStandaloneAnswerOrExplRe.hasMatch(trimmed)) {
+      if (isStandaloneAnswerLine(trimmed)) {
         inInlineAnswerBlock = true;
         redactedLines.add(rawLine.trim());
         continue;
