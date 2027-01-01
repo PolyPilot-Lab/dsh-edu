@@ -38,6 +38,63 @@ String escapeBoardHtml(String input) {
   return buf.toString();
 }
 
+/// Freeze the visible prefix when opening the export sheet. Both serializers
+/// consume the columns as well as the flattened steps (including SVG labels).
+EduBoardDoc visibleBoardForExport(EduBoardDoc doc, int revealedCount) {
+  if (revealedCount >= doc.steps.length) return doc;
+  final count = math.max(0, revealedCount);
+  // Resolve cue IDs before truncation, then share the sanitized steps between
+  // both views of the document (flat list and columns).
+  final steps = [for (final step in doc.steps.take(count)) _visibleExportStep(doc, step, count)];
+  return doc.copyWith(
+    steps: steps,
+    columns: [
+      for (final col in doc.columns)
+        if (col.steps.isNotEmpty && col.steps.first.order < count)
+          EduBoardColumn(
+            id: col.id,
+            title: col.title,
+            steps: [for (final step in col.steps) if (step.order < count) steps[step.order]],
+          ),
+    ],
+    branchLinks: const [],
+  );
+}
+
+EduBoardStep _visibleExportStep(EduBoardDoc doc, EduBoardStep step, int count) {
+  if (step.cues.isEmpty) return step;
+  final cues = <EduBoardCue>[
+    for (final cue in step.cues)
+      if (cue.targetsVisible(doc, count, owner: step)) cue,
+  ];
+  if (cues.length == step.cues.length) return step;
+  return EduBoardStep(
+    id: step.id,
+    columnIndex: step.columnIndex,
+    order: step.order,
+    kind: step.kind,
+    title: step.title,
+    body: step.body,
+    formula: step.formula,
+    why: step.why,
+    say: step.say,
+    lab: step.lab,
+    uiJson: step.uiJson,
+    cues: cues,
+    cuePhrases: {for (final cue in cues) cue.id: ?step.cuePhrases[cue.id]},
+    predict: step.predict,
+    sourceRef: step.sourceRef,
+    closedBook: step.closedBook,
+    allowScratchpad: step.allowScratchpad,
+  );
+}
+
+List<String> _visibleCueNotes(EduBoardDoc doc, EduBoardStep step) => [
+  for (final cue in step.cues)
+    if (cue.note != null && cue.note!.trim().isNotEmpty && cue.targetsVisible(doc, doc.steps.length, owner: step))
+      cue.note!.trim(),
+];
+
 /// Exports [doc] and optional student [strokes] into a clean, printable Markdown study sheet.
 String exportBoardToMarkdown(
   EduBoardDoc doc, {
@@ -98,10 +155,7 @@ String exportBoardToMarkdown(
         buf.writeln();
       }
 
-      final cueNotes = [
-        for (final cue in step.cues)
-          if (cue.note != null && cue.note!.trim().isNotEmpty) cue.note!.trim(),
-      ];
+      final cueNotes = _visibleCueNotes(doc, step);
       if (cueNotes.isNotEmpty) {
         buf.writeln('- **板书重点提示：** ${cueNotes.join('；')}');
         buf.writeln();
@@ -278,10 +332,7 @@ String exportBoardToHtml(
         );
       }
 
-      final cueNotes = [
-        for (final cue in step.cues)
-          if (cue.note != null && cue.note!.trim().isNotEmpty) cue.note!.trim(),
-      ];
+      final cueNotes = _visibleCueNotes(doc, step);
       if (cueNotes.isNotEmpty) {
         buf.writeln(
           '            <div class="step-cues"><strong>重点提示：</strong>${escapeBoardHtml(cueNotes.join('；'))}</div>',

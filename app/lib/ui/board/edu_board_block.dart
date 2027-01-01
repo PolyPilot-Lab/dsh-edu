@@ -3,7 +3,6 @@
 // and opens directly in the 70/30 tablet split whiteboard on wide EDU screens
 // (falling back to standalone [EduBoardPage.route] on narrow phones or isolated hosts).
 
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -12,12 +11,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../board/edu_board_cue.dart';
 import '../../board/edu_board_model.dart';
 import '../../board/edu_board_stream.dart';
-import '../../edu/edu_workspace_bridge.dart' show eduBoardArchiveProvider, eduSprintControllerProvider;
+import '../../edu/edu_workspace_bridge.dart' show eduBoardArchiveProvider;
 import '../../feel/feel.dart';
 import '../../speech/call/chat_call.dart';
 import '../../state/edu_board_split_state.dart';
 import '../../state/edu_edition.dart';
-import '../../state/study_ledger_state.dart';
 import '../chat/dsh_ui/dsh_ui_scope.dart';
 import '../chat/render/code_block.dart';
 import '../common/pressable.dart';
@@ -26,7 +24,7 @@ import '../shell/adaptive/adaptive_scaffold.dart' show AdaptiveChrome;
 import '../theme/app_icons.dart';
 import 'edu_board_hero_tile.dart';
 import 'edu_board_page.dart';
-import 'edu_closed_book_gate.dart';
+import 'edu_board_study.dart';
 
 class EduBoardBlock extends ConsumerStatefulWidget {
   const EduBoardBlock({
@@ -83,124 +81,6 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
     super.dispose();
   }
 
-  static void _recordAssistReveal(
-    ProviderContainer? container,
-    EduBoardDoc doc,
-    EduBoardStep step, {
-    String? sessionId,
-  }) {
-    if (container == null || EduBoardExpandPolicyController.isTutorialBoardId(doc.id)) return;
-    unawaited(
-      recordLocalAssist(
-        container,
-        key: doc.effectiveLedgerKey,
-        sessionId: sessionId,
-        boardId: doc.id,
-        note: '白板展开提示/结论：${step.title}',
-      ).catchError((Object _) => const StudyLedgerWriteResult(ok: false)),
-    );
-  }
-
-  static void _recordClosedBookOutcome(
-    ProviderContainer? container,
-    EduBoardDoc doc,
-    EduClosedBookResult result, {
-    String? sessionId,
-  }) {
-    if (container == null || result.outcome == EduGateOutcome.skipped) return;
-    final origKey = result.originalKey.trim().isNotEmpty ? result.originalKey.trim() : doc.effectiveLedgerKey;
-    final variantKey = result.variantKey.trim().isNotEmpty ? result.variantKey.trim() : '${origKey}_retest';
-
-    Future<StudyLedgerWriteResult> persist() async => switch (result.outcome) {
-      EduGateOutcome.independentPass => recordLocalIndependentPass(
-        container,
-        key: variantKey,
-        variantOf: variantKey == origKey ? null : origKey,
-        sessionId: sessionId,
-        boardId: doc.id,
-        note: '白板闭卷复测独立通过',
-      ),
-      EduGateOutcome.selfChecked => recordLocalSelfCheck(
-        container,
-        key: origKey,
-        ok: true,
-        sessionId: sessionId,
-        boardId: doc.id,
-        note: '白板闭卷自核要点齐全',
-      ),
-      EduGateOutcome.needsReview => () async {
-        // Taint variantKey first so reopening the same variant cannot bypass guardrails.
-        await recordLocalAssist(
-          container,
-          key: variantKey,
-          sessionId: sessionId,
-          boardId: doc.id,
-          mistake: result.mistakeReason,
-          note: '白板闭卷复测待复习（已试错）',
-        );
-        return recordLocalNeedsReview(
-          container,
-          key: origKey,
-          sessionId: sessionId,
-          boardId: doc.id,
-          mistake: result.mistakeReason,
-          note: '白板闭卷复测待复习',
-        );
-      }(),
-      EduGateOutcome.peekedHint => () async {
-        final origRes = await recordLocalAssist(
-          container,
-          key: origKey,
-          sessionId: sessionId,
-          boardId: doc.id,
-          note: '白板闭卷复测偷看提示',
-        );
-        if (variantKey != origKey) {
-          await recordLocalAssist(
-            container,
-            key: variantKey,
-            sessionId: sessionId,
-            boardId: doc.id,
-            note: '白板闭卷复测偷看提示',
-          );
-        }
-        return origRes;
-      }(),
-      EduGateOutcome.skipped => Future.value(const StudyLedgerWriteResult(ok: false)),
-    };
-
-    unawaited(
-      persist()
-          .then<void>((res) {
-            try {
-              bumpStudyLedger(container);
-              final sprint = container.read(eduSprintControllerProvider);
-              final currentQuestion = sprint?.currentQuestion;
-              if (currentQuestion != null) {
-                final sprintCtrl = container.read(eduSprintControllerProvider.notifier);
-                switch (result.outcome) {
-                  case EduGateOutcome.independentPass:
-                    if (res.ok) {
-                      sprintCtrl.markPassed(currentQuestion.id);
-                    } else if (res.blocked == 'assisted_attempt') {
-                      sprintCtrl.markAssisted(currentQuestion.id);
-                    }
-                  case EduGateOutcome.needsReview || EduGateOutcome.peekedHint:
-                    if (res.ok) {
-                      sprintCtrl.markAssisted(currentQuestion.id);
-                    }
-                  case EduGateOutcome.selfChecked || EduGateOutcome.skipped:
-                    break;
-                }
-              }
-            } on Object {
-              // Container may already be disposed during teardown.
-            }
-          })
-          .catchError((Object _) {}),
-    );
-  }
-
   void _openBoard(
     BuildContext context,
     EduBoardDoc doc,
@@ -243,10 +123,10 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
     Navigator.of(context).push(
       EduBoardPage.route(
         doc: doc,
+        autoStartLecture: autoStartLecture,
         onQuote: scope?.onQuote,
-        onAssistReveal: (step) => _recordAssistReveal(container, doc, step, sessionId: scope?.sessionId),
+        study: container == null ? null : EduBoardStudy(container, scope?.sessionId),
         onSubmitInkVision: hostScope?.onSubmitInkVision,
-        onClosedBookResult: (res) => _recordClosedBookOutcome(container, doc, res, sessionId: scope?.sessionId),
         archive: archive,
         rawBoardJson: widget.source,
         isStreaming: isStreaming,
@@ -316,10 +196,8 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
       final liveDoc = streamSnap.doc;
       final firstStep = liveDoc.steps.first;
       final previewLine = _previewSnippet(firstStep);
-      final pendingTitle = streamSnap.pendingStepTitle?.trim();
-      final statusLine = (pendingTitle != null && pendingTitle.isNotEmpty)
-          ? '老师正在边写边讲 · 已就绪 ${streamSnap.completedStepCount} 步 · 正在写「$pendingTitle」'
-          : '老师正在边写边讲 · 已就绪 ${streamSnap.completedStepCount} 步';
+      // The pending card's kind is unknown until its JSON is complete.
+      final statusLine = '老师正在边写边讲 · 已就绪 ${streamSnap.completedStepCount} 步';
 
       return Pressable(
         child: Container(
@@ -456,7 +334,7 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
     };
     final firstStep = doc.steps.first;
     final previewLine = _previewSnippet(firstStep);
-    final formulaLine = _cleanFormula(firstStep.formula);
+    final formulaLine = firstStep.kind.isAssistedReveal ? null : _cleanFormula(firstStep.formula);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -686,6 +564,7 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
 }
 
 String _previewSnippet(EduBoardStep step) {
+  if (step.kind.isAssistedReveal) return '展开白板后查看提示或结论';
   final raw = step.title + (step.body.isNotEmpty ? '：${step.body}' : '');
   return raw
       .replaceAll(r'$$', '')
@@ -739,10 +618,9 @@ class EduBoardCueChip extends StatelessWidget {
     if (cues.isEmpty) {
       return _pill(theme, scheme, '已同步白板视角');
     }
-    final parts = <String>[
-      for (final c in cues.take(3))
-        '${_cueKindLabel(c.kind)}${c.note == null ? '' : '「${c.note}」'}',
-    ];
+    // Standalone chat fences have no authorized board prefix. Only the
+    // whiteboard can decide when a target's note may be displayed.
+    final parts = [for (final cue in cues.take(3)) _cueKindLabel(cue.kind)];
     final suffix = cues.length > 3 ? ' 等${cues.length}处' : '';
     return _pill(theme, scheme, '白板批注 · ${parts.join(' · ')}$suffix');
   }

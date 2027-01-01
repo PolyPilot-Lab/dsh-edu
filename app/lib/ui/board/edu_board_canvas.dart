@@ -1508,6 +1508,9 @@ class _TeacherCueOverlayPainter extends CustomPainter {
     if (cardRect == null || state.opacity <= 0.01) return;
     final stepModel = stepModels[state.resolvedStepId];
     final cue = state.cue;
+    // A delayed mark may outlive its destination in the visible layout.
+    // Never paint the callout on the source card alone.
+    if (cue.toStepId != null && !stepRects.containsKey(cue.toStepId)) return;
     final color = _cueColor(cue.color);
     final alpha = state.opacity.clamp(0.0, 1.0);
     final t = Curves.easeOutCubic.transform(state.progress.clamp(0.0, 1.0));
