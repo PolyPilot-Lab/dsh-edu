@@ -314,7 +314,10 @@ final hostCommandsProvider = FutureProvider.autoDispose.family<List<SlashCommand
 /// The session's skills as palette rows (none for a new chat).
 final skillCommandsProvider = Provider.autoDispose.family<List<SlashCommand>, String?>((ref, sessionId) {
   if (sessionId == null) return const [];
-  final skills = ref.watch(skillsProvider(sessionId)).value ?? const [];
+  final catalog = ref.watch(skillsProvider(sessionId));
+  // AsyncValue may still carry the previous host's or plugin's skills.
+  if (catalog.isLoading || catalog.hasError) return const [];
+  final skills = catalog.value ?? const [];
   return [
     for (final s in skills)
       SlashCommand(name: s.name, label: s.name, description: s.description, hint: '', kind: SlashCommandKind.skill),

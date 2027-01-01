@@ -1,19 +1,25 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show listEquals, setEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../clipboard/binary_text.dart';
 import 'attachments.dart';
+import 'hosts_state.dart';
+
+typedef DraftSkill = ({HostRef host, String name});
 
 /// What is in the composer of one conversation and not sent yet.
 class ChatDraft {
-  const ChatDraft({this.text = '', this.attachments = const [], required this.updatedAt});
+  const ChatDraft({this.text = '', this.attachments = const [], this.handedSkills = const {}, required this.updatedAt});
 
   final String text;
   final List<DraftAttachment> attachments;
+  // Like attachments, explicit skill choices live only for this draft in
+  // memory. The new-chat slot can be viewed on more than one host.
+  final Set<DraftSkill> handedSkills;
   final DateTime updatedAt;
 }
 
@@ -89,10 +95,12 @@ class DraftStore extends Notifier<DraftState> {
   }
 
   /// Empty text and no attachments drops the slot.
-  void save(String key, String text, List<DraftAttachment> attachments) {
+  void save(String key, String text, List<DraftAttachment> attachments, {Set<DraftSkill> handedSkills = const {}}) {
     if (_forgotten.contains(key)) return;
     final current = state.drafts[key];
-    if ((current?.text ?? '') == text && listEquals(current?.attachments ?? const [], attachments)) {
+    if ((current?.text ?? '') == text &&
+        listEquals(current?.attachments ?? const [], attachments) &&
+        setEquals(current?.handedSkills ?? const {}, handedSkills)) {
       return;
     }
     _editedBeforeRestore?.add(key);
@@ -100,7 +108,12 @@ class DraftStore extends Notifier<DraftState> {
     if (text.isEmpty && attachments.isEmpty) {
       next.remove(key);
     } else {
-      next[key] = ChatDraft(text: text, attachments: List.unmodifiable(attachments), updatedAt: DateTime.now());
+      next[key] = ChatDraft(
+        text: text,
+        attachments: List.unmodifiable(attachments),
+        handedSkills: Set.unmodifiable(handedSkills),
+        updatedAt: DateTime.now(),
+      );
     }
     state = DraftState(drafts: _latest(next), loaded: state.loaded);
     _write?.cancel();

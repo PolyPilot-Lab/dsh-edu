@@ -2,6 +2,7 @@
 // conversation icon + label), shared by the composer and the sent bubble, and
 // the bubble's text with chips in it.
 
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 
 import '../../../l10n/l10n.dart';
@@ -223,6 +224,17 @@ class MentionChip extends StatelessWidget {
   }
 }
 
+/// Only the active catalog applies to sent bubbles. A skill explicitly
+/// handed to an unsent draft must not change older messages.
+class SkillBadgeScope extends InheritedWidget {
+  const SkillBadgeScope({super.key, required this.labels, required super.child});
+
+  final Set<String> labels;
+
+  @override
+  bool updateShouldNotify(SkillBadgeScope oldWidget) => !setEquals(labels, oldWidget.labels);
+}
+
 /// 已发送消息的文字:引用画成 [MentionChip],其余照常。
 ///
 /// 含凭据的消息整段交给 [SecretText](遮挡优先,不画签)。
@@ -237,7 +249,8 @@ class ReferenceText extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = parseMessageMentions(text, labels: MentionLabels.all);
+    final skills = context.dependOnInheritedWidgetOfExactType<SkillBadgeScope>()?.labels;
+    final tokens = parseMessageMentions(text, labels: MentionLabels.all, skillLabels: skills);
     if (tokens.isEmpty || findSecrets(text).isNotEmpty) {
       return SecretText(text, style: style, interactive: interactive);
     }

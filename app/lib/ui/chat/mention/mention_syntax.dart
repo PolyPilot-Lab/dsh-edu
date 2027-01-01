@@ -93,10 +93,10 @@ abstract final class MentionLabels {
   static void addAll(Iterable<String> labels) => labels.forEach(add);
 }
 
-/// Skill names recognized as inline `/skill` badges (space-delimited skill
-/// grammar matching DSH Harness's `dsh-tool-skill`).
+/// Bundled names work before a session has a catalog. Dynamic names are
+/// supplied by the current chat and must never be registered globally.
 abstract final class SkillBadgeLabels {
-  static final Set<String> _names = {
+  static const all = <String>{
     'dsh-edu',
     'edu-practice',
     'edu-board',
@@ -109,26 +109,8 @@ abstract final class SkillBadgeLabels {
     'companion-adapt',
     'pet-theme',
   };
-
-  static Iterable<String> get all => _names;
-
-  static bool contains(String name) {
-    final trimmed = name.trim();
-    if (trimmed.isEmpty) return false;
-    return _names.contains(trimmed);
-  }
-
-  static void add(String name) {
-    final trimmed = name.trim();
-    if (trimmed.isNotEmpty && _skillNameOnly.hasMatch(trimmed)) {
-      _names.add(trimmed);
-    }
-  }
-
-  static void addAll(Iterable<String> names) => names.forEach(add);
 }
 
-final RegExp _skillNameOnly = RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]*$');
 final RegExp _skillToken = RegExp(r'(?<!\S)/([A-Za-z0-9][A-Za-z0-9_-]*)(?=\s|$)');
 
 // A token starts at the text start or after whitespace (an email address is
@@ -192,7 +174,7 @@ List<MentionToken> parseMessageMentions(
   }
 
   if (text.contains('/')) {
-    final skills = skillLabels != null ? skillLabels.toSet() : SkillBadgeLabels._names;
+    final skills = skillLabels ?? SkillBadgeLabels.all;
     if (skills.isNotEmpty) {
       for (final m in _skillToken.allMatches(text)) {
         final name = m[1]!;
@@ -220,7 +202,7 @@ MentionToken? parseCompletedSkillAt(String text, int end, {Iterable<String>? ski
   final match = _skillRawPattern.firstMatch(raw);
   if (match == null) return null;
   final name = match[1]!;
-  final skills = skillLabels != null ? skillLabels.toSet() : SkillBadgeLabels._names;
+  final skills = skillLabels ?? SkillBadgeLabels.all;
   if (!skills.contains(name)) return null;
   return MentionToken(start: start, end: end, kind: MentionKind.skill, label: name);
 }
@@ -228,11 +210,11 @@ MentionToken? parseCompletedSkillAt(String text, int end, {Iterable<String>? ski
 /// References in text that arrives in the composer as a whole (a restored or
 /// pasted prompt): canonical conversation mentions, quoted paths, path-like
 /// bare tokens, and space-bounded registered `/skill` tokens.
-List<MentionToken> parseDraftMentions(String text, [int from = 0, int? to]) {
+List<MentionToken> parseDraftMentions(String text, {int from = 0, int? to, Iterable<String>? skillLabels}) {
   final end = to ?? text.length;
   final wholeDraft = from == 0 && to == null;
   return [
-    for (final t in parseMessageMentions(text))
+    for (final t in parseMessageMentions(text, skillLabels: skillLabels))
       if (t.start >= from &&
           t.end <= end &&
           (t.kind != MentionKind.skill || wholeDraft || (t.end < text.length && _isSpace(text.codeUnitAt(t.end)))))

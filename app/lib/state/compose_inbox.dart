@@ -247,7 +247,7 @@ MergedDraft mergeIntoDraft({
   var held = totalAttachmentBytes(attachments);
   final budgeted = <DraftAttachment>[];
   for (final a in incoming) {
-    final over = attachmentBudgetProblem(held, a);
+    final over = attachmentProblem(a) ?? attachmentBudgetProblem(held, a);
     if (over != null) {
       problems.add(over);
       continue;

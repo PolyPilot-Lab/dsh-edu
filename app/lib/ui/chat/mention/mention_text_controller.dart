@@ -4,6 +4,7 @@
 
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 
 import 'mention_chip.dart';
@@ -22,10 +23,25 @@ import 'mention_syntax.dart';
 /// [provisional] 是语音识别还没定下来的那一段,画成次级文字色。
 class MentionTextController extends TextEditingController {
   MentionTextController({super.text}) {
-    _tokens = parseDraftMentions(text);
+    _tokens = parseDraftMentions(text, skillLabels: _skillLabels);
   }
 
   List<MentionToken> _tokens = const [];
+  Set<String> _skillLabels = SkillBadgeLabels.all;
+
+  /// Reconcile badges when the chat changes catalogs, without rewriting the
+  /// draft, selection or picked @ references. Called before the field builds.
+  void updateSkillLabels(Set<String> labels) {
+    if (setEquals(labels, _skillLabels)) return;
+    _skillLabels = labels;
+    if (!text.contains('/')) return;
+    _tokens = [
+      for (final token in _tokens)
+        if (token.kind != MentionKind.skill) token,
+      for (final token in parseMessageMentions(text, skillLabels: labels))
+        if (token.kind == MentionKind.skill) token,
+    ]..sort((a, b) => a.start.compareTo(b.start));
+  }
 
   /// Picked tokens waiting for the edit that inserts them.
   List<MentionToken>? _incoming;
@@ -36,7 +52,7 @@ class MentionTextController extends TextEditingController {
   // Two conversations can differ by one letter inside a chip. A whole draft
   // replacement is not a partial deletion of the previous conversation’s chip.
   void restoreDraft(String text) {
-    _tokens = parseDraftMentions(text);
+    _tokens = parseDraftMentions(text, skillLabels: _skillLabels);
     _provisional = TextRange.empty;
     super.value = TextEditingValue(
       text: text,
@@ -72,11 +88,10 @@ class MentionTextController extends TextEditingController {
   }
 
   /// Inserts a space-delimited `/skill ` badge token at `[start, end)` (or at
-  /// the current caret when omitted), registering [name] in [SkillBadgeLabels].
+  /// the current caret when omitted).
   void insertSkill(String name, {int? start, int? end}) {
     final clean = name.trim();
     if (clean.isEmpty) return;
-    SkillBadgeLabels.add(clean);
     final current = value.text;
     final sel = value.selection;
     final s = (start ?? (sel.isValid ? sel.start : current.length)).clamp(0, current.length);
@@ -107,7 +122,7 @@ class MentionTextController extends TextEditingController {
 
     // Set from code (`text = …`): take it as it is, chips and all.
     if (!next.selection.isValid) {
-      _tokens = parseDraftMentions(next.text);
+      _tokens = parseDraftMentions(next.text, skillLabels: _skillLabels);
       _provisional = TextRange.empty;
       super.value = next;
       return;
@@ -169,7 +184,7 @@ class MentionTextController extends TextEditingController {
     if (_incoming != null) {
       added = _incoming!;
     } else if (inserted.length > 1 && !composing && (inserted.contains('@') || inserted.contains('/'))) {
-      added = parseDraftMentions(text, start, start + inserted.length);
+      added = parseDraftMentions(text, from: start, to: start + inserted.length, skillLabels: _skillLabels);
     } else if (inserted.isNotEmpty &&
         !composing &&
         (_isSpace(inserted.codeUnitAt(0)) || _isSpace(inserted.codeUnitAt(inserted.length - 1)))) {
@@ -177,7 +192,7 @@ class MentionTextController extends TextEditingController {
       // slash command with a trailing space) promotes it into an inline skill
       // badge while preserving normal slash-palette typing before space.
       final spacePos = _isSpace(inserted.codeUnitAt(0)) ? start : start + inserted.length - 1;
-      final completed = parseCompletedSkillAt(text, spacePos);
+      final completed = parseCompletedSkillAt(text, spacePos, skillLabels: _skillLabels);
       added =
           completed != null && !kept.any((t) => t.start < completed.end && completed.start < t.end)
               ? [completed]

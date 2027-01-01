@@ -66,6 +66,38 @@ Map<String, _AstNode> _domainGuards(_AstNode root) {
   return guards;
 }
 
+// A rounded constant such as 0.1 + 0.2 - 0.3 can supply a spurious
+// nonzero scale at every sample. Compare cancellation with the operands,
+// never with a fixed floor that would also reject tiny literal coefficients.
+bool _unstableConstant(_AstNode node) {
+  switch (node) {
+    case _NumNode() || _ConstNode() || _VarNode():
+      return false;
+    case _NegNode(:final operand):
+      return _unstableConstant(operand);
+    case _FuncNode(:final arg):
+      return _unstableConstant(arg);
+    case _NthRootNode(:final degree, :final radicand):
+      return _unstableConstant(degree) || _unstableConstant(radicand);
+    case _BinNode(:final op, :final left, :final right):
+      if (_unstableConstant(left) || _unstableConstant(right)) return true;
+      if (op != _BinOp.add && op != _BinOp.sub) return false;
+      final a = _evalNode(left, const {});
+      final b = _evalNode(right, const {});
+      if (a == null || b == null) return false;
+      final scale = math.max(a.abs(), b.abs());
+      if (scale == 0) return false;
+      final sum = op == _BinOp.add ? a + b : a - b;
+      if (sum != 0) return sum.abs() <= 1e-12 * scale;
+      // Conversely, rounding can erase a genuine difference. Preserve exact zeros.
+      try {
+        return _Polynomial.parse(node)?.isZero != true;
+      } on _PolynomialLimit {
+        return true;
+      }
+  }
+}
+
 /// A probe can disprove equivalence, never prove it. For an affine operand
 /// a*x+b, evaluation at 0 and 1 locates the exact candidate -b/a. Nonlinear
 /// operands or multiple variables can leave a guard unresolved, so an
@@ -76,7 +108,11 @@ EduMathCheckResult? _checkBoundaries(
   List<String> vars,
   double tolerance, {
   bool equation = false,
+  double? refRatio,
 }) {
+  if (equation && (_unstableConstant(expected) || _unstableConstant(actual))) {
+    return const EduMathCheckResult(equivalent: null, reason: 'equation constant cancellation');
+  }
   final reference = _domainGuards(expected);
   final answer = _domainGuards(actual);
   final zero = {for (final v in vars) v: 0.0};
@@ -115,6 +151,17 @@ EduMathCheckResult? _checkBoundaries(
       if (equation) {
         if ((a == 0) != (b == 0) && (a == null || b == null || (a - b).abs() > tolerance)) {
           return const EduMathCheckResult(equivalent: false, reason: 'equation solution lost at domain boundary');
+        }
+        // A changed ratio or a nonzero residual for a presumed identity is
+        // enough to withhold credit, but does not prove that a root was lost.
+        if (a != null && b != null && (a != 0 || b != 0)) {
+          final ratio = a / b;
+          if (refRatio == null ||
+              !ratio.isFinite ||
+              ratio == 0 ||
+              (ratio - refRatio).abs() > tolerance * math.max(ratio.abs(), refRatio.abs())) {
+            uncertain = true;
+          }
         }
       } else if (pole && a != null && b == null) {
         return const EduMathCheckResult(equivalent: false, reason: 'answer excludes a point in the original domain');

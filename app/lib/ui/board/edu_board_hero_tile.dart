@@ -409,6 +409,57 @@ ThemeData eduBoardRailTheme(ThemeData base, EduBoardSurface surface) {
       prefixIconColor: onSurfaceVariant,
       suffixIconColor: onSurfaceVariant,
     ),
+    dialogTheme: base.dialogTheme.copyWith(
+      backgroundColor: surfaceLow,
+      surfaceTintColor: Colors.transparent,
+      barrierColor: railSurfaces.scrim,
+      shape: AppShape.outlined(hairline, radius: AppShape.xl, width: 0.75),
+      titleTextStyle: (base.dialogTheme.titleTextStyle ?? const TextStyle()).copyWith(color: onSurface),
+      contentTextStyle: (base.dialogTheme.contentTextStyle ?? const TextStyle()).copyWith(color: onSurfaceVariant),
+    ),
+    bottomSheetTheme: base.bottomSheetTheme.copyWith(
+      backgroundColor: surfaceLow,
+      modalBackgroundColor: surfaceLow,
+      surfaceTintColor: Colors.transparent,
+      modalBarrierColor: railSurfaces.scrim,
+      dragHandleColor: onSurfaceVariant.withValues(alpha: 0.35),
+      shape: AppShape.sheet,
+    ),
+    snackBarTheme: base.snackBarTheme.copyWith(
+      backgroundColor: scheme.inverseSurface,
+      contentTextStyle: (base.snackBarTheme.contentTextStyle ?? const TextStyle()).copyWith(
+        color: scheme.onInverseSurface,
+      ),
+      actionTextColor: scheme.inversePrimary,
+      shape: AppShape.outlined(hairline, radius: AppShape.md, width: 0.75),
+    ),
+    popupMenuTheme: base.popupMenuTheme.copyWith(
+      color: surfaceLow,
+      surfaceTintColor: Colors.transparent,
+      shadowColor: shadowColor.withValues(alpha: isChalk ? 0.50 : 0.16),
+      shape: AppShape.outlined(hairline, radius: AppShape.md, width: 0.75),
+      textStyle: (base.popupMenuTheme.textStyle ?? const TextStyle()).copyWith(color: onSurface),
+    ),
+    menuTheme: MenuThemeData(
+      style: MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(surfaceLow),
+        surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+        elevation: const WidgetStatePropertyAll(2),
+        shadowColor: WidgetStatePropertyAll(shadowColor.withValues(alpha: isChalk ? 0.50 : 0.16)),
+        shape: WidgetStatePropertyAll(AppShape.outlined(hairline, radius: AppShape.md, width: 0.75)),
+      ),
+    ),
+    listTileTheme: base.listTileTheme.copyWith(
+      iconColor: onSurfaceVariant,
+      titleTextStyle: (base.listTileTheme.titleTextStyle ?? const TextStyle()).copyWith(color: onSurface),
+      subtitleTextStyle: (base.listTileTheme.subtitleTextStyle ?? const TextStyle()).copyWith(color: onSurfaceVariant),
+      selectedColor: onPrimaryContainer,
+      selectedTileColor: primaryContainer,
+    ),
+    tooltipTheme: base.tooltipTheme.copyWith(
+      decoration: BoxDecoration(color: scheme.inverseSurface, borderRadius: AppShape.radiusSm),
+      textStyle: (base.tooltipTheme.textStyle ?? const TextStyle()).copyWith(color: scheme.onInverseSurface),
+    ),
     extensions: [
       for (final ext in base.extensions.values)
         if (ext is! DshColors && ext is! DshSurfaces && ext is! DshThemeStyle) ext,

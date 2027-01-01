@@ -8,7 +8,11 @@ import 'dart:typed_data';
 import 'package:dsh_app/edu/edu_bookshelf_model.dart';
 import 'package:dsh_app/edu/edu_bookshelf_store.dart';
 import 'package:dsh_app/edu/edu_workspace_bridge.dart';
+import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/attachments.dart';
+import 'package:dsh_app/state/composer_insert.dart';
+import 'package:dsh_app/state/connection_state.dart';
+import 'package:dsh_app/state/draft_store.dart';
 import 'package:dsh_app/state/compose_inbox.dart';
 import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
@@ -16,9 +20,11 @@ import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/mention/mention_chip.dart';
 import 'package:dsh_app/ui/chat/mention/mention_syntax.dart';
 import 'package:dsh_app/ui/edu/edu_material_intake_sheet.dart';
+import 'package:dsh_app/ui/edu/edu_study_desk.dart';
 import 'package:dsh_app/ui/shell/sessions_drawer.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
+import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -62,6 +68,30 @@ class _FakeAttachmentPicker implements AttachmentPicker {
   Future<String?> pickTextFile({int maxBytes = 64 * 1024}) async => null;
 }
 
+class _BudgetRefusal extends FakePicker {
+  @override
+  Future<PickedAttachments> pickFiles({int limit = maxAttachments, int heldBytes = 0}) async =>
+      PickedAttachments(const [], problem: appL10n.stateAttachmentTotalLimit);
+}
+
+class _ImagesOnly extends DshClient {
+  _ImagesOnly() : super(DshConnection(Uri.parse('http://127.0.0.1:9')));
+
+  @override
+  bool get supportsFileUpload => false;
+
+  @override
+  Stream<WorkspaceUpdate> watchWorkspaces() => const Stream.empty();
+}
+
+// Exercise the tray budget without allocating hundreds of megabytes.
+class _LargeFile extends DraftAttachment {
+  _LargeFile(String name) : super(name: name, bytes: Uint8List(1));
+
+  @override
+  int get size => maxFileBytes;
+}
+
 void main() {
   setUpAll(loadTestFonts);
   setUp(() => SharedPreferences.setMockInitialValues({}));
@@ -91,12 +121,7 @@ void main() {
         child: MaterialApp(
           theme: buildLightTheme(),
           home: Scaffold(
-            body: SizedBox(
-              width: 320,
-              child: EduBookshelfDrawerHost(
-                onClose: () => closed = true,
-              ),
-            ),
+            body: SizedBox(width: 320, child: EduBookshelfDrawerHost(onClose: () => closed = true)),
           ),
         ),
       ),
@@ -150,12 +175,7 @@ void main() {
         child: MaterialApp(
           theme: buildLightTheme(),
           home: Scaffold(
-            body: SizedBox(
-              width: 320,
-              child: EduBookshelfDrawerHost(
-                onClose: () => closed = true,
-              ),
-            ),
+            body: SizedBox(width: 320, child: EduBookshelfDrawerHost(onClose: () => closed = true)),
           ),
         ),
       ),
@@ -189,6 +209,12 @@ void main() {
     expect(queued.single.text, isEmpty);
     expect(queued.single.attachments, hasLength(1));
     expect(queued.single.attachments.single.name, '高数真题.txt');
+    expect(book.materials.single.pages.single.text, contains('参考答案：1'));
+    final staged = utf8.decode(queued.single.attachments.single.bytes);
+    expect(staged, isNot(contains('参考答案：1')));
+    expect(staged, contains('sin(x)/x'));
+    expect(staged, contains('高等数学'));
+    expect(staged, contains('高数真题.txt'));
     expect(closed, isTrue);
   });
 
@@ -213,13 +239,9 @@ void main() {
 
     final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
     final file = DraftAttachment.sniff('线性代数真题.txt', Uint8List.fromList(utf8.encode('1. 求矩阵特征值')));
-    container.read(composeInboxProvider.notifier).push(
-      ComposeRequest(
-        skill: kEduPracticeSkillName,
-        attachments: [file],
-        note: '已载入「线性代数真题.txt」',
-      ),
-    );
+    container
+        .read(composeInboxProvider.notifier)
+        .push(ComposeRequest(skill: kEduPracticeSkillName, attachments: [file], note: '已载入「线性代数真题.txt」'));
     await pumpFrames(tester, 10);
 
     final field = tester.widget<TextField>(find.byType(TextField));
@@ -228,15 +250,15 @@ void main() {
 
     // Inline concrete skill badge renders in the composer, with attachment card present and zero raw prompt dump.
     expect(
-      find.byWidgetPredicate((w) => w is MentionChip && w.kind == MentionKind.skill && w.label == kEduPracticeSkillName),
+      find.byWidgetPredicate(
+        (w) => w is MentionChip && w.kind == MentionKind.skill && w.label == kEduPracticeSkillName,
+      ),
       findsOneWidget,
     );
     expect(find.text('线性代数真题.txt'), findsOneWidget);
 
     // Switching mode via another intake push replaces the empty mode badge cleanly instead of stacking two badges.
-    container.read(composeInboxProvider.notifier).push(
-      const ComposeRequest(skill: kEduBoardSkillName),
-    );
+    container.read(composeInboxProvider.notifier).push(const ComposeRequest(skill: kEduBoardSkillName));
     await pumpFrames(tester, 10);
     expect(field.controller!.text, '/edu-board ');
     expect(
@@ -269,5 +291,165 @@ void main() {
     final body = utf8.decode(payload.bytes);
     expect(body, contains('f(x) = x^2'));
     expect(body, isNot(contains('参考答案：2x')));
+  });
+
+  Future<ProviderContainer> mountChat(WidgetTester tester, ChatHarness harness, {bool imagesOnly = false}) async {
+    usePhoneView(tester);
+    mockClipboard(tester);
+    await tester.pumpWidget(
+      testApp(
+        const ChatScreen(),
+        overrides: [
+          for (final override in harness.overrides)
+            if (!imagesOnly || override.origin != activeConnectionProvider) override,
+          if (imagesOnly)
+            activeConnectionProvider.overrideWithValue(
+              AsyncData(HostConnection(client: _ImagesOnly(), isLocal: false)),
+            ),
+          eduBookshelfRepoProvider.overrideWithValue(_InMemoryBookshelfRepo()),
+          studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
+        ],
+      ),
+    );
+    await pumpFrames(tester, 8);
+    return ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+  }
+
+  Future<void> importFile(WidgetTester tester, ChatHarness harness, DraftAttachment file) async {
+    harness.picker.files = [file];
+    tester.widget<EduStudyDesk>(find.byType(EduStudyDesk)).onImportMaterial!();
+    await pumpFrames(tester);
+    await tester.tap(find.text('点击选择试卷或课件文件'));
+    await pumpFrames(tester);
+    await tester.tap(find.text('遮答案先试做'));
+    await pumpFrames(tester, 8);
+  }
+
+  testWidgets('file picker refusal reports its reason instead of treating it as cancellation', (tester) async {
+    final container = await mountChat(tester, ChatHarness(picker: _BudgetRefusal()));
+    tester.widget<EduStudyDesk>(find.byType(EduStudyDesk)).onImportMaterial!();
+    await pumpFrames(tester);
+    await tester.tap(find.text('点击选择试卷或课件文件'));
+    await pumpFrames(tester);
+    expect(find.text(appL10n.stateAttachmentTotalLimit), findsOneWidget);
+    expect(container.read(draftStoreProvider).drafts['new'], isNull);
+    expect(container.read(composeInboxProvider), isEmpty);
+  });
+
+  const source = '1. 最大行星？\n参考答案：木星\n解析：气态巨行星\n2. 地球的卫星是？\n参考答案：月球';
+  const csv = '"题目","答案","解析"\r\n"最大行星？","木星","气态,巨行星"\r\n"地球,又称""蓝星"",卫星是？",月球,太阴';
+  for (final (name, material) in [('练习.csv', csv), ('练习.txt', source), ('粘贴题目', source)]) {
+    testWidgets('desk sends only the first prompt from $name and keeps the source on the shelf', (tester) async {
+      final harness = ChatHarness(created: 'sent');
+      final container = await mountChat(tester, harness);
+      if (name == '粘贴题目') {
+        tester.widget<EduStudyDesk>(find.byType(EduStudyDesk)).onImportMaterial!();
+        await pumpFrames(tester);
+        await tester.tap(find.text('粘贴题目'));
+        await pumpFrames(tester);
+        await tester.enterText(find.byKey(const ValueKey('edu_intake_paste_field')), material);
+        await pumpFrames(tester);
+        await tester.tap(find.text('遮答案先试做'));
+        await pumpFrames(tester, 8);
+      } else {
+        await importFile(tester, harness, DraftAttachment.sniff(name, Uint8List.fromList(utf8.encode(material))));
+      }
+      final saved = container.read(eduBookshelfProvider).bookByName('高数')!.materials.single;
+      expect(saved.pages.single.text, contains('木星'));
+      final draft = container.read(draftStoreProvider).drafts['new']!;
+      expect(draft.text, '/edu-practice ');
+      final staged = draft.attachments.single;
+      expect(staged.name, endsWith('.txt'));
+      final text = utf8.decode(staged.bytes);
+      expect(text, contains('最大行星？'));
+      expect(text, contains('高数'));
+      expect(text, contains(name));
+      expect(text, isNot(matches(RegExp('木星|气态|巨行星|地球|蓝星|月球|太阴'))));
+      await tester.tap(find.byIcon(AppIcons.send));
+      await pumpFrames(tester);
+      final sent = harness.controllers['sent']!;
+      expect(sent.sent, ['/edu-practice']);
+      expect(utf8.decode(sent.sentAttachments.single.single.bytes), text);
+    });
+  }
+
+  testWidgets('an images-only host still admits an actual practice image with its skill', (tester) async {
+    final harness = ChatHarness();
+    final container = await mountChat(tester, harness, imagesOnly: true);
+    await importFile(tester, harness, DraftAttachment.sniff('题图.png', tinyPng));
+    final draft = container.read(draftStoreProvider).drafts['new']!;
+    expect(draft.text, '/edu-practice ');
+    expect(draft.attachments.single.bytes, same(tinyPng));
+  });
+
+  for (final entry in ['desk', 'inbox']) {
+    for (final reason in ['full', 'budget', 'images only']) {
+      testWidgets('$entry rejects skill and material together when $reason', (tester) async {
+        final harness = ChatHarness();
+        final container = await mountChat(tester, harness, imagesOnly: reason == 'images only');
+        final previous = switch (reason) {
+          'full' => [for (var i = 0; i < maxAttachments; i++) DraftAttachment.sniff('$i.png', tinyPng)],
+          'budget' => [_LargeFile('a.pdf'), _LargeFile('b.pdf')],
+          _ => [DraftAttachment.sniff('previous.png', tinyPng)],
+        };
+        final inbox = container.read(composeInboxProvider.notifier);
+        inbox.push(ComposeRequest(text: '原有草稿', attachments: previous));
+        await pumpFrames(tester);
+        final original = container.read(draftStoreProvider).drafts['new']!;
+        expect(original.attachments, previous);
+        final file = DraftAttachment.sniff('新资料.txt', Uint8List.fromList(utf8.encode('1. 求极限？')));
+        if (entry == 'desk') {
+          await importFile(tester, harness, file);
+        } else {
+          inbox.push(ComposeRequest(skill: kEduPracticeSkillName, attachments: [file], note: '已载入新资料'));
+          await pumpFrames(tester);
+        }
+        expect(container.read(draftStoreProvider).drafts['new'], same(original));
+        expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, '原有草稿');
+        expect(find.textContaining('已载入'), findsNothing);
+        expect(
+          find.text(switch (reason) {
+            'full' => appL10n.stateShareAttachmentLimit(maxAttachments),
+            'budget' => appL10n.stateAttachmentTotalLimit,
+            _ => appL10n.stateShareImagesOnly,
+          }),
+          findsOneWidget,
+        );
+        expect(harness.sessions.creates, 0);
+      });
+    }
+  }
+
+  testWidgets('a rejected grading image cannot insert the prompt even if the same image is in the tray', (
+    tester,
+  ) async {
+    final container = await mountChat(tester, ChatHarness());
+    final image = DraftAttachment.sniff('ink.png', tinyPng);
+    final images = [image, for (var i = 1; i < maxAttachments; i++) DraftAttachment.sniff('$i.png', tinyPng)];
+    container.read(composeInboxProvider.notifier).push(ComposeRequest(text: '原草稿', attachments: images));
+    await pumpFrames(tester);
+    container
+        .read(composerInsertProvider.notifier)
+        .request(ComposerInsert(sessionId: null, token: '检查步骤', attachment: image));
+    await pumpFrames(tester);
+    final draft = container.read(draftStoreProvider).drafts['new']!;
+    expect(draft.text, '原草稿');
+    expect(draft.attachments, images);
+    expect(find.text(composerInsertedText), findsNothing);
+  });
+
+  test('practice keeps images and unreadable files on the recognition path, other modes keep originals', () {
+    for (final (name, bytes, mode) in [
+      ('笔记.png', tinyPng, EduIntakeMode.practiceMasked),
+      ('扫描件.pdf', Uint8List.fromList(utf8.encode('%PDF-1.7')), EduIntakeMode.practiceMasked),
+      ('原页.txt', Uint8List.fromList(utf8.encode('1. 求值？\n答案：42')), EduIntakeMode.quickReference),
+      ('讲义.txt', Uint8List.fromList(utf8.encode('1. 求值？\n答案：42')), EduIntakeMode.whiteboardLecture),
+    ]) {
+      final result = EduIntakeResult(subject: '数学', sourceName: name, rawText: '', imageBytes: bytes, mode: mode);
+      final analyzed = EduMaterialIntakePipeline.analyze(fileName: name, bytes: bytes);
+      final upload = buildEduIntakeUploadPayload(result: result, analyzed: analyzed)!;
+      expect(upload.name, name);
+      expect(upload.bytes, same(bytes));
+    }
   });
 }

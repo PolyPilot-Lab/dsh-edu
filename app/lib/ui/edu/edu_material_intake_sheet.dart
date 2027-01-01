@@ -11,8 +11,11 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../../edu/edu_exam_splitter.dart' show containsAnswerTable, isStandaloneAnswerLine;
 import '../../edu/edu_material_parser.dart';
 import '../../edu/edu_workspace_bridge.dart';
+import '../../state/attachments.dart' show AttachmentPicker, DraftAttachment, inlineImageType;
+import '../../state/compose_inbox.dart' show ComposeRequest;
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 
@@ -31,20 +34,21 @@ String eduIntakeSkillForMode(EduIntakeMode mode) => switch (mode) {
   EduIntakeMode.createSubjectOnly => kEduPracticeSkillName,
 };
 
-/// Converts a completed [EduIntakeResult] into an uploadable file payload
-/// (`name` + `bytes`) so uploaded files/photos or answer-masked pasted text
-/// travel cleanly as a composer attachment alongside the concrete `/edu-* `
-/// skill badge instead of dumping a visible multi-line prompt wall.
+/// Parsed practice files must cross the same masking boundary as pasted text.
+/// The bookshelf keeps the original pages. Images and files without extracted
+/// text still need the Host's recognition path.
 ({String name, Uint8List bytes})? buildEduIntakeUploadPayload({
   required EduIntakeResult result,
   required EduAnalyzedIntake analyzed,
 }) {
   final rawBytes = result.imageBytes;
-  if (rawBytes != null && rawBytes.isNotEmpty) {
+  final fromFile = rawBytes != null && rawBytes.isNotEmpty;
+  if (fromFile &&
+      (result.mode != EduIntakeMode.practiceMasked || !analyzed.hasText || inlineImageType(rawBytes) != null)) {
     final rawName = (result.imageName ?? result.sourceName).trim();
     return (name: rawName.isEmpty ? '学习资料.bin' : rawName, bytes: rawBytes);
   }
-  if (result.rawText.trim().isEmpty) return null;
+  if (!fromFile && result.rawText.trim().isEmpty) return null;
   final maskedContent = EduMaterialIntakePipeline.buildIntakePrompt(
     subject: result.subject,
     analyzed: analyzed,
@@ -54,11 +58,35 @@ String eduIntakeSkillForMode(EduIntakeMode mode) => switch (mode) {
   final safeSource = result.sourceName.replaceAll(RegExp(r'[/\\:*?"<>|\r\n]+'), '_').trim();
   final prefix = safeSubject.isEmpty ? '学习资料' : safeSubject;
   final suffix = safeSource.isEmpty ? '粘贴题目' : safeSource;
-  final fileName = suffix.toLowerCase().endsWith('.txt') ? '$prefix-$suffix' : '$prefix-$suffix.txt';
+  final base = fromFile ? (safeSource.isEmpty ? prefix : safeSource) : '$prefix-$suffix';
+  final fileName = base.toLowerCase().endsWith('.txt') ? base : '$base.txt';
   return (name: fileName, bytes: Uint8List.fromList(utf8.encode(maskedContent)));
 }
 
-/// Concise confirmation toast shown after staging material with `/dsh-edu `.
+ComposeRequest? buildEduIntakeRequest(EduIntakeResult result, EduAnalyzedIntake analyzed) {
+  final upload = buildEduIntakeUploadPayload(result: result, analyzed: analyzed);
+  if (upload == null) return null;
+  return ComposeRequest(
+    skill: eduIntakeSkillForMode(result.mode),
+    attachments: [DraftAttachment.sniff(upload.name, upload.bytes)],
+    note: eduIntakeLoadedToast(result),
+  );
+}
+
+/// A picker refusal has a user-facing reason, unlike a cancelled dialog.
+Future<({String name, Uint8List bytes})?> pickEduIntakeFile(AttachmentPicker picker, {int heldBytes = 0}) async {
+  final picked = await picker.pickFiles(limit: 1, heldBytes: heldBytes);
+  if (picked.attachments.firstOrNull case final file?) return (name: file.name, bytes: file.bytes);
+  if (picked.problem case final reason?) throw _IntakePickFailure(reason);
+  return null;
+}
+
+class _IntakePickFailure implements Exception {
+  const _IntakePickFailure(this.reason);
+  final String reason;
+}
+
+/// Concise confirmation toast shown after staging material with a study skill.
 String eduIntakeLoadedToast(EduIntakeResult result) {
   final source = result.sourceName.trim().isEmpty ? '学习资料' : result.sourceName.trim();
   final modeLabel = switch (result.mode) {
@@ -500,11 +528,11 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
       } else {
         setState(() => _picking = false);
       }
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
       setState(() {
         _picking = false;
-        _pickerNotice = '未能读取所选文件，请重试或改用「粘贴题目」。';
+        _pickerNotice = error is _IntakePickFailure ? error.reason : '未能读取所选文件，请重试或改用「粘贴题目」。';
       });
     }
   }
@@ -666,17 +694,6 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
     caseSensitive: false,
   );
 
-  static final RegExp _answerLinePattern = RegExp(
-    r'^\s*(?:#{1,6}\s*)?(?:'
-    r'[【\[]?(?:参考答案(?:及解析)?|正确答案|标准答案|答案汇总|答案及解析|答案解析|参考解析|参考解答|answer\s*key|answers)[】\]]?(?:\s*[:：]?|\s|$)'
-    r'|[【\[](?:答案|解析|详解|解题思路|解答|答|解|answer|solution|explanation)[】\]]'
-    r'|(?:答案|解析|详解|解题思路|解答|answer|solution|explanation)(?:\s*[:：]|\s*$)'
-    r'|答案\s+\S'
-    r'|(?:答|解)\s*[:：]'
-    r')',
-    caseSensitive: false,
-  );
-
   static final RegExp _sectionHeadingPattern = RegExp(
     r'^\s*(?:'
     r'#{1,6}\s+\S'
@@ -804,7 +821,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
     final trimmed = text?.trim() ?? '';
     if (trimmed.isNotEmpty) {
       final pageBreaks = RegExp(r'\f|\n\s*---+\s*\n').allMatches(trimmed).length;
-      final rawLines = trimmed.split(RegExp(r'\r?\n'));
+      final rawLines = containsAnswerTable(trimmed) ? const <String>[] : trimmed.split(RegExp(r'\r\n?|\n'));
       final safeLines = <String>[];
       var inAnswerBlock = false;
       for (final rawLine in rawLines) {
@@ -812,7 +829,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
         if (line.isEmpty) continue;
         if (isPromptInjectionLine(line)) continue;
         final norm = normalizeHalfWidth(line);
-        if (_answerLinePattern.hasMatch(norm)) {
+        if (isStandaloneAnswerLine(norm)) {
           inAnswerBlock = true;
           continue;
         }
