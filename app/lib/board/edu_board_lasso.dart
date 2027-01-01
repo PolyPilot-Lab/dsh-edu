@@ -265,14 +265,15 @@ EduLassoRegionHit? hitTestLassoRegion({
   if (hit == null || hit.target == EduCueTarget.card) return hit;
   final placed = layout.steps[hit.stepId]!;
   final step = placed.step;
-  if (step.predict == null || unlockedPredictStepIds.contains(step.id)) return hit;
+  if (step.predict == null) return hit;
 
-  // A prediction replaces the answer with a question. Measurements may
-  // lag a reset by one frame. Only the title and a measured prompt above
-  // a media gate remain selectable while the question is locked.
+  // A reset can precede the new measurements. Conversely a remounted card
+  // can lose the answer widget before the page drops its unlock. Require
+  // both a measured region and permission to select an answer.
   final hasMedia = (step.formula?.trim().isNotEmpty ?? false) || step.lab != null || step.uiJson != null;
   final prompt = hit.target == EduCueTarget.body && hasMedia && step.body.trim().isNotEmpty;
-  if ((hit.target == EduCueTarget.title || prompt) && hit.worldRect != placed.rect) return hit;
+  final visible = unlockedPredictStepIds.contains(step.id) || hit.target == EduCueTarget.title || prompt;
+  if (visible && hit.worldRect != placed.rect) return hit;
   return EduLassoRegionHit(stepId: step.id, stepOrder: step.order, target: EduCueTarget.card, worldRect: placed.rect);
 }
 

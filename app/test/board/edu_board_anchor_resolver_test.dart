@@ -5,7 +5,10 @@ import 'package:dsh_app/board/edu_board_lasso.dart';
 import 'package:dsh_app/board/edu_board_layout.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_lab_humanities_spec.dart';
+import 'package:dsh_app/speech/read_aloud.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
+import 'package:dsh_app/ui/board/edu_board_card.dart';
+import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -130,6 +133,88 @@ void main() {
       expect(select(stroke).worldRect, card);
     }
     expect(select(const [Offset(180, 20)]).target, EduCueTarget.title);
+  });
+
+  testWidgets('a stale unlock cannot select an unmounted prediction answer on viewport re-entry', (tester) async {
+    const step = EduBoardStep(
+      id: 's',
+      columnIndex: 0,
+      order: 0,
+      kind: EduStepKind.derivation,
+      title: 'Slope',
+      formula: '2x',
+      predict: EduPredictChallenge(question: 'Slope?', options: ['2x', 'x']),
+    );
+    const doc = EduBoardDoc(
+      id: 'prediction',
+      title: 'Lesson',
+      steps: [step],
+      columns: [
+        EduBoardColumn(id: 'c', title: 'Slope', steps: [step]),
+      ],
+    );
+    final layout = single(step, const Rect.fromLTWH(40, 80, 380, 300));
+    final anchors = <String, Map<EduCueTarget, Rect>>{};
+    final unlocked = <String>{};
+    final camera = ValueNotifier(const EduBoardCamera());
+    addTearDown(camera.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildLightTheme(),
+        home: Scaffold(
+          body: EduBoardCanvas(
+            doc: doc,
+            layout: layout,
+            camera: camera.value,
+            cameraListenable: camera,
+            tool: EduBoardTool.pan,
+            ink: EduInkController(),
+            inkVersion: 0,
+            activeStepId: null,
+            circledStepIds: const {},
+            cardBuilder: (_, s, active) => EduBoardCard(
+              step: s,
+              active: active,
+              readingPhase: ReadAloudPhase.idle,
+              onSelect: () {},
+              onReadStep: () {},
+              onAnchorsMeasured: (rects) => anchors[s.id] = rects,
+              onPredictUnlockedChanged: (open) => open ? unlocked.add(s.id) : unlocked.remove(s.id),
+            ),
+            onCameraChanged: (_) {},
+            onUserMoved: () {},
+            onInkChanged: () {},
+            onInkCommitted: () {},
+            onCardMeasured: (_, _) {},
+            onLassoHits: (_) {},
+            onViewportChanged: (_) {},
+            stepAnchors: anchors,
+            unlockedPredictStepIds: unlocked,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final skip = find.byKey(const ValueKey('predict-skip'));
+    await tester.tap(skip);
+    await tester.pumpAndSettle();
+    expect(anchors['s']![EduCueTarget.formula], isNotNull);
+    camera.value = const EduBoardCamera(x: -2000);
+    await tester.pumpAndSettle();
+    expect(find.byType(EduBoardCard), findsNothing);
+    camera.value = const EduBoardCamera();
+    await tester.pumpAndSettle();
+    expect(skip, findsOneWidget);
+    expect(anchors['s']![EduCueTarget.formula], isNull);
+    expect(unlocked, contains('s'));
+    final hit = hitTestLassoRegion(
+      points: superellipseLoop(const Rect.fromLTWH(190, 123, 80, 24), pad: 0),
+      layout: layout,
+      stepAnchors: anchors,
+      unlockedPredictStepIds: unlocked,
+    );
+    expect(hit?.target, EduCueTarget.card);
+    expect(hit?.worldRect, layout.steps['s']!.rect);
   });
 
   test('measured local regions win, while empty and non-finite measurements use the same fallback', () {
