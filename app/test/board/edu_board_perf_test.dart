@@ -434,7 +434,8 @@ void main() {
           doc: doc,
           staggerMs: 200,
         );
-        expect(cues.length, 2);
+        expect(cues.length, 1);
+        expect(cues.pendingScheduledCount, 1);
 
         // Halfway through laser draw: both present.
         await tester.pump();
@@ -506,6 +507,47 @@ void main() {
         await tester.pump(const Duration(milliseconds: 200));
       },
     );
+
+    testWidgets('delayed cues only reveal and focus on activation, and switching documents purges all layers', (
+      tester,
+    ) async {
+      late TickerProvider vsync;
+      await tester.pumpWidget(_appWrap(_TickerHost(onReady: (v) => vsync = v)));
+      final doc = _makeDoc(stepCount: 3);
+      final cues = EduBoardCueOverlayNotifier(vsync: vsync);
+      addTearDown(cues.dispose);
+      final actions = <EduCueApplyResult>[];
+      final now = cues.applyCues(
+        const [
+          EduBoardCue(id: 'a', kind: EduCueKind.circle, stepId: 's1'),
+          EduBoardCue(id: 'b', kind: EduCueKind.underline, stepId: 's2'),
+          EduBoardCue(id: 'c', kind: EduCueKind.focus, stepId: 's3'),
+        ],
+        doc: doc,
+        staggerMs: 300,
+        onDelayed: actions.add,
+      );
+      expect(now.revealSteps.map((step) => step.id), ['s1']);
+      expect(now.focusStepId, 's1');
+      expect(cues.pendingScheduledCount, 2);
+      await tester.pump(const Duration(milliseconds: 299));
+      expect(actions, isEmpty);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(actions.single.focusStepId, 's2');
+      expect(actions.single.revealSteps.single.id, 's2');
+
+      cues.clear();
+      expect(cues.cues, isEmpty);
+      expect(cues.visibleCues, isNotEmpty);
+      cues.applyCues(const [EduBoardCue(id: 'fresh', kind: EduCueKind.circle, stepId: 's1')]);
+      cues.clear(immediate: true, notify: false);
+      expect(cues.pendingScheduledCount, 0);
+      expect(cues.cues, isEmpty);
+      expect(cues.visibleCues, isEmpty);
+      await tester.pump(const Duration(seconds: 1));
+      expect(actions, hasLength(1));
+      expect(cues.visibleCues, isEmpty);
+    });
 
     testWidgets('EduBoardAutoPlayNotifier supports speech pause watchdog, completion breath, and clean dispose', (
       tester,

@@ -361,8 +361,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   void _scheduleInitialPresentation() {
+    final docId = _doc.id;
+    if (widget.autoStartLecture && _doc.steps.isNotEmpty) {
+      _writingNotifier.holdForVoice(_doc.steps.first.id);
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || docId != _doc.id) return;
       _reportVisibleAssistedSteps();
       if (widget.autoStartLecture && _doc.steps.isNotEmpty) {
         _startLectureWalkthrough(glideCamera: false);
@@ -419,7 +423,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _cameraNotifier.stopGlide();
       _writingNotifier.clear();
       _stopReadAloudDeferred(oldPrefix);
-      _clearActiveCues(notify: false);
+      _clearActiveCues(notify: false, immediate: true);
       _measuredHeights.clear();
       _measuredAnchors.clear();
       _anchorVersion++;
@@ -714,9 +718,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _cueOverlay.cancelScheduled();
   }
 
-  void _clearActiveCues({bool notify = true, bool showNotice = false}) {
+  void _clearActiveCues({bool notify = true, bool showNotice = false, bool immediate = false}) {
     final hadCues = _cueOverlay.isNotEmpty;
-    _cueOverlay.clear(notify: notify);
+    _cueOverlay.clear(notify: notify, immediate: immediate);
     if (_cueCountNotifier.value != 0) {
       _cueCountNotifier.value = 0;
     }
@@ -728,6 +732,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   /// Immediately completes an in-progress writing animation without disturbing
   /// scheduled laser/red-circle teacher cues (tap-to-skip for impatient students).
   void _finishWritingNow() {
+    if (_player?.phase == EduPlayerPhase.awaitingVoice || _player?.phase == EduPlayerPhase.interrupted) return;
     _writingNotifier.finishNow();
   }
 
@@ -805,8 +810,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       reducedMotion: AppMotion.reduced(context),
       initialDelayMs: initialDelayMs,
       staggerMs: staggerMs,
+      onDelayed: (action) => _applyCueResult(action, glideCamera: glideCamera),
     );
+    _applyCueResult(result, glideCamera: glideCamera);
+  }
 
+  void _applyCueResult(EduCueApplyResult result, {required bool glideCamera}) {
+    if (!mounted) return;
     var needsRebuild = false;
     for (final step in result.revealSteps) {
       if (step.order + 1 > _revealedCount) {
@@ -821,13 +831,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
 
     final focusTarget = result.focusStepOrder;
-    if (focusTarget != null && glideCamera) {
+    if (focusTarget != null && focusTarget < _revealedCount && glideCamera) {
+      final docId = _doc.id;
       _activeIndex = focusTarget;
       _overview = false;
       _detached = false;
       needsRebuild = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_overview) _focusStep(focusTarget);
+        if (mounted && docId == _doc.id && !_overview) _focusStep(focusTarget);
       });
     }
     if (needsRebuild) setState(() {});
@@ -837,7 +848,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final updated = extractLatestEduBoard([rawReply], fallbackId: _doc.id);
     if (updated == null || !mounted) return;
     _stopAutoPlay();
-    _clearActiveCues(notify: false);
+    _clearActiveCues(notify: false, immediate: true);
     setState(() {
       _doc = updated;
       _revealedCount = updated.revealStepByStep ? 1 : updated.steps.length;
@@ -1129,6 +1140,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   void _stopPlayer({bool clearCheckpoints = true}) {
     _playerTicker?.stop();
     if (clearCheckpoints) {
+      if (_player?.phase == EduPlayerPhase.awaitingVoice) _writingNotifier.finishNow();
       _player?.dispose();
       _player = null;
     }
@@ -1217,6 +1229,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             _stopAutoPlay(clearCheckpoints: true);
             _selectStep(toIndex, speak: true, silentIfUnconfigured: true);
           } else {
+            _writingNotifier.holdForVoice(nextStep.id);
             final needReveal = toIndex + 1 > _revealedCount;
             setState(() {
               if (needReveal) _revealedCount = toIndex + 1;
@@ -1397,6 +1410,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                 vsync: this,
                 reducedMotion: AppMotion.reduced(context),
                 onFired: () => _timeRefFiredCueIds.add(timing.cue.id),
+                onApplied: (action) => _applyCueResult(action, glideCamera: false),
               );
             }
           }
@@ -1456,6 +1470,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _playerEpochMs = clock.now().millisecondsSinceEpoch;
     final player = EduBoardPlayer(doc: _doc)..start(fromIndex: startIdx, nowMs: 0);
     _player = player;
+    _writingNotifier.holdForVoice(step.id);
+    _clearActiveCues(immediate: true);
 
     setState(() {
       _activeIndex = startIdx;
