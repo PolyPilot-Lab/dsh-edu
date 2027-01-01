@@ -462,7 +462,9 @@ class _EduBoardVoiceDockState extends ConsumerState<EduBoardVoiceDock> {
               final innerWidth = constraints.maxWidth;
               final textScale = MediaQuery.textScalerOf(context).scale(1.0);
               final showSkip = c.phase == CallPhase.speaking || c.phase == CallPhase.thinking;
-              final actionCount = showSkip ? 4 : 3;
+              // Native capture may not exist yet, so mute and barge-in could appear to work without taking effect.
+              final connecting = c.phase == CallPhase.starting;
+              final actionCount = connecting ? 1 : (showSkip ? 4 : 3);
               final hasSpeed = widget.onPlaybackSpeedChanged != null;
               final ultraTight = innerWidth < 168;
               final buttonWidth = innerWidth < actionCount * 44
@@ -491,22 +493,24 @@ class _EduBoardVoiceDockState extends ConsumerState<EduBoardVoiceDock> {
                       c.skip();
                     },
                   ),
-                _VoicePillIcon(
-                  key: const ValueKey('voice-bargein'),
-                  icon: AppIcons.readAloud,
-                  tooltip: _bargeIn ? '插话打断：已开' : '插话打断：已关',
-                  fg: _bargeIn ? liveGreen : subFg,
-                  minWidth: buttonWidth,
-                  onTap: _toggleBargeIn,
-                ),
-                _VoicePillIcon(
-                  key: const ValueKey('voice-mute'),
-                  icon: c.muted ? AppIcons.micMuted : AppIcons.voice,
-                  tooltip: c.muted ? '取消静音' : '静音',
-                  fg: c.muted ? dangerFg : fg,
-                  minWidth: buttonWidth,
-                  onTap: _toggleMute,
-                ),
+                if (!connecting) ...[
+                  _VoicePillIcon(
+                    key: const ValueKey('voice-bargein'),
+                    icon: AppIcons.readAloud,
+                    tooltip: _bargeIn ? '插话打断：已开' : '插话打断：已关',
+                    fg: _bargeIn ? liveGreen : subFg,
+                    minWidth: buttonWidth,
+                    onTap: _toggleBargeIn,
+                  ),
+                  _VoicePillIcon(
+                    key: const ValueKey('voice-mute'),
+                    icon: c.muted ? AppIcons.micMuted : AppIcons.voice,
+                    tooltip: c.muted ? '取消静音' : '静音',
+                    fg: c.muted ? dangerFg : fg,
+                    minWidth: buttonWidth,
+                    onTap: _toggleMute,
+                  ),
+                ],
                 _VoicePillIcon(
                   key: const ValueKey('voice-hangup'),
                   icon: AppIcons.close,
@@ -740,6 +744,7 @@ class _VoicePillIcon extends StatelessWidget {
     button: true,
     label: tooltip,
     child: Tooltip(
+      excludeFromSemantics: true,
       message: tooltip,
       child: Material(
         type: MaterialType.transparency,

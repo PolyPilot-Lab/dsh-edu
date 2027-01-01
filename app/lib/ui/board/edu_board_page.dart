@@ -407,6 +407,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     return count;
   }
 
+  void _resetVoiceDock() {
+    _voiceDockKey = GlobalKey();
+    _voiceCallActive = false;
+  }
+
+  void _adoptAuthorizedPrefix(int count) {
+    _revealedCount = _authorizedPrefix(count);
+    // The ledger waiting screen disposes the dock without a parent callback.
+    // Reject late replies from that call even after a retry restores the board.
+    if (_revealedCount == 0) _resetVoiceDock();
+  }
+
   Future<bool> _recordAssist(EduBoardDoc doc, EduBoardStep step) async {
     try {
       if (doc.legacyId != null && _restoring) {
@@ -582,8 +594,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         oldWidget.study?.container != widget.study?.container;
     if (ownerChanged) {
       // Unmount the previous call and invalidate its callbacks, even on a later return to the same session.
-      _voiceDockKey = GlobalKey();
-      _voiceCallActive = false;
+      _resetVoiceDock();
     }
     if (ownerChanged ||
         (!identical(oldWidget.doc, widget.doc) &&
@@ -613,7 +624,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         // A draft knows its row, but not the final message key. Resolve the
         // latter before creating an empty row snapshot that would mask it.
         _assistWrites.clear();
-        _revealedCount = _authorizedPrefix(replacing ? _openingCount : _revealedCount.clamp(0, doc.steps.length));
+        _adoptAuthorizedPrefix(replacing ? _openingCount : _revealedCount.clamp(0, doc.steps.length));
         _activeIndex = _activeIndex.clamp(0, math.max(0, _revealedCount - 1));
         _restoration = _restoreState(liveUpdate: oldWidget.isStreaming, receivedAlias: true);
         return;
@@ -621,7 +632,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       final target = widget.isStreaming || oldWidget.isStreaming || !doc.revealStepByStep
           ? doc.steps.length
           : replacing ? 1 : _revealedCount.clamp(1, doc.steps.length);
-      _revealedCount = _authorizedPrefix(target);
+      _adoptAuthorizedPrefix(target);
       _activeIndex = _activeIndex.clamp(0, math.max(0, _revealedCount - 1));
       // A complete replacement can arrive in one frame. Rebuilding the
       // embedded view for the same fence does not confer write authority.
@@ -675,7 +686,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _inkPlacement = null;
     _inkVersion++;
     _doc = doc;
-    _revealedCount = _authorizedPrefix(_openingCount);
+    _adoptAuthorizedPrefix(_openingCount);
     _activeIndex = 0;
     _overview = false;
     _detached = false;
@@ -1131,7 +1142,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         final target = continuing && updated.revealStepByStep
             ? _revealedCount.clamp(1, updated.steps.length)
             : _openingCount;
-        _revealedCount = _authorizedPrefix(target);
+        _adoptAuthorizedPrefix(target);
         _activeIndex = 0;
         _saveDocument(liveUpdate: true);
       }
@@ -2401,6 +2412,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         final narrow = width < 520;
         final compactTop = width < 600;
         final tabletOrWide = width >= 640;
+        // A live capsule can occupy 390dp before the title and rail get a turn.
+        final callInTitle =
+            _voiceCallActive && width < 1024 * math.max(1, MediaQuery.textScalerOf(context).scale(1));
         final chalk = _surface == EduBoardSurface.chalkboard;
 
         EduBoardVoiceDock voiceDock({required bool compact}) {
@@ -2448,6 +2462,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final activeColIndex = activeStep.columnIndex;
     final activeReadingPhase = readState.phaseOf(_readIdFor(activeStep));
     final canRevealMore = _revealedCount < _doc.steps.length;
+    final revealInStrip = canRevealMore && (narrow || callInTitle);
     final hasClosedBook = _hasClosedBookFor(activeStep);
     final canSubmitVision = widget.onSubmitInkVision != null;
     final circledSteps = [
@@ -2724,6 +2739,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               Flexible(
                                 child: voiceDock(compact: width < 760),
                               ),
+                              // Leave the right pen case its own column even if captions wrap.
+                              if (_penCaseOnRight && _voiceCallActive) const SizedBox(width: 62),
                               if (widget.embedded && widget.onToggleChatRail != null) ...[
                                 const SizedBox(width: 6),
                                 _RailTogglePill(
@@ -2765,7 +2782,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                             onTap: _handleClose,
                           ),
                           const SizedBox(width: 6),
-                          if (narrow && _voiceCallActive)
+                          if (callInTitle)
                             Expanded(
                               child: voiceDock(compact: true),
                             )
@@ -2793,7 +2810,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                             final scale = MediaQuery.textScalerOf(context).scale(1.0);
                                             final showCompactCounter = !compactTop || titleBox.maxWidth >= 72 * scale;
                                             final showInlineReveal =
-                                                canRevealMore && (!compactTop || titleBox.maxWidth >= 50 * scale);
+                                                canRevealMore &&
+                                                !revealInStrip &&
+                                                (!compactTop || titleBox.maxWidth >= 50 * scale);
                                             return Row(
                                               children: [
                                                 Expanded(
@@ -2894,40 +2913,42 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                 ),
                               ),
                             ),
-                            if (tabletOrWide) ...[
-                              const SizedBox(width: 6),
-                              Tooltip(
-                                message: '开启平板手写专注模式（侧边笔盒 + 防掌触 + 最大书写区）',
-                                child: InkWell(
-                                  key: const ValueKey('edu-board-tablet-handwrite'),
-                                  onTap: _toggleTabletHandwriteMode,
-                                  borderRadius: BorderRadius.circular(11),
-                                  child: Container(
-                                    height: 36,
-                                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                                    decoration: BoxDecoration(
-                                      color: chromeBg,
-                                      borderRadius: BorderRadius.circular(11),
-                                      border: Border.all(color: chromeBorder),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(AppIcons.rename, size: 15, color: chromeAccent),
-                                        const SizedBox(width: 5),
-                                        Text(
-                                          '平板手写',
-                                          style: theme.textTheme.labelSmall?.copyWith(
-                                            color: chromeFg,
-                                            fontWeight: FontWeight.w600,
-                                          ),
+                          ],
+                          if (tabletOrWide) ...[
+                            const SizedBox(width: 6),
+                            Tooltip(
+                              message: '开启平板手写专注模式（侧边笔盒 + 防掌触 + 最大书写区）',
+                              child: InkWell(
+                                key: const ValueKey('edu-board-tablet-handwrite'),
+                                onTap: _toggleTabletHandwriteMode,
+                                borderRadius: BorderRadius.circular(11),
+                                child: Container(
+                                  height: 36,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                                  decoration: BoxDecoration(
+                                    color: chromeBg,
+                                    borderRadius: BorderRadius.circular(11),
+                                    border: Border.all(color: chromeBorder),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(AppIcons.rename, size: 15, color: chromeAccent),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        '平板手写',
+                                        style: theme.textTheme.labelSmall?.copyWith(
+                                          color: chromeFg,
+                                          fontWeight: FontWeight.w600,
                                         ),
-                                      ],
-                                    ),
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ),
-                            ],
+                            ),
+                          ],
+                          if (!callInTitle) ...[
                             const SizedBox(width: 5),
                             // Embedded Full-Duplex Voice Lecture Capsule + Playback Speed (0.8×–1.5×)
                             voiceDock(compact: compactTop),
@@ -2981,7 +3002,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               ),
                             ),
                           ),
-                          if (!(narrow && _voiceCallActive)) ...[
+                          if (!callInTitle) ...[
                             const SizedBox(width: 5),
                             // Compact Study-Sheet Exporter (Markdown & Print-ready HTML)
                             Tooltip(
@@ -3039,9 +3060,19 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                         valueListenable: _cueCountNotifier,
                         builder: (context, cueCount, _) {
                           final showSub = !_overview && (_hasChapters || cueCount > 0 || hasClosedBook);
-                          if (!showSub) return const SizedBox.shrink();
-                          final chapterCount = _hasChapters ? _doc.columns.length : 0;
+                          if (!showSub && !revealInStrip) return const SizedBox.shrink();
+                          final chapterCount = showSub && _hasChapters ? _doc.columns.length : 0;
                           final items = <Widget>[
+                            if (revealInStrip)
+                              _InlinePillChip(
+                                key: const ValueKey('edu-board-reveal-all'),
+                                label: '全部展开',
+                                selected: true,
+                                accent: chromeAccent,
+                                fg: chromeFg,
+                                border: chromeBorder,
+                                onTap: _revealAll,
+                              ),
                             for (var idx = 0; idx < chapterCount; idx++)
                               Builder(
                                 builder: (context) {
@@ -3080,7 +3111,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                   );
                                 },
                               ),
-                            if (hasClosedBook)
+                            if (showSub && hasClosedBook)
                               InkWell(
                                 key: const ValueKey('edu-board-closed-book'),
                                 onTap: () => unawaited(_openClosedBook(activeStep)),
@@ -3109,7 +3140,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                   ),
                                 ),
                               ),
-                            if (cueCount > 0)
+                            if (showSub && cueCount > 0)
                               InkWell(
                                 key: const ValueKey('edu-board-clear-cues'),
                                 onTap: () {
@@ -3141,7 +3172,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                             padding: const EdgeInsets.only(top: 5),
                             child: SizedBox(
                               key: const ValueKey('edu-board-chapters'),
-                              height: narrow ? 24 : 26,
+                              height: revealInStrip ? 36 : (narrow ? 24 : 26),
                               child: ListView.separated(
                                 scrollDirection: Axis.horizontal,
                                 itemCount: items.length,
@@ -3892,6 +3923,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                   button: true,
                                   label: autoPlay ? '暂停逐步板书讲解' : '开始逐步讲解',
                                   child: Tooltip(
+                                    excludeFromSemantics: true,
                                     message: autoPlay ? '暂停逐步板书讲解' : '开始逐步讲解（逐笔板书 + 激光红圈 + 朗读）',
                                     child: Material(
                                       type: MaterialType.transparency,
@@ -3934,15 +3966,17 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                                             color: autoPlay ? chromeAccent : primaryPillFg,
                                                           ),
                                                           const SizedBox(width: 4),
-                                                          Text(
-                                                            autoPlay
-                                                                ? (narrow ? '暂停' : '暂停讲解')
-                                                                : (narrow ? '讲解' : '开始讲解'),
-                                                            maxLines: 1,
-                                                            softWrap: false,
-                                                            style: theme.textTheme.labelSmall?.copyWith(
-                                                              color: autoPlay ? chromeAccent : primaryPillFg,
-                                                              fontWeight: FontWeight.w700,
+                                                          ExcludeSemantics(
+                                                            child: Text(
+                                                              autoPlay
+                                                                  ? (narrow ? '暂停' : '暂停讲解')
+                                                                  : (narrow ? '讲解' : '开始讲解'),
+                                                              maxLines: 1,
+                                                              softWrap: false,
+                                                              style: theme.textTheme.labelSmall?.copyWith(
+                                                                color: autoPlay ? chromeAccent : primaryPillFg,
+                                                                fontWeight: FontWeight.w700,
+                                                              ),
                                                             ),
                                                           ),
                                                         ],

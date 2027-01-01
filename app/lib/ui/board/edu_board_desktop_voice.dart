@@ -1158,6 +1158,7 @@ class _DesktopCapsuleIcon extends StatelessWidget {
     button: true,
     label: tooltip,
     child: Tooltip(
+      excludeFromSemantics: true,
       message: tooltip,
       child: Material(
         type: MaterialType.transparency,

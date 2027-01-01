@@ -13,6 +13,7 @@ import 'package:dsh_app/speech/speech_out.dart';
 import 'package:dsh_app/speech/speech_settings.dart';
 import 'package:dsh_app/ui/board/edu_board_desktop_voice.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
+import 'package:dsh_app/ui/board/edu_board_study.dart';
 import 'package:dsh_app/ui/board/edu_board_voice_dock.dart';
 import 'package:dsh_app/ui/chat/voice/voice_bridge.dart';
 import 'package:dsh_app/ui/chat/voice/voice_controller.dart';
@@ -133,11 +134,229 @@ Widget _wrapApp(
   ),
 );
 
+class _PendingStudy extends EduBoardStudy {
+  _PendingStudy() : super(ProviderContainer(), null);
+
+  final writes = <Completer<bool>>[];
+
+  @override
+  Future<bool> reveal(EduBoardDoc doc, EduBoardStep step) {
+    final write = Completer<bool>();
+    writes.add(write);
+    return write.future;
+  }
+}
+
+class _VoiceBoard {
+  final conversation = FakeConversation();
+  final audio = FakeAudio();
+  final out = FakeOut();
+  late final VoiceCallController call;
+
+  Widget page({EduBoardStudy? study, Future<FakeCloud>? recognizer, VoidCallback? toggleRail}) => EduBoardPage(
+    doc: parseEduBoard(_twoStepBoardJson)!,
+    onQuote: (_) {},
+    embedded: toggleRail != null,
+    onToggleChatRail: toggleRail,
+    study: study,
+    callConversationFactory: () => conversation,
+    voiceControllerFactory: (wrapped) => call = VoiceCallController(
+      audio: audio,
+      conversation: wrapped,
+      recognizer: () => recognizer ?? Future.value(FakeCloud('解释一下')),
+      voice: () => out,
+      choices: () async => (bargeIn: true, speaker: true, spokenHint: null, pause: CallPause.quick),
+      keepInBackground: () async => false,
+      cutNote: (_) => '',
+      thinkingCue: () async {},
+      confirmAfter: const Duration(milliseconds: 40),
+      cueAfter: const Duration(milliseconds: 30),
+    ),
+  );
+
+  Future<void> start(WidgetTester tester) async {
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('edu-board-voice-call')));
+    await tester.pumpAndSettle();
+  }
+}
+
+void _expectButton(WidgetTester tester, Finder finder, String label) {
+  final semantics = tester.getSemantics(finder).getSemanticsData();
+  expect(semantics.label, label);
+  expect(semantics.tooltip, isEmpty);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+  });
+
+  testWidgets('connecting only offers hangup until the mic is ready', (tester) async {
+    final board = _VoiceBoard();
+    final ready = Completer<FakeCloud>();
+    await tester.pumpWidget(_wrapApp(board.page(recognizer: ready.future)));
+    await board.start(tester);
+    expect(board.call.phase, CallPhase.starting);
+    final mute = find.byKey(const ValueKey('voice-mute'));
+    final bargeIn = find.byKey(const ValueKey('voice-bargein'));
+    final hangup = find.byKey(const ValueKey('voice-hangup'));
+    expect(mute, findsNothing);
+    expect(bargeIn, findsNothing);
+    expect(hangup.hitTestable(), findsOneWidget);
+    ready.complete(FakeCloud());
+    await tester.pumpAndSettle();
+    expect(board.call.phase, CallPhase.listening);
+    expect(bargeIn.hitTestable(), findsOneWidget);
+    await tester.tap(mute);
+    await tester.pumpAndSettle();
+    expect(board.audio.calls, contains('mute:true'));
+    await tester.tap(hangup);
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('hangup while connecting prevents a late mic start', (tester) async {
+    final board = _VoiceBoard();
+    final ready = Completer<FakeCloud>();
+    await tester.pumpWidget(_wrapApp(board.page(recognizer: ready.future)));
+    await board.start(tester);
+    await tester.tap(find.byKey(const ValueKey('voice-hangup')));
+    ready.complete(FakeCloud());
+    await tester.pumpAndSettle();
+    expect(board.audio.calls.where((action) => action.startsWith('callStart:')), isEmpty);
+    expect(find.byKey(const ValueKey('edu-board-voice-call')).hitTestable(), findsOneWidget);
+    expect(find.byKey(const ValueKey('edu-board-autoplay')).hitTestable(), findsOneWidget);
+  });
+
+  for (final retry in [false, true]) {
+    testWidgets('voice board awaiting first hint releases call ownership (retry: $retry)', (tester) async {
+      final board = _VoiceBoard();
+      final study = _PendingStudy();
+      addTearDown(study.container.dispose);
+      await tester.pumpWidget(_wrapApp(board.page(study: study)));
+      await board.start(tester);
+      final oldDock = tester.widget<EduBoardVoiceDock>(find.byType(EduBoardVoiceDock));
+      final autoplay = find.byKey(const ValueKey('edu-board-autoplay'));
+      expect(autoplay, findsNothing);
+      final revision = _twoStepBoardJson
+          .replaceFirst('derivation', 'hint')
+          .replaceFirst('hit-target-board', retry ? 'another-board' : 'hit-target-board');
+      board.conversation.reply('```dsh-board\n$revision\n```', done: true);
+      await tester.pumpAndSettle();
+      expect(find.byType(EduBoardVoiceDock), findsNothing);
+      expect(board.audio.calls, contains('callStop'));
+      expect(study.writes, hasLength(1));
+      if (retry) {
+        study.writes.single.complete(false);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('edu-board-retry-reveal')));
+        await tester.pumpAndSettle();
+        expect(study.writes, hasLength(2));
+      }
+      study.writes.last.complete(true);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-board-voice-call')).hitTestable(), findsOneWidget);
+      expect(autoplay.hitTestable(), findsOneWidget);
+      oldDock.onActiveChanged!(true);
+      await tester.pumpAndSettle();
+      expect(autoplay.hitTestable(), findsOneWidget);
+    });
+  }
+
+  testWidgets('live speech and rail toggle both fit while resizing the embedded pane', (tester) async {
+    tester.view.physicalSize = const Size(1280, 820);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final board = _VoiceBoard();
+    var toggles = 0;
+    final page = board.page(toggleRail: () => toggles++);
+    Widget pane(double width) => _wrapApp(
+      Align(
+        alignment: Alignment.centerLeft,
+        child: SizedBox(width: width, child: page),
+      ),
+    );
+    await tester.pumpWidget(pane(520));
+    await board.start(tester);
+    board.audio.emit(const SpeechStart(over: false));
+    board.audio.emit(Utterance(Uint8List(44 + 32000), const Duration(seconds: 1)));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    board.conversation.reply('先取极限。', done: true);
+    await tester.pump();
+    board.out.emit(const SpeechOutStarted());
+    await tester.pumpAndSettle();
+    expect(board.call.phase, CallPhase.speaking);
+    final rail = find.byKey(const ValueKey('edu-board-toggle-rail'));
+    final skip = find.byKey(const ValueKey('voice-skip'));
+    final hangup = find.byKey(const ValueKey('voice-hangup'));
+    for (final width in [320, 519, 520, 599, 600, 640, 680, 711, 759, 760, 800, 960, 1023, 1024, 1180, 520]) {
+      await tester.pumpWidget(pane(width.toDouble()));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'pane width $width');
+      for (final button in [rail, skip, hangup]) {
+        expect(button.hitTestable(), findsOneWidget, reason: 'pane width $width');
+        expect(tester.getRect(button).right, lessThanOrEqualTo(width.toDouble()));
+      }
+      expect(tester.getRect(hangup).right, lessThan(tester.getRect(rail).left));
+    }
+    await tester.tap(rail);
+    expect(toggles, 1);
+    await tester.tap(skip);
+    await tester.pumpAndSettle();
+    expect(board.out.stopped, isTrue);
+    await tester.tap(hangup);
+    await tester.pumpAndSettle();
+    expect(board.audio.calls, contains('callStop'));
+  });
+
+  testWidgets('right-hand pen case leaves the full hangup target reachable on a small tablet', (tester) async {
+    tester.view.physicalSize = const Size(720, 540);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final board = _VoiceBoard();
+    await tester.pumpWidget(_wrapApp(board.page()));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('edu-board-tablet-handwrite')));
+    await tester.pumpAndSettle();
+    final flip = find.byKey(const ValueKey('side-dock-flip'));
+    await tester.ensureVisible(flip);
+    await tester.tap(flip);
+    await tester.pumpAndSettle();
+    final pen = find.byKey(const ValueKey('edu-board-side-pencase'));
+    await tester.ensureVisible(find.byKey(const ValueKey('side-tool-blue')));
+    await board.start(tester);
+    final hangup = tester.getRect(find.byKey(const ValueKey('voice-hangup')));
+    expect(tester.getRect(pen).left, greaterThan(600));
+    expect(tester.getRect(pen).overlaps(hangup), isFalse);
+    await tester.tapAt(hangup.bottomCenter - const Offset(0, 2));
+    await tester.pumpAndSettle();
+    expect(board.audio.calls, contains('callStop'));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('320dp with large text keeps reveal all reachable and waits for ledger approval', (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final study = _PendingStudy();
+    addTearDown(study.container.dispose);
+    final doc = parseEduBoard(_twoStepBoardJson.replaceFirst('check', 'hint'))!;
+    await tester.pumpWidget(_wrapApp(EduBoardPage(doc: doc, study: study), textScale: 1.3));
+    await tester.pumpAndSettle();
+    final reveal = find.byKey(const ValueKey('edu-board-reveal-all'));
+    final second = find.byKey(const ValueKey('board-card-s2'));
+    expect(reveal.hitTestable(), findsOneWidget);
+    await tester.tap(reveal);
+    await tester.pumpAndSettle();
+    expect(second, findsNothing);
+    study.writes.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(second, findsOneWidget);
+    expect(reveal, findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('320x640 phone + 1.3x font scale + 4 voice buttons have >=44dp hit targets, zero overflow, and voice-skip calls c.skip()', (
@@ -222,6 +441,8 @@ void main() {
     expect(tester.takeException(), isNull);
 
     // Tap near the top-left edge of voice-skip to verify the expanded hit target triggers c.skip().
+    _expectButton(tester, find.byKey(const ValueKey('voice-skip')), '打断当前讲解');
+    _expectButton(tester, find.byKey(const ValueKey('voice-mute')), '静音');
     final skipRect = tester.getRect(find.byKey(const ValueKey('voice-skip')));
     await tester.tapAt(skipRect.topLeft + const Offset(4, 4));
     await tester.pumpAndSettle();
@@ -332,6 +553,7 @@ void main() {
     }
     expect(tester.takeException(), isNull);
 
+    _expectButton(tester, find.byKey(const ValueKey('desktop-voice-hangup')), '结束桌面语音');
     await tester.tap(find.byKey(const ValueKey('desktop-voice-interrupt')));
     await tester.pumpAndSettle();
     expect(outs.single.stopped, isTrue);
@@ -368,6 +590,7 @@ void main() {
 
     final autoplayFinder = find.byKey(const ValueKey('edu-board-autoplay'));
     expect(autoplayFinder, findsOneWidget);
+    _expectButton(tester, autoplayFinder, '开始逐步讲解');
     final size = tester.getSize(autoplayFinder);
     expect(size.height, greaterThanOrEqualTo(44.0));
     expect(size.width, greaterThanOrEqualTo(44.0));
@@ -378,6 +601,7 @@ void main() {
     await tester.tapAt(rect.topCenter + const Offset(0, 2));
     await tester.pump();
     expect(find.text('暂停'), findsOneWidget);
+    _expectButton(tester, autoplayFinder, '暂停逐步板书讲解');
     expect(tester.takeException(), isNull);
 
     // Stop autoplay, advance to the final step ("已是末步"), and confirm narrow bottom bar still has zero overflow.
