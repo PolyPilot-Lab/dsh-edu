@@ -37,6 +37,7 @@ class _FakeClient extends DshClient {
   bool uploadsAllowed = true;
   bool workspaceUploadsAllowed = false;
   Object? receiptError;
+  Completer<FileReceipt>? imageReceiptResult;
   Completer<FileReceipt>? receiptResult;
   Object? uploadError;
   Object? promptError;
@@ -98,6 +99,7 @@ class _FakeClient extends DshClient {
     calls.add('upload:$name');
     uploads.add(name);
     if (receiptError case final error?) throw error;
+    if (name == 'cat.png' && imageReceiptResult != null) return imageReceiptResult!.future;
     if (receiptResult case final result?) return result.future;
     return FileReceipt('receipt-$name', FileAttachment(name: name, bytes: bytes.length));
   }
@@ -1416,6 +1418,58 @@ void main() {
       });
     }
 
+    for (final fallback in [false, true]) {
+      for (final editedAttempt in [false, true]) {
+        test('late inbox during file staging keeps local bytes, fallback=$fallback, editedAttempt=$editedAttempt', () async {
+          var card = await failedSubmission();
+          if (editedAttempt) {
+            client.promptError = const DshCarrierLostException('unknown edited retry');
+            expect(await chat().retryFailed(card, 'edited input'), isFalse);
+            client.promptError = null;
+            card = state().pending.single;
+            expect(card.retryRequestId, isNot(card.requestId));
+          }
+          final restoredId = client.prompts.last.requestId!;
+          final sent = client.prompts.length;
+          final gate = Completer<FileReceipt>();
+          if (fallback) {
+            client.textOnlyModel = true;
+            client.imageReceiptResult = gate;
+          } else {
+            client.receiptResult = gate;
+          }
+          final retry = chat().retryFailed(card, card.text);
+          await pumpEventQueue();
+          expect(client.uploads.last, fallback ? 'cat.png' : 'notes.md');
+          expect(client.prompts, hasLength(sent + (fallback ? 1 : 0)));
+          client.events.add(
+            SessionLogEvent.fromJson({
+              'seq': 5,
+              'time': 1792700000005,
+              'type': 'agent/inbox/spliced',
+              'data': {
+                'target': 'next-turn',
+                'start': 0,
+                'removedCount': 0,
+                'inserted': [msg('restored', card.text, restoredId)],
+              },
+            }),
+          );
+          await waitForChat((next) => next.pending.any((p) => p.inboxId == 'restored'));
+          gate.complete(const FileReceipt('late', FileAttachment()));
+          await retry;
+          expect(client.prompts, hasLength(sent + (fallback ? 1 : 0)), reason: 'The Host already holds this input.');
+          final restored = state().pending.single;
+          expect(restored.requestId, restoredId);
+          expect(restored.attachments, [image, file]);
+          expect(restored.inboxId, 'restored');
+          expect(restored.resendable, isTrue);
+          expect(restored.failed, isFalse);
+          expect(chat().awaitingPromptOutcome(restoredId), isFalse);
+        });
+      }
+    }
+
     test('a restored queue item retires an open failed editor without a duplicate send', () async {
       final failed = await failedSubmission();
       client.events.add(
@@ -2026,6 +2080,48 @@ void main() {
       expect(await chat().send(returned.single.text), isTrue);
       expect(client.prompts.last.requestId, second);
     });
+
+    for (final edited in [false, true]) {
+      test('立即发送: a canceled snapshot retires an uncertain retry card, edited=$edited', () async {
+        await waiting([], ['首条', '队尾']);
+        client.promptError = const DshCarrierLostException('unknown');
+        final drafts = await sendNowAfterStop(bubble('首条'));
+        splice('next-turn', removed: 2, canceled: true);
+        await waitForChat((next) => next.pending.length == 1);
+        if (edited) {
+          expect(await chat().retryFailed(state().pending.single, '队尾修改'), isFalse);
+        }
+        final card = state().pending.single;
+        final id = client.prompts.last.requestId!;
+        expect(card.retryRequestId, id);
+        expect(chat().awaitingPromptOutcome(id), isTrue);
+        Map<String, Object?> record(Map<String, Object?> data) => {
+          'type': 'event',
+          'event': {'seq': ++seq, 'time': 1792700000000 + seq, 'type': 'agent/inbox/spliced', 'data': data},
+        };
+        final records = [
+          record({
+            'target': 'next-turn',
+            'start': 0,
+            'removedCount': 0,
+            'inserted': [msg('restored', card.text, id)],
+          }),
+          record({
+            'target': 'next-turn',
+            'start': 0,
+            'removedCount': 1,
+            'inserted': <Object?>[],
+            'outcome': 'canceled',
+          }),
+        ];
+        client.events.add(SessionSnapshotEvent.fromJson('s1', {'cursor': seq, 'records': records}, isResync: true));
+        await settle();
+        expect(state().pending, isEmpty);
+        expect(chat().awaitingPromptOutcome(id), isFalse);
+        expect(chat().awaitingPromptOutcome(drafts.single.requestId), isTrue);
+        expect(await chat().retryFailed(card, card.text), isFalse);
+      });
+    }
 
     test('立即发送: a withdrawn reissue stays gone across same-host resync', () async {
       await waiting([], ['已撤回', '待确认']);

@@ -642,6 +642,9 @@ class ChatController extends Notifier<ChatState> {
   ChatState build() {
     // A family notifier survives host switches. Only a reconnect to the same
     // destination may retain history while the first snapshot is in flight.
+    // The derived scope can coalesce A -> B -> A in one frame. A direct
+    // subscription also retires in-flight sends from the first selection.
+    ref.watch(activeHostProvider);
     final scope = ref.watch(eduHostScopeProvider);
     if (_hostScope != scope) {
       _hostScope = scope;
@@ -995,17 +998,7 @@ class ChatController extends Notifier<ChatState> {
               final restored = event is InboxSplicedEvent
                   ? {for (final message in event.inserted) ?message.source.requestId}
                   : inbox.keys.toSet();
-              _pending = List.unmodifiable([
-                for (final prompt in _pending)
-                  if (prompt.failed && prompt.retryRequestId != null && restored.contains(prompt.retryRequestId))
-                    prompt.withRequestId(prompt.retryRequestId!).placed(null, null)
-                  else if (prompt.failed && restored.contains(prompt.requestId))
-                    // Keep local prompts unplaced: _placePending derives the
-                    // current inbox slot, or hides it while a move is in flight.
-                    prompt.placed(null, null)
-                  else
-                    prompt,
-              ]);
+              _restorePending(restored);
             }
             // A plugin may deliberately consume input without a user echo.
             // Only failed/cancelled claims need the older-Host recovery card.
@@ -1069,11 +1062,27 @@ class ChatController extends Notifier<ChatState> {
 
   Set<String> _inboxIds() => {for (final q in _transcript.inbox) ?q.requestId};
 
+  // A restored failed card is a live queue item again. The Host may have
+  // admitted an edited retry under a different ID. Keep the local bytes.
+  void _restorePending(Set<String> restored) {
+    if (restored.isEmpty || !_pending.any((p) => p.failed)) return;
+    _pending = List.unmodifiable([
+      for (final p in _pending)
+        if (p.failed && p.retryRequestId != null && restored.contains(p.retryRequestId))
+          p.withRequestId(p.retryRequestId!).placed(null, null)
+        else if (p.failed && restored.contains(p.requestId))
+          p.placed(null, null)
+        else
+          p,
+    ]);
+  }
+
   /// Replay only unseen queue mutations: a claim and its end can both happen
   /// during disconnection, leaving no inbox diff in the replacement snapshot.
   void _trackSnapshotClaims(List<SessionLogEvent> events) {
     if (_pending.isEmpty) return;
-    final ours = {for (final prompt in _pending) prompt.requestId};
+    final ours = {for (final p in _pending) ...[p.requestId, ?p.retryRequestId]};
+    final restored = <String>{};
     final positions = <String, ({String target, int index})>{};
     final counts = <String, int>{};
     for (final prompt in _transcript.inbox) {
@@ -1107,11 +1116,15 @@ class ChatController extends Notifier<ChatState> {
       for (var i = 0; i < event.inserted.length; i++) {
         final id = event.inserted[i].source.requestId;
         if (id == null || !ours.contains(id)) continue;
+        restored.add(id);
         positions[id] = (target: event.target, index: event.start + i);
         _claimedAt.remove(id);
         _withdrawn.remove(id);
       }
     }
+    // A snapshot can contain both an insertion and its cancellation. As
+    // with live splices, unmark the failed row before applying the removal.
+    _restorePending(restored);
   }
 
   void _settleClaims(TurnEndedEvent end) {
@@ -1541,22 +1554,24 @@ class ChatController extends Notifier<ChatState> {
     if (failedCard == null) _unsettled = null;
     final hostScope = _approvalScope;
 
-    // An older Host can restore the original while a manual retry stages
-    // files under a fresh ID. Keep the original bytes and drop the new send.
-    bool originalRecovered() {
-      if (failedCard == null || !ref.mounted || !identical(hostScope, _approvalScope)) return false;
-      final original = failedCard.requestId;
-      final restored = _inboxIds().contains(original);
-      if (!restored && !_transcript.items.whereType<UserChatItem>().any((item) => item.requestId == original)) {
-        return false;
-      }
+    // Null means delivery is still needed. A late receipt for this attempt
+    // confirms it. Recovery of the older card cancels the new submission.
+    bool? recoverCard() {
+      if (failedCard == null || !ref.mounted || !identical(hostScope, _approvalScope)) return null;
+      final ids = {?failedCard.retryRequestId, failedCard.requestId};
+      final inbox = _inboxIds();
+      final restored = ids.where(inbox.contains).firstOrNull;
+      final accepted = restored ??
+          _transcript.items.whereType<UserChatItem>().map((item) => item.requestId).where(ids.contains).firstOrNull;
+      if (accepted == null) return null;
       _pending = List.unmodifiable([
         for (final p in _pending)
-          if (p.requestId != requestId && p.requestId != original) p,
-        if (restored) failedCard.placed(null, null),
+          if (p.requestId != requestId && !ids.contains(p.requestId)) p,
+        if (restored != null) failedCard.withRequestId(restored).placed(null, null),
       ]);
       state = state.copyWith(pending: _placePending());
-      return true;
+      if (accepted == requestId) _sent();
+      return accepted == requestId;
     }
 
     // A retry card owns its own uncertain attempt. It must never consume or
@@ -1620,17 +1635,17 @@ class ChatController extends Notifier<ChatState> {
       }
       // Prompt IDs deduplicate prompts, not uploads. A late inbox entry or
       // echo can settle the original request even while staging this retry.
-      bool settledAttachmentRetry() {
-        if (!retrying || attachments.isEmpty) return false;
+      bool? settledRetry() {
+        if (recoverCard() case final result?) return result;
+        if (!retrying || attachments.isEmpty) return null;
         if (_inboxIds().contains(requestId)) _retireSend(requestId);
-        if (_pending.any((p) => p.requestId == requestId)) return false;
+        if (_pending.any((p) => p.requestId == requestId)) return null;
         _sent();
         return true;
       }
 
-      if (settledAttachmentRetry()) return true;
+      if (settledRetry() case final result?) return result;
       final receipts = await _stageFiles(operation, attachments);
-      if (originalRecovered()) return false;
       if (!_currentOperation(operation)) return retire();
       var promptMode = effective == SendMode.steer ? PromptMode.steer : PromptMode.queue;
       String? stopFailed;
@@ -1641,7 +1656,7 @@ class ChatController extends Notifier<ChatState> {
       // still winding down, and if it hands an unread interjection back to
       // the inbox it drops the wake of a prompt that came in meanwhile (#1762).
       if (effective == SendMode.interrupt) {
-        if (settledAttachmentRetry()) return true;
+        if (settledRetry() case final result?) return result;
         final stopped = await _stop(operation);
         // Retirement is not a failed cancel: it must never fall back to steer.
         if (!_currentOperation(operation)) return retire();
@@ -1658,7 +1673,8 @@ class ChatController extends Notifier<ChatState> {
           state = state.copyWith(pending: _placePending());
         }
       }
-      if (settledAttachmentRetry()) return true;
+      if (settledRetry() case final result?) return result;
+      bool? fallbackResult;
       final notice = await _deliver(
         operation,
         body,
@@ -1667,7 +1683,9 @@ class ChatController extends Notifier<ChatState> {
         requestId: requestId,
         mode: promptMode,
         deliveryAllowed: deliveryAllowed,
+        skipFallback: () => (fallbackResult = settledRetry()) != null,
       );
+      if (fallbackResult case final result?) return result;
       _sent();
       if (_currentOperation(operation)) {
         try {
@@ -1688,7 +1706,7 @@ class ChatController extends Notifier<ChatState> {
       state = state.copyWith(error: stopFailed, notice: notice);
       return true;
     } catch (e) {
-      if (originalRecovered()) return false;
+      if (recoverCard() case final result?) return result;
       // The echo or durable inbox/claim/end feedback proves acceptance (also when a preparation
       // failure never writes a user/message echo, and across a reconnect of the same Host).
       if (ref.mounted &&
@@ -1958,6 +1976,7 @@ class ChatController extends Notifier<ChatState> {
     required String requestId,
     required PromptMode mode,
     bool Function()? deliveryAllowed,
+    bool Function()? skipFallback,
   }) async {
     final client = operation.client;
     final images = [
@@ -1993,7 +2012,10 @@ class ChatController extends Notifier<ChatState> {
         rethrow;
       }
       _requireCurrent(operation);
+      if (skipFallback?.call() == true) return null;
       final uploaded = await _stageFiles(operation, attachments, images: true);
+      // The fallback upload can overlap an echo or a restored queue item.
+      if (skipFallback?.call() == true) return null;
       await prompt(const [], (
         receipts: [...staged.receipts, ...uploaded.receipts],
         paths: [...staged.paths, ...uploaded.paths],
