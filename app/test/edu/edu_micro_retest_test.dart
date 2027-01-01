@@ -369,6 +369,17 @@ void main() {
       expect(firstTry.verification.detail, isNot(contains('42')));
     });
 
+    test('coordinate separators distinguish questions while full-width variants match', () {
+      final first = _makeItem(id: 'A', subject: '数学', prompt: '求点(1,23)的横坐标？', expectedAnswer: '1');
+      final previous = EduMicroRetestSession(queue: [first])..revealAnswer();
+      final second = first.copyWith(id: 'B', prompt: '求点(12,3)的横坐标？', expectedAnswer: '12');
+      final next = EduMicroRetestSession(queue: [second], previousRun: previous);
+      expect(next.currentAnswerRevealed, isFalse);
+      expect(next.submitAnswer('12').independentPass, isTrue);
+      final alias = first.copyWith(id: 'C', prompt: '求点（1，23）的横坐标');
+      expect(EduMicroRetestSession(queue: [alias], previousRun: previous).currentAnswerRevealed, isTrue);
+    });
+
     test('feedback follows a duplicate stem and keeps the replacement id protected', () {
       final first = _makeItem(id: 'A', subject: '数学', prompt: '计算 2+2？', expectedAnswer: '4');
       final duplicate = first.copyWith(id: 'B', prompt: '计算2+2');

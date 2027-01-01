@@ -1702,8 +1702,9 @@ String _normalizeStemFingerprint(String input) {
       .replaceAll('–', '-')
       .replaceAll('—', '-')
       .replaceAll(RegExp(r'[\s\u3000]+'), '')
-      // Keep factorials and decimal points, including leading decimals like .5.
-      .replaceAll(RegExp(r'[。，,；;：:？?、]+|\.(?!\d)'), '');
+      // Internal separators distinguish coordinates, ratios and intervals.
+      // Keep exclamation marks even at the end: they may denote factorials.
+      .replaceAll(RegExp(r'[。，,；;：:？?、.]+$'), '');
   return s;
 }
 
