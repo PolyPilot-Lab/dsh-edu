@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:dsh_app/board/edu_board_intent.dart';
 import 'package:dsh_app/state/adaptive_layout_state.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/edu_board_split_state.dart';
+import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
@@ -186,6 +189,34 @@ void main() {
   });
 
   group('3-second auto-whiteboard prompt & 3-open fallback', () {
+    for (final switchSession in [false, true]) {
+      testWidgets('late receipt cannot replace a newer prompt (switch session: $switchSession)', (tester) async {
+        _useTabletView(tester);
+        final harness = ChatHarness(session: 'a');
+        await _pumpShell(tester, harness: harness);
+        final container = _container(tester);
+        final first = Completer<bool>();
+        harness.controllers['a']!.sendResult = first.future;
+        await _sendFromComposer(tester, '我想学傅里叶变换');
+        expect(harness.controllers['a']!.sent, hasLength(1));
+        if (switchSession) {
+          container.read(currentSessionProvider.notifier).select('b');
+          await pumpFrames(tester, 3);
+        } else {
+          harness.controllers['a']!.sendResult = null;
+        }
+        await _sendFromComposer(tester, '我想学拉格朗日中值定理');
+        final latest = container.read(eduBoardAutoPromptProvider)!;
+        expect(latest.sessionId, switchSession ? 'b' : 'a');
+        expect(latest.topic, contains('拉格朗日'));
+        first.complete(true);
+        await pumpFrames(tester, 3);
+        expect(container.read(eduBoardAutoPromptProvider)?.token, latest.token);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(milliseconds: 500));
+      });
+    }
+
     testWidgets('sends to LLM immediately, shows 3s countdown, and falls back to chat when streak < 3', (
       tester,
     ) async {
