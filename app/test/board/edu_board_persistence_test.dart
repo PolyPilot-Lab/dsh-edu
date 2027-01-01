@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dsh_app/board/edu_board_archive.dart';
+import 'package:dsh_app/board/edu_board_cue.dart';
 import 'package:dsh_app/board/edu_board_encoding.dart';
 import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
@@ -82,13 +83,26 @@ class _SessionArchive extends EduBoardArchive {
   Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot doc) async => null;
 }
 
-Widget _page(EduBoardDoc doc, EduBoardArchive archive, {bool streaming = false, EduBoardStudy? study}) => ProviderScope(
+Widget _page(
+  EduBoardDoc doc,
+  EduBoardArchive archive, {
+  bool streaming = false,
+  bool embedded = false,
+  EduBoardStudy? study,
+}) => ProviderScope(
   child: MaterialApp(
     localizationsDelegates: L10n.localizationsDelegates,
     supportedLocales: L10n.supportedLocales,
     locale: const Locale('zh'),
     theme: buildLightTheme(),
-    home: EduBoardPage(doc: doc, rawBoardJson: _source(doc.id), archive: archive, isStreaming: streaming, study: study),
+    home: EduBoardPage(
+      doc: doc,
+      rawBoardJson: _source(doc.id),
+      archive: archive,
+      isStreaming: streaming,
+      embedded: embedded,
+      study: study,
+    ),
   ),
 );
 
@@ -219,6 +233,50 @@ void main() {
     await tester.pumpAndSettle();
     expect(canvas().ink.strokes.single.points.first.dx, 20);
     expect(canvas().ink.canUndo, isFalse);
+  });
+
+  testWidgets('embedded voice callbacks expire on session switch even when the board ID is reused', (tester) async {
+    final archive = _SessionArchive();
+    final doc = _branch(_board('shared')).copyWith(revealStepByStep: false);
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    Future<void> showSession(String owner) async {
+      await tester.pumpWidget(_page(doc, archive, embedded: true, study: EduBoardStudy(container, owner)));
+      await tester.pumpAndSettle();
+    }
+
+    final dockFinder = find.byType(EduBoardVoiceDock);
+    EduBoardVoiceDock dock() => tester.widget<EduBoardVoiceDock>(dockFinder);
+    EduBoardCanvas canvas() => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+    const focus = [EduBoardCue(id: 'voice-focus', kind: EduCueKind.focus, stepId: 's2')];
+    final lateReply = '```dsh-board\n${_source('shared').replaceFirst('Board shared', 'Stale reply')}\n```';
+
+    await showSession('left');
+    final oldDock = dock();
+    final oldState = tester.state(dockFinder);
+    oldDock.onActiveChanged!(true);
+    await showSession('left');
+    expect(tester.state(dockFinder), same(oldState));
+    await showSession('right');
+    expect(oldState.mounted, isFalse);
+    expect(dock().key, isNot(oldDock.key));
+    expect(oldDock.contextBuilder(), isEmpty);
+    oldDock.onCues(focus);
+    await tester.pumpAndSettle();
+    expect(canvas().activeStepId, 's1');
+    oldDock.onBoardUpdated!(lateReply);
+    await tester.pumpAndSettle();
+    expect(canvas().doc, same(doc));
+    expect(canvas().ink.strokes.single.points.first.dx, 20);
+
+    dock().onCues(focus);
+    await tester.pumpAndSettle();
+    expect(canvas().activeStepId, 's2');
+    await showSession('left');
+    oldDock.onBoardUpdated!(lateReply);
+    await tester.pumpAndSettle();
+    expect(canvas().doc, same(doc));
+    expect(canvas().ink.strokes.single.points.first.dx, 10);
   });
 
   test('accumulated patches are not clipped to a single chat fence on reload', () {

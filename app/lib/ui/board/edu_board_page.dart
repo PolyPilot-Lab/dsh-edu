@@ -241,7 +241,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   bool _showInk = true;
   EduStrokeShape _strokeShape = EduStrokeShape.freehand;
   bool _stylusOnly = false;
-  final GlobalKey _voiceDockKey = GlobalKey();
+  GlobalKey _voiceDockKey = GlobalKey();
   bool _tabletHandwriteMode = false;
   bool _penCaseOnRight = false;
   bool _voiceCallActive = false;
@@ -406,8 +406,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _surface = widget.initialSurface!;
       _notifySurfaceChangedPostFrame(_surface);
     }
-    if (oldWidget.study?.sessionId != widget.study?.sessionId ||
-        (!identical(oldWidget.doc, widget.doc) && _doc.id != widget.doc.id)) {
+    final ownerChanged =
+        oldWidget.study?.sessionId != widget.study?.sessionId || oldWidget.study?.container != widget.study?.container;
+    if (ownerChanged) {
+      // Unmount the previous call and invalidate its callbacks, even on a later return to the same session.
+      _voiceDockKey = GlobalKey();
+      _voiceCallActive = false;
+    }
+    if (ownerChanged || (!identical(oldWidget.doc, widget.doc) && _doc.id != widget.doc.id)) {
       _switchDocument(widget.doc);
       _scheduleInitialPresentation();
     } else if (!identical(oldWidget.doc, widget.doc) || (oldWidget.isStreaming && !widget.isStreaming)) {
@@ -790,8 +796,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _overview = false;
       _detached = false;
       needsRebuild = true;
+      final generation = _restoreGeneration;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_overview) _focusStep(focusTarget);
+        if (mounted && generation == _restoreGeneration && !_overview) _focusStep(focusTarget);
       });
     }
     if (needsRebuild) setState(() {});
@@ -1665,6 +1672,37 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         final tabletOrWide = width >= 640;
         final chalk = _surface == EduBoardSurface.chalkboard;
 
+        EduBoardVoiceDock voiceDock({required bool compact}) {
+          // A live conversation retains these callbacks across rebuilds and may finish after hang-up.
+          final key = _voiceDockKey;
+          bool isCurrent() => mounted && identical(_voiceDockKey, key);
+          final factory = widget.callConversationFactory;
+          return EduBoardVoiceDock(
+            key: key,
+            boardTitle: _doc.title,
+            contextBuilder: () => isCurrent() ? _voiceContext() : '',
+            onCues: (cues) {
+              if (isCurrent()) _applyCues(cues);
+            },
+            onBoardUpdated: (reply) {
+              if (isCurrent()) _onLiveBoardUpdated(reply);
+            },
+            onActiveChanged: (on) {
+              if (isCurrent() && _voiceCallActive != on) setState(() => _voiceCallActive = on);
+            },
+            playbackSpeed: readState.playbackRate,
+            onPlaybackSpeedChanged: (next) {
+              if (!isCurrent()) return;
+              _readAloud.setPlaybackRate(next);
+              _prefetchNextStepFor(_activeIndex);
+            },
+            conversationFactory: factory == null ? null : () => isCurrent() ? factory() : null,
+            controllerFactory: widget.voiceControllerFactory,
+            chalk: chalk,
+            compact: compact,
+          );
+        }
+
     final layout = _layout;
     final activeStep = _doc.steps[_activeIndex.clamp(0, _doc.steps.length - 1)];
     final activeColIndex = activeStep.columnIndex;
@@ -1929,27 +1967,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Flexible(
-                                child: EduBoardVoiceDock(
-                                  key: _voiceDockKey,
-                                  boardTitle: _doc.title,
-                                  contextBuilder: _voiceContext,
-                                  onCues: _applyCues,
-                                  onBoardUpdated: _onLiveBoardUpdated,
-                                  onActiveChanged: (on) {
-                                    if (_voiceCallActive != on && mounted) {
-                                      setState(() => _voiceCallActive = on);
-                                    }
-                                  },
-                                  playbackSpeed: readState.playbackRate,
-                                  onPlaybackSpeedChanged: (next) {
-                                    _readAloud.setPlaybackRate(next);
-                                    _prefetchNextStepFor(_activeIndex);
-                                  },
-                                  conversationFactory: widget.callConversationFactory,
-                                  controllerFactory: widget.voiceControllerFactory,
-                                  chalk: chalk,
-                                  compact: width < 760,
-                                ),
+                                child: voiceDock(compact: width < 760),
                               ),
                               if (widget.embedded && widget.onToggleChatRail != null) ...[
                                 const SizedBox(width: 6),
@@ -1994,27 +2012,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                           const SizedBox(width: 6),
                           if (narrow && _voiceCallActive)
                             Expanded(
-                              child: EduBoardVoiceDock(
-                                key: _voiceDockKey,
-                                boardTitle: _doc.title,
-                                contextBuilder: _voiceContext,
-                                onCues: _applyCues,
-                                onBoardUpdated: _onLiveBoardUpdated,
-                                onActiveChanged: (on) {
-                                  if (_voiceCallActive != on && mounted) {
-                                    setState(() => _voiceCallActive = on);
-                                  }
-                                },
-                                playbackSpeed: readState.playbackRate,
-                                onPlaybackSpeedChanged: (next) {
-                                  _readAloud.setPlaybackRate(next);
-                                  _prefetchNextStepFor(_activeIndex);
-                                },
-                                conversationFactory: widget.callConversationFactory,
-                                controllerFactory: widget.voiceControllerFactory,
-                                chalk: chalk,
-                                compact: true,
-                              ),
+                              child: voiceDock(compact: true),
                             )
                           else ...[
                             Expanded(
@@ -2167,27 +2165,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                             ],
                             const SizedBox(width: 5),
                             // Embedded Full-Duplex Voice Lecture Capsule + Playback Speed (0.8×–1.5×)
-                            EduBoardVoiceDock(
-                              key: _voiceDockKey,
-                              boardTitle: _doc.title,
-                              contextBuilder: _voiceContext,
-                              onCues: _applyCues,
-                              onBoardUpdated: _onLiveBoardUpdated,
-                              onActiveChanged: (on) {
-                                if (_voiceCallActive != on && mounted) {
-                                  setState(() => _voiceCallActive = on);
-                                }
-                              },
-                              playbackSpeed: readState.playbackRate,
-                              onPlaybackSpeedChanged: (next) {
-                                _readAloud.setPlaybackRate(next);
-                                _prefetchNextStepFor(_activeIndex);
-                              },
-                              conversationFactory: widget.callConversationFactory,
-                              controllerFactory: widget.voiceControllerFactory,
-                              chalk: chalk,
-                              compact: compactTop,
-                            ),
+                            voiceDock(compact: compactTop),
                           ],
                           const SizedBox(width: 5),
                           // Board surface switcher: 暖白板 / 方格纸 / 黑板
