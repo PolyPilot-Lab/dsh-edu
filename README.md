@@ -3,11 +3,20 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/hero-dsh-edu.jpg" alt="DSH-EDU：专注高效、支持互动白板讲解的开源个人学伴" width="100%">
+  <img src="app/assets/brand/emblem.svg" alt="DSH-EDU" width="96" height="96">
+</p>
+
+<h1 align="center">把课件变成期末分数</h1>
+
+<p align="center">
+  <b>DSH-EDU · 大学生的开源 AI 练习册</b><br>
+  导入课件，让 AI 照着例题出新题。练到不用提示也能做对。
 </p>
 
 <p align="center">
-  <b>DSH-EDU</b> — 专注、轻盈、拒绝假懂的开源个人学伴，主打书桌级专注学习体验、120fps 互动手写白板边写边讲、全学科可动实验、离线进卷原页溯源与硬核闭卷复测闭环，陪伴本科生攻克日常作业卡点与期末复习（兼顾计算类与背诵论述类课程）。
+  <a href="https://github.com/PolyPilot-Lab/dsh-edu/releases/latest"><b>下载 macOS / Android 客户端</b></a> ·
+  <a href="docs/guide/zh/02-models.md">配置模型</a> ·
+  <a href="https://github.com/PolyPilot-Lab/dsh-edu-site">官网源码</a>
 </p>
 
 <p align="center">
@@ -15,9 +24,22 @@
   <a href="ASSETS.md"><img alt="Brand Assets" src="https://img.shields.io/badge/Brand-Original%20DSH--EDU-2F8F83?style=flat-square"></a>
 </p>
 
-## 核心特性与书桌级学习体验
+## 从课件里挑一道题
 
-DSH-EDU 为专注、安心的个人学习而设计：收起上游与学习无关的娱乐及开发极客入口（酒馆、伙伴小屋、桌宠、鲸屿、社区、手机无障碍操控、远程多机、终端、外部多 Agent 编排与企业连接器），不做强制时间排程、不折算虚假掌握率，把体验聚焦到「个人书桌、互动白板精讲、手写首诊、离线进卷溯源与真懂闭卷检验」五大支柱上：
+1. **先自己做。** 导入 PPTX 或带文字层的 PDF，也可以直接粘贴题目。选「遮答案先试做」，核对题面后发送。
+2. **卡住就看提示。** 看过提示或答案的题会留在书架的「待独立过」里。下次复习，从这里接着练。
+3. **换一道再试。** 在「闭卷复测」里，不看提示独立答对同一考点的新题，原题才会标为「独立过」。论述题对照原页要点自行核对，单独记录。
+
+把下面这句话和例题一起发给 AI。
+
+> 请围绕同一个考点出一道新题，换个问法，别只改数字。先给题目，等我做完再讲解。
+
+客户端在本机解析课件、保存练习记录。AI 出题需要联网并使用你配置的模型，服务商可能收费。
+
+## 功能与实现
+
+<details>
+<summary>展开查看科目书架、互动白板、资料解析和闭卷复测的实现</summary>
 
 - **书桌级专注界面与科目书架**（[edu_studio_tokens.dart](app/lib/ui/edu/edu_studio_tokens.dart)、[edu_study_desk.dart](app/lib/ui/edu/edu_study_desk.dart)、[edu_bookshelf_drawer.dart](app/lib/ui/edu/edu_bookshelf_drawer.dart)、[edu_study_event_pill.dart](app/lib/ui/edu/edu_study_event_pill.dart)）：
   - 采用暖象牙纸面（亮色）与深黑板岩绿（暗色）学术书桌配色，首页呈现「继续上次：科目·题号」续学条与科目快捷入口，无记录时保持清爽留白；
@@ -25,9 +47,8 @@ DSH-EDU 为专注、安心的个人学习而设计：收起上游与学习无关
   - 本机学习账本（`ledger.mjs`）与数学校验（`verify-math`）工具调用统一收束为安静的 `EduStudyEventPill` 胶囊（按需点击展开详情），去除开发者终端卡片噪音。
 - **120fps 原生 2D 无限白板：流式板书、空间分支、词级声画同步与离线归档导出**（[app/lib/board/](app/lib/board/)、[app/lib/ui/board/](app/lib/ui/board/)、[edu_board_call.dart](app/lib/speech/call/edu_board_call.dart)）：
   - **边生成边落板与空间分支**：支持 ```` ```dsh-board ```` / ```` ```dsh-board-stream ```` 流式增量渲染（[edu_board_stream.dart](app/lib/board/edu_board_stream.dart)）与 ```` ```dsh-board-patch ```` 空间分支（[edu_board_patch.dart](app/lib/board/edu_board_patch.dart)：`branch_from` / `append_step` / `update_step` / `replace_step`），追问卡点时在旁侧拉出带曲线箭头与标签的支线栏，不覆写已有板书与手写笔迹；
-  - **实时手写板书、内置手写字体与多列跟随（v2.2.0）**：内置 **LXGW WenKai（霞鹜文楷）** 与 **Caveat**（SIL OFL 1.1）手写字体，支持 `EduBoardHandwriteReveal` 逐行/公式实时落笔揭露与随行倾斜笔尖、`EduBoardTitleBrush` 标题荧光笔刷、宽屏多列 `followRect` 防跳空跟随与弹性双指缩放；
-  - **转角保真笔迹、超椭圆套索圈问与平板快捷手势（v2.2.0）**：共享 `EduInkStrokeRenderer`（转角保真贝塞尔 + O(1) 路径缓存 + 黑板干粉笔肌理 + 140ms 擦除消散）、智能套索 320ms 48 点超椭圆收紧圈问（精准定位公式/实验/正文子区）、双指轻点撤销 / 三指轻点重做 / 手写笔双击切换橡皮擦（严格防掌触）；
-  - **词级声画同步、语音门控时间轴与 LIFO 断点续讲**：通过 [companion_voice_source.dart](app/lib/companion/companion_voice_source.dart) / [edu_board_timeref.dart](app/lib/board/edu_board_timeref.dart) / [edu_board_player.dart](app/lib/board/edu_board_player.dart) 透传微软 Edge TTS `WordBoundary` 时间戳，实现语音门控落笔、词级提前批注与插话/圈问 LIFO 栈式暂停续讲（系统 TTS/离线时平滑降级）；
+  - [字体配置](app/pubspec.yaml)包含霞鹜文楷和 Caveat，许可信息见 [第三方声明](THIRD_PARTY_NOTICES.md)。
+  - 朗读时，[白板](app/lib/ui/board/edu_board_page.dart)根据 [词级时间戳](app/lib/board/edu_board_timeref.dart)把批注对齐到对应的讲解。语音服务没有返回词级时间戳时，批注按预估节奏出现。
   - **高性能画布与离线导出/归档**：独立 `ValueNotifier` 与 `RepaintBoundary` 隔离相机、书写、手写笔迹与批注动效重绘（100% 遵循系统减少动画设置），提供暖白板/方格纸/深黑板三种板面、平板 80/20 分屏与手写专注模式、全双工语音讲读 Dock；内置文件级原子白板档案库（[edu_board_archive.dart](app/lib/board/edu_board_archive.dart)）与零联网学习单导出（[edu_board_exporter.dart](app/lib/board/edu_board_exporter.dart)：支持 Markdown 及内联矢量 `<svg>` 手写还原的可打印 HTML）。
 - **步骤演算纸与 Ink-to-Vision 错因首诊**（[edu_board_scratchpad.dart](app/lib/ui/board/edu_board_scratchpad.dart)、[edu_board_vision_payload.dart](app/lib/board/edu_board_vision_payload.dart)、[edu_board_ink_snapshot.dart](app/lib/ui/board/edu_board_ink_snapshot.dart)）：
   - 步骤卡旁内置可折叠「我的演算纸」（蓝/红笔、橡皮擦、撤销重做、防误触手势锁），画布层支持蓝/红/荧光笔、直线与箭头吸附及套索圈选追问；
@@ -45,6 +66,8 @@ DSH-EDU 为专注、安心的个人学习而设计：收起上游与学习无关
     2. **防瞎编（忠实课程原页）**：缺参考答案、扫描 PDF 缺文字层或图片模糊时如实记 `missing_source` 并留草稿待核对，不臆测考纲；用户主动要通用示例时首行显式标注「通用参考，非本课原页」。
     3. **防添乱（轻盈自由）**：支持「只查原页就走」、随时打断切科与输入草稿持久化（`DraftStore`），不设前置计划表单。
   - **默认零 Key Edge TTS**：纯 Dart 接入微软 Edge Read Aloud 神经语音（内置 5 组中/英音色直选，默认 `zh-CN-XiaoxiaoNeural`，免填 API Key、零额外原生包体积，支持 `WordBoundary` 同步），断网或限流时自动回退至设备系统 TTS。
+
+</details>
 
 ## 目录结构
 
@@ -120,7 +143,7 @@ bash tooling/desktop/macos/build-client.sh
 ## 已知边界与风险提示
 
 - **分发渠道限制**：Android 端沿用 `targetSdk = 28` 以便在本机私有目录运行内置运行时，因此仅支持侧载 APK 安装，无法直接上架 Google Play；iOS 需自签 IPA，鸿蒙需旁加载 HAP。
-- **本机运行不等于模型离线**：DSH 引擎、工具调用、资料提取、本地数学等价校验与学习账本在设备本机运行，但题目辅导、多模态手写批改、变式出题与白板语音讲读仍需联网并调用用户自行配置的模型 API Key（按所选提供方计费）。
+- DSH 引擎、资料提取、数学等价校验与学习账本在本机运行。**AI 讲解、手写批改与变式出题需要联网**，所选模型服务会收到你发送的内容，并可能按用量计费。
 - **Edge TTS 依赖外部接口**：Edge TTS 依赖微软非公开 Read Aloud WebSocket 接口，需联网且可能受限流或协议调整影响；异常时会自动降级至系统内置 TTS（词级同步自动退化为比例平滑节奏）。
 - **非官方声明**：DSH-EDU 为开源社区教育衍生项目，与 DeepSeek 无官方关联；AI 解题、变式出题与要点核对可能出错，考试与作业结果请以课程原文及教师要求为准。
 

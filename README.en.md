@@ -3,11 +3,20 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/hero-dsh-edu.jpg" alt="DSH-EDU: Focused, Interactive-Whiteboard Open-Source Study Companion" width="100%">
+  <img src="app/assets/brand/emblem.svg" alt="DSH-EDU" width="96" height="96">
+</p>
+
+<h1 align="center">Turn lecture slides into points on your final</h1>
+
+<p align="center">
+  <b>DSH-EDU · An open-source AI workbook for university students</b><br>
+  Import your slides and ask AI for new problems based on the examples. Practice until you can solve them without hints.
 </p>
 
 <p align="center">
-  <b>DSH-EDU</b> is an open-source, studio-grade personal study companion built for undergraduate coursework and final exam review (covering both STEM problem-solving and humanities/essay subjects). It combines a 120fps interactive handwriting whiteboard, universal interactive labs, offline material intake with verbatim source provenance, and an honest anti-self-deception closed-book mastery loop.
+  <a href="https://github.com/PolyPilot-Lab/dsh-edu/releases/latest"><b>Download for macOS / Android</b></a> ·
+  <a href="docs/guide/en/02-models.md">Set up a model</a> ·
+  <a href="https://github.com/PolyPilot-Lab/dsh-edu-site">Website source</a>
 </p>
 
 <p align="center">
@@ -15,9 +24,22 @@
   <a href="ASSETS.md"><img alt="Brand Assets" src="https://img.shields.io/badge/Brand-Original%20DSH--EDU-2F8F83?style=flat-square"></a>
 </p>
 
-## Highlights & Studio Learning Experience
+## Start with one problem from class
 
-DSH-EDU keeps the study workspace calm, focused, and inviting: non-study entertainment and developer-heavy entry points (Tavern, Companion room, Pets, Whale Island, Community, Phone accessibility control, remote multi-host management, terminal, external multi-agent orchestration, and enterprise connectors) stay tucked away while the underlying engine remains clean and maintainable. No forced scheduling forms and no fabricated mastery percentages—everything focuses on five core pillars:
+1. **Try it on your own.** Import a PPTX file or a PDF with selectable text, or paste a problem. Choose “遮答案先试做” to hide the answer, check the question, and send it.
+2. **Ask for a hint if you get stuck.** Problems where you used a hint or viewed the answer stay in the pending list (“待独立过”) on your bookshelf. Pick up there next time.
+3. **Try a fresh problem.** In a closed-book retest (“闭卷复测”), solve a new problem on the same concept without hints to mark the original as independently solved. For essay questions, check your work against the source material. The app records self-checks separately.
+
+Try this prompt with a problem from your slides.
+
+> Write a new problem that tests the same concept in a different way. Go beyond changing the numbers. Give me just the question and wait for my attempt before explaining it.
+
+The app parses course materials and stores practice records locally. Generating problems requires an internet connection and a configured model. Your provider may charge for usage.
+
+## Features and implementation
+
+<details>
+<summary>Explore the bookshelf, interactive whiteboard, document parser, and closed-book retests</summary>
 
 - **Academic Studio Desk & Personal Subject Bookshelf** ([edu_studio_tokens.dart](app/lib/ui/edu/edu_studio_tokens.dart), [edu_study_desk.dart](app/lib/ui/edu/edu_study_desk.dart), [edu_bookshelf_drawer.dart](app/lib/ui/edu/edu_bookshelf_drawer.dart), [edu_study_event_pill.dart](app/lib/ui/edu/edu_study_event_pill.dart)):
   - Warm ivory paper (light) and deep chalk-slate (dark) study themes with a clean Study Desk home showing a minimal "Continue last item" bar and subject shortcuts;
@@ -25,9 +47,8 @@ DSH-EDU keeps the study workspace calm, focused, and inviting: non-study enterta
   - Quiet `EduStudyEventPill` capsules summarize local study-ledger (`ledger.mjs`) and math-verification (`verify-math`) tool calls cleanly instead of noisy developer terminal cards, with raw command/output available on tap.
 - **120fps Native 2D Infinite Whiteboard: Streaming, Spatial Branching, WordBoundary Sync & Offline Export** ([app/lib/board/](app/lib/board/), [app/lib/ui/board/](app/lib/ui/board/), [edu_board_call.dart](app/lib/speech/call/edu_board_call.dart)):
   - **Incremental streaming & spatial side branching**: renders ```` ```dsh-board ```` / ```` ```dsh-board-stream ```` progressively as steps arrive ([edu_board_stream.dart](app/lib/board/edu_board_stream.dart)) and spawns connected side-branch columns via ```` ```dsh-board-patch ```` ([edu_board_patch.dart](app/lib/board/edu_board_patch.dart): `branch_from`, `append_step`, `update_step`, `replace_step`) with curved dashed arrows and labels—preserving existing notes and ink when students ask follow-up questions;
-  - **Live handwriting reveal, bundled handwriting fonts & multi-column follow (v2.2.0)**: bundles **LXGW WenKai** and **Caveat** (SIL OFL 1.1) for warm lecture handwriting alongside `EduBoardHandwriteReveal` line-by-line/formula reveal with an angled nib, `EduBoardTitleBrush` highlighter washes, wide-screen `followRect` camera continuity, and elastic pinch-zoom settle;
-  - **Corner-preserving ink, superellipse lasso & tablet shortcuts (v2.2.0)**: unifies canvas, scratchpad, and VLM snapshots on shared `EduInkStrokeRenderer` (corner-preserving Bezier joins, O(1) `Expando` path cache, chalkboard dry-grain texture, 140ms eraser dissolve), adds 320ms 48-point superellipse sub-region circle-to-ask lasso, and enables palm-safe 2-finger undo, 3-finger redo, and stylus double-tap eraser shortcuts;
-  - **Voice-gated timeline, WordBoundary sync & LIFO checkpoint resume**: forwards Edge TTS millisecond `WordBoundary` timings through [edu_board_timeref.dart](app/lib/board/edu_board_timeref.dart) and [edu_board_player.dart](app/lib/board/edu_board_player.dart) for voice-gated writing, anticipatory dynamic cues, and LIFO pause/resume across student interruptions (with graceful offline/system-TTS fallback);
+  - The [app manifest](app/pubspec.yaml) includes LXGW WenKai and Caveat. See the [third-party notices](THIRD_PARTY_NOTICES.md) for licensing details.
+  - During narration, the [whiteboard](app/lib/ui/board/edu_board_page.dart) uses [word timestamps](app/lib/board/edu_board_timeref.dart) to show annotations as the speaker reaches each phrase. When timestamps are unavailable, it estimates the timing.
   - **Isolated 120fps rendering, atomic archive & zero-network export**: dedicated `ValueNotifier` and `RepaintBoundary` layers isolate camera, writing, ink, and cue repaints with full `AppMotion.reduced` compliance across 3 surfaces (warm whiteboard, grid paper, dark chalkboard), tablet 80/20 split-view, handwriting focus mode, and full-duplex voice lecturing; includes an atomic file-backed archive ([edu_board_archive.dart](app/lib/board/edu_board_archive.dart)) and offline Markdown + print-ready HTML exporter with inline vector `<svg>` ink rendering ([edu_board_exporter.dart](app/lib/board/edu_board_exporter.dart)).
 - **Inline Student Scratchpad & Mistake-First Ink-to-Vision Grading** ([edu_board_scratchpad.dart](app/lib/ui/board/edu_board_scratchpad.dart), [edu_board_vision_payload.dart](app/lib/board/edu_board_vision_payload.dart), [edu_board_ink_snapshot.dart](app/lib/ui/board/edu_board_ink_snapshot.dart)):
   - Collapsible ruled/grid "My Scratchpad" beside steps (blue/red pen, eraser, undo/redo, gesture lock) alongside full-canvas ink, line/arrow snapping, and circle-to-ask lasso;
@@ -45,6 +66,8 @@ DSH-EDU keeps the study workspace calm, focused, and inviting: non-study enterta
     2. **No fabrication**: Missing answer keys or scanned PDFs without text layers are marked `missing_source` without guessing; generic student-requested examples are explicitly labeled as non-course references.
     3. **Zero friction**: Students can inspect source pages and leave immediately, interrupt or switch subjects at any time, and keep drafts persisted in the composer (`DraftStore`).
   - **Default zero-key Edge TTS**: Pure-Dart Microsoft Edge Read Aloud neural speech synthesis (5 curated Chinese/English voices, `WordBoundary` timing, zero API key, zero extra native binary size) with automatic fallback to device system TTS on network/rate-limit errors.
+
+</details>
 
 ## Architecture Directory
 
@@ -120,7 +143,7 @@ bash tooling/desktop/macos/build-client.sh
 ## Known Boundaries
 
 - **Distribution**: Android inherits `targetSdk = 28` for local rootfs execution (sideload APK only; not eligible for Google Play). iOS requires self-signed IPA; HarmonyOS requires sideloaded HAP.
-- **Model inference**: The Agent runtime, offline material extraction, local algebraic verification, and study ledger execute locally on device, while LLM tutoring, multimodal handwriting grading, variant generation, and voice lecturing still require internet connectivity and a user-configured model API key.
+- The DSH runtime, document parser, math verifier, and study ledger run locally. **AI explanations, handwriting feedback, and new practice problems require an internet connection.** Your model provider receives the content you send and may charge for usage.
 - **Edge TTS**: Relies on Microsoft's unofficial Read Aloud WebSocket endpoint (internet required; falls back to system TTS with staggered cue timing on error).
 - **Unofficial notice**: DSH-EDU is an independent open-source community education derivative with no official affiliation with DeepSeek. AI explanations, variants, and checks can be wrong—always verify exam and coursework answers against official course materials and instructor requirements.
 
