@@ -18,6 +18,7 @@ import 'package:dsh_app/companion/companion_voice_source.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/speech/edge_tts.dart';
 import 'package:dsh_app/speech/read_aloud.dart';
+import 'package:dsh_app/speech/speech_out.dart' show chunkForSpeakerOut;
 import 'package:dsh_app/speech/speech_settings.dart';
 import 'package:dsh_app/state/edu_board_split_state.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
@@ -64,7 +65,11 @@ class _ControlledReadAloud extends ReadAloudController {
   ReadAloudState build() => const ReadAloudState();
 
   @override
-  Future<void> prefetch(String messageId, String markdown) async {}
+  Future<void> prefetch(
+    String messageId,
+    String markdown, {
+    int maxChunks = ReadAloudController.defaultPrefetchMaxChunks,
+  }) async {}
 
   @override
   Future<void> toggle(String messageId, String markdown, {void Function(Object error)? onError}) async {
@@ -94,6 +99,9 @@ class _ControlledReadAloud extends ReadAloudController {
 class _FakeSystemVoice extends Fake implements CompanionSpeaker {
   final _events = StreamController<CompanionVoiceEvent>.broadcast();
   final List<Timer> _timers = [];
+
+  @override
+  double speechRate = 1.0;
 
   @override
   set settings(CompanionVoiceSettings value) {}
@@ -173,6 +181,9 @@ void main() {
       expect(explicit.audioDurationMs, 3200);
       expect(explicit.copyWith(elapsedMs: 500).audioDurationMs, 3200);
       expect(explicit.copyWith(clearAudioDuration: true).audioDurationMs, isNull);
+      // A final system fallback has no Edge endpoint. Do not calibrate the
+      // entire utterance to the last earlier chunk.
+      expect(complete.copyWith(hasFinalBoundary: false).audioDurationMs, isNull);
     });
 
     test('ReadAloudController resolves multi-chunk audioDurationMs and resets elapsedMs/audioDurationMs on stop or switch', () async {
@@ -180,6 +191,7 @@ void main() {
       final tempDir = Directory.systemTemp.createTempSync('read-aloud-clock-test');
       final playedIds = <String>[];
       final firstPlayed = Completer<String>();
+      final nextChunk = Completer<String>();
       final secondPlayed = Completer<String>();
       var expectingSecond = false;
 
@@ -190,6 +202,8 @@ void main() {
             playedIds.add(id);
             if (!firstPlayed.isCompleted) {
               firstPlayed.complete(id);
+            } else if (!expectingSecond && !nextChunk.isCompleted) {
+              nextChunk.complete(id);
             } else if (expectingSecond && !secondPlayed.isCompleted) {
               secondPlayed.complete(id);
             }
@@ -213,9 +227,10 @@ void main() {
           );
 
       final mp3 = Uint8List.fromList([0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB]);
-      const chunk1 = '第一句先看边界条件，';
+      const chunk1 = '第一句先完整写出目标函数、定义域与全部边界条件。';
       const chunk2 = '第二句把结论写完整。';
       const msg2Text = '切换后的新内容。';
+      expect(chunkForSpeakerOut('$chunk1$chunk2'), [chunk1, chunk2]);
 
       edgeTtsCache.put(
         EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: chunk1),
@@ -256,22 +271,37 @@ void main() {
 
       final id1 = await firstPlayed.future.timeout(const Duration(seconds: 5));
       await emitNative('start', id1);
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(readAloudProvider).phase, ReadAloudPhase.playing);
 
       // While chunk 2 is still in flight, boundariesComplete is false and audioDurationMs is null.
       expect(container.read(readAloudProvider).boundariesComplete, isFalse);
       expect(container.read(readAloudProvider).audioDurationMs, isNull);
 
-      // Resolve chunk 2 -> summed audioDurationMs = 900 + 1300 = 2200ms, elapsedMs advances monotonically.
+      // At done, the first segment has played for 900 ms. Neither synthesis
+      // nor handoff to a prepared second clip counts as heard media.
+      await emitNative('done', id1);
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(readAloudProvider).elapsedMs, 900);
       chunk2Gate.complete(
         EdgeTtsSynthesisResult(
           audio: CompanionVoiceAudio(mp3, 'mp3'),
           boundaries: const [EdgeWordBoundary(offsetMs: 0, durationMs: 1300, text: '第二句')],
         ),
       );
+      final nextId = await nextChunk.future.timeout(const Duration(seconds: 5));
+      await Future<void>.delayed(const Duration(milliseconds: 160));
+      final buffered = container.read(readAloudProvider);
+      expect(buffered.elapsedMs, 900);
+      expect(buffered.audioDurationMs, isNull);
+      expect(buffered.boundariesComplete, isFalse);
+      expect(buffered.playbackBoundaries, hasLength(1));
+      await emitNative('start', nextId);
+
       final wait = Stopwatch()..start();
-      var prevElapsed = 0;
+      var prevElapsed = 900;
       while ((container.read(readAloudProvider).audioDurationMs == null ||
-              container.read(readAloudProvider).elapsedMs < 50) &&
+              container.read(readAloudProvider).elapsedMs < 950) &&
           wait.elapsed < const Duration(seconds: 3)) {
         final e = container.read(readAloudProvider).elapsedMs;
         expect(e, greaterThanOrEqualTo(prevElapsed));
@@ -281,7 +311,8 @@ void main() {
       final resolved = container.read(readAloudProvider);
       expect(resolved.boundariesComplete, isTrue);
       expect(resolved.audioDurationMs, 2200);
-      expect(resolved.elapsedMs, greaterThanOrEqualTo(50));
+      expect(resolved.playbackBoundaries.last.offsetMs, 900);
+      expect(resolved.elapsedMs, greaterThanOrEqualTo(950));
 
       // Switching to msg-2 resets elapsedMs to 0 and resolves msg-2's 1400ms audioDurationMs.
       expectingSecond = true;
@@ -292,7 +323,8 @@ void main() {
       final id2 = await secondPlayed.future.timeout(const Duration(seconds: 5));
       await emitNative('start', id2);
       final wait2 = Stopwatch()..start();
-      while (container.read(readAloudProvider).phase != ReadAloudPhase.playing &&
+      while ((container.read(readAloudProvider).phase != ReadAloudPhase.playing ||
+              !container.read(readAloudProvider).boundariesComplete) &&
           wait2.elapsed < const Duration(seconds: 3)) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
@@ -309,6 +341,7 @@ void main() {
       expect(stopped.elapsedMs, 0);
       expect(stopped.audioDurationMs, isNull);
       expect(stopped.boundariesComplete, isFalse);
+      expect(stopped.playbackBoundaries, isEmpty);
     });
   });
 
@@ -407,8 +440,11 @@ void main() {
       expect(tester.widget<EduBoardCard>(card('s1')).writeProgress, closeTo(1100 / 4400, 0.02));
       expect(activeCueIds(), isEmpty);
 
-      // Audio stalls at 1100ms across 1 second of wall time -> handwriting & cue stay frozen!
-      await tester.pump(const Duration(milliseconds: 50));
+      // The progress stream suppresses unchanged samples. Vsync alone must
+      // leave both the handwriting and the cue before its 1680 ms trigger.
+      await tester.pump(const Duration(seconds: 1));
+      expect(tester.widget<EduBoardCard>(card('s1')).writeProgress, closeTo(1100 / 4400, 1e-6));
+      expect(activeCueIds(), isEmpty);
       controlled.emitState(
         ReadAloudState(
           id: readId,
@@ -438,9 +474,9 @@ void main() {
       expect(activeCueIds(), ['c_slope']);
       expect(tester.widget<EduBoardCard>(card('s1')).writeProgress, closeTo(1700 / 4400, 0.02));
 
-      // Interrupt via toolbar pause button -> freezes progress and shows checkpoint resume pill.
+      // A question uses a checkpoint. Manual pause below restarts speech instead.
       final beforePause = tester.widget<EduBoardCard>(card('s1')).writeProgress;
-      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      debugPushNestedLectureInterrupt(tester.state<State<EduBoardPage>>(find.byType(EduBoardPage)));
       await tester.pump();
       expect(find.byKey(const ValueKey('edu-board-resume-checkpoint')), findsOneWidget);
       await tester.pump(const Duration(milliseconds: 1200));
@@ -453,6 +489,90 @@ void main() {
       await tester.pump(const Duration(milliseconds: 3000));
       expect(tester.widget<EduBoardCard>(card('s1')).writeProgress, 1.0);
 
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+
+    testWidgets('generated annotations wait for audio and preserve remaining delays across pause', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      const step = EduBoardStep(
+        id: 'generated',
+        columnIndex: 0,
+        order: 0,
+        kind: EduStepKind.derivation,
+        title: '求导',
+        body: '先把幂函数按求导法则展开再写出切线斜率与切线方程完整表达式',
+      );
+      const doc = EduBoardDoc(
+        id: 'generated-cues',
+        title: '自动生成的批注',
+        columns: [EduBoardColumn(id: 'c1', title: '推导', steps: [step])],
+        steps: [step],
+      );
+      final controlled = _ControlledReadAloud();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            eduBoardWritePaceProvider.overrideWith(() => _HydratedPace(EduBoardWritePace.normal)),
+            readAloudProvider.overrideWith(() => controlled),
+          ],
+          child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('zh'),
+            theme: buildLightTheme(),
+            home: EduBoardPage(
+              doc: doc,
+              archive: EduBoardArchive(rootDir: () async => throw StateError('memory')),
+              autoStartLecture: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      List<String> visible() => [
+        for (final mark in tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas)).teacherCuesGetter!()) mark.cue.id,
+      ];
+      // Write time = 4400 ms. Generated laser and underline are due at
+      // 1980 and 2430 ms of active time, respectively.
+      final playing = ReadAloudState(
+        id: controlled.lastToggledId!,
+        phase: ReadAloudPhase.playing,
+        elapsedMs: 1900,
+        audioDurationMs: 5000,
+        boundariesComplete: true,
+      );
+      controlled.emitState(playing);
+      await tester.pump(const Duration(milliseconds: 2500));
+      expect(visible(), isEmpty);
+      controlled.emitState(playing.copyWith(elapsedMs: 1980));
+      await tester.pump();
+      expect(visible(), ['auto_generated_laser']);
+
+      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('edu-board-resume-checkpoint')), findsNothing);
+      expect(find.text('继续讲解'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      expect(visible(), isNot(contains('auto_generated_underline')));
+      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump();
+      final scope = ProviderScope.containerOf(tester.element(find.byType(EduBoardPage)), listen: false);
+      expect(scope.read(readAloudProvider).phase, ReadAloudPhase.loading);
+      // The same step restarts its voice at zero. Handwriting starts where
+      // it was paused, and the original laser cannot fire a second time.
+      controlled.emitState(playing.copyWith(elapsedMs: 0));
+      await tester.pump(const Duration(seconds: 1));
+      expect(tester.widget<EduBoardCard>(find.byType(EduBoardCard)).writeProgress, closeTo(1980 / 4400, 1e-6));
+      expect(visible(), isEmpty);
+      controlled.emitState(playing.copyWith(elapsedMs: 449));
+      await tester.pump(const Duration(milliseconds: 449));
+      expect(visible(), isEmpty);
+      controlled.emitState(playing.copyWith(elapsedMs: 450));
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(visible(), ['auto_generated_underline']);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
     });

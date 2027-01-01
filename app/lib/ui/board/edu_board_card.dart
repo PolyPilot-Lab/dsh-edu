@@ -48,6 +48,7 @@ class EduBoardCard extends StatefulWidget {
     this.scratchpadController,
     this.onScratchpadSubmit,
     this.onLabInteraction,
+    this.onPredictUnlockedChanged,
     this.onOpenClosedBook,
     this.onOpenSource,
     // Public named params back private fallbacks so getters reflect writeProgressListenable live.
@@ -92,6 +93,10 @@ class EduBoardCard extends StatefulWidget {
 
   /// Fired when the student interacts with an embedded lab or predict micro-gate.
   final ValueChanged<String>? onLabInteraction;
+
+  /// Fired whenever a `predict` micro-gate changes its revealed state
+  /// (`true` on pick/skip, `false` when the student taps re-guess).
+  final ValueChanged<bool>? onPredictUnlockedChanged;
 
   /// Opens the closed-book variant check sheet for this step.
   final VoidCallback? onOpenClosedBook;
@@ -278,6 +283,9 @@ class _EduBoardCardState extends State<EduBoardCard> {
     final hasBody = step.body.trim().isNotEmpty;
     final hasWhy = step.why != null && step.why!.trim().isNotEmpty;
     final hasInteractive = step.lab != null || embeddedView != null;
+    final predict = step.predict;
+    final predictWrapsMedia = predict != null && (hasFormula || hasInteractive);
+    final predictWrapsBodyOnly = predict != null && !predictWrapsMedia && hasBody;
     final showScratchpad =
         widget.onScratchpadSubmit != null &&
         (step.allowScratchpad || step.kind == EduStepKind.problem || step.kind == EduStepKind.check);
@@ -285,11 +293,12 @@ class _EduBoardCardState extends State<EduBoardCard> {
     // A reason attached to a formula reads directly under that formula, so its
     // writing slice follows the formula instead of waiting until after the body.
     final whyUnderFormula = hasWhy && hasFormula;
-    // Allocate contiguous timeline slices across present sections so exactly
-    // one section holds the moving pen/chalk nib at every instant in (0, 1).
-    // Scale prose body/why weights with their text length so multi-line
-    // explanations get proportional time instead of rushing past in < 1s, while
-    // preserving the exact 0.18:0.34 title/formula ratio when body is absent.
+    // Allocate contiguous timeline slices across present sections in visual
+    // top-to-bottom order so exactly one section holds the moving pen/chalk nib
+    // at every instant in (0, 1). Scale prose body/why weights with their text
+    // length so multi-line explanations get proportional time instead of rushing
+    // past in < 1s, while preserving the exact 0.18:0.34 title/formula ratio
+    // when body is absent.
     const titleWeight = 0.18;
     final formulaWeight = hasFormula ? 0.34 : 0.0;
     final whyFormulaWeight = whyUnderFormula
@@ -315,9 +324,20 @@ class _EduBoardCardState extends State<EduBoardCard> {
     }
 
     final titleProgress = takeSlice(titleWeight);
-    final formulaProgress = takeSlice(formulaWeight);
-    final whyFormulaProgress = takeSlice(whyFormulaWeight);
-    final bodyProgress = takeSlice(bodyWeight);
+    final double formulaProgress;
+    final double whyFormulaProgress;
+    final double bodyProgress;
+    if (predictWrapsMedia) {
+      // When predict wraps the formula/lab, the prompt body renders above the
+      // gate and should write before the gated formula + derivation reason.
+      bodyProgress = takeSlice(bodyWeight);
+      formulaProgress = takeSlice(formulaWeight);
+      whyFormulaProgress = takeSlice(whyFormulaWeight);
+    } else {
+      formulaProgress = takeSlice(formulaWeight);
+      whyFormulaProgress = takeSlice(whyFormulaWeight);
+      bodyProgress = takeSlice(bodyWeight);
+    }
     final whyProgress = takeSlice(whyWeight);
     final interactiveProgress = takeSlice(interactiveWeight);
 
@@ -332,39 +352,33 @@ class _EduBoardCardState extends State<EduBoardCard> {
         fontFamilyFallback: AppType.boardHandCnFallback,
       );
       final tag = step.tag?.trim();
-      Widget ink = _BoardFormulaView(
-        formulaKey: _formulaKey,
-        tex: formula.trim(),
-        style: formulaStyle,
-      );
-      if (normalizeTexForStrokeFont(formula.trim()) case final strokeFormula?
-          when revealRunning && formulaProgress < 0.999) {
-        // Finish the last stroke before dissolving. Only the final typeset
-        // formula participates in layout, including during a seek or skip.
-        const tail = 0.85;
-        final mix = const Interval(tail, 1, curve: Curves.easeInOut).transform(formulaProgress);
-        ink = Stack(
-          alignment: Alignment.center,
-          children: [
-            Opacity(opacity: mix, child: ink),
-            if (formulaProgress > 0.001)
-              Positioned.fill(
-                child: Opacity(
-                  opacity: 1 - mix,
-                  child: EduStrokeFormulaView(
-                    key: ValueKey('edu-stroke-formula-${step.id}'),
-                    text: strokeFormula,
-                    progress: (formulaProgress / tail).clamp(0.0, 1.0),
-                    color: scheme.onSurface,
-                    fontSize: baseFont * 1.9,
-                    strokeWidth: chalk ? 2.15 : 2.0,
-                    chalk: chalk,
-                    nibColor: badgeColor,
-                    showNib: showPenFrontier && formulaProgress < tail,
-                  ),
-                ),
-              ),
-          ],
+      final Widget ink;
+      if (normalizeTexForStrokeFont(formula.trim()) case final strokeFormula?) {
+        // Keep stroke-capable formulas in their handwritten vector strokes
+        // through completion, rebuild, pause, seek, skip, and reduced motion
+        // instead of crossfading into Math.tex after the last stroke.
+        final strokeProgress = revealRunning ? formulaProgress : 1.0;
+        final strokeActive = showPenFrontier && strokeProgress > 0.001 && strokeProgress < 0.999;
+        ink = EduBoardHandwriteReveal(
+          progress: 1.0,
+          singleLine: true,
+          showNib: false,
+          restingNib: resting && !hasBody && !hasWhy,
+          nibColor: badgeColor,
+          chalk: chalk,
+          child: EduStrokeFormulaView(
+            key: ValueKey('edu-stroke-formula-${step.id}'),
+            formulaKey: _formulaKey,
+            text: strokeFormula,
+            semanticsLabel: strokeFormula,
+            progress: strokeProgress,
+            color: scheme.onSurface,
+            fontSize: baseFont * 1.75,
+            strokeWidth: chalk ? 2.15 : 2.0,
+            chalk: chalk,
+            nibColor: badgeColor,
+            showNib: strokeActive,
+          ),
         );
       } else {
         ink = EduBoardHandwriteReveal(
@@ -374,7 +388,11 @@ class _EduBoardCardState extends State<EduBoardCard> {
           restingNib: resting && !hasBody && !hasWhy,
           nibColor: badgeColor,
           chalk: chalk,
-          child: ink,
+          child: _BoardFormulaView(
+            formulaKey: _formulaKey,
+            tex: formula.trim(),
+            style: formulaStyle,
+          ),
         );
       }
       final core = Padding(
@@ -438,6 +456,32 @@ class _EduBoardCardState extends State<EduBoardCard> {
       );
     }
 
+    Widget? whyUnderFormulaWidget;
+    if (step.why case final why? when why.trim().isNotEmpty && whyUnderFormula) {
+      whyUnderFormulaWidget = EduBoardHandwriteReveal(
+        progress: whyFormulaProgress,
+        restingNib: resting && !hasBody,
+        lineHeight: 18.0,
+        showNib: showPenFrontier,
+        nibColor: badgeColor,
+        chalk: chalk,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: Text(
+            why,
+            textAlign: TextAlign.center,
+            style: AppType.boardHandStyle(
+              size: 13.5,
+              weight: FontWeight.w500,
+              height: 1.42,
+              fontStyle: chalk ? FontStyle.normal : FontStyle.italic,
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      );
+    }
+
     Widget? bodyWidget;
     if (hasBody) {
       bodyWidget = KeyedSubtree(
@@ -456,10 +500,6 @@ class _EduBoardCardState extends State<EduBoardCard> {
         ),
       );
     }
-
-    final predict = step.predict;
-    final predictWrapsMedia = predict != null && (formulaWidget != null || labWidget != null || embeddedUiWidget != null);
-    final predictWrapsBodyOnly = predict != null && !predictWrapsMedia && bodyWidget != null;
 
     EduSourceSnippet? sourceSnippet;
     if (step.sourceRef case final sourceRef?) {
@@ -624,14 +664,21 @@ class _EduBoardCardState extends State<EduBoardCard> {
                     EduPredictGateCard(
                       key: ValueKey('edu-card-predict-${step.id}'),
                       challenge: predict,
-                      onPicked: (idx) => widget.onLabInteraction?.call(
-                        '先猜后看：选择了「${predict.options[idx]}」',
-                      ),
+                      onRevealedChanged: widget.onPredictUnlockedChanged,
+                      onPicked: (idx) {
+                        widget.onLabInteraction?.call(
+                          '先猜后看：选择了「${predict.options[idx]}」',
+                        );
+                      },
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           ?formulaWidget,
+                          if (whyUnderFormulaWidget != null) ...[
+                            const SizedBox(height: 3),
+                            whyUnderFormulaWidget,
+                          ],
                           if (labWidget != null) ...[
                             if (formulaWidget != null) const SizedBox(height: 9),
                             labWidget,
@@ -651,6 +698,13 @@ class _EduBoardCardState extends State<EduBoardCard> {
                       formulaWidget,
                     ],
 
+                    // Derivation reason attached to the formula sits directly beneath it so
+                    // visual order matches the title -> formula -> why -> body writing timeline.
+                    if (whyUnderFormulaWidget != null) ...[
+                      const SizedBox(height: 3),
+                      whyUnderFormulaWidget,
+                    ],
+
                     // Step body (native Markdown + inline LaTeX)
                     if (bodyWidget != null) ...[
                       const SizedBox(height: 8),
@@ -658,9 +712,12 @@ class _EduBoardCardState extends State<EduBoardCard> {
                         EduPredictGateCard(
                           key: ValueKey('edu-card-predict-${step.id}'),
                           challenge: predict,
-                          onPicked: (idx) => widget.onLabInteraction?.call(
-                            '先猜后看：选择了「${predict.options[idx]}」',
-                          ),
+                          onRevealedChanged: widget.onPredictUnlockedChanged,
+                          onPicked: (idx) {
+                            widget.onLabInteraction?.call(
+                              '先猜后看：选择了「${predict.options[idx]}」',
+                            );
+                          },
                           child: bodyWidget,
                         )
                       else
@@ -668,32 +725,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
                     ],
                   ],
 
-                  // Derivation reason: handwritten note right under the formula, or a tip row after the body.
-                  if (step.why case final why? when why.trim().isNotEmpty && whyUnderFormula) ...[
-                    const SizedBox(height: 3),
-                    EduBoardHandwriteReveal(
-                      progress: whyFormulaProgress,
-                      restingNib: resting && !hasBody,
-                      lineHeight: 18.0,
-                      showNib: showPenFrontier,
-                      nibColor: badgeColor,
-                      chalk: chalk,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        child: Text(
-                          why,
-                          textAlign: TextAlign.center,
-                          style: AppType.boardHandStyle(
-                            size: 13.5,
-                            weight: FontWeight.w500,
-                            height: 1.42,
-                            fontStyle: chalk ? FontStyle.normal : FontStyle.italic,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+                  // Derivation reason when no formula is present: tip row after the body.
                   if (step.why case final why? when why.trim().isNotEmpty && !whyUnderFormula) ...[
                     const SizedBox(height: 7),
                     EduBoardHandwriteReveal(
@@ -779,8 +811,9 @@ class _EduBoardCardState extends State<EduBoardCard> {
                         const Spacer(),
                         if (widget.onAskStep != null)
                           _CardChipButton(
+                            key: ValueKey('edu-card-ask-${step.id}'),
                             icon: AppIcons.quote,
-                            label: '问这一步',
+                            label: '追问',
                             onTap: widget.onAskStep!,
                           ),
                       ],

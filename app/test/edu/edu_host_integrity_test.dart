@@ -158,6 +158,64 @@ void main() {
     expect(prompt, isNot(contains('秘密解析')));
   });
 
+  testWidgets('answer-only legacy material keeps its file ledger key after deletion, restart and reimport', (
+    tester,
+  ) async {
+    const key = '数学/答案.txt';
+    const original = EduMaterialRecord(
+      id: 'legacy-answers',
+      fileName: '答案.txt',
+      format: 'txt',
+      importedAt: '2026-12-31',
+      pages: [EduSourcePageRecord(pageNumber: 1, text: '参考答案\n1. A')],
+    );
+    expect(eduQuestionsFromRecord(original), isEmpty);
+    final writer = StudyLedgerLocalWriter.forFile(resolveFile: () async => file);
+    expect((await writer.recordView(key: key)).ok, isTrue);
+    final repeated = await tester.runAsync(() async {
+      final repo = EduBookshelfRepository(rootDir: () async => temp);
+      ProviderContainer openShelf() => ProviderContainer(overrides: [eduBookshelfRepoProvider.overrideWithValue(repo)]);
+      final first = openShelf();
+      final shelf = first.read(eduBookshelfProvider.notifier);
+      final book = await shelf.ensureSubject('数学');
+      await shelf.addMaterial(book.id, original);
+      await shelf.removeMaterial(book.id, original.id);
+      first.dispose();
+
+      final raw = await (await repo.storageFile()).readAsString();
+      expect(EduBookshelfState.parse(raw).bookById(book.id)!.removedLegacyNumbers, {original.paperTag: <String>[]});
+      for (final text in [original.id, original.fileName, '参考答案', '1. A']) {
+        expect(raw, isNot(contains(text)));
+      }
+
+      final reopened = openShelf();
+      try {
+        final notifier = reopened.read(eduBookshelfProvider.notifier);
+        Future<EduMaterialRecord> importAnswers(String text) => EduMaterialIntakePipeline.persistToBookshelf(
+          bookshelf: notifier,
+          subjectName: '数学',
+          analyzed: EduMaterialIntakePipeline.analyze(fileName: original.fileName, rawText: text),
+        );
+        final namesake = await importAnswers('参考答案\n1. B');
+        expect(namesake.scopedKeys, isTrue);
+        final restored = await importAnswers(original.pages.single.text);
+        expect((await repo.load()).bookById(book.id)!.removedLegacyNumbers, isEmpty);
+        return restored;
+      } finally {
+        reopened.dispose();
+      }
+    });
+    expect(repeated, isNotNull);
+    await pump(tester, paper: repeated);
+    final drawer = tester.widget<EduBookshelfDrawerBody>(find.byType(EduBookshelfDrawerBody));
+    drawer.onOpenMaterial!(drawer.subjects.first.materials.single);
+    await pumpFrames(tester);
+    final viewer = tester.widget<EduSourceViewerSheet>(find.byType(EduSourceViewerSheet));
+    expect(viewer.material!.questions, isEmpty);
+    expect(await viewer.material!.recordView(null), isTrue);
+    expect(StudyLedger.parse(file.readAsStringSync()).items.map((item) => item.key), [key]);
+  });
+
   testWidgets('viewing question 1 in one section does not mark question 1 in another section', (tester) async {
     const paper = EduMaterialRecord(
       id: 'sections',

@@ -281,97 +281,416 @@ String stripEduBoardCueFences(String text) {
   return cleaned.replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
 }
 
+/// One rewritten span between written source text and TTS-spoken text:
+/// `written.substring(writtenStart, writtenEnd)` maps to
+/// `spoken.substring(spokenStart, spokenEnd)`.
+///
+/// Outside segments, characters correspond 1:1 with a constant offset shift.
+final class SpokenMathSegment {
+  const SpokenMathSegment({
+    required this.writtenStart,
+    required this.writtenEnd,
+    required this.spokenStart,
+    required this.spokenEnd,
+  });
+
+  final int writtenStart;
+  final int writtenEnd;
+  final int spokenStart;
+  final int spokenEnd;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SpokenMathSegment &&
+          other.writtenStart == writtenStart &&
+          other.writtenEnd == writtenEnd &&
+          other.spokenStart == spokenStart &&
+          other.spokenEnd == spokenEnd;
+
+  @override
+  int get hashCode => Object.hash(writtenStart, writtenEnd, spokenStart, spokenEnd);
+
+  @override
+  String toString() => 'SpokenMathSegment(written: $writtenStart..$writtenEnd, spoken: $spokenStart..$spokenEnd)';
+}
+
+/// Bidirectional character-offset map produced by [cleanSpokenMathWithMap].
+///
+/// [segments] lists every non-identity rewrite in strictly non-decreasing order
+/// of both written and spoken offsets.
+final class SpokenMathMap {
+  const SpokenMathMap({required this.written, required this.spoken, required this.segments});
+
+  final String written;
+  final String spoken;
+  final List<SpokenMathSegment> segments;
+
+  /// Maps a character offset in [written] to its offset in [spoken].
+  ///
+  /// Inside a rewritten segment, offsets spread proportionally (`floor` for a
+  /// range start, `ceil` when [end] is true).
+  int toSpokenOffset(int writtenOffset, {bool end = false}) => _mapOffset(
+    writtenOffset,
+    sourceLength: written.length,
+    targetLength: spoken.length,
+    end: end,
+    writtenToSpoken: true,
+  );
+
+  /// Maps a character offset in [spoken] back to its offset in [written].
+  ///
+  /// Inside a rewritten segment, offsets spread proportionally (`floor` for a
+  /// range start, `ceil` when [end] is true).
+  int toWrittenOffset(int spokenOffset, {bool end = false}) => _mapOffset(
+    spokenOffset,
+    sourceLength: spoken.length,
+    targetLength: written.length,
+    end: end,
+    writtenToSpoken: false,
+  );
+
+  /// Maps a written range `[start, end)` to its corresponding range in [spoken].
+  ({int start, int end}) writtenRangeToSpoken(int start, int end) {
+    final s = toSpokenOffset(start);
+    if (end <= start) return (start: s, end: s);
+    final e = toSpokenOffset(end, end: true);
+    return (start: s, end: e < s ? s : e);
+  }
+
+  /// Maps a spoken range `[start, end)` back to its corresponding range in [written].
+  ({int start, int end}) spokenRangeToWritten(int start, int end) {
+    final s = toWrittenOffset(start);
+    if (end <= start) return (start: s, end: s);
+    final e = toWrittenOffset(end, end: true);
+    return (start: s, end: e < s ? s : e);
+  }
+
+  int _mapOffset(
+    int offset, {
+    required int sourceLength,
+    required int targetLength,
+    required bool end,
+    required bool writtenToSpoken,
+  }) {
+    final p = offset.clamp(0, sourceLength);
+    var shift = 0;
+    for (final seg in segments) {
+      final s0 = writtenToSpoken ? seg.writtenStart : seg.spokenStart;
+      final s1 = writtenToSpoken ? seg.writtenEnd : seg.spokenEnd;
+      final t0 = writtenToSpoken ? seg.spokenStart : seg.writtenStart;
+      final t1 = writtenToSpoken ? seg.spokenEnd : seg.writtenEnd;
+
+      if (p < s0) break;
+      if (p == s0) {
+        if (s0 == s1) {
+          // Zero-width in source (stripped token in target): a range start steps
+          // past the stripped token while a range end stops before it.
+          if (end) break;
+          shift = t1 - s1;
+          continue;
+        }
+        if (end) break;
+        return t0;
+      }
+      if (p < s1 || (end && p == s1)) {
+        final scaled = ((p - s0) * (t1 - t0)) / (s1 - s0);
+        return (t0 + (end ? scaled.ceil() : scaled.floor())).clamp(0, targetLength);
+      }
+      shift = t1 - s1;
+    }
+    return (p + shift).clamp(0, targetLength);
+  }
+}
+
+typedef _MathEdit = ({int start, int end, String replacement});
+
+final class _TrackedSpan {
+  const _TrackedSpan(this.wStart, this.wEnd, this.text, {required this.raw});
+
+  final int wStart;
+  final int wEnd;
+  final String text;
+  final bool raw;
+}
+
+final _mdBoldRe = RegExp(r'\*\*([^*]+)\*\*');
+final _matrixEnvRe = RegExp(r'\\begin\{[a-zA-Z]*matrix\}[\s\S]*?\\end\{[a-zA-Z]*matrix\}');
+final _integralLimitsRe = RegExp(r'\\int\s*_(?:\{([^}]+)\}|([A-Za-z0-9\-]+))\s*\^(?:\{([^}]+)\}|([A-Za-z0-9\-]+))');
+final _evalBarRe = RegExp(r'(?:\\big)?\|\s*_(?:\{([^}]+)\}|([A-Za-z0-9\-]+))\s*\^(?:\{([^}]+)\}|([A-Za-z0-9\-]+))');
+final _fracRe = RegExp(r'\\d?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}');
+final _sqrtRe = RegExp(r'\\sqrt\s*\{([^{}]+)\}');
+final _textCmdRe = RegExp(r'\\(?:text|mathrm|mathbf|operatorname)\s*\{([^{}]+)\}');
+final _expSquareRe = RegExp(r'\^(?:\{2\}|2)(?![0-9])');
+final _expCubeRe = RegExp(r'\^(?:\{3\}|3)(?![0-9])');
+final _expBraceRe = RegExp(r'\^\{([^{}]+)\}');
+final _expAtomRe = RegExp(r'\^([0-9]+|[A-Za-z])');
+final _subBraceRe = RegExp(r'_\{([^{}]+)\}');
+final _subAtomRe = RegExp(r'_([A-Za-z0-9])');
+final _primeFnRe = RegExp(r"([A-Za-z])'\(([^)]+)\)");
+final _leftoverCmdRe = RegExp(r'\\[A-Za-z]+');
+final _bareBracesRe = RegExp(r'[{}]');
+final _multiSpaceRe = RegExp(r'[ \t]{2,}');
+final _multiNewlineRe = RegExp(r'\n{3,}');
+
+const _spokenMathReplacements = <String, String>{
+  r'\det': '行列式',
+  r'\int': '积分',
+  r'\sum': '求和',
+  r'\lim': '极限',
+  r'\times': '乘',
+  r'\cdot': '点乘',
+  r'\pm': '正负',
+  r'\leq': '小于等于',
+  r'\le': '小于等于',
+  r'\geq': '大于等于',
+  r'\ge': '大于等于',
+  r'\neq': '不等于',
+  r'\ne': '不等于',
+  r'\approx': '约等于',
+  r'\rightarrow': '趋近于',
+  r'\to': '趋近于',
+  r'\infty': '无穷',
+  r'\pi': '派',
+  r'\theta': '西塔',
+  r'\alpha': '阿尔法',
+  r'\beta': '贝塔',
+  r'\lambda': '兰姆达',
+  r'\Delta': '德尔塔',
+  r'\sin': '正弦',
+  r'\cos': '余弦',
+  r'\tan': '正切',
+  r'\ln': '自然对数',
+  r'\quad': '，',
+  r'\qquad': '，',
+  r'\left': '',
+  r'\right': '',
+  r'\,': ' ',
+  r'\;': ' ',
+};
+
+const _spokenMathDelimiters = <String>[r'$$', r'\[', r'\]', r'\(', r'\)', r'$'];
+
+/// Applies sorted, non-overlapping edits on [current] to [spans], preserving
+/// the invariant that [spans] partitions the original written text monotonically.
+List<_TrackedSpan> _applyMathEdits(List<_TrackedSpan> spans, String current, List<_MathEdit> edits) {
+  if (edits.isEmpty) return spans;
+
+  final cuts = <int>[
+    for (final e in edits) ...[e.start, e.end],
+  ];
+  final splitSpans = <_TrackedSpan>[];
+  var cPos = 0;
+  var cutIdx = 0;
+
+  for (final s in spans) {
+    final cEnd = cPos + s.text.length;
+    if (!s.raw || s.text.isEmpty) {
+      splitSpans.add(s);
+      cPos = cEnd;
+      continue;
+    }
+    while (cutIdx < cuts.length && cuts[cutIdx] <= cPos) {
+      cutIdx++;
+    }
+    var localStart = 0;
+    while (cutIdx < cuts.length && cuts[cutIdx] < cEnd) {
+      final localCut = cuts[cutIdx++] - cPos;
+      if (localCut > localStart) {
+        splitSpans.add(
+          _TrackedSpan(s.wStart + localStart, s.wStart + localCut, s.text.substring(localStart, localCut), raw: true),
+        );
+        localStart = localCut;
+      }
+    }
+    if (localStart < s.text.length) {
+      splitSpans.add(
+        _TrackedSpan(s.wStart + localStart, s.wEnd, localStart == 0 ? s.text : s.text.substring(localStart), raw: true),
+      );
+    }
+    cPos = cEnd;
+  }
+
+  final out = <_TrackedSpan>[];
+  var si = 0;
+  var ei = 0;
+  cPos = 0;
+
+  while (si < splitSpans.length) {
+    final s = splitSpans[si];
+    final c0 = cPos;
+    final c1 = c0 + s.text.length;
+
+    if (ei >= edits.length || c1 <= edits[ei].start) {
+      out.add(s);
+      cPos = c1;
+      si++;
+      continue;
+    }
+
+    final groupWStart = s.wStart;
+    final groupC0 = c0;
+    var groupWEnd = s.wEnd;
+    var groupC1 = c1;
+    cPos = c1;
+    si++;
+
+    final groupEdits = <_MathEdit>[];
+    while (ei < edits.length && edits[ei].start < groupC1) {
+      final e = edits[ei++];
+      groupEdits.add(e);
+      if (e.end > groupC1) {
+        while (si < splitSpans.length && cPos < e.end) {
+          final next = splitSpans[si++];
+          groupWEnd = next.wEnd;
+          cPos += next.text.length;
+        }
+        groupC1 = cPos;
+      }
+    }
+
+    final buf = StringBuffer();
+    var cursor = groupC0;
+    for (final ge in groupEdits) {
+      if (ge.start > cursor) buf.write(current.substring(cursor, ge.start));
+      buf.write(ge.replacement);
+      cursor = ge.end;
+    }
+    if (cursor < groupC1) buf.write(current.substring(cursor, groupC1));
+    out.add(_TrackedSpan(groupWStart, groupWEnd, buf.toString(), raw: false));
+  }
+
+  return out;
+}
+
+/// Converts raw LaTeX / Markdown math fragments into natural spoken Chinese
+/// while recording exact bidirectional `(writtenStart, writtenEnd) <->
+/// (spokenStart, spokenEnd)` offset mappings for every rewritten span.
+SpokenMathMap cleanSpokenMathWithMap(String text) {
+  if (text.isEmpty) {
+    return const SpokenMathMap(written: '', spoken: '', segments: []);
+  }
+
+  var spans = <_TrackedSpan>[_TrackedSpan(0, text.length, text, raw: true)];
+  var current = text;
+
+  void apply(List<_MathEdit> edits) {
+    if (edits.isEmpty) return;
+    spans = _applyMathEdits(spans, current, edits);
+    current = spans.length == 1 ? spans.first.text : spans.map((s) => s.text).join();
+  }
+
+  void replace(Pattern pattern, String Function(Match m) fn) {
+    final edits = <_MathEdit>[];
+    for (final m in pattern.allMatches(current)) {
+      if (m.start < m.end) {
+        edits.add((start: m.start, end: m.end, replacement: fn(m)));
+      }
+    }
+    apply(edits);
+  }
+
+  void replaceFixed(Pattern pattern, String replacement) {
+    replace(pattern, (_) => replacement);
+  }
+
+  // Strip Markdown bold delimiters while keeping interior prose 1:1 mapped.
+  apply([
+    for (final m in _mdBoldRe.allMatches(current)) ...[
+      (start: m.start, end: m.start + 2, replacement: ''),
+      (start: m.end - 2, end: m.end, replacement: ''),
+    ],
+  ]);
+  replaceFixed('`', '');
+
+  // Collapse matrix environments cleanly.
+  replaceFixed(_matrixEnvRe, '矩阵');
+
+  // Integral with limits: \int_{a}^{b} or \int_a^b.
+  replace(_integralLimitsRe, (m) => '从${m.group(1) ?? m.group(2)}到${m.group(3) ?? m.group(4)}积分');
+
+  // Evaluation bar |_a^b or \big|_a^b.
+  replace(_evalBarRe, (m) => '代入${m.group(1) ?? m.group(2)}到${m.group(3) ?? m.group(4)}');
+
+  // Fractions: \frac{a}{b} -> a除以b (two passes for one level of nesting).
+  for (var i = 0; i < 2; i++) {
+    replace(_fracRe, (m) => '${m.group(1)}除以${m.group(2)}');
+  }
+
+  // Square roots.
+  replace(_sqrtRe, (m) => '根号${m.group(1)}');
+
+  // \text{...} / \mathrm{...} -> strip command wrapper, preserve inner text spans.
+  apply([
+    for (final m in _textCmdRe.allMatches(current)) ...[
+      (start: m.start, end: m.start + m.group(0)!.indexOf('{') + 1, replacement: ''),
+      (start: m.end - 1, end: m.end, replacement: ''),
+    ],
+  ]);
+
+  // Common LaTeX symbols -> natural Chinese speech.
+  for (final entry in _spokenMathReplacements.entries) {
+    replaceFixed(entry.key, entry.value);
+  }
+
+  // Strip remaining math delimiters ($$, $, \[, \], \(, \)).
+  for (final delim in _spokenMathDelimiters) {
+    replaceFixed(delim, '');
+  }
+
+  // Spoken exponents: ^2 -> 的平方, ^3 -> 的三次方, ^{n} -> 的n次方.
+  replaceFixed(_expSquareRe, '的平方');
+  replaceFixed(_expCubeRe, '的三次方');
+  replace(_expBraceRe, (m) => '的${m.group(1)}次方');
+  replace(_expAtomRe, (m) => '的${m.group(1)}次方');
+
+  // Spoken subscripts: x_0 -> x0.
+  replace(_subBraceRe, (m) => m.group(1)!);
+  replace(_subAtomRe, (m) => m.group(1)!);
+
+  // Derivative prime: f'(x) -> f撇x.
+  replace(_primeFnRe, (m) => '${m.group(1)}撇${m.group(2)}');
+
+  // Strip any leftover backslash commands or bare braces.
+  replaceFixed(_leftoverCmdRe, '');
+  replaceFixed(_bareBracesRe, '');
+
+  // Collapse repeated whitespace and trim ends to match String.trim() exactly.
+  replaceFixed(_multiSpaceRe, ' ');
+  replaceFixed(_multiNewlineRe, '\n\n');
+  if (current.isNotEmpty) {
+    final lead = current.length - current.trimLeft().length;
+    if (lead == current.length) {
+      apply([(start: 0, end: current.length, replacement: '')]);
+    } else {
+      final trail = current.length - current.trimRight().length;
+      apply([
+        if (lead > 0) (start: 0, end: lead, replacement: ''),
+        if (trail > 0) (start: current.length - trail, end: current.length, replacement: ''),
+      ]);
+    }
+  }
+
+  final spokenBuf = StringBuffer();
+  final segments = <SpokenMathSegment>[];
+  for (final s in spans) {
+    final sStart = spokenBuf.length;
+    spokenBuf.write(s.text);
+    final sEnd = spokenBuf.length;
+    if (s.raw || s.text == text.substring(s.wStart, s.wEnd)) continue;
+    segments.add(SpokenMathSegment(writtenStart: s.wStart, writtenEnd: s.wEnd, spokenStart: sStart, spokenEnd: sEnd));
+  }
+
+  return SpokenMathMap(
+    written: text,
+    spoken: spokenBuf.toString(),
+    segments: List<SpokenMathSegment>.unmodifiable(segments),
+  );
+}
+
 /// Converts raw LaTeX / Markdown math fragments into natural spoken Chinese
 /// so full-duplex TTS never pronounces `$`, `\frac`, `\int`, `^`, or braces.
-String cleanSpokenMathForTts(String text) {
-  var out = text;
-  // Remove Markdown emphasis & inline code ticks
-  out = out.replaceAll(RegExp(r'\*\*([^*]+)\*\*'), r'$1');
-  out = out.replaceAll('`', '');
-  // Collapse matrix environments cleanly
-  out = out.replaceAll(RegExp(r'\\begin\{[a-zA-Z]*matrix\}[\s\S]*?\\end\{[a-zA-Z]*matrix\}'), '矩阵');
-  // Integral with limits: \int_{a}^{b} or \int_a^b
-  out = out.replaceAllMapped(
-    RegExp(r'\\int\s*_(?:\{([^}]+)\}|([A-Za-z0-9\-]+))\s*\^(?:\{([^}]+)\}|([A-Za-z0-9\-]+))'),
-    (m) => '从${m.group(1) ?? m.group(2)}到${m.group(3) ?? m.group(4)}积分',
-  );
-  // Evaluation bar |_a^b or \big|_a^b
-  out = out.replaceAllMapped(
-    RegExp(r'(?:\\big)?\|\s*_(?:\{([^}]+)\}|([A-Za-z0-9\-]+))\s*\^(?:\{([^}]+)\}|([A-Za-z0-9\-]+))'),
-    (m) => '代入${m.group(1) ?? m.group(2)}到${m.group(3) ?? m.group(4)}',
-  );
-  // Fractions: \frac{a}{b} -> a除以b
-  for (var i = 0; i < 2; i++) {
-    out = out.replaceAllMapped(
-      RegExp(r'\\d?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}'),
-      (m) => '${m.group(1)}除以${m.group(2)}',
-    );
-  }
-  // Square roots
-  out = out.replaceAllMapped(RegExp(r'\\sqrt\s*\{([^{}]+)\}'), (m) => '根号${m.group(1)}');
-  // \text{...} / \mathrm{...} -> keep inner text
-  out = out.replaceAllMapped(RegExp(r'\\(?:text|mathrm|mathbf|operatorname)\s*\{([^{}]+)\}'), (m) => m.group(1)!);
-  // Common LaTeX symbols -> natural Chinese speech
-  const replacements = <String, String>{
-    r'\det': '行列式',
-    r'\int': '积分',
-    r'\sum': '求和',
-    r'\lim': '极限',
-    r'\times': '乘',
-    r'\cdot': '点乘',
-    r'\pm': '正负',
-    r'\leq': '小于等于',
-    r'\le': '小于等于',
-    r'\geq': '大于等于',
-    r'\ge': '大于等于',
-    r'\neq': '不等于',
-    r'\ne': '不等于',
-    r'\approx': '约等于',
-    r'\rightarrow': '趋近于',
-    r'\to': '趋近于',
-    r'\infty': '无穷',
-    r'\pi': '派',
-    r'\theta': '西塔',
-    r'\alpha': '阿尔法',
-    r'\beta': '贝塔',
-    r'\lambda': '兰姆达',
-    r'\Delta': '德尔塔',
-    r'\sin': '正弦',
-    r'\cos': '余弦',
-    r'\tan': '正切',
-    r'\ln': '自然对数',
-    r'\quad': '，',
-    r'\qquad': '，',
-    r'\left': '',
-    r'\right': '',
-    r'\,': ' ',
-    r'\;': ' ',
-  };
-  for (final entry in replacements.entries) {
-    out = out.replaceAll(entry.key, entry.value);
-  }
-  // Strip remaining math delimiters ($$, $, \[, \], \(, \))
-  out = out.replaceAll(r'$$', '');
-  out = out.replaceAll(r'\[', '');
-  out = out.replaceAll(r'\]', '');
-  out = out.replaceAll(r'\(', '');
-  out = out.replaceAll(r'\)', '');
-  out = out.replaceAll(r'$', '');
-  // Spoken exponents: ^2 -> 的平方, ^3 -> 的三次方, ^{n} -> 的n次方
-  out = out.replaceAllMapped(RegExp(r'\^(?:\{2\}|2)(?![0-9])'), (_) => '的平方');
-  out = out.replaceAllMapped(RegExp(r'\^(?:\{3\}|3)(?![0-9])'), (_) => '的三次方');
-  out = out.replaceAllMapped(RegExp(r'\^\{([^{}]+)\}'), (m) => '的${m.group(1)}次方');
-  out = out.replaceAllMapped(RegExp(r'\^([A-Za-z0-9])'), (m) => '的${m.group(1)}次方');
-  // Spoken subscripts: x_0 -> x0
-  out = out.replaceAllMapped(RegExp(r'_\{([^{}]+)\}'), (m) => m.group(1)!);
-  out = out.replaceAllMapped(RegExp(r'_([A-Za-z0-9])'), (m) => m.group(1)!);
-  // Derivative prime: f'(x) -> f撇x
-  out = out.replaceAllMapped(RegExp(r"([A-Za-z])'\(([^)]+)\)"), (m) => '${m.group(1)}撇${m.group(2)}');
-  // Strip any leftover backslash commands or bare braces
-  out = out.replaceAll(RegExp(r'\\[A-Za-z]+'), '');
-  out = out.replaceAll(RegExp(r'[{}]'), '');
-  return out.replaceAll(RegExp(r'[ \t]{2,}'), ' ').replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
-}
+String cleanSpokenMathForTts(String text) => cleanSpokenMathWithMap(text).spoken;
 
 /// Finds the step card closest to a world-space point (e.g. student's latest ink stroke).
 String? nearestStepIdForPoint(Offset worldPoint, Map<String, Rect> cardRects, {double maxDistance = 140}) {

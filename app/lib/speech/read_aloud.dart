@@ -5,10 +5,13 @@
 import 'dart:async';
 
 import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../companion/companion_voice.dart';
 import '../companion/companion_voice_source.dart';
+import '../diagnostics/secret_mask.dart' show maskSecrets;
 import 'deepseek_speech.dart';
 import 'edge_tts.dart';
 import 'speech_audio.dart';
@@ -30,10 +33,12 @@ class ReadAloudState {
     this.elapsedMs = 0,
     int? audioDurationMs,
     this.activeBoundaries = const [],
+    List<EdgeWordBoundary>? playbackBoundaries,
     this.boundariesComplete = false,
-    // Public named param backs private override so audioDurationMs falls back to activeBoundaries.
-    // ignore: prefer_initializing_formals
-  }) : _audioDurationMs = audioDurationMs;
+    this.hasFinalBoundary = true,
+  }) : playbackBoundaries = playbackBoundaries ?? activeBoundaries,
+       // ignore: prefer_initializing_formals
+       _audioDurationMs = audioDurationMs;
 
   /// The reply being read (its message id), or null.
   final String? id;
@@ -49,24 +54,28 @@ class ReadAloudState {
   /// Elapsed playback time in milliseconds while [phase] is [ReadAloudPhase.playing].
   final int elapsedMs;
 
+  /// Native-start timestamps, including handoff gaps, for existing consumers.
+  /// Compare [playbackBoundaries] with [elapsedMs] for playback-driven UI.
+  final List<EdgeWordBoundary> activeBoundaries;
+
+  /// Timings on the same media clock as [elapsedMs], excluding buffering.
+  final List<EdgeWordBoundary> playbackBoundaries;
+
+  /// A final chunk spoken by the system can complete the boundary lookup
+  /// without providing an ending timestamp for the utterance.
+  final bool hasFinalBoundary;
   final int? _audioDurationMs;
 
-  /// Known total utterance duration in milliseconds (explicitly reported or
-  /// derived from the final [EdgeWordBoundary] end time once [boundariesComplete]
-  /// is true), or `null` while unknown.
   int? get audioDurationMs {
     final explicit = _audioDurationMs;
     if (explicit != null && explicit > 0) return explicit;
-    if (!boundariesComplete || activeBoundaries.isEmpty) return null;
+    if (!boundariesComplete || !hasFinalBoundary) return null;
     var maxEnd = 0;
-    for (final b in activeBoundaries) {
+    for (final b in playbackBoundaries) {
       if (b.endMs > maxEnd) maxEnd = b.endMs;
     }
     return maxEnd > 0 ? maxEnd : null;
   }
-
-  /// Word-level timing boundaries captured from Edge TTS for the active utterance.
-  final List<EdgeWordBoundary> activeBoundaries;
 
   /// True once all word boundaries for the active utterance are known (including
   /// non-Edge engines such as system/DeepSeek TTS that never emit word timings,
@@ -84,6 +93,8 @@ class ReadAloudState {
     int? audioDurationMs,
     bool clearAudioDuration = false,
     List<EdgeWordBoundary>? activeBoundaries,
+    List<EdgeWordBoundary>? playbackBoundaries,
+    bool? hasFinalBoundary,
     bool? boundariesComplete,
   }) => ReadAloudState(
     id: clearId ? null : (id ?? this.id),
@@ -92,27 +103,51 @@ class ReadAloudState {
     elapsedMs: elapsedMs ?? this.elapsedMs,
     audioDurationMs: clearAudioDuration ? null : (audioDurationMs ?? _audioDurationMs),
     activeBoundaries: activeBoundaries ?? this.activeBoundaries,
+    playbackBoundaries: playbackBoundaries ?? activeBoundaries ?? this.playbackBoundaries,
+    hasFinalBoundary: hasFinalBoundary ?? this.hasFinalBoundary,
     boundariesComplete: boundariesComplete ?? this.boundariesComplete,
   );
 }
 
 class ReadAloudController extends Notifier<ReadAloudState> {
+  static const playbackRatePrefKey = 'speech_read_aloud_rate_v1';
+  static const defaultPrefetchMaxChunks = 6;
+
   SpeechOut? _out;
 
   /// Goes up with every start and stop: a start that waited across one gives up.
   int _run = 0;
   StreamSubscription<SpeechOutEvent>? _sub;
+  StreamSubscription<SpeechPlaybackPosition>? _positionSub;
   Timer? _ticker;
   Stopwatch? _playClock;
   List<String> _activeChunks = const [];
+  final Map<int, ({int wall, int playback})> _chunkStartMs = {};
+  final Set<int> _fallbackChunkIndices = {};
+  final Set<int> _settledWithoutStartChunks = {};
   String? _activeEdgeVoice;
   String? _activeEdgeRate;
-  bool _boundariesComplete = false;
+  bool _waitingForBoundaryCache = false;
   bool _modifiedEdgeDefaultSpeed = false;
+  bool _hasUserSetPlaybackRate = false;
+  int _rateWriteSerial = 0;
+  Future<void> _loadedRate = Future<void>.value();
+  Future<void> _rateWriteChain = Future<void>.value();
   final Map<String, Future<void>> _prefetchInFlight = {};
+
+  static double _clampPlaybackRate(double rate) =>
+      rate.isFinite ? rate.clamp(0.75, 1.5).toDouble() : 1.0;
+
+  /// Identifies one read across loading, rate changes and playback ticks.
+  /// Different pages can start successive reads of the same message ID.
+  int? get activeRun => state.id == null ? null : _run;
 
   @override
   ReadAloudState build() {
+    _hasUserSetPlaybackRate = false;
+    _rateWriteSerial = 0;
+    _rateWriteChain = Future<void>.value();
+    _loadedRate = _loadSavedPlaybackRate();
     ref.onDispose(() {
       _stopTicker();
       _out?.stop();
@@ -126,37 +161,102 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     return const ReadAloudState();
   }
 
+  Future<void> _loadSavedPlaybackRate() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getDouble(playbackRatePrefKey);
+      if (!ref.mounted || _hasUserSetPlaybackRate || saved == null || !saved.isFinite) {
+        return;
+      }
+      final clamped = _clampPlaybackRate(saved);
+      if (clamped == state.playbackRate) return;
+      state = state.copyWith(playbackRate: clamped);
+      ref.read(speechSpeakerProvider).speechRate = clamped;
+      final hasInFlightEdgeUtterance =
+          _activeEdgeRate != null || state.phase == ReadAloudPhase.loading;
+      if (!hasInFlightEdgeUtterance) {
+        _modifiedEdgeDefaultSpeed = true;
+        setEdgeTtsDefaultSpeed(clamped);
+      }
+    } on Object {
+      // Headless/test environments without SharedPreferences keep the 1.0x default.
+    }
+  }
+
+  void _queuePersistPlaybackRate(double rate) {
+    final serial = ++_rateWriteSerial;
+    _rateWriteChain = _rateWriteChain.then((_) async {
+      if (serial != _rateWriteSerial) return;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (serial != _rateWriteSerial) return;
+        await prefs.setDouble(playbackRatePrefKey, rate);
+      } on Object {
+        // Best-effort persistence: never fail playback when storage is unavailable.
+      }
+    });
+  }
+
+  /// Waits for persisted playback rate hydration and returns the active rate.
+  Future<double> readyPlaybackRate() async {
+    await _loadedRate;
+    return state.playbackRate;
+  }
+
+  @visibleForTesting
+  Future<void> flushPlaybackRatePersistence() => _rateWriteChain;
+
   ReadAloudState _idleState({String? completedId}) =>
       ReadAloudState(playbackRate: state.playbackRate, completedId: completedId);
 
   /// Updates the read-aloud speed multiplier (clamped to `0.75..1.5`).
   ///
-  /// Applies immediately to subsequent Edge TTS fetches and prefetches while
-  /// keeping any in-flight Edge utterance pinned to the rate it started with so
-  /// mid-utterance boundary cache lookups remain consistent.
+  /// Applies immediately to subsequent Edge TTS fetches, prefetches, and
+  /// native system TTS utterances while keeping any in-flight Edge utterance
+  /// pinned to the rate it started with so mid-utterance boundary cache lookups
+  /// remain consistent. Persists exclusively under [playbackRatePrefKey].
   void setPlaybackRate(double rate) {
-    final clamped = rate.isFinite ? rate.clamp(0.75, 1.5).toDouble() : 1.0;
+    final clamped = _clampPlaybackRate(rate);
+    final firstOverride = !_hasUserSetPlaybackRate;
+    _hasUserSetPlaybackRate = true;
     _modifiedEdgeDefaultSpeed = true;
+    ref.read(speechSpeakerProvider).speechRate = clamped;
     final hasInFlightEdgeUtterance =
         _activeEdgeRate != null || state.phase == ReadAloudPhase.loading;
     if (!hasInFlightEdgeUtterance) {
       setEdgeTtsDefaultSpeed(clamped);
     }
-    if (state.playbackRate == clamped) return;
-    state = state.copyWith(playbackRate: clamped);
+    final changed = state.playbackRate != clamped;
+    if (changed) {
+      state = state.copyWith(playbackRate: clamped);
+    }
+    if (changed || firstOverride) {
+      _queuePersistPlaybackRate(clamped);
+    }
   }
 
-  /// Silently pre-synthesizes [markdown] for [messageId] into [edgeTtsCache]
-  /// when the active voice source is [CompanionVoiceSource.edge].
+  // Markdown can both damage a recognizable token and join fragments into one.
+  static String _speechText(String markdown) => maskSecrets(speakable(maskSecrets(markdown, mark: '')), mark: '');
+
+  /// Silently pre-synthesizes up to [maxChunks] chunks of [markdown] for
+  /// [messageId] into [edgeTtsCache] when the active voice source is
+  /// [CompanionVoiceSource.edge].
   ///
-  /// Deduplicates in-flight requests, cancels immediately if playback starts,
-  /// stops, or changes speed, and swallows all network/synthesis errors.
-  Future<void> prefetch(String messageId, String markdown) async {
-    if (!ref.mounted) return;
-    final text = speakable(markdown);
+  /// Masks credentials before sending externally, deduplicates in-flight
+  /// requests, cancels immediately if playback starts, stops, or changes speed,
+  /// and swallows all network/synthesis errors.
+  Future<void> prefetch(
+    String messageId,
+    String markdown, {
+    int maxChunks = defaultPrefetchMaxChunks,
+  }) async {
+    if (!ref.mounted || maxChunks <= 0) return;
+    final text = _speechText(markdown);
     if (text.isEmpty) return;
 
     final prefetchRun = _run;
+    await _loadedRate;
+    if (!ref.mounted || _run != prefetchRun) return;
     final prefetchRate = state.playbackRate;
 
     final CompanionVoiceSettings settings;
@@ -168,15 +268,17 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     if (!ref.mounted ||
         _run != prefetchRun ||
         state.playbackRate != prefetchRate ||
-        settings.source != CompanionVoiceSource.edge) {
+        settings.source != CompanionVoiceSource.edge ||
+        isEdgeTtsCircuitOpen()) {
       return;
     }
 
     final rate = edgeTtsRateForSpeed(prefetchRate);
     final chunks = _chunkForEdge(text);
     if (chunks.isEmpty) return;
+    final targetChunks = chunks.take(maxChunks).toList(growable: false);
 
-    final dedupKey = '$prefetchRun|$messageId|${settings.edgeVoice}|$rate|$text';
+    final dedupKey = '$prefetchRun|$messageId|${settings.edgeVoice}|$rate|${targetChunks.length}|$text';
     final existing = _prefetchInFlight[dedupKey];
     if (existing != null) {
       await existing;
@@ -185,8 +287,13 @@ class ReadAloudController extends Notifier<ReadAloudState> {
 
     final connector = ref.read(edgeTtsPrefetchConnectorProvider);
     final task = () async {
-      for (final chunk in chunks.take(6)) {
-        if (!ref.mounted || _run != prefetchRun || state.playbackRate != prefetchRate) break;
+      for (final chunk in targetChunks) {
+        if (!ref.mounted ||
+            _run != prefetchRun ||
+            state.playbackRate != prefetchRate ||
+            isEdgeTtsCircuitOpen()) {
+          break;
+        }
         await prefetchEdgeTts(
           chunk,
           voice: settings.edgeVoice,
@@ -214,23 +321,26 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     final reading = state.id;
     stop();
     if (reading == messageId) return;
-    // Keys and tokens were masked by the caller (readAloudReply).
-    final text = speakable(markdown);
+    final text = _speechText(markdown);
     if (text.isEmpty) {
       onError?.call(const DeepSeekSpeechError(DeepSeekSpeechFailure.rejected));
       return;
     }
-    final utteranceRate = state.playbackRate;
+    final run = ++_run;
     state = ReadAloudState(
       id: messageId,
       phase: ReadAloudPhase.loading,
-      playbackRate: utteranceRate,
+      playbackRate: state.playbackRate,
     );
-    final run = ++_run;
-    // The chosen voice, once the settings have been read (never a guess).
+    // Wait for persisted speed and chosen voice before starting playback.
+    await _loadedRate;
+    if (run != _run || !ref.mounted) return;
+    final utteranceRate = state.playbackRate;
     final settings = await ref.read(speechVoiceSettingsProvider.notifier).ready();
     if (run != _run || !ref.mounted) return;
-    final speaker = ref.read(speechSpeakerProvider);
+    // Keep Edge cache keys pinned, but honor speed changes during settings
+    // loading for the system voice, including fallback from Edge.
+    final speaker = ref.read(speechSpeakerProvider)..speechRate = state.playbackRate;
     if (settings.source != CompanionVoiceSource.deepseek && !await speaker.ready(settings)) {
       if (run != _run || !ref.mounted) return;
       state = _idleState();
@@ -245,12 +355,10 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       _activeChunks = _chunkForEdge(text);
       _activeEdgeVoice = settings.edgeVoice;
       _activeEdgeRate = edgeTtsRateForSpeed(utteranceRate);
-      _boundariesComplete = false;
     } else {
       _activeChunks = const [];
       _activeEdgeVoice = null;
       _activeEdgeRate = null;
-      _boundariesComplete = true;
       if (_modifiedEdgeDefaultSpeed) setEdgeTtsDefaultSpeed(state.playbackRate);
     }
     final out = speechOutFor(
@@ -258,19 +366,32 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       deepseek: ref.read(deepSeekSpeechProvider),
       audio: ref.read(speechAudioProvider),
       speaker: speaker,
+      // Native PCM ticks count heard samples, even when synthesis stalls.
+      levels: settings.source == CompanionVoiceSource.deepseek,
       gap: ref.read(deepSeekSpeechGapProvider),
     );
     _out = out;
+    // A position event's duration can describe only the current clip or the
+    // PCM written so far. Multi-clip Edge totals come from the final boundary.
+    final singleClip = settings.source != CompanionVoiceSource.deepseek &&
+        (settings.source == CompanionVoiceSource.edge ? _activeChunks : chunkForSpeakerOut(text)).length == 1;
+    _positionSub = out.playbackPosition?.listen((sample) {
+      if (!ref.mounted || !identical(_out, out) || state.phase != ReadAloudPhase.playing) return;
+      final elapsed = sample.positionMs > state.elapsedMs ? sample.positionMs : state.elapsedMs;
+      final duration = singleClip && (sample.durationMs ?? 0) > 0 ? sample.durationMs : null;
+      if (elapsed == state.elapsedMs && (duration == null || duration == state.audioDurationMs)) return;
+      state = state.copyWith(elapsedMs: elapsed, audioDurationMs: duration);
+    });
     _sub = out.events.listen((event) {
       if (!identical(_out, out)) return;
       switch (event) {
-        case SpeechOutStarted(:final fallbackToSystem):
-          if (fallbackToSystem) {
-            _activeChunks = const [];
-            _activeEdgeVoice = null;
-            _activeEdgeRate = null;
-          }
+        case SpeechOutStarted():
+          // A system fallback applies only to its chunk. Later chunks may still play via Edge.
           _startTicker(messageId);
+        case SpeechOutChunkStarted(:final chunkIndex, :final fallback, :final positionMs):
+          _onChunkStarted(messageId, chunkIndex, fallback: fallback, positionMs: positionMs);
+        case SpeechOutChunkFallback(:final chunkIndex, :final settled):
+          _onChunkFallback(messageId, chunkIndex, settled: settled);
         case SpeechOutDone(:final natural):
           _clear(out, completedId: natural ? messageId : null);
         case SpeechOutFailed(:final error):
@@ -285,98 +406,123 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       ..finish();
   }
 
-  static List<String> _chunkForEdge(String text) {
-    final chunker = SpeechChunker(first: 8, target: 60, max: 200)..add(text);
-    return [...chunker.take(), ...chunker.take(final_: true)];
+  static List<String> _chunkForEdge(String text) => chunkForSpeakerOut(text);
+
+  static bool _sameBoundaries(List<EdgeWordBoundary> a, List<EdgeWordBoundary> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
-  (List<EdgeWordBoundary>, bool, int?) _collectActiveBoundaries() {
+  void _refreshBoundaries(String messageId) {
+    if (!ref.mounted || state.phase != ReadAloudPhase.playing || state.id != messageId) return;
     final voice = _activeEdgeVoice;
     final rate = _activeEdgeRate;
-    if (voice == null || rate == null || _activeChunks.isEmpty) {
-      return (const [], true, null);
-    }
+    if (voice == null || rate == null || _activeChunks.isEmpty) return;
     final merged = <EdgeWordBoundary>[];
-    var offsetShiftMs = 0;
-    var allFound = true;
-    for (final chunk in _activeChunks) {
+    final playback = <EdgeWordBoundary>[];
+    var hasFinalBoundary = false;
+    // Unstarted chunks have their own event. Only a cache miss needs a ticker retry.
+    _waitingForBoundaryCache = false;
+    for (var i = 0; i < _activeChunks.length; i++) {
+      // A prefetch cannot predict the handoff gap. Once a cue fires it cannot be retimed.
+      final chunkShiftMs = _chunkStartMs[i];
+      if (chunkShiftMs == null || _fallbackChunkIndices.contains(i)) continue;
+      final chunk = _activeChunks[i];
       final key = EdgeTtsCache.keyFor(voice: voice, rate: rate, text: chunk);
       final hit = edgeTtsCache.peek(key);
       if (hit == null) {
-        allFound = false;
-        break;
+        _waitingForBoundaryCache = true;
+        continue;
       }
+      if (i == _activeChunks.length - 1) hasFinalBoundary = hit.inferredDurationMs > 0;
       for (final b in hit.boundaries) {
-        merged.add(
-          EdgeWordBoundary(
-            offsetMs: b.offsetMs + offsetShiftMs,
-            durationMs: b.durationMs,
-            text: b.text,
-          ),
-        );
+        EdgeWordBoundary shifted(int start) =>
+            EdgeWordBoundary(offsetMs: b.offsetMs + start, durationMs: b.durationMs, text: b.text);
+        merged.add(shifted(chunkShiftMs.wall));
+        playback.add(chunkShiftMs.wall == chunkShiftMs.playback ? merged.last : shifted(chunkShiftMs.playback));
       }
-      offsetShiftMs += hit.inferredDurationMs;
     }
-    final durationMs = allFound && offsetShiftMs > 0 ? offsetShiftMs : null;
-    return (List<EdgeWordBoundary>.unmodifiable(merged), allFound, durationMs);
+    final resolvedChunks = _chunkStartMs.length + _settledWithoutStartChunks.length;
+    final complete = !_waitingForBoundaryCache && resolvedChunks == _activeChunks.length;
+    if (complete != state.boundariesComplete ||
+        hasFinalBoundary != state.hasFinalBoundary ||
+        !_sameBoundaries(merged, state.activeBoundaries) ||
+        !_sameBoundaries(playback, state.playbackBoundaries)) {
+      state = state.copyWith(
+        activeBoundaries: List.unmodifiable(merged),
+        playbackBoundaries: List.unmodifiable(playback),
+        hasFinalBoundary: hasFinalBoundary,
+        boundariesComplete: complete,
+      );
+    }
+  }
+
+  void _onChunkFallback(String messageId, int chunkIndex, {bool settled = false}) {
+    if (chunkIndex < 0 || chunkIndex >= _activeChunks.length) return;
+    _fallbackChunkIndices.add(chunkIndex);
+    if (settled && !_chunkStartMs.containsKey(chunkIndex)) {
+      _settledWithoutStartChunks.add(chunkIndex);
+      _refreshBoundaries(messageId);
+      return;
+    }
+    if (_chunkStartMs.containsKey(chunkIndex)) _refreshBoundaries(messageId);
+  }
+
+  void _onChunkStarted(String messageId, int chunkIndex, {bool fallback = false, int? positionMs}) {
+    if (chunkIndex < 0 || chunkIndex >= _activeChunks.length) return;
+    // The two streams are asynchronous. Anchor the chunk to its own native
+    // start sample even if a later playback tick has already arrived.
+    final wall = chunkIndex == 0 ? 0 : (_playClock?.elapsedMilliseconds ?? 0);
+    final playback = positionMs ?? (_positionSub == null ? wall : state.elapsedMs);
+    _settledWithoutStartChunks.remove(chunkIndex);
+    _chunkStartMs.putIfAbsent(chunkIndex, () => (wall: wall, playback: playback));
+    if (fallback) _fallbackChunkIndices.add(chunkIndex);
+    _refreshBoundaries(messageId);
   }
 
   void _startTicker(String messageId) {
     _ticker?.cancel();
-    _ticker = null;
     _playClock?.stop();
-    // Use clock.stopwatch() so widget tests using FakeAsync advance elapsedMs
-    // in lockstep with pumped frames while production uses a native Stopwatch.
-    final playClock = clock.stopwatch()..start();
-    _playClock = playClock;
-    final (initialBoundaries, complete, initialDurationMs) = _collectActiveBoundaries();
-    _boundariesComplete = complete;
+    final wallClock = clock.stopwatch()..start();
+    _playClock = wallClock;
+    final hasMediaClock = _positionSub != null;
+    // Only legacy outputs lacking a position stream may advance by wall time.
+    // Edge cache retries must never advance a stalled media clock.
+    if (!hasMediaClock || _activeChunks.isNotEmpty) {
+      _ticker = Timer.periodic(const Duration(milliseconds: 50), (_) {
+        if (!ref.mounted || !identical(_playClock, wallClock)) return;
+        if (state.phase != ReadAloudPhase.playing || state.id != messageId) return;
+        if (!hasMediaClock) state = state.copyWith(elapsedMs: wallClock.elapsedMilliseconds);
+        if (_waitingForBoundaryCache) _refreshBoundaries(messageId);
+      });
+    }
     state = ReadAloudState(
       id: messageId,
       phase: ReadAloudPhase.playing,
       playbackRate: state.playbackRate,
-      elapsedMs: 0,
-      audioDurationMs: initialDurationMs,
-      activeBoundaries: initialBoundaries,
-      boundariesComplete: complete,
+      boundariesComplete: _activeChunks.isEmpty,
+      hasFinalBoundary: false,
     );
-    _ticker = Timer.periodic(const Duration(milliseconds: 50), (_) {
-      if (!ref.mounted || state.phase != ReadAloudPhase.playing || state.id != messageId) {
-        _stopTicker();
-        return;
-      }
-      var boundaries = state.activeBoundaries;
-      var durationMs = state.audioDurationMs;
-      if (!_boundariesComplete) {
-        final (updated, done, resolvedDurationMs) = _collectActiveBoundaries();
-        _boundariesComplete = done;
-        if (updated.length != boundaries.length) {
-          boundaries = updated;
-        }
-        if (resolvedDurationMs != null) {
-          durationMs = resolvedDurationMs;
-        }
-      }
-      final sampledElapsed = playClock.elapsedMilliseconds;
-      final monotonicElapsed = sampledElapsed >= state.elapsedMs ? sampledElapsed : state.elapsedMs;
-      state = state.copyWith(
-        elapsedMs: monotonicElapsed,
-        audioDurationMs: durationMs,
-        activeBoundaries: boundaries,
-        boundariesComplete: _boundariesComplete,
-      );
-    });
   }
 
   void _stopTicker() {
+    unawaited(_positionSub?.cancel());
+    _positionSub = null;
     _ticker?.cancel();
     _ticker = null;
     _playClock?.stop();
     _playClock = null;
     _activeChunks = const [];
+    _chunkStartMs.clear();
+    _fallbackChunkIndices.clear();
+    _settledWithoutStartChunks.clear();
     _activeEdgeVoice = null;
     _activeEdgeRate = null;
-    _boundariesComplete = false;
+    _waitingForBoundaryCache = false;
   }
 
   void _clear(SpeechOut out, {String? completedId}) {
@@ -409,7 +555,6 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     if (state.id != null ||
         state.phase != ReadAloudPhase.idle ||
         state.elapsedMs != 0 ||
-        state.audioDurationMs != null ||
         state.activeBoundaries.isNotEmpty ||
         state.boundariesComplete) {
       state = _idleState();

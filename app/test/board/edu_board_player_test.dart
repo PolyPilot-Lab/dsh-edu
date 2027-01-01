@@ -764,6 +764,80 @@ void main() {
       expect(player.phase, EduPlayerPhase.speaking);
     });
 
+    test('a silent position stream cannot spend the remaining cue delay while buffering or paused', () {
+      const cue = EduBoardCue(id: 'mark', kind: EduCueKind.underline, stepId: 's1');
+      final player = EduBoardPlayer(
+        doc: _makeDoc([_makeStep(id: 's1')]),
+        fallbackCues: (_) => const [cue],
+      )..start();
+      player.onVoiceStarted('s1', nowMs: 0);
+      expect(player.tickAudioClock('s1', elapsedMs: 449, nowMs: 449), isEmpty);
+      expect(player.tick(2000), isEmpty);
+      expect(player.currentElapsedMs, 449);
+      player.onInterrupt(nowMs: 3000);
+      expect(player.breakStack.single.elapsedMs, 449);
+      expect(player.tickAudioClock('s1', elapsedMs: 900, nowMs: 4000), isEmpty);
+      player.onInterruptAnswered(nowMs: 5000, voiceStopped: true);
+      expect(player.tick(5000), isEmpty);
+      expect((player.tick(5001).single as EduPlayerCueEffect).cue, cue);
+      expect(player.tick(5100), isEmpty);
+    });
+
+    test('manual replay resumes writing on fresh media ticks and stops at the next step gate', () {
+      const first = EduBoardCue(id: 'first', kind: EduCueKind.circle, stepId: 's1');
+      const second = EduBoardCue(id: 'second', kind: EduCueKind.underline, stepId: 's1');
+      final player = EduBoardPlayer(
+        doc: _makeDoc([
+          _makeStep(id: 's1', body: '字' * 21, cues: const [first, second]),
+          _makeStep(id: 's2', order: 1),
+        ]),
+        advanceMode: EduLectureAdvanceMode.stepByStep,
+      )..start();
+      player.onVoiceStarted('s1', nowMs: 0);
+      expect((player.tickAudioClock('s1', elapsedMs: 600, nowMs: 700).single as EduPlayerCueEffect).cue, first);
+      player.pause(nowMs: 1000);
+      expect(player.tickAudioClock('s1', elapsedMs: 1500, nowMs: 2000), isEmpty);
+      expect(player.currentProgress, closeTo(0.4, 1e-6));
+      expect(player.resumeFromPause(nowMs: 3000), isTrue);
+      expect(player.tickAudioClock('s1', elapsedMs: 1400, nowMs: 3100), isEmpty);
+      player.onVoiceStarted('s1', nowMs: 3300);
+      expect(player.tickAudioClock('s1', elapsedMs: 0, nowMs: 3300), isEmpty);
+      expect(player.tick(5000), isEmpty);
+      expect(player.currentProgress, closeTo(0.4, 1e-6));
+      expect(player.tickAudioClock('s1', elapsedMs: 399, nowMs: 5500), isEmpty);
+      expect((player.tickAudioClock('s1', elapsedMs: 400, nowMs: 5600).single as EduPlayerCueEffect).cue, second);
+      expect(player.tickAudioClock('s1', elapsedMs: 900, nowMs: 6100), isEmpty);
+      expect(player.currentProgress, 1.0);
+      expect(player.onVoiceEnded('s1', nowMs: 6300), isEmpty);
+      expect(player.tick(6750).single, isA<EduPlayerStepPausedEffect>());
+      expect(player.tickAudioClock('s1', elapsedMs: 9000, nowMs: 10000), isEmpty);
+      expect(player.tick(11000), isEmpty);
+      expect(player.phase, EduPlayerPhase.stepPaused);
+      expect(player.currentStepId, 's1');
+      expect(player.continueFromStepPause(nowMs: 11000), isA<EduPlayerAdvanceEffect>());
+      expect(player.currentStepId, 's2');
+      expect(player.currentProgress, 0.0);
+    });
+
+    test('silent resume does not charge pre-voice fallback time against a word cue', () {
+      const cue = EduBoardCue(id: 'word', kind: EduCueKind.circle, stepId: 's1', word: '负号');
+      final player = EduBoardPlayer(
+        doc: _makeDoc([_makeStep(id: 's1', body: '字' * 21, say: '注意负号', cues: const [cue])]),
+      )..start();
+      player.onVoiceLoadingChanged('s1', loading: true, nowMs: 0);
+      player.tick(1500);
+      player.onVoiceStarted('s1', nowMs: 2100); // 600 ms of silent writing.
+      player.onWordBoundaries('s1', const [
+        EdgeWordBoundary(offsetMs: 800, durationMs: 200, text: '负号'),
+      ], nowMs: 2100);
+      expect(player.tickAudioClock('s1', elapsedMs: 100, nowMs: 2200), isEmpty);
+      player.onInterrupt(nowMs: 2300);
+      player.onInterruptAnswered(nowMs: 7000, voiceStopped: true);
+      // Trigger = 800 - 120. Only 100 ms of the 680 ms have been heard.
+      expect(player.tick(7579), isEmpty);
+      expect((player.tick(7580).single as EduPlayerCueEffect).cue, cue);
+    });
+
     test('mid-write audioDurationMs recalibration stays strictly monotonic and preserves checkpoint resume', () {
       final step = _makeStep(id: 's1', body: '导' * 20); // 20 chars -> normal base = 2500ms
       final player = EduBoardPlayer(doc: _makeDoc([step]), pace: EduBoardWritePace.normal);

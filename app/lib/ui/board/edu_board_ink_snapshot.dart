@@ -9,6 +9,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/painting.dart';
 
 import '../../board/edu_board_ink.dart';
+import '../../board/edu_board_lasso.dart';
 import '../../board/edu_board_model.dart';
 import '../../board/edu_board_vision_payload.dart';
 import '../../state/attachments.dart';
@@ -36,6 +37,8 @@ abstract final class _SnapshotPalette {
   static const formulaBg = Color(0xFFFFFFFF);
   static const formulaBorder = Color(0xFFD5DFEC);
   static const formulaText = Color(0xFF1E293B);
+  // Distinct violet accent so VLM never confuses the lasso overlay with blue/red pen or amber highlighter.
+  static const lassoAccent = Color(0xFF7C3AED);
 }
 
 const _sansFamily = 'Roboto';
@@ -52,10 +55,13 @@ Future<Uint8List> renderEduInkSnapshotPng({
   required Rect worldRect,
   required List<EduInkStroke> strokes,
   List<({EduBoardStep step, Rect rect})> stepHeaders = const [],
+  List<Offset> lassoPolygon = const [],
+  EduLassoGesture? lassoGesture,
+  double? lassoZoom,
   EduBoardSurface surface = EduBoardSurface.whiteboard,
   double maxDimension = 1024.0,
 }) async {
-  final effectiveRect = _resolveWorldRect(worldRect, strokes, stepHeaders);
+  final effectiveRect = _resolveWorldRect(worldRect, strokes, stepHeaders, lassoPolygon);
   final maxDim = maxDimension.isFinite ? maxDimension.clamp(64.0, 4096.0) : 1024.0;
   final maxPx = maxDim.floor();
 
@@ -100,6 +106,15 @@ Future<Uint8List> renderEduInkSnapshotPng({
     _paintStepHeaderBox(canvas, header.step, header.rect, visibleWorld: effectiveRect);
   }
 
+  // 3.5 Subtle translucent wash for closed world-space lasso polygon (drawn under ink for crisp OCR).
+  final finiteLasso = _finiteLassoPoints(lassoPolygon);
+  final lassoIsLoop = lassoGesture != null
+      ? lassoGesture == EduLassoGesture.loop && finiteLasso.length >= 3
+      : _isClosedLassoPolygon(finiteLasso, zoom: lassoZoom ?? math.max(1.0, uniformScale));
+  if (lassoIsLoop) {
+    _paintLassoFill(canvas, finiteLasso);
+  }
+
   // 4. Student ink strokes: shared corner-preserving renderer on high-contrast ivory paper.
   final minPenWorldWidth = 1.65 / uniformScale;
   EduInkStrokeRenderer.paintStrokes(
@@ -110,6 +125,11 @@ Future<Uint8List> renderEduInkSnapshotPng({
       minHighlighterWidth: 6.0,
     ),
   );
+
+  // 4.5 World-space lasso highlight contour in the exact same coordinate space as strokes (zero drift).
+  if (finiteLasso.isNotEmpty) {
+    _paintLassoContour(canvas, finiteLasso, closed: lassoIsLoop, scale: uniformScale);
+  }
 
   canvas.restore();
 
@@ -143,6 +163,9 @@ Future<DraftAttachment> buildInkDraftAttachment({
   required Rect worldRect,
   required List<EduInkStroke> strokes,
   List<({EduBoardStep step, Rect rect})> stepHeaders = const [],
+  List<Offset> lassoPolygon = const [],
+  EduLassoGesture? lassoGesture,
+  double? lassoZoom,
   EduBoardSurface surface = EduBoardSurface.whiteboard,
   double maxDimension = 1024.0,
   String? stepId,
@@ -151,6 +174,9 @@ Future<DraftAttachment> buildInkDraftAttachment({
     worldRect: worldRect,
     strokes: strokes,
     stepHeaders: stepHeaders,
+    lassoPolygon: lassoPolygon,
+    lassoGesture: lassoGesture,
+    lassoZoom: lassoZoom,
     surface: surface,
     maxDimension: maxDimension,
   );
@@ -165,6 +191,7 @@ Rect _resolveWorldRect(
   Rect worldRect,
   List<EduInkStroke> strokes,
   List<({EduBoardStep step, Rect rect})> stepHeaders,
+  List<Offset> lassoPolygon,
 ) {
   if (worldRect.left.isFinite &&
       worldRect.top.isFinite &&
@@ -177,12 +204,97 @@ Rect _resolveWorldRect(
   final computed = computeCaptureWorldRect(
     strokes: strokes,
     stepRects: [for (final h in stepHeaders) h.rect],
+    lassoPolygon: lassoPolygon,
     padding: 28.0,
   );
   if (computed.width > 1.0 && computed.height > 1.0) {
     return computed;
   }
   return const Rect.fromLTWH(0, 0, 320, 200);
+}
+
+List<Offset> _finiteLassoPoints(List<Offset> raw) {
+  if (raw.isEmpty) return const [];
+  return [
+    for (final p in raw)
+      if (p.dx.isFinite && p.dy.isFinite) p,
+  ];
+}
+
+bool _isClosedLassoPolygon(List<Offset> points, {required double zoom}) {
+  if (points.length < 3) return false;
+  if (classifyLassoGesture(points, zoom: zoom) == EduLassoGesture.loop) return true;
+  if (points.length < 4 || (points.first - points.last).distance > 1e-3) return false;
+  var left = points.first.dx;
+  var top = points.first.dy;
+  var right = left;
+  var bottom = top;
+  for (var i = 1; i < points.length; i++) {
+    final p = points[i];
+    if (p.dx < left) left = p.dx;
+    if (p.dy < top) top = p.dy;
+    if (p.dx > right) right = p.dx;
+    if (p.dy > bottom) bottom = p.dy;
+  }
+  return right - left > 1e-3 && bottom - top > 1e-3;
+}
+
+void _paintLassoFill(Canvas canvas, List<Offset> points) {
+  final path = Path()..moveTo(points.first.dx, points.first.dy);
+  for (var i = 1; i < points.length; i++) {
+    path.lineTo(points[i].dx, points[i].dy);
+  }
+  path.close();
+  canvas.drawPath(
+    path,
+    Paint()
+      ..color = _SnapshotPalette.lassoAccent.withValues(alpha: 0.08)
+      ..style = PaintingStyle.fill,
+  );
+}
+
+void _paintLassoContour(
+  Canvas canvas,
+  List<Offset> points, {
+  required bool closed,
+  required double scale,
+}) {
+  final safeScale = scale.isFinite && scale > 0.05 ? scale : 1.0;
+  final haloPaint = Paint()
+    ..color = _SnapshotPalette.lassoAccent.withValues(alpha: 0.22)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 5.0 / safeScale
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
+  final dashPaint = Paint()
+    ..color = _SnapshotPalette.lassoAccent.withValues(alpha: 0.92)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2.1 / safeScale
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
+
+  final path = Path();
+  if (points.length == 1) {
+    path.addOval(Rect.fromCircle(center: points.first, radius: 14.0 / safeScale));
+  } else {
+    path.moveTo(points.first.dx, points.first.dy);
+    for (var i = 1; i < points.length; i++) {
+      path.lineTo(points[i].dx, points[i].dy);
+    }
+    if (closed) path.close();
+  }
+
+  canvas.drawPath(path, haloPaint);
+  final dashLen = 8.0 / safeScale;
+  final gapLen = 5.0 / safeScale;
+  for (final metric in path.computeMetrics()) {
+    var dist = 0.0;
+    while (dist < metric.length) {
+      final end = math.min(metric.length, dist + dashLen);
+      canvas.drawPath(metric.extractPath(dist, end), dashPaint);
+      dist += dashLen + gapLen;
+    }
+  }
 }
 
 void _paintPaperGrid(

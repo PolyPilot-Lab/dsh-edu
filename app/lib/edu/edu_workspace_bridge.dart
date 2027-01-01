@@ -175,13 +175,29 @@ final class EduAnalyzedIntake {
   /// First parsed question, or `null` when no explicit question was extracted.
   EduParsedQuestion? get firstQuestion => questions.isEmpty ? null : questions.first;
 
+  /// Original total page count (equals [pageCount]).
+  int get sourcePageCount => pageCount;
+
+  /// Number of source pages actually inspected for text extraction.
+  int get inspectedPageCount => extracted.resolvedInspectedPageCount;
+
+  /// Number of inspected pages that yielded non-empty extracted text.
+  int get extractedTextPageCount => extracted.extractedTextPageCount;
+
+  /// Number of extractable text pages dropped solely due to the `maxChars` cap.
+  int get charTruncatedPageCount => extracted.charTruncatedPageCount;
+
+  /// Number of inspected source pages without extracted text (e.g. scanned/image pages).
+  int get missingTextPageCount => extracted.missingTextPageCount;
+
+  bool get hasMissingTextPages => missingTextPageCount > 0;
   bool get hasQuestions => questions.isNotEmpty;
   bool get hasText => extracted.hasText;
 
   @override
   String toString() =>
       'EduAnalyzedIntake(fileName: ${extracted.fileName}, pages: $pageCount, '
-      'questions: $questionCount, warning: $warning)';
+      'extractedTextPages: $extractedTextPageCount, questions: $questionCount, warning: $warning)';
 }
 
 /// Pure-Dart offline orchestration for material intake:
@@ -271,25 +287,27 @@ abstract final class EduMaterialIntakePipeline {
     return EduAnalyzedIntake(
       extracted: extracted,
       questions: questions,
-      pageCount: extracted.pages.length,
+      pageCount: extracted.totalSourcePageCount,
       questionCount: questions.length,
       firstQuestionStem: (rawFirstStem == null || rawFirstStem.isEmpty) ? null : rawFirstStem,
       warning: extracted.warning,
     );
   }
 
-  /// Ensures [subjectName] exists on the personal bookshelf, converts extracted
-  /// [EduMaterialPage] entries into [EduSourcePageRecord] provenance records,
-  /// saves via [EduBookshelfNotifier.addMaterial], and returns the persisted record.
+  /// Atomically ensures [subjectName] exists on the personal bookshelf,
+  /// converts extracted [EduMaterialPage] entries into [EduSourcePageRecord]
+  /// provenance records, persists them strictly via
+  /// [EduBookshelfNotifier.ensureSubjectAndAddMaterial], and returns the
+  /// persisted record.
   static Future<EduMaterialRecord> persistToBookshelf({
     required EduBookshelfNotifier bookshelf,
     required String subjectName,
     required EduAnalyzedIntake analyzed,
     DateTime? now,
+    bool strictPersist = true,
   }) async {
     final normalizedSubject = normalizeEduSubjectDisplayName(subjectName);
     final effectiveSubject = normalizedSubject.isEmpty ? '未分科' : normalizedSubject;
-    final book = await bookshelf.ensureSubject(effectiveSubject);
 
     final timestamp = (now ?? DateTime.now()).toUtc();
     final pages = List<EduSourcePageRecord>.unmodifiable([
@@ -303,23 +321,29 @@ abstract final class EduMaterialIntakePipeline {
 
     // Reimporting the very same legacy paper must not clear an earlier view.
     late final tag = eduPaperTag(analyzed.extracted.fileName, pages.map((p) => p.text));
-    final previous = book.materials
-        .where((m) => m.hasLegacyKeys && m.fileName.trim() == analyzed.extracted.fileName.trim() && m.paperTag == tag)
-        .firstOrNull;
-    final record = EduMaterialRecord(
-      scopedKeys: previous?.scopedKeys ?? true,
-      legacyNumbers: previous?.legacyNumbers ?? const [],
-      id: _nextMaterialId(analyzed.extracted, timestamp),
-      fileName: analyzed.extracted.fileName,
-      format: analyzed.extracted.format,
-      importedAt: timestamp.toIso8601String(),
-      pages: pages,
-      questionCount: analyzed.questionCount,
-      warning: analyzed.warning,
+    final saved = await bookshelf.ensureSubjectAndAddMaterial(
+      effectiveSubject,
+      (existingBook) {
+        final previous = existingBook?.materials
+            .where((m) => m.hasLegacyKeys && m.fileName.trim() == analyzed.extracted.fileName.trim() && m.paperTag == tag)
+            .firstOrNull;
+        final removed = existingBook?.removedLegacyNumbers;
+        final removedNumbers = removed == null || removed.isEmpty ? null : removed[tag];
+        return EduMaterialRecord(
+          scopedKeys: previous?.scopedKeys ?? (removedNumbers?.isNotEmpty ?? true),
+          legacyNumbers: previous?.legacyNumbers ?? removedNumbers ?? const [],
+          id: _nextMaterialId(analyzed.extracted, timestamp),
+          fileName: analyzed.extracted.fileName,
+          format: analyzed.extracted.format,
+          importedAt: timestamp.toIso8601String(),
+          pages: pages,
+          questionCount: analyzed.questionCount,
+          warning: analyzed.warning,
+        );
+      },
     );
 
-    await bookshelf.addMaterial(book.id, record);
-    return record;
+    return saved.material;
   }
 
   /// Builds a crisp, zero-answer-leak tutor prompt for the requested intake mode:
@@ -406,6 +430,12 @@ abstract final class EduMaterialIntakePipeline {
       ..writeln(
         '资料：《$fileName》（共 ${analyzed.pageCount} 页，拆出 ${analyzed.questionCount} 道题，参考答案与解析已离线遮挡）',
       );
+    if (analyzed.hasMissingTextPages && analyzed.hasText) {
+      buf.writeln(
+        '说明：共 ${analyzed.pageCount} 页，提取到 ${analyzed.extractedTextPageCount} 页文字，'
+        '另有 ${analyzed.missingTextPageCount} 页未提取到文字，如涉及扫描/图片页请提醒我按页截图框选单题。',
+      );
+    }
     if (sprintMinutes != null) {
       buf.writeln('时间盒：本次开启 $sprintMinutes 分钟考前冲刺，按一题一节奏推进。');
     }
@@ -460,6 +490,12 @@ abstract final class EduMaterialIntakePipeline {
     final buf = StringBuffer()
       ..writeln('【白板分步精讲】科目：$subject')
       ..writeln('资料：《$fileName》（共 ${analyzed.pageCount} 页，拆出 ${analyzed.questionCount} 道题）');
+    if (analyzed.hasMissingTextPages && analyzed.hasText) {
+      buf.writeln(
+        '说明：共 ${analyzed.pageCount} 页，提取到 ${analyzed.extractedTextPageCount} 页文字，'
+        '另有 ${analyzed.missingTextPageCount} 页未提取到文字，如涉及扫描/图片页请提醒我按页截图框选单题。',
+      );
+    }
     if (sprintMinutes != null) {
       buf.writeln('节奏：控制在 $sprintMinutes 分钟冲刺时间盒内，精炼分步讲解。');
     }
@@ -511,16 +547,30 @@ abstract final class EduMaterialIntakePipeline {
     required EduAnalyzedIntake analyzed,
   }) {
     final fileName = analyzed.extracted.fileName;
+    final collectedPages = analyzed.extracted.pages.length;
+    final knownSourceTotal = analyzed.extracted.sourcePageCount;
+    final summaryPages = knownSourceTotal != null
+        ? '共 ${analyzed.pageCount} 页'
+        : (analyzed.extracted.truncated ? '已收录 $collectedPages 页，超出上限未完全扫描' : '共 ${analyzed.pageCount} 页');
     final buf = StringBuffer()
       ..writeln('【原页速查】科目：$subject')
-      ..writeln('资料：《$fileName》（共 ${analyzed.pageCount} 页）');
+      ..writeln('资料：《$fileName》（$summaryPages）');
+    if (analyzed.hasMissingTextPages && analyzed.hasText) {
+      buf.writeln(
+        '说明：共 ${analyzed.pageCount} 页，提取到 ${analyzed.extractedTextPageCount} 页文字，'
+        '另有 ${analyzed.missingTextPageCount} 页未提取到文字。',
+      );
+    }
 
     if (analyzed.hasText) {
       final pageLabels = [
         for (final page in analyzed.extracted.pages.take(8)) page.label,
       ].join(' / ');
-      final suffix = analyzed.pageCount > 8 ? ' 等共 ${analyzed.pageCount} 页' : '';
-      buf.writeln('已收录页签：$pageLabels$suffix');
+      final suffix = collectedPages > 8 ? ' 等共 $collectedPages 页' : '';
+      final totalNote = knownSourceTotal != null && analyzed.pageCount > collectedPages
+          ? '（原文共 ${analyzed.pageCount} 页）'
+          : '';
+      buf.writeln('已收录页签：$pageLabels$suffix$totalNote');
 
       final firstPage = analyzed.extracted.pages.first;
       final preview = _safeExcerpt(firstPage.text, maxChars: 700);

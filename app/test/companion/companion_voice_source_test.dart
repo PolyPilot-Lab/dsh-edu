@@ -11,6 +11,8 @@ import 'package:dsh_app/companion/companion_state.dart';
 import 'package:dsh_app/companion/companion_voice.dart';
 import 'package:dsh_app/companion/companion_voice_source.dart';
 import 'package:dsh_app/speech/deepseek_speech.dart';
+import 'package:dsh_app/speech/speech_audio.dart';
+import 'package:dsh_app/speech/speech_out.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_client/dsh_client.dart' show DshClient, DshConnection, DshHttpAbort, DshHttpCarrier;
@@ -1297,6 +1299,75 @@ void main() {
       ready.complete(true);
       expect(await systemPreview, 'cancelled');
       expect(calls.where((c) => c.method == 'speak'), isEmpty);
+    });
+
+    test('CompanionSpeaker forwards clamped speechRate to native TTS, long fallback, and OhosSpeechSpeaker', () async {
+      final voice = CompanionVoice();
+      final speaker = CompanionSpeaker(
+        voice,
+        () => MockClient((_) async => http.Response('unavailable', 503)),
+        () async => folder,
+      );
+      addTearDown(speaker.dispose);
+
+      // Clamping boundaries + non-finite fallback to 1.0.
+      speaker.speechRate = 5.0;
+      expect(speaker.speechRate, 2.0);
+      speaker.speechRate = 0.1;
+      expect(speaker.speechRate, 0.5);
+      speaker.speechRate = double.nan;
+      expect(speaker.speechRate, CompanionVoice.rate);
+      speaker.speechRate = 1.25;
+
+      await speaker.ready(const CompanionVoiceSettings(on: true, source: CompanionVoiceSource.system));
+      speaker
+        ..speak('s1', '第一句。', flush: true)
+        ..speak('s2', '第二句。');
+      await until(() => calls.where((c) => c.method == 'speak').length == 2);
+
+      final sysCalls = calls.where((c) => c.method == 'speak').map((c) => c.arguments as Map).toList();
+      expect(sysCalls[0]['flush'], isTrue);
+      expect(sysCalls[0]['rate'], closeTo(1.25, 1e-6));
+      expect(sysCalls[1]['flush'], isFalse);
+      expect(sysCalls[1]['rate'], closeTo(1.25, 1e-6));
+
+      // Long external fallback preserves flush=true only on the first split part and carries speechRate on every part.
+      calls.clear();
+      await speaker.ready(const CompanionVoiceSettings(on: true, source: CompanionVoiceSource.openai));
+      await speaker.warmPhone();
+      final longText = '${'甲' * 119}。${'乙' * 4000}。';
+      final fallbackCalls = <Map<Object?, Object?>>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        if (call.method == 'speak') {
+          final args = Map<Object?, Object?>.from(call.arguments as Map);
+          fallbackCalls.add(args);
+          scheduleMicrotask(() => native('done', args['id'] as String));
+        }
+        return switch (call.method) {
+          'ready' || 'speak' || 'play' => true,
+          _ => null,
+        };
+      });
+      final done = speaker.events.firstWhere((e) => e.id == 'long-flush' && e.type == CompanionVoiceEventType.done);
+      speaker.speak('long-flush', longText, flush: true);
+      await done.timeout(const Duration(seconds: 5));
+
+      expect(fallbackCalls.length, greaterThanOrEqualTo(2));
+      expect(fallbackCalls.first['flush'], isTrue);
+      expect(fallbackCalls.first['rate'], closeTo(1.25, 1e-6));
+      for (final part in fallbackCalls.skip(1)) {
+        expect(part['flush'], isFalse);
+        expect(part['rate'], closeTo(1.25, 1e-6));
+      }
+
+      // OhosSpeechSpeaker delegates speechRate cleanly to its inner phone speaker.
+      final phone = CompanionSpeaker(voice, () => MockClient((_) async => http.Response('', 500)), () async => folder);
+      final ohos = OhosSpeechSpeaker(() async => null, SpeechAudio(), phone);
+      addTearDown(ohos.dispose);
+      ohos.speechRate = 1.5;
+      expect(ohos.speechRate, 1.5);
+      expect(phone.speechRate, 1.5);
     });
   });
 }

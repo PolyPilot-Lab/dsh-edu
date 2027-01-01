@@ -1167,10 +1167,17 @@ class _SelfMarkPill extends StatelessWidget {
 /// Wraps any step or interactive lab with a 5-second "先猜后看" intuition check
 /// before revealing [child] and [EduPredictChallenge.revealExplanation].
 class EduPredictGateCard extends StatefulWidget {
-  const EduPredictGateCard({super.key, required this.challenge, this.onPicked, required this.child});
+  const EduPredictGateCard({
+    super.key,
+    required this.challenge,
+    this.onPicked,
+    this.onRevealedChanged,
+    required this.child,
+  });
 
   final EduPredictChallenge challenge;
   final ValueChanged<int>? onPicked;
+  final ValueChanged<bool>? onRevealedChanged;
   final Widget child;
 
   @override
@@ -1199,12 +1206,14 @@ class _EduPredictGateCardState extends State<EduPredictGateCard> {
       _pickedIndex = index;
       _skipped = false;
     });
+    widget.onRevealedChanged?.call(true);
     widget.onPicked?.call(index);
   }
 
   void _skip() {
     Feel.tick();
     setState(() => _skipped = true);
+    widget.onRevealedChanged?.call(true);
   }
 
   void _reset() {
@@ -1213,6 +1222,7 @@ class _EduPredictGateCardState extends State<EduPredictGateCard> {
       _pickedIndex = null;
       _skipped = false;
     });
+    widget.onRevealedChanged?.call(false);
   }
 
   @override
