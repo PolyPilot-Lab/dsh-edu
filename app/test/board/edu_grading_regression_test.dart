@@ -67,6 +67,21 @@ void main() {
     expect(_verify('sqrt((x+23)^2)', 'abs(x+23)'), isTrue);
   });
 
+  test('shared absolute-value boundaries must preserve the sampled equation ratio', () {
+    // Exactly one equation in each pair has the root -11, outside the sample range.
+    for (final (a, b) in [
+      ('abs(x+10)=1', '2*abs(x+10)=x+11'),
+      ('3*abs(x+10)=3', '2*abs(x+10)=x+11'),
+      ('abs(x+10)=x+10', '(abs(x+10)-(x+10))*(x+11)=0'),
+    ]) {
+      expect(_verify(a, b), isNull);
+      expect(_verify(b, a), isNull);
+    }
+    expect(_verify('3*abs(x+10)=3', '2*abs(x+10)=2'), isTrue);
+    expect(_verify('2=2*abs(x+10)', '3*abs(x+10)=3'), isTrue);
+    expect(_verify('abs(x+10)=abs(x+10)', '2*abs(x+10)=2*abs(x+10)'), isTrue);
+  });
+
   test('a small leading coefficient cannot hide a distant root or change an expression', () {
     for (final scale in ['100000000', '1000000000000', '1E+14']) {
       expect(_verify('t=2', '(t-2)*(1-t/$scale)=0'), isFalse);

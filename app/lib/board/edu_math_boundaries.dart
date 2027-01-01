@@ -76,6 +76,7 @@ EduMathCheckResult? _checkBoundaries(
   List<String> vars,
   double tolerance, {
   bool equation = false,
+  double? refRatio,
 }) {
   final reference = _domainGuards(expected);
   final answer = _domainGuards(actual);
@@ -115,6 +116,17 @@ EduMathCheckResult? _checkBoundaries(
       if (equation) {
         if ((a == 0) != (b == 0) && (a == null || b == null || (a - b).abs() > tolerance)) {
           return const EduMathCheckResult(equivalent: false, reason: 'equation solution lost at domain boundary');
+        }
+        // A changed ratio or a nonzero residual for a presumed identity is
+        // enough to withhold credit, but does not prove that a root was lost.
+        if (a != null && b != null && math.max(a.abs(), b.abs()) > 1e-9) {
+          final ratio = a / b;
+          if (refRatio == null ||
+              !ratio.isFinite ||
+              ratio == 0 ||
+              (ratio - refRatio).abs() > tolerance * math.max(ratio.abs(), refRatio.abs())) {
+            uncertain = true;
+          }
         }
       } else if (pole && a != null && b == null) {
         return const EduMathCheckResult(equivalent: false, reason: 'answer excludes a point in the original domain');

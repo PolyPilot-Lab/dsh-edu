@@ -945,8 +945,8 @@ abstract final class EduMathVerifier {
     if (oneValidOnly > 0) {
       return const EduMathCheckResult(equivalent: null, reason: 'equation domain mismatch');
     }
-    final boundary = _checkBoundaries(expected, actual, vars, tolerance, equation: true);
     if (fIsZero && gIsZero) {
+      final boundary = _checkBoundaries(expected, actual, vars, tolerance, equation: true);
       if (boundary != null) return boundary;
       return const EduMathCheckResult(equivalent: true, reason: 'both equations are algebraic identities');
     }
@@ -1005,6 +1005,7 @@ abstract final class EduMathVerifier {
       }
     }
 
+    final boundary = _checkBoundaries(expected, actual, vars, tolerance, equation: true, refRatio: medianRatio);
     if (boundary != null) return boundary;
     return EduMathCheckResult(
       equivalent: true,
