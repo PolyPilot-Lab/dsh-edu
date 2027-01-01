@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:dsh_app/companion/companion_voice.dart';
 import 'package:dsh_app/speech/deepseek_speech.dart';
 import 'package:dsh_app/speech/speech_audio.dart';
 import 'package:dsh_app/speech/speech_out.dart';
@@ -11,6 +12,75 @@ import 'speech_fakes.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('SpeakerOut', () {
+    test('the first flush retires pending lines and late callbacks cannot interrupt the new owner', () async {
+      final speaker = _SharedSpeaker();
+      addTearDown(speaker.output.close);
+      final playing = <bool>[];
+      final first = SpeakerOut(speaker, onPlaying: playing.add);
+      final oldEvents = first.events.toList();
+      first
+        ..add('这' * 900)
+        ..finish();
+      final pending = speaker.ids.toList();
+      expect(pending, hasLength(3), reason: 'two more pieces are held back');
+
+      final next = SpeakerOut(speaker);
+      final newEvents = next.events.toList();
+      next.add('新');
+      expect(first.ended, isFalse, reason: 'a buffered fragment has not taken playback yet');
+      next.finish();
+      expect(first.ended, isTrue);
+      expect((await oldEvents).single, isA<SpeechOutDone>().having((e) => e.natural, 'natural', false));
+      expect(speaker.flushes, [true, false, false, true]);
+
+      final active = speaker.ids.last;
+      speaker.emit(CompanionVoiceEventType.start, active);
+      for (final id in pending) {
+        speaker.emit(CompanionVoiceEventType.start, id);
+        speaker.emit(CompanionVoiceEventType.done, id);
+      }
+      await Future<void>.delayed(Duration.zero);
+      first.stop();
+      expect(speaker.stopCount, 0);
+      expect(speaker.ids, hasLength(4));
+      expect(first.heard, isEmpty);
+      expect(playing, [false]);
+      expect(next.ended, isFalse);
+      speaker.emit(CompanionVoiceEventType.done, active);
+      final events = await newEvents;
+      expect(events.first, isA<SpeechOutStarted>());
+      expect(events.last, isA<SpeechOutDone>().having((e) => e.natural, 'natural', true));
+      expect(next.heard, '新');
+    });
+
+    test('only the active owner of the same speaker can stop it', () async {
+      final speaker = _SharedSpeaker();
+      final other = _SharedSpeaker();
+      addTearDown(speaker.output.close);
+      addTearDown(other.output.close);
+      final playing = <bool>[];
+      final first = SpeakerOut(speaker, onPlaying: playing.add)..add('第一段已经在播放了。');
+      speaker.emit(CompanionVoiceEventType.start, speaker.ids.single);
+      await Future<void>.delayed(Duration.zero);
+      final separate = SpeakerOut(other)..add('另一台设备也在播放。');
+      SpeakerOut(speaker).finish();
+      expect(first.ended, isFalse);
+
+      final next = SpeakerOut(speaker)..add('新的通话开始播放了。');
+      expect(playing, [true, false]);
+      expect(first.ended, isTrue);
+      expect(separate.ended, isFalse);
+      first.stop();
+      expect(speaker.stopCount, 0);
+      next.stop();
+      expect(speaker.stopCount, 1);
+      expect(other.stopCount, 0);
+      separate.stop();
+      expect(other.stopCount, 1);
+    });
+  });
 
   group('speakable', () {
     test('drops code, tables, images and link addresses; keeps the words', () {
@@ -233,4 +303,25 @@ class _Seconds implements DeepSeekSpeech {
 
   @override
   void close() {}
+}
+
+class _SharedSpeaker extends Fake implements CompanionSpeaker {
+  final output = StreamController<CompanionVoiceEvent>.broadcast();
+  final ids = <String>[];
+  final flushes = <bool>[];
+  int stopCount = 0;
+
+  @override
+  Stream<CompanionVoiceEvent> get events => output.stream;
+
+  @override
+  void speak(String id, String text, {bool flush = false}) {
+    ids.add(id);
+    flushes.add(flush);
+  }
+
+  @override
+  void stop() => stopCount++;
+
+  void emit(CompanionVoiceEventType type, String id) => output.add(CompanionVoiceEvent(type, id));
 }

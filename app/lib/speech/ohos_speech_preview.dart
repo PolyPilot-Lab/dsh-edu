@@ -207,14 +207,6 @@ class _OhosSystemOut extends SpeakerOut {
     super._speakPiece(id, text, flush: flush);
   }
 
-  void _retire() {
-    if (_ended) return;
-    _open.clear();
-    _held.clear();
-    onPlaying?.call(false);
-    _close(const SpeechOutDone(natural: false));
-  }
-
   @override
   void _heard(CompanionVoiceEvent event) {
     if (_open.contains(event.id) && event.type == CompanionVoiceEventType.stopped) {

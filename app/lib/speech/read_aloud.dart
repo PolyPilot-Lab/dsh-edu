@@ -278,7 +278,9 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     final utteranceRate = state.playbackRate;
     final settings = await ref.read(speechVoiceSettingsProvider.notifier).ready();
     if (run != _run || !ref.mounted) return;
-    final speaker = ref.read(speechSpeakerProvider)..speechRate = utteranceRate;
+    // Keep Edge cache keys pinned, but honor speed changes during settings
+    // loading for the system voice, including fallback from Edge.
+    final speaker = ref.read(speechSpeakerProvider)..speechRate = state.playbackRate;
     if (settings.source != CompanionVoiceSource.deepseek && !await speaker.ready(settings)) {
       if (run != _run || !ref.mounted) return;
       state = _idleState();

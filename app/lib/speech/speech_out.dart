@@ -516,6 +516,10 @@ class SpeakerOut implements SpeechOut {
 
   final CompanionSpeaker _speaker;
 
+  // One queue per speaker. A first-piece flush can discard pending downloads
+  // without a stopped event, so hand off their owner before flushing.
+  static final _owners = Expando<SpeakerOut>();
+
   /// Told when a line starts and when the last one ends (a call listens
   /// more strictly while the voice plays).
   final void Function(bool playing)? onPlaying;
@@ -580,7 +584,13 @@ class SpeakerOut implements SpeechOut {
       _open.add(id);
       _lineText[id] = text;
       _said++;
-      if (_said == 1) unawaited(const DiagnosticsChannel().recordVoiceStage('synthesis_requested'));
+      if (_said == 1) {
+        final previous = _owners[_speaker];
+        _owners[_speaker] = this;
+        previous?._retire();
+        if (_ended) return; // The previous owner's callback may start another output.
+        unawaited(const DiagnosticsChannel().recordVoiceStage('synthesis_requested'));
+      }
       _speakPiece(id, text, flush: _said == 1);
     }
   }
@@ -647,17 +657,23 @@ class SpeakerOut implements SpeechOut {
   @override
   void stop() {
     if (_ended) return;
-    if (_open.isNotEmpty) _speaker.stop();
+    if (_open.isNotEmpty && identical(_owners[_speaker], this)) _speaker.stop();
+    _retire();
+  }
+
+  void _retire() {
+    if (_ended) return;
     _open.clear();
     _held.clear();
-    onPlaying?.call(false);
     _close(const SpeechOutDone(natural: false));
+    onPlaying?.call(false);
   }
 
   void _close(SpeechOutEvent last) {
     if (_ended) return;
     if (last is SpeechOutFailed) unawaited(const DiagnosticsChannel().recordVoiceStage('failed'));
     _ended = true;
+    if (identical(_owners[_speaker], this)) _owners[_speaker] = null;
     _levels?.cancel();
     if (!_events.isClosed) {
       _events.add(last);

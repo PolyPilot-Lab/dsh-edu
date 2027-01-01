@@ -86,6 +86,20 @@ class _FixedSpeechVoiceSettings extends SpeechVoiceSettingsController {
   Future<CompanionVoiceSettings> ready() async => _settings;
 }
 
+class _DelayedSpeechVoiceSettings extends SpeechVoiceSettingsController {
+  final requested = Completer<void>();
+  final selection = Completer<CompanionVoiceSettings>();
+
+  @override
+  CompanionVoiceSettings? build() => null;
+
+  @override
+  Future<CompanionVoiceSettings> ready() {
+    requested.complete();
+    return selection.future;
+  }
+}
+
 class _DelayedPrefsStore extends InMemorySharedPreferencesStore {
   _DelayedPrefsStore(super.data, this.loadGate) : super.withData();
 
@@ -454,6 +468,42 @@ void main() {
           const StandardMethodCodec().encodeMethodCall(MethodCall('event', {'type': type, 'id': id})),
           (_) {},
         );
+
+    for (final source in [CompanionVoiceSource.system, CompanionVoiceSource.edge]) {
+      test('system playback uses the latest speed while waiting for $source settings', () async {
+        if (source == CompanionVoiceSource.edge) {
+          await expectLater(
+            fetchEdgeTts('触发熔断', connect: (_, _) async => throw const EdgeTtsHttpException(403, 'Forbidden')),
+            throwsA(isA<CompanionVoiceError>()),
+          );
+        }
+        final spokenRate = Completer<double>();
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'speak') spokenRate.complete((call.arguments as Map)['rate'] as double);
+          return call.method == 'ready' || call.method == 'speak';
+        });
+        final settings = _DelayedSpeechVoiceSettings();
+        final container = ProviderContainer(
+          overrides: [
+            companionVoiceFolderProvider.overrideWithValue(() async => tempDir),
+            speechVoiceSettingsProvider.overrideWith(() => settings),
+          ],
+        );
+        addTearDown(container.dispose);
+        final ctrl = container.read(readAloudProvider.notifier);
+        final reading = ctrl.toggle('loading-rate', '朗读这一句话。');
+        await settings.requested.future;
+        expect(container.read(readAloudProvider).playbackRate, 1.0);
+        ctrl.setPlaybackRate(1.5);
+        settings.selection.complete(CompanionVoiceSettings(source: source));
+        await reading;
+        expect(await spokenRate.future.timeout(const Duration(seconds: 2)), 1.5);
+        expect(container.read(readAloudProvider).playbackRate, 1.5);
+        if (source == CompanionVoiceSource.edge) {
+          expect(edgeTtsDefaultRate, '+0%', reason: 'only Edge keeps the rate captured before loading');
+        }
+      });
+    }
 
     test('setPlaybackRate clamps 0.75..1.5 and syncs edgeTtsDefaultRate', () {
       final container = ProviderContainer();
@@ -1012,6 +1062,43 @@ void main() {
         expect(preview.audio.bytes, Uint8List.fromList(mp3));
         expect(isEdgeTtsCircuitOpen(now), isFalse);
       }
+    });
+
+    test('a cached settings preview probes the open circuit and only fresh audio closes it', () async {
+      const sample = '试听示例';
+      final key = EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: sample);
+      final cached = EdgeTtsSynthesisResult(
+        audio: CompanionVoiceAudio(Uint8List.fromList([1]), 'mp3'),
+        boundaries: const [],
+      );
+      edgeTtsCache.put(key, cached);
+      await expectLater(
+        fetchEdgeTts('触发熔断', connect: (_, _) async => throw const EdgeTtsHttpException(403, 'Forbidden')),
+        throwsA(isA<CompanionVoiceError>()),
+      );
+      expect(await fetchEdgeTtsWithTimings(sample), same(cached));
+      expect(isEdgeTtsCircuitOpen(), isTrue);
+
+      var probes = 0;
+      Future<EdgeTtsSocket> connect(Uri _, Map<String, Object> headers) async {
+        probes++;
+        if (probes == 1) throw const SocketException('offline');
+        return _FakeEdgeSocket([
+          _audioFrame('X-RequestId:p\r\nPath:audio\r\n', [2]),
+          'X-RequestId:p\r\nPath:turn.end\r\n\r\n',
+        ]);
+      }
+
+      await expectLater(
+        fetchEdgeTtsWithTimings(sample, connect: connect, bypassCircuitBreaker: true),
+        throwsA(isA<CompanionVoiceError>()),
+      );
+      expect(probes, 1);
+      expect(isEdgeTtsCircuitOpen(), isTrue);
+      final preview = await fetchEdgeTtsWithTimings(sample, connect: connect, bypassCircuitBreaker: true);
+      expect(probes, 2);
+      expect(preview.audio.bytes, [2]);
+      expect(isEdgeTtsCircuitOpen(), isFalse);
     });
 
     test('real loopback HTTP 403 response through _ioConnector trips structured circuit breaker', () async {

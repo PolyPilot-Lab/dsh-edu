@@ -642,7 +642,10 @@ Future<EdgeTtsSynthesisResult> fetchEdgeTtsWithTimings(
   final effectiveClock = clock ?? _edgeTtsCircuitClock;
   final safeVoice = voice.trim().isEmpty ? edgeTtsDefaultVoice : voice.trim();
   final effectiveRate = (rate == null || rate.trim().isEmpty) ? _defaultEdgeTtsRate : rate.trim();
-  final activeCache = useCache ? (cache ?? edgeTtsCache) : null;
+  // During cooldown a settings preview must open a fresh connection. Neither
+  // cached audio nor an older in-flight request proves that Edge recovered.
+  final probe = bypassCircuitBreaker && isEdgeTtsCircuitOpen(effectiveClock().toUtc());
+  final activeCache = useCache && !probe ? (cache ?? edgeTtsCache) : null;
   final cacheKey = EdgeTtsCache.keyFor(voice: safeVoice, rate: effectiveRate, text: trimmed);
 
   if (activeCache != null) {
