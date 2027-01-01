@@ -1,0 +1,669 @@
+// Riverpod persistence & bookshelf synchronization controller for DSH-EDU's
+// personalized onboarding profile and first-day progress checklist.
+// Kept outside lib/ui/ to satisfy test/arch/import_direction_test.dart.
+
+import 'dart:convert';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../edu/edu_bookshelf_model.dart';
+import '../edu/edu_bookshelf_store.dart';
+import '../edu/edu_onboarding_profile.dart';
+
+/// Raised when onboarding persistence or bookshelf synchronization fails so
+/// callers never report fake completion.
+final class EduOnboardingPersistenceException implements Exception {
+  const EduOnboardingPersistenceException(this.message, [this.cause]);
+
+  final String message;
+  final Object? cause;
+
+  @override
+  String toString() => cause == null
+      ? 'EduOnboardingPersistenceException: $message'
+      : 'EduOnboardingPersistenceException: $message ($cause)';
+}
+
+/// Injectable preferences writer (defaults to [SharedPreferences.setString]
+/// with legacy-cache rollback on `false` or exception).
+typedef EduOnboardingPrefsWriter = Future<bool> Function(String key, String value);
+
+/// Injectable preferences reader (defaults to [SharedPreferences.getString]).
+typedef EduOnboardingPrefsReader = Future<String?> Function(String key);
+
+/// Repairs `SharedPreferences` 2.5.x's in-memory `_preferenceCache`, which is
+/// mutated optimistically *before* the platform channel resolves `setValue`.
+///
+/// Without this rollback, a failed `setValue` (`false` or exception) leaves the
+/// singleton cache poisoned with unpersisted data (e.g. `completed: true`) that
+/// subsequent [ProviderContainer] rebuilds would mistakenly read back.
+Future<void> _rollbackLegacyPrefsCache(
+  SharedPreferences prefs,
+  String key, {
+  required bool hadPrevious,
+  required Object? previousValue,
+}) async {
+  try {
+    await prefs.reload();
+    return;
+  } catch (_) {
+    // Platform reload failed too; repair the local cache entry directly while
+    // keeping the original write failure signal intact.
+  }
+  try {
+    if (!hadPrevious) {
+      await prefs.remove(key);
+    } else if (previousValue is String) {
+      await prefs.setString(key, previousValue);
+    } else if (previousValue is bool) {
+      await prefs.setBool(key, previousValue);
+    } else if (previousValue is int) {
+      await prefs.setInt(key, previousValue);
+    } else if (previousValue is double) {
+      await prefs.setDouble(key, previousValue);
+    } else if (previousValue is List<String>) {
+      await prefs.setStringList(key, previousValue);
+    } else {
+      await prefs.remove(key);
+    }
+  } catch (_) {
+    // Never mask the original write failure signal (`false` or exception).
+  }
+}
+
+final eduOnboardingPrefsReaderProvider = Provider<EduOnboardingPrefsReader>(
+  (ref) => (key) async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(key);
+  },
+);
+
+final eduOnboardingPrefsWriterProvider = Provider<EduOnboardingPrefsWriter>(
+  (ref) => (key, value) async {
+    final prefs = await SharedPreferences.getInstance();
+    final hadPrevious = prefs.containsKey(key);
+    final previousValue = hadPrevious ? prefs.get(key) : null;
+    try {
+      final ok = await prefs.setString(key, value);
+      if (ok) return true;
+      await _rollbackLegacyPrefsCache(
+        prefs,
+        key,
+        hadPrevious: hadPrevious,
+        previousValue: previousValue,
+      );
+      return false;
+    } catch (_) {
+      await _rollbackLegacyPrefsCache(
+        prefs,
+        key,
+        hadPrevious: hadPrevious,
+        previousValue: previousValue,
+      );
+      rethrow;
+    }
+  },
+);
+
+/// Loaded onboarding state surfaced to both onboarding flows and Study Desk.
+final class EduOnboardingState {
+  const EduOnboardingState({
+    this.loaded = false,
+    this.hydrateFailed = false,
+    this.hasPersistedProfile = false,
+    this.profile = const EduOnboardingProfile(),
+  });
+
+  final bool loaded;
+
+  /// `true` when the latest storage read threw an error. While `true`, writes
+  /// are blocked until a retry read succeeds so an unread existing profile can
+  /// never be overwritten with defaults.
+  final bool hydrateFailed;
+
+  /// `true` when an onboarding record already existed in persistent storage or
+  /// has been persisted in this session.
+  final bool hasPersistedProfile;
+  final EduOnboardingProfile profile;
+
+  EduOnboardingState copyWith({
+    bool? loaded,
+    bool? hydrateFailed,
+    bool? hasPersistedProfile,
+    EduOnboardingProfile? profile,
+  }) => EduOnboardingState(
+    loaded: loaded ?? this.loaded,
+    hydrateFailed: hydrateFailed ?? this.hydrateFailed,
+    hasPersistedProfile: hasPersistedProfile ?? this.hasPersistedProfile,
+    profile: profile ?? this.profile,
+  );
+}
+
+/// Injectable clock for deterministic onboarding timestamps in tests.
+final eduOnboardingClockProvider = Provider<DateTime Function()>((ref) => DateTime.now);
+
+class EduOnboardingController extends Notifier<EduOnboardingState> {
+  static const prefsKey = 'edu_onboarding_profile_v1';
+
+  late Future<void> _loading;
+  // All controllers persist the same profile key. Keep its entire completion
+  // and compensation together while allowing independent bookshelf edits.
+  static final _opQueue = EduPersistenceQueue();
+  static int _committedRevision = 0;
+  int? _loadedRevision;
+  bool _hydratedFromStorage = false;
+  bool _initialHydrating = false;
+
+  /// Completes once initial SharedPreferences hydration has finished.
+  Future<void> get ready => _loading;
+
+  @override
+  EduOnboardingState build() {
+    _hydratedFromStorage = false;
+    _initialHydrating = true;
+    // A legacy preference write exposes its optimistic cache until the
+    // platform acknowledges it or the writer repairs it. Queue initial reads
+    // too, so a new container cannot publish that intermediate value.
+    _loading = _opQueue.run(() async {
+      try {
+        if (ref.mounted) await _hydrate();
+      } finally {
+        _initialHydrating = false;
+      }
+    });
+    return const EduOnboardingState();
+  }
+
+  Future<bool> _hydrate() async {
+    try {
+      final raw = await ref.read(eduOnboardingPrefsReaderProvider)(prefsKey);
+      if (!ref.mounted) return false;
+      final parsed = raw != null ? EduOnboardingProfile.tryFromJson(raw) : null;
+      _hydratedFromStorage = true;
+      _loadedRevision = _committedRevision;
+      state = EduOnboardingState(
+        loaded: true,
+        hydrateFailed: false,
+        hasPersistedProfile: parsed != null,
+        profile: parsed ?? const EduOnboardingProfile(),
+      );
+      return true;
+    } catch (_) {
+      _hydratedFromStorage = false;
+      if (ref.mounted) {
+        state = state.copyWith(loaded: true, hydrateFailed: true);
+      }
+      return false;
+    }
+  }
+
+  /// Explicitly retries reading the persisted profile after a transient read
+  /// error. Returns `true` once storage hydration has succeeded.
+  Future<bool> retryHydrate() => _opQueue.run(() async {
+    if (!ref.mounted) return false;
+    if (_hydratedFromStorage && _loadedRevision == _committedRevision) return true;
+    return _hydrate();
+  });
+
+  /// Runs a write operation strictly after initial hydration and any prior
+  /// queued operations.
+  ///
+  /// - If initial hydration failed while this write was already queued, the
+  ///   write is blocked immediately (never overwriting an unread old profile).
+  /// - On subsequent calls after a failed read, hydration is retried first; if
+  ///   reading still fails, the write remains blocked. Once retry succeeds, the
+  ///   mutation executes cleanly on top of the loaded profile.
+  Future<T> _serializedWrite<T>(
+    Future<T> Function(bool hydratedBeforeCall) action, {
+    required T Function() onHydrateBlocked,
+  }) {
+    final queuedDuringInitialHydrate = _initialHydrating && !_hydratedFromStorage;
+    return _opQueue.run(() async {
+      if (!ref.mounted) throw StateError('EduOnboardingController disposed');
+      final wasHydrated = _hydratedFromStorage;
+      // Another controller may have committed after this one loaded.
+      // Refresh inline in our queue turn, never by enqueuing a nested read.
+      if (!wasHydrated || _loadedRevision != _committedRevision) {
+        if (!wasHydrated && queuedDuringInitialHydrate) return onHydrateBlocked();
+        final recovered = await _hydrate();
+        if (!ref.mounted) throw StateError('EduOnboardingController disposed');
+        if (!recovered) return onHydrateBlocked();
+      }
+      return action(wasHydrated);
+    });
+  }
+
+  Future<void> _persistOrThrow(EduOnboardingProfile profile) async {
+    final payload = jsonEncode(profile.toJson());
+    final writer = ref.read(eduOnboardingPrefsWriterProvider);
+    final bool ok;
+    try {
+      ok = await writer(prefsKey, payload);
+    } catch (error) {
+      throw EduOnboardingPersistenceException('保存学习档案失败', error);
+    }
+    if (!ok) {
+      throw const EduOnboardingPersistenceException('保存学习档案失败：持久化返回 false');
+    }
+    _loadedRevision = ++_committedRevision;
+  }
+
+  /// Mutates and persists the hydrated profile. Returns `true` when written
+  /// cleanly to storage, or `false` (leaving in-memory state unchanged) if
+  /// hydration failed or persistence failed.
+  Future<bool> _update(
+    EduOnboardingProfile Function(EduOnboardingProfile current) mutate, {
+    bool skipIfUnchanged = false,
+  }) => _serializedWrite(
+    (_) async {
+      final current = state.profile;
+      final candidate = mutate(current);
+      if (skipIfUnchanged && candidate == current) {
+        return true;
+      }
+      final nowIso = ref.read(eduOnboardingClockProvider)().toUtc().toIso8601String();
+      final next = candidate.copyWith(updatedAtIso: nowIso);
+      try {
+        await _persistOrThrow(next);
+      } on Object {
+        return false;
+      }
+      if (!ref.mounted) return false;
+      state = state.copyWith(
+        loaded: true,
+        hydrateFailed: false,
+        hasPersistedProfile: true,
+        profile: next,
+      );
+      return true;
+    },
+    onHydrateBlocked: () => false,
+  );
+
+  /// Selects a study stage and optionally refreshes the default subject shelf.
+  Future<bool> setStage(EduStudyStage stage, {bool applyDefaultSubjects = true}) => _update(
+    (p) => p.copyWith(
+      stage: stage,
+      subjects: applyDefaultSubjects ? stage.defaultSubjects : null,
+    ),
+  );
+
+  /// Toggles [subject] in the student's selected subject list.
+  Future<bool> toggleSubject(String subject) => _update((p) {
+    final display = normalizeEduSubjectDisplayName(subject);
+    if (display.isEmpty) return p;
+    final key = normalizeEduSubjectName(display);
+    final exists = p.subjects.any((s) => normalizeEduSubjectName(s) == key);
+    if (exists) {
+      final remaining = p.subjects.where((s) => normalizeEduSubjectName(s) != key).toList();
+      return p.copyWith(subjects: remaining);
+    }
+    return p.copyWith(subjects: [...p.subjects, display]);
+  });
+
+  /// Adds a custom subject name if non-empty and not already selected.
+  Future<bool> addCustomSubject(String subject) => _update((p) {
+    final display = normalizeEduSubjectDisplayName(subject);
+    if (display.isEmpty) return p;
+    return p.copyWith(subjects: [...p.subjects, display]);
+  });
+
+  /// Replaces the full subject selection.
+  Future<bool> setSubjects(List<String> subjects) => _update((p) => p.copyWith(subjects: subjects));
+
+  /// Sets or clears the student's upcoming exam goal and countdown date.
+  Future<bool> setExamGoal({String? label, String? examDateIso, bool clear = false}) => _update(
+    (p) => clear
+        ? p.copyWith(clearExamLabel: true, clearExamDate: true)
+        : p.copyWith(
+            examLabel: label,
+            clearExamLabel: label != null && label.trim().isEmpty,
+            examDateIso: examDateIso,
+            clearExamDate: examDateIso == null,
+          ),
+  );
+
+  Future<bool> setTutorStyle(EduTutorStyle style) => _update((p) => p.copyWith(tutorStyle: style));
+
+  Future<bool> setPaperStyle(EduPaperPreference paper) => _update((p) => p.copyWith(paperStyle: paper));
+
+  Future<bool> setWritingPace(EduWritingPace pace) => _update((p) => p.copyWith(writingPace: pace));
+
+  Future<bool> setVoiceLecturing(bool enabled) => _update((p) => p.copyWith(voiceLecturingEnabled: enabled));
+
+  Future<bool> setAmbientAudio(bool enabled) => _update((p) => p.copyWith(ambientAudioEnabled: enabled));
+
+  /// Records that the student tried one of the live onboarding sandbox toys
+  /// (e.g. `'equation'`, `'ink'`, `'derivation'`). Waits for hydration first and
+  /// blocks writing if hydration failed so an existing persisted profile can
+  /// never be overwritten with defaults.
+  Future<bool> recordSandboxInteraction(String toyId) => _update(
+    (p) {
+      final trimmed = toyId.trim();
+      if (trimmed.isEmpty || p.sandboxInteractions.contains(trimmed)) return p;
+      final nextMilestones = {...p.completedMilestones, EduFirstDayMilestone.tryInteractiveBoard};
+      return p.copyWith(
+        sandboxInteractions: {...p.sandboxInteractions, trimmed},
+        completedMilestones: nextMilestones,
+      );
+    },
+    skipIfUnchanged: true,
+  );
+
+  /// Marks a day-one exploration milestone complete.
+  Future<bool> completeMilestone(EduFirstDayMilestone milestone) => _update(
+    (p) {
+      if (p.completedMilestones.contains(milestone)) return p;
+      return p.copyWith(completedMilestones: {...p.completedMilestones, milestone});
+    },
+    skipIfUnchanged: true,
+  );
+
+  /// Hides the day-one checklist strip without losing profile preferences.
+  Future<bool> dismissChecklist() => _update(
+    (p) => p.copyWith(checklistDismissed: true),
+    skipIfUnchanged: true,
+  );
+
+  /// Commits onboarding completion from the latest serialized profile inside
+  /// the controller queue, and (only when [skipped] is `false` and
+  /// [syncBookshelf] is `true`) materializes every selected subject into
+  /// [eduBookshelfProvider].
+  ///
+  /// Returns the exact committed [EduOnboardingProfile] so callers can drive
+  /// downstream surface sync and starter lesson launch from the committed
+  /// snapshot without out-of-queue races.
+  ///
+  /// Throws [EduOnboardingPersistenceException] and rolls back any bookshelf
+  /// writes performed during this call if preference persistence fails, so a
+  /// subsequent Skip leaves zero side effects.
+  Future<EduOnboardingProfile> completeOnboarding({
+    bool skipped = false,
+    bool syncBookshelf = true,
+  }) => _serializedWrite(
+    (_) async {
+      final base = state.profile;
+      final nowIso = ref.read(eduOnboardingClockProvider)().toUtc().toIso8601String();
+      final next = skipped
+          ? base.copyWith(
+              completed: true,
+              skipped: true,
+              updatedAtIso: nowIso,
+            )
+          : base.copyWith(
+              completed: true,
+              skipped: false,
+              subjects: base.subjects.isEmpty ? base.stage.defaultSubjects : base.subjects,
+              updatedAtIso: nowIso,
+            );
+
+      final sync = !skipped && syncBookshelf;
+      final repo = ref.read(eduBookshelfRepoProvider);
+      final journal = _BookshelfSyncJournal();
+      EduBookshelfNotifier? bookshelf;
+
+      // Skip never starts a sync, but it must finish any outstanding undo
+      // before recording completion.
+      if (sync || repo.mayNeedRollback) {
+        final shelf = ref.read(eduBookshelfProvider.notifier);
+        bookshelf = shelf;
+        try {
+          await shelf.ready;
+          if (!ref.mounted) throw StateError('EduOnboardingController disposed');
+          if (sync) {
+            for (final (index, name) in next.subjects.indexed) {
+              if (!ref.mounted) throw StateError('EduOnboardingController disposed');
+              final change = await shelf.ensureSubjectWithSnapshot(
+                name,
+                examDateIso: next.examDateIso,
+                activateIfNone: index == 0,
+              );
+              journal.record(change);
+            }
+            if (!ref.mounted) throw StateError('EduOnboardingController disposed');
+            // Completion needs a durable copy of the latest queued state.
+            await shelf.persistCurrent();
+          }
+        } catch (error) {
+          if (journal.hasChanges) {
+            await _rollbackBookshelf(shelf, repo, journal);
+          } else if (ref.mounted && error is! EduBookshelfReadException) {
+            try {
+              await shelf.reload();
+            } catch (_) {}
+          }
+          if (error is EduOnboardingPersistenceException) rethrow;
+          if (error is EduBookshelfReadException) {
+            throw EduOnboardingPersistenceException('书架暂时无法读取，请稍后重试', error);
+          }
+          throw EduOnboardingPersistenceException('同步个人学科书架失败', error);
+        }
+      }
+
+      try {
+        await _persistOrThrow(next);
+      } catch (_) {
+        if (journal.hasChanges) {
+          // Always roll back disk using the captured repository even if the
+          // ProviderContainer was disposed while awaiting preference storage.
+          await _rollbackBookshelf(bookshelf, repo, journal);
+        }
+        rethrow;
+      }
+
+      if (!ref.mounted) return next;
+      state = state.copyWith(
+        loaded: true,
+        hydrateFailed: false,
+        hasPersistedProfile: true,
+        profile: next,
+      );
+      return next;
+    },
+    onHydrateBlocked: () => throw const EduOnboardingPersistenceException('读取既有学习档案失败，请重试后再保存'),
+  );
+
+  Future<void> _rollbackBookshelf(
+    EduBookshelfNotifier? bookshelf,
+    EduBookshelfRepository repo,
+    _BookshelfSyncJournal journal,
+  ) async {
+    try {
+      // Keep rollback ordered with notifier writes, including imports queued
+      // while the preference write was in flight.
+      if (ref.mounted && bookshelf != null) {
+        await bookshelf.updateAtomic(
+          journal.undoOn,
+          clearIfEmpty: journal.beforeWasEmpty,
+          rollback: true,
+        );
+      } else {
+        await repo.rollback(
+          journal.undoOn,
+          clearIfEmpty: journal.beforeWasEmpty,
+        );
+      }
+    } catch (_) {
+      // Retry once for a transient read failure. The repository keeps the
+      // journal until an atomic undo succeeds, including across later reads.
+      try {
+        if (ref.mounted && bookshelf != null) {
+          await bookshelf.ready;
+        } else {
+          await repo.retryRollback();
+        }
+      } on Object {
+        // Preserve the original completion error while storage is unavailable.
+      }
+    }
+  }
+
+  /// Restores a previously saved [snapshot] strictly inside the serialized
+  /// operation queue (so any queued edits finish before restoration runs).
+  ///
+  /// Preserves [snapshot] verbatim, including its original `updatedAtIso`.
+  Future<bool> restoreProfile(EduOnboardingProfile snapshot) => _serializedWrite(
+    (_) async {
+      if (state.hasPersistedProfile && state.profile == snapshot) {
+        return true;
+      }
+      try {
+        await _persistOrThrow(snapshot);
+      } on Object {
+        return false;
+      }
+      if (!ref.mounted) return false;
+      state = state.copyWith(
+        loaded: true,
+        hydrateFailed: false,
+        hasPersistedProfile: true,
+        profile: snapshot,
+      );
+      return true;
+    },
+    onHydrateBlocked: () => false,
+  );
+
+  /// Re-opens onboarding for replay while preserving the student's existing profile.
+  Future<bool> replayOnboarding() => _update(
+    (p) => p.copyWith(
+      completed: false,
+      skipped: false,
+      checklistDismissed: false,
+    ),
+  );
+}
+
+/// Materializes all subjects and exam date from [profile] into [bookshelf]
+/// idempotently, activating the primary subject when none is active yet.
+///
+/// Skipping onboarding (`profile.skipped == true`) is always a no-op so an
+/// existing bookshelf and its exam dates are never altered.
+Future<void> applyProfileToBookshelf(
+  EduBookshelfNotifier bookshelf,
+  EduOnboardingProfile profile, {
+  bool hasActiveSubject = false,
+}) async {
+  if (profile.skipped) return;
+  await bookshelf.ready;
+  final subjects = profile.subjects.isEmpty ? profile.stage.defaultSubjects : profile.subjects;
+  EduSubjectBook? primaryBook;
+  for (final name in subjects) {
+    final book = await bookshelf.ensureSubject(name, examDateIso: profile.examDateIso);
+    primaryBook ??= book;
+  }
+  if (primaryBook != null && !hasActiveSubject) {
+    await bookshelf.setActiveSubject(primaryBook.id);
+  }
+}
+
+final class _ExamDateEditRecord {
+  const _ExamDateEditRecord({
+    required this.priorExamDate,
+    required this.priorUpdatedAt,
+    required this.appliedExamDate,
+    required this.appliedUpdatedAt,
+  });
+
+  final String? priorExamDate;
+  final String priorUpdatedAt;
+  final String? appliedExamDate;
+  final String appliedUpdatedAt;
+}
+
+/// Surgical delta journal recording only the exact bookshelf mutations made by
+/// one `completeOnboarding` sync so rollback never wipes concurrent writes
+/// (e.g. `addMaterial`, new subjects, or independent exam-date edits).
+final class _BookshelfSyncJournal {
+  bool beforeWasEmpty = false;
+  String? priorActiveSubjectId;
+  String? appliedActiveSubjectId;
+  final Map<String, EduSubjectBook> createdBooks = <String, EduSubjectBook>{};
+  final Map<String, _ExamDateEditRecord> examDateEdits = <String, _ExamDateEditRecord>{};
+
+  bool get hasChanges =>
+      createdBooks.isNotEmpty || examDateEdits.isNotEmpty || appliedActiveSubjectId != null;
+
+  void record(EduSubjectChange change) {
+    final (:before, :after, :book) = change;
+    if (identical(before, after)) return;
+    if (!hasChanges) {
+      beforeWasEmpty = before.books.isEmpty && before.activeSubjectId == null;
+    }
+    if (before.activeSubjectId != after.activeSubjectId) {
+      priorActiveSubjectId = before.activeSubjectId;
+      appliedActiveSubjectId = after.activeSubjectId;
+    }
+    final previous = before.bookById(book.id);
+    if (previous == null) {
+      createdBooks[book.id] = book;
+    } else if (previous.examDateIso != book.examDateIso) {
+      examDateEdits[book.id] = _ExamDateEditRecord(
+        priorExamDate: previous.examDateIso,
+        priorUpdatedAt: previous.updatedAt,
+        appliedExamDate: book.examDateIso,
+        appliedUpdatedAt: book.updatedAt,
+      );
+    }
+  }
+
+  EduBookshelfState undoOn(EduBookshelfState latest) {
+    final revertedBooks = <EduSubjectBook>[];
+    for (final book in latest.books) {
+      final created = createdBooks[book.id];
+      if (created != null) {
+        final selectedByUser = latest.activeSubjectId == book.id && appliedActiveSubjectId != book.id;
+        if (book == created && !selectedByUser) continue;
+        // User concurrently added materials or edited this book -> preserve the book and all user data,
+        // undoing only an untouched onboarding-supplied examDateIso if present.
+        if (created.examDateIso != null && book.examDateIso == created.examDateIso) {
+          revertedBooks.add(book.copyWith(clearExamDate: true));
+        } else {
+          revertedBooks.add(book);
+        }
+        continue;
+      }
+
+      final edit = examDateEdits[book.id];
+      if (edit != null) {
+        if (book.examDateIso == edit.appliedExamDate) {
+          revertedBooks.add(
+            book.copyWith(
+              examDateIso: edit.priorExamDate,
+              clearExamDate: edit.priorExamDate == null,
+              updatedAt: book.updatedAt == edit.appliedUpdatedAt ? edit.priorUpdatedAt : book.updatedAt,
+            ),
+          );
+        } else {
+          // Concurrent caller changed examDateIso independently -> preserve it.
+          revertedBooks.add(book);
+        }
+        continue;
+      }
+
+      revertedBooks.add(book);
+    }
+
+    var nextActive = latest.activeSubjectId;
+    if (appliedActiveSubjectId != null && nextActive == appliedActiveSubjectId) {
+      nextActive = priorActiveSubjectId;
+    }
+    if (nextActive != null && !revertedBooks.any((b) => b.id == nextActive)) {
+      if (priorActiveSubjectId != null && revertedBooks.any((b) => b.id == priorActiveSubjectId)) {
+        nextActive = priorActiveSubjectId;
+      } else {
+        nextActive = revertedBooks.where((b) => !b.archived).firstOrNull?.id;
+      }
+    }
+
+    return EduBookshelfState(
+      books: List.unmodifiable(revertedBooks),
+      activeSubjectId: nextActive,
+    );
+  }
+}
+
+final eduOnboardingProvider = NotifierProvider<EduOnboardingController, EduOnboardingState>(
+  EduOnboardingController.new,
+);

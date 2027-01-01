@@ -38,6 +38,7 @@ class _SystemVoice extends SpeechVoiceSettingsController {
 class _FakeSpeaker extends Fake implements CompanionSpeaker {
   final output = StreamController<CompanionVoiceEvent>.broadcast();
   final lines = <String>[];
+  @override
   double speechRate = CompanionVoice.rate;
 
   @override
@@ -812,4 +813,144 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets(
+    '320dp portrait <-> 840dp landscape rotation in tablet handwrite mode keeps right pen-case voice controls live and hit-testable',
+    (tester) async {
+      tester.view.physicalSize = const Size(840, 680);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final board = _VoiceBoard();
+      var railCollapsed = false;
+      final rail = find.byKey(const ValueKey('edu-board-toggle-rail'));
+      final pen = find.byKey(const ValueKey('edu-board-side-pencase'));
+      final hangup = find.byKey(const ValueKey('voice-hangup'));
+      final skip = find.byKey(const ValueKey('voice-skip'));
+      final mute = find.byKey(const ValueKey('voice-mute'));
+      final bargeIn = find.byKey(const ValueKey('voice-bargein'));
+
+      Widget buildApp() => _wrapApp(
+        StatefulBuilder(
+          builder: (context, setState) => board.page(
+            railCollapsed: railCollapsed,
+            toggleRail: () => setState(() => railCollapsed = !railCollapsed),
+          ),
+        ),
+        textScale: 1.3,
+      );
+
+      await tester.pumpWidget(buildApp());
+      await tester.pumpAndSettle();
+
+      // Enter tablet handwrite mode (which also keeps 1 cue pill), move pen case to right, and start active speaking call.
+      await tester.tap(find.byKey(const ValueKey('edu-board-tablet-handwrite')));
+      await tester.pumpAndSettle();
+      final flip = find.byKey(const ValueKey('side-dock-flip'));
+      await tester.ensureVisible(flip);
+      await tester.tap(flip);
+      await tester.pumpAndSettle();
+
+      await board.start(tester);
+      board.audio.emit(const SpeechStart(over: false));
+      board.audio.emit(Utterance(Uint8List(44 + 32000), const Duration(seconds: 1)));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      board.conversation.reply('继续沿切线方向推导。', done: true);
+      await tester.pump();
+      board.out.emit(const SpeechOutStarted());
+      await tester.pumpAndSettle();
+      expect(board.call.phase, CallPhase.speaking);
+
+      // Rotate to narrow 320x640 portrait while call is actively speaking.
+      tester.view.physicalSize = const Size(320, 640);
+      await tester.pumpWidget(buildApp());
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: '320x640 portrait tablet handwrite call must not overflow');
+      expect(board.call.phase, CallPhase.speaking);
+      final penRectPortrait = tester.getRect(pen);
+      for (final control in [rail, skip, bargeIn, mute, hangup]) {
+        expect(control.hitTestable(), findsOneWidget, reason: '$control must stay hit-testable at 320dp portrait');
+        final rect = tester.getRect(control);
+        expect(rect.left, greaterThanOrEqualTo(0.0));
+        expect(rect.right, lessThanOrEqualTo(320.0));
+        expect(rect.width, greaterThanOrEqualTo(36.0));
+        if (control != rail) {
+          expect(rect.overlaps(penRectPortrait), isFalse, reason: '$control must clear right pen case');
+        }
+      }
+
+      // Rotate back to 840x680 landscape -> call stays live and hang-up still ends the call.
+      tester.view.physicalSize = const Size(840, 680);
+      await tester.pumpWidget(buildApp());
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'rotating back to landscape must stay clean');
+      expect(board.call.phase, CallPhase.speaking);
+      expect(hangup.hitTestable(), findsOneWidget);
+      await tester.tap(hangup);
+      await tester.pumpAndSettle();
+      expect(board.audio.calls, contains('callStop'));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'streaming board receiving its final board ID during an active voice call never steals speech',
+    (tester) async {
+      final board = _VoiceBoard();
+      final speaker = _FakeSpeaker();
+      addTearDown(speaker.output.close);
+
+      final draftDoc = parseEduBoard(_twoStepBoardJson.replaceFirst('hit-target-board', 'stream-draft-id'))!;
+      final finalDoc = parseEduBoard(_twoStepBoardJson.replaceFirst('hit-target-board', 'stream-final-id'))!;
+
+      Widget buildPage(EduBoardDoc currentDoc, {required bool streaming}) => _wrapApp(
+        EduBoardPage(
+          doc: currentDoc,
+          isStreaming: streaming,
+          autoStartLecture: true,
+          onQuote: (_) {},
+          callConversationFactory: () => board.conversation,
+          voiceControllerFactory: (wrapped) => board.call = VoiceCallController(
+            audio: board.audio,
+            conversation: wrapped,
+            recognizer: () => Future.value(FakeCloud('听着呢')),
+            voice: () => board.out,
+            choices: () async => (bargeIn: true, speaker: true, spokenHint: null, pause: CallPause.quick),
+            keepInBackground: () async => false,
+            cutNote: (_) => '',
+            thinkingCue: () async {},
+            confirmAfter: const Duration(milliseconds: 40),
+            cueAfter: const Duration(milliseconds: 30),
+          ),
+        ),
+        overrides: [
+          speechVoiceSettingsProvider.overrideWith(_SystemVoice.new),
+          speechSpeakerProvider.overrideWithValue(speaker),
+        ],
+      );
+
+      await tester.pumpWidget(buildPage(draftDoc, streaming: true));
+      await tester.pumpAndSettle();
+      // Start voice call while streaming draft board is mounted.
+      await board.start(tester);
+      expect(board.call.phase, CallPhase.listening);
+      final spokenBeforeFinalId = speaker.lines.length;
+
+      // Stream completes and replaces the board with its final committed ID.
+      await tester.pumpWidget(buildPage(finalDoc, streaming: false));
+      await tester.pumpAndSettle();
+
+      // Active voice call must stay intact and board auto-lecture must NOT start speaking.
+      expect(board.call.phase, CallPhase.listening);
+      expect(speaker.lines.length, spokenBeforeFinalId);
+      expect(find.byKey(const ValueKey('edu-board-voice-live')), findsOneWidget);
+      expect(find.byKey(const ValueKey('board-card-s1')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byKey(const ValueKey('voice-hangup')));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }
