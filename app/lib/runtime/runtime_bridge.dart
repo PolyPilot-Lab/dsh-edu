@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
+import '../state/edu_edition.dart' as edition;
 import 'background_protection.dart';
 
 /// Lifecycle of the on-device Linux runtime and the local DSH server.
@@ -602,10 +603,11 @@ class ManagedSkillInstallResponse {
 
 /// Dart side of the `dsh/runtime` platform channels implemented in Kotlin.
 class RuntimeBridge {
-  RuntimeBridge({MethodChannel? methods, EventChannel? events})
+  RuntimeBridge({MethodChannel? methods, EventChannel? events, this._eduEdition = edition.eduEdition})
     : _methods = methods ?? const MethodChannel('dsh/runtime'),
       _events = events ?? const EventChannel('dsh/runtime/events');
 
+  final bool _eduEdition;
   final MethodChannel _methods;
   final EventChannel _events;
   Stream<RuntimeEvent>? _stream;
@@ -670,6 +672,7 @@ class RuntimeBridge {
     'phoneStorage': phoneStorage,
     'mode': mode?.name,
     'visualReplies': visualReplies,
+    'eduEdition': _eduEdition,
   });
 
   Future<LastKnownGood> lastKnownGood() async {

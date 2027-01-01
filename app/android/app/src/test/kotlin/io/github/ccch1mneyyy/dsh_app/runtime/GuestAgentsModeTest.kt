@@ -13,15 +13,17 @@ class GuestAgentsModeTest {
         val root = kotlin.io.path.createTempDirectory("agents-locale").toFile()
         try {
             val file = File(root, "root/.dsh/AGENTS.md")
-            GuestSetup.writeAgentsMd(root, phoneStorage = true, phoneControl = true)
+            GuestSetup.writeAgentsMd(root, phoneStorage = true, phoneControl = true, eduEdition = true)
             val original = file.readBytes()
             assertTrue(file.readText().contains("# 运行环境（DSH 手机版）"))
+            assertTrue(file.readText().contains("## 教学互动白板（dsh-board）"))
 
-            GuestSetup.writeAgentsMd(root, phoneStorage = true, phoneControl = true, nativeLocale = "en")
+            GuestSetup.writeAgentsMd(root, phoneStorage = true, phoneControl = true, nativeLocale = "en", eduEdition = true)
             val english = file.readText()
             assertTrue(english.contains("# Runtime environment (DSH mobile app)"))
             assertTrue(english.contains("## Interface and skills"))
             assertTrue(english.contains("## Visual replies (dsh-ui)"))
+            assertTrue(english.contains("## Interactive whiteboard (dsh-board)"))
             assertTrue(english.contains("## Phone control"))
             assertTrue(english.contains("## Local diagnostics"))
             assertTrue(english.contains("Ubuntu 24.04 environment (proot, no root required)"))
@@ -34,8 +36,28 @@ class GuestAgentsModeTest {
             assertTrue(direct.contains("`${root.canonicalPath}/root/workspace`"))
             assertTrue(direct.contains("`${root.canonicalPath}/root/.dsh/dsh-app/diagnostics.md`"))
 
-            GuestSetup.writeAgentsMd(root, phoneStorage = true, phoneControl = true, nativeLocale = "zh-CN")
+            GuestSetup.writeAgentsMd(root, phoneStorage = true, phoneControl = true, nativeLocale = "zh-CN", eduEdition = true)
             assertArrayEquals(original, file.readBytes())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun editionControlsWhiteboardSeparatelyFromVisualReplies() {
+        val root = kotlin.io.path.createTempDirectory("agents-edition").toFile()
+        try {
+            val file = File(root, "root/.dsh/AGENTS.md")
+            for (locale in listOf("zh-CN", "en")) {
+                for (visual in listOf(false, true)) {
+                    for (edu in listOf(true, false)) {
+                        GuestSetup.writeAgentsMd(
+                            root, phoneStorage = false, visualReplies = visual, nativeLocale = locale, eduEdition = edu,
+                        )
+                        val text = file.readText()
+                        assertEquals(edu, text.contains("dsh-board"))
+                        assertEquals(edu, text.contains("`dsh-edu`"))
+                        assertEquals(visual, text.contains("```dsh-ui"))
+                    }
+                }
+            }
         } finally { root.deleteRecursively() }
     }
 
