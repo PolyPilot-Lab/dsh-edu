@@ -4,12 +4,14 @@
 
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../companion/companion_voice.dart';
 import '../companion/companion_voice_source.dart';
+import '../diagnostics/secret_mask.dart' show maskSecrets;
 import 'deepseek_speech.dart';
 import 'edge_tts.dart';
 import 'speech_audio.dart';
@@ -69,6 +71,7 @@ class ReadAloudState {
 
 class ReadAloudController extends Notifier<ReadAloudState> {
   static const playbackRatePrefKey = 'speech_read_aloud_rate_v1';
+  static const defaultPrefetchMaxChunks = 6;
 
   SpeechOut? _out;
 
@@ -78,6 +81,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
   Timer? _ticker;
   Stopwatch? _playClock;
   List<String> _activeChunks = const [];
+  final Map<int, int> _chunkStartMs = {};
   String? _activeEdgeVoice;
   String? _activeEdgeRate;
   bool _boundariesComplete = false;
@@ -184,14 +188,20 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     }
   }
 
-  /// Silently pre-synthesizes [markdown] for [messageId] into [edgeTtsCache]
-  /// when the active voice source is [CompanionVoiceSource.edge].
+  /// Silently pre-synthesizes up to [maxChunks] chunks of [markdown] for
+  /// [messageId] into [edgeTtsCache] when the active voice source is
+  /// [CompanionVoiceSource.edge].
   ///
-  /// Deduplicates in-flight requests, cancels immediately if playback starts,
-  /// stops, or changes speed, and swallows all network/synthesis errors.
-  Future<void> prefetch(String messageId, String markdown) async {
-    if (!ref.mounted) return;
-    final text = speakable(markdown);
+  /// Masks credentials before sending externally, deduplicates in-flight
+  /// requests, cancels immediately if playback starts, stops, or changes speed,
+  /// and swallows all network/synthesis errors.
+  Future<void> prefetch(
+    String messageId,
+    String markdown, {
+    int maxChunks = defaultPrefetchMaxChunks,
+  }) async {
+    if (!ref.mounted || maxChunks <= 0) return;
+    final text = speakable(maskSecrets(markdown, mark: ''));
     if (text.isEmpty) return;
 
     final prefetchRun = _run;
@@ -216,8 +226,9 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     final rate = edgeTtsRateForSpeed(prefetchRate);
     final chunks = _chunkForEdge(text);
     if (chunks.isEmpty) return;
+    final targetChunks = chunks.take(maxChunks).toList(growable: false);
 
-    final dedupKey = '$prefetchRun|$messageId|${settings.edgeVoice}|$rate|$text';
+    final dedupKey = '$prefetchRun|$messageId|${settings.edgeVoice}|$rate|${targetChunks.length}|$text';
     final existing = _prefetchInFlight[dedupKey];
     if (existing != null) {
       await existing;
@@ -226,7 +237,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
 
     final connector = ref.read(edgeTtsPrefetchConnectorProvider);
     final task = () async {
-      for (final chunk in chunks.take(6)) {
+      for (final chunk in targetChunks) {
         if (!ref.mounted ||
             _run != prefetchRun ||
             state.playbackRate != prefetchRate ||
@@ -260,8 +271,8 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     final reading = state.id;
     stop();
     if (reading == messageId) return;
-    // Keys and tokens were masked by the caller (readAloudReply).
-    final text = speakable(markdown);
+    // Mask credentials at the speech boundary too so silent/direct callers can never leak secrets.
+    final text = speakable(maskSecrets(markdown, mark: ''));
     if (text.isEmpty) {
       onError?.call(const DeepSeekSpeechError(DeepSeekSpeechFailure.rejected));
       return;
@@ -314,6 +325,8 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       switch (event) {
         case SpeechOutStarted():
           _startTicker(messageId);
+        case SpeechOutChunkStarted(:final chunkIndex):
+          _onChunkStarted(messageId, chunkIndex);
         case SpeechOutDone(:final natural):
           _clear(out, completedId: natural ? messageId : null);
         case SpeechOutFailed(:final error):
@@ -328,9 +341,15 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       ..finish();
   }
 
-  static List<String> _chunkForEdge(String text) {
-    final chunker = SpeechChunker(first: 8, target: 60, max: 200)..add(text);
-    return [...chunker.take(), ...chunker.take(final_: true)];
+  static List<String> _chunkForEdge(String text) => chunkForSpeakerOut(text);
+
+  static bool _sameBoundaries(List<EdgeWordBoundary> a, List<EdgeWordBoundary> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   (List<EdgeWordBoundary>, bool) _collectActiveBoundaries() {
@@ -340,35 +359,55 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       return (const [], true);
     }
     final merged = <EdgeWordBoundary>[];
-    var offsetShiftMs = 0;
+    var estimatedShiftMs = 0;
     var allFound = true;
-    for (final chunk in _activeChunks) {
+    for (var i = 0; i < _activeChunks.length; i++) {
+      final chunk = _activeChunks[i];
       final key = EdgeTtsCache.keyFor(voice: voice, rate: rate, text: chunk);
       final hit = edgeTtsCache.peek(key);
       if (hit == null) {
         allFound = false;
         break;
       }
+      // Anchor to the real native start clock once observed; fall back to
+      // cumulative inferred durations for upcoming chunks or legacy SpeechOut.
+      final chunkShiftMs = _chunkStartMs[i] ?? estimatedShiftMs;
       for (final b in hit.boundaries) {
         merged.add(
           EdgeWordBoundary(
-            offsetMs: b.offsetMs + offsetShiftMs,
+            offsetMs: b.offsetMs + chunkShiftMs,
             durationMs: b.durationMs,
             text: b.text,
           ),
         );
       }
-      offsetShiftMs += hit.inferredDurationMs;
+      estimatedShiftMs = chunkShiftMs + hit.inferredDurationMs;
     }
     return (List<EdgeWordBoundary>.unmodifiable(merged), allFound);
+  }
+
+  void _onChunkStarted(String messageId, int chunkIndex) {
+    if (chunkIndex < 0 || chunkIndex >= _activeChunks.length) return;
+    // Chunk 0 defines t=0 of the utterance clock; later chunks anchor to real elapsed playback time.
+    final nowMs = chunkIndex == 0 ? 0 : (_playClock?.elapsedMilliseconds ?? 0);
+    _chunkStartMs.putIfAbsent(chunkIndex, () => nowMs);
+    if (!ref.mounted || state.phase != ReadAloudPhase.playing || state.id != messageId) return;
+    final (updated, done) = _collectActiveBoundaries();
+    _boundariesComplete = done;
+    if (!_sameBoundaries(updated, state.activeBoundaries)) {
+      state = state.copyWith(
+        elapsedMs: nowMs,
+        activeBoundaries: updated,
+      );
+    }
   }
 
   void _startTicker(String messageId) {
     _ticker?.cancel();
     _ticker = null;
     _playClock?.stop();
-    final clock = Stopwatch()..start();
-    _playClock = clock;
+    final clockHandle = clock.stopwatch()..start();
+    _playClock = clockHandle;
     final (initialBoundaries, complete) = _collectActiveBoundaries();
     _boundariesComplete = complete;
     state = ReadAloudState(
@@ -387,12 +426,12 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       if (!_boundariesComplete) {
         final (updated, done) = _collectActiveBoundaries();
         _boundariesComplete = done;
-        if (updated.length != boundaries.length) {
+        if (!_sameBoundaries(updated, boundaries)) {
           boundaries = updated;
         }
       }
       state = state.copyWith(
-        elapsedMs: clock.elapsedMilliseconds,
+        elapsedMs: clockHandle.elapsedMilliseconds,
         activeBoundaries: boundaries,
       );
     });
@@ -404,6 +443,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     _playClock?.stop();
     _playClock = null;
     _activeChunks = const [];
+    _chunkStartMs.clear();
     _activeEdgeVoice = null;
     _activeEdgeRate = null;
     _boundariesComplete = false;

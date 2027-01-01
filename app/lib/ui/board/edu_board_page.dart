@@ -33,6 +33,7 @@ import '../../board/edu_board_store.dart';
 import '../../board/edu_board_timeref.dart';
 import '../../board/edu_board_vision_payload.dart';
 import '../../board/edu_math_expr.dart' show EduMathVerifier;
+import '../../diagnostics/secret_mask.dart' show maskSecrets;
 import '../../edu/edu_bookshelf_store.dart' show eduBookshelfProvider;
 import '../../edu/edu_workspace_bridge.dart' show bumpEduBoardArchive, eduBoardArchiveProvider;
 import '../../feel/feel.dart';
@@ -1605,14 +1606,35 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (mounted) setState(() {});
   }
 
-  void _prefetchNextStepFor(int stepIndex) {
+  static const _boardPrefetchMaxChunks = 2;
+
+  /// Masks secrets BEFORE math subscript stripping so underscored tokens
+  /// (`ghp_...`, `sk_live_...`, etc.) cannot evade redaction.
+  String _spokenTextForStep(EduBoardStep step) =>
+      cleanSpokenMathForTts(maskSecrets(step.spokenText, mark: ''));
+
+  bool get _hasPlaybackIntent {
+    final read = ref.read(readAloudProvider);
+    final readingThisBoard =
+        read.id != null && read.id!.startsWith(_readPrefix) && read.phase != ReadAloudPhase.idle;
+    return _isPlayerRunning || _autoPlayNotifier.active || readingThisBoard;
+  }
+
+  void _prefetchNextStepFor(int stepIndex, {bool hasIntent = false}) {
+    if (!hasIntent && !_hasPlaybackIntent) return;
     final nextIndex = stepIndex + 1;
     if (nextIndex < 0 || nextIndex >= _doc.steps.length) return;
-    if (widget.study != null && _authorizedPrefix(nextIndex + 1) <= nextIndex) return;
+    if (_authorizedPrefix(nextIndex + 1) <= nextIndex) return;
     final nextStep = _doc.steps[nextIndex];
-    final spoken = cleanSpokenMathForTts(nextStep.spokenText);
+    final spoken = _spokenTextForStep(nextStep);
     if (spoken.isEmpty) return;
-    unawaited(_readAloud.prefetch(_readIdFor(nextStep), spoken));
+    unawaited(
+      _readAloud.prefetch(
+        _readIdFor(nextStep),
+        spoken,
+        maxChunks: _boardPrefetchMaxChunks,
+      ),
+    );
   }
 
   void _onReadAloudChanged(ReadAloudState? prev, ReadAloudState next) {
@@ -1633,7 +1655,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         if (nextPhase == ReadAloudPhase.playing) {
           if (prevPhase != ReadAloudPhase.playing) {
             _autoPlayHeardSpeech = true;
-            _prefetchNextStepFor(currentStep.order);
+            _prefetchNextStepFor(currentStep.order, hasIntent: true);
             _handlePlayerEffects(player.onVoiceStarted(currentStep.id, nowMs: _playerNowMs()));
           }
           if (next.activeBoundaries.isNotEmpty) {
@@ -1672,10 +1694,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       if (playingStep != null) {
         final prevPhase = prev?.phaseOf(next.id!) ?? ReadAloudPhase.idle;
         if (prevPhase != ReadAloudPhase.playing) {
-          _prefetchNextStepFor(playingStep.order);
+          _prefetchNextStepFor(playingStep.order, hasIntent: true);
         }
         if (next.activeBoundaries.isNotEmpty &&
-            (_timeRefStepId != playingStep.id || next.activeBoundaries.length > _timeRefBoundaryCount)) {
+            (_timeRefStepId != playingStep.id ||
+                next.activeBoundaries.length > _timeRefBoundaryCount ||
+                !identical(prev?.activeBoundaries, next.activeBoundaries))) {
           if (_timeRefStepId != playingStep.id) {
             _timeRefFiredCueIds.clear();
           }
@@ -1683,7 +1707,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           _timeRefBoundaryCount = next.activeBoundaries.length;
           final timings = resolveCueTimings(
             cues: _cuesForStep(playingStep),
-            spokenText: cleanSpokenMathForTts(playingStep.spokenText),
+            spokenText: _spokenTextForStep(playingStep),
             boundaries: next.activeBoundaries,
             cuePhrases: playingStep.cuePhrases,
           );
@@ -1845,12 +1869,15 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final id = _readIdFor(step);
     final current = ref.read(readAloudProvider).phaseOf(id);
     if (forceStart && current != ReadAloudPhase.idle) return;
-    final spoken = cleanSpokenMathForTts(step.spokenText);
-    _prefetchNextStepFor(step.order);
+    final starting = current == ReadAloudPhase.idle;
+    final spoken = _spokenTextForStep(step);
     if (silentIfUnconfigured) {
       unawaited(_readAloud.toggle(id, spoken));
     } else {
       readAloudReply(context, id, spoken);
+    }
+    if (starting && spoken.isNotEmpty) {
+      _prefetchNextStepFor(step.order, hasIntent: true);
     }
   }
 
@@ -2427,7 +2454,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             onPlaybackSpeedChanged: (next) {
               if (!isCurrent()) return;
               _readAloud.setPlaybackRate(next);
-              _prefetchNextStepFor(_activeIndex);
+              if (_hasPlaybackIntent) {
+                _prefetchNextStepFor(_activeIndex);
+              }
             },
             conversationFactory: factory == null ? null : () => isCurrent() ? factory() : null,
             controllerFactory: widget.voiceControllerFactory,

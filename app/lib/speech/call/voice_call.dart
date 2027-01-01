@@ -581,6 +581,8 @@ class VoiceCallController extends ChangeNotifier {
           _voiced = true;
           _cueTimer?.cancel();
           if (_phase == CallPhase.thinking || _phase == CallPhase.listening) _set(CallPhase.speaking);
+        case SpeechOutChunkStarted():
+          break;
         case SpeechOutLevel(:final value):
           _voiceLevel = value;
           _said = out.heard;

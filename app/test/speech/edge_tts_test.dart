@@ -7,6 +7,7 @@ import 'package:dsh_app/companion/companion_voice.dart';
 import 'package:dsh_app/companion/companion_voice_source.dart';
 import 'package:dsh_app/speech/edge_tts.dart';
 import 'package:dsh_app/speech/read_aloud.dart';
+import 'package:dsh_app/speech/speech_out.dart' show chunkForSpeakerOut;
 import 'package:dsh_app/speech/speech_settings.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -696,9 +697,10 @@ void main() {
         };
       });
 
-      const chunk1 = '第一句先看边界条件，';
+      const chunk1 = '第一句先完整检查已知边界条件、定义域与区间限制。';
       const chunk2 = '第二句把符号再核对一遍。';
       const fullText = '$chunk1$chunk2';
+      expect(chunkForSpeakerOut(fullText), [chunk1, chunk2]);
 
       // Pre-warm chunk 1 at +0%; keep chunk 2 in-flight at +0% so SpeakerOut joins it
       // without real network and completes AFTER mid-utterance setPlaybackRate(1.5).
@@ -1254,7 +1256,7 @@ void main() {
 
       final ctrl = container.read(readAloudProvider.notifier);
       ctrl.setPlaybackRate(1.5);
-      await ctrl.toggle('step-1', '第一句先讲切线斜率的几何意义，第二句再看导数的定义与单调性判定。');
+      await ctrl.toggle('step-1', '第一句先完整讲解切线斜率的几何意义与割线极限过程。第二句再看导数的定义与单调性判定。');
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
       expect(speakCalls.length, greaterThanOrEqualTo(2));
@@ -1272,7 +1274,7 @@ void main() {
 
       // Starting a fresh utterance after natural completion still flushes only its first chunk.
       final beforeSecond = speakCalls.length;
-      await ctrl.toggle('step-2', '第二步骤先列方程找临界点，再代入端点比较最大值与最小值。');
+      await ctrl.toggle('step-2', '第二步骤先列出导数为零的方程并找出全部临界点位置。再代入区间端点比较最大值与最小值。');
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
       expect(speakCalls.length, greaterThanOrEqualTo(beforeSecond + 2));
@@ -1283,7 +1285,7 @@ void main() {
 
       // Interrupting mid-utterance also sends flush=true on the replacement's first chunk only.
       final beforeThird = speakCalls.length;
-      await ctrl.toggle('step-3', '切回上一步重新检查符号，确认区间端点取值没有遗漏。');
+      await ctrl.toggle('step-3', '切回上一步重新仔细检查每一项的正负号与边界条件。确认区间端点取值没有遗漏。');
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
       expect(speakCalls.length, greaterThanOrEqualTo(beforeThird + 2));
@@ -1351,7 +1353,7 @@ void main() {
 
       final ctrl = container.read(readAloudProvider.notifier);
       ctrl.setPlaybackRate(1.25);
-      await ctrl.toggle('edge-403-step', '第一句先讲切线斜率的几何意义，第二句再看导数的定义与单调性判定。');
+      await ctrl.toggle('edge-403-step', '第一句先完整讲解切线斜率的几何意义与割线极限过程。第二句再看导数的定义与单调性判定。');
 
       final wait = Stopwatch()..start();
       while (speakCalls.length < 2 && wait.elapsed < const Duration(seconds: 2)) {

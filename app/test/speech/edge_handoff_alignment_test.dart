@@ -1,0 +1,610 @@
+// Verifies shared SpeakerOut/ReadAloud chunking parity, overlapped next-line
+// temp-file prewriting & cleanup in CompanionSpeaker, and real chunk-start
+// WordBoundary offset calibration across playback handoff gaps.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:clock/clock.dart';
+import 'package:dsh_app/board/edu_board_cue.dart';
+import 'package:dsh_app/board/edu_board_model.dart';
+import 'package:dsh_app/board/edu_board_player.dart';
+import 'package:dsh_app/companion/companion_voice.dart';
+import 'package:dsh_app/companion/companion_voice_source.dart';
+import 'package:dsh_app/speech/edge_tts.dart';
+import 'package:dsh_app/speech/read_aloud.dart';
+import 'package:dsh_app/speech/speech_out.dart';
+import 'package:dsh_app/speech/speech_settings.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _RecordingSpeaker extends Fake implements CompanionSpeaker {
+  final _events = StreamController<CompanionVoiceEvent>.broadcast();
+  final spoken = <({String id, String text, bool flush})>[];
+
+  @override
+  double speechRate = 1.0;
+
+  @override
+  set settings(CompanionVoiceSettings value) {}
+
+  @override
+  Future<bool> ready(CompanionVoiceSettings next) async => true;
+
+  @override
+  Stream<CompanionVoiceEvent> get events => _events.stream;
+
+  @override
+  void speak(String id, String text, {bool flush = false}) {
+    spoken.add((id: id, text: text, flush: flush));
+    scheduleMicrotask(() {
+      if (_events.isClosed) return;
+      _events.add(CompanionVoiceEvent(CompanionVoiceEventType.start, id));
+      _events.add(CompanionVoiceEvent(CompanionVoiceEventType.done, id));
+    });
+  }
+
+  @override
+  void stop() {}
+
+  @override
+  void dispose() => unawaited(_events.close());
+}
+
+class _FixedSpeechVoiceSettings extends SpeechVoiceSettingsController {
+  _FixedSpeechVoiceSettings(this._settings);
+  final CompanionVoiceSettings _settings;
+
+  @override
+  CompanionVoiceSettings? build() => _settings;
+
+  @override
+  Future<CompanionVoiceSettings> ready() async => _settings;
+}
+
+class _FakeEdgeSocket implements EdgeTtsSocket {
+  _FakeEdgeSocket(this.frames, {this.onSsml});
+
+  final List<Object> frames;
+  final void Function(String ssmlFrame)? onSsml;
+  final _ctrl = StreamController<Object?>();
+  var _sent = 0;
+
+  @override
+  Stream<Object?> get stream => _ctrl.stream;
+
+  @override
+  void send(String data) {
+    _sent++;
+    if (_sent == 2) {
+      onSsml?.call(data);
+      scheduleMicrotask(() {
+        for (final frame in frames) {
+          _ctrl.add(frame);
+        }
+        _ctrl.close();
+      });
+    }
+  }
+
+  @override
+  Future<void> close() async {
+    if (!_ctrl.isClosed) await _ctrl.close();
+  }
+}
+
+Uint8List _audioFrame(List<int> payload) {
+  final header = utf8.encode('X-RequestId:1\r\nContent-Type:audio/mpeg\r\nPath:audio\r\n');
+  final out = BytesBuilder()
+    ..add([(header.length >> 8) & 0xFF, header.length & 0xFF])
+    ..add(header)
+    ..add(payload);
+  return out.takeBytes();
+}
+
+String _extractSsmlText(String ssmlFrame) {
+  final match = RegExp(r"<prosody[^>]*>([\s\S]*?)</prosody>").firstMatch(ssmlFrame);
+  return match?.group(1) ?? '';
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  const mp3 = [0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB];
+  const channel = MethodChannel('dsh/companion_voice');
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    edgeTtsCache.clear();
+    setEdgeTtsDefaultSpeed(1.0);
+    resetEdgeTtsCircuitBreaker();
+  });
+
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+    edgeTtsCache.clear();
+    setEdgeTtsDefaultSpeed(1.0);
+    resetEdgeTtsCircuitBreaker();
+  });
+
+  group('Shared chunking parity (SpeakerOut <-> ReadAloudController)', () {
+    test('SpeakerOut and ReadAloudController.prefetch produce 100% identical chunks without splitting short commas', () async {
+      final samples = <String>[
+        // Short opening sentence with a comma: must NOT be chopped mid-sentence in read-aloud.
+        '先写出幂函数导数公式，把指数二搬到前面。',
+        // Multi-sentence lecture explanation with commas and multiple periods.
+        '第一段先写出已知条件和目标函数，再把边界点全部标出来。'
+            '第二段把原函数拆成两个可微部分，分别求导并检查符号，不要遗漏内层导数。'
+            '第三段代入临界点比较单调性变化，最后核对区间端点的取值并写出完整结论。',
+        // Very long clause exceeding max(200) without full stops.
+        '这是一个用于验证超长无句号文本分段一致性的连续说明，' * 12,
+      ];
+
+      expect(chunkForSpeakerOut(samples.first), [samples.first]);
+
+      // Streaming voice-call mode still keeps fast 8-char comma splitting for low TTFA.
+      final streamingChunker = SpeechChunker.forSpeakerOut(streaming: true)..add('好的，这周末北京以晴为主，周六最高二十度');
+      expect(streamingChunker.take(), ['好的，这周末北京以晴为主，']);
+
+      for (final sample in samples) {
+        edgeTtsCache.clear();
+        final expectedChunks = chunkForSpeakerOut(sample);
+        expect(expectedChunks, isNotEmpty);
+
+        // 1. Capture exact chunks SpeakerOut sends to CompanionSpeaker.
+        final recorder = _RecordingSpeaker();
+        final out = SpeakerOut(recorder);
+        final done = Completer<void>();
+        final sub = out.events.listen((e) {
+          if (e is SpeechOutDone && !done.isCompleted) done.complete();
+        });
+        out
+          ..add(sample)
+          ..finish();
+        await done.future.timeout(const Duration(seconds: 3));
+        await sub.cancel();
+        recorder.dispose();
+
+        final speakerTexts = recorder.spoken.map((item) => item.text).toList();
+        expect(speakerTexts, expectedChunks);
+
+        // 2. Capture exact chunks ReadAloudController.prefetch sends to Edge TTS.
+        final prefetchedTexts = <String>[];
+        final container = ProviderContainer(
+          overrides: [
+            speechVoiceSettingsProvider.overrideWith(
+              () => _FixedSpeechVoiceSettings(const CompanionVoiceSettings(source: CompanionVoiceSource.edge)),
+            ),
+            edgeTtsPrefetchConnectorProvider.overrideWithValue((_, _) async {
+              return _FakeEdgeSocket(
+                [_audioFrame(mp3), 'X-RequestId:1\r\nPath:turn.end\r\n\r\n'],
+                onSsml: (frame) => prefetchedTexts.add(_extractSsmlText(frame)),
+              );
+            }),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await container.read(readAloudProvider.notifier).prefetch('parity-msg', sample, maxChunks: expectedChunks.length);
+        expect(prefetchedTexts, expectedChunks);
+        expect(prefetchedTexts, speakerTexts);
+
+        // Every SpeakerOut chunk hits EdgeTtsCache with the exact key generated by prefetch.
+        for (final chunk in speakerTexts) {
+          final key = EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: chunk);
+          expect(edgeTtsCache.peek(key), isNotNull, reason: 'missing cache entry for "$chunk"');
+        }
+      }
+    });
+
+    test('ReadAloudController.prefetch honors maxChunks and masks secrets before external synthesis', () async {
+      final fourChunksText =
+          '第一句先完整检查已知边界条件、定义域与区间限制。'
+          '第二句把复合函数拆成外层函数和内层函数，再按链式法则逐项展开并化简分子分母的公共因子。'
+          '第三句把所有驻点与不可导点分别列表，逐一判断每个子区间内一阶导数的正负号变化方向。'
+          '第四句最后把端点取值与极值放在一起核对，写出完整的最大值与最小值证明结论。';
+      final allChunks = chunkForSpeakerOut(fourChunksText);
+      expect(allChunks.length, greaterThanOrEqualTo(3));
+
+      final sentSsml = <String>[];
+      final container = ProviderContainer(
+        overrides: [
+          speechVoiceSettingsProvider.overrideWith(
+            () => _FixedSpeechVoiceSettings(const CompanionVoiceSettings(source: CompanionVoiceSource.edge)),
+          ),
+          edgeTtsPrefetchConnectorProvider.overrideWithValue((_, _) async {
+            return _FakeEdgeSocket(
+              [_audioFrame(mp3), 'X-RequestId:1\r\nPath:turn.end\r\n\r\n'],
+              onSsml: (frame) => sentSsml.add(_extractSsmlText(frame)),
+            );
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await container.read(readAloudProvider.notifier).prefetch('cap-msg', fourChunksText, maxChunks: 2);
+      expect(sentSsml, hasLength(2));
+      expect(sentSsml, allChunks.take(2).toList());
+
+      sentSsml.clear();
+      await container.read(readAloudProvider.notifier).prefetch(
+        'secret-msg',
+        '请使用密钥 sk-proj1234567890abcdefghij 和 ghp_abcdefghijklmnopqrstuvwxyz1234567890 连接',
+      );
+      expect(sentSsml, hasLength(1));
+      expect(sentSsml.single, isNot(contains('1234567890abcdefghij')));
+      expect(sentSsml.single, isNot(contains('abcdefghijklmnopqrstuvwxyz1234567890')));
+    });
+  });
+
+  group('CompanionSpeaker next-line prewrite and temp-file lifecycle', () {
+    late Directory tempDir;
+    late MethodChannel testChannel;
+
+    setUp(() {
+      tempDir = Directory.systemTemp.createTempSync('companion-prewrite-');
+      testChannel = MethodChannel('dsh/companion_voice_prewrite_${DateTime.now().microsecondsSinceEpoch}');
+    });
+
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(testChannel, null);
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+
+    Future<void> emitNative(String type, String id) =>
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.handlePlatformMessage(
+          testChannel.name,
+          const StandardMethodCodec().encodeMethodCall(MethodCall('event', {'type': type, 'id': id})),
+          (_) {},
+        );
+
+    Future<void> waitForFilesEmpty() async {
+      final sw = Stopwatch()..start();
+      while (tempDir.listSync().isNotEmpty && sw.elapsed < const Duration(seconds: 2)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    }
+
+    test('prewrites next queued clip while line 1 plays, hands off immediately, and deletes all temp files', () async {
+      const text1 = '第一句预写测试';
+      const text2 = '第二句预写测试';
+      final bytes1 = Uint8List.fromList([...mp3, 1]);
+      final bytes2 = Uint8List.fromList([...mp3, 2]);
+      edgeTtsCache.put(
+        EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: text1),
+        EdgeTtsSynthesisResult(audio: CompanionVoiceAudio(bytes1, 'mp3'), boundaries: const []),
+      );
+      edgeTtsCache.put(
+        EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: text2),
+        EdgeTtsSynthesisResult(audio: CompanionVoiceAudio(bytes2, 'mp3'), boundaries: const []),
+      );
+
+      final played = <({String id, String path})>[];
+      final line1Playing = Completer<void>();
+      final line2Playing = Completer<void>();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(testChannel, (call) async {
+        if (call.method == 'play') {
+          final args = call.arguments as Map;
+          final id = args['id'] as String;
+          final path = args['path'] as String;
+          played.add((id: id, path: path));
+          if (id == 'line-1' && !line1Playing.isCompleted) line1Playing.complete();
+          if (id == 'line-2' && !line2Playing.isCompleted) line2Playing.complete();
+          return true;
+        }
+        return call.method == 'ready' ? true : null;
+      });
+
+      final voice = CompanionVoice(testChannel);
+      final speaker = CompanionSpeaker(
+        voice,
+        () => MockClient((_) async => http.Response('', 500)),
+        () async => tempDir,
+      );
+      addTearDown(() {
+        speaker.dispose();
+        voice.dispose();
+      });
+      speaker.settings = const CompanionVoiceSettings(source: CompanionVoiceSource.edge);
+
+      speaker.speak('line-1', text1);
+      speaker.speak('line-2', text2);
+      await line1Playing.future.timeout(const Duration(seconds: 2));
+
+      // While line-1 is STILL playing (before done), line-2 must already be written to disk.
+      final prewritten = File('${tempDir.path}/companion-voice-line-2.mp3');
+      final sw = Stopwatch()..start();
+      while (!prewritten.existsSync() && sw.elapsed < const Duration(seconds: 2)) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(prewritten.existsSync(), isTrue);
+      expect(prewritten.readAsBytesSync(), bytes2);
+      expect(played.map((p) => p.id), ['line-1']);
+
+      // Finish line-1: line-2 plays using the prewritten path immediately, and line-1's file is removed.
+      await emitNative('done', 'line-1');
+      await line2Playing.future.timeout(const Duration(seconds: 2));
+      expect(played.last.id, 'line-2');
+      expect(played.last.path, prewritten.path);
+
+      await emitNative('done', 'line-2');
+      await waitForFilesEmpty();
+      expect(tempDir.listSync(), isEmpty);
+    });
+
+    test('stop() and generation switch clean up prewritten files and leave zero orphan temp files', () async {
+      const text1 = '首句中断测试';
+      const text2 = '次句应被清理';
+      const text3 = '新世代首句';
+      for (final text in [text1, text2, text3]) {
+        edgeTtsCache.put(
+          EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: text),
+          EdgeTtsSynthesisResult(audio: CompanionVoiceAudio(Uint8List.fromList(mp3), 'mp3'), boundaries: const []),
+        );
+      }
+
+      final line1Playing = Completer<void>();
+      final line3Playing = Completer<void>();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(testChannel, (call) async {
+        if (call.method == 'play') {
+          final id = (call.arguments as Map)['id'] as String;
+          if (id == 'line-1' && !line1Playing.isCompleted) line1Playing.complete();
+          if (id == 'line-3' && !line3Playing.isCompleted) line3Playing.complete();
+          return true;
+        }
+        return call.method == 'ready' ? true : null;
+      });
+
+      final voice = CompanionVoice(testChannel);
+      final speaker = CompanionSpeaker(
+        voice,
+        () => MockClient((_) async => http.Response('', 500)),
+        () async => tempDir,
+      );
+      addTearDown(() {
+        speaker.dispose();
+        voice.dispose();
+      });
+      speaker.settings = const CompanionVoiceSettings(source: CompanionVoiceSource.edge);
+
+      speaker.speak('line-1', text1);
+      speaker.speak('line-2', text2);
+      await line1Playing.future.timeout(const Duration(seconds: 2));
+
+      final prewritten = File('${tempDir.path}/companion-voice-line-2.mp3');
+      final sw = Stopwatch()..start();
+      while (!prewritten.existsSync() && sw.elapsed < const Duration(seconds: 2)) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(prewritten.existsSync(), isTrue);
+
+      // Generation switch via flush=true immediately stops line-1 and purges prewritten line-2.
+      speaker.speak('line-3', text3, flush: true);
+      await line3Playing.future.timeout(const Duration(seconds: 2));
+      final sw2 = Stopwatch()..start();
+      while ((File('${tempDir.path}/companion-voice-line-1.mp3').existsSync() || prewritten.existsSync()) &&
+          sw2.elapsed < const Duration(seconds: 2)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(File('${tempDir.path}/companion-voice-line-1.mp3').existsSync(), isFalse);
+      expect(prewritten.existsSync(), isFalse);
+
+      // Mid-playback stop() cleans up line-3 as well.
+      speaker.stop();
+      await waitForFilesEmpty();
+      expect(tempDir.listSync(), isEmpty);
+    });
+
+    test('playback refusal after prewrite still cleans up the prewritten temp file', () async {
+      const text1 = '首句成功';
+      const text2 = '次句播放失败';
+      for (final text in [text1, text2]) {
+        edgeTtsCache.put(
+          EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: text),
+          EdgeTtsSynthesisResult(audio: CompanionVoiceAudio(Uint8List.fromList(mp3), 'mp3'), boundaries: const []),
+        );
+      }
+
+      final line1Playing = Completer<void>();
+      final line2Refused = Completer<void>();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(testChannel, (call) async {
+        if (call.method == 'ready') return false; // disable phone fallback so error finishes immediately
+        if (call.method == 'play') {
+          final id = (call.arguments as Map)['id'] as String;
+          if (id == 'line-1') {
+            if (!line1Playing.isCompleted) line1Playing.complete();
+            return true;
+          }
+          if (id == 'line-2') {
+            if (!line2Refused.isCompleted) line2Refused.complete();
+            return false;
+          }
+        }
+        return null;
+      });
+
+      final voice = CompanionVoice(testChannel);
+      final speaker = CompanionSpeaker(
+        voice,
+        () => MockClient((_) async => http.Response('', 500)),
+        () async => tempDir,
+      );
+      addTearDown(() {
+        speaker.dispose();
+        voice.dispose();
+      });
+      speaker.settings = const CompanionVoiceSettings(source: CompanionVoiceSource.edge);
+
+      speaker.speak('line-1', text1);
+      speaker.speak('line-2', text2);
+      await line1Playing.future.timeout(const Duration(seconds: 2));
+
+      final prewritten = File('${tempDir.path}/companion-voice-line-2.mp3');
+      final sw = Stopwatch()..start();
+      while (!prewritten.existsSync() && sw.elapsed < const Duration(seconds: 2)) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(prewritten.existsSync(), isTrue);
+
+      await emitNative('done', 'line-1');
+      await line2Refused.future.timeout(const Duration(seconds: 2));
+      await waitForFilesEmpty();
+      expect(tempDir.listSync(), isEmpty);
+    });
+  });
+
+  group('Real chunk-start WordBoundary calibration (C2)', () {
+    late Directory tempDir;
+
+    setUp(() {
+      tempDir = Directory.systemTemp.createTempSync('read-aloud-calib-');
+    });
+
+    tearDown(() {
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+
+    Future<void> emitNative(String type, String id) =>
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.handlePlatformMessage(
+          channel.name,
+          const StandardMethodCodec().encodeMethodCall(MethodCall('event', {'type': type, 'id': id})),
+          (_) {},
+        );
+
+    test('shifts chunk 2 & 3 WordBoundary offsets right by exact 300ms player handoff gap', () async {
+      var now = DateTime.utc(2027, 1, 1, 12, 0, 0);
+      await withClock(Clock(() => now), () async {
+        const chunk1 = '第一句先完整写出目标函数、定义域与全部边界条件。';
+        const chunk2 = '第二句仔细检查求导过程中的负号变化，把复合函数外层导数和内层导数逐项展开并化简分子分母的公共因子，确认各项符号都没有遗漏。';
+        const chunk3 = '第三句最后代入切点坐标核验最终斜率结论。';
+        const fullText = '$chunk1$chunk2$chunk3';
+        expect(chunkForSpeakerOut(fullText), [chunk1, chunk2, chunk3]);
+
+        edgeTtsCache.put(
+          EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: chunk1),
+          EdgeTtsSynthesisResult(
+            audio: CompanionVoiceAudio(Uint8List.fromList(mp3), 'mp3'),
+            boundaries: const [EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句')],
+          ),
+        );
+        edgeTtsCache.put(
+          EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: chunk2),
+          EdgeTtsSynthesisResult(
+            audio: CompanionVoiceAudio(Uint8List.fromList(mp3), 'mp3'),
+            boundaries: const [
+              EdgeWordBoundary(offsetMs: 0, durationMs: 250, text: '第二句'),
+              EdgeWordBoundary(offsetMs: 250, durationMs: 300, text: '负号'),
+            ],
+          ),
+        );
+        edgeTtsCache.put(
+          EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: chunk3),
+          EdgeTtsSynthesisResult(
+            audio: CompanionVoiceAudio(Uint8List.fromList(mp3), 'mp3'),
+            boundaries: const [EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第三句')],
+          ),
+        );
+
+        final playedIds = <String>[];
+        final chunk1Ready = Completer<String>();
+        final chunk2Ready = Completer<String>();
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'play') {
+            final id = (call.arguments as Map)['id'] as String;
+            playedIds.add(id);
+            if (playedIds.length == 1 && !chunk1Ready.isCompleted) chunk1Ready.complete(id);
+            if (playedIds.length == 2 && !chunk2Ready.isCompleted) chunk2Ready.complete(id);
+            return true;
+          }
+          return switch (call.method) {
+            'ready' || 'speak' => true,
+            _ => null,
+          };
+        });
+
+        final container = ProviderContainer(
+          overrides: [
+            companionVoiceClientProvider.overrideWithValue(
+              () => MockClient((_) async => throw StateError('unexpected HTTP')),
+            ),
+            companionVoiceFolderProvider.overrideWithValue(() async => tempDir),
+            speechVoiceSettingsProvider.overrideWith(
+              () => _FixedSpeechVoiceSettings(const CompanionVoiceSettings(source: CompanionVoiceSource.edge)),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final ctrl = container.read(readAloudProvider.notifier);
+        await ctrl.toggle('calib-step', fullText);
+
+        // t = 0ms: chunk 1 starts playing -> provisional offsets use inferredDurationMs (200ms, 750ms).
+        final id1 = await chunk1Ready.future.timeout(const Duration(seconds: 2));
+        await emitNative('start', id1);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(container.read(readAloudProvider).activeBoundaries, const [
+          EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句'),
+          EdgeWordBoundary(offsetMs: 200, durationMs: 250, text: '第二句'),
+          EdgeWordBoundary(offsetMs: 450, durationMs: 300, text: '负号'),
+          EdgeWordBoundary(offsetMs: 750, durationMs: 200, text: '第三句'),
+        ]);
+
+        // t = 200ms: chunk 1 ends.
+        now = now.add(const Duration(milliseconds: 200));
+        await emitNative('done', id1);
+        final id2 = await chunk2Ready.future.timeout(const Duration(seconds: 2));
+
+        // Simulate a 300ms native player handoff gap -> chunk 2 actually starts at t = 500ms.
+        now = now.add(const Duration(milliseconds: 300));
+        await emitNative('start', id2);
+        await Future<void>.delayed(Duration.zero);
+
+        final calibrated = container.read(readAloudProvider).activeBoundaries;
+        expect(calibrated, const [
+          EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句'),
+          EdgeWordBoundary(offsetMs: 500, durationMs: 250, text: '第二句'),
+          EdgeWordBoundary(offsetMs: 750, durationMs: 300, text: '负号'),
+          EdgeWordBoundary(offsetMs: 1050, durationMs: 200, text: '第三句'),
+        ]);
+
+        // Verify EduBoardPlayer aligns the whiteboard red-circle cue to the +300ms shifted time (750 - 120 = 630ms).
+        const cue = EduBoardCue(id: 'c_neg', kind: EduCueKind.circle, stepId: 's1', word: '负号');
+        final step = const EduBoardStep(
+          id: 's1',
+          columnIndex: 0,
+          order: 0,
+          kind: EduStepKind.derivation,
+          title: '核对负号',
+          body: '一二三四五六七八九十甲乙丙丁',
+          say: fullText,
+          cues: [cue],
+        );
+        final player = EduBoardPlayer(
+          doc: EduBoardDoc(
+            id: 'calib-board',
+            title: '校准',
+            columns: [EduBoardColumn(id: 'c1', title: '列', steps: [step])],
+            steps: [step],
+          ),
+        );
+        player.start(nowMs: 0);
+        player.onVoiceStarted('s1', nowMs: 0);
+        expect(player.onWordBoundaries('s1', calibrated, elapsedMs: 500, nowMs: 500), isEmpty);
+        expect(player.tick(629), isEmpty);
+        final cueEffects = player.tick(630);
+        expect(cueEffects, hasLength(1));
+        expect((cueEffects.single as EduPlayerCueEffect).cue.id, 'c_neg');
+        expect((cueEffects.single as EduPlayerCueEffect).triggerMs, 630);
+
+        ctrl.stop();
+      });
+    });
+  });
+}
