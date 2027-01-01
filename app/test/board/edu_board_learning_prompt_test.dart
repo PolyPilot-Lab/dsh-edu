@@ -231,6 +231,32 @@ void main() {
       expect(lecture.topic, '网页设计');
     });
 
+    test('a direct whiteboard opt-out takes precedence over a request to explain', () {
+      for (final text in [
+        '不要使用白板，讲讲导数',
+        '请别再自动打开互动白板，讲一下概率论',
+        '请勿开启白板讲解',
+        '不使用白板，讲讲导数',
+        '不要在白板上讲题',
+        'Do not open the whiteboard',
+        "Please don't use a whiteboard to explain derivatives",
+        'Explain derivatives without using the whiteboard',
+        'Don’t open the whiteboard',
+        "I don't want to open a whiteboard",
+        'Please do not explain it on the whiteboard',
+      ]) {
+        expect(detectEduLearningIntent(text).isLearning, isFalse, reason: text);
+      }
+      for (final text in [
+        '请使用白板讲解导数',
+        '不要直接告诉我答案，请用白板讲讲思路',
+        'Please open the whiteboard',
+        'Do not skip the details. Use a whiteboard.',
+      ]) {
+        expect(detectEduLearningIntent(text).kind, EduLearningKind.whiteboard, reason: text);
+      }
+    });
+
     test('excludes slash commands, short acknowledgements, quick reference, and non-study file ops', () {
       expect(detectEduLearningIntent('/compact').isLearning, isFalse);
       expect(detectEduLearningIntent('好的谢谢').isLearning, isFalse);
@@ -315,6 +341,82 @@ void main() {
         expect(chat.sent, hasLength(1));
       });
     }
+
+    testWidgets('phone follows the original row and fence when the explicit ID arrives after the steps', (tester) async {
+      usePhoneView(tester);
+      final harness = ChatHarness(session: 's1');
+      await _pumpShell(tester, harness: harness);
+      final chat = harness.controllers['s1']!;
+      await _sendFromComposer(tester, '秒讲生成式模型');
+      final user = UserChatItem(seq: 1, time: DateTime(2027), text: chat.sent.single, images: const [], files: const []);
+      const start = '```dsh-board\n{"title":"原题","steps":[{"id":"s1","body":"第一步"},';
+      const preview = AssistantChatItem(id: 'd1', rowKey: 'm1.0', text: start, reasoning: '', streaming: true);
+      Future<void> emit(List<AssistantChatItem> rows, {bool done = false}) async {
+        chat.emit(ChatState(loading: false, running: !done, items: [user, ...rows]));
+        await pumpFrames(tester, 6);
+      }
+
+      EduBoardPage board() => tester.widget<EduBoardPage>(find.byType(EduBoardPage));
+      await emit([preview]);
+      expect(board().doc.id, 's1_m1.0');
+      expect(board().isStreaming, isTrue);
+
+      // A later assistant row can even reuse the ID of the live preview.
+      const other = AssistantChatItem(
+        id: 'a3',
+        rowKey: 'm1.1',
+        text: '```dsh-board\n{"id":"s1_m1.0","title":"其他行","steps":[{"body":"其他答案"}]}\n```',
+        reasoning: '',
+        seq: 3,
+      );
+      await emit([preview, other]);
+      expect(board().doc.title, '原题');
+      expect(board().isStreaming, isTrue);
+
+      // A second fence in the same row must not take over either.
+      const first = '$start{"id":"s2","body":"第二步"}],"id":"final-id"}\n```';
+      const finalRow = AssistantChatItem(
+        id: 'a2',
+        rowKey: 'm1.0',
+        text: '$first\n```dsh-board\n{"id":"s1_m1.0","title":"其他围栏","steps":[{"body":"其他内容"}]}\n```',
+        reasoning: '',
+        seq: 2,
+      );
+      await emit([finalRow, other], done: true);
+      expect(board().isStreaming, isFalse);
+      expect(board().doc.id, 'final-id');
+      expect(board().doc.steps.map((s) => s.body), ['第一步', '第二步']);
+      expect(board().rawBoardJson, contains('final-id'));
+      expect(board().rawBoardJson, isNot(contains('其他围栏')));
+    });
+
+    testWidgets('explicit opt-out suppresses automatic expansion only for that reply', (tester) async {
+      _useTabletView(tester);
+      final harness = ChatHarness(session: 's1');
+      await _pumpShell(tester, harness: harness);
+      final chat = harness.controllers['s1']!;
+      final container = _container(tester);
+      container.read(eduBoardExpandPolicyProvider.notifier).setPolicy(EduBoardExpandPolicy.autoConfirmed);
+      const decline = '不要使用白板，讲讲导数';
+      await _sendFromComposer(tester, decline);
+      expect(chat.sent.single, decline);
+      expect(container.read(eduBoardAutoPromptProvider), isNull);
+      chat.emit(
+        ChatState(
+          loading: false,
+          items: [
+            UserChatItem(seq: 1, time: DateTime(2027), text: decline, images: const [], files: const []),
+            const AssistantChatItem(id: 'a2', seq: 2, text: _fourierBoardFence, reasoning: ''),
+          ],
+        ),
+      );
+      await pumpFrames(tester);
+      expect(find.byType(EduBoardPage), findsNothing);
+      expect(find.byKey(const ValueKey('edu-board-card-board-fourier-1')), findsOneWidget);
+      await _sendFromComposer(tester, 'Please open the whiteboard');
+      expect(chat.sent.last, contains('<dsh-note>'));
+      expect(container.read(eduBoardAutoPromptProvider)?.wantsAutoOpen, isTrue);
+    });
 
     test('numbered fallback IDs keep the matching historical fence through patches', () {
       const fence = '```dsh-board\n{"steps":[{"id":"step","body":"题意"}]}\n```\n';
@@ -606,6 +708,8 @@ void main() {
         '科目：高数\n求导数\n参考答案已遮挡。请先等我作答或说出第一步思路',
         '【原页速查】科目：线性代数',
         '不用白板，讲讲拉格朗日中值定理',
+        '不要使用白板，讲讲导数',
+        'Do not open the whiteboard',
         '这道题只给一步提示',
         '帮我写一个 HTML 网页讲解矩阵',
         '【白板手写截图 · 批改请求】求导',

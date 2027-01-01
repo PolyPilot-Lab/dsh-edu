@@ -17,6 +17,7 @@ final class EduBoardStreamSnapshot {
     required this.isComplete,
     required this.completedStepCount,
     this.pendingStepTitle,
+    this.fence,
   });
 
   final EduBoardDoc doc;
@@ -25,6 +26,9 @@ final class EduBoardStreamSnapshot {
 
   /// Title of the next step currently being streamed (once its `"title"` string closes), or null.
   final String? pendingStepTitle;
+
+  /// The actual parsed fence, even when a later fence is still incomplete.
+  final ({int index, String payload, String trailing})? fence;
 }
 
 final _openBoardFenceRe = RegExp(
@@ -34,11 +38,15 @@ final _openBoardFenceRe = RegExp(
 
 final class _ExtractedFence {
   const _ExtractedFence({
+    required this.start,
+    required this.end,
     required this.payload,
     required this.isClosed,
     required this.isStreamHint,
   });
 
+  final int start;
+  final int end;
   final String payload;
   final bool isClosed;
   final bool isStreamHint;
@@ -51,10 +59,12 @@ final class _ExtractedFence {
 ///
 /// Returns `null` until at least one complete step object has closed, or if the
 /// payload is malformed / exceeds the 64KB cap. Never throws.
+/// With [fenceIndex], follow only that zero-based fence in the message.
 EduBoardStreamSnapshot? parseStreamingEduBoard(
   String rawMarkdownOrJson, {
   String? fallbackId,
   String? legacyFallbackId,
+  int? fenceIndex,
 }) {
   if (rawMarkdownOrJson.isEmpty) return null;
   try {
@@ -64,6 +74,7 @@ EduBoardStreamSnapshot? parseStreamingEduBoard(
       // a second fence has only just opened, while a single streaming fence returns null
       // until its first step completes.
       for (var i = fences.length - 1; i >= 0; i--) {
+        if (fenceIndex != null && i != fenceIndex) continue;
         final f = fences[i];
         String? numbered(String? id) => id == null || i == 0 ? id : '${id}_${i + 1}';
         final snap = _parsePayload(
@@ -74,11 +85,21 @@ EduBoardStreamSnapshot? parseStreamingEduBoard(
           isFenceClosed: f.isClosed,
           preferNdjson: f.isStreamHint,
         );
-        if (snap != null) return snap;
+        if (snap != null) {
+          final end = i + 1 < fences.length ? fences[i + 1].start : rawMarkdownOrJson.length;
+          return EduBoardStreamSnapshot(
+            doc: snap.doc,
+            isComplete: snap.isComplete,
+            completedStepCount: snap.completedStepCount,
+            pendingStepTitle: snap.pendingStepTitle,
+            fence: (index: i, payload: f.payload.trim(), trailing: rawMarkdownOrJson.substring(f.end, end)),
+          );
+        }
       }
       return null;
     }
 
+    if (fenceIndex != null) return null;
     // Raw JSON or raw NDJSON (no fence wrapper).
     final trimmed = rawMarkdownOrJson.trimLeft();
     if (!trimmed.startsWith('{')) return null;
@@ -117,6 +138,8 @@ List<_ExtractedFence> _extractBoardFences(String text) {
     if (closeMatch != null) {
       out.add(
         _ExtractedFence(
+          start: match.start,
+          end: closeMatch.end,
           payload: text.substring(bodyStart, closeMatch.start),
           isClosed: true,
           isStreamHint: tag == 'dsh-board-stream',
@@ -126,6 +149,8 @@ List<_ExtractedFence> _extractBoardFences(String text) {
     } else {
       out.add(
         _ExtractedFence(
+          start: match.start,
+          end: text.length,
           payload: text.substring(bodyStart),
           isClosed: false,
           isStreamHint: tag == 'dsh-board-stream',

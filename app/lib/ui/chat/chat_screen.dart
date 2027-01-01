@@ -291,7 +291,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       return;
     }
     final policy = ref.read(eduBoardExpandPolicyProvider);
-    if (_currentSplitCapable && !splitOpen && policy.autoExpands) {
+    // Respect a one-turn opt-out even if the model returns a board anyway.
+    if (_currentSplitCapable && !splitOpen && policy.autoExpands && _declinedBoardTurn?.reply(state.items) == null) {
       final resolved = _resolveEduBoard(sessionId, state.items);
       ref.read(eduBoardSplitOpenProvider.notifier).openWith(
             doc: newlyClosed,
@@ -561,6 +562,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   int _lastAcceptedPromptSend = 0;
   final _sendingLessons = <EduBoardTurn, VoidCallback>{};
   EduBoardTurn? _boardTurn;
+  EduBoardTurn? _declinedBoardTurn;
 
   /// Only this wait may resume a send or clear the composer's busy state.
   Object? _syncWait;
@@ -671,6 +673,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       ref.read(eduBoardExpandPolicyProvider);
       ref.listenManual(eduHostScopeProvider, (_, _) {
         _sendingLessons.clear();
+        _declinedBoardTurn = null;
         _boardTurn = null;
         ref.read(eduBoardAutoPromptProvider.notifier).clear();
       });
@@ -685,6 +688,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       ref.read(eduBoardExpandPolicyProvider.notifier).clearPendingBoard();
       ref.read(eduBoardQuickExitPromptProvider.notifier).dismiss();
       _sendingLessons.clear();
+      _declinedBoardTurn = null;
       _boardTurn = null;
       ref.read(eduBoardAutoPromptProvider.notifier).clear();
       ref.read(eduBoardChatRailUnreadProvider.notifier).clear();
@@ -694,6 +698,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _dropPreparedPhoneSkill();
       _draftScope = Object();
       _sendingLessons.clear();
+      _declinedBoardTurn = null;
       _boardTurn = null;
       ref.read(eduBoardAutoPromptProvider.notifier).clear();
       // A create failure (and its Host's raw error) belongs to the old client.
@@ -1140,7 +1145,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       // A bare upload is not by itself a request to solve the exercise.
       final lecture = intent.isLearning && intent.kind != EduLearningKind.uploadStudy;
       final message = lecture ? '$text\n${appNote(eduBoardTeachingNote)}' : text;
-      final turn = intent.isLearning ? EduBoardTurn(message, current) : null;
+      final declined = edu && !intent.isLearning && explicitlyDeclinesEduBoard(typed);
+      final turn = intent.isLearning || declined ? EduBoardTurn(message, current) : null;
       void accept() {
         if (!edu ||
             sendSequence <= _lastAcceptedPromptSend ||
@@ -1151,7 +1157,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         }
         _lastAcceptedPromptSend = sendSequence;
         final prompt = ref.read(eduBoardAutoPromptProvider.notifier);
-        if (turn == null || ref.read(eduBoardSplitOpenProvider)) {
+        _declinedBoardTurn = declined ? turn : null;
+        if (turn == null || declined || ref.read(eduBoardSplitOpenProvider)) {
           prompt.clear();
           return;
         }
@@ -1774,14 +1781,28 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // A phone route lives outside ChatScreen's rebuilds. Follow just the board
     // that opened it, then stop listening once its fence closes.
     final boardHost = ref.read(eduHostScopeProvider);
+    final source = resolved.source;
     var current = resolved;
-    final content = sessionId != null && resolved.isStreaming
+    final content = sessionId != null && source != null && resolved.isStreaming
         ? Consumer(
             builder: (_, ref, _) {
-              if (current.isStreaming && ref.watch(eduHostScopeProvider) == boardHost) {
-                ref.watch(chatProvider(sessionId).select((s) => _eduBoardSignature(s.items)));
-                final latest = _resolveEduBoard(sessionId, ref.read(chatProvider(sessionId)).items);
-                if (latest.doc.id == current.doc.id) current = latest;
+              if (current.isStreaming &&
+                  ref.watch(eduHostScopeProvider) == boardHost &&
+                  ref.watch(currentSessionProvider) == sessionId) {
+                // The final ID can follow steps in the JSON. Only the row and
+                // fence that opened this route may replace its live preview.
+                final row = ref.watch(
+                  chatProvider(sessionId).select(
+                    (s) => s.items.reversed
+                        .whereType<AssistantChatItem>()
+                        .where((item) => item.key == source.rowKey)
+                        .firstOrNull,
+                  ),
+                );
+                if (row != null) {
+                  final latest = _resolveEduBoard(sessionId, [row], fenceIndex: source.fenceIndex);
+                  if (latest.source == source) current = latest;
+                }
               }
               return page(current);
             },
@@ -1963,6 +1984,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     if (ref.read(currentSessionProvider) == sessionId) {
       _sendingLessons.removeWhere((turn, _) => turn.owns(prompt));
+      if (_declinedBoardTurn?.owns(prompt) ?? false) _declinedBoardTurn = null;
       if (_boardTurn?.owns(prompt) ?? false) {
         _boardTurn = null;
         ref.read(eduBoardAutoPromptProvider.notifier).clear();
@@ -4166,8 +4188,13 @@ List<EduDeskSubjectChip> _buildDeskSubjects(
 String? _legacyBoardId(String sessionId, AssistantChatItem item) =>
     item.rowKey == null || item.streaming ? null : '${sessionId}_${item.id}';
 
-EduBoardStreamSnapshot? _messageBoard(String sessionId, AssistantChatItem item) => parseStreamingEduBoard(
+EduBoardStreamSnapshot? _messageBoard(
+  String sessionId,
+  AssistantChatItem item, {
+  int? fenceIndex,
+}) => parseStreamingEduBoard(
   item.text,
+  fenceIndex: fenceIndex,
   fallbackId: '${sessionId}_${item.key}',
   legacyFallbackId: _legacyBoardId(sessionId, item),
 );
@@ -4474,8 +4501,10 @@ final class _ResolvedEduBoard {
     this.isStreaming = false,
     this.pendingStepTitle,
     this.rawBoardJson,
+    this.source,
   });
 
+  final ({String rowKey, int? fenceIndex})? source;
   final EduBoardDoc doc;
   final List<EduBoardCue> cues;
   final List<EduBoardBranchLink> branchLinks;
@@ -4484,51 +4513,7 @@ final class _ResolvedEduBoard {
   final String? rawBoardJson;
 }
 
-final _chatBoardFenceOpenRe = RegExp(
-  r'^[ \t]*(`{3,}|~{3,})[ \t]*(dsh-board(?:-stream)?)[ \t]*(?:\r?\n|$)',
-  multiLine: true,
-);
-
-/// Finds the raw payload and trailing text after the latest `dsh-board` / `dsh-board-stream`
-/// fence inside [text] so same-message patches and raw archive JSON are both preserved.
-({String? rawPayload, String trailingAfterBoard}) _splitLatestBoardFence(String text) {
-  if (!text.contains('dsh-board')) return (rawPayload: null, trailingAfterBoard: '');
-  String? latestPayload;
-  var latestTrailing = '';
-  var searchFrom = 0;
-
-  while (searchFrom < text.length) {
-    RegExpMatch? match;
-    for (final m in _chatBoardFenceOpenRe.allMatches(text, searchFrom)) {
-      match = m;
-      break;
-    }
-    if (match == null) break;
-    final delim = match.group(1)!;
-    final bodyStart = match.end;
-    final closeRe = RegExp(
-      '^[ \\t]*${RegExp.escape(delim[0])}{${delim.length},}[ \\t]*(?:\\r?\\n|\$)',
-      multiLine: true,
-    );
-    RegExpMatch? closeMatch;
-    for (final m in closeRe.allMatches(text, bodyStart)) {
-      closeMatch = m;
-      break;
-    }
-    if (closeMatch != null) {
-      latestPayload = text.substring(bodyStart, closeMatch.start).trim();
-      latestTrailing = text.substring(closeMatch.end);
-      searchFrom = closeMatch.end;
-    } else {
-      latestPayload = text.substring(bodyStart).trim();
-      latestTrailing = '';
-      break;
-    }
-  }
-  return (rawPayload: latestPayload, trailingAfterBoard: latestTrailing);
-}
-
-_ResolvedEduBoard _resolveEduBoard(String? sessionId, List<ChatItem> items) {
+_ResolvedEduBoard _resolveEduBoard(String? sessionId, List<ChatItem> items, {int? fenceIndex}) {
   EduBoardStreamSnapshot? latestSnap;
   var boardMsgIdx = -1;
   String? rawBoardJson;
@@ -4545,13 +4530,12 @@ _ResolvedEduBoard _resolveEduBoard(String? sessionId, List<ChatItem> items) {
     for (var i = assistantItems.length - 1; i >= 0; i--) {
       final item = assistantItems[i];
       if (!item.text.contains('dsh-board')) continue;
-      final snap = _messageBoard(sessionId, item);
+      final snap = _messageBoard(sessionId, item, fenceIndex: fenceIndex);
       if (snap != null && snap.completedStepCount > 0) {
         latestSnap = snap;
         boardMsgIdx = i;
-        final split = _splitLatestBoardFence(item.text);
-        rawBoardJson = split.rawPayload;
-        sameMsgTrailing = split.trailingAfterBoard;
+        rawBoardJson = snap.fence?.payload;
+        sameMsgTrailing = snap.fence?.trailing ?? '';
         break;
       }
     }
@@ -4577,6 +4561,7 @@ _ResolvedEduBoard _resolveEduBoard(String? sessionId, List<ChatItem> items) {
           patches.addAll(extractEduBoardPatches(text));
         }
       }
+      final source = (rowKey: assistantItems[boardMsgIdx].key, fenceIndex: latestSnap.fence?.index);
       final baseDoc = latestSnap.doc;
       if (patches.isNotEmpty) {
         final patched = applyEduBoardPatches(
@@ -4585,6 +4570,7 @@ _ResolvedEduBoard _resolveEduBoard(String? sessionId, List<ChatItem> items) {
           existingLinks: baseDoc.branchLinks,
         );
         return _ResolvedEduBoard(
+          source: source,
           doc: patched.doc.copyWith(branchLinks: patched.branchLinks),
           cues: initialCues,
           branchLinks: patched.branchLinks,
@@ -4594,6 +4580,7 @@ _ResolvedEduBoard _resolveEduBoard(String? sessionId, List<ChatItem> items) {
         );
       }
       return _ResolvedEduBoard(
+        source: source,
         doc: baseDoc,
         cues: initialCues,
         branchLinks: baseDoc.branchLinks,

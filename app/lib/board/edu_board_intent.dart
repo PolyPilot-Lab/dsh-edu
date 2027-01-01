@@ -87,11 +87,22 @@ final _boardRequest = RegExp(
   caseSensitive: false,
 );
 
+final _boardDeclined = RegExp(
+  r'(?:不(?:要|用|需要|想|希望|必|能)?|别|无需|禁止|勿)\s*(?:(?:再|自动|给我|帮我|为我)\s*)*'
+  r'(?:(?:(?:使用|用|打开|开启|开|上|在|切换到)\s*)?(?:一块)?(?:原生|互动)?白板|秒讲)'
+  r"|\b(?:do\s+not|don['’]t|never|not\s+to|without|no)\s+(?:want\s+to\s+)?(?:automatically\s+)?"
+  r'(?:(?:use|using|open|opening|show|showing|want|explain(?:\s+(?:it|this))?\s+on)\s+)?(?:(?:a|the)\s+)?whiteboard\b',
+  caseSensitive: false,
+);
+
+/// A model may still send a board after the student explicitly declined one.
+bool explicitlyDeclinesEduBoard(String text) => _boardDeclined.hasMatch(text.replaceAll(_kControlOrBidiRe, ' '));
+
 final _skipLesson = RegExp(
-  r'(?:不要|不用|别|无需|不需要|不想)(?:再)?(?:用|开|打开|上)?(?:互动)?白板|只(?:要|给|用)(?:我)?(?:文字|文本|答案|结论|(?:一|1)?步?提示)'
+  r'只(?:要|给|用)(?:我)?(?:文字|文本|答案|结论|(?:一|1)?步?提示)'
   r'|参考答案已遮挡|闭卷复测|到期复测|待独立过|不要(?:给)?提示|只查原页'
   r'|(?:写|生成|制作|创建|导出|做)(?:一[个份张])?\s*(?:HTML|网页|文件|PPT)'
-  r'|\b(?:no whiteboard|without (?:a |the )?whiteboard|text only|just (?:the answer|a hint))\b',
+  r'|\b(?:text only|just (?:the answer|a hint))\b',
   caseSensitive: false,
 );
 
@@ -201,6 +212,7 @@ EduLearningIntent detectEduLearningIntent(
       sanitized.startsWith('【原页速查】') ||
       sanitized.startsWith('【遮答案练题】') ||
       sanitized.startsWith('【白板手写截图') ||
+      _boardDeclined.hasMatch(sanitized) ||
       _skipLesson.hasMatch(sanitized)) {
     return EduLearningIntent.none;
   }
