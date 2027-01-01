@@ -437,6 +437,28 @@ void main() {
     expect(tester.getRect(find.byKey(const ValueKey('edu-chat-split-slot'))).width, greaterThan(400.0));
   });
 
+  testWidgets('split board only accepts teacher annotations after the latest board fence', (tester) async {
+    _useTabletView(tester);
+    const cue = '```dsh-board-cue\n{"kind":"focus","stepId":"s2"}\n```\n';
+    ChatState stateWith(String trailing) => ChatState(
+      loading: false,
+      items: [
+        AssistantChatItem(id: 'old', text: '$_olderBoardFence$cue', reasoning: '', streaming: false, seq: 1),
+        AssistantChatItem(id: 'new', text: '$cue$_boardFence$trailing', reasoning: '', streaming: false, seq: 2),
+      ],
+    );
+    final harness = ChatHarness(session: 's1', states: {'s1': stateWith('')});
+    await _pumpShell(tester, harness: harness);
+    await tester.tap(find.byKey(const ValueKey('chat-edu-board')));
+    await pumpFrames(tester, 10);
+    expect(tester.widget<EduBoardPage>(find.byType(EduBoardPage)).initialCues, isEmpty);
+    harness.controllers['s1']!.emit(stateWith(cue));
+    await pumpFrames(tester);
+    expect(tester.widget<EduBoardPage>(find.byType(EduBoardPage)).initialCues.single.stepId, 's2');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
   testWidgets('1280x818 tapping inline EduBoardBlock opens that exact doc in 70/30 split pane (not full-screen route)', (
     tester,
   ) async {

@@ -365,8 +365,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   void _scheduleInitialPresentation() {
+    final docId = _doc.id;
+    if (widget.autoStartLecture && _doc.steps.isNotEmpty) {
+      _writingNotifier.holdForVoice(_doc.steps.first.id);
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || docId != _doc.id) return;
       _reportVisibleAssistedSteps();
       if (widget.autoStartLecture && _doc.steps.isNotEmpty) {
         _startLectureWalkthrough(glideCamera: false);
@@ -744,6 +748,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   /// Immediately completes an in-progress writing animation without disturbing
   /// scheduled laser/red-circle teacher cues (tap-to-skip for impatient students).
   void _finishWritingNow() {
+    if (_player?.phase == EduPlayerPhase.awaitingVoice || _player?.phase == EduPlayerPhase.interrupted) return;
     _writingNotifier.finishNow();
   }
 
@@ -817,12 +822,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final result = _cueOverlay.applyCues(
       cues,
       doc: _doc,
+      currentDoc: () => _doc,
       vsync: this,
       reducedMotion: AppMotion.reduced(context),
       initialDelayMs: initialDelayMs,
       staggerMs: staggerMs,
+      onDelayed: (action) => _applyCueResult(action, glideCamera: glideCamera),
     );
+    _applyCueResult(result, glideCamera: glideCamera);
+  }
 
+  void _applyCueResult(EduCueApplyResult result, {required bool glideCamera}) {
+    if (!mounted) return;
     var needsRebuild = false;
     for (final step in result.revealSteps) {
       if (step.order + 1 > _revealedCount) {
@@ -837,13 +848,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
 
     final focusTarget = result.focusStepOrder;
-    if (focusTarget != null && glideCamera) {
+    if (focusTarget != null && focusTarget < _revealedCount && glideCamera) {
+      final docId = _doc.id;
       _activeIndex = focusTarget;
       _overview = false;
       _detached = false;
       needsRebuild = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_overview) _focusStep(focusTarget);
+        if (mounted && docId == _doc.id && _activeIndex == focusTarget && !_overview) _focusStep(focusTarget);
       });
     }
     if (needsRebuild) setState(() {});
@@ -1148,6 +1160,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   void _stopPlayer() {
     _playerTicker?.stop();
+    // Discarding a paused checkpoint also discards the only way to restart a held card.
+    if (_player?.phase == EduPlayerPhase.awaitingVoice || _player?.phase == EduPlayerPhase.interrupted) {
+      _writingNotifier.finishNow();
+    }
     _player?.dispose();
     _player = null;
   }
@@ -1235,6 +1251,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             _stopAutoPlay();
             _selectStep(toIndex, speak: true, silentIfUnconfigured: true);
           } else {
+            _writingNotifier.holdForVoice(nextStep.id);
             final needReveal = toIndex + 1 > _revealedCount;
             setState(() {
               if (needReveal) _revealedCount = toIndex + 1;
@@ -1417,9 +1434,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                 timing.cue,
                 remainingMs,
                 doc: _doc,
+                currentDoc: () => _doc,
                 vsync: this,
                 reducedMotion: AppMotion.reduced(context),
                 onFired: () => _timeRefFiredCueIds.add(timing.cue.id),
+                onApplied: (action) => _applyCueResult(action, glideCamera: false),
               );
             }
           }
@@ -1483,6 +1502,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _playerEpochMs = clock.now().millisecondsSinceEpoch;
     final player = EduBoardPlayer(doc: _doc)..start(fromIndex: startIdx, nowMs: 0);
     _player = player;
+    _writingNotifier.holdForVoice(step.id);
+    _clearActiveCues(immediate: true);
 
     setState(() {
       _activeIndex = startIdx;

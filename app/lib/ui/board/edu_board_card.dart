@@ -376,17 +376,20 @@ class _EduBoardCardState extends State<EduBoardCard> {
         children: [
           Expanded(child: core),
           if (tag != null && tag.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(left: 4),
-              child: Text(
-                tag,
-                style: AppType.tabular(
-                  AppType.boardHandStyle(
-                    size: 13.5,
-                    weight: FontWeight.w600,
-                    height: 1.2,
-                    latinLead: true,
-                    color: colors.textTertiary,
+            Opacity(
+              opacity: formulaProgress,
+              child: Padding(
+                padding: const EdgeInsets.only(left: 4),
+                child: Text(
+                  tag,
+                  style: AppType.tabular(
+                    AppType.boardHandStyle(
+                      size: 13.5,
+                      weight: FontWeight.w600,
+                      height: 1.2,
+                      latinLead: true,
+                      color: colors.textTertiary,
+                    ),
                   ),
                 ),
               ),
@@ -777,11 +780,20 @@ class _EduBoardCardState extends State<EduBoardCard> {
       ),
     );
 
+    // Waiting for speech is a visibility gate, independent of motion preferences.
+    // Retain geometry for camera targeting without exposing controls or semantics.
+    final gatedCard = Visibility(
+      visible: rawProgress > 0,
+      maintainState: true,
+      maintainAnimation: true,
+      maintainSize: true,
+      child: cardContent,
+    );
     final enterDuration = EduBoardMotion.of(context, EduBoardMotion.cardEnter);
     return GestureDetector(
       onTap: widget.onSelect,
       child: enterDuration == Duration.zero
-          ? cardContent
+          ? gatedCard
           : TweenAnimationBuilder<double>(
               tween: Tween(begin: 0.0, end: 1.0),
               duration: enterDuration,
@@ -793,7 +805,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
                   child: child,
                 ),
               ),
-              child: cardContent,
+              child: gatedCard,
             ),
     );
   }

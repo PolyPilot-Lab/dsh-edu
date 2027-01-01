@@ -103,6 +103,126 @@ void main() {
   });
 
   group('DSH-EDU v2.2.0 Whiteboard Integration', () {
+    for (final reduced in [false, true]) {
+      testWidgets('voice gate holds the first frame and the next formula before speech, reduced motion = $reduced', (
+        tester,
+      ) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final doc = parseEduBoard(_v22TwoColumnJson)!;
+        await tester.pumpWidget(
+          _wrap(EduBoardPage(doc: doc, autoStartLecture: true), disableAnimations: reduced),
+        );
+
+        Finder card(String id) => find.byWidgetPredicate((w) => w is EduBoardCard && w.step.id == id);
+        void expectWaiting(String id) {
+          expect(tester.widget<EduBoardCard>(card(id)).writeProgress, 0);
+          final visibility = find.descendant(of: card(id), matching: find.byType(Visibility)).first;
+          expect(tester.widget<Visibility>(visibility).visible, isFalse);
+        }
+
+        expectWaiting('s1');
+        await tester.pump(const Duration(milliseconds: 900));
+        expectWaiting('s1');
+        await tester.pump(const Duration(milliseconds: 610));
+        await tester.pump(const Duration(milliseconds: 140));
+        expect(tester.widget<EduBoardCard>(card('s1')).writeProgress, greaterThan(0));
+        if (!reduced) {
+          final opacity = find.ancestor(of: find.text('(1.1)'), matching: find.byType(Opacity));
+          expect(tester.widgetList<Opacity>(opacity).any((w) => w.opacity == 0), isTrue);
+        }
+
+        for (var i = 0; i < 80 && card('s2').evaluate().isEmpty; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expectWaiting('s2');
+        await tester.pump(const Duration(milliseconds: 450));
+        expectWaiting('s2');
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      });
+
+      testWidgets('future hint is revealed and recorded only on delayed focus, reduced motion = $reduced', (
+        tester,
+      ) async {
+        final doc = parseEduBoard('''
+          {"id":"cue-delay","title":"练习","reveal":"step","steps":[
+            {"id":"s1","kind":"problem","title":"题目","body":"题干"},
+            {"id":"s2","kind":"hint","title":"稍后提示","body":"第二步"}
+          ]}
+        ''')!;
+        final assisted = <String>[];
+        await tester.pumpWidget(
+          _wrap(
+            EduBoardPage(
+              doc: doc,
+              initialCues: const [EduBoardCue(id: 'focus', kind: EduCueKind.focus, stepId: 's2')],
+              onAssistReveal: (step) => assisted.add(step.id),
+            ),
+            disableAnimations: reduced,
+          ),
+        );
+        // First step writes for the 700ms minimum. The focus is due at 45%, or 315ms.
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(assisted, isEmpty);
+        expect(find.text('稍后提示'), findsNothing);
+        expect(tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas)).activeStepId, 's1');
+        await tester.pump(const Duration(milliseconds: 30));
+        expect(assisted, ['s2']);
+        expect(tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas)).activeStepId, 's2');
+        await tester.pumpAndSettle();
+        expect(find.text('稍后提示'), findsOneWidget);
+      });
+    }
+
+    testWidgets('overview releases a card interrupted while waiting for speech', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final doc = parseEduBoard(_v22TwoColumnJson)!;
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, autoStartLecture: true)));
+      await tester.pump(const Duration(milliseconds: 100));
+      final card = find.byWidgetPredicate((w) => w is EduBoardCard && w.step.id == 's1');
+      expect(tester.widget<EduBoardCard>(card).writeProgress, 0);
+      await tester.dragFrom(const Offset(780, 430), const Offset(-120, 40));
+      await tester.pump();
+      expect(find.textContaining('主线已暂停'), findsOneWidget);
+      await tester.tap(find.byTooltip('全览白板'));
+      await tester.pump();
+      expect(find.textContaining('主线已暂停'), findsNothing);
+      expect(tester.widget<EduBoardCard>(card).writeProgress, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('removing a pending focus target on the same board discards its timer', (tester) async {
+      final original = parseEduBoard('''
+        {"id":"revised","title":"练习","reveal":"step","steps":[
+          {"id":"s1","kind":"problem","body":"题干"},
+          {"id":"s2","kind":"hint","body":"旧提示"}
+        ]}
+      ''')!;
+      final replacement = parseEduBoard('''
+        {"id":"revised","title":"练习","reveal":"step","steps":[{"id":"s1","kind":"problem","body":"新题干"}]}
+      ''')!;
+      final assisted = <String>[];
+      Widget board(EduBoardDoc doc) => _wrap(
+        EduBoardPage(
+          doc: doc,
+          initialCues: const [EduBoardCue(id: 'focus', kind: EduCueKind.focus, stepId: 's2')],
+          onAssistReveal: (step) => assisted.add(step.id),
+        ),
+      );
+      await tester.pumpWidget(board(original));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpWidget(board(replacement));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(assisted, isEmpty);
+      expect(tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas)).activeStepId, 's1');
+    });
+
     testWidgets('wires PP handwriting fonts, EduBoardTitleBrush, EduBoardHandwriteReveal, and formula crossfade', (
       tester,
     ) async {

@@ -4592,17 +4592,17 @@ _ResolvedEduBoard _resolveEduBoard(String? sessionId, List<ChatItem> items) {
       }
     }
 
-    // 2. Collect latest teacher cues.
-    for (var i = assistantItems.length - 1; i >= 0; i--) {
-      final cues = extractEduBoardCues(assistantItems[i].text);
-      if (cues.isNotEmpty) {
-        initialCues = cues;
-        break;
-      }
-    }
-
-    // 3. Fold all dsh-board-patch fences emitted after the latest board.
     if (latestSnap != null) {
+      // Step IDs are local to one board. Ignore even same-message cues preceding its fence.
+      for (var i = assistantItems.length - 1; i >= boardMsgIdx; i--) {
+        final cues = extractEduBoardCues(i == boardMsgIdx ? sameMsgTrailing : assistantItems[i].text);
+        if (cues.isNotEmpty) {
+          initialCues = cues;
+          break;
+        }
+      }
+
+      // Fold all dsh-board-patch fences emitted after the latest board.
       final patches = <EduBoardPatchOp>[];
       if (sameMsgTrailing.contains('dsh-board-patch')) {
         patches.addAll(extractEduBoardPatches(sameMsgTrailing));
