@@ -701,7 +701,8 @@ class _EduBoardAndStudySectionState extends ConsumerState<_EduBoardAndStudySecti
       );
       return;
     }
-    final markdown = exportBoardToMarkdown(doc, strokes: full.decodeInkStrokes());
+    final visibleDoc = visibleBoardForExport(doc, full.revealedCount);
+    final markdown = exportBoardToMarkdown(visibleDoc, strokes: full.decodeInkStrokes());
     await Clipboard.setData(ClipboardData(text: markdown));
     if (!sheetContext.mounted) return;
     Navigator.of(sheetContext).pop();
