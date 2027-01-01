@@ -34,11 +34,16 @@ class MessageSelection extends StatefulWidget {
     required this.text,
     required this.child,
     this.onQuote,
+    this.onEduAskSelection,
+    this.onEduBoardSelection,
     this.onEdit,
     this.onMore,
     this.onTap,
     this.live = false,
   });
+
+  static const eduAskSelectionLabel = '追问此处';
+  static const eduBoardSelectionLabel = '白板精讲';
 
   /// The whole message: 朗读 finds its credentials here, where a selected
   /// piece of one would no longer look like one.
@@ -46,6 +51,8 @@ class MessageSelection extends StatefulWidget {
 
   final Widget child;
   final ValueChanged<String>? onQuote;
+  final ValueChanged<String>? onEduAskSelection;
+  final ValueChanged<String>? onEduBoardSelection;
   final VoidCallback? onEdit;
   final VoidCallback? onMore;
 
@@ -131,6 +138,8 @@ class _MessageSelectionState extends State<MessageSelection> with AutomaticKeepA
     final selected = _selected;
     final some = selected.trim().isNotEmpty;
     final onQuote = widget.onQuote;
+    final onEduAskSelection = widget.onEduAskSelection;
+    final onEduBoardSelection = widget.onEduBoardSelection;
     final onEdit = widget.onEdit;
     final onMore = widget.onMore;
     final more = onMore == null
@@ -142,6 +151,8 @@ class _MessageSelectionState extends State<MessageSelection> with AutomaticKeepA
               onMore();
             },
           );
+    final hasEduActions = some && (onEduAskSelection != null || onEduBoardSelection != null);
+    final keepMoreVisible = onEdit != null || hasEduActions;
     return glassSelectionToolbar(context, region.contextMenuAnchors, [
       if (onEdit != null)
         ContextMenuButtonItem(
@@ -161,8 +172,26 @@ class _MessageSelectionState extends State<MessageSelection> with AutomaticKeepA
             onQuote(selected);
           },
         ),
-      // Keep the full menu visible when edit takes a slot on a narrow screen.
-      if (onEdit != null) ?more,
+      if (some && onEduAskSelection != null)
+        ContextMenuButtonItem(
+          label: MessageSelection.eduAskSelectionLabel,
+          onPressed: () {
+            region.hideToolbar();
+            region.clearSelection();
+            onEduAskSelection(selected);
+          },
+        ),
+      if (some && onEduBoardSelection != null)
+        ContextMenuButtonItem(
+          label: MessageSelection.eduBoardSelectionLabel,
+          onPressed: () {
+            region.hideToolbar();
+            region.clearSelection();
+            onEduBoardSelection(selected);
+          },
+        ),
+      // Keep the full menu visible when edit or EDU actions take slots on a narrow screen.
+      if (keepMoreVisible) ?more,
       ?item(ContextMenuButtonType.share),
       if (some && !isDesktop)
         ContextMenuButtonItem(
@@ -173,7 +202,7 @@ class _MessageSelectionState extends State<MessageSelection> with AutomaticKeepA
             readAloudReply(this.context, 'selection:$selected', speakableSelection(selected, widget.text));
           },
         ),
-      if (onEdit == null) ?more,
+      if (!keepMoreVisible) ?more,
       ?item(ContextMenuButtonType.selectAll),
       ...system.where((i) => !ours.contains(i.type)),
     ]);

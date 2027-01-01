@@ -90,3 +90,56 @@ String composeEduOutgoingMessage(
   final combined = hasBoardNote ? '${boardTeachingNote.trimRight()}\n$tierNote' : tierNote;
   return '$text\n${appNote(combined)}';
 }
+
+final RegExp _kAppNoteBlockRe = RegExp(r'<dsh-note>([\s\S]*?)</dsh-note>');
+final RegExp _kAppNoteBlockWithNewlinesRe = RegExp(r'(\n?)<dsh-note>([\s\S]*?)</dsh-note>(\n?)');
+
+/// Extracts the single-lesson [EduMasteryTier] embedded inside `<dsh-note>` of
+/// a previously sent prompt [text], or `null` if none is present.
+EduMasteryTier? extractEduMasteryTierFromPrompt(String text) {
+  if (!text.contains('<dsh-note>')) return null;
+  for (final match in _kAppNoteBlockRe.allMatches(text)) {
+    final content = match.group(1) ?? '';
+    for (final tier in EduMasteryTier.values) {
+      if (content.contains(buildEduMasteryTierNote(tier))) return tier;
+    }
+  }
+  return null;
+}
+
+/// Removes any embedded single-lesson mastery-tier instructions from
+/// `<dsh-note>` blocks in [text], dropping a `<dsh-note>` block completely
+/// when nothing else remains inside it.
+String stripEduMasteryTierNotes(String text) {
+  if (!text.contains('<dsh-note>')) return text;
+  return text.replaceAllMapped(_kAppNoteBlockWithNewlinesRe, (match) {
+    final beforeNl = match.group(1) ?? '';
+    final rawContent = match.group(2) ?? '';
+    final afterNl = match.group(3) ?? '';
+    var cleaned = rawContent;
+    var changed = false;
+    for (final tier in EduMasteryTier.values) {
+      final note = buildEduMasteryTierNote(tier);
+      if (cleaned.contains(note)) {
+        cleaned = cleaned.replaceAll(note, '');
+        changed = true;
+      }
+    }
+    if (!changed) return match.group(0)!;
+    cleaned = cleaned.trim();
+    if (cleaned.isEmpty) {
+      if (beforeNl.isNotEmpty && afterNl.isNotEmpty) return '\n';
+      return '';
+    }
+    return '$beforeNl${appNote(cleaned)}$afterNl';
+  });
+}
+
+/// Preserves model notes from [original] around [edited] while stripping
+/// single-lesson mastery-tier instructions when [edited] switches to
+/// quick-reference mode (`/edu-source` / `【原页速查】`).
+String withEduAppNotesOf(String original, String edited) {
+  final combined = withAppNotesOf(original, edited);
+  if (!isEduQuickReferencePrompt(edited)) return combined;
+  return stripEduMasteryTierNotes(combined);
+}

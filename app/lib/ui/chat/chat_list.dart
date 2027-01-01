@@ -14,6 +14,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../edu/edu_mastery_tier.dart' show withEduAppNotesOf;
 import '../../l10n/l10n.dart';
 import '../../pets/pet_signals.dart' show petHeadroomProvider;
 import '../../plugins/native/native_surface.dart' show nativeTurnNoteProvider;
@@ -117,6 +118,8 @@ class ChatList extends ConsumerStatefulWidget {
     this.onEditPrompt,
     this.onResend,
     this.onQuote,
+    this.onEduAskSelection,
+    this.onEduBoardSelection,
     this.onToast,
     this.onSwitchModel,
     this.toTop,
@@ -160,6 +163,12 @@ class ChatList extends ConsumerStatefulWidget {
   /// 「引用」 on a reply (all of it, or a passage picked in 「选择文字」); the
   /// screen puts it above the composer. Null leaves the action out.
   final ValueChanged<String>? onQuote;
+
+  /// EDU selection quick action 「追问此处」 on assistant replies.
+  final ValueChanged<String>? onEduAskSelection;
+
+  /// EDU selection quick action 「白板精讲」 on assistant replies.
+  final ValueChanged<String>? onEduBoardSelection;
 
   /// A toast clear of the composer (「已在新对话中打开」 with 返回原对话);
   /// null: the plain SnackBar.
@@ -342,6 +351,8 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
         !same(oldWidget.onEditPrompt, widget.onEditPrompt) ||
         !same(oldWidget.onResend, widget.onResend) ||
         !same(oldWidget.onQuote, widget.onQuote) ||
+        !same(oldWidget.onEduAskSelection, widget.onEduAskSelection) ||
+        !same(oldWidget.onEduBoardSelection, widget.onEduBoardSelection) ||
         !same(oldWidget.onSwitchModel, widget.onSwitchModel)) {
       _forgetBuiltRows();
     }
@@ -357,7 +368,18 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
     _forgetBuiltRows();
   });
 
-  void _quote(String passage) => widget.onQuote?.call(passage);
+  // A selection sheet can outlive the host/session that opened it.
+  void _quote(String passage) {
+    if (mounted) widget.onQuote?.call(passage);
+  }
+
+  void _eduAskSelection(String passage) {
+    if (mounted) widget.onEduAskSelection?.call(passage);
+  }
+
+  void _eduBoardSelection(String passage) {
+    if (mounted) widget.onEduBoardSelection?.call(passage);
+  }
 
   void _switchModel() => widget.onSwitchModel?.call();
 
@@ -1245,7 +1267,7 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
         return;
       }
       // Emptied: as before, nothing to send (the notes alone are not a message).
-      final retry = edited.trim().isEmpty ? edited : withAppNotesOf(prompt.text, edited);
+      final retry = edited.trim().isEmpty ? edited : withEduAppNotesOf(prompt.text, edited);
       await ref.read(chatProvider(sessionId).notifier).retryFailed(prompt, retry);
     } finally {
       connection.close();
@@ -1284,6 +1306,8 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
       onRegenerate: prompt == null ? null : () => _regenerate(item, prompt),
       regenerating: _regeneratingId == item.id,
       onQuote: widget.onQuote == null ? null : _quote,
+      onEduAskSelection: _builtEdu && !_hers && widget.onEduAskSelection != null ? _eduAskSelection : null,
+      onEduBoardSelection: _builtEdu && !_hers && widget.onEduBoardSelection != null ? _eduBoardSelection : null,
       onSecondLook: prompt == null || _hers || ref.read(secondLookProvider('dsh')).isEmpty
           ? null
           : () => _secondLook(chat),

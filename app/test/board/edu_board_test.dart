@@ -298,8 +298,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('求导提示'), findsOneWidget);
 
-      // Quote step back to composer closes board and delivers formatted excerpt.
-      await tester.tap(find.text('问这一步').first);
+      // Clicking 追问 opens the quick-ask box; submitting without typing delivers
+      // formatted excerpt via the onQuote fallback and pops standalone routes.
+      await tester.tap(find.text('追问').first);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-board-followup-box')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('edu-board-followup-submit')));
       await tester.pumpAndSettle();
       expect(quoted, isNotNull);
       expect(quoted, contains('白板第 1 步'));
@@ -396,7 +400,14 @@ void main() {
       await tester.pumpWidget(_wrap(EduBoardPage(doc: eduSampleBoard(), onQuote: (_) {})));
       await tester.pumpAndSettle();
 
-      // Fit all 4 columns into view so all labs and embedded dsh-ui card materialize.
+      // Starts progressively on step 1 without exposing later columns early.
+      expect(find.byType(TangentLabWidget), findsOneWidget);
+      expect(find.byType(IntegralLabWidget), findsNothing);
+      expect(find.byType(VectorPlaneLabWidget), findsNothing);
+
+      // Reveal all 4 columns and fit into view so all labs and embedded dsh-ui card materialize.
+      await tester.tap(find.byKey(const ValueKey('edu-board-reveal-all')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('tool-fit')));
       await tester.pumpAndSettle();
 
@@ -561,8 +572,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Quote does not pop the route.
-      await tester.tap(find.text('问这一步').first);
+      // Quick-ask fallback via onQuote does not pop the embedded route.
+      await tester.tap(find.text('追问').first);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-board-followup-box')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('edu-board-followup-submit')));
       await tester.pumpAndSettle();
       expect(quoted, contains('白板第 1 步'));
       expect(find.byType(EduBoardPage), findsOneWidget);

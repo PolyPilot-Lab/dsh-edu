@@ -24,10 +24,13 @@ import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/compose_inbox.dart';
 import 'package:dsh_app/state/draft_store.dart';
 import 'package:dsh_app/state/edu_edition.dart';
+import 'package:dsh_app/state/edu_host_scope.dart';
+import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
+import 'package:dsh_app/ui/chat/chat_list.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/edu/edu_mastery_tier_selector.dart';
 import 'package:dsh_app/ui/edu/edu_material_intake_sheet.dart';
@@ -104,6 +107,8 @@ class _FixedLayoutPrefs extends LayoutPrefsController {
 class _RequestChat extends FakeChatController {
   _RequestChat(super.sessionId, super.initial);
 
+  bool sendNowFailsUnknown = false;
+
   @override
   Future<bool> send(
     String text, {
@@ -116,6 +121,19 @@ class _RequestChat extends FakeChatController {
   }) async {
     if (beforeDeliver != null) await beforeDeliver('r${sent.length + 1}');
     return super.send(text, attachments: attachments, mode: mode);
+  }
+
+  @override
+  Future<List<PendingPrompt>> sendNow(PendingPrompt prompt) async {
+    sentNow.add(prompt.requestId);
+    if (!sendNowFailsUnknown) return const [];
+    state = state.copyWith(
+      pending: [
+        for (final p in state.pending)
+          if (p.requestId != prompt.requestId) p,
+      ],
+    );
+    return [prompt];
   }
 }
 
@@ -252,16 +270,31 @@ void main() {
       expect(eduIntakeModeSupportsMasteryTier(EduIntakeMode.createSubjectOnly), isFalse);
     });
 
-    test('DraftStore keeps masteryTier in memory only and never persists it to SharedPreferences', () async {
+    test('DraftStore scopes masteryTier by host identity in memory and never persists it to SharedPreferences', () async {
       final container = ProviderContainer();
       addTearDown(container.dispose);
 
       container.read(draftStoreProvider);
       await Future<void>.delayed(const Duration(milliseconds: 20));
-      container
-          .read(draftStoreProvider.notifier)
-          .save('s1', '/edu-practice ', const [], masteryTier: EduMasteryTier.sprint);
-      expect(container.read(draftStoreProvider).drafts['s1']?.masteryTier, EduMasteryTier.sprint);
+      container.read(draftStoreProvider.notifier).save(
+        's1',
+        '/edu-practice ',
+        const [],
+        masteryTierHostScope: 'host-a',
+        masteryTier: EduMasteryTier.sprint,
+      );
+      expect(container.read(draftStoreProvider).drafts['s1']?.masteryTierFor('host-a'), EduMasteryTier.sprint);
+      expect(container.read(draftStoreProvider).drafts['s1']?.masteryTierFor('host-b'), isNull);
+
+      container.read(draftStoreProvider.notifier).save(
+        's1',
+        '/edu-practice ',
+        const [],
+        masteryTierHostScope: 'host-b',
+        masteryTier: EduMasteryTier.zeroBase,
+      );
+      expect(container.read(draftStoreProvider).drafts['s1']?.masteryTierFor('host-a'), EduMasteryTier.sprint);
+      expect(container.read(draftStoreProvider).drafts['s1']?.masteryTierFor('host-b'), EduMasteryTier.zeroBase);
 
       await container.read(draftStoreProvider.notifier).flush();
       final prefs = await SharedPreferences.getInstance();
@@ -270,6 +303,44 @@ void main() {
       expect(savedRaw, isNot(contains('sprint')));
       expect(savedRaw, isNot(contains('masteryTier')));
       expect(savedRaw, isNot(contains('考前速通')));
+    });
+
+    test('extractEduMasteryTierFromPrompt and withEduAppNotesOf handle recovery and /edu-source filtering', () {
+      final practicePrompt = composeEduOutgoingMessage(
+        '/edu-practice',
+        masteryTier: EduMasteryTier.zeroBase,
+      );
+      final boardPrompt = composeEduOutgoingMessage(
+        '/edu-board',
+        boardTeachingNote: eduBoardTeachingNote,
+        masteryTier: EduMasteryTier.sprint,
+      );
+      final personaPrompt = '${appNote('人设设定')}\n$practicePrompt';
+
+      expect(extractEduMasteryTierFromPrompt(practicePrompt), EduMasteryTier.zeroBase);
+      expect(extractEduMasteryTierFromPrompt(boardPrompt), EduMasteryTier.sprint);
+      expect(extractEduMasteryTierFromPrompt(personaPrompt), EduMasteryTier.zeroBase);
+      // Plain user prose outside <dsh-note> must never trigger extraction.
+      expect(extractEduMasteryTierFromPrompt(buildEduMasteryTierNote(EduMasteryTier.zeroBase)), isNull);
+
+      // Normal edit keeps mastery tier note.
+      final normalRetry = withEduAppNotesOf(practicePrompt, '/edu-practice 换一题');
+      expect(normalRetry, contains(buildEduMasteryTierNote(EduMasteryTier.zeroBase)));
+      expect(withoutAppNotes(normalRetry), '/edu-practice 换一题');
+
+      // Editing into /edu-source or 【原页速查】 strips mastery tier note completely.
+      expect(withEduAppNotesOf(practicePrompt, '/edu-source 第3页'), '/edu-source 第3页');
+      expect(withEduAppNotesOf(practicePrompt, '【原页速查】科目：高数'), '【原页速查】科目：高数');
+
+      // Non-mastery notes (e.g. persona or board note) survive when stripping mastery tier on /edu-source.
+      final personaToSource = withEduAppNotesOf(personaPrompt, '/edu-source');
+      expect(personaToSource, '${appNote('人设设定')}\n/edu-source');
+      expect(personaToSource, isNot(contains('本课节奏偏好')));
+
+      final boardToSource = withEduAppNotesOf(boardPrompt, '/edu-source 第2页');
+      expect(withoutAppNotes(boardToSource), '/edu-source 第2页');
+      expect(boardToSource, contains('dsh-board'));
+      expect(boardToSource, isNot(contains('本课节奏偏好')));
     });
 
     test('board intent detection stays intact when /edu-board carries photo attachment before note injection', () {
@@ -480,6 +551,13 @@ void main() {
       );
       await pumpFrames(tester, 8);
       expect(tester.widget<EduBoardPage>(find.byType(EduBoardPage)).doc.id, 'board-tier-stream');
+
+      // Re-open the chat rail if #105 auto-hid it alongside the opened board.
+      final railToggle = find.byKey(const ValueKey('edu-board-toggle-rail'));
+      if (railToggle.evaluate().isNotEmpty) {
+        await tester.tap(railToggle);
+        await pumpFrames(tester, 8);
+      }
 
       // Next turn in the same conversation must NOT inherit the cleared tier.
       final field = find.byType(TextField).first;
@@ -734,6 +812,7 @@ void main() {
         's1',
         '/edu-practice ',
         [file],
+        masteryTierHostScope: container.read(eduHostScopeProvider),
         masteryTier: EduMasteryTier.zeroBase,
       );
       container.read(currentSessionProvider.notifier).select('s1');
@@ -758,6 +837,186 @@ void main() {
       expect(s1Chat.sent.last, '/edu-source');
       expect(s1Chat.sent.last, isNot(contains('本课节奏偏好')));
     });
+
+    testWidgets(
+      'queued sendNow unknown outcome and withdraw restore masteryTier so retry keeps identical prompt body',
+      (tester) async {
+        _useTabletView(tester);
+        final file = DraftAttachment.sniff('notes.pdf', _scannedPdf);
+        final queuedZero = PendingPrompt(
+          requestId: 'req-sendnow-1',
+          text: composeEduOutgoingMessage('/edu-practice', masteryTier: EduMasteryTier.zeroBase),
+          time: DateTime(2027),
+          mode: SendMode.steer,
+          attachments: [file],
+          inboxId: 'inb-1',
+          slot: InboxSlot.nextTurn,
+        );
+        final queuedSprint = PendingPrompt(
+          requestId: 'req-withdraw-1',
+          text: composeEduOutgoingMessage('/edu-practice', masteryTier: EduMasteryTier.sprint),
+          time: DateTime(2027),
+          mode: SendMode.steer,
+          attachments: [file],
+          inboxId: 'inb-2',
+          slot: InboxSlot.nextTurn,
+        );
+        final harness = ChatHarness(
+          session: 's1',
+          states: {
+            's1': ChatState(
+              loading: false,
+              running: true,
+              pending: [queuedZero, queuedSprint],
+            ),
+          },
+        );
+        await _pumpShell(tester, harness: harness, requestIds: true);
+        final chat = harness.controllers['s1']! as _RequestChat;
+        chat.sendNowFailsUnknown = true;
+
+        // 1. Trigger 「立即发送」 with unknown outcome: _giveBackLost must restore masteryTier
+        // so retrying reproduces the exact outgoing prompt body for request-ID reuse.
+        tester.widget<ChatList>(find.byType(ChatList)).onSendNow!(queuedZero);
+        await pumpFrames(tester, 6);
+
+        final chip = find.byKey(const ValueKey('edu_composer_mastery_tier_chip'));
+        expect(chip, findsOneWidget);
+        expect(find.descendant(of: chip, matching: find.textContaining('零基础')), findsOneWidget);
+
+        await tester.tap(find.byIcon(AppIcons.send).first);
+        await pumpFrames(tester, 4);
+        expect(chat.sent, hasLength(1));
+        expect(chat.sent.single, queuedZero.text);
+        expect(find.byKey(const ValueKey('edu_composer_mastery_tier_chip')), findsNothing);
+
+        // 2. Trigger 「撤回」 on queuedSprint: _withdraw must restore masteryTier too.
+        tester.widget<ChatList>(find.byType(ChatList)).onWithdraw!(queuedSprint);
+        await pumpFrames(tester, 6);
+        // Let the brief withdrawal SnackBar clear before tapping the bottom send button.
+        await tester.pump(const Duration(seconds: 4));
+        await pumpFrames(tester, 4);
+
+        expect(chip, findsOneWidget);
+        expect(find.descendant(of: chip, matching: find.textContaining('考前速通')), findsOneWidget);
+
+        await tester.tap(find.byIcon(AppIcons.send).first);
+        await pumpFrames(tester, 4);
+        expect(chat.sent, hasLength(2));
+        expect(chat.sent.last, queuedSprint.text);
+      },
+    );
+
+    testWidgets(
+      'editing a failed mastery-tier submission into /edu-source filters out the old mastery tier before retry',
+      (tester) async {
+        _useTabletView(tester);
+        final failedPrompt = PendingPrompt(
+          requestId: 'req-failed-1',
+          text: composeEduOutgoingMessage('/edu-practice', masteryTier: EduMasteryTier.sprint),
+          time: DateTime(2027),
+          mode: SendMode.now,
+          failureSeq: 1,
+        );
+        final harness = ChatHarness(
+          session: 's1',
+          states: {
+            's1': ChatState(
+              loading: false,
+              pending: [failedPrompt],
+            ),
+          },
+        );
+        await _pumpShell(tester, harness: harness);
+        final chat = harness.controllers['s1']!;
+
+        // Tap the failed submission's 「编辑后重发」 action and change text into /edu-source.
+        await tester.tap(find.text('编辑后重发'));
+        await pumpFrames(tester, 6);
+
+        final dialog = find.byType(AlertDialog);
+        expect(dialog, findsOneWidget);
+        await tester.enterText(
+          find.descendant(of: dialog, matching: find.byType(TextFormField)),
+          '/edu-source 第3页',
+        );
+        await tester.tap(find.descendant(of: dialog, matching: find.text('发送')));
+        await pumpFrames(tester, 6);
+
+        expect(chat.sent, hasLength(1));
+        expect(chat.sent.single, '/edu-source 第3页');
+        expect(chat.sent.single, isNot(contains('<dsh-note>')));
+        expect(chat.sent.single, isNot(contains('本课节奏偏好')));
+      },
+    );
+
+    testWidgets(
+      'switching active host clears and isolates unsent draft masteryTier on new and same-ID sessions',
+      (tester) async {
+        _useTabletView(tester);
+        final harness = ChatHarness(
+          created: 'host-sent',
+          states: {
+            's1': const ChatState(loading: false),
+          },
+        );
+        await _pumpShell(tester, harness: harness);
+        final container = _container(tester);
+        final hostA = container.read(activeHostProvider);
+        const hostB = HostRef.ssh('ssh-host-b');
+
+        final file = DraftAttachment.sniff('notes.pdf', _scannedPdf);
+        container.read(composeInboxProvider.notifier).push(
+          ComposeRequest(
+            skill: kEduPracticeSkillName,
+            attachments: [file],
+            masteryTier: EduMasteryTier.zeroBase,
+          ),
+        );
+        await pumpFrames(tester, 10);
+        expect(find.byKey(const ValueKey('edu_composer_mastery_tier_chip')), findsOneWidget);
+
+        // Switch from Host A to Host B on 'new': Host A's mastery tier must disappear immediately.
+        container.read(activeHostProvider.notifier).select(hostB);
+        await pumpFrames(tester, 6);
+        expect(find.byKey(const ValueKey('edu_composer_mastery_tier_chip')), findsNothing);
+
+        // Sending on Host B must NOT carry Host A's mastery tier.
+        await tester.tap(find.byIcon(AppIcons.send).first);
+        await pumpFrames(tester, 4);
+        expect(harness.controllers['host-sent']!.sent.single, '/edu-practice');
+        expect(harness.controllers['host-sent']!.sent.single, isNot(contains('本课节奏偏好')));
+
+        // Also test same session ID ('s1') across hosts: Host A's tier on 's1' must not leak to Host B.
+        container.read(activeHostProvider.notifier).select(hostA);
+        await pumpFrames(tester, 6);
+        final scopeA = container.read(eduHostScopeProvider);
+        container.read(draftStoreProvider.notifier).save(
+          's1',
+          '/edu-practice ',
+          [file],
+          masteryTierHostScope: scopeA,
+          masteryTier: EduMasteryTier.partial,
+        );
+        container.read(currentSessionProvider.notifier).select('s1');
+        await pumpFrames(tester, 6);
+        expect(find.byKey(const ValueKey('edu_composer_mastery_tier_chip')), findsOneWidget);
+
+        // Switch to Host B and open its same-ID session 's1': Host A's tier must not appear.
+        container.read(activeHostProvider.notifier).select(hostB);
+        await pumpFrames(tester, 4);
+        container.read(currentSessionProvider.notifier).select('s1');
+        await pumpFrames(tester, 6);
+        expect(find.byKey(const ValueKey('edu_composer_mastery_tier_chip')), findsNothing);
+
+        // Switch back to Host A and open 's1': Host A's unsent tier is still preserved.
+        container.read(activeHostProvider.notifier).select(hostA);
+        await pumpFrames(tester, 4);
+        container.read(currentSessionProvider.notifier).select('s1');
+        await pumpFrames(tester, 6);
+        expect(find.byKey(const ValueKey('edu_composer_mastery_tier_chip')), findsOneWidget);
+      },
+    );
   });
 }
 
