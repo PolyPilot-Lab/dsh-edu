@@ -19,6 +19,7 @@ import 'package:dsh_app/board/edu_lab_humanities_spec.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/attachments.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
+import 'package:dsh_app/ui/board/edu_board_card.dart';
 import 'package:dsh_app/ui/board/edu_board_ink_snapshot.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
@@ -967,25 +968,29 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      Future<void> askStep() async {
+        await tester.tap(find.byKey(const ValueKey('edu-card-ask-predict_step_1')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('edu-board-followup-submit')));
+        await tester.pumpAndSettle();
+      }
+
       // Quote while predict gate is still locked: hidden formula must NOT appear.
-      await tester.tap(find.text('问这一步'));
-      await tester.pump();
+      await askStep();
       expect(quotes, hasLength(1));
       expect(quotes.last, isNot(contains('HIDDEN_DERIVATIVE_3X2')));
 
       // Unlock predict gate by choosing an option -> quote now includes formula.
       await tester.tap(find.text('3x^2'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('问这一步'));
-      await tester.pump();
+      await askStep();
       expect(quotes, hasLength(2));
       expect(quotes.last, contains('HIDDEN_DERIVATIVE_3X2'));
 
       // Tap 重猜 (predict-reset) -> revokes unlocked bit so quote & vision omit hidden formula again.
       await tester.tap(find.byKey(const ValueKey('predict-reset')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('问这一步'));
-      await tester.pump();
+      await askStep();
       expect(quotes, hasLength(3));
       expect(quotes.last, isNot(contains('HIDDEN_DERIVATIVE_3X2')));
 
@@ -1019,10 +1024,18 @@ void main() {
       // Skipping directly (跳过直看) unlocks again.
       await tester.tap(find.byKey(const ValueKey('predict-skip')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('问这一步'));
-      await tester.pump();
+      await askStep();
       expect(quotes, hasLength(4));
       expect(quotes.last, contains('HIDDEN_DERIVATIVE_3X2'));
+
+      // A reset between opening and sending must also revoke the cached excerpt.
+      await tester.tap(find.byKey(const ValueKey('edu-card-ask-predict_step_1')));
+      await tester.pumpAndSettle();
+      tester.widget<EduBoardCard>(find.byType(EduBoardCard)).onPredictUnlockedChanged!(false);
+      await tester.tap(find.byKey(const ValueKey('edu-board-followup-submit')));
+      await tester.pumpAndSettle();
+      expect(quotes, hasLength(5));
+      expect(quotes.last, isNot(contains('HIDDEN_DERIVATIVE_3X2')));
     });
 
     testWidgets('same-ID board revision clears active blank-canvas lasso selection', (tester) async {

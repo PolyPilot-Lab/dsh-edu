@@ -659,7 +659,7 @@ void main() {
       await gesture.up();
       await tester.pumpAndSettle();
       expect(find.textContaining('已圈选：第2步'), findsOneWidget);
-      final ask = find.text('带入草稿追问');
+      final ask = find.byKey(const ValueKey('edu-board-lasso-followup'));
       expect(ask, findsOneWidget);
 
       await tester.pumpWidget(page('Unrevealed replacement hint'));
