@@ -1399,6 +1399,10 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                   _formatBytes(_fileBytes!.length),
                   style: AppType.monoLabel(color: palette.mutedInk),
                 ),
+                if (_pickerNotice != null) ...[
+                  const SizedBox(height: 2),
+                  Text(_pickerNotice!, style: theme.textTheme.bodySmall?.copyWith(color: palette.warningInk)),
+                ],
               ],
             ),
           ),
