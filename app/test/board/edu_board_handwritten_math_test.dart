@@ -149,9 +149,26 @@ void main() {
 
     final delta = await render(r'\mathrm{\Delta}');
     expect(view, isNot(paints..path(style: PaintingStyle.fill)));
+    // Italic Greek now uses baseline-sheared handwritten pen strokes while
+    // staying visually distinct from upright Greek.
     final italicDelta = await render(r'\mathit{\Delta}');
-    expect(view, paints..path(style: PaintingStyle.fill));
+    expect(view, isNot(paints..path(style: PaintingStyle.fill)));
     expect(_countDifferentPixels(delta, italicDelta), greaterThan(100));
+
+    final boldDelta = await render(r'\mathbf{\Delta}');
+    final boldItalicDelta = await render(r'\mathbfit{\Delta}');
+    expect(view, isNot(paints..path(style: PaintingStyle.fill)));
+    expect(_countDifferentPixels(delta, boldDelta), greaterThan(100));
+    expect(_countDifferentPixels(italicDelta, boldItalicDelta), greaterThan(100));
+    expect(_countDifferentPixels(boldDelta, boldItalicDelta), greaterThan(100));
+
+    final uprightPi = await render(r'\mathrm{\pi}');
+    final italicPi = await render(r'\pi');
+    final boldPi = await render(r'\mathbf{\pi}');
+    final boldItalicPi = await render(r'\boldsymbol{\pi}');
+    expect(view, isNot(paints..path(style: PaintingStyle.fill)));
+    expect(_countDifferentPixels(uprightPi, italicPi), greaterThan(80));
+    expect(_countDifferentPixels(boldPi, boldItalicPi), greaterThan(80));
 
     final accessibility = await render(r'\mathrm{A}', systemBold: true);
     final vector = await render(r'\mathbf{A}', systemBold: true);
@@ -160,6 +177,136 @@ void main() {
     final vectorInk = _countInkPixels(vector, alphaThreshold: 128);
     expect(accessibleInk, greaterThan(regularInk * 1.1));
     expect(vectorInk, greaterThan(accessibleInk * 1.1));
+  });
+
+  // Compare actual contours in unit bounds. Bearings, placement and the
+  // renderer's horizontal fit can change even when two paths are identical.
+  for (final (first, second) in [
+    (r'\epsilon', r'\varepsilon'),
+    (r'\phi', r'\varphi'),
+    (r'\diameter', r'\emptyset'),
+  ]) {
+    testWidgets('$first and $second have different glyph shapes', (tester) async {
+      Future<List<Offset>> outline(String tex) async {
+        await tester.pumpWidget(
+          _host(EduBoardHandwrittenMathView(tex, textStyle: const TextStyle(fontSize: 72))),
+        );
+        late ui.Path path;
+        expect(
+          find.byType(EduBoardHandwrittenMathView),
+          paints..something((method, args) {
+            if (method != #drawPath) return false;
+            path = args.first as ui.Path;
+            return true;
+          }),
+        );
+        final bounds = path.getBounds();
+        expect(bounds.isEmpty, isFalse, reason: tex);
+        final normalized = path.transform(
+          (Matrix4.diagonal3Values(100 / bounds.width, 100 / bounds.height, 1)
+                ..translateByDouble(-bounds.left, -bounds.top, 0, 1))
+              .storage,
+        );
+        return [
+          for (final contour in normalized.computeMetrics())
+            for (var i = 0; i < 12; i++) contour.getTangentForOffset(contour.length * i / 12)!.position,
+        ];
+      }
+
+      final a = await outline(first);
+      final b = await outline(second);
+      expect(a, isNotEmpty);
+      expect(b, isNotEmpty);
+      expect(
+        a.length != b.length || a.asMap().entries.any((entry) => (entry.value - b[entry.key]).distance > 5),
+        isTrue,
+        reason: '$first and $second have matching normalized contours',
+      );
+    });
+  }
+
+  testWidgets('expanded STEM symbols and Greek render as handwritten pen strokes without OpenType fill', (
+    tester,
+  ) async {
+    const expressions = <String>[
+      r'\forall x \in A \cap B,\ x < y \le z \Rightarrow A \subseteq B \neq \emptyset',
+      r'\nabla \cdot \mathbf{E} = \rho,\ \partial \psi \equiv \mu \div \sigma',
+      r'\alpha \beta \gamma \delta \epsilon \varepsilon \theta \lambda \mu \pi \rho \sigma \tau \phi \varphi \psi \omega \Phi \Omega',
+      r'a \pm b \mp c \sim d \propto e \Leftrightarrow f \perp g \parallel h \angle A \circ B \because x \therefore y',
+    ];
+
+    for (final tex in expressions) {
+      const box = ValueKey('stem-stroke-box');
+      await tester.pumpWidget(
+        _host(
+          RepaintBoundary(
+            key: box,
+            child: EduBoardHandwrittenMathView(
+              tex,
+              displayMode: true,
+              textStyle: const TextStyle(fontSize: 22, color: Colors.black),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final view = find.byType(EduBoardHandwrittenMathView);
+      expect(view, isNot(paints..path(style: PaintingStyle.fill)), reason: tex);
+      final (_, _, rgba) = await _captureRgba(tester, box);
+      expect(_countInkPixels(rgba), greaterThan(120), reason: tex);
+    }
+  });
+
+  testWidgets('compiled draw list reuses stable output across repaints and invalidates on style or tex changes', (
+    tester,
+  ) async {
+    const box = ValueKey('compile-cache-box');
+    Future<Uint8List> pumpFormula({
+      required String tex,
+      required Color color,
+      required bool chalk,
+      double fontSize = 22,
+    }) async {
+      await tester.pumpWidget(
+        _host(
+          RepaintBoundary(
+            key: box,
+            child: SizedBox(
+              width: 300,
+              height: 80,
+              child: Center(
+                child: EduBoardHandwrittenMathView(
+                  tex,
+                  displayMode: true,
+                  chalk: chalk,
+                  textStyle: TextStyle(fontSize: fontSize, color: color),
+                ),
+              ),
+            ),
+          ),
+          dark: chalk,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final (_, _, rgba) = await _captureRgba(tester, box);
+      return rgba;
+    }
+
+    final first = await pumpFormula(tex: r'\frac{a \pm b}{c}', color: Colors.black, chalk: false);
+    final repeated = await pumpFormula(tex: r'\frac{a \pm b}{c}', color: Colors.black, chalk: false);
+    expect(_countDifferentPixels(first, repeated), 0);
+
+    final recolored = await pumpFormula(tex: r'\frac{a \pm b}{c}', color: Colors.blue, chalk: false);
+    expect(_countDifferentPixels(first, recolored), greaterThan(100));
+
+    final chalked = await pumpFormula(tex: r'\frac{a \pm b}{c}', color: Colors.blue, chalk: true);
+    expect(_countDifferentPixels(recolored, chalked), greaterThan(100));
+
+    final resized = await pumpFormula(tex: r'\frac{a \pm b}{c}', color: Colors.blue, chalk: true, fontSize: 28);
+    expect(_countDifferentPixels(chalked, resized), greaterThan(150));
+
+    final changedTex = await pumpFormula(tex: r'\nabla \cdot \mathbf{E}', color: Colors.blue, chalk: true, fontSize: 28);
+    expect(_countDifferentPixels(resized, changedTex), greaterThan(150));
   });
 
   testWidgets('screen readers can navigate formula terms and fraction children', (tester) async {
