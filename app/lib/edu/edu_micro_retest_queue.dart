@@ -269,6 +269,8 @@ final class EduMicroRetestItem {
   final Map<EduMistakeCategory, int> pastMistakeCounts;
   final double masteryScore;
 
+  bool get hasReference => expectedAnswer != null || solutionSteps.trim().isNotEmpty;
+
   /// Canonical subject key for interleaving and focus matching.
   String get normalizedSubject => _normalizeKeyText(subject);
 
@@ -1249,7 +1251,7 @@ EduAnswerVerification verifyMicroRetestAnswer(
 /// Pure-Dart state machine driving one 3-minute closed-book micro-retest run.
 ///
 /// Enforces two strict learning invariants:
-/// 1. **Anti-Self-Deception**: once [revealAnswer] is invoked for the current
+/// 1. **Anti-Self-Deception**: once feedback or [revealAnswer] exposes the current
 ///    item, that item can never record [EduRetestOutcome.independentPass], even
 ///    if the student subsequently enters the exact right answer.
 /// 2. **Mandatory Root-Cause Tagging**: missed or revealed items require one of
@@ -1342,8 +1344,8 @@ final class EduMicroRetestSession {
 
   /// Submits [studentAnswer] for local verification on the current item.
   ///
-  /// Enforces the anti-self-deception invariant: if [revealAnswer] has already
-  /// been called on the current item, even an exact/equivalent match resolves
+  /// If feedback or [revealAnswer] already exposed the solution, even an
+  /// exact/equivalent match resolves
   /// to [EduRetestOutcome.revealedMiss] with `independentPass == false`.
   EduRetestCheckOutcome submitAnswer(String studentAnswer) {
     final item = currentItem;
@@ -1384,6 +1386,9 @@ final class EduMicroRetestSession {
       );
     }
 
+    // The feedback card shows the reference immediately, even without a
+    // separate reveal tap. A subsequent correct retry is guided practice.
+    _currentRevealed = item.hasReference;
     if (verification.isCorrect == false) {
       _currentPendingOutcome = EduRetestOutcome.incorrectAttempt;
       _selectedRecallRating ??= EduRecallRating.again;

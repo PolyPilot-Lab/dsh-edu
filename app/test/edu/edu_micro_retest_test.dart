@@ -314,6 +314,27 @@ void main() {
       expect(attempt.masteryDelta, lessThan(0));
     });
 
+    test('feedback on a wrong submission blocks copied answers only for that card', () {
+      final queue = [
+        _makeItem(id: 'first', subject: '高数', prompt: '计算 1/2 + 1/2', expectedAnswer: '1'),
+        _makeItem(id: 'second', subject: '高数', prompt: '计算 2+2', expectedAnswer: '4'),
+      ];
+      final session = EduMicroRetestSession(queue: queue, startedAt: _fixedNow);
+      expect(session.submitAnswer('2').outcome, EduRetestOutcome.incorrectAttempt);
+      expect(session.currentAnswerRevealed, isTrue);
+      final retry = session.submitAnswer('100%');
+      expect(retry.verification.isCorrect, isTrue);
+      expect(retry.blockedByReveal, isTrue);
+      expect(session.canCommitCurrent, isFalse);
+      session.selectMistakeCategory(EduMistakeCategory.signOrArithmetic);
+      final attempt = session.commitCurrentItem(now: _fixedNow);
+      expect(attempt.independentPass, isFalse);
+      expect(attempt.revealedAnswer, isTrue);
+      expect(attempt.masteryDelta, lessThanOrEqualTo(0));
+      expect(session.currentAnswerRevealed, isFalse);
+      expect(session.submitAnswer('4').independentPass, isTrue);
+    });
+
     test('EduMicroRetestAttempt constructor and JSON parser enforce anti-self-deception invariant', () {
       expect(
         () => EduMicroRetestAttempt(
@@ -673,6 +694,123 @@ void main() {
       final nextBtn = tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.nextButtonKey));
       expect(nextBtn.onPressed, isNull);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a correct retry after wrong-answer feedback still requires a mistake tag', (tester) async {
+      _setViewport(tester, const Size(768, 1024));
+      EduMicroRetestSummary? summary;
+      await tester.pumpWidget(
+        _wrapStudio(
+          EduMicroRetestSheet(
+            items: [flowItems.first],
+            enableCountdownTimer: false,
+            onCompleted: (value) => summary = value,
+          ),
+        ),
+      );
+      for (final answer in ['9', '(x-1)(x+1)']) {
+        await tester.enterText(find.byKey(EduMicroRetestSheet.answerFieldKey), answer);
+        await tester.pump();
+        await tester.tap(find.byKey(EduMicroRetestSheet.submitButtonKey));
+        await tester.pumpAndSettle();
+        expect(find.text('参考答案：x^2 - 1'), findsOneWidget);
+        expect(find.text('独立过关 · 记忆已巩固'), findsNothing);
+        expect(tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.nextButtonKey)).onPressed, isNull);
+      }
+      final tag = find.byKey(EduMicroRetestSheet.mistakeChipKey(EduMistakeCategory.entryStuck));
+      await tester.ensureVisible(tag);
+      await tester.tap(tag);
+      await tester.pumpAndSettle();
+      final next = find.byKey(EduMicroRetestSheet.nextButtonKey);
+      await tester.ensureVisible(next);
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      expect(summary!.revealedCount, 1);
+      expect(summary!.independentPassCount, 0);
+      expect(summary!.attempts.single.mistakeCategory, EduMistakeCategory.entryStuck);
+    });
+
+    testWidgets('replacing a queue discards old attempts, timer and callbacks while equal rebuilds keep progress', (
+      tester,
+    ) async {
+      _setViewport(tester, const Size(768, 1024));
+      final reports = <String>[];
+      Future<void> show(List<EduMicroRetestItem> items, String owner) async {
+        await tester.pumpWidget(
+          _wrapStudio(
+            EduMicroRetestSheet(
+              items: items,
+              autoBuildQueue: false,
+              onCompleted: (summary) => reports.add('$owner/${summary.attempts.single.itemId}'),
+            ),
+          ),
+        );
+        await tester.pump();
+      }
+
+      Future<void> submit(String text) async {
+        await tester.enterText(find.byKey(EduMicroRetestSheet.answerFieldKey), text);
+        await tester.pump();
+        await tester.tap(find.byKey(EduMicroRetestSheet.submitButtonKey));
+        await tester.pumpAndSettle();
+      }
+
+      final next = find.byKey(EduMicroRetestSheet.nextButtonKey);
+      await show([flowItems.first], 'A');
+      await submit('x^2 - 1');
+      await tester.pump(const Duration(seconds: 2));
+      await show([flowItems.first], 'A');
+      expect(find.text('02:58'), findsOneWidget);
+      final oldNext = tester.widget<FilledButton>(next).onPressed!;
+
+      await show([flowItems.last], 'B');
+      expect(find.text('03:00'), findsOneWidget);
+      expect(find.text(flowItems.last.prompt), findsOneWidget);
+      expect(tester.widget<TextField>(find.byKey(EduMicroRetestSheet.answerFieldKey)).controller!.text, isEmpty);
+      expect(next, findsNothing);
+      await submit('2');
+      oldNext();
+      expect(reports, isEmpty);
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      expect(reports, ['B/w-2']);
+
+      await show([flowItems.first], 'C');
+      expect(find.byKey(EduMicroRetestSheet.summaryCardKey), findsNothing);
+      expect(find.text(flowItems.first.prompt), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('changing conversations resets the same queue and invalidates the old tutor action', (tester) async {
+      _setViewport(tester, const Size(768, 1024));
+      final sent = <String>[];
+      Future<void> show(String sessionId) async {
+        await tester.pumpWidget(
+          _wrapStudio(
+            EduMicroRetestSheet(
+              sessionId: sessionId,
+              items: [flowItems.last],
+              enableCountdownTimer: false,
+              onSendWeaknessToTutor: (_) => sent.add(sessionId),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await show('A');
+      await tester.enterText(find.byKey(EduMicroRetestSheet.answerFieldKey), '2');
+      await tester.pump();
+      await tester.tap(find.byKey(EduMicroRetestSheet.submitButtonKey));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(EduMicroRetestSheet.nextButtonKey));
+      await tester.pumpAndSettle();
+      final oldSend = tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.sendToTutorButtonKey)).onPressed!;
+      await show('B');
+      oldSend();
+      expect(sent, isEmpty);
+      expect(find.byKey(EduMicroRetestSheet.summaryCardKey), findsNothing);
+      expect(find.byKey(EduMicroRetestSheet.answerFieldKey), findsOneWidget);
     });
 
     testWidgets('countdown timer ticks cleanly and disposes without pending timers', (tester) async {

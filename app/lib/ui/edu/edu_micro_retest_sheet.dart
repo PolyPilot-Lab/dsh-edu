@@ -8,6 +8,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import '../../edu/edu_micro_retest_queue.dart';
@@ -114,6 +115,7 @@ class EduMicroRetestSheet extends StatefulWidget {
   const EduMicroRetestSheet({
     super.key,
     required this.items,
+    this.sessionId,
     this.autoBuildQueue = true,
     this.maxItems = 6,
     this.timeBudget = eduDefaultMicroRetestBudget,
@@ -140,6 +142,9 @@ class EduMicroRetestSheet extends StatefulWidget {
   static Key ratingButtonKey(EduRecallRating rating) => ValueKey<String>('edu_micro_retest_rating_${rating.wireValue}');
 
   final List<EduMicroRetestItem> items;
+
+  /// Change this when reusing the same questions in a different conversation.
+  final String? sessionId;
 
   /// When `true` (default), runs [EduMicroRetestQueue.buildQueue] to apply
   /// urgency scoring, deduplication, interleaving, and [timeBudget] capping.
@@ -170,6 +175,7 @@ class EduMicroRetestSheet extends StatefulWidget {
 
 class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
   late EduMicroRetestSession _session;
+  late List<EduMicroRetestItem> _sourceItems;
   late TextEditingController _answerController;
   late FocusNode _answerFocusNode;
 
@@ -189,6 +195,21 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
     _initSession();
   }
 
+  @override
+  void didUpdateWidget(EduMicroRetestSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.sessionId != oldWidget.sessionId ||
+        widget.autoBuildQueue != oldWidget.autoBuildQueue ||
+        widget.timeBudget != oldWidget.timeBudget ||
+        widget.maxItems != oldWidget.maxItems ||
+        widget.focusSubject != oldWidget.focusSubject ||
+        !listEquals(widget.items, _sourceItems)) {
+      _initSession();
+    } else if (widget.enableCountdownTimer != oldWidget.enableCountdownTimer) {
+      _startTickerIfNeeded();
+    }
+  }
+
   void _initSession() {
     final queue = widget.autoBuildQueue
         ? EduMicroRetestQueue.buildQueue(
@@ -200,6 +221,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
           )
         : widget.items;
     _session = EduMicroRetestSession(queue: queue, timeBudget: widget.timeBudget, startedAt: widget.now);
+    _sourceItems = widget.autoBuildQueue ? List.unmodifiable(widget.items) : _session.queue;
     _remainingSeconds = math.max(0, widget.timeBudget.inSeconds);
     _totalElapsedSeconds = 0;
     _cardElapsedSeconds = 0;
@@ -265,8 +287,8 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
     setState(() {});
   }
 
-  void _handleCommitAndAdvance() {
-    if (!_session.canCommitCurrent) return;
+  void _handleCommitAndAdvance(EduMicroRetestSession session, int index) {
+    if (!mounted || session != _session || index != session.currentIndex || !session.canCommitCurrent) return;
     final cardSeconds = math.max(1, _cardElapsedSeconds);
     _session.commitCurrentItem(elapsedSeconds: cardSeconds, now: widget.now);
     _cardElapsedSeconds = 0;
@@ -763,8 +785,10 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
   }
 
   Widget _buildFeedbackCard(ThemeData theme, EduStudioPalette palette, EduMicroRetestItem item, bool compact) {
-    final isIndependentPass = _session.isCurrentIndependentPass;
-    final isRevealed = _session.currentAnswerRevealed;
+    final session = _session;
+    final index = session.currentIndex;
+    final isIndependentPass = session.isCurrentIndependentPass;
+    final isRevealed = session.currentPendingOutcome == EduRetestOutcome.revealedMiss;
     final verification = _session.currentVerification;
 
     final Color bannerBg;
@@ -834,7 +858,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
               ],
             ),
           ),
-          if (item.expectedAnswer != null || item.solutionSteps.trim().isNotEmpty) ...[
+          if (item.hasReference) ...[
             const SizedBox(height: AppSpace.md),
             Container(
               padding: const EdgeInsets.all(12),
@@ -941,7 +965,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
             alignment: Alignment.centerRight,
             child: FilledButton.icon(
               key: EduMicroRetestSheet.nextButtonKey,
-              onPressed: _session.canCommitCurrent ? _handleCommitAndAdvance : null,
+              onPressed: session.canCommitCurrent ? () => _handleCommitAndAdvance(session, index) : null,
               icon: Icon(_session.isLastItem ? AppIcons.chart : AppIcons.forward, size: 16),
               label: Text(_session.isLastItem ? '查看复盘战报' : '下一题'),
             ),
@@ -1033,7 +1057,11 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
                               key: EduMicroRetestSheet.sendToTutorButtonKey,
                               onPressed: widget.onSendWeaknessToTutor == null
                                   ? null
-                                  : () => widget.onSendWeaknessToTutor!(summary.buildTargetedTutorPrompt()),
+                                  : () {
+                                      if (mounted && identical(_summary, summary)) {
+                                        widget.onSendWeaknessToTutor?.call(summary.buildTargetedTutorPrompt());
+                                      }
+                                    },
                               icon: const Icon(AppIcons.askAi, size: 16),
                               label: Text(dominant == null ? '请 AI 导师出进阶变式' : '把薄弱点发给 AI 导师特训'),
                             ),
