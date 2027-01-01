@@ -3,6 +3,7 @@
 // Kept outside lib/ui/ to obey test/arch/import_direction_test.dart.
 
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -22,6 +23,25 @@ Future<Directory> defaultEduBookshelfRootDir() async {
 
 typedef EduBookshelfTransform = EduBookshelfState Function(EduBookshelfState current);
 
+final class _ShelfQueue {
+  Future<void> _tail = Future.value();
+
+  Future<T> run<T>(Future<T> Function() action) {
+    final run = _tail.then((_) => action());
+    _tail = run.then<void>((_) {}, onError: (_) {});
+    return run;
+  }
+}
+
+/// Provider containers can overlap while an earlier onboarding write unwinds.
+/// Serialize disk transactions per file and notifier edits from lookup to save.
+final class _ShelfFile {
+  final io = _ShelfQueue();
+  final edits = _ShelfQueue();
+  final pending = <({EduBookshelfTransform undo, bool clearIfEmpty})>[];
+  int revision = 0;
+}
+
 /// Atomic temp-file-and-rename JSON persistence for [EduBookshelfState].
 class EduBookshelfRepository {
   EduBookshelfRepository({
@@ -34,11 +54,18 @@ class EduBookshelfRepository {
   final Future<Directory> Function() rootDir;
   final String fileName;
 
-  Future<void> _writeQueue = Future.value();
+  static final _files = <String, _ShelfFile>{};
+  final _requests = _ShelfQueue();
+  _ShelfFile _file = _ShelfFile();
+  bool _bound = false;
+  int? _revision;
   int _writeSequence = 0;
-  final _pendingRollbacks = <({EduBookshelfTransform undo, bool clearIfEmpty})>[];
+  ({EduBookshelfState state, int? revision})? _edit;
 
-  bool get hasPendingRollback => _pendingRollbacks.isNotEmpty;
+  bool get hasPendingRollback => _file.pending.isNotEmpty;
+
+  /// Skip can precede the first shelf read in a rebuilt container.
+  bool get mayNeedRollback => _bound ? hasPendingRollback : _files.values.any((file) => file.pending.isNotEmpty);
 
   /// Resolves the canonical bookshelf JSON file under [rootDir].
   Future<File> storageFile() async {
@@ -48,14 +75,41 @@ class EduBookshelfRepository {
 
   /// Missing and malformed files keep their existing empty-shelf behavior.
   /// Storage errors must reach callers before they can replace an unread shelf.
-  Future<EduBookshelfState> load() => _enqueue(_readCurrent);
+  Future<EduBookshelfState> load() => _enqueue(_readFromDisk);
+
+  /// A plain disk inspection does not consume another controller's journal.
+  Future<EduBookshelfState> _loadForEdit() async {
+    final loaded = await load();
+    return hasPendingRollback ? retryRollback() : loaded;
+  }
+
+  Future<EduBookshelfState> retryRollback() => _enqueue(_readCurrent);
 
   /// Persists [state] atomically via sibling temp-file write + flush + rename.
   /// Concurrent calls are serialized to preserve write ordering.
-  Future<void> save(EduBookshelfState state) => _enqueue(() => _writeToDisk(state));
+  Future<void> save(EduBookshelfState state) {
+    final edit = _edit;
+    return _enqueue(() async {
+      if (edit != null && identical(edit.state, state) && edit.revision != _file.revision) {
+        throw StateError('The bookshelf changed since it was read');
+      }
+      await _writeToDisk(state);
+    });
+  }
+
+  // Only notifier-derived edits have an expected base revision. Direct saves
+  // can provide a newer snapshot loaded through a different repository.
+  Future<void> _saveEdit(EduBookshelfState next, int? revision) async {
+    _edit = (state: next, revision: revision);
+    try {
+      await save(next);
+    } finally {
+      _edit = null;
+    }
+  }
 
   /// Atomically reads, transforms, and persists [EduBookshelfState] within a
-  /// single serialized [_writeQueue] turn so no concurrent [save], [clear], or
+  /// single per-file queue turn so no concurrent [save], [clear], or
   /// [update] can interleave between reading and writing.
   ///
   /// A failed ordinary update is never replayed on the next load.
@@ -70,16 +124,16 @@ class EduBookshelfRepository {
     EduBookshelfTransform undo, {
     bool clearIfEmpty = false,
   }) => _enqueue(() {
-    _pendingRollbacks.add((undo: undo, clearIfEmpty: clearIfEmpty));
+    _file.pending.add((undo: undo, clearIfEmpty: clearIfEmpty));
     return _readCurrent();
   });
 
   Future<EduBookshelfState> _readCurrent() async {
     var current = await _readFromDisk();
-    while (_pendingRollbacks.isNotEmpty) {
-      final pending = _pendingRollbacks.first;
+    while (_file.pending.isNotEmpty) {
+      final pending = _file.pending.first;
       current = await _apply(current, pending.undo, pending.clearIfEmpty);
-      _pendingRollbacks.removeAt(0);
+      _file.pending.removeAt(0);
     }
     return current;
   }
@@ -123,6 +177,7 @@ class EduBookshelfRepository {
     try {
       await temp.writeAsString(encoded, flush: true);
       await temp.rename(target.path);
+      _file.revision++;
     } catch (_) {
       try {
         if (await temp.exists()) await temp.delete();
@@ -135,16 +190,26 @@ class EduBookshelfRepository {
 
   Future<void> _deleteFromDisk() async {
     final file = await storageFile();
-    if (await file.exists()) {
+    try {
       await file.delete();
+      _file.revision++;
+    } on PathNotFoundException {
+      // An absent shelf is already clear.
     }
   }
 
-  Future<T> _enqueue<T>(Future<T> Function() action) {
-    final run = _writeQueue.then((_) => action(), onError: (_) => action());
-    _writeQueue = run.then((_) {}, onError: (_) {});
-    return run;
-  }
+  Future<T> _enqueue<T>(Future<T> Function() action) => _requests.run(() async {
+    if (!_bound) {
+      final path = (await storageFile()).absolute.uri.normalizePath().toFilePath();
+      _file = _files.putIfAbsent(path, _ShelfFile.new);
+      _bound = true;
+    }
+    return _file.io.run(() async {
+      final result = await action();
+      _revision = _file.revision;
+      return result;
+    });
+  });
 }
 
 /// Clock source for bookshelf timestamps; overridable in tests.
@@ -164,10 +229,19 @@ final class EduBookshelfReadException implements Exception {
 /// Snapshots taken in the same queue turn as the subject lookup and write.
 typedef EduSubjectChange = ({EduBookshelfState before, EduBookshelfState after, EduSubjectBook book});
 
+/// The undo action keeps this list alive. Only IDs are needed for the original
+/// order, so it doesn't hold on to any other materials or persist a snapshot.
+final class _RemovedMaterials extends UnmodifiableListView<EduMaterialRecord> {
+  _RemovedMaterials(super.removed, this.originalIds);
+
+  final List<String> originalIds;
+}
+
 /// Riverpod notifier managing offline personal subject books, imported
 /// materials, whiteboard links, exam countdowns, and provenance lookup.
 class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
-  Future<void> _operations = Future.value();
+  final _operations = _ShelfQueue();
+  int? _revision;
   bool _needsReload = false;
   int _idCounter = 0;
 
@@ -175,35 +249,30 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
 
   String _nowIso() => ref.read(eduBookshelfClockProvider)().toUtc().toIso8601String();
 
-  // Queue the state read as well as the save. A writer that merely awaits a
-  // shared load can otherwise resume with a stale snapshot during rollback.
-  Future<T> _enqueue<T>(Future<T> Function() action) {
-    final run = _operations.then<T>((_) => action());
-    _operations = run.then<void>((_) {}, onError: (_) {});
-    return run;
-  }
+  Future<void> get ready => _mutate(() async {});
 
-  Future<void> get ready => _enqueue(_ensureReady);
-
-  Future<void> _ensureReady() async {
+  Future<T> _mutate<T>(Future<T> Function() action) => _operations.run(() async {
     if (!ref.mounted) throw StateError('EduBookshelfNotifier disposed');
-    if (_needsReload || _repo.hasPendingRollback) await _read(_repo.load);
-  }
-
-  Future<T> _mutate<T>(Future<T> Function() action) => _enqueue(() async {
-    await _ensureReady();
-    if (!ref.mounted) throw StateError('EduBookshelfNotifier disposed');
-    return action();
+    final repo = _repo;
+    // A failed path lookup has not yet associated this instance with a file.
+    if (_needsReload && !repo._bound) await _read(repo, repo._loadForEdit);
+    return repo._file.edits.run(() async {
+      if (_needsReload || repo.hasPendingRollback || _revision != repo._file.revision) {
+        await _read(repo, repo._loadForEdit);
+      }
+      if (!ref.mounted) throw StateError('EduBookshelfNotifier disposed');
+      return action();
+    });
   });
 
   @override
   EduBookshelfState build() {
     final repo = ref.watch(eduBookshelfRepoProvider);
-    _enqueue(() => _read(repo.load)).ignore();
+    _operations.run(() => _read(repo, repo._loadForEdit)).ignore();
     return EduBookshelfState.empty;
   }
 
-  Future<EduBookshelfState> _read(Future<EduBookshelfState> Function() read) async {
+  Future<EduBookshelfState> _read(EduBookshelfRepository repo, Future<EduBookshelfState> Function() read) async {
     final EduBookshelfState loaded;
     try {
       loaded = await read();
@@ -212,6 +281,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
       throw EduBookshelfReadException(error);
     }
     _needsReload = false;
+    _revision = repo._revision ?? repo._file.revision;
     if (ref.mounted) state = loaded;
     return loaded;
   }
@@ -219,7 +289,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
   /// Keep the last known state visible while a reload is in flight or fails.
   Future<EduBookshelfState> reload() {
     final repo = _repo;
-    return _enqueue(() => _read(repo.load));
+    return _operations.run(() => _read(repo, repo._loadForEdit));
   }
 
   /// Capture the repository before enqueuing so disposal cannot cancel a
@@ -231,11 +301,15 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
   }) {
     final repo = _repo;
     final update = rollback ? repo.rollback : repo.update;
-    return _enqueue(() => _read(() => update(transform, clearIfEmpty: clearIfEmpty)));
+    return _operations.run(() => repo._file.edits.run(
+      () => _read(repo, () => update(transform, clearIfEmpty: clearIfEmpty)),
+    ));
   }
 
-  /// Unlike normal edits, callers requiring durability must see save failures.
-  Future<void> persistCurrent() => _mutate(() => _repo.save(state));
+  /// Take the durable snapshot inside the same queue turn as its save.
+  Future<void> persistCurrent() => _mutate(() async {
+    await _commitPersisted(state);
+  });
 
   /// Returns an existing subject book matching [name] (case- and whitespace-
   /// normalized), or creates and persists a new one.
@@ -281,7 +355,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
     if (before.activeSubjectId == null && (activateIfNone ?? (existing == null))) {
       after = after.copyWith(activeSubjectId: book.id);
     }
-    if (!identical(before, after)) await _commit(after);
+    if (!identical(before, after)) await _commitPersisted(after);
     return (before: before, after: after, book: book);
   });
 
@@ -289,12 +363,12 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
   Future<void> setActiveSubject(String? subjectId) => _mutate(() async {
     if (subjectId == null) {
       if (state.activeSubjectId == null) return;
-      await _commit(state.copyWith(clearActiveSubjectId: true));
+      await _commitPersisted(state.copyWith(clearActiveSubjectId: true));
       return;
     }
     if (state.bookById(subjectId) == null) return;
     if (state.activeSubjectId == subjectId) return;
-    await _commit(state.copyWith(activeSubjectId: subjectId));
+    await _commitPersisted(state.copyWith(activeSubjectId: subjectId));
   });
 
   /// Sets or clears (`null`/blank) the exam countdown date for [subjectId].
@@ -308,7 +382,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
       clearExamDate: normalized == null,
       updatedAt: _nowIso(),
     );
-    await _commit(_replaceBook(state, updated));
+    await _commitPersisted(_replaceBook(state, updated));
   });
 
   /// Adds [material] to [subjectId], or replaces an existing material with the
@@ -318,23 +392,24 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
   /// concurrent rollback removed an empty temporary subject) so callers never
   /// silently drop an imported material and report false success.
   Future<void> addMaterial(String subjectId, EduMaterialRecord material) => _mutate(() async {
+    if (!ref.mounted) return;
     final book = state.bookById(subjectId);
     if (book == null) {
       throw StateError('Bookshelf subject "$subjectId" not found');
     }
-    final idx = book.materials.indexWhere((m) => m.id == material.id);
-    final updatedMaterials = [...book.materials];
-    if (idx >= 0) {
-      updatedMaterials[idx] = material;
-    } else {
-      updatedMaterials.add(material);
-    }
-    final updated = book.copyWith(
-      materials: updatedMaterials,
-      updatedAt: _nowIso(),
-    );
-    await _commit(_replaceBook(state, updated));
+    await _commitPersisted(_replaceBook(state, _upsertMaterial(book, material, _nowIso())));
   });
+
+  EduSubjectBook _upsertMaterial(EduSubjectBook book, EduMaterialRecord material, String nowIso) {
+    final idx = book.materials.indexWhere((m) => m.id == material.id);
+    final updated = [...book.materials];
+    if (idx >= 0) {
+      updated[idx] = material;
+    } else {
+      updated.add(material);
+    }
+    return _withMaterials(book, updated, nowIso, added: [material]);
+  }
 
   /// Atomically ensures a subject named [subjectName] exists and attaches the
   /// material built by [buildMaterial] after a single [ready] barrier, leaving
@@ -349,6 +424,9 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
     if (cleanName.isEmpty) {
       throw ArgumentError.value(subjectName, 'subjectName', 'Subject name must not be empty');
     }
+    if (!ref.mounted) {
+      throw StateError('EduBookshelfNotifier disposed');
+    }
     final normalizedExamDate = _normalizeOptionalString(examDateIso);
     final existing = state.bookByName(cleanName);
     final material = buildMaterial(existing);
@@ -357,18 +435,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
     final EduSubjectBook target;
     final EduBookshelfState next;
     if (existing != null) {
-      final idx = existing.materials.indexWhere((m) => m.id == material.id);
-      final updatedMaterials = [...existing.materials];
-      if (idx >= 0) {
-        updatedMaterials[idx] = material;
-      } else {
-        updatedMaterials.add(material);
-      }
-      target = existing.copyWith(
-        examDateIso: normalizedExamDate ?? existing.examDateIso,
-        materials: updatedMaterials,
-        updatedAt: nowIso,
-      );
+      target = _upsertMaterial(existing, material, nowIso).copyWith(examDateIso: normalizedExamDate);
       next = _replaceBook(state, target);
     } else {
       target = EduSubjectBook(
@@ -384,25 +451,172 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
         activeSubjectId: state.activeSubjectId ?? target.id,
       );
     }
-    await _commit(next);
+    await _commitPersisted(next);
     return (book: target, material: material);
   });
 
-  /// Removes the material matching [materialId] from [subjectId].
-  Future<void> removeMaterial(String subjectId, String materialId) => _mutate(() async {
-    final book = state.bookById(subjectId);
-    if (book == null) return;
-    final remaining = [
-      for (final material in book.materials)
-        if (material.id != materialId) material,
-    ];
-    if (remaining.length == book.materials.length) return;
-    final updated = book.copyWith(
-      materials: remaining,
-      updatedAt: _nowIso(),
-    );
-    await _commit(_replaceBook(state, updated));
+  /// Removes only the bookshelf record matching [materialId] from [subjectId].
+  /// Never touches user files, chat attachments, or the study ledger.
+  ///
+  /// Persists to disk before updating in-memory [state]; throws on persistence
+  /// failure while keeping [state] untouched so deleted items never resurrect.
+  Future<bool> removeMaterial(String subjectId, String materialId) async {
+    final removed = await removeMaterials(subjectId, {materialId});
+    return removed.isNotEmpty;
+  }
+
+  /// Atomically removes all bookshelf records in [subjectId] whose ID is in
+  /// [materialIds] in a single calculation and single repository write.
+  /// Returns the removed records (in original order) for surgical undo.
+  ///
+  /// Never touches user files, chat attachments, or the study ledger.
+  /// Persists to disk before updating in-memory [state]; throws on persistence
+  /// failure while keeping [state] untouched.
+  Future<List<EduMaterialRecord>> removeMaterials(
+    String subjectId,
+    Set<String> materialIds,
+  ) async {
+    if (materialIds.isEmpty) return const [];
+    final removedBySubject = await removeMaterialsBySubject({subjectId: materialIds});
+    return removedBySubject[subjectId] ?? const [];
+  }
+
+  /// Atomically removes bookshelf material records across one or more subjects
+  /// in a single calculation and single repository write.
+  ///
+  /// Persists to disk before updating in-memory [state]; throws on persistence
+  /// failure while keeping [state] untouched.
+  Future<Map<String, List<EduMaterialRecord>>> removeMaterialsBySubject(
+    Map<String, Set<String>> materialIdsBySubject,
+  ) => _mutate(() async {
+    if (!ref.mounted || materialIdsBySubject.isEmpty) return const {};
+
+    final removedBySubject = <String, List<EduMaterialRecord>>{};
+    final nextBooks = <EduSubjectBook>[];
+    String? nowIso;
+    var changed = false;
+
+    for (final book in state.books) {
+      final targetIds = materialIdsBySubject[book.id];
+      if (targetIds == null || targetIds.isEmpty) {
+        nextBooks.add(book);
+        continue;
+      }
+      final removed = <EduMaterialRecord>[];
+      final remaining = <EduMaterialRecord>[];
+      for (final material in book.materials) {
+        if (targetIds.contains(material.id)) {
+          removed.add(material);
+        } else {
+          remaining.add(material);
+        }
+      }
+      if (removed.isEmpty) {
+        nextBooks.add(book);
+        continue;
+      }
+      changed = true;
+      nowIso ??= _nowIso();
+      removedBySubject[book.id] = _RemovedMaterials(removed, [for (final m in book.materials) m.id]);
+      nextBooks.add(_withMaterials(book, remaining, nowIso, removed: removed));
+    }
+
+    if (!changed) return const {};
+    final committed = await _commitPersisted(state.copyWith(books: nextBooks));
+    if (!committed) return const {};
+    return Map.unmodifiable(removedBySubject);
   });
+
+  /// Surgically re-inserts [materials] into [subjectId] for undo: only records
+  /// whose [EduMaterialRecord.id] is not already present are added, preserving
+  /// any other materials imported during the undo window.
+  ///
+  /// Persists to disk before updating in-memory [state]; throws on persistence
+  /// failure while keeping [state] untouched.
+  Future<bool> restoreMaterials(
+    String subjectId,
+    List<EduMaterialRecord> materials,
+  ) {
+    if (materials.isEmpty) return Future.value(false);
+    return restoreMaterialsBySubject({subjectId: materials});
+  }
+
+  /// Surgically re-inserts removed material records across one or more subjects
+  /// in a single repository write without overwriting materials added since.
+  ///
+  /// Persists to disk before updating in-memory [state]; throws on persistence
+  /// failure while keeping [state] untouched.
+  Future<bool> restoreMaterialsBySubject(
+    Map<String, List<EduMaterialRecord>> materialsBySubject,
+  ) => _mutate(() async {
+    if (!ref.mounted || materialsBySubject.isEmpty) return false;
+
+    final nextBooks = <EduSubjectBook>[];
+    String? nowIso;
+    var changed = false;
+
+    for (final book in state.books) {
+      final incoming = materialsBySubject[book.id];
+      if (incoming == null || incoming.isEmpty) {
+        nextBooks.add(book);
+        continue;
+      }
+      final current = {for (final m in book.materials) m.id: m};
+      final toInsert = <String, EduMaterialRecord>{};
+      for (final material in incoming) {
+        if (!current.containsKey(material.id)) {
+          toInsert.putIfAbsent(material.id, () => material);
+        }
+      }
+      if (toInsert.isEmpty) {
+        nextBooks.add(book);
+        continue;
+      }
+      changed = true;
+      nowIso ??= _nowIso();
+      final restored = <EduMaterialRecord>[];
+      if (incoming is _RemovedMaterials) {
+        // Same-ID replacements belong with the new imports, in their current order.
+        final removedIds = {for (final m in incoming) m.id};
+        for (final id in incoming.originalIds) {
+          final material = removedIds.contains(id) ? toInsert[id] : current.remove(id);
+          if (material != null) restored.add(material);
+        }
+        restored.addAll(current.values);
+      } else {
+        restored.addAll(book.materials);
+        restored.addAll(toInsert.values);
+      }
+      nextBooks.add(_withMaterials(book, restored, nowIso, added: toInsert.values));
+    }
+
+    if (!changed) return false;
+    return _commitPersisted(state.copyWith(books: nextBooks));
+  });
+
+  EduSubjectBook _withMaterials(
+    EduSubjectBook book,
+    List<EduMaterialRecord> materials,
+    String updatedAt, {
+    Iterable<EduMaterialRecord> added = const [],
+    Iterable<EduMaterialRecord> removed = const [],
+  }) {
+    final legacy = {...book.removedLegacyNumbers};
+    for (final material in removed) {
+      if (!material.hasLegacyKeys) continue;
+      final tag = material.paperTag;
+      if (legacy.containsKey(tag)) continue;
+      final numbers = material.untaggedNumbers;
+      if (numbers != null) legacy[tag] = numbers;
+    }
+    // A surviving copy, reimport or undo already carries the legacy keys.
+    final candidates = removed.isEmpty ? added : materials;
+    for (final material in candidates) {
+      if (legacy.isEmpty) break;
+      if (material.hasLegacyKeys) legacy.remove(material.paperTag);
+    }
+    return book.copyWith(materials: materials, removedLegacyNumbers: legacy, updatedAt: updatedAt);
+  }
 
   /// Links a whiteboard snapshot [boardId] to [subjectId] (deduplicated).
   Future<void> linkBoard(String subjectId, String boardId) => _mutate(() async {
@@ -415,7 +629,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
       boardIds: [...book.boardIds, trimmed],
       updatedAt: _nowIso(),
     );
-    await _commit(_replaceBook(state, updated));
+    await _commitPersisted(_replaceBook(state, updated));
   });
 
   /// Unlinks a whiteboard snapshot [boardId] from [subjectId].
@@ -433,7 +647,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
       boardIds: remaining,
       updatedAt: _nowIso(),
     );
-    await _commit(_replaceBook(state, updated));
+    await _commitPersisted(_replaceBook(state, updated));
   });
 
   /// Renames [subjectId] to [newName] (whitespace-normalized). Ignores blank
@@ -453,7 +667,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
       name: cleanName,
       updatedAt: _nowIso(),
     );
-    await _commit(_replaceBook(state, updated));
+    await _commitPersisted(_replaceBook(state, updated));
   });
 
   /// Archives or unarchives [subjectId]. Archiving the currently active subject
@@ -475,7 +689,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
     } else if (!archived && next.activeSubjectId == null) {
       next = next.copyWith(activeSubjectId: subjectId);
     }
-    await _commit(next);
+    await _commitPersisted(next);
   });
 
   /// Locates the exact [EduSourcePageRecord] for instant provenance jumping
@@ -502,14 +716,16 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
     pageNumber: pageNumber,
   );
 
-  Future<void> _commit(EduBookshelfState next) async {
-    if (!ref.mounted) return;
+  /// Only publish durable changes. Rollback reads storage and would otherwise
+  /// discard an import that had just reported success from memory alone.
+  Future<bool> _commitPersisted(EduBookshelfState next) async {
+    if (!ref.mounted) throw StateError('EduBookshelfNotifier disposed');
+    final repo = _repo;
+    await repo._saveEdit(next, _revision);
+    _revision = repo._revision ?? repo._file.revision;
+    if (!ref.mounted) return false;
     state = next;
-    try {
-      await _repo.save(next);
-    } on Object {
-      // Keep the updated state in memory for this session if storage is unavailable.
-    }
+    return true;
   }
 
   EduBookshelfState _replaceBook(EduBookshelfState current, EduSubjectBook replacement) {

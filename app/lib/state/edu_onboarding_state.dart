@@ -148,7 +148,9 @@ class EduOnboardingController extends Notifier<EduOnboardingState> {
   static const prefsKey = 'edu_onboarding_profile_v1';
 
   Future<void> _loading = Future.value();
-  Future<void> _opQueue = Future.value();
+  // All controllers persist the same profile key. Keep its entire completion
+  // and compensation together while allowing independent bookshelf edits.
+  static Future<void> _opQueue = Future.value();
   bool _hydratedFromStorage = false;
   bool _initialHydrating = false;
 
@@ -424,7 +426,7 @@ class EduOnboardingController extends Notifier<EduOnboardingState> {
 
       // Skip never starts a sync, but it must finish any outstanding undo
       // before recording completion.
-      if (sync || repo.hasPendingRollback) {
+      if (sync || repo.mayNeedRollback) {
         final shelf = ref.read(eduBookshelfProvider.notifier);
         bookshelf = shelf;
         try {
@@ -441,7 +443,6 @@ class EduOnboardingController extends Notifier<EduOnboardingState> {
               journal.record(change);
             }
             if (!ref.mounted) throw StateError('EduOnboardingController disposed');
-            // Ordinary shelf edits can survive in memory when saving fails.
             // Completion needs a durable copy of the latest queued state.
             await shelf.persistCurrent();
           }
@@ -511,7 +512,7 @@ class EduOnboardingController extends Notifier<EduOnboardingState> {
         if (ref.mounted && bookshelf != null) {
           await bookshelf.ready;
         } else {
-          await repo.load();
+          await repo.retryRollback();
         }
       } on Object {
         // Preserve the original completion error while storage is unavailable.
