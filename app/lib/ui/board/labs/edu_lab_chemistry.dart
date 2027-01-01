@@ -554,6 +554,8 @@ class _TitrationCurvePainter extends CustomPainter {
     if (plotW <= 20 || plotH <= 20) return;
 
     double xOf(double v) => padL + (v / spec.maxTitrantMl).clamp(0.0, 1.0) * plotW;
+    // Decimal molarities can put a boundary volume a few ulps above the limit.
+    bool inRange(double v) => v - spec.maxTitrantMl <= spec.maxTitrantMl * 1e-15;
     double yOf(double ph) => padT + plotH - (ph / 14.0).clamp(0.0, 1.0) * plotH;
 
     // Subtle horizontal grid at pH 2, 4, 7, 10, 12
@@ -602,7 +604,7 @@ class _TitrationCurvePainter extends CustomPainter {
         Rect.fromLTRB(bufLeft, padT, bufRight, padT + plotH),
         Paint()..color = palette.amber.withValues(alpha: palette.isDark ? 0.14 : 0.10),
       );
-      if (vHalf <= spec.maxTitrantMl) {
+      if (inRange(vHalf)) {
         final halfX = xOf(vHalf);
         final halfY = yOf(state.pKa!);
         canvas.drawCircle(Offset(halfX, halfY), 4.0, Paint()..color = palette.amber);
@@ -654,7 +656,7 @@ class _TitrationCurvePainter extends CustomPainter {
     );
 
     // Mark equivalence point
-    if (state.equivalenceVolumeMl <= spec.maxTitrantMl) {
+    if (inRange(state.equivalenceVolumeMl)) {
       final eqX = xOf(state.equivalenceVolumeMl);
       final eqY = yOf(state.equivalencePh);
       _drawDashed(

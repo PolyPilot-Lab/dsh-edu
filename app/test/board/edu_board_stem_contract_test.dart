@@ -198,8 +198,14 @@ void main() {
   }
 
   testWidgets('only visible weak acid half-equivalence points get a marker', (tester) async {
-    for (final ca in [0.1, 0.4, 1.0]) {
-      await showLab(tester, {'type': 'titration', 'acidStrength': 'weak', 'ca': ca, 'va': 25, 'cb': 0.1});
+    for (final (ca, va, cb, expected) in [
+      (0.1, 25, 0.1, 1),
+      (0.4, 25, 0.1, 1),
+      (0.69, 100, 0.69, 1), // 50 mL, represented just past the right edge.
+      (0.69001, 100, 0.69, 0),
+      (1.0, 25, 0.1, 0),
+    ]) {
+      await showLab(tester, {'type': 'titration', 'acidStrength': 'weak', 'ca': ca, 'va': va, 'cb': cb});
       await tester.pumpAndSettle();
       final plot = find.descendant(
         of: find.byKey(const ValueKey('chem-titration-canvas')),
@@ -211,7 +217,7 @@ void main() {
           .map((e) => e.invocation)
           .where((call) => call.memberName == #drawCircle && call.positionalArguments[1] == 4.0);
       // 12.5 and 50 mL are in range. The 125 mL marker must not be clamped to 50 mL.
-      expect(markers, hasLength(ca == 1.0 ? 0 : 1), reason: 'acid concentration $ca');
+      expect(markers, hasLength(expected), reason: 'acid concentration $ca');
     }
   });
 
