@@ -18,6 +18,7 @@ enum EduFeynmanDiagnosticFlag {
   handWaving(label: '检测到跳步套话', shortLabel: '跳步套话', guidance: '删掉"显然/同理可得/直接套公式"等跳步措辞，补出背后的因果链条。'),
   missingConcept(label: '未识别出核心概念', shortLabel: '待核对概念', guidance: '请说明这段解释与题目核心概念的关系。'),
   missingBoundary(label: '遗漏前提或边界条件', shortLabel: '遗漏边界', guidance: '明确指出定义域、前提条件或临界情形，并说明破坏条件时会如何失效。'),
+  conceptHint(label: '已获得核心概念提示，本步不计独立讲透', shortLabel: '已获概念提示', guidance: '请换一道同类题，独立解释核心概念。'),
   boundaryHint(label: '已获得具体条件提示，本步不计独立讲透', shortLabel: '已获条件提示', guidance: '请换一道同类题，独立说明成立条件。'),
   tooBrief(label: '阐述过于简略，缺少因果连接词', shortLabel: '阐述过简', guidance: '用"因为… / 本质上… / 所以…"把直觉和推导起承转合讲完整。'),
   copiedFormulaOnly(label: '只抄写了式子，未解释直觉或含义', shortLabel: '只抄式子', guidance: '把符号和公式翻译成自然语言，讲清每一项的物理或几何含义。'),
@@ -28,6 +29,8 @@ enum EduFeynmanDiagnosticFlag {
   final String label;
   final String shortLabel;
   final String guidance;
+
+  bool get isHint => this == boundaryHint || this == conceptHint;
 
   static EduFeynmanDiagnosticFlag? tryParse(Object? raw) {
     if (raw is! String) return null;
@@ -256,6 +259,8 @@ final class EduFeynmanRubricScore {
   final List<String> matchedConcepts;
   final List<String> missedConcepts;
 
+  String? get _conceptHint => _namedConcepts(missedConcepts, intuitionClarity, passedIndependently);
+
   /// Generates a laser-focused follow-up prompt where the AI plays a curious,
   /// skeptical student probing the exact gap found in this rubric evaluation.
   String buildAiStudentChallengePrompt({String? boardTitle}) {
@@ -302,8 +307,8 @@ final class EduFeynmanRubricScore {
     if (flags.contains(EduFeynmanDiagnosticFlag.peekedReference)) {
       buf.writeln('- 这一步我偷看过原板书：请换一个稍微变形的新场景或极端特例，检验我是真的理解而不是刚背完板书。');
     }
-    if (missedConcepts.isNotEmpty && !passedIndependently) {
-      buf.writeln('- 顺便追问我还没展开的核心概念：${missedConcepts.take(3).join('、')}。');
+    if (_conceptHint case final concepts?) {
+      buf.writeln('- 顺便追问我还没展开的核心概念：$concepts。');
     }
     if (passedIndependently) {
       buf.writeln('- 我这一步已经独立讲透：请提出一个高阶迁移题或极端边界压力测试，确认我换了题型也不会被问倒。');
@@ -454,9 +459,12 @@ final class EduFeynmanCheckpointState {
   int get attemptCount => history.length;
   bool get isEvaluated => latestScore != null;
 
-  // The diagnostic names missed conditions. Generic writing advice reveals no answer.
+  // Only named hints count. Writing advice or a gap the diagnostic kept
+  // private must not disqualify the next attempt.
   bool get hasBoundaryHint => history.any((s) => s.missedBoundaries.any((trap) => trap != '边界条件'));
-  bool get passedIndependently => !peeked && !hasBoundaryHint && (latestScore?.passedIndependently ?? false);
+  bool get hasConceptHint => history.any((s) => s._conceptHint != null);
+  bool get hasHint => hasBoundaryHint || hasConceptHint;
+  bool get passedIndependently => !peeked && !hasHint && (latestScore?.passedIndependently ?? false);
 
   EduFeynmanCheckpointState copyWith({
     bool? peeked,
@@ -485,7 +493,7 @@ final class EduFeynmanCheckpointState {
         ? EduFeynmanCheckpoint.fromJson(Map<String, Object?>.from(cpMap))
         : const EduFeynmanCheckpoint(stepId: 'step', title: '概念讲题', promptQuestion: '请用自己的话讲清：为什么这一步成立？');
     final rawLatest = json['latestScore'];
-    final latestScore = rawLatest is Map ? EduFeynmanRubricScore.fromJson(Map<String, Object?>.from(rawLatest)) : null;
+    var latestScore = rawLatest is Map ? EduFeynmanRubricScore.fromJson(Map<String, Object?>.from(rawLatest)) : null;
     final rawHistory = json['history'];
     final history = <EduFeynmanRubricScore>[];
     if (rawHistory is List) {
@@ -494,6 +502,16 @@ final class EduFeynmanCheckpointState {
           history.add(EduFeynmanRubricScore.fromJson(Map<String, Object?>.from(item)));
         }
       }
+    }
+    // Old sessions could save a clean-looking retry after naming the answer.
+    // Repair both copies so the badge and the report agree with the history.
+    if (latestScore != null && latestScore.passedIndependently && history.any((s) => s._conceptHint != null)) {
+      latestScore = evaluateFeynmanExplanation(
+        checkpoint: checkpoint,
+        explanation: latestScore.studentExplanation,
+        receivedConceptHint: true,
+      );
+      history.last = latestScore;
     }
     return EduFeynmanCheckpointState(
       checkpoint: checkpoint,
@@ -809,6 +827,7 @@ final class EduFeynmanSession {
       explanation: text,
       peekedReference: existing.peeked,
       receivedBoundaryHint: existing.hasBoundaryHint,
+      receivedConceptHint: existing.hasConceptHint,
     );
     final updated = existing.copyWith(
       latestExplanation: text,
@@ -872,8 +891,7 @@ final class EduFeynmanSession {
       tier = EduFeynmanMasteryTier.inProgress;
     } else if (independentPassCount == checkpoints.length && peekedCount == 0) {
       tier = EduFeynmanMasteryTier.independentMaster;
-    } else if (independentPassCount == 0 &&
-        (peekedCount > 0 || recurringFlags.contains(EduFeynmanDiagnosticFlag.boundaryHint))) {
+    } else if (independentPassCount == 0 && (peekedCount > 0 || recurringFlags.any((flag) => flag.isHint))) {
       tier = EduFeynmanMasteryTier.assistedOnly;
     } else {
       tier = EduFeynmanMasteryTier.needsRigor;
@@ -1020,14 +1038,20 @@ EduFeynmanRubricScore evaluateFeynmanExplanation({
   required String explanation,
   bool peekedReference = false,
   bool receivedBoundaryHint = false,
+  bool receivedConceptHint = false,
 }) {
+  final hint = switch ((receivedBoundaryHint, receivedConceptHint)) {
+    (true, _) => EduFeynmanDiagnosticFlag.boundaryHint,
+    (_, true) => EduFeynmanDiagnosticFlag.conceptHint,
+    _ => null,
+  };
   final trimmed = explanation.trim();
   if (trimmed.isEmpty) {
     final flags = <EduFeynmanDiagnosticFlag>[
       EduFeynmanDiagnosticFlag.tooBrief,
       if (checkpoint.hasCriticalBoundary) EduFeynmanDiagnosticFlag.missingBoundary,
       if (peekedReference) EduFeynmanDiagnosticFlag.peekedReference,
-      if (receivedBoundaryHint) EduFeynmanDiagnosticFlag.boundaryHint,
+      ?hint,
     ];
     return EduFeynmanRubricScore(
       checkpointId: checkpoint.stepId,
@@ -1084,7 +1108,7 @@ EduFeynmanRubricScore evaluateFeynmanExplanation({
   // Assemble diagnostic flags in pedagogical priority order.
   final flags = <EduFeynmanDiagnosticFlag>[
     if (peekedReference) EduFeynmanDiagnosticFlag.peekedReference,
-    if (receivedBoundaryHint) EduFeynmanDiagnosticFlag.boundaryHint,
+    ?hint,
     if (detectedHandWaves.isNotEmpty) EduFeynmanDiagnosticFlag.handWaving,
     if (missingConcept) EduFeynmanDiagnosticFlag.missingConcept,
     if (missedBoundaries.isNotEmpty) EduFeynmanDiagnosticFlag.missingBoundary,
@@ -1175,7 +1199,7 @@ EduFeynmanRubricScore evaluateFeynmanExplanation({
   // Strong prose can outweigh missing subject matter in the numeric score.
   final passedIndependently =
       !peekedReference &&
-      !receivedBoundaryHint &&
+      hint == null &&
       weightedScore >= 75 &&
       !missingConcept &&
       missedBoundaries.isEmpty &&
@@ -1184,13 +1208,12 @@ EduFeynmanRubricScore evaluateFeynmanExplanation({
 
   final feedback = _buildFeedbackBullets(
     peekedReference: peekedReference,
-    receivedBoundaryHint: receivedBoundaryHint,
+    hint: hint,
     detectedHandWaves: detectedHandWaves,
     missedBoundaries: missedBoundaries,
     copiedFormulaOnly: copiedFormulaOnly,
     tooBrief: tooBrief,
-    missedConcepts: missedConcepts,
-    intuitionClarity: intuitionClarity,
+    namedConcepts: _namedConcepts(missedConcepts, intuitionClarity, passedIndependently),
     passedIndependently: passedIndependently,
   );
 
@@ -1524,29 +1547,47 @@ bool _hasBoundaryFraming(String text) {
   return false;
 }
 
+// Without spaces a two-character term may straddle two unrelated words.
+// Require one plausible edge (punctuation, a linking word or a predicate)
+// for each occurrence, including aliases and the roots of longer terms.
+final _shortHanTerm = RegExp(r'^[\u4E00-\u9FFF]{2}$');
+final _beforeTerm = RegExp(r'[^\u4E00-\u9FFF]|[的与和或及是为用由把将求得对从在若当让有该其于阶偏]');
+final _afterTerm = RegExp(
+  r'[^\u4E00-\u9FFF]|[的与和或及是为在有能可会等于时就法越]|'
+  r'表示|描述|衡量|反映|意味着|对应|刻画|代表|说明|存在|函数',
+);
+
 bool _matchesConcept(String explanation, String concept) {
   final lowerExp = explanation.toLowerCase();
-  final lowerConcept = concept.toLowerCase();
-  if (lowerExp.contains(lowerConcept)) return true;
+  bool matches(String term) {
+    if (term.isEmpty) return false;
+    if (!_shortHanTerm.hasMatch(term)) {
+      if (RegExp(r'^\w+$').hasMatch(term)) return _containsTrigger(explanation, lowerExp, term);
+      return lowerExp.contains(term.toLowerCase());
+    }
+    return term
+        .allMatches(explanation)
+        .any(
+          (m) =>
+              m.start == 0 ||
+              m.end == explanation.length ||
+              _beforeTerm.matchAsPrefix(explanation, m.start - 1) != null ||
+              _afterTerm.matchAsPrefix(explanation, m.end) != null,
+        );
+  }
 
-  // Allow matching key 2-character semantic roots for 4+ char Chinese concepts
-  // (e.g., "拉格朗日中值定理" matches "中值定理" or "拉格朗日").
+  if (matches(concept)) return true;
   if (concept.length >= 4 && RegExp(r'^[\u4E00-\u9FFF]+$').hasMatch(concept)) {
-    final prefix = concept.substring(0, 2);
-    final suffix = concept.substring(concept.length - 2);
-    if (explanation.contains(prefix) || explanation.contains(suffix)) {
-      return true;
-    }
+    // A longer fragment such as 中值定理 remains meaningful even when
+    // the last two characters alone are a generic term like 定理.
+    final roots = [
+      if (concept.length > 4) ...[concept.substring(0, 4), concept.substring(concept.length - 4)],
+      concept.substring(0, 2),
+      concept.substring(concept.length - 2),
+    ];
+    if (roots.any((term) => !_conceptStopwords.contains(term) && matches(term))) return true;
   }
-
-  // Synonym expansions for core concepts.
-  final aliases = _conceptAliases[lowerConcept];
-  if (aliases != null) {
-    for (final alias in aliases) {
-      if (_containsTrigger(explanation, lowerExp, alias)) return true;
-    }
-  }
-  return false;
+  return _conceptAliases[concept.toLowerCase()]?.any(matches) ?? false;
 }
 
 // A counterexample may negate a condition after a correct statement of it.
@@ -1609,22 +1650,26 @@ bool _matchesBoundaryTrap(String explanation, String trap) {
   return _hasAffirmedMatch(text, RegExp(alternatives.join('|'), caseSensitive: false));
 }
 
+// Keep the diagnostic, AI prompt and restored attempt history in sync.
+// Never introduce an answer hint alongside an independent pass.
+String? _namedConcepts(List<String> missed, int clarity, bool passed) =>
+    !passed && clarity < 80 && missed.isNotEmpty ? missed.take(3).join('、') : null;
+
 List<String> _buildFeedbackBullets({
   required bool peekedReference,
-  required bool receivedBoundaryHint,
+  required EduFeynmanDiagnosticFlag? hint,
   required List<String> detectedHandWaves,
   required List<String> missedBoundaries,
   required bool copiedFormulaOnly,
   required bool tooBrief,
-  required List<String> missedConcepts,
-  required int intuitionClarity,
+  required String? namedConcepts,
   required bool passedIndependently,
 }) {
   final bullets = <String>[];
   if (peekedReference) {
     bullets.add('已偷看老师原板书，本步综合分受防自欺护栏封顶且不计入独立讲透；建议合上板书后换个角度重讲。');
-  } else if (receivedBoundaryHint) {
-    bullets.add(EduFeynmanDiagnosticFlag.boundaryHint.guidance);
+  } else if (hint != null) {
+    bullets.add(hint.guidance);
   }
   if (detectedHandWaves.isNotEmpty) {
     bullets.add('检测到跳步套话（${detectedHandWaves.map((p) => '「$p」').join('、')}）：请删掉省略词，补出中间因果推导。');
@@ -1638,8 +1683,8 @@ List<String> _buildFeedbackBullets({
   if (tooBrief) {
     bullets.add('阐述篇幅或因果链条偏简略，建议用"因为… / 本质上… / 所以…"把推理讲透。');
   }
-  if (missedConcepts.isNotEmpty && intuitionClarity < 80) {
-    bullets.add('可进一步解释核心概念：${missedConcepts.take(3).join('、')}。');
+  if (namedConcepts != null) {
+    bullets.add('可进一步解释核心概念：$namedConcepts。');
   }
   if (passedIndependently) {
     bullets.add('逻辑闭环扎实！核心直觉、边界前提与零套话推演全部达标，本步记为独立讲透。');

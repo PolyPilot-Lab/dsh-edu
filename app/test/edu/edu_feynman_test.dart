@@ -19,6 +19,15 @@ EduFeynmanSession _derivativeSession() => EduFeynmanSession.standalone(
   boundaryTraps: const [],
 );
 
+const _planetExplanation = '因为木星在形成时吸积了大量的氢和氦，所以它比其他行星更庞大，因此它是太阳系中体积最大的行星。';
+
+EduFeynmanSession _planetSession() => EduFeynmanSession.standalone(
+  title: '太阳系最大的行星是哪颗？',
+  referenceExplanation: '木星是太阳系中体积最大的行星。',
+  keyConcepts: const ['木星'],
+  boundaryTraps: const [],
+);
+
 EduBoardDoc _sampleCalculusBoard() {
   const step1 = EduBoardStep(
     id: 's1',
@@ -185,6 +194,58 @@ void main() {
       expect(restored.overallReport.peekedCount, 0);
     });
 
+    test('named concept feedback makes later attempts assisted across restore without counting a peek', () {
+      final base = _planetSession();
+      expect(base.submitExplanation('concept_1', _planetExplanation).currentState.passedIndependently, isTrue);
+      final hinted = base.submitExplanation('concept_1', '我不知道');
+      expect(hinted.currentState.latestScore!.feedbackBullets.join(), contains('木星'));
+      final retry = EduFeynmanSession.tryDecodeJson(hinted.encodeJson())!
+          .submitExplanation('concept_1', _planetExplanation)
+          .submitExplanation('concept_1', _planetExplanation);
+      final state = retry.currentState;
+      expect(state.latestScore!.matchedConcepts, ['木星']);
+      expect(state.latestScore!.passedIndependently, isFalse);
+      expect(state.passedIndependently, isFalse);
+      expect(state.latestScore!.buildAiStudentChallengePrompt(), contains('尚未独立过关'));
+      final report = EduFeynmanSession.tryDecodeJson(retry.encodeJson())!.overallReport;
+      expect(report.peekedCount, 0);
+      expect(report.independentPassCount, 0);
+      expect(report.masteryTier, EduFeynmanMasteryTier.assistedOnly);
+      expect(report.buildAiStudentChallengePrompt(), isNot(contains('独立通过')));
+    });
+
+    test('legacy retries saved as independent after a concept hint are corrected on restore', () {
+      final base = _planetSession();
+      final hint = base.submitExplanation('concept_1', '我不知道').currentState.latestScore!;
+      final clean = base.submitExplanation('concept_1', _planetExplanation);
+      final saved = clean.toJson();
+      final state = (saved['states']! as List).single as Map<String, Object?>;
+      state['history'] = [hint.toJson(), state['latestScore']];
+      final restored = EduFeynmanSession.fromJson(saved);
+      expect(restored.currentState.latestScore!.passedIndependently, isFalse);
+      expect(restored.currentState.history.last, restored.currentState.latestScore);
+      expect(restored.overallReport.independentPassCount, 0);
+      expect(restored.overallReport.masteryTier, EduFeynmanMasteryTier.assistedOnly);
+      expect(restored.overallReport.buildAiStudentChallengePrompt(), isNot(contains('独立通过')));
+    });
+
+    test('an undisclosed missing concept does not count as assistance or leak through a challenge prompt', () {
+      final base = EduFeynmanSession.standalone(
+        title: '速率',
+        referenceExplanation: _rateExplanation,
+        keyConcepts: const ['导数', '微分'],
+        boundaryTraps: const [],
+      );
+      final partial = base.submitExplanation('concept_1', '直接套公式。$_rateExplanation');
+      final score = partial.currentState.latestScore!;
+      expect(score.passedIndependently, isFalse);
+      expect(score.missedConcepts, ['微分']);
+      expect(score.intuitionClarity, greaterThanOrEqualTo(80));
+      expect(score.feedbackBullets.join(), isNot(contains('微分')));
+      expect(score.buildAiStudentChallengePrompt(), isNot(contains('微分')));
+      expect(partial.submitExplanation('concept_1', _rateExplanation).currentState.passedIndependently, isTrue);
+    });
+
     test('generic writing advice alone preserves independent eligibility', () {
       final base = EduFeynmanSession.standalone(
         title: '中值定理',
@@ -216,6 +277,52 @@ void main() {
       expect(alias.currentState.passedIndependently, isTrue);
       const open = EduFeynmanCheckpoint(stepId: 'open', title: '自由讲解', promptQuestion: '请用自己的话讲解。');
       expect(evaluateFeynmanExplanation(checkpoint: open, explanation: _rateExplanation).passedIndependently, isTrue);
+    });
+
+    test('short concepts, roots and aliases cannot straddle adjacent words', () {
+      const unrelated = '因为要帮孩子辅导数学作业，所以我决定提前下班回家。如果今晚还有时间，就去超市买菜，否则直接在楼下吃晚饭。';
+      for (final (concept, phrase) in [
+        ('导数', '辅导数学'),
+        ('导数', '指导数据整理'),
+        ('导数', '辅导数值分析'),
+        ('切线斜率', '引导数字阅读'),
+        ('导数定义', '辅导数学'),
+        ('对数', '核对数量'),
+        ('积分', '堆积分类材料'),
+        ('log', 'catalogue'),
+      ]) {
+        final score = evaluateFeynmanExplanation(
+          checkpoint: EduFeynmanCheckpoint(
+            stepId: 'test',
+            title: concept,
+            promptQuestion: '请解释',
+            keyConcepts: [concept],
+          ),
+          explanation: unrelated.replaceFirst('辅导数学', phrase),
+        );
+        expect(score.matchedConcepts, isEmpty, reason: phrase);
+        expect(score.flags, contains(EduFeynmanDiagnosticFlag.missingConcept), reason: phrase);
+        expect(score.passedIndependently, isFalse, reason: phrase);
+      }
+      for (final phrase in ['因为导数表示某点的局部变化速度', '辅导数学时，函数的导数表示局部变化速度', '因为二阶导数描述曲线弯曲程度']) {
+        final attempt = _derivativeSession().submitExplanation(
+          'concept_1',
+          '$phrase，所以可以用它分析函数在很短时间内的变化趋势，如果时间间隔足够短，就可以用这个量作近似估计。',
+        );
+        expect(attempt.currentState.passedIndependently, isTrue, reason: phrase);
+      }
+    });
+
+    test('distinctive compound roots and symbolic terms remain recognizable', () {
+      const checkpoint = EduFeynmanCheckpoint(
+        stepId: 'terms',
+        title: '术语',
+        promptQuestion: '请解释',
+        keyConcepts: ['拉格朗日中值定理', 'C++'],
+      );
+      final score = evaluateFeynmanExplanation(checkpoint: checkpoint, explanation: '我们用 C++ 模拟中值定理。');
+      expect(score.matchedConcepts, checkpoint.keyConcepts);
+      expect(evaluateFeynmanExplanation(checkpoint: checkpoint, explanation: '这是一个定理。').matchedConcepts, isEmpty);
     });
 
     test('negating a necessary condition does not satisfy it, but positive synonyms still count', () {
@@ -458,6 +565,18 @@ void main() {
       expect(completedReport, isNotNull);
       expect(completedReport!.independentPassCount, 1);
       expect(completedReport!.allPassedIndependently, isFalse);
+    });
+
+    testWidgets('concept feedback and the retry badge agree about independent credit', (tester) async {
+      await _setViewport(tester, const Size(430, 860));
+      final hinted = _planetSession().submitExplanation('concept_1', '我不知道');
+      await tester.pumpWidget(_wrapStudioApp(Scaffold(body: EduFeynmanSheet(initialSession: hinted))));
+      expect(find.textContaining('可进一步解释核心概念：木星'), findsOneWidget);
+      expect(find.textContaining('取消独立分'), findsOneWidget);
+      await tester.enterText(find.byKey(const Key('feynman_explanation_input')), _planetExplanation);
+      await tester.tap(find.byKey(const Key('feynman_evaluate_button')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('已获提示 · 非独立'), findsOneWidget);
     });
 
     testWidgets('sending a report prompt before a peek leaves completion and the modal result in sync', (tester) async {

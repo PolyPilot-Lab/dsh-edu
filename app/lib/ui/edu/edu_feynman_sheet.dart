@@ -293,13 +293,14 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
   Widget _buildEditorialHeader(BuildContext context, EduStudioPalette palette, double horizontalPad, bool compact) {
     final textTheme = Theme.of(context).textTheme;
     final cpState = _session.currentState;
-    final assisted = cpState.peeked || cpState.hasBoundaryHint;
+    final assisted = cpState.peeked || cpState.hasHint;
     final guardrailFill = assisted ? palette.amberContainer : palette.masteryContainer;
     final guardrailInk = assisted ? palette.onAmberContainer : palette.onMasteryContainer;
     final guardrailIcon = assisted ? AppIcons.warning : AppIcons.verified;
     final guardrailText = switch (cpState) {
       EduFeynmanCheckpointState(peeked: true) => '本步已偷看板书 · 取消独立分',
       EduFeynmanCheckpointState(hasBoundaryHint: true) => '本步已获条件提示 · 取消独立分',
+      EduFeynmanCheckpointState(hasConceptHint: true) => '本步已获概念提示 · 取消独立分',
       _ => compact ? '盲讲独立计分' : '防自欺护栏开启 · 盲讲独立计分',
     };
 
@@ -774,7 +775,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
     final statusLabel = switch (score) {
       EduFeynmanRubricScore(passedIndependently: true) => '独立讲透',
       _ when score.flags.contains(EduFeynmanDiagnosticFlag.peekedReference) => '已偷看 · 非独立',
-      _ when score.flags.contains(EduFeynmanDiagnosticFlag.boundaryHint) => '已获提示 · 非独立',
+      _ when score.flags.any((flag) => flag.isHint) => '已获提示 · 非独立',
       _ => '待补强',
     };
     final challengePrompt = score.buildAiStudentChallengePrompt(boardTitle: _session.title);
