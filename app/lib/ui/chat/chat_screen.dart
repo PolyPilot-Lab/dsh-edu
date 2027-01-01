@@ -1490,6 +1490,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final scope = _draftScope;
     final origin = ComposeOrigin.capture(ref);
     bool current() => mounted && identical(scope, _draftScope) && origin.isCurrent(ref);
+    try {
+      await ref.read(eduBookshelfProvider.notifier).ready;
+    } on EduBookshelfReadException {
+      if (current()) _composerToast('书架暂时无法读取，请稍后重试');
+      return;
+    }
+    if (!mounted || !current()) return;
     final bookshelfState = ref.read(eduBookshelfProvider);
     final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
     final existingSubjects = <String>[];

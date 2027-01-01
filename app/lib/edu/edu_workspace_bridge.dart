@@ -278,9 +278,11 @@ abstract final class EduMaterialIntakePipeline {
     );
   }
 
-  /// Ensures [subjectName] exists on the personal bookshelf, converts extracted
-  /// [EduMaterialPage] entries into [EduSourcePageRecord] provenance records,
-  /// saves via [EduBookshelfNotifier.addMaterial], and returns the persisted record.
+  /// Atomically ensures [subjectName] exists on the personal bookshelf,
+  /// converts extracted [EduMaterialPage] entries into [EduSourcePageRecord]
+  /// provenance records, persists them via
+  /// [EduBookshelfNotifier.ensureSubjectAndAddMaterial], and returns the
+  /// persisted record.
   static Future<EduMaterialRecord> persistToBookshelf({
     required EduBookshelfNotifier bookshelf,
     required String subjectName,
@@ -289,7 +291,6 @@ abstract final class EduMaterialIntakePipeline {
   }) async {
     final normalizedSubject = normalizeEduSubjectDisplayName(subjectName);
     final effectiveSubject = normalizedSubject.isEmpty ? '未分科' : normalizedSubject;
-    final book = await bookshelf.ensureSubject(effectiveSubject);
 
     final timestamp = (now ?? DateTime.now()).toUtc();
     final pages = List<EduSourcePageRecord>.unmodifiable([
@@ -303,23 +304,27 @@ abstract final class EduMaterialIntakePipeline {
 
     // Reimporting the very same legacy paper must not clear an earlier view.
     late final tag = eduPaperTag(analyzed.extracted.fileName, pages.map((p) => p.text));
-    final previous = book.materials
-        .where((m) => m.hasLegacyKeys && m.fileName.trim() == analyzed.extracted.fileName.trim() && m.paperTag == tag)
-        .firstOrNull;
-    final record = EduMaterialRecord(
-      scopedKeys: previous?.scopedKeys ?? true,
-      legacyNumbers: previous?.legacyNumbers ?? const [],
-      id: _nextMaterialId(analyzed.extracted, timestamp),
-      fileName: analyzed.extracted.fileName,
-      format: analyzed.extracted.format,
-      importedAt: timestamp.toIso8601String(),
-      pages: pages,
-      questionCount: analyzed.questionCount,
-      warning: analyzed.warning,
+    final saved = await bookshelf.ensureSubjectAndAddMaterial(
+      effectiveSubject,
+      (existingBook) {
+        final previous = existingBook?.materials
+            .where((m) => m.hasLegacyKeys && m.fileName.trim() == analyzed.extracted.fileName.trim() && m.paperTag == tag)
+            .firstOrNull;
+        return EduMaterialRecord(
+          scopedKeys: previous?.scopedKeys ?? true,
+          legacyNumbers: previous?.legacyNumbers ?? const [],
+          id: _nextMaterialId(analyzed.extracted, timestamp),
+          fileName: analyzed.extracted.fileName,
+          format: analyzed.extracted.format,
+          importedAt: timestamp.toIso8601String(),
+          pages: pages,
+          questionCount: analyzed.questionCount,
+          warning: analyzed.warning,
+        );
+      },
     );
 
-    await bookshelf.addMaterial(book.id, record);
-    return record;
+    return saved.material;
   }
 
   /// Builds a crisp, zero-answer-leak tutor prompt for the requested intake mode:

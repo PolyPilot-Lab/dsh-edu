@@ -37,6 +37,7 @@ class EduBoardScratchpad extends StatefulWidget {
     required this.stepId,
     this.promptHint,
     this.surface = EduBoardSurface.whiteboard,
+    this.controller,
     this.initialInkJson,
     this.onInkChanged,
     this.onSubmitForCheck,
@@ -44,7 +45,7 @@ class EduBoardScratchpad extends StatefulWidget {
     this.initiallyExpanded = false,
     this.canvasHeight = 196.0,
     this.showMarginLine = true,
-  });
+  }) : assert(controller == null || initialInkJson == null);
 
   /// Identifier of the whiteboard step this scratchpad belongs to.
   final String stepId;
@@ -54,6 +55,9 @@ class EduBoardScratchpad extends StatefulWidget {
 
   /// Physical board surface skin (`whiteboard`, `gridPaper`, or `chalkboard`).
   final EduBoardSurface surface;
+
+  /// A board can keep this step's undo history while a replay unmounts the card.
+  final EduInkController? controller;
 
   /// Optional serialized [EduInkController] JSON used to restore prior strokes.
   final String? initialInkJson;
@@ -94,7 +98,7 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
   static const _narrowBreakpoint = 472.0;
   static const _hintText = '写完关键一步，点「批改」只点破第一处错';
 
-  EduInkController _ink = EduInkController();
+  late EduInkController _ink;
   int _inkVersion = 0;
   String? _lastSyncedJson;
 
@@ -112,6 +116,7 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
   @override
   void initState() {
     super.initState();
+    _ink = widget.controller ?? EduInkController();
     _loadInitialInk(widget.initialInkJson);
   }
 
@@ -121,9 +126,9 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
     if (!widget.collapsible && !_expanded) {
       _expanded = true;
     }
-    if (oldWidget.stepId != widget.stepId) {
+    if (oldWidget.stepId != widget.stepId || oldWidget.controller != widget.controller) {
       _resetPointerState();
-      _ink = EduInkController();
+      _ink = widget.controller ?? EduInkController();
       _loadInitialInk(widget.initialInkJson);
       _inkVersion++;
       _expanded = !widget.collapsible || widget.initiallyExpanded;

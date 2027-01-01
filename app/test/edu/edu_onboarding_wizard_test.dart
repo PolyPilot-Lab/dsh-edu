@@ -645,6 +645,106 @@ void main() {
     expect(slowSettings.recordedThemes, [ThemeMode.dark, ThemeMode.light]);
   });
 
+  testWidgets('cross-moment gesture: pointer down on subject -> system back blocks restore -> pointer up never queues toggleSubject', (
+    tester,
+  ) async {
+    const prior = EduOnboardingProfile(
+      completed: true,
+      skipped: false,
+      subjects: ['高等数学'],
+      tutorStyle: EduTutorStyle.strictClosedBook,
+      updatedAtIso: '2027-01-01T00:00:00.000Z',
+    );
+    SharedPreferences.setMockInitialValues({
+      EduOnboardingController.prefsKey: jsonEncode(prior.toJson()),
+    });
+
+    final restoreWriteStarted = Completer<void>();
+    final restoreWriteGate = Completer<bool>();
+    var writeCalls = 0;
+
+    final container = ProviderContainer(
+      overrides: [
+        eduOnboardingPrefsWriterProvider.overrideWithValue((key, value) async {
+          writeCalls++;
+          if (writeCalls == 2) {
+            restoreWriteStarted.complete();
+            if (!await restoreWriteGate.future) return false;
+          }
+          final prefs = await SharedPreferences.getInstance();
+          return prefs.setString(key, value);
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(eduOnboardingProvider.notifier).ready;
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: withTestFonts(applyEduStudioTheme(buildLightTheme())),
+          home: Builder(
+            builder: (ctx) => Scaffold(
+              body: ElevatedButton(
+                key: const ValueKey('open-replay-cross-gesture'),
+                onPressed: () {
+                  Navigator.of(ctx).push(
+                    MaterialPageRoute<void>(
+                      builder: (routeCtx) => EduOnboardingWizard(
+                        includeWelcomeSandbox: false,
+                        isReplay: true,
+                        syncBookshelfOnComplete: false,
+                        onComplete: () => Navigator.of(routeCtx).pop(),
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('open-replay-cross-gesture')));
+    await tester.pumpAndSettle();
+
+    // First make one normal edit (write #1) so restoreProfile actually performs write #2 and blocks on restoreWriteGate.
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-subject-大学物理')));
+    await tester.pumpAndSettle();
+    expect(writeCalls, 1);
+
+    // Hold pointer DOWN on another subject chip ('线性代数') BEFORE triggering system back!
+    final subjectChip = find.byKey(const ValueKey('edu-wizard-subject-线性代数'));
+    await tester.ensureVisible(subjectChip);
+    await tester.pumpAndSettle();
+    final gesture = await tester.startGesture(tester.getCenter(subjectChip));
+    await tester.pump();
+
+    // Trigger system back while finger is still held down -> _finishing becomes true & restoreProfile blocks on write #2.
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await restoreWriteStarted.future;
+    expect(find.byType(EduOnboardingWizard), findsOneWidget);
+
+    // Lift pointer UP while restoreProfile is still blocked (bypasses AbsorbPointer -> hits synchronous _busy guard!).
+    await gesture.up();
+    await tester.pump();
+
+    // Release restoreProfile -> route pops and NO write #3 (toggleSubject) was ever queued!
+    restoreWriteGate.complete(true);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(EduOnboardingWizard), findsNothing);
+    expect(writeCalls, 2);
+    expect(container.read(eduOnboardingProvider).profile, prior);
+    final prefs = await SharedPreferences.getInstance();
+    expect(EduOnboardingProfile.tryFromJson(prefs.getString(EduOnboardingController.prefsKey)), prior);
+  });
+
   testWidgets('initial read failure blocks replay editing, avoids default snapshot, and unlocks after retry', (
     tester,
   ) async {
