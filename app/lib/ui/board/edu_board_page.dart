@@ -208,6 +208,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   int _restoreGeneration = 0;
   bool get _restoring => !_ink.inputEnabled;
   bool _revealChangedWhileRestoring = false;
+  bool _liveUpdateWhileRestoring = false;
 
   late final EduBoardArchive _archive = widget.archive ?? ref.read(eduBoardArchiveProvider);
   late final EduBoardCameraNotifier _cameraNotifier = EduBoardCameraNotifier();
@@ -412,7 +413,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         _revealedCount = _revealedCount.clamp(1, _doc.steps.length);
       }
       _activeIndex = _activeIndex.clamp(0, math.max(0, _doc.steps.length - 1));
-      _saveDocument();
+      final newFence = widget.embedded && widget.rawBoardJson != null && oldWidget.rawBoardJson != widget.rawBoardJson;
+      _saveDocument(liveUpdate: oldWidget.isStreaming || newFence);
       if (widget.isStreaming && _doc.steps.length > prevLen) {
         final newest = _doc.steps.last;
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -503,19 +505,24 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     return identical(links, _doc.branchLinks) ? _doc : _doc.copyWith(branchLinks: links);
   }
 
-  void _saveDocument() {
-    if (_restoring || _isTutorial || (identical(_doc, widget.doc) && widget.isStreaming)) return;
+  void _saveDocument({bool liveUpdate = false}) {
+    if (_isTutorial || (identical(_doc, widget.doc) && widget.isStreaming)) return;
+    if (_restoring) {
+      // A voice replacement or completed stream may arrive before the disk read.
+      _liveUpdateWhileRestoring = liveUpdate;
+      return;
+    }
     final snapshot = EduBoardSnapshot.fromDoc(
       _archiveDoc,
       revealedCount: _revealedCount,
       surface: _surface,
     );
-    unawaited(_writeDocument(snapshot));
+    unawaited(_writeDocument(snapshot, liveUpdate: liveUpdate));
   }
 
-  Future<void> _writeDocument(EduBoardSnapshot snapshot) async {
+  Future<void> _writeDocument(EduBoardSnapshot snapshot, {required bool liveUpdate}) async {
     try {
-      final saved = await _archive.saveDocument(snapshot);
+      final saved = await _archive.saveDocument(snapshot, liveUpdate: liveUpdate);
       if (saved != null) await _notifyArchiveSaved(saved);
     } catch (_) {
       // Ink and progress can still use the legacy store if the archive is unavailable.
@@ -526,6 +533,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final gen = ++_restoreGeneration;
     _ink.inputEnabled = false;
     _revealChangedWhileRestoring = false;
+    _liveUpdateWhileRestoring = false;
     final doc = _archiveDoc;
     final docId = doc.id;
     final revealStepByStep = doc.revealStepByStep;
@@ -600,7 +608,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       }
     }
     setState(() => _ink.inputEnabled = true);
-    _saveDocument();
+    _saveDocument(liveUpdate: _liveUpdateWhileRestoring);
     if (_revealChangedWhileRestoring) unawaited(_persistRevealedCount(_revealedCount));
     if (revealIncreased) _reportVisibleAssistedSteps();
     if (surfaceUpdated) {
@@ -641,7 +649,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
     final docId = _doc.id;
     try {
-      final saved = await _archive.updateRevealedCount(docId, count);
+      final saved = await _archive.updateRevealedCount(docId, count, source: _doc);
       if (saved != null) {
         await _notifyArchiveSaved(saved);
         return;
@@ -799,7 +807,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             ? updated.steps.length
             : continuing ? _revealedCount.clamp(1, updated.steps.length) : 1;
         _activeIndex = 0;
-        _saveDocument();
+        _saveDocument(liveUpdate: true);
       }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {

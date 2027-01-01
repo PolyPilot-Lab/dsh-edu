@@ -380,12 +380,19 @@ class EduBoardArchive {
 
   /// Merge the resolved content under the same lock as ink and progress writes.
   /// Opening an earlier chat card must not roll an expanded board back to its base.
-  Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot document) => _serialized((root) async {
+  /// Only an observed [liveUpdate] may intentionally replace a longer document.
+  Future<EduBoardSnapshot?> saveDocument(
+    EduBoardSnapshot document, {
+    bool liveUpdate = false,
+  }) => _serialized((root) async {
     final previous = await _readBoardPayloadFile(_boardFileForId(root, document.id));
     if (previous == null) return _saveSnapshot(root, document);
     if (previous.rawBoardJson == document.rawBoardJson) return null;
-    final continuing = previous.canResumeOn(document.parseBoardDoc());
-    if (continuing && previous.hasBoardPayload && previous.stepCount > document.stepCount) return null;
+    // Appending to a non-final column changes the flattened step prefix. A
+    // mismatch invalidates reveal progress, but does not make a replay newer.
+    final shorter = previous.hasBoardPayload && previous.stepCount > document.stepCount;
+    if (shorter && !liveUpdate) return null;
+    final continuing = !shorter && previous.canResumeOn(document.parseBoardDoc());
     return _saveSnapshot(root, document.copyWith(
       inkJson: previous.inkJson,
       inkStrokeCount: previous.inkStrokeCount,
@@ -514,8 +521,9 @@ class EduBoardArchive {
   });
 
   /// Atomically updates the revealed step progress for an existing board.
-  /// Returns the updated [EduBoardSnapshot], or null if [id] does not exist.
-  Future<EduBoardSnapshot?> updateRevealedCount(String id, int count) => _serialized((root) async {
+  /// A stale [source] may refer to a different step at the same position. Return
+  /// the current snapshot unchanged in that case, or null if [id] does not exist.
+  Future<EduBoardSnapshot?> updateRevealedCount(String id, int count, {EduBoardDoc? source}) => _serialized((root) async {
     final trimmed = id.trim();
     if (trimmed.isEmpty) return null;
 
@@ -524,6 +532,7 @@ class EduBoardArchive {
     final existing = await _readBoardPayloadFile(file);
     if (existing == null || existing.id != trimmed) return null;
 
+    if (source != null && !existing.canResumeOn(source)) return existing;
     final updated = existing.copyWith(
       revealedCount: count < 0 ? 0 : count,
       updatedAt: _nowIso(),

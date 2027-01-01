@@ -44,6 +44,14 @@ class _DelayedArchive extends EduBoardArchive {
   };
   final loadB = Completer<void>();
   final saveA = Completer<void>();
+  final liveWrites = <bool>[];
+  EduBoardDoc? progressSource;
+
+  @override
+  Future<EduBoardSnapshot?> updateRevealedCount(String id, int count, {EduBoardDoc? source}) async {
+    progressSource = source;
+    return boards[id];
+  }
 
   @override
   Future<EduBoardSnapshot?> loadSnapshot(String id) async {
@@ -52,7 +60,8 @@ class _DelayedArchive extends EduBoardArchive {
   }
 
   @override
-  Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot doc) async {
+  Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot doc, {bool liveUpdate = false}) async {
+    liveWrites.add(liveUpdate);
     final old = boards[doc.id];
     if (old?.rawBoardJson == doc.rawBoardJson) return null;
     return boards[doc.id] = doc.copyWith(inkJson: old?.inkJson, inkStrokeCount: old?.inkStrokeCount);
@@ -143,6 +152,52 @@ void main() {
     expect((await archive.listSnapshots()).single.stepCount, 2);
   });
 
+  test('reopening a card preserves a later insertion in a non-final column', () async {
+    final root = await Directory.systemTemp.createTemp('dsh-board-reopen-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(rootDir: () async => root);
+    final card = _branch(_board('A'));
+    final expanded = applyEduBoardPatches(card, [
+      EduBoardAppendStepPatch(
+        columnId: card.columns.first.id,
+        steps: const [
+          EduBoardStepDraft(
+            id: 'x',
+            body: 'Inserted before the branch',
+            sourceRef: EduStepSourceRef(file: 'hidden-answer.pdf', page: '1'),
+          ),
+        ],
+      ),
+    ]).doc;
+    expect(card.steps.map((s) => s.id), ['s1', 's2']);
+    expect(expanded.steps.map((s) => s.id), ['s1', 'x', 's2']);
+    await archive.saveSnapshot(EduBoardSnapshot.fromDoc(card, inkJson: _stroke(10), revealedCount: 2));
+    final inserted = (await archive.saveDocument(EduBoardSnapshot.fromDoc(expanded)))!;
+    expect(inserted.revealedCount, 1); // The old reveal boundary must not unlock x.
+    await archive.updateRevealedCount('A', 2, source: card); // The old card revealed s2, not x.
+    expect((await archive.listSnapshots()).single.sourceFileName, isNull);
+    await archive.updateRevealedCount('A', 3, source: expanded);
+    expect((await archive.listSnapshots()).single.sourceFileName, 'hidden-answer.pdf');
+
+    final reopened = EduBoardArchive(rootDir: () async => root);
+    await reopened.saveDocument(EduBoardSnapshot.fromDoc(card));
+    await reopened.updateRevealedCount('A', 2, source: card);
+    final saved = (await reopened.loadSnapshot('A'))!;
+    expect(saved.parseBoardDoc()!.steps.map((s) => s.id), ['s1', 'x', 's2']);
+    expect(saved.parseBoardDoc()!.branchLinks, expanded.branchLinks);
+    expect(saved.revealedCount, 3);
+    expect(saved.inkJson, _stroke(10));
+    expect((await reopened.listSnapshots()).single.stepCount, 3);
+
+    final replacement = parseEduBoard(encodeEduBoard(card).replaceFirst('Second step', 'Different solution'))!;
+    await reopened.saveDocument(EduBoardSnapshot.fromDoc(replacement), liveUpdate: true);
+    final replaced = (await reopened.loadSnapshot('A'))!;
+    expect(replaced.parseBoardDoc()!.steps.last.body, 'Different solution');
+    expect(replaced.stepCount, 2);
+    expect(replaced.revealedCount, 1);
+    expect(replaced.inkJson, _stroke(10));
+  });
+
   test('accumulated patches are not clipped to a single chat fence on reload', () {
     final expanded = applyEduBoardPatches(_board('A'), [
       for (var i = 0; i < 25; i++) EduBoardAppendStepPatch(steps: [EduBoardStepDraft(body: 'a' * 2700)]),
@@ -226,6 +281,7 @@ void main() {
       canvas().onInkCommitted();
     }
 
+    expect(archive.liveWrites, [false]); // Restoring a chat card is not a replacement.
     expect(canvas().ink.strokes.single.points.first.dx, 10);
     commit(30);
     final dock = tester.widget<EduBoardVoiceDock>(find.byType(EduBoardVoiceDock));
@@ -265,6 +321,10 @@ void main() {
     expect(canvas.layout.steps, hasLength(1));
     expect(canvas.ink.strokes.single.points.first.dx, 200);
     expect(archive.boards['B']!.revealedCount, 1);
+    expect(archive.liveWrites, [true]);
+    await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+    await tester.pumpAndSettle();
+    expect(archive.progressSource, same(canvas.doc));
   });
 
   testWidgets('an embedded stream commits its final document without losing previous ink', (tester) async {
@@ -275,6 +335,7 @@ void main() {
     expect(archive.boards['A']!.stepCount, 1);
     await tester.pumpWidget(_page(expanded, archive));
     await tester.pumpAndSettle();
+    expect(archive.liveWrites, [true]);
     expect(archive.boards['A']!.parseBoardDoc()!.branchLinks, expanded.branchLinks);
     expect(archive.boards['A']!.inkJson, _stroke(10));
   });
