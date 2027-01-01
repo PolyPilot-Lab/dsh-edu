@@ -127,7 +127,7 @@ void main() {
       expect(saved.hasInk, isTrue);
       expect(saved.hasBoardPayload, isTrue);
 
-      final loaded = await archive.loadSnapshot('calc-tangent-01');
+      final loaded = await archive.loadSnapshot('calc-tangent-01', sessionId: snap.sessionId);
       expect(loaded, equals(saved));
       expect(loaded!.parseBoardDoc()!.steps, hasLength(3));
       expect(loaded.decodeInkStrokes(), hasLength(4));
