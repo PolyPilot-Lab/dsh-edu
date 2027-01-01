@@ -618,6 +618,49 @@ test("zero sets survive exact radical boundaries, trig poles and shared branch r
   }
 });
 
+test("exact expression witnesses survive cancellation, shared poles and rounded radicals", async () => {
+  const sdk = await import("../../sdk/edu-skill/ledger.mjs");
+  const bundle = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
+  const lost = "(10^20+1-10^20)";
+  const shifted = "(x+" + lost + ")/(x*x)";
+  const invalid = "sin(sqrt(0.3-0.30000000000000001))";
+  const checks = [sdk.verifyMath, bundle.verifyMath, verifyMathEquivalence];
+  for (const [a, b, expected] of [
+    ["1/x", shifted, false],
+    ["1/x", "(x+0.00000000000001)/(x*x)", false],
+    ["1/(x-1)", "(x-1+" + lost + ")/((x-1)*(x-1))", false],
+    // Every integer probe is either a root of this perturbation or a pole.
+    ["1/x", "(x+(x^2-1)*(x^2-4)*" + lost + ")/(x*x)", false],
+    ["1/x", "1/x+" + lost + "/x", false],
+    ["1/(x+y)", "(x+y+" + lost + ")/((x+y)*(x+y))", false],
+    ["1/x", "x/(x*x)", true],
+    ["1/x", "(x+(10^20-10^20))/(x*x)", true],
+    ["1/x", "10^20*x/(10^20*x*x)", true],
+    [shifted, shifted, true],
+    ["sqrt(0.3)", "sqrt(0.30000000000000001)", false],
+    ["sqrt(0.25)", "0.50000000000000001", false],
+    ["sqrt(0.3)", "sqrt(0.1+0.2)", true],
+    [invalid, invalid, null],
+    ["sin(x)", "sin(x)+" + lost, false],
+    ["sin(x)", "sin(x+" + lost + ")", null],
+    ["sin(x)", "sin(x+10^-20)", null],
+    ["sin(0.3)", "sin(0.30000000000000001)", null],
+    ["sin(x+" + lost + ")", "sin(x+" + lost + ")", true],
+    ["sin(x)^14", "sin(x)^14", true],
+  ]) {
+    for (const check of checks) {
+      assert.equal(check(a, b).equivalent, expected, check.name + " " + a + " vs " + b);
+      assert.equal(check(b, a).equivalent, expected, check.name + " " + b + " vs " + a);
+    }
+  }
+  for (const check of checks) {
+    assert.equal(check("1/x", "(x-1)/(x*(x-1))").equivalent, false);
+    assert.equal(check("(x-1)/(x*(x-1))", "1/x").equivalent, true);
+  }
+  assert.equal(auditWorkedChain("1/x=" + shifted).ok, false);
+  assert.equal(auditWorkedChain("sqrt(0.3)=sqrt(0.30000000000000001)").ok, false);
+});
+
 test("a rounded nonzero sample cannot discharge a zero divisor", async () => {
   const { verifyMath } = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
   const k = "(10^20+1-10^20-1)";

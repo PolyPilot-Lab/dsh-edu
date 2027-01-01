@@ -951,7 +951,7 @@ function sum(a, b, sign) {
   return polynomial(out, a.den * b.den);
 }
 
-function asPolynomial(node, constantsOnly = false) {
+function asPolynomial(node, constantsOnly = false, point) {
   const type = node.type ?? node.kind;
   if (type === "num") {
     // Keep the input digits. Number() alone can erase the only differing term.
@@ -961,15 +961,16 @@ function asPolynomial(node, constantsOnly = false) {
     const n = BigInt(mantissa.replace(".", ""));
     return exp < 0 ? polynomial([n], 10n ** BigInt(-exp)) : polynomial([n * 10n ** BigInt(exp)]);
   }
+  if (type === "var" && point) return polynomial([point[node.name]]);
   if (type === "var") return constantsOnly ? null : polynomial([0n, 1n]);
   if (type === "neg" || type === "pct") {
-    const a = asPolynomial(node.arg, constantsOnly);
+    const a = asPolynomial(node.arg, constantsOnly, point);
     if (!a) return null;
     return polynomial(a.nums, a.den * (type === "neg" ? -1n : 100n));
   }
   if (type !== "bin") return null;
-  const a = asPolynomial(node.left, constantsOnly);
-  const b = asPolynomial(node.right, constantsOnly);
+  const a = asPolynomial(node.left, constantsOnly, point);
+  const b = asPolynomial(node.right, constantsOnly, point);
   // A zero polynomial has no admissible input as a divisor. Do not fall
   // through to floating-point sampling, even with an opaque numerator.
   if (node.op === "/" && b?.nums.length === 0) throw zeroDivisor;
@@ -983,15 +984,22 @@ function asPolynomial(node, constantsOnly = false) {
       if (b.nums.length !== 1) return null; // Keep variable poles in the original tree.
       return polynomial(a.nums.map(n => n * b.den), a.den * b.nums[0]);
     case "^": {
-      if (b.nums.length > 1 || b.den !== 1n || b.nums[0] < 0n) return null;
-      const exp = b.nums[0] ?? 0n;
-      if (exp > maxExponent) throw polynomialLimit;
-      let result = polynomial([1n]);
-      for (let i = 0; i < exp; i++) result = product(result, a);
-      return result;
+      if (b.nums.length > 1 || b.den !== 1n) return null;
+      if (b.nums[0] < 0n) {
+        if (!constantsOnly || a.nums.length !== 1) return null;
+        return powerOf(polynomial([a.den], a.nums[0]), -b.nums[0]);
+      }
+      return powerOf(a, b.nums[0] ?? 0n);
     }
     default: return null;
   }
+}
+
+function powerOf(base, exp) {
+  if (exp > maxExponent) throw polynomialLimit;
+  let result = polynomial([1n]);
+  for (let i = 0; i < exp; i++) result = product(result, base);
+  return result;
 }
 
 // Pseudo-division by a positive multiple of the leading coefficient keeps
@@ -1235,7 +1243,11 @@ function domainGuards(root, evaluate) {
       if (!terms.size) throw zeroDivisor;
       if (terms.size === 1 && terms.has("[]")) return;
       if (constant) throw polynomialLimit;
-    } else if (constant) return;
+    } else if (constant) {
+      // Rounding a negative radicand to zero can even fool an identity check.
+      if (kind === "sqrt" && asPolynomial(operand, true)?.nums[0] < 0n) throw polynomialLimit;
+      return;
+    }
     if (kind === "pole" && (operand.name === "cos" || operand.name === "sin") && operand.arg) {
       return guard(operand.name, operand.arg);
     }
@@ -1308,6 +1320,68 @@ function unstableConstant(node, evaluate, env = Object.create(null)) {
   }
 }
 
+// A large scale or a fine rational increment can hide a whole term within
+// the sampling tolerance. Inspect exact input digits even inside opaque calls.
+const precisionLimit = BigInt(1 / 1e-7);
+function precisionRisk(node) {
+  if (node.arg && precisionRisk(node.arg)) return true;
+  if (node.op && (precisionRisk(node.left) || precisionRisk(node.right))) return true;
+  const value = asPolynomial(node, true);
+  return value && (value.den >= precisionLimit || magnitude(value.nums[0] ?? 0n) >= precisionLimit);
+}
+
+// Only run after domain checks. A single exact counterexample suffices, but
+// agreeing probes cannot certify a high-risk expression or cancel a pole.
+function checkExpression(left, right, vars) {
+  try {
+    const rootA = left.name === "sqrt", rootB = right.name === "sqrt";
+    if (rootA || rootB) {
+      const a = asPolynomial(rootA ? left.arg : left, true);
+      const b = asPolynomial(rootB ? right.arg : right, true);
+      if (a && b) {
+        if ((rootA && a.nums[0] < 0n) || (rootB && b.nums[0] < 0n)) {
+          return { ok: true, equivalent: null, reason: "domain_undefined" };
+        }
+        const sameSquare = !sum(rootA ? a : product(a, a), rootB ? b : product(b, b), -1n).nums.length;
+        return { ok: true, equivalent: sameSquare && !(a.nums[0] < 0n || b.nums[0] < 0n), reason: "exact_radicands" };
+      }
+    }
+    if (nodeKey(left) === nodeKey(right)) return null;
+    const difference = { type: "bin", op: "-", left, right };
+    // Compare products only on the already checked domain. Unlike the pole
+    // set, these products retain every occurrence of a repeated factor.
+    const cross = left.op === "/" && right.op === "/" ? {
+      ...difference,
+      left: { type: "bin", op: "*", left: left.left, right: right.right },
+      right: { type: "bin", op: "*", left: right.left, right: left.right },
+    } : difference;
+    if (cross !== difference && vars.length === 1) {
+      const exact = comparePolynomials(cross.left, cross.right, false);
+      if (exact?.equivalent != null) return exact;
+    }
+    const { terms } = residualForm(cross);
+    if (!terms.size) return null;
+    if (terms.size === 1 && terms.has("[]")) {
+      return { ok: true, equivalent: false, reason: "nonzero_constant_difference" };
+    }
+    if (vars.length) {
+      for (const x of [1, -1, 2, -2, 0]) {
+        const point = Object.fromEntries(vars.map((v, i) => [v, BigInt(x + i)]));
+        try {
+          const value = asPolynomial(difference, true, point);
+          if (value?.nums.length) return { ok: true, equivalent: false, reason: "exact_counterexample" };
+        } catch (err) {
+          if (err !== zeroDivisor) throw err;
+        }
+      }
+    }
+    if (!precisionRisk(left) && !precisionRisk(right)) return null;
+  } catch (err) {
+    if (err !== polynomialLimit && err !== zeroDivisor) throw err;
+  }
+  return { ok: true, equivalent: null, reason: "unresolved_expression_precision" };
+}
+
 export function checkBoundaries(expected, actual, vars, equation, evaluate, refRatio) {
   if (equation && (unstableConstant(expected, evaluate) || unstableConstant(actual, evaluate))) {
     return { ok: true, equivalent: null, reason: "equation_constant_cancellation" };
@@ -1377,7 +1451,8 @@ export function checkBoundaries(expected, actual, vars, equation, evaluate, refR
       }
     }
   }
-  return uncertain ? { ok: true, equivalent: null, reason: "unresolved_domain_or_branch" } : null;
+  if (uncertain) return { ok: true, equivalent: null, reason: "unresolved_domain_or_branch" };
+  return equation ? null : checkExpression(expected, actual, vars);
 }
 
 function parseMaybeEquation(raw) {
