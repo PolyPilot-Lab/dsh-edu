@@ -412,7 +412,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
     if (oldWidget.doc.id != widget.doc.id) {
       final oldPrefix = _readPrefix;
-      _stopPlayer(clearCheckpoints: true);
+      _stopPlayer();
       _autoPlayNotifier.stop();
       _autoPlayHeardSpeech = false;
       _resetTimeRefState();
@@ -1126,17 +1126,15 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _player!.phase != EduPlayerPhase.done &&
       _player!.phase != EduPlayerPhase.interrupted;
 
-  void _stopPlayer({bool clearCheckpoints = true}) {
+  void _stopPlayer() {
     _playerTicker?.stop();
-    if (clearCheckpoints) {
-      _player?.dispose();
-      _player = null;
-    }
+    _player?.dispose();
+    _player = null;
   }
 
-  void _stopAutoPlay({bool clearCheckpoints = true}) {
+  void _stopAutoPlay() {
     _autoPlayHeardSpeech = false;
-    _stopPlayer(clearCheckpoints: clearCheckpoints);
+    _stopPlayer();
     _autoPlayNotifier.stop();
   }
 
@@ -1207,14 +1205,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           _applyCues([cue], glideCamera: false, initialDelayMs: 0);
         case EduPlayerAdvanceEffect(:final toIndex):
           if (toIndex < 0 || toIndex >= _doc.steps.length) {
-            _stopAutoPlay(clearCheckpoints: true);
+            _stopAutoPlay();
             continue;
           }
           final prevIndex = _activeIndex;
           final nextStep = _doc.steps[toIndex];
           final stopAfterNext = nextStep.kind == EduStepKind.problem || nextStep.kind == EduStepKind.check;
           if (stopAfterNext) {
-            _stopAutoPlay(clearCheckpoints: true);
+            _stopAutoPlay();
             _selectStep(toIndex, speak: true, silentIfUnconfigured: true);
           } else {
             final needReveal = toIndex + 1 > _revealedCount;
@@ -1277,7 +1275,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             _ensurePlayerTickerRunning();
           }
         case EduPlayerCompleteEffect():
-          _stopAutoPlay(clearCheckpoints: true);
+          _stopAutoPlay();
       }
     }
   }
@@ -1292,6 +1290,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     player.onInterrupt(nowMs: _playerNowMs());
     _playerTicker?.stop();
     _writingNotifier.pauseWriting();
+    _autoPlayHeardSpeech = false;
     _autoPlayNotifier.stop();
     _readAloud.stopWhere((id) => id.startsWith(_readPrefix));
     if (mounted) setState(() {});
@@ -1302,7 +1301,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final player = _player;
     if (player == null || player.isDisposed || !player.hasCheckpoint) return;
     Feel.tick();
-    final effects = player.onInterruptAnswered(nowMs: _playerNowMs());
+    final effects = player.onInterruptAnswered(nowMs: _playerNowMs(), voiceStopped: true);
     _handlePlayerEffects(effects);
     if (mounted) setState(() {});
   }
@@ -1351,7 +1350,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             prevPhase == ReadAloudPhase.playing &&
             nextPhase == ReadAloudPhase.idle) {
           _autoPlayHeardSpeech = false;
-          _handlePlayerEffects(player.onVoiceEnded(currentStep.id, nowMs: _playerNowMs(), natural: true));
+          if (next.completedId == activeReadId) {
+            _handlePlayerEffects(player.onVoiceEnded(currentStep.id, nowMs: _playerNowMs()));
+          } else {
+            _interruptLectureForQuestion();
+          }
         }
       }
       return;
@@ -1421,6 +1424,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         prevPhase == ReadAloudPhase.playing &&
         nextPhase == ReadAloudPhase.idle) {
       _autoPlayHeardSpeech = false;
+      if (next.completedId != activeReadId) {
+        _stopAutoPlay();
+        return;
+      }
       _autoPlayNotifier.runCompletionBreath(
         duration: const Duration(milliseconds: 600),
         vsync: this,
@@ -1452,7 +1459,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final startIdx = _activeIndex >= _doc.steps.length - 1 && _doc.steps.length > 1 ? 0 : _activeIndex;
     final step = _doc.steps[startIdx];
 
-    _stopPlayer(clearCheckpoints: true);
+    _stopPlayer();
     _playerEpochMs = clock.now().millisecondsSinceEpoch;
     final player = EduBoardPlayer(doc: _doc)..start(fromIndex: startIdx, nowMs: 0);
     _player = player;
@@ -1486,7 +1493,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   void _toggleAutoPlay() {
     Feel.tick();
     if (_autoPlayNotifier.active) {
-      _stopAutoPlay(clearCheckpoints: true);
+      _stopAutoPlay();
       _readAloud.stopWhere((id) => id.startsWith(_readPrefix));
       return;
     }
@@ -2070,8 +2077,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             onEditShortcut: _handleEditShortcut,
             onLassoRegionHit: _handleLassoRegionHit,
             onUserMoved: () {
-              if (_tool != EduBoardTool.lasso) {
-                _stopAutoPlay(clearCheckpoints: false);
+              if (_tool != EduBoardTool.lasso && _autoPlayNotifier.active) {
+                if (_isPlayerRunning) {
+                  _interruptLectureForQuestion();
+                } else {
+                  _stopAutoPlay();
+                }
               }
               if (!_detached || _overview) {
                 setState(() {
@@ -3271,7 +3282,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                         padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
                         shape: const StadiumBorder(),
                       ),
-                      onPressed: _resumeLectureFromCheckpoint,
+                      onPressed: _voiceCallActive ? null : _resumeLectureFromCheckpoint,
                       icon: const Icon(AppIcons.play, size: 14),
                       label: Text(
                         '主线已暂停 · 继续第 ${_player!.breakStack.last.stepOrder + 1} 步'
@@ -3506,7 +3517,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                 message: autoPlay ? '暂停逐步板书讲解' : '开始逐步讲解（逐笔板书 + 激光红圈 + 朗读）',
                                 child: InkWell(
                                   key: const ValueKey('edu-board-autoplay'),
-                                  onTap: _toggleAutoPlay,
+                                  onTap: _voiceCallActive ? null : _toggleAutoPlay,
                                   borderRadius: BorderRadius.circular(14),
                                   child: ClipRRect(
                                     borderRadius: BorderRadius.circular(14),
