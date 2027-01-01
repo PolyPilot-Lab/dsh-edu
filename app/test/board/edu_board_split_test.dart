@@ -14,7 +14,9 @@ import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
 import 'package:dsh_app/ui/board/edu_board_hero_tile.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
+import 'package:dsh_app/ui/board/edu_board_scratchpad.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
+import 'package:dsh_app/ui/chat/widgets/attachments.dart';
 import 'package:dsh_app/ui/chat/widgets/quote_chip.dart';
 import 'package:dsh_app/ui/settings/interface_page.dart';
 import 'package:dsh_app/ui/shell/home_shell.dart';
@@ -256,7 +258,7 @@ void main() {
   for (final brightness in [Brightness.light, Brightness.dark]) {
     final modeName = brightness == Brightness.dark ? 'dark' : 'light';
 
-    testWidgets('1280x818 $modeName split places whiteboard on left (~70% = 896dp) and live chat on right (~30% = 384dp)', (
+    testWidgets('1280x818 $modeName quoting a step reveals the hidden chat rail and focuses the existing draft', (
       tester,
     ) async {
       _useTabletView(tester);
@@ -292,19 +294,23 @@ void main() {
       // Preserve composer draft across opening and closing the split whiteboard.
       final composerField = find.byType(TextField).first;
       await tester.enterText(composerField, '草稿保留测试');
+      tester.widget<TextField>(composerField).focusNode!.unfocus();
       await pumpFrames(tester, 2);
 
       // Open split whiteboard from header pill -> right chat rail auto-hides to full board width.
       await tester.tap(find.byKey(const ValueKey('chat-edu-board')));
-      await pumpFrames(tester, 10);
+      await pumpFrames(tester, 16);
 
       expect(tester.takeException(), isNull);
       expect(_container(tester).read(eduBoardSplitOpenProvider), isTrue);
       expect(_container(tester).read(eduBoardChatRailCollapsedProvider), isTrue);
+      expect(_container(tester).read(eduBoardChatRailHintProvider), isTrue);
+      expect(tester.getSize(find.byKey(const ValueKey('edu-chat-split-slot'))).width, closeTo(0, 1));
+      expect(tester.widget<TextField>(composerField).focusNode!.hasFocus, isFalse);
       expect(find.byType(EduBoardPage), findsOneWidget);
 
-      // Expand the right chat rail explicitly to verify 70/30 split geometry and live composer.
-      await tester.tap(find.byKey(const ValueKey('edu-board-toggle-rail')));
+      expect(find.text('求切线斜率'), findsOneWidget);
+      await tester.tap(find.text('问这一步').first);
       await pumpFrames(tester, 8);
 
       final boardRect = tester.getRect(find.byKey(const ValueKey('edu-board-split-slot')));
@@ -321,19 +327,16 @@ void main() {
       expect(boardRect.right, lessThanOrEqualTo(chatRect.left + 0.01));
       expect(chatRect.right, closeTo(1280.0, 1.0));
 
-      // Draft survived opening split mode (same ChatScreen element identity).
-      expect(tester.widget<TextField>(find.byType(TextField).first).controller!.text, '草稿保留测试');
-
-      // Quote step from left board into right chat composer WITHOUT closing whiteboard.
-      expect(find.text('求切线斜率'), findsOneWidget);
-      await tester.tap(find.text('问这一步').first);
-      await pumpFrames(tester, 6);
-
       expect(tester.takeException(), isNull);
       expect(_container(tester).read(eduBoardSplitOpenProvider), isTrue);
+      expect(_container(tester).read(eduBoardChatRailCollapsedProvider), isFalse);
+      expect(_container(tester).read(eduBoardChatRailHintProvider), isFalse);
       expect(find.byType(EduBoardPage), findsOneWidget);
+      expect(tester.widget<TextField>(composerField).controller!.text, '草稿保留测试');
+      expect(tester.widget<TextField>(composerField).focusNode!.hasFocus, isTrue);
       expect(_container(tester).read(composerQuoteProvider)['s1'], contains('白板第 1 步'));
       expect(find.byType(QuoteChip), findsOneWidget);
+      expect(harness.controllers['s1']!.sent, isEmpty);
 
       // Closing from board top button keeps the quoted draft and restores full width.
       await tester.tap(find.byKey(const ValueKey('edu-board-close')));
@@ -418,6 +421,80 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('submitting scratchpad ink reveals the hidden rail with a focused, unsent PNG draft', (tester) async {
+    _useTabletView(tester);
+    final harness = ChatHarness(
+      session: 's1',
+      states: {
+        's1': ChatState(
+          loading: false,
+          items: [AssistantChatItem(id: 'a1', text: _boardFence, reasoning: '', streaming: false, seq: 1)],
+        ),
+      },
+    );
+    await _pumpShell(tester, harness: harness);
+    await tester.tap(find.byKey(const ValueKey('chat-edu-board')));
+    await pumpFrames(tester, 16);
+    await tester.tap(find.byKey(EduBoardScratchpad.toggleKey('s1')));
+    await pumpFrames(tester);
+    await tester.drag(find.byKey(EduBoardScratchpad.canvasKey('s1')), const Offset(48, 12));
+    await tester.pump();
+    final container = _container(tester);
+    final rail = find.byKey(const ValueKey('edu-chat-split-slot'));
+    expect(find.text('1 笔'), findsOneWidget);
+    expect(container.read(eduBoardChatRailCollapsedProvider), isTrue);
+    expect(container.read(eduBoardChatRailHintProvider), isTrue);
+    expect(tester.getSize(rail).width, closeTo(0, 1));
+    await tester.tap(find.byKey(EduBoardScratchpad.submitKey('s1')));
+
+    // Both Picture.toImage and PNG encoding complete outside the fake clock.
+    final tray = find.byType(ComposerTray);
+    for (var i = 0; i < 100 && tray.evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump();
+    }
+    await pumpFrames(tester);
+    expect(tester.takeException(), isNull);
+    expect(container.read(eduBoardSplitOpenProvider), isTrue);
+    expect(container.read(eduBoardChatRailCollapsedProvider), isFalse);
+    expect(container.read(eduBoardChatRailHintProvider), isFalse);
+    expect(tester.getSize(rail).width, closeTo(384, 1));
+    final field = tester.widget<TextField>(find.byType(TextField).first);
+    expect(field.focusNode!.hasFocus, isTrue);
+    expect(field.controller!.text, contains('手写笔迹：共 1 笔'));
+    final attachment = tester.widget<ComposerTray>(tray).items.single;
+    expect(attachment.name, 'whiteboard-ink-s1.png');
+    expect(attachment.mediaType, 'image/png');
+    expect(harness.controllers['s1']!.sent, isEmpty);
+  });
+
+  testWidgets('resizing below 840dp and back keeps the rail hidden without replaying the hint or peek', (tester) async {
+    _useTabletView(tester);
+    await _pumpShell(tester, harness: ChatHarness(session: 's1'));
+    final container = _container(tester);
+    final bubble = find.byKey(const ValueKey('edu-board-rail-hint'));
+    await tester.tap(find.byKey(const ValueKey('chat-edu-board')));
+    await pumpFrames(tester);
+    expect(bubble, findsOneWidget);
+
+    tester.view.physicalSize = const Size(839, 818);
+    await pumpFrames(tester);
+    expect(find.byType(EduBoardPage), findsNothing);
+    expect(container.read(eduBoardSplitOpenProvider), isTrue);
+    expect(container.read(eduBoardChatRailHintProvider), isFalse);
+
+    tester.view.physicalSize = const Size(840, 818);
+    await pumpFrames(tester);
+    expect(find.byType(EduBoardPage), findsOneWidget);
+    expect(container.read(eduBoardChatRailCollapsedProvider), isTrue);
+    for (var i = 0; i < 8; i++) {
+      expect(bubble, findsNothing);
+      expect(tester.getSize(find.byKey(const ValueKey('edu-chat-split-slot'))).width, closeTo(0, 1));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('390x844 phone opens standalone EduBoardPage route and pops back on quote', (tester) async {
     usePhoneView(tester);

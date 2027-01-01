@@ -1420,9 +1420,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     });
   }
 
+  void _revealBoardComposer() {
+    if (_currentSplitCapable && ref.read(eduBoardSplitOpenProvider)) {
+      ref.read(eduBoardChatRailCollapsedProvider.notifier).set(false);
+    }
+  }
+
   void _injectInkVision(DraftAttachment snapshot, String prompt) {
     if (!mounted) return;
     if (!_addDrafts([snapshot])) return;
+    _revealBoardComposer();
     _compose(prompt, quoteChip: false);
     _composerToast('已截取手写板书附到输入框，核对后点击发送');
   }
@@ -3085,7 +3092,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // Match HomeShell's window class so tablet insets at the 840dp edge cannot
     // disagree on whether the split whiteboard is active.
     final shellWindow = edu ? (AdaptiveChrome.maybeOf(context)?.layout.window ?? MediaQuery.sizeOf(context)) : Size.zero;
-    final splitCapable = edu && widget.back == null && WindowClass.ofSize(shellWindow) == WindowClass.expanded;
+    final splitHost = edu && widget.back == null;
+    final splitCapable = splitHost && WindowClass.ofSize(shellWindow) == WindowClass.expanded;
     _currentSplitCapable = splitCapable;
     final boardHost = edu ? ref.watch(eduHostScopeProvider) : null;
     if (sessionId != _boardTrackedSessionId || boardHost != _boardTrackedHost) {
@@ -3103,13 +3111,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         }
       }
     }
-    final splitActive = splitCapable && ref.watch(eduBoardSplitOpenProvider);
+    final splitOpen = splitHost && ref.watch(eduBoardSplitOpenProvider);
+    final splitActive = splitCapable && splitOpen;
     final openingFreshSplit = splitActive && !_lastSplitActive;
     _syncSplitAnimation(context, splitActive);
     final railCollapsed = splitActive && ref.watch(eduBoardChatRailCollapsedProvider);
     _syncRailCollapseAnimation(context, railCollapsed, openingFreshSplit: openingFreshSplit);
-    final railHintActive = splitActive && railCollapsed && ref.watch(eduBoardChatRailHintProvider);
-    _syncRailPeekAnimation(context, railHintActive);
+    // Resizing below 840dp unmounts the bubble and cancels its timer, but keeps
+    // the split request alive. Retire the hint even if it loads after resize.
+    final railHint = splitOpen && ref.watch(eduBoardChatRailHintProvider);
+    if (railHint && !splitCapable) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_currentSplitCapable) ref.read(eduBoardChatRailHintProvider.notifier).dismiss();
+      });
+    }
+    _syncRailPeekAnimation(context, railCollapsed && railHint);
     final splitVisual = splitActive || _splitMounted;
     final baseTheme = Theme.of(context);
     final activeSurface = edu
@@ -3926,6 +3942,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             sessionId: sessionId,
             onClose: () => ref.read(eduBoardSplitOpenProvider.notifier).close(),
             onQuote: (passage) {
+              _revealBoardComposer();
               final active = ref.read(currentSessionProvider);
               if (active != null) {
                 _quote(active, passage);
