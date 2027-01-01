@@ -567,13 +567,25 @@ class _EduOnboardingSandboxState extends State<EduOnboardingSandbox> {
 
   String _formatDerivationHeadline(EduDerivationStepResult stepResult, {required bool english}) {
     if (!english) {
-      return stepResult.status == EduDerivationStatus.equivalent
-          ? '等价推导 ✓ — 完整保留了全部实根'
-          : '${stepResult.status.badgeLabel} · ${stepResult.message}';
+      if (stepResult.status == EduDerivationStatus.equivalent) {
+        return '等价推导 ✓ — 完整保留了全部实根';
+      }
+      if (stepResult.status == EduDerivationStatus.rootSetChanged) {
+        return switch (_selectedStep2) {
+          'x^2 + x = 0' => '解集改变 · 移项变号导致实根由 x = 1 变为 x = -1',
+          'x = 1' => '解集改变 · 两边同除以 x 丢掉了实根 x = 0',
+          _ => '${stepResult.status.badgeLabel} · ${stepResult.message}',
+        };
+      }
+      return '${stepResult.status.badgeLabel} · ${stepResult.message}';
     }
     return switch (stepResult.status) {
       EduDerivationStatus.equivalent => 'Equivalent step ✓ — all real roots preserved',
-      EduDerivationStatus.rootSetChanged => 'Solution set changed · Dividing by x dropped a real root',
+      EduDerivationStatus.rootSetChanged => switch (_selectedStep2) {
+        'x^2 + x = 0' => 'Solution set changed · Sign flip shifted root x = 1 to x = -1',
+        'x = 1' => 'Solution set changed · Dividing by x dropped root x = 0',
+        _ => 'Solution set changed · Real root set differs from the previous line',
+      },
       EduDerivationStatus.signFlipSuspected => 'Sign error suspected · Term sign flipped during transposition',
       EduDerivationStatus.constantOffsetError => 'Constant offset error · Step differs by a constant term',
       EduDerivationStatus.domainMismatch => 'Domain changed · Check excluded values before simplifying',
