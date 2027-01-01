@@ -1,6 +1,8 @@
 // Pure-Dart learning-intent detector and lightweight board-followup harness for DSH-EDU.
 // Kept outside lib/ui/ to obey test/arch/import_direction_test.dart.
 
+import 'dart:convert';
+
 import 'edu_board_model.dart' show EduBoardStep;
 
 /// High-level pedagogical intent detected from a student's newly sent prompt.
@@ -118,11 +120,11 @@ EduBoardFollowUpPayload buildEduBoardFollowUpPayload({
   final asked = question?.trim() ?? '';
   final visible = asked.isEmpty ? '请把$stepAnchor再讲细一点' : '针对$stepAnchor：$asked';
 
-  final stepIds = steps.map((s) => '"${s.id}"').join(',');
+  final stepIds = jsonEncode([for (final step in steps) step.id]);
   final note =
       '白板快捷追问（直接开讲）：无需开场白、无需调用工具/账本/建文件，直接以 ```dsh-board-patch 开头，'
-      '按 {"op":"branch_from","from":"${primary.id}","title":"追问精讲","steps":[{"id":"b1","title":"核心拆解","body":"简短板书要点","formula":"可选纯LaTeX","say":"自然口语，不写LaTeX"}]} '
-      '输出 1–2 个简短步骤（关联步骤 [$stepIds]）。先写完第 1 步应用即刻开讲；围栏后最多 1 句收尾，不复述板书。';
+      '按 {"op":"branch_from","from":${jsonEncode(primary.id)},"title":"追问精讲","steps":[{"id":"b1","title":"核心拆解","body":"简短板书要点","formula":"可选纯LaTeX","say":"自然口语，不写LaTeX"}]} '
+      '输出 1–2 个简短步骤（关联步骤 $stepIds）。先写完第 1 步应用即刻开讲；围栏后最多 1 句收尾，不复述板书。';
 
   return EduBoardFollowUpPayload(
     visibleMessage: visible,

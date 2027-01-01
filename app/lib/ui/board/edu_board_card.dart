@@ -45,6 +45,7 @@ class EduBoardCard extends StatefulWidget {
     this.lecturePaused = false,
     this.writeProgressListenable,
     this.onAnchorsMeasured,
+    this.scratchpadController,
     this.onScratchpadSubmit,
     this.onLabInteraction,
     this.onOpenClosedBook,
@@ -82,6 +83,9 @@ class EduBoardCard extends StatefulWidget {
 
   /// Reports measured card-local bounding boxes for cue sub-regions (`formula`, `lab`).
   final ValueChanged<Map<EduCueTarget, Rect>>? onAnchorsMeasured;
+
+  /// Only request the page's ink history for a card that has a scratchpad.
+  final ValueGetter<EduInkController>? scratchpadController;
 
   /// Fired when the student submits handwritten strokes from the inline scratchpad for AI grading.
   final void Function(List<EduInkStroke> strokes, Size size)? onScratchpadSubmit;
@@ -739,6 +743,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
                     const SizedBox(height: 8),
                     EduBoardScratchpad(
                       stepId: step.id,
+                      controller: widget.scratchpadController?.call(),
                       surface: widget.surface,
                       initiallyExpanded: false,
                       onSubmitForCheck: widget.onScratchpadSubmit,

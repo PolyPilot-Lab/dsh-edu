@@ -72,6 +72,11 @@ Widget _followPhoneBoard(
     if (initial == null) followBase = false;
   }
 
+  // Repeated prefixes do not identify the originating fence. Keep the
+  // preview open, but never write a different fence into its archive.
+  if (!baseClosed && initial == null) {
+    return page(fallbackDoc, isStreaming: true, rawBoardJson: raw, followUpRunning: false);
+  }
   var currentBase = initial;
   var followingBase = followBase;
   return Consumer(
@@ -81,7 +86,7 @@ Widget _followPhoneBoard(
         final doc = currentBase?.doc ?? fallbackDoc;
         return page(
           doc,
-          isStreaming: false,
+          isStreaming: currentBase != null && !currentBase!.isComplete,
           pendingStepTitle: null,
           rawBoardJson: currentBase?.fence?.payload ?? raw,
           followUpRunning: false,

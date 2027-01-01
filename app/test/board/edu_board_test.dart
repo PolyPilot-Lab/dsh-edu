@@ -400,7 +400,14 @@ void main() {
       await tester.pumpWidget(_wrap(EduBoardPage(doc: eduSampleBoard(), onQuote: (_) {})));
       await tester.pumpAndSettle();
 
-      // Fit all 4 columns into view so all labs and embedded dsh-ui card materialize.
+      // Starts progressively on step 1 without exposing later columns early.
+      expect(find.byType(TangentLabWidget), findsOneWidget);
+      expect(find.byType(IntegralLabWidget), findsNothing);
+      expect(find.byType(VectorPlaneLabWidget), findsNothing);
+
+      // Reveal all 4 columns and fit into view so all labs and embedded dsh-ui card materialize.
+      await tester.tap(find.byKey(const ValueKey('edu-board-reveal-all')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('tool-fit')));
       await tester.pumpAndSettle();
 

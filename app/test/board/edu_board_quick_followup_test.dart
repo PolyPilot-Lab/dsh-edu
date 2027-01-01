@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:dsh_app/board/edu_board_model.dart';
@@ -255,8 +256,14 @@ void main() {
     await pumpFrames(tester, 8);
 
     expect(tester.takeException(), isNull);
-    expect(find.text('极限定义验证'), findsOneWidget);
+    // Completing the fence must not reveal the next step before the player reaches it.
+    expect(find.byKey(const ValueKey('board-card-b2')), findsNothing);
     expect(find.text('暂停讲解'), findsOneWidget);
+
+    for (var tick = 0; tick < 100 && find.byKey(const ValueKey('board-card-b2')).evaluate().isEmpty; tick++) {
+      await tester.pump(const Duration(milliseconds: 200));
+    }
+    expect(find.byKey(const ValueKey('board-card-b2')), findsOneWidget);
 
     // Cleanly close board so player timers cancel before teardown; original draft survives.
     await tester.tap(find.byKey(const ValueKey('edu-board-close')));
@@ -378,6 +385,47 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('edu-board-close')));
     await pumpFrames(tester, 10);
     expect(find.byType(EduBoardPage), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('failed follow-up retains the question and only permits one pending request', (tester) async {
+    _useTabletView(tester);
+    final doc = parseEduBoard(_baseBoardFence.replaceAll('```dsh-board', '').replaceAll('```', '').trim())!;
+    final first = Completer<bool>();
+    final questions = <String>[];
+    await tester.pumpWidget(testApp(EduBoardPage(
+      doc: doc,
+      embedded: true,
+      onFollowUp: (request) async {
+        questions.add(request.question);
+        if (questions.length == 1) return first.future;
+        if (questions.length == 2) throw Exception('disconnected');
+        return true;
+      },
+    )));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('edu-card-ask-s1')));
+    await pumpFrames(tester, 10);
+    final input = find.byKey(const ValueKey('edu-board-followup-input'));
+    final send = find.byKey(const ValueKey('edu-board-followup-submit'));
+    const question = '可以分步推导吗？';
+    await tester.enterText(input, question);
+    await tester.tap(send);
+    await tester.pump();
+    expect(tester.widget<TextField>(input).readOnly, isTrue);
+    await tester.tap(send);
+    expect(questions, [question]);
+    first.complete(false);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      await pumpFrames(tester, 8);
+      expect(tester.widget<TextField>(input).controller!.text, question);
+      expect(tester.widget<TextField>(input).readOnly, isFalse);
+      expect(find.byKey(const ValueKey('edu-board-followup-waiting')), findsNothing);
+      await tester.tap(send);
+    }
+    await pumpFrames(tester, 8);
+    expect(questions, [question, question, question]);
+    expect(input, findsNothing);
     expect(tester.takeException(), isNull);
   });
 

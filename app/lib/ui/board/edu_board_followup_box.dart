@@ -40,6 +40,7 @@ class EduBoardFollowUpBox extends StatefulWidget {
     required this.chalk,
     required this.onSubmit,
     required this.onCancel,
+    this.submitting = false,
   });
 
   final List<EduBoardStep> steps;
@@ -53,6 +54,7 @@ class EduBoardFollowUpBox extends StatefulWidget {
   final bool chalk;
   final ValueChanged<String> onSubmit;
   final VoidCallback onCancel;
+  final bool submitting;
 
   @override
   State<EduBoardFollowUpBox> createState() => _EduBoardFollowUpBoxState();
@@ -193,6 +195,7 @@ class _EduBoardFollowUpBoxState extends State<EduBoardFollowUpBox> with SingleTi
                           child: TextField(
                             key: const ValueKey('edu-board-followup-input'),
                             controller: _controller,
+                            readOnly: widget.submitting,
                             focusNode: _focusNode,
                             minLines: 1,
                             maxLines: 3,

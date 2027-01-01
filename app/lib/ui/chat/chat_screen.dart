@@ -1376,21 +1376,32 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     });
   }
 
-  Future<bool> _sendEduBoardFollowUp(EduBoardFollowUpRequest request, {String? sessionId}) async {
-    if (!mounted) return false;
+  EduBoardFollowUpHandler _followUpFor(String? sessionId) {
+    final origin = ComposeOrigin.capture(ref);
+    final host = ref.read(eduHostScopeProvider);
+    return (request) async {
+      if (!mounted || !origin.isCurrent(ref) || sessionId != origin.sessionId || ref.read(eduHostScopeProvider) != host) {
+        return false;
+      }
+      return _sendEduBoardFollowUp(request, sessionId, host);
+    };
+  }
+
+  Future<bool> _sendEduBoardFollowUp(EduBoardFollowUpRequest request, String? sessionId, String host) async {
     final client = ref.read(activeConnectionProvider).value?.client;
     if (client == null) return false;
     final generation = client.mux.generation;
     final scope = _draftScope;
     bool ownsDraft() => mounted && identical(_draftScope, scope) && _sameConnection(client, generation);
 
-    final targetSessionId = sessionId ?? ref.read(currentSessionProvider) ?? await _ensureSession(isCurrent: ownsDraft);
-    if (targetSessionId == null || !mounted || !_sameConnection(client, generation)) return false;
+    final targetSessionId = sessionId ?? await _ensureSession(isCurrent: ownsDraft);
+    bool current() => ownsDraft() && ref.read(currentSessionProvider) == targetSessionId && ref.read(eduHostScopeProvider) == host;
+    if (targetSessionId == null || !current()) return false;
 
     final chat = ref.read(chatProvider(targetSessionId).notifier);
     if (!ref.read(chatProvider(targetSessionId)).controlReady) {
-      final ready = await chat.waitForSync(isCurrent: () => mounted && _sameConnection(client, generation));
-      if (!ready || !mounted || !_sameConnection(client, generation)) return false;
+      final ready = await chat.waitForSync(isCurrent: current);
+      if (!ready || !current()) return false;
     }
 
     ref.read(readAloudProvider.notifier).stop();
@@ -1841,6 +1852,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           );
     final archive = ref.read(eduBoardArchiveProvider);
     final study = EduBoardStudy(ProviderScope.containerOf(context, listen: false), sessionId);
+    final routeFollowUp = _followUpFor(sessionId);
     EduBoardPage page(_ResolvedEduBoard board, {required bool followUpRunning}) => EduBoardPage(
       doc: board.doc,
       initialCues: board.cues,
@@ -1857,7 +1869,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           _compose(passage, quoteChip: false);
         }
       },
-      onFollowUp: (req) => _sendEduBoardFollowUp(req, sessionId: sessionId),
+      onFollowUp: routeFollowUp,
       followUpRunning: followUpRunning,
       study: study,
       onSubmitInkVision: _injectInkVision,
@@ -3208,7 +3220,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       child: EduBoardSplitHostScope(
         canSplit: splitCapable,
         onSubmitInkVision: _injectInkVision,
-        onFollowUp: (req) => _sendEduBoardFollowUp(req),
+        onFollowUp: edu && !readOnly ? _followUpFor(sessionId) : null,
         child: Builder(
           builder: (railContext) {
             final railEffectiveTheme = Theme.of(railContext);
@@ -3922,7 +3934,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 _compose(passage, quoteChip: false);
               }
             },
-            onFollowUp: (req) => _sendEduBoardFollowUp(req, sessionId: sessionId),
+            onFollowUp: _followUpFor(sessionId),
             onSubmitInkVision: _injectInkVision,
             callConversationFactory: _eduBoardCallFactory,
           )

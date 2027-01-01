@@ -243,7 +243,8 @@ void main() {
         final visibility = find.descendant(of: first, matching: find.byType(Visibility)).first;
         expect(tester.widget<Visibility>(visibility).visible, isFalse);
         expect(tester.widget<Visibility>(visibility).maintainSemantics, isFalse);
-        expect(find.byWidgetPredicate((w) => w is EduBoardCard && w.step.id == 's2'), findsOneWidget);
+        final second = find.byWidgetPredicate((w) => w is EduBoardCard && w.step.id == 's2');
+        expect(second, findsNothing);
 
         await tester.tap(find.byKey(const ValueKey('edu-board-resume-checkpoint')));
         await tester.pump();
@@ -252,6 +253,12 @@ void main() {
         await tester.pump(const Duration(milliseconds: 140));
         expect(tester.widget<EduBoardCard>(first).writeProgress, greaterThan(0));
         expect(tester.widget<Visibility>(visibility).visible, isTrue);
+        expect(second, findsNothing);
+        for (var i = 0; i < 120 && second.evaluate().isEmpty; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(tester.canvas.activeStepId, 's2');
+        expect(tester.widget<EduBoardCard>(second).writeProgress, 0);
         await tester.pumpWidget(const SizedBox.shrink());
       });
 
