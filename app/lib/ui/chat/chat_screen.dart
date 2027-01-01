@@ -16,6 +16,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../board/edu_board_cue.dart';
 import '../../board/edu_board_ink.dart';
+import '../../board/edu_board_intent.dart';
 import '../../board/edu_board_model.dart';
 import '../../board/edu_board_patch.dart';
 import '../../board/edu_board_stream.dart';
@@ -197,6 +198,100 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   final Set<String> _seenBoardDocIds = {};
   bool _currentSplitCapable = false;
   Timer? _sprintTimer;
+
+  EduBoardStreamSnapshot? _latestUnseenEduBoard(String sessionId, List<ChatItem> items) {
+    for (var i = items.length - 1; i >= 0; i--) {
+      final item = items[i];
+      if (item is! AssistantChatItem || !item.text.contains('dsh-board')) continue;
+      final snap = parseStreamingEduBoard(item.text, fallbackId: '${sessionId}_${item.id}');
+      if (snap == null || snap.completedStepCount == 0) continue;
+      if (EduBoardExpandPolicyController.isTutorialBoardId(snap.doc.id)) continue;
+      if (_seenBoardDocIds.contains(snap.doc.id)) continue;
+      return snap;
+    }
+    return null;
+  }
+
+  void _tryHandleEduBoardArrival(String sessionId) {
+    if (!mounted || !ref.read(eduEditionProvider) || sessionId != _boardTrackedSessionId || !_boardBaselineReady) {
+      return;
+    }
+    final state = ref.read(chatProvider(sessionId));
+    final rawPrompt = ref.read(eduBoardAutoPromptProvider);
+    final activePrompt = rawPrompt != null && rawPrompt.sessionId == sessionId ? rawPrompt : null;
+
+    // While the 3s learning prompt is still counting down, hold auto-open so the
+    // student has the full 3 seconds to choose while the LLM keeps decomposing.
+    if (activePrompt != null && activePrompt.isAsking) return;
+
+    final splitOpen = ref.read(eduBoardSplitOpenProvider);
+
+    if (activePrompt != null && activePrompt.wantsAutoOpen) {
+      final snap = _latestUnseenEduBoard(sessionId, state.items);
+      if (snap == null) return;
+      _seenBoardDocIds.add(snap.doc.id);
+      final explicitChoice = activePrompt.explicitUserChoice;
+      if (explicitChoice) {
+        ref.read(eduBoardExpandPolicyProvider.notifier).recordManualExpand(snap.doc.id);
+      }
+      if (_currentSplitCapable && !splitOpen) {
+        final resolved = _resolveEduBoard(sessionId, state.items);
+        ref.read(eduBoardSplitOpenProvider.notifier).openWith(
+              doc: snap.isComplete ? snap.doc : null,
+              cues: resolved.cues,
+              autoStartLecture: false,
+              sessionId: sessionId,
+              triggeredAutomatically: !explicitChoice,
+            );
+      } else if (!_currentSplitCapable && !splitOpen && explicitChoice) {
+        ref.read(eduBoardAutoPromptProvider.notifier).consumeBoardHandled();
+        _openEduBoard(sessionId, doc: snap.isComplete ? snap.doc : null);
+      } else {
+        ref.read(eduBoardAutoPromptProvider.notifier).consumeBoardHandled();
+      }
+      return;
+    }
+
+    if (activePrompt != null && activePrompt.staysInChat) {
+      final boards = _allClosedEduBoards(sessionId, state.items);
+      EduBoardDoc? newlyClosed;
+      for (final doc in boards) {
+        if (_seenBoardDocIds.add(doc.id)) {
+          newlyClosed = doc;
+        }
+      }
+      if (newlyClosed != null && !EduBoardExpandPolicyController.isTutorialBoardId(newlyClosed.id) && !splitOpen) {
+        ref.read(eduBoardExpandPolicyProvider.notifier).markBoardArrived(newlyClosed.id);
+      }
+      return;
+    }
+
+    // Default path (no active learning prompt for this turn): preserve the
+    // existing adaptive 3-open auto-expand state machine on newly closed boards.
+    final boards = _allClosedEduBoards(sessionId, state.items);
+    EduBoardDoc? newlyClosed;
+    for (final doc in boards) {
+      if (_seenBoardDocIds.add(doc.id)) {
+        newlyClosed = doc;
+      }
+    }
+    if (newlyClosed == null || EduBoardExpandPolicyController.isTutorialBoardId(newlyClosed.id)) {
+      return;
+    }
+    final policy = ref.read(eduBoardExpandPolicyProvider);
+    if (_currentSplitCapable && !splitOpen && policy.autoExpands) {
+      final resolved = _resolveEduBoard(sessionId, state.items);
+      ref.read(eduBoardSplitOpenProvider.notifier).openWith(
+            doc: newlyClosed,
+            cues: resolved.cues,
+            autoStartLecture: false,
+            sessionId: sessionId,
+            triggeredAutomatically: true,
+          );
+    } else if (!splitOpen) {
+      ref.read(eduBoardExpandPolicyProvider.notifier).markBoardArrived(newlyClosed.id);
+    }
+  }
 
   void _syncSprintTimer(EduActiveSprint? sprint) {
     final shouldRun = sprint != null && !sprint.paused && !sprint.isTimeUp;
@@ -562,6 +657,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       ref.read(eduBoardSplitRequestProvider.notifier).clear();
       ref.read(eduBoardExpandPolicyProvider.notifier).clearPendingBoard();
       ref.read(eduBoardQuickExitPromptProvider.notifier).dismiss();
+      ref.read(eduBoardAutoPromptProvider.notifier).clear();
       ref.read(eduBoardChatRailUnreadProvider.notifier).clear();
       _switchDraft(next);
     });
@@ -979,12 +1075,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // (a steer would wait behind the question).
     final current = ref.read(chatProvider(sessionId));
     final bool ok;
+    var answeredQuestion = false;
     if (current.singleQuestion case final request?
         when drafts.isEmpty &&
             quote == null &&
             generate == null &&
             mode == SendMode.now &&
             current.openApproval == null) {
+      answeredQuestion = true;
       ok = await chat.answer(request, [QuestionAnswer(request.questions.single.id, custom: text)]);
     } else {
       ok = await _sendVersionPrompt(chat, sessionId, text, client, attachments: drafts, mode: mode);
@@ -993,6 +1091,26 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     // The send sound once it has really gone: not for a slash command, an @ pick, or a failed send.
     if (ok) Feel.cue(Cue.send);
+    if (ok && !answeredQuestion && mounted && ref.read(eduEditionProvider)) {
+      if (ref.read(eduBoardSplitOpenProvider)) {
+        ref.read(eduBoardAutoPromptProvider.notifier).clear();
+      } else {
+        final intent = detectEduLearningIntent(
+          typed,
+          hasAttachments: drafts.isNotEmpty,
+          attachmentNames: [for (final d in drafts) d.name],
+        );
+        if (intent.isLearning) {
+          ref.read(eduBoardAutoPromptProvider.notifier).startPrompt(
+                sessionId: sessionId,
+                topic: intent.topic,
+                splitCapable: _currentSplitCapable,
+              );
+        } else {
+          ref.read(eduBoardAutoPromptProvider.notifier).clear();
+        }
+      }
+    }
     if (!ok && _sameHost(client)) _giveBack(sessionId, typed, drafts, quote: quote);
   }
 
@@ -2719,6 +2837,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           // and heard at the stop key (composer.dart).
           if (ModalRoute.isCurrentOf(context) ?? true) feelTurnEnd(end, last?.duration);
           ref.read(balanceProvider.notifier).refresh();
+          if (ref.read(eduEditionProvider) && sessionId == _boardTrackedSessionId) {
+            _tryHandleEduBoardArrival(sessionId);
+            final items = ref.read(chatProvider(sessionId)).items;
+            final hasUnhandled = _latestUnseenEduBoard(sessionId, items) != null;
+            ref
+                .read(eduBoardAutoPromptProvider.notifier)
+                .onTurnEnded(sessionId: sessionId, hasUnhandledBoard: hasUnhandled);
+          }
         }
       });
       // Something waits on the person in the conversation they are looking at (a call's too):
@@ -2769,32 +2895,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             ref.read(eduBoardChatRailUnreadProvider.notifier).markUnread();
           }
           if (prev != null && prev.sig == next.sig) return;
-          final boards = _allClosedEduBoards(sessionId, state.items);
-          EduBoardDoc? newlyClosed;
-          for (final doc in boards) {
-            if (_seenBoardDocIds.add(doc.id)) {
-              newlyClosed = doc;
-            }
-          }
-          if (newlyClosed == null || EduBoardExpandPolicyController.isTutorialBoardId(newlyClosed.id)) {
-            return;
-          }
-          final splitOpen = ref.read(eduBoardSplitOpenProvider);
-          final policy = ref.read(eduBoardExpandPolicyProvider);
-          if (_currentSplitCapable && !splitOpen && policy.autoExpands) {
-            final resolved = _resolveEduBoard(sessionId, state.items);
-            ref.read(eduBoardSplitOpenProvider.notifier).openWith(
-                  doc: newlyClosed,
-                  cues: resolved.cues,
-                  autoStartLecture: false,
-                  sessionId: sessionId,
-                  triggeredAutomatically: true,
-                );
-          } else if (!splitOpen) {
-            ref.read(eduBoardExpandPolicyProvider.notifier).markBoardArrived(newlyClosed.id);
-          }
+          _tryHandleEduBoardArrival(sessionId);
         },
       );
+      ref.listen(eduBoardAutoPromptProvider, (prev, next) {
+        if (!ref.read(eduEditionProvider) || sessionId != _boardTrackedSessionId) return;
+        if (next == null || next.sessionId != sessionId || next.isAsking) return;
+        if (prev?.token == next.token && prev?.phase == next.phase) return;
+        _tryHandleEduBoardArrival(sessionId);
+      });
       ref.listen(chatProvider(sessionId).select((s) => toolBeats(s.items)), (previous, next) {
         if (previous == null || !ref.read(chatProvider(sessionId)).running || !inFront()) return;
         feelToolBeats(previous, next);
@@ -2889,6 +2998,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final splitDividerColor = eduBoardSurfaceHairline(activeSurface);
     final boardSurfaceBg = eduBoardSurfaceCanvasColor(activeSurface);
     final quickExitPrompt = edu && !splitVisual ? ref.watch(eduBoardQuickExitPromptProvider) : null;
+    final rawAutoPrompt = edu && !splitVisual && sessionId != null ? ref.watch(eduBoardAutoPromptProvider) : null;
+    final autoPrompt =
+        rawAutoPrompt != null && rawAutoPrompt.sessionId == sessionId && (rawAutoPrompt.isAsking || rawAutoPrompt.wantsAutoOpen)
+            ? rawAutoPrompt
+            : null;
     final narrow = viewport.narrow || splitActive;
     final composerOpens = viewport.composerOpens || splitActive;
     // Where a new conversation starts (the drawer's workspace, else the one a
@@ -3407,6 +3521,33 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                               child: sessionId != null && !readOnly
                                   ? PhoneSkillBanner(sessionId: sessionId, padding: const EdgeInsets.only(bottom: 8))
                                   : const SizedBox(width: double.infinity),
+                            ),
+                          if (edu)
+                            SmoothSize(
+                              duration: AppMotion.of(railContext, AppMotion.standard),
+                              curve: AppMotion.std,
+                              alignment: Alignment.bottomCenter,
+                              child: autoPrompt == null
+                                  ? const SizedBox(width: double.infinity)
+                                  : Padding(
+                                      padding: const EdgeInsets.only(bottom: 8),
+                                      child: _EduBoardAutoPromptBanner(
+                                        key: ValueKey('edu-board-auto-prompt-${autoPrompt.phase.name}'),
+                                        prompt: autoPrompt,
+                                        onOpenBoard: () {
+                                          Feel.tick();
+                                          ref.read(eduBoardAutoPromptProvider.notifier).chooseOpenBoard();
+                                        },
+                                        onStayInChat: () {
+                                          Feel.tick();
+                                          ref.read(eduBoardAutoPromptProvider.notifier).chooseStayInChat();
+                                        },
+                                        onDismiss: () {
+                                          Feel.tick();
+                                          ref.read(eduBoardAutoPromptProvider.notifier).dismissToDefault();
+                                        },
+                                      ),
+                                    ),
                             ),
                           if (edu)
                             SmoothSize(
@@ -4086,6 +4227,192 @@ List<EduBoardDoc> _allClosedEduBoards(String sessionId, List<ChatItem> items) {
     }
   }
   return boards;
+}
+
+class _EduBoardAutoPromptBanner extends StatelessWidget {
+  const _EduBoardAutoPromptBanner({
+    super.key,
+    required this.prompt,
+    required this.onOpenBoard,
+    required this.onStayInChat,
+    required this.onDismiss,
+  });
+
+  final EduBoardAutoPromptState prompt;
+  final VoidCallback onOpenBoard;
+  final VoidCallback onStayInChat;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final colors = DshColors.of(context);
+
+    if (prompt.wantsAutoOpen) {
+      return GlassSurface(
+        tier: GlassTier.card,
+        borderRadius: AppShape.radiusLg,
+        padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+        child: Row(
+          children: [
+            Icon(AppIcons.edit, size: 15, color: scheme.primary),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                prompt.topic.isNotEmpty
+                    ? '后台正在拆解「${prompt.topic}」，板书就绪后自动弹出白板…'
+                    : '后台正在拆解思路，板书就绪后自动弹出白板…',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurface,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            TextButton(
+              key: const ValueKey('edu-board-auto-prompt-cancel-pending'),
+              onPressed: onStayInChat,
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              ),
+              child: const Text('改在对话看'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final secs = prompt.remainingSecondsCeil;
+    final titleText = prompt.topic.isNotEmpty
+        ? '要为「${prompt.topic}」自动弹出白板吗？'
+        : '要为你自动弹出白板边写边讲吗？';
+    final defaultCopy = prompt.defaultWillOpen
+        ? '后台正在持续拆解 · ${secs}s 后按习惯自动弹出白板'
+        : (prompt.policySnapshot == EduBoardExpandPolicy.learning && prompt.remainingOpensToLearn > 0)
+        ? '后台正在持续拆解 · ${secs}s 后默认在对话中讲解（再主动打开 ${prompt.remainingOpensToLearn} 次将默认弹出）'
+        : '后台正在持续拆解 · ${secs}s 后默认在对话中讲解';
+
+    return GlassSurface(
+      tier: GlassTier.card,
+      borderRadius: AppShape.radiusLg,
+      padding: const EdgeInsets.fromLTRB(14, 10, 10, 11),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Icon(AppIcons.edit, size: 16, color: scheme.primary),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      titleText,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurface,
+                        fontWeight: FontWeight.w600,
+                        height: 1.35,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      defaultCopy,
+                      key: const ValueKey('edu-board-auto-prompt-subtitle'),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: colors.textTertiary,
+                        height: 1.3,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Container(
+                key: const ValueKey('edu-board-auto-prompt-countdown'),
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: ShapeDecoration(
+                  color: scheme.primary.withValues(alpha: 0.14),
+                  shape: const StadiumBorder(),
+                ),
+                child: Text(
+                  '${secs}s',
+                  style: AppType.tabular(
+                    theme.textTheme.labelSmall!.copyWith(
+                      color: scheme.primary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+              IconButton(
+                key: const ValueKey('edu-board-auto-prompt-dismiss'),
+                onPressed: onDismiss,
+                tooltip: '按默认方案',
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+                icon: Icon(AppIcons.close, size: 16, color: scheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+          const SizedBox(height: 7),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: LinearProgressIndicator(
+              key: const ValueKey('edu-board-auto-prompt-progress'),
+              value: prompt.progress,
+              minHeight: 3,
+              backgroundColor: scheme.onSurface.withValues(alpha: 0.08),
+              valueColor: AlwaysStoppedAnimation<Color>(scheme.primary),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            alignment: WrapAlignment.end,
+            children: [
+              OutlinedButton(
+                key: const ValueKey('edu-board-auto-prompt-chat'),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  side: BorderSide(color: scheme.outline),
+                  foregroundColor: scheme.onSurface,
+                ),
+                onPressed: onStayInChat,
+                child: const Text('在对话中讲解'),
+              ),
+              FilledButton(
+                key: const ValueKey('edu-board-auto-prompt-open'),
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                ),
+                onPressed: onOpenBoard,
+                child: Text(prompt.defaultWillOpen ? '立即弹出白板' : '自动弹出白板'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _EduBoardQuickExitBanner extends StatelessWidget {
