@@ -1265,7 +1265,8 @@ final class EduMicroRetestSession {
     EduMicroRetestSession? previousRun,
   }) : queue = List<EduMicroRetestItem>.unmodifiable(queue),
        startedAt = (startedAt ?? DateTime.now()).toUtc(),
-       _revealedItemIds = {...?previousRun?._revealedItemIds} {
+       _revealedItemIds = {...?previousRun?._revealedItemIds},
+       _revealedStemKeys = {...?previousRun?._revealedStemKeys} {
     _resetCurrentCard();
   }
 
@@ -1300,6 +1301,8 @@ final class EduMicroRetestSession {
   int _currentIndex = 0;
 
   final Set<String> _revealedItemIds;
+  final Set<String> _revealedStemKeys;
+  bool _currentAnswerRevealed = false;
   String _currentSubmittedAnswer = '';
   EduAnswerVerification? _currentVerification;
   EduRetestOutcome? _currentPendingOutcome;
@@ -1321,7 +1324,7 @@ final class EduMicroRetestSession {
 
   EduMicroRetestItem? get currentItem => isCompleted ? null : queue[_currentIndex];
 
-  bool get currentAnswerRevealed => _revealedItemIds.contains(currentItem?.id.trim());
+  bool get currentAnswerRevealed => _currentAnswerRevealed;
 
   String get currentSubmittedAnswer => _currentSubmittedAnswer;
 
@@ -1395,7 +1398,7 @@ final class EduMicroRetestSession {
     // Feedback ends the independent attempt even when the only answer key
     // is a hidden alias. A correct retry is guided practice.
     if (item.hasReference || item.acceptedAliases.any((alias) => alias.trim().isNotEmpty)) {
-      _revealedItemIds.add(item.id.trim());
+      _rememberReveal(item);
     }
     if (verification.isCorrect == false) {
       _currentPendingOutcome = EduRetestOutcome.incorrectAttempt;
@@ -1428,7 +1431,7 @@ final class EduMicroRetestSession {
     if (isCompleted) {
       throw StateError('No active micro-retest item to reveal.');
     }
-    _revealedItemIds.add(currentItem!.id.trim());
+    _rememberReveal(currentItem!);
     if (_currentPendingOutcome == null || _currentPendingOutcome == EduRetestOutcome.independentPass) {
       _currentPendingOutcome = EduRetestOutcome.revealedMiss;
     }
@@ -1543,7 +1546,23 @@ final class EduMicroRetestSession {
     _resetCurrentCard();
   }
 
+  void _rememberReveal(EduMicroRetestItem item) {
+    _currentAnswerRevealed = true;
+    final id = item.id.trim();
+    final stem = item.normalizedStemKey;
+    if (id.isNotEmpty) _revealedItemIds.add(id);
+    if (stem.isNotEmpty) _revealedStemKeys.add(stem);
+  }
+
   void _resetCurrentCard() {
+    final item = currentItem;
+    _currentAnswerRevealed = false;
+    if (item != null &&
+        (_revealedItemIds.contains(item.id.trim()) || _revealedStemKeys.contains(item.normalizedStemKey))) {
+      // A different import can win deduplication after scores change.
+      // The replacement now shows feedback too, so remember both its keys.
+      _rememberReveal(item);
+    }
     final revealed = currentAnswerRevealed;
     _currentSubmittedAnswer = '';
     _currentVerification = null;

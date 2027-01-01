@@ -369,6 +369,33 @@ void main() {
       expect(firstTry.verification.detail, isNot(contains('42')));
     });
 
+    test('feedback follows a duplicate stem and keeps the replacement id protected', () {
+      final first = _makeItem(id: 'A', subject: '数学', prompt: '计算 2+2？', expectedAnswer: '4');
+      final duplicate = first.copyWith(id: 'B', prompt: '计算2+2');
+      final previous = EduMicroRetestSession(queue: [first]);
+      previous.submitAnswer('5');
+      final next = EduMicroRetestSession(queue: [duplicate], previousRun: previous);
+      expect(next.currentAnswerRevealed, isTrue);
+      expect(next.currentSubmittedAnswer, isEmpty);
+      expect(next.submitAnswer('4').blockedByReveal, isTrue);
+      final refreshed = EduMicroRetestSession(queue: [duplicate.copyWith(prompt: '求和 2+2')], previousRun: next);
+      expect(refreshed.submitAnswer('4').independentPass, isFalse);
+    });
+
+    test('blank ids and empty stem fingerprints never expose unrelated cards', () {
+      final empty = _makeItem(id: ' ', subject: '数学', prompt: '？', expectedAnswer: '4');
+      final first = EduMicroRetestSession(queue: [empty])..revealAnswer();
+      expect(first.submitAnswer('4').blockedByReveal, isTrue);
+      final other = EduMicroRetestSession(queue: [empty.copyWith(prompt: '求和 2+2')], previousRun: first);
+      expect(other.submitAnswer('4').independentPass, isTrue);
+
+      final a = EduMicroRetestSession(queue: [empty.copyWith(id: 'A')])..revealAnswer();
+      final b = EduMicroRetestSession(queue: [empty.copyWith(id: 'B')], previousRun: a);
+      expect(b.submitAnswer('4').independentPass, isTrue);
+      final same = EduMicroRetestSession(queue: [empty.copyWith(id: ' A ', prompt: '改写后')], previousRun: a);
+      expect(same.submitAnswer('4').blockedByReveal, isTrue);
+    });
+
     test('returning to a skipped card keeps the reveal but resets the draft and tag', () {
       final other = _makeItem(id: 'other', subject: '数学', prompt: '计算 2+2', expectedAnswer: '4');
       final session = EduMicroRetestSession(queue: [_aliasOnly, other, _aliasOnly.copyWith(pastAttempts: 1)]);
@@ -847,6 +874,29 @@ void main() {
           expect(tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.nextButtonKey)).onPressed, isNull);
         });
       }
+
+      testWidgets('changing which duplicate stem wins cannot restore independent credit', (tester) async {
+        _setViewport(tester, const Size(768, 1024));
+        final first = _makeItem(id: 'A', subject: '数学', topic: '甲卷', prompt: '计算2+2', expectedAnswer: '4');
+        final duplicate = first.copyWith(id: 'B', topic: '乙卷', pastMistakes: 0);
+        await showPool(tester, [first, duplicate]);
+        expect(find.text('甲卷'), findsOneWidget);
+        await tester.tap(find.byKey(EduMicroRetestSheet.revealButtonKey));
+        await tester.pumpAndSettle();
+        expect(find.text('参考答案：4'), findsOneWidget);
+
+        final refreshed = [first, duplicate.copyWith(pastMistakes: 2)];
+        await showPool(tester, refreshed);
+        expect(find.text('乙卷'), findsOneWidget);
+        await submit(tester, '4');
+        expect(find.text('已查看解析 · 本题不计入独立过关'), findsOneWidget);
+        expect(tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.nextButtonKey)).onPressed, isNull);
+
+        await showPool(tester, refreshed, owner: 'B');
+        expect(find.text('参考答案：4'), findsNothing);
+        await submit(tester, '4');
+        expect(find.text('独立过关 · 记忆已巩固'), findsOneWidget);
+      });
 
       testWidgets('wrong-answer feedback follows the card when it leaves and rejoins the queue', (tester) async {
         _setViewport(tester, const Size(768, 1024));
