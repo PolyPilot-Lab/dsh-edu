@@ -467,6 +467,34 @@ void main() {
       expect(preservedSteps!.stepCount, 3);
     });
 
+    for (final existing in [true, false]) {
+      test('unparseable legacy payload allows a valid same-size replay (existing=$existing)', () async {
+        const invalid = EduBoardSnapshot(
+          id: 'calc-tangent-01',
+          title: '旧卡片',
+          rawBoardJson: '{"type":"step","body":"x"}',
+          updatedAt: '2026-05-01T09:00:00.000Z',
+          stepCount: 0,
+          revealedCount: 0,
+        );
+        expect(invalid.parseBoardDoc(), isNull);
+        if (existing) await archive.saveSnapshot(invalid);
+        final ink = EduInkController(_buildSampleStrokes()).encodeJson();
+        final migrated = await archive.migrateLegacyInk(
+          invalid.id,
+          rawBoardJson: invalid.rawBoardJson,
+          legacyInkJson: ink,
+          legacyReveal: 1,
+          stepCount: 3,
+        );
+        expect(migrated!.rawBoardJson, invalid.rawBoardJson);
+        final saved = await archive.saveDocument(invalid.copyWith(rawBoardJson: _sampleBoardJson, stepCount: 3));
+        expect(saved?.parseBoardDoc()?.steps, hasLength(3));
+        expect(saved!.decodeInkStrokes(), hasLength(4));
+        expect(migrated.stepCount, 0);
+      });
+    }
+
     test('serializes concurrent save, updateInk, and updateRevealedCount cleanly', () async {
       final ink = EduInkController(_buildSampleStrokes());
       await Future.wait([

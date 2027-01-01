@@ -810,7 +810,12 @@ class EduBoardArchive {
       return null;
     }
 
-    final fallbackCount = stepCount != null && stepCount > 0 ? stepCount : 0;
+    // A nonempty unreadable payload must stay at zero so saveDocument can
+    // recover it from a replay without tripping the same-length edit guard.
+    int migratedCount(String raw, EduBoardDoc? parsed) {
+      if (raw.trim().isNotEmpty) return parsed?.steps.length ?? 0;
+      return stepCount != null && stepCount > 0 ? stepCount : 0;
+    }
     final existing = await _readSnapshot(root, trimmed, sessionId);
     if (existing != null) {
       final existingHasInk =
@@ -827,7 +832,7 @@ class EduBoardArchive {
       // The open card may contain newer steps or predate the stored document.
       final nextStepCount = existing.stepCount != 0
           ? existing.stepCount
-          : existing.parseBoardDoc()?.steps.length ?? fallbackCount;
+          : migratedCount(existing.rawBoardJson, existing.parseBoardDoc());
 
       if (nextInkJson == existing.inkJson &&
           nextStrokeCount == existing.inkStrokeCount &&
@@ -861,7 +866,7 @@ class EduBoardArchive {
       inkJson: sanitizedInk ?? '[]',
       revealedCount: validReveal ?? 0,
       surface: surface,
-      stepCount: parsedDoc?.steps.length ?? fallbackCount,
+      stepCount: migratedCount(effectiveRawBoard, parsedDoc),
       inkStrokeCount: migratedStrokeCount,
       updatedAt: _nowIso(),
     );
