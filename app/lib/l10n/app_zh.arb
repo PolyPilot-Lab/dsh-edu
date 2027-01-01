@@ -6798,6 +6798,36 @@
   "systemImePermissionsHint": "按需配置特权通道即可，不用专门为诊断开；原有授权也不代表同意本次采集。",
   "systemImeClear": "清除证据并取消采集",
   "systemImeMemory": "证据只放内存、重启即清，新采集会覆盖旧的。仅在手动「让 AI 看诊断」或导出 ZIP 时附带；清除不影响已导出的文件。",
+  "eduSourceRevealOne": "查看第 {number} 题答案",
+  "@eduSourceRevealOne": {
+    "placeholders": {
+      "number": {
+        "type": "String"
+      }
+    }
+  },
+  "eduSourceTitle": "第 {number} 题",
+  "@eduSourceTitle": {
+    "placeholders": {
+      "number": {
+        "type": "String"
+      }
+    }
+  },
+  "eduSourceOneNotice": "查看答案只会把当前题记为已看。其余题目保持遮挡。",
+  "eduSourceGroupNotice": "无法按题号拆分这组答案。查看后，这份材料里已识别的题目会全部记为已看。",
+  "eduSourceFileNotice": "无法按题号拆分这组答案。查看后，这份材料会记为已看。",
+  "eduSourceSaved": "已记为已看",
+  "eduSourceSaveFailed": "未能保存查看记录，答案仍然遮挡。请重试。",
+  "eduSourceHide": "重新遮挡",
+  "eduSourceExplanation": "解析：{text}",
+  "@eduSourceExplanation": {
+    "placeholders": {
+      "text": {
+        "type": "String"
+      }
+    }
+  },
   "engineNewChatDefaultsLast": "新对话默认（上次选择）",
   "engineNewChatDefaultsFixed": "新对话默认（固定）",
   "engineNewChatUseLast": "沿用上次",
