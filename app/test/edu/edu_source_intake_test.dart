@@ -492,5 +492,131 @@ void main() {
       expect(result, isNull);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('createSubject intent uses the same Studio UI and creates empty subject without upload', (
+      tester,
+    ) async {
+      await _setViewport(tester, const Size(390, 844));
+      EduIntakeResult? result;
+
+      await tester.pumpWidget(
+        _wrapApp(
+          Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () async {
+                  result = await showEduMaterialIntakeSheet(
+                    context,
+                    intent: EduIntakeIntent.createSubject,
+                    existingSubjects: const ['高等数学', '商法'],
+                  );
+                },
+                child: const Text('新建科目入口'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('新建科目入口'));
+      await tester.pumpAndSettle();
+
+      // Same unified upload tabs are immediately available on the Create Subject sheet.
+      expect(find.text('新建科目'), findsOneWidget);
+      expect(find.text('选卷/课件 (PDF·PPTX·DOCX)'), findsOneWidget);
+      expect(find.text('拍照/选图'), findsOneWidget);
+      expect(find.text('粘贴题目'), findsOneWidget);
+
+      // Primary action is disabled until a subject name is entered.
+      final disabledBtn = tester.widget<FilledButton>(find.byKey(const ValueKey('edu_intake_create_subject_only')));
+      expect(disabledBtn.onPressed, isNull);
+
+      // Existing subjects are filtered out of quick-pick suggestions; tapping an existing name shows calm notice.
+      await tester.enterText(find.byKey(const ValueKey('edu_intake_custom_subject_field')), '高等数学');
+      await tester.pumpAndSettle();
+      expect(find.text('已在书架中，将归入该科目'), findsOneWidget);
+
+      // Quick-pick a fresh subject chip and create without uploading material.
+      await tester.tap(find.text('线性代数'));
+      await tester.pumpAndSettle();
+      expect(find.text('已在书架中，将归入该科目'), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('edu_intake_create_subject_only')));
+      await tester.pumpAndSettle();
+
+      expect(result, isNotNull);
+      expect(result!.subject, '线性代数');
+      expect(result!.mode, EduIntakeMode.createSubjectOnly);
+      expect(result!.hasMaterial, isFalse);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('createSubject intent supports uploading a file and removing it back to empty subject creation', (
+      tester,
+    ) async {
+      await _setViewport(tester, const Size(1024, 768));
+      EduIntakeResult? result;
+      final fakePdfBytes = Uint8List.fromList([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]);
+
+      await tester.pumpWidget(
+        _wrapApp(
+          theme: buildDarkTheme(),
+          Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () async {
+                  result = await showEduMaterialIntakeSheet(
+                    context,
+                    intent: EduIntakeIntent.createSubject,
+                    existingSubjects: const ['高数'],
+                    onPickFile: () async => (name: '电磁学期末卷.pdf', bytes: fakePdfBytes),
+                    onAnalyzePreview: (name, bytes, text) async => const EduIntakePreview(
+                      pageCount: 6,
+                      questionCount: 5,
+                      firstQuestionStem: '一长直导线通有稳恒电流 I，求距导线 r 处的磁感应强度。',
+                    ),
+                  );
+                },
+                child: const Text('宽屏新建科目'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('宽屏新建科目'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byKey(const ValueKey('edu_intake_custom_subject_field')), '大学物理');
+      await tester.pumpAndSettle();
+
+      // Upload a file directly inside the Create Subject sheet.
+      await tester.tap(find.text('点击选择试卷或课件文件'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('电磁学期末卷.pdf'), findsOneWidget);
+      expect(find.text('共 6 页 · 识别 5 题'), findsOneWidget);
+      expect(find.text('遮答案先试做'), findsOneWidget);
+      expect(find.text('直接上白板讲'), findsOneWidget);
+
+      // Removing the uploaded file switches the action bar cleanly back to 创建科目.
+      await tester.tap(find.text('移除'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu_intake_create_subject_only')), findsOneWidget);
+
+      // Re-attach and launch whiteboard lecture.
+      await tester.tap(find.text('点击选择试卷或课件文件'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('直接上白板讲'));
+      await tester.pumpAndSettle();
+
+      expect(result, isNotNull);
+      expect(result!.subject, '大学物理');
+      expect(result!.sourceName, '电磁学期末卷.pdf');
+      expect(result!.imageBytes, fakePdfBytes);
+      expect(result!.mode, EduIntakeMode.whiteboardLecture);
+      expect(result!.hasMaterial, isTrue);
+      expect(tester.takeException(), isNull);
+    });
   });
 }

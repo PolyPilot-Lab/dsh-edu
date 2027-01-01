@@ -7,7 +7,9 @@ import 'package:dsh_client/dsh_client.dart';
 import '../../../l10n/l10n.dart';
 
 /// What a reference points at.
-enum MentionKind { file, folder, session }
+enum MentionKind { file, folder, session, skill }
+
+final RegExp _skillRawPattern = RegExp(r'^/([A-Za-z0-9][A-Za-z0-9_-]*)$');
 
 /// One reference span `[start, end)` of a text, and how it reads.
 class MentionToken {
@@ -16,6 +18,15 @@ class MentionToken {
   /// The token for [raw] placed at [start]; null when [raw] is not a
   /// reference.
   static MentionToken? fromRaw(String raw, int start) {
+    final skill = _skillRawPattern.firstMatch(raw);
+    if (skill != null) {
+      return MentionToken(
+        start: start,
+        end: start + raw.length,
+        kind: MentionKind.skill,
+        label: skill[1]!,
+      );
+    }
     final session = sessionMentionPattern.matchAsPrefix(raw);
     if (session != null && session.end == raw.length) {
       return MentionToken(
@@ -82,6 +93,32 @@ abstract final class MentionLabels {
   static void addAll(Iterable<String> labels) => labels.forEach(add);
 }
 
+/// Skill names recognized as inline `/skill` badges (space-delimited skill
+/// grammar matching DSH Harness's `dsh-tool-skill`).
+abstract final class SkillBadgeLabels {
+  static final Set<String> _names = {'dsh-edu'};
+
+  static Iterable<String> get all => _names;
+
+  static bool contains(String name) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return false;
+    return _names.contains(trimmed);
+  }
+
+  static void add(String name) {
+    final trimmed = name.trim();
+    if (trimmed.isNotEmpty && _skillNameOnly.hasMatch(trimmed)) {
+      _names.add(trimmed);
+    }
+  }
+
+  static void addAll(Iterable<String> names) => names.forEach(add);
+}
+
+final RegExp _skillNameOnly = RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]*$');
+final RegExp _skillToken = RegExp(r'(?<!\S)/([A-Za-z0-9][A-Za-z0-9_-]*)(?=\s|$)');
+
 // A token starts at the text start or after whitespace (an email address is
 // not a reference). Quoted paths first; an open quoted folder (`@"a b/`)
 // ends at its slash.
@@ -95,54 +132,99 @@ final RegExp _trailingPunctuation = RegExp(r'[.,;:!?，。；：！？、）)]+$
 /// - `@label` for a conversation label in [labels] (longest wins);
 /// - quoted paths, and bare `@path` tokens that look like a path (a slash, a
 ///   dot inside the name, or `~`) — a lone `@word` stays text;
-/// - trailing punctuation is not part of a bare path.
-List<MentionToken> parseMessageMentions(String text, {Iterable<String> labels = const []}) {
-  if (!text.contains('@')) return const [];
+/// - trailing punctuation is not part of a bare path;
+/// - whitespace-bounded `/skill` tokens whose name is registered in
+///   [skillLabels] (defaults to [SkillBadgeLabels.all]).
+List<MentionToken> parseMessageMentions(
+  String text, {
+  Iterable<String> labels = const [],
+  Iterable<String>? skillLabels,
+}) {
+  if (!text.contains('@') && !text.contains('/')) return const [];
   final tokens = <MentionToken>[];
-  for (final m in sessionMentionPattern.allMatches(text)) {
-    tokens.add(MentionToken(start: m.start, end: m.end, kind: MentionKind.session, label: unescapeMentionLabel(m[1]!)));
+  if (text.contains('@')) {
+    for (final m in sessionMentionPattern.allMatches(text)) {
+      tokens.add(MentionToken(start: m.start, end: m.end, kind: MentionKind.session, label: unescapeMentionLabel(m[1]!)));
+    }
   }
   bool free(int start, int end) => !tokens.any((t) => t.start < end && start < t.end);
 
-  final known = labels.where((l) => l.isNotEmpty).toList()..sort((a, b) => b.length.compareTo(a.length));
-  if (known.isNotEmpty) {
-    for (var at = text.indexOf('@'); at >= 0; at = text.indexOf('@', at + 1)) {
-      if (at > 0 && !_isSpace(text.codeUnitAt(at - 1))) continue;
-      for (final label in known) {
-        if (!text.startsWith(label, at + 1)) continue;
-        final end = at + 1 + label.length;
-        // A label ends at a word boundary, not halfway through a word.
-        if (end < text.length && !_isBoundary(text.codeUnitAt(end))) continue;
-        if (free(at, end)) {
-          tokens.add(MentionToken(start: at, end: end, kind: MentionKind.session, label: label));
+  if (text.contains('@')) {
+    final known = labels.where((l) => l.isNotEmpty).toList()..sort((a, b) => b.length.compareTo(a.length));
+    if (known.isNotEmpty) {
+      for (var at = text.indexOf('@'); at >= 0; at = text.indexOf('@', at + 1)) {
+        if (at > 0 && !_isSpace(text.codeUnitAt(at - 1))) continue;
+        for (final label in known) {
+          if (!text.startsWith(label, at + 1)) continue;
+          final end = at + 1 + label.length;
+          // A label ends at a word boundary, not halfway through a word.
+          if (end < text.length && !_isBoundary(text.codeUnitAt(end))) continue;
+          if (free(at, end)) {
+            tokens.add(MentionToken(start: at, end: end, kind: MentionKind.session, label: label));
+          }
+          break;
         }
-        break;
+      }
+    }
+
+    for (final m in _pathToken.allMatches(text)) {
+      var raw = m[0]!;
+      if (!raw.startsWith('@"')) {
+        raw = raw.replaceFirst(_trailingPunctuation, '');
+        if (!_looksLikePath(raw.substring(1))) continue;
+      }
+      if (raw.length < 2 || !free(m.start, m.start + raw.length)) continue;
+      final token = MentionToken.fromRaw(raw, m.start);
+      if (token != null) tokens.add(token);
+    }
+  }
+
+  if (text.contains('/')) {
+    final skills = skillLabels != null ? skillLabels.toSet() : SkillBadgeLabels._names;
+    if (skills.isNotEmpty) {
+      for (final m in _skillToken.allMatches(text)) {
+        final name = m[1]!;
+        if (!skills.contains(name)) continue;
+        if (!free(m.start, m.end)) continue;
+        tokens.add(MentionToken(start: m.start, end: m.end, kind: MentionKind.skill, label: name));
       }
     }
   }
 
-  for (final m in _pathToken.allMatches(text)) {
-    var raw = m[0]!;
-    if (!raw.startsWith('@"')) {
-      raw = raw.replaceFirst(_trailingPunctuation, '');
-      if (!_looksLikePath(raw.substring(1))) continue;
-    }
-    if (raw.length < 2 || !free(m.start, m.start + raw.length)) continue;
-    final token = MentionToken.fromRaw(raw, m.start);
-    if (token != null) tokens.add(token);
-  }
   tokens.sort((a, b) => a.start.compareTo(b.start));
   return tokens;
 }
 
+/// If a whitespace-bounded registered `/skill` ends right at [end] (for example
+/// immediately before a space typed by the user), returns its [MentionToken].
+MentionToken? parseCompletedSkillAt(String text, int end, {Iterable<String>? skillLabels}) {
+  if (end < 2 || end > text.length) return null;
+  if (end < text.length && !_isSpace(text.codeUnitAt(end))) return null;
+  var start = end;
+  while (start > 0 && !_isSpace(text.codeUnitAt(start - 1))) {
+    start--;
+  }
+  final raw = text.substring(start, end);
+  final match = _skillRawPattern.firstMatch(raw);
+  if (match == null) return null;
+  final name = match[1]!;
+  final skills = skillLabels != null ? skillLabels.toSet() : SkillBadgeLabels._names;
+  if (!skills.contains(name)) return null;
+  return MentionToken(start: start, end: end, kind: MentionKind.skill, label: name);
+}
+
 /// References in text that arrives in the composer as a whole (a restored or
-/// pasted prompt): canonical conversation mentions, quoted paths and path-like
-/// bare tokens.
+/// pasted prompt): canonical conversation mentions, quoted paths, path-like
+/// bare tokens, and space-bounded registered `/skill` tokens.
 List<MentionToken> parseDraftMentions(String text, [int from = 0, int? to]) {
   final end = to ?? text.length;
+  final wholeDraft = from == 0 && to == null;
   return [
     for (final t in parseMessageMentions(text))
-      if (t.start >= from && t.end <= end) t,
+      if (t.start >= from &&
+          t.end <= end &&
+          (t.kind != MentionKind.skill || wholeDraft || (t.end < text.length && _isSpace(text.codeUnitAt(t.end)))))
+        t,
   ];
 }
 

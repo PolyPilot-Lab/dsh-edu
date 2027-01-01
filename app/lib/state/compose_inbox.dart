@@ -31,6 +31,7 @@ String get sharedTextFileName => appL10n.fileSharedText;
 class ComposeRequest {
   const ComposeRequest({
     this.text = '',
+    this.skill,
     this.attachments = const [],
     this.problems = const [],
     this.voice = false,
@@ -41,11 +42,17 @@ class ComposeRequest {
   /// listening, with [voice].
   const ComposeRequest.newChat({this.voice = false})
     : text = '',
+      skill = null,
       attachments = const [],
       problems = const [],
       note = null;
 
   final String text;
+
+  /// Optional space-delimited skill badge (`/skill `) to place at the start of
+  /// the composer (rendered as an inline skill badge rather than raw prompt text).
+  final String? skill;
+
   final List<DraftAttachment> attachments;
 
   /// What didn't come through, one short line each; the first is shown.

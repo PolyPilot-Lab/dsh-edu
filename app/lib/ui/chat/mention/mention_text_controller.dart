@@ -71,6 +71,32 @@ class MentionTextController extends TextEditingController {
     _incoming = null;
   }
 
+  /// Inserts a space-delimited `/skill ` badge token at `[start, end)` (or at
+  /// the current caret when omitted), registering [name] in [SkillBadgeLabels].
+  void insertSkill(String name, {int? start, int? end}) {
+    final clean = name.trim();
+    if (clean.isEmpty) return;
+    SkillBadgeLabels.add(clean);
+    final current = value.text;
+    final sel = value.selection;
+    final s = (start ?? (sel.isValid ? sel.start : current.length)).clamp(0, current.length);
+    final e = (end ?? (sel.isValid ? sel.end : s)).clamp(s, current.length);
+    final needsBefore = s > 0 && !_isSpace(current.codeUnitAt(s - 1));
+    final followedBySpace = e < current.length && _isSpace(current.codeUnitAt(e));
+    final raw = '/$clean';
+    final prefix = needsBefore ? ' ' : '';
+    final suffix = followedBySpace ? '' : ' ';
+    final insert = '$prefix$raw$suffix';
+    final tokenStart = s + prefix.length;
+    final token = MentionToken.fromRaw(raw, tokenStart);
+    _incoming = token == null ? null : [token];
+    value = TextEditingValue(
+      text: current.replaceRange(s, e, insert),
+      selection: TextSelection.collapsed(offset: tokenStart + raw.length + 1),
+    );
+    _incoming = null;
+  }
+
   @override
   set value(TextEditingValue next) {
     final prev = super.value;
@@ -135,16 +161,31 @@ class MentionTextController extends TextEditingController {
 
   void _replaceTokens(String text, int start, int end, String inserted, {bool composing = false}) {
     final delta = inserted.length - (end - start);
-    final added =
-        _incoming ??
-        (inserted.length > 1 && !composing && inserted.contains('@')
-            ? parseDraftMentions(text, start, start + inserted.length)
-            : const <MentionToken>[]);
-    _tokens = [
+    final kept = <MentionToken>[
       for (final t in _tokens)
         if (t.end <= start) t else if (t.start >= end) t.shifted(delta),
-      ...added,
-    ]..sort((a, b) => a.start.compareTo(b.start));
+    ];
+    List<MentionToken> added;
+    if (_incoming != null) {
+      added = _incoming!;
+    } else if (inserted.length > 1 && !composing && (inserted.contains('@') || inserted.contains('/'))) {
+      added = parseDraftMentions(text, start, start + inserted.length);
+    } else if (inserted.isNotEmpty &&
+        !composing &&
+        (_isSpace(inserted.codeUnitAt(0)) || _isSpace(inserted.codeUnitAt(inserted.length - 1)))) {
+      // Typing a space immediately after a registered `/skill` (or completing a
+      // slash command with a trailing space) promotes it into an inline skill
+      // badge while preserving normal slash-palette typing before space.
+      final spacePos = _isSpace(inserted.codeUnitAt(0)) ? start : start + inserted.length - 1;
+      final completed = parseCompletedSkillAt(text, spacePos);
+      added =
+          completed != null && !kept.any((t) => t.start < completed.end && completed.start < t.end)
+              ? [completed]
+              : const <MentionToken>[];
+    } else {
+      added = const <MentionToken>[];
+    }
+    _tokens = [...kept, ...added]..sort((a, b) => a.start.compareTo(b.start));
   }
 
   /// The edit from [a] to [b] as `[start, end)` of [a] replaced by a string,

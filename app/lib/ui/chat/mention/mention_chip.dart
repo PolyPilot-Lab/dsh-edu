@@ -42,16 +42,18 @@ class MentionChip extends StatelessWidget {
   static TextStyle provisionalStyle(BuildContext context, TextStyle? base) =>
       TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant);
 
-  static IconData iconFor(MentionKind kind) => switch (kind) {
+  static IconData iconFor(MentionKind kind, {String? label}) => switch (kind) {
     MentionKind.file => AppIcons.document,
     MentionKind.folder => AppIcons.folder,
     MentionKind.session => AppIcons.chat,
+    MentionKind.skill => label == 'dsh-edu' ? AppIcons.school : AppIcons.skill,
   };
 
   static String semanticKind(MentionKind kind) => switch (kind) {
     MentionKind.file => appL10n.chatFile,
     MentionKind.folder => appL10n.chatFolder,
     MentionKind.session => appL10n.chatChat,
+    MentionKind.skill => appL10n.featuresSkills,
   };
 
   @override
@@ -61,6 +63,52 @@ class MentionChip extends StatelessWidget {
     final colors = theme.colorScheme;
     final base = style ?? DefaultTextStyle.of(context).style;
     final size = base.fontSize ?? 16;
+    final dark = theme.brightness == Brightness.dark;
+
+    if (kind == MentionKind.skill) {
+      // Inline skill badge (`[icon] dsh-edu `) matching compact slash-skill style:
+      // crisp accent icon + tinted semibold label with no bulky pill box.
+      final onAccentSurface = !dark && (base.color?.computeLuminance() ?? 0) > 0.7;
+      final skillColor = onAccentSurface
+          ? base.color!
+          : (dark
+                ? Color.lerp(colors.primary, const Color(0xFF6FAEE6), 0.55) ?? colors.primary
+                : Color.lerp(colors.primary, const Color(0xFF1F5D99), 0.35) ?? colors.primary);
+      final iconColor = onAccentSurface
+          ? base.color!
+          : (label == 'dsh-edu' ? (dark ? const Color(0xFFE8B45A) : skillColor) : skillColor);
+      final skillStyle = base.copyWith(
+        fontSize: size * 0.96,
+        height: 1.2,
+        fontWeight: FontWeight.w600,
+        color: skillColor,
+        decoration: TextDecoration.none,
+      );
+      return Semantics(
+        label: l10n.chatMentionSemantics(semanticKind(kind), label),
+        excludeSemantics: true,
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: maxWidth),
+          margin: const EdgeInsets.only(right: 1),
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                iconFor(kind, label: label),
+                size: MediaQuery.textScalerOf(context).scale(size * 0.95),
+                color: iconColor,
+              ),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, softWrap: false, style: skillStyle),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     final labelStyle = base.copyWith(
       fontSize: size * 0.875,
       height: 1.25,
@@ -68,7 +116,6 @@ class MentionChip extends StatelessWidget {
       color: colors.onSurface,
       decoration: TextDecoration.none,
     );
-    final dark = theme.brightness == Brightness.dark;
     return Semantics(
       label: l10n.chatMentionSemantics(semanticKind(kind), label),
       excludeSemantics: true,
@@ -83,7 +130,7 @@ class MentionChip extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(iconFor(kind), size: MediaQuery.textScalerOf(context).scale(size * 0.8125), color: colors.primary),
+            Icon(iconFor(kind, label: label), size: MediaQuery.textScalerOf(context).scale(size * 0.8125), color: colors.primary),
             const SizedBox(width: 3),
             Flexible(
               child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, softWrap: false, style: labelStyle),

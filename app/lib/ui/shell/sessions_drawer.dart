@@ -1658,7 +1658,11 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     );
   }
 
-  Future<void> _importMaterial() async {
+  Future<void> _importMaterial() => _openMaterialIntake(intent: EduIntakeIntent.importMaterial);
+
+  Future<void> _addSubject() => _openMaterialIntake(intent: EduIntakeIntent.createSubject);
+
+  Future<void> _openMaterialIntake({required EduIntakeIntent intent}) async {
     final bookshelfState = ref.read(eduBookshelfProvider);
     final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
     final subjects = <String>[];
@@ -1673,6 +1677,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
 
     final result = await showEduMaterialIntakeSheet(
       context,
+      intent: intent,
       existingSubjects: subjects,
       onAnalyzePreview: _analyzeIntakePreview,
       onPickFile: () async {
@@ -1699,6 +1704,14 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     );
     if (result == null || !mounted) return;
 
+    if (!result.hasMaterial || result.mode == EduIntakeMode.createSubjectOnly) {
+      final bookshelf = ref.read(eduBookshelfProvider.notifier);
+      final book = await bookshelf.ensureSubject(result.subject.trim());
+      await bookshelf.setActiveSubject(book.id);
+      if (mounted) setState(() => _selectedTab = EduDrawerTab.bookshelf);
+      return;
+    }
+
     final analyzed = EduMaterialIntakePipeline.analyze(
       fileName: result.sourceName,
       bytes: result.imageBytes,
@@ -1719,47 +1732,20 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     }
     if (!mounted) return;
 
-    final prompt = EduMaterialIntakePipeline.buildIntakePrompt(
-      subject: result.subject,
-      analyzed: analyzed,
-      modeName: result.mode.name,
-    );
+    final upload = buildEduIntakeUploadPayload(result: result, analyzed: analyzed);
+    final attachment = upload == null ? null : DraftAttachment.sniff(upload.name, upload.bytes);
 
     setState(() => _selectedTab = EduDrawerTab.bookshelf);
     ref.read(currentSessionProvider.notifier).select(null);
 
-    final rawBytes = result.imageBytes;
-    if (rawBytes != null && rawBytes.isNotEmpty) {
-      final rawName = (result.imageName ?? result.sourceName).trim();
-      final attachment = DraftAttachment.sniff(rawName.isEmpty ? '题目图片.png' : rawName, rawBytes);
-      if (attachment.isImage || !analyzed.hasText) {
-        ref.read(composeInboxProvider.notifier).push(
-          ComposeRequest(text: prompt, attachments: [attachment]),
-        );
-        widget.onClose();
-        return;
-      }
-    }
-
-    ref.read(composerInsertProvider.notifier).request(
-      ComposerInsert(token: prompt, sessionId: null),
+    ref.read(composeInboxProvider.notifier).push(
+      ComposeRequest(
+        skill: kEduIntakeSkillName,
+        attachments: [?attachment],
+        note: eduIntakeLoadedToast(result),
+      ),
     );
     widget.onClose();
-  }
-
-  Future<void> _addSubject() async {
-    final name = await showTextPrompt(
-      context,
-      title: '新建科目',
-      hint: '例如：高等数学、概率论、商法',
-      confirm: '添加',
-      maxLength: 32,
-    );
-    if (name == null || name.trim().isEmpty || !mounted) return;
-    final bookshelf = ref.read(eduBookshelfProvider.notifier);
-    final book = await bookshelf.ensureSubject(name.trim());
-    await bookshelf.setActiveSubject(book.id);
-    if (mounted) setState(() => _selectedTab = EduDrawerTab.bookshelf);
   }
 
   void _openBoardDoc(EduBoardDoc doc, {String? sessionId, String? rawBoardJson}) {

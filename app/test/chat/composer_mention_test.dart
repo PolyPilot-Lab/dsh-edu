@@ -242,6 +242,86 @@ void main() {
       expect(find.byType(SecretText), findsOneWidget);
       expect(find.byType(MentionChip), findsNothing);
     });
+
+    testWidgets('whitespace-bounded /skill renders as inline skill badge in composer and sent bubble', (tester) async {
+      SkillBadgeLabels.add('swarm');
+      // Parsing ignores non-skill paths and mid-word slashes.
+      final parsed = parseMessageMentions('/dsh-edu 看 /usr/bin 和 https://a.com/dsh-edu 与 /swarm');
+      expect(
+        [for (final t in parsed) (t.kind, t.label)],
+        [(MentionKind.skill, 'dsh-edu'), (MentionKind.skill, 'swarm')],
+      );
+
+      // Typing /dsh-edu stays plain text until a trailing space promotes it to a badge.
+      final controller = MentionTextController();
+      for (final step in ['/', '/d', '/dsh-edu']) {
+        controller.value = TextEditingValue(
+          text: step,
+          selection: TextSelection.collapsed(offset: step.length),
+        );
+      }
+      expect(controller.tokens, isEmpty);
+
+      // Pressing space immediately promotes `/dsh-edu` into an inline skill badge with caret after space.
+      controller.value = const TextEditingValue(
+        text: '/dsh-edu ',
+        selection: TextSelection.collapsed(offset: 9),
+      );
+      expect(controller.tokens, hasLength(1));
+      expect((controller.tokens.single.kind, controller.tokens.single.label), (MentionKind.skill, 'dsh-edu'));
+
+      // Backspace deletes the trailing space, then deletes the entire skill badge in one step.
+      controller.value = const TextEditingValue(
+        text: '/dsh-edu',
+        selection: TextSelection.collapsed(offset: 8),
+      );
+      expect(controller.tokens, hasLength(1));
+      controller.value = const TextEditingValue(
+        text: '/dsh-ed',
+        selection: TextSelection.collapsed(offset: 7),
+      );
+      expect(controller.text, isEmpty);
+      expect(controller.tokens, isEmpty);
+
+      // insertSkill inserts `/swarm ` with caret right after space.
+      controller.insertSkill('swarm');
+      expect(controller.text, '/swarm ');
+      expect(controller.selection, const TextSelection.collapsed(offset: 7));
+      expect(controller.tokens.single.kind, MentionKind.skill);
+      expect(controller.tokens.single.label, 'swarm');
+
+      // Renders inline in Composer keeping one-line height, and in sent UserBubble without raw `/`.
+      usePhoneView(tester);
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(
+            body: Column(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                const UserBubble(text: '/dsh-edu 帮我看看第 1 题'),
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Composer(
+                    controller: controller,
+                    connected: true,
+                    running: false,
+                    onSend: () {},
+                    onStop: () {},
+                    leading: AttachButton(onPressed: () {}),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          brightness: Brightness.dark,
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(MentionChip), findsNWidgets(2));
+      expect(find.text('dsh-edu'), findsOneWidget);
+      expect(find.text('swarm'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
 
   for (final brightness in Brightness.values) {
