@@ -32,13 +32,6 @@ import 'edu_board_stroke_font.dart';
 import 'edu_board_title_brush.dart';
 import 'labs/edu_lab_humanities.dart' show EduPredictGateCard;
 
-/// The equation number is an exclusion zone, not a cue or lasso target.
-final class EduBoardCardAnchors extends UnmodifiableMapView<EduCueTarget, Rect> {
-  EduBoardCardAnchors(super.source, {this.formulaTag});
-
-  final Rect? formulaTag;
-}
-
 class EduBoardCard extends StatefulWidget {
   const EduBoardCard({
     super.key,
@@ -122,6 +115,13 @@ class EduBoardCard extends StatefulWidget {
 
   @override
   State<EduBoardCard> createState() => _EduBoardCardState();
+}
+
+/// Keep the equation number clear of strokes without adding a new cue target.
+final class EduBoardCardAnchors extends UnmodifiableMapView<EduCueTarget, Rect> {
+  EduBoardCardAnchors(super.source, {this.formulaTag});
+
+  final Rect? formulaTag;
 }
 
 class _EduBoardCardState extends State<EduBoardCard> {

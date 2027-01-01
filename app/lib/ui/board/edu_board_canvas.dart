@@ -2065,19 +2065,19 @@ class _TeacherCueOverlayPainter extends CustomPainter {
     // A delayed mark may outlive its destination in the visible layout.
     // Never paint the callout on the source card alone.
     if (cue.toStepId != null && !stepRects.containsKey(cue.toStepId)) return;
+    final anchors = stepAnchors[state.resolvedStepId];
+    final formulaMark =
+        cue.target == EduCueTarget.formula && (cue.kind == EduCueKind.arrow || cue.kind == EduCueKind.circle);
+    // Wait for the first card layout rather than painting across an unmeasured number.
+    if (formulaMark && anchors == null && (stepModels[state.resolvedStepId]?.tag?.trim().isNotEmpty ?? false)) return;
+    final tag = formulaMark && anchors is EduBoardCardAnchors ? anchors.formulaTag?.shift(cardRect.topLeft) : null;
     final color = _cueColor(cue.color);
     final alpha = state.opacity.clamp(0.0, 1.0);
     // A constant laser speed keeps the persistence window fixed in both time and distance.
     final progress = state.progress.clamp(0.0, 1.0);
     final t = cue.kind == EduCueKind.laser ? progress : EduBoardMotion.cueDrawCurve.transform(progress);
 
-    final anchors = stepAnchors[state.resolvedStepId];
-    final measuredLocal = anchors?[cue.target];
-    final formulaMark =
-        cue.target == EduCueTarget.formula && (cue.kind == EduCueKind.arrow || cue.kind == EduCueKind.circle);
-    // Wait for the first card layout rather than painting across an unmeasured number.
-    if (formulaMark && anchors == null && (stepModel?.tag?.trim().isNotEmpty ?? false)) return;
-    final tag = formulaMark && anchors is EduBoardCardAnchors ? anchors.formulaTag?.shift(cardRect.topLeft) : null;
+    final measuredLocal = stepAnchors[state.resolvedStepId]?[cue.target];
     final targetRect = switch (cue.target) {
       EduCueTarget.formula => measuredLocal != null
           ? Rect.fromLTRB(
