@@ -277,7 +277,7 @@ final class _InternalCheckpoint {
 /// so interruptions freeze timeline progress without needing real timers.
 final class EduBoardPlayer {
   EduBoardPlayer({
-    required this.doc,
+    required EduBoardDoc doc,
     int gateMs = 1500,
     int gapMs = 450,
     int breathMs = 2500,
@@ -286,7 +286,10 @@ final class EduBoardPlayer {
     int minWriteMs = 700,
     int maxWriteMs = 2600,
     this.pace,
-  }) : gateMs = math.max(0, gateMs),
+    // Public named `doc` backs mutable `_doc` so streaming updates keep `doc` read-only externally.
+    // ignore: prefer_initializing_formals
+  }) : _doc = doc,
+       gateMs = math.max(0, gateMs),
        gapMs = math.max(0, gapMs),
        breathMs = math.max(0, breathMs),
        maxVoiceLoadWaitMs = math.max(0, maxVoiceLoadWaitMs),
@@ -294,7 +297,33 @@ final class EduBoardPlayer {
        minWriteMs = math.max(0, minWriteMs),
        maxWriteMs = math.max(math.max(0, minWriteMs), maxWriteMs);
 
-  final EduBoardDoc doc;
+  EduBoardDoc _doc;
+  EduBoardDoc get doc => _doc;
+
+  /// Updates the underlying document in place when streaming appends new steps
+  /// without changing the currently active step or saved interrupt checkpoints.
+  /// Returns `false` if the active step moved or disappeared.
+  bool updateDoc(EduBoardDoc nextDoc) {
+    if (_disposed) return false;
+    if (_currentIndex >= 0) {
+      if (_currentIndex >= _doc.steps.length || _currentIndex >= nextDoc.steps.length) {
+        return false;
+      }
+      if (nextDoc.steps[_currentIndex].id != _doc.steps[_currentIndex].id) {
+        return false;
+      }
+    }
+    for (final frame in _breakStack) {
+      final cp = frame.snapshot;
+      if (cp.stepIndex < 0 ||
+          cp.stepIndex >= nextDoc.steps.length ||
+          nextDoc.steps[cp.stepIndex].id != cp.stepId) {
+        return false;
+      }
+    }
+    _doc = nextDoc;
+    return true;
+  }
   final int gateMs;
   final int gapMs;
   final int breathMs;

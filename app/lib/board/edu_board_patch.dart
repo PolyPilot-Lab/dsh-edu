@@ -420,6 +420,19 @@ final _openPatchFenceTailRe = RegExp(
   multiLine: true,
 );
 
+/// Result of extracting both closed and still-streaming ```` ```dsh-board-patch ```` fences.
+final class EduBoardPatchStreamSnapshot {
+  const EduBoardPatchStreamSnapshot({
+    required this.ops,
+    required this.isStreaming,
+    this.pendingStepTitle,
+  });
+
+  final List<EduBoardPatchOp> ops;
+  final bool isStreaming;
+  final String? pendingStepTitle;
+}
+
 /// Extracts all valid [EduBoardPatchOp] directives from closed ```` ```dsh-board-patch ```` fences.
 List<EduBoardPatchOp> extractEduBoardPatches(String text) {
   if (!text.contains('dsh-board-patch')) return const [];
@@ -435,6 +448,54 @@ List<EduBoardPatchOp> extractEduBoardPatches(String text) {
     }
   }
   return out;
+}
+
+final _openPatchFenceHeadRe = RegExp(
+  r'^[ \t]*(`{3,}|~{3,})[ \t]*dsh-board-patch(?![A-Za-z0-9_-])[ \t]*\r?\n([\s\S]*)$',
+  multiLine: true,
+);
+
+/// Extracts all closed patch ops PLUS any completed steps from a trailing open
+/// ```` ```dsh-board-patch ```` fence so step 1 renders and speaks immediately while
+/// subsequent steps are still streaming.
+EduBoardPatchStreamSnapshot extractStreamingEduBoardPatches(String text) {
+  if (!text.contains('dsh-board-patch')) {
+    return const EduBoardPatchStreamSnapshot(ops: [], isStreaming: false);
+  }
+  final ops = <EduBoardPatchOp>[];
+  var tailStart = 0;
+  for (final match in _patchFenceRe.allMatches(text)) {
+    tailStart = match.end;
+    final body = (match.group(2) ?? '').trim();
+    if (body.isEmpty || body.length > _maxPatchBlockChars) continue;
+    try {
+      final decoded = jsonDecode(body);
+      ops.addAll(EduBoardPatchOp.parseList(decoded));
+    } on FormatException {
+      // Ignore malformed closed blocks safely.
+    }
+  }
+
+  final tail = tailStart < text.length ? text.substring(tailStart) : '';
+  final openMatch = _openPatchFenceHeadRe.firstMatch(tail);
+  if (openMatch == null) {
+    return EduBoardPatchStreamSnapshot(ops: List.unmodifiable(ops), isStreaming: false);
+  }
+
+  final openBody = (openMatch.group(2) ?? '').trimLeft();
+  if (openBody.isEmpty || openBody.length > _maxPatchBlockChars) {
+    return EduBoardPatchStreamSnapshot(ops: List.unmodifiable(ops), isStreaming: true);
+  }
+
+  final partial = _parseStreamingPatchPayload(openBody);
+  if (partial.ops.isNotEmpty) {
+    ops.addAll(partial.ops);
+  }
+  return EduBoardPatchStreamSnapshot(
+    ops: List.unmodifiable(ops),
+    isStreaming: true,
+    pendingStepTitle: partial.pendingStepTitle,
+  );
 }
 
 /// Removes closed and trailing still-streaming ```` ```dsh-board-patch ```` fences
@@ -931,4 +992,416 @@ String? _str(Object? v) {
   if (v is! String) return null;
   final s = v.trim();
   return s.isEmpty ? null : s;
+}
+
+// ---------------------------------------------------------------------------
+// Incremental streaming scanner for open ```dsh-board-patch JSON fences.
+// Mirrors edu_board_stream.dart's balanced object scanning so step 1 appears
+// as soon as its JSON object closes, without waiting for the fence to close.
+
+final class _StreamingPatchParse {
+  const _StreamingPatchParse({required this.ops, this.pendingStepTitle});
+
+  final List<EduBoardPatchOp> ops;
+  final String? pendingStepTitle;
+}
+
+_StreamingPatchParse _parseStreamingPatchPayload(String raw) {
+  final trimmed = raw.trimLeft();
+  if (trimmed.isEmpty) return const _StreamingPatchParse(ops: []);
+
+  // Fast path: the JSON payload is already complete before the closing fence arrived.
+  try {
+    final decoded = jsonDecode(trimmed);
+    final parsed = EduBoardPatchOp.parseList(decoded);
+    if (parsed.isNotEmpty) return _StreamingPatchParse(ops: parsed);
+  } on FormatException {
+    // Still streaming — scan incrementally below.
+  }
+
+  final cursor = _PatchJsonCursor(trimmed);
+  cursor.skipWs();
+  if (cursor.isEof) return const _StreamingPatchParse(ops: []);
+  if (cursor.peek == 0x5B) {
+    return _parseStreamingPatchArray(cursor);
+  }
+  if (cursor.peek == 0x7B) {
+    return _parseStreamingPatchObject(cursor);
+  }
+  return const _StreamingPatchParse(ops: []);
+}
+
+_StreamingPatchParse _parseStreamingPatchArray(_PatchJsonCursor cursor) {
+  cursor.pos++; // consume '['
+  final ops = <EduBoardPatchOp>[];
+  String? pendingTitle;
+
+  while (!cursor.isEof && ops.length < _maxOpsPerBlock) {
+    cursor.skipWsAndCommas();
+    if (cursor.isEof || cursor.peek == 0x5D) break;
+    if (cursor.peek != 0x7B) {
+      if (!cursor.skipValue()) break;
+      continue;
+    }
+    final start = cursor.pos;
+    final rawObj = cursor.readBalancedObject();
+    if (rawObj != null) {
+      try {
+        final decoded = jsonDecode(rawObj);
+        if (decoded is Map) {
+          final op = EduBoardPatchOp.tryParseOne(Map<String, Object?>.from(decoded));
+          if (op != null) ops.add(op);
+        }
+      } on FormatException {
+        // Ignore malformed item.
+      }
+      continue;
+    }
+    // Incomplete trailing patch object inside the array: extract its completed steps.
+    final sub = _parseStreamingPatchObject(_PatchJsonCursor(cursor.source.substring(start)));
+    ops.addAll(sub.ops);
+    pendingTitle = sub.pendingStepTitle ?? pendingTitle;
+    break;
+  }
+
+  return _StreamingPatchParse(ops: ops, pendingStepTitle: pendingTitle);
+}
+
+_StreamingPatchParse _parseStreamingPatchObject(_PatchJsonCursor cursor) {
+  cursor.skipWs();
+  if (cursor.isEof || cursor.peek != 0x7B) return const _StreamingPatchParse(ops: []);
+  cursor.pos++; // consume '{'
+
+  String? opRaw;
+  String? fromStepId;
+  String? branchTitle;
+  String? columnId;
+  String? label;
+  final completedSteps = <EduBoardStepDraft>[];
+  String? pendingTitle;
+  final wrapperOps = <EduBoardPatchOp>[];
+
+  while (!cursor.isEof) {
+    cursor.skipWsAndCommas();
+    if (cursor.isEof || cursor.peek == 0x7D) break;
+
+    final key = cursor.readStringValue();
+    if (key == null) break;
+    cursor.skipWs();
+    if (cursor.isEof || cursor.peek != 0x3A) break;
+    cursor.pos++;
+    cursor.skipWs();
+    if (cursor.isEof) break;
+
+    switch (key) {
+      case 'patches' || 'ops' || 'operations':
+        if (cursor.peek == 0x5B) {
+          final nested = _parseStreamingPatchArray(cursor);
+          wrapperOps.addAll(nested.ops);
+          pendingTitle = nested.pendingStepTitle ?? pendingTitle;
+          cursor.pos = cursor.length;
+        } else if (!cursor.skipValue()) {
+          cursor.pos = cursor.length;
+        }
+      case 'op' || 'type' || 'action':
+        opRaw = _str(cursor.readPrimitiveOrSkip());
+      case 'fromStepId' || 'from_step_id' || 'fromStep' || 'from' || 'stepId' || 'parentStepId':
+        fromStepId = _stepRefString(cursor.readPrimitiveOrSkip());
+      case 'branchTitle' || 'branch_title' || 'columnTitle' || 'title':
+        branchTitle = _str(cursor.readPrimitiveOrSkip());
+      case 'branchColumnId' || 'toColumnId' || 'columnId' || 'column_id' || 'column':
+        columnId = _str(cursor.readPrimitiveOrSkip());
+      case 'label' || 'linkLabel' || 'edgeLabel':
+        label = _str(cursor.readPrimitiveOrSkip());
+      case 'steps' || 'cards':
+        if (cursor.peek == 0x5B) {
+          final res = _parseStreamingPatchSteps(cursor);
+          completedSteps.addAll(res.steps);
+          pendingTitle = res.pendingStepTitle ?? pendingTitle;
+          if (res.truncated) cursor.pos = cursor.length;
+        } else if (!cursor.skipValue()) {
+          cursor.pos = cursor.length;
+        }
+      case 'step':
+        if (cursor.peek == 0x7B) {
+          final start = cursor.pos;
+          final rawObj = cursor.readBalancedObject();
+          if (rawObj != null) {
+            try {
+              final decoded = jsonDecode(rawObj);
+              final draft = EduBoardStepDraft.tryParse(decoded);
+              if (draft != null) completedSteps.add(draft);
+            } on FormatException {
+              // Ignore malformed step.
+            }
+          } else {
+            pendingTitle = _extractPartialTitle(cursor.source.substring(start)) ?? pendingTitle;
+            cursor.pos = cursor.length;
+          }
+        } else if (!cursor.skipValue()) {
+          cursor.pos = cursor.length;
+        }
+      default:
+        if (!cursor.skipValue()) cursor.pos = cursor.length;
+    }
+  }
+
+  if (wrapperOps.isNotEmpty) {
+    return _StreamingPatchParse(ops: wrapperOps, pendingStepTitle: pendingTitle);
+  }
+  if (completedSteps.isEmpty) {
+    return _StreamingPatchParse(ops: const [], pendingStepTitle: pendingTitle);
+  }
+
+  final opKind = EduBoardPatchKind.parse(opRaw);
+  if (opKind == EduBoardPatchKind.branchFrom && fromStepId != null) {
+    return _StreamingPatchParse(
+      ops: [
+        EduBoardBranchFromPatch(
+          fromStepId: fromStepId,
+          branchTitle: branchTitle ?? '延伸讲解',
+          steps: List.unmodifiable(completedSteps),
+          branchColumnId: columnId,
+          label: label,
+        ),
+      ],
+      pendingStepTitle: pendingTitle,
+    );
+  }
+  if (opKind == EduBoardPatchKind.appendStep) {
+    return _StreamingPatchParse(
+      ops: [
+        EduBoardAppendStepPatch(
+          columnId: columnId,
+          steps: List.unmodifiable(completedSteps),
+        ),
+      ],
+      pendingStepTitle: pendingTitle,
+    );
+  }
+  return _StreamingPatchParse(ops: const [], pendingStepTitle: pendingTitle);
+}
+
+final class _StreamingPatchStepsResult {
+  const _StreamingPatchStepsResult({
+    required this.steps,
+    required this.truncated,
+    this.pendingStepTitle,
+  });
+
+  final List<EduBoardStepDraft> steps;
+  final bool truncated;
+  final String? pendingStepTitle;
+}
+
+_StreamingPatchStepsResult _parseStreamingPatchSteps(_PatchJsonCursor cursor) {
+  cursor.pos++; // consume '['
+  final steps = <EduBoardStepDraft>[];
+  String? pendingTitle;
+
+  while (!cursor.isEof && steps.length < _maxStepsPerOp) {
+    cursor.skipWsAndCommas();
+    if (cursor.isEof) {
+      return _StreamingPatchStepsResult(steps: steps, truncated: true, pendingStepTitle: pendingTitle);
+    }
+    if (cursor.peek == 0x5D) {
+      cursor.pos++;
+      return _StreamingPatchStepsResult(steps: steps, truncated: false, pendingStepTitle: pendingTitle);
+    }
+    if (cursor.peek != 0x7B) {
+      if (!cursor.skipValue()) {
+        return _StreamingPatchStepsResult(steps: steps, truncated: true, pendingStepTitle: pendingTitle);
+      }
+      continue;
+    }
+    final start = cursor.pos;
+    final rawObj = cursor.readBalancedObject();
+    if (rawObj == null) {
+      pendingTitle = _extractPartialTitle(cursor.source.substring(start));
+      return _StreamingPatchStepsResult(steps: steps, truncated: true, pendingStepTitle: pendingTitle);
+    }
+    try {
+      final decoded = jsonDecode(rawObj);
+      final draft = EduBoardStepDraft.tryParse(decoded);
+      if (draft != null) steps.add(draft);
+    } on FormatException {
+      // Skip malformed step cleanly.
+    }
+  }
+  return _StreamingPatchStepsResult(steps: steps, truncated: false, pendingStepTitle: pendingTitle);
+}
+
+String? _extractPartialTitle(String fragment) {
+  final cursor = _PatchJsonCursor(fragment);
+  cursor.skipWs();
+  if (cursor.isEof || cursor.peek != 0x7B) return null;
+  cursor.pos++;
+  while (!cursor.isEof) {
+    cursor.skipWsAndCommas();
+    if (cursor.isEof || cursor.peek == 0x7D) return null;
+    final key = cursor.readStringValue();
+    if (key == null) return null;
+    cursor.skipWs();
+    if (cursor.isEof || cursor.peek != 0x3A) return null;
+    cursor.pos++;
+    cursor.skipWs();
+    if (cursor.isEof) return null;
+    if (key == 'title') {
+      return _str(cursor.readStringValue());
+    }
+    if (!cursor.skipValue()) return null;
+  }
+  return null;
+}
+
+final class _PatchJsonCursor {
+  _PatchJsonCursor(this.source);
+
+  final String source;
+  int pos = 0;
+
+  int get length => source.length;
+  bool get isEof => pos >= source.length;
+  int get peek => source.codeUnitAt(pos);
+
+  void skipWs() {
+    while (pos < source.length) {
+      final c = source.codeUnitAt(pos);
+      if (c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D) {
+        pos++;
+      } else {
+        break;
+      }
+    }
+  }
+
+  void skipWsAndCommas() {
+    while (pos < source.length) {
+      final c = source.codeUnitAt(pos);
+      if (c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D || c == 0x2C) {
+        pos++;
+      } else {
+        break;
+      }
+    }
+  }
+
+  String? readStringValue() {
+    if (isEof || peek != 0x22) return null;
+    final start = pos;
+    pos++;
+    while (pos < source.length) {
+      final c = source.codeUnitAt(pos);
+      if (c == 0x5C) {
+        pos += 2;
+        if (pos > source.length) {
+          pos = source.length;
+          return null;
+        }
+        continue;
+      }
+      if (c == 0x22) {
+        pos++;
+        try {
+          final decoded = jsonDecode(source.substring(start, pos));
+          return decoded is String ? decoded : null;
+        } on FormatException {
+          return null;
+        }
+      }
+      pos++;
+    }
+    return null;
+  }
+
+  Object? readPrimitiveOrSkip() {
+    if (isEof) return null;
+    if (peek == 0x22) return readStringValue();
+    final start = pos;
+    if (!skipValue()) return null;
+    try {
+      return jsonDecode(source.substring(start, pos));
+    } on FormatException {
+      return null;
+    }
+  }
+
+  String? readBalancedObject() {
+    if (isEof || peek != 0x7B) return null;
+    final start = pos;
+    var depth = 0;
+    var inString = false;
+    var escaped = false;
+    while (pos < source.length) {
+      final c = source.codeUnitAt(pos);
+      pos++;
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (c == 0x5C) {
+          escaped = true;
+        } else if (c == 0x22) {
+          inString = false;
+        }
+        continue;
+      }
+      if (c == 0x22) {
+        inString = true;
+      } else if (c == 0x7B) {
+        depth++;
+      } else if (c == 0x7D) {
+        depth--;
+        if (depth == 0) {
+          return source.substring(start, pos);
+        }
+      }
+    }
+    return null;
+  }
+
+  bool skipValue() {
+    skipWs();
+    if (isEof) return false;
+    final c = peek;
+    if (c == 0x22) return readStringValue() != null;
+    if (c == 0x7B || c == 0x5B) {
+      final open = c;
+      final close = c == 0x7B ? 0x7D : 0x5D;
+      var depth = 0;
+      var inString = false;
+      var escaped = false;
+      while (pos < source.length) {
+        final ch = source.codeUnitAt(pos);
+        pos++;
+        if (inString) {
+          if (escaped) {
+            escaped = false;
+          } else if (ch == 0x5C) {
+            escaped = true;
+          } else if (ch == 0x22) {
+            inString = false;
+          }
+          continue;
+        }
+        if (ch == 0x22) {
+          inString = true;
+        } else if (ch == open) {
+          depth++;
+        } else if (ch == close) {
+          depth--;
+          if (depth == 0) return true;
+        }
+      }
+      return false;
+    }
+    final start = pos;
+    while (pos < source.length) {
+      final ch = source.codeUnitAt(pos);
+      if (ch == 0x2C || ch == 0x7D || ch == 0x5D || ch == 0x20 || ch == 0x09 || ch == 0x0A || ch == 0x0D) {
+        break;
+      }
+      pos++;
+    }
+    return pos > start;
+  }
 }
