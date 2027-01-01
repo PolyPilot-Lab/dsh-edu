@@ -1648,19 +1648,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final result = await showEduMaterialIntakeSheet(
       context,
       existingSubjects: existingSubjects,
-      onAnalyzePreview: (name, bytes, text) async {
-        final analyzed = EduMaterialIntakePipeline.analyze(
-          fileName: name,
-          bytes: bytes,
-          rawText: text,
-        );
-        return EduIntakePreview(
-          pageCount: analyzed.pageCount > 0 ? analyzed.pageCount : 1,
-          questionCount: analyzed.questionCount,
-          firstQuestionStem: analyzed.firstQuestionStem,
-          warning: analyzed.warning,
-        );
-      },
+      onAnalyzePreview: (name, bytes, text) async => previewEduIntakeMaterial(name, bytes, text),
       onPickFile: () => pickEduIntakeFile(picker, heldBytes: totalAttachmentBytes(_drafts)),
       onPickPhoto: () => pickEduIntakePhoto(context, picker),
     );

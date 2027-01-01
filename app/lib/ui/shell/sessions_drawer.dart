@@ -27,7 +27,7 @@ import '../../runtime/local_footprint.dart';
 import '../../speech/call/chat_call.dart';
 import '../../speech/call/voice_call.dart' show CallConversation;
 import '../../state/agent_backend_state.dart';
-import '../../state/attachments.dart' show attachmentPickerProvider, inlineImageType;
+import '../../state/attachments.dart' show attachmentPickerProvider;
 import '../../state/bots_state.dart';
 import '../../state/compose_inbox.dart';
 import '../../state/composer_insert.dart';
@@ -1563,27 +1563,8 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
   EduDrawerTab? _selectedTab;
   bool _batchImporting = false;
 
-  Future<EduIntakePreview> _analyzeIntakePreview(String name, Uint8List? bytes, String? text) async {
-    final isImage = bytes != null && bytes.isNotEmpty && inlineImageType(bytes) != null;
-    if (isImage && (text == null || text.trim().isEmpty)) {
-      return EduIntakePreview(
-        pageCount: 1,
-        questionCount: 1,
-        firstQuestionStem: '已载入题目图片「$name」，进入后自动识题并遮挡参考答案。',
-      );
-    }
-    final analyzed = EduMaterialIntakePipeline.analyze(
-      fileName: name,
-      bytes: bytes,
-      rawText: text,
-    );
-    return EduIntakePreview(
-      pageCount: analyzed.pageCount > 0 ? analyzed.pageCount : 1,
-      questionCount: analyzed.questionCount,
-      firstQuestionStem: analyzed.firstQuestionStem,
-      warning: analyzed.warning,
-    );
-  }
+  Future<EduIntakePreview> _analyzeIntakePreview(String name, Uint8List? bytes, String? text) async =>
+      previewEduIntakeMaterial(name, bytes, text);
 
   Future<void> _importMaterial() => _openMaterialIntake(intent: EduIntakeIntent.importMaterial);
 
