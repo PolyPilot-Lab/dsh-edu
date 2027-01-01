@@ -17,9 +17,7 @@ import '../../board/edu_board_model.dart';
 import '../../desktop/platform.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
-import '../../edu/edu_exam_splitter.dart';
 import '../../edu/edu_source_redaction.dart';
-import '../../edu/edu_material_parser.dart';
 import '../../edu/edu_workspace_bridge.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
@@ -1557,8 +1555,9 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       bytes: result.imageBytes,
       rawText: result.rawText,
     );
+    EduMaterialRecord? savedMaterial;
     try {
-      await EduMaterialIntakePipeline.persistToBookshelf(
+      savedMaterial = await EduMaterialIntakePipeline.persistToBookshelf(
         bookshelf: ref.read(eduBookshelfProvider.notifier),
         subjectName: result.subject,
         analyzed: analyzed,
@@ -1573,9 +1572,10 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     if (!mounted) return;
 
     final prompt = EduMaterialIntakePipeline.buildIntakePrompt(
-      subject: result.subject,
+      subject: ref.read(eduBookshelfProvider).bookByName(result.subject)?.name ?? result.subject,
       analyzed: analyzed,
       modeName: result.mode.name,
+      savedMaterial: savedMaterial,
     );
 
     setState(() => _selectedTab = EduDrawerTab.bookshelf);
@@ -1731,16 +1731,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       _ when record.warning?.trim().isNotEmpty ?? false => '${pages.first.displayLabel} – ${pages.last.displayLabel}',
       _ => '${pages.first.displayLabel} · 共 ${pages.length} 页',
     };
-    final extracted = EduExtractedMaterial(
-      fileName: record.fileName,
-      format: record.format,
-      pages: [
-        for (final p in pages) EduMaterialPage(pageNumber: p.pageNumber, label: p.displayLabel, text: p.text),
-      ],
-      truncated: false,
-      warning: record.warning,
-    );
-    final parsedQuestions = pages.isEmpty ? const <EduParsedQuestion>[] : splitExamQuestions(extracted);
+    final parsedQuestions = eduQuestionsFromRecord(record);
     final redacted = redactMaterialPages(pages, parsedQuestions);
 
     final snippet = EduSourceSnippet(
@@ -1753,7 +1744,8 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
 
     final container = ProviderScope.containerOf(context, listen: false);
     final subjectName = owningBook?.name.trim() ?? '';
-    final ledgerKey = subjectName.isNotEmpty ? '$subjectName/${record.fileName}' : '未分科/${record.fileName}';
+    final sourceTag = record.scopedKeys && parsedQuestions.isEmpty ? '·${record.paperTag}' : '';
+    final ledgerKey = '${subjectName.isEmpty ? '未分科' : subjectName}/${record.fileName}$sourceTag';
     final fileName = record.fileName;
 
     await showEduSourceViewerSheet(

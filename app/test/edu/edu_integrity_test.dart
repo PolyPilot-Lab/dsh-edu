@@ -126,7 +126,8 @@ void main() {
       expect(view.maskedAnswer, isNull);
       expect(questions.first.maskedAnswer, '木星');
       final keys = questions.map((q) => eduLedgerKeyForQuestion(subject: '数学', question: q)).toList();
-      expect(keys, ['数学/练习.txt·第1题', '数学/练习.txt·第2题']);
+      expect(keys.first, startsWith('数学/练习.txt·第1题·'));
+      expect(keys.last, startsWith('数学/练习.txt·第2题·'));
       final revision = container.read(studyLedgerRevisionProvider);
       expect((await writer.recordView(key: keys.first, relatedKeys: keys.skip(1))).ok, isTrue);
       expect(container.read(studyLedgerRevisionProvider), revision + 1);
