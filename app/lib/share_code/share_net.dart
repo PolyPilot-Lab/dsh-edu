@@ -44,8 +44,8 @@ abstract class ShareNet {
   /// Uploads [content] as a secret Gist with one file; returns its id.
   Future<String> createGist({required String token, required String fileName, required String content});
 
-  /// The text of the Gist's `.dshgo` file.
-  Future<String> fetchGist(String id);
+  /// Read candidates lazily so a match stops any further raw downloads.
+  Stream<String> fetchGistFiles(String id);
 }
 
 class HttpShareNet implements ShareNet {
@@ -120,23 +120,36 @@ class HttpShareNet implements ShareNet {
   }
 
   @override
-  Future<String> fetchGist(String id) async {
+  Stream<String> fetchGistFiles(String id) async* {
     try {
       final text = await _getText(Uri.parse('https://api.github.com/gists/$id'), timeout: const Duration(seconds: 15));
       final json = await compute(jsonDecode, text);
       final files = json is Map ? json['files'] : null;
       if (files is! Map) throw GistException(appL10n.pluginsGistNotFound);
+      var found = false;
+      Exception? rawError;
       for (final file in files.values) {
         if (file is! Map) continue;
         final name = file['filename'];
         if (name is! String || !name.endsWith('.dshgo')) continue;
-        if (file['truncated'] != true && file['content'] is String) return file['content'] as String;
-        final raw = file['raw_url'];
-        if (raw is String && raw.startsWith('https://gist.githubusercontent.com/')) {
-          return await _getText(Uri.parse(raw), timeout: const Duration(seconds: 20));
+        if (file['truncated'] != true && file['content'] is String) {
+          yield file['content'] as String;
+        } else {
+          final raw = file['raw_url'];
+          if (raw is! String || !raw.startsWith('https://gist.githubusercontent.com/')) continue;
+          try {
+            yield await _getText(Uri.parse(raw), timeout: const Duration(seconds: 20));
+          } on Exception catch (error) {
+            // A raw download is optional. Keep its failure for the case
+            // where no candidate was readable, but still try later files.
+            if (error is! IOException && error is! TimeoutException && error is! FormatException) rethrow;
+            rawError = error;
+            continue;
+          }
         }
+        found = true;
       }
-      throw GistException(appL10n.pluginsGistNoProfile);
+      if (!found) throw rawError ?? GistException(appL10n.pluginsGistNoProfile);
     } on GistException {
       rethrow;
     } on SocketException {
@@ -145,6 +158,10 @@ class HttpShareNet implements ShareNet {
       throw GistException(appL10n.pluginsGitHubTimeout);
     } on HttpException catch (e) {
       throw GistException(e.message.contains('404') ? appL10n.pluginsGistNotFound : appL10n.pluginsGistReadFailed);
+    } on IOException {
+      throw GistException(appL10n.pluginsGistReadFailed);
+    } on FormatException {
+      throw GistException(appL10n.pluginsGistReadFailed);
     }
   }
 
@@ -160,7 +177,7 @@ class HttpShareNet implements ShareNet {
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
       final response = await request.close().timeout(timeout);
       if (response.statusCode != HttpStatus.ok) {
-        await response.drain<void>();
+        await response.drain<void>().timeout(timeout);
         throw HttpException('HTTP ${response.statusCode}', uri: url);
       }
       return await _read(response, 2 * 1024 * 1024).timeout(timeout);

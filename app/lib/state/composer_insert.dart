@@ -14,6 +14,7 @@ import 'package:flutter/services.dart' show TextEditingValue, TextSelection;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../l10n/l10n.dart';
+import 'attachments.dart';
 import 'phone_skill_use.dart';
 
 /// The confirmation once the word is in the composer.
@@ -22,13 +23,16 @@ String get composerInsertedText => appL10n.stateComposerInserted;
 /// A word waiting for the chat composer.
 @immutable
 class ComposerInsert {
-  const ComposerInsert({required this.token, required this.sessionId, this.skill}) : phoneSkill = null;
+  const ComposerInsert({required this.token, required this.sessionId, this.skill, this.attachment}) : phoneSkill = null;
 
   /// `/name` for [skill] in [sessionId]'s composer (null: a new conversation).
-  const ComposerInsert.skill(String name, {required this.sessionId}) : token = '/$name', skill = name, phoneSkill = null;
+  const ComposerInsert.skill(String name, {required this.sessionId}) : token = '/$name', skill = name, phoneSkill = null, attachment = null;
 
   ComposerInsert.phoneRoute(PreparedPhoneSkill prepared)
-      : token = '', sessionId = prepared.origin.sessionId, skill = null, phoneSkill = prepared;
+      : token = '', sessionId = prepared.origin.sessionId, skill = null, phoneSkill = prepared, attachment = null;
+
+  /// Optional image accompanying a whiteboard grading prompt.
+  final DraftAttachment? attachment;
 
   /// A route remains in a read-only in-memory card, never in the ordinary draft.
   final PreparedPhoneSkill? phoneSkill;
@@ -46,10 +50,11 @@ class ComposerInsert {
 
   @override
   bool operator ==(Object other) =>
-      other is ComposerInsert && other.token == token && other.sessionId == sessionId && other.skill == skill && identical(other.phoneSkill, phoneSkill);
+      other is ComposerInsert && other.token == token && other.sessionId == sessionId && other.skill == skill &&
+      other.attachment == attachment && identical(other.phoneSkill, phoneSkill);
 
   @override
-  int get hashCode => Object.hash(token, sessionId, skill, phoneSkill);
+  int get hashCode => Object.hash(token, sessionId, skill, phoneSkill, attachment);
 
   @override
   String toString() => 'ComposerInsert($token → ${sessionId ?? 'new'})';
