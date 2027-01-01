@@ -1187,8 +1187,8 @@ final _tag = RegExp(r'<[^<>]*>');
 
 /// Like the renderer, the first word of the info string decides: ```dsh-app demo.
 final _dshAppOpenFence = RegExp(r'^(\s{0,3})(`{3,}|~{3,})\s*dsh-app(?:\s.*)?$');
-final _dshBoardOpenFence = RegExp(r'^(\s{0,3})(`{3,}|~{3,})\s*dsh-board(?:-stream|-patch)?(?:\s.*)?$');
-final _dshBoardCueOpenFence = RegExp(r'^(\s{0,3})(`{3,}|~{3,})\s*dsh-board-cue(?:\s.*)?$');
+final _dshBoardOpenFence = RegExp(r'^([ \t]*(?:>[ \t]*)*)(`{3,}|~{3,})[ \t]*dsh-board(?:-stream|-patch)?(?:\s.*)?$');
+final _dshBoardCueOpenFence = RegExp(r'^([ \t]*(?:>[ \t]*)*)(`{3,}|~{3,})[ \t]*dsh-board-cue(?:\s.*)?$');
 
 /// The same inside a block quote (`> ```dsh-app`, nested too): the renderer
 /// runs it as an app there as well.
@@ -1355,11 +1355,14 @@ String dshUiPlainText(String markdown) {
     final fence = match.group(2)!;
     final body = <String>[];
     i++;
-    while (i < lines.length && !_closes(lines[i], fence)) {
-      body.add(lines[i]);
+    final depth = board != null || boardCue != null ? '>'.allMatches(match.group(1)!).length : 0;
+    while (i < lines.length) {
+      final inner = depth == 0 ? lines[i] : _unquote(lines[i].trimLeft(), depth);
+      if (inner == null) break;
       i++;
+      if (_closes(inner, fence)) break;
+      body.add(inner);
     }
-    if (i < lines.length) i++;
     final source = body.join('\n');
     if (boardCue != null) continue;
     final summary = app != null

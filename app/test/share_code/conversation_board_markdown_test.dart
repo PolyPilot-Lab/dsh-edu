@@ -30,26 +30,34 @@ After''';
   });
 
   for (final kind in ['dsh-board-stream', 'dsh-board-patch']) {
-    for (final closed in [false, true]) {
-      test('Markdown hides $kind data with closed=$closed', () {
-        final fence = '~' * 3;
-        final reply = 'Intro\n$fence$kind\n{"expectedAnswer":"private-solution"}${closed ? '\n$fence\nDone' : ''}';
-        final now = DateTime.utc(2027);
-        final share = ConversationExport(
-          ConversationSource(
-            title: 'Class',
-            items: [
-              UserChatItem(seq: 1, time: now, text: 'Explain', images: const [], files: const []),
-              AssistantChatItem(id: 'a2', seq: 2, time: now, text: reply, reasoning: ''),
-            ],
-          ),
-        ).build(now: now);
-        final markdown = conversationMarkdown(share);
-        expect(markdown, contains('Intro'));
-        expect(markdown, isNot(contains('private-solution')));
-        expect(markdown, isNot(contains('expectedAnswer')));
-        if (closed) expect(markdown, contains('Done'));
-      });
+    for (final prefix in ['', '    ', '\t', '> ', '  > > ']) {
+      for (final closed in [false, true]) {
+        test('Markdown hides $kind with prefix "$prefix" and closed=$closed', () {
+          final fence = '~' * 3;
+          final reply = [
+            'Intro',
+            '$prefix$fence$kind',
+            '$prefix{"expectedAnswer":"private-solution"}',
+            if (closed) '$prefix$fence',
+            if (closed || prefix.contains('>')) 'Done',
+          ].join('\n');
+          final now = DateTime.utc(2027);
+          final share = ConversationExport(
+            ConversationSource(
+              title: 'Class',
+              items: [
+                UserChatItem(seq: 1, time: now, text: 'Explain', images: const [], files: const []),
+                AssistantChatItem(id: 'a2', seq: 2, time: now, text: reply, reasoning: ''),
+              ],
+            ),
+          ).build(now: now);
+          final markdown = conversationMarkdown(share);
+          expect(markdown, contains('Intro'));
+          expect(markdown, isNot(contains('private-solution')));
+          expect(markdown, isNot(contains('expectedAnswer')));
+          if (closed || prefix.contains('>')) expect(markdown, contains('Done'));
+        });
+      }
     }
   }
 }
