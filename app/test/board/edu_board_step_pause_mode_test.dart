@@ -1001,7 +1001,7 @@ void main() {
         expect(study.requests, isEmpty);
         expect(study.credited, isEmpty);
         expect(canvas().teacherCuesGetter!(), isEmpty);
-        expect(find.text('下一段'), findsOneWidget);
+        expect(find.text('继续下一段'), findsOneWidget);
 
         // First click advances only to 'middle'; 'a' stays hidden.
         await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
@@ -1011,7 +1011,7 @@ void main() {
         expect(canvas().layout.steps.keys, ['q', 'middle']);
         expect(study.requests, isEmpty);
         expect(study.credited, isEmpty);
-        expect(find.text('下一段'), findsOneWidget);
+        expect(find.text('继续下一段'), findsOneWidget);
 
         // Second click advances to 'a', authorizing and revealing the result step.
         await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
@@ -1078,7 +1078,7 @@ void main() {
         expect(canvas().layout.steps.keys, ['q']);
         expect(study.credited, isEmpty);
         expect(canvas().teacherCuesGetter!(), isEmpty);
-        expect(find.text('下一段'), findsOneWidget);
+        expect(find.text('继续下一段'), findsOneWidget);
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();
