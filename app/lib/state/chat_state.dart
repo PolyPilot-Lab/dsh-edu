@@ -1065,24 +1065,27 @@ class ChatController extends Notifier<ChatState> {
   Set<String> _inboxIds() => {for (final q in _transcript.inbox) ?q.requestId};
 
   // An insertion and a claim, cancellation or turn end can all arrive
-  // before a retry's file upload returns. Give the existing pending row its
-  // admitted ID now so all later events follow the normal queue lifecycle.
+  // before a retry's file upload returns. Once the new prompt is on the
+  // wire, the Host may restore the original AND admit the retry.
   void _observeStagingRetries(Set<String> received) {
     if (_stagingRetries.isEmpty || received.isEmpty) return;
     _stagingRetries.removeWhere((retry) {
-      final accepted = retry.ids.where(received.contains).firstOrNull;
-      if (accepted == null) return false;
-      retry.acceptedId = accepted;
-      if (accepted != retry.requestId) {
+      final current = received.contains(retry.requestId);
+      final original = retry.ids.where((id) => id != retry.requestId && received.contains(id)).firstOrNull;
+      if (original != null && retry.acceptedId == null) {
+        retry.acceptedId = original;
+        final keepCurrent = current || retry.submitted;
         _pending = List.unmodifiable([
-          for (final p in _pending)
-            if (p.requestId == retry.requestId)
-              retry.card.withRequestId(accepted).placed(null, null)
-            else
-              p,
+          for (final p in _pending) ...[
+            if (p.requestId == retry.requestId) retry.card.withRequestId(original).placed(null, null),
+            if (p.requestId != retry.requestId || keepCurrent) p,
+          ],
         ]);
+        if (!keepCurrent) return true;
       }
-      return true;
+      // Admission of the new ID is independent of a prior restoration.
+      if (current) retry.acceptedId = retry.requestId;
+      return current;
     });
   }
 
@@ -1587,13 +1590,30 @@ class ChatController extends Notifier<ChatState> {
 
     // Null means delivery is still needed. A late receipt for this attempt
     // confirms it. Recovery of the older card cancels the new submission.
-    bool? recoverCard() {
+    bool? recoverCard({bool uncertain = false}) {
       if (failedCard == null || !ref.mounted || !identical(hostScope, _approvalScope)) return null;
       // The row may have left the inbox already. Never rebuild a completed
       // or canceled row from the editor's copy after observing admission.
       if (staging?.acceptedId case final accepted?) {
-        if (accepted == requestId) _sent();
-        return accepted == requestId;
+        if (accepted == requestId) {
+          _sent();
+          return true;
+        }
+        // Only the old attempt is known to be accepted. Keep an uncertain
+        // RPC as its own retryable row; a definite refusal needs no new row.
+        if (staging!.submitted && uncertain) {
+          _pending = List.unmodifiable([
+            for (final p in _pending)
+              if (p.requestId == requestId)
+                p.failedAt(_transcript.cursor, retryRequestId: requestId)
+              else
+                p,
+          ]);
+          state = state.copyWith(pending: _placePending());
+        } else {
+          _retireSend(requestId);
+        }
+        return false;
       }
       final ids = {?failedCard.retryRequestId, failedCard.requestId};
       final inbox = _inboxIds();
@@ -1722,6 +1742,7 @@ class ChatController extends Notifier<ChatState> {
         requestId: requestId,
         mode: promptMode,
         deliveryAllowed: deliveryAllowed,
+        staging: staging,
         skipFallback: () => (fallbackResult = settledRetry()) != null,
       );
       if (fallbackResult case final result?) return result;
@@ -1745,7 +1766,8 @@ class ChatController extends Notifier<ChatState> {
       state = state.copyWith(error: stopFailed, notice: notice);
       return true;
     } catch (e) {
-      if (recoverCard() case final result?) return result;
+      final unknown = _outcomeUnknown(e, attachments);
+      if (recoverCard(uncertain: unknown) case final result?) return result;
       // The echo or durable inbox/claim/end feedback proves acceptance (also when a preparation
       // failure never writes a user/message echo, and across a reconnect of the same Host).
       if (ref.mounted &&
@@ -1758,7 +1780,6 @@ class ChatController extends Notifier<ChatState> {
         _sent();
         return true;
       }
-      final unknown = _outcomeUnknown(e, attachments);
       if (!_currentOperation(operation)) return retire(uncertain: unknown);
       _recordSendFailure(operation, e, unknown: unknown);
       giveBack(uncertain: unknown || (failedCard != null && retrying));
@@ -2016,6 +2037,7 @@ class ChatController extends Notifier<ChatState> {
     required String requestId,
     required PromptMode mode,
     bool Function()? deliveryAllowed,
+    _StagingRetry? staging,
     bool Function()? skipFallback,
   }) async {
     final client = operation.client;
@@ -2032,6 +2054,7 @@ class ChatController extends Notifier<ChatState> {
       final content = paths.isEmpty
           ? text
           : [if (text.isNotEmpty) text, '${appL10n.stateWorkspaceFilesHint}\n$paths'].join('\n\n');
+      staging?.submitted = true;
       return client.prompt(
         sessionId,
         content,
@@ -2051,6 +2074,9 @@ class ChatController extends Notifier<ChatState> {
       if (images.isEmpty || !_imagesRefused(e) || !client.supportsFileUpload) {
         rethrow;
       }
+      // The inline request was explicitly refused. A restored original now
+      // supersedes this attempt until a file-backed prompt actually leaves.
+      staging?.submitted = false;
       _requireCurrent(operation);
       if (skipFallback?.call() == true) return null;
       final uploaded = await _stageFiles(operation, attachments, images: true);
@@ -2872,7 +2898,7 @@ class CommandLog {
   }
 }
 
-/// Only watched until the first receipt, Host switch or end of this send.
+/// Watched until superseded during upload, admitted, switched away or finished.
 class _StagingRetry {
   _StagingRetry(this.card, this.requestId) : ids = {?card.retryRequestId, card.requestId, requestId};
 
@@ -2880,6 +2906,7 @@ class _StagingRetry {
   final String requestId;
   final Set<String> ids;
   String? acceptedId;
+  bool submitted = false;
 }
 
 /// Ownership of one asynchronous send/stop/fork transaction. A superseded stop

@@ -1599,6 +1599,127 @@ void main() {
       expect(state().error, isNull);
     });
 
+    for (final outcome in ['queued', 'failed claim', 'inline refusal', 'unknown response']) {
+      test('restoration during prompt RPC keeps the new submission independent: $outcome', () async {
+        final original = await failedSubmission();
+        final result = client.promptResult = Completer<String>();
+        client.promptWaiting = Completer<void>();
+        final retry = chat().retryFailed(original, 'edited input');
+        await client.promptWaiting!.future;
+        final newId = client.prompts.last.requestId!;
+        expect(newId, isNot(original.requestId));
+        expect(client.prompts.last.images, 1);
+        expect(client.prompts.last.receipts, ['receipt-notes.md']);
+
+        var seq = 4;
+        void emit(String type, Map<String, Object?> data) => client.events.add(
+          SessionLogEvent.fromJson({'seq': ++seq, 'time': 1792700000000 + seq, 'type': type, 'data': data}),
+        );
+        void enqueue(int index, String inboxId, String text, String requestId) => emit('agent/inbox/spliced', {
+          'target': 'next-turn',
+          'start': index,
+          'removedCount': 0,
+          'inserted': [
+            {
+              ...msg(inboxId, text, requestId),
+              'content': [
+                {'type': 'text', 'text': text},
+                {
+                  'type': 'file',
+                  'attachment': {'name': 'notes.md', 'bytes': 2},
+                },
+              ],
+            },
+          ],
+        });
+        void claim() => emit('agent/inbox/spliced', {
+          'target': 'next-turn',
+          'start': 0,
+          'removedCount': 1,
+          'inserted': <Object?>[],
+        });
+
+        // The Host restores interrupted A before appending B in the same
+        // wake-up. B has already crossed the wire, but its RPC is still open.
+        enqueue(0, 'original', original.text, original.requestId);
+        await waitForChat((next) => next.pending.any((p) => p.inboxId == 'original'));
+        client.promptResult = null;
+        client.promptWaiting = null;
+        if (outcome == 'inline refusal') {
+          result.completeError(
+            const DshRemoteException(
+              'session/attachment-invalid',
+              'Model "deepseek-v4-pro" does not support image input.',
+              {'reason': 'MODEL_DOES_NOT_SUPPORT_IMAGES'},
+            ),
+          );
+          await retry;
+          expect(client.prompts, hasLength(2));
+          expect(client.uploads, ['notes.md', 'notes.md'], reason: 'No fallback upload after A was restored.');
+          expect(state().pending.single.requestId, original.requestId);
+          expect(state().pending.single.attachments, [image, file]);
+          return;
+        }
+
+        if (outcome == 'unknown response') {
+          result.completeError(const DshTransportException('timeout'));
+          expect(await retry, isFalse);
+          final failed = state().pending.singleWhere((p) => p.requestId == newId);
+          expect(failed.failed, isTrue);
+          expect(failed.retryRequestId, newId);
+          expect(failed.attachments, [image, file]);
+          expect(state().pending.singleWhere((p) => p.requestId == original.requestId).inboxId, 'original');
+          enqueue(1, 'edited', 'edited input', newId);
+          await waitForChat((next) => next.pending.any((p) => p.inboxId == 'edited'));
+          expect(state().pending, hasLength(2));
+          expect(state().pending.any((p) => p.failed), isFalse);
+          expect(client.prompts, hasLength(2));
+          return;
+        }
+
+        enqueue(1, 'edited', 'edited input', newId);
+        await waitForChat((next) => next.pending.any((p) => p.inboxId == 'edited'));
+        result.complete(newId);
+        expect(await retry, isTrue);
+        expect(client.prompts, hasLength(2));
+        if (outcome == 'queued') {
+          final queued = state().pending.singleWhere((p) => p.requestId == newId);
+          expect(queued.inboxId, 'edited');
+          expect(queued.text, 'edited input');
+          expect(queued.attachments, [image, file]);
+          expect(queued.resendable, isTrue);
+          expect(state().pending.singleWhere((p) => p.requestId == original.requestId).attachments, [image, file]);
+          return;
+        }
+
+        emit('turn/start', {'turn': 2});
+        claim();
+        emit('user/message', msg('original', original.text, original.requestId));
+        emit('turn/end', {
+          'turn': 2,
+          'reason': {'kind': 'completed'},
+        });
+        emit('turn/start', {'turn': 3});
+        claim();
+        emit('turn/end', {
+          'turn': 3,
+          'reason': {'kind': 'error'},
+        });
+        await waitForChat((next) => next.pending.isEmpty || next.pending.any((p) => p.failed));
+        expect(state().pending, hasLength(1), reason: 'The unacknowledged B claim must keep its local retry card.');
+        final failed = state().pending.single;
+        expect(failed.requestId, newId);
+        expect(failed.failed, isTrue);
+        expect(failed.text, 'edited input');
+        expect(failed.attachments, [image, file]);
+        expect(failed.resendable, isTrue);
+        expect(await chat().retryFailed(failed, failed.text), isTrue);
+        expect(client.prompts.last.requestId, isNot(newId));
+        expect(client.prompts.last.images, 1);
+        expect(client.prompts.last.receipts, ['receipt-notes.md']);
+      });
+    }
+
     test('a restored queue item retires an open failed editor without a duplicate send', () async {
       final failed = await failedSubmission();
       client.events.add(
