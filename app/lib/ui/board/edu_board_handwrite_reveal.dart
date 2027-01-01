@@ -731,24 +731,60 @@ List<EduRevealLineBand> _extractVisualLineBands(RenderBox root, {RenderObject? s
     return false;
   }
 
+  final isStackedSpanner = List<bool>.generate(
+    n,
+    (i) => spansStackedLines(extracted[i].slotTop, extracted[i].slotBottom),
+  );
+
+  // Returns true if merging [left, right] x [top, bottom] would bridge across
+  // an independent multi-row spanner (e.g. left & right side columns separated
+  // by a tall center formula), which would otherwise destroy column boundaries.
+  bool crossesStackedSpanner(double left, double right, double top, double bottom) {
+    var lo = 0;
+    var hi = n;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (prefixMaxBottom[mid] > top + 1.0) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    for (var i = lo; i < n; i++) {
+      final b = extracted[i];
+      if (b.slotTop >= bottom - 1.0) break;
+      if (!isStackedSpanner[i]) continue;
+      if (_verticallyOverlaps(top, bottom, b.slotTop, b.slotBottom) &&
+          b.left < right - 1.0 &&
+          b.right > left + 1.0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // Merge side-by-side items from DIFFERENT RenderObjects sharing the same
   // single visual row (e.g. a bullet marker beside line 1 of a list item, or
   // single-line table header cells) in O(n) using an active sweep window,
-  // without ever merging distinct lines from the same source or letting a tall
-  // formula/column absorb a stacked multi-line peer (same-paragraph or separate
-  // Text widgets).
+  // without ever merging distinct lines from the same source, letting a tall
+  // formula/column absorb a stacked multi-line peer, or bridging left/right
+  // columns across an independent tall center block.
   final merged = <_MutableBand>[];
   final activeMerged = <_MutableBand>[];
-  for (final band in extracted) {
+  for (var i = 0; i < n; i++) {
+    final band = extracted[i];
     activeMerged.removeWhere((m) => m.slotBottom <= band.slotTop + 1.0);
     _MutableBand? target;
-    if (!spansStackedLines(band.slotTop, band.slotBottom)) {
+    if (!isStackedSpanner[i]) {
       for (final existing in activeMerged) {
         if (existing.sources.any(band.sources.contains)) continue;
         if (!_bandsShareRow(existing, band)) continue;
         final unionTop = math.min(existing.slotTop, band.slotTop);
         final unionBottom = math.max(existing.slotBottom, band.slotBottom);
         if (spansStackedLines(unionTop, unionBottom)) continue;
+        final unionLeft = math.min(existing.left, band.left);
+        final unionRight = math.max(existing.right, band.right);
+        if (crossesStackedSpanner(unionLeft, unionRight, unionTop, unionBottom)) continue;
         target = existing;
         break;
       }

@@ -1,6 +1,7 @@
 import 'dart:ui' as ui;
 
 import 'package:dsh_app/ui/board/edu_board_handwrite_reveal.dart';
+import 'package:dsh_app/ui/board/edu_board_title_brush.dart';
 import 'package:dsh_app/ui/chat/render/markdown_body.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
@@ -839,6 +840,111 @@ void main() {
             ),
           ),
         );
+        await tester.pump();
+      }
+      expect(debugEduRevealExtractCount, afterMount);
+    });
+
+    testWidgets('3-column layout with tall center formula prevents cross-column merge and keeps both lower rows at 0', (
+      tester,
+    ) async {
+      // Exact 200x50 3-column counterexample:
+      // Left col (x 0..60): row1 y 0..20, row2 y 30..50
+      // Center tall formula (x 80..120): y 0..50
+      // Right col (x 140..200): row1 y 0..20, row2 y 30..50
+      Widget buildThreeCol(double p) => _host(
+        SizedBox(
+          width: 200,
+          height: 50,
+          child: EduBoardHandwriteReveal(
+            progress: p,
+            lineHeight: 20.0,
+            showNib: false,
+            child: Stack(
+              children: [
+                Positioned(
+                  left: 0,
+                  top: 0,
+                  width: 60,
+                  height: 20,
+                  child: MetaData(metaData: #dshRevealAtomic, child: const ColoredBox(color: Colors.black)),
+                ),
+                Positioned(
+                  left: 0,
+                  top: 30,
+                  width: 60,
+                  height: 20,
+                  child: MetaData(metaData: #dshRevealAtomic, child: const ColoredBox(color: Colors.black)),
+                ),
+                Positioned(
+                  left: 80,
+                  top: 0,
+                  width: 40,
+                  height: 50,
+                  child: MetaData(metaData: #dshRevealAtomic, child: const ColoredBox(color: Colors.black)),
+                ),
+                Positioned(
+                  left: 140,
+                  top: 0,
+                  width: 60,
+                  height: 20,
+                  child: MetaData(metaData: #dshRevealAtomic, child: const ColoredBox(color: Colors.black)),
+                ),
+                Positioned(
+                  left: 140,
+                  top: 30,
+                  width: 60,
+                  height: 20,
+                  child: MetaData(metaData: #dshRevealAtomic, child: const ColoredBox(color: Colors.black)),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(buildThreeCol(0.5));
+      await tester.pump();
+
+      final clipFinder = find.descendant(of: find.byType(EduBoardHandwriteReveal), matching: find.byType(ClipPath));
+      final clipper = tester.widget<ClipPath>(clipFinder).clipper! as EduBoardHandwritingClipper;
+      // All 5 blocks must remain distinct (L1 and R1 must NOT merge across center tall formula M).
+      expect(clipper.resolvedBands, hasLength(5));
+
+      // At progress=0.5 (L1 + M done, R1 active): BOTH lower rows (left y 30..50 & right y 30..50) MUST have 0 ink!
+      expect(await _countInkPixelsInBand(tester, top: 30, bottom: 50, left: 0, right: 60), 0);
+      expect(await _countInkPixelsInBand(tester, top: 30, bottom: 50, left: 140, right: 200), 0);
+      // Center tall formula and top-left block are visible.
+      expect(await _countInkPixelsInBand(tester, top: 0, bottom: 20, left: 0, right: 60), greaterThan(0));
+      expect(await _countInkPixelsInBand(tester, top: 0, bottom: 50, left: 80, right: 120), greaterThan(0));
+    });
+
+    testWidgets('EduBoardTitleBrush animated title sweeps cause zero redundant band extractions', (tester) async {
+      final style = AppType.boardHandStyle(size: 16.5, weight: FontWeight.w700, height: 1.38, color: Colors.black);
+      Widget buildTitle(double p) => _host(
+        SizedBox(
+          width: 280,
+          child: EduBoardHandwriteReveal(
+            progress: p,
+            lineHeight: 22.0,
+            showNib: true,
+            child: EduBoardTitleBrush(
+              progress: (p * 1.35).clamp(0.0, 1.0),
+              color: const Color(0xFFFFD95A),
+              child: Text('第一步：写出导函数定义', maxLines: 2, overflow: TextOverflow.ellipsis, style: style),
+            ),
+          ),
+        ),
+      );
+
+      debugEduRevealExtractCount = 0;
+      await tester.pumpWidget(buildTitle(0.10));
+      await tester.pump();
+      final afterMount = debugEduRevealExtractCount;
+      expect(afterMount, 1);
+
+      for (var i = 1; i <= 10; i++) {
+        await tester.pumpWidget(buildTitle(0.10 + i * 0.08));
         await tester.pump();
       }
       expect(debugEduRevealExtractCount, afterMount);
