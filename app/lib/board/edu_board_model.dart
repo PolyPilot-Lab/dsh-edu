@@ -1218,6 +1218,19 @@ String _stableId(String title, int count) {
   return 'board_${hash.toRadixString(36)}_$count';
 }
 
+/// Live drafts survive remounts, but belong to one archive, session and
+/// card revision. IDs may themselves contain colons.
+String eduBoardUiMemoryKey({
+  String? hostScope,
+  String? sessionId,
+  String? boardId,
+  required String stepId,
+  required String uiJson,
+}) {
+  final identity = jsonEncode([hostScope, sessionId, boardId, stepId, uiJson]);
+  return 'board:${sha256.convert(utf8.encode(identity))}';
+}
+
 // The same completed step is parsed repeatedly while the next step streams.
 // Keep only the verdict, not a second copy of the sampled view.
 final _boardUiValidity = <String, bool>{};

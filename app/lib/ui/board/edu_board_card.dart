@@ -3,10 +3,8 @@
 // left marker accent bar, crisp chalk/marker active outline, and smooth
 // chalkboard surface adaptation) rather than a heavy nested SaaS box.
 
-import 'dart:convert';
 import 'dart:math' as math;
 
-import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:val_latex_flutter/val_latex_flutter.dart';
@@ -32,20 +30,6 @@ import 'edu_board_scratchpad.dart';
 import 'edu_board_stroke_font.dart';
 import 'edu_board_title_brush.dart';
 import 'labs/edu_lab_humanities.dart' show EduPredictGateCard;
-
-/// Live drafts survive remounts, but belong to one archive, session and
-/// card revision. IDs may themselves contain colons.
-@visibleForTesting
-String eduBoardUiMemoryKey({
-  String? hostScope,
-  String? sessionId,
-  String? boardId,
-  required String stepId,
-  required String uiJson,
-}) {
-  final identity = jsonEncode([hostScope, sessionId, boardId, stepId, uiJson]);
-  return 'board:${sha256.convert(utf8.encode(identity))}';
-}
 
 class EduBoardCard extends StatefulWidget {
   const EduBoardCard({
