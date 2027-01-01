@@ -618,10 +618,9 @@ class EduBoardCueChip extends StatelessWidget {
     if (cues.isEmpty) {
       return _pill(theme, scheme, '已同步白板视角');
     }
-    final parts = <String>[
-      for (final c in cues.take(3))
-        '${_cueKindLabel(c.kind)}${c.note == null ? '' : '「${c.note}」'}',
-    ];
+    // Standalone chat fences have no authorized board prefix. Only the
+    // whiteboard can decide when a target's note may be displayed.
+    final parts = [for (final cue in cues.take(3)) _cueKindLabel(cue.kind)];
     final suffix = cues.length > 3 ? ' 等${cues.length}处' : '';
     return _pill(theme, scheme, '白板批注 · ${parts.join(' · ')}$suffix');
   }

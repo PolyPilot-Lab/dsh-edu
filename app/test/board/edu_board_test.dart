@@ -817,7 +817,9 @@ void main() {
       );
       expect(find.byKey(const ValueKey('edu-board-cue-chip')), findsOneWidget);
       expect(find.textContaining('白板批注'), findsOneWidget);
-      expect(find.textContaining('指数2降到前面'), findsOneWidget);
+      expect(find.textContaining('圈出 · 指点'), findsOneWidget);
+      expect(find.textContaining('指数2降到前面'), findsNothing);
+      expect(find.textContaining('指数再减1'), findsNothing);
     });
 
     testWidgets('Tablet Handwriting Mode mounts side pen case, supports stylus hover/laser & preserves live full-duplex call', (

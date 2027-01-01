@@ -455,6 +455,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           ca.kind != cb.kind ||
           ca.stepId != cb.stepId ||
           ca.stepOrder != cb.stepOrder ||
+          ca.toStepId != cb.toStepId ||
+          ca.toTarget != cb.toTarget ||
           ca.target != cb.target ||
           ca.note != cb.note ||
           ca.color != cb.color ||
@@ -826,8 +828,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     // its ledger write succeeds. Non-revealing cues cannot select hidden steps.
     var target = _revealedCount;
     for (final cue in cues) {
-      final step = cue.resolveStep(_doc);
-      if (cue.reveal && cue.kind != EduCueKind.clear && step != null) target = math.max(target, step.order + 1);
+      if (!cue.reveal || cue.kind == EduCueKind.clear) continue;
+      target = math.max(target, cue.requiredVisibleCount(_doc) ?? 0);
     }
     if (target > _revealedCount) {
       unawaited(_revealThrough(target, onReady: () {
@@ -838,7 +840,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
     cues = [
       for (final cue in cues)
-        if (cue.kind == EduCueKind.clear || (cue.resolveStep(_doc)?.order ?? _revealedCount) < _revealedCount) cue,
+        if (cue.kind == EduCueKind.clear || cue.targetsVisible(_doc, _revealedCount)) cue,
     ];
     final result = _cueOverlay.applyCues(
       cues,
@@ -1127,6 +1129,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             _cueOverlay.cancelScheduled();
             for (final timing in timings) {
               if (_timeRefFiredCueIds.contains(timing.cue.id)) continue;
+              // Word-boundary callbacks bypass _applyCues and must never bypass the ledger.
+              if (timing.cue.kind != EduCueKind.clear && !timing.cue.targetsVisible(_doc, _revealedCount)) continue;
               final remainingMs = math.max(0, timing.triggerMs - next.elapsedMs);
               _cueOverlay.scheduleTimedCue(
                 timing.cue,

@@ -161,6 +161,60 @@ void main() {
     expect(canvas(tester).layout.steps.keys, ['q']);
   });
 
+  for (final approved in [false, true]) {
+    testWidgets('a link waits for its protected destination (approved: $approved)', (tester) async {
+      final board = parseEduBoard(
+        '{"id":"linked","steps":[{"id":"q","kind":"problem","body":"Question"},'
+        '{"id":"a","kind":"result","body":"Result"}]}',
+      )!;
+      const link = EduBoardCue(id: 'link', kind: EduCueKind.link, stepId: 'q', toStepId: 'a', note: '答案是4');
+      await open(tester, board, cues: const [link]);
+      expect(study.requests, ['a']);
+      expect(canvas(tester).teacherCuesGetter!(), isEmpty);
+      study.writes.single.complete(approved);
+      await tester.pumpAndSettle();
+      expect(canvas(tester).layout.steps.keys, approved ? ['q', 'a'] : ['q']);
+      final notes = canvas(tester).teacherCuesGetter!().map((state) => state.cue.note);
+      expect(notes, approved ? ['答案是4'] : isEmpty);
+    });
+  }
+
+  testWidgets('a non-revealing link and its standalone preview cannot disclose the destination', (tester) async {
+    const source = '{"kind":"link","stepId":"q","toStepId":"a","note":"答案是4","reveal":false}';
+    await tester.pumpWidget(_wrap(const Scaffold(body: EduBoardCueChip(source: source))));
+    expect(find.textContaining('连线'), findsOneWidget);
+    expect(find.textContaining('答案是4'), findsNothing);
+    await open(tester, doc, cues: extractEduBoardCues('```dsh-board-cue\n$source\n```'));
+    expect(study.requests, isEmpty);
+    expect(canvas(tester).teacherCuesGetter!(), isEmpty);
+  });
+
+  testWidgets('a hidden exact ID never becomes an ordinal alias in either export format', (tester) async {
+    final board = parseEduBoard(
+      '{"id":"alias","steps":[{"id":"q","kind":"problem","body":"Question","cues":['
+      '{"kind":"circle","stepId":"s1","note":"答案是4","atPhrase":"隐藏词"},'
+      '{"kind":"link","stepId":"q","toStepId":"s1","note":"隐藏连线"},'
+      '{"kind":"underline","stepId":"q","note":"已授权"}]},'
+      '{"id":"s1","kind":"result","body":"Result"}]}',
+    )!;
+    await open(tester, board);
+    expect(study.requests, ['s1']);
+    study.writes.single.complete(false);
+    await tester.pumpAndSettle();
+    final visible = visibleBoardForExport(board, canvas(tester).layout.steps.length);
+    expect(visible.steps.single.cuePhrases, isEmpty);
+    expect(visible.columns.single.steps.single.cues.single.note, '已授权');
+    for (final text in [exportBoardToMarkdown(visible), exportBoardToHtml(visible)]) {
+      expect(text, contains('已授权'));
+      expect(text, isNot(contains('答案是4')));
+      expect(text, isNot(contains('隐藏连线')));
+    }
+    for (final text in [exportBoardToMarkdown(board), exportBoardToHtml(board)]) {
+      expect(text, contains('答案是4'));
+      expect(text, contains('隐藏连线'));
+    }
+  });
+
   testWidgets('a stale stream approval cannot reveal or credit steps on the next board', (tester) async {
     await open(tester, visibleBoardForExport(doc, 1), streaming: true);
     await open(tester, doc, streaming: true);
