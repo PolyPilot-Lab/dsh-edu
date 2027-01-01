@@ -662,7 +662,9 @@ final class EduBoardPlayer {
 
   /// Pops the latest interrupt checkpoint (LIFO) and resumes from the exact
   /// saved progress without re-emitting already-fired cues.
-  List<EduBoardPlayerEffect> onInterruptAnswered({required int nowMs}) {
+  /// If the host stopped (rather than paused) the utterance, finish this
+  /// step silently. A stopped output cannot send a second completion event.
+  List<EduBoardPlayerEffect> onInterruptAnswered({required int nowMs, bool voiceStopped = false}) {
     if (_disposed || _breakStack.isEmpty) return const [];
 
     final safeNow = _clampNow(nowMs);
@@ -694,6 +696,11 @@ final class EduBoardPlayer {
     _emittedCueIds
       ..clear()
       ..addAll(cp.emittedCueIds);
+
+    if (voiceStopped && _phase != EduPlayerPhase.interrupted && _voiceStarted && !_voiceEnded) {
+      _voiceStarted = false;
+      if (_writingCompleted) _armAdvanceIfNeeded();
+    }
 
     final remainingWriteMs = _writingStarted && !_writingCompleted
         ? math.max(0, _writeDurationMs - _writeElapsedMs)
