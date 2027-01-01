@@ -28,7 +28,7 @@ import '../../speech/call/chat_call.dart';
 import '../../speech/call/voice_call.dart' show CallConversation;
 import '../board/edu_board_hero_tile.dart';
 import '../board/edu_board_page.dart';
-import '../board/edu_closed_book_gate.dart';
+import '../board/edu_board_study.dart';
 import '../common/app_sheet.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_sprint_bar.dart';
@@ -644,6 +644,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       ref.read(currentSessionProvider.notifier).select(insert.sessionId);
     }
     _switchDraft(insert.sessionId);
+    if (insert.attachment case final attachment?) {
+      _addDrafts([attachment]);
+      if (!_drafts.contains(attachment)) return;
+    }
     if (insert.skill case final name?) _handedSkills.add(name);
     _input.value = insertComposerToken(_input.value, insert.token);
     _focus.requestFocus();
@@ -809,6 +813,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       if (!ownsCreation() || _draftKey != sessionId) return null;
       ref.read(currentSessionProvider.notifier).select(sessionId);
       if (!ownsCreation() || _draftKey != sessionId || ref.read(currentSessionProvider) != sessionId) return null;
+      ref.read(eduSprintControllerProvider.notifier).bindNewSession(sessionId);
       onCreated?.call(sessionId);
       ref.read(composerQuoteProvider.notifier).move('new', sessionId);
       ref.read(generateModeProvider.notifier).move('new', sessionId);
@@ -1117,176 +1122,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     });
   }
 
-  static String _ledgerKeyForBoard(EduBoardDoc doc) {
-    final explicit = doc.ledgerKey?.trim();
-    if (explicit != null && explicit.isNotEmpty) return explicit;
-    final subject = (doc.subject ?? '').trim();
-    final title = doc.title.trim();
-    return '${subject.isEmpty ? '未分科' : subject}/${title.isEmpty ? doc.id : title}';
-  }
-
-  void _handleBoardAssistReveal(String? sessionId, EduBoardDoc doc, EduBoardStep step) {
-    if (EduBoardExpandPolicyController.isTutorialBoardId(doc.id)) return;
-    final container = ProviderScope.containerOf(context, listen: false);
-    unawaited(
-      recordLocalAssist(
-        container,
-        key: _ledgerKeyForBoard(doc),
-        sessionId: sessionId,
-        boardId: doc.id,
-        note: '白板展开提示/结论：${step.title}',
-      ).catchError((Object _) => const StudyLedgerWriteResult(ok: false)),
-    );
-  }
-
   void _injectInkVision(DraftAttachment snapshot, String prompt) {
     if (!mounted) return;
     _addDrafts([snapshot]);
+    if (!_drafts.contains(snapshot)) return;
     _compose(prompt, quoteChip: false);
     _composerToast('已截取手写板书附到输入框，核对后点击发送');
-  }
-
-  void _handleClosedBookResult(String? sessionId, EduBoardDoc doc, EduClosedBookResult result) {
-    if (result.outcome == EduGateOutcome.skipped) return;
-    final container = ProviderScope.containerOf(context, listen: false);
-    final origKey = result.originalKey.trim().isNotEmpty ? result.originalKey.trim() : _ledgerKeyForBoard(doc);
-    final variantKey = result.variantKey.trim().isNotEmpty ? result.variantKey.trim() : '${origKey}_retest';
-    final sameKey = variantKey == origKey;
-
-    Future<StudyLedgerWriteResult> persist() async {
-      switch (result.outcome) {
-        case EduGateOutcome.independentPass:
-          return recordLocalIndependentPass(
-            container,
-            key: variantKey,
-            variantOf: sameKey ? null : origKey,
-            sessionId: sessionId,
-            boardId: doc.id,
-            note: '白板闭卷复测独立通过',
-          );
-        case EduGateOutcome.selfChecked:
-          return recordLocalSelfCheck(
-            container,
-            key: origKey,
-            ok: true,
-            sessionId: sessionId,
-            boardId: doc.id,
-            note: '白板闭卷自核要点齐全',
-          );
-        case EduGateOutcome.needsReview:
-          // Taint BOTH variantKey and origKey so reopening the closed-book gate
-          // on an exposed variant cannot bypass the anti-self-deception guard.
-          await recordLocalAssist(
-            container,
-            key: variantKey,
-            sessionId: sessionId,
-            boardId: doc.id,
-            mistake: result.mistakeReason,
-            note: '白板闭卷复测待复习',
-          );
-          final variantRes = await recordLocalNeedsReview(
-            container,
-            key: variantKey,
-            sessionId: sessionId,
-            boardId: doc.id,
-            mistake: result.mistakeReason,
-            note: '白板闭卷复测待复习',
-          );
-          if (sameKey) return variantRes;
-          return recordLocalNeedsReview(
-            container,
-            key: origKey,
-            sessionId: sessionId,
-            boardId: doc.id,
-            mistake: result.mistakeReason,
-            note: '白板闭卷复测待复习',
-          );
-        case EduGateOutcome.peekedHint:
-          final variantRes = await recordLocalAssist(
-            container,
-            key: variantKey,
-            sessionId: sessionId,
-            boardId: doc.id,
-            note: '白板闭卷复测偷看提示',
-          );
-          if (sameKey) return variantRes;
-          return recordLocalAssist(
-            container,
-            key: origKey,
-            sessionId: sessionId,
-            boardId: doc.id,
-            note: '白板闭卷复测偷看提示',
-          );
-        case EduGateOutcome.skipped:
-          return const StudyLedgerWriteResult(ok: true);
-      }
-    }
-
-    unawaited(
-      persist()
-          .catchError((Object _) => const StudyLedgerWriteResult(ok: false))
-          .then<void>((res) {
-            try {
-              bumpStudyLedger(container);
-            } on Object {
-              // Container may already be disposed during teardown.
-            }
-
-            // Reflect verified closed-book outcome into an active exam sprint
-            // only AFTER inspecting the ledger write result.
-            try {
-              final activeSprint = container.read(eduSprintControllerProvider);
-              final currentQ = activeSprint?.currentQuestion;
-              if (currentQ != null) {
-                final sprintCtrl = container.read(eduSprintControllerProvider.notifier);
-                if (result.outcome == EduGateOutcome.independentPass) {
-                  if (res.ok) {
-                    sprintCtrl.markPassed(currentQ.id);
-                  } else if (res.blocked != null) {
-                    sprintCtrl.markAssisted(currentQ.id);
-                  }
-                } else if (result.outcome == EduGateOutcome.peekedHint ||
-                    result.outcome == EduGateOutcome.needsReview) {
-                  sprintCtrl.markAssisted(currentQ.id);
-                }
-              }
-            } on Object {
-              // Container may already be disposed during teardown.
-            }
-
-            if (!mounted) return;
-            switch (result.outcome) {
-              case EduGateOutcome.independentPass:
-                if (res.ok) {
-                  _composerToast('✓ 已记入学习账本：独立过');
-                } else {
-                  final msg = res.message?.trim();
-                  _composerToast(
-                    msg != null && msg.isNotEmpty ? msg : '未能记为独立过，请换一道未见过的变式再试',
-                  );
-                }
-              case EduGateOutcome.selfChecked:
-                if (res.ok) {
-                  _composerToast(
-                    res.item?.status == StudyItemStatus.assistedOrGap
-                        ? '本轮已看提示，记为受助状态'
-                        : '已记入学习账本：自核完成',
-                  );
-                } else {
-                  final msg = res.message?.trim();
-                  _composerToast(
-                    msg != null && msg.isNotEmpty ? msg : '未能记入学习账本，请稍后再试',
-                  );
-                }
-              case EduGateOutcome.needsReview:
-                _composerToast('已记入待复习队列，稍后换题复测');
-              case EduGateOutcome.peekedHint:
-                _composerToast('本轮已看提示，记为受助状态');
-              case EduGateOutcome.skipped:
-                break;
-            }
-          }),
-    );
   }
 
   Future<void> _openMaterialIntake() async {
@@ -1504,7 +1345,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   Future<void> _startQuickSprint({int? minutes}) async {
     final bookshelf = ref.read(eduBookshelfProvider);
-    final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
+    final ledger = await ref.read(studyLedgerProvider.future);
+    if (!mounted) return;
 
     EduSubjectBook? chosenBook = bookshelf.activeSubject;
     if (chosenBook == null || chosenBook.materials.isEmpty) {
@@ -1530,8 +1372,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       }
     }
 
-    final assistedIds = <String>{};
-    final passedIds = <String>{};
     if (parsedQuestions.isEmpty) {
       final pending = ledger.pendingItems.toList();
       if (pending.isNotEmpty) {
@@ -1539,12 +1379,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         for (var i = 0; i < pending.length; i++) {
           final item = pending[i];
           final qId = item.key;
-          if (item.assisted || item.status == StudyItemStatus.needsReview) {
-            assistedIds.add(qId);
-          }
+          if (item.subject != sprintSubject) continue;
           parsedQuestions.add(
             EduParsedQuestion(
               id: qId,
+              ledgerKey: item.key,
               numberLabel: '${i + 1}',
               stem: '闭卷复测：${item.key}${item.note != null ? '（薄弱记录：${item.note}）' : ''}',
               sourceFile: item.source ?? item.subject,
@@ -1583,8 +1422,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       subject: resolvedSubject,
       allQuestions: parsedQuestions,
       minutes: selectedMinutes,
-      assistedOrWrongIds: assistedIds,
-      passedIds: passedIds,
+      ledger: ledger,
+      sessionId: ref.read(currentSessionProvider),
     );
     final started = ref.read(eduSprintControllerProvider);
     if (started != null) {
@@ -1731,9 +1570,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               _compose(passage, quoteChip: false);
             }
           },
-          onAssistReveal: (step) => _handleBoardAssistReveal(sessionId, resolved.doc, step),
+          study: EduBoardStudy(ProviderScope.containerOf(context, listen: false), sessionId),
           onSubmitInkVision: _injectInkVision,
-          onClosedBookResult: (result) => _handleClosedBookResult(sessionId, resolved.doc, result),
           callConversationFactory: _eduBoardCallFactory,
         ),
       ),
@@ -3670,10 +3508,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 _compose(passage, quoteChip: false);
               }
             },
-            onAssistReveal: (doc, step) => _handleBoardAssistReveal(ref.read(currentSessionProvider), doc, step),
             onSubmitInkVision: _injectInkVision,
-            onClosedBookResult: (doc, result) =>
-                _handleClosedBookResult(ref.read(currentSessionProvider), doc, result),
             callConversationFactory: _eduBoardCallFactory,
           )
         : null;
@@ -4339,18 +4174,14 @@ class _EduBoardSplitPane extends ConsumerStatefulWidget {
     required this.sessionId,
     required this.onClose,
     required this.onQuote,
-    required this.onAssistReveal,
     required this.onSubmitInkVision,
-    required this.onClosedBookResult,
     required this.callConversationFactory,
   });
 
   final String? sessionId;
   final VoidCallback onClose;
   final ValueChanged<String> onQuote;
-  final void Function(EduBoardDoc doc, EduBoardStep step) onAssistReveal;
   final void Function(DraftAttachment snapshot, String prompt) onSubmitInkVision;
-  final void Function(EduBoardDoc doc, EduClosedBookResult result) onClosedBookResult;
   final CallConversation? Function() callConversationFactory;
 
   @override
@@ -4422,9 +4253,8 @@ class _EduBoardSplitPaneState extends ConsumerState<_EduBoardSplitPane> {
       embedded: true,
       onClose: widget.onClose,
       onQuote: widget.onQuote,
-      onAssistReveal: (step) => widget.onAssistReveal(doc, step),
+      study: EduBoardStudy(ProviderScope.containerOf(context, listen: false), sessionId),
       onSubmitInkVision: widget.onSubmitInkVision,
-      onClosedBookResult: (result) => widget.onClosedBookResult(doc, result),
       callConversationFactory: widget.callConversationFactory,
       initialSurface: initialSurface,
       onSurfaceChanged: _reportSurface,

@@ -1095,7 +1095,10 @@ void main() {
                           maskedAnswer: txtAnalyzed.questions.first.maskedAnswer,
                           subject: '高等数学',
                         ),
-                        onRevealMaskedAnswer: () => answerRevealedCount++,
+                        onRevealMaskedAnswer: () async {
+                          answerRevealedCount++;
+                          return true;
+                        },
                         onSendToBoard: (s) => sentToBoardSnippet = s,
                       );
                     },

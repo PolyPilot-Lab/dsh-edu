@@ -7,6 +7,8 @@
 
 import 'dart:math' as math;
 
+part 'edu_math_boundaries.dart';
+
 // ---------------------------------------------------------------------------
 // Public API: Top-level convenience
 // ---------------------------------------------------------------------------
@@ -798,7 +800,7 @@ abstract final class EduMathVerifier {
     if (bothValid < _minValidSamples) {
       return const EduMathCheckResult(equivalent: null, reason: 'insufficient valid domain sample points');
     }
-    if (oneValidOnly >= 3) {
+    if (oneValidOnly > 0) {
       return const EduMathCheckResult(equivalent: null, reason: 'domain mismatch across real sample points');
     }
     if (allValidNearZero && (anyOverflowed || (hasPow && anyUnderflowed))) {
@@ -808,6 +810,8 @@ abstract final class EduMathVerifier {
       );
     }
 
+    final boundary = _checkBoundaries(exprExp._root, exprAct._root, vars, tolerance);
+    if (boundary != null) return boundary;
     return EduMathCheckResult(
       equivalent: true,
       reason: 'matched across $bothValid/${_sampleSeeds.length} deterministic sample points',
@@ -931,10 +935,18 @@ abstract final class EduMathVerifier {
       );
     }
 
+    if (oneValidOnly > 0) {
+      return const EduMathCheckResult(equivalent: null, reason: 'equation domain mismatch');
+    }
+    final boundary = _checkBoundaries(
+      _BinNode(_BinOp.sub, expLhs._root, expRhs._root),
+      _BinNode(_BinOp.sub, actLhs._root, actRhs._root),
+      vars,
+      tolerance,
+      equation: true,
+    );
     if (fIsZero && gIsZero) {
-      if (oneValidOnly >= 3) {
-        return const EduMathCheckResult(equivalent: null, reason: 'equation domain mismatch');
-      }
+      if (boundary != null) return boundary;
       return const EduMathCheckResult(equivalent: true, reason: 'both equations are algebraic identities');
     }
     if (fIsZero != gIsZero) {
@@ -992,9 +1004,7 @@ abstract final class EduMathVerifier {
       }
     }
 
-    if (oneValidOnly >= 3) {
-      return const EduMathCheckResult(equivalent: null, reason: 'equation domain mismatch');
-    }
+    if (boundary != null) return boundary;
     return EduMathCheckResult(
       equivalent: true,
       reason: 'equations proportional across ${fVals.length}/${_sampleSeeds.length} sample points',

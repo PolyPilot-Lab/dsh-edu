@@ -11,6 +11,7 @@
 import 'package:flutter/material.dart';
 
 import '../../board/edu_board_ink.dart';
+import '../../board/edu_math_expr.dart' show EduMathExpr;
 import '../../feel/feel.dart';
 import '../theme/app_icons.dart';
 import 'edu_board_hero_tile.dart';
@@ -114,7 +115,7 @@ class EduClosedBookResult {
       'confident: $confident)';
 }
 
-/// Optional external answer verifier. Returning `null` falls back to [eduVerifyClosedBookAnswer].
+/// A null mathematical verdict permits exact constant or plain-text fallback only.
 typedef EduClosedBookVerifier = bool? Function(String expected, String actual);
 
 /// Maximum accepted input length for [eduVerifyClosedBookAnswer] to bound regex & BigInt work.
@@ -126,7 +127,10 @@ const int _maxClosedBookVerifyLength = 512;
 /// while rejecting imprecise approximations like `0.33 != 1/3`), exact rational multiples
 /// of `π` / simple radicals (`π/2 == 0.5π`, `2√3 == 2*sqrt(3)`), and canonically
 /// normalized algebraic expressions (`y = 2x − 1` == `y=2x-1`, `x²` == `x^2`).
-bool eduVerifyClosedBookAnswer(String expected, String actual) {
+bool eduVerifyClosedBookAnswer(String expected, String actual) =>
+    _localAnswer(expected, actual, mathUndecided: false) ?? false;
+
+bool? _localAnswer(String expected, String actual, {required bool mathUndecided}) {
   final rawExpected = expected.trim();
   final rawActual = actual.trim();
   if (rawExpected.isEmpty ||
@@ -161,6 +165,8 @@ bool eduVerifyClosedBookAnswer(String expected, String actual) {
     return expScaled.unit == actScaled.unit && expScaled.coeff == actScaled.coeff;
   }
 
+  // Equal text cannot make an undefined expression (e.g. 1/0) correct.
+  if (mathUndecided && (normExpected.contains('=') || EduMathExpr.parse(rawExpected) != null)) return null;
   return _canonicalImplicitMul(normExpected) == _canonicalImplicitMul(normActual);
 }
 
@@ -445,11 +451,13 @@ class EduClosedBookGatePanel extends StatefulWidget {
     this.surface = EduBoardSurface.whiteboard,
     this.verifier,
     this.onCompleted,
+    this.onSave,
     this.onPeekHint,
     this.onReviewLecture,
     this.onAttemptEvaluated,
     this.onClose,
     this.initiallyPeeked = false,
+    this.initiallyWrongChoice = false,
     this.hintText,
     this.mistakeTags = defaultMistakeTags,
   });
@@ -460,12 +468,15 @@ class EduClosedBookGatePanel extends StatefulWidget {
   final EduClosedBookTask task;
   final EduBoardSurface surface;
 
-  /// Optional external verifier; returning `null` delegates to [eduVerifyClosedBookAnswer].
+  /// Unresolved mathematics after exact fallback requires a self-check.
   final EduClosedBookVerifier? verifier;
 
   /// Invoked when the student reaches a terminal gate outcome (pass, peeked pass,
   /// self-check decision, review-lecture exit, or skip).
   final ValueChanged<EduClosedBookResult>? onCompleted;
+
+  /// A non-null message means the ledger did not confirm the displayed outcome.
+  final Future<String?> Function(EduClosedBookResult)? onSave;
 
   /// Invoked immediately when the student taps 「偷看一步提示」.
   final VoidCallback? onPeekHint;
@@ -482,6 +493,7 @@ class EduClosedBookGatePanel extends StatefulWidget {
 
   /// Whether this variant was already peeked/assisted earlier, locking out [EduGateOutcome.independentPass].
   final bool initiallyPeeked;
+  final bool initiallyWrongChoice;
 
   /// Optional step hint displayed when 「偷看一步提示」 is tapped (overrides `task.hint`).
   final String? hintText;
@@ -506,6 +518,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   bool _essayUnlocked = false;
   String? _selectedMistakeTag;
   EduGateOutcome? _completedOutcome;
+  Future<String?>? _saving;
   String? _lastStudentAnswer;
   bool _lastAttemptOverconfidentMiss = false;
 
@@ -521,6 +534,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   void initState() {
     super.initState();
     _peekedHint = widget.initiallyPeeked;
+    _hadWrongAttempt = widget.initiallyWrongChoice;
     _inputController.addListener(_onTextChanged);
   }
 
@@ -552,13 +566,21 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
     _selectedOptionIndex = null;
     _confident = null;
     _peekedHint = widget.initiallyPeeked;
-    _hadWrongAttempt = false;
+    _hadWrongAttempt = widget.initiallyWrongChoice;
     _cappedRetryPass = false;
     _essayUnlocked = false;
     _selectedMistakeTag = null;
     _completedOutcome = null;
+    _saving = null;
     _lastStudentAnswer = null;
     _lastAttemptOverconfidentMiss = false;
+  }
+
+  void _complete(EduClosedBookResult result) {
+    if (result.outcome != EduGateOutcome.skipped) {
+      _saving = widget.onSave?.call(result);
+    }
+    widget.onCompleted?.call(result);
   }
 
   void _insertSymbol(String symbol) {
@@ -599,7 +621,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
       _completedOutcome = EduGateOutcome.skipped;
       _lastStudentAnswer = result.studentAnswer;
     });
-    widget.onCompleted?.call(result);
+    _complete(result);
   }
 
   String? _currentStudentAnswer() => switch (widget.task.kind) {
@@ -611,6 +633,11 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
           : null,
   };
 
+  bool? _matchAnswer(String expected, String actual) {
+    final verifier = widget.verifier;
+    return verifier?.call(expected, actual) ?? _localAnswer(expected, actual, mathUndecided: verifier != null);
+  }
+
   void _submitCalculation() {
     final actual = _inputController.text.trim();
     if (actual.isEmpty) return;
@@ -619,7 +646,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
     final expected = widget.task.expectedAnswer?.trim();
     bool? matched;
     if (expected != null && expected.isNotEmpty) {
-      matched = widget.verifier?.call(expected, actual) ?? eduVerifyClosedBookAnswer(expected, actual);
+      matched = _matchAnswer(expected, actual);
     } else if (widget.verifier != null) {
       matched = widget.verifier!.call('', actual);
     }
@@ -641,20 +668,17 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
     Feel.tick();
 
     final optionText = widget.task.options[idx];
-    final letter = _optionLetter(idx);
     bool? matched;
 
     if (widget.task.correctOptionIndex != null) {
       matched = idx == widget.task.correctOptionIndex;
     } else if (widget.task.expectedAnswer != null && widget.task.expectedAnswer!.trim().isNotEmpty) {
       final expected = widget.task.expectedAnswer!.trim();
-      final custom = widget.verifier?.call(expected, optionText);
-      if (custom != null) {
-        matched = custom;
-      } else {
-        matched = eduVerifyClosedBookAnswer(expected, optionText) ||
-            expected.toUpperCase() == letter;
-      }
+      final label = expected.length <= _maxClosedBookVerifyLength ? _normalizeMathExpr(expected).toUpperCase() : '';
+      final index = RegExp(r'^[A-Z]$').hasMatch(label) ? label.codeUnitAt(0) - 0x41 : null;
+      matched = index != null && index < widget.task.options.length
+          ? idx == index
+          : _matchAnswer(expected, optionText);
     }
 
     if (matched == null) {
@@ -699,7 +723,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
         _cappedRetryPass = _peekedHint || cappedByChoiceRetry;
       });
       widget.onAttemptEvaluated?.call(result);
-      widget.onCompleted?.call(result);
+      _complete(result);
       return;
     }
 
@@ -761,7 +785,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
         _phase = _GatePhase.completed;
         _completedOutcome = EduGateOutcome.needsReview;
       });
-      widget.onCompleted?.call(result);
+      _complete(result);
     }
     widget.onReviewLecture?.call();
   }
@@ -800,7 +824,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
       _completedOutcome = outcome;
       _lastStudentAnswer = answer;
     });
-    widget.onCompleted?.call(result);
+    _complete(result);
   }
 
   static String _optionLetter(int index) {
@@ -847,6 +871,9 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
                 if (_peekedHint) ...[
                   const SizedBox(height: 10),
                   _buildPeekedHintNotice(theme, tokens),
+                ] else if (widget.initiallyWrongChoice && _phase == _GatePhase.answering) ...[
+                  const SizedBox(height: 10),
+                  Text('本题已试错，答对后仍需换题复测。', style: theme.textTheme.bodySmall?.copyWith(color: tokens.warnFg)),
                 ],
                 const SizedBox(height: 14),
                 _buildBody(theme, palette, tokens, narrow),
@@ -1429,7 +1456,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
           border: Border.all(color: tokens.warnBorder),
         ),
         child: Text(
-          '本题缺少可自动判分的标准答案，系统不会自动标记「独立过」。请核对原页后诚实自评：',
+          '本题暂时无法自动判分，请核对原页后自评。自评不会计入「独立过」。',
           style: theme.textTheme.bodySmall?.copyWith(color: tokens.warnFg, height: 1.45),
         ),
       ),
@@ -1679,6 +1706,25 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
     EduBoardTilePalette palette,
     _GateSemanticColors tokens,
   ) {
+    if (_saving case final save?) {
+      return FutureBuilder<String?>(
+        future: save,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Text('正在保存学习记录…');
+          }
+          final message = snapshot.hasError ? '学习记录未保存，请稍后重试。' : snapshot.data;
+          if (message != null) {
+            return Text(message, key: const ValueKey('edu-closed-book-save-error'));
+          }
+          return _completedContent(theme, palette, tokens);
+        },
+      );
+    }
+    return _completedContent(theme, palette, tokens);
+  }
+
+  Widget _completedContent(ThemeData theme, EduBoardTilePalette palette, _GateSemanticColors tokens) {
     final outcome = _completedOutcome ?? EduGateOutcome.needsReview;
     final (
       Color bg,

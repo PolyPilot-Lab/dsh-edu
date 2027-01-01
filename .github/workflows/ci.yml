@@ -68,7 +68,9 @@ jobs:
           print("COMPLIANCE_AUDIT_OK")
           PY
       - name: Run study ledger unit tests
-        run: node --test runtime/tests/dsh-edu-ledger.test.mjs
+        run: |
+          node sdk/edu-skill/sync.mjs --check
+          node --test runtime/tests/dsh-edu-ledger.test.mjs
       - name: Run DSH-EDU backend optimization and anti-benchmaxxing tests
         run: |
           node --test runtime/tests/dsh-edu-opt.test.mjs
@@ -111,6 +113,9 @@ jobs:
           flutter test --no-pub --concurrency=4 \
             test/state/study_ledger_state_test.dart \
             test/chat/edu_study_empty_state_test.dart \
+            test/state/composer_insert_test.dart \
+            test/chat/composer_insert_flow_test.dart \
+            test/chat/draft_store_test.dart \
             test/chat/edu_chat_cleanup_test.dart \
             test/drawer/edu_ledger_drawer_test.dart \
             test/settings/edge_tts_settings_test.dart \
@@ -124,9 +129,11 @@ jobs:
             test/desktop/desktop_render_perf_test.dart \
             test/desktop/quit_agents_test.dart \
             test/speech/edge_tts_test.dart \
+            test/companion/companion_voice_test.dart \
             test/companion/companion_voice_source_test.dart \
             test/companion/companion_voice_boundaries_test.dart \
             test/ui_config/schema_sync_test.dart \
+            test/ui_config/edu_skill_install_test.dart \
             test/ui_config/skill_install_test.dart \
             test/arch/social_boundary_test.dart \
             test/arch/import_direction_test.dart
