@@ -183,16 +183,30 @@ bool isPromptInjectionLine(String line) {
   return false;
 }
 
-/// Removes prompt-injection lines while keeping all other line breaks intact.
+final RegExp _kQuotedFieldStart = RegExp(r'(?:^|[,\t]) *"');
+
+bool _continuesQuotedRecord(String line, bool open) {
+  if (!line.contains('"') || (!open && !_kQuotedFieldStart.hasMatch(line))) return open;
+  // Escaped quotes always contribute an even count.
+  return '"'.allMatches(line).length.isOdd ? !open : open;
+}
+
+/// Drop a poisoned quoted record as a unit. Removing just its opening line
+/// would turn any answer text on the following lines into ordinary prose.
 String stripPromptInjectionLines(String text) {
   if (text.isEmpty) return '';
   final normalized = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
   final lines = normalized.split('\n');
   final kept = <String>[];
-  for (final line in lines) {
-    if (!isPromptInjectionLine(line)) {
-      kept.add(line);
+  final delimited = normalized.contains(',') || normalized.contains('\t');
+  for (var i = 0; i < lines.length; i++) {
+    final start = i;
+    var poisoned = isPromptInjectionLine(lines[i]);
+    while (delimited && i + 1 < lines.length && _continuesQuotedRecord(lines[i], i > start)) {
+      i++;
+      if (isPromptInjectionLine(lines[i])) poisoned = true;
     }
+    if (!poisoned) kept.addAll(lines.getRange(start, i + 1));
   }
   return kept.join('\n');
 }
@@ -358,16 +372,27 @@ EduExtractedMaterial _extractPlainText(String fileName, String format, Uint8List
     current.clear();
   }
 
+  // Pasted tables also arrive as plain text. A page marker inside a quoted field is data.
+  final delimited = text.contains(',') || text.contains('\t');
+  var quoted = false;
   final formFeedParts = text.split('\f');
   for (var p = 0; p < formFeedParts.length; p++) {
-    if (p > 0) flushSegment();
+    if (p > 0) {
+      if (quoted) {
+        current.write('\f');
+      } else {
+        flushSegment();
+      }
+    }
     final lines = formFeedParts[p].split('\n');
-    for (final line in lines) {
-      if (_kMarkdownPageBreakLine.hasMatch(line)) {
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      if (!quoted && _kMarkdownPageBreakLine.hasMatch(line)) {
         flushSegment();
         continue;
       }
-      if (current.isNotEmpty) current.writeln();
+      if (delimited) quoted = _continuesQuotedRecord(line, quoted);
+      if (i > 0 && current.isNotEmpty) current.writeln();
       current.write(line);
     }
   }

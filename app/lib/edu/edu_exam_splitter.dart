@@ -517,17 +517,17 @@ class _TableSpec {
   final int hintCol;
 
   bool matchesRow(String row) {
-    if (delimiter != ',' || !row.contains('"')) return row.contains(delimiter);
+    if (delimiter == '|' || !row.contains('"')) return row.contains(delimiter);
     // A leading quote can open a multiline field. In ordinary numbered
     // questions a quoted expression such as "4,5" is not a column boundary.
-    return row.startsWith('"') || row.replaceAll(_quotedSpan, '').contains(',');
+    return row.startsWith('"') || row.replaceAll(_quotedSpan, '').contains(delimiter);
   }
 
   List<String>? splitRow(String row) {
     final count = columnCount;
     if (count == null) return null;
     final cells = _tableCells(row, delimiter);
-    if (cells == null || (delimiter == ',' ? cells.length != count : cells.length > count)) return null;
+    if (cells == null || (delimiter == '|' ? cells.length > count : cells.length != count)) return null;
     return cells;
   }
 }
@@ -536,16 +536,18 @@ class _TableSpec {
 // answer into a visible column. A final comma still produces an empty field.
 final _quotedSpan = RegExp(r'"[^"]*"');
 final _csvField = RegExp(r'(?: *"((?:[^"]|"")*)" *|([^",]*))(,|$)');
+final _tsvField = RegExp(r'(?: *"((?:[^"]|"")*)" *|([^"\t]*))(\t|$)');
 
 List<String>? _tableCells(String row, String delimiter) {
-  if (delimiter != ',' || !row.contains('"')) {
+  if (delimiter == '|' || !row.contains('"')) {
     final trimmed = delimiter == '|' ? row.replaceFirst(RegExp(r'^\|'), '').replaceFirst(RegExp(r'\|$'), '') : row;
     return trimmed.split(delimiter).map((c) => c.trim()).toList();
   }
+  final pattern = delimiter == '\t' ? _tsvField : _csvField;
   final cells = <String>[];
   var offset = 0;
   while (true) {
-    final field = _csvField.matchAsPrefix(row, offset);
+    final field = pattern.matchAsPrefix(row, offset);
     if (field == null) return null;
     cells.add((field.group(1)?.replaceAll('""', '"') ?? field.group(2)!).trim());
     if (field.group(3)!.isEmpty) return cells;
@@ -579,7 +581,7 @@ _TableSpec? _detectTableHeader(String row) {
 }
 
 _TableSpec? _headerFromCells(String delimiter, List<String> cells, {bool redactOnly = false}) {
-  final rawCols = cells.map((x) => x.trim().toLowerCase()).toList();
+  final rawCols = cells.map((x) => _cleanLine(x).toLowerCase()).toList();
   final promptCol = rawCols.indexWhere(
     (x) => RegExp(r'^(?:题目|题干|问题|概念|术语|名词|question|term|q)$').hasMatch(x),
   );
@@ -630,6 +632,7 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
   var inKey = false;
   _KeyEntry? keyPart;
   _TableSpec? table;
+  var skippingQuotedRecord = false;
   var activePageLabel = segments.isNotEmpty && segments.first.pageLabel.isNotEmpty ? segments.first.pageLabel : '第 1 页';
 
   void startQuestion(String stem, String explicitNum, {String? customTopic, int? explicitDifficulty}) {
@@ -814,8 +817,8 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
     if (segment.pageLabel.isNotEmpty) {
       activePageLabel = segment.pageLabel;
     }
-    // Keep cross-page answer keys and topics alive, but reset table/blank-line continuity at page boundaries.
-    table = null;
+    // Older imports may have split one quoted answer over multiple pages.
+    if (!skippingQuotedRecord) table = null;
     if (!inKey && current != null) {
       current!.hadBlankLine = true;
     }
@@ -823,6 +826,10 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
     final lines = segment.text.replaceAll('\r\n', '\n').replaceAll('\r', '\n').replaceAll('\f', '\n\f\n').split('\n');
     for (var i = 0; i < lines.length; i++) {
       final rawLine = lines[i];
+      if (skippingQuotedRecord) {
+        if ('"'.allMatches(rawLine).length.isOdd) skippingQuotedRecord = false;
+        continue;
+      }
       if (rawLine == '\f') {
         final curNum = int.tryParse(RegExp(r'\d+').firstMatch(activePageLabel)?.group(0) ?? '') ?? 1;
         activePageLabel = '第 ${curNum + 1} 页';
@@ -840,25 +847,22 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
 
       // Structured table rows are sanitized cell-by-cell so a poisoned whyCol/hintCol
       // is stripped cleanly while a poisoned promptCol/optionCol drops the row.
-      if (table != null && table.matchesRow(row)) {
-        final nextHeader = _detectTableHeader(row);
+      // Leading and trailing tabs are empty cells, including in the header.
+      final tableRow = rawLine.contains('\t') ? normalizeHalfWidth(rawLine) : row;
+      if (table != null && table.matchesRow(tableRow)) {
+        if (table.delimiter != '|' && '"'.allMatches(tableRow).length.isOdd) {
+          skippingQuotedRecord = true;
+          continue;
+        }
+        final nextHeader = _detectTableHeader(tableRow);
         if (nextHeader != null) {
           table = nextHeader;
           current = null;
           inKey = false;
           continue;
         }
-        final cells = table.splitRow(table.delimiter == '\t' ? normalizeHalfWidth(rawLine) : row);
-        if (cells == null) {
-          // A multiline CSV field can contain question-like answer lines.
-          // Skip the entire record, including an unterminated tail.
-          if (table.delimiter == ',' && '"'.allMatches(row).length.isOdd) {
-            while (i + 1 < lines.length) {
-              if ('"'.allMatches(lines[++i]).length.isOdd) break;
-            }
-          }
-          continue;
-        }
+        final cells = table.splitRow(tableRow);
+        if (cells == null) continue;
         final question = table.promptCol < cells.length ? cells[table.promptCol] : '';
         final hasPoisonedOption = table.optionCols.any(
           (opt) => opt.col < cells.length && isPromptInjectionLine(cells[opt.col]),
@@ -930,9 +934,10 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
       }
 
       // Structured tables (e.g. XLSX / Markdown / CSV with explicit headers).
-      final headerSpec = _detectTableHeader(row);
+      final headerSpec = _detectTableHeader(tableRow);
       if (headerSpec != null) {
         table = headerSpec;
+        skippingQuotedRecord = table.delimiter != '|' && '"'.allMatches(tableRow).length.isOdd;
         current = null;
         inKey = false;
         continue;
