@@ -11,6 +11,7 @@ import 'edu_board_cue.dart';
 import 'edu_board_ink.dart';
 import 'edu_board_lasso.dart';
 import 'edu_board_model.dart';
+import 'edu_lab_humanities_spec.dart' show EduPredictChallenge;
 
 /// Cropped world-space handwriting region + step context ready for VLM grading.
 final class EduInkRegionCapture {
@@ -42,11 +43,14 @@ final class EduInkRegionCapture {
 /// For a step still mid-writing (`0 < progress < 0.999`), unrevealed `body`,
 /// `why`, and `say` are omitted (and `formula` is kept only once its writing
 /// slice has begun), so only publicly visible content is exposed.
+/// [formatPredictionBody] can render quiz feedback for text-only consumers.
+/// It only receives completed, unlocked predictions.
 EduBoardDoc visibleBoardForVision(
   EduBoardDoc doc, {
   required int revealedCount,
   Map<String, double> stepWriteProgress = const {},
   Set<String> unlockedPredictStepIds = const {},
+  String Function(String body, EduPredictChallenge predict)? formatPredictionBody,
 }) {
   final limit = revealedCount.clamp(0, doc.steps.length);
   final visibleIdSet = <String>{};
@@ -68,6 +72,7 @@ EduBoardDoc visibleBoardForVision(
       visibleIdSet: visibleIdSet,
       writeProgress: progress,
       predictUnlocked: unlockedPredictStepIds.contains(step.id),
+      formatPredictionBody: formatPredictionBody,
     );
     visibleSteps.add(sanitized);
     visibleById[step.id] = sanitized;
@@ -416,9 +421,11 @@ EduBoardStep _sanitizeVisibleStep(
   required Set<String> visibleIdSet,
   required double writeProgress,
   required bool predictUnlocked,
+  required String Function(String body, EduPredictChallenge predict)? formatPredictionBody,
 }) {
   final fullyRevealed = writeProgress >= 0.999;
   final predictLocked = step.predict != null && !predictUnlocked;
+  final complete = fullyRevealed && !predictLocked;
   final hasFormula = step.formula != null && step.formula!.trim().isNotEmpty;
   final hasBody = step.body.trim().isNotEmpty;
   final hasInteractive = step.lab != null || step.uiJson != null;
@@ -441,8 +448,12 @@ EduBoardStep _sanitizeVisibleStep(
   final visiblePhrases = {
     for (final cue in visibleCues) cue.id: ?step.cuePhrases[cue.id],
   };
-  if (fullyRevealed &&
-      !predictLocked &&
+  final predict = complete ? step.predict : null;
+  final body = predict != null && formatPredictionBody != null
+      ? formatPredictionBody(step.body, predict)
+      : (bodyVisible ? step.body : '');
+  if (complete &&
+      body == step.body &&
       visibleCues.length == step.cues.length &&
       visiblePhrases.length == step.cuePhrases.length) {
     return step;
@@ -453,16 +464,17 @@ EduBoardStep _sanitizeVisibleStep(
     order: step.order,
     kind: step.kind,
     title: step.title,
-    body: bodyVisible ? step.body : '',
+    body: body,
     formula: formulaVisible ? step.formula : null,
-    why: fullyRevealed && !predictLocked ? step.why : null,
+    why: complete ? step.why : null,
     tag: formulaVisible ? step.tag : null,
-    say: fullyRevealed && !predictLocked ? step.say : null,
+    say: complete ? step.say : null,
     lab: fullyRevealed && !predictWrapsMedia ? step.lab : null,
     uiJson: fullyRevealed && !predictWrapsMedia ? step.uiJson : null,
     cues: List.unmodifiable(visibleCues),
     cuePhrases: Map.unmodifiable(visiblePhrases),
-    predict: step.predict,
+    blockPhrases: complete ? step.blockPhrases : const {},
+    predict: predict,
     sourceRef: step.sourceRef,
     closedBook: step.closedBook,
     allowScratchpad: step.allowScratchpad,

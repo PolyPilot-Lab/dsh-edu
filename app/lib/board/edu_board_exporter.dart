@@ -13,6 +13,8 @@ import 'edu_board_cue.dart';
 import 'edu_board_ink.dart';
 import 'edu_board_layout.dart';
 import 'edu_board_model.dart';
+import 'edu_board_vision_payload.dart';
+import 'edu_lab_humanities_spec.dart' show EduPredictChallenge;
 import 'edu_lab_prob_matrix_spec.dart' show EduProbabilityMode;
 
 /// Escapes untrusted text for safe insertion into HTML body text and quoted attributes.
@@ -38,55 +40,32 @@ String escapeBoardHtml(String input) {
   return buf.toString();
 }
 
-/// Freeze the visible prefix when opening the export sheet. Both serializers
-/// consume the columns as well as the flattened steps (including SVG labels).
-EduBoardDoc visibleBoardForExport(EduBoardDoc doc, int revealedCount) {
-  if (revealedCount >= doc.steps.length) return doc;
-  final count = math.max(0, revealedCount);
-  // Resolve cue IDs before truncation, then share the sanitized steps between
-  // both views of the document (flat list and columns).
-  final steps = [for (final step in doc.steps.take(count)) _visibleExportStep(doc, step, count)];
-  return doc.copyWith(
-    steps: steps,
-    columns: [
-      for (final col in doc.columns)
-        if (col.steps.isNotEmpty && col.steps.first.order < count)
-          EduBoardColumn(
-            id: col.id,
-            title: col.title,
-            steps: [for (final step in col.steps) if (step.order < count) steps[step.order]],
-          ),
-    ],
-    branchLinks: const [],
+/// Freeze the same visible cards and writing slices as the live board.
+/// Archives have no prediction state. Only an explicit set (even an empty
+/// one) applies live prediction gates and includes revealed quiz feedback.
+EduBoardDoc visibleBoardForExport(
+  EduBoardDoc doc,
+  int revealedCount, {
+  Map<String, double> stepWriteProgress = const {},
+  Set<String>? unlockedPredictStepIds,
+}) {
+  return visibleBoardForVision(
+    doc,
+    revealedCount: revealedCount,
+    stepWriteProgress: stepWriteProgress,
+    unlockedPredictStepIds: unlockedPredictStepIds ?? {for (final step in doc.steps) step.id},
+    formatPredictionBody: unlockedPredictStepIds == null ? null : _visibleExportStep,
   );
 }
 
-EduBoardStep _visibleExportStep(EduBoardDoc doc, EduBoardStep step, int count) {
-  if (step.cues.isEmpty) return step;
-  final cues = <EduBoardCue>[
-    for (final cue in step.cues)
-      if (cue.targetsVisible(doc, count, owner: step)) cue,
-  ];
-  if (cues.length == step.cues.length) return step;
-  return EduBoardStep(
-    id: step.id,
-    columnIndex: step.columnIndex,
-    order: step.order,
-    kind: step.kind,
-    title: step.title,
-    body: step.body,
-    formula: step.formula,
-    why: step.why,
-    say: step.say,
-    lab: step.lab,
-    uiJson: step.uiJson,
-    cues: cues,
-    cuePhrases: {for (final cue in cues) cue.id: ?step.cuePhrases[cue.id]},
-    predict: step.predict,
-    sourceRef: step.sourceRef,
-    closedBook: step.closedBook,
-    allowScratchpad: step.allowScratchpad,
-  );
+String _visibleExportStep(String body, EduPredictChallenge predict) {
+  if (!predict.hasCorrectAnswer && predict.revealExplanation.isEmpty) return body;
+  return [
+    if (body.isNotEmpty) body,
+    '先猜后看 · ${predict.question}',
+    if (predict.correctIndex case final index?) '正确选项：${String.fromCharCode(0x41 + index)}. ${predict.options[index]}',
+    if (predict.revealExplanation.isNotEmpty) predict.revealExplanation,
+  ].join('\n');
 }
 
 List<String> _visibleCueNotes(EduBoardDoc doc, EduBoardStep step) => [

@@ -2980,12 +2980,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     Feel.tick();
     final theme = Theme.of(context);
     final doc = _doc.copyWith(inkCardHeights: Map.unmodifiable(_measuredHeights));
-    final visibleDoc = visibleBoardForExport(doc, _revealedCount);
-    final visibleCards = {for (final step in visibleDoc.steps) step.id};
-    // Freeze geometry and ink at the same reveal boundary as the exported text.
-    final strokes = List<EduInkStroke>.unmodifiable(
-      _ink.strokes.where((stroke) => stroke.cardId == null || visibleCards.contains(stroke.cardId)),
+    final visibleDoc = visibleBoardForExport(
+      doc,
+      _revealedCount,
+      stepWriteProgress: _visionWriteProgressMap(),
+      unlockedPredictStepIds: _unlockedPredictStepIds,
     );
+    // Freeze geometry and ink at the same reveal boundary as the exported text.
+    final strokes = visibleInkStrokesForDoc(_ink.strokes, visibleDoc);
     final surface = _surface;
     final safeBase = _safeExportTempStem(visibleDoc.id);
 
