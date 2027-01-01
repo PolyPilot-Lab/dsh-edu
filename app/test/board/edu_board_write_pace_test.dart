@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:dsh_app/board/edu_board_archive.dart';
+import 'package:dsh_app/board/edu_board_cue.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_board_player.dart';
 import 'package:dsh_app/board/edu_board_store.dart';
 import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/speech/edge_tts.dart';
 import 'package:dsh_app/speech/read_aloud.dart';
 import 'package:dsh_app/state/edu_board_split_state.dart';
 import 'package:dsh_app/state/edu_edition.dart';
@@ -12,6 +14,7 @@ import 'package:dsh_app/ui/board/edu_board_card.dart';
 import 'package:dsh_app/ui/board/edu_board_controllers.dart';
 import 'package:dsh_app/ui/board/edu_board_handwrite_reveal.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
+import 'package:dsh_app/ui/board/edu_board_study.dart';
 import 'package:dsh_app/ui/settings/interface_page.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
@@ -40,6 +43,21 @@ class _DelayedPaceController extends EduBoardWritePaceController {
     _done = true;
     state = resolvedPace;
     return resolvedPace;
+  }
+}
+
+class _DelayedStudy extends EduBoardStudy {
+  _DelayedStudy() : super(ProviderContainer(), 'pace-test-session');
+
+  final requests = <String>[];
+  final writes = <Completer<bool>>[];
+
+  @override
+  Future<bool> reveal(EduBoardDoc doc, EduBoardStep step) {
+    requests.add(step.id);
+    final write = Completer<bool>();
+    writes.add(write);
+    return write.future;
   }
 }
 
@@ -412,6 +430,244 @@ void main() {
       expect(tester.widget<EduBoardCard>(card('sB')).writeProgress, greaterThan(0.0));
       expect(tester.takeException(), isNull);
 
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+
+    test('upstream 0ms pace preserves word-aligned cue while loading and triggers on delayed word boundary', () {
+      const cue = EduBoardCue(id: 'c_late_tts', kind: EduCueKind.circle, stepId: 's1', word: '负号');
+      const s1 = EduBoardStep(
+        id: 's1',
+        columnIndex: 0,
+        order: 0,
+        kind: EduStepKind.derivation,
+        title: '第一步',
+        body: '这里注意负号变化',
+        say: '这里注意负号变化',
+        cues: [cue],
+      );
+      const s2 = EduBoardStep(
+        id: 's2',
+        columnIndex: 0,
+        order: 1,
+        kind: EduStepKind.derivation,
+        title: '第二步',
+        body: '继续推导',
+      );
+      const doc = EduBoardDoc(
+        id: 'b-upstream-cue',
+        title: 'Upstream Cue Alignment',
+        columns: [EduBoardColumn(id: 'c1', title: 'Col', steps: [s1, s2])],
+        steps: [s1, s2],
+      );
+
+      // 1. Delayed TTS (2100ms) with word boundary at 600ms (-120ms lead -> 2580ms):
+      // zero-duration writing at 1500/1520ms must NOT prematurely consume c_late_tts.
+      final player = EduBoardPlayer(
+        doc: doc,
+        pace: EduBoardWritePace.upstream,
+        gateMs: 1500,
+        gapMs: 450,
+        maxVoiceLoadWaitMs: 4500,
+      )..start(nowMs: 0);
+      expect(player.onVoiceLoadingChanged('s1', loading: true, nowMs: 0), isEmpty);
+
+      final gateEffects = player.tick(1500);
+      expect(gateEffects.whereType<EduPlayerStartWritingEffect>().single.durationMs, 0);
+      expect(gateEffects.whereType<EduPlayerCueEffect>(), isEmpty);
+
+      expect(player.tick(1520), isEmpty);
+      expect(player.tick(1950), isEmpty);
+      expect(player.onVoiceStarted('s1', nowMs: 2100), isEmpty);
+      expect(
+        player.onWordBoundaries(
+          's1',
+          const [
+            EdgeWordBoundary(offsetMs: 0, durationMs: 300, text: '这里注意'),
+            EdgeWordBoundary(offsetMs: 600, durationMs: 250, text: '负号'),
+            EdgeWordBoundary(offsetMs: 850, durationMs: 250, text: '变化'),
+          ],
+          elapsedMs: 0,
+          nowMs: 2100,
+        ),
+        isEmpty,
+      );
+
+      expect(player.tick(2579), isEmpty);
+      final due = player.tick(2580);
+      expect(due, hasLength(1));
+      final cueEffect = due.single as EduPlayerCueEffect;
+      expect(cueEffect.cue.id, 'c_late_tts');
+      expect(cueEffect.triggerMs, 480);
+      expect(cueEffect.matchedPhrase, isTrue);
+      // Never re-emits after triggering once.
+      expect(player.tick(2600).whereType<EduPlayerCueEffect>(), isEmpty);
+
+      // 2. If TTS loading fails instead of starting, deferred cue flushes as silent fallback.
+      final failPlayer = EduBoardPlayer(
+        doc: doc,
+        pace: EduBoardWritePace.upstream,
+        gateMs: 1500,
+        gapMs: 450,
+        maxVoiceLoadWaitMs: 4500,
+      )..start(nowMs: 0);
+      failPlayer.onVoiceLoadingChanged('s1', loading: true, nowMs: 0);
+      failPlayer.tick(1500);
+      expect(failPlayer.tick(1520), isEmpty);
+      final failEffects = failPlayer.onVoiceLoadingChanged('s1', loading: false, nowMs: 1800);
+      expect(failEffects.whereType<EduPlayerCueEffect>().single.cue.id, 'c_late_tts');
+      expect(failPlayer.tick(2250).whereType<EduPlayerAdvanceEffect>().single.toStepId, 's2');
+
+      // 3. If TTS stays stuck loading past maxVoiceLoadWaitMs, deferred cue flushes on timeout.
+      final timeoutPlayer = EduBoardPlayer(
+        doc: doc,
+        pace: EduBoardWritePace.upstream,
+        gateMs: 1500,
+        gapMs: 450,
+        maxVoiceLoadWaitMs: 4500,
+      )..start(nowMs: 0);
+      timeoutPlayer.onVoiceLoadingChanged('s1', loading: true, nowMs: 0);
+      timeoutPlayer.tick(1500);
+      expect(timeoutPlayer.tick(4400), isEmpty);
+      final timeoutEffects = timeoutPlayer.tick(4500);
+      expect(timeoutEffects.whereType<EduPlayerCueEffect>().single.cue.id, 'c_late_tts');
+      expect(timeoutPlayer.tick(4950).whereType<EduPlayerAdvanceEffect>().single.toStepId, 's2');
+    });
+
+    testWidgets('same-ID doc.copyWith refresh during pace hydration re-schedules lecture and never strands step 1', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      const s1 = EduBoardStep(
+        id: 's1',
+        columnIndex: 0,
+        order: 0,
+        kind: EduStepKind.derivation,
+        title: '第一步',
+        body: '这是一段同文档刷新场景的板书内容，用于验证不会永久停在隐藏态。',
+      );
+      const doc1 = EduBoardDoc(
+        id: 'same-id-board',
+        title: 'Same ID',
+        columns: [EduBoardColumn(id: 'c1', title: 'Col', steps: [s1])],
+        steps: [s1],
+      );
+      // Same id, same ledger key, same step id, same step count (distinct instance).
+      final doc2 = doc1.copyWith();
+
+      final gate = Completer<void>();
+      final archive = EduBoardArchive(rootDir: () async => throw StateError('memory'));
+      final docNotifier = ValueNotifier<EduBoardDoc>(doc1);
+      addTearDown(docNotifier.dispose);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            eduBoardWritePaceProvider.overrideWith(() => _DelayedPaceController(gate, EduBoardWritePace.upstream)),
+          ],
+          child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('zh'),
+            theme: buildLightTheme(),
+            home: ValueListenableBuilder<EduBoardDoc>(
+              valueListenable: docNotifier,
+              builder: (_, doc, _) => EduBoardPage(doc: doc, archive: archive, autoStartLecture: true),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 120));
+      Finder card(String id) => find.byWidgetPredicate((w) => w is EduBoardCard && w.step.id == id);
+      expect(tester.widget<EduBoardCard>(card('s1')).writeProgress, 0.0);
+
+      // Deliver same-ID copyWith refresh BEFORE pace hydration finishes.
+      docNotifier.value = doc2;
+      await tester.pump();
+      expect(tester.widget<EduBoardCard>(card('s1')).writeProgress, 0.0);
+
+      // Once pace hydration completes, lecture starts on doc2 with persisted upstream (0ms) pace.
+      gate.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 1550));
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(tester.widget<EduBoardCard>(card('s1')).writeProgress, 1.0);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+
+    testWidgets('cancelling to overview during async study ledger authorization releases initial step-1 hold', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final study = _DelayedStudy();
+      addTearDown(study.container.dispose);
+
+      const s1 = EduBoardStep(
+        id: 's1',
+        columnIndex: 0,
+        order: 0,
+        kind: EduStepKind.problem,
+        title: '题干',
+        body: '求函数导数并写出切线方程。',
+      );
+      const s2 = EduBoardStep(
+        id: 's2',
+        columnIndex: 0,
+        order: 1,
+        kind: EduStepKind.hint,
+        title: '提示',
+        body: '先对多项式逐项求导。',
+      );
+      const doc = EduBoardDoc(
+        id: 'ledger-cancel-board',
+        title: 'Ledger Cancel',
+        revealStepByStep: false,
+        columns: [EduBoardColumn(id: 'c1', title: 'Col', steps: [s1, s2])],
+        steps: [s1, s2],
+      );
+      final archive = EduBoardArchive(rootDir: () async => throw StateError('memory'));
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('zh'),
+            theme: buildLightTheme(),
+            home: EduBoardPage(doc: doc, archive: archive, study: study, autoStartLecture: true),
+          ),
+        ),
+      );
+      // Let pace hydration complete so _revealThrough blocks on async study ledger write for s2.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(study.requests, ['s2']);
+
+      Finder card(String id) => find.byWidgetPredicate((w) => w is EduBoardCard && w.step.id == id);
+      expect(tester.widget<EduBoardCard>(card('s1')).writeProgress, 0.0);
+
+      // Cancel by tapping overview BEFORE study ledger authorization completes.
+      await tester.tap(find.byTooltip('全览白板'));
+      await tester.pump();
+
+      // Step 1 hold MUST be released immediately (never stranded hidden at 0.0).
+      expect(tester.widget<EduBoardCard>(card('s1')).writeProgress, 1.0);
+
+      // Completing the stale ledger write later must keep step 1 visible and not re-hold it.
+      study.writes.single.complete(true);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(tester.widget<EduBoardCard>(card('s1')).writeProgress, 1.0);
+      expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
     });

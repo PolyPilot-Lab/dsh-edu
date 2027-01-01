@@ -481,7 +481,7 @@ final class EduBoardPlayer {
       if (_phase == EduPlayerPhase.writing && _writeElapsedMs >= _writeDurationMs) {
         _writingCompleted = true;
         if (!_hasWordBoundaries) {
-          effects.addAll(_flushRemainingCues(step));
+          effects.addAll(_flushRemainingCues(step, skipVoiceAligned: _deferringVoiceAlignedCues));
         }
         _phase = EduPlayerPhase.speaking;
         if (_voiceLoadHoldActive && overflowDt > 0) {
@@ -508,6 +508,8 @@ final class EduBoardPlayer {
       if (_advanceArmed && _advanceElapsedMs >= _advanceTargetMs) {
         effects.add(_advanceOrComplete(step));
       }
+    } else if (_writingStarted && !_writingCompleted) {
+      effects.addAll(_emitDueCues(step));
     }
     return effects;
   }
@@ -843,6 +845,12 @@ final class EduBoardPlayer {
   bool get _voiceLoadHoldActive =>
       _voiceLoading && !_voiceStarted && !_voiceEnded && _voiceLoadElapsedMs < maxVoiceLoadWaitMs;
 
+  /// While TTS is still loading (within [maxVoiceLoadWaitMs]) or has just
+  /// started after writing completed without boundaries yet, keep word/phrase
+  /// aligned cues un-consumed so delayed WordBoundaries trigger on voice clock.
+  bool get _deferringVoiceAlignedCues =>
+      !_hasWordBoundaries && (_voiceLoadHoldActive || (_writingCompleted && _voiceStarted && !_voiceEnded));
+
   bool get _canAutoAdvance => _voiceEnded ? _voiceEndedNaturally : (!_voiceStarted && !_voiceLoadHoldActive);
 
   void _enterStep(int index) {
@@ -920,9 +928,10 @@ final class EduBoardPlayer {
   void _completeWriting(EduBoardStep step, List<EduBoardPlayerEffect> effects, {required int overflowDt}) {
     _writingCompleted = true;
     // Flush progress-based fallback cues before leaving writing; word-timed
-    // cues stay gated by speech timestamps until voice finishes naturally.
+    // cues stay gated while TTS is still loading or delivering word boundaries,
+    // falling back to silent flush only if voice fails, ends, or times out.
     if (!_hasWordBoundaries) {
-      effects.addAll(_flushRemainingCues(step));
+      effects.addAll(_flushRemainingCues(step, skipVoiceAligned: _deferringVoiceAlignedCues));
     }
     _phase = EduPlayerPhase.speaking;
     var postHoldOverflow = overflowDt;
@@ -970,12 +979,16 @@ final class EduBoardPlayer {
     ];
   }
 
-  bool _isAutoCueEligible(EduBoardStep step, EduBoardCue cue, {required bool hasBoundaries}) {
-    if (cue.kind != EduCueKind.clear && cue.kind != EduCueKind.focus) return true;
-    if (!hasBoundaries) return false;
+  bool _isVoiceAlignedCue(EduBoardStep step, EduBoardCue cue) {
     final hasWord = cue.word != null && cue.word!.trim().isNotEmpty;
     final hasPhrase = step.cuePhrases[cue.id]?.trim().isNotEmpty ?? false;
     return hasWord || hasPhrase;
+  }
+
+  bool _isAutoCueEligible(EduBoardStep step, EduBoardCue cue, {required bool hasBoundaries}) {
+    if (cue.kind != EduCueKind.clear && cue.kind != EduCueKind.focus) return true;
+    if (!hasBoundaries) return false;
+    return _isVoiceAlignedCue(step, cue);
   }
 
   List<EduCueTiming> _buildFallbackTimings(EduBoardStep step, List<EduBoardCue> candidates, int writeDurationMs) {
@@ -1005,8 +1018,10 @@ final class EduBoardPlayer {
   List<EduBoardPlayerEffect> _emitDueCues(EduBoardStep step) {
     // _completeWriting appends to this list even for steps without cues.
     final effects = <EduBoardPlayerEffect>[];
+    final deferVoiceAligned = _deferringVoiceAlignedCues;
     for (final timing in _scheduledCues) {
       if (_emittedCueIds.contains(timing.cue.id)) continue;
+      if (deferVoiceAligned && _isVoiceAlignedCue(step, timing.cue)) continue;
       if (_activeCueClockMs >= timing.triggerMs) {
         _emittedCueIds.add(timing.cue.id);
         effects.add(
@@ -1022,10 +1037,11 @@ final class EduBoardPlayer {
     return effects;
   }
 
-  List<EduBoardPlayerEffect> _flushRemainingCues(EduBoardStep step) {
+  List<EduBoardPlayerEffect> _flushRemainingCues(EduBoardStep step, {bool skipVoiceAligned = false}) {
     if (_scheduledCues.isEmpty) return const [];
     final effects = <EduBoardPlayerEffect>[];
     for (final timing in _scheduledCues) {
+      if (skipVoiceAligned && _isVoiceAlignedCue(step, timing.cue)) continue;
       if (_emittedCueIds.add(timing.cue.id)) {
         effects.add(
           EduPlayerCueEffect(

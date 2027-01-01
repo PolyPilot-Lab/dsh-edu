@@ -514,6 +514,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   void _scheduleInitialPresentation() {
     final doc = _doc;
     if (widget.autoStartLecture && doc.steps.isNotEmpty) {
+      _pendingAutoLectureStart = true;
       _writingNotifier.holdForVoice(doc.steps.first.id);
     }
     final generation = _restoreGeneration;
@@ -524,7 +525,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       if (!stillCurrent()) return;
       void revealAndPresent() {
         if (!stillCurrent()) return;
-        _waitingForPaceHydration = false;
         unawaited(_revealThrough(_openingCount, stillWanted: stillCurrent, onReady: _presentInitial));
       }
 
@@ -532,9 +532,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       if (paceCtrl.isLoaded) {
         revealAndPresent();
       } else {
-        if (widget.autoStartLecture && doc.steps.isNotEmpty) {
-          _waitingForPaceHydration = true;
-        }
         unawaited(paceCtrl.ensureLoaded().then((_) => revealAndPresent()));
       }
     });
@@ -543,16 +540,22 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   void _presentInitial() {
     if (widget.autoStartLecture && _doc.steps.isNotEmpty) {
       _startLectureWalkthrough(glideCamera: false);
-    } else if (widget.initialCues.isNotEmpty) {
-      var firstCueDelay = 0;
-      if (_doc.steps.isNotEmpty) {
-        final writeMs = _writingDurationMsFor(_doc.steps.first);
-        _startWritingForStep(_doc.steps.first, durationMs: writeMs);
-        firstCueDelay = (writeMs * 0.45).round();
+    } else {
+      if (_pendingAutoLectureStart) {
+        _pendingAutoLectureStart = false;
+        _writingNotifier.finishNow();
       }
-      _applyCues(widget.initialCues, initialDelayMs: firstCueDelay);
-    } else if (_doc.steps.isNotEmpty) {
-      _playStepChoreography(_doc.steps.first, glideCamera: false);
+      if (widget.initialCues.isNotEmpty) {
+        var firstCueDelay = 0;
+        if (_doc.steps.isNotEmpty) {
+          final writeMs = _writingDurationMsFor(_doc.steps.first);
+          _startWritingForStep(_doc.steps.first, durationMs: writeMs);
+          firstCueDelay = (writeMs * 0.45).round();
+        }
+        _applyCues(widget.initialCues, initialDelayMs: firstCueDelay);
+      } else if (_doc.steps.isNotEmpty) {
+        _playStepChoreography(_doc.steps.first, glideCamera: false);
+      }
     }
   }
 
@@ -614,7 +617,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       // The committed message can arrive after an in-place voice correction.
       // Its newly available storage alias does not supersede that correction.
       if (receivedAlias && !identical(_doc, oldWidget.doc)) return;
-      if (_player != null && !identical(_doc, widget.doc)) _stopAutoPlay();
+      final hadPendingLecture = _pendingAutoLectureStart;
+      if ((_player != null || hadPendingLecture) && !identical(_doc, widget.doc)) _stopAutoPlay();
       final prevLen = _doc.steps.length;
       final replacing = (receivedAlias || (!widget.isStreaming && !oldWidget.isStreaming)) &&
           !sameEduBoardStepPrefix(_doc, widget.doc);
@@ -633,6 +637,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         _revealedCount = _authorizedPrefix(replacing ? _openingCount : _revealedCount.clamp(0, doc.steps.length));
         _activeIndex = _activeIndex.clamp(0, math.max(0, _revealedCount - 1));
         _restoration = _restoreState(liveUpdate: oldWidget.isStreaming, receivedAlias: true);
+        if (hadPendingLecture && widget.autoStartLecture && !widget.isStreaming && doc.steps.isNotEmpty) {
+          _scheduleInitialPresentation();
+        }
         return;
       }
       final target = widget.isStreaming || oldWidget.isStreaming || !doc.revealStepByStep
@@ -644,15 +651,19 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       // embedded view for the same fence does not confer write authority.
       final newFence = widget.embedded && widget.rawBoardJson != null && oldWidget.rawBoardJson != widget.rawBoardJson;
       _saveDocument(liveUpdate: oldWidget.isStreaming || newFence);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !identical(doc, _doc)) return;
-        unawaited(_revealThrough(target, onReady: () {
-          if (widget.isStreaming && doc.steps.length > prevLen) {
-            _startWritingForStep(doc.steps.last);
-            if (!_detached && !_overview) _focusStep(doc.steps.last.order);
-          }
-        }));
-      });
+      if (hadPendingLecture && widget.autoStartLecture && !widget.isStreaming && doc.steps.isNotEmpty) {
+        _scheduleInitialPresentation();
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !identical(doc, _doc)) return;
+          unawaited(_revealThrough(target, onReady: () {
+            if (widget.isStreaming && doc.steps.length > prevLen) {
+              _startWritingForStep(doc.steps.last);
+              if (!_detached && !_overview) _focusStep(doc.steps.last.order);
+            }
+          }));
+        });
+      }
     } else if (!oldWidget.autoStartLecture && widget.autoStartLecture && _doc.steps.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _startLectureWalkthrough(glideCamera: true);
@@ -1430,16 +1441,17 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _player!.phase != EduPlayerPhase.done &&
       _player!.phase != EduPlayerPhase.interrupted;
 
-  bool _waitingForPaceHydration = false;
+  bool _pendingAutoLectureStart = false;
 
   void _stopPlayer() {
-    final wasWaitingForPace = _waitingForPaceHydration;
-    _waitingForPaceHydration = false;
+    final hadPendingLecture = _pendingAutoLectureStart;
+    _pendingAutoLectureStart = false;
     _awaitingLedger = false;
     _playerTicker?.stop();
-    // Discarding a paused checkpoint or pre-hydration hold also discards the
-    // only way to restart a held card.
-    if (wasWaitingForPace ||
+    // Discarding a paused checkpoint or pre-player lecture hold (awaiting pace
+    // hydration or initial study-ledger authorization) also discards the only
+    // way to start the held card.
+    if (hadPendingLecture ||
         _player?.phase == EduPlayerPhase.awaitingVoice ||
         _player?.phase == EduPlayerPhase.interrupted) {
       _writingNotifier.finishNow();
@@ -1811,14 +1823,20 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   void _startLectureWalkthrough({bool glideCamera = true}) {
-    if (_revealedCount == 0 || !mounted) return;
+    if (_revealedCount == 0 || !mounted) {
+      if (_pendingAutoLectureStart) {
+        _pendingAutoLectureStart = false;
+        _writingNotifier.finishNow();
+      }
+      return;
+    }
     final paceCtrl = ref.read(eduBoardWritePaceProvider.notifier);
     if (!paceCtrl.isLoaded) {
       final doc = _doc;
       final generation = _restoreGeneration;
       final selection = _selectionRevision;
       final startIdx = _activeIndex >= _doc.steps.length - 1 && _doc.steps.length > 1 ? 0 : _activeIndex;
-      _waitingForPaceHydration = true;
+      _pendingAutoLectureStart = true;
       _writingNotifier.holdForVoice(_doc.steps[startIdx].id);
       unawaited(
         paceCtrl.ensureLoaded().then((_) {
@@ -1828,13 +1846,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
               !identical(doc, _doc)) {
             return;
           }
-          _waitingForPaceHydration = false;
           _startLectureWalkthrough(glideCamera: glideCamera);
         }),
       );
       return;
     }
-    _waitingForPaceHydration = false;
+    // Clear pending hold before _stopPlayer so handing off to EduBoardPlayer
+    // does not briefly flash finishNow() before holdForVoice(step.id).
+    _pendingAutoLectureStart = false;
     // If already at the final step of a multi-step board, restart cleanly from step 1.
     final prevIndex = _activeIndex;
     final startIdx = _activeIndex >= _doc.steps.length - 1 && _doc.steps.length > 1 ? 0 : _activeIndex;
