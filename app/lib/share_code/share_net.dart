@@ -127,7 +127,7 @@ class HttpShareNet implements ShareNet {
       final files = json is Map ? json['files'] : null;
       if (files is! Map) throw GistException(appL10n.pluginsGistNotFound);
       var found = false;
-      HttpException? rawError;
+      Exception? rawError;
       for (final file in files.values) {
         if (file is! Map) continue;
         final name = file['filename'];
@@ -139,8 +139,10 @@ class HttpShareNet implements ShareNet {
           if (raw is! String || !raw.startsWith('https://gist.githubusercontent.com/')) continue;
           try {
             yield await _getText(Uri.parse(raw), timeout: const Duration(seconds: 20));
-          } on HttpException catch (error) {
-            // A missing raw file need not invalidate a later match.
+          } on Exception catch (error) {
+            // A raw download is optional. Keep its failure for the case
+            // where no candidate was readable, but still try later files.
+            if (error is! IOException && error is! TimeoutException && error is! FormatException) rethrow;
             rawError = error;
             continue;
           }
@@ -156,6 +158,10 @@ class HttpShareNet implements ShareNet {
       throw GistException(appL10n.pluginsGitHubTimeout);
     } on HttpException catch (e) {
       throw GistException(e.message.contains('404') ? appL10n.pluginsGistNotFound : appL10n.pluginsGistReadFailed);
+    } on IOException {
+      throw GistException(appL10n.pluginsGistReadFailed);
+    } on FormatException {
+      throw GistException(appL10n.pluginsGistReadFailed);
     }
   }
 
@@ -171,7 +177,7 @@ class HttpShareNet implements ShareNet {
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
       final response = await request.close().timeout(timeout);
       if (response.statusCode != HttpStatus.ok) {
-        await response.drain<void>();
+        await response.drain<void>().timeout(timeout);
         throw HttpException('HTTP ${response.statusCode}', uri: url);
       }
       return await _read(response, 2 * 1024 * 1024).timeout(timeout);

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/share_code/share_codec.dart';
 import 'package:dsh_app/share_code/share_code_state.dart';
 import 'package:dsh_app/share_code/share_link.dart';
@@ -20,10 +21,59 @@ const profile = ProfileShare(
 );
 
 void main() {
+  const gist = 'https://api.github.com/gists/$id';
+  const raw = 'https://gist.githubusercontent.com';
+  for (final (failure, message) in [
+    (TimeoutException('raw'), appL10n.pluginsGitHubTimeout),
+    (const SocketException('raw'), appL10n.pluginsGitHubUnreachable),
+    (<int>[0xff], appL10n.pluginsGistReadFailed),
+  ]) {
+    test('a failed raw file (${failure.runtimeType}) does not hide a later match or lose its error', () async {
+      final text = encodeShareFile(profile);
+      final link = ShareLink.gist(id, encodeShareCode(profile).split('.').last);
+      final requests = <String>[];
+      HttpShareNet network({required bool laterMatch}) {
+        final body = jsonEncode({
+          'files': {
+            'bad': {'filename': 'bad.dshgo', 'truncated': true, 'raw_url': '$raw/bad'},
+            if (laterMatch) ...{
+              'good': {'filename': 'good.dshgo', 'truncated': true, 'raw_url': '$raw/good'},
+              'unused': {'filename': 'unused.dshgo', 'truncated': true, 'raw_url': '$raw/unused'},
+            },
+          },
+        });
+        return HttpShareNet(client: () => _GistClient(requests, {gist: body, '$raw/bad': failure, '$raw/good': text}));
+      }
+
+      expect(await fetchShareLinkText(link, network(laterMatch: true)), text);
+      expect(requests, [gist, '$raw/bad', '$raw/good']);
+      await expectLater(
+        fetchShareLinkText(link, network(laterMatch: false)),
+        throwsA(isA<GistException>().having((e) => e.message, 'message', message)),
+      );
+    });
+  }
+
+  test('a damaged copy with the requested suffix does not shadow the checked Gist file', () async {
+    final code = encodeShareCode(profile);
+    final sum = code.split('.').last;
+    final other = encodeShareCode(const ProfileShare(name: 'other')).split('.').first;
+    final text = encodeShareFile(profile, code: code);
+    final body = jsonEncode({
+      'files': {
+        'damaged': {'filename': 'damaged.dshgo', 'content': '$other.$sum'},
+        'valid': {'filename': 'valid.dshgo', 'content': text},
+        'unused': {'filename': 'unused.dshgo', 'truncated': true, 'raw_url': '$raw/unused'},
+      },
+    });
+    final requests = <String>[];
+    final net = HttpShareNet(client: () => _GistClient(requests, {gist: body}));
+    expect(await fetchShareLinkText(ShareLink.gist(id, sum), net), text);
+    expect(requests, [gist]);
+  });
+
   for (final match in ['inline', 'raw', 'none']) {
     test('multiple Gist files select by checksum (match: $match)', () async {
-      const gist = 'https://api.github.com/gists/$id';
-      const raw = 'https://gist.githubusercontent.com';
       final text = encodeShareFile(profile);
       final link = ShareLink.gist(id, encodeShareCode(profile).split('.').last);
       final body = jsonEncode({
@@ -118,12 +168,14 @@ void main() {
 class _GistClient implements HttpClient {
   _GistClient(this.requests, this.responses);
   final List<String> requests;
-  final Map<String, String> responses;
+  final Map<String, Object> responses;
 
   @override
   Future<HttpClientRequest> getUrl(Uri url) async {
     requests.add(url.toString());
-    return _GistRequest(responses[url.toString()]);
+    final response = responses[url.toString()];
+    if (response is Exception) throw response;
+    return _GistRequest(response is String ? utf8.encode(response) : response as List<int>?);
   }
 
   @override
@@ -132,7 +184,7 @@ class _GistClient implements HttpClient {
 
 class _GistRequest extends Fake implements HttpClientRequest {
   _GistRequest(this.body);
-  final String? body;
+  final List<int>? body;
 
   @override
   final headers = _Headers();
@@ -147,9 +199,9 @@ class _Headers implements HttpHeaders {
 }
 
 class _GistResponse extends StreamView<List<int>> implements HttpClientResponse {
-  _GistResponse(String? body)
+  _GistResponse(List<int>? body)
     : statusCode = body == null ? HttpStatus.notFound : HttpStatus.ok,
-      super(Stream.value(utf8.encode(body ?? '')));
+      super(Stream.value(body ?? const <int>[]));
 
   @override
   final int statusCode;

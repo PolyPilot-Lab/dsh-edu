@@ -229,33 +229,49 @@
     return json;
   }
 
-  async function fetchGistCode(id, sum) {
-    var res = await fetch('https://api.github.com/gists/' + encodeURIComponent(id), {
-      headers: { Accept: 'application/vnd.github+json' },
-      referrerPolicy: 'no-referrer',
-      credentials: 'omit'
-    });
-    if (!res.ok) throw new Error('gist');
-    var gist = await res.json();
+  async function fetchGistProfile(id, sum) {
+    try {
+      var res = await fetch('https://api.github.com/gists/' + encodeURIComponent(id), {
+        headers: { Accept: 'application/vnd.github+json' },
+        referrerPolicy: 'no-referrer',
+        credentials: 'omit'
+      });
+      if (!res.ok) throw new Error('gist');
+      var gist = await res.json();
+    } catch (_) {
+      throw new Error('gist');
+    }
     var files = gist && gist.files ? Object.values(gist.files) : [];
+    var decodeError;
     for (var i = 0; i < files.length; i++) {
       var f = files[i];
       if (!f || typeof f.filename !== 'string' || !/\.dshgo$/.test(f.filename)) continue;
-      var content = f.content;
-      if (f.truncated && typeof f.raw_url === 'string' && f.raw_url.indexOf('https://gist.githubusercontent.com/') === 0) {
-        var raw = await fetch(f.raw_url, { referrerPolicy: 'no-referrer', credentials: 'omit' });
-        if (!raw.ok) continue;
-        content = await raw.text();
-      }
-      if (typeof content !== 'string') continue;
       try {
+        var content = f.content;
+        if (f.truncated || typeof content !== 'string') {
+          if (typeof f.raw_url !== 'string' || f.raw_url.indexOf('https://gist.githubusercontent.com/') !== 0) continue;
+          var options = { referrerPolicy: 'no-referrer', credentials: 'omit' };
+          if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) options.signal = AbortSignal.timeout(20000);
+          var raw = await fetch(f.raw_url, options);
+          if (!raw.ok) continue;
+          content = await raw.text();
+        }
         var code = window.DshgoViewer.readEnvelope(content).code.trim();
-        if (isCode(code) && code.endsWith('.' + sum)) return code;
       } catch (_) {
-        // An unrelated or unreadable file need not invalidate a later match.
+        // A failed download, interrupted body or invalid envelope only rules out this file.
+        continue;
+      }
+      if (!isCode(code) || !code.endsWith('.' + sum)) continue;
+      try {
+        var body = await decode(code);
+        if (body.kind === 'profile') return body;
+      } catch (error) {
+        // A damaged copy may retain the right suffix. Keep the decode error
+        // for the user if no later file passes the checksum and format checks.
+        decodeError = error;
       }
     }
-    throw new Error('gist');
+    throw decodeError || new Error('gist');
   }
 
   function str(v, max) {
@@ -432,9 +448,7 @@
       return;
     }
     try {
-      if (!code) code = await fetchGistCode(gist, sum).catch(function () { throw new Error('gist'); });
-      var body = await decode(code);
-      if (profile && body.kind !== 'profile') throw new Error('gist');
+      var body = profile ? await fetchGistProfile(gist, sum) : await decode(code);
       if (body.kind === 'plugin') showPlugin(body); else showProfile(body);
       openBtn.href = appLink || APP_SCHEME + '://share/' + body.kind + '?p=' + code;
       openBtn.hidden = false;

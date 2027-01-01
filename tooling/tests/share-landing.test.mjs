@@ -34,7 +34,7 @@ function build() {
 const { html, js } = build();
 
 // Run the shipped scripts in page order, with no network or browser dependencies.
-async function visit(hash, gistContent, precedingFiles = {}) {
+async function visit(hash, gistContent, precedingFiles = {}, readRaw) {
   const created = [], requests = [];
   const main = {};
   const ids = {};
@@ -53,9 +53,10 @@ async function visit(hash, gistContent, precedingFiles = {}) {
   };
   await runInNewContext(js, {
     document, navigator: { language: 'en-US' }, location: { hash }, window: { crypto: webcrypto },
-    crypto: webcrypto, URLSearchParams, atob, btoa, DecompressionStream, Blob, TextDecoder,
-    async fetch(url) {
+    crypto: webcrypto, URLSearchParams, atob, btoa, DecompressionStream, Blob, TextDecoder, AbortSignal,
+    async fetch(url, options) {
       requests.push({ url, openHidden: ids.open.hidden });
+      if (url !== 'https://api.github.com/gists/' + gistId) return readRaw(url, options);
       return Response.json({ files: { ...precedingFiles, file: { filename: 'sample.dshgo', content: gistContent } } });
     },
   });
@@ -138,6 +139,49 @@ test('a Gist with several files opens only the profile matching the link checksu
   assert.equal(page.title.textContent, '练习配置');
   assert.equal(page.open.href, 'dshgo://share/profile?' + gistParams);
   assert.equal((await visit('#' + gistParams, plugin, preceding)).open.hidden, true);
+});
+
+test('a failed raw request or response body cannot block the next checked Gist profile', async () => {
+  const raw = 'https://gist.githubusercontent.com/';
+  const preceding = {
+    untrusted: { filename: 'untrusted.dshgo', truncated: true, raw_url: 'https://example.org/file', content: profile },
+    first: { filename: 'first.dshgo', truncated: true, raw_url: raw + 'first' },
+    second: { filename: 'second.dshgo', truncated: true, raw_url: raw + 'second' },
+    last: { filename: 'last.dshgo', truncated: true, raw_url: raw + 'last' },
+    unused: { filename: 'unused.dshgo', truncated: true, raw_url: raw + 'unused' },
+  };
+  const rawRequests = [];
+  const page = await visit('#' + gistParams, undefined, preceding, async (url, options) => {
+    rawRequests.push([url, options.referrerPolicy, options.credentials, options.signal instanceof AbortSignal]);
+    if (url === raw + 'first') throw new TypeError('connection failed');
+    if (url === raw + 'second') return { ok: true, async text() { throw new Error('interrupted'); } };
+    return new Response(profile);
+  });
+  assert.deepEqual(rawRequests, ['first', 'second', 'last'].map(name => [raw + name, 'no-referrer', 'omit', true]));
+  assert.ok(page.requests.every(request => request.openHidden));
+  assert.equal(page.title.textContent, '练习配置');
+  assert.equal(page.open.href, 'dshgo://share/profile?' + gistParams);
+  const failed = await visit('#' + gistParams, undefined, { first: preceding.first }, async () => {
+    throw new TypeError('offline');
+  });
+  assert.equal(failed.open.hidden, true);
+  assert.equal(failed.title.textContent, 'Couldn’t read this Gist');
+});
+
+test('a damaged copy with the requested suffix does not shadow a later valid profile', async () => {
+  const damaged = plugin.split('.')[0] + '.' + profile.slice(-8);
+  const preceding = { broken: { filename: 'broken.dshgo', content: damaged } };
+  const page = await visit('#' + gistParams, profile, preceding);
+  assert.equal(page.title.textContent, '练习配置');
+  assert.equal(page.open.href, 'dshgo://share/profile?' + gistParams);
+  assert.equal((await visit('#' + gistParams, undefined, preceding)).open.hidden, true);
+});
+
+test('a checked Gist for a newer app keeps the update message', async () => {
+  const newer = encode({ v: 999, kind: 'profile' });
+  const page = await visit('#gist=' + gistId + '&c=' + newer.slice(-8), newer);
+  assert.equal(page.open.hidden, true);
+  assert.equal(page.title.textContent, 'Update DSH-EDU to open this');
 });
 
 test('a Gist with the wrong checksum or kind never offers an app link', async () => {

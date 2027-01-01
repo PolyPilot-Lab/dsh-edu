@@ -35,18 +35,24 @@ Future<SharePayload> resolveShareLink(ShareLink link, ShareNet net) async =>
 Future<String> fetchShareLinkText(ShareLink link, ShareNet net) async {
   if (!link.isGist) return link.code!;
   await for (final text in net.fetchGistFiles(link.gistId!)) {
-    final code = await compute(_codeOf, text);
-    if (code != null && code.endsWith('.${link.gistSum}')) return text;
+    if (await compute(_matchesGistFile, (text, link.gistSum!))) return text;
   }
   throw const ShareDecodeException('gist changed');
 }
 
-String? _codeOf(String fileText) {
+bool _matchesGistFile((String, String) input) {
+  final (fileText, sum) = input;
   try {
-    final code = readShareEnvelope(fileText).code;
-    return RegExp(r'^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{8}$').hasMatch(code) ? code : null;
+    final code = readShareEnvelope(fileText).code.trim();
+    if (!code.endsWith('.$sum') || !RegExp(r'^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{8}$').hasMatch(code)) return false;
+    // A truncated or damaged copy can still have the expected suffix. Use
+    // the importer's bounded decoder before stopping the lazy file stream.
+    decodeShareJson(code, large: true);
+    return true;
   } on ShareDecodeException {
-    return null;
+    return false;
+  } on ShareFormatException {
+    return false;
   }
 }
 
