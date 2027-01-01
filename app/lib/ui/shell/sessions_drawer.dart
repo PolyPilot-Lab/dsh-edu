@@ -1746,13 +1746,15 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       extractionWarning: record.warning,
       onDeleteMaterial: bookId == null
           ? null
-          : () async {
-              if (!mounted) return false;
-              return deleteEduMaterialsWithUndo(
+          : ({required onError, required onDeleted}) async {
+              if (!mounted) return;
+              await deleteEduMaterialsWithUndo(
                 context,
                 bookshelf: container.read(eduBookshelfProvider.notifier),
                 materialIdsBySubject: {bookId: {materialId}},
                 fileNames: [fileName],
+                onError: onError,
+                onDeleted: onDeleted,
               );
             },
       material: (

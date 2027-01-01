@@ -387,6 +387,7 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
   }
 
   void _handleMaterialAction(String subjectId, EduDrawerMaterialItem material, EduMaterialAction action) {
+    if (!mounted) return;
     switch (action) {
       case EduMaterialAction.viewSource:
         widget.onOpenMaterial?.call(material);

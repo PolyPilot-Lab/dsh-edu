@@ -3,6 +3,7 @@
 // Kept outside lib/ui/ to obey test/arch/import_direction_test.dart.
 
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -110,6 +111,14 @@ final eduBookshelfClockProvider = Provider<DateTime Function()>((ref) => DateTim
 final eduBookshelfRepoProvider = Provider<EduBookshelfRepository>(
   (ref) => EduBookshelfRepository(),
 );
+
+/// The undo action keeps this list alive. Only IDs are needed for the original
+/// order, so it doesn't hold on to any other materials or persist a snapshot.
+final class _RemovedMaterials extends UnmodifiableListView<EduMaterialRecord> {
+  _RemovedMaterials(super.removed, this.originalIds);
+
+  final List<String> originalIds;
+}
 
 /// Riverpod notifier managing offline personal subject books, imported
 /// materials, whiteboard links, exam countdowns, and provenance lookup.
@@ -234,10 +243,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
     } else {
       updatedMaterials.add(material);
     }
-    final updated = book.copyWith(
-      materials: updatedMaterials,
-      updatedAt: _nowIso(),
-    );
+    final updated = _withMaterials(book, updatedMaterials, _nowIso(), added: [material]);
     await _commit(_replaceBook(state, updated));
   });
 
@@ -303,8 +309,8 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
       }
       changed = true;
       nowIso ??= _nowIso();
-      removedBySubject[book.id] = List.unmodifiable(removed);
-      nextBooks.add(book.copyWith(materials: remaining, updatedAt: nowIso));
+      removedBySubject[book.id] = _RemovedMaterials(removed, [for (final m in book.materials) m.id]);
+      nextBooks.add(_withMaterials(book, remaining, nowIso, removed: removed));
     }
 
     if (!changed) return const {};
@@ -347,11 +353,11 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
         nextBooks.add(book);
         continue;
       }
-      final seenIds = {for (final m in book.materials) m.id};
-      final toInsert = <EduMaterialRecord>[];
+      final current = {for (final m in book.materials) m.id: m};
+      final toInsert = <String, EduMaterialRecord>{};
       for (final material in incoming) {
-        if (seenIds.add(material.id)) {
-          toInsert.add(material);
+        if (!current.containsKey(material.id)) {
+          toInsert.putIfAbsent(material.id, () => material);
         }
       }
       if (toInsert.isEmpty) {
@@ -360,17 +366,49 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
       }
       changed = true;
       nowIso ??= _nowIso();
-      nextBooks.add(
-        book.copyWith(
-          materials: [...book.materials, ...toInsert],
-          updatedAt: nowIso,
-        ),
-      );
+      final restored = <EduMaterialRecord>[];
+      if (incoming is _RemovedMaterials) {
+        // Same-ID replacements belong with the new imports, in their current order.
+        final removedIds = {for (final m in incoming) m.id};
+        for (final id in incoming.originalIds) {
+          final material = removedIds.contains(id) ? toInsert[id] : current.remove(id);
+          if (material != null) restored.add(material);
+        }
+        restored.addAll(current.values);
+      } else {
+        restored.addAll(book.materials);
+        restored.addAll(toInsert.values);
+      }
+      nextBooks.add(_withMaterials(book, restored, nowIso, added: toInsert.values));
     }
 
     if (!changed) return false;
     return _commitPersisted(state.copyWith(books: nextBooks));
   });
+
+  EduSubjectBook _withMaterials(
+    EduSubjectBook book,
+    List<EduMaterialRecord> materials,
+    String updatedAt, {
+    Iterable<EduMaterialRecord> added = const [],
+    Iterable<EduMaterialRecord> removed = const [],
+  }) {
+    final legacy = {...book.removedLegacyNumbers};
+    for (final material in removed) {
+      if (!material.hasLegacyKeys) continue;
+      final tag = material.paperTag;
+      if (legacy.containsKey(tag)) continue;
+      final numbers = material.untaggedNumbers;
+      if (numbers.isNotEmpty) legacy[tag] = numbers;
+    }
+    // A surviving copy, reimport or undo already carries the legacy keys.
+    final candidates = removed.isEmpty ? added : materials;
+    for (final material in candidates) {
+      if (legacy.isEmpty) break;
+      if (material.hasLegacyKeys) legacy.remove(material.paperTag);
+    }
+    return book.copyWith(materials: materials, removedLegacyNumbers: legacy, updatedAt: updatedAt);
+  }
 
   /// Links a whiteboard snapshot [boardId] to [subjectId] (deduplicated).
   Future<void> linkBoard(String subjectId, String boardId) => _enqueueMutation(() async {

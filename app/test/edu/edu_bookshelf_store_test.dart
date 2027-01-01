@@ -576,6 +576,56 @@ void main() {
       expect((await spyRepo.load()).bookById(math.id)!.materials, [m2]);
     });
 
+    test('undo restores original shelf order and leaves the latest import last', () async {
+      final container = createContainer();
+      addTearDown(container.dispose);
+      final notifier = container.read(eduBookshelfProvider.notifier);
+      final math = await notifier.ensureSubject('数学');
+      EduMaterialRecord material(String id) =>
+          EduMaterialRecord(id: id, fileName: '$id.pdf', format: 'pdf', importedAt: fakeNow.toIso8601String());
+      final a = material('A');
+      final b = material('B');
+      final c = material('C');
+      List<EduMaterialRecord> materials() => container.read(eduBookshelfProvider).bookById(math.id)!.materials;
+
+      await notifier.addMaterial(math.id, a);
+      await notifier.addMaterial(math.id, b);
+      expect(materials(), [a, b]);
+      final removed = await notifier.removeMaterials(math.id, {'A'});
+      expect(materials(), [b]);
+      await notifier.addMaterial(math.id, c);
+      expect(materials(), [b, c]);
+      expect(await notifier.restoreMaterials(math.id, removed), isTrue);
+      expect(materials(), [a, b, c]);
+      expect((await notifier.reload()).bookById(math.id)!.materials, [a, b, c]);
+    });
+
+    test('batch undo preserves each subject order and skips other deletions', () async {
+      final container = createContainer();
+      addTearDown(container.dispose);
+      final notifier = container.read(eduBookshelfProvider.notifier);
+      final math = await notifier.ensureSubject('数学');
+      final physics = await notifier.ensureSubject('物理');
+      for (final id in ['A', 'B', 'C', 'D']) {
+        final material = EduMaterialRecord(id: id, fileName: '$id.pdf', format: 'pdf', importedAt: '');
+        await notifier.addMaterial(math.id, material);
+        await notifier.addMaterial(physics.id, material);
+      }
+      final removed = await notifier.removeMaterialsBySubject({
+        math.id: {'D', 'B'},
+        physics.id: {'C', 'A'},
+      });
+      await notifier.removeMaterial(math.id, 'A');
+      await notifier.addMaterial(
+        math.id,
+        const EduMaterialRecord(id: 'E', fileName: 'E.pdf', format: 'pdf', importedAt: ''),
+      );
+      expect(await notifier.restoreMaterialsBySubject(removed), isTrue);
+      final restored = await notifier.reload();
+      expect(restored.bookById(math.id)!.materials.map((m) => m.id), ['B', 'C', 'D', 'E']);
+      expect(restored.bookById(physics.id)!.materials.map((m) => m.id), ['A', 'B', 'C', 'D']);
+    });
+
     test('restoreMaterials surgically re-inserts missing IDs without clobbering materials added during undo window', () async {
       final spyRepo = _SpyBookshelfRepository(rootDir: () async => tempDir);
       final container = ProviderContainer(
@@ -611,8 +661,8 @@ void main() {
       expect(spyRepo.saveCount - savesBeforeRestore, 1);
 
       final afterUndo = container.read(eduBookshelfProvider).bookById(math.id)!.materials;
-      expect(afterUndo, [m3, m4, m2New, m1]);
-      expect((await spyRepo.load()).bookById(math.id)!.materials, [m3, m4, m2New, m1]);
+      expect(afterUndo, [m1, m3, m4, m2New]);
+      expect((await spyRepo.load()).bookById(math.id)!.materials, [m1, m3, m4, m2New]);
 
       // Calling restoreMaterials again when all IDs already exist is a no-op with zero writes.
       final savesBeforeNoop = spyRepo.saveCount;

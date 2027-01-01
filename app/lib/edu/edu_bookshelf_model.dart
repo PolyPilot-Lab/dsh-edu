@@ -132,6 +132,14 @@ final class EduMaterialRecord {
   String get paperTag => eduPaperTag(fileName, pages.map((page) => page.text));
   final String? warning;
 
+  /// Repeated labels already used distinct tagged keys on the old shelf.
+  List<String> get untaggedNumbers => scopedKeys
+      ? legacyNumbers
+      : List.unmodifiable([
+          for (final q in eduQuestionsFromRecord(this))
+            if (q.ledgerTag == null) q.numberLabel,
+        ]);
+
   int get pageCount => pages.length;
 
   /// Returns the cached page with exact [pageNumber], or `null` if absent.
@@ -279,6 +287,7 @@ final class EduSubjectBook {
     this.accentIndex = 0,
     this.examDateIso,
     this.materials = const [],
+    this.removedLegacyNumbers = const {},
     this.boardIds = const [],
     required this.updatedAt,
     this.archived = false,
@@ -289,6 +298,9 @@ final class EduSubjectBook {
   final int accentIndex;
   final String? examDateIso;
   final List<EduMaterialRecord> materials;
+
+  /// Only the paper fingerprint and untagged numbers survive the last copy's deletion.
+  final Map<String, List<String>> removedLegacyNumbers;
   final List<String> boardIds;
   final String updatedAt;
   final bool archived;
@@ -333,6 +345,7 @@ final class EduSubjectBook {
     String? examDateIso,
     bool clearExamDate = false,
     List<EduMaterialRecord>? materials,
+    Map<String, List<String>>? removedLegacyNumbers,
     List<String>? boardIds,
     String? updatedAt,
     bool? archived,
@@ -342,6 +355,9 @@ final class EduSubjectBook {
     accentIndex: accentIndex ?? this.accentIndex,
     examDateIso: clearExamDate ? null : (examDateIso ?? this.examDateIso),
     materials: materials == null ? this.materials : List.unmodifiable(materials),
+    removedLegacyNumbers: removedLegacyNumbers == null
+        ? this.removedLegacyNumbers
+        : Map.unmodifiable(removedLegacyNumbers),
     boardIds: boardIds == null ? this.boardIds : List.unmodifiable(boardIds),
     updatedAt: updatedAt ?? this.updatedAt,
     archived: archived ?? this.archived,
@@ -353,6 +369,7 @@ final class EduSubjectBook {
     'accentIndex': accentIndex,
     if (examDateIso != null) 'examDateIso': examDateIso,
     'materials': [for (final material in materials) material.toJson()],
+    if (removedLegacyNumbers.isNotEmpty) 'removedLegacyNumbers': removedLegacyNumbers,
     'boardIds': boardIds,
     'updatedAt': updatedAt,
     'archived': archived,
@@ -395,14 +412,7 @@ final class EduSubjectBook {
       }
       if (papers.length < 2) continue;
       final counts = <String, int>{};
-      final numbers = {
-        for (final copies in papers.values)
-          // Repeated labels already used distinct tagged keys on the old shelf.
-          copies: [
-            for (final q in eduQuestionsFromRecord(materials[copies.first]))
-              if (q.ledgerTag == null) q.numberLabel,
-          ],
-      };
+      final numbers = {for (final copies in papers.values) copies: materials[copies.first].untaggedNumbers};
       for (final number in numbers.values.expand((labels) => labels)) {
         counts[number] = (counts[number] ?? 0) + 1;
       }
@@ -411,6 +421,15 @@ final class EduSubjectBook {
         for (final i in entry.key) {
           materials[i] = materials[i].copyWith(scopedKeys: true, legacyNumbers: unique);
         }
+      }
+    }
+
+    final removedLegacyNumbers = <String, List<String>>{};
+    if (raw['removedLegacyNumbers'] case final Map saved) {
+      for (final MapEntry(:key, :value) in saved.entries) {
+        if (key is! String || value is! List) continue;
+        final numbers = List<String>.unmodifiable(value.whereType<String>());
+        if (numbers.isNotEmpty) removedLegacyNumbers[key] = numbers;
       }
     }
 
@@ -435,6 +454,7 @@ final class EduSubjectBook {
       accentIndex: accentIndex,
       examDateIso: examDateIso,
       materials: List.unmodifiable(materials),
+      removedLegacyNumbers: Map.unmodifiable(removedLegacyNumbers),
       boardIds: List.unmodifiable(boardIds),
       updatedAt: updatedAt,
       archived: archived,
@@ -460,6 +480,12 @@ final class EduSubjectBook {
           updatedAt == other.updatedAt &&
           archived == other.archived &&
           _listEquals(materials, other.materials) &&
+          removedLegacyNumbers.length == other.removedLegacyNumbers.length &&
+          removedLegacyNumbers.entries.every(
+            (e) =>
+                other.removedLegacyNumbers.containsKey(e.key) &&
+                _listEquals(e.value, other.removedLegacyNumbers[e.key]!),
+          ) &&
           _listEquals(boardIds, other.boardIds);
 
   @override
@@ -471,6 +497,7 @@ final class EduSubjectBook {
     updatedAt,
     archived,
     Object.hashAll(materials),
+    Object.hashAllUnordered(removedLegacyNumbers.entries.map((e) => Object.hash(e.key, Object.hashAll(e.value)))),
     Object.hashAll(boardIds),
   );
 

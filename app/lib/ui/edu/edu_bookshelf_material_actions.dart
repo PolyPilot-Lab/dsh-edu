@@ -188,17 +188,16 @@ Future<bool> confirmDeleteEduMaterials(
   return confirmed == true;
 }
 
-/// Runs confirmation -> atomic persisted removal -> Undo SnackBar (using
-/// surgical [EduBookshelfNotifier.restoreMaterials] / [restoreMaterialsBySubject]).
-///
-/// When disk persistence fails, in-memory state stays unchanged, an error
-/// SnackBar is shown instead of a false success notice, and `false` is returned.
+/// A modal caller can display a save error in place and finish closing its
+/// route before the five-second undo window begins.
 Future<bool> deleteEduMaterialsWithUndo(
   BuildContext context, {
   required EduBookshelfNotifier bookshelf,
   required Map<String, Set<String>> materialIdsBySubject,
   required List<String> fileNames,
   bool skipConfirmation = false,
+  ValueChanged<String>? onError,
+  Future<void> Function()? onDeleted,
 }) async {
   final normalized = <String, Set<String>>{
     for (final entry in materialIdsBySubject.entries)
@@ -211,7 +210,9 @@ Future<bool> deleteEduMaterialsWithUndo(
     if (!confirmed || !context.mounted) return false;
   }
 
-  // Capture messenger before any caller closes a modal sheet (e.g. source viewer).
+  // The drawer can disappear on import or resize. The shell's scaffold owns
+  // the undo action and may itself go away while a disk write is pending.
+  final scaffold = Scaffold.maybeOf(context);
   final messenger = ScaffoldMessenger.maybeOf(context);
   final Map<String, List<EduMaterialRecord>> removedBySubject;
   try {
@@ -223,16 +224,16 @@ Future<bool> deleteEduMaterialsWithUndo(
       removedBySubject = await bookshelf.removeMaterialsBySubject(normalized);
     }
   } on Object {
-    if (messenger != null && messenger.mounted) {
+    const message = '删除失败：未能保存到本地书架，资料未移除';
+    if (onError != null) {
+      onError(message);
+    } else if (scaffold?.mounted == true && messenger != null && messenger.mounted) {
       messenger
         ..clearSnackBars()
-        ..removeCurrentSnackBar();
-      messenger.showSnackBar(
-        const SnackBar(
-          key: ValueKey('edu-material-delete-error'),
-          content: Text('删除失败：未能保存到本地书架，资料未移除'),
-        ),
-      );
+        ..removeCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(key: ValueKey('edu-material-delete-error'), content: Text(message)),
+        );
     }
     return false;
   }
@@ -241,32 +242,72 @@ Future<bool> deleteEduMaterialsWithUndo(
   if (removedAll.isEmpty) return false;
 
   Feel.thud();
-  if (messenger != null && messenger.mounted) {
+  if (onDeleted != null) await onDeleted();
+  if (scaffold != null && scaffold.mounted && messenger != null && messenger.mounted) {
     final label = removedAll.length == 1
         ? '已从书架移除「${removedAll.single.fileName}」'
         : '已从书架移除 ${removedAll.length} 份资料';
-    messenger
-      ..clearSnackBars()
-      ..removeCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        key: const ValueKey('edu-material-delete-undo-bar'),
-        content: Text(label),
-        duration: const Duration(seconds: 5),
-        persist: false,
-        action: SnackBarAction(
-          label: '撤销',
-          onPressed: () {
-            unawaited(_undoRemovedMaterials(messenger, bookshelf, removedBySubject));
-          },
-        ),
-      ),
-    );
+    _showUndoBanner(messenger, label, () {
+      if (scaffold.mounted) unawaited(_undoRemovedMaterials(scaffold, messenger, bookshelf, removedBySubject));
+    });
   }
   return true;
 }
 
+// Composer toasts replace the current SnackBar when a subsequent import
+// succeeds. Keep Undo in the scaffold's separate, live-region banner slot.
+void _showUndoBanner(ScaffoldMessengerState messenger, String label, VoidCallback undo) {
+  messenger.removeCurrentMaterialBanner();
+  var active = true;
+  void close({bool restore = false}) {
+    if (!active || !messenger.mounted) return;
+    active = false;
+    messenger.removeCurrentMaterialBanner();
+    if (restore) undo();
+  }
+
+  final banner = messenger.showMaterialBanner(
+    MaterialBanner(
+      key: const ValueKey('edu-material-delete-undo-bar'),
+      elevation: 2,
+      content: _UndoLabel(key: UniqueKey(), label: label, onTimeout: close),
+      actions: [TextButton(onPressed: () => close(restore: true), child: const Text('撤销'))],
+    ),
+  );
+  unawaited(banner.closed.then((_) => active = false));
+}
+
+class _UndoLabel extends StatefulWidget {
+  const _UndoLabel({super.key, required this.label, required this.onTimeout});
+
+  final String label;
+  final VoidCallback onTimeout;
+
+  @override
+  State<_UndoLabel> createState() => _UndoLabelState();
+}
+
+class _UndoLabelState extends State<_UndoLabel> {
+  late final Timer _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer(const Duration(seconds: 5), widget.onTimeout);
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Text(widget.label, maxLines: 2, overflow: TextOverflow.ellipsis);
+}
+
 Future<void> _undoRemovedMaterials(
+  ScaffoldState scaffold,
   ScaffoldMessengerState messenger,
   EduBookshelfNotifier bookshelf,
   Map<String, List<EduMaterialRecord>> removedBySubject,
@@ -279,7 +320,7 @@ Future<void> _undoRemovedMaterials(
     } else {
       restored = await bookshelf.restoreMaterialsBySubject(removedBySubject);
     }
-    if (!restored && messenger.mounted) {
+    if (!restored && scaffold.mounted && messenger.mounted) {
       messenger.showSnackBar(
         const SnackBar(
           key: ValueKey('edu-material-undo-error'),
@@ -288,7 +329,7 @@ Future<void> _undoRemovedMaterials(
       );
     }
   } on Object {
-    if (messenger.mounted) {
+    if (scaffold.mounted && messenger.mounted) {
       messenger
         ..clearSnackBars()
         ..removeCurrentSnackBar();
@@ -349,7 +390,7 @@ class EduMaterialChipShell extends StatelessWidget {
       canMultiSelect: true,
       canDelete: true,
     );
-    if (action != null) handler(action);
+    if (context.mounted && action != null) handler(action);
   }
 
   Future<void> _openLongPressSheet(BuildContext context) async {
@@ -362,7 +403,7 @@ class EduMaterialChipShell extends StatelessWidget {
       canMultiSelect: true,
       canDelete: true,
     );
-    if (action != null) handler(action);
+    if (context.mounted && action != null) handler(action);
   }
 
   @override

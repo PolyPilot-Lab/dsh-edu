@@ -308,7 +308,10 @@ abstract final class EduMaterialIntakePipeline {
         .firstOrNull;
     final record = EduMaterialRecord(
       scopedKeys: previous?.scopedKeys ?? true,
-      legacyNumbers: previous?.legacyNumbers ?? const [],
+      legacyNumbers:
+          previous?.legacyNumbers ??
+          (book.removedLegacyNumbers.isEmpty ? null : book.removedLegacyNumbers[tag]) ??
+          const [],
       id: _nextMaterialId(analyzed.extracted, timestamp),
       fileName: analyzed.extracted.fileName,
       format: analyzed.extracted.format,

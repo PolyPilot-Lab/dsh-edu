@@ -4,17 +4,21 @@
 // persistence-failure non-swallowing regression, source-viewer top delete entry,
 // and narrow-width (260–340dp) zero-overflow layouts across light & dark themes.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dsh_app/board/edu_board_archive.dart';
+import 'package:dsh_app/desktop/platform.dart';
 import 'package:dsh_app/edu/edu_bookshelf_model.dart';
 import 'package:dsh_app/edu/edu_bookshelf_store.dart';
 import 'package:dsh_app/edu/edu_workspace_bridge.dart';
 import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
+import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/edu/edu_bookshelf_drawer.dart';
 import 'package:dsh_app/ui/edu/edu_bookshelf_material_actions.dart';
 import 'package:dsh_app/ui/edu/edu_source_viewer_sheet.dart';
+import 'package:dsh_app/ui/shell/adaptive/adaptive_layout.dart';
 import 'package:dsh_app/ui/shell/sessions_drawer.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/gestures.dart';
@@ -30,6 +34,7 @@ class _ControllableBookshelfRepo extends EduBookshelfRepository {
   _ControllableBookshelfRepo({required EduBookshelfState initial}) : _disk = initial;
 
   EduBookshelfState _disk;
+  Completer<void>? holdSave;
   bool failSave = false;
   int saveCalls = 0;
 
@@ -39,6 +44,7 @@ class _ControllableBookshelfRepo extends EduBookshelfRepository {
   @override
   Future<void> save(EduBookshelfState state) async {
     saveCalls++;
+    await holdSave?.future;
     if (failSave) {
       throw const FileSystemException('simulated write failure');
     }
@@ -107,6 +113,8 @@ Future<({ProviderContainer container, _ControllableBookshelfRepo repo})> _pumpHo
   EduBookshelfState? initial,
   Size size = const Size(1024, 768),
   double drawerWidth = 320,
+  Widget Function(Widget drawer)? buildHome,
+  VoidCallback? onClose,
 }) async {
   SharedPreferences.setMockInitialValues({});
   tester.view.devicePixelRatio = 1.0;
@@ -115,15 +123,14 @@ Future<({ProviderContainer container, _ControllableBookshelfRepo repo})> _pumpHo
 
   final repo = _ControllableBookshelfRepo(initial: initial ?? _seedState());
   final harness = ChatHarness(connected: false);
+  final drawer = SizedBox(
+    width: drawerWidth,
+    height: size.height,
+    child: EduBookshelfDrawerHost(onClose: onClose ?? () {}),
+  );
   await tester.pumpWidget(
     testApp(
-      Scaffold(
-        body: SizedBox(
-          width: drawerWidth,
-          height: size.height,
-          child: EduBookshelfDrawerHost(onClose: () {}),
-        ),
-      ),
+      buildHome?.call(drawer) ?? Scaffold(body: drawer),
       overrides: [
         ...harness.overrides,
         eduEditionProvider.overrideWithValue(true),
@@ -136,6 +143,21 @@ Future<({ProviderContainer container, _ControllableBookshelfRepo repo})> _pumpHo
   await tester.pumpAndSettle();
   final container = ProviderScope.containerOf(tester.element(find.byType(EduBookshelfDrawerHost)));
   return (container: container, repo: repo);
+}
+
+Widget _wideOnly(Widget drawer) => Builder(
+  builder: (context) => WindowClass.ofSize(MediaQuery.sizeOf(context)) == WindowClass.expanded
+      ? Scaffold(body: drawer)
+      : const SizedBox.shrink(),
+);
+
+Future<void> _confirmFirstRemoval(WidgetTester tester) async {
+  await tester.tap(find.byKey(const ValueKey('edu-material-more-mat-1')));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const ValueKey('edu-material-action-delete')));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const ValueKey('edu-material-delete-confirm')));
+  await tester.pumpAndSettle();
 }
 
 void main() {
@@ -191,7 +213,7 @@ void main() {
     expect((await repo.load()).bookById('subj-math')!.materials.map((m) => m.id), ['mat-2']);
     expect(find.byKey(const ValueKey('edu-material-delete-undo-bar')), findsOneWidget);
 
-    // Add a new material while Undo SnackBar is still shown; Undo must preserve it!
+    // Add a new material while Undo is still shown; Undo must preserve it!
     const addedDuringUndo = EduMaterialRecord(
       id: 'mat-added',
       fileName: '新导入高数补充卷.pdf',
@@ -209,6 +231,114 @@ void main() {
     expect(find.byKey(const ValueKey('edu-material-mat-1')), findsOneWidget);
     expect(find.byKey(const ValueKey('edu-material-mat-added')), findsOneWidget);
   });
+
+  testWidgets('importing a question opens chat with both its composer toast and a working undo', (tester) async {
+    mockClipboard(tester);
+    final showChat = ValueNotifier(false);
+    addTearDown(showChat.dispose);
+    final (:repo, container: _) = await _pumpHost(
+      tester,
+      onClose: () => showChat.value = true,
+      buildHome: (drawer) => Scaffold(
+        body: ValueListenableBuilder<bool>(
+          valueListenable: showChat,
+          builder: (context, chat, _) => chat ? const ChatScreen() : drawer,
+        ),
+      ),
+    );
+    await _confirmFirstRemoval(tester);
+    await tester.tap(find.byKey(const ValueKey('edu-drawer-import-material')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('粘贴题目'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('edu_intake_paste_field')), '1. 求 2+3 的结果？');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('遮答案先试做'));
+    await pumpFrames(tester, 8);
+
+    expect(find.byType(EduBookshelfDrawerHost), findsNothing);
+    expect(find.textContaining('已载入《粘贴题目》'), findsOneWidget);
+    expect(find.text('撤销').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('撤销'));
+    await pumpFrames(tester);
+    final materials = (await repo.load()).bookById('subj-math')!.materials;
+    expect(materials.map((m) => m.fileName), [_mat1.fileName, _mat2.fileName, '粘贴题目']);
+    expect(find.text('撤销'), findsNothing);
+  });
+
+  testWidgets('undo expires after five seconds without restoring the material', (tester) async {
+    final (:repo, container: _) = await _pumpHost(tester);
+    await _confirmFirstRemoval(tester);
+    await tester.pump(const Duration(seconds: 4));
+    expect(find.text('撤销').hitTestable(), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('撤销'), findsNothing);
+    expect(repo.saveCalls, 1);
+  });
+
+  testWidgets('a screen reader can hear the removal and activate undo', (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(
+      accessibleNavigation: true,
+    );
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    final (:repo, container: _) = await _pumpHost(tester);
+    await _confirmFirstRemoval(tester);
+    final receipt = tester.getSemantics(find.textContaining('已从书架移除')).getSemanticsData();
+    expect(receipt.flagsCollection.isLiveRegion, isTrue);
+    tester.semantics.tap(find.semantics.byLabel('撤销'));
+    await tester.pumpAndSettle();
+    expect((await repo.load()).bookById('subj-math')!.materials.map((m) => m.id), ['mat-1', 'mat-2']);
+    expect(find.text('撤销'), findsNothing);
+  });
+
+  for (final undo in [false, true]) {
+    testWidgets('a pending ${undo ? 'undo' : 'delete'} tolerates its scaffold being removed', (tester) async {
+      final (:repo, container: _) = await _pumpHost(tester, buildHome: _wideOnly);
+      if (undo) await _confirmFirstRemoval(tester);
+      final write = repo.holdSave = Completer<void>();
+      if (undo) {
+        repo.failSave = true;
+        await tester.tap(find.text('撤销'));
+        await tester.pumpAndSettle();
+      } else {
+        await _confirmFirstRemoval(tester);
+      }
+      expect(repo.saveCalls, undo ? 2 : 1);
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpAndSettle();
+      expect(find.byType(Scaffold), findsNothing);
+      expect(find.byType(ScaffoldMessenger), findsOneWidget);
+      write.complete();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect((await repo.load()).bookById('subj-math')!.materials.map((m) => m.id), ['mat-2']);
+    });
+  }
+
+  for (final longPress in [true, false]) {
+    testWidgets('${longPress ? 'long press' : 'right click'} ignores a shelf disposed on resize', (tester) async {
+      final previousDesktop = debugDesktop;
+      debugDesktop = !longPress;
+      addTearDown(() => debugDesktop = previousDesktop);
+      final (:repo, container: _) = await _pumpHost(tester, buildHome: _wideOnly);
+      final chip = find.byKey(const ValueKey('edu-material-mat-1'));
+      if (longPress) {
+        await tester.longPress(chip);
+      } else {
+        await tester.tap(chip, buttons: kSecondaryMouseButton);
+      }
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpAndSettle();
+      expect(find.byType(EduBookshelfDrawerHost), findsNothing);
+      await tester.tap(find.byKey(ValueKey(longPress ? 'edu-material-action-select' : 'edu-material-action-delete')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const ValueKey('edu-material-delete-dialog')), findsNothing);
+      expect(repo.saveCalls, 0);
+    });
+  }
 
   testWidgets('desktop right-click (onSecondaryTapDown) opens context menu and deletes reliably', (tester) async {
     final (:container, :repo) = await _pumpHost(tester);
@@ -300,14 +430,9 @@ void main() {
     final (:container, :repo) = await _pumpHost(tester);
     repo.failSave = true;
 
-    await tester.tap(find.byKey(const ValueKey('edu-material-more-mat-1')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('edu-material-action-delete')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('edu-material-delete-confirm')));
-    await tester.pumpAndSettle();
+    await _confirmFirstRemoval(tester);
 
-    // Material is NOT removed from UI or store, error SnackBar is shown, NO undo SnackBar.
+    // Failure keeps the entry in place and offers no undo.
     expect(find.byKey(const ValueKey('edu-material-mat-1')), findsOneWidget);
     expect(container.read(eduBookshelfProvider).bookById('subj-math')!.materials.map((m) => m.id), ['mat-1', 'mat-2']);
     expect(find.byKey(const ValueKey('edu-material-delete-error')), findsOneWidget);
@@ -315,12 +440,7 @@ void main() {
 
     // Now allow delete to succeed, then fail during Undo -> Undo reports failure without faking restore.
     repo.failSave = false;
-    await tester.tap(find.byKey(const ValueKey('edu-material-more-mat-1')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('edu-material-action-delete')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('edu-material-delete-confirm')));
-    await tester.pumpAndSettle();
+    await _confirmFirstRemoval(tester);
     expect(find.byKey(const ValueKey('edu-material-mat-1')), findsNothing);
 
     repo.failSave = true;
@@ -330,53 +450,68 @@ void main() {
     expect(container.read(eduBookshelfProvider).bookById('subj-math')!.materials.map((m) => m.id), ['mat-2']);
   });
 
-  testWidgets('EduSourceViewerSheet header delete button confirms, handles failure, and closes on success with Undo', (
-    tester,
-  ) async {
-    final (:container, :repo) = await _pumpHost(tester);
+  for (final size in [const Size(390, 844), const Size(1024, 768)]) {
+    testWidgets('viewer at $size shows failure in place, cancels silently and closes before undo', (tester) async {
+      final (:container, :repo) = await _pumpHost(tester, size: size);
 
-    // Open material in source viewer.
-    await tester.tap(find.byKey(const ValueKey('edu-material-mat-1')));
-    await tester.pumpAndSettle();
-    expect(find.byType(EduSourceViewerSheet), findsOneWidget);
-    expect(find.byKey(const ValueKey('edu-source-viewer-delete')), findsOneWidget);
+      // Open material in source viewer.
+      await tester.tap(find.byKey(const ValueKey('edu-material-mat-1')));
+      await tester.pumpAndSettle();
+      expect(find.byType(EduSourceViewerSheet), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-source-viewer-delete')), findsOneWidget);
 
-    // 1. Cancel keeps viewer open & material intact.
-    await tester.tap(find.byKey(const ValueKey('edu-source-viewer-delete')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('edu-material-delete-dialog')), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('edu-material-delete-cancel')));
-    await tester.pumpAndSettle();
-    expect(find.byType(EduSourceViewerSheet), findsOneWidget);
-    expect(container.read(eduBookshelfProvider).bookById('subj-math')!.materials.map((m) => m.id), ['mat-1', 'mat-2']);
+      // 1. Cancel keeps viewer open & material intact.
+      await tester.tap(find.byKey(const ValueKey('edu-source-viewer-delete')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-material-delete-dialog')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('edu-material-delete-cancel')));
+      await tester.pumpAndSettle();
+      expect(find.byType(EduSourceViewerSheet), findsOneWidget);
+      expect(container.read(eduBookshelfProvider).bookById('subj-math')!.materials.map((m) => m.id), ['mat-1', 'mat-2']);
 
-    // 2. Failing save keeps viewer open, shows error SnackBar, and preserves state.
-    repo.failSave = true;
-    await tester.tap(find.byKey(const ValueKey('edu-source-viewer-delete')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('edu-material-delete-confirm')));
-    await tester.pumpAndSettle();
-    expect(find.byType(EduSourceViewerSheet), findsOneWidget);
-    expect(find.byKey(const ValueKey('edu-material-delete-error')), findsOneWidget);
-    expect(container.read(eduBookshelfProvider).bookById('subj-math')!.materials.map((m) => m.id), ['mat-1', 'mat-2']);
+      expect(find.byKey(const ValueKey('edu-material-delete-error')), findsNothing);
+      expect(find.text('撤销'), findsNothing);
 
-    // 3. Succeeding save closes viewer, removes material, and Undo restores it.
-    repo.failSave = false;
-    await tester.tap(find.byKey(const ValueKey('edu-source-viewer-delete')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('edu-material-delete-confirm')));
-    await tester.pumpAndSettle();
+      // 2. A snackbar on the underlying scaffold would be hidden by the phone sheet.
+      repo.failSave = true;
+      await tester.tap(find.byKey(const ValueKey('edu-source-viewer-delete')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-material-delete-confirm')));
+      await tester.pumpAndSettle();
+      expect(find.byType(EduSourceViewerSheet), findsOneWidget);
+      final error = find.descendant(
+        of: find.byType(EduSourceViewerSheet),
+        matching: find.textContaining('删除失败'),
+      );
+      expect(error.hitTestable(), findsOneWidget);
+      expect(tester.getSemantics(error).getSemanticsData().flagsCollection.isLiveRegion, isTrue);
+      expect(find.text('撤销'), findsNothing);
+      expect(container.read(eduBookshelfProvider).bookById('subj-math')!.materials.map((m) => m.id), ['mat-1', 'mat-2']);
 
-    expect(find.byType(EduSourceViewerSheet), findsNothing);
-    expect(find.byKey(const ValueKey('edu-material-mat-1')), findsNothing);
-    expect((await repo.load()).bookById('subj-math')!.materials.map((m) => m.id), ['mat-2']);
-    expect(find.byKey(const ValueKey('edu-material-delete-undo-bar')), findsOneWidget);
+      // 3. Succeeding save closes viewer, removes material, and Undo restores it.
+      repo.failSave = false;
+      final write = repo.holdSave = Completer<void>();
+      await tester.tap(find.byKey(const ValueKey('edu-source-viewer-delete')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-material-delete-confirm')));
+      await tester.pumpAndSettle();
+      expect(error, findsNothing);
+      write.complete();
+      await tester.pump();
+      expect(find.byType(EduSourceViewerSheet), findsOneWidget);
+      expect(find.text('撤销'), findsNothing);
+      await tester.pumpAndSettle();
+      expect(find.byType(EduSourceViewerSheet), findsNothing);
+      expect(find.byKey(const ValueKey('edu-material-mat-1')), findsNothing);
+      expect((await repo.load()).bookById('subj-math')!.materials.map((m) => m.id), ['mat-2']);
+      expect(find.byKey(const ValueKey('edu-material-delete-undo-bar')), findsOneWidget);
 
-    await tester.tap(find.text('撤销'));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('edu-material-mat-1')), findsOneWidget);
-    expect((await repo.load()).bookById('subj-math')!.materials.map((m) => m.id), ['mat-2', 'mat-1']);
-  });
+      await tester.tap(find.text('撤销'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-material-mat-1')), findsOneWidget);
+      expect((await repo.load()).bookById('subj-math')!.materials.map((m) => m.id), ['mat-1', 'mat-2']);
+    });
+  }
 
   testWidgets('zero overflow at 260dp, 280dp (1.35x text), and 340dp with manage menu & multi-select active', (
     tester,
