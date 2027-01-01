@@ -507,6 +507,26 @@ void main() {
       },
     );
 
+    testWidgets('clearing the board purges cached and fading cues even without a notification', (tester) async {
+      late TickerProvider vsync;
+      await tester.pumpWidget(_appWrap(_TickerHost(onReady: (v) => vsync = v)));
+      final cues = EduBoardCueOverlayNotifier(vsync: vsync);
+      addTearDown(cues.dispose);
+      const cue = EduBoardCue(id: 'a', kind: EduCueKind.circle, stepId: 's1');
+      cues.applyCues(const [cue]);
+      cues.clear();
+      expect(cues.cues, isEmpty);
+      expect(cues.visibleCues, isNotEmpty);
+      cues.clear(immediate: true, notify: false);
+      expect(cues.visibleCues, isEmpty);
+      cues.applyCues(const [cue]);
+      cues.clear(immediate: true, notify: false);
+      expect(cues.cues, isEmpty);
+      expect(cues.visibleCues, isEmpty);
+      await tester.pump(const Duration(seconds: 1));
+      expect(cues.visibleCues, isEmpty);
+    });
+
     testWidgets('EduBoardAutoPlayNotifier supports speech pause watchdog, completion breath, and clean dispose', (
       tester,
     ) async {

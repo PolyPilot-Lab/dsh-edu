@@ -5,8 +5,13 @@ import FlutterMacOS
 @main
 #endif
 final class AppDelegate: FlutterAppDelegate {
+  private var companionVoice: IOSCompanionVoice?
+
   override func applicationWillFinishLaunching(_ notification: Notification) {
     super.applicationWillFinishLaunching(notification)
+    if let controller = mainFlutterWindow?.contentViewController as? FlutterViewController {
+      companionVoice = IOSCompanionVoice(messenger: controller.engine.binaryMessenger)
+    }
     guard let bar = NSApp.mainMenu else { return }
     let menu = NSMenu(title: "联动")
     let index = bar.items.firstIndex { $0.submenu === NSApp.windowsMenu } ?? bar.items.count
@@ -15,6 +20,10 @@ final class AppDelegate: FlutterAppDelegate {
     menu.addItem(withTitle: "打开 Skydive", action: #selector(openSkydive), keyEquivalent: "").target = self
     menu.addItem(.separator())
     menu.addItem(withTitle: "复制任务并切换到 Skydive…", action: #selector(copyTask), keyEquivalent: "").target = self
+  }
+
+  override func applicationWillTerminate(_ notification: Notification) {
+    companionVoice?.dispose()
   }
 
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
