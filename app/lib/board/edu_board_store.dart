@@ -75,6 +75,7 @@ abstract final class EduBoardStore {
 
   static const _surfaceKey = 'edu_board.surface.v1';
   static const _writePaceKey = 'edu_board.write_pace.v1';
+  static const _advanceModeKey = 'edu_board.advance_mode.v1';
   static const _expandPolicyKey = 'edu_board.expand_policy.v1';
   static const _expandStreakKey = 'edu_board.expand_streak.v1';
   static const _chatRailHintSeenKey = 'edu_board.chat_rail_hint_seen.v1';
@@ -108,6 +109,22 @@ abstract final class EduBoardStore {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_writePaceKey, paceName);
+    } catch (_) {}
+  }
+
+  static Future<String?> loadAdvanceMode() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getString(_advanceModeKey);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> saveAdvanceMode(String modeName) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_advanceModeKey, modeName);
     } catch (_) {}
   }
 

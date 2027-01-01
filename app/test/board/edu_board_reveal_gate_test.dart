@@ -134,7 +134,7 @@ void main() {
     expect(canvas(tester).activeStepId, 'q');
     await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
     await tester.pump();
-    expect(find.byKey(const ValueKey('edu-board-resume-checkpoint')), findsOneWidget);
+    expect(find.text('继续讲解'), findsOneWidget);
     study.writes.single.complete(true);
     await tester.pumpAndSettle();
     expect(canvas(tester).layout.steps.keys, ['q']);
@@ -170,8 +170,9 @@ void main() {
     expect(canvas(tester).activeStepId, 'q');
     expect(canvas(tester).layout.steps.keys, ['q']);
 
-    // Pause once, then push a nested interrupt checkpoint while step 'h' is still unrevealed.
-    await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+    // Interrupt once via canvas movement to push an outer checkpoint while step 'h' is still unrevealed,
+    // then push a nested interrupt checkpoint on top of it.
+    canvas(tester).onUserMoved();
     await tester.pump();
     final resume = find.byKey(const ValueKey('edu-board-resume-checkpoint'));
     expect(resume, findsOneWidget);
