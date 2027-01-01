@@ -1,14 +1,44 @@
 part of 'edu_math_expr.dart';
 
+// Only an exact zero on the opposite side lets us replace sqrt(P) by P
+// without squaring an equation or admitting extraneous solutions.
+_AstNode? _zeroOperand(_AstNode difference) {
+  if (difference case _BinNode(op: _BinOp.sub, :final left, :final right)) {
+    if (right is _NumNode && right.value == 0 && _Polynomial.parse(right)?.isZero == true) return left;
+    if (left is _NumNode && left.value == 0 && _Polynomial.parse(left)?.isZero == true) return right;
+  }
+  return null;
+}
+
+// Polynomial numerator factors can introduce roots arbitrarily far outside
+// the samples. Agreement alone proves nothing about the remaining factors.
+_Polynomial _polynomialFactors(_AstNode node) => switch (node) {
+  _BinNode(op: _BinOp.mul, :final left, :final right) => _polynomialFactors(left) * _polynomialFactors(right),
+  _BinNode(op: _BinOp.div, :final left) => _polynomialFactors(left),
+  _NegNode(:final operand) => _polynomialFactors(operand),
+  _ => _Polynomial.parse(node) ?? _Polynomial([ExactRational.one]),
+};
+
 // A small leading term can hide an arbitrarily distant root from sampling.
 // Compare low-degree polynomials exactly, preserving the parser's bit budget.
 // Non-polynomial syntax falls through to domain checks. Budget exhaustion must
 // instead require self-check, since rounding could erase that same term.
 EduMathCheckResult? _checkPolynomials(_AstNode expected, _AstNode actual, {bool equation = false}) {
   try {
-    final a = _Polynomial.parse(expected);
-    final b = _Polynomial.parse(actual);
-    if (a == null || b == null) return null;
+    final lhs = equation ? _zeroOperand(expected) : null;
+    final rhs = equation ? _zeroOperand(actual) : null;
+    final a = _Polynomial.parse(lhs is _FuncNode && lhs.name == 'sqrt' ? lhs.arg : expected);
+    final b = _Polynomial.parse(rhs is _FuncNode && rhs.name == 'sqrt' ? rhs.arg : actual);
+    if (a == null || b == null) {
+      if (a == null && b == null && lhs != null && rhs != null) {
+        final f = _polynomialFactors(lhs);
+        final g = _polynomialFactors(rhs);
+        if ((f.degree > 0 || g.degree > 0) && !f.sameRealRoots(g)) {
+          return const EduMathCheckResult(equivalent: null, reason: 'unresolved equation factors');
+        }
+      }
+      return null;
+    }
     final equal = equation ? a.sameRealRoots(b) : a.sameCoefficients(b);
     return EduMathCheckResult(
       equivalent: equal,

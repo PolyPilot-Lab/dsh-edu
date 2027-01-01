@@ -18,7 +18,11 @@ Map<String, _AstNode> _domainGuards(_AstNode root) {
         if (kind == 'pole' && r != null && r > 0) return guard('pole', left);
         if (kind == 'sqrt' && r == 2) return guard('abs', left);
       }
-      if (op == _BinOp.mul && (kind == 'positive' || kind == 'pole')) {
+      if (op == _BinOp.mul && kind == 'pole') {
+        guard(kind, left);
+        return guard(kind, right);
+      }
+      if (op == _BinOp.mul && kind == 'positive') {
         if (r != null && r > 0) return guard(kind, left);
         if ((_evalNode(left, const {}) ?? 0) > 0) return guard(kind, right);
       }
@@ -139,6 +143,8 @@ EduMathCheckResult? _checkBoundaries(
     final candidates = trig
         ? [for (final phase in phases) (phase - b) / (atOne - b)]
         : [center, center - delta, center + delta];
+    // A shared root at the first probe supplies no ratio for that branch.
+    if (equation && !trig) candidates.addAll([center - delta / 2, center + delta / 2]);
     for (final x in candidates) {
       if (!x.isFinite) continue;
       final point = {for (final v in vars) v: x};

@@ -113,6 +113,25 @@ void main() {
     }
   });
 
+  test('zero sets survive exact radical boundaries, trig poles and shared branch roots', () {
+    for (final (a, b, expected) in [
+      ('sqrt(x-0.3)=0', 'sqrt(x-(0.1+0.2))=0', true),
+      ('0=sqrt(x-0.3)', 'sqrt(x-0.30000000000000001)=0', false),
+      ('sqrt(x-0.3)=1', 'sqrt(x-0.3)=0', false),
+      ('1/(cos(x)*cos(x))', '1+tan(x)^2', true),
+      ('tan(x)=0', 'sin(x)/cos(x)=0', true),
+      ('tan(x)=0', 'sin(x)/cos(x)*(1-x/100000000)=0', null),
+      ('tan(x)=0', '(1-x/1000000000000)*tan(x)=0', null),
+      // Both residuals vanish at the first left probe (-20). Only the first equation also has -11.
+      ('(x+20)*abs(x+10)=x+20', '2*(x+20)*abs(x+10)=(x+20)*(x+11)', null),
+      ('(x+20)*abs(x+10)=x+20', '2*(x+20)*abs(x+10)=2*(x+20)', true),
+    ]) {
+      expect(_verify(a, b), expected, reason: '$a vs $b');
+      expect(_verify(b, a), expected, reason: '$b vs $a');
+    }
+    expect(_verify('1+tan(x)^2', 'sin(x)/(sin(x)*cos(x)*cos(x))'), isFalse);
+  });
+
   test('a small leading coefficient cannot hide a distant root or change an expression', () {
     for (final scale in ['100000000', '1000000000000', '1E+14']) {
       expect(_verify('t=2', '(t-2)*(1-t/$scale)=0'), isFalse);
