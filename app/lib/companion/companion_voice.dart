@@ -93,14 +93,21 @@ class CompanionVoice {
   }
 
   /// Queues [text] under [id] in the phone's voice, or replaces what it is saying with [flush].
-  Future<bool> speak(String id, String text, {bool flush = false, bool ohosCall = false}) async {
+  Future<bool> speak(
+    String id,
+    String text, {
+    bool flush = false,
+    bool ohosCall = false,
+    double rate = CompanionVoice.rate,
+  }) async {
+    final safeRate = rate.isFinite ? rate.clamp(0.5, 2.0).toDouble() : CompanionVoice.rate;
     try {
       return await _channel.invokeMethod<bool>('speak', {
             'id': id,
             'text': text,
             'flush': flush,
             'pitch': pitch,
-            'rate': rate,
+            'rate': safeRate,
             if (Platform.operatingSystem == 'ohos' && ohosCall) 'call': true,
           }) ??
           false;
@@ -158,12 +165,13 @@ final companionVoicePickerProvider = Provider<Future<(Stream<List<int>>, int?)?>
 );
 
 class _Line {
-  _Line(this.id, this.text, this.generation, this.audio);
+  _Line(this.id, this.text, this.generation, this.audio, {this.flush = false});
 
   final String id;
   final String text;
   final int generation;
   final Future<CompanionVoiceAudio?> audio;
+  final bool flush;
 }
 
 // A configured HTTP voice can answer with a second URL. A late response from
@@ -231,6 +239,13 @@ class CompanionSpeaker {
   bool _phoneReady = false;
   Future<void> _phoneLines = Future.value();
   int _generation = 0;
+  double _speechRate = CompanionVoice.rate;
+
+  /// Playback speed multiplier applied to native system TTS (`0.5..2.0`).
+  double get speechRate => _speechRate;
+  set speechRate(double next) {
+    _speechRate = next.isFinite ? next.clamp(0.5, 2.0).toDouble() : CompanionVoice.rate;
+  }
   // The room and shared voice settings use the same native player and cache.
   static int _previews = 0;
   // Private native receipts distinguish the parts of a single failed external line.
@@ -286,18 +301,25 @@ class CompanionSpeaker {
       final generation = _generation;
       final ohosCall = _ohosCall?.call() ?? false;
       final ohosOutput = _ohosOutput?.call();
+      final rate = _speechRate;
       _phoneLines = _phoneLines.then((_) async {
         if (generation != _generation) return;
         if (!_phoneReady) await warmPhone();
         if (generation != _generation || (_ohosOutput != null && !identical(ohosOutput, _ohosOutput()))) return;
-        final accepted = await _voice.speak(id, text, flush: flush, ohosCall: ohosCall);
+        final accepted = await _voice.speak(
+          id,
+          text,
+          flush: flush,
+          ohosCall: ohosCall,
+          rate: rate,
+        );
         if (!accepted && generation == _generation && !_events.isClosed) {
           _events.add(CompanionVoiceEvent(CompanionVoiceEventType.error, id));
         }
       });
       return;
     }
-    _queue.add(_Line(id, text, _generation, _fetch(_settings, text)));
+    _queue.add(_Line(id, text, _generation, _fetch(_settings, text), flush: flush));
     unawaited(_pump());
   }
 
@@ -327,19 +349,22 @@ class CompanionSpeaker {
     settings = next;
     stop();
     final generation = _generation;
+    SpeakerOut.retireForPreview(this);
+    // The retired call's onPlaying callback can synchronously start a newer output.
+    if (generation != _generation) return 'cancelled';
     final id = 'preview-${++_previews}';
     if (next.source == CompanionVoiceSource.system) {
       final ready = await _voice.ready();
       if (generation != _generation) return 'cancelled';
       if (!ready) return 'no-phone-voice';
-      final accepted = await _voice.speak(id, text, flush: true);
+      final accepted = await _voice.speak(id, text, flush: true, rate: _speechRate);
       if (generation != _generation) return 'cancelled';
       return accepted ? null : 'no-phone-voice';
     }
     if (!next.configured) return 'not-set-up';
     if (_ohos) return lastError = 'unsupported voice format';
     try {
-      final audio = await _download(next, text);
+      final audio = await _download(next, text, bypassEdgeCircuitBreaker: true);
       if (generation != _generation) return 'cancelled';
       final file = await _write(id, audio);
       _files[id] = file;
@@ -372,7 +397,11 @@ class CompanionSpeaker {
     }
   }
 
-  Future<CompanionVoiceAudio> _download(CompanionVoiceSettings settings, String text) async {
+  Future<CompanionVoiceAudio> _download(
+    CompanionVoiceSettings settings,
+    String text, {
+    bool bypassEdgeCircuitBreaker = false,
+  }) async {
     if (settings.source == CompanionVoiceSource.deepseek) {
       try {
         return await fetchDeepSeekCompanionVoice(settings, text, _deepseek, stopped: _stops.stream);
@@ -390,6 +419,7 @@ class CompanionSpeaker {
           text,
           voice: settings.edgeVoice,
           cancel: cancelled.future,
+          bypassCircuitBreaker: bypassEdgeCircuitBreaker,
         );
         return CompanionVoiceAudio(
           result.audio.bytes,
@@ -471,7 +501,10 @@ class CompanionSpeaker {
               await _speakLongFallback(line);
               continue;
             }
-            started = await Future.any([_voice.speak(line.id, line.text), cut.then((_) => false)]);
+            started = await Future.any([
+              _voice.speak(line.id, line.text, flush: line.flush, rate: _speechRate),
+              cut.then((_) => false),
+            ]);
             if (line.generation != _generation) continue;
           }
           if (!started) {
@@ -496,7 +529,10 @@ class CompanionSpeaker {
     try {
       // Use the reader's normal group size under the existing one-minute
       // watchdog. A 3999-unit utterance can take many minutes to say.
+      var firstPart = true;
       for (final part in companionSystemSpeechParts(line.text, limit: SpeechChunker().target)) {
+        final flushPart = line.flush && firstPart;
+        firstPart = false;
         final nativeId = '$_fallbackPrefix${++_fallbackSerial}';
         final end = _ends[line.id] = Completer<void>();
         var result = CompanionVoiceEventType.error;
@@ -538,7 +574,7 @@ class CompanionSpeaker {
         };
         progress();
         unawaited(
-          _voice.speak(nativeId, part).then((ok) {
+          _voice.speak(nativeId, part, flush: flushPart, rate: _speechRate).then((ok) {
             if (!ok) finish(CompanionVoiceEventType.error);
           }),
         );
