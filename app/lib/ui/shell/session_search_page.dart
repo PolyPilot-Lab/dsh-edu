@@ -6,11 +6,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../board/edu_board_archive.dart' show EduBoardSnapshot;
 import '../../desktop/platform.dart';
 import '../../desktop/ui/desktop_bits.dart' show desktopFocusRing, desktopHoverFill;
+import '../../edu/edu_session_record.dart';
+import '../../edu/edu_workspace_bridge.dart' show eduBoardSnapshotsProvider;
 import '../../l10n/l10n.dart';
 import '../../state/connection_state.dart';
 import '../../state/edu_edition.dart';
+import '../../state/edu_session_records_state.dart';
 import '../../state/hosts_state.dart';
 import '../../state/session_deletion_state.dart';
 import '../../state/session_list_refresh.dart';
@@ -540,14 +544,33 @@ class _SearchBody extends ConsumerWidget {
     final activeHighlight = isDesktop && synced >= 0 ? synced.clamp(0, flat.length - 1) : -1;
     final current = ref.watch(currentSessionProvider);
     final clock = now ?? DateTime.now();
+    final eduRecords = edu ? ref.watch(eduSessionRecordsProvider) : const <String, EduSessionRecord>{};
+    final eduBoardsBySession = <String, EduBoardSnapshot>{};
+    if (edu) {
+      final snapshots = ref.watch(eduBoardSnapshotsProvider).value ?? const <EduBoardSnapshot>[];
+      for (final snap in snapshots) {
+        final sid = snap.sessionId?.trim();
+        if (sid != null && sid.isNotEmpty) {
+          eduBoardsBySession.putIfAbsent(sid, () => snap);
+        }
+      }
+    }
     Widget tile(SessionSearchResult r, int flatIndex) {
       final highlighted = flatIndex == activeHighlight;
+      final eduRecord = edu
+          ? resolveEduSessionPreview(
+              summary: r.session,
+              stored: eduRecords[r.session.sessionId],
+              latestBoard: eduBoardsBySession[r.session.sessionId],
+            )
+          : null;
       return SearchResultTile(
         key: highlighted ? highlightedKey : null,
         result: r,
         terms: results.terms,
         showFolder: !edu && results.showFolders,
         edu: edu,
+        eduRecord: eduRecord,
         current: r.session.sessionId == current,
         highlighted: highlighted,
         now: clock,
@@ -666,6 +689,7 @@ class SearchResultTile extends StatelessWidget {
     required this.current,
     this.highlighted = false,
     this.edu = false,
+    this.eduRecord,
     required this.now,
     required this.onTap,
   });
@@ -678,6 +702,7 @@ class SearchResultTile extends StatelessWidget {
   /// Keyboard-selected hit on desktop (↑ / ↓ + Enter).
   final bool highlighted;
   final bool edu;
+  final EduSessionRecord? eduRecord;
   final DateTime now;
   final VoidCallback onTap;
 
@@ -692,10 +717,16 @@ class SearchResultTile extends StatelessWidget {
       side: highlighted ? BorderSide(color: desktopFocusRing(context), width: 1.2) : BorderSide.none,
     );
     final session = result.session;
-    final title = sessionTitle(session);
+    final title = edu
+        ? (EduSessionRecordExtractor.cleanSessionTitle(session.title, record: eduRecord) ?? sessionTitle(session))
+        : sessionTitle(session);
     final folder = showFolder ? folderLabel(session.cwd) : null;
     final snippet = result.snippet;
-    final excerpt = snippet == null || snippet.isEmpty ? null : excerptAround(snippet, matchRanges(snippet, terms));
+    final fallbackDesc = edu ? eduRecord?.description : null;
+    final effectiveSnippet = (snippet != null && snippet.isNotEmpty) ? snippet : fallbackDesc;
+    final excerpt = effectiveSnippet == null || effectiveSnippet.isEmpty
+        ? null
+        : excerptAround(effectiveSnippet, matchRanges(effectiveSnippet, terms));
     final hit = TextStyle(color: scheme.primary, fontWeight: FontWeight.w600);
     final date = searchDateLabel(session.updatedAt, now);
 

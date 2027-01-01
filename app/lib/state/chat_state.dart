@@ -15,6 +15,8 @@ import '../usage/usage_stats.dart';
 import 'attachments.dart';
 import 'chat_error_text.dart';
 import 'connection_state.dart';
+import 'edu_edition.dart';
+import 'edu_session_records_state.dart';
 import 'hosts_state.dart';
 import 'models_state.dart';
 import 'notify_state.dart' show appForegroundProvider, callChatProvider, chatAlertsProvider;
@@ -1350,6 +1352,30 @@ class ChatController extends Notifier<ChatState> {
       conversationContinuation: _canControl ? _conversationContinuation : null,
       clockSkew: _skew ?? Duration.zero,
     );
+    _syncEduSessionRecord(items, running: running, title: _transcript.title);
+  }
+
+  String? _lastEduRecordSyncKey;
+
+  void _syncEduSessionRecord(List<ChatItem> items, {required bool running, String? title}) {
+    if (!ref.mounted || items.isEmpty) return;
+    try {
+      if (!ref.read(eduEditionProvider)) return;
+      final last = items.last;
+      final lastStreaming = last is AssistantChatItem && last.streaming;
+      // Avoid disk churn while tokens stream; sync on user messages, snapshots, and finished turns.
+      if (lastStreaming) return;
+      final key = '${items.length}|$running|${title ?? ''}|${last.key}';
+      if (key == _lastEduRecordSyncKey) return;
+      _lastEduRecordSyncKey = key;
+      ref.read(eduSessionRecordsProvider.notifier).syncFromChat(
+        sessionId: sessionId,
+        items: items,
+        rawTitle: title,
+      );
+    } catch (_) {
+      // Never disturb chat state if an isolated test container omits EDU providers.
+    }
   }
 
   List<ApprovalRequest> _pendingApprovalsList() {
@@ -1555,6 +1581,17 @@ class ChatController extends Notifier<ChatState> {
         deliveryAllowed: deliveryAllowed,
       );
       _sent();
+      if (ref.mounted) {
+        try {
+          if (ref.read(eduEditionProvider)) {
+            ref.read(eduSessionRecordsProvider.notifier).recordOutgoing(
+              sessionId: sessionId,
+              text: body,
+              attachments: attachments,
+            );
+          }
+        } catch (_) {}
+      }
       if (ref.exists(chatAlertsProvider)) {
         ref.read(chatAlertsProvider.notifier).markPromptActivity(ref.read(activeHostProvider), sessionId);
       }

@@ -7,9 +7,14 @@ import 'package:dsh_client/dsh_client.dart' show SessionSummary;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../board/edu_board_archive.dart' show EduBoardSnapshot;
+import '../../../edu/edu_session_record.dart';
+import '../../../edu/edu_workspace_bridge.dart' show eduBoardSnapshotsProvider;
 import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
 import '../../../state/drawer_view_state.dart';
+import '../../../state/edu_edition.dart';
+import '../../../state/edu_session_records_state.dart';
 import '../../../state/session_attention_state.dart';
 import '../../../state/session_created_state.dart';
 import '../../../state/sessions_state.dart';
@@ -76,10 +81,38 @@ class DrawerConversationList extends ConsumerWidget {
       });
     }
     final selectionNotifier = ref.read(drawerSelectionProvider.notifier);
+    final edu = ref.watch(eduEditionProvider);
+    final eduRecords = edu ? ref.watch(eduSessionRecordsProvider) : const <String, EduSessionRecord>{};
+    final eduBoardsBySession = <String, EduBoardSnapshot>{};
+    if (edu) {
+      final snapshots = ref.watch(eduBoardSnapshotsProvider).value ?? const <EduBoardSnapshot>[];
+      for (final snap in snapshots) {
+        final sid = snap.sessionId?.trim();
+        if (sid != null && sid.isNotEmpty) {
+          eduBoardsBySession.putIfAbsent(sid, () => snap);
+        }
+      }
+    }
 
     Widget tile(SessionSummary s, {bool inFolder = false, bool pinned = false}) {
       final id = s.sessionId;
-      final title = sessionTitle(s);
+      final eduRecord = edu
+          ? resolveEduSessionPreview(
+              summary: s,
+              stored: eduRecords[id],
+              latestBoard: eduBoardsBySession[id],
+            )
+          : null;
+      final title = edu
+          ? (EduSessionRecordExtractor.cleanSessionTitle(s.title, record: eduRecord) ?? sessionTitle(s))
+          : sessionTitle(s);
+      final eduPreview = eduRecord != null && eduRecord.hasRichPreview
+          ? EduSessionTilePreview.fromRecord(
+              sessionId: id,
+              record: eduRecord,
+              memoryThumbBytes: ref.read(eduSessionRecordsProvider.notifier).memoryThumbnailOf(id),
+            )
+          : null;
       return Consumer(
         key: ValueKey('session-${rowId(id)}'),
         builder: (context, ref, _) => SessionTile(
@@ -92,6 +125,7 @@ class DrawerConversationList extends ConsumerWidget {
           indent: inFolder ? SessionTile.folderIndent : 0,
           selecting: selecting,
           selected: ref.watch(drawerSelectionProvider.select((s) => s?.contains(id) ?? false)),
+          eduPreview: eduPreview,
           onTap: selecting ? () => selectionNotifier.toggle(id) : () => onOpen(id),
           onLongPress: readOnly
               ? null

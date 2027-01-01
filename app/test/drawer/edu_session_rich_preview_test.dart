@@ -1,0 +1,372 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:dsh_app/board/edu_board_archive.dart';
+import 'package:dsh_app/edu/edu_session_record.dart';
+import 'package:dsh_app/edu/edu_workspace_bridge.dart' show eduBoardSnapshotsProvider;
+import 'package:dsh_app/state/edu_edition.dart';
+import 'package:dsh_app/state/edu_session_records_state.dart';
+import 'package:dsh_app/state/session_attention_state.dart';
+import 'package:dsh_app/state/sessions_state.dart';
+import 'package:dsh_app/state/study_ledger_state.dart';
+import 'package:dsh_app/ui/shell/drawer/drawer_list.dart';
+import 'package:dsh_app/ui/shell/drawer/session_tile.dart';
+import 'package:dsh_client/dsh_client.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../shell/golden_harness.dart';
+import 'support.dart';
+
+/// Minimal valid 1x1 PNG image bytes for real thumbnail decoding in tests.
+final Uint8List _kTinyPng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2d8AAAAASUVORK5CYII=',
+);
+
+const _kBoardReply = r'''
+我们来用白板把这道题一步步拆开讲清楚：
+```dsh-board
+{
+  "id": "board-int-1",
+  "title": "分部积分与定积分技巧",
+  "subject": "高数",
+  "columns": [
+    {
+      "id": "c1",
+      "title": "推导",
+      "steps": [
+        {
+          "id": "s1",
+          "kind": "problem",
+          "title": "识别分部积分结构",
+          "body": "设 $I=\\int_0^1 x e^x\\,dx$，令 $u=x, dv=e^x dx$。"
+        },
+        {
+          "id": "s2",
+          "kind": "result",
+          "title": "代入上下限求值",
+          "body": "计算得 $I = [xe^x]_0^1 - \\int_0^1 e^x dx = 1$。"
+        }
+      ]
+    }
+  ]
+}
+```
+''';
+
+class _FixedEduRecords extends EduSessionRecordsController {
+  _FixedEduRecords(this._initial, {this.thumbs = const {}});
+
+  final Map<String, EduSessionRecord> _initial;
+  final Map<String, Uint8List> thumbs;
+
+  @override
+  Map<String, EduSessionRecord> build() => _initial;
+
+  @override
+  Uint8List? memoryThumbnailOf(String sessionId) => thumbs[sessionId];
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('EduSessionRecordExtractor & EduSessionRecordStore', () {
+    late Directory tempDir;
+
+    setUp(() {
+      tempDir = Directory.systemTemp.createTempSync('edu_session_records_');
+    });
+
+    tearDown(() {
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+
+    test('extracts file badges, image first-xx-chars excerpt, and clear session description', () {
+      final fileRec = EduSessionRecordExtractor.fromOutgoingMessage(
+        sessionId: 's-file',
+        text: '【白板分步精讲】科目：高数\n资料：《高数期末模拟卷A.pdf》\n请讲第3题的极限推导',
+        attachments: [
+          (name: '高数期末模拟卷A.pdf', size: 120000, isImage: false, mediaType: null),
+          (name: '线代补充讲义.pptx', size: 84000, isImage: false, mediaType: null),
+        ],
+      );
+      expect(fileRec.files, hasLength(2));
+      expect(fileRec.files[0].name, '高数期末模拟卷A.pdf');
+      expect(fileRec.files[0].badgeLabel, 'PDF');
+      expect(fileRec.files[0].kind, EduSessionAttachmentKind.pdf);
+      expect(fileRec.files[1].badgeLabel, 'PPTX');
+      expect(fileRec.files[1].kind, EduSessionAttachmentKind.slides);
+      expect(fileRec.description, contains('高数'));
+      expect(fileRec.description, contains('共 2 个文件'));
+
+      // Bare image prompt gets upgraded with recognized problem text from transcript / board!
+      final imgOut = EduSessionRecordExtractor.fromOutgoingMessage(
+        sessionId: 's-img',
+        text: '老师帮我看看这张图',
+        attachments: [
+          (name: 'IMG_20270101_1400.jpg', size: 42000, isImage: true, mediaType: 'image/jpeg'),
+        ],
+        thumbnailPath: '/tmp/thumb_demo.jpg',
+      );
+      expect(imgOut.image?.excerpt, '已上传题目图片');
+      expect(imgOut.image?.thumbnailPath, '/tmp/thumb_demo.jpg');
+
+      final synced = EduSessionRecordExtractor.fromChatItems(
+        sessionId: 's-img',
+        existing: imgOut,
+        items: [
+          UserChatItem(
+            seq: 1,
+            time: DateTime(2027, 1, 1, 14),
+            text: '老师帮我看看这张图',
+            images: const [ImageAttachment(attachmentId: 'att-1', mediaType: 'image/jpeg', name: 'IMG_001.jpg')],
+            files: const [],
+          ),
+          const AssistantChatItem(
+            id: 'a1',
+            text: _kBoardReply,
+            reasoning: '',
+            seq: 2,
+          ),
+        ],
+      )!;
+      // Preserves cached thumbnailPath and extracts recognized problem excerpt (<= 22 chars + ellipsis).
+      expect(synced.image?.thumbnailPath, '/tmp/thumb_demo.jpg');
+      expect(synced.image?.attachmentId, 'att-1');
+      expect(synced.image?.excerpt, isNot('已上传题目图片'));
+      expect(synced.image!.excerpt!.length, lessThanOrEqualTo(EduSessionRecordExtractor.imageExcerptMaxChars + 1));
+      expect(synced.board?.title, '分部积分与定积分技巧');
+      expect(synced.board?.stepCount, 2);
+      expect(synced.description, contains('白板 2步'));
+    });
+
+    test('cleanSessionTitle & cold fallback strip raw intake boilerplate and infer file badges', () {
+      final coldSession = SessionSummary(
+        sessionId: 's-cold',
+        updatedAt: DateTime(2027, 1, 1, 10),
+        running: false,
+        blank: false,
+        agentAvailable: true,
+        projections: const SessionProjections(1, {
+          'title': '【遮答案练题】科目：概率论 资料：《概率论真题汇编.pdf》',
+        }),
+      );
+      final fallback = EduSessionRecordExtractor.fallbackFromSessionSummary(coldSession);
+      expect(fallback, isNotNull);
+      expect(fallback!.files, hasLength(1));
+      expect(fallback.files.first.name, '概率论真题汇编.pdf');
+      expect(fallback.files.first.badgeLabel, 'PDF');
+      expect(fallback.description, contains('概率论'));
+      expect(fallback.description, contains('遮答案练题'));
+
+      final cleanTitle = EduSessionRecordExtractor.cleanSessionTitle(coldSession.title, record: fallback);
+      expect(cleanTitle, isNot(contains('【遮答案练题】')));
+      expect(cleanTitle, contains('概率论真题汇编.pdf'));
+    });
+
+    test('EduSessionRecordStore persists thumbnails & records atomically across reloads', () async {
+      final store = EduSessionRecordStore(rootDir: () async => tempDir);
+      final thumbPath = await store.saveThumbnail(
+        hostKey: 'local:this',
+        sessionId: 's1',
+        bytes: _kTinyPng,
+        mediaType: 'image/png',
+      );
+      expect(thumbPath, isNotNull);
+      expect(File(thumbPath!).existsSync(), isTrue);
+
+      final rec = EduSessionRecordExtractor.fromOutgoingMessage(
+        sessionId: 's1',
+        text: '请讲解这道矩阵特征值证明题',
+        attachments: [(name: 'matrix.png', size: _kTinyPng.length, isImage: true, mediaType: 'image/png')],
+        thumbnailPath: thumbPath,
+      );
+      await store.upsert('local:this', rec);
+
+      final reloadedStore = EduSessionRecordStore(rootDir: () async => tempDir);
+      final all = await reloadedStore.loadAll('local:this');
+      expect(all['s1'], isNotNull);
+      expect(all['s1']!.image?.thumbnailPath, thumbPath);
+      expect(all['s1']!.image?.excerpt, contains('请讲解这道矩阵特征值证明题'));
+    });
+  });
+
+  group('Left conversation drawer rich EDU previews', () {
+    testWidgets('renders file badge + filename, image thumbnail + first-xx-chars, board pill, and clear description with zero overflow', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      final sessions = [
+        SessionSummary(
+          sessionId: 's-file',
+          updatedAt: DateTime(2027, 1, 1, 14, 20),
+          running: false,
+          blank: false,
+          agentAvailable: true,
+          projections: const SessionProjections(1, {'title': '高数期末卷第3题精讲'}),
+        ),
+        SessionSummary(
+          sessionId: 's-img',
+          updatedAt: DateTime(2027, 1, 1, 14, 10),
+          running: false,
+          blank: false,
+          agentAvailable: true,
+          projections: const SessionProjections(1, {'title': '定积分拍照识题'}),
+        ),
+        SessionSummary(
+          sessionId: 's-board',
+          updatedAt: DateTime(2027, 1, 1, 13, 50),
+          running: false,
+          blank: false,
+          agentAvailable: true,
+          projections: const SessionProjections(1, {'title': '拉格朗日中值定理'}),
+        ),
+      ];
+
+      final records = <String, EduSessionRecord>{
+        's-file': EduSessionRecord(
+          sessionId: 's-file',
+          displayTitle: '高数期末卷第3题精讲',
+          description: '高数 · 白板 4步：洛必达法则与等价无穷小替换',
+          files: const [
+            EduSessionFileBadge(name: '高数期末模拟卷A.pdf', kind: EduSessionAttachmentKind.pdf, ext: 'PDF'),
+            EduSessionFileBadge(name: '补充习题.docx', kind: EduSessionAttachmentKind.doc, ext: 'DOCX'),
+          ],
+          board: const EduSessionBoardBadge(boardId: 'b-file', title: '洛必达法则', stepCount: 4),
+          updatedAt: '2027-01-01T06:20:00Z',
+        ),
+        's-img': EduSessionRecord(
+          sessionId: 's-img',
+          displayTitle: '定积分拍照识题',
+          description: '高数 · 分部积分求 ∫₀¹ xeˣdx 并核验结果',
+          image: const EduSessionImagePreview(
+            name: 'problem_photo.png',
+            excerpt: '求定积分 ∫0到1 x·e^x dx 的分部…',
+          ),
+          imageCount: 2,
+          updatedAt: '2027-01-01T06:10:00Z',
+        ),
+      };
+
+      final archivedBoards = [
+        EduBoardSnapshot(
+          id: 'b-lagrange',
+          title: '拉格朗日中值定理几何直觉',
+          subject: '高数',
+          sessionId: 's-board',
+          rawBoardJson: '{}',
+          stepCount: 3,
+          inkStrokeCount: 5,
+          updatedAt: '2027-01-01T05:50:00Z',
+        ),
+      ];
+
+      for (final brightness in Brightness.values) {
+        for (final width in [260.0, 280.0, 340.0]) {
+          tester.view.devicePixelRatio = 2;
+          tester.view.physicalSize = Size(width * 2, 760 * 2);
+          tester.platformDispatcher.textScaleFactorTestValue = width == 280.0 ? 1.35 : 1.0;
+          addTearDown(tester.view.reset);
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+          await tester.pumpWidget(
+            goldenApp(
+              brightness: brightness,
+              home: Scaffold(
+                body: SizedBox(
+                  width: width,
+                  height: 760,
+                  child: DrawerConversationList(
+                    onOpen: (_) {},
+                    onLongPress: (_) {},
+                    now: DateTime(2027, 1, 1, 14, 30),
+                  ),
+                ),
+              ),
+              overrides: [
+                eduEditionProvider.overrideWithValue(true),
+                studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
+                sessionsProvider.overrideWith(() => FakeSessions(sessions)),
+                currentSessionProvider.overrideWith(() => FakeCurrentSession('s-file')),
+                pendingInteractionsProvider.overrideWith(() => FixedPending(const {})),
+                unreadSessionIdsProvider.overrideWithValue(const {}),
+                eduSessionRecordsProvider.overrideWith(
+                  () => _FixedEduRecords(records, thumbs: {'s-img': _kTinyPng}),
+                ),
+                eduBoardSnapshotsProvider.overrideWith((ref) async => archivedBoards),
+              ],
+            ),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 250));
+          expect(tester.takeException(), isNull, reason: 'overflow at $width ($brightness)');
+
+          // 1. Uploaded file session displays PDF badge + filename + +1 + clear description.
+          expect(find.byKey(const ValueKey('session-file-badge-s-file')), findsOneWidget);
+          expect(find.text('PDF'), findsOneWidget);
+          expect(find.text('高数期末模拟卷A.pdf'), findsOneWidget);
+          expect(find.text('+1'), findsOneWidget);
+          expect(find.byKey(const ValueKey('session-desc-s-file')), findsOneWidget);
+
+          // 2. Uploaded image session displays real thumbnail + image count + first-xx-chars excerpt + description.
+          expect(find.byKey(const ValueKey('session-thumb-s-img')), findsOneWidget);
+          expect(
+            find.descendant(of: find.byKey(const ValueKey('session-thumb-s-img')), matching: find.byType(Image)),
+            findsOneWidget,
+          );
+          expect(find.byKey(const ValueKey('session-image-excerpt-s-img')), findsOneWidget);
+          expect(find.text('求定积分 ∫0到1 x·e^x dx 的分部…'), findsOneWidget);
+          expect(find.text('2'), findsOneWidget);
+
+          // 3. Whiteboard-linked session displays compact whiteboard badge + clear description.
+          expect(find.byKey(const ValueKey('session-board-badge-s-board')), findsOneWidget);
+          expect(find.text('白板 3步'), findsOneWidget);
+        }
+      }
+    });
+
+    testWidgets('non-EDU edition preserves exact 44dp single-line SessionTile without rich chrome', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      usePhoneSurface(tester);
+      final sessions = [
+        SessionSummary(
+          sessionId: 's-plain',
+          updatedAt: DateTime(2027, 1, 1, 14, 0),
+          running: false,
+          blank: false,
+          agentAvailable: true,
+          projections: const SessionProjections(1, {'title': '普通对话'}),
+        ),
+      ];
+
+      await tester.pumpWidget(
+        goldenApp(
+          brightness: Brightness.light,
+          home: Scaffold(
+            body: DrawerConversationList(
+              onOpen: (_) {},
+              onLongPress: (_) {},
+              now: DateTime(2027, 1, 1, 14, 30),
+            ),
+          ),
+          overrides: [
+            eduEditionProvider.overrideWithValue(false),
+            sessionsProvider.overrideWith(() => FakeSessions(sessions)),
+            currentSessionProvider.overrideWith(() => FakeCurrentSession('s-plain')),
+            pendingInteractionsProvider.overrideWith(() => FixedPending(const {})),
+            unreadSessionIdsProvider.overrideWithValue(const {}),
+          ],
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      final tileRect = tester.getRect(find.byType(SessionTile).first);
+      expect(tileRect.height, closeTo(SessionTile.height, 0.01));
+      expect(find.byKey(const ValueKey('session-file-badge-s-plain')), findsNothing);
+      expect(find.byKey(const ValueKey('session-thumb-s-plain')), findsNothing);
+    });
+  });
+}
