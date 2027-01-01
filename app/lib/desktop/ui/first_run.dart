@@ -25,6 +25,7 @@ import '../../state/edu_edition.dart';
 import '../../ui/chat/agent/agent_mark.dart';
 import '../../ui/common/fluid_bits.dart' show DrawnCheck;
 import '../../ui/common/status_dot.dart' show StatusTone;
+import '../../ui/onboarding/edu_onboarding_launch.dart';
 import '../../ui/onboarding/edu_onboarding_wizard.dart';
 import '../../ui/remote/agent_settings_page.dart' show AgentSettingsPage, agentBackendStatus, installAgentWithNotice;
 import '../../ui/remote/agent_sign_in_page.dart' show AgentRowSpinner;
@@ -727,6 +728,7 @@ class _EduFirstRun extends ConsumerWidget {
       child: EduOnboardingWizard(
         includeWelcomeSandbox: true,
         primaryFinishKey: const ValueKey('edu-desktop-first-run-start'),
+        onLaunchStarterLesson: (lesson) => ref.read(eduPendingStarterLessonProvider.notifier).queue(lesson),
         statusFooter: Row(
           children: [
             readyIcon,

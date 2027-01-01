@@ -5,6 +5,7 @@ import '../../state/edu_edition.dart';
 import 'access_step.dart';
 import 'appearance_step.dart';
 import 'connect_page.dart';
+import 'edu_onboarding_launch.dart';
 import 'edu_onboarding_wizard.dart';
 import 'official_channels_page.dart';
 import 'onboarding_scaffold.dart';
@@ -122,6 +123,7 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow> {
         statusFooter: widget.beside
             ? Center(child: SetupProgressCapsule(onRemote: widget.onRemote))
             : null,
+        onLaunchStarterLesson: (lesson) => ref.read(eduPendingStarterLessonProvider.notifier).queue(lesson),
         onComplete: widget.onStudyProfileDone ?? () {},
       ),
       OnboardingStep.apiKey => ConnectPage(onDone: widget.onKeyDone),

@@ -394,6 +394,7 @@ class _RootGateState extends ConsumerState<RootGate> {
       OnboardingStep.slim ||
       OnboardingStep.appearance ||
       OnboardingStep.access ||
+      OnboardingStep.studyProfile ||
       OnboardingStep.apiKey ||
       OnboardingStep.finishing => true,
       _ => false,

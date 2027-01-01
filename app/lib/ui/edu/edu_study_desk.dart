@@ -414,6 +414,7 @@ class EduStudyDesk extends StatelessWidget {
                   enter(
                     EduFirstDayChecklist(
                       profile: onboardingProfile!,
+                      english: Localizations.localeOf(context).languageCode == 'en',
                       onTriggerMilestone: onTriggerMilestone ?? (_) {},
                       onDismiss: onDismissFirstDayChecklist ?? () {},
                       onReplayOnboarding: onReplayOnboarding,
@@ -452,6 +453,7 @@ class EduStudyDesk extends StatelessWidget {
                   enter(
                     EduFirstDayChecklist(
                       profile: onboardingProfile!,
+                      english: Localizations.localeOf(context).languageCode == 'en',
                       onTriggerMilestone: onTriggerMilestone ?? (_) {},
                       onDismiss: onDismissFirstDayChecklist ?? () {},
                       onReplayOnboarding: onReplayOnboarding,

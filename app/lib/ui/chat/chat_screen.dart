@@ -22,6 +22,7 @@ import '../../board/edu_board_stream.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
 import '../../edu/edu_exam_splitter.dart';
+import '../../edu/edu_onboarding_profile.dart';
 import '../../edu/edu_workspace_bridge.dart';
 import '../../speech/call/chat_call.dart';
 import '../../speech/call/voice_call.dart' show CallConversation;
@@ -32,6 +33,8 @@ import '../common/app_sheet.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_sprint_bar.dart';
 import '../edu/edu_study_desk.dart';
+import '../onboarding/edu_onboarding_launch.dart';
+import '../onboarding/edu_onboarding_wizard.dart';
 import '../agents/header_agents.dart' show HeaderBack;
 import '../engine/file_sharing_actions.dart';
 import '../engine/root_maintenance_banner.dart';
@@ -63,6 +66,7 @@ import '../../state/drawer_view_state.dart';
 import '../../state/edu_board_split_state.dart';
 import '../../state/edu_edition.dart';
 import '../../state/edu_host_scope.dart';
+import '../../state/edu_onboarding_state.dart';
 import '../../state/engine_control.dart';
 import '../../state/engine_settings_state.dart' show engineSettingsProvider;
 import '../../state/exec_host_state.dart' show execHostStateProvider;
@@ -757,7 +761,97 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         _takeComposerInsert();
       }
       if (mounted && ref.read(readyComposeProvider) != null) _takeCompose();
+      if (mounted && ref.read(eduEditionProvider) && ref.read(eduPendingStarterLessonProvider) != null) {
+        _takePendingStarterLesson();
+      }
+      if (mounted && ref.read(eduEditionProvider)) {
+        _syncAllEduOnboardingMilestones();
+      }
     });
+  }
+
+  void _markEduOnboardingMilestone(EduFirstDayMilestone milestone) {
+    if (!mounted || !ref.read(eduEditionProvider)) return;
+    final onboardingState = ref.read(eduOnboardingProvider);
+    if (!eduShouldTrackOnboardingMilestones(onboardingState)) return;
+    if (onboardingState.profile.completedMilestones.contains(milestone)) return;
+    unawaited(ref.read(eduOnboardingProvider.notifier).completeMilestone(milestone));
+  }
+
+  void _syncEduOnboardingMilestonesFromLedger(StudyLedger ledger) {
+    final hasRealPass = ledger.items.any(
+      (item) => item.status == StudyItemStatus.independentPass || item.status == StudyItemStatus.selfChecked,
+    );
+    if (hasRealPass) {
+      _markEduOnboardingMilestone(EduFirstDayMilestone.passFirstClosedBook);
+    }
+  }
+
+  void _syncEduOnboardingMilestonesFromBookshelf(EduBookshelfState bookshelf) {
+    final hasMaterial = bookshelf.books.any((book) => book.materials.isNotEmpty);
+    if (hasMaterial) {
+      _markEduOnboardingMilestone(EduFirstDayMilestone.importOrAskQuestion);
+    }
+  }
+
+  void _syncAllEduOnboardingMilestones() {
+    if (!mounted || !ref.read(eduEditionProvider)) return;
+    final onboardingState = ref.read(eduOnboardingProvider);
+    if (!eduShouldTrackOnboardingMilestones(onboardingState)) return;
+    final ledger = ref.read(studyLedgerProvider).value;
+    if (ledger != null) _syncEduOnboardingMilestonesFromLedger(ledger);
+    _syncEduOnboardingMilestonesFromBookshelf(ref.read(eduBookshelfProvider));
+  }
+
+  void _openStarterLessonBoard(EduOnboardingProfile profile, {EduOnboardingStarterLesson? lesson}) {
+    final target = lesson ?? profile.recommendedStarterLesson;
+    final doc = parseEduBoard(target.boardJson);
+    if (doc != null) {
+      _openEduBoard(
+        ref.read(currentSessionProvider),
+        doc: doc,
+        autoStartLecture: profile.voiceLecturingEnabled,
+      );
+      return;
+    }
+    _compose(target.promptToTutor, quoteChip: false);
+  }
+
+  void _takePendingStarterLesson() {
+    final lesson = ref.read(eduPendingStarterLessonProvider.notifier).take();
+    if (lesson == null || !mounted) return;
+    _openStarterLessonBoard(ref.read(eduOnboardingProvider).profile, lesson: lesson);
+  }
+
+  void _handleFirstDayMilestone(EduFirstDayMilestone milestone, EduOnboardingProfile profile) {
+    switch (milestone) {
+      case EduFirstDayMilestone.tryInteractiveBoard:
+        _openStarterLessonBoard(profile);
+      case EduFirstDayMilestone.importOrAskQuestion:
+        unawaited(_openMaterialIntake());
+      case EduFirstDayMilestone.passFirstClosedBook:
+        final due = ref.read(studyLedgerProvider).value?.dueRetestItems().toList() ?? const <StudyLedgerItem>[];
+        if (due.isNotEmpty) {
+          _openDueRetestPrompt();
+        } else {
+          _openStarterLessonBoard(profile);
+        }
+    }
+  }
+
+  Future<void> _replayEduOnboarding() async {
+    EduOnboardingStarterLesson? pendingStarter;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (routeCtx) => EduOnboardingWizard(
+          includeWelcomeSandbox: true,
+          onLaunchStarterLesson: (lesson) => pendingStarter = lesson,
+          onComplete: () => Navigator.of(routeCtx).pop(),
+        ),
+      ),
+    );
+    if (!mounted || pendingStarter == null) return;
+    _openStarterLessonBoard(ref.read(eduOnboardingProvider).profile, lesson: pendingStarter);
   }
 
   void _takeRepairDraft() {
@@ -1241,7 +1335,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       if (ok && generate != null && mounted) ref.read(usageStatsProvider.notifier).count(UsageCount.gen);
     }
     // The send sound once it has really gone: not for a slash command, an @ pick, or a failed send.
-    if (ok) Feel.cue(Cue.send);
+    if (ok) {
+      Feel.cue(Cue.send);
+      _markEduOnboardingMilestone(EduFirstDayMilestone.importOrAskQuestion);
+    }
     if (!ok && _sameHost(client)) _giveBack(sessionId, typed, drafts, quote: quote, handedSkills: handedSkills);
   }
 
@@ -1462,11 +1559,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       subject: ref.read(eduBookshelfProvider).bookByName(result.subject)?.name ?? result.subject,
       savedMaterial: savedMaterial,
     );
+    if (savedMaterial != null || request != null) {
+      _markEduOnboardingMilestone(EduFirstDayMilestone.importOrAskQuestion);
+    }
     if (request != null) _applyCompose(request);
   }
 
   void _openDeskSubject(String subjectId) {
     final bookshelf = ref.read(eduBookshelfProvider);
+    final onboardingState = ref.read(eduOnboardingProvider);
     final book = bookshelf.bookById(subjectId);
     if (book != null) {
       unawaited(ref.read(eduBookshelfProvider.notifier).setActiveSubject(book.id));
@@ -1474,24 +1575,40 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       final prompt = latestMaterial != null
           ? '我想复习「${book.name}」（资料：《$latestMaterial》）：请先列出待独立过与到期复测题单，让我挑一道开始，不要直接给答案。'
           : '我想复习「${book.name}」：请先按待独立过与到期复测帮我列出重点题单，让我挑一道开始，不要直接给答案。';
-      _compose(prompt, quoteChip: false);
+      _compose(eduDeskPromptWithTutorStyle(prompt, onboardingState), quoteChip: false);
       return;
     }
     final subjectName = subjectId.startsWith('ledger:') ? subjectId.substring('ledger:'.length) : subjectId;
     if (subjectName.trim().isEmpty) return;
-    _compose('我想复习「${subjectName.trim()}」：先帮我列出待独立过的题单，让我挑一道开始。', quoteChip: false);
+    _compose(
+      eduDeskPromptWithTutorStyle(
+        '我想复习「${subjectName.trim()}」：先帮我列出待独立过的题单，让我挑一道开始。',
+        onboardingState,
+      ),
+      quoteChip: false,
+    );
   }
 
   void _openDueRetestPrompt() {
     final due = ref.read(studyLedgerProvider).value?.dueRetestItems().toList() ?? const <StudyLedgerItem>[];
+    final onboardingState = ref.read(eduOnboardingProvider);
     if (due.isEmpty) {
-      _compose('我想开始今日到期复测，请先挑一道待复测的题出换结构新题，不要提示也不要泄底。', quoteChip: false);
+      _compose(
+        eduDeskPromptWithTutorStyle(
+          '我想开始今日到期复测，请先挑一道待复测的题出换结构新题，不要提示也不要泄底。',
+          onboardingState,
+        ),
+        quoteChip: false,
+      );
       return;
     }
     final preview = due.take(5).map((e) => e.key).join('、');
     final more = due.length > 5 ? ' 等 ${due.length} 题' : '';
     _compose(
-      '今日有 ${due.length} 道到期复测题（$preview$more）。请先为第 1 道「${due.first.key}」出一道换结构新题，不要给提示也不要泄底，等我闭卷作答。',
+      eduDeskPromptWithTutorStyle(
+        '今日有 ${due.length} 道到期复测题（$preview$more）。请先为第 1 道「${due.first.key}」出一道换结构新题，不要给提示也不要泄底，等我闭卷作答。',
+        onboardingState,
+      ),
       quoteChip: false,
     );
   }
@@ -1777,6 +1894,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final shellWindow = AdaptiveChrome.layoutOf(context)?.window ?? MediaQuery.sizeOf(context);
     final splitCapable =
         ref.read(eduEditionProvider) && widget.back == null && WindowClass.ofSize(shellWindow) == WindowClass.expanded;
+    final isClosingToggle =
+        splitCapable && toggle && doc == null && !autoStartLecture && ref.read(eduBoardSplitOpenProvider);
+    if (!isClosingToggle) {
+      _markEduOnboardingMilestone(EduFirstDayMilestone.tryInteractiveBoard);
+    }
     if (splitCapable) {
       final split = ref.read(eduBoardSplitOpenProvider.notifier);
       if (toggle && doc == null && !autoStartLecture) {
@@ -2869,6 +2991,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     ref.listen(readyComposeProvider, (_, next) {
       if (next != null) scheduleMicrotask(_takeCompose);
     });
+    if (ref.watch(eduEditionProvider)) {
+      ref.listen(eduPendingStarterLessonProvider, (_, next) {
+        if (next != null) scheduleMicrotask(_takePendingStarterLesson);
+      });
+      ref.listen(studyLedgerProvider, (_, next) {
+        final ledger = next.value;
+        if (ledger != null) _syncEduOnboardingMilestonesFromLedger(ledger);
+      });
+      ref.listen(eduBookshelfProvider, (_, next) => _syncEduOnboardingMilestonesFromBookshelf(next));
+      ref.listen(
+        eduOnboardingProvider.select((s) => (s.loaded, s.hasPersistedProfile, s.profile.completed, s.profile.skipped)),
+        (_, _) => _syncAllEduOnboardingMilestones(),
+      );
+    }
     if (sessionId != null) {
       // A finished turn spent money: re-read the balance (throttled).
       ref.listen(chatProvider(sessionId).select((s) => s.running), (previous, running) {
@@ -3157,6 +3293,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         ? (ref.watch(studyLedgerProvider).value ?? StudyLedger.empty)
         : StudyLedger.empty;
     final deskBookshelf = showEduDesk ? ref.watch(eduBookshelfProvider) : EduBookshelfState.empty;
+    final deskOnboarding = showEduDesk ? ref.watch(eduOnboardingProvider) : const EduOnboardingState();
+    final showFirstDayChecklist = showEduDesk && eduShouldShowDeskFirstDayChecklist(deskOnboarding);
 
     final railChild = AnimatedTheme(
       data: railTheme,
@@ -3325,6 +3463,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                       onOpenSubject: _openDeskSubject,
                                       onQuickPrompt: (prompt) => _compose(prompt, quoteChip: false),
                                       onOpenDueRetest: _openDueRetestPrompt,
+                                      onboardingProfile: showFirstDayChecklist ? deskOnboarding.profile : null,
+                                      onTriggerMilestone: showFirstDayChecklist
+                                          ? (milestone) => _handleFirstDayMilestone(milestone, deskOnboarding.profile)
+                                          : null,
+                                      onDismissFirstDayChecklist: showFirstDayChecklist
+                                          ? () => unawaited(ref.read(eduOnboardingProvider.notifier).dismissChecklist())
+                                          : null,
+                                      onReplayOnboarding: showFirstDayChecklist ? () => unawaited(_replayEduOnboarding()) : null,
                                     ),
                                   )
                                 : Padding(
