@@ -406,31 +406,38 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
 
   /// Renames [subjectId] to [newName] (whitespace-normalized). Ignores blank
   /// names and collisions with a different subject book's normalized name.
-  Future<void> renameSubject(String subjectId, String newName) => _enqueueMutation(() async {
+  ///
+  /// Only updates the bookshelf display name; material IDs, filenames, cached
+  /// pages, and paper identities stay untouched. Persists to disk before
+  /// updating in-memory [state]; throws on persistence failure.
+  Future<bool> renameSubject(String subjectId, String newName) => _enqueueMutation(() async {
     final cleanName = normalizeEduSubjectDisplayName(newName);
-    if (cleanName.isEmpty || !ref.mounted) return;
+    if (cleanName.isEmpty || !ref.mounted) return false;
     final book = state.bookById(subjectId);
-    if (book == null) return;
-    if (book.name == cleanName) return;
+    if (book == null) return false;
+    if (book.name == cleanName) return false;
     final normalizedNew = normalizeEduSubjectName(cleanName);
     final collision = state.books.any(
       (other) => other.id != subjectId && other.normalizedName == normalizedNew,
     );
-    if (collision) return;
+    if (collision) return false;
     final updated = book.copyWith(
       name: cleanName,
       updatedAt: _nowIso(),
     );
-    await _commit(_replaceBook(state, updated));
+    return _commitPersisted(_replaceBook(state, updated));
   });
 
   /// Archives or unarchives [subjectId]. Archiving the currently active subject
   /// automatically shifts [EduBookshelfState.activeSubjectId] to the first
   /// remaining active book (or `null` if none remain).
-  Future<void> archiveSubject(String subjectId, bool archived) => _enqueueMutation(() async {
-    if (!ref.mounted) return;
+  ///
+  /// Persists to disk before updating in-memory [state]; throws on persistence
+  /// failure so archived subjects never resurrect or lose state silently.
+  Future<bool> archiveSubject(String subjectId, bool archived) => _enqueueMutation(() async {
+    if (!ref.mounted) return false;
     final book = state.bookById(subjectId);
-    if (book == null || book.archived == archived) return;
+    if (book == null || book.archived == archived) return false;
     final updated = book.copyWith(
       archived: archived,
       updatedAt: _nowIso(),
@@ -444,7 +451,47 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
     } else if (!archived && next.activeSubjectId == null) {
       next = next.copyWith(activeSubjectId: subjectId);
     }
-    await _commit(next);
+    return _commitPersisted(next);
+  });
+
+  /// Archives or unarchives a subject matched by display [name]. When archiving
+  /// a subject that currently exists only in the study ledger or board archive
+  /// (not yet in [EduBookshelfState]), atomically creates an archived book
+  /// marker so it cannot be resurrected by historical ledger records.
+  ///
+  /// Persists to disk before updating in-memory [state]; throws on persistence
+  /// failure.
+  Future<bool> archiveSubjectByName(String name, bool archived) => _enqueueMutation(() async {
+    final cleanName = normalizeEduSubjectDisplayName(name);
+    if (cleanName.isEmpty || !ref.mounted) return false;
+    final existing = state.bookByName(cleanName);
+    if (existing != null) {
+      if (existing.archived == archived) return false;
+      final updated = existing.copyWith(
+        archived: archived,
+        updatedAt: _nowIso(),
+      );
+      var next = _replaceBook(state, updated);
+      if (archived && next.activeSubjectId == existing.id) {
+        final fallback = next.activeBooks.firstOrNull?.id;
+        next = fallback == null
+            ? next.copyWith(clearActiveSubjectId: true)
+            : next.copyWith(activeSubjectId: fallback);
+      } else if (!archived && next.activeSubjectId == null) {
+        next = next.copyWith(activeSubjectId: existing.id);
+      }
+      return _commitPersisted(next);
+    }
+    if (!archived) return false;
+    final now = ref.read(eduBookshelfClockProvider)().toUtc();
+    final book = EduSubjectBook(
+      id: _nextSubjectId(now),
+      name: cleanName,
+      accentIndex: state.books.length % eduBookshelfAccentCount,
+      updatedAt: now.toIso8601String(),
+      archived: true,
+    );
+    return _commitPersisted(state.copyWith(books: [...state.books, book]));
   });
 
   /// Locates the exact [EduSourcePageRecord] for instant provenance jumping

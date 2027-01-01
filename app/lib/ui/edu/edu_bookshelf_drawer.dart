@@ -16,6 +16,10 @@ import '../common/pressable.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'edu_bookshelf_material_actions.dart';
+import 'edu_bookshelf_views.dart';
+
+export 'edu_bookshelf_views.dart'
+    show EduBookshelfViewMode, EduDrawerArchivedSubject, EduSubjectAction;
 
 /// Top-level studio mode inside the EDU bookshelf drawer.
 enum EduDrawerTab { bookshelf, pending, chats }
@@ -164,6 +168,7 @@ class EduDrawerSubjectGroup {
     this.boards = const [],
     this.ledgerItems = const [],
     this.spineColor,
+    this.canRename = true,
   });
 
   final String id;
@@ -177,6 +182,9 @@ class EduDrawerSubjectGroup {
   /// Optional custom notebook spine tint; defaults to a deterministic warm
   /// studio bookcloth hue derived from [id] / [name].
   final Color? spineColor;
+
+  /// Whether this subject is backed by a bookshelf book that supports renaming.
+  final bool canRename;
 
   /// Ledger items that have not yet been independently passed or self-checked.
   List<StudyLedgerItem> get pendingLedgerItems => [
@@ -201,6 +209,7 @@ class EduDrawerSubjectGroup {
           other.daysUntilExam == daysUntilExam &&
           other.dueRetestCount == dueRetestCount &&
           other.spineColor == spineColor &&
+          other.canRename == canRename &&
           listEquals(other.materials, materials) &&
           listEquals(other.boards, boards) &&
           listEquals(other.ledgerItems, ledgerItems);
@@ -212,6 +221,7 @@ class EduDrawerSubjectGroup {
     daysUntilExam,
     dueRetestCount,
     spineColor,
+    canRename,
     Object.hashAll(materials),
     Object.hashAll(boards),
     Object.hashAll(ledgerItems),
@@ -235,12 +245,20 @@ class EduBookshelfDrawerBody extends StatefulWidget {
     super.key,
     required this.subjects,
     required this.chatsFallback,
+    this.archivedSubjects = const [],
     this.initialTab = EduDrawerTab.bookshelf,
     this.selectedTab,
     this.onTabChanged,
+    this.viewMode,
+    this.onViewModeChanged,
     this.onGoDesk,
     this.onImportMaterial,
+    this.onBatchImport,
     this.onAddSubject,
+    this.onRenameSubject,
+    this.onArchiveSubject,
+    this.onUnarchiveSubject,
+    this.onBatchImportToSubject,
     this.onTrySampleBoard,
     this.onOpenMaterial,
     this.onDeleteMaterial,
@@ -254,6 +272,9 @@ class EduBookshelfDrawerBody extends StatefulWidget {
 
   final List<EduDrawerSubjectGroup> subjects;
 
+  /// Archived subject books rendered inside the collapsible bottom recovery zone.
+  final List<EduDrawerArchivedSubject> archivedSubjects;
+
   /// Preserved raw chat session list shown verbatim when [EduDrawerTab.chats] is active.
   final Widget chatsFallback;
 
@@ -265,11 +286,22 @@ class EduBookshelfDrawerBody extends StatefulWidget {
 
   final ValueChanged<EduDrawerTab>? onTabChanged;
 
+  /// Optional controlled list/grid view mode; when null, managed locally and
+  /// persisted via [SharedPreferences] (`edu_bookshelf.view_mode.v1`).
+  final EduBookshelfViewMode? viewMode;
+
+  final ValueChanged<EduBookshelfViewMode>? onViewModeChanged;
+
   /// Optional 1-tap return to the 「我的书桌」 home desk when browsing inside a conversation.
   final VoidCallback? onGoDesk;
 
   final VoidCallback? onImportMaterial;
+  final VoidCallback? onBatchImport;
   final VoidCallback? onAddSubject;
+  final Future<bool> Function(EduDrawerSubjectGroup subject)? onRenameSubject;
+  final Future<bool> Function(EduDrawerSubjectGroup subject)? onArchiveSubject;
+  final Future<bool> Function(EduDrawerArchivedSubject subject)? onUnarchiveSubject;
+  final Future<void> Function(EduDrawerSubjectGroup subject)? onBatchImportToSubject;
   final VoidCallback? onTrySampleBoard;
   final ValueChanged<EduDrawerMaterialItem>? onOpenMaterial;
   final Future<bool> Function(String subjectId, EduDrawerMaterialItem material)? onDeleteMaterial;
@@ -293,13 +325,63 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
   late EduDrawerTab _tab;
   late Set<String> _expandedIds;
   bool _userTouchedExpansion = false;
+  EduBookshelfViewMode _viewMode = EduBookshelfViewMode.list;
+  bool _userToggledViewMode = false;
   bool _selectingMaterials = false;
   bool _deletingMaterials = false;
   final Map<String, Set<String>> _selectedMaterials = <String, Set<String>>{};
 
   EduDrawerTab get _activeTab => widget.selectedTab ?? _tab;
 
+  EduBookshelfViewMode get _effectiveViewMode => widget.viewMode ?? _viewMode;
+
   bool get _canManageMaterials => widget.onDeleteMaterial != null || widget.onDeleteMaterials != null;
+
+  bool get _canManageSubjects =>
+      widget.onRenameSubject != null || widget.onArchiveSubject != null || widget.onBatchImportToSubject != null;
+
+  Future<void> _hydrateViewMode() async {
+    final loaded = await loadEduBookshelfViewMode();
+    if (!mounted || _userToggledViewMode || widget.viewMode != null) return;
+    if (loaded != _viewMode) {
+      setState(() => _viewMode = loaded);
+    }
+  }
+
+  void _toggleViewMode() {
+    final next = _effectiveViewMode == EduBookshelfViewMode.list
+        ? EduBookshelfViewMode.grid
+        : EduBookshelfViewMode.list;
+    _userToggledViewMode = true;
+    Feel.tick();
+    if (widget.viewMode == null) {
+      setState(() => _viewMode = next);
+    }
+    unawaited(saveEduBookshelfViewMode(next));
+    widget.onViewModeChanged?.call(next);
+  }
+
+  void _handleSubjectAction(EduDrawerSubjectGroup subject, EduSubjectAction action) {
+    switch (action) {
+      case EduSubjectAction.rename:
+        final cb = widget.onRenameSubject;
+        if (cb != null) unawaited(cb(subject));
+      case EduSubjectAction.archive:
+        final cb = widget.onArchiveSubject;
+        if (cb != null) unawaited(cb(subject));
+      case EduSubjectAction.batchImport:
+        final cb = widget.onBatchImportToSubject;
+        if (cb != null) {
+          unawaited(
+            cb(subject).whenComplete(() {
+              if (mounted) {
+                setState(() => _expandedIds.add(subject.id));
+              }
+            }),
+          );
+        }
+    }
+  }
 
   int get _selectedMaterialCount {
     var total = 0;
@@ -461,6 +543,9 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
     } else {
       _expandedIds = <String>{};
     }
+    if (widget.viewMode == null) {
+      unawaited(_hydrateViewMode());
+    }
   }
 
   @override
@@ -565,7 +650,10 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
                   )
                 : _TopActionBar(
                     onImportMaterial: widget.onImportMaterial,
+                    onBatchImport: widget.onBatchImport,
                     onAddSubject: widget.onAddSubject,
+                    viewMode: _effectiveViewMode,
+                    onToggleViewMode: _toggleViewMode,
                   ),
           ),
         Expanded(
@@ -586,28 +674,63 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
   }
 
   Widget _buildBookshelfTab(BuildContext context) {
-    if (widget.subjects.isEmpty) {
+    final hasArchived = widget.archivedSubjects.isNotEmpty;
+    if (widget.subjects.isEmpty && !hasArchived) {
       return _BookshelfEmptyView(
         onImportMaterial: widget.onImportMaterial,
         onTrySampleBoard: widget.onTrySampleBoard,
       );
     }
+    if (widget.subjects.isEmpty) {
+      return ListView(
+        key: const ValueKey('edu-bookshelf-list'),
+        physics: AppMotion.scrollPhysics(context),
+        padding: const EdgeInsets.fromLTRB(10, 4, 10, 16),
+        children: [
+          _BookshelfEmptyCard(
+            onImportMaterial: widget.onImportMaterial,
+            onTrySampleBoard: widget.onTrySampleBoard,
+          ),
+          const SizedBox(height: 10),
+          EduArchivedSubjectsSection(
+            archivedSubjects: widget.archivedSubjects,
+            onUnarchive: widget.onUnarchiveSubject,
+          ),
+        ],
+      );
+    }
+    final totalItems = widget.subjects.length + (hasArchived ? 1 : 0);
     return ListView.separated(
       key: const ValueKey('edu-bookshelf-list'),
       physics: AppMotion.scrollPhysics(context),
       padding: const EdgeInsets.fromLTRB(10, 2, 10, 16),
-      itemCount: widget.subjects.length,
+      itemCount: totalItems,
       separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (context, index) {
+        if (hasArchived && index == widget.subjects.length) {
+          return EduArchivedSubjectsSection(
+            archivedSubjects: widget.archivedSubjects,
+            onUnarchive: widget.onUnarchiveSubject,
+          );
+        }
         final subject = widget.subjects[index];
+        final canRename = widget.onRenameSubject != null && subject.canRename;
+        final canArchive = widget.onArchiveSubject != null;
+        final canBatchImport = widget.onBatchImportToSubject != null;
         return _SubjectBookCard(
           key: ValueKey('edu-subject-card-${subject.id}'),
           subject: subject,
           expanded: _expandedIds.contains(subject.id),
+          viewMode: _effectiveViewMode,
           selectingMaterials: _selectingMaterials,
           canManageMaterials: _canManageMaterials,
+          canManageSubject: _canManageSubjects && (canRename || canArchive || canBatchImport),
+          canRenameSubject: canRename,
+          canArchiveSubject: canArchive,
+          canBatchImportSubject: canBatchImport,
           isMaterialSelected: (materialId) => _isMaterialSelected(subject.id, materialId),
           onToggle: () => _toggleSubject(subject.id),
+          onSubjectAction: (action) => _handleSubjectAction(subject, action),
           onImportMaterial: widget.onImportMaterial,
           onOpenMaterial: widget.onOpenMaterial,
           onToggleMaterialSelection: (materialId) => _toggleMaterialSelection(subject.id, materialId),
@@ -693,21 +816,7 @@ Color _statusBadgeColor(BuildContext context, StudyItemStatus status) {
   };
 }
 
-IconData _materialIconFor(String fileName) {
-  final lower = fileName.toLowerCase();
-  if (lower.endsWith('.pdf')) return AppIcons.pdf;
-  if (lower.endsWith('.png') ||
-      lower.endsWith('.jpg') ||
-      lower.endsWith('.jpeg') ||
-      lower.endsWith('.webp') ||
-      lower.endsWith('.heic')) {
-    return AppIcons.image;
-  }
-  if (lower.endsWith('.ppt') || lower.endsWith('.pptx') || lower.endsWith('.key')) {
-    return AppIcons.slides;
-  }
-  return AppIcons.document;
-}
+IconData _materialIconFor(String fileName) => eduMaterialFileVisual(fileName).icon;
 
 String _materialMeta(EduDrawerMaterialItem item) {
   final parts = <String>[
@@ -998,11 +1107,17 @@ class _StudioTabPill extends StatelessWidget {
 class _TopActionBar extends StatelessWidget {
   const _TopActionBar({
     required this.onImportMaterial,
+    required this.onBatchImport,
     required this.onAddSubject,
+    required this.viewMode,
+    required this.onToggleViewMode,
   });
 
   final VoidCallback? onImportMaterial;
+  final VoidCallback? onBatchImport;
   final VoidCallback? onAddSubject;
+  final EduBookshelfViewMode viewMode;
+  final VoidCallback onToggleViewMode;
 
   @override
   Widget build(BuildContext context) {
@@ -1039,12 +1154,12 @@ class _TopActionBar extends StatelessWidget {
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(minHeight: 34),
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           Icon(AppIcons.add, size: 15, color: scheme.primary),
-                          const SizedBox(width: 5),
+                          const SizedBox(width: 4),
                           Flexible(
                             child: Text(
                               '导入卷子/课件',
@@ -1066,6 +1181,10 @@ class _TopActionBar extends StatelessWidget {
             ),
           ),
         ),
+        if (onBatchImport case final batchTap?) ...[
+          const SizedBox(width: 6),
+          EduBookshelfBatchImportButton(onTap: batchTap),
+        ],
         const SizedBox(width: 6),
         Tooltip(
           message: '新科目',
@@ -1097,6 +1216,8 @@ class _TopActionBar extends StatelessWidget {
             ),
           ),
         ),
+        const SizedBox(width: 6),
+        EduBookshelfViewToggleButton(mode: viewMode, onToggle: onToggleViewMode),
       ],
     );
   }
@@ -1109,10 +1230,16 @@ class _SubjectBookCard extends StatelessWidget {
     super.key,
     required this.subject,
     required this.expanded,
+    required this.viewMode,
     required this.selectingMaterials,
     required this.canManageMaterials,
+    required this.canManageSubject,
+    required this.canRenameSubject,
+    required this.canArchiveSubject,
+    required this.canBatchImportSubject,
     required this.isMaterialSelected,
     required this.onToggle,
+    required this.onSubjectAction,
     required this.onImportMaterial,
     required this.onOpenMaterial,
     required this.onToggleMaterialSelection,
@@ -1124,10 +1251,16 @@ class _SubjectBookCard extends StatelessWidget {
 
   final EduDrawerSubjectGroup subject;
   final bool expanded;
+  final EduBookshelfViewMode viewMode;
   final bool selectingMaterials;
   final bool canManageMaterials;
+  final bool canManageSubject;
+  final bool canRenameSubject;
+  final bool canArchiveSubject;
+  final bool canBatchImportSubject;
   final bool Function(String materialId) isMaterialSelected;
   final VoidCallback onToggle;
+  final ValueChanged<EduSubjectAction> onSubjectAction;
   final VoidCallback? onImportMaterial;
   final ValueChanged<EduDrawerMaterialItem>? onOpenMaterial;
   final ValueChanged<String> onToggleMaterialSelection;
@@ -1192,7 +1325,12 @@ class _SubjectBookCard extends StatelessWidget {
                     subject: subject,
                     expanded: expanded,
                     spineColor: spine,
+                    showManageMenu: canManageSubject && !selectingMaterials,
+                    canRename: canRenameSubject,
+                    canArchive: canArchiveSubject,
+                    canBatchImport: canBatchImportSubject,
                     onToggle: onToggle,
+                    onSubjectAction: onSubjectAction,
                     onStartRetest: onStartRetest,
                   ),
                   ExpandReveal(
@@ -1202,6 +1340,7 @@ class _SubjectBookCard extends StatelessWidget {
                         subject: subject,
                         spineColor: spine,
                         dividerColor: colors.textDisabled.withValues(alpha: dark ? 0.18 : 0.22),
+                        viewMode: viewMode,
                         selectingMaterials: selectingMaterials,
                         canManageMaterials: canManageMaterials,
                         isMaterialSelected: isMaterialSelected,
@@ -1229,14 +1368,24 @@ class _SubjectCardHeader extends StatelessWidget {
     required this.subject,
     required this.expanded,
     required this.spineColor,
+    required this.showManageMenu,
+    required this.canRename,
+    required this.canArchive,
+    required this.canBatchImport,
     required this.onToggle,
+    required this.onSubjectAction,
     required this.onStartRetest,
   });
 
   final EduDrawerSubjectGroup subject;
   final bool expanded;
   final Color spineColor;
+  final bool showManageMenu;
+  final bool canRename;
+  final bool canArchive;
+  final bool canBatchImport;
   final VoidCallback onToggle;
+  final ValueChanged<EduSubjectAction> onSubjectAction;
   final ValueChanged<EduDrawerSubjectGroup>? onStartRetest;
 
   @override
@@ -1255,62 +1404,74 @@ class _SubjectCardHeader extends StatelessWidget {
       if (pending > 0) '$pending 题待独立过',
     ];
 
-    return Semantics(
-      button: true,
-      expanded: expanded,
-      label: semanticParts.join('，'),
-      onTap: onToggle,
-      child: InkWell(
-        key: ValueKey('edu-subject-header-${subject.id}'),
+    return EduSubjectHeaderShell(
+      subjectId: subject.id,
+      subjectName: subject.name,
+      showManageMenu: showManageMenu,
+      canRename: canRename,
+      canArchive: canArchive,
+      canBatchImport: canBatchImport,
+      onAction: onSubjectAction,
+      builder: (context, longPress) => Semantics(
+        button: true,
+        expanded: expanded,
+        label: semanticParts.join('，'),
         onTap: onToggle,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(10, 9, 8, 9),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      subject.name,
-                      key: ValueKey('ledger-subject-${subject.name}'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        fontSize: 14.5,
-                        height: 1.25,
-                        fontWeight: FontWeight.w600,
-                        color: scheme.onSurface,
+        onLongPress: longPress,
+        child: InkWell(
+          key: ValueKey('edu-subject-header-${subject.id}'),
+          onTap: onToggle,
+          onLongPress: longPress,
+          enableFeedback: longPress == null,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(10, 9, showManageMenu ? 2 : 8, 9),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        subject.name,
+                        key: ValueKey('ledger-subject-${subject.name}'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontSize: 14.5,
+                          height: 1.25,
+                          fontWeight: FontWeight.w600,
+                          color: scheme.onSurface,
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  AnimatedRotation(
-                    turns: expanded ? 0 : -0.25,
-                    duration: AppMotion.of(context, AppMotion.collapse),
-                    curve: AppMotion.collapseCurve,
-                    child: Icon(AppIcons.expand, size: 16, color: colors.textTertiary),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 5),
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  if (examDays != null) _ExamCountdownPill(subjectId: subject.id, days: examDays),
-                  if (retest > 0)
-                    _DueRetestPill(
-                      key: ValueKey('edu-subject-retest-${subject.id}'),
-                      count: retest,
-                      onTap: onStartRetest == null ? null : () => onStartRetest!(subject),
+                    const SizedBox(width: 4),
+                    AnimatedRotation(
+                      turns: expanded ? 0 : -0.25,
+                      duration: AppMotion.of(context, AppMotion.collapse),
+                      curve: AppMotion.collapseCurve,
+                      child: Icon(AppIcons.expand, size: 16, color: colors.textTertiary),
                     ),
-                  _SubjectSummaryLabel(subject: subject, spineColor: spineColor),
-                ],
-              ),
-            ],
+                  ],
+                ),
+                const SizedBox(height: 5),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (examDays != null) _ExamCountdownPill(subjectId: subject.id, days: examDays),
+                    if (retest > 0)
+                      _DueRetestPill(
+                        key: ValueKey('edu-subject-retest-${subject.id}'),
+                        count: retest,
+                        onTap: onStartRetest == null ? null : () => onStartRetest!(subject),
+                      ),
+                    _SubjectSummaryLabel(subject: subject, spineColor: spineColor),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1458,6 +1619,7 @@ class _SubjectCardBody extends StatelessWidget {
     required this.subject,
     required this.spineColor,
     required this.dividerColor,
+    required this.viewMode,
     required this.selectingMaterials,
     required this.canManageMaterials,
     required this.isMaterialSelected,
@@ -1472,6 +1634,7 @@ class _SubjectCardBody extends StatelessWidget {
   final EduDrawerSubjectGroup subject;
   final Color spineColor;
   final Color dividerColor;
+  final EduBookshelfViewMode viewMode;
   final bool selectingMaterials;
   final bool canManageMaterials;
   final bool Function(String materialId) isMaterialSelected;
@@ -1540,32 +1703,56 @@ class _SubjectCardBody extends StatelessWidget {
               if (subject.materials.isNotEmpty) ...[
                 _SectionEyebrow(icon: AppIcons.document, label: '卷子与课件', count: subject.materials.length),
                 const SizedBox(height: 5),
-                HorizontalEdgeFade(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: Row(
-                      children: [
-                        for (var i = 0; i < subject.materials.length; i++) ...[
-                          if (i > 0) const SizedBox(width: 6),
-                          _MaterialChip(
-                            material: subject.materials[i],
-                            spineColor: spineColor,
-                            selecting: selectingMaterials,
-                            selected: isMaterialSelected(subject.materials[i].id),
-                            canManage: canManageMaterials,
-                            onTap: selectingMaterials
-                                ? () => onToggleMaterialSelection(subject.materials[i].id)
-                                : (onOpenMaterial == null ? null : () => onOpenMaterial!(subject.materials[i])),
-                            onAction: canManageMaterials
-                                ? (action) => onMaterialAction(subject.materials[i], action)
-                                : null,
-                          ),
+                if (viewMode == EduBookshelfViewMode.grid)
+                  EduMaterialGrid(
+                    key: ValueKey('edu-bookshelf-material-grid-${subject.id}'),
+                    tiles: [
+                      for (final material in subject.materials)
+                        EduMaterialGridTile(
+                          materialId: material.id,
+                          fileName: material.fileName,
+                          meta: _materialMeta(material),
+                          spineColor: spineColor,
+                          selecting: selectingMaterials,
+                          selected: isMaterialSelected(material.id),
+                          canManage: canManageMaterials,
+                          onTap: selectingMaterials
+                              ? () => onToggleMaterialSelection(material.id)
+                              : (onOpenMaterial == null ? null : () => onOpenMaterial!(material)),
+                          onAction: canManageMaterials
+                              ? (action) => onMaterialAction(material, action)
+                              : null,
+                        ),
+                    ],
+                  )
+                else
+                  HorizontalEdgeFade(
+                    key: ValueKey('edu-bookshelf-material-list-${subject.id}'),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      child: Row(
+                        children: [
+                          for (var i = 0; i < subject.materials.length; i++) ...[
+                            if (i > 0) const SizedBox(width: 6),
+                            _MaterialChip(
+                              material: subject.materials[i],
+                              spineColor: spineColor,
+                              selecting: selectingMaterials,
+                              selected: isMaterialSelected(subject.materials[i].id),
+                              canManage: canManageMaterials,
+                              onTap: selectingMaterials
+                                  ? () => onToggleMaterialSelection(subject.materials[i].id)
+                                  : (onOpenMaterial == null ? null : () => onOpenMaterial!(subject.materials[i])),
+                              onAction: canManageMaterials
+                                  ? (action) => onMaterialAction(subject.materials[i], action)
+                                  : null,
+                            ),
+                          ],
                         ],
-                      ],
+                      ),
                     ),
                   ),
-                ),
               ],
               if (subject.boards.isNotEmpty) ...[
                 if (subject.materials.isNotEmpty) const SizedBox(height: 10),
@@ -2305,6 +2492,36 @@ class _BookshelfEmptyView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        key: const ValueKey('edu-bookshelf-empty'),
+        physics: AppMotion.scrollPhysics(context),
+        padding: const EdgeInsets.fromLTRB(12, 16, 12, 20),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: (constraints.maxHeight - 36).clamp(0, double.infinity)),
+          child: Center(
+            child: _BookshelfEmptyCard(
+              onImportMaterial: onImportMaterial,
+              onTrySampleBoard: onTrySampleBoard,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BookshelfEmptyCard extends StatelessWidget {
+  const _BookshelfEmptyCard({
+    required this.onImportMaterial,
+    required this.onTrySampleBoard,
+  });
+
+  final VoidCallback? onImportMaterial;
+  final VoidCallback? onTrySampleBoard;
+
+  @override
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final colors = _dshColors(context);
@@ -2317,146 +2534,134 @@ class _BookshelfEmptyView extends StatelessWidget {
     final importTap = feelTap(onImportMaterial);
     final sampleTap = feelTap(onTrySampleBoard);
 
-    return LayoutBuilder(
-      builder: (context, constraints) => SingleChildScrollView(
-        key: const ValueKey('edu-bookshelf-empty'),
-        physics: AppMotion.scrollPhysics(context),
-        padding: const EdgeInsets.fromLTRB(12, 16, 12, 20),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: (constraints.maxHeight - 36).clamp(0, double.infinity)),
-          child: Center(
-            child: DecoratedBox(
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        color: cardBg,
+        shape: AppShape.outlined(hairline, radius: AppShape.lg, width: 0.6),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 20, 16, 18),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 48,
+              height: 48,
               decoration: ShapeDecoration(
-                color: cardBg,
-                shape: AppShape.outlined(hairline, radius: AppShape.lg, width: 0.6),
+                color: scheme.primary.withValues(alpha: dark ? 0.18 : 0.11),
+                shape: Squircle.border(AppShape.md),
               ),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 20, 16, 18),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 48,
-                      height: 48,
-                      decoration: ShapeDecoration(
-                        color: scheme.primary.withValues(alpha: dark ? 0.18 : 0.11),
-                        shape: Squircle.border(AppShape.md),
-                      ),
-                      child: Center(
-                        child: Icon(AppIcons.skill, size: 22, color: scheme.primary),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      '把今天要学的摆上书桌',
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w600,
-                        color: scheme.onSurface,
-                      ),
-                    ),
-                    const SizedBox(height: 5),
-                    Text(
-                      '导入一份卷子或课件，按科目收好题目账本与白板笔记，逐题独立过关。',
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: colors.textTertiary,
-                        height: 1.45,
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    SizedBox(
-                      width: double.infinity,
-                      child: Pressable(
-                        scale: 0.985,
-                        enabled: importTap != null,
-                        behavior: HitTestBehavior.translucent,
-                        child: Material(
-                          color: scheme.primary,
-                          shape: Squircle.border(AppShape.sm),
-                          clipBehavior: Clip.antiAlias,
-                          child: InkWell(
-                            key: const ValueKey('edu-empty-import-cta'),
-                            onTap: importTap,
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(minHeight: 38),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                                child: Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Icon(AppIcons.add, size: 15, color: scheme.onPrimary),
-                                    const SizedBox(width: 6),
-                                    Flexible(
-                                      child: Text(
-                                        '导入第一份资料',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: theme.textTheme.labelMedium?.copyWith(
-                                          fontWeight: FontWeight.w600,
-                                          color: scheme.onPrimary,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
+              child: Center(
+                child: Icon(AppIcons.skill, size: 22, color: scheme.primary),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '把今天要学的摆上书桌',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w600,
+                color: scheme.onSurface,
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              '导入一份卷子或课件，按科目收好题目账本与白板笔记，逐题独立过关。',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.textTertiary,
+                height: 1.45,
+              ),
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: Pressable(
+                scale: 0.985,
+                enabled: importTap != null,
+                behavior: HitTestBehavior.translucent,
+                child: Material(
+                  color: scheme.primary,
+                  shape: Squircle.border(AppShape.sm),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    key: const ValueKey('edu-empty-import-cta'),
+                    onTap: importTap,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 38),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(AppIcons.add, size: 15, color: scheme.onPrimary),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                '导入第一份资料',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                  color: scheme.onPrimary,
                                 ),
                               ),
                             ),
-                          ),
+                          ],
                         ),
                       ),
                     ),
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      width: double.infinity,
-                      child: Pressable(
-                        scale: 0.985,
-                        enabled: sampleTap != null,
-                        behavior: HitTestBehavior.translucent,
-                        child: Material(
-                          color: Colors.transparent,
-                          shape: AppShape.outlined(
-                            scheme.onSurface.withValues(alpha: dark ? 0.16 : 0.12),
-                            radius: AppShape.sm,
-                            width: 0.7,
-                          ),
-                          clipBehavior: Clip.antiAlias,
-                          child: InkWell(
-                            key: const ValueKey('edu-empty-sample-board-cta'),
-                            onTap: sampleTap,
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(minHeight: 36),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                                child: Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Icon(AppIcons.write, size: 15, color: scheme.onSurfaceVariant),
-                                    const SizedBox(width: 6),
-                                    Flexible(
-                                      child: Text(
-                                        '试试示例白板',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: theme.textTheme.labelMedium?.copyWith(
-                                          fontWeight: FontWeight.w500,
-                                          color: scheme.onSurfaceVariant,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),
-          ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: Pressable(
+                scale: 0.985,
+                enabled: sampleTap != null,
+                behavior: HitTestBehavior.translucent,
+                child: Material(
+                  color: Colors.transparent,
+                  shape: AppShape.outlined(
+                    scheme.onSurface.withValues(alpha: dark ? 0.16 : 0.12),
+                    radius: AppShape.sm,
+                    width: 0.7,
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    key: const ValueKey('edu-empty-sample-board-cta'),
+                    onTap: sampleTap,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 36),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(AppIcons.write, size: 15, color: scheme.onSurfaceVariant),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                '试试示例白板',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  fontWeight: FontWeight.w500,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );

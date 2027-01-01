@@ -1,0 +1,782 @@
+// Unit, widget, and integration tests for DSH-EDU bookshelf PR-D1:
+// 1. List <-> Icon Grid view mode switching, SharedPreferences persistence across
+//    rebuilds, grid tile actions (open / long-press / right-click / `⋯` / multi-select),
+//    and zero-overflow layout at 260-340dp widths with 1.35x text scaling.
+// 2. Subject-level rename & archive/unarchive with reliable _commitPersisted disk-first
+//    semantics, Codex C6 paper-identity preservation, and C6 anti-resurrection guard
+//    when historical StudyLedger / whiteboard entries share the archived subject name.
+// 3. Codex C7 sequential streaming bookshelf batch import: one-by-one lazy reading
+//    under byte budget, single-pass analysis, partial-failure isolation, disk persistence,
+//    end-to-end drawer wiring, and ZERO implicit chat/model sends.
+
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:dsh_app/board/edu_board_archive.dart';
+import 'package:dsh_app/edu/edu_bookshelf_batch_import.dart';
+import 'package:dsh_app/edu/edu_bookshelf_model.dart';
+import 'package:dsh_app/edu/edu_bookshelf_store.dart';
+import 'package:dsh_app/edu/edu_paper_identity.dart';
+import 'package:dsh_app/edu/edu_workspace_bridge.dart';
+import 'package:dsh_app/state/compose_inbox.dart';
+import 'package:dsh_app/state/composer_insert.dart';
+import 'package:dsh_app/state/edu_edition.dart';
+import 'package:dsh_app/state/study_ledger_state.dart';
+import 'package:dsh_app/ui/edu/edu_bookshelf_views.dart';
+import 'package:dsh_app/ui/edu/edu_source_viewer_sheet.dart';
+import 'package:dsh_app/ui/shell/sessions_drawer.dart';
+import 'package:dsh_app/ui/theme/theme.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../chat/support/harness.dart';
+import '../support/test_fonts.dart';
+
+class _ControllableBookshelfRepo extends EduBookshelfRepository {
+  _ControllableBookshelfRepo({required EduBookshelfState initial}) : _disk = initial;
+
+  EduBookshelfState _disk;
+  bool failSave = false;
+  int saveCalls = 0;
+
+  @override
+  Future<EduBookshelfState> load() async => _disk;
+
+  @override
+  Future<void> save(EduBookshelfState state) async {
+    saveCalls++;
+    if (failSave) {
+      throw const FileSystemException('simulated write failure');
+    }
+    _disk = state;
+  }
+
+  @override
+  Future<void> clear() async {
+    _disk = EduBookshelfState.empty;
+  }
+}
+
+const _mathExam = EduMaterialRecord(
+  id: 'mat-math-exam',
+  fileName: '高数期末卷A.pdf',
+  format: 'pdf',
+  importedAt: '2026-05-10T10:00:00Z',
+  pages: [
+    EduSourcePageRecord(pageNumber: 1, label: 'P.1', text: '1. 求极限 lim(x->0) sin(x)/x。'),
+    EduSourcePageRecord(pageNumber: 2, label: 'P.2', text: '2. 计算定积分 ∫_0^1 x^2 dx。'),
+  ],
+  questionCount: 2,
+);
+
+const _mathSlides = EduMaterialRecord(
+  id: 'mat-math-slides',
+  fileName: '多元微积分讲义.pptx',
+  format: 'pptx',
+  importedAt: '2026-05-10T11:00:00Z',
+  pages: [
+    EduSourcePageRecord(pageNumber: 1, label: 'P.1', text: '偏导数与全微分的几何意义'),
+  ],
+  questionCount: 4,
+);
+
+const _mathDocx = EduMaterialRecord(
+  id: 'mat-math-doc',
+  fileName: '公式速查表.docx',
+  format: 'docx',
+  importedAt: '2026-05-10T11:30:00Z',
+  pages: [
+    EduSourcePageRecord(pageNumber: 1, label: 'P.1', text: '常见泰勒展开式汇总'),
+  ],
+  questionCount: 0,
+);
+
+const _lawMaterial = EduMaterialRecord(
+  id: 'mat-law-1',
+  fileName: '商法案例汇编.txt',
+  format: 'txt',
+  importedAt: '2026-05-10T12:00:00Z',
+  pages: [
+    EduSourcePageRecord(pageNumber: 1, label: 'P.1', text: '1. 简述票据无因性原则。'),
+  ],
+  questionCount: 1,
+);
+
+EduBookshelfState _seedState() => const EduBookshelfState(
+  activeSubjectId: 'subj-math',
+  books: [
+    EduSubjectBook(
+      id: 'subj-math',
+      name: '高等数学',
+      materials: [_mathExam, _mathSlides, _mathDocx],
+      boardIds: ['board-math-1'],
+      updatedAt: '2026-05-10T11:30:00Z',
+    ),
+    EduSubjectBook(
+      id: 'subj-law',
+      name: '商法学',
+      materials: [_lawMaterial],
+      updatedAt: '2026-05-10T12:00:00Z',
+    ),
+  ],
+);
+
+Future<({ProviderContainer container, _ControllableBookshelfRepo repo})> _pumpHost(
+  WidgetTester tester, {
+  EduBookshelfState? initial,
+  StudyLedger? ledger,
+  List<EduBoardSnapshot>? boards,
+  EduBatchImportSourceRunner? batchRunner,
+  VoidCallback? onClose,
+  Map<String, Object> mockPrefs = const {},
+  Size size = const Size(1024, 768),
+  double drawerWidth = 320,
+  double textScale = 1.0,
+  Brightness brightness = Brightness.light,
+}) async {
+  SharedPreferences.setMockInitialValues(mockPrefs);
+  tester.view.devicePixelRatio = 1.0;
+  tester.view.physicalSize = size;
+  addTearDown(tester.view.reset);
+
+  final repo = _ControllableBookshelfRepo(initial: initial ?? _seedState());
+  final harness = ChatHarness(connected: false);
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        ...harness.overrides,
+        eduEditionProvider.overrideWithValue(true),
+        eduBookshelfRepoProvider.overrideWithValue(repo),
+        studyLedgerProvider.overrideWith((ref) async => ledger ?? StudyLedger.empty),
+        eduBoardSnapshotsProvider.overrideWith((ref) async => boards ?? const <EduBoardSnapshot>[]),
+        if (batchRunner != null) eduBatchImportRunnerProvider.overrideWithValue(batchRunner),
+      ],
+      child: MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: withTestFonts(buildLightTheme()),
+        darkTheme: withTestFonts(buildDarkTheme()),
+        themeMode: brightness == Brightness.dark ? ThemeMode.dark : ThemeMode.light,
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: TextScaler.linear(textScale),
+            disableAnimations: true,
+          ),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: SizedBox(
+            width: drawerWidth,
+            height: size.height,
+            child: EduBookshelfDrawerHost(onClose: onClose ?? () {}),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  final container = ProviderScope.containerOf(tester.element(find.byType(EduBookshelfDrawerHost)));
+  return (container: container, repo: repo);
+}
+
+void main() {
+  setUpAll(loadTestFonts);
+
+  // ---------------------------------------------------------------------------
+  // 1. View Mode Toggle (List <-> Icon Grid), Persistence & Narrow Layout
+  // ---------------------------------------------------------------------------
+  group('Bookshelf view mode switching & persistence', () {
+    test('parseEduBookshelfViewMode and loadEduBookshelfViewMode fall back safely to list', () async {
+      expect(parseEduBookshelfViewMode(null), EduBookshelfViewMode.list);
+      expect(parseEduBookshelfViewMode(''), EduBookshelfViewMode.list);
+      expect(parseEduBookshelfViewMode('corrupt_value'), EduBookshelfViewMode.list);
+      expect(parseEduBookshelfViewMode('grid'), EduBookshelfViewMode.grid);
+
+      SharedPreferences.setMockInitialValues({kEduBookshelfViewModePrefKey: 'invalid'});
+      expect(await loadEduBookshelfViewMode(), EduBookshelfViewMode.list);
+
+      await saveEduBookshelfViewMode(EduBookshelfViewMode.grid);
+      expect(await loadEduBookshelfViewMode(), EduBookshelfViewMode.grid);
+    });
+
+    testWidgets('toggles list <-> grid, persists across rebuild, and supports grid tile actions + multi-select', (
+      tester,
+    ) async {
+      await _pumpHost(tester, size: const Size(900, 760), drawerWidth: 320);
+
+      // Default view mode is list.
+      expect(find.byKey(const ValueKey('edu-bookshelf-view-toggle')), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-bookshelf-material-list-subj-math')), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-bookshelf-material-grid-subj-math')), findsNothing);
+
+      // Toggle to icon grid mode.
+      await tester.tap(find.byKey(const ValueKey('edu-bookshelf-view-toggle')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('edu-bookshelf-material-grid-subj-math')), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-bookshelf-material-list-subj-math')), findsNothing);
+      expect(find.byKey(const ValueKey('edu-material-grid-tile-mat-math-exam')), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-material-grid-tile-mat-math-slides')), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-material-grid-tile-mat-math-doc')), findsOneWidget);
+      expect(find.text('PDF'), findsOneWidget);
+      expect(find.text('PPT'), findsOneWidget);
+      expect(find.text('DOCX'), findsOneWidget);
+
+      // Verify preference persisted under edu_bookshelf.view_mode.v1.
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(kEduBookshelfViewModePrefKey), 'grid');
+
+      // Tap grid tile opens source viewer.
+      await tester.tap(find.byKey(const ValueKey('edu-material-mat-math-exam')));
+      await tester.pumpAndSettle();
+      expect(find.byType(EduSourceViewerSheet), findsOneWidget);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+
+      // Right-click grid tile opens context menu -> enter multi-select -> checkboxes shown in grid.
+      await tester.tap(
+        find.byKey(const ValueKey('edu-material-mat-math-exam')),
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-material-action-select')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('edu-material-action-select')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('edu-material-check-mat-math-exam')), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-material-check-mat-math-slides')), findsOneWidget);
+      expect(find.text('已选 1 份'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('edu-material-mat-math-slides')));
+      await tester.pumpAndSettle();
+      expect(find.text('已选 2 份'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('edu-material-select-done')));
+      await tester.pumpAndSettle();
+
+      // Long-press grid tile opens action sheet (strictly material-level: no renameSubject!).
+      await tester.longPress(find.byKey(const ValueKey('edu-material-mat-math-exam')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-material-action-view')), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-material-action-delete')), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-subject-action-rename')), findsNothing);
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+
+      // Rebuild from scratch with the same persisted SharedPreferences -> restores grid automatically.
+      final persisted = prefs.getString(kEduBookshelfViewModePrefKey)!;
+      await _pumpHost(
+        tester,
+        mockPrefs: {kEduBookshelfViewModePrefKey: persisted},
+        size: const Size(900, 760),
+        drawerWidth: 320,
+      );
+      expect(find.byKey(const ValueKey('edu-bookshelf-material-grid-subj-math')), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-bookshelf-material-list-subj-math')), findsNothing);
+
+      // Toggle back to list.
+      await tester.tap(find.byKey(const ValueKey('edu-bookshelf-view-toggle')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-bookshelf-material-list-subj-math')), findsOneWidget);
+      expect((await SharedPreferences.getInstance()).getString(kEduBookshelfViewModePrefKey), 'list');
+    });
+
+    testWidgets('zero overflow in 260dp narrow drawer with 1.35x text scale in grid, multi-select, and archived zone', (
+      tester,
+    ) async {
+      const stressState = EduBookshelfState(
+        activeSubjectId: 'subj-long',
+        books: [
+          EduSubjectBook(
+            id: 'subj-long',
+            name: '高等数学（拔尖班综合复习与冲刺）',
+            materials: [
+              EduMaterialRecord(
+                id: 'm1',
+                fileName: '多元微积分讲义与易错题精编汇总版.pptx',
+                format: 'pptx',
+                importedAt: '2026-05-10T10:00:00Z',
+                pages: [EduSourcePageRecord(pageNumber: 1, label: 'P.1', text: '内容')],
+                questionCount: 12,
+              ),
+              EduMaterialRecord(
+                id: 'm2',
+                fileName: '高数期末模拟卷A.pdf',
+                format: 'pdf',
+                importedAt: '2026-05-10T10:00:00Z',
+                pages: [EduSourcePageRecord(pageNumber: 1, label: 'P.1', text: '内容')],
+                questionCount: 18,
+              ),
+              EduMaterialRecord(
+                id: 'm3',
+                fileName: '板书照片截图.png',
+                format: 'png',
+                importedAt: '2026-05-10T10:00:00Z',
+                pages: [EduSourcePageRecord(pageNumber: 1, label: 'P.1', text: '内容')],
+                questionCount: 1,
+              ),
+              EduMaterialRecord(
+                id: 'm4',
+                fileName: '错题整理笔记.md',
+                format: 'md',
+                importedAt: '2026-05-10T10:00:00Z',
+                pages: [EduSourcePageRecord(pageNumber: 1, label: 'P.1', text: '内容')],
+                questionCount: 5,
+              ),
+            ],
+            updatedAt: '2026-05-10T10:00:00Z',
+          ),
+          EduSubjectBook(
+            id: 'subj-arch',
+            name: '大一上学期线性代数（已结课归档）',
+            materials: [_lawMaterial],
+            archived: true,
+            updatedAt: '2026-05-10T09:00:00Z',
+          ),
+        ],
+      );
+
+      for (final brightness in Brightness.values) {
+        for (final width in [260.0, 280.0, 340.0]) {
+          await _pumpHost(
+            tester,
+            initial: stressState,
+            mockPrefs: {kEduBookshelfViewModePrefKey: 'grid'},
+            size: Size(width, 760),
+            drawerWidth: width,
+            textScale: 1.35,
+            brightness: brightness,
+          );
+          expect(find.byKey(const ValueKey('edu-bookshelf-material-grid-subj-long')), findsOneWidget);
+          expect(tester.takeException(), isNull, reason: 'grid mode overflow at $width ($brightness)');
+
+          // Expand archived section and verify zero overflow.
+          await tester.ensureVisible(find.byKey(const ValueKey('edu-archived-subjects-toggle')));
+          await tester.tap(find.byKey(const ValueKey('edu-archived-subjects-toggle')));
+          await tester.pumpAndSettle();
+          expect(find.byKey(const ValueKey('edu-archived-subject-unarchive-subj-arch')), findsOneWidget);
+          expect(tester.takeException(), isNull, reason: 'archived section overflow at $width ($brightness)');
+
+          // Enter multi-select in grid view and verify zero overflow.
+          await tester.ensureVisible(find.byKey(const ValueKey('edu-material-more-m1')));
+          await tester.tap(find.byKey(const ValueKey('edu-material-more-m1')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('edu-material-action-select')));
+          await tester.pumpAndSettle();
+          expect(find.byKey(const ValueKey('edu-material-selection-header')), findsOneWidget);
+          expect(tester.takeException(), isNull, reason: 'grid multi-select overflow at $width ($brightness)');
+        }
+      }
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 2. Subject Rename & Archive / Unarchive (Codex C6 regressions)
+  // ---------------------------------------------------------------------------
+  group('Subject rename & archive reliability (Codex C6)', () {
+    testWidgets('renaming subject preserves material id/fileName/paperTag and fails safely when disk save throws', (
+      tester,
+    ) async {
+      final (:container, :repo) = await _pumpHost(tester);
+
+      final beforeMat = container.read(eduBookshelfProvider).bookById('subj-math')!.materials.first;
+      final beforePaperTag = beforeMat.paperTag;
+      expect(beforePaperTag, eduPaperTag(_mathExam.fileName, _mathExam.pages.map((p) => p.text)));
+
+      // 1. Open subject menu via `⋯`, verify subject-level actions, and test disk-failure safety.
+      repo.failSave = true;
+      await tester.tap(find.byKey(const ValueKey('edu-subject-more-subj-math')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-subject-action-rename')), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-subject-action-batch-import')), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-subject-action-archive')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('edu-subject-action-rename')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-subject-rename-dialog')), findsOneWidget);
+      expect(find.textContaining(kEduSubjectRenameBoundaryNote), findsOneWidget);
+
+      // Collision with existing subject name 「商法学」 is rejected in dialog.
+      await tester.enterText(find.byKey(const ValueKey('edu-subject-rename-field')), '商法学');
+      await tester.tap(find.byKey(const ValueKey('edu-subject-rename-confirm')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-subject-rename-dialog')), findsOneWidget);
+      expect(find.textContaining('已存在同名科目'), findsOneWidget);
+
+      // Enter valid new name while disk write fails -> memory stays untouched & error shown.
+      await tester.enterText(find.byKey(const ValueKey('edu-subject-rename-field')), '高等数学（上）');
+      await tester.tap(find.byKey(const ValueKey('edu-subject-rename-confirm')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('edu-subject-rename-error')), findsOneWidget);
+      expect(container.read(eduBookshelfProvider).bookById('subj-math')!.name, '高等数学');
+      expect((await repo.load()).bookById('subj-math')!.name, '高等数学');
+
+      // 2. Allow disk write to succeed -> display name updates while material id/fileName/paperTag stay identical.
+      repo.failSave = false;
+      await tester.tap(find.byKey(const ValueKey('edu-subject-more-subj-math')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-subject-action-rename')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('edu-subject-rename-field')), '高等数学（上）');
+      await tester.tap(find.byKey(const ValueKey('edu-subject-rename-confirm')));
+      await tester.pumpAndSettle();
+
+      final updatedBook = container.read(eduBookshelfProvider).bookById('subj-math')!;
+      expect(updatedBook.name, '高等数学（上）');
+      expect((await repo.load()).bookById('subj-math')!.name, '高等数学（上）');
+      final afterMat = updatedBook.materials.first;
+      expect(afterMat.id, beforeMat.id);
+      expect(afterMat.fileName, beforeMat.fileName);
+      expect(afterMat.pages, beforeMat.pages);
+      expect(afterMat.paperTag, beforePaperTag);
+    });
+
+    testWidgets(
+      'C6 anti-resurrection: archiving subject with same-name StudyLedger & board records removes it from active shelf and restores via one-tap unarchive',
+      (tester) async {
+        const ledger = StudyLedger(
+          items: [
+            StudyLedgerItem(
+              key: '高等数学/期末卷-T1',
+              subject: '高等数学',
+              title: '期末卷-T1',
+              sessionId: 's1',
+              status: StudyItemStatus.assistedOrGap,
+              assisted: true,
+              updatedAt: '2026-05-10T10:00:00Z',
+            ),
+            StudyLedgerItem(
+              key: '商法学/案例-T1',
+              subject: '商法学',
+              title: '案例-T1',
+              sessionId: 's2',
+              status: StudyItemStatus.unattempted,
+              assisted: false,
+              updatedAt: '2026-05-10T11:00:00Z',
+            ),
+          ],
+        );
+        const boards = [
+          EduBoardSnapshot(
+            id: 'board-math-1',
+            title: '分部积分推导',
+            subject: '高等数学',
+            rawBoardJson: '{}',
+            stepCount: 3,
+            updatedAt: '2026-05-10T10:30:00Z',
+          ),
+        ];
+
+        final (:container, :repo) = await _pumpHost(
+          tester,
+          ledger: ledger,
+          boards: boards,
+        );
+
+        // Before archiving: both subjects and 高等数学's ledger item appear in active shelf.
+        expect(find.byKey(const ValueKey('edu-subject-card-subj-math')), findsOneWidget);
+        expect(find.byKey(const ValueKey('edu-ledger-item-高等数学/期末卷-T1')), findsOneWidget);
+        expect(find.byKey(const ValueKey('edu-archived-subjects-section')), findsNothing);
+
+        // Persistence failure during archive keeps subject active and reports error.
+        repo.failSave = true;
+        await tester.tap(
+          find.byKey(const ValueKey('edu-subject-header-subj-math')),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('edu-subject-action-archive')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('edu-subject-archive-error')), findsOneWidget);
+        expect(find.byKey(const ValueKey('edu-subject-card-subj-math')), findsOneWidget);
+        expect(container.read(eduBookshelfProvider).bookById('subj-math')!.archived, isFalse);
+
+        // Now allow save to succeed and archive 高等数学 via long-press sheet.
+        repo.failSave = false;
+        await tester.longPress(find.byKey(const ValueKey('edu-subject-header-subj-math')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('edu-subject-action-archive')));
+        await tester.pumpAndSettle();
+
+        // CRITICAL C6 ASSERTION: 高等数学 MUST NOT appear in active bookshelf
+        // (neither its bookshelf card nor a resurrected ledger-/board- bucket!).
+        expect(find.byKey(const ValueKey('edu-subject-card-subj-math')), findsNothing);
+        expect(find.byKey(const ValueKey('edu-subject-card-ledger-高等数学')), findsNothing);
+        expect(find.byKey(const ValueKey('edu-subject-card-board-subj-高等数学')), findsNothing);
+        expect(find.byKey(const ValueKey('ledger-subject-高等数学')), findsNothing);
+        expect(find.byKey(const ValueKey('edu-subject-card-subj-law')), findsOneWidget);
+        expect((await repo.load()).bookById('subj-math')!.archived, isTrue);
+
+        // Collapsible 「已归档科目（1）」 zone appears at bottom.
+        expect(find.byKey(const ValueKey('edu-archived-subjects-section')), findsOneWidget);
+        expect(find.text('已归档科目（1）'), findsOneWidget);
+
+        // Expand and test unarchive disk-failure safety first.
+        await tester.tap(find.byKey(const ValueKey('edu-archived-subjects-toggle')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('edu-archived-subject-subj-math')), findsOneWidget);
+
+        repo.failSave = true;
+        await tester.tap(find.byKey(const ValueKey('edu-archived-subject-unarchive-subj-math')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('edu-subject-unarchive-error')), findsOneWidget);
+        expect(container.read(eduBookshelfProvider).bookById('subj-math')!.archived, isTrue);
+
+        // Allow save to succeed and unarchive in one tap.
+        repo.failSave = false;
+        await tester.tap(find.byKey(const ValueKey('edu-archived-subject-unarchive-subj-math')));
+        await tester.pumpAndSettle();
+
+        // Subject is restored cleanly along with its materials and ledger items.
+        expect(find.byKey(const ValueKey('edu-subject-card-subj-math')), findsOneWidget);
+        expect(find.byKey(const ValueKey('edu-archived-subjects-section')), findsNothing);
+        expect((await repo.load()).bookById('subj-math')!.archived, isFalse);
+      },
+    );
+
+    testWidgets('archiving the only remaining active subject still keeps archived recovery zone accessible', (
+      tester,
+    ) async {
+      const singleBookState = EduBookshelfState(
+        activeSubjectId: 'subj-only',
+        books: [
+          EduSubjectBook(
+            id: 'subj-only',
+            name: '大学物理',
+            materials: [_lawMaterial],
+            updatedAt: '2026-05-10T10:00:00Z',
+          ),
+        ],
+      );
+      const ledger = StudyLedger(
+        items: [
+          StudyLedgerItem(
+            key: '大学物理/电磁学-T1',
+            subject: '大学物理',
+            title: '电磁学-T1',
+            sessionId: 's1',
+            status: StudyItemStatus.unattempted,
+            assisted: false,
+            updatedAt: '2026-05-10T10:00:00Z',
+          ),
+        ],
+      );
+
+      await _pumpHost(tester, initial: singleBookState, ledger: ledger);
+      await tester.tap(find.byKey(const ValueKey('edu-subject-more-subj-only')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-subject-action-archive')));
+      await tester.pumpAndSettle();
+
+      // Active shelf has no 大学物理 card, and 已归档科目（1） is reachable to unarchive.
+      expect(find.byKey(const ValueKey('edu-subject-card-subj-only')), findsNothing);
+      expect(find.byKey(const ValueKey('edu-subject-card-ledger-大学物理')), findsNothing);
+      expect(find.text('已归档科目（1）'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('edu-archived-subjects-toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-archived-subject-unarchive-subj-only')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-subject-card-subj-only')), findsOneWidget);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 3. Sequential Streaming Batch Import (Codex C7 regressions)
+  // ---------------------------------------------------------------------------
+  group('Sequential streaming batch import (Codex C7)', () {
+    test('processes 3 files strictly sequentially, analyzes each once, enforces byte cap, and isolates failures', () async {
+      final repo = _ControllableBookshelfRepo(initial: EduBookshelfState.empty);
+      final container = ProviderContainer(
+        overrides: [eduBookshelfRepoProvider.overrideWithValue(repo)],
+      );
+      addTearDown(container.dispose);
+      final notifier = container.read(eduBookshelfProvider.notifier);
+
+      final timeline = <String>[];
+      final analyzeCounts = <String, int>{};
+      var oversizedChunksEmitted = 0;
+
+      final sources = <EduBatchImportSource>[
+        EduBatchImportSource(
+          fileName: '高数练习1.txt',
+          openRead: () async* {
+            timeline.add('read:1');
+            yield Uint8List.fromList(utf8.encode('1. 求极限 lim(x->0) sin(x)/x。\n答案：1'));
+          },
+        ),
+        EduBatchImportSource(
+          fileName: '超大文件.txt',
+          // Omit declaredSizeBytes to test streaming mid-read enforcement!
+          openRead: () async* {
+            timeline.add('read:2');
+            for (var i = 0; i < 10; i++) {
+              oversizedChunksEmitted++;
+              yield Uint8List(512);
+            }
+          },
+        ),
+        EduBatchImportSource(
+          fileName: '损坏试卷.pdf',
+          openRead: () async* {
+            timeline.add('read:3');
+            yield Uint8List.fromList(utf8.encode('NOT_A_VALID_PDF_STREAM'));
+          },
+        ),
+        EduBatchImportSource(
+          fileName: '微积分笔记2.md',
+          openRead: () async* {
+            timeline.add('read:4');
+            yield Uint8List.fromList(utf8.encode('# 第二章 导数\n1. 求 f(x)=x^3 的导数？'));
+          },
+        ),
+      ];
+
+      final report = await EduBookshelfBatchImporter.importSources(
+        bookshelf: notifier,
+        subjectName: '高等数学',
+        sources: sources,
+        maxFileBytes: 1024, // 1 KB cap for fast streaming budget test.
+        analyze: ({required fileName, required bytes, required maxChars}) {
+          timeline.add('analyze:$fileName');
+          analyzeCounts[fileName] = (analyzeCounts[fileName] ?? 0) + 1;
+          return EduMaterialIntakePipeline.analyze(
+            fileName: fileName,
+            bytes: bytes,
+            maxChars: maxChars,
+          );
+        },
+      );
+
+      // Total = 4: 2 succeeded, 2 failed (1 oversized + 1 corrupt PDF).
+      expect(report.total, 4);
+      expect(report.succeeded.map((s) => s.fileName), ['高数练习1.txt', '微积分笔记2.md']);
+      expect(report.failed.map((f) => f.fileName), ['超大文件.txt', '损坏试卷.pdf']);
+      expect(report.failed[0].reason, contains('上限'));
+      expect(report.failed[1].reason, contains('PDF'));
+
+      // Oversized stream cancelled immediately at chunk 3 (1536 > 1024), NOT reading all 10 chunks!
+      expect(oversizedChunksEmitted, lessThanOrEqualTo(3));
+
+      // Strict sequential processing: file 1 analyzed BEFORE file 2 is even read;
+      // oversized file 2 is NEVER passed to analyze; every parsed file analyzed strictly ONCE.
+      expect(timeline, [
+        'read:1',
+        'analyze:高数练习1.txt',
+        'read:2',
+        'read:3',
+        'analyze:损坏试卷.pdf',
+        'read:4',
+        'analyze:微积分笔记2.md',
+      ]);
+      expect(analyzeCounts, {
+        '高数练习1.txt': 1,
+        '损坏试卷.pdf': 1,
+        '微积分笔记2.md': 1,
+      });
+
+      // Both succeeded materials persisted to bookshelf state & disk repo.
+      final savedBook = (await repo.load()).bookByName('高等数学')!;
+      expect(savedBook.materials.map((m) => m.fileName), ['高数练习1.txt', '微积分笔记2.md']);
+    });
+
+    testWidgets(
+      'drawer batch import persists 2 valid + reports 1 corrupt failure, sends ZERO chat messages, and allows opening immediately',
+      (tester) async {
+        var closedDrawer = false;
+        final sources = [
+          EduBatchImportSource.fromBytes(
+            fileName: '线性代数模拟1.txt',
+            bytes: Uint8List.fromList(utf8.encode('1. 求矩阵 A=[[1,2],[3,4]] 的行列式？')),
+          ),
+          EduBatchImportSource.fromBytes(
+            fileName: '线性代数模拟2.md',
+            bytes: Uint8List.fromList(utf8.encode('1. 证明实对称矩阵不同特征值对应的特征向量正交。')),
+          ),
+          EduBatchImportSource.fromBytes(
+            fileName: '损坏扫描件.pdf',
+            bytes: Uint8List.fromList(utf8.encode('corrupted-pdf-bytes')),
+          ),
+        ];
+
+        final (:container, :repo) = await _pumpHost(
+          tester,
+          initial: const EduBookshelfState(
+            activeSubjectId: 'subj-la',
+            books: [
+              EduSubjectBook(
+                id: 'subj-la',
+                name: '线性代数',
+                updatedAt: '2026-05-10T10:00:00Z',
+              ),
+            ],
+          ),
+          onClose: () => closedDrawer = true,
+          batchRunner: (consume) => consume(sources),
+        );
+
+        // Trigger batch import via subject menu 「批量导入到此科目」.
+        await tester.tap(find.byKey(const ValueKey('edu-subject-more-subj-la')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('edu-subject-action-batch-import')));
+        await tester.pumpAndSettle();
+
+        // Clear summary notice shown with succeeded count + subject + failed filename & reason.
+        expect(find.byKey(const ValueKey('edu-batch-import-summary')), findsOneWidget);
+        expect(find.textContaining('已导入 2 份到「线性代数」，1 份失败：损坏扫描件.pdf'), findsOneWidget);
+
+        // Both valid materials persisted on disk and rendered in the bookshelf.
+        final persisted = (await repo.load()).bookById('subj-la')!;
+        expect(persisted.materials.map((m) => m.fileName), ['线性代数模拟1.txt', '线性代数模拟2.md']);
+        expect(find.text('线性代数模拟1.txt'), findsOneWidget);
+        expect(find.text('线性代数模拟2.md'), findsOneWidget);
+
+        // CRITICAL C7 ASSERTION: ZERO chat messages staged or sent automatically!
+        expect(container.read(composeInboxProvider), isEmpty);
+        expect(container.read(composerInsertProvider), isNull);
+        expect(closedDrawer, isFalse);
+
+        // Learner can immediately tap an imported material to view its source pages.
+        final firstId = persisted.materials.first.id;
+        await tester.tap(find.byKey(ValueKey('edu-material-$firstId')));
+        await tester.pumpAndSettle();
+        expect(find.byType(EduSourceViewerSheet), findsOneWidget);
+        expect(find.textContaining('求矩阵 A=[[1,2],[3,4]] 的行列式'), findsOneWidget);
+      },
+    );
+
+    testWidgets('top-bar batch import lets learner pick target subject and imports with zero implicit chat send', (
+      tester,
+    ) async {
+      final sources = [
+        EduBatchImportSource.fromBytes(
+          fileName: '热力学讲义.txt',
+          bytes: Uint8List.fromList(utf8.encode('卡诺循环效率公式推导与例题。')),
+        ),
+      ];
+
+      final (:container, :repo) = await _pumpHost(
+        tester,
+        batchRunner: (consume) => consume(sources),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('edu-drawer-batch-import')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-batch-import-subject-dialog')), findsOneWidget);
+
+      await tester.enterText(find.byKey(const ValueKey('edu-batch-import-subject-field')), '大学物理');
+      await tester.tap(find.byKey(const ValueKey('edu-batch-import-subject-confirm')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('已导入 1 份到「大学物理」'), findsOneWidget);
+      final physBook = (await repo.load()).bookByName('大学物理')!;
+      expect(physBook.materials.map((m) => m.fileName), ['热力学讲义.txt']);
+      // Newly created target subject is expanded immediately so its material is directly visible.
+      expect(find.byKey(ValueKey('edu-material-${physBook.materials.first.id}')), findsOneWidget);
+      expect(container.read(composeInboxProvider), isEmpty);
+      expect(container.read(composerInsertProvider), isNull);
+    });
+  });
+}
