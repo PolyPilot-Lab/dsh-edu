@@ -671,7 +671,7 @@ class _EduBoardAndStudySectionState extends ConsumerState<_EduBoardAndStudySecti
                               if (snap.inkStrokeCount > 0) '${snap.inkStrokeCount} 笔手写',
                             ].join(' · '),
                             trailing: Icon(AppIcons.copy, size: 18, color: colors.textTertiary),
-                            onTap: () => unawaited(_copyBoardMarkdown(sheet, snap.id)),
+                            onTap: () => unawaited(_copyBoardMarkdown(sheet, snap)),
                           ),
                       ],
                     ),
@@ -686,10 +686,10 @@ class _EduBoardAndStudySectionState extends ConsumerState<_EduBoardAndStudySecti
     );
   }
 
-  Future<void> _copyBoardMarkdown(BuildContext sheetContext, String boardId) async {
+  Future<void> _copyBoardMarkdown(BuildContext sheetContext, EduBoardSnapshot selected) async {
     EduBoardSnapshot? full;
     try {
-      full = await ref.read(eduBoardArchiveProvider).loadSnapshot(boardId);
+      full = await ref.read(eduBoardArchiveProvider).loadSnapshot(selected.id, sessionId: selected.sessionId);
     } catch (_) {
       full = null;
     }
