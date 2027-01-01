@@ -426,6 +426,37 @@ void main() {
       );
       expect(untouched!.inkStrokeCount, 4);
       expect(untouched.revealedCount, 2);
+
+      // Passing stepCount repairs an existing 0-step snapshot without clobbering existing ink/reveal.
+      final repaired = await archive.migrateLegacyInk(
+        'legacy-board-1',
+        legacyInkJson: singleInk.encodeJson(),
+        legacyReveal: 1,
+        stepCount: 4,
+      );
+      expect(repaired, isNotNull);
+      expect(repaired!.stepCount, 4);
+      expect(repaired.inkStrokeCount, 4);
+      expect(repaired.revealedCount, 3);
+
+      // Passing stepCount when creating a snapshot without rawBoardJson records it directly.
+      final freshWithStepCount = await archive.migrateLegacyInk(
+        'legacy-board-steps',
+        legacyInkJson: legacyInk,
+        legacyReveal: 2,
+        stepCount: 5,
+      );
+      expect(freshWithStepCount, isNotNull);
+      expect(freshWithStepCount!.stepCount, 5);
+
+      // Existing non-zero stepCount is preserved even when a different stepCount is supplied.
+      final preservedSteps = await archive.migrateLegacyInk(
+        'existing-no-ink',
+        legacyInkJson: singleInk.encodeJson(),
+        legacyReveal: 1,
+        stepCount: 9,
+      );
+      expect(preservedSteps!.stepCount, 3);
     });
 
     test('serializes concurrent save, updateInk, and updateRevealedCount cleanly', () async {

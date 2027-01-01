@@ -777,6 +777,7 @@ class EduBoardArchive {
     String? ledgerKey,
     String? sessionId,
     String? rawBoardJson,
+    int? stepCount,
     EduBoardSurface surface = EduBoardSurface.whiteboard,
   }) => _serialized((root) async {
     final trimmed = boardId.trim();
@@ -815,10 +816,14 @@ class EduBoardArchive {
       final nextReveal = (validReveal != null && existing.revealedCount == 0)
           ? validReveal
           : existing.revealedCount;
+      final nextStepCount = (existing.stepCount == 0 && stepCount != null && stepCount > 0)
+          ? stepCount
+          : existing.stepCount;
 
       if (nextInkJson == existing.inkJson &&
           nextStrokeCount == existing.inkStrokeCount &&
-          nextReveal == existing.revealedCount) {
+          nextReveal == existing.revealedCount &&
+          nextStepCount == existing.stepCount) {
         return existing;
       }
 
@@ -826,6 +831,7 @@ class EduBoardArchive {
         inkJson: nextInkJson,
         inkStrokeCount: nextStrokeCount,
         revealedCount: nextReveal,
+        stepCount: nextStepCount,
         updatedAt: _nowIso(),
       );
       return _saveSnapshot(root, updated);
@@ -846,7 +852,7 @@ class EduBoardArchive {
       inkJson: sanitizedInk ?? '[]',
       revealedCount: validReveal ?? 0,
       surface: surface,
-      stepCount: parsedDoc?.steps.length ?? 0,
+      stepCount: (stepCount != null && stepCount > 0) ? stepCount : (parsedDoc?.steps.length ?? 0),
       inkStrokeCount: migratedStrokeCount,
       updatedAt: _nowIso(),
     );

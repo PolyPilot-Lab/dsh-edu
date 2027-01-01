@@ -1071,6 +1071,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           subject: doc.subject,
           ledgerKey: doc.ledgerKey,
           rawBoardJson: encodeEduBoard(doc.copyWith(id: docId)),
+          stepCount: doc.steps.length,
           sessionId: sessionId,
           surface: _surface,
         );
