@@ -191,6 +191,147 @@ void main() {
       expect(timings[1].matchedPhrase, isFalse);
       expect(timings[1].triggerMs, inInclusiveRange(0, 1000));
     });
+
+    test('resolves raw written math cues (derivative, fraction, power, Greek) via SpokenMathMap', () {
+      const written = r"先看 $f'(1)=2$，再算 $\frac{a}{b}$ 和 $x^2$，最后求 $\alpha$。";
+      final spokenMap = cleanSpokenMathWithMap(written);
+      expect(spokenMap.spoken, '先看 f撇1=2，再算 a除以b 和 x的平方，最后求 阿尔法。');
+
+      const cues = [
+        EduBoardCue(id: 'm1', kind: EduCueKind.circle, stepId: 's1', word: "f'(1)=2", leadMs: -120),
+        EduBoardCue(id: 'm2', kind: EduCueKind.underline, stepId: 's1'),
+        EduBoardCue(id: 'm3', kind: EduCueKind.spotlight, stepId: 's1', note: '关键项：x^2'),
+        EduBoardCue(id: 'm4', kind: EduCueKind.arrow, stepId: 's1', word: r'\alpha', leadMs: 0),
+      ];
+      const boundaries = [
+        EdgeWordBoundary(offsetMs: 0, durationMs: 220, text: '先看'),
+        EdgeWordBoundary(offsetMs: 300, durationMs: 120, text: 'f'),
+        EdgeWordBoundary(offsetMs: 420, durationMs: 140, text: '撇'),
+        EdgeWordBoundary(offsetMs: 560, durationMs: 120, text: '1'),
+        EdgeWordBoundary(offsetMs: 680, durationMs: 80, text: '='),
+        EdgeWordBoundary(offsetMs: 760, durationMs: 120, text: '2'),
+        EdgeWordBoundary(offsetMs: 920, durationMs: 200, text: '再算'),
+        EdgeWordBoundary(offsetMs: 1150, durationMs: 120, text: 'a'),
+        EdgeWordBoundary(offsetMs: 1270, durationMs: 240, text: '除以'),
+        EdgeWordBoundary(offsetMs: 1510, durationMs: 120, text: 'b'),
+        EdgeWordBoundary(offsetMs: 1680, durationMs: 120, text: '和'),
+        EdgeWordBoundary(offsetMs: 1850, durationMs: 120, text: 'x'),
+        EdgeWordBoundary(offsetMs: 1970, durationMs: 260, text: '的平方'),
+        EdgeWordBoundary(offsetMs: 2300, durationMs: 260, text: '最后求'),
+        EdgeWordBoundary(offsetMs: 2600, durationMs: 320, text: '阿尔法'),
+      ];
+
+      // Works with explicit spokenMap, raw written spokenText, AND pre-cleaned spokenText.
+      for (final (textArg, mapArg) in [
+        (written, spokenMap),
+        (written, null),
+        (spokenMap.spoken, null),
+      ]) {
+        final timings = resolveCueTimings(
+          cues: cues,
+          spokenText: textArg,
+          boundaries: boundaries,
+          cuePhrases: const {'m2': r'\frac{a}{b}'},
+          spokenMap: mapArg,
+        );
+
+        expect(timings, hasLength(4));
+        expect(timings[0].triggerMs, 180); // 300 - 120 (cue.word applies leadMs)
+        expect(timings[0].matchedPhrase, isTrue);
+        expect(timings[1].triggerMs, 1150); // cuePhrases does not apply leadMs
+        expect(timings[1].matchedPhrase, isTrue);
+        expect(timings[2].triggerMs, 1850); // cue.note cleaned math term
+        expect(timings[2].matchedPhrase, isTrue);
+        expect(timings[3].triggerMs, 2600); // Greek letter \alpha -> 阿尔法
+        expect(timings[3].matchedPhrase, isTrue);
+      }
+    });
+
+    test('advances monotonically across repeated written math formulas and avoids splitting rewritten spans', () {
+      const written = r'先看 $x^2$，再把 $x^2$ 求导，答案是 2。';
+      final spokenMap = cleanSpokenMathWithMap(written);
+      const cues = [
+        EduBoardCue(id: 'r1', kind: EduCueKind.focus, stepId: 's1'),
+        EduBoardCue(id: 'r2', kind: EduCueKind.circle, stepId: 's2'),
+        EduBoardCue(id: 'r3', kind: EduCueKind.arrow, stepId: 's3'),
+      ];
+      const boundaries = [
+        EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '先看'),
+        EdgeWordBoundary(offsetMs: 250, durationMs: 120, text: 'x'),
+        EdgeWordBoundary(offsetMs: 370, durationMs: 280, text: '的平方'),
+        EdgeWordBoundary(offsetMs: 700, durationMs: 200, text: '再把'),
+        EdgeWordBoundary(offsetMs: 950, durationMs: 120, text: 'x'),
+        EdgeWordBoundary(offsetMs: 1070, durationMs: 280, text: '的平方'),
+        EdgeWordBoundary(offsetMs: 1400, durationMs: 240, text: '求导'),
+        EdgeWordBoundary(offsetMs: 1700, durationMs: 260, text: '答案是'),
+        EdgeWordBoundary(offsetMs: 2000, durationMs: 180, text: '2'),
+      ];
+
+      final timings = resolveCueTimings(
+        cues: cues,
+        spokenText: written,
+        boundaries: boundaries,
+        spokenMap: spokenMap,
+        cuePhrases: const {
+          'r1': 'x^2',
+          'r2': 'x^2',
+          'r3': '2',
+        },
+      );
+
+      expect(timings[0].triggerMs, 250);
+      expect(timings[0].matchedPhrase, isTrue);
+      expect(timings[1].triggerMs, 950);
+      expect(timings[1].matchedPhrase, isTrue);
+      // "2" must resolve to standalone "2" at 2000ms, not split inside "^2" -> "的平方".
+      expect(timings[2].triggerMs, 2000);
+      expect(timings[2].matchedPhrase, isTrue);
+    });
+
+    test('uses context-aware written projection (x^2 inside x^20 vs x^2) and offline empty-boundary fallback', () {
+      const written = r'先看 $x^20$，再看 $x^2$。';
+      final spokenMap = cleanSpokenMathWithMap(written);
+      expect(spokenMap.spoken, '先看 x的2次方0，再看 x的平方。');
+
+      const cues = [
+        EduBoardCue(id: 'k1', kind: EduCueKind.circle, stepId: 's1'),
+        EduBoardCue(id: 'k2', kind: EduCueKind.circle, stepId: 's2'),
+      ];
+      const boundaries = [
+        EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '先看'),
+        EdgeWordBoundary(offsetMs: 250, durationMs: 100, text: 'x'),
+        EdgeWordBoundary(offsetMs: 350, durationMs: 300, text: '的2次方'),
+        EdgeWordBoundary(offsetMs: 650, durationMs: 100, text: '0'),
+        EdgeWordBoundary(offsetMs: 850, durationMs: 200, text: '再看'),
+        EdgeWordBoundary(offsetMs: 1100, durationMs: 100, text: 'x'),
+        EdgeWordBoundary(offsetMs: 1200, durationMs: 280, text: '的平方'),
+      ];
+
+      final online = resolveCueTimings(
+        cues: cues,
+        spokenText: written,
+        boundaries: boundaries,
+        spokenMap: spokenMap,
+        cuePhrases: const {'k1': 'x^2', 'k2': 'x^2'},
+      );
+      expect(online[0].triggerMs, 250);
+      expect(online[0].matchedPhrase, isTrue);
+      expect(online[1].triggerMs, 1100);
+      expect(online[1].matchedPhrase, isTrue);
+
+      // Offline / empty boundaries with spokenMap falls back cleanly to staggered timing.
+      final offline = resolveCueTimings(
+        cues: cues,
+        spokenText: written,
+        boundaries: const [],
+        spokenMap: spokenMap,
+        cuePhrases: const {'k1': 'x^2', 'k2': r'\frac{a}{b}'},
+        fallbackStartMs: 400,
+        fallbackStaggerMs: 500,
+      );
+      expect(offline.map((t) => t.triggerMs).toList(), [400, 900]);
+      expect(offline.every((t) => !t.matchedPhrase), isTrue);
+    });
   });
 
   group('progressAtMs', () {
