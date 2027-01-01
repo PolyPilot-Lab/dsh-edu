@@ -198,7 +198,10 @@ abstract class AttachmentPicker {
 }
 
 class DeviceAttachmentPicker implements AttachmentPicker {
-  const DeviceAttachmentPicker();
+  const DeviceAttachmentPicker({this._imagePicker});
+
+  final ImagePicker? _imagePicker;
+  ImagePicker get _images => _imagePicker ?? ImagePicker();
 
   // Phone photos are 12–50 MP; the model gains nothing past ~2.5k on the long
   // side and the upload shrinks tenfold. Re-encoding also turns HEIC into JPEG.
@@ -211,7 +214,7 @@ class DeviceAttachmentPicker implements AttachmentPicker {
     // image_picker 1.2.1 (OHOS override) rejects pickMultiImage(limit: 1);
     // single-image selection delegates directly to pickImage on all platforms.
     if (limit == 1) {
-      final x = await ImagePicker().pickImage(
+      final x = await _images.pickImage(
         source: ImageSource.gallery,
         maxWidth: _maxSide,
         maxHeight: _maxSide,
@@ -220,7 +223,7 @@ class DeviceAttachmentPicker implements AttachmentPicker {
       );
       return x == null ? const [] : [DraftAttachment.sniff(x.name, await x.readAsBytes())];
     }
-    final picked = await ImagePicker().pickMultiImage(
+    final picked = await _images.pickMultiImage(
       maxWidth: _maxSide,
       maxHeight: _maxSide,
       imageQuality: _quality,
@@ -233,7 +236,7 @@ class DeviceAttachmentPicker implements AttachmentPicker {
 
   @override
   Future<DraftAttachment?> takePhoto() async {
-    final x = await ImagePicker().pickImage(
+    final x = await _images.pickImage(
       source: ImageSource.camera,
       maxWidth: _maxSide,
       maxHeight: _maxSide,
@@ -366,7 +369,7 @@ Future<String> _readAttachmentText(_AttachmentFileInput f, {required int maxByte
 /// OH uses public ArkTS document grants and owned local cache files. Photos
 /// keep the existing image-picker path; no URI is converted into a Dart path.
 class OhosAttachmentPicker extends DeviceAttachmentPicker {
-  const OhosAttachmentPicker();
+  const OhosAttachmentPicker({super.imagePicker});
   static const _files = OhosAttachmentFiles();
 
   @override

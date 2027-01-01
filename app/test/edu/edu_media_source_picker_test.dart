@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:dsh_app/desktop/platform.dart';
 import 'package:dsh_app/edu/edu_bookshelf_model.dart';
 import 'package:dsh_app/edu/edu_bookshelf_store.dart';
@@ -17,11 +15,44 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../chat/support/harness.dart';
 
 final _samplePhotoBytes = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+
+// Observe the public API before image_picker 1.2.4 can forward
+// pickMultiImage(limit: 1) to pickImage, which the OHOS override cannot do.
+class _RecordingImagePicker extends Fake implements ImagePicker {
+  final sources = <ImageSource>[];
+  final multiLimits = <int?>[];
+
+  @override
+  Future<XFile?> pickImage({
+    required ImageSource source,
+    double? maxWidth,
+    double? maxHeight,
+    int? imageQuality,
+    CameraDevice preferredCameraDevice = CameraDevice.rear,
+    bool requestFullMetadata = true,
+  }) async {
+    sources.add(source);
+    return XFile.fromData(_samplePhotoBytes, name: 'question.png', path: 'question.png');
+  }
+
+  @override
+  Future<List<XFile>> pickMultiImage({
+    double? maxWidth,
+    double? maxHeight,
+    int? imageQuality,
+    int? limit,
+    bool requestFullMetadata = true,
+  }) async {
+    multiLimits.add(limit);
+    return [];
+  }
+}
 
 class _RecordingPicker implements AttachmentPicker {
   _RecordingPicker({this.cameraResult, this.galleryResults = const [], this.cameraError, this.galleryError});
@@ -231,70 +262,84 @@ void main() {
       expect(picker.pickImagesLimits, isEmpty);
     });
 
-    testWidgets('mobile camera PlatformException shows clear notice, returns null, and does not open gallery', (
-      tester,
-    ) async {
-      await _setViewport(tester, const Size(390, 844));
-      final picker = _RecordingPicker(
-        cameraError: PlatformException(code: 'camera_access_denied', message: 'denied'),
-        galleryResults: [DraftAttachment.sniff('should_not_be_used.png', _samplePhotoBytes)],
-      );
-      ({String name, Uint8List bytes})? picked;
-      var completed = false;
-
-      await tester.pumpWidget(
-        _wrapHost(
-          builder: (context) => ElevatedButton(
-            onPressed: () async {
-              picked = await pickEduIntakePhoto(context, picker, desktopOverride: false);
-              completed = true;
-            },
-            child: const Text('选图'),
+    for (final (source, error, notice) in [
+      ('拍照', PlatformException(code: 'camera_access_denied'), '相机权限'),
+      ('拍照', PlatformException(code: 'camera_unavailable'), '当前无法打开相机'),
+      ('拍照', MissingPluginException(), '不支持相机'),
+      ('从相册选择', PlatformException(code: 'photo_access_denied'), '相册权限'),
+      ('从相册选择', PlatformException(code: 'gallery_unavailable'), '当前无法打开相册'),
+      ('从相册选择', MissingPluginException(), '暂不支持打开相册'),
+    ]) {
+      testWidgets('shows $notice inside intake and preserves the undo SnackBar', (tester) async {
+        await _setViewport(tester, const Size(390, 844));
+        final camera = source == '拍照';
+        final picker = _RecordingPicker(cameraError: camera ? error : null, galleryError: camera ? null : error);
+        await tester.pumpWidget(
+          _wrapHost(
+            builder: (context) => ElevatedButton(
+              onPressed: () {
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(const SnackBar(content: Text('撤销删除'), duration: Duration(minutes: 1)));
+                showEduMaterialIntakeSheet(
+                  context,
+                  onPickPhoto: () => pickEduIntakePhoto(context, picker, desktopOverride: false),
+                );
+              },
+              child: const Text('打开导入'),
+            ),
           ),
-        ),
-      );
+        );
+        await tester.tap(find.text('打开导入'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('拍照/选图'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(source));
+        await tester.pumpAndSettle();
 
-      await tester.tap(find.text('选图'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('拍照'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
+        expect(
+          find.descendant(of: find.byType(EduMaterialIntakeSheet), matching: find.textContaining(notice)).hitTestable(),
+          findsOneWidget,
+        );
+        expect(find.text('撤销删除'), findsOneWidget);
+        expect(picker.takePhotoCalls, camera ? 1 : 0);
+        expect(picker.pickImagesLimits, camera ? isEmpty : equals([1]));
+        expect(tester.takeException(), isNull);
+      });
+    }
 
-      expect(completed, isTrue);
-      expect(picked, isNull);
-      expect(picker.takePhotoCalls, 1);
-      expect(picker.pickImagesLimits, isEmpty);
-      expect(find.textContaining('相机权限'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('mobile camera MissingPluginException shows clear notice and returns null safely', (tester) async {
-      await _setViewport(tester, const Size(390, 844));
-      final picker = _RecordingPicker(cameraError: MissingPluginException('no camera'));
-      ({String name, Uint8List bytes})? picked;
-
-      await tester.pumpWidget(
-        _wrapHost(
-          builder: (context) => ElevatedButton(
-            onPressed: () async {
-              picked = await pickEduIntakePhoto(context, picker, desktopOverride: false);
-            },
-            child: const Text('选图'),
+    for (final size in [const Size(844, 390), const Size(640, 320)]) {
+      testWidgets('all choices stay reachable after rotation to $size with large text', (tester) async {
+        await _setViewport(tester, size.flipped);
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        final picker = _RecordingPicker();
+        await tester.pumpWidget(
+          _wrapHost(
+            builder: (context) => ElevatedButton(
+              onPressed: () => pickEduIntakePhoto(context, picker, desktopOverride: false),
+              child: const Text('选图'),
+            ),
           ),
-        ),
-      );
+        );
+        await tester.tap(find.text('选图'));
+        await tester.pumpAndSettle();
+        await tester.binding.setSurfaceSize(size);
+        await tester.pumpAndSettle();
 
-      await tester.tap(find.text('选图'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('拍照'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
-
-      expect(picked, isNull);
-      expect(picker.takePhotoCalls, 1);
-      expect(picker.pickImagesLimits, isEmpty);
-      expect(find.textContaining('不支持相机'), findsOneWidget);
-    });
+        expect(tester.widget<BottomSheet>(find.byType(BottomSheet)).showDragHandle, isFalse);
+        for (final option in ['拍照', '从相册选择', '取消']) {
+          final label = find.text(option);
+          await tester.ensureVisible(label);
+          await tester.pumpAndSettle();
+          expect(label.hitTestable(), findsOneWidget);
+        }
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+        expect(picker.takePhotoCalls, 0);
+        expect(picker.pickImagesLimits, isEmpty);
+        expect(tester.takeException(), isNull);
+      });
+    }
 
     testWidgets('desktop directly calls pickImages(limit: 1) without presenting camera sheet', (tester) async {
       await _setViewport(tester, const Size(1024, 768));
@@ -326,40 +371,12 @@ void main() {
       expect(picked?.bytes, _samplePhotoBytes);
     });
 
-    testWidgets('gallery PlatformException shows clear notice and returns null safely', (tester) async {
+    testWidgets('a failed re-selection keeps the original photo ready for intake', (tester) async {
       await _setViewport(tester, const Size(390, 844));
       final picker = _RecordingPicker(
-        galleryError: PlatformException(code: 'photo_access_denied', message: 'denied'),
+        galleryResults: [DraftAttachment.sniff('worksheet_p3.png', _samplePhotoBytes)],
+        cameraError: PlatformException(code: 'camera_access_denied'),
       );
-      ({String name, Uint8List bytes})? picked;
-
-      await tester.pumpWidget(
-        _wrapHost(
-          builder: (context) => ElevatedButton(
-            onPressed: () async {
-              picked = await pickEduIntakePhoto(context, picker, desktopOverride: false);
-            },
-            child: const Text('选图'),
-          ),
-        ),
-      );
-
-      await tester.tap(find.text('选图'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('从相册选择'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
-
-      expect(picked, isNull);
-      expect(picker.takePhotoCalls, 0);
-      expect(picker.pickImagesLimits, [1]);
-      expect(find.textContaining('相册权限'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('integrates cleanly with EduMaterialIntakeSheet for mobile gallery selection', (tester) async {
-      await _setViewport(tester, const Size(390, 844));
-      final picker = _RecordingPicker(galleryResults: [DraftAttachment.sniff('worksheet_p3.png', _samplePhotoBytes)]);
       EduIntakeResult? intakeResult;
 
       await tester.pumpWidget(
@@ -390,6 +407,24 @@ void main() {
       expect(picker.pickImagesLimits, [1]);
       expect(picker.takePhotoCalls, 0);
       expect(find.text('worksheet_p3.png'), findsOneWidget);
+
+      await tester.tap(find.text('重选'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('拍照'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('相机权限'), findsOneWidget);
+      expect(find.text('worksheet_p3.png'), findsOneWidget);
+      expect(picker.pickImagesLimits, [1]);
+      expect(picker.takePhotoCalls, 1);
+
+      await tester.tap(find.text('重选'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu_media_source_cancel')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('相机权限'), findsNothing);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(picker.pickImagesLimits, [1]);
+      expect(picker.takePhotoCalls, 1);
 
       await tester.tap(find.text('遮答案先试做'));
       await tester.pumpAndSettle();
@@ -489,42 +524,27 @@ void main() {
       expect(picker.takePhotoCalls, 1);
       expect(picker.pickImagesLimits, isEmpty);
       expect(find.text('unexpected_gallery.png'), findsNothing);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(find.textContaining('未能读取'), findsNothing);
       expect(tester.takeException(), isNull);
     });
   });
 
   group('AttachmentPicker single-image OHOS compatibility', () {
-    const photoChannel = MethodChannel('plugins.flutter.io/image_picker');
-    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    late Directory tempDir;
-    late List<MethodCall> calls;
-
-    setUp(() async {
-      tempDir = await Directory.systemTemp.createTemp('dsh-edu-single-image-');
-      calls = <MethodCall>[];
-      final sampleFile = File('${tempDir.path}/question.png');
-      await sampleFile.writeAsBytes(_samplePhotoBytes);
-      messenger.setMockMethodCallHandler(photoChannel, (call) async {
-        calls.add(call);
-        if (call.method == 'pickImage') return sampleFile.path;
-        fail('Expected single-image pickImage call, got ${call.method}');
-      });
-    });
-
-    tearDown(() async {
-      messenger.setMockMethodCallHandler(photoChannel, null);
-      await tempDir.delete(recursive: true);
-    });
-
-    test('DeviceAttachmentPicker and OhosAttachmentPicker delegate limit: 1 to pickImage', () async {
-      for (final picker in const <AttachmentPicker>[DeviceAttachmentPicker(), OhosAttachmentPicker()]) {
-        calls.clear();
+    for (final ohos in [false, true]) {
+      test('limit 1 calls pickImage directly, larger limits keep multi-selection (OHOS $ohos)', () async {
+        final api = _RecordingImagePicker();
+        final picker = ohos ? OhosAttachmentPicker(imagePicker: api) : DeviceAttachmentPicker(imagePicker: api);
         final images = await picker.pickImages(limit: 1);
-        expect(calls.map((c) => c.method), ['pickImage']);
-        expect(images, hasLength(1));
+        expect(api.sources, [ImageSource.gallery]);
+        expect(api.multiLimits, isEmpty);
         expect(images.single.name, 'question.png');
         expect(images.single.bytes, _samplePhotoBytes);
-      }
-    });
+
+        await picker.pickImages(limit: 3);
+        expect(api.sources, [ImageSource.gallery]);
+        expect(api.multiLimits, [3]);
+      });
+    }
   });
 }
