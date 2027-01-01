@@ -193,11 +193,10 @@ final extraSkillLoadersProvider = Provider<List<UiSkillBundleLoader>>((ref) {
     () => loadUiSkillBundle(null, pluginSkillName),
     () => loadUiSkillBundle(null, guideSkillName, os),
     () => loadUiSkillBundle(null, supportSkillName),
-    // Before the companion skills: iOS and HarmonyOS do not take those, and a
-    // refused one can end the batch.
-    () => loadUiSkillBundle(null, eduSkillName),
+    if (isEdu) () => loadUiSkillBundle(null, eduSkillName),
     () => loadUiSkillBundle(null, visualSkillName),
-    if (!isEdu) ...[
+    // A name outside the native allowlist retires the whole batch.
+    if (!isEdu && os == 'android') ...[
       () => loadUiSkillBundle(null, companionAdaptSkillName),
       () => loadUiSkillBundle(null, petThemeSkillName),
     ],

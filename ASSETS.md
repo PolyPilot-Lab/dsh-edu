@@ -28,7 +28,7 @@ DSH-EDU 在教学白板书写表面随包分发以下 SIL Open Font License 1.1 
 
 | 字体与 Flutter 族名 | 仓库位置 | 许可与说明 |
 | --- | --- | --- |
-| LXGW WenKai Medium（`EduHandCn`） | `app/assets/fonts/LxgwWenKai-Medium-Subset.ttf` | SIL OFL 1.1（Copyright 2021-2026 LXGW; Copyright 2020 The Klee Project Authors）；白板中文与数学手写子集（w500，8,877 字形 / 8,806 码位，3,845,528 B） |
+| Edu Hand CN Medium（`EduHandCn`） | `app/assets/fonts/LxgwWenKai-Medium-Subset.ttf` | SIL OFL 1.1（Copyright 2021-2026 LXGW; Copyright 2020 The Klee Project Authors）；白板中文与数学手写子集（w500，8,877 字形 / 8,806 码位，3,845,616 B） |
 | Caveat Medium / Bold（`EduHandLatin`） | `app/assets/fonts/Caveat-Medium.ttf`、`app/assets/fonts/Caveat-Bold.ttf` | SIL OFL 1.1（Copyright 2014 The Caveat Project Authors）；白板拉丁手写静态字重实例（w500 / w700，350 字形 / 203 码位） |
 
 第三方开源字体、语音模型与运行时组件的许可信息仍完整保留于 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

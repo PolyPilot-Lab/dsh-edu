@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:dsh_app/board/edu_board_archive.dart';
 import 'package:dsh_app/board/edu_board_cue.dart';
 import 'package:dsh_app/board/edu_board_gestures.dart';
 import 'package:dsh_app/board/edu_board_ink.dart';
@@ -432,9 +433,12 @@ void main() {
       addTearDown(tester.view.reset);
 
       final doc = parseEduBoard(_v22TwoColumnJson)!;
-      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, onQuote: (_) {})));
+      // Widget tests have no platform documents directory. Exercise the preferences fallback.
+      final archive = EduBoardArchive(rootDir: () async => throw StateError('No platform storage'));
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive, onQuote: (_) {})));
       await tester.pumpAndSettle();
 
+      expect(tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas)).ink.inputEnabled, isTrue);
       // Switch to blue pen and draw a sharp-cornered "7" stroke on open canvas space.
       await tester.tap(find.byKey(const ValueKey('tool-blue')));
       await tester.pump();

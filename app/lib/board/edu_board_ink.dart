@@ -154,7 +154,7 @@ final class EduInkStroke {
     final kind = EduInkKind.parse(raw['c']);
     final w = raw['w'];
     final p = raw['p'];
-    if (kind == null || w is! num || !w.isFinite || w <= 0 || w > 64) return null;
+    if (kind == null || w is! num || !w.isFinite || w <= 0 || w > EduInkController.maxStrokeWidth) return null;
     if (p is! List || p.length < 2 || p.length.isOdd || p.length > maxPointsAllowed * 2) return null;
     final pts = <Offset>[];
     for (var i = 0; i < p.length; i += 2) {
@@ -228,6 +228,9 @@ class EduInkController {
   static const int maxTotalPoints = 24000;
   static const int maxPointsPerStroke = 2048;
   static const int maxHistory = 40;
+  static const double _minZoom = 0.1;
+  static const double _highlighterWidth = 16;
+  static final double maxStrokeWidth = _round1(_highlighterWidth * EduInkWeight.bold.factor / _minZoom);
 
   List<EduInkStroke> _strokes;
   final List<List<EduInkStroke>> _past = [];
@@ -246,6 +249,9 @@ class EduInkController {
   EduStrokeShape _activeShape = EduStrokeShape.freehand;
   Offset? _straightStart;
   int _activePointLimit = maxPointsPerStroke;
+
+  /// A restoring board must not accept edits until its previous ink is loaded.
+  bool inputEnabled = true;
 
   List<EduInkStroke> get strokes => List.unmodifiable(_strokes);
   EduInkStroke? get activeStroke => _activeStroke;
@@ -281,9 +287,10 @@ class EduInkController {
     double? pressure,
     int? timestampMicros,
   }) {
+    if (!inputEnabled) return false;
     cancel();
     _lastErased = const [];
-    final k = zoom.isFinite && zoom > 0 ? zoom.clamp(0.1, 12.0) : 1.0;
+    final k = zoom.isFinite && zoom > 0 ? zoom.clamp(_minZoom, 12.0) : 1.0;
     _activeZoom = k;
     _activeShape = shape ?? (straightLine ? EduStrokeShape.line : EduStrokeShape.freehand);
     _straightStart = world;
@@ -304,7 +311,7 @@ class EduInkController {
     if (kind == null) return false;
     final remaining = maxTotalPoints - totalPoints;
     if (_strokes.length >= maxStrokes || remaining <= 0) return false;
-    final baseWidth = (kind == EduInkKind.highlighter ? 16.0 : 3.2) * weight.factor;
+    final baseWidth = (kind == EduInkKind.highlighter ? _highlighterWidth : 3.2) * weight.factor;
     _minStepDist = 1.35 / k;
     _activePointLimit = math.min(remaining, maxPointsPerStroke);
     _smoothedWorld = world;
@@ -347,7 +354,7 @@ class EduInkController {
       if (_activeShape == EduStrokeShape.arrow && dist >= stroke.width * 2.5) {
         final dir = diff / dist;
         final perp = Offset(-dir.dy, dir.dx);
-        final headLen = (stroke.width * 3.8).clamp(11.0, math.min(24.0, dist * 0.38)).toDouble();
+        final headLen = math.min((stroke.width * 3.8).clamp(11.0, 24.0), dist * 0.38);
         final spread = headLen * 0.56;
         final w1 = world - dir * headLen + perp * spread;
         final w2 = world - dir * headLen - perp * spread;
