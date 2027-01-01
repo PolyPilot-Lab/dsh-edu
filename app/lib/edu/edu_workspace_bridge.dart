@@ -179,11 +179,17 @@ final class EduAnalyzedIntake {
   /// Original total page count (equals [pageCount]).
   int get sourcePageCount => pageCount;
 
-  /// Number of pages that yielded non-empty extracted text.
+  /// Number of source pages actually inspected for text extraction.
+  int get inspectedPageCount => extracted.resolvedInspectedPageCount;
+
+  /// Number of inspected pages that yielded non-empty extracted text.
   int get extractedTextPageCount => extracted.extractedTextPageCount;
 
-  /// Number of source pages without extracted text (e.g. scanned/image pages).
-  int get missingTextPageCount => math.max(0, pageCount - extractedTextPageCount);
+  /// Number of extractable text pages dropped solely due to the `maxChars` cap.
+  int get charTruncatedPageCount => extracted.charTruncatedPageCount;
+
+  /// Number of inspected source pages without extracted text (e.g. scanned/image pages).
+  int get missingTextPageCount => extracted.missingTextPageCount;
 
   bool get hasMissingTextPages => missingTextPageCount > 0;
   bool get hasQuestions => questions.isNotEmpty;

@@ -852,4 +852,184 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   });
+
+  group('Review blockers: >200-page total count, char-truncation vs missing pages, and image preview', () {
+    test('300-page PDF reports exact 300 source pages while capping extraction at 200', () {
+      final streams = List<String>.generate(
+        300,
+        (i) => _textStream('Page ${i + 1}: Problem ${i + 1} solve x + ${i + 1} = 100'),
+      );
+      final pdfBytes = _buildTestPdf(streams);
+
+      final extracted = extractMaterialBytes('large_300.pdf', pdfBytes);
+      expect(extracted.sourcePageCount, 300);
+      expect(extracted.totalSourcePageCount, 300);
+      expect(extracted.resolvedInspectedPageCount, 200);
+      expect(extracted.extractedTextPageCount, 200);
+      expect(extracted.missingTextPageCount, 0);
+      expect(extracted.truncated, isTrue);
+      expect(extracted.warning, contains('仅处理了前 200 页'));
+      expect(extracted.warning, isNot(contains('未提取到文字')));
+    });
+
+    test('char-truncated all-text PDF separates retained pages from missingTextPageCount', () {
+      final longBody = List<String>.filled(40, 'Solve linear algebra matrix rank problem carefully.').join(' ');
+      final streams = List<String>.generate(10, (i) => _textStream('Page ${i + 1}: $longBody'));
+      final pdfBytes = _buildTestPdf(streams);
+
+      final extracted = extractMaterialBytes('long_10.pdf', pdfBytes, maxChars: 2500);
+      expect(extracted.sourcePageCount, 10);
+      expect(extracted.resolvedInspectedPageCount, 10);
+      expect(extracted.extractedTextPageCount, 10);
+      expect(extracted.retainedTextPageCount, lessThan(10));
+      expect(extracted.charTruncatedPageCount, 10 - extracted.retainedTextPageCount);
+      expect(extracted.missingTextPageCount, 0);
+      expect(extracted.truncated, isTrue);
+      expect(extracted.warning, contains('超出部分已截断'));
+      expect(extracted.warning, isNot(contains('未提取到文字')));
+
+      final analyzed = EduMaterialIntakePipeline.analyze(fileName: 'long_10.pdf', bytes: pdfBytes, maxChars: 2500);
+      final preview = EduIntakePreview.fromAnalyzed(analyzed);
+      expect(preview.pageCount, 10);
+      expect(preview.missingTextPageCount, 0);
+      expect(preview.hasMissingTextPages, isFalse);
+    });
+
+    testWidgets('previewEduIntakeMaterial handles cropped PNG/JPG from chat entry without unsupported warning', (
+      tester,
+    ) async {
+      await _setViewport(tester, const Size(390, 844));
+      final pngBytes = _solidPngBytes(120, 90);
+      final jpgBytes = img.encodeJpg(img.Image(width: 120, height: 90));
+
+      final pngPreview = previewEduIntakeMaterial('试卷-P2.png', pngBytes, null);
+      expect(pngPreview.warning, isNull);
+      expect(pngPreview.pageCount, 1);
+      expect(pngPreview.questionCount, 1);
+      expect(pngPreview.firstQuestionStem, contains('试卷-P2.png'));
+
+      final jpgPreview = previewEduIntakeMaterial('试卷-P2.jpg', jpgBytes, '');
+      expect(jpgPreview.warning, isNull);
+      expect(jpgPreview.firstQuestionStem, contains('试卷-P2.jpg'));
+
+      // Real intake sheet wired with previewEduIntakeMaterial (as used by ChatScreen & Drawer).
+      final mixedPdf = _buildTestPdf([_textStream('1. Evaluate integral x dx'), _kImageStream]);
+      final tempDir = await Directory.systemTemp.createTemp('edu_pdf_chat_preview_');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+      final channel = _FakePdfFilesChannel(
+        pages: const [(width: 595, height: 842), (width: 595, height: 842)],
+        renderedPngs: {0: pngBytes, 1: pngBytes},
+      );
+
+      await tester.pumpWidget(
+        _wrapHost(
+          builder: (context) => ElevatedButton(
+            onPressed: () async {
+              await showEduMaterialIntakeSheet(
+                context,
+                onAnalyzePreview: (name, bytes, text) async => previewEduIntakeMaterial(name, bytes, text),
+                onPickFile: () async => (name: '混合卷.pdf', bytes: mixedPdf),
+                onPickPdfPage: (ctx, {required fileName, required pdfBytes}) => showEduPdfPagePicker(
+                  ctx,
+                  fileName: fileName,
+                  pdfBytes: pdfBytes,
+                  filesChannel: channel,
+                  tempDirectoryProvider: () async => tempDir,
+                  desktopOverride: false,
+                ),
+              );
+            },
+            child: const Text('真实入口'),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('真实入口'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('点击选择试卷或课件文件'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('edu_intake_pick_pdf_page')));
+      await tester.pump();
+      await _pumpUntil(tester, () => find.byKey(const ValueKey('edu_pdf_page_tile_1')).evaluate().isNotEmpty);
+      // Cancel crop once -> stays on page picker cleanly, then apply crop -> image preview loads without error.
+      await tester.tap(find.byKey(const ValueKey('edu_pdf_page_tile_1')));
+      await tester.pump();
+      await _pumpUntil(tester, () => find.byType(EduImageCropSheet).evaluate().isNotEmpty);
+      await tester.tap(find.byKey(const ValueKey('edu_crop_cancel')));
+      await tester.pump();
+      await _pumpUntil(tester, () => find.byType(EduImageCropSheet).evaluate().isEmpty);
+      expect(find.byKey(const ValueKey('edu_pdf_page_tile_1')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('edu_pdf_page_tile_1')));
+      await tester.pump();
+      await _pumpUntil(tester, () => find.byType(EduImageCropSheet).evaluate().isNotEmpty);
+      await tester.tap(find.byKey(const ValueKey('edu_crop_apply')));
+      await tester.pump();
+      await _pumpUntil(tester, () => find.byType(EduImageCropSheet).evaluate().isEmpty);
+      await _pumpUntil(tester, () => find.text('混合卷-P2.png').evaluate().isNotEmpty);
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('已载入题目图片「混合卷-P2.png」'), findsOneWidget);
+      expect(find.textContaining('暂不支持'), findsNothing);
+      expect(tempDir.listSync(), isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('partial temp PDF write failure deletes partial file before picker closes', (tester) async {
+      await _setViewport(tester, const Size(390, 844));
+      final pdfBytes = _buildTestPdf([_kImageStream]);
+      final tempDir = await Directory.systemTemp.createTemp('edu_pdf_partial_write_');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+      final channel = _FakePdfFilesChannel(pages: const [(width: 595, height: 842)]);
+      String? createdPath;
+      ({String name, Uint8List bytes})? picked = (name: 'sentinel', bytes: Uint8List(0));
+      var completed = false;
+
+      await tester.pumpWidget(
+        _wrapHost(
+          builder: (context) => ElevatedButton(
+            onPressed: () async {
+              picked = await showEduPdfPagePicker(
+                context,
+                fileName: '半写入.pdf',
+                pdfBytes: pdfBytes,
+                filesChannel: channel,
+                tempDirectoryProvider: () async => tempDir,
+                tempFileWriter: (file, bytes) async {
+                  createdPath = file.path;
+                  await file.writeAsBytes(bytes.sublist(0, math.min(16, bytes.length)), flush: true);
+                  throw const FileSystemException('Simulated disk full during temp PDF write');
+                },
+                desktopOverride: false,
+              );
+              completed = true;
+            },
+            child: const Text('写入失败入口'),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('写入失败入口'));
+      await tester.pump();
+      await _pumpUntil(tester, () => find.byKey(const ValueKey('edu_pdf_picker_error_message')).evaluate().isNotEmpty);
+
+      expect(createdPath, isNotNull);
+      expect(File(createdPath!).existsSync(), isFalse);
+      expect(tempDir.listSync(), isEmpty);
+
+      await tester.tap(find.byKey(const ValueKey('edu_pdf_picker_error_close')));
+      await tester.pump();
+      await _pumpUntil(tester, () => completed);
+      await tester.pumpAndSettle();
+
+      expect(picked, isNull);
+      expect(tempDir.listSync(), isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+  });
 }

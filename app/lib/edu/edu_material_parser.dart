@@ -69,6 +69,8 @@ class EduExtractedMaterial {
     required this.truncated,
     this.warning,
     this.sourcePageCount,
+    this.inspectedPageCount,
+    this.extractableTextPageCount,
   });
 
   final String fileName;
@@ -77,10 +79,19 @@ class EduExtractedMaterial {
   final bool truncated;
   final String? warning;
 
-  /// Original total page count of the source file when known (e.g. PDF page
-  /// count before skipping image/blank pages). Omitted in legacy JSON payloads,
-  /// in which case [totalSourcePageCount] falls back to `pages.length`.
+  /// Original total page count of the source file when known (e.g. full PDF
+  /// page-tree count even when inspection is capped at 200 pages). Omitted in
+  /// legacy JSON payloads, in which case [totalSourcePageCount] falls back to
+  /// `pages.length`.
   final int? sourcePageCount;
+
+  /// Number of source pages actually inspected for text extraction (may be less
+  /// than [sourcePageCount] when a very large PDF exceeds the per-file page cap).
+  final int? inspectedPageCount;
+
+  /// Number of inspected source pages that yielded readable text before
+  /// [maxChars] truncation discarded trailing pages from [pages].
+  final int? extractableTextPageCount;
 
   /// Effective total page count of the source document.
   int get totalSourcePageCount {
@@ -89,11 +100,31 @@ class EduExtractedMaterial {
     return math.max(recorded, pages.length);
   }
 
-  /// Number of pages that yielded non-empty extracted text.
-  int get extractedTextPageCount => pages.where((p) => p.text.trim().isNotEmpty).length;
+  /// Effective number of source pages inspected for text extraction.
+  int get resolvedInspectedPageCount {
+    final recorded = inspectedPageCount;
+    if (recorded == null || recorded < 0) return totalSourcePageCount;
+    return recorded.clamp(0, totalSourcePageCount);
+  }
 
-  /// Number of source pages without extracted text (e.g. scanned/image/blank pages).
-  int get missingTextPageCount => math.max(0, totalSourcePageCount - extractedTextPageCount);
+  /// Number of pages retained in [pages] after character-budget truncation.
+  int get retainedTextPageCount => pages.where((p) => p.text.trim().isNotEmpty).length;
+
+  /// Number of inspected pages that yielded non-empty readable text (prior to
+  /// any [maxChars] truncation).
+  int get extractedTextPageCount {
+    final recorded = extractableTextPageCount;
+    if (recorded == null || recorded < 0) return retainedTextPageCount;
+    return recorded.clamp(0, resolvedInspectedPageCount);
+  }
+
+  /// Number of extractable text pages dropped solely due to the `maxChars` cap.
+  int get charTruncatedPageCount => math.max(0, extractedTextPageCount - retainedTextPageCount);
+
+  /// Number of inspected source pages without extractable text (e.g. scanned,
+  /// image-only, or blank pages). Excludes pages dropped by `maxChars` or left
+  /// uninspected beyond the per-file page cap.
+  int get missingTextPageCount => math.max(0, resolvedInspectedPageCount - extractedTextPageCount);
 
   bool get hasText => pages.any((p) => p.text.trim().isNotEmpty);
 
@@ -121,6 +152,8 @@ class EduExtractedMaterial {
     'truncated': truncated,
     if (warning != null) 'warning': warning,
     if (sourcePageCount != null) 'sourcePageCount': sourcePageCount,
+    if (inspectedPageCount != null) 'inspectedPageCount': inspectedPageCount,
+    if (extractableTextPageCount != null) 'extractableTextPageCount': extractableTextPageCount,
   };
 
   factory EduExtractedMaterial.fromJson(Map<String, Object?> json) => EduExtractedMaterial(
@@ -133,12 +166,15 @@ class EduExtractedMaterial {
     truncated: json['truncated'] == true,
     warning: json['warning'] as String?,
     sourcePageCount: (json['sourcePageCount'] as num?)?.toInt(),
+    inspectedPageCount: (json['inspectedPageCount'] as num?)?.toInt(),
+    extractableTextPageCount: (json['extractableTextPageCount'] as num?)?.toInt(),
   );
 
   @override
   String toString() =>
       'EduExtractedMaterial(fileName: $fileName, format: $format, pages: ${pages.length}, '
-      'sourcePageCount: $sourcePageCount, truncated: $truncated, warning: $warning)';
+      'sourcePageCount: $sourcePageCount, inspectedPageCount: $inspectedPageCount, '
+      'extractableTextPageCount: $extractableTextPageCount, truncated: $truncated, warning: $warning)';
 }
 
 // ---------------------------------------------------------------------------
@@ -1774,8 +1810,11 @@ EduExtractedMaterial _extractPdfUnsafe(String fileName, Uint8List bytes, int max
   }
 
   // Resolve ordered pages via /Pages -> /Kids tree, falling back to /Type /Page objects.
-  final orderedPageObjs = _resolveOrderedPdfPages(objects);
-  var pageLimitExceeded = orderedPageObjs.length > _kMaxPdfPages;
+  // Count the full page tree independently while keeping extraction capped at _kMaxPdfPages.
+  final resolvedPages = _resolveOrderedPdfPages(objects);
+  final orderedPageObjs = resolvedPages.pages;
+  var totalPdfPages = resolvedPages.totalPageCount;
+  var pageLimitExceeded = totalPdfPages > _kMaxPdfPages;
   final rawPageTexts = <({int pageNumber, String text})>[];
 
   if (orderedPageObjs.isNotEmpty) {
@@ -1811,9 +1850,10 @@ EduExtractedMaterial _extractPdfUnsafe(String fileName, Uint8List bytes, int max
       if (!content.contains('BT') || !content.contains('ET')) continue;
       final extracted = _extractPdfContentStreamText(content, const {});
       if (extracted.trim().isNotEmpty) {
+        totalPdfPages++;
         if (pageNum >= _kMaxPdfPages) {
           pageLimitExceeded = true;
-          break;
+          continue;
         }
         pageNum++;
         rawPageTexts.add((pageNumber: pageNum, text: extracted));
@@ -1829,13 +1869,16 @@ EduExtractedMaterial _extractPdfUnsafe(String fileName, Uint8List bytes, int max
       (hasImages && readability.readableChars < 12) ||
       (!hasImages && readability.readableChars < 4);
 
-  final int? sourcePageCount = orderedPageObjs.isNotEmpty
-      ? orderedPageObjs.length
+  final int? sourcePageCount = totalPdfPages > 0
+      ? totalPdfPages
       : (rawPageTexts.isNotEmpty ? rawPageTexts.length : null);
+  final int? inspectedPageCount = sourcePageCount != null ? rawPageTexts.length : null;
+  int? extractableTextPageCount;
 
   final warnings = <String>[];
   final collector = _PageCollector(maxChars);
   if (tooLittleOrGarbage) {
+    if (sourcePageCount != null) extractableTextPageCount = 0;
     warnings.add(isEncrypted ? '该 PDF 已加密或受保护，请先解除密码或拍照框选单题' : kEduPdfScannedWarning);
   } else {
     final missingPages = <int>[];
@@ -1848,22 +1891,31 @@ EduExtractedMaterial _extractPdfUnsafe(String fileName, Uint8List bytes, int max
     }
 
     if (collector.pages.isEmpty) {
+      if (sourcePageCount != null) extractableTextPageCount = 0;
       warnings.add(kEduPdfScannedWarning);
-    } else if (missingPages.isNotEmpty) {
+    } else {
       final inspectedCount = rawPageTexts.length;
       final extractedCount = inspectedCount - missingPages.length;
-      if (missingPages.length <= 5) {
-        if (pageLimitExceeded) {
-          warnings.add('第 ${missingPages.join('、')} 页未提取到文字，请核对原件，建议按页截图框选单题');
+      if (sourcePageCount != null) extractableTextPageCount = extractedCount;
+      if (missingPages.isNotEmpty) {
+        if (missingPages.length <= 5) {
+          if (pageLimitExceeded) {
+            warnings.add(
+              '共 $sourcePageCount 页，前 $inspectedCount 页中提取到 $extractedCount 页文字，'
+              '第 ${missingPages.join('、')} 页未提取到文字，建议按页截图框选单题',
+            );
+          } else {
+            warnings.add(
+              '共 $inspectedCount 页，提取到 $extractedCount 页文字，第 ${missingPages.join('、')} 页未提取到文字，建议按页截图框选单题',
+            );
+          }
         } else {
-          warnings.add(
-            '共 $inspectedCount 页，提取到 $extractedCount 页文字，第 ${missingPages.join('、')} 页未提取到文字，建议按页截图框选单题',
-          );
+          final prefix = pageLimitExceeded
+              ? '共 $sourcePageCount 页，前 $inspectedCount 页中提取到'
+              : '共 $inspectedCount 页，提取到';
+          final reason = hasImages ? '疑似扫描/图片页' : '未提取到文字';
+          warnings.add('$prefix $extractedCount 页文字，另有 ${missingPages.length} 页$reason，建议按页截图框选单题');
         }
-      } else {
-        final prefix = pageLimitExceeded ? '前 $inspectedCount 页中提取到' : '共 $inspectedCount 页，提取到';
-        final reason = hasImages ? '疑似扫描/图片页' : '未提取到文字';
-        warnings.add('$prefix $extractedCount 页文字，另有 ${missingPages.length} 页$reason，建议按页截图框选单题');
       }
     }
   }
@@ -1877,6 +1929,8 @@ EduExtractedMaterial _extractPdfUnsafe(String fileName, Uint8List bytes, int max
     truncated: pageLimitExceeded || collector.truncated,
     warning: warnings.isEmpty ? null : warnings.join('；'),
     sourcePageCount: sourcePageCount,
+    inspectedPageCount: inspectedPageCount,
+    extractableTextPageCount: extractableTextPageCount,
   );
 }
 
@@ -1974,7 +2028,7 @@ int _findStreamKeyword(String raw, int start, int limit) {
 bool _isPdfDelimiterOrSpace(int c) =>
     c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D || c == 0x3E /* > */ || c == 0x5D /* ] */;
 
-List<_PdfObject> _resolveOrderedPdfPages(Map<int, _PdfObject> objects) {
+({List<_PdfObject> pages, int totalPageCount}) _resolveOrderedPdfPages(Map<int, _PdfObject> objects) {
   // Find root /Pages object (either referenced by /Catalog /Pages or a /Type /Pages without /Parent).
   int? rootPagesId;
   for (final obj in objects.values) {
@@ -1996,6 +2050,7 @@ List<_PdfObject> _resolveOrderedPdfPages(Map<int, _PdfObject> objects) {
   }
 
   final ordered = <_PdfObject>[];
+  var totalPages = 0;
   final visited = <int>{};
 
   void walkPages(int objNum) {
@@ -2003,7 +2058,10 @@ List<_PdfObject> _resolveOrderedPdfPages(Map<int, _PdfObject> objects) {
     final obj = objects[objNum];
     if (obj == null) return;
     if (_kPdfTypePage.hasMatch(obj.body)) {
-      ordered.add(obj);
+      totalPages++;
+      if (ordered.length < _kMaxPdfPages) {
+        ordered.add(obj);
+      }
       return;
     }
     final kidsMatch = RegExp(r'/Kids\s*\[([\s\S]*?)\]').firstMatch(obj.body);
@@ -2011,20 +2069,23 @@ List<_PdfObject> _resolveOrderedPdfPages(Map<int, _PdfObject> objects) {
     for (final ref in _kPdfRef.allMatches(kidsMatch.group(1)!)) {
       final childId = int.tryParse(ref.group(1)!);
       if (childId != null) walkPages(childId);
-      // One extra page reference distinguishes actual truncation from an exact fit.
-      if (ordered.length > _kMaxPdfPages) break;
     }
   }
 
   if (rootPagesId != null) {
     walkPages(rootPagesId);
   }
-  if (ordered.isNotEmpty) return ordered;
+  if (totalPages > 0) {
+    return (pages: ordered, totalPageCount: totalPages);
+  }
 
   // Fallback: collect all /Type /Page objects sorted by object number.
   final fallback = objects.values.where((o) => _kPdfTypePage.hasMatch(o.body)).toList()
     ..sort((a, b) => a.number.compareTo(b.number));
-  return fallback;
+  return (
+    pages: fallback.length > _kMaxPdfPages ? fallback.sublist(0, _kMaxPdfPages) : fallback,
+    totalPageCount: fallback.length,
+  );
 }
 
 List<int> _extractPdfPageContentIds(String pageBody) {

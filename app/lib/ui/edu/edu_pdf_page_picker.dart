@@ -101,6 +101,7 @@ Future<({String name, Uint8List bytes})?> showEduPdfPagePicker(
   required Uint8List pdfBytes,
   FilesChannel? filesChannel,
   Future<Directory> Function()? tempDirectoryProvider,
+  @visibleForTesting Future<void> Function(File file, Uint8List bytes)? tempFileWriter,
   bool? desktopOverride,
   EduPdfCropSheetLauncher? cropSheetLauncher,
 }) async {
@@ -109,6 +110,7 @@ Future<({String name, Uint8List bytes})?> showEduPdfPagePicker(
       ? _EduPdfRenderSession(
           channel: filesChannel ?? const FilesChannel(),
           tempDirectoryProvider: tempDirectoryProvider ?? getTemporaryDirectory,
+          tempFileWriter: tempFileWriter,
         )
       : null;
 
@@ -187,12 +189,19 @@ Future<({String name, Uint8List bytes})?> showEduPdfPagePicker(
 /// Serializes native `dsh/files` PDF operations (`pdfInfo`, `pdfPage`,
 /// `pdfClose`) against a single temp PDF file and guarantees cleanup.
 class _EduPdfRenderSession {
-  _EduPdfRenderSession({required this.channel, required this.tempDirectoryProvider});
+  _EduPdfRenderSession({
+    required this.channel,
+    required this.tempDirectoryProvider,
+    Future<void> Function(File file, Uint8List bytes)? tempFileWriter,
+  }) : _tempFileWriter = tempFileWriter ?? _defaultWriteTempFile;
 
   static int _tempFileSeq = 0;
 
+  static Future<void> _defaultWriteTempFile(File file, Uint8List bytes) => file.writeAsBytes(bytes, flush: true);
+
   final FilesChannel channel;
   final Future<Directory> Function() tempDirectoryProvider;
+  final Future<void> Function(File file, Uint8List bytes) _tempFileWriter;
 
   Future<void> _queue = Future<void>.value();
   File? _tempFile;
@@ -224,8 +233,15 @@ class _EduPdfRenderSession {
       final file = File(
         '${dir.path}${Platform.pathSeparator}edu_pdf_picker_${DateTime.now().microsecondsSinceEpoch}_$seq.pdf',
       );
-      await file.writeAsBytes(pdfBytes, flush: true);
+      // Register before writing so partial files created before an I/O failure
+      // are always deleted during error cleanup or session disposal.
       _tempFile = file;
+      try {
+        await _tempFileWriter(file, pdfBytes);
+      } catch (_) {
+        await _deleteTempFile();
+        rethrow;
+      }
       if (_closed) {
         await _deleteTempFile();
         throw StateError('PDF session closed during setup');

@@ -205,6 +205,7 @@ final class EduIntakePreview {
   const EduIntakePreview({
     required this.pageCount,
     required this.questionCount,
+    this.inspectedPageCount,
     this.extractedTextPageCount,
     this.firstQuestionStem,
     this.warning,
@@ -213,6 +214,7 @@ final class EduIntakePreview {
   factory EduIntakePreview.fromAnalyzed(EduAnalyzedIntake analyzed) => EduIntakePreview(
     pageCount: analyzed.pageCount > 0 ? analyzed.pageCount : 1,
     questionCount: analyzed.questionCount,
+    inspectedPageCount: analyzed.extracted.sourcePageCount != null ? analyzed.inspectedPageCount : null,
     extractedTextPageCount: analyzed.extracted.sourcePageCount != null ? analyzed.extractedTextPageCount : null,
     firstQuestionStem: analyzed.firstQuestionStem,
     warning: analyzed.warning,
@@ -221,15 +223,22 @@ final class EduIntakePreview {
   final int pageCount;
   final int questionCount;
 
-  /// Number of source pages that yielded extractable text, when distinct from
-  /// [pageCount] (e.g. mixed or scanned PDFs).
+  /// Number of source pages actually inspected when a large document hits the
+  /// offline per-file page cap.
+  final int? inspectedPageCount;
+
+  /// Number of inspected source pages that yielded extractable text, when
+  /// distinct from [pageCount] (e.g. mixed or scanned PDFs).
   final int? extractedTextPageCount;
   final String? firstQuestionStem;
   final String? warning;
 
-  int get resolvedExtractedTextPageCount => (extractedTextPageCount ?? pageCount).clamp(0, math.max(0, pageCount));
+  int get resolvedInspectedPageCount => (inspectedPageCount ?? pageCount).clamp(0, math.max(0, pageCount));
 
-  int get missingTextPageCount => math.max(0, pageCount - resolvedExtractedTextPageCount);
+  int get resolvedExtractedTextPageCount =>
+      (extractedTextPageCount ?? resolvedInspectedPageCount).clamp(0, resolvedInspectedPageCount);
+
+  int get missingTextPageCount => math.max(0, resolvedInspectedPageCount - resolvedExtractedTextPageCount);
 
   bool get hasMissingTextPages => extractedTextPageCount != null && missingTextPageCount > 0;
 
@@ -239,17 +248,40 @@ final class EduIntakePreview {
       other is EduIntakePreview &&
           pageCount == other.pageCount &&
           questionCount == other.questionCount &&
+          inspectedPageCount == other.inspectedPageCount &&
           extractedTextPageCount == other.extractedTextPageCount &&
           firstQuestionStem == other.firstQuestionStem &&
           warning == other.warning;
 
   @override
-  int get hashCode => Object.hash(pageCount, questionCount, extractedTextPageCount, firstQuestionStem, warning);
+  int get hashCode =>
+      Object.hash(pageCount, questionCount, inspectedPageCount, extractedTextPageCount, firstQuestionStem, warning);
 
   @override
   String toString() =>
-      'EduIntakePreview(pageCount: $pageCount, extractedTextPageCount: $extractedTextPageCount, '
+      'EduIntakePreview(pageCount: $pageCount, inspectedPageCount: $inspectedPageCount, '
+      'extractedTextPageCount: $extractedTextPageCount, '
       'questionCount: $questionCount, firstQuestionStem: $firstQuestionStem, warning: $warning)';
+}
+
+/// Shared preview builder for both `ChatScreen` and `EduBookshelfDrawerHost` so
+/// cropped/picked images (including PNG/JPG outputs from PDF page picking)
+/// bypass document text parsing instead of reporting unsupported formats.
+EduIntakePreview previewEduIntakeMaterial(String name, Uint8List? bytes, String? text) {
+  final isImage = bytes != null && bytes.isNotEmpty && inlineImageType(bytes) != null;
+  if (isImage && (text == null || text.trim().isEmpty)) {
+    return EduIntakePreview(
+      pageCount: 1,
+      questionCount: 1,
+      firstQuestionStem: '已载入题目图片「$name」，进入后自动识题并遮挡参考答案。',
+    );
+  }
+  final analyzed = EduMaterialIntakePipeline.analyze(
+    fileName: name,
+    bytes: bytes,
+    rawText: text,
+  );
+  return EduIntakePreview.fromAnalyzed(analyzed);
 }
 
 /// Callback signature for selecting and optionally cropping a single page from
