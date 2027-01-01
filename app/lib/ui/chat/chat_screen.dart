@@ -1727,12 +1727,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
-  Future<void> _showSprintSummary(EduActiveSprint sprint) async {
+  Future<void> _showSprintSummary(BuildContext railContext, EduActiveSprint sprint) async {
     final summary = sprint.summaryMarkdown();
     ref.read(eduSprintControllerProvider.notifier).end();
     if (!mounted) return;
     final insertToComposer = await showAppSheet<bool>(
-      context,
+      railContext,
       isScrollControlled: true,
       builder: (sheetCtx) {
         final theme = Theme.of(sheetCtx);
@@ -3200,7 +3200,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                   _loadSprintQuestionPrompt(next);
                                 }
                               },
-                              onViewSummary: () => unawaited(_showSprintSummary(activeSprint)),
+                              onViewSummary: () => unawaited(_showSprintSummary(railContext, activeSprint)),
                             ),
                           ),
                         ),
