@@ -37,4 +37,18 @@ void main() {
     expect(question.buildStudentPrompt(), contains('正确答案是什么'));
     expect(question.checkAnswer('B'), isTrue);
   });
+
+  test('a numbered stem starting with an answer statement remains a question', () {
+    const source = '1. 答案为 4 的算式是（ ）\nA. 1+1\nB. 2+2\n答案：B';
+    final question = splitExamQuestions(
+      EduExtractedMaterial(
+        fileName: '选择题.txt',
+        format: 'txt',
+        pages: [EduMaterialPage(pageNumber: 1, label: 'P.1', text: source)],
+        truncated: false,
+      ),
+    ).single;
+    expect(question.buildStudentPrompt(), contains('答案为 4 的算式'));
+    expect(question.checkAnswer('B'), isTrue);
+  });
 }

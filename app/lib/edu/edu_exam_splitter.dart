@@ -227,9 +227,10 @@ final RegExp _kSyllabusLine = RegExp(
   caseSensitive: false,
 );
 
+final _kAnswerStatement = RegExp(r'^(?:参考|正确|标准)?答案\s*[是为]\s*[:：]?\s*(?![^\n]*[?？])');
+
 final RegExp _kAnswerLabel = RegExp(
-  r'(?:^(?:参考|正确|标准)?答案\s*[是为]\s*[:：]?(?![^\n]*[?？])'
-  r'|[【\[]?(?:参考答案|正确答案|标准答案|答案|答|解答|解|\banswer|\bans|\bsolution)[】\]]\s*[:：]?'
+  r'(?:[【\[]?(?:参考答案|正确答案|标准答案|答案|答|解答|解|\banswer|\bans|\bsolution)[】\]]\s*[:：]?'
   r'|(?:参考答案|正确答案|标准答案|答案|(?<![作回])答|解答|(?<![求详图无理])解|\banswer|\bans|\bsolution)\s*[:：])',
   caseSensitive: false,
 );
@@ -935,6 +936,14 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
       }
 
       if (leadMatch == null && numberMatch == null && current != null) {
+        // Only a standalone continuation is an answer. A numbered stem
+        // can itself begin with 答案为, for example 答案为 4 的算式是（ ）.
+        final statement = _kAnswerStatement.firstMatch(row);
+        if (statement != null) {
+          appendToCurrent('答案：${row.substring(statement.end)}');
+          continue;
+        }
+
         // English "A:" is treated as an answer unless followed by choice "B.".
         final englishAnswer = RegExp(r'^A\s*[:：]\s*', caseSensitive: false).firstMatch(row);
         final nextRawTrimmed = i + 1 < lines.length ? lines[i + 1].trim() : '';
