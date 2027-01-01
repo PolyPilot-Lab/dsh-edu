@@ -1054,7 +1054,7 @@ final eduSprintControllerProvider = NotifierProvider<EduSprintController, EduAct
   EduSprintController.new,
 );
 
-/// Builds the canonical study-ledger key (`<科目>/<来源·第N题>`) for a parsed question.
+/// Builds the canonical study-ledger key for a parsed question.
 String eduLedgerKeyForQuestion({
   required String subject,
   required EduParsedQuestion question,
@@ -1063,7 +1063,8 @@ String eduLedgerKeyForQuestion({
   final effectiveSubject = cleanSubject.isEmpty ? '未分科' : cleanSubject;
   if (question.ledgerKey case final key?) return key;
   final source = question.sourceFile.trim().isEmpty ? '练习' : question.sourceFile.trim();
-  return '$effectiveSubject/$source·第${question.numberLabel}题';
+  final suffix = question.ledgerTag == null ? '' : '·${question.ledgerTag}';
+  return '$effectiveSubject/$source·第${question.numberLabel}题$suffix';
 }
 
 /// Atomically records a sprint question outcome in [StudyLedgerLocalWriter]
