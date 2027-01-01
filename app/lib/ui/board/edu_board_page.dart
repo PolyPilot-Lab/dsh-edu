@@ -336,7 +336,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   final Set<String> _timeRefFiredCueIds = {};
 
   late final ReadAloudController _readAloud;
-  ReadAloudState? _ownedSpeechLoad;
+  int? _ownedSpeechRun;
 
   EduBoardCamera get _camera => _cameraNotifier.value;
 
@@ -407,10 +407,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     });
   }
 
-  void _stopReadAloudDeferred(String prefix) {
+  void _stopReadAloudDeferred() {
+    final run = _ownedSpeechRun;
+    if (run == null) return;
     Future<void>.microtask(() {
       try {
-        _readAloud.stopWhere((id) => id.startsWith(prefix));
+        _readAloud.stopWhere((_) => _readAloud.activeRun == run);
       } on StateError catch (_) {
         // ProviderContainer already disposed during app/test teardown.
       }
@@ -663,7 +665,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _doc = widget.doc;
       if (replacing) {
         // Riverpod may only be updated after this widget rebuild completes.
-        _stopReadAloudDeferred(_readPrefix);
+        _stopReadAloudDeferred();
         _resetTimeRefState();
         // A delayed focus on the previous answer can still resolve to the same step ID.
         _clearActiveCues(notify: false, immediate: true);
@@ -696,11 +698,20 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         return;
       }
       final content = _contentRevision;
+      // A manual switch may finish first on the same ledger write, clearing
+      // its pending mode. An append can still reveal cards without taking focus.
+      final selection = _selectionRevision;
+      final followAppend =
+          streamUpdate &&
+          revealAllOnUpdate &&
+          doc.steps.length > prevLen &&
+          _pendingSwitchPlayback == _ManualSwitchPlayback.none &&
+          !_ownsSpeech;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (resolveAlias) await _restoration;
         if (!mounted || content != _contentRevision || lecture != _lectureRevision) return;
         unawaited(_revealThrough(target, onReady: () {
-          if (streamUpdate && revealAllOnUpdate && doc.steps.length == _doc.steps.length && doc.steps.length > prevLen) {
+          if (followAppend && selection == _selectionRevision && doc.steps.length == _doc.steps.length) {
             final nextIdx = doc.steps.last.order;
             _startWritingForStep(doc.steps.last);
             if (!_detached && !_overview) {
@@ -727,7 +738,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   // Step IDs and kinds can survive a replacement even when the answer changes.
   void _resetAssistAuthorization({EduBoardDoc? previous}) {
     _contentRevision++;
-    _ownedSpeechLoad = null;
+    _ownedSpeechRun = null;
     _pendingSwitchPlayback = _ManualSwitchPlayback.none;
     // A revision can update one hint without changing the student's problem.
     // A new document or session never receives the previous page's work.
@@ -751,12 +762,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   void _switchDocument(EduBoardDoc doc, {bool liveUpdate = false}) {
-    final oldPrefix = _readPrefix;
     _stopAutoPlay();
     _resetTimeRefState();
     _cameraNotifier.stopGlide();
     _writingNotifier.clear();
-    _stopReadAloudDeferred(oldPrefix);
+    _stopReadAloudDeferred();
     _clearActiveCues(notify: false, immediate: true);
     _measuredHeights.clear();
     _measuredAnchors.clear();
@@ -1053,7 +1063,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _autoPlayNotifier.dispose();
     _writingNotifier.dispose();
     _cameraNotifier.dispose();
-    _stopReadAloudDeferred(_readPrefix);
+    _stopReadAloudDeferred();
     super.dispose();
   }
 
@@ -1455,13 +1465,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
   }
 
-  bool get _isBoardReadingAloud {
-    final readState = ref.read(readAloudProvider);
-    return readState.phase != ReadAloudPhase.idle && (readState.id?.startsWith(_readPrefix) ?? false);
-  }
+  bool get _ownsSpeech => _ownedSpeechRun != null && _ownedSpeechRun == _readAloud.activeRun;
 
   void _stopBoardSpeech() {
-    _readAloud.stopWhere((id) => id.startsWith(_readPrefix));
+    if (_ownsSpeech) _readAloud.stop();
   }
 
   void _switchStepManually(int index, {bool replayWriting = true}) {
@@ -1469,7 +1476,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     // A second tap can supersede a switch whose ledger write is still pending.
     final mode = _autoPlayNotifier.active || _isPlayerRunning
         ? _ManualSwitchPlayback.autoPlay
-        : _isBoardReadingAloud
+        : _ownsSpeech
         ? _ManualSwitchPlayback.speak
         : _pendingSwitchPlayback;
     _stopAutoPlay(stopSpeech: true);
@@ -1636,12 +1643,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   void _cancelExpiredLectureLoad(String stepId) {
     // The voice deadline can expire before the first audio frame. A different
     // board may already be loading the very same step ID in the shared provider.
-    final load = _ownedSpeechLoad;
-    _ownedSpeechLoad = null;
-    if (load != null &&
-        load.phaseOf('$_readPrefix$stepId') == ReadAloudPhase.loading &&
-        identical(load, ref.read(readAloudProvider))) {
-      _readAloud.stop();
+    if (ref.read(readAloudProvider).phaseOf('$_readPrefix$stepId') == ReadAloudPhase.loading) {
+      _stopBoardSpeech();
     }
   }
 
@@ -1859,11 +1862,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   void _onReadAloudChanged(ReadAloudState? prev, ReadAloudState next) {
-    if (prev != null && identical(prev, _ownedSpeechLoad)) {
-      // Changing speed copies the loading state without replacing its request.
-      final speedChanged = next.id == prev.id && next.playbackRate != prev.playbackRate;
-      _ownedSpeechLoad = next.phase == ReadAloudPhase.loading && speedChanged ? next : null;
-    }
     if (!mounted || _doc.steps.isEmpty) return;
     if (next.phase != ReadAloudPhase.idle) {
       _pendingSwitchPlayback = _ManualSwitchPlayback.none;
@@ -2160,8 +2158,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
     // A lecture can adopt this page's in-flight single-step read without
     // issuing another toggle. Never claim a pre-existing read by its ID alone.
-    final started = ref.read(readAloudProvider);
-    _ownedSpeechLoad = started.phaseOf(id) == ReadAloudPhase.loading ? started : null;
+    _ownedSpeechRun = _readAloud.activeRun;
   }
 
   Future<void> _submitInkVision({
