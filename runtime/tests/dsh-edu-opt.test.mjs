@@ -555,6 +555,28 @@ test("a distant absolute-value branch cannot masquerade as an equation identity"
   assert.equal(verifyMathEquivalence(first, "2*abs(x+100)=2*(x+100)").equivalent, true);
 });
 
+test("small equation scales preserve branch checks and proportionality in both directions", async () => {
+  const { verifyMath } = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
+  for (const check of [verifyMath, verifyMathEquivalence]) {
+    for (const scale of ["0.00000000001", "0.000000000000000000001"]) {
+      assert.equal(check(scale + "=0", "1=0").equivalent, false, check.name);
+      assert.equal(check("1=0", scale + "=0").equivalent, false, check.name);
+      const a = scale + "*(abs(x+10)-1)=0";
+      const lostRoot = scale + "*(2*abs(x+10)-x-11)=0";
+      assert.equal(check(a, lostRoot).equivalent, null, check.name);
+      assert.equal(check(lostRoot, a).equivalent, null, check.name);
+      for (const same of [scale + "*(2*abs(x+10)-2)=0", "3*abs(x+10)=3"]) {
+        assert.equal(check(a, same).equivalent, true, check.name);
+        assert.equal(check(same, a).equivalent, true, check.name);
+      }
+      const first = scale + "*(sin(x)-1)=0";
+      const second = scale + "*(sin(x)-2)=0";
+      assert.notEqual(check(first, second).equivalent, true, check.name);
+      assert.notEqual(check(second, first).equivalent, true, check.name);
+    }
+  }
+});
+
 test("the shipped skill and lecture auditor agree on the whiteboard's real-number cases", async () => {
   const { verifyMath } = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
   const cases = JSON.parse(readFileSync(join(HERE, "../../app/test/board/fixtures/real_equivalence.json"), "utf8"));

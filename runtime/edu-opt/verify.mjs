@@ -10,7 +10,7 @@
 // - Order-independent, associative-flattened, sign-normalized AST structural distance (`computeVariantStructuralDistance`)
 // - Hardened Tier 0 (Hard Fuse -> -Infinity) + Tier 1 + Tier 2 verifier covering full student-facing text surfaces
 
-import { checkBoundaries, comparePolynomials } from "../../sdk/edu-skill/real-equivalence.mjs";
+import { checkBoundaries, comparePolynomials, isZeroResidual } from "../../sdk/edu-skill/real-equivalence.mjs";
 
 const LATEX_LEAK_PATTERNS = [
   /\$[^$]+\$/,
@@ -637,14 +637,18 @@ export function verifyMathEquivalence(expected, actual) {
       const ve = evalMathAst(astE, env);
       const va = evalMathAst(astA, env);
       if (!Number.isFinite(ve) || !Number.isFinite(va)) continue;
-      if (Math.abs(ve) < 1e-9 && Math.abs(va) < 1e-9) {
+      const ze = isZeroResidual(ve, astE, env, evalMathAst);
+      const za = isZeroResidual(va, astA, env, evalMathAst);
+      if (ze && za) {
         bothZero++;
         continue;
       }
-      if (Math.abs(ve) < 1e-9 || Math.abs(va) < 1e-9) return { equivalent: false, mode: "equation" };
+      // With no variables, two nonzero constants are false equations.
+      if (ze || za || vars.length === 0) return { equivalent: false, mode: "equation" };
       const r = ve / va;
+      if (!Number.isFinite(r) || r === 0) return { equivalent: null, mode: "equation" };
       if (ratio === null) ratio = r;
-      else if (Math.abs(r - ratio) > 1e-5 * Math.max(1, Math.abs(ratio))) {
+      else if (Math.abs(r - ratio) > 1e-5 * Math.max(Math.abs(r), Math.abs(ratio))) {
         return { equivalent: false, mode: "equation" };
       }
       valid++;

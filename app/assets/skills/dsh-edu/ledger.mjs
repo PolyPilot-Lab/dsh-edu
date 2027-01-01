@@ -1093,6 +1093,14 @@ function domainGuards(root, evaluate) {
   return guards;
 }
 
+// Only allow a tiny residual to count as roundoff when subtracting nearly
+// equal sides. Scaling a nonzero expression in f(x) = 0 must not make it an identity.
+export function isZeroResidual(value, difference, env, evaluate) {
+  if (value === 0) return true;
+  if (Math.abs(value) > 1e-9) return false;
+  return Math.abs(value) <= 1e-9 * Math.abs(evaluate(difference.left, env));
+}
+
 export function checkBoundaries(expected, actual, vars, equation, evaluate, refRatio) {
   const reference = domainGuards(expected, evaluate);
   const answer = domainGuards(actual, evaluate);
@@ -1137,7 +1145,7 @@ export function checkBoundaries(expected, actual, vars, equation, evaluate, refR
         }
         // Losing proportionality is not proof of a lost root. Withhold credit
         // if a branch breaks the sampled ratio or a presumed identity.
-        if (both && Math.max(Math.abs(a), Math.abs(b)) > 1e-9) {
+        if (both && (a !== 0 || b !== 0)) {
           const ratio = a / b;
           // The lecture auditor probes before sampling. Only the ledger passes
           // an explicit null for an all-zero sample.
@@ -1233,7 +1241,6 @@ function compareEquations(expEq, actEq) {
   let f1Max = -Infinity;
   let f2Min = Infinity;
   let f2Max = -Infinity;
-  const zeroEps = 1e-9;
 
   for (let i = 0; i < SAMPLE_POINTS_15.length; i++) {
     const env = buildSampleEnv(allVars, i);
@@ -1263,8 +1270,8 @@ function compareEquations(expEq, actEq) {
     if (f2 < f2Min) f2Min = f2;
     if (f2 > f2Max) f2Max = f2;
 
-    const z1 = Math.abs(f1) <= zeroEps;
-    const z2 = Math.abs(f2) <= zeroEps;
+    const z1 = isZeroResidual(f1, diff1, env, evalFloat);
+    const z2 = isZeroResidual(f2, diff2, env, evalFloat);
     if (z1 && z2) {
       zeroBothCount++;
       continue;
@@ -1305,8 +1312,8 @@ function compareEquations(expEq, actEq) {
   if (validCount - zeroBothCount < 3) {
     return { ok: true, equivalent: null, reason: "insufficient_valid_samples" };
   }
-  const f1Const = Math.abs(f1Max - f1Min) <= 1e-9 * Math.max(1, Math.abs(f1Min), Math.abs(f1Max));
-  const f2Const = Math.abs(f2Max - f2Min) <= 1e-9 * Math.max(1, Math.abs(f2Min), Math.abs(f2Max));
+  const f1Const = Math.abs(f1Max - f1Min) <= 1e-9 * Math.max(Math.abs(f1Min), Math.abs(f1Max));
+  const f2Const = Math.abs(f2Max - f2Min) <= 1e-9 * Math.max(Math.abs(f2Min), Math.abs(f2Max));
   if (f1Const && f2Const) {
     return { ok: true, equivalent: false, reason: "equation_false_constants" };
   }

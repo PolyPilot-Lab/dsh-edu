@@ -904,7 +904,7 @@ function buildSampleEnv(varList, sampleIndex) {
   return env;
 }
 
-import { checkBoundaries, comparePolynomials } from "./real-equivalence.mjs";
+import { checkBoundaries, comparePolynomials, isZeroResidual } from "./real-equivalence.mjs";
 
 function parseMaybeEquation(raw) {
   const norm = normalizeMathSource(raw);
@@ -982,7 +982,6 @@ function compareEquations(expEq, actEq) {
   let f1Max = -Infinity;
   let f2Min = Infinity;
   let f2Max = -Infinity;
-  const zeroEps = 1e-9;
 
   for (let i = 0; i < SAMPLE_POINTS_15.length; i++) {
     const env = buildSampleEnv(allVars, i);
@@ -1012,8 +1011,8 @@ function compareEquations(expEq, actEq) {
     if (f2 < f2Min) f2Min = f2;
     if (f2 > f2Max) f2Max = f2;
 
-    const z1 = Math.abs(f1) <= zeroEps;
-    const z2 = Math.abs(f2) <= zeroEps;
+    const z1 = isZeroResidual(f1, diff1, env, evalFloat);
+    const z2 = isZeroResidual(f2, diff2, env, evalFloat);
     if (z1 && z2) {
       zeroBothCount++;
       continue;
@@ -1054,8 +1053,8 @@ function compareEquations(expEq, actEq) {
   if (validCount - zeroBothCount < 3) {
     return { ok: true, equivalent: null, reason: "insufficient_valid_samples" };
   }
-  const f1Const = Math.abs(f1Max - f1Min) <= 1e-9 * Math.max(1, Math.abs(f1Min), Math.abs(f1Max));
-  const f2Const = Math.abs(f2Max - f2Min) <= 1e-9 * Math.max(1, Math.abs(f2Min), Math.abs(f2Max));
+  const f1Const = Math.abs(f1Max - f1Min) <= 1e-9 * Math.max(Math.abs(f1Min), Math.abs(f1Max));
+  const f2Const = Math.abs(f2Max - f2Min) <= 1e-9 * Math.max(Math.abs(f2Min), Math.abs(f2Max));
   if (f1Const && f2Const) {
     return { ok: true, equivalent: false, reason: "equation_false_constants" };
   }

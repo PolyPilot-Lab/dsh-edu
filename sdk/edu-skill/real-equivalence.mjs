@@ -187,6 +187,14 @@ function domainGuards(root, evaluate) {
   return guards;
 }
 
+// Only allow a tiny residual to count as roundoff when subtracting nearly
+// equal sides. Scaling a nonzero expression in f(x) = 0 must not make it an identity.
+export function isZeroResidual(value, difference, env, evaluate) {
+  if (value === 0) return true;
+  if (Math.abs(value) > 1e-9) return false;
+  return Math.abs(value) <= 1e-9 * Math.abs(evaluate(difference.left, env));
+}
+
 export function checkBoundaries(expected, actual, vars, equation, evaluate, refRatio) {
   const reference = domainGuards(expected, evaluate);
   const answer = domainGuards(actual, evaluate);
@@ -231,7 +239,7 @@ export function checkBoundaries(expected, actual, vars, equation, evaluate, refR
         }
         // Losing proportionality is not proof of a lost root. Withhold credit
         // if a branch breaks the sampled ratio or a presumed identity.
-        if (both && Math.max(Math.abs(a), Math.abs(b)) > 1e-9) {
+        if (both && (a !== 0 || b !== 0)) {
           const ratio = a / b;
           // The lecture auditor probes before sampling. Only the ledger passes
           // an explicit null for an all-zero sample.

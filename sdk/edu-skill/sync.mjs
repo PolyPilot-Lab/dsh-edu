@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 const read = name => readFileSync(new URL(name, import.meta.url), "utf8");
 const ledger = read("./ledger.mjs");
 const checks = read("./real-equivalence.mjs").trimEnd();
-const marker = 'import { checkBoundaries, comparePolynomials } from "./real-equivalence.mjs";';
+const marker = 'import { checkBoundaries, comparePolynomials, isZeroResidual } from "./real-equivalence.mjs";';
 if (!ledger.includes(marker)) throw new Error("Missing real-equivalence import in ledger.mjs");
 const bundled = ledger.replace(marker, () => checks);
 const asset = new URL("../../app/assets/skills/dsh-edu/ledger.mjs", import.meta.url);
