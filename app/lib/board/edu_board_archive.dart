@@ -7,6 +7,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
 import 'package:path_provider/path_provider.dart';
@@ -15,6 +16,13 @@ import 'edu_board_encoding.dart';
 import 'edu_board_ink.dart';
 import 'edu_board_model.dart';
 import 'edu_board_stream.dart';
+
+/// Only steps present in both documents can carry progress. Matching IDs
+/// alone cannot establish that a replacement still teaches the same content.
+int? sharedEduBoardStepCount(EduBoardDoc? previous, EduBoardDoc? next) {
+  if (previous == null || next == null || !sameEduBoardStepPrefix(previous, next)) return null;
+  return math.min(previous.steps.length, next.steps.length);
+}
 
 /// Immutable persisted snapshot of a single DSH-EDU whiteboard session.
 final class EduBoardSnapshot {
@@ -49,7 +57,7 @@ final class EduBoardSnapshot {
     String? updatedAt,
   }) {
     final resolvedStrokeCount = inkStrokeCount ?? _countValidInkStrokes(inkJson);
-    final resolvedReveal = revealedCount ?? (doc.revealStepByStep ? (doc.steps.isEmpty ? 0 : 1) : doc.steps.length);
+    final resolvedReveal = (revealedCount ?? (doc.revealStepByStep ? 1 : doc.steps.length)).clamp(0, doc.steps.length);
     final preview = _visiblePreview(doc, resolvedReveal);
     return EduBoardSnapshot(
       id: doc.id,
@@ -59,7 +67,7 @@ final class EduBoardSnapshot {
       sessionId: sessionId,
       rawBoardJson: encodeEduBoard(doc),
       inkJson: inkJson,
-      revealedCount: resolvedReveal < 0 ? 0 : resolvedReveal,
+      revealedCount: resolvedReveal,
       surface: surface,
       stepCount: doc.steps.length,
       inkStrokeCount: resolvedStrokeCount < 0 ? 0 : resolvedStrokeCount,
@@ -122,13 +130,6 @@ final class EduBoardSnapshot {
       // Older snapshots can contain a stream of NDJSON events or a fenced board.
       return parseStreamingEduBoard(rawBoardJson, fallbackId: id)?.doc;
     }
-  }
-
-  /// A replacement can reuse the board and step IDs while changing the answers.
-  bool canResumeOn(EduBoardDoc? next) {
-    if (!hasBoardPayload) return true; // Ink-only legacy records.
-    final previous = parseBoardDoc();
-    return previous != null && next != null && sameEduBoardStepPrefix(previous, next);
   }
 
   /// Decodes [inkJson] into sanitized world-space [EduInkStroke] instances.
@@ -390,15 +391,18 @@ class EduBoardArchive {
     if (previous.rawBoardJson == document.rawBoardJson) return null;
     // Appending to a non-final column changes the flattened step prefix. A
     // mismatch invalidates reveal progress, but does not make a replay newer.
-    final shorter = previous.hasBoardPayload && previous.stepCount > document.stepCount;
+    final prior = previous.parseBoardDoc();
+    final next = document.parseBoardDoc();
+    final shorter = previous.hasBoardPayload &&
+        (prior?.steps.length ?? previous.stepCount) > (next?.steps.length ?? document.stepCount);
     if (shorter && !liveUpdate) return null;
-    final continuing = !shorter && previous.canResumeOn(document.parseBoardDoc());
+    final limit = shorter ? null : sharedEduBoardStepCount(prior, next);
     return _saveSnapshot(root, document.copyWith(
       inkJson: previous.inkJson,
       inkStrokeCount: previous.inkStrokeCount,
       sessionId: previous.sessionId,
       surface: previous.surface,
-      revealedCount: continuing ? previous.revealedCount : document.revealedCount,
+      revealedCount: limit == null ? document.revealedCount : previous.revealedCount.clamp(0, limit),
     ));
   });
 
@@ -532,9 +536,12 @@ class EduBoardArchive {
     final existing = await _readBoardPayloadFile(file);
     if (existing == null || existing.id != trimmed) return null;
 
-    if (source != null && !existing.canResumeOn(source)) return existing;
+    final stored = existing.parseBoardDoc();
+    final limit = source == null ? stored?.steps.length : sharedEduBoardStepCount(stored, source);
+    // A late reveal from before a truncation must not authorize a future append.
+    if (limit == null || (source != null && count > limit)) return existing;
     final updated = existing.copyWith(
-      revealedCount: count < 0 ? 0 : count,
+      revealedCount: count.clamp(0, limit),
       updatedAt: _nowIso(),
     );
     await _atomicWriteJson(file, {

@@ -152,6 +152,49 @@ void main() {
     expect((await archive.listSnapshots()).single.stepCount, 2);
   });
 
+  test('stale progress after truncation cannot reveal a future append', () async {
+    final root = await Directory.systemTemp.createTemp('dsh-board-truncate-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(rootDir: () async => root);
+    final base = _board('A');
+    final old = _branch(base);
+    final next = applyEduBoardPatches(base, [
+      EduBoardAppendStepPatch(
+        columnId: base.columns.first.id,
+        steps: const [
+          EduBoardStepDraft(
+            id: 'x',
+            body: 'New solution',
+            sourceRef: EduStepSourceRef(file: 'hidden-answer.pdf', page: '1'),
+          ),
+        ],
+      ),
+    ]).doc;
+    await archive.saveSnapshot(EduBoardSnapshot.fromDoc(old, revealedCount: 2));
+    await archive.saveDocument(EduBoardSnapshot.fromDoc(base), liveUpdate: true);
+    final stale = await archive.updateRevealedCount('A', 2, source: old);
+    await archive.saveDocument(EduBoardSnapshot.fromDoc(next));
+    expect((await archive.listSnapshots()).single.sourceFileName, isNull);
+    expect(stale!.revealedCount, 1);
+    expect((await archive.loadSnapshot('A'))!.revealedCount, 1);
+    await archive.updateRevealedCount('A', 2, source: base);
+    expect((await archive.listSnapshots()).single.sourceFileName, isNull);
+    await archive.updateRevealedCount('A', 2, source: next);
+    expect((await archive.listSnapshots()).single.sourceFileName, 'hidden-answer.pdf');
+  });
+
+  test('legacy excess progress is bounded by the actual saved steps on append', () async {
+    final root = await Directory.systemTemp.createTemp('dsh-board-legacy-progress-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(rootDir: () async => root);
+    final base = _board('A');
+    await archive.saveSnapshot(EduBoardSnapshot.fromDoc(base).copyWith(stepCount: 2, revealedCount: 2));
+    await archive.saveDocument(EduBoardSnapshot.fromDoc(_branch(base)));
+    final saved = (await archive.loadSnapshot('A'))!;
+    expect(saved.parseBoardDoc()!.steps, hasLength(2));
+    expect(saved.revealedCount, 1);
+  });
+
   test('reopening a card preserves a later insertion in a non-final column', () async {
     final root = await Directory.systemTemp.createTemp('dsh-board-reopen-');
     addTearDown(() => root.delete(recursive: true));
@@ -302,6 +345,44 @@ void main() {
     await tester.pumpAndSettle();
     expect(archive.boards['B']!.decodeInkStrokes().map((s) => s.points.first.dx), [200, 400]);
     expect(archive.boards['B']!.parseBoardDoc()!.title, 'Board B');
+  });
+
+  testWidgets('voice switch persists a shorter replacement without restoring the old solution', (tester) async {
+    final archive = _DelayedArchive();
+    final prior = _branch(_board('B'));
+    final longer = applyEduBoardPatches(prior, [
+      EduBoardAppendStepPatch(
+        columnId: prior.columns.last.id,
+        steps: const [EduBoardStepDraft(id: 's3', body: 'Third step')],
+      ),
+    ]).doc;
+    archive.boards['B'] = EduBoardSnapshot.fromDoc(longer, inkJson: _stroke(200), revealedCount: 3);
+    await tester.pumpWidget(_page(_board('A'), archive));
+    await tester.pumpAndSettle();
+    final replacement = encodeEduBoard(prior).replaceFirst('Second step', 'New solution');
+    final dock = tester.widget<EduBoardVoiceDock>(find.byType(EduBoardVoiceDock));
+    dock.onBoardUpdated!('```dsh-board\n$replacement\n```');
+    await tester.pump();
+    archive.loadB.complete();
+    await tester.pumpAndSettle();
+    final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+    expect(canvas.doc.id, 'B');
+    expect(canvas.layout.steps, hasLength(1));
+    expect(canvas.ink.strokes.single.points.first.dx, 200);
+    expect(archive.liveWrites, [false, true]);
+    expect(archive.boards['B']!.parseBoardDoc()!.steps.last.body, 'New solution');
+    expect(archive.boards['B']!.revealedCount, 1);
+  });
+
+  testWidgets('restore bounds legacy excess progress by the saved content', (tester) async {
+    final archive = _DelayedArchive();
+    final base = _board('A');
+    archive.boards['A'] = EduBoardSnapshot.fromDoc(base).copyWith(stepCount: 2, revealedCount: 2);
+    await tester.pumpWidget(_page(_branch(base), archive));
+    await tester.pumpAndSettle();
+    final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+    expect(canvas.layout.steps, hasLength(1));
+    expect(archive.boards['A']!.revealedCount, 1);
   });
 
   testWidgets('a pending restore cannot unlock a same-ID voice replacement or lose its ink', (tester) async {

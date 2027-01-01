@@ -438,7 +438,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
   }
 
-  void _switchDocument(EduBoardDoc doc) {
+  void _switchDocument(EduBoardDoc doc, {bool liveUpdate = false}) {
     final oldPrefix = _readPrefix;
     _stopAutoPlay();
     _resetTimeRefState();
@@ -465,7 +465,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     } else {
       _initialFramed = false;
     }
-    unawaited(_restoreState());
+    unawaited(_restoreState(liveUpdate: liveUpdate));
   }
 
   bool get _isTutorial => _doc.id.startsWith('edu-sample');
@@ -509,7 +509,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (_isTutorial || (identical(_doc, widget.doc) && widget.isStreaming)) return;
     if (_restoring) {
       // A voice replacement or completed stream may arrive before the disk read.
-      _liveUpdateWhileRestoring = liveUpdate;
+      _liveUpdateWhileRestoring = _liveUpdateWhileRestoring || liveUpdate;
       return;
     }
     final snapshot = EduBoardSnapshot.fromDoc(
@@ -529,11 +529,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
   }
 
-  Future<void> _restoreState() async {
+  Future<void> _restoreState({bool liveUpdate = false}) async {
     final gen = ++_restoreGeneration;
     _ink.inputEnabled = false;
     _revealChangedWhileRestoring = false;
-    _liveUpdateWhileRestoring = false;
+    _liveUpdateWhileRestoring = liveUpdate;
     final doc = _archiveDoc;
     final docId = doc.id;
     final revealStepByStep = doc.revealStepByStep;
@@ -590,11 +590,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _ink.loadJson(effectiveInk);
       _inkVersion++;
     }
-    if (effectiveReveal != null &&
-        _doc.revealStepByStep &&
-        !_revealChangedWhileRestoring &&
-        (archiveSnap == null || archiveSnap.canResumeOn(_doc))) {
-      final clamped = effectiveReveal.clamp(1, _doc.steps.length);
+    if (effectiveReveal != null && _doc.revealStepByStep && !_revealChangedWhileRestoring) {
+      final limit = archiveSnap == null
+          ? _doc.steps.length
+          : sharedEduBoardStepCount(archiveSnap.parseBoardDoc(), _doc);
+      final clamped = limit == null || limit == 0 ? _revealedCount : effectiveReveal.clamp(1, limit);
       if (clamped != _revealedCount) {
         revealIncreased = clamped > _revealedCount;
         _revealedCount = clamped;
@@ -797,7 +797,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (updated == null || !mounted) return;
     setState(() {
       if (updated.id != _doc.id) {
-        _switchDocument(updated);
+        _switchDocument(updated, liveUpdate: true);
       } else {
         _stopAutoPlay();
         _clearActiveCues(notify: false, immediate: true);
