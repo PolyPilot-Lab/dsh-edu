@@ -5,15 +5,24 @@ import 'package:flutter/material.dart';
 /// A drawing surface can let a slider claim only the pen that landed on it.
 /// Outside a drawing surface, keep the original Material control unchanged.
 class StylusControlScope extends InheritedWidget {
-  const StylusControlScope({super.key, required this.claim, required super.child});
+  const StylusControlScope({super.key, required this.claim, this.penWrites = false, required super.child});
 
   final bool Function(int pointer) claim;
+  final bool penWrites;
 
   static StylusControlScope? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<StylusControlScope>();
 
   @override
-  bool updateShouldNotify(StylusControlScope oldWidget) => oldWidget.claim != claim;
+  bool updateShouldNotify(StylusControlScope oldWidget) => oldWidget.claim != claim || oldWidget.penWrites != penWrites;
+
+  // Only broad card/plot gestures opt out. Buttons inside them still receive taps.
+  static final _nonPenDevices = PointerDeviceKind.values.toSet()
+    ..remove(PointerDeviceKind.stylus)
+    ..remove(PointerDeviceKind.invertedStylus);
+
+  static Set<PointerDeviceKind>? surfaceDevicesOf(BuildContext context) =>
+      maybeOf(context)?.penWrites == true ? _nonPenDevices : null;
 }
 
 class StylusSlider extends StatefulWidget {

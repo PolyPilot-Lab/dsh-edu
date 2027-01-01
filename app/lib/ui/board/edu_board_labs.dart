@@ -226,6 +226,7 @@ class _TangentLabWidgetState extends State<TangentLabWidget> {
               }
 
               return GestureDetector(
+                supportedDevices: StylusControlScope.surfaceDevicesOf(context),
                 behavior: HitTestBehavior.opaque,
                 onHorizontalDragStart: (d) => dragAt(d.localPosition),
                 onHorizontalDragUpdate: (d) => dragAt(d.localPosition),
@@ -1052,6 +1053,7 @@ class _VectorPlaneLabWidgetState extends State<VectorPlaneLabWidget> with Single
               }
 
               return GestureDetector(
+                supportedDevices: StylusControlScope.surfaceDevicesOf(context),
                 behavior: HitTestBehavior.opaque,
                 onPanStart: (d) => grabStart(d.localPosition),
                 onPanUpdate: (d) => grabUpdate(d.localPosition),

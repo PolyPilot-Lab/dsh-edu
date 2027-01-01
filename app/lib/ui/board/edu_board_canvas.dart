@@ -155,12 +155,14 @@ class _LaserSample {
   final int atMs;
 }
 
-class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStateMixin {
+class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStateMixin implements GestureArenaMember {
   final Map<int, Offset> _pointers = {};
   final EduBoardGestureTracker _gestureTracker = EduBoardGestureTracker();
   int? _activeStylusPointer;
   int? _controlPointer;
   final _boardGesture = EagerGestureRecognizer();
+  ({PointerDownEvent down, GestureArenaEntry entry, List<PointerMoveEvent> moves})? _pendingPen;
+  PointerEvent? _pendingPenUp;
   Timer? _tapTimer;
   ({VoidCallback replay, List<PointerMoveEvent> moves})? _deferredInk;
   final List<_LaserSample> _laserTrail = [];
@@ -217,6 +219,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   }
 
   void _resetInput(EduInkController ink) {
+    _cancelPendingPen();
     if (_tapTimer != null || _drawing) ink.cancel();
     _deferredInk = null;
     _activeStylusPointer = null;
@@ -366,6 +369,43 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     return true;
   }
 
+  // Descendant taps enter the arena first. Keep the samples until a control
+  // wins a tap or a drag crosses the board's slop, before a child can pan.
+  @override
+  void acceptGesture(int pointer) {
+    final pen = _pendingPen;
+    if (pen == null || pen.down.pointer != pointer) return;
+    final up = _pendingPenUp;
+    _pendingPen = null;
+    _pendingPenUp = null;
+    _startBoardAction(pen.down, isStylus: true);
+    for (final move in pen.moves) {
+      _handlePointerMove(move);
+    }
+    if (up != null) _handlePointerUpOrCancel(up, cancelled: false);
+  }
+
+  @override
+  void rejectGesture(int pointer) {
+    if (_pendingPen?.down.pointer != pointer) return;
+    _pendingPen = null;
+    if (_pendingPenUp == null) {
+      _controlPointer = pointer;
+    } else {
+      _activeStylusPointer = null;
+      _pendingPenUp = null;
+    }
+    widget.ink.commitPendingTap();
+    _gestureTracker.reset();
+  }
+
+  void _cancelPendingPen() {
+    final pen = _pendingPen;
+    _pendingPen = null;
+    _pendingPenUp = null;
+    pen?.entry.resolve(GestureDisposition.rejected);
+  }
+
   void _onChildLock(bool locked) {
     _childLocked = locked;
     if (locked) {
@@ -446,7 +486,13 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
       _activeStylusPointer = e.pointer;
       if (_hoverWorld != null) setState(() => _hoverWorld = null);
       if (_controlPointer == e.pointer) return;
-      if (widget.stylusOnly && widget.tool != EduBoardTool.pan) _boardGesture.addPointer(e);
+      if (widget.stylusOnly && widget.tool != EduBoardTool.pan) {
+        if (_isInkTool && e.kind == PointerDeviceKind.stylus && e.buttons == kPrimaryButton) {
+          _pendingPen = (down: e, entry: GestureBinding.instance.gestureArena.add(e.pointer, this), moves: []);
+          return;
+        }
+        _boardGesture.addPointer(e);
+      }
     } else {
       _pointers[e.pointer] = e.localPosition;
       _hoverWorld = null;
@@ -487,6 +533,10 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
       }
     }
 
+    _startBoardAction(e, isStylus: isStylus);
+  }
+
+  void _startBoardAction(PointerDownEvent e, {required bool isStylus}) {
     if (widget.tool == EduBoardTool.laser && (!widget.stylusOnly || isStylus)) {
       _lasering = true;
       _pushLaser(_liveCamera.screenToWorld(e.localPosition));
@@ -572,6 +622,14 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
 
   void _handlePointerMove(PointerMoveEvent e) {
     if (_controlPointer == e.pointer) return;
+    final pen = _pendingPen;
+    if (pen != null && pen.down.pointer == e.pointer) {
+      pen.moves.add(e);
+      if ((e.localPosition - pen.down.localPosition).distance > _gestureTracker.tapSlop) {
+        pen.entry.resolve(GestureDisposition.accepted);
+      }
+      return;
+    }
     _gestureTracker.move(e.pointer, e.localPosition, timeMs: e.timeStamp.inMilliseconds);
 
     if (_activeStylusPointer != null) {
@@ -651,6 +709,14 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   }
 
   void _handlePointerUpOrCancel(PointerEvent e, {required bool cancelled}) {
+    if (_pendingPen?.down.pointer == e.pointer) {
+      if (!cancelled) {
+        // Flutter sweeps unresolved taps after the up event has been routed.
+        _pendingPenUp = e;
+        return;
+      }
+      _cancelPendingPen();
+    }
     if (_controlPointer == e.pointer) {
       _controlPointer = null;
       _activeStylusPointer = null;
@@ -1131,6 +1197,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
                   onLockChanged: _onChildLock,
                   child: StylusControlScope(
                     claim: _claimControl,
+                    penWrites: widget.stylusOnly && _isInkTool,
                     child: widget.cameraListenable != null
                         ? ValueListenableBuilder<EduBoardCamera>(
                             valueListenable: widget.cameraListenable!,

@@ -17,6 +17,7 @@ import '../chat/dsh_ui/dsh_ui_model.dart';
 import '../chat/dsh_ui/dsh_ui_widgets.dart';
 import '../chat/render/markdown_body.dart';
 import '../chat/render/markdown_math.dart';
+import '../common/stylus_slider.dart';
 import '../edu/edu_source_viewer_sheet.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
@@ -786,6 +787,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
     );
     final enterDuration = EduBoardMotion.of(context, EduBoardMotion.cardEnter);
     return GestureDetector(
+      supportedDevices: StylusControlScope.surfaceDevicesOf(context),
       onTap: widget.onSelect,
       child: enterDuration == Duration.zero
           ? gatedCard

@@ -408,6 +408,7 @@ class _ExprCalculusLabWidgetState extends State<ExprCalculusLabWidget> with Sing
 
                 return GestureDetector(
                   key: const ValueKey('calc-graph-area'),
+                  supportedDevices: StylusControlScope.surfaceDevicesOf(context),
                   behavior: HitTestBehavior.opaque,
                   onTapDown: (d) => handlePointer(d.localPosition),
                   onHorizontalDragStart: (d) => handlePointer(d.localPosition),
@@ -1352,6 +1353,7 @@ class _SignalWaveLabWidgetState extends State<SignalWaveLabWidget> with SingleTi
 
                 return GestureDetector(
                   key: const ValueKey('wave-viewport'),
+                  supportedDevices: StylusControlScope.surfaceDevicesOf(context),
                   behavior: HitTestBehavior.opaque,
                   onTapDown: _mode == EduSignalWaveMode.convolution ? (d) => handleConvDrag(d.localPosition) : null,
                   onHorizontalDragStart:

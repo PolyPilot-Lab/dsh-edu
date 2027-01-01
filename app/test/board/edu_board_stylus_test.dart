@@ -13,7 +13,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-Future<void> _openBoard(WidgetTester tester, {bool scratchpad = false}) async {
+Future<void> _openBoard(WidgetTester tester, {bool scratchpad = false, EduBoardDoc? doc}) async {
   SharedPreferences.setMockInitialValues({});
   tester.view.physicalSize = const Size(1440, 920);
   tester.view.devicePixelRatio = 1;
@@ -26,7 +26,7 @@ Future<void> _openBoard(WidgetTester tester, {bool scratchpad = false}) async {
         locale: const Locale('zh'),
         theme: buildLightTheme(),
         home: EduBoardPage(
-          doc: eduSampleBoard(),
+          doc: doc ?? eduSampleBoard(),
           onSubmitInkVision: scratchpad ? (_, _) {} : null,
           archive: EduBoardArchive(rootDir: () async => throw UnsupportedError('Use in-memory preferences')),
         ),
@@ -36,11 +36,13 @@ Future<void> _openBoard(WidgetTester tester, {bool scratchpad = false}) async {
   await tester.pumpAndSettle();
   await tester.tap(find.byKey(const ValueKey('edu-board-tablet-handwrite')));
   await tester.pumpAndSettle();
-  await tester.tap(find.byKey(const ValueKey('handwrite-next')));
-  await tester.pumpAndSettle();
+  if (doc == null) {
+    await tester.tap(find.byKey(const ValueKey('handwrite-next')));
+    await tester.pumpAndSettle();
+    expect(_canvas(tester).activeStepId, 's2_integral');
+  }
   expect(_canvas(tester).stylusOnly, isTrue);
   expect(_canvas(tester).ink.inputEnabled, isTrue);
-  expect(_canvas(tester).activeStepId, 's2_integral');
 }
 
 EduBoardCanvas _canvas(WidgetTester tester) => tester.widget(find.byType(EduBoardCanvas));
@@ -48,6 +50,69 @@ EduBoardCanvas _canvas(WidgetTester tester) => tester.widget(find.byType(EduBoar
 Finder _slider(Type lab) => find.descendant(of: find.byType(lab), matching: find.byType(Slider));
 
 void main() {
+  testWidgets('stylus taps can pick, reset and skip a prediction without leaving dots', (tester) async {
+    final doc = parseEduBoard('''
+      {"id":"prediction","steps":[{"id":"s1","body":"隐藏内容",
+       "predict":{"question":"选哪一项？","options":["甲","乙"],"correctIndex":0}}]}
+    ''')!;
+    await _openBoard(tester, doc: doc);
+    Future<void> tap(String key) async {
+      final pen = await tester.startGesture(tester.getCenter(find.byKey(ValueKey(key))), kind: PointerDeviceKind.stylus);
+      await pen.moveBy(const Offset(2, 1));
+      await pen.up();
+      await tester.pumpAndSettle();
+    }
+
+    final mask = find.byKey(const ValueKey('predict-masked-placeholder'));
+    final cancel = await tester.startGesture(
+      tester.getCenter(find.byKey(const ValueKey('predict-option-0'))),
+      kind: PointerDeviceKind.stylus,
+    );
+    await cancel.moveBy(const Offset(3, 1));
+    await cancel.cancel();
+    await tester.pumpAndSettle();
+    expect(mask, findsOneWidget);
+    await tap('predict-option-0');
+    expect(mask, findsNothing);
+    await tap('predict-reset');
+    expect(mask, findsOneWidget);
+    await tap('predict-skip');
+    expect(mask, findsNothing);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(_canvas(tester).ink.strokes, isEmpty);
+    expect(_canvas(tester).ink.hasActive, isFalse);
+  });
+
+  testWidgets('stylus taps integral buttons but a drag starting there writes from the first sample', (tester) async {
+    await _openBoard(tester);
+    final lab = find.byType(IntegralLabWidget);
+    final left = find.descendant(of: lab, matching: find.text('左'));
+    final reset = find.descendant(of: lab, matching: find.text('复位'));
+    final start = tester.getCenter(left);
+    final drag = await tester.startGesture(start, kind: PointerDeviceKind.stylus);
+    await drag.moveBy(const Offset(4, 0));
+    await drag.moveBy(const Offset(80, 0));
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(reset, findsNothing);
+    final ink = _canvas(tester).ink;
+    expect(ink.strokes, hasLength(1));
+    final stroke = ink.strokes.single;
+    expect(stroke.points.first.dx, closeTo(_canvas(tester).camera.screenToWorld(start).dx, 1));
+    Future<void> tap(Finder button) async {
+      final pen = await tester.startGesture(tester.getCenter(button), kind: PointerDeviceKind.stylus);
+      await pen.up();
+      await tester.pumpAndSettle();
+    }
+
+    await tap(left);
+    expect(reset, findsOneWidget);
+    await tap(reset);
+    expect(reset, findsNothing);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(ink.strokes, hasLength(1));
+  });
+
   testWidgets('stylus drags the integral slider without marking the board, then touch still works', (tester) async {
     await _openBoard(tester);
     final slider = _slider(IntegralLabWidget);
@@ -167,6 +232,8 @@ void main() {
     await tester.pumpAndSettle();
     final before = tester.widget<Slider>(slider).value;
     final pen = await tester.startGesture(center - const Offset(0, 105), kind: PointerDeviceKind.stylus);
+    await tester.pump(kPressTimeout);
+    expect(tester.widget<Slider>(slider).value, before);
     await pen.moveBy(const Offset(72, 0));
     await pen.up();
     await tester.pumpAndSettle();
