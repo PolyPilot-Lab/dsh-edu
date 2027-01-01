@@ -20,6 +20,7 @@ import 'package:dsh_app/ui/board/edu_board_controllers.dart';
 import 'package:dsh_app/ui/board/edu_board_handwrite_reveal.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/board/edu_board_study.dart';
+import 'package:dsh_app/ui/board/edu_board_voice_dock.dart';
 import 'package:dsh_app/ui/settings/interface_page.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
@@ -107,7 +108,13 @@ class _FakeSystemCompanionVoice extends CompanionVoice {
   Future<bool> ready({String language = 'zh-CN'}) async => true;
 
   @override
-  Future<bool> speak(String id, String text, {bool flush = false, bool ohosCall = false}) async {
+  Future<bool> speak(
+    String id,
+    String text, {
+    bool flush = false,
+    bool ohosCall = false,
+    double rate = CompanionVoice.rate,
+  }) async {
     scheduleMicrotask(() {
       if (!_fakeEvents.isClosed) {
         _fakeEvents.add(CompanionVoiceEvent(CompanionVoiceEventType.start, id));
@@ -144,12 +151,22 @@ class _FakeSystemCompanionVoice extends CompanionVoice {
 
 class _ControlledReadAloudController extends ReadAloudController {
   String? lastToggledId;
+  String? lastPrefetchedId;
 
   @override
   ReadAloudState build() => const ReadAloudState();
 
   @override
-  Future<void> prefetch(String messageId, String markdown) async {}
+  void setPlaybackRate(double rate) => state = state.copyWith(playbackRate: rate);
+
+  @override
+  Future<void> prefetch(
+    String messageId,
+    String markdown, {
+    int maxChunks = ReadAloudController.defaultPrefetchMaxChunks,
+  }) async {
+    lastPrefetchedId = messageId;
+  }
 
   @override
   Future<void> toggle(String messageId, String markdown, {void Function(Object error)? onError}) async {
@@ -857,6 +874,106 @@ void main() {
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
+    });
+
+    Future<_ControlledReadAloudController> mountDelayedBoard(
+      WidgetTester tester,
+      Completer<void> gate, {
+      required bool autoStartLecture,
+    }) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final read = _ControlledReadAloudController();
+      final doc = parseEduBoard('''
+        {"id":"handoff","title":"核对","reveal":"step","columns":[{"id":"c1","title":"步骤","steps":[
+          {"id":"s1","kind":"derivation","title":"第一步","body":"先看等式，再核对负号。","cues":[
+            {"kind":"circle","word":"等式"},
+            {"kind":"circle","word":"负号"}
+          ]},
+          {"id":"s2","kind":"derivation","title":"第二步","body":"继续推导。"}
+        ]}]}
+      ''')!;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            eduBoardWritePaceProvider.overrideWith(() => _DelayedPaceController(gate, EduBoardWritePace.normal)),
+            readAloudProvider.overrideWith(() => read),
+          ],
+          child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('zh'),
+            theme: buildLightTheme(),
+            home: EduBoardPage(
+              doc: doc,
+              archive: EduBoardArchive(rootDir: () async => throw StateError('memory')),
+              autoStartLecture: autoStartLecture,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      return read;
+    }
+
+    for (final takeover in ['voice', 'pan', 'lasso']) {
+      testWidgets('$takeover cancels a pending lecture before pace hydration', (tester) async {
+        final gate = Completer<void>();
+        final read = await mountDelayedBoard(tester, gate, autoStartLecture: true);
+        final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+        final dock = tester.widget<EduBoardVoiceDock>(find.byType(EduBoardVoiceDock));
+        expect(tester.widget<EduBoardCard>(find.byType(EduBoardCard)).writeProgress, 0);
+        switch (takeover) {
+          case 'voice':
+            dock.onActiveChanged!(true);
+            dock.onActiveChanged!(false);
+          case 'pan':
+            canvas.onUserMoved();
+          case 'lasso':
+            canvas.onLassoHits(['s1']);
+        }
+        dock.onPlaybackSpeedChanged!(1.25);
+        gate.complete();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(read.lastToggledId, isNull);
+        expect(read.lastPrefetchedId, isNull);
+        expect(tester.widget<EduBoardCard>(find.byType(EduBoardCard)).writeProgress, 1);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
+
+    testWidgets('standalone reading defers a later word even if an earlier cue matches', (tester) async {
+      final read = await mountDelayedBoard(tester, Completer<void>()..complete(), autoStartLecture: false);
+      await tester.tap(find.byKey(const ValueKey('edu-board-speak')));
+      await tester.pump();
+      final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+      Iterable<String?> words() => canvas.teacherCuesGetter!().map((entry) => entry.cue.word);
+      const first = EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '等式');
+      final partial = ReadAloudState(
+        id: read.lastToggledId!,
+        phase: ReadAloudPhase.playing,
+        activeBoundaries: const [first],
+      );
+      read.emitState(partial);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(words(), ['等式']);
+      read.emitState(
+        partial.copyWith(
+          elapsedMs: 500,
+          activeBoundaries: const [
+            first,
+            EdgeWordBoundary(offsetMs: 750, durationMs: 300, text: '负号'),
+          ],
+          boundariesComplete: true,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 129));
+      expect(words(), ['等式']);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(words().first, '负号');
+      await tester.pumpWidget(const SizedBox.shrink());
     });
 
     testWidgets('overview cancels a pending lecture advance without hiding the current card', (

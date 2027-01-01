@@ -31,6 +31,9 @@ class _Speaker extends Fake implements CompanionSpeaker {
   final lines = <String>[];
 
   @override
+  double speechRate = 1.0;
+
+  @override
   set settings(CompanionVoiceSettings value) {}
 
   @override
