@@ -11,6 +11,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../../edu/edu_exam_splitter.dart' show containsAnswerTable, isStandaloneAnswerLine;
 import '../../edu/edu_material_parser.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
@@ -522,17 +523,6 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
     caseSensitive: false,
   );
 
-  static final RegExp _answerLinePattern = RegExp(
-    r'^\s*(?:#{1,6}\s*)?(?:'
-    r'[【\[]?(?:参考答案(?:及解析)?|正确答案|标准答案|答案汇总|答案及解析|答案解析|参考解析|参考解答|answer\s*key|answers)[】\]]?(?:\s*[:：]?|\s|$)'
-    r'|[【\[](?:答案|解析|详解|解题思路|解答|答|解|answer|solution|explanation)[】\]]'
-    r'|(?:答案|解析|详解|解题思路|解答|answer|solution|explanation)(?:\s*[:：]|\s*$)'
-    r'|答案\s+\S'
-    r'|(?:答|解)\s*[:：]'
-    r')',
-    caseSensitive: false,
-  );
-
   static final RegExp _sectionHeadingPattern = RegExp(
     r'^\s*(?:'
     r'#{1,6}\s+\S'
@@ -660,7 +650,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
     final trimmed = text?.trim() ?? '';
     if (trimmed.isNotEmpty) {
       final pageBreaks = RegExp(r'\f|\n\s*---+\s*\n').allMatches(trimmed).length;
-      final rawLines = trimmed.split(RegExp(r'\r?\n'));
+      final rawLines = containsAnswerTable(trimmed) ? const <String>[] : trimmed.split(RegExp(r'\r\n?|\n'));
       final safeLines = <String>[];
       var inAnswerBlock = false;
       for (final rawLine in rawLines) {
@@ -668,7 +658,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
         if (line.isEmpty) continue;
         if (isPromptInjectionLine(line)) continue;
         final norm = normalizeHalfWidth(line);
-        if (_answerLinePattern.hasMatch(norm)) {
+        if (isStandaloneAnswerLine(norm)) {
           inAnswerBlock = true;
           continue;
         }
