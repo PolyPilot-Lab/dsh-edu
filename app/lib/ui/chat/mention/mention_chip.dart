@@ -2,6 +2,7 @@
 // conversation icon + label), shared by the composer and the sent bubble, and
 // the bubble's text with chips in it.
 
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 
 import '../../../l10n/l10n.dart';
@@ -42,16 +43,103 @@ class MentionChip extends StatelessWidget {
   static TextStyle provisionalStyle(BuildContext context, TextStyle? base) =>
       TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant);
 
-  static IconData iconFor(MentionKind kind) => switch (kind) {
+  static IconData iconFor(MentionKind kind, {String? label}) => switch (kind) {
     MentionKind.file => AppIcons.document,
     MentionKind.folder => AppIcons.folder,
     MentionKind.session => AppIcons.chat,
+    MentionKind.skill => _skillIconFor(label),
   };
+
+  static IconData _skillIconFor(String? label) => switch (label) {
+    'edu-practice' => AppIcons.lock,
+    'edu-board' => AppIcons.write,
+    'edu-source' => AppIcons.document,
+    'dsh-edu' => AppIcons.school,
+    'dsh-go-visual' => AppIcons.theme,
+    'dsh-go-ui' => AppIcons.configure,
+    'dsh-go-plugin' => AppIcons.plugin,
+    'dsh-go-guide' => AppIcons.skill,
+    'dsh-go-support' => AppIcons.diagnostics,
+    'companion-adapt' => AppIcons.companionRoom,
+    'pet-theme' => AppIcons.pet,
+    'swarm' => AppIcons.hive,
+    _ => AppIcons.skill,
+  };
+
+  /// Accent color for a concrete skill icon, shared by [MentionChip] and
+  /// [SlashPalette] so the palette row and the inserted inline badge match.
+  static Color skillIconColorFor(
+    String label, {
+    required bool dark,
+    required ColorScheme colors,
+  }) => _skillColorsFor(label, dark: dark, colors: colors).icon;
+
+  static ({Color icon, Color label}) _skillColorsFor(
+    String label, {
+    required bool dark,
+    required ColorScheme colors,
+  }) {
+    final defaultLabel = dark
+        ? Color.lerp(colors.primary, const Color(0xFF6FAEE6), 0.55) ?? colors.primary
+        : Color.lerp(colors.primary, const Color(0xFF1E4F8A), 0.40) ?? colors.primary;
+    return switch (label) {
+      'edu-practice' => (
+        icon: dark ? const Color(0xFF58D1A3) : const Color(0xFF156E4F),
+        label: dark ? const Color(0xFF74D6B4) : const Color(0xFF156E4F),
+      ),
+      'edu-board' => (
+        icon: dark ? const Color(0xFFF0B454) : const Color(0xFFA85E08),
+        label: defaultLabel,
+      ),
+      'edu-source' => (
+        icon: dark ? const Color(0xFFA9A4F8) : const Color(0xFF4342AC),
+        label: dark ? const Color(0xFFA5B4FC) : const Color(0xFF3F40A6),
+      ),
+      'dsh-edu' => (
+        icon: dark ? const Color(0xFFE8B45A) : defaultLabel,
+        label: defaultLabel,
+      ),
+      'dsh-go-visual' => (
+        icon: dark ? const Color(0xFFE08CF5) : const Color(0xFF7A3EB1),
+        label: defaultLabel,
+      ),
+      'dsh-go-ui' => (
+        icon: dark ? const Color(0xFF5CCCE0) : const Color(0xFF14728A),
+        label: defaultLabel,
+      ),
+      'dsh-go-plugin' => (
+        icon: dark ? const Color(0xFF8EA8FF) : const Color(0xFF3D55B8),
+        label: defaultLabel,
+      ),
+      'dsh-go-guide' => (
+        icon: dark ? const Color(0xFFE8B45A) : const Color(0xFF9B6116),
+        label: defaultLabel,
+      ),
+      'dsh-go-support' => (
+        icon: dark ? const Color(0xFF63D2B6) : const Color(0xFF177867),
+        label: defaultLabel,
+      ),
+      'companion-adapt' => (
+        icon: dark ? const Color(0xFFF28FA8) : const Color(0xFFB03F62),
+        label: defaultLabel,
+      ),
+      'pet-theme' => (
+        icon: dark ? const Color(0xFFF4A96B) : const Color(0xFFB55C1A),
+        label: defaultLabel,
+      ),
+      'swarm' => (
+        icon: dark ? const Color(0xFFF0BE4F) : const Color(0xFF9E690C),
+        label: defaultLabel,
+      ),
+      _ => (icon: defaultLabel, label: defaultLabel),
+    };
+  }
 
   static String semanticKind(MentionKind kind) => switch (kind) {
     MentionKind.file => appL10n.chatFile,
     MentionKind.folder => appL10n.chatFolder,
     MentionKind.session => appL10n.chatChat,
+    MentionKind.skill => appL10n.featuresSkills,
   };
 
   @override
@@ -61,6 +149,48 @@ class MentionChip extends StatelessWidget {
     final colors = theme.colorScheme;
     final base = style ?? DefaultTextStyle.of(context).style;
     final size = base.fontSize ?? 16;
+    final dark = theme.brightness == Brightness.dark;
+
+    if (kind == MentionKind.skill) {
+      // Inline skill badge (`[icon] edu-practice `) matching compact slash-skill style:
+      // per-skill accent icon + tinted semibold label with no bulky pill box.
+      final onAccentSurface = !dark && (base.color?.computeLuminance() ?? 0) > 0.7;
+      final palette = _skillColorsFor(label, dark: dark, colors: colors);
+      final skillColor = onAccentSurface ? base.color! : palette.label;
+      final iconColor = onAccentSurface ? base.color! : palette.icon;
+      final skillStyle = base.copyWith(
+        fontSize: size * 0.97,
+        height: 1.15,
+        letterSpacing: -0.15,
+        fontWeight: FontWeight.w600,
+        color: skillColor,
+        decoration: TextDecoration.none,
+      );
+      return Semantics(
+        label: l10n.chatMentionSemantics(semanticKind(kind), label),
+        excludeSemantics: true,
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: maxWidth),
+          padding: const EdgeInsets.only(right: 1),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Icon(
+                iconFor(kind, label: label),
+                size: MediaQuery.textScalerOf(context).scale(size * 1.02),
+                color: iconColor,
+              ),
+              const SizedBox(width: 5),
+              Flexible(
+                child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, softWrap: false, style: skillStyle),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     final labelStyle = base.copyWith(
       fontSize: size * 0.875,
       height: 1.25,
@@ -68,7 +198,6 @@ class MentionChip extends StatelessWidget {
       color: colors.onSurface,
       decoration: TextDecoration.none,
     );
-    final dark = theme.brightness == Brightness.dark;
     return Semantics(
       label: l10n.chatMentionSemantics(semanticKind(kind), label),
       excludeSemantics: true,
@@ -83,7 +212,7 @@ class MentionChip extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(iconFor(kind), size: MediaQuery.textScalerOf(context).scale(size * 0.8125), color: colors.primary),
+            Icon(iconFor(kind, label: label), size: MediaQuery.textScalerOf(context).scale(size * 0.8125), color: colors.primary),
             const SizedBox(width: 3),
             Flexible(
               child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, softWrap: false, style: labelStyle),
@@ -93,6 +222,17 @@ class MentionChip extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Only the active catalog applies to sent bubbles. A skill explicitly
+/// handed to an unsent draft must not change older messages.
+class SkillBadgeScope extends InheritedWidget {
+  const SkillBadgeScope({super.key, required this.labels, required super.child});
+
+  final Set<String> labels;
+
+  @override
+  bool updateShouldNotify(SkillBadgeScope oldWidget) => !setEquals(labels, oldWidget.labels);
 }
 
 /// 已发送消息的文字:引用画成 [MentionChip],其余照常。
@@ -109,7 +249,8 @@ class ReferenceText extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = parseMessageMentions(text, labels: MentionLabels.all);
+    final skills = context.dependOnInheritedWidgetOfExactType<SkillBadgeScope>()?.labels;
+    final tokens = parseMessageMentions(text, labels: MentionLabels.all, skillLabels: skills);
     if (tokens.isEmpty || findSecrets(text).isNotEmpty) {
       return SecretText(text, style: style, interactive: interactive);
     }

@@ -13,6 +13,7 @@ import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/ui/board/edu_board_block.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
 import 'package:dsh_app/ui/board/edu_board_card.dart';
+import 'package:dsh_app/ui/board/edu_board_controllers.dart';
 import 'package:dsh_app/ui/board/edu_board_labs.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/board/edu_board_stroke_font.dart';
@@ -1061,7 +1062,9 @@ void main() {
       await tester.tap(find.text('求切线斜率'));
       await tester.pump();
       expect(find.byKey(const ValueKey('edu-stroke-formula-s1')), findsNothing);
-      // Teacher cue chips/annotations stay intact and settle cleanly.
+      // The formula can settle before the timer-driven teacher cues. Advance
+      // through their original writing window even when no frame is pending.
+      await tester.pump(Duration(milliseconds: EduBoardWritingNotifier.durationMsForStep(doc.steps.first)));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('edu-board-clear-cues')), findsOneWidget);
       expect(tester.takeException(), isNull);

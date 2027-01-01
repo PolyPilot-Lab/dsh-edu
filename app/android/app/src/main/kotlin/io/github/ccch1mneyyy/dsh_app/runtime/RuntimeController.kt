@@ -1,6 +1,7 @@
 package io.github.ccch1mneyyy.dsh_app.runtime
 
 import io.github.ccch1mneyyy.dsh_app.i18n.AppStrings
+import io.github.ccch1mneyyy.dsh_app.BuildConfig
 import io.github.ccch1mneyyy.dsh_app.R
 import android.content.Context
 import io.github.ccch1mneyyy.dsh_app.files.saf.RootMaintenanceActiveException
@@ -91,6 +92,7 @@ class RuntimeController private constructor(private val app: Context) : DshProce
     @Volatile private var pendingPhoneStorage = false
     /** Whether the managed AGENTS.md tells the model about ```dsh-ui views (settings, on by default). */
     @Volatile private var pendingVisualReplies = true
+    @Volatile private var pendingEduEdition = BuildConfig.DSH_EDU_EDITION
 
     // Safe mode and failure detection. State that must survive the app being killed lives in [prefs].
     @Volatile private var safeState = SafeState.parse(prefs.getString(K_SAFE_STATE, null))
@@ -436,10 +438,12 @@ class RuntimeController private constructor(private val app: Context) : DshProce
         phoneStorage: Boolean = false,
         mode: String? = null,
         visualReplies: Boolean = pendingVisualReplies,
+        eduEdition: Boolean = pendingEduEdition,
     ) {
         safShare.state.requireRuntimeAvailable()
         pendingPhoneStorage = phoneStorage
         pendingVisualReplies = visualReplies
+        pendingEduEdition = BuildConfig.DSH_EDU_EDITION && eduEdition
         if (phase == Phase.RUNNING || phase == Phase.STARTING) {
             serviceRecovery.request(RuntimeServiceRecovery.Snapshot(phoneStorage, visualReplies), pendingEnv.isNotEmpty(), newStart = false)
             return
@@ -818,6 +822,7 @@ class RuntimeController private constructor(private val app: Context) : DshProce
                     if (!safe) GuestSetup.writeAgentsMd(
                         installer.rootfs, storage, phone && PhoneControl.switchedOn(app), pendingVisualReplies, actualDirect,
                         nativeLocale = if (AppStrings.isEnglish(app)) "en" else "zh-CN",
+                        eduEdition = pendingEduEdition,
                     )
                 }
                 if (phone) PhoneControl.get(app).launched(p.phoneMounted)

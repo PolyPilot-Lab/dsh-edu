@@ -385,6 +385,40 @@ void main() {
     });
   });
 
+  test('a replacement snapshot with the same row key publishes its new board body', () async {
+    SessionSnapshotEvent snapshot(String title) => SessionSnapshotEvent.fromJson('s1', {
+      'header': {'id': 's1'},
+      'cursor': 1,
+      'records': [
+        {
+          'type': 'event',
+          'event': {
+            'seq': 1,
+            'time': 1792700000000,
+            'type': 'assistant/message',
+            'data': {
+              'turn': 1,
+              'step': 1,
+              'message': {
+                'id': 'm',
+                'role': 'assistant',
+                'content': [
+                  {'type': 'text', 'text': '~~~dsh-board\n{"id":"b","title":"$title","steps":[{"body":"x"}]}\n~~~'},
+                ],
+              },
+            },
+          },
+        },
+      ],
+    });
+
+    for (final title in ['初稿', '订正']) {
+      client.events.add(snapshot(title));
+      await container.pump();
+      expect(container.read(eduSessionRecordsProvider)['s1']?.board?.title, title);
+    }
+  });
+
   group('an overtaken send', () {
     testWidgets('a status before the new host snapshot cannot copy retained previews across hosts', (tester) async {
       await inTestClock(tester);

@@ -452,7 +452,7 @@ final RegExp _kChineseNumberedKey = RegExp(r'第\s*(\d{1,4})\s*题\s*[:：.．�
 /// while sharing two-pass answer-key binding across all pages/slides/sheets.
 List<EduParsedQuestion> splitExamQuestions(
   EduExtractedMaterial material, {
-  bool legacyKeys = true,
+  bool legacyKeys = false,
   Set<String>? legacyNumbers,
 }) {
   final segments = [for (final page in material.pages) (pageLabel: page.label, text: page.text)];
@@ -667,7 +667,7 @@ String _stripTerminalPunctuation(String text) => text.trim().replaceFirst(_kTerm
 List<EduParsedQuestion> _splitSegments(
   List<({String pageLabel, String text})> segments, {
   required String sourceName,
-  bool legacyKeys = true,
+  bool legacyKeys = false,
   Set<String>? legacyNumbers,
 }) {
   final safeSource = sourceName.trim().isEmpty ? '粘贴材料' : sourceName.trim();

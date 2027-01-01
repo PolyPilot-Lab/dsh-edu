@@ -1,14 +1,15 @@
 // Progressive handwriting reveal that sweeps across wrapped text lines or a
 // single-line formula while optionally tracking an angled marker or chalk nib.
-// Driven by an external progress value (no internal Ticker) so card animations
-// share a single clock, keep layout dimensions invariant, and stay deterministic
-// under reduced-motion and widget tests.
+// The reveal follows an external clock. Only an explicitly parked nib ticks.
 
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import '../theme/motion.dart';
+import 'edu_board_motion.dart';
 
 /// Geometry snapshot shared between [EduBoardHandwritingClipper] and
 /// [EduBoardHandwritingNibPainter] so the revealed edge and nib tip stay aligned.
@@ -85,6 +86,7 @@ class EduBoardHandwriteReveal extends StatelessWidget {
     this.lineHeight = 22.0,
     this.singleLine = false,
     this.showNib = false,
+    this.restingNib = false,
     this.nibColor = const Color(0xFFE03E2D),
     this.chalk = false,
   });
@@ -119,10 +121,13 @@ class EduBoardHandwriteReveal extends StatelessWidget {
   /// Draws an angled marker or chalk nib tracking the active reveal edge.
   final bool showNib;
 
+  /// Keeps the nib at the completed frontier while waiting for more ink.
+  final bool restingNib;
+
   /// Primary ink or chalk tint for the leading nib indicator.
   final Color nibColor;
 
-  /// Uses chalk-stick geometry and dust halo suited for dark chalkboards.
+  /// Uses chalk-stick geometry and contact halo suited for dark chalkboards.
   final bool chalk;
 
   @override
@@ -138,40 +143,153 @@ class EduBoardHandwriteReveal extends StatelessWidget {
       return Opacity(opacity: 0, child: child);
     }
 
-    // Drop clip and painter layers once complete so resting cards pay zero overlay cost.
-    if (safeProgress >= 0.999) {
-      return child;
-    }
+    final done = safeProgress >= 0.999;
+    if (done && !restingNib) return child;
 
-    final clipped = ClipPath(
-      clipper: EduBoardHandwritingClipper(progress: safeProgress, lineHeight: lineHeight, singleLine: singleLine),
-      child: child,
+    final clipper = EduBoardHandwritingClipper(progress: safeProgress, lineHeight: lineHeight, singleLine: singleLine);
+    final ink = done
+        ? child
+        : ClipPath(
+            clipper: clipper,
+            child: _Feather(clipper: clipper, child: child),
+          );
+    if (!done && !showNib) return ink;
+
+    Widget nib([Animation<double>? pulse, Offset? tip]) => CustomPaint(
+      painter: EduBoardHandwritingNibPainter(
+        progress: done ? 1 : safeProgress,
+        lineHeight: lineHeight,
+        singleLine: singleLine,
+        color: nibColor,
+        chalk: chalk,
+        pulse: pulse,
+        restingTip: tip,
+      ),
     );
-
-    if (!showNib) return clipped;
-
-    // StackFit.passthrough preserves exact incoming constraints (tight or loose)
-    // while Clip.none allows the angled nib barrel to extend past top/right text bounds.
     return Stack(
       fit: StackFit.passthrough,
       clipBehavior: Clip.none,
       children: [
-        clipped,
+        ink,
         Positioned.fill(
           child: IgnorePointer(
-            child: CustomPaint(
-              painter: EduBoardHandwritingNibPainter(
-                progress: safeProgress,
-                lineHeight: lineHeight,
-                singleLine: singleLine,
-                color: nibColor,
-                chalk: chalk,
-              ),
-            ),
+            child: done
+                ? RepaintBoundary(
+                    child: _RestingNib(builder: nib, singleLine: singleLine),
+                  )
+                : nib(),
           ),
         ),
       ],
     );
+  }
+}
+
+// ShaderMask normally covers the entire box. Restrict the layer's mask rect
+// to the active strip so the same x coordinates on previous lines stay opaque.
+class _Feather extends SingleChildRenderObjectWidget {
+  const _Feather({required this.clipper, required super.child});
+
+  final EduBoardHandwritingClipper clipper;
+
+  @override
+  _RenderFeather createRenderObject(BuildContext context) => _RenderFeather(clipper);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderFeather renderObject) {
+    renderObject.clipper = clipper;
+  }
+}
+
+class _RenderFeather extends RenderProxyBox {
+  _RenderFeather(this._clipper);
+  static const _width = 14.0;
+  static final _gradient = ui.Gradient.linear(Offset.zero, const Offset(_width, 0), const [
+    Colors.transparent,
+    Colors.black,
+  ]);
+  EduBoardHandwritingClipper _clipper;
+
+  set clipper(EduBoardHandwritingClipper value) {
+    if (value.shouldReclip(_clipper)) markNeedsPaint();
+    _clipper = value;
+  }
+
+  @override
+  bool get alwaysNeedsCompositing => true;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final geo = _RevealGeometry.compute(
+      size: size,
+      progress: _clipper.progress,
+      lineHeight: _clipper.lineHeight,
+      singleLine: _clipper.singleLine,
+    );
+    final strip = Rect.fromLTRB(
+      geo.tipX - _width,
+      geo.activeLine == 0 ? -_clipper.overhang : geo.activeTop,
+      geo.tipX,
+      geo.activeLine == geo.lines - 1 ? size.height + _clipper.overhang : geo.activeBottom,
+    );
+    final mask = (layer as ShaderMaskLayer?) ?? ShaderMaskLayer();
+    mask
+      ..maskRect = strip.shift(offset)
+      ..blendMode = BlendMode.dstOut
+      ..shader = _gradient;
+    layer = mask;
+    context.pushLayer(mask, super.paint, offset);
+  }
+}
+
+class _RestingNib extends StatefulWidget {
+  const _RestingNib({required this.builder, required this.singleLine});
+  final Widget Function(Animation<double>, Offset?) builder;
+  final bool singleLine;
+
+  @override
+  State<_RestingNib> createState() => _RestingNibState();
+}
+
+class _RestingNibState extends State<_RestingNib> with SingleTickerProviderStateMixin {
+  late final _pulse = AnimationController(vsync: this, duration: EduBoardMotion.nibPulse)..repeat();
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.singleLine) return widget.builder(_pulse, null);
+    // Stack lays out the ink before the positioned overlay. Resolve the last
+    // visible glyph here, never on the halo's paint ticks.
+    return LayoutBuilder(
+      builder: (context, _) {
+        final stack = context.findAncestorRenderObjectOfType<RenderStack>()!;
+        return widget.builder(_pulse, _lastTextTip(stack));
+      },
+    );
+  }
+
+  Offset? _lastTextTip(RenderStack stack) {
+    RenderParagraph? last;
+    void visit(RenderObject node) {
+      if (node is RenderParagraph) {
+        last = node;
+      } else {
+        node.visitChildren(visit);
+      }
+    }
+
+    visit(stack.firstChild!);
+    final paragraph = last;
+    if (paragraph == null) return null;
+    final end = paragraph.text.toPlainText(includeSemanticsLabels: false).length;
+    final box = paragraph.getBoxesForSelection(TextSelection(baseOffset: 0, extentOffset: end)).lastOrNull;
+    if (box == null) return null;
+    return paragraph.localToGlobal(Offset(box.end, box.top + (box.bottom - box.top) * 0.62), ancestor: stack);
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
   }
 }
 
@@ -266,7 +384,14 @@ class EduBoardHandwritingNibPainter extends CustomPainter {
     this.singleLine = false,
     this.color = const Color(0xFFE03E2D),
     this.chalk = false,
-  });
+    this.pulse,
+    this.restingTip,
+  }) : super(repaint: pulse);
+
+  final Animation<double>? pulse;
+  final Offset? restingTip;
+
+  double get _halo => pulse == null ? 1 : 0.75 + 0.25 * math.cos(2 * math.pi * pulse!.value);
 
   final double progress;
   final double lineHeight;
@@ -278,18 +403,18 @@ class EduBoardHandwritingNibPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (!progress.isFinite || progress <= 0.001 || progress >= 0.999 || size.isEmpty) {
+    if (!progress.isFinite || progress <= 0.001 || (progress >= 0.999 && pulse == null) || size.isEmpty) {
       return;
     }
 
     final p = progress.clamp(0.0, 1.0);
-    final fade = p > _fadeStart ? ((1.0 - p) / (1.0 - _fadeStart)).clamp(0.0, 1.0) : 1.0;
+    final fade = pulse == null && p > _fadeStart ? ((1.0 - p) / (1.0 - _fadeStart)).clamp(0.0, 1.0) : 1.0;
     if (fade <= 0.001) return;
 
     final geo = _RevealGeometry.compute(size: size, progress: p, lineHeight: lineHeight, singleLine: singleLine);
 
     final scale = (geo.rowHeight / 22.0).clamp(0.75, 1.25);
-    final tip = Offset(geo.tipX, geo.tipY);
+    final tip = restingTip ?? Offset(geo.tipX, geo.tipY);
 
     if (chalk) {
       _paintChalkNib(canvas, tip, scale, fade);
@@ -304,7 +429,7 @@ class EduBoardHandwritingNibPainter extends CustomPainter {
       tip,
       6.0 * scale,
       Paint()
-        ..color = color.withValues(alpha: 0.14 * fade)
+        ..color = color.withValues(alpha: 0.14 * fade * _halo)
         ..style = PaintingStyle.fill
         ..isAntiAlias = true,
     );
@@ -312,7 +437,7 @@ class EduBoardHandwritingNibPainter extends CustomPainter {
       tip,
       3.1 * scale,
       Paint()
-        ..color = color.withValues(alpha: 0.26 * fade)
+        ..color = color.withValues(alpha: 0.26 * fade * _halo)
         ..style = PaintingStyle.fill
         ..isAntiAlias = true,
     );
@@ -390,12 +515,11 @@ class EduBoardHandwritingNibPainter extends CustomPainter {
   void _paintChalkNib(Canvas canvas, Offset tip, double scale, double fade) {
     final chalkBody = Color.lerp(color, Colors.white, 0.28) ?? color;
 
-    // Powdery contact halo plus two deterministic dust flecks trailing behind the tip.
     canvas.drawCircle(
       tip,
       6.4 * scale,
       Paint()
-        ..color = chalkBody.withValues(alpha: 0.15 * fade)
+        ..color = chalkBody.withValues(alpha: 0.15 * fade * _halo)
         ..style = PaintingStyle.fill
         ..isAntiAlias = true,
     );
@@ -403,17 +527,10 @@ class EduBoardHandwritingNibPainter extends CustomPainter {
       tip,
       3.3 * scale,
       Paint()
-        ..color = chalkBody.withValues(alpha: 0.28 * fade)
+        ..color = chalkBody.withValues(alpha: 0.28 * fade * _halo)
         ..style = PaintingStyle.fill
         ..isAntiAlias = true,
     );
-    final dustPaint = Paint()
-      ..color = chalkBody.withValues(alpha: 0.34 * fade)
-      ..style = PaintingStyle.fill
-      ..isAntiAlias = true;
-    canvas.drawCircle(tip + Offset(-2.8 * scale, 1.1 * scale), 0.9 * scale, dustPaint);
-    canvas.drawCircle(tip + Offset(-4.6 * scale, -0.7 * scale), 0.65 * scale, dustPaint);
-
     canvas.save();
     canvas.translate(tip.dx, tip.dy);
     canvas.rotate(0.62);
@@ -463,5 +580,7 @@ class EduBoardHandwritingNibPainter extends CustomPainter {
       oldDelegate.lineHeight != lineHeight ||
       oldDelegate.singleLine != singleLine ||
       oldDelegate.color != color ||
-      oldDelegate.chalk != chalk;
+      oldDelegate.chalk != chalk ||
+      oldDelegate.pulse != pulse ||
+      oldDelegate.restingTip != restingTip;
 }

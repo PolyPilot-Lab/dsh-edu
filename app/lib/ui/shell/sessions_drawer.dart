@@ -17,9 +17,7 @@ import '../../board/edu_board_model.dart';
 import '../../desktop/platform.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
-import '../../edu/edu_exam_splitter.dart';
 import '../../edu/edu_source_redaction.dart';
-import '../../edu/edu_material_parser.dart';
 import '../../edu/edu_workspace_bridge.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
@@ -1516,7 +1514,14 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     );
   }
 
-  Future<void> _importMaterial() async {
+  Future<void> _importMaterial() => _openMaterialIntake(intent: EduIntakeIntent.importMaterial);
+
+  Future<void> _addSubject() => _openMaterialIntake(intent: EduIntakeIntent.createSubject);
+
+  Future<void> _openMaterialIntake({required EduIntakeIntent intent}) async {
+    final origin = ComposeOrigin.capture(ref);
+    bool current() => mounted && origin.isCurrent(ref);
+    final picker = ref.read(attachmentPickerProvider);
     final bookshelfState = ref.read(eduBookshelfProvider);
     final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
     final subjects = <String>[];
@@ -1531,16 +1536,11 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
 
     final result = await showEduMaterialIntakeSheet(
       context,
+      intent: intent,
       existingSubjects: subjects,
       onAnalyzePreview: _analyzeIntakePreview,
-      onPickFile: () async {
-        final picked = await ref.read(attachmentPickerProvider).pickFiles(limit: 1);
-        final first = picked.attachments.firstOrNull;
-        if (first == null) return null;
-        return (name: first.name, bytes: first.bytes);
-      },
+      onPickFile: () => pickEduIntakeFile(picker),
       onPickPhoto: () async {
-        final picker = ref.read(attachmentPickerProvider);
         DraftAttachment? picked;
         if (!isDesktop) {
           try {
@@ -1555,19 +1555,30 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         return (name: picked.name, bytes: picked.bytes);
       },
     );
-    if (result == null || !mounted) return;
+    if (result == null || !current()) return;
+
+    if (!result.hasMaterial || result.mode == EduIntakeMode.createSubjectOnly) {
+      final bookshelf = ref.read(eduBookshelfProvider.notifier);
+      final book = await bookshelf.ensureSubject(result.subject.trim());
+      if (!current()) return;
+      await bookshelf.setActiveSubject(book.id);
+      if (current()) setState(() => _selectedTab = EduDrawerTab.bookshelf);
+      return;
+    }
 
     final analyzed = EduMaterialIntakePipeline.analyze(
       fileName: result.sourceName,
       bytes: result.imageBytes,
       rawText: result.rawText,
     );
+    EduMaterialRecord? savedMaterial;
     try {
-      await EduMaterialIntakePipeline.persistToBookshelf(
+      savedMaterial = await EduMaterialIntakePipeline.persistToBookshelf(
         bookshelf: ref.read(eduBookshelfProvider.notifier),
         subjectName: result.subject,
         analyzed: analyzed,
       );
+      if (!current()) return;
       final book = ref.read(eduBookshelfProvider).bookByName(result.subject);
       if (book != null) {
         await ref.read(eduBookshelfProvider.notifier).setActiveSubject(book.id);
@@ -1575,49 +1586,22 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     } on Object {
       // Best-effort offline persistence when filesystem is unavailable.
     }
-    if (!mounted) return;
+    if (!current()) return;
 
-    final prompt = EduMaterialIntakePipeline.buildIntakePrompt(
-      subject: result.subject,
-      analyzed: analyzed,
-      modeName: result.mode.name,
+    final target = origin.afterSelectingNewChat;
+    final request = buildEduIntakeRequest(
+      result,
+      analyzed,
+      origin: target,
+      subject: ref.read(eduBookshelfProvider).bookByName(result.subject)?.name ?? result.subject,
+      savedMaterial: savedMaterial,
     );
-
+    if (request == null) return;
     setState(() => _selectedTab = EduDrawerTab.bookshelf);
     ref.read(currentSessionProvider.notifier).select(null);
-
-    final rawBytes = result.imageBytes;
-    if (rawBytes != null && rawBytes.isNotEmpty) {
-      final rawName = (result.imageName ?? result.sourceName).trim();
-      final attachment = DraftAttachment.sniff(rawName.isEmpty ? '题目图片.png' : rawName, rawBytes);
-      if (attachment.isImage || !analyzed.hasText) {
-        ref.read(composeInboxProvider.notifier).push(
-          ComposeRequest(text: prompt, attachments: [attachment]),
-        );
-        widget.onClose();
-        return;
-      }
-    }
-
-    ref.read(composerInsertProvider.notifier).request(
-      ComposerInsert(token: prompt, sessionId: null),
-    );
-    widget.onClose();
-  }
-
-  Future<void> _addSubject() async {
-    final name = await showTextPrompt(
-      context,
-      title: '新建科目',
-      hint: '例如：高等数学、概率论、商法',
-      confirm: '添加',
-      maxLength: 32,
-    );
-    if (name == null || name.trim().isEmpty || !mounted) return;
-    final bookshelf = ref.read(eduBookshelfProvider.notifier);
-    final book = await bookshelf.ensureSubject(name.trim());
-    await bookshelf.setActiveSubject(book.id);
-    if (mounted) setState(() => _selectedTab = EduDrawerTab.bookshelf);
+    if (!mounted || !target.isCurrent(ref)) return;
+    ref.read(composeInboxProvider.notifier).push(request);
+    if (mounted && target.isCurrent(ref)) widget.onClose();
   }
 
   void _openBoardDoc(EduBoardDoc doc, {EduBoardSnapshot? snapshot}) {
@@ -1729,22 +1713,15 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     if (record == null || !mounted) return;
 
     final pages = record.pages;
-    final pageLabel = pages.isEmpty
-        ? '原件'
-        : (pages.length == 1 ? pages.first.displayLabel : '${pages.first.displayLabel} · 共 ${pages.length} 页');
-    final extracted = EduExtractedMaterial(
-      fileName: record.fileName,
-      format: record.format,
-      pages: [
-        for (final p in pages) EduMaterialPage(pageNumber: p.pageNumber, label: p.displayLabel, text: p.text),
-      ],
-      truncated: false,
-      warning: record.warning,
-    );
-    final parsedQuestions = pages.isEmpty ? const <EduParsedQuestion>[] : splitExamQuestions(extracted);
-    final redacted = pages.isEmpty
-        ? (safePageText: record.warning ?? '', maskedAnswer: null)
-        : redactMaterialPages(pages, parsedQuestions);
+    // The number of readable pages need not equal the original page count.
+    final pageLabel = switch (pages.length) {
+      0 => '原件',
+      1 => pages.first.displayLabel,
+      _ when record.warning?.trim().isNotEmpty ?? false => '${pages.first.displayLabel} – ${pages.last.displayLabel}',
+      _ => '${pages.first.displayLabel} · 共 ${pages.length} 页',
+    };
+    final parsedQuestions = eduQuestionsFromRecord(record);
+    final redacted = redactMaterialPages(pages, parsedQuestions);
 
     final snippet = EduSourceSnippet(
       fileName: record.fileName,
@@ -1756,12 +1733,14 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
 
     final container = ProviderScope.containerOf(context, listen: false);
     final subjectName = owningBook?.name.trim() ?? '';
-    final ledgerKey = subjectName.isNotEmpty ? '$subjectName/${record.fileName}' : '未分科/${record.fileName}';
+    final sourceTag = record.scopedKeys && parsedQuestions.isEmpty ? '·${record.paperTag}' : '';
+    final ledgerKey = '${subjectName.isEmpty ? '未分科' : subjectName}/${record.fileName}$sourceTag';
     final fileName = record.fileName;
 
     await showEduSourceViewerSheet(
       context,
       snippet: snippet,
+      extractionWarning: record.warning,
       material: (
         questions: parsedQuestions,
         recordView: (question) async {

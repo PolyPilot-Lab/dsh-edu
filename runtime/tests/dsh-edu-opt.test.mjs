@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { confirmEquation } from "../../sdk/edu-skill/real-equivalence.mjs";
 
 import {
   auditWorkedChain,
   computeVariantStructuralDistance,
+  parseMathAst,
   verifyExpressionsEquivalent,
   verifyLectureTurn,
   verifyMathEquivalence,
@@ -31,7 +33,7 @@ const BASE_POLICY = JSON.parse(readFileSync(join(HERE, "../edu-opt/policy-bundle
 // ---------------------------------------------------------------------------
 // 1. verify.mjs tests (+ ALL adversarial P0/P1/P2 regressions)
 // ---------------------------------------------------------------------------
-test("verifyMathEquivalence handles fractions, percents, algebra, equations, rational clearing, and identities", () => {
+test("verifyMathEquivalence handles fractions, percents, algebra, rational equations and identities", () => {
   assert.equal(verifyMathEquivalence("1/2", "50%").equivalent, true);
   assert.equal(verifyMathEquivalence("(x+1)^2", "x^2 + 2x + 1").equivalent, true);
   assert.equal(verifyMathEquivalence("y - 1 = 2(x - 1)", "y = 2x - 1").equivalent, true);
@@ -590,6 +592,178 @@ test("small equation scales preserve branch checks and proportionality in both d
       const second = scale + "*(sin(x)-2)=0";
       assert.notEqual(check(first, second).equivalent, true, check.name);
       assert.notEqual(check(second, first).equivalent, true, check.name);
+    }
+  }
+});
+
+test("zero sets survive exact radical boundaries, trig poles and shared branch roots", async () => {
+  const { verifyMath } = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
+  for (const check of [verifyMath, verifyMathEquivalence]) {
+    for (const [a, b, expected] of [
+      ["sqrt(x-0.3)=0", "sqrt(x-(0.1+0.2))=0", true],
+      ["0=sqrt(x-0.3)", "sqrt(x-0.30000000000000001)=0", false],
+      ["sqrt(x-0.3)=1", "sqrt(x-0.3)=0", false],
+      ["1/(cos(x)*cos(x))", "1+tan(x)^2", true],
+      ["tan(x)=0", "sin(x)/cos(x)=0", true],
+      ["tan(x)=0", "sin(x)/cos(x)*(1-x/100000000)=0", null],
+      ["tan(x)=0", "(1-x/1000000000000)*tan(x)=0", null],
+      // Both residuals vanish at the first left probe (-20). Only the first equation also has -11.
+      ["(x+20)*abs(x+10)=x+20", "2*(x+20)*abs(x+10)=(x+20)*(x+11)", null],
+      ["(x+20)*abs(x+10)=x+20", "2*(x+20)*abs(x+10)=2*(x+20)", true],
+    ]) {
+      assert.equal(check(a, b).equivalent, expected, check.name + " " + a + " vs " + b);
+      assert.equal(check(b, a).equivalent, expected, check.name + " " + b + " vs " + a);
+    }
+    assert.equal(check("1+tan(x)^2", "sin(x)/(sin(x)*cos(x)*cos(x))").equivalent, false);
+  }
+});
+
+test("exact expression witnesses survive cancellation, shared poles and rounded radicals", async () => {
+  const sdk = await import("../../sdk/edu-skill/ledger.mjs");
+  const bundle = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
+  const lost = "(10^20+1-10^20)";
+  const shifted = "(x+" + lost + ")/(x*x)";
+  const hidden = "(x+(y-x-1)*(x/1000)^4)/(x*x)";
+  const vanishes = "(x^2-1)*(x^2-4)*(y-x-1)*(x/100000)^4";
+  const invalid = "sin(sqrt(0.3-0.30000000000000001))";
+  const checks = [sdk.verifyMath, bundle.verifyMath, verifyMathEquivalence];
+  for (const [a, b, expected] of [
+    ["1/x", shifted, false],
+    // At (1000, 1), hidden is zero while 1/x is 0.001. Every y=x+1 probe agrees.
+    ["1/x", hidden, false],
+    ["1/x", "(x+(y-x-1)*(z-x-2)*(x/1000)^4)/(x*x)", false],
+    ["x+y", "x+y+(y-x-1)*(x/1000)^4", false],
+    // Even off that line, every integer probe is a root or a pole. Only a
+    // proven polynomial residual can decide the first pair without a witness.
+    ["1/x", "(x+" + vanishes + ")/(x*x)", false],
+    ["1/x", "1/x+" + vanishes, null],
+    ["1/(x+y)", "(x+y+(10^20-10^20))/((x+y)*(x+y))", true],
+    ["x*(y+z)", "x*y+z*x", true],
+    ["1/x", "(x+0.00000000000001)/(x*x)", false],
+    ["1/(x-1)", "(x-1+" + lost + ")/((x-1)*(x-1))", false],
+    // Every integer probe is either a root of this perturbation or a pole.
+    ["1/x", "(x+(x^2-1)*(x^2-4)*" + lost + ")/(x*x)", false],
+    ["1/x", "1/x+" + lost + "/x", false],
+    ["1/(x+y)", "(x+y+" + lost + ")/((x+y)*(x+y))", false],
+    ["1/x", "x/(x*x)", true],
+    ["1/x", "(x+(10^20-10^20))/(x*x)", true],
+    ["1/x", "10^20*x/(10^20*x*x)", true],
+    [shifted, shifted, true],
+    ["sqrt(0.3)", "sqrt(0.30000000000000001)", false],
+    ["sqrt(0.25)", "0.50000000000000001", false],
+    ["sqrt(0.3)", "sqrt(0.1+0.2)", true],
+    [invalid, invalid, null],
+    ["sin(x)", "sin(x)+" + lost, false],
+    ["sin(x)", "sin(x+" + lost + ")", null],
+    ["sin(x)", "sin(x+10^-20)", null],
+    ["sin(0.3)", "sin(0.30000000000000001)", null],
+    ["sin(x+" + lost + ")", "sin(x+" + lost + ")", true],
+    ["sin(x)^14", "sin(x)^14", true],
+  ]) {
+    for (const check of checks) {
+      assert.equal(check(a, b).equivalent, expected, check.name + " " + a + " vs " + b);
+      assert.equal(check(b, a).equivalent, expected, check.name + " " + b + " vs " + a);
+    }
+  }
+  for (const check of checks) {
+    assert.equal(check("1/x", "(x-1)/(x*(x-1))").equivalent, false);
+    assert.equal(check("(x-1)/(x*(x-1))", "1/x").equivalent, true);
+  }
+  assert.equal(auditWorkedChain("1/x=" + shifted).ok, false);
+  assert.equal(auditWorkedChain("1/x=" + hidden).errors[0].kind, "broken_step");
+  assert.equal(auditWorkedChain("1/x=1/x+" + vanishes).errors[0].kind, "unparseable_or_undetermined_step");
+  assert.equal(auditWorkedChain("sqrt(0.3)=sqrt(0.30000000000000001)").ok, false);
+});
+
+test("a rounded nonzero sample cannot discharge a zero divisor", async () => {
+  const { verifyMath } = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
+  const k = "(10^20+1-10^20-1)";
+  const d = "(10^20+x-10^20-x)";
+  const mixed = "(10^20+x*y-10^20-y*x)";
+  const opaque = "1/(10^20*sin(pi))";
+  for (const check of [verifyMath, verifyMathEquivalence]) {
+    for (const [a, b, expected] of [
+      ["1/x", "-1/(x*" + k + ")", null],
+      ["1/x", "-1/(" + k + "*x)", null],
+      ["1/x", "-1/(x*(10^20+2-10^20-1))", null],
+      ["1/x", "-(x*(10^20+2-10^20-1))^-1", null],
+      ["ln(x)", "ln(x*(10^20-1-10^20+1))", null],
+      ["1/" + k, "1/" + k, null],
+      ["1/" + d, "1/" + d, null],
+      ["1/" + d + "=0", "2/" + d + "=0", null],
+      ["1/" + d + "=0", "1/" + d + "=0", null],
+      [d + "^-1=0", "2/" + d + "=0", null],
+      ["1/" + mixed + "=0", "2/" + mixed + "=0", null],
+      [opaque, opaque, null],
+      [opaque + "=" + opaque, opaque + "=" + opaque, null],
+      ["1/(x-0.3)", "1/(x-0.30000000000000001)", null],
+      ["1/(x*(3-1))", "0.5/x", true],
+      ["1/(x*2^-1)", "2/x", true],
+      ["ln(x*2^-1)", "ln(x)-ln(2)", true],
+      ["ln(e)-1", "0", true],
+      ["1/(x-0.3)", "1/(x-0.30)", true],
+      ["1/(x-y)=0", "2/(x-y)=0", true],
+    ]) {
+      assert.equal(check(a, b).equivalent, expected, check.name + " " + a + " vs " + b);
+      assert.equal(check(b, a).equivalent, expected, check.name + " " + b + " vs " + a);
+    }
+  }
+  assert.equal(auditWorkedChain("1/x=-1/(x*" + k + ")").ok, false);
+  const a = parseMathAst("1/" + d + "-0");
+  assert.equal(confirmEquation(a, a), null);
+  assert.equal(confirmEquation(a, parseMathAst("2/" + d + "-0")), null);
+});
+
+test("a changing sample ratio alone cannot disprove equal zero sets", async () => {
+  const { verifyMath } = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
+  for (const check of [verifyMath, verifyMathEquivalence]) {
+    assert.equal(check("sin(x)=0", "sin(x)^2=0").equivalent, null, check.name);
+    assert.equal(check("sin(x)^2=0", "sin(x)=0").equivalent, null, check.name);
+    assert.equal(check("x+y=0", "(x+y)^2=0").equivalent, null, check.name);
+    assert.equal(check("x+y=0", "x-y=0").equivalent, false, check.name);
+  }
+});
+
+test("sampled equation ratios and cleared denominators cannot certify equal solution sets", async () => {
+  const { verifyMath } = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
+  // Both branch probes are common roots. Only the left equation also has -21.
+  const p = "0.00000000001*(x+40)*(x+30)";
+  for (const check of [verifyMath, verifyMathEquivalence]) {
+    for (const [a, b] of [
+      ["1/(x*x)=-1", "(10^12-x)/x^2=x-10^12"],
+      ["1/x^2=-1", "(10^12-x)/x^2=x-10^12"],
+      [p + "*(abs(x+20)-1)=0", p + "*(abs(x+20)+x+18)=0"],
+      ["sqrt(x-0.3)=0", "2*sqrt(x-0.30000000000000001)=0"],
+      ["-2*sqrt(x-0.3)=2", "x=1.3"],
+      ["0*sqrt(x-0.3)=0", "x=0.3"],
+      ["(x-1)/(0*x)=0", "(x-1)/x=0"],
+      ["(x-1)/((x-x)*x)=0", "(x-1)/x=0"],
+      ["1/(x-0.3)=1/(x-0.3)", "1/(x-0.30000000000000001)=1/(x-0.30000000000000001)"],
+      ["sin(x)=1", "sin(x)=1.00000000000000001"],
+      ["1=1", "1+0.0000000001=1"],
+      ["sqrt(0.3)=sqrt(0.30000000000000001)", "1=1"],
+      ["x+y=0", "x+y+0.00000000000001*x*y=0"],
+    ]) {
+      assert.notEqual(check(a, b).equivalent, true, check.name + " " + a + " vs " + b);
+      assert.notEqual(check(b, a).equivalent, true, check.name + " " + b + " vs " + a);
+    }
+    for (const [a, b] of [
+      ["1/(x*x)=-1", "-3/x^2=3"],
+      ["1/x=1", "1/(2*x)=0.5"],
+      ["sqrt(x^2)=1", "abs(x)=1"],
+      ["10^12*abs(x+20.0)=10^12", "abs(x+20)=1"],
+      ["10^-21*(abs(x+20)-1)=0", "abs(x+20)=1"],
+      ["x^-1=1", "1/x=1"],
+      [p + "*(abs(x+20)-1)=0", "3*(x+40)*(x+30)*abs(x+20)=3*(x+40)*(x+30)"],
+      ["sqrt(x-0.3)=0", "0=-2*sqrt(x-(0.1+0.2))"],
+      ["-2*sqrt(x-0.3)=-2", "x=1.3"],
+      ["x=4", "1=sqrt(x)/2"],
+      ["sin(x)=1", "2=2*sin(x)"],
+      ["0.1+0.2=0.3", "sqrt(4)=2"],
+      ["y/x=2", "2*y/x=4"],
+    ]) {
+      assert.equal(check(a, b).equivalent, true, check.name + " " + a + " vs " + b);
+      assert.equal(check(b, a).equivalent, true, check.name + " " + b + " vs " + a);
     }
   }
 });
