@@ -111,6 +111,9 @@ jobs:
           flutter test --no-pub --concurrency=4 \
             test/state/study_ledger_state_test.dart \
             test/chat/edu_study_empty_state_test.dart \
+            test/state/composer_insert_test.dart \
+            test/chat/composer_insert_flow_test.dart \
+            test/chat/draft_store_test.dart \
             test/chat/edu_chat_cleanup_test.dart \
             test/drawer/edu_ledger_drawer_test.dart \
             test/settings/edge_tts_settings_test.dart \

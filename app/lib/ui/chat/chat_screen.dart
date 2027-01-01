@@ -644,6 +644,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       ref.read(currentSessionProvider.notifier).select(insert.sessionId);
     }
     _switchDraft(insert.sessionId);
+    if (insert.attachment case final attachment?) {
+      _addDrafts([attachment]);
+      if (!_drafts.contains(attachment)) return;
+    }
     if (insert.skill case final name?) _handedSkills.add(name);
     _input.value = insertComposerToken(_input.value, insert.token);
     _focus.requestFocus();
@@ -1142,6 +1146,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   void _injectInkVision(DraftAttachment snapshot, String prompt) {
     if (!mounted) return;
     _addDrafts([snapshot]);
+    if (!_drafts.contains(snapshot)) return;
     _compose(prompt, quoteChip: false);
     _composerToast('已截取手写板书附到输入框，核对后点击发送');
   }

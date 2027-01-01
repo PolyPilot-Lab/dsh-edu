@@ -1180,8 +1180,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     String? customQuestion,
   }) async {
     final onVision = widget.onSubmitInkVision;
-    final onQuote = widget.onQuote;
-    if (onVision == null && onQuote == null) return;
+    if (onVision == null) return;
     Feel.tick();
 
     final List<EduInkStroke> strokes;
@@ -1238,19 +1237,15 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       customQuestion: customQuestion,
     );
 
-    if (onVision != null) {
-      final attachment = await buildInkDraftAttachment(
-        worldRect: worldRect,
-        strokes: strokes,
-        stepHeaders: stepHeaders,
-        surface: _surface,
-        stepId: steps.isNotEmpty ? steps.first.id : null,
-      );
-      if (!mounted) return;
-      onVision(attachment, prompt);
-    } else if (onQuote != null) {
-      onQuote(prompt);
-    }
+    final attachment = await buildInkDraftAttachment(
+      worldRect: worldRect,
+      strokes: strokes,
+      stepHeaders: stepHeaders,
+      surface: _surface,
+      stepId: steps.isNotEmpty ? steps.first.id : null,
+    );
+    if (!mounted) return;
+    onVision(attachment, prompt);
 
     if (!mounted) return;
     if (_circledStepIds.isNotEmpty) {
@@ -1629,7 +1624,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final activeReadingPhase = readState.phaseOf(_readIdFor(activeStep));
     final canRevealMore = _revealedCount < _doc.steps.length;
     final hasClosedBook = _hasClosedBookFor(activeStep);
-    final canSubmitVision = widget.onSubmitInkVision != null || widget.onQuote != null;
+    final canSubmitVision = widget.onSubmitInkVision != null;
     final circledSteps = [
       for (final step in _doc.steps)
         if (_circledStepIds.contains(step.id)) step,
