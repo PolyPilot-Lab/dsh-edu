@@ -14,6 +14,7 @@ import 'package:flutter/material.dart';
 
 import '../../../board/edu_lab_stem_v3_spec.dart';
 import '../../../feel/feel.dart';
+import '../../common/stylus_slider.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
 import '../edu_board_labs.dart' show EduBoardInteractiveZone;
@@ -114,8 +115,17 @@ class _EduGeometryLabWidgetState extends State<EduGeometryLabWidget> {
 
   void _applyPreset(String name, EduGeoPoint a, EduGeoPoint b, EduGeoPoint c) {
     Feel.tick();
+    const preset = EduGeometryLabSpec();
     setState(() {
-      _state = _state.copyWith(a: a, b: b, c: c);
+      _state = _state.copyWith(
+        a: a,
+        b: b,
+        c: c,
+        xMin: preset.xMin,
+        xMax: preset.xMax,
+        yMin: preset.yMin,
+        yMax: preset.yMax,
+      );
       _dragging = null;
     });
     final m = _state.analyze();
@@ -155,10 +165,12 @@ class _EduGeometryLabWidgetState extends State<EduGeometryLabWidget> {
     if (!vp.isValid) return;
     final world = vp.toWorld(details.localPosition);
     if (!world.x.isFinite || !world.y.isFinite) return;
-    final snapped = EduGeoPoint(
-      ((world.x * 10.0).roundToDouble() / 10.0).clamp(_state.xMin + 0.3, _state.xMax - 0.3),
-      ((world.y * 10.0).roundToDouble() / 10.0).clamp(_state.yMin + 0.3, _state.yMax - 0.3),
-    );
+    double snap(double value, double min, double max) {
+      final margin = math.min(0.3, (max - min) * 0.1);
+      return ((value * 10.0).roundToDouble() / 10.0).clamp(min + margin, max - margin);
+    }
+
+    final snapped = EduGeoPoint(snap(world.x, _state.xMin, _state.xMax), snap(world.y, _state.yMin, _state.yMax));
     setState(() {
       _state = switch (active) {
         _GeoVertex.a => _state.copyWith(a: snapped),
@@ -326,6 +338,7 @@ class _EduGeometryLabWidgetState extends State<EduGeometryLabWidget> {
                 builder: (context, constraints) {
                   final canvasSize = Size(constraints.maxWidth, 255);
                   return GestureDetector(
+                    supportedDevices: StylusControlScope.surfaceDevicesOf(context),
                     key: const ValueKey('geo-canvas'),
                     behavior: HitTestBehavior.opaque,
                     onPanStart: (d) => _onPanStart(d, canvasSize),
@@ -440,8 +453,7 @@ final class _GeoViewport {
   late final double midWorldX;
   late final double midWorldY;
 
-  bool get isValid =>
-      size.isFinite && scale.isFinite && scale > 0 && xMin + 0.3 < xMax - 0.3 && yMin + 0.3 < yMax - 0.3;
+  bool get isValid => size.isFinite && scale.isFinite && scale > 0 && xMin < xMax && yMin < yMax;
 
   Offset toScreen(EduGeoPoint p) =>
       Offset(size.width * 0.5 + (p.x - midWorldX) * scale, size.height * 0.5 - (p.y - midWorldY) * scale);

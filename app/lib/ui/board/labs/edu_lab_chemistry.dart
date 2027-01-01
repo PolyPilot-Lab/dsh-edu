@@ -14,6 +14,7 @@ import 'package:flutter/material.dart';
 
 import '../../../board/edu_lab_stem_v3_spec.dart';
 import '../../../feel/feel.dart';
+import '../../common/stylus_slider.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
 import '../edu_board_labs.dart' show EduBoardInteractiveZone;
@@ -236,6 +237,7 @@ class _EduChemistryLabWidgetState extends State<EduChemistryLabWidget> {
               }
 
               return GestureDetector(
+                supportedDevices: StylusControlScope.surfaceDevicesOf(context),
                 key: const ValueKey('chem-titration-canvas'),
                 behavior: HitTestBehavior.opaque,
                 onTapDown: (d) => scrubFromDx(d.localPosition.dx),
@@ -339,9 +341,9 @@ class _EduChemistryLabWidgetState extends State<EduChemistryLabWidget> {
           label: '酸浓度 ${_fmt(_state.acidMolarity)}M',
           sliderKey: const ValueKey('chem-ca-slider'),
           value: _state.acidMolarity,
-          min: 0.04,
-          max: 0.16,
-          divisions: 12,
+          min: 0.01,
+          max: 1.0,
+          divisions: 99,
           onChanged: (v) => _update(_state.copyWith(acidMolarity: double.parse(v.toStringAsFixed(2)))),
         ),
       ],
@@ -351,6 +353,9 @@ class _EduChemistryLabWidgetState extends State<EduChemistryLabWidget> {
   Widget _buildEquilibriumBody(BuildContext context, _ChemPalette pal, double dp) {
     final theme = Theme.of(context);
     final eq = _state.solveEquilibrium();
+    // Keep the normal teaching range unless the initial or preset temperature needs a wider one.
+    final minTemp = math.min(widget.spec.temperatureK, widget.spec.referenceTempK) < 250 ? 200.0 : 250.0;
+    final maxTemp = math.max(widget.spec.temperatureK, widget.spec.referenceTempK) > 500 ? 800.0 : 500.0;
 
     final Color bannerFg;
     final Color bannerBg;
@@ -487,9 +492,9 @@ class _EduChemistryLabWidgetState extends State<EduChemistryLabWidget> {
           label: '温度 T=${_fmt(_state.temperatureK, digits: 0)}K',
           sliderKey: const ValueKey('chem-temp-slider'),
           value: _state.temperatureK,
-          min: 250.0,
-          max: 500.0,
-          divisions: 50,
+          min: minTemp,
+          max: maxTemp,
+          divisions: ((maxTemp - minTemp) / 5).round(),
           onChanged: (v) => _update(_state.copyWith(temperatureK: (v / 5).round() * 5.0)),
           onChangeEnd: (_) {
             final s = _state.solveEquilibrium();
@@ -502,18 +507,18 @@ class _EduChemistryLabWidgetState extends State<EduChemistryLabWidget> {
           label: '压强 P=${_fmt(_state.pressureAtm)}atm',
           sliderKey: const ValueKey('chem-press-slider'),
           value: _state.pressureAtm,
-          min: 0.2,
-          max: 4.0,
-          divisions: 38,
+          min: 0.1,
+          max: 10.0,
+          divisions: 99,
           onChanged: (v) => _update(_state.copyWith(pressureAtm: double.parse(v.toStringAsFixed(1)))),
         ),
         _ChemSliderRow(
           label: '反应物 ${_fmt(_state.reactantFactor)}×',
           sliderKey: const ValueKey('chem-conc-slider'),
           value: _state.reactantFactor,
-          min: 0.2,
-          max: 3.0,
-          divisions: 28,
+          min: 0.1,
+          max: 5.0,
+          divisions: 49,
           onChanged: (v) => _update(_state.copyWith(reactantFactor: double.parse(v.toStringAsFixed(1)))),
         ),
       ],
@@ -978,14 +983,16 @@ class _ChemSliderRow extends StatelessWidget {
           ),
         ),
         Expanded(
-          child: Slider(
-            key: sliderKey,
-            value: value.clamp(min, max),
-            min: min,
-            max: max,
-            divisions: divisions,
-            onChanged: onChanged,
-            onChangeEnd: onChangeEnd,
+          child: StylusSlider(
+            child: Slider(
+              key: sliderKey,
+              value: value,
+              min: min,
+              max: max,
+              divisions: divisions,
+              onChanged: onChanged,
+              onChangeEnd: onChangeEnd,
+            ),
           ),
         ),
       ],
