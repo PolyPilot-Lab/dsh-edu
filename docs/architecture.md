@@ -247,7 +247,7 @@ DeepSeek 对话导入由 `packages/dsh_client/lib/src/deepseek_import_api.dart` 
 3. **生成物禁手改与按序生成链**：严禁手改 `app/lib/l10n/gen/`、`app/assets/skills/`、`sdk/plugin-kit/types/`、`sdk/plugin-kit/lib/bridge/`、`sdk/plugin-kit/lib/messages.json`、`sdk/plugin-kit/test/parity/` 及 `app/tool/make_*.py` 产物。修改输入后运行对应生成器：
    - 界面文案：`app/lib/l10n/parts/`（`*_zh.arb` 与 `*_en.arb` 同步）→ `python3 app/tool/l10n_merge.py`（校验 `--check`）
    - 用户指南：`docs/guide/`（含 `docs/guide/harmony/`）→ `python3 app/tool/guide_sync.py`（校验 `--check`）
-   - 回放查看器：`site/share/viewer.{html,css,js}` → `python3 app/tool/make_replay_viewer.py --app-only`（校验 `--check`）。完整站点还需要独立的落地页资源。
+   - 回放查看器：`site/share/viewer.{html,css,js}` → `python3 app/tool/make_replay_viewer.py --app-only`（校验 `--check`）。完整分享页使用同一脚本并省略 `--app-only`，将 `site/share/` 的页面、脚本与 `app/assets/brand/` 的应用图标打包至 `site/build/share/`。可用 `--out DIR` 指定目录。部署时将目录映射为 `/share/`，并为 `/c/<id>` 提供 `c.html`。生成器不发布站点或配置托管服务。
    - 插件 SDK（按序）：`node sdk/plugin-kit/scripts/gen-types.mjs` → `sync-bridge.mjs` → `sync-messages.mjs` → `gen-parity.mjs` → `gen-controls-parity.mjs` → `sync-skill.mjs`（`(cd sdk/plugin-kit && npm test)` 统一防过期）
 4. **三端平台分支与运行时边界**：
    - `androidSystemFeaturesProvider`（`app/lib/state/android_features.dart`）在 iOS 与鸿蒙上均为 `false`；仅鸿蒙分支须判断 `operatingSystemProvider == 'ohos'`，iOS 共用安卓设置项用 `SettingSpot.iosToo`。
