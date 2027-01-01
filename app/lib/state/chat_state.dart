@@ -14,6 +14,7 @@ import '../l10n/l10n.dart';
 import '../usage/usage_stats.dart';
 import 'attachments.dart';
 import 'chat_error_text.dart';
+import 'edu_host_scope.dart';
 import 'connection_state.dart';
 import 'edu_edition.dart';
 import 'edu_session_records_state.dart';
@@ -504,7 +505,7 @@ class ChatController extends Notifier<ChatState> {
   ChatController(this.sessionId);
 
   final String sessionId;
-  final ChatTranscript _transcript = ChatTranscript();
+  late ChatTranscript _transcript = ChatTranscript();
   Map<String, ApprovalRequest>? _approvalsMap;
   List<ApprovalRequest> _approvalsList = const [];
   Map<String, UserQuestionRequest>? _questionsMap;
@@ -561,9 +562,9 @@ class ChatController extends Notifier<ChatState> {
   Object? _resyncOwner;
   bool _autoApprove = false;
   Set<String> _autoAnswered = const {};
-  HostRef? _approvalHost;
+  String? _hostScope;
   Object _approvalScope = Object();
-  final _commands = CommandLog();
+  late CommandLog _commands = CommandLog();
   _RemoteCompaction? _compaction;
   var _localCommands = 0;
 
@@ -577,7 +578,11 @@ class ChatController extends Notifier<ChatState> {
   Duration? _skew;
   bool _sameClock = false;
 
-  DshClient? get _client => ref.read(activeConnectionProvider).value?.client;
+  // AsyncLoading and AsyncError may still carry the previous SSH client.
+  static DshClient? _readyClient(AsyncValue<HostConnection?> connection) =>
+      connection.isLoading || connection.hasError ? null : connection.value?.client;
+
+  DshClient? get _client => _readyClient(ref.read(activeConnectionProvider));
 
   bool get _canControl =>
       _synchronized && (_followEpoch?.isCurrent ?? true) && identical(_snapshotGeneration, _client?.mux.generation);
@@ -627,21 +632,30 @@ class ChatController extends Notifier<ChatState> {
 
   @override
   ChatState build() {
-    // Session ids and consent belong to one selected Host. A dependency
-    // rebuild may reuse this Notifier for an identically named session there.
-    // Reconnecting to the same Host keeps the existing conversation consent.
-    final host = ref.watch(activeHostProvider);
-    if (_approvalHost != host) {
-      // These requests belong to the previous Host, even if the new Host has
-      // the same session id. A new watch replays its own mux's pending requests.
-      // Retire only the local cards; do not answer or cancel the old Host's work.
-      _retireHostRequests();
-      _approvalHost = host;
-      _lastEduRecordSyncKey = null;
+    // A family notifier survives host switches. Only a reconnect to the same
+    // destination may retain history while the first snapshot is in flight.
+    final scope = ref.watch(eduHostScopeProvider);
+    if (_hostScope != scope) {
+      _hostScope = scope;
+      _transcript = ChatTranscript();
+      _followSnapshot = null;
+      _snapshotGeneration = null;
+      _pending = const [];
+      _inboxSeen.clear();
+      _withdrawn.clear();
+      _claimedAt.clear();
+      _retryingFailed.clear();
+      _unsettled = null;
+      _commands = CommandLog();
+      _branchPoints.clear();
+      _replyIds.clear();
+      _model = null;
+      _skew = null;
       _defaultModelSaveFailed = false;
       _approvalScope = Object();
       _autoApprove = false;
       _autoAnswered = const {};
+      _lastEduRecordSyncKey = null;
     }
     // Async continuations from the previous build no longer own these marks.
     _modelChange = null;
@@ -671,7 +685,7 @@ class ChatController extends Notifier<ChatState> {
 
     ref.onCancel(releaseLater);
     ref.onResume(() => release?.cancel());
-    final client = ref.watch(activeConnectionProvider.select((c) => c.value?.client));
+    final client = ref.watch(activeConnectionProvider.select(_readyClient));
     ref.onDispose(() {
       // Invalidation runs before a lazy rebuild replaces the still-mounted Ref.
       _modelChange = null;

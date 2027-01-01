@@ -13,12 +13,19 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../edu/edu_session_record.dart';
 import 'attachments.dart';
 import 'edu_edition.dart';
+import 'edu_host_scope.dart';
 import 'hosts_state.dart';
 
 /// Shared file-backed store for EDU session preview records; overridable in tests.
 final eduSessionRecordStoreProvider = Provider<EduSessionRecordStore>(
   (ref) => EduSessionRecordStore(),
 );
+
+/// Preserve existing non-SSH indexes. SSH records require the full destination.
+final eduSessionPreviewKeyProvider = Provider<String>((ref) {
+  final host = ref.watch(activeHostProvider);
+  return host.kind == HostKind.ssh ? ref.watch(eduHostScopeProvider) : '${host.kind.name}:${host.id}';
+});
 
 /// Active host's rich EDU session metadata records keyed by `sessionId`.
 class EduSessionRecordsController extends Notifier<Map<String, EduSessionRecord>> {
@@ -36,12 +43,9 @@ class EduSessionRecordsController extends Notifier<Map<String, EduSessionRecord>
   bool _deleted(String sessionId) =>
       ref.read(eduSessionRecordStoreProvider).wasDeleted(_hostKey, sessionId);
 
-  static String hostKeyOf(HostRef host) => '${host.kind.name}:${host.id}';
-
   @override
   Map<String, EduSessionRecord> build() {
-    final host = ref.watch(activeHostProvider);
-    final nextKey = hostKeyOf(host);
+    final nextKey = ref.watch(eduSessionPreviewKeyProvider);
     if (_hostKey != nextKey) {
       _hostKey = nextKey;
       _memoryThumbnails.clear();

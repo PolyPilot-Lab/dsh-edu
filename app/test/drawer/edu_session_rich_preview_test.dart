@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -5,6 +6,7 @@ import 'dart:typed_data';
 import 'package:dsh_app/board/edu_board_archive.dart';
 import 'package:dsh_app/edu/edu_session_record.dart';
 import 'package:dsh_app/edu/edu_workspace_bridge.dart' show eduBoardArchiveProvider, eduBoardSnapshotsProvider;
+import 'package:dsh_app/state/attachments.dart';
 import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/edu_session_records_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
@@ -19,6 +21,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../chat/support/harness.dart' show tinyPng;
 import '../shell/golden_harness.dart';
 import 'support.dart';
 
@@ -144,6 +147,57 @@ void main() {
       expect(synced.description, contains('白板 2步'));
     });
 
+    test('editing a saved SSH destination isolates memory, thumbnails and restored previews', () async {
+      SharedPreferences.setMockInitialValues({});
+      const ssh = SshHostConfig(id: 'school', name: 'Lab', host: 'private.example', user: 'teacher');
+      final store = EduSessionRecordStore(rootDir: () async => tempDir);
+      final container = ProviderContainer(overrides: [eduSessionRecordStoreProvider.overrideWithValue(store)]);
+      addTearDown(container.dispose);
+      final hosts = container.read(hostsProvider.notifier);
+      await hosts.saveSsh(ssh);
+      container.read(activeHostProvider.notifier).select(const HostRef.ssh('school'));
+      var ready = Completer<String>();
+      container.listen(eduSessionRecordsProvider, (_, records) {
+        final path = records['same']?.image?.thumbnailPath;
+        if (!ready.isCompleted && path != null) ready.complete(path);
+      });
+      final controller = container.read(eduSessionRecordsProvider.notifier);
+      controller.recordOutgoing(
+        sessionId: 'same',
+        text: 'first',
+        attachments: [DraftAttachment.sniff('first.png', tinyPng)],
+      );
+      final original = await ready.future;
+      final firstKey = container.read(eduSessionPreviewKeyProvider);
+      expect(firstKey, matches(RegExp(r'^[0-9a-f]{64}$')));
+      await hosts.saveSsh(ssh.copyWith(name: 'Renamed'));
+      expect(container.read(eduSessionRecordsProvider)['same']!.image!.thumbnailPath, original);
+      expect(controller.memoryThumbnailOf('same'), isNotNull);
+
+      for (final other in [ssh.copyWith(host: 'second.example'), ssh.copyWith(port: 2222), ssh.copyWith(user: 'pupil')]) {
+        await hosts.saveSsh(other);
+        expect(container.read(eduSessionRecordsProvider), isEmpty);
+        expect(controller.memoryThumbnailOf('same'), isNull);
+        final key = container.read(eduSessionPreviewKeyProvider);
+        expect(await store.loadAll(key), isEmpty);
+        expect(container.read(eduSessionRecordsProvider), isEmpty);
+        controller.recordOutgoing(sessionId: 'same', text: 'other');
+        expect((await store.loadAll(key))['same']!.image, isNull);
+      }
+      ready = Completer<String>();
+      await hosts.saveSsh(ssh);
+      expect(container.read(eduSessionPreviewKeyProvider), firstKey);
+      expect(await ready.future, original);
+      expect((await store.loadAll(firstKey))['same']!.image!.thumbnailPath, original);
+      expect(File(original).existsSync(), isTrue);
+      for (final file in tempDir.listSync(recursive: true).whereType<File>()) {
+        expect(file.path, isNot(contains('private.example')));
+        if (file.path.endsWith('.json')) {
+          expect(await file.readAsString(), isNot(contains('private.example')));
+        }
+      }
+    });
+
     test('a preview cannot expose a result or overwrite a same-id whiteboard in another session', () async {
       SharedPreferences.setMockInitialValues({});
       final archive = EduBoardArchive(rootDir: () async => tempDir);
@@ -164,7 +218,7 @@ void main() {
         eduSessionRecordStoreProvider.overrideWithValue(store),
       ]);
       addTearDown(container.dispose);
-      final host = EduSessionRecordsController.hostKeyOf(container.read(activeHostProvider));
+      final host = container.read(eduSessionPreviewKeyProvider);
       final reply = _kBoardReply.replaceFirst('代入上下限求值', '答案 x=4');
       final controller = container.read(eduSessionRecordsProvider.notifier);
       controller.syncFromChat(

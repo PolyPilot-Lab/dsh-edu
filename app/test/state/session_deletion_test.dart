@@ -108,8 +108,8 @@ void main() {
     addTearDown(() => root.delete(recursive: true));
     final store = EduSessionRecordStore(rootDir: () async => root);
     final (container, _, backend) = await start(previews: store);
-    final hostKey = EduSessionRecordsController.hostKeyOf(HostRef.local);
-    final otherKey = EduSessionRecordsController.hostKeyOf(const HostRef.ssh('pc'));
+    final hostKey = container.read(eduSessionPreviewKeyProvider);
+    const otherKey = 'relay:pc';
     final records = container.read(eduSessionRecordsProvider.notifier);
     records.recordOutgoing(sessionId: 's1', text: '本机内容');
     final record = container.read(eduSessionRecordsProvider)['s1']!;
@@ -135,6 +135,36 @@ void main() {
     expect(await restarted.loadAll(hostKey), isEmpty);
     expect(File(thumbnail).existsSync(), isFalse);
     expect((await restarted.loadAll(otherKey)).keys, contains('s1'));
+  });
+
+  test('a late SSH delete cleans the captured preview even if the same profile now points elsewhere', () async {
+    final root = await Directory.systemTemp.createTemp('edu_delete_ssh_');
+    addTearDown(() => root.delete(recursive: true));
+    final store = EduSessionRecordStore(rootDir: () async => root);
+    final (container, _, backend) = await start(previews: store);
+    const ssh = SshHostConfig(id: 'lab', name: 'Lab', host: 'private.example', user: 'teacher');
+    final hosts = container.read(hostsProvider.notifier);
+    await hosts.saveSsh(ssh);
+    (container.read(activeHostProvider.notifier) as _SwitchHost).set(const HostRef.ssh('lab'));
+    final client = container.read(activeConnectionProvider).value!.client;
+    container.read(switchConnectionProvider.notifier).set(
+      HostConnection(client: client, isLocal: false, kind: HostKind.ssh, hostId: ssh.id),
+    );
+    await container.read(sessionsProvider.future);
+    final first = container.read(eduSessionPreviewKeyProvider);
+    container.read(eduSessionRecordsProvider.notifier).recordOutgoing(sessionId: 's1', text: 'first');
+    expect((await store.loadAll(first)).keys, contains('s1'));
+    final gate = backend.gates['s1'] = Completer<void>();
+    final deletion = container.read(sessionDeletionProvider.notifier).delete(['s1'], owner: owner(container));
+    expect(backend.calls, ['s1']);
+    await hosts.saveSsh(ssh.copyWith(port: 2222));
+    final second = container.read(eduSessionPreviewKeyProvider);
+    container.read(eduSessionRecordsProvider.notifier).recordOutgoing(sessionId: 's1', text: 'second');
+    gate.complete();
+    expect((await deletion).retired, isTrue);
+    expect(await store.loadAll(first), isEmpty);
+    expect((await store.loadAll(second)).keys, contains('s1'));
+    expect(container.read(eduSessionRecordsProvider).keys, contains('s1'));
   });
 
   test('snapshot cleanup cannot delay the deletion receipt or the next batch item', () async {
