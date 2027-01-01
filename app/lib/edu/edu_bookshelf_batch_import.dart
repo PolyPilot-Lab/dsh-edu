@@ -292,6 +292,7 @@ abstract final class EduBookshelfBatchImporter {
   }
 
   static String _formatRuntimeError(Object error) {
+    if (error is EduBookshelfReadException) return '书架暂时无法读取，请稍后重试';
     if (error is FileSystemException) return '写入本地书架失败';
     if (error is FormatException) {
       final msg = error.message.trim();

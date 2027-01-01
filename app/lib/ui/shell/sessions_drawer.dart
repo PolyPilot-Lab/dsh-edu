@@ -1429,6 +1429,7 @@ class _EduSubjectBucket {
       bucket.materials.add(
         EduDrawerMaterialItem(
           id: material.id,
+          subjectId: book.id,
           fileName: material.fileName,
           pageCount: material.pageCount,
           questionCount: material.questionCount,
@@ -1571,6 +1572,17 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     final origin = ComposeOrigin.capture(ref);
     bool current() => mounted && origin.isCurrent(ref);
     final picker = ref.read(attachmentPickerProvider);
+    try {
+      await ref.read(eduBookshelfProvider.notifier).ready;
+    } on EduBookshelfReadException {
+      if (mounted && current()) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(content: Text('书架暂时无法读取，请稍后重试')),
+        );
+      }
+      return;
+    }
+    if (!mounted || !current()) return;
     final bookshelfState = ref.read(eduBookshelfProvider);
     final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
     final subjects = <String>[];
@@ -1747,19 +1759,11 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
   }
 
   Future<void> _openMaterial(EduDrawerMaterialItem item) async {
-    final bookshelf = ref.read(eduBookshelfProvider);
-    EduSubjectBook? owningBook;
-    EduMaterialRecord? record;
-    for (final book in bookshelf.books) {
-      for (final m in book.materials) {
-        if (m.id == item.id) {
-          owningBook = book;
-          record = m;
-          break;
-        }
-      }
-      if (record != null) break;
-    }
+    final bookId = item.subjectId;
+    if (bookId == null) return;
+    final owningBook = ref.read(eduBookshelfProvider).bookById(bookId);
+    if (owningBook == null || owningBook.archived) return;
+    final record = owningBook.materials.where((material) => material.id == item.id).firstOrNull;
     if (record == null || !mounted) return;
 
     final pages = record.pages;
@@ -1778,32 +1782,31 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       pageLabel: pageLabel,
       pageText: redacted.safePageText,
       maskedAnswer: redacted.maskedAnswer,
-      subject: owningBook?.name,
+      subject: owningBook.name,
     );
 
     final container = ProviderScope.containerOf(context, listen: false);
-    final subjectName = owningBook?.name.trim() ?? '';
+    final subjectName = owningBook.name.trim();
     final sourceTag = record.scopedKeys && parsedQuestions.isEmpty ? '·${record.paperTag}' : '';
     final ledgerKey = '${subjectName.isEmpty ? '未分科' : subjectName}/${record.fileName}$sourceTag';
     final fileName = record.fileName;
 
-    final bookId = owningBook?.id;
     final materialId = record.id;
     await showEduSourceViewerSheet(
       context,
       snippet: snippet,
       extractionWarning: record.warning,
-      onDeleteMaterial: bookId == null
-          ? null
-          : () async {
-              if (!mounted) return false;
-              return deleteEduMaterialsWithUndo(
-                context,
-                bookshelf: container.read(eduBookshelfProvider.notifier),
-                materialIdsBySubject: {bookId: {materialId}},
-                fileNames: [fileName],
-              );
-            },
+      onDeleteMaterial: ({required onError, required onDeleted}) async {
+        if (!mounted) return;
+        await deleteEduMaterialsWithUndo(
+          context,
+          bookshelf: container.read(eduBookshelfProvider.notifier),
+          materialIdsBySubject: {bookId: {materialId}},
+          fileNames: [fileName],
+          onError: onError,
+          onDeleted: onDeleted,
+        );
+      },
       material: (
         questions: parsedQuestions,
         recordView: (question) async {
@@ -1850,10 +1853,11 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     );
     if (nextName == null || nextName == book.name || !mounted) return false;
 
+    final scaffold = Scaffold.maybeOf(context);
     final messenger = ScaffoldMessenger.maybeOf(context);
     try {
       final renamed = await ref.read(eduBookshelfProvider.notifier).renameSubject(book.id, nextName);
-      if (renamed && messenger != null && messenger.mounted) {
+      if (renamed && scaffold?.mounted == true && messenger != null && messenger.mounted) {
         messenger
           ..clearSnackBars()
           ..removeCurrentSnackBar();
@@ -1865,15 +1869,17 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         );
       }
       return renamed;
-    } on Object {
-      if (messenger != null && messenger.mounted) {
+    } on Object catch (error) {
+      if (scaffold?.mounted == true && messenger != null && messenger.mounted) {
         messenger
           ..clearSnackBars()
           ..removeCurrentSnackBar();
         messenger.showSnackBar(
-          const SnackBar(
-            key: ValueKey('edu-subject-rename-error'),
-            content: Text('重命名失败：未能保存到本地书架'),
+          SnackBar(
+            key: const ValueKey('edu-subject-rename-error'),
+            content: Text(
+              error is EduBookshelfReadException ? '重命名失败：书架暂时无法读取，请稍后重试' : '重命名失败：未能保存到本地书架',
+            ),
           ),
         );
       }
@@ -1882,6 +1888,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
   }
 
   Future<bool> _archiveSubject(EduDrawerSubjectGroup subject) async {
+    final scaffold = Scaffold.maybeOf(context);
     final messenger = ScaffoldMessenger.maybeOf(context);
     final notifier = ref.read(eduBookshelfProvider.notifier);
     final existingBook = ref.read(eduBookshelfProvider).bookById(subject.id);
@@ -1891,7 +1898,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
           : await notifier.archiveSubjectByName(subject.name, true);
       if (archived) {
         Feel.tick();
-        if (messenger != null && messenger.mounted) {
+        if (scaffold?.mounted == true && messenger != null && messenger.mounted) {
           messenger
             ..clearSnackBars()
             ..removeCurrentSnackBar();
@@ -1904,15 +1911,17 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         }
       }
       return archived;
-    } on Object {
-      if (messenger != null && messenger.mounted) {
+    } on Object catch (error) {
+      if (scaffold?.mounted == true && messenger != null && messenger.mounted) {
         messenger
           ..clearSnackBars()
           ..removeCurrentSnackBar();
         messenger.showSnackBar(
-          const SnackBar(
-            key: ValueKey('edu-subject-archive-error'),
-            content: Text('归档失败：未能保存到本地书架'),
+          SnackBar(
+            key: const ValueKey('edu-subject-archive-error'),
+            content: Text(
+              error is EduBookshelfReadException ? '归档失败：书架暂时无法读取，请稍后重试' : '归档失败：未能保存到本地书架',
+            ),
           ),
         );
       }
@@ -1921,12 +1930,13 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
   }
 
   Future<bool> _unarchiveSubject(EduDrawerArchivedSubject subject) async {
+    final scaffold = Scaffold.maybeOf(context);
     final messenger = ScaffoldMessenger.maybeOf(context);
     try {
       final restored = await ref.read(eduBookshelfProvider.notifier).archiveSubject(subject.id, false);
       if (restored) {
         Feel.tick();
-        if (messenger != null && messenger.mounted) {
+        if (scaffold?.mounted == true && messenger != null && messenger.mounted) {
           messenger
             ..clearSnackBars()
             ..removeCurrentSnackBar();
@@ -1939,15 +1949,17 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         }
       }
       return restored;
-    } on Object {
-      if (messenger != null && messenger.mounted) {
+    } on Object catch (error) {
+      if (scaffold?.mounted == true && messenger != null && messenger.mounted) {
         messenger
           ..clearSnackBars()
           ..removeCurrentSnackBar();
         messenger.showSnackBar(
-          const SnackBar(
-            key: ValueKey('edu-subject-unarchive-error'),
-            content: Text('取消归档失败：未能保存到本地书架'),
+          SnackBar(
+            key: const ValueKey('edu-subject-unarchive-error'),
+            content: Text(
+              error is EduBookshelfReadException ? '取消归档失败：书架暂时无法读取，请稍后重试' : '取消归档失败：未能保存到本地书架',
+            ),
           ),
         );
       }
@@ -1957,6 +1969,20 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
 
   Future<void> _batchImportFromTopBar() async {
     if (_batchImporting) return;
+    try {
+      await ref.read(eduBookshelfProvider.notifier).ready;
+    } on EduBookshelfReadException {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(
+            key: ValueKey('edu-batch-import-error'),
+            content: Text('书架暂时无法读取，请稍后重试'),
+          ),
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
     final bookshelfState = ref.read(eduBookshelfProvider);
     final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
     final archivedNames = {for (final b in bookshelfState.archivedBooks) b.normalizedName};
@@ -1985,10 +2011,13 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
   Future<void> _batchImportToSubjectName(String subjectName) async {
     if (_batchImporting) return;
     _batchImporting = true;
+    final scaffold = Scaffold.maybeOf(context);
     final messenger = ScaffoldMessenger.maybeOf(context);
     final notifier = ref.read(eduBookshelfProvider.notifier);
     final runner = ref.read(eduBatchImportRunnerProvider);
     try {
+      await notifier.ready;
+      if (!mounted) return;
       final report = await runner(
         (sources) => EduBookshelfBatchImporter.importSources(
           bookshelf: notifier,
@@ -2013,7 +2042,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         if (mounted) setState(() => _selectedTab = EduDrawerTab.bookshelf);
       }
 
-      if (messenger != null && messenger.mounted) {
+      if (scaffold?.mounted == true && messenger != null && messenger.mounted) {
         messenger
           ..clearSnackBars()
           ..removeCurrentSnackBar();
@@ -2034,8 +2063,20 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
           ),
         );
       }
+    } on EduBookshelfReadException {
+      if (scaffold?.mounted == true && messenger != null && messenger.mounted) {
+        messenger
+          ..clearSnackBars()
+          ..removeCurrentSnackBar();
+        messenger.showSnackBar(
+          const SnackBar(
+            key: ValueKey('edu-batch-import-error'),
+            content: Text('书架暂时无法读取，请稍后重试'),
+          ),
+        );
+      }
     } on Object {
-      if (messenger != null && messenger.mounted) {
+      if (scaffold?.mounted == true && messenger != null && messenger.mounted) {
         messenger
           ..clearSnackBars()
           ..removeCurrentSnackBar();

@@ -40,11 +40,17 @@ class _ControllableBookshelfRepo extends EduBookshelfRepository {
   _ControllableBookshelfRepo({required EduBookshelfState initial}) : _disk = initial;
 
   EduBookshelfState _disk;
+  bool failLoad = false;
   bool failSave = false;
   int saveCalls = 0;
 
   @override
-  Future<EduBookshelfState> load() async => _disk;
+  Future<EduBookshelfState> load() async {
+    if (failLoad) {
+      throw const FileSystemException('simulated read failure');
+    }
+    return _disk;
+  }
 
   @override
   Future<void> save(EduBookshelfState state) async {
@@ -777,6 +783,58 @@ void main() {
       expect(find.byKey(ValueKey('edu-material-${physBook.materials.first.id}')), findsOneWidget);
       expect(container.read(composeInboxProvider), isEmpty);
       expect(container.read(composerInsertProvider), isNull);
+    });
+
+    test('#99 safety: failed initial shelf read blocks batch import and subject archive/rename from overwriting saved disk state', () async {
+      final repo = _ControllableBookshelfRepo(initial: _seedState())..failLoad = true;
+      final container = ProviderContainer(
+        overrides: [eduBookshelfRepoProvider.overrideWithValue(repo)],
+      );
+      addTearDown(container.dispose);
+      final notifier = container.read(eduBookshelfProvider.notifier);
+
+      // Subject rename/archive refuse to overwrite unread disk state.
+      await expectLater(
+        notifier.renameSubject('subj-math', '新名称'),
+        throwsA(isA<EduBookshelfReadException>()),
+      );
+      await expectLater(
+        notifier.archiveSubjectByName('高等数学', true),
+        throwsA(isA<EduBookshelfReadException>()),
+      );
+
+      // Batch import reports clear read-failure reason without overwriting disk.
+      final report = await EduBookshelfBatchImporter.importSources(
+        bookshelf: notifier,
+        subjectName: '大学物理',
+        sources: [
+          EduBatchImportSource.fromBytes(
+            fileName: '力学.txt',
+            bytes: Uint8List.fromList(utf8.encode('1. 简述牛顿第二定律。')),
+          ),
+        ],
+      );
+      expect(report.succeeded, isEmpty);
+      expect(report.failed, hasLength(1));
+      expect(report.failed.single.reason, contains('书架暂时无法读取'));
+      expect(repo.saveCalls, 0);
+
+      // Once disk read recovers, saved materials are intact and batch import merges cleanly.
+      repo.failLoad = false;
+      final recovered = await EduBookshelfBatchImporter.importSources(
+        bookshelf: notifier,
+        subjectName: '大学物理',
+        sources: [
+          EduBatchImportSource.fromBytes(
+            fileName: '力学.txt',
+            bytes: Uint8List.fromList(utf8.encode('1. 简述牛顿第二定律。')),
+          ),
+        ],
+      );
+      expect(recovered.succeeded, hasLength(1));
+      final disk = await repo.load();
+      expect(disk.bookById('subj-math')!.materials, hasLength(3));
+      expect(disk.bookByName('大学物理')!.materials.map((m) => m.fileName), ['力学.txt']);
     });
   });
 }

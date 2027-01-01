@@ -208,7 +208,7 @@ class EduSubjectHeaderShell extends StatelessWidget {
       canBatchImport: canBatchImport,
       canArchive: canArchive,
     );
-    if (action != null) onAction(action);
+    if (context.mounted && action != null) onAction(action);
   }
 
   Future<void> _openLongPressSheet(BuildContext context) async {
@@ -220,7 +220,7 @@ class EduSubjectHeaderShell extends StatelessWidget {
       canBatchImport: canBatchImport,
       canArchive: canArchive,
     );
-    if (action != null) onAction(action);
+    if (context.mounted && action != null) onAction(action);
   }
 
   @override
@@ -382,7 +382,7 @@ class EduMaterialGridTile extends StatelessWidget {
       canMultiSelect: true,
       canDelete: true,
     );
-    if (action != null) handler(action);
+    if (context.mounted && action != null) handler(action);
   }
 
   Future<void> _openLongPressSheet(BuildContext context) async {
@@ -395,7 +395,7 @@ class EduMaterialGridTile extends StatelessWidget {
       canMultiSelect: true,
       canDelete: true,
     );
-    if (action != null) handler(action);
+    if (context.mounted && action != null) handler(action);
   }
 
   @override
