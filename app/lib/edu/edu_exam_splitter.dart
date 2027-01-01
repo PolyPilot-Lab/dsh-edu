@@ -527,6 +527,10 @@ class _TableSpec {
       if (probe == '\f') break;
       final clean = _cleanLine(probe);
       if (clean.isEmpty) continue;
+      // An unfinished quoted record cannot be split into cells yet.
+      // Keep its continuation lines opaque even when its prompt starts
+      // with a word that can also introduce a standalone answer.
+      if (matchesRow(probe) && continuesQuotedRecord(probe, false, delimiter: delimiter)) return next;
       if (numbered) {
         final marker = _kStandaloneAnswerOrExplanation.firstMatch(clean)?.group(0);
         if (marker != null) {

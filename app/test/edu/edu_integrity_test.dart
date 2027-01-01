@@ -209,6 +209,20 @@ void main() {
     }
   });
 
+  test('an open answer field after a truncated record cannot create a new question', () {
+    for (final delimiter in [',', '\t']) {
+      for (final prompt in ['答案是什么？', '答案为哪一项？', '参考答案']) {
+        final source = '题目,答案\n地球卫星？,月球\n1. 未填？\n$prompt,"首行\n2. 木星？\n末行"\n3. 计算1+1？\n答案：2'
+            .replaceAll(',', delimiter);
+        final analysis = EduMaterialIntakePipeline.analyze(fileName: '试卷.csv', rawText: source);
+        final view = redactMaterialPages([EduSourcePageRecord(pageNumber: 1, text: source)], analysis.questions);
+        expect(view.safePageText, isNot(matches(RegExp('首行|木星|末行'))), reason: source);
+        expect(analysis.questions.map((q) => q.stem), ['地球卫星？', '计算1+1？'], reason: source);
+        expect(analysis.questions.last.maskedAnswer, '2');
+      }
+    }
+  });
+
   test('an inch mark before a multiline field cannot cancel its opening quote', () {
     for (final delimiter in [',', '\t']) {
       final source = '题目,答案\n1" 等于多少？,"第一行\n---\n2. SECRET？\n末行"\n地球卫星？,月球\n\n3. 计算1+1？\n答案：2'.replaceAll(
