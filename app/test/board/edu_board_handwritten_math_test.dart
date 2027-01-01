@@ -179,13 +179,59 @@ void main() {
     expect(vectorInk, greaterThan(accessibleInk * 1.1));
   });
 
+  // Compare actual contours in unit bounds. Bearings, placement and the
+  // renderer's horizontal fit can change even when two paths are identical.
+  for (final (first, second) in [
+    (r'\epsilon', r'\varepsilon'),
+    (r'\phi', r'\varphi'),
+    (r'\diameter', r'\emptyset'),
+  ]) {
+    testWidgets('$first and $second have different glyph shapes', (tester) async {
+      Future<List<Offset>> outline(String tex) async {
+        await tester.pumpWidget(
+          _host(EduBoardHandwrittenMathView(tex, textStyle: const TextStyle(fontSize: 72))),
+        );
+        late ui.Path path;
+        expect(
+          find.byType(EduBoardHandwrittenMathView),
+          paints..something((method, args) {
+            if (method != #drawPath) return false;
+            path = args.first as ui.Path;
+            return true;
+          }),
+        );
+        final bounds = path.getBounds();
+        expect(bounds.isEmpty, isFalse, reason: tex);
+        final normalized = path.transform(
+          (Matrix4.diagonal3Values(100 / bounds.width, 100 / bounds.height, 1)
+                ..translateByDouble(-bounds.left, -bounds.top, 0, 1))
+              .storage,
+        );
+        return [
+          for (final contour in normalized.computeMetrics())
+            for (var i = 0; i < 12; i++) contour.getTangentForOffset(contour.length * i / 12)!.position,
+        ];
+      }
+
+      final a = await outline(first);
+      final b = await outline(second);
+      expect(a, isNotEmpty);
+      expect(b, isNotEmpty);
+      expect(
+        a.length != b.length || a.asMap().entries.any((entry) => (entry.value - b[entry.key]).distance > 5),
+        isTrue,
+        reason: '$first and $second have matching normalized contours',
+      );
+    });
+  }
+
   testWidgets('expanded STEM symbols and Greek render as handwritten pen strokes without OpenType fill', (
     tester,
   ) async {
     const expressions = <String>[
       r'\forall x \in A \cap B,\ x < y \le z \Rightarrow A \subseteq B \neq \emptyset',
       r'\nabla \cdot \mathbf{E} = \rho,\ \partial \psi \equiv \mu \div \sigma',
-      r'\alpha \beta \gamma \delta \varepsilon \theta \lambda \mu \pi \rho \sigma \tau \varphi \psi \omega \Phi \Omega',
+      r'\alpha \beta \gamma \delta \epsilon \varepsilon \theta \lambda \mu \pi \rho \sigma \tau \phi \varphi \psi \omega \Phi \Omega',
       r'a \pm b \mp c \sim d \propto e \Leftrightarrow f \perp g \parallel h \angle A \circ B \because x \therefore y',
     ];
 

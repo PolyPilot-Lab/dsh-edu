@@ -1739,6 +1739,19 @@ const Map<String, _ExtraStrokeGlyph> _extraHandGlyphs = {
       Offset(0.40, 0.48),
     ],
   ]),
+  // Lunate epsilon (\epsilon) has a continuous bowl and a straight bar.
+  'ϵ': _ExtraStrokeGlyph(0.46, [
+    [
+      Offset(0.40, 0.38),
+      Offset(0.24, 0.38),
+      Offset(0.10, 0.44),
+      Offset(0.09, 0.58),
+      Offset(0.10, 0.72),
+      Offset(0.24, 0.80),
+      Offset(0.40, 0.80),
+    ],
+    [Offset(0.10, 0.59), Offset(0.36, 0.59)],
+  ]),
   'ε': _ExtraStrokeGlyph(0.46, [
     [
       Offset(0.40, 0.40),
@@ -1788,6 +1801,21 @@ const Map<String, _ExtraStrokeGlyph> _extraHandGlyphs = {
   'τ': _ExtraStrokeGlyph(0.48, [
     [Offset(0.06, 0.38), Offset(0.44, 0.38)],
     [Offset(0.26, 0.38), Offset(0.22, 0.74), Offset(0.28, 0.80), Offset(0.38, 0.76)],
+  ]),
+  // Stroked phi (\phi) has a full-height stem through a closed loop.
+  'ϕ': _ExtraStrokeGlyph(0.58, [
+    [
+      Offset(0.29, 0.38),
+      Offset(0.12, 0.39),
+      Offset(0.07, 0.59),
+      Offset(0.12, 0.78),
+      Offset(0.29, 0.80),
+      Offset(0.46, 0.78),
+      Offset(0.51, 0.59),
+      Offset(0.46, 0.39),
+      Offset(0.29, 0.38),
+    ],
+    [Offset(0.29, 0.15), Offset(0.29, 0.98)],
   ]),
   'φ': _ExtraStrokeGlyph(0.58, [
     [
@@ -1940,8 +1968,8 @@ Map<int, _HandGlyphSpec> _handGlyphTable(MathFont font) {
     ('ψ', 0x03C8, 49),
     ('ω', 0x03C9, 50),
     ('∂', 0x2202, 51),
-    ('ε', 0x03F5, 52), // \epsilon
-    ('φ', 0x03D5, 55), // \phi
+    ('ϵ', 0x03F5, 52), // \epsilon
+    ('ϕ', 0x03D5, 55), // \phi
   ];
   for (final (ch, baseCp, idx) in greekEntries) {
     register(baseCp, _HandGlyphSpec(ch));
@@ -2010,8 +2038,7 @@ Map<int, _HandGlyphSpec> _handGlyphTable(MathFont font) {
     (0x002F, '/'),
     (0x2200, '∀'),
     (0x2203, '∃'),
-    (0x2205, '∅'),
-    (0x2300, '∅'),
+    (0x2205, '∅'), // U+2300 (\diameter) keeps its own OpenType outline.
     (0x22A5, '⊥'),
     (0x2220, '∠'),
   ];
