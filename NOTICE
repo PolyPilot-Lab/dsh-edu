@@ -5,6 +5,10 @@ This project is a derivative work based on:
 - DSH Go (https://github.com/ccch1mneyyy/dsh-go) by ccch1mneyyy, licensed under GNU AGPL-3.0.
 - DeepSeek Harness (https://github.com/deepseek-ai/deepseek-harness), underlying agent runtime.
 
+The conversation viewer in site/share/ is adapted from ccch1mneyyy/dsh-Go
+commit 50bafbf3bbfd3091b0f9c89eac9ba82d0324a717 under GNU AGPL-3.0.
+DSH-EDU contributors updated its branding and release links on 2027-01-01.
+
 In accordance with AGPL-3.0 and the upstream repository's ASSETS.md:
 1. All source code modifications and original DSH-EDU replacement visual assets
    in this repository are distributed under GNU AGPL-3.0 (see LICENSE and ASSETS.md),
