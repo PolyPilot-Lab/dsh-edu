@@ -147,7 +147,10 @@ final class EduBoardSnapshot {
   bool get hasInk => inkStrokeCount > 0;
 
   /// Parses [rawBoardJson] back into an [EduBoardDoc], or null if absent/invalid.
-  EduBoardDoc? parseBoardDoc() => _parseArchive(rawBoardJson, id);
+  EduBoardDoc? parseBoardDoc() {
+    final doc = _parseArchive(rawBoardJson, id);
+    return inkCardHeights.isEmpty ? doc : doc?.copyWith(inkCardHeights: inkCardHeights);
+  }
 
   static EduBoardDoc? _parseArchive(String rawBoardJson, String id) {
     if (rawBoardJson.isEmpty || rawBoardJson.length > EduBoardArchive.maxRawBoardBytes) return null;
@@ -160,7 +163,7 @@ final class EduBoardSnapshot {
       // Older snapshots can contain a stream of NDJSON events or a fenced board.
       doc = parseStreamingEduBoard(rawBoardJson, fallbackId: id)?.doc;
     }
-    return inkCardHeights.isEmpty ? doc : doc?.copyWith(inkCardHeights: inkCardHeights);
+    return doc;
   }
 
   /// A different original cannot establish ownership of a sessionless fence.
