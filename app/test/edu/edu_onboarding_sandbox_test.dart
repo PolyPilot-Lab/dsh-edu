@@ -7,7 +7,13 @@ import 'package:flutter_test/flutter_test.dart';
 import '../support/test_fonts.dart';
 
 void main() {
-  Widget wrap(Widget child, {bool dark = false, double textScale = 1.0}) {
+  Widget wrap(
+    Widget child, {
+    bool dark = false,
+    double textScale = 1.0,
+    ScrollController? scrollController,
+    bool addExtraScrollHeight = false,
+  }) {
     final theme = withTestFonts(applyEduStudioTheme(dark ? buildDarkTheme() : buildLightTheme()));
     return MaterialApp(
       theme: theme,
@@ -15,40 +21,178 @@ void main() {
         data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)),
         child: inner!,
       ),
-      home: Scaffold(body: SingleChildScrollView(child: Padding(padding: const EdgeInsets.all(12), child: child))),
+      home: Scaffold(
+        body: SingleChildScrollView(
+          controller: scrollController,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                child,
+                if (addExtraScrollHeight) const SizedBox(height: 900),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 
-  testWidgets('scrubbing live equation slider updates formula and notifies callback', (tester) async {
-    final interacted = <String>[];
-    await tester.pumpWidget(wrap(EduOnboardingSandbox(onInteracted: interacted.add)));
-    await tester.pumpAndSettle();
+  group('boundary equation roots', () {
+    test('reports both real roots including off-plot roots at a=0.2, h=±2.5 and handles a<=0', () {
+      // a = 0.2, h = +2.5 -> x = 2.5 ± sqrt(10) ≈ -0.662, +5.662 (out of [-4.5, 5.5])
+      final rightRoots = computeSandboxParabolaRoots(a: 0.2, h: 2.5);
+      expect(rightRoots.length, 2);
+      expect(rightRoots[0], closeTo(-0.66227766, 1e-5));
+      expect(rightRoots[1], closeTo(5.66227766, 1e-5));
+      final rightTextZh = formatSandboxParabolaRoots(a: 0.2, h: 2.5, xMin: -4.5, xMax: 5.5, english: false);
+      expect(rightTextZh, '-0.7, 5.7（窗外）');
+      final rightTextEn = formatSandboxParabolaRoots(a: 0.2, h: 2.5, xMin: -4.5, xMax: 5.5, english: true);
+      expect(rightTextEn, '-0.7, 5.7 (off-plot)');
 
-    expect(find.byKey(const ValueKey('edu-sandbox-formula-readout')), findsOneWidget);
-    expect(find.text('已试 0/3'), findsOneWidget);
+      // a = 0.2, h = -2.5 -> x = -2.5 ± sqrt(10) ≈ -5.662 (off-plot), +0.662
+      final leftRoots = computeSandboxParabolaRoots(a: 0.2, h: -2.5);
+      expect(leftRoots.length, 2);
+      expect(leftRoots[0], closeTo(-5.66227766, 1e-5));
+      expect(leftRoots[1], closeTo(0.66227766, 1e-5));
+      final leftTextZh = formatSandboxParabolaRoots(a: 0.2, h: -2.5, xMin: -4.5, xMax: 5.5, english: false);
+      expect(leftTextZh, '-5.7（窗外）, 0.7');
+      expect(formatSandboxParabolaFormula(a: 0.2, h: -2.5), 'y = 0.2(x + 2.5)² - 2');
 
-    final sliderFinder = find.byKey(const ValueKey('edu-sandbox-slider-a'));
-    await tester.drag(sliderFinder, const Offset(80, 0));
-    await tester.pumpAndSettle();
+      // a < 0 or a == 0 -> no real roots for a*(x-h)^2 - 2 = 0
+      expect(computeSandboxParabolaRoots(a: -0.2, h: 0.0), isEmpty);
+      expect(computeSandboxParabolaRoots(a: 0.0, h: 1.0), isEmpty);
+      expect(formatSandboxParabolaRoots(a: -0.2, h: 0.0, xMin: -4.5, xMax: 5.5, english: false), '无实根');
+      expect(formatSandboxParabolaRoots(a: -0.2, h: 0.0, xMin: -4.5, xMax: 5.5, english: true), 'No real roots');
+    });
 
-    expect(interacted, contains('equation'));
-    expect(find.text('已试 1/3'), findsOneWidget);
+    testWidgets('dragging sliders to boundary values updates off-plot roots and deduplicates onInteracted', (
+      tester,
+    ) async {
+      final interacted = <String>[];
+      await tester.pumpWidget(wrap(EduOnboardingSandbox(onInteracted: interacted.add)));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('edu-sandbox-formula-readout')), findsOneWidget);
+      expect(find.text('已试 0/3'), findsOneWidget);
+
+      // Drag slider 'a' smoothly in many increments to near 0.2 (should emit onInteracted('equation') ONLY ONCE).
+      final sliderA = find.byKey(const ValueKey('edu-sandbox-slider-a'));
+      final sliderABox = tester.getRect(sliderA);
+      // min=-2.0, max=2.5, span=4.5 -> 0.2 is at fraction (2.2/4.5) ≈ 0.489
+      final gesture = await tester.startGesture(sliderABox.center);
+      for (var i = 0; i < 6; i++) {
+        await gesture.moveBy(const Offset(-6, 0));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      // Drag slider 'h' all the way right to +2.5.
+      final sliderH = find.byKey(const ValueKey('edu-sandbox-slider-h'));
+      await tester.drag(sliderH, const Offset(300, 0));
+      await tester.pumpAndSettle();
+
+      // Must NOT spam persistence callback on every slider drag tick.
+      expect(interacted.where((id) => id == 'equation').length, 1);
+      expect(find.text('已试 1/3'), findsOneWidget);
+
+      // Programmatically drive exact boundary a=0.2, h=2.5 and a=0.2, h=-2.5 via Slider.onChanged to verify readout.
+      final aWidget = tester.widget<Slider>(sliderA);
+      final hWidget = tester.widget<Slider>(sliderH);
+      aWidget.onChanged!(0.2);
+      hWidget.onChanged!(2.5);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('edu-sandbox-roots-readout'))).data,
+        '实根：-0.7, 5.7（窗外）',
+      );
+
+      hWidget.onChanged!(-2.5);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('edu-sandbox-roots-readout'))).data,
+        '实根：-5.7（窗外）, 0.7',
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('edu-sandbox-formula-readout'))).data,
+        'y = 0.2(x + 2.5)² - 2',
+      );
+
+      // Negative a -> no real roots.
+      aWidget.onChanged!(-1.0);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('edu-sandbox-roots-readout'))).data,
+        '实根：无实根',
+      );
+      // Still only 1 recorded equation interaction across all drags/updates.
+      expect(interacted.where((id) => id == 'equation').length, 1);
+    });
   });
 
-  testWidgets('ink sandbox snaps wobbly circle cleanly via real EduShapeRecognizer', (tester) async {
-    final interacted = <String>[];
-    await tester.pumpWidget(wrap(EduOnboardingSandbox(onInteracted: interacted.add)));
-    await tester.pumpAndSettle();
+  group('ink sandbox real gestures inside scrollable narrow viewport', () {
+    testWidgets('slow vertical line stroke inside ScrollView is NOT stolen by scrolling and snaps to line', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 640);
+      addTearDown(tester.view.reset);
 
-    await tester.tap(find.byKey(const ValueKey('edu-sandbox-tab-ink')));
-    await tester.pumpAndSettle();
+      final scrollController = ScrollController();
+      addTearDown(scrollController.dispose);
+      final interacted = <String>[];
 
-    await tester.tap(find.byKey(const ValueKey('edu-sandbox-demo-circle')));
-    await tester.pumpAndSettle();
+      await tester.pumpWidget(
+        wrap(
+          EduOnboardingSandbox(compact: true, onInteracted: interacted.add),
+          scrollController: scrollController,
+          addExtraScrollHeight: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(scrollController.position.maxScrollExtent, greaterThan(0));
 
-    expect(interacted, contains('ink'));
-    final status = tester.widget<Text>(find.byKey(const ValueKey('edu-sandbox-ink-status'))).data ?? '';
-    expect(status, contains('已规整为'));
+      await tester.tap(find.byKey(const ValueKey('edu-sandbox-tab-ink')));
+      await tester.pumpAndSettle();
+
+      final canvasFinder = find.byKey(const ValueKey('edu-sandbox-ink-canvas'));
+      final rect = tester.getRect(canvasFinder);
+      final start = Offset(rect.center.dx, rect.top + 16);
+
+      // Slow vertical stroke (12 steps x 7px with 40ms spacing) that a standard PanGestureRecognizer loses to ScrollView.
+      final stroke = await tester.startGesture(start);
+      for (var i = 0; i < 12; i++) {
+        await stroke.moveBy(const Offset(0.3, 7.0));
+        await tester.pump(const Duration(milliseconds: 40));
+      }
+      await stroke.up();
+      await tester.pumpAndSettle();
+
+      // Parent ScrollView must NOT have scrolled.
+      expect(scrollController.offset, 0.0);
+      expect(interacted.where((id) => id == 'ink').length, 1);
+      final status = tester.widget<Text>(find.byKey(const ValueKey('edu-sandbox-ink-status'))).data ?? '';
+      expect(status, contains('已规整为'));
+      expect(status, contains('直线'));
+    });
+
+    testWidgets('ink sandbox demo circle snaps cleanly via real EduShapeRecognizer', (tester) async {
+      final interacted = <String>[];
+      await tester.pumpWidget(wrap(EduOnboardingSandbox(onInteracted: interacted.add)));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('edu-sandbox-tab-ink')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('edu-sandbox-demo-circle')));
+      await tester.pumpAndSettle();
+
+      expect(interacted, ['ink']);
+      final status = tester.widget<Text>(find.byKey(const ValueKey('edu-sandbox-ink-status'))).data ?? '';
+      expect(status, contains('已规整为'));
+    });
   });
 
   testWidgets('derivation sandbox catches lost root x=0 and passes equivalent factoring', (tester) async {
@@ -62,7 +206,7 @@ void main() {
     // Classic lost-root mistake: dividing both sides of x^2 = x by x.
     await tester.tap(find.byKey(const ValueKey('edu-sandbox-deriv-x = 1')));
     await tester.pumpAndSettle();
-    expect(interacted, contains('derivation'));
+    expect(interacted, ['derivation']);
     expect(find.byKey(const ValueKey('edu-sandbox-deriv-result')), findsOneWidget);
     expect(
       find.descendant(
@@ -72,33 +216,42 @@ void main() {
       findsOneWidget,
     );
 
-    // Equivalent factoring keeps both roots.
+    // Equivalent factoring keeps both roots and does not re-emit onInteracted.
     await tester.tap(find.byKey(const ValueKey('edu-sandbox-deriv-x*(x - 1) = 0')));
     await tester.pumpAndSettle();
     expect(find.textContaining('等价推导 ✓'), findsOneWidget);
+    expect(interacted.where((id) => id == 'derivation').length, 1);
   });
 
-  testWidgets('renders cleanly with zero overflow across 320dp 2x compact, tablet, and desktop dark mode', (
+  testWidgets('renders cleanly with zero overflow across 320dp 2x English/Chinese compact, tablet, and desktop dark', (
     tester,
   ) async {
-    for (final (size, compact, dark, scale) in [
-      (const Size(320, 640), true, false, 2.0),
-      (const Size(768, 1024), false, true, 1.0),
-      (const Size(1280, 800), false, false, 1.0),
+    for (final (size, compact, dark, scale, english) in [
+      (const Size(320, 640), true, false, 2.0, false),
+      (const Size(320, 640), true, false, 2.0, true),
+      (const Size(320, 640), true, true, 2.0, true),
+      (const Size(768, 1024), false, true, 1.0, false),
+      (const Size(1280, 800), false, false, 1.0, true),
     ]) {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = size;
       addTearDown(tester.view.reset);
 
-      await tester.pumpWidget(
-        wrap(
-          EduOnboardingSandbox(compact: compact),
-          dark: dark,
-          textScale: scale,
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull, reason: 'Overflow at $size compact=$compact dark=$dark scale=$scale');
+      for (final toy in EduSandboxToy.values) {
+        await tester.pumpWidget(
+          wrap(
+            EduOnboardingSandbox(initialToy: toy, compact: compact, english: english),
+            dark: dark,
+            textScale: scale,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'Overflow at $size toy=$toy compact=$compact dark=$dark scale=$scale english=$english',
+        );
+      }
     }
   });
 }
