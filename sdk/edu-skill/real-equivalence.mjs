@@ -277,8 +277,9 @@ function residualForm(root) {
   }
 
   const terms = collect(root);
-  const affine = variablesOnly && !domain.size && [...terms.values()].every(t => t.factors.length <= 1);
-  return { terms, domain, affine };
+  const isPolynomial = variablesOnly && !domain.size;
+  const affine = isPolynomial && [...terms.values()].every(t => t.factors.length <= 1);
+  return { terms, domain, affine, isPolynomial };
 }
 
 // Sampling can disprove a candidate, but matching ratios (including all-zero
@@ -453,14 +454,20 @@ function checkExpression(left, right, vars) {
       const exact = comparePolynomials(cross.left, cross.right, false);
       if (exact?.equivalent != null) return exact;
     }
-    const { terms } = residualForm(cross);
+    const { terms, isPolynomial } = residualForm(cross);
     if (!terms.size) return null;
+    // Distinct variables are independent indeterminates. A nonzero coefficient
+    // disproves a polynomial identity even if every probe lies on its zero set.
+    if (vars.length > 1 && isPolynomial) {
+      return { ok: true, equivalent: false, reason: "nonzero_multivariate_polynomial" };
+    }
     if (terms.size === 1 && terms.has("[]")) {
       return { ok: true, equivalent: false, reason: "nonzero_constant_difference" };
     }
     if (vars.length) {
-      for (const x of [1, -1, 2, -2, 0]) {
-        const point = Object.fromEntries(vars.map((v, i) => [v, BigInt(x + i)]));
+      const seeds = [1n, -1n, 2n, -2n, 0n];
+      for (let i = 0; i < seeds.length; i++) {
+        const point = Object.fromEntries(vars.map((v, j) => [v, seeds[(i + j) % seeds.length]]));
         try {
           const value = asPolynomial(difference, true, point);
           if (value?.nums.length) return { ok: true, equivalent: false, reason: "exact_counterexample" };
@@ -469,6 +476,9 @@ function checkExpression(left, right, vars) {
         }
       }
     }
+    // A finite probe set can disprove, but never certify, a remaining
+    // multivariate residual. Tiny coefficients can arise from small literals.
+    if (vars.length > 1) return { ok: true, equivalent: null, reason: "unproven_multivariate_expression" };
     if (!precisionRisk(left) && !precisionRisk(right)) return null;
   } catch (err) {
     if (err !== polynomialLimit && err !== zeroDivisor) throw err;

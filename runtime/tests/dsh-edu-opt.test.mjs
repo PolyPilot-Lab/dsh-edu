@@ -623,10 +623,22 @@ test("exact expression witnesses survive cancellation, shared poles and rounded 
   const bundle = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
   const lost = "(10^20+1-10^20)";
   const shifted = "(x+" + lost + ")/(x*x)";
+  const hidden = "(x+(y-x-1)*(x/1000)^4)/(x*x)";
+  const vanishes = "(x^2-1)*(x^2-4)*(y-x-1)*(x/100000)^4";
   const invalid = "sin(sqrt(0.3-0.30000000000000001))";
   const checks = [sdk.verifyMath, bundle.verifyMath, verifyMathEquivalence];
   for (const [a, b, expected] of [
     ["1/x", shifted, false],
+    // At (1000, 1), hidden is zero while 1/x is 0.001. Every y=x+1 probe agrees.
+    ["1/x", hidden, false],
+    ["1/x", "(x+(y-x-1)*(z-x-2)*(x/1000)^4)/(x*x)", false],
+    ["x+y", "x+y+(y-x-1)*(x/1000)^4", false],
+    // Even off that line, every integer probe is a root or a pole. Only a
+    // proven polynomial residual can decide the first pair without a witness.
+    ["1/x", "(x+" + vanishes + ")/(x*x)", false],
+    ["1/x", "1/x+" + vanishes, null],
+    ["1/(x+y)", "(x+y+(10^20-10^20))/((x+y)*(x+y))", true],
+    ["x*(y+z)", "x*y+z*x", true],
     ["1/x", "(x+0.00000000000001)/(x*x)", false],
     ["1/(x-1)", "(x-1+" + lost + ")/((x-1)*(x-1))", false],
     // Every integer probe is either a root of this perturbation or a pole.
@@ -658,6 +670,8 @@ test("exact expression witnesses survive cancellation, shared poles and rounded 
     assert.equal(check("(x-1)/(x*(x-1))", "1/x").equivalent, true);
   }
   assert.equal(auditWorkedChain("1/x=" + shifted).ok, false);
+  assert.equal(auditWorkedChain("1/x=" + hidden).errors[0].kind, "broken_step");
+  assert.equal(auditWorkedChain("1/x=1/x+" + vanishes).errors[0].kind, "unparseable_or_undetermined_step");
   assert.equal(auditWorkedChain("sqrt(0.3)=sqrt(0.30000000000000001)").ok, false);
 });
 
