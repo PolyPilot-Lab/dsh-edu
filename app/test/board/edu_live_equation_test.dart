@@ -202,6 +202,49 @@ void main() {
       }
     });
 
+    test('requires an actual zero at a touching root, regardless of the size of the minimum', () {
+      for (final formula in ['abs(x)+10^(-12)', 'x²+10^(-22)', '-(x-0.125)^2-10^(-22)']) {
+        final spec = EduLiveEquationSpec.fromFormula(formula)!;
+        for (final count in [320, 401]) {
+          expect(EduLiveEquationEvaluator.analyze(spec, sampleCount: count).roots, isEmpty, reason: formula);
+        }
+      }
+      for (final formula in ['abs(x-0.125)', '1000000000*(x-0.125)^2', '10^(-200)*(x-0.125)']) {
+        final spec = EduLiveEquationSpec.fromFormula(formula)!;
+        expect(EduLiveEquationEvaluator.analyze(spec).roots.single.x, 0.125, reason: formula);
+      }
+    });
+
+    test('keeps both nearby crossings, including a pair between grid samples', () {
+      for (final count in [320, 401]) {
+        for (final (formula, center) in [('x²-0.000001', 0.0), ('(x-0.125)^2-0.000001', 0.125)]) {
+          final spec = EduLiveEquationSpec.fromFormula(formula)!;
+          final roots = EduLiveEquationEvaluator.analyze(spec, sampleCount: count).roots;
+          expect(roots, hasLength(2), reason: '$formula at $count samples');
+          expect(roots.first.x, closeTo(center - 0.001, 1e-12));
+          expect(roots.last.x, closeTo(center + 0.001, 1e-12));
+        }
+      }
+    });
+
+    test('rejects tiny jumps and scaled poles despite a sign change', () {
+      for (final formula in ['10^(-12)*(floor(x-0.125)+0.5)', '10^(-20)/(x-0.1234567)']) {
+        final spec = EduLiveEquationSpec.fromFormula(formula)!;
+        expect(EduLiveEquationEvaluator.analyze(spec).roots, isEmpty, reason: formula);
+      }
+    });
+
+    test('preserves tiny nonzero coordinates and extremum values', () {
+      final pair = EduLiveEquationSpec.fromFormula('x²-10^(-24)')!;
+      final analysis = EduLiveEquationEvaluator.analyze(pair);
+      expect(analysis.roots, hasLength(2));
+      expect(analysis.roots.first.x, closeTo(-1e-12, 1e-23));
+      expect(analysis.roots.last.x, closeTo(1e-12, 1e-23));
+      expect(analysis.extrema.single.y, closeTo(-1e-24, 1e-35));
+      expect(EduLiveEquationEvaluator.formatNumber(-1e-12), '-1e-12');
+      expect(EduLiveEquationEvaluator.formatNumber(-0.0), '0');
+    });
+
     test('splits discontinuities/asymptotes cleanly for 1/x without reporting spurious roots', () {
       for (final sampleCount in <int>[320, 321]) {
         final invSpec = EduLiveEquationSpec.fromFormula('1/x', xMin: -5, xMax: 5, yMin: -5, yMax: 5)!;
@@ -407,6 +450,17 @@ void main() {
 
       expect(find.text("斜率 f'(1) 0.001", findRichText: true), findsOneWidget);
       expect(find.text('探针 (1, 0.001)', findRichText: true), findsOneWidget);
+    });
+
+    testWidgets('readouts show 1e-12 for both value and slope and list both close roots', (tester) async {
+      final line = EduLiveEquationSpec.fromFormula('0.000000000001*x', probeX: 1)!;
+      await tester.pumpWidget(_wrapLiveEquation(EduLiveEquationWidget(spec: line), width: 480));
+      expect(find.text("斜率 f'(1) 1e-12", findRichText: true), findsOneWidget);
+      expect(find.text('探针 (1, 1e-12)', findRichText: true), findsOneWidget);
+
+      final pair = EduLiveEquationSpec.fromFormula('x²-0.000001')!;
+      await tester.pumpWidget(_wrapLiveEquation(EduLiveEquationWidget(spec: pair), width: 480));
+      expect(find.text('零点 -0.001, 0.001', findRichText: true), findsOneWidget);
     });
 
     testWidgets('dragging on curve graph moves tangent probe and updates (x, f(x), f\'(x)) readout', (tester) async {

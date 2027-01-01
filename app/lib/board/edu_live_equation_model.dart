@@ -1031,13 +1031,7 @@ abstract final class EduLiveEquationEvaluator {
       sampleCount: clampedSamples,
     );
 
-    final roots = _findRealRoots(
-      f: f,
-      xMin: xMin,
-      xMax: xMax,
-      ySpan: math.max(1.0, yMax - yMin),
-      gridSteps: math.max(clampedSamples, 400),
-    );
+    final roots = _findRealRoots(f: f, xMin: xMin, xMax: xMax, gridSteps: math.max(clampedSamples, 400));
 
     final extrema = _findLocalExtrema(
       f: f,
@@ -1258,10 +1252,9 @@ abstract final class EduLiveEquationEvaluator {
   /// that would otherwise round to zero (unless [forceDecimal] is set).
   static String formatNumber(double value, {int maxDecimals = 2, bool forceDecimal = false}) {
     if (!value.isFinite) return '—';
-    final clean = value.abs() < 1e-9 ? 0.0 : value;
-    final fixed = clean.toStringAsFixed(maxDecimals);
+    final fixed = value.toStringAsFixed(maxDecimals);
     if (forceDecimal || maxDecimals == 0) {
-      return fixed == '-0' || fixed.startsWith('-0.0') && clean == 0.0 ? fixed.substring(1) : fixed;
+      return fixed.startsWith('-') && double.parse(fixed) == 0 ? fixed.substring(1) : fixed;
     }
     var trimmed = fixed;
     if (trimmed.contains('.')) {
@@ -1270,8 +1263,8 @@ abstract final class EduLiveEquationEvaluator {
         trimmed = trimmed.substring(0, trimmed.length - 1);
       }
     }
-    if (clean != 0 && (trimmed == '0' || trimmed == '-0')) {
-      return double.parse(clean.toStringAsPrecision(3)).toString();
+    if (value != 0 && (trimmed == '0' || trimmed == '-0')) {
+      return double.parse(value.toStringAsPrecision(3)).toString();
     }
     return trimmed == '-0' ? '0' : trimmed;
   }
@@ -1414,133 +1407,113 @@ abstract final class EduLiveEquationEvaluator {
     required double? Function(double x) f,
     required double xMin,
     required double xMax,
-    required double ySpan,
     required int gridSteps,
   }) {
-    final candidates = <EduRootPoint>[];
+    final roots = <EduRootPoint>[];
     final xs = List<double>.generate(gridSteps + 1, (i) => xMin + (xMax - xMin) * (i / gridSteps), growable: false);
     final ys = List<double?>.generate(gridSteps + 1, (i) => f(xs[i]), growable: false);
 
-    for (var i = 0; i <= gridSteps; i++) {
-      final y0 = ys[i];
-      if (y0 == null || !y0.isFinite) continue;
+    void addCrossing(double a, double fa, double b, double fb) {
+      final root = _bisectRoot(f, a, fa, b, fb);
+      if (root != null && roots.length < _maxRoots) roots.add(root);
+    }
 
-      if (y0 == 0) {
-        candidates.add(EduRootPoint(x: xs[i].abs() < 1e-12 ? 0.0 : xs[i], residual: 0));
+    // Each sample or bracket owns its roots. Merging by screen distance can
+    // discard distinct crossings on opposite sides of the same sample.
+    for (var i = 0; i <= gridSteps && roots.length < _maxRoots; i++) {
+      final y = ys[i];
+      if (y == null) continue;
+      if (y == 0) {
+        if (roots.isEmpty || roots.last.x != xs[i]) roots.add(EduRootPoint(x: xs[i], residual: 0));
+        continue;
+      }
+      if (i == gridSteps) break;
+      final next = ys[i + 1];
+      if (next == null || next == 0) continue;
+      if (y.sign != next.sign) {
+        addCrossing(xs[i], y, xs[i + 1], next);
         continue;
       }
 
-      if (i < gridSteps) {
-        final y1 = ys[i + 1];
-        if (y1 != null && y1.isFinite && y0 * y1 < 0) {
-          final refined = _bisectRoot(f, xs[i], y0, xs[i + 1], y1);
-          if (refined != null) candidates.add(refined);
-        }
-      }
+      if (i == 0) continue;
+      final prev = ys[i - 1];
+      if (prev == null || prev.sign != y.sign || y.abs() >= prev.abs() || y.abs() > next.abs()) continue;
 
-      // Touching / even-multiplicity root check (e.g. y = x^2 touching 0).
-      if (i > 0 && i < gridSteps) {
-        final yPrev = ys[i - 1];
-        final yNext = ys[i + 1];
-        if (yPrev != null &&
-            yNext != null &&
-            yPrev.isFinite &&
-            yNext.isFinite &&
-            y0.abs() < yPrev.abs() &&
-            y0.abs() <= yNext.abs() &&
-            y0.abs() <= math.max(0.08, ySpan * 0.02)) {
-          final touched = _refineTouchingRoot(f, xs[i - 1], xs[i + 1]);
-          if (touched != null) candidates.add(touched);
-        }
+      final inner = _searchBetweenSamples(f, xs[i - 1], xs[i], y, xs[i + 1]);
+      if (inner == null) continue;
+      final (x, value) = inner;
+      if (value == 0) {
+        roots.add(EduRootPoint(x: x, residual: 0));
+      } else {
+        // A dip through zero between samples gives two disjoint brackets.
+        addCrossing(xs[i - 1], prev, x, value);
+        addCrossing(x, value, xs[i + 1], next);
       }
     }
-
-    if (candidates.isEmpty) return const <EduRootPoint>[];
-    candidates.sort((a, b) => a.x.compareTo(b.x));
-
-    final dedupTol = math.max(1e-4, (xMax - xMin) * 5e-4);
-    final deduped = <EduRootPoint>[];
-    for (final r in candidates) {
-      if (deduped.isEmpty || (r.x - deduped.last.x).abs() > dedupTol) {
-        deduped.add(r);
-      } else if (r.residual < deduped.last.residual) {
-        deduped[deduped.length - 1] = r;
-      }
-      if (deduped.length >= _maxRoots) break;
-    }
-    return deduped;
+    return roots;
   }
 
-  static EduRootPoint? _bisectRoot(double? Function(double x) f, double a, double fa, double b, double fb) {
-    var lo = a;
-    var hi = b;
-    var fLo = fa;
-    var fHi = fb;
-    final initialMag = math.max(fa.abs(), fb.abs());
+  // Probe zero explicitly when possible. Rounding a nearby x to zero after
+  // evaluation would attach the residual to the wrong coordinate.
+  static double _rootProbe(double a, double b) => a.sign == -b.sign ? 0.0 : a + (b - a) * 0.5;
 
-    for (var iter = 0; iter < 54; iter++) {
-      final mid = 0.5 * (lo + hi);
+  static EduRootPoint? _bisectRoot(double? Function(double x) f, double lo, double fLo, double hi, double fHi) {
+    final initialMag = math.max(fLo.abs(), fHi.abs());
+    while (true) {
+      final mid = _rootProbe(lo, hi);
+      if (mid == lo || mid == hi) break;
       final fMid = f(mid);
-      if (fMid == null || !fMid.isFinite) return null;
-      if (fMid == 0 || (hi - lo) <= 1e-10) {
-        // Reject poles/asymptotes where |f(mid)| blows up instead of shrinking to 0.
-        if (fMid.abs() > 1e-4 || fMid.abs() > initialMag * 0.5 + 1e-6) return null;
-        final xClean = mid.abs() < 1e-10 ? 0.0 : mid;
-        return EduRootPoint(x: xClean, residual: fMid.abs());
-      }
-      if (fLo * fMid <= 0) {
+      if (fMid == null) return null;
+      if (fMid == 0) return EduRootPoint(x: mid, residual: 0);
+      if (fLo.sign != fMid.sign) {
         hi = mid;
         fHi = fMid;
-      } else if (fMid * fHi <= 0) {
+      } else {
         lo = mid;
         fLo = fMid;
-      } else {
-        return null;
       }
     }
 
-    final mid = 0.5 * (lo + hi);
-    final fMid = f(mid);
-    if (fMid == null || !fMid.isFinite || fMid.abs() > 1e-4) return null;
-    return EduRootPoint(x: mid.abs() < 1e-10 ? 0.0 : mid, residual: fMid.abs());
+    // Even a very small jump or pole can change sign without converging to zero.
+    if (math.max(fLo.abs(), fHi.abs()) >= initialMag * 0.5) return null;
+    final residual = math.min(fLo.abs(), fHi.abs());
+    if (residual > 1e-4) return null;
+    return EduRootPoint(x: fLo.abs() < fHi.abs() ? lo : hi, residual: residual);
   }
 
-  static EduRootPoint? _refineTouchingRoot(double? Function(double x) f, double a, double b) {
-    const phi = 0.6180339887498949; // (sqrt(5) - 1) / 2
-    var lo = a;
-    var hi = b;
-    var x1 = hi - phi * (hi - lo);
-    var x2 = lo + phi * (hi - lo);
-    var f1 = f(x1)?.abs();
-    var f2 = f(x2)?.abs();
-    if (f1 == null || f2 == null) return null;
-
-    for (var iter = 0; iter < 46 && (hi - lo) > 1e-10; iter++) {
-      if (f1! <= f2!) {
-        hi = x2;
-        x2 = x1;
-        f2 = f1;
-        x1 = hi - phi * (hi - lo);
-        f1 = f(x1)?.abs();
-        if (f1 == null) return null;
+  // A small residual alone cannot distinguish a touching root from a nonzero
+  // minimum. Refine around the best sample until we find a zero or a sign flip.
+  static (double, double)? _searchBetweenSamples(
+    double? Function(double x) f,
+    double lo,
+    double x,
+    double y,
+    double hi,
+  ) {
+    // Bound the work for a nonzero minimum centered exactly at the origin.
+    for (var iter = 0; iter < 160; iter++) {
+      final left = x - lo >= hi - x;
+      final end = left ? lo : hi;
+      final mid = _rootProbe(x, end);
+      if (mid == x || mid == end) break;
+      final value = f(mid);
+      if (value == null) return null;
+      if (value == 0 || value.sign != y.sign) return (mid, value);
+      if (value.abs() < y.abs()) {
+        if (left) {
+          hi = x;
+        } else {
+          lo = x;
+        }
+        x = mid;
+        y = value;
+      } else if (left) {
+        lo = mid;
       } else {
-        lo = x1;
-        x1 = x2;
-        f1 = f2;
-        x2 = lo + phi * (hi - lo);
-        f2 = f(x2)?.abs();
-        if (f2 == null) return null;
+        hi = mid;
       }
     }
-
-    final xBest = 0.5 * (lo + hi);
-    final yBest = f(xBest);
-    if (yBest == null || !yBest.isFinite || yBest.abs() > 1e-6) return null;
-    // A nonzero minimum levels off across the final bracket, even if tiny.
-    final yLo = f(lo)?.abs();
-    final yHi = f(hi)?.abs();
-    if (yLo == null || yHi == null || yBest.abs() > 0.5 * math.max(yLo, yHi)) return null;
-    return EduRootPoint(x: xBest.abs() < 1e-10 ? 0.0 : xBest, residual: yBest.abs());
+    return null;
   }
 
   // ── Internal: Local Extrema Finder ──────────────────────────────────────
@@ -1569,17 +1542,17 @@ abstract final class EduLiveEquationEvaluator {
         continue;
       }
 
-      if (d.abs() <= 1e-10) {
+      if (d == 0) {
         final dL = df(x - eps);
         final dR = df(x + eps);
         final y = f(x);
-        if (dL != null && dR != null && y != null && dL * dR < 0) {
+        if (dL != null && dR != null && y != null && dL != 0 && dL.sign == -dR.sign) {
           final kind = dL > 0 ? EduExtremumKind.localMax : EduExtremumKind.localMin;
           if (_verifyExtremumShape(f, x, y, eps, kind, ySpan)) {
-            candidates.add(EduExtremumPoint(x: x.abs() < 1e-10 ? 0.0 : x, y: y.abs() < 1e-10 ? 0.0 : y, kind: kind));
+            candidates.add(EduExtremumPoint(x: x, y: y, kind: kind));
           }
         }
-      } else if (prevX != null && prevD != null && prevD * d < 0) {
+      } else if (prevX != null && prevD != null && prevD.sign == -d.sign) {
         final kind = prevD > 0 ? EduExtremumKind.localMax : EduExtremumKind.localMin;
         final refined = _bisectExtremum(f, df, prevX, prevD, x, d, kind, ySpan);
         if (refined != null) candidates.add(refined);
@@ -1613,34 +1586,13 @@ abstract final class EduLiveEquationEvaluator {
     EduExtremumKind kind,
     double ySpan,
   ) {
-    var lo = a;
-    var hi = b;
-    var dLo = da;
-    var dHi = db;
-
-    for (var iter = 0; iter < 42; iter++) {
-      final mid = 0.5 * (lo + hi);
-      final dMid = df(mid);
-      if (dMid == null || !dMid.isFinite) return null;
-      if (dMid.abs() <= 1e-10 || (hi - lo) <= 1e-8) break;
-      if (dLo * dMid <= 0) {
-        hi = mid;
-        dHi = dMid;
-      } else if (dMid * dHi <= 0) {
-        lo = mid;
-        dLo = dMid;
-      } else {
-        return null;
-      }
-    }
-
-    final x = 0.5 * (lo + hi);
-    final d = df(x);
+    final x = _bisectRoot(df, a, da, b, db)?.x;
+    if (x == null) return null;
     final y = f(x);
-    if (d == null || y == null || !d.isFinite || !y.isFinite || d.abs() > 1e-3) return null;
+    if (y == null) return null;
     final eps = math.max(1e-4, (b - a) * 0.05);
     if (!_verifyExtremumShape(f, x, y, eps, kind, ySpan)) return null;
-    return EduExtremumPoint(x: x.abs() < 1e-10 ? 0.0 : x, y: y.abs() < 1e-10 ? 0.0 : y, kind: kind);
+    return EduExtremumPoint(x: x, y: y, kind: kind);
   }
 
   static bool _verifyExtremumShape(
