@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../board/edu_board_fences.dart' show extractEduBoardFences;
 import '../../../board/edu_board_patch.dart';
 import '../../../board/edu_board_stream.dart' show numberEduBoardCards;
 import '../../../l10n/l10n.dart';
@@ -697,6 +698,14 @@ class _MarkdownBodyState extends State<MarkdownBody> {
     }
     final source = _preparation?.prepare(widget.text) ?? prepare(widget.text);
     _repair = streaming ? (_repair ?? StreamingMarkdownRepair()) : null;
+    // A card already displays its own live progress. Inline tail repair
+    // can add synthetic closing backticks or a cursor inside list JSON.
+    if (streaming && repairBareViews && source.contains('dsh-board')) {
+      final last = extractEduBoardFences(source).lastOrNull;
+      if (last != null && !last.isClosed && last.end == source.length && last.payload.isNotEmpty) {
+        return numberEduBoardCards(source);
+      }
+    }
     final rendered = _repair == null ? source : _repair!.repair(source, cursor: _cursorSentinel);
     return numberEduBoardCards(rendered);
   }

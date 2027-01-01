@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../board/edu_board_cue.dart';
+import '../../board/edu_board_fences.dart' show extractEduBoardFences;
 import '../../board/edu_board_model.dart';
 import '../../board/edu_board_stream.dart';
 import '../../edu/edu_workspace_bridge.dart' show eduBoardArchiveProvider;
@@ -36,6 +37,7 @@ Widget _followPhoneBoard(
   ProviderContainer container,
   DshUiScope scope,
   String raw,
+  int fenceIndex,
   EduBoardPage Function(EduBoardStreamSnapshot?) page,
 ) {
   final sessionId = scope.sessionId;
@@ -49,14 +51,13 @@ Widget _followPhoneBoard(
   final text = source?.text ?? container.read(rowProvider)?.text;
   final payload = raw.trim();
   if (text == null || payload.isEmpty) return page(null);
-  // Markdown reveal may lag the row. Parse up to the clicked payload, not
-  // the newest fence, which may already belong to a different board.
-  final offset = text.indexOf(payload);
-  // A repeated prefix cannot identify which rendered tile was tapped.
-  if (offset < 0 || text.indexOf(payload, offset + 1) >= 0) return page(null);
-  final initial = parseStreamingEduBoard(text.substring(0, offset + payload.length), fallbackId: fallbackId);
-  final fence = initial?.fence;
-  if (initial == null || fence == null || fence.payload != payload) return page(null);
+  // The renderer strips list/quote prefixes from code lines. Match the
+  // rendered payload rather than looking for that substring in raw Markdown.
+  final fences = extractEduBoardFences(text);
+  if (fenceIndex >= fences.length || !fences[fenceIndex].payload.trim().startsWith(payload)) return page(null);
+  if (fences.where((f) => f.payload.trim().startsWith(payload)).length != 1) return page(null);
+  final initial = parseStreamingEduBoard(text, fallbackId: fallbackId, fenceIndex: fenceIndex);
+  if (initial == null) return page(null);
 
   var current = initial;
   var following = true;
@@ -71,7 +72,7 @@ Widget _followPhoneBoard(
       if (row == null) return page(current);
       final next = parseStreamingEduBoard(
         row.text,
-        fenceIndex: fence.index,
+        fenceIndex: fenceIndex,
         fallbackId: '${sessionId}_${row.key}',
         legacyFallbackId: row.rowKey == null || row.streaming ? null : '${sessionId}_${row.id}',
       );
@@ -204,8 +205,8 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
     );
 
     // A syntactically complete JSON object can still be in an open fence.
-    final content = widget.streaming && !widget.closed && container != null && scope != null
-        ? _followPhoneBoard(container, scope, raw, page)
+    final content = !widget.closed && container != null && scope != null && (widget.streaming || origin != null)
+        ? _followPhoneBoard(container, scope, raw, widget.fenceIndex, page)
         : page(null);
     Navigator.of(context).push(EduBoardPage.routeFor(content));
   }
@@ -220,7 +221,7 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
         ? null
         : numberedEduBoardId('${scope.sessionId}_${scope.rowKey ?? scope.messageId}', widget.fenceIndex);
 
-    if (!widget.closed && widget.streaming) {
+    if (!widget.closed && (widget.streaming || scope?.liveBoardSource != null)) {
       final streamSnap = parseStreamingEduBoard(widget.source, fallbackId: fallbackId);
       if (streamSnap == null || streamSnap.completedStepCount == 0) {
         return Container(

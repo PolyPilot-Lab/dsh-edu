@@ -158,6 +158,41 @@ void main() {
     }
   });
 
+  test('list examples, quoted examples and over-indented closers follow the rendered Markdown', () {
+    const real = '```dsh-board\n{"steps":[{"body":"actual"}]}\n```';
+    for (final outer in ['````', '~~~']) {
+      for (final (marker, indent) in [('- ', '  '), ('1. ', '   '), ('> ', '> '), ('- - ', '    ')]) {
+        final example = [
+          '$marker${outer}markdown',
+          '$indent```dsh-board',
+          '$indent{"steps":[{"body":"example"}]}',
+          '$indent```',
+          '$indent$outer',
+        ].join('\n');
+        expect(parseStreamingEduBoard(example), isNull, reason: example);
+        expect(extractLatestEduBoard([example]), isNull, reason: example);
+        final text = '$example\n\n$real';
+        expect(numberEduBoardCards(text), text);
+        expect(completedEduBoardFences(text, fallbackId: 'row').single.id, 'row');
+        expect(parseStreamingEduBoard(text)?.doc.steps.single.body, 'actual');
+      }
+      final deep = '${outer}markdown\n    $outer\n$real\n$outer';
+      expect(parseStreamingEduBoard(deep), isNull);
+      expect(extractLatestEduBoard([deep]), isNull);
+      expect(completedEduBoardFences(deep, fallbackId: 'row'), isEmpty);
+    }
+  });
+
+  test('real boards in containers keep their own ordinal and trailing text', () {
+    const text = '- ```dsh-board\n  {"steps":[{"body":"first"}]}\n  ```\n\n'
+        '> ~~~dsh-board\r\n> {"steps":[{"body":"second"}]}\r\n> ~~~\r\nAfter';
+    final docs = completedEduBoardFences(text, fallbackId: 'row').toList();
+    expect(docs.map((doc) => doc.id), ['row', 'row_2']);
+    expect(docs.map((doc) => doc.steps.single.body), ['first', 'second']);
+    expect(parseStreamingEduBoard(text)?.fence?.trailing, 'After');
+    expect(numberEduBoardCards(text), contains('> ~~~dsh-board dsh-card=1'));
+  });
+
   test('split can follow a done stream before the Markdown closer, while the archive waits', () {
     const stream = '```dsh-board-stream\n{"type":"step","body":"first"}\n{"type":"done"}';
     const next = '```dsh-board\n{"steps":[{"body":"second"}]}\n```';

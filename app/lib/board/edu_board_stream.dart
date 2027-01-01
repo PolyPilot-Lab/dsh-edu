@@ -46,8 +46,7 @@ String numberEduBoardCards(String markdown) {
   final result = StringBuffer();
   var cursor = 0;
   for (var i = 1; i < fences.length; i++) {
-    final offset = markdown.indexOf(tag, fences[i].start);
-    final end = offset + (fences[i].isStreamHint ? 'dsh-board-stream'.length : tag.length);
+    final end = fences[i].infoEnd;
     result
       ..write(markdown.substring(cursor, end))
       ..write(' dsh-card=$i');
@@ -126,7 +125,7 @@ EduBoardStreamSnapshot? parseStreamingEduBoard(
             isComplete: snap.isComplete,
             completedStepCount: snap.completedStepCount,
             pendingStepTitle: snap.pendingStepTitle,
-            fence: (index: i, payload: f.payload.trim(), trailing: rawMarkdownOrJson.substring(f.end, end)),
+            fence: (index: i, payload: f.payload.trim(), trailing: f.end >= end ? '' : rawMarkdownOrJson.substring(f.end, end)),
           );
         }
       }

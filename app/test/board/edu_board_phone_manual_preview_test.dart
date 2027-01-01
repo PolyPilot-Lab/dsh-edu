@@ -183,6 +183,16 @@ void main() {
     expect(find.byKey(const ValueKey('edu-board-card-s1_m1.0_2')), findsOneWidget);
   });
 
+  testWidgets('manual phone preview follows multiline JSON inside a list', (tester) async {
+    String list(String markdown) => '- ${markdown.replaceAll('"steps":', '\n"steps":').replaceAll('\n', '\n  ')}';
+    final chat = await _open(tester, text: list(_start));
+    chat.emit(_state([_row(list(_final), done: true)]));
+    await pumpFrames(tester);
+    expect(_board(tester).doc.id, 'final-id');
+    expect(_board(tester).doc.steps.last.body, '第二步');
+    expect(_board(tester).isStreaming, isFalse);
+  });
+
   testWidgets('a repeated payload is not enough to choose a different fence', (tester) async {
     final chat = await _open(tester, text: '$_final\n$_start');
     chat.emit(_state([_row('$_final\n$_final', done: true)]));
