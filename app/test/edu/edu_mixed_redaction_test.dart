@@ -62,6 +62,8 @@ void main() {
       '答案 4',
       '【答案】4',
       'Answer 4',
+      'Answer2: 4',
+      'Solution #2: 4',
       'The correct answer is 4',
       'Final Answer = 4',
       'Ans. 4',
@@ -81,6 +83,14 @@ void main() {
       final prompt = EduMaterialIntakePipeline.buildQuestionPrompt(subject: '数学', question: q);
       expect(prompt, isNot(contains('4')), reason: row);
     }
+  });
+
+  test('a numbered answer label stays hidden on a raw page without structured questions', () {
+    const pages = [EduSourcePageRecord(pageNumber: 1, text: '1. 计算 2+2？\nAnswer1: 4')];
+    final view = redactMaterialPages(pages, const []);
+    expect(view.safePageText, contains('2+2'));
+    expect(view.safePageText, isNot(contains('4')));
+    expect(view.maskedAnswer, contains('4'));
   });
 
   test('the last choice cannot absorb an unpunctuated answer or explanation', () {

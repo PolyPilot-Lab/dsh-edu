@@ -241,9 +241,10 @@ final RegExp _kSyllabusLine = RegExp(
 // Match the complete source row before stripping any question number. Group
 // one denotes an explanation, so it cannot become an automatically graded key.
 final _kStandaloneAnswerOrExplanation = RegExp(
-  r'^(?:#{1,6}\s*)?(?:[【\[]?(?:(答案解析|参考解析|解析|详解|解题思路|explanation\b)'
+  r'^(?:#{1,6}\s*)?(?:[【\[]?(?:(答案解析|参考解析|解析|详解|解题思路|explanation(?![a-z]))'
   r'|参考答案(?:及解析)?|正确答案|标准答案|答案汇总|答案及解析|答案|参考解答|解答(?!题)'
-  r'|answer\s*key\b|(?:the\s+)?(?:correct\s+|final\s+)?answers?\b|ans\b\.?|solution\b)[】\]]?'
+  r'|(?:answer\s*key|(?:the\s+)?(?:correct\s+|final\s+)?answers?|ans\.?|solution)'
+  r'(?![a-z])(?:\s*#?\d{1,4}(?=\s*[:：=]))?)[】\]]?'
   r'|[【\[](?:答|解)[】\]]|(?:答|解)\s*[:：])\s*(?:[是为]|is\b)?\s*[:：=]?\s*',
   caseSensitive: false,
 );
