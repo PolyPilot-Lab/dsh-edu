@@ -916,9 +916,9 @@ void main() {
 
       // Real intake sheet wired with previewEduIntakeMaterial (as used by ChatScreen & Drawer).
       final mixedPdf = _buildTestPdf([_textStream('1. Evaluate integral x dx'), _kImageStream]);
-      final tempDir = await Directory.systemTemp.createTemp('edu_pdf_chat_preview_');
-      addTearDown(() async {
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      final tempDir = Directory.systemTemp.createTempSync('edu_pdf_chat_preview_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
       });
       final channel = _FakePdfFilesChannel(
         pages: const [(width: 595, height: 842), (width: 595, height: 842)],
@@ -962,6 +962,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('edu_crop_cancel')));
       await tester.pump();
       await _pumpUntil(tester, () => find.byType(EduImageCropSheet).evaluate().isEmpty);
+      await tester.pump(const Duration(milliseconds: 400));
       expect(find.byKey(const ValueKey('edu_pdf_page_tile_1')), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('edu_pdf_page_tile_1')));
@@ -982,9 +983,9 @@ void main() {
     testWidgets('partial temp PDF write failure deletes partial file before picker closes', (tester) async {
       await _setViewport(tester, const Size(390, 844));
       final pdfBytes = _buildTestPdf([_kImageStream]);
-      final tempDir = await Directory.systemTemp.createTemp('edu_pdf_partial_write_');
-      addTearDown(() async {
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      final tempDir = Directory.systemTemp.createTempSync('edu_pdf_partial_write_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
       });
       final channel = _FakePdfFilesChannel(pages: const [(width: 595, height: 842)]);
       String? createdPath;
