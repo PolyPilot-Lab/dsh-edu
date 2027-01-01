@@ -1548,13 +1548,13 @@ bool _hasBoundaryFraming(String text) {
 }
 
 // Without spaces a two-character term may straddle two unrelated words.
-// Require one plausible edge (punctuation, a linking word or a predicate)
+// Require plausible edges on both sides (punctuation, linking words or predicates)
 // for each occurrence, including aliases and the roots of longer terms.
 final _shortHanTerm = RegExp(r'^[\u4E00-\u9FFF]{2}$');
-final _beforeTerm = RegExp(r'[^\u4E00-\u9FFF]|[的与和或及是为用由把将求得对从在若当让有该其于阶偏]');
+final _beforeTerm = RegExp(r'[^\u4E00-\u9FFF]|[的与和或及是为用由把将求得对从在若当让有该其于阶偏上内下且不需使以取算到]');
 final _afterTerm = RegExp(
-  r'[^\u4E00-\u9FFF]|[的与和或及是为在有能可会等于时就法越]|'
-  r'表示|描述|衡量|反映|意味着|对应|刻画|代表|说明|存在|函数',
+  r'[^\u4E00-\u9FFF]|[的与和或及是为在有能可会等于时就法越且则并应不需]|'
+  r'表示|描述|衡量|反映|意味着|对应|刻画|代表|说明|存在|函数|运算|公式|定理|性质|定义|可以|需要',
 );
 
 bool _matchesConcept(String explanation, String concept) {
@@ -1569,10 +1569,8 @@ bool _matchesConcept(String explanation, String concept) {
         .allMatches(explanation)
         .any(
           (m) =>
-              m.start == 0 ||
-              m.end == explanation.length ||
-              _beforeTerm.matchAsPrefix(explanation, m.start - 1) != null ||
-              _afterTerm.matchAsPrefix(explanation, m.end) != null,
+              (m.start == 0 || _beforeTerm.matchAsPrefix(explanation, m.start - 1) != null) &&
+              (m.end == explanation.length || _afterTerm.matchAsPrefix(explanation, m.end) != null),
         );
   }
 

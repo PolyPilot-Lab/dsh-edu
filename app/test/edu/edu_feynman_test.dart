@@ -313,6 +313,28 @@ void main() {
       }
     });
 
+    test('a connector before a partial Han word cannot establish independent mastery', () {
+      const checkpoint = EduFeynmanCheckpoint(
+        stepId: 'log',
+        title: '对数',
+        promptQuestion: '请解释',
+        keyConcepts: ['对数'],
+      );
+      for (final phrase in ['因为对数学不感兴趣', '对数学不感兴趣', '因为对数字不敏感', '因为对数据没有疑问']) {
+        final score = evaluateFeynmanExplanation(
+          checkpoint: checkpoint,
+          explanation: '$phrase，所以我决定提前下班回家。如果今晚还有时间，就去超市买菜，否则直接在楼下吃晚饭。',
+        );
+        expect(score.matchedConcepts, isEmpty, reason: phrase);
+        expect(score.passedIndependently, isFalse, reason: phrase);
+      }
+      final score = evaluateFeynmanExplanation(
+        checkpoint: checkpoint,
+        explanation: '我以前对数学不感兴趣，因为对数表示底数要取的指数，所以可以用乘方检验结果是否正确。',
+      );
+      expect(score.matchedConcepts, ['对数']);
+    });
+
     test('distinctive compound roots and symbolic terms remain recognizable', () {
       const checkpoint = EduFeynmanCheckpoint(
         stepId: 'terms',
