@@ -271,6 +271,32 @@ void main() {
       }
     });
 
+    test('a pass with help or a revealed answer cannot earn a long easy interval', () {
+      for (final status in [StudyItemStatus.independentPass, StudyItemStatus.selfChecked]) {
+        for (final revealed in [true, false]) {
+          final rating = revealed ? EduFsrsRating.again : EduFsrsRating.hard;
+          final card = EduFsrsCardState.fromLedgerEntry(
+            StudyLedgerItem(
+              key: '高数/混合记录',
+              subject: '高数',
+              title: '复测',
+              sessionId: 's1',
+              status: status,
+              assisted: !revealed,
+              seenAnswer: revealed,
+              updatedAt: baseTime.add(const Duration(days: 20)).toIso8601String(),
+              nextReviewAt: baseTime.add(const Duration(days: 14)).toIso8601String(),
+              reviewStage: 3,
+            ),
+          );
+          expect(card.lastRating, rating);
+          expect(card.lastReviewedAt, baseTime);
+          expect(card.stabilityDays, scheduler.initialStability(rating));
+          expect(card.lapses, 1);
+        }
+      }
+    });
+
     test('missing or invalid due dates use the existing review timestamp and stage interval', () {
       for (final nextReviewAt in [null, 'invalid']) {
         final card = EduFsrsCardState.fromLedgerEntry(

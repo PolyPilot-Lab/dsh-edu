@@ -100,7 +100,10 @@ final class EduFsrsCardState {
     final dueAt = DateTime.tryParse(item.nextReviewAt ?? '')?.toUtc();
     final scheduledReview = dueAt?.subtract(Duration(days: intervalDays)) ?? updatedAt;
 
-    switch (item.status) {
+    // Legacy records can retain a pass label after hints or a reveal.
+    final passed = item.status == StudyItemStatus.independentPass || item.status == StudyItemStatus.selfChecked;
+    final assistedPass = passed && (item.assisted || item.seenAnswer);
+    switch (assistedPass ? StudyItemStatus.assistedOrGap : item.status) {
       case StudyItemStatus.unattempted:
       case StudyItemStatus.missingSource:
         return EduFsrsCardState(
@@ -158,7 +161,7 @@ final class EduFsrsCardState {
           difficulty: scheduler.initialDifficulty(rating),
           reps: 1,
           lapses: 1,
-          lastReviewedAt: updatedAt,
+          lastReviewedAt: assistedPass ? scheduledReview : updatedAt,
           lastRating: rating,
         );
 
