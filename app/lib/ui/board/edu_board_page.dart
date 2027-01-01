@@ -310,6 +310,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   EduLassoGesture? _activeLassoGesture;
   List<EduInkStroke> _circledInkStrokes = const [];
   double _activeLassoZoom = 1.0;
+  final Set<String> _unlockedPredictStepIds = <String>{};
 
   void _clearLassoSelection() {
     _circledStepIds = const {};
@@ -322,7 +323,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   void _reconcileCircledInk() {
     if (_circledInkStrokes.isEmpty) return;
-    final current = _ink.strokes.toSet();
+    final current = _showInk ? _ink.strokes.toSet() : const <EduInkStroke>{};
     final remaining = [
       for (final stroke in _circledInkStrokes)
         if (current.contains(stroke)) stroke,
@@ -747,17 +748,26 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     // A new document or session never receives the previous page's work.
     if (previous == null) {
       _scratchpads.clear();
-    } else if (_scratchpads.isNotEmpty) {
+      _unlockedPredictStepIds.clear();
+    } else {
       final before = {for (final step in previous.steps) step.id: step};
       final after = {for (final step in _doc.steps) step.id: step};
-      _scratchpads.removeWhere((id, _) {
-        final oldStep = before[id];
-        final newStep = after[id];
-        return oldStep == null || newStep == null || !sameEduBoardStepContent(oldStep, newStep);
-      });
+      if (_scratchpads.isNotEmpty) {
+        _scratchpads.removeWhere((id, _) {
+          final oldStep = before[id];
+          final newStep = after[id];
+          return oldStep == null || newStep == null || !sameEduBoardStepContent(oldStep, newStep);
+        });
+      }
+      if (_unlockedPredictStepIds.isNotEmpty) {
+        _unlockedPredictStepIds.removeWhere((id) {
+          final oldStep = before[id];
+          final newStep = after[id];
+          return oldStep == null || newStep == null || !sameEduBoardStepContent(oldStep, newStep);
+        });
+      }
     }
-    _circledStepIds = const {};
-    _activeLassoRegion = null;
+    _clearLassoSelection();
     _furthestReveal = 0;
     _reportedAssistIds.clear();
     _assistWrites.clear();
@@ -2119,12 +2129,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _doc,
       revealedCount: _revealedCount,
       stepWriteProgress: _visionWriteProgressMap(),
+      unlockedPredictStepIds: _unlockedPredictStepIds,
     );
     final allStepRects = {for (final entry in _layout.steps.entries) entry.key: entry.value.rect};
     return (
       doc: visibleDoc,
       stepRects: visibleStepRectsForDoc(allStepRects, visibleDoc),
-      strokes: visibleInkStrokesForDoc(_ink.strokes, visibleDoc),
+      strokes: _showInk ? visibleInkStrokesForDoc(_ink.strokes, visibleDoc) : const <EduInkStroke>[],
     );
   }
 
@@ -2133,6 +2144,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     List<EduInkStroke>? overrideStrokes,
     Size? scratchpadSize,
     List<Offset> lassoPolygon = const [],
+    EduLassoGesture? lassoGesture,
     double lassoZoom = 1.0,
     bool fromLasso = false,
     String? customQuestion,
@@ -2186,6 +2198,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         stepRects: scope.stepRects,
         targetStepIds: visibleTargetIds,
         lassoPolygon: fromLasso ? lassoPolygon : null,
+        lassoGesture: fromLasso ? lassoGesture : null,
         lassoZoom: lassoZoom,
         allowLatestClusterFallback: !fromLasso,
         studentIntent: customQuestion,
@@ -2219,6 +2232,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       strokes: strokes,
       stepHeaders: stepHeaders,
       lassoPolygon: overlayPolygon,
+      lassoGesture: fromLasso ? lassoGesture : null,
+      lassoZoom: fromLasso ? lassoZoom : null,
       surface: _surface,
       stepId: steps.isNotEmpty ? steps.first.id : null,
     );
@@ -2633,8 +2648,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   void _quoteSteps(List<EduBoardStep> steps, {String? prefix}) {
     final onQuote = widget.onQuote;
     if (onQuote == null || steps.isEmpty) return;
+    final scope = _visibleVisionScope();
+    final visibleById = {for (final s in scope.doc.steps) s.id: s};
+    final visibleSteps = [
+      for (final s in steps) ?visibleById[s.id],
+    ];
+    if (visibleSteps.isEmpty) return;
     Feel.tick();
-    final body = steps.map((s) => s.quoteExcerpt()).join('\n\n');
+    final body = visibleSteps.map((s) => s.quoteExcerpt()).join('\n\n');
     final quote = prefix == null ? body : '$prefix\n$body';
     onQuote(quote);
     if (!widget.embedded) {
@@ -2648,7 +2669,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       doc: _doc,
       activeIndex: _activeIndex,
       revealedCount: _revealedCount,
-      strokes: _ink.strokes,
+      strokes: _showInk ? _ink.strokes : const <EduInkStroke>[],
       cardRects: rects,
       circledStepIds: _circledStepIds,
       surfaceLabel: _surface.label,
@@ -2948,6 +2969,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                         )
                     : null,
                 onLabInteraction: widget.onLabInteraction,
+                onPredictUnlocked: () => _unlockedPredictStepIds.add(step.id),
                 onOpenClosedBook: _hasClosedBookFor(step) ? () => unawaited(_openClosedBook(step)) : null,
                 onOpenSource: (snippet) => _openSource(step, snippet),
               );
@@ -3957,6 +3979,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                       ? const {}
                                       : {for (final s in circledSteps) s.id},
                                   lassoPolygon: _activeLassoPolygon,
+                                  lassoGesture: _activeLassoGesture,
                                   lassoZoom: _activeLassoZoom,
                                   fromLasso: true,
                                 ),
@@ -4155,7 +4178,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               border: chromeBorder,
                               onTap: () {
                                 Feel.tick();
-                                setState(() => _showInk = !_showInk);
+                                setState(() {
+                                  _showInk = !_showInk;
+                                  if (!_showInk) _reconcileCircledInk();
+                                });
                               },
                             ),
                             const SizedBox(width: 4),

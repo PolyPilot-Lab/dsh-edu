@@ -46,6 +46,7 @@ EduBoardDoc visibleBoardForVision(
   EduBoardDoc doc, {
   required int revealedCount,
   Map<String, double> stepWriteProgress = const {},
+  Set<String> unlockedPredictStepIds = const {},
 }) {
   final limit = revealedCount.clamp(0, doc.steps.length);
   final visibleIdSet = <String>{};
@@ -61,7 +62,13 @@ EduBoardDoc visibleBoardForVision(
   for (final step in doc.steps) {
     if (!visibleIdSet.contains(step.id)) continue;
     final progress = stepWriteProgress[step.id] ?? 1.0;
-    final sanitized = _sanitizeVisibleStep(doc, step, visibleIdSet: visibleIdSet, writeProgress: progress);
+    final sanitized = _sanitizeVisibleStep(
+      doc,
+      step,
+      visibleIdSet: visibleIdSet,
+      writeProgress: progress,
+      predictUnlocked: unlockedPredictStepIds.contains(step.id),
+    );
     visibleSteps.add(sanitized);
     visibleById[step.id] = sanitized;
   }
@@ -212,6 +219,7 @@ EduInkRegionCapture captureEduInkRegion({
   required Map<String, Rect> stepRects,
   required Set<String> targetStepIds,
   List<Offset>? lassoPolygon,
+  EduLassoGesture? lassoGesture,
   double lassoZoom = 1.0,
   bool allowLatestClusterFallback = true,
   double margin = 64.0,
@@ -233,7 +241,7 @@ EduInkRegionCapture captureEduInkRegion({
     if (directHits.isNotEmpty || targetStepIds.isEmpty) {
       selectedStrokes = directHits;
     } else {
-      final gesture = classifyLassoGesture(finiteLasso, zoom: lassoZoom);
+      final gesture = lassoGesture ?? classifyLassoGesture(finiteLasso, zoom: lassoZoom);
       selectedStrokes = gesture == EduLassoGesture.loop
           ? const []
           : selectStrokesNearSteps(
@@ -407,9 +415,15 @@ EduBoardStep _sanitizeVisibleStep(
   EduBoardStep step, {
   required Set<String> visibleIdSet,
   required double writeProgress,
+  required bool predictUnlocked,
 }) {
   final fullyRevealed = writeProgress >= 0.999;
-  final formulaStarted = fullyRevealed || _hasFormulaSliceStarted(step, writeProgress);
+  final predictLocked = step.predict != null && !predictUnlocked;
+  final hasFormula = step.formula != null && step.formula!.trim().isNotEmpty;
+  final predictWrapsMedia = predictLocked && (hasFormula || step.lab != null || step.uiJson != null);
+  final predictWrapsBodyOnly = predictLocked && !predictWrapsMedia && step.body.trim().isNotEmpty;
+  final formulaVisible = !predictWrapsMedia && (fullyRevealed || _hasFormulaSliceStarted(step, writeProgress));
+  final bodyVisible = !predictWrapsBodyOnly && fullyRevealed;
   final visibleCues = <EduBoardCue>[
     for (final cue in step.cues)
       if (_cueTargetsVisibleIds(fullDoc, cue, owner: step, visibleIdSet: visibleIdSet)) cue,
@@ -417,7 +431,10 @@ EduBoardStep _sanitizeVisibleStep(
   final visiblePhrases = {
     for (final cue in visibleCues) cue.id: ?step.cuePhrases[cue.id],
   };
-  if (fullyRevealed && visibleCues.length == step.cues.length && visiblePhrases.length == step.cuePhrases.length) {
+  if (fullyRevealed &&
+      !predictLocked &&
+      visibleCues.length == step.cues.length &&
+      visiblePhrases.length == step.cuePhrases.length) {
     return step;
   }
   return EduBoardStep(
@@ -426,13 +443,13 @@ EduBoardStep _sanitizeVisibleStep(
     order: step.order,
     kind: step.kind,
     title: step.title,
-    body: fullyRevealed ? step.body : '',
-    formula: formulaStarted ? step.formula : null,
-    why: fullyRevealed ? step.why : null,
-    tag: formulaStarted ? step.tag : null,
-    say: fullyRevealed ? step.say : null,
-    lab: fullyRevealed ? step.lab : null,
-    uiJson: fullyRevealed ? step.uiJson : null,
+    body: bodyVisible ? step.body : '',
+    formula: formulaVisible ? step.formula : null,
+    why: fullyRevealed && !predictLocked ? step.why : null,
+    tag: formulaVisible ? step.tag : null,
+    say: fullyRevealed && !predictLocked ? step.say : null,
+    lab: fullyRevealed && !predictWrapsMedia ? step.lab : null,
+    uiJson: fullyRevealed && !predictWrapsMedia ? step.uiJson : null,
     cues: List.unmodifiable(visibleCues),
     cuePhrases: Map.unmodifiable(visiblePhrases),
     predict: step.predict,

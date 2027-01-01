@@ -56,6 +56,8 @@ Future<Uint8List> renderEduInkSnapshotPng({
   required List<EduInkStroke> strokes,
   List<({EduBoardStep step, Rect rect})> stepHeaders = const [],
   List<Offset> lassoPolygon = const [],
+  EduLassoGesture? lassoGesture,
+  double? lassoZoom,
   EduBoardSurface surface = EduBoardSurface.whiteboard,
   double maxDimension = 1024.0,
 }) async {
@@ -106,7 +108,9 @@ Future<Uint8List> renderEduInkSnapshotPng({
 
   // 3.5 Subtle translucent wash for closed world-space lasso polygon (drawn under ink for crisp OCR).
   final finiteLasso = _finiteLassoPoints(lassoPolygon);
-  final lassoIsLoop = _isClosedLassoPolygon(finiteLasso, zoom: math.max(1.0, uniformScale));
+  final lassoIsLoop = lassoGesture != null
+      ? lassoGesture == EduLassoGesture.loop && finiteLasso.length >= 3
+      : _isClosedLassoPolygon(finiteLasso, zoom: lassoZoom ?? math.max(1.0, uniformScale));
   if (lassoIsLoop) {
     _paintLassoFill(canvas, finiteLasso);
   }
@@ -160,6 +164,8 @@ Future<DraftAttachment> buildInkDraftAttachment({
   required List<EduInkStroke> strokes,
   List<({EduBoardStep step, Rect rect})> stepHeaders = const [],
   List<Offset> lassoPolygon = const [],
+  EduLassoGesture? lassoGesture,
+  double? lassoZoom,
   EduBoardSurface surface = EduBoardSurface.whiteboard,
   double maxDimension = 1024.0,
   String? stepId,
@@ -169,6 +175,8 @@ Future<DraftAttachment> buildInkDraftAttachment({
     strokes: strokes,
     stepHeaders: stepHeaders,
     lassoPolygon: lassoPolygon,
+    lassoGesture: lassoGesture,
+    lassoZoom: lassoZoom,
     surface: surface,
     maxDimension: maxDimension,
   );

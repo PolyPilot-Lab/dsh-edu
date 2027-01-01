@@ -15,6 +15,7 @@ import 'package:dsh_app/board/edu_board_lasso.dart';
 import 'package:dsh_app/board/edu_board_layout.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_board_vision_payload.dart';
+import 'package:dsh_app/board/edu_lab_humanities_spec.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/attachments.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
@@ -703,6 +704,347 @@ void main() {
         );
         expect(pngBytes.sublist(0, 8), const [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
       }
+    });
+
+    test('honors explicit canvas lassoGesture instead of reclassifying at export scale', () async {
+      // 14x14 world-space polygon: classified as tap/line at 1.0x canvas zoom (<18px),
+      // but would be reclassified as a closed loop if evaluated at 2.0x export scale!
+      final smallPoly = _loopPoints(const Offset(100, 100), 7, 7, count: 12);
+      final worldRect = const Rect.fromLTWH(70, 70, 60, 60);
+
+      final asLine = await renderEduInkSnapshotPng(
+        worldRect: worldRect,
+        strokes: const [],
+        lassoPolygon: smallPoly,
+        lassoGesture: EduLassoGesture.line,
+      );
+      final asLoop = await renderEduInkSnapshotPng(
+        worldRect: worldRect,
+        strokes: const [],
+        lassoPolygon: smallPoly,
+        lassoGesture: EduLassoGesture.loop,
+      );
+
+      final lineImg = await _decodePngRgba(asLine);
+      final loopImg = await _decodePngRgba(asLoop);
+      // Center pixel of the polygon: closed loop paints a translucent violet fill, open line leaves ivory paper.
+      final cx = lineImg.width ~/ 2;
+      final cy = lineImg.height ~/ 2;
+      final idx = (cy * lineImg.width + cx) * 4;
+      final lineBlueDelta = lineImg.rgba[idx + 2] - lineImg.rgba[idx + 1];
+      final loopBlueDelta = loopImg.rgba[idx + 2] - loopImg.rgba[idx + 1];
+      expect(loopBlueDelta, greaterThan(lineBlueDelta + 6));
+    });
+  });
+
+  group('Review blockers: hidden ink, locked predict gate, and same-ID revision cleanup', () {
+    test('visibleBoardForVision strips locked predict formula/body/why/say until unlocked', () {
+      const predict = EduPredictChallenge(
+        question: '先猜一猜导数结果',
+        options: ['2x', 'x^2'],
+        correctIndex: 0,
+      );
+      final doc = EduBoardDoc(
+        id: 'predict-vision-doc',
+        title: '先猜后看测试',
+        columns: const [
+          EduBoardColumn(
+            id: 'c1',
+            title: '主线',
+            steps: [
+              EduBoardStep(
+                id: 'p_formula',
+                columnIndex: 0,
+                order: 0,
+                kind: EduStepKind.derivation,
+                title: '猜公式',
+                body: '已知 f(x) = x^2',
+                formula: r'SECRET_FORMULA_2X',
+                why: 'SECRET_WHY_RULE',
+                say: 'SECRET_SAY_ANSWER',
+                predict: predict,
+              ),
+              EduBoardStep(
+                id: 'p_body',
+                columnIndex: 0,
+                order: 1,
+                kind: EduStepKind.derivation,
+                title: '猜结论',
+                body: 'SECRET_BODY_CONCLUSION',
+                say: 'SECRET_BODY_SAY',
+                predict: predict,
+              ),
+            ],
+          ),
+        ],
+        steps: const [
+          EduBoardStep(
+            id: 'p_formula',
+            columnIndex: 0,
+            order: 0,
+            kind: EduStepKind.derivation,
+            title: '猜公式',
+            body: '已知 f(x) = x^2',
+            formula: r'SECRET_FORMULA_2X',
+            why: 'SECRET_WHY_RULE',
+            say: 'SECRET_SAY_ANSWER',
+            predict: predict,
+          ),
+          EduBoardStep(
+            id: 'p_body',
+            columnIndex: 0,
+            order: 1,
+            kind: EduStepKind.derivation,
+            title: '猜结论',
+            body: 'SECRET_BODY_CONCLUSION',
+            say: 'SECRET_BODY_SAY',
+            predict: predict,
+          ),
+        ],
+      );
+
+      final locked = visibleBoardForVision(doc, revealedCount: 2);
+      expect(locked.steps[0].formula, isNull);
+      expect(locked.steps[0].why, isNull);
+      expect(locked.steps[0].say, isNull);
+      expect(locked.steps[0].body, '已知 f(x) = x^2');
+      expect(locked.steps[1].body, isEmpty);
+      expect(locked.steps[1].say, isNull);
+
+      final prompt = buildInkVisionPrompt(doc: locked, steps: locked.steps, strokeCount: 1);
+      expect(prompt, isNot(contains('SECRET_FORMULA_2X')));
+      expect(prompt, isNot(contains('SECRET_WHY_RULE')));
+      expect(prompt, isNot(contains('SECRET_BODY_CONCLUSION')));
+
+      final unlocked = visibleBoardForVision(
+        doc,
+        revealedCount: 2,
+        unlockedPredictStepIds: const {'p_formula', 'p_body'},
+      );
+      expect(unlocked.steps[0].formula, r'SECRET_FORMULA_2X');
+      expect(unlocked.steps[0].why, 'SECRET_WHY_RULE');
+      expect(unlocked.steps[1].body, 'SECRET_BODY_CONCLUSION');
+    });
+
+    testWidgets('hiding ink excludes canvas strokes from card lasso vision submission', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final doc = _fourStepDoc();
+      final archive = EduBoardArchive(rootDir: () async => throw StateError('No platform storage'));
+      final submitted = Completer<({DraftAttachment attachment, String prompt})>();
+
+      await tester.pumpWidget(
+        _wrap(
+          EduBoardPage(
+            doc: doc,
+            embedded: true,
+            archive: archive,
+            onQuote: (_) {},
+            onSubmitInkVision: (attachment, prompt) {
+              if (!submitted.isCompleted) {
+                submitted.complete((attachment: attachment, prompt: prompt));
+              }
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final canvasWidget = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+      final step1Rect = canvasWidget.layout.steps['step_visible_1']!.rect;
+      final cam = canvasWidget.cameraListenable!.value;
+      // Draw bold blue stroke directly across step 1.
+      canvasWidget.ink
+        ..begin(Offset(step1Rect.left + 20, step1Rect.center.dy), EduBoardTool.bluePen, cam.zoom)
+        ..move(Offset(step1Rect.right - 20, step1Rect.center.dy))
+        ..end();
+      canvasWidget.onInkChanged();
+      await tester.pump();
+
+      // Enter lasso mode, then hide ink via 隐迹 chip before circling step 1.
+      await tester.tap(find.byKey(const ValueKey('tool-lasso')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('tool-toggle-ink')));
+      await tester.pump();
+
+      final step1Screen = Rect.fromPoints(
+        cam.worldToScreen(step1Rect.topLeft),
+        cam.worldToScreen(step1Rect.bottomRight),
+      );
+      final g = await tester.startGesture(step1Screen.center + const Offset(80, 0), pointer: 96);
+      await tester.pump(const Duration(milliseconds: 16));
+      for (var i = 1; i <= 14; i++) {
+        final angle = (i / 14) * math.pi * 2.0;
+        await g.moveTo(step1Screen.center + Offset(80 * math.cos(angle), 55 * math.sin(angle)));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await g.up();
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('edu-board-lasso-vision')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('edu-board-lasso-vision')));
+      for (var i = 0; i < 60 && !submitted.isCompleted; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump();
+      }
+      expect(submitted.isCompleted, isTrue);
+      final result = await submitted.future;
+      expect(result.prompt, isNot(contains('共 1 笔')));
+
+      final decoded = (await tester.runAsync(() => _decodePngRgba(result.attachment.bytes)))!;
+      var blueInkPixels = 0;
+      for (var i = 0; i < decoded.rgba.length; i += 4) {
+        final r = decoded.rgba[i];
+        final b = decoded.rgba[i + 2];
+        final a = decoded.rgba[i + 3];
+        if (a >= 200 && b > 110 && r < 40 && b - r > 80) blueInkPixels++;
+      }
+      expect(blueInkPixels, 0, reason: 'Hidden ink strokes must never be painted into vision snapshots');
+    });
+
+    testWidgets('locked predict step omits hidden formula in quote and vision until student guesses', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      const step = EduBoardStep(
+        id: 'predict_step_1',
+        columnIndex: 0,
+        order: 0,
+        kind: EduStepKind.derivation,
+        title: '求导先猜后看',
+        body: '求 y = x^3 的导数',
+        formula: r'HIDDEN_DERIVATIVE_3X2',
+        predict: EduPredictChallenge(
+          question: '先猜一下导数是？',
+          options: ['3x^2', 'x^2'],
+          correctIndex: 0,
+        ),
+      );
+      final doc = const EduBoardDoc(
+        id: 'predict-widget-board',
+        title: '先猜后看白板',
+        columns: [EduBoardColumn(id: 'c1', title: '主线', steps: [step])],
+        steps: [step],
+      );
+      final archive = EduBoardArchive(rootDir: () async => throw StateError('No platform storage'));
+      final quotes = <String>[];
+
+      await tester.pumpWidget(
+        _wrap(
+          EduBoardPage(
+            doc: doc,
+            embedded: true,
+            archive: archive,
+            onQuote: quotes.add,
+            onSubmitInkVision: (_, _) {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Quote while predict gate is still locked: hidden formula must NOT appear.
+      await tester.tap(find.text('问这一步'));
+      await tester.pump();
+      expect(quotes, hasLength(1));
+      expect(quotes.last, isNot(contains('HIDDEN_DERIVATIVE_3X2')));
+
+      // Unlock predict gate by choosing an option -> quote now includes formula.
+      await tester.tap(find.text('3x^2'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('问这一步'));
+      await tester.pump();
+      expect(quotes, hasLength(2));
+      expect(quotes.last, contains('HIDDEN_DERIVATIVE_3X2'));
+    });
+
+    testWidgets('same-ID board revision clears active blank-canvas lasso selection', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final docV1 = _fourStepDoc();
+      final first = docV1.steps.first;
+      final revisedFirst = EduBoardStep(
+        id: first.id,
+        columnIndex: first.columnIndex,
+        order: first.order,
+        kind: first.kind,
+        title: first.title,
+        body: '修订后的第一步题干',
+        formula: first.formula,
+        why: first.why,
+        tag: first.tag,
+        say: first.say,
+      );
+      final revisedSteps = [revisedFirst, ...docV1.steps.skip(1)];
+      final docV2 = EduBoardDoc(
+        id: docV1.id,
+        title: docV1.title,
+        columns: [
+          EduBoardColumn(
+            id: docV1.columns.first.id,
+            title: docV1.columns.first.title,
+            steps: [revisedFirst, ...docV1.columns.first.steps.skip(1)],
+          ),
+          ...docV1.columns.skip(1),
+        ],
+        steps: revisedSteps,
+      );
+      final archive = EduBoardArchive(rootDir: () async => throw StateError('No platform storage'));
+
+      await tester.pumpWidget(
+        _wrap(
+          EduBoardPage(
+            doc: docV1,
+            embedded: true,
+            archive: archive,
+            onQuote: (_) {},
+            onSubmitInkVision: (_, _) {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final canvasWidget = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+      final cam = canvasWidget.cameraListenable!.value;
+      const blankCenter = Offset(860, 280);
+      canvasWidget.ink
+        ..begin(cam.screenToWorld(blankCenter + const Offset(-30, 0)), EduBoardTool.bluePen, cam.zoom)
+        ..move(cam.screenToWorld(blankCenter + const Offset(30, 0)))
+        ..end();
+      canvasWidget.onInkChanged();
+      await tester.pump();
+
+      await tester.tap(find.byKey(const ValueKey('tool-lasso')));
+      await tester.pump();
+      final g = await tester.startGesture(blankCenter + const Offset(60, 0), pointer: 97);
+      await tester.pump(const Duration(milliseconds: 16));
+      for (var i = 1; i <= 14; i++) {
+        final angle = (i / 14) * math.pi * 2.0;
+        await g.moveTo(blankCenter + Offset(60 * math.cos(angle), 40 * math.sin(angle)));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await g.up();
+      await tester.pump();
+      expect(find.byKey(const ValueKey('edu-board-lasso-bar')), findsOneWidget);
+
+      // Push same-ID revised document -> triggers _resetAssistAuthorization -> clears lasso selection completely.
+      await tester.pumpWidget(
+        _wrap(
+          EduBoardPage(
+            doc: docV2,
+            embedded: true,
+            archive: archive,
+            onQuote: (_) {},
+            onSubmitInkVision: (_, _) {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-board-lasso-bar')), findsNothing);
     });
   });
 }
