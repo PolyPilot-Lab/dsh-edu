@@ -161,7 +161,8 @@ abstract final class EduCheatSheetExporter {
   /// honoring DSH-EDU's anti-self-deception guardrails (assisted items stay
   /// strictly below the `0.85` weak threshold).
   static double estimateMasteryScore(StudyLedgerItem item) {
-    if (item.assisted) {
+    // Viewing a solution can leave the historical independentPass status intact.
+    if (item.assisted || item.seenAnswer) {
       return switch (item.status) {
         StudyItemStatus.needsReview => 0.25,
         StudyItemStatus.viewed => 0.35,
@@ -238,7 +239,8 @@ abstract final class EduCheatSheetExporter {
         item.subject,
         item.status.wireValue,
         if (item.pending) '待独立过',
-        if (item.assisted) '受助',
+        if (item.assisted) '本轮已受助',
+        if (item.seenAnswer) '本轮已查看答案',
         if (board != null) '白板',
       ]);
 

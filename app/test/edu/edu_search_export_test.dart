@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/edu/edu_bookshelf_model.dart';
 import 'package:dsh_app/edu/edu_cheatsheet_exporter.dart';
@@ -147,6 +149,64 @@ void main() {
   });
 
   group('EduKnowledgeSearchIndex (Okapi BM25)', () {
+    test('masked source search excludes quoted CSV answers from browse, matches and direct pages', () {
+      final material = _sampleMaterial().copyWith(
+        fileName: '练习.csv',
+        format: 'csv',
+        pages: const [EduSourcePageRecord(pageNumber: 8, text: '"题目","答案","解析"\n"最大行星？","木星","气态巨行星"')],
+      );
+      final index = EduKnowledgeSearchIndex()..addBookshelfMaterial(material, bookId: 'geography');
+      final direct = EduSearchDocument.fromSourcePage(material, material.pages.single);
+      expect(direct.body, contains('最大行星'));
+      expect(direct.body, isNot(matches(RegExp('木星|气态巨行星'))));
+      for (final query in ['', '最大行星']) {
+        final hit = index.search(query).single;
+        expect(hit.document.body, direct.body);
+        expect(hit.document.metadata['bookId'], 'geography');
+        expect(hit.document.metadata['pageNumber'], 8);
+        expect(hit.document.subtitle, contains('[P.8 原页]'));
+        expect(hit.snippet, contains('最大行星'));
+        expect(hit.snippet, isNot(matches(RegExp('木星|气态巨行星'))));
+      }
+      expect(index.search('木星'), isEmpty);
+      expect(index.search('气态'), isEmpty);
+      // A BM25 query can still match the public bigram 行星 from the stem.
+      for (final hit in index.search('气态巨行星')) {
+        expect(hit.snippet, isNot(contains('气态')));
+      }
+    });
+
+    test('masked source search handles cross-page keys and quoted answer continuations', () {
+      final material = _sampleMaterial().copyWith(
+        pages: const [
+          EduSourcePageRecord(pageNumber: 1, text: '1. 太阳系中最大的行星是哪颗？\n参考答案'),
+          EduSourcePageRecord(pageNumber: 2, text: '1. JupiterSecret'),
+        ],
+      );
+      final index = EduKnowledgeSearchIndex()..addBookshelfMaterial(material);
+      expect(index.search('JupiterSecret'), isEmpty);
+      expect(index.search('太阳系').single.document.metadata['pageNumber'], 1);
+      expect(EduSearchDocument.fromSourcePage(material, material.pages.last).body, isNot(contains('JupiterSecret')));
+
+      final split = material.copyWith(
+        fileName: '试卷.csv',
+        format: 'csv',
+        pages: const [
+          EduSourcePageRecord(pageNumber: 3, text: '题目,答案\n最大行星？,"第一行'),
+          EduSourcePageRecord(pageNumber: 4, text: '2. 木星？\n末行"\n地球的卫星？,月球\n\n3. 计算1+1？\n答案：2'),
+        ],
+      );
+      final csv = EduKnowledgeSearchIndex()..addBookshelfMaterial(split);
+      expect(csv.search('地球的卫星').single.document.metadata['pageNumber'], 4);
+      expect(csv.search('月球'), isEmpty);
+      expect(csv.search('木星'), isEmpty);
+      expect(csv.search('').map((hit) => hit.snippet).join(), isNot(matches(RegExp('第一行|木星|末行|月球'))));
+      final malformed = split.copyWith(
+        pages: const [EduSourcePageRecord(pageNumber: 5, text: '"题目","答案","解析"\n"最大行星？","SECRET","未闭合')],
+      );
+      expect(EduSearchDocument.fromSourcePage(malformed, malformed.pages.single).body, isNot(contains('SECRET')));
+    });
+
     test('title match beats body-only match', () {
       final index = EduKnowledgeSearchIndex(
         documents: const [
@@ -300,6 +360,40 @@ void main() {
   });
 
   group('EduCheatSheetExporter', () {
+    test('current exposure keeps a historical pass weak until a fresh variant succeeds', () async {
+      final root = await Directory.systemTemp.createTemp('edu-search-ledger-');
+      addTearDown(() => root.delete(recursive: true));
+      final file = File.fromUri(root.uri.resolve('ledger.json'));
+      final writer = StudyLedgerLocalWriter.forFile(resolveFile: () async => file);
+      for (final viewed in [true, false]) {
+        final key = viewed ? '数学/行星轨道' : '数学/圆周运动';
+        final first = (await writer.recordIndependentPass(key: key)).item!;
+        List<EduCheatSheetEntry> entries(StudyLedgerItem item) =>
+            EduCheatSheetExporter.fromBoardDocsAndLedger(ledgerItems: [item]);
+        expect(EduCheatSheetExporter.filterEntries(entries(first)), isEmpty);
+
+        final exposed = (viewed ? await writer.recordView(key: key) : await writer.recordAssist(key: key)).item!;
+        expect(exposed.status, StudyItemStatus.independentPass);
+        expect(exposed.seenAnswer, viewed);
+        expect(exposed.assisted, !viewed);
+        final list = entries(exposed);
+        final weak = EduCheatSheetExporter.filterEntries(list).single;
+        final label = viewed ? '本轮已查看答案' : '本轮已受助';
+        expect(weak.tags, contains(label));
+        for (final text in [
+          EduCheatSheetExporter.exportMarkdown(list),
+          EduCheatSheetExporter.exportPrintableHtml(list),
+          EduCheatSheetExporter.exportAnkiTsv(list),
+        ]) {
+          expect(text, contains(label));
+        }
+        expect((await writer.recordIndependentPass(key: '$key-变式', variantOf: key)).ok, isTrue);
+        final cleared = StudyLedger.parse(await file.readAsString()).findByKey(key)!;
+        expect(cleared.seenAnswer || cleared.assisted, isFalse);
+        expect(EduCheatSheetExporter.filterEntries(entries(cleared)), isEmpty);
+      }
+    });
+
     test('merges boards and ledger items and filters weak items (< 0.85) by default', () {
       final entries = EduCheatSheetExporter.fromBoardDocsAndLedger(
         boards: [_sampleBoardDoc()],
@@ -440,6 +534,27 @@ void main() {
   });
 
   group('EduCommandPalette widget tests', () {
+    testWidgets('palette browse and search never render a masked answer or explanation', (tester) async {
+      _setViewport(tester, const Size(900, 700));
+      final index = EduKnowledgeSearchIndex()
+        ..addBookshelfMaterial(
+          _sampleMaterial().copyWith(
+            pages: const [EduSourcePageRecord(pageNumber: 1, text: '1. 最大行星？\n答案：木星\n解析：气态巨行星')],
+          ),
+        );
+      await tester.pumpWidget(_wrapStudio(EduCommandPalette(index: index)));
+      await tester.pumpAndSettle();
+      for (final query in ['', '最大行星']) {
+        if (query.isNotEmpty) {
+          await tester.enterText(find.byKey(const Key('edu_command_palette_input')), query);
+          await tester.pumpAndSettle();
+        }
+        expect(find.textContaining('最大行星', findRichText: true), findsWidgets);
+        expect(find.textContaining(RegExp('木星|气态巨行星'), findRichText: true), findsNothing);
+        expect(find.bySemanticsLabel(RegExp('木星|气态巨行星')), findsNothing);
+      }
+    });
+
     testWidgets('supports live filtering, category switching, and empty state recovery', (tester) async {
       _setViewport(tester, const Size(900, 700));
       final index = _buildRichIndex();

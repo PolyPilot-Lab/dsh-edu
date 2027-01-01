@@ -12,6 +12,9 @@ import 'dart:math' as math;
 import '../board/edu_board_model.dart';
 import '../state/study_ledger_state.dart';
 import 'edu_bookshelf_model.dart';
+import 'edu_exam_splitter.dart';
+import 'edu_material_parser.dart';
+import 'edu_source_redaction.dart';
 
 /// Category of an indexed record in [EduKnowledgeSearchIndex].
 enum EduSearchKind {
@@ -218,10 +221,61 @@ final class EduSearchDocument {
     return List.unmodifiable([for (final step in doc.steps) fromBoardStep(doc, step)]);
   }
 
+  // Answer keys and quoted CSV fields can span page boundaries. Split once per
+  // material, retaining page identity even when several pages share a label.
+  static Map<int, String> _searchablePages(EduMaterialRecord material, List<EduSourcePageRecord> pages) {
+    final questions = splitExamQuestions(
+      EduExtractedMaterial(
+        fileName: material.fileName,
+        format: material.format,
+        pages: [
+          for (final page in pages)
+            EduMaterialPage(pageNumber: page.pageNumber, label: page.provenanceTag, text: page.text),
+        ],
+        truncated: false,
+        warning: material.warning,
+      ),
+    );
+    final view = redactMaterialPages(pages, questions);
+    if (pages.length == 1) return {pages.single.pageNumber: view.safePageText.trim()};
+    if (view.maskedAnswer == null) {
+      return {for (final page in pages) page.pageNumber: page.text.trim()};
+    }
+
+    // Only project student prompts from the full, redacted paper. A page
+    // containing just answers still has a searchable filename and page tag.
+    final byPage = <String, List<String>>{};
+    for (final question in questions) {
+      final prompt = question.buildStudentPrompt();
+      if (prompt.isNotEmpty && view.safePageText.contains(prompt)) {
+        (byPage[question.pageLabel] ??= []).add(prompt);
+      }
+    }
+    return {for (final page in pages) page.pageNumber: byPage[page.provenanceTag]?.join('\n\n') ?? ''};
+  }
+
   /// Indexes one cached source page of an [EduMaterialRecord].
   static EduSearchDocument fromSourcePage(
     EduMaterialRecord material,
     EduSourcePageRecord page, {
+    String? subject,
+    String? bookId,
+  }) {
+    final pages = [...material.pages];
+    final index = pages.indexWhere((p) => p.pageNumber == page.pageNumber);
+    if (index < 0) {
+      pages.add(page);
+    } else {
+      pages[index] = page;
+    }
+    final body = _searchablePages(material, pages)[page.pageNumber] ?? '';
+    return _sourcePage(material, page, body, subject: subject, bookId: bookId);
+  }
+
+  static EduSearchDocument _sourcePage(
+    EduMaterialRecord material,
+    EduSourcePageRecord page,
+    String body, {
     String? subject,
     String? bookId,
   }) {
@@ -231,7 +285,7 @@ final class EduSearchDocument {
       id: 'material:${material.id}:p${page.pageNumber}',
       kind: EduSearchKind.materialPage,
       title: '${material.fileName} · ${page.displayLabel}',
-      body: page.text.trim(),
+      body: body,
       subject: cleanSubject,
       subtitle: subtitleParts.join(' · '),
       tags: List.unmodifiable(
@@ -280,8 +334,10 @@ final class EduSearchDocument {
         ),
       ]);
     }
+    final bodies = _searchablePages(material, material.pages);
     return List.unmodifiable([
-      for (final page in material.pages) fromSourcePage(material, page, subject: subject, bookId: bookId),
+      for (final page in material.pages)
+        _sourcePage(material, page, bodies[page.pageNumber] ?? '', subject: subject, bookId: bookId),
     ]);
   }
 
