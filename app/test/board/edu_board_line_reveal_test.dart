@@ -24,6 +24,8 @@ Future<bool> _hasAnyInkInBand(
   WidgetTester tester, {
   required double top,
   required double bottom,
+  double? left,
+  double? right,
 }) async {
   final box = tester.renderObject<RenderRepaintBoundary>(find.byKey(_boundary));
   final result = await tester.runAsync<bool>(() async {
@@ -34,8 +36,10 @@ Future<bool> _hasAnyInkInBand(
     image.dispose();
     final yStart = top.ceil().clamp(0, h - 1);
     final yEnd = bottom.floor().clamp(0, h - 1);
+    final xStart = (left?.ceil() ?? 0).clamp(0, w - 1);
+    final xEnd = (right?.floor() ?? (w - 1)).clamp(0, w - 1);
     for (var y = yStart; y <= yEnd; y++) {
-      for (var x = 0; x < w; x++) {
+      for (var x = xStart; x <= xEnd; x++) {
         if (bytes.getUint8((y * w + x) * 4 + 3) > 8) {
           return true;
         }
@@ -253,6 +257,228 @@ void main() {
       expect(bands, hasLength(2));
       expect(await _hasAnyInkInBand(tester, top: bands[0].top, bottom: bands[0].bottom), isTrue);
       expect(await _hasAnyInkInBand(tester, top: bands[1].top, bottom: bands[1].bottom), isFalse);
+    });
+
+    testWidgets('180px nested Markdown list decomposes sub-list WidgetSpan lines without simultaneous leak', (
+      tester,
+    ) async {
+      const md = '- 外层第一条说明内容较长会在窄列折行\n  - 内层子条目一在窄宽度下同样自动折成多行\n  - 内层子条目二继续展示结论';
+      final handTheme = buildLightTheme().copyWith(
+        textTheme: buildLightTheme().textTheme.copyWith(
+          bodyMedium: AppType.boardHandStyle(size: 15.0, height: 1.58, color: Colors.black),
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: handTheme,
+          home: Scaffold(
+            backgroundColor: Colors.transparent,
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: RepaintBoundary(
+                key: _boundary,
+                child: const SizedBox(
+                  width: 180,
+                  child: EduBoardHandwriteReveal(
+                    progress: 0.14,
+                    lineHeight: 22.0,
+                    showNib: false,
+                    child: MarkdownBody(text: md, selectable: false),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final clipFinder = find.descendant(of: find.byType(EduBoardHandwriteReveal), matching: find.byType(ClipPath));
+      final clipper = tester.widget<ClipPath>(clipFinder).clipper! as EduBoardHandwritingClipper;
+      final bands = clipper.resolvedBands;
+
+      // Outer item + nested sub-items at 180px must decompose into at least 4 distinct visual lines.
+      expect(bands.length, greaterThanOrEqualTo(4));
+      expect(await _hasAnyInkInBand(tester, top: bands.first.top, bottom: bands.first.bottom), isTrue);
+      // Nested later lines must have ZERO pixels leaked while writing line 1.
+      expect(await _hasAnyInkInBand(tester, top: bands[2].top, bottom: bands[2].bottom), isFalse);
+      expect(await _hasAnyInkInBand(tester, top: bands.last.top, bottom: bands.last.bottom), isFalse);
+    });
+
+    testWidgets('same-size text swap [30,240] -> [240,30] at constant progress=0.5 updates clip and nib on frame 1', (
+      tester,
+    ) async {
+      final swapped = ValueNotifier<bool>(false);
+      addTearDown(swapped.dispose);
+      const style = TextStyle(fontSize: 16, height: 1.5, color: Colors.black);
+
+      Widget buildLineBox(bool wideFirst) => SizedBox(
+        width: 240,
+        height: 56,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: wideFirst ? 240 : 30,
+              height: 24,
+              child: Text(wideFirst ? 'WWWWWWWWWWWWWW' : 'W', maxLines: 1, softWrap: false, style: style),
+            ),
+            const SizedBox(height: 6),
+            SizedBox(
+              width: wideFirst ? 30 : 240,
+              height: 24,
+              child: Text(wideFirst ? 'W' : 'WWWWWWWWWWWWWW', maxLines: 1, softWrap: false, style: style),
+            ),
+          ],
+        ),
+      );
+
+      // Even when only an inner ValueListenableBuilder mutates (same size, same progress=0.5),
+      // RenderClipPath and NibPainter must share the new geometry on the VERY FIRST frame!
+      await tester.pumpWidget(
+        _host(
+          EduBoardHandwriteReveal(
+            progress: 0.5,
+            lineHeight: 22.0,
+            showNib: true,
+            child: ValueListenableBuilder<bool>(
+              valueListenable: swapped,
+              builder: (_, wideFirst, _) => buildLineBox(wideFirst),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final clipFinder = find.descendant(of: find.byType(EduBoardHandwriteReveal), matching: find.byType(ClipPath));
+      final nibFinder = find.byWidgetPredicate(
+        (w) => w is CustomPaint && w.painter is EduBoardHandwritingNibPainter,
+      );
+
+      var clipper = tester.widget<ClipPath>(clipFinder).clipper! as EduBoardHandwritingClipper;
+      var bands = clipper.resolvedBands;
+      expect(bands, hasLength(2));
+      expect(bands[0].width, lessThan(60.0));
+      expect(bands[1].width, greaterThan(160.0));
+      // Before swap ([30, 240] at p=0.5): line 1 done, line 2 already partially painted.
+      expect(await _hasAnyInkInBand(tester, top: bands[1].top, bottom: bands[1].bottom), isTrue);
+
+      // Swap to [240, 30] at the exact same progress=0.5 and exact same Size(240, 56).
+      // Pump ONLY ONE frame and check clip pixels + nib immediately (no stale frame!).
+      swapped.value = true;
+      await tester.pump();
+
+      clipper = tester.widget<ClipPath>(clipFinder).clipper! as EduBoardHandwritingClipper;
+      bands = clipper.resolvedBands;
+      expect(bands, hasLength(2));
+      expect(bands[0].width, greaterThan(160.0));
+      expect(bands[1].width, lessThan(60.0));
+
+      final nibPainter = tester.widget<CustomPaint>(nibFinder).painter! as EduBoardHandwritingNibPainter;
+      final tip = nibPainter.resolveTip(tester.getSize(nibFinder));
+      // At p=0.5 on [240, 30], both clip and nib must be on line 1 (x > 90), with ZERO ink on line 2!
+      expect(tip.dy, inInclusiveRange(bands[0].top, bands[0].bottom));
+      expect(tip.dx, greaterThan(90.0));
+      expect(
+        await _hasAnyInkInBand(tester, top: bands[0].top, bottom: bands[0].bottom, left: 60, right: tip.dx - 16),
+        isTrue,
+      );
+      expect(
+        await _hasAnyInkInBand(tester, top: bands[1].top, bottom: bands[1].bottom, left: 0, right: 60),
+        isFalse,
+      );
+    });
+
+    testWidgets('side-by-side tall formula and 3-line paragraph keep all 3 lines distinct and leak-free', (
+      tester,
+    ) async {
+      final handStyle = AppType.boardHandStyle(size: 15.0, height: 1.58, color: Colors.black);
+      const threeLines = '第一行介绍几何意义\n第二行推导导数公式\n第三行代入切点验证';
+
+      Widget sideBySide(double p) => _host(
+        SizedBox(
+          width: 320,
+          child: EduBoardHandwriteReveal(
+            progress: p,
+            lineHeight: 22.0,
+            showNib: false,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                MetaData(
+                  metaData: #dshRevealAtomic,
+                  child: Container(width: 72, height: 68, color: Colors.black),
+                ),
+                const SizedBox(width: 14),
+                Expanded(child: Text(threeLines, style: handStyle)),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(sideBySide(0.18));
+      await tester.pump();
+
+      final clipFinder = find.descendant(of: find.byType(EduBoardHandwriteReveal), matching: find.byType(ClipPath));
+      final clipper = tester.widget<ClipPath>(clipFinder).clipper! as EduBoardHandwritingClipper;
+      final bands = clipper.resolvedBands;
+
+      // Tall left atomic block (1) + 3 distinct right paragraph lines (3) = 4 bands (NOT merged into 1!).
+      expect(bands, hasLength(4));
+      final rightBands = [
+        for (final b in bands)
+          if (b.left >= 80.0) b,
+      ]..sort((a, b) => a.top.compareTo(b.top));
+      expect(rightBands, hasLength(3));
+
+      // Early progress (sweeping first right line / tall block): right lines 2 and 3 must have ZERO ink!
+      expect(
+        await _hasAnyInkInBand(
+          tester,
+          top: rightBands[1].top,
+          bottom: rightBands[1].bottom,
+          left: rightBands[1].left,
+          right: rightBands[1].right,
+        ),
+        isFalse,
+      );
+      expect(
+        await _hasAnyInkInBand(
+          tester,
+          top: rightBands[2].top,
+          bottom: rightBands[2].bottom,
+          left: rightBands[2].left,
+          right: rightBands[2].right,
+        ),
+        isFalse,
+      );
+
+      // Mid progress (right line 1 visible): line 1 has ink while line 3 STILL has ZERO ink.
+      await tester.pumpWidget(sideBySide(0.50));
+      await tester.pump();
+      expect(
+        await _hasAnyInkInBand(
+          tester,
+          top: rightBands[0].top,
+          bottom: rightBands[0].bottom,
+          left: rightBands[0].left,
+          right: rightBands[0].right,
+        ),
+        isTrue,
+      );
+      expect(
+        await _hasAnyInkInBand(
+          tester,
+          top: rightBands[2].top,
+          bottom: rightBands[2].bottom,
+          left: rightBands[2].left,
+          right: rightBands[2].right,
+        ),
+        isFalse,
+      );
     });
   });
 }

@@ -83,6 +83,10 @@ class MathFormula extends StatelessWidget {
         padding: EdgeInsets.symmetric(vertical: fontSize * 0.25),
         child: math,
       );
+    } else {
+      // Tag inline formulas atomic too so EduBoardHandwriteReveal never decomposes
+      // inline fractions/scripts while still decomposing multi-line block WidgetSpans.
+      math = MetaData(metaData: #dshRevealAtomic, child: math);
     }
     return math;
   }
