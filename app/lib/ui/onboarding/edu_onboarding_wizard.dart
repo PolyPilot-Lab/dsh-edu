@@ -1,0 +1,989 @@
+// Multi-step interactive Academic Studio onboarding wizard for DSH-EDU.
+//
+// Adapts seamlessly to both:
+// - Desktop first run & Settings replay (`includeWelcomeSandbox: true`, 4 steps:
+//   Live Sandbox -> Stage & Subjects -> Tutor & Paper -> Forged Studio Ready)
+// - Mobile/tablet background unpack (`includeWelcomeSandbox: false`, 3 steps:
+//   Stage & Subjects -> Tutor & Paper -> Forged Studio Ready), turning engine
+//   unpack wait time into productive studio personalization.
+
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../edu/edu_bookshelf_model.dart';
+import '../../edu/edu_onboarding_profile.dart';
+import '../../state/edu_onboarding_state.dart';
+import '../../state/settings_state.dart';
+import '../board/edu_paper_background.dart';
+import '../edu/edu_studio_tokens.dart';
+import '../shell/brand_mark.dart';
+import '../theme/app_icons.dart';
+import '../theme/theme.dart';
+import 'edu_onboarding_sandbox.dart';
+
+/// Unified Academic Studio onboarding wizard.
+class EduOnboardingWizard extends ConsumerStatefulWidget {
+  const EduOnboardingWizard({
+    super.key,
+    required this.onComplete,
+    this.onLaunchStarterLesson,
+    this.includeWelcomeSandbox = true,
+    this.statusFooter,
+    this.primaryFinishKey,
+    this.syncBookshelfOnComplete = true,
+  });
+
+  /// Invoked after the profile is saved (either completed or skipped).
+  final VoidCallback onComplete;
+
+  /// Optional callback when the student chooses to launch their personalized
+  /// starter interactive whiteboard lesson right after finishing onboarding.
+  final ValueChanged<EduOnboardingStarterLesson>? onLaunchStarterLesson;
+
+  /// When `true`, step 0 presents the hero header and 10-second live sandbox.
+  /// When `false` (e.g. mobile flow immediately after `WelcomePage`), starts
+  /// directly at study stage & subject selection.
+  final bool includeWelcomeSandbox;
+
+  /// Optional status bar shown cleanly above the bottom action row (e.g.
+  /// desktop local engine readiness indicator).
+  final Widget? statusFooter;
+
+  /// Optional key attached to the final completion CTA button.
+  final Key? primaryFinishKey;
+
+  /// Whether completing onboarding writes subjects and exam dates into
+  /// `eduBookshelfProvider`.
+  final bool syncBookshelfOnComplete;
+
+  @override
+  ConsumerState<EduOnboardingWizard> createState() => _EduOnboardingWizardState();
+}
+
+enum _WizardStep { welcome, studyGoal, studioFeel, ready }
+
+class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
+  final _customSubjectController = TextEditingController();
+  late List<_WizardStep> _steps = _buildSteps();
+  int _index = 0;
+  bool _finishing = false;
+
+  List<_WizardStep> _buildSteps() => [
+    if (widget.includeWelcomeSandbox) _WizardStep.welcome,
+    _WizardStep.studyGoal,
+    _WizardStep.studioFeel,
+    _WizardStep.ready,
+  ];
+
+  @override
+  void didUpdateWidget(covariant EduOnboardingWizard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.includeWelcomeSandbox != widget.includeWelcomeSandbox) {
+      final current = _steps[_index];
+      _steps = _buildSteps();
+      final nextIdx = _steps.indexOf(current);
+      _index = nextIdx >= 0 ? nextIdx : 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _customSubjectController.dispose();
+    super.dispose();
+  }
+
+  _WizardStep get _currentStep => _steps[_index];
+
+  void _next() {
+    if (_index + 1 < _steps.length) {
+      setState(() => _index++);
+    }
+  }
+
+  void _back() {
+    if (_index > 0) {
+      setState(() => _index--);
+    }
+  }
+
+  Future<void> _finish({bool skipped = false, bool launchStarter = false}) async {
+    if (_finishing) return;
+    setState(() => _finishing = true);
+    try {
+      final ctrl = ref.read(eduOnboardingProvider.notifier);
+      await ctrl.completeOnboarding(
+        skipped: skipped,
+        syncBookshelf: widget.syncBookshelfOnComplete,
+      );
+      if (!mounted) return;
+      final profile = ref.read(eduOnboardingProvider).profile;
+      if (launchStarter) {
+        widget.onLaunchStarterLesson?.call(profile.recommendedStarterLesson);
+      }
+      widget.onComplete();
+    } finally {
+      if (mounted) setState(() => _finishing = false);
+    }
+  }
+
+  void _submitCustomSubject() {
+    final text = _customSubjectController.text.trim();
+    if (text.isEmpty) return;
+    unawaited(ref.read(eduOnboardingProvider.notifier).addCustomSubject(text));
+    _customSubjectController.clear();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final palette = EduStudioPalette.of(context);
+    final english = Localizations.localeOf(context).languageCode == 'en';
+    final profile = ref.watch(eduOnboardingProvider.select((s) => s.profile));
+    final themeMode = ref.watch(settingsProvider.select((s) => s.themeMode));
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 460;
+        final horizontalPad = compact ? 16.0 : 28.0;
+        return ColoredBox(
+          color: palette.canvas,
+          child: SafeArea(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 720),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(horizontalPad, compact ? 10 : 18, horizontalPad, 8),
+                      child: _buildTopBar(theme, palette, english),
+                    ),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        padding: EdgeInsets.fromLTRB(horizontalPad, 8, horizontalPad, 16),
+                        child: AnimatedSwitcher(
+                          duration: AppMotion.reduced(context) ? Duration.zero : const Duration(milliseconds: 220),
+                          child: switch (_currentStep) {
+                            _WizardStep.welcome => _buildWelcomeStep(theme, palette, english, compact, profile),
+                            _WizardStep.studyGoal => _buildStudyGoalStep(theme, palette, english, compact, profile),
+                            _WizardStep.studioFeel => _buildStudioFeelStep(
+                              theme,
+                              palette,
+                              english,
+                              compact,
+                              profile,
+                              themeMode,
+                            ),
+                            _WizardStep.ready => _buildReadyStep(theme, palette, english, compact, profile),
+                          },
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(horizontalPad, 8, horizontalPad, compact ? 14 : 20),
+                      child: _buildBottomBar(theme, palette, english, profile),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildTopBar(ThemeData theme, EduStudioPalette palette, bool english) {
+    return Row(
+      children: [
+        if (_index > 0) ...[
+          IconButton(
+            key: const ValueKey('edu-wizard-back'),
+            tooltip: english ? 'Back' : '上一步',
+            onPressed: _back,
+            icon: Icon(AppIcons.back, size: 18, color: palette.inkSecondary),
+            visualDensity: VisualDensity.compact,
+          ),
+          const SizedBox(width: 4),
+        ],
+        Expanded(
+          child: Row(
+            children: [
+              for (var i = 0; i < _steps.length; i++) ...[
+                if (i > 0) const SizedBox(width: 6),
+                Expanded(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: i <= _index ? palette.accent : palette.hairline,
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(width: 12),
+        TextButton(
+          key: const ValueKey('edu-wizard-skip'),
+          onPressed: _finishing ? null : () => _finish(skipped: true),
+          child: Text(
+            english ? 'Skip' : '直接进入',
+            style: theme.textTheme.labelMedium?.copyWith(color: palette.inkSecondary),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildWelcomeStep(
+    ThemeData theme,
+    EduStudioPalette palette,
+    bool english,
+    bool compact,
+    EduOnboardingProfile profile,
+  ) {
+    return Column(
+      key: const ValueKey('edu-wizard-step-welcome'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            const BrandMark(size: 36),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    english ? 'DSH-EDU · Personal Study Studio' : 'DSH-EDU · 私人互动自习室',
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: palette.accent,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    english ? 'Feel the whiteboard before setting up' : '先亲手试 10 秒，再铸造你的私人书桌',
+                    style: (compact ? theme.textTheme.titleLarge : theme.textTheme.headlineSmall)?.copyWith(
+                      color: palette.ink,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        EduOnboardingSandbox(
+          compact: compact,
+          english: english,
+          initialPaperStyle: EduPaperStyle.parse(profile.paperStyle.wireName),
+          onInteracted: (toyId) => unawaited(
+            ref.read(eduOnboardingProvider.notifier).recordSandboxInteraction(toyId),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildStudyGoalStep(
+    ThemeData theme,
+    EduStudioPalette palette,
+    bool english,
+    bool compact,
+    EduOnboardingProfile profile,
+  ) {
+    final now = ref.read(eduOnboardingClockProvider)();
+    final ctrl = ref.read(eduOnboardingProvider.notifier);
+    final selectedKeys = profile.subjects.map(normalizeEduSubjectName).toSet();
+    final catalog = <String>[
+      ...eduOnboardingSubjectCatalog,
+      for (final s in profile.subjects)
+        if (!eduOnboardingSubjectCatalog.any((c) => normalizeEduSubjectName(c) == normalizeEduSubjectName(s))) s,
+    ];
+
+    final examPresets = [
+      (30, english ? '30 days' : '30 天冲刺'),
+      (60, english ? '60 days' : '60 天期中/期末'),
+      (90, english ? '90 days' : '90 天长线备考'),
+      (180, english ? '180 days' : '180 天大考'),
+    ];
+
+    return Column(
+      key: const ValueKey('edu-wizard-step-goal'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          english ? '1 · Set up your study shelf' : '1 · 铸造你的学科书架与考期',
+          style: (compact ? theme.textTheme.titleLarge : theme.textTheme.headlineSmall)?.copyWith(
+            color: palette.ink,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          english
+              ? 'We create dedicated subject notebooks and calibrate spaced-retest urgency automatically.'
+              : '完成引导后会直接为你建好学科笔记本并挂载考试倒计时，随时可在书架调整。',
+          style: theme.textTheme.bodySmall?.copyWith(color: palette.inkSecondary, height: 1.45),
+        ),
+        const SizedBox(height: 16),
+        Text(
+          english ? 'Learning stage' : '当前学习阶段',
+          style: theme.textTheme.labelLarge?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final stage in EduStudyStage.values)
+              _StageOptionPill(
+                key: ValueKey('edu-wizard-stage-${stage.name}'),
+                title: stage.label(english: english),
+                subtitle: stage.tagline(english: english),
+                selected: profile.stage == stage,
+                palette: palette,
+                onTap: () => unawaited(ctrl.setStage(stage)),
+              ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          children: [
+            Text(
+              english ? 'Main subjects (${profile.subjects.length}/$eduOnboardingMaxSubjects)' : '主攻学科（已选 ${profile.subjects.length}/$eduOnboardingMaxSubjects）',
+              style: theme.textTheme.labelLarge?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
+            ),
+            Text(
+              english ? 'Tap to toggle' : '点击增删笔记本',
+              style: theme.textTheme.labelSmall?.copyWith(color: palette.inkTertiary),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final subject in catalog)
+              _SubjectSpineChip(
+                key: ValueKey('edu-wizard-subject-$subject'),
+                subject: subject,
+                selected: selectedKeys.contains(normalizeEduSubjectName(subject)),
+                palette: palette,
+                onTap: () => unawaited(ctrl.toggleSubject(subject)),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                key: const ValueKey('edu-wizard-custom-subject-field'),
+                controller: _customSubjectController,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => _submitCustomSubject(),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: english ? 'Add custom subject (e.g. Organic Chem)' : '自定义学科（如：自动控制原理、宏观经济学）',
+                  border: OutlineInputBorder(borderRadius: AppShape.radiusMd),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton.tonal(
+              key: const ValueKey('edu-wizard-add-subject-btn'),
+              onPressed: _submitCustomSubject,
+              child: Text(english ? 'Add' : '添加'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        Text(
+          english ? 'Upcoming exam countdown (optional)' : '目标考试倒计时（可选，自动加权遗忘提醒）',
+          style: theme.textTheme.labelLarge?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final (days, label) in examPresets)
+              ChoiceChip(
+                key: ValueKey('edu-wizard-exam-$days'),
+                label: Text(label),
+                selected: profile.examDateIso == eduSuggestedExamDateIso(now, days),
+                onSelected: (_) => unawaited(
+                  ctrl.setExamGoal(
+                    label: profile.stage.recommendedExamLabel(english: english),
+                    examDateIso: eduSuggestedExamDateIso(now, days),
+                  ),
+                ),
+              ),
+            ChoiceChip(
+              key: const ValueKey('edu-wizard-exam-none'),
+              label: Text(english ? 'No deadline yet' : '暂不设截止'),
+              selected: profile.examDateIso == null,
+              onSelected: (_) => unawaited(ctrl.setExamGoal(clear: true)),
+            ),
+          ],
+        ),
+        if (profile.examDateIso != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            english
+                ? 'Target date: ${profile.examDateIso} (${profile.daysUntilExam(now) ?? 0} days left)'
+                : '已设定目标日：${profile.examDateIso}（还有 ${profile.daysUntilExam(now) ?? 0} 天）',
+            key: const ValueKey('edu-wizard-exam-readout'),
+            style: theme.textTheme.bodySmall?.copyWith(color: palette.accent, fontWeight: FontWeight.w600),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildStudioFeelStep(
+    ThemeData theme,
+    EduStudioPalette palette,
+    bool english,
+    bool compact,
+    EduOnboardingProfile profile,
+    ThemeMode themeMode,
+  ) {
+    final ctrl = ref.read(eduOnboardingProvider.notifier);
+    final paperStyle = EduPaperStyle.parse(profile.paperStyle.wireName);
+
+    return Column(
+      key: const ValueKey('edu-wizard-step-feel'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          english ? '2 · Calibrate your tutor & canvas' : '2 · 调校导师风格与白板手感',
+          style: (compact ? theme.textTheme.titleLarge : theme.textTheme.headlineSmall)?.copyWith(
+            color: palette.ink,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          english
+              ? 'Every option previews live right here and can be adjusted anytime in Settings.'
+              : '每一项选择都实时生效预览，之后随时可以在设置页微调。',
+          style: theme.textTheme.bodySmall?.copyWith(color: palette.inkSecondary, height: 1.45),
+        ),
+        const SizedBox(height: 16),
+        Text(
+          english ? 'Tutor pedagogy style' : '私人导师教学风格',
+          style: theme.textTheme.labelLarge?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 8),
+        for (final style in EduTutorStyle.values) ...[
+          _TutorStyleCard(
+            key: ValueKey('edu-wizard-tutor-${style.name}'),
+            style: style,
+            selected: profile.tutorStyle == style,
+            english: english,
+            palette: palette,
+            onTap: () => unawaited(ctrl.setTutorStyle(style)),
+          ),
+          const SizedBox(height: 8),
+        ],
+        const SizedBox(height: 10),
+        Text(
+          english ? 'Theme & paper surface (live preview)' : '明暗主题与白板纸张（实时预览）',
+          style: theme.textTheme.labelLarge?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final (mode, zh, en) in const [
+              (ThemeMode.light, '浅色暖纸', 'Warm Ivory'),
+              (ThemeMode.dark, '深色石板', 'Chalk Slate'),
+              (ThemeMode.system, '跟随系统', 'System'),
+            ])
+              ChoiceChip(
+                key: ValueKey('edu-wizard-theme-${mode.name}'),
+                label: Text(english ? en : zh),
+                selected: themeMode == mode,
+                onSelected: (_) => unawaited(ref.read(settingsProvider.notifier).setThemeMode(mode)),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        EduPaperStylePicker(
+          selected: paperStyle,
+          onChanged: (next) => unawaited(ctrl.setPaperStyle(EduPaperPreference.parse(next.wireName))),
+        ),
+        const SizedBox(height: 10),
+        ClipRRect(
+          borderRadius: AppShape.radiusMd,
+          child: SizedBox(
+            height: 76,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                EduPaperBackground(style: paperStyle),
+                Center(
+                  child: Text(
+                    english
+                        ? '∫ x·eˣ dx = (x − 1)eˣ + C'
+                        : '∫ x·eˣ dx = (x − 1)eˣ + C   ·   ${paperStyle.label}预览',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontFamily: 'monospace',
+                      color: paperStyle.isDarkSurface ? const Color(0xFFF3F4EE) : palette.ink,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Text(
+          english ? 'Handwriting reveal pace' : '板书逐字书写速度',
+          style: theme.textTheme.labelLarge?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final pace in EduWritingPace.values)
+              ChoiceChip(
+                key: ValueKey('edu-wizard-pace-${pace.name}'),
+                label: Text('${pace.label(english: english)} · ${pace.detail(english: english)}'),
+                selected: profile.writingPace == pace,
+                onSelected: (_) => unawaited(ctrl.setWritingPace(pace)),
+              ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Material(
+          color: palette.card,
+          shape: Squircle.border(AppShape.md, side: BorderSide(color: palette.hairline, width: 0.7)),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              SwitchListTile.adaptive(
+                key: const ValueKey('edu-wizard-voice-switch'),
+                dense: true,
+                title: Text(english ? 'Voice-synced lecturing' : '开启 AI 语音边写边讲'),
+                subtitle: Text(
+                  english ? 'Zero-key Edge TTS synced to each step' : '零密钥高自然度朗读，板书与讲解逐字同步',
+                ),
+                value: profile.voiceLecturingEnabled,
+                onChanged: (v) => unawaited(ctrl.setVoiceLecturing(v)),
+              ),
+              Divider(height: 1, thickness: 0.5, color: palette.hairline),
+              SwitchListTile.adaptive(
+                key: const ValueKey('edu-wizard-ambient-switch'),
+                dense: true,
+                title: Text(english ? 'Focus ambient soundscape' : '开启专注环境微白噪音'),
+                subtitle: Text(
+                  english ? 'Offline procedural audio; auto-ducks -12dB during speech' : '纯本地合成，老师开口讲解时自动压低 12dB',
+                ),
+                value: profile.ambientAudioEnabled,
+                onChanged: (v) => unawaited(ctrl.setAmbientAudio(v)),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildReadyStep(
+    ThemeData theme,
+    EduStudioPalette palette,
+    bool english,
+    bool compact,
+    EduOnboardingProfile profile,
+  ) {
+    final now = ref.read(eduOnboardingClockProvider)();
+    final starter = profile.recommendedStarterLesson;
+    final days = profile.daysUntilExam(now);
+
+    return Column(
+      key: const ValueKey('edu-wizard-step-ready'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          english ? 'Your Personal Study Desk is Ready' : '你的私人学习书桌已铸造就绪',
+          style: (compact ? theme.textTheme.titleLarge : theme.textTheme.headlineSmall)?.copyWith(
+            color: palette.ink,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          english
+              ? 'Subject notebooks, tutor rigor, and your first interactive lesson are lined up.'
+              : '学科书架、导师策略与你的首节互动白板课都已备齐，现在即可开始。',
+          style: theme.textTheme.bodySmall?.copyWith(color: palette.inkSecondary, height: 1.45),
+        ),
+        const SizedBox(height: 16),
+        DecoratedBox(
+          key: const ValueKey('edu-wizard-summary-card'),
+          decoration: ShapeDecoration(
+            color: palette.card,
+            shape: Squircle.border(AppShape.lg, side: BorderSide(color: palette.hairline, width: 0.8)),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    _MetaPill(label: profile.stage.label(english: english), bg: palette.accentContainer, fg: palette.onAccentContainer),
+                    _MetaPill(label: profile.tutorStyle.label(english: english), bg: palette.masteryContainer, fg: palette.onMasteryContainer),
+                    _MetaPill(
+                      label: '${profile.paperStyle.label(english: english)} · ${profile.writingPace.label(english: english)}',
+                      bg: palette.surfaceLow,
+                      fg: palette.inkSecondary,
+                    ),
+                    if (days != null)
+                      _MetaPill(
+                        label: english ? '$days days to exam' : '距目标考试 $days 天',
+                        bg: palette.amberContainer,
+                        fg: palette.onAmberContainer,
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  english ? 'Notebooks created on your shelf:' : '已为你备好的学科笔记本：',
+                  style: theme.textTheme.labelMedium?.copyWith(color: palette.inkTertiary),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final subject in profile.subjects.isEmpty ? profile.stage.defaultSubjects : profile.subjects)
+                      _SubjectSpineChip(
+                        subject: subject,
+                        selected: true,
+                        palette: palette,
+                        onTap: null,
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        DecoratedBox(
+          key: const ValueKey('edu-wizard-starter-lesson-card'),
+          decoration: ShapeDecoration(
+            color: palette.accentContainer.withValues(alpha: palette.isDark ? 0.35 : 0.45),
+            shape: Squircle.border(AppShape.lg, side: BorderSide(color: palette.accent.withValues(alpha: 0.35), width: 0.9)),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(AppIcons.write, size: 16, color: palette.accent),
+                    const SizedBox(width: 6),
+                    Text(
+                      english ? 'Recommended Starter Whiteboard' : '为你匹配的首节互动白板课',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: palette.accent,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  starter.title,
+                  style: theme.textTheme.titleMedium?.copyWith(color: palette.ink, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  starter.tagline,
+                  style: theme.textTheme.bodySmall?.copyWith(color: palette.inkSecondary, height: 1.45),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildBottomBar(
+    ThemeData theme,
+    EduStudioPalette palette,
+    bool english,
+    EduOnboardingProfile profile,
+  ) {
+    final isLast = _index == _steps.length - 1;
+    final nextLabel = switch (_currentStep) {
+      _WizardStep.welcome => english ? 'Personalize My Study Desk (30s)' : '30 秒定制我的书桌',
+      _WizardStep.studyGoal => english ? 'Next: Tutor & Canvas' : '下一步：调校导师与纸张',
+      _WizardStep.studioFeel => english ? 'Preview My Forged Desk' : '生成我的私人书桌',
+      _WizardStep.ready => english ? 'Enter My Study Desk' : '进入我的书桌',
+    };
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (widget.statusFooter != null) ...[
+          widget.statusFooter!,
+          const SizedBox(height: 10),
+        ],
+        if (isLast && widget.onLaunchStarterLesson != null) ...[
+          OutlinedButton.icon(
+            key: const ValueKey('edu-wizard-launch-starter'),
+            onPressed: _finishing ? null : () => _finish(launchStarter: true),
+            icon: const Icon(AppIcons.write, size: 16),
+            label: Text(english ? 'Open Starter Interactive Board' : '立即打开首节互动白板课'),
+          ),
+          const SizedBox(height: 8),
+        ],
+        FilledButton(
+          key: isLast ? (widget.primaryFinishKey ?? const ValueKey('edu-wizard-finish')) : const ValueKey('edu-wizard-next'),
+          onPressed: _finishing ? null : (isLast ? () => _finish() : _next),
+          child: Text(nextLabel),
+        ),
+      ],
+    );
+  }
+}
+
+class _StageOptionPill extends StatelessWidget {
+  const _StageOptionPill({
+    super.key,
+    required this.title,
+    required this.subtitle,
+    required this.selected,
+    required this.palette,
+    required this.onTap,
+  });
+
+  final String title;
+  final String subtitle;
+  final bool selected;
+  final EduStudioPalette palette;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Material(
+      color: selected ? palette.accentContainer : palette.card,
+      shape: Squircle.border(
+        AppShape.md,
+        side: BorderSide(color: selected ? palette.accent : palette.hairline, width: selected ? 1.2 : 0.7),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: AppShape.radiusMd,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 140, maxWidth: 260),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: selected ? palette.onAccentContainer : palette.ink,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: selected ? palette.onAccentContainer.withValues(alpha: 0.85) : palette.inkSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SubjectSpineChip extends StatelessWidget {
+  const _SubjectSpineChip({
+    super.key,
+    required this.subject,
+    required this.selected,
+    required this.palette,
+    required this.onTap,
+  });
+
+  final String subject;
+  final bool selected;
+  final EduStudioPalette palette;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final spine = eduSubjectSpineColorFor(subject, dark: palette.isDark);
+    return Material(
+      color: selected ? spine.withValues(alpha: palette.isDark ? 0.24 : 0.14) : palette.card,
+      shape: Squircle.border(
+        AppShape.sm,
+        side: BorderSide(color: selected ? spine : palette.hairline, width: selected ? 1.2 : 0.7),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: AppShape.radiusSm,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 4,
+                height: 14,
+                decoration: BoxDecoration(color: spine, borderRadius: BorderRadius.circular(2)),
+              ),
+              const SizedBox(width: 7),
+              Text(
+                subject,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: palette.ink,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                ),
+              ),
+              if (selected && onTap != null) ...[
+                const SizedBox(width: 4),
+                Icon(AppIcons.done, size: 13, color: spine),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TutorStyleCard extends StatelessWidget {
+  const _TutorStyleCard({
+    super.key,
+    required this.style,
+    required this.selected,
+    required this.english,
+    required this.palette,
+    required this.onTap,
+  });
+
+  final EduTutorStyle style;
+  final bool selected;
+  final bool english;
+  final EduStudioPalette palette;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Material(
+      color: selected ? palette.accentContainer.withValues(alpha: palette.isDark ? 0.5 : 0.65) : palette.card,
+      shape: Squircle.border(
+        AppShape.md,
+        side: BorderSide(color: selected ? palette.accent : palette.hairline, width: selected ? 1.2 : 0.7),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: AppShape.radiusMd,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                selected ? AppIcons.done : AppIcons.write,
+                size: 17,
+                color: selected ? palette.accent : palette.inkTertiary,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          style.label(english: english),
+                          style: theme.textTheme.titleSmall?.copyWith(color: palette.ink, fontWeight: FontWeight.w700),
+                        ),
+                        _MetaPill(
+                          label: style.badge(english: english),
+                          bg: selected ? palette.accent : palette.surfaceLow,
+                          fg: selected ? palette.onAccent : palette.inkSecondary,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      style.subtitle(english: english),
+                      style: theme.textTheme.bodySmall?.copyWith(color: palette.inkSecondary, height: 1.4),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MetaPill extends StatelessWidget {
+  const _MetaPill({required this.label, required this.bg, required this.fg});
+
+  final String label;
+  final Color bg;
+  final Color fg;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: ShapeDecoration(color: bg, shape: const StadiumBorder()),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        child: Text(
+          label,
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(color: fg, fontWeight: FontWeight.w600),
+        ),
+      ),
+    );
+  }
+}
