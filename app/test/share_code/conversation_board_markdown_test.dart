@@ -4,6 +4,19 @@ import 'package:dsh_app/ui/replay/continue_chat.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+ConversationShare _export(String reply) {
+  final now = DateTime.utc(2027);
+  return ConversationExport(
+    ConversationSource(
+      title: 'Class',
+      items: [
+        UserChatItem(seq: 1, time: now, text: 'Explain', images: const [], files: const []),
+        AssistantChatItem(id: 'a2', seq: 2, time: now, text: reply, reasoning: ''),
+      ],
+    ),
+  ).build(now: now);
+}
+
 void main() {
   test('conversation Markdown summarizes a board even when the reply has no dsh-ui block', () {
     const reply = '''
@@ -12,15 +25,7 @@ Before
 {"title":"Algebra","steps":[{"body":"Practice","closedBook":{"stem":"2x = 8","expectedAnswer":"x = 4"}}]}
 ```
 After''';
-    final now = DateTime.utc(2026, 12, 31);
-    final source = ConversationSource(
-      title: 'Class',
-      items: [
-        UserChatItem(seq: 1, time: now, text: 'Explain', images: const [], files: const []),
-        AssistantChatItem(id: 'a2', seq: 2, time: now, text: reply, reasoning: ''),
-      ],
-    );
-    final share = ConversationExport(source).build(now: now);
+    final share = _export(reply);
     final markdown = conversationMarkdown(share);
     expect(markdown, contains('Before\n【无限白板】Algebra'));
     expect(markdown, contains('After'));
@@ -29,35 +34,78 @@ After''';
     expect(share.entries.whereType<ReplyEntry>().single.text, reply);
   });
 
-  for (final kind in ['dsh-board-stream', 'dsh-board-patch']) {
-    for (final prefix in ['', '    ', '\t', '> ', '  > > ']) {
-      for (final closed in [false, true]) {
-        test('Markdown hides $kind with prefix "$prefix" and closed=$closed', () {
+  for (final kind in ['dsh-board', 'dsh-board-stream', 'dsh-board-patch', 'dsh-board-cue']) {
+    for (final closed in [false, true]) {
+      for (final (prefix, gap, body, after) in [
+        ('', '', '', ''),
+        ('    ', '', '    ', ''),
+        ('\t', '', '\t', ''),
+        ('', '\u3000', '', ''),
+        ('\u3000', '\u00a0', '\u3000', ''),
+        ('> ', '', '> ', 'Done'),
+        ('  > > ', '', '  > > ', '> Done'),
+        ('- ', '', '  ', '- Done'),
+        ('* ', '\u3000', '  ', 'Done'),
+        ('+ ', '', '\t', 'Done'),
+        ('12. ', '', '    ', '13. Done'),
+        ('> - ', '', '>   ', '> Done'),
+        ('> 1) ', '\u3000', '>    ', '> 2) Done'),
+        ('- > + ', '', '  >   ', '  > Done'),
+      ]) {
+        test('Markdown hides $kind with prefix "$prefix", gap "$gap" and closed=$closed', () {
           final fence = '~' * 3;
+          final tail = after.isNotEmpty ? after : (closed ? 'Done' : '');
           final reply = [
             'Intro',
-            '$prefix$fence$kind',
-            '$prefix{"expectedAnswer":"private-solution"}',
-            if (closed) '$prefix$fence',
-            if (closed || prefix.contains('>')) 'Done',
+            '$prefix$fence$gap$kind',
+            '$body{"expectedAnswer":"private-solution"}',
+            if (closed) '$body$fence',
+            if (tail.isNotEmpty) ...[tail, '```dart', 'print("ordinary");', '```'],
           ].join('\n');
-          final now = DateTime.utc(2027);
-          final share = ConversationExport(
-            ConversationSource(
-              title: 'Class',
-              items: [
-                UserChatItem(seq: 1, time: now, text: 'Explain', images: const [], files: const []),
-                AssistantChatItem(id: 'a2', seq: 2, time: now, text: reply, reasoning: ''),
-              ],
-            ),
-          ).build(now: now);
-          final markdown = conversationMarkdown(share);
+          final markdown = conversationMarkdown(_export(reply));
           expect(markdown, contains('Intro'));
-          expect(markdown, isNot(contains('private-solution')));
-          expect(markdown, isNot(contains('expectedAnswer')));
-          if (closed || prefix.contains('>')) expect(markdown, contains('Done'));
+          expect(markdown, isNot(contains('private-solution')), reason: reply);
+          expect(markdown, isNot(contains('expectedAnswer')), reason: reply);
+          if (tail.isNotEmpty) expect(markdown, contains('$tail\n```dart\nprint("ordinary");\n```'), reason: reply);
         });
       }
     }
   }
+
+  test('a quoted list keeps surrounding text and normal fenced examples verbatim', () {
+    const examples = '''
+> - ````markdown
+>   ~~~dsh-board
+>   example
+>   ~~~
+>   ````
+- ~~~dsh-board-example
+  sample
+  ~~~''';
+    const reply = '''
+$examples
+> - ```　dsh-board demo
+>   {"title":"Geometry","steps":[{"body":"Question"}]}
+>   ```
+>   More on geometry
+After''';
+    final markdown = conversationMarkdown(_export(reply));
+    expect(markdown, contains('$examples\n> - 【无限白板】Geometry'));
+    expect(markdown, contains('>   More on geometry\nAfter'));
+  });
+
+  test('a literal fence in indented code cannot conceal a subsequent board', () {
+    const code = '    ~~~dart\n    print("ordinary");';
+    const reply = '''
+$code
+
+~~~dsh-board-stream
+{"expectedAnswer":"private-solution"}
+~~~
+After''';
+    final markdown = conversationMarkdown(_export('Intro\n$reply'));
+    expect(markdown, contains(code));
+    expect(markdown, isNot(contains('private-solution')));
+    expect(markdown, contains('After'));
+  });
 }

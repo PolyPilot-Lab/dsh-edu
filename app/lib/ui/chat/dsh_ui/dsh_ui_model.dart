@@ -1187,8 +1187,48 @@ final _tag = RegExp(r'<[^<>]*>');
 
 /// Like the renderer, the first word of the info string decides: ```dsh-app demo.
 final _dshAppOpenFence = RegExp(r'^(\s{0,3})(`{3,}|~{3,})\s*dsh-app(?:\s.*)?$');
-final _dshBoardOpenFence = RegExp(r'^([ \t]*(?:>[ \t]*)*)(`{3,}|~{3,})[ \t]*dsh-board(?:-stream|-patch)?(?:\s.*)?$');
-final _dshBoardCueOpenFence = RegExp(r'^([ \t]*(?:>[ \t]*)*)(`{3,}|~{3,})[ \t]*dsh-board-cue(?:\s.*)?$');
+
+// Read the first info word after any nesting of quote and list markers. Use
+// the same containers for ordinary code so examples inside it stay verbatim.
+final _plainTextFence = RegExp(r'^(\s*(?:(?:>|(?:[-+*]|\d{1,9}[.)])\s)\s*)*)(`{3,}|~{3,})\s*(\S*)');
+const _boardLanguages = {'dsh-board', 'dsh-board-stream', 'dsh-board-patch', 'dsh-board-cue'};
+final _quoteSeparator = RegExp(r'>\s?');
+final _quoteContinuation = RegExp(r'\s*>\s?');
+final _fenceWhitespace = RegExp(r'\s*');
+
+int _fenceWidth(String prefix) {
+  var width = 0;
+  for (final ch in prefix.codeUnits) {
+    width += ch == 9 ? 4 - width % 4 : 1;
+  }
+  return width;
+}
+
+int _fenceIndent(String part, {required bool keep}) {
+  if (part.trim().isNotEmpty) return _fenceWidth(part);
+  // An ordinary marker inside indented code is literal. Its scope ends on
+  // dedent, so it cannot hide a later board from the scanner.
+  return keep && _fenceWidth(part) >= 4 ? 4 : 0;
+}
+
+/// Each quote level may itself contain list markers. On subsequent lines
+/// those markers become indentation. A sibling item or a shallower quote
+/// ends an unfinished block without consuming the following line.
+String? _fenceContent(String line, List<int> indents) {
+  var start = 0;
+  for (var level = 0; level < indents.length; level++) {
+    if (level > 0) {
+      final quote = _quoteContinuation.matchAsPrefix(line, start);
+      if (quote == null) return null;
+      start = quote.end;
+    }
+    if (indents[level] == 0) continue;
+    final space = _fenceWhitespace.matchAsPrefix(line, start)!;
+    if (space.end < line.length && _fenceWidth(space[0]!) < indents[level]) return null;
+    start = space.end;
+  }
+  return line.substring(start);
+}
 
 /// The same inside a block quote (`> ```dsh-app`, nested too): the renderer
 /// runs it as an app there as well.
@@ -1330,47 +1370,42 @@ String dshUiPlainText(String markdown) {
       out.add('$prefix${quoted.group(2)}${dshAppSummaryOf(body.join('\n'))}');
       continue;
     }
-    final app = _dshAppOpenFence.firstMatch(line);
-    final boardCue = app == null ? _dshBoardCueOpenFence.firstMatch(line) : null;
-    final board = app == null && boardCue == null ? _dshBoardOpenFence.firstMatch(line) : null;
-    final match = app ?? boardCue ?? board ?? _dshUiOpenFence.firstMatch(line);
+    final match = _plainTextFence.firstMatch(line);
     if (match == null) {
-      // 别的围栏：整块原样保留，里面的 dsh-ui 字样不当作开头。
-      final other = _anyOpenFence.firstMatch(line);
       out.add(line);
       i++;
-      if (other != null) {
-        final fence = other.group(1)!;
-        while (i < lines.length) {
-          out.add(lines[i]);
-          if (_closes(lines[i], fence)) {
-            i++;
-            break;
-          }
-          i++;
-        }
-      }
       continue;
     }
+    final prefix = match.group(1)!;
     final fence = match.group(2)!;
+    final language = match.group(3)!;
+    final board = _boardLanguages.contains(language);
+    final app = _dshAppOpenFence.hasMatch(line);
+    final keep = !board && !app && !_dshUiOpenFence.hasMatch(line);
+    final indents = [
+      for (final part in prefix.split(_quoteSeparator)) _fenceIndent(part, keep: keep),
+    ];
+    final start = i++;
     final body = <String>[];
-    i++;
-    final depth = board != null || boardCue != null ? '>'.allMatches(match.group(1)!).length : 0;
     while (i < lines.length) {
-      final inner = depth == 0 ? lines[i] : _unquote(lines[i].trimLeft(), depth);
+      final inner = _fenceContent(lines[i], indents);
       if (inner == null) break;
       i++;
       if (_closes(inner, fence)) break;
-      body.add(inner);
+      if (!keep) body.add(inner);
     }
+    if (keep) {
+      out.addAll(lines.getRange(start, i));
+      continue;
+    }
+    if (language == 'dsh-board-cue') continue;
     final source = body.join('\n');
-    if (boardCue != null) continue;
-    final summary = app != null
+    final summary = app
         ? dshAppSummaryOf(source)
-        : board != null
+        : board
         ? (parseEduBoard(source)?.summaryLine ?? '【无限白板】')
         : dshUiSummaryOf(source);
-    out.add('${match.group(1)}$summary');
+    out.add('$prefix$summary');
   }
   return out.join('\n');
 }
