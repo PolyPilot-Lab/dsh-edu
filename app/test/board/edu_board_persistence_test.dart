@@ -278,12 +278,15 @@ void main() {
     final container = ProviderContainer();
     addTearDown(container.dispose);
     final study = EduBoardStudy(container, 'chat');
+    Element? previousCanvas;
     for (final (scope, dx, count) in [('one', 10.0, 2), ('two', 20.0, 1)]) {
       final archive = EduBoardArchive(hostScope: scope, rootDir: () async => throw const FileSystemException());
       await EduBoardStore.saveInk(doc.id, _stroke(dx), sessionId: 'chat', hostScope: scope);
       await EduBoardStore.saveRevealedCount(doc.id, count, sessionId: 'chat', hostScope: scope);
       await tester.pumpWidget(_page(doc, archive, embedded: true, study: study));
       await tester.pumpAndSettle();
+      if (previousCanvas != null) expect(previousCanvas.mounted, isFalse);
+      previousCanvas = tester.element(find.byType(EduBoardCanvas));
       final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
       expect(canvas.ink.strokes.single.points.first.dx, dx);
       expect(canvas.layout.steps, hasLength(count));
@@ -299,8 +302,13 @@ void main() {
     await tester.pumpWidget(_page(doc, archive, study: EduBoardStudy(container, 'left')));
     await tester.pumpAndSettle();
     expect(canvas().ink.strokes.single.points.first.dx, 10);
+    final originalCanvas = tester.state(find.byType(EduBoardCanvas));
+    await tester.pumpWidget(_page(doc, archive, study: EduBoardStudy(container, 'left')));
+    await tester.pumpAndSettle();
+    expect(tester.state(find.byType(EduBoardCanvas)), same(originalCanvas));
     await tester.pumpWidget(_page(doc, archive, study: EduBoardStudy(container, 'right')));
     await tester.pumpAndSettle();
+    expect(originalCanvas.mounted, isFalse);
     expect(canvas().ink.strokes.single.points.first.dx, 20);
     expect(canvas().ink.canUndo, isFalse);
   });

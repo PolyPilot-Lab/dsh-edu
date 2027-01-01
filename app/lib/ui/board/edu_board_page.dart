@@ -1745,7 +1745,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         children: [
           // 1. 2D Infinite Canvas
           EduBoardCanvas(
-            key: ValueKey(_doc.id),
+            // A pending stylus tap belongs to its original host and session, even when the document ID is reused.
+            key: ValueKey((_doc.id, _restoreGeneration)),
             doc: _doc,
             layout: layout,
             camera: _camera,
