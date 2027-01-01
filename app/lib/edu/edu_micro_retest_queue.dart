@@ -277,9 +277,9 @@ final class EduMicroRetestItem {
   /// Canonical stem fingerprint for deduplicating repeated questions across
   /// papers or imported batches.
   String get normalizedStemKey {
-    final formula = formulaPreview?.trim() ?? '';
-    final combined = formula.isEmpty ? prompt : '$prompt|$formula';
-    return _normalizeStemFingerprint(combined);
+    final stem = _normalizeStemFingerprint(prompt);
+    final formula = _normalizeStemFingerprint(formulaPreview ?? '');
+    return formula.isEmpty ? stem : '$stem|$formula';
   }
 
   /// Ratio of historical misses to historical attempts in `[0.0, 1.0]`.

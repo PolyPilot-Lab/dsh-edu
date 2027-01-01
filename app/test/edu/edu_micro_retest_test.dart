@@ -380,6 +380,15 @@ void main() {
       expect(EduMicroRetestSession(queue: [alias], previousRun: previous).currentAnswerRevealed, isTrue);
     });
 
+    test('punctuation before a separate formula cannot restore independent credit', () {
+      final first = _makeItem(id: 'A', subject: '数学', prompt: '计算？', formulaPreview: '2+2', expectedAnswer: '4');
+      final previous = EduMicroRetestSession(queue: [first])..revealAnswer();
+      final duplicate = first.copyWith(id: 'B', prompt: '计算');
+      final next = EduMicroRetestSession(queue: [duplicate], previousRun: previous);
+      expect(next.submitAnswer('4').blockedByReveal, isTrue);
+      expect(first.copyWith(formulaPreview: '2+3').normalizedStemKey, isNot(first.normalizedStemKey));
+    });
+
     test('feedback follows a duplicate stem and keeps the replacement id protected', () {
       final first = _makeItem(id: 'A', subject: '数学', prompt: '计算 2+2？', expectedAnswer: '4');
       final duplicate = first.copyWith(id: 'B', prompt: '计算2+2');
