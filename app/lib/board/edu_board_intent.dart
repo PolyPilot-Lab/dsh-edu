@@ -1,6 +1,8 @@
 // Pure-Dart learning-intent detector for DSH-EDU automatic whiteboard prompts.
 // Kept outside lib/ui/ to obey test/arch/import_direction_test.dart.
 
+import '../diagnostics/secret_mask.dart' show maskSecrets;
+
 /// High-level pedagogical intent detected from a student's newly sent prompt.
 enum EduLearningKind {
   /// Ordinary chat, acknowledgement, command, or non-study input.
@@ -291,7 +293,9 @@ EduLearningIntent detectEduLearningIntent(
   return EduLearningIntent.none;
 }
 
-String _extractTopic(String sanitized, {List<String> fallbackAttachments = const []}) {
+String _extractTopic(String source, {List<String> fallbackAttachments = const []}) {
+  // Match the whole credential before Markdown cleanup or clipping breaks its format.
+  final sanitized = maskSecrets(source, mark: '•');
   // Prefer structured subject/material markers if present.
   final materialMatch = RegExp(r'资料\s*[:：]\s*《([^》]+)》').firstMatch(sanitized);
   if (materialMatch != null) {
@@ -329,7 +333,7 @@ String _extractTopic(String sanitized, {List<String> fallbackAttachments = const
 
 String _topicFromAttachmentNames(List<String> names) {
   for (final raw in names) {
-    final trimmed = raw.trim();
+    final trimmed = maskSecrets(raw, mark: '•').trim();
     if (trimmed.isEmpty) continue;
     final base = trimmed.split(RegExp(r'[/\\]')).last;
     final stem = _stripFileExtension(base).trim();

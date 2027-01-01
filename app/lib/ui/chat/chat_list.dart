@@ -367,11 +367,18 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
     _forgetBuiltRows();
   });
 
-  void _quote(String passage) => widget.onQuote?.call(passage);
+  // A selection sheet can outlive the host/session that opened it.
+  void _quote(String passage) {
+    if (mounted) widget.onQuote?.call(passage);
+  }
 
-  void _eduAskSelection(String passage) => widget.onEduAskSelection?.call(passage);
+  void _eduAskSelection(String passage) {
+    if (mounted) widget.onEduAskSelection?.call(passage);
+  }
 
-  void _eduBoardSelection(String passage) => widget.onEduBoardSelection?.call(passage);
+  void _eduBoardSelection(String passage) {
+    if (mounted) widget.onEduBoardSelection?.call(passage);
+  }
 
   void _switchModel() => widget.onSwitchModel?.call();
 

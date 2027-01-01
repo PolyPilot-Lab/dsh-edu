@@ -7,6 +7,8 @@
 //   auto-expand on send).
 // - Blank/whitespace selections never trigger invalid actions.
 
+import 'dart:async';
+
 import 'package:dsh_app/board/edu_board_intent.dart';
 import 'package:dsh_app/state/adaptive_layout_state.dart';
 import 'package:dsh_app/state/app_notes.dart';
@@ -15,6 +17,7 @@ import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/composer_quote.dart';
 import 'package:dsh_app/state/edu_board_split_state.dart';
 import 'package:dsh_app/state/edu_edition.dart';
+import 'package:dsh_app/state/edu_host_scope.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
@@ -410,6 +413,95 @@ void main() {
   });
 
   group('ChatScreen EDU selection end-to-end', () {
+    ChatHarness selectionHarness(String Function() host) => ChatHarness(
+      session: 's1',
+      extra: [eduHostScopeProvider.overrideWith((ref) => host())],
+      states: const {
+        's1': ChatState(
+          loading: false,
+          items: [AssistantChatItem(id: 'a1', seq: 1, text: 'alpha lagrange gamma', reasoning: '')],
+        ),
+      },
+    );
+
+    testWidgets('the board banner masks the full quote before clipping while the prompt keeps it', (tester) async {
+      _useTabletView(tester);
+      final harness = selectionHarness(() => 'A');
+      await _pumpShell(tester, harness: harness);
+      tester.widget<MessageSelection>(find.byType(MessageSelection)).onEduBoardSelection!(testKey);
+      await pumpFrames(tester, 4);
+      await tester.tap(find.byIcon(AppIcons.send).first);
+      await pumpFrames(tester, 4);
+
+      expect(withoutAppNotes(harness.controllers['s1']!.sent.single), '> $testKey\n\n/edu-board');
+      final topic = _container(tester).read(eduBoardAutoPromptProvider)!.topic;
+      expect(topic, '${testKey.substring(0, 8)}${'•' * 10}…');
+      expect(find.textContaining('「$topic」'), findsOneWidget);
+    });
+
+    testWidgets('the same session ID on another host cannot show or send the old quote', (tester) async {
+      _useTabletView(tester);
+      var host = 'A';
+      final harness = selectionHarness(() => host);
+      await _pumpShell(tester, harness: harness);
+      final container = _container(tester);
+      final old = tester.widget<MessageSelection>(find.byType(MessageSelection));
+      old.onQuote!('passage A');
+      container.read(composerQuoteProvider.notifier).set('new', 'new A');
+      await pumpFrames(tester, 4);
+      final chip = tester.widget<QuoteChip>(find.byType(QuoteChip));
+      expect(chip.quote, 'passage A');
+
+      // Repoint the destination without changing the client, profile ID or session.
+      host = 'B';
+      container.invalidate(eduHostScopeProvider);
+      old.onEduBoardSelection!('before rebuild');
+      await pumpFrames(tester, 4);
+      old.onEduAskSelection!('late sheet');
+      old.onQuote!('old quote');
+      await pumpFrames(tester, 4);
+      expect(container.read(composerQuoteProvider), isEmpty);
+      expect(find.byType(QuoteChip), findsNothing);
+      expect(tester.widget<TextField>(find.byType(TextField).first).controller!.text, isEmpty);
+
+      await tester.enterText(find.byType(TextField).first, 'hello');
+      await pumpFrames(tester, 2);
+      await tester.tap(find.byIcon(AppIcons.send).first);
+      await pumpFrames(tester, 4);
+      expect(harness.controllers['s1']!.sent, ['hello']);
+
+      tester.widget<MessageSelection>(find.byType(MessageSelection)).onQuote!('passage B');
+      chip.onRemove();
+      expect(container.read(composerQuoteProvider), {'s1': 'passage B'});
+      host = 'A';
+      container.invalidate(eduHostScopeProvider);
+      await pumpFrames(tester, 4);
+      expect(container.read(composerQuoteProvider), {'s1': 'passage A', 'new': 'new A'});
+    });
+
+    testWidgets('a late failed send cannot restore a quote on a repointed host with the same client', (tester) async {
+      _useTabletView(tester);
+      var host = 'A';
+      final harness = selectionHarness(() => host);
+      await _pumpShell(tester, harness: harness);
+      final container = _container(tester);
+      final chat = harness.controllers['s1']!;
+      final result = Completer<bool>();
+      chat.sendResult = result.future;
+      tester.widget<MessageSelection>(find.byType(MessageSelection)).onEduAskSelection!('passage A');
+      await pumpFrames(tester, 4);
+      await tester.tap(find.byIcon(AppIcons.send).first);
+      await pumpFrames(tester, 4);
+      expect(chat.sent.single, '> passage A\n\n$kEduAskSelectionPrompt');
+
+      host = 'B';
+      container.invalidate(eduHostScopeProvider);
+      result.complete(false);
+      await pumpFrames(tester, 4);
+      expect(container.read(composerQuoteProvider), isEmpty);
+      expect(tester.widget<TextField>(find.byType(TextField).first).controller!.text, isEmpty);
+    });
+
     testWidgets('non-EDU mode hides 追问此处 / 白板精讲 on AI replies and keeps 引用 unchanged', (tester) async {
       _useTabletView(tester);
       final harness = ChatHarness(
