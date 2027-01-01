@@ -14,7 +14,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../remote/agent_engine_bar.dart';
 import '../../board/edu_board_archive.dart';
 import '../../board/edu_board_model.dart';
-import '../../desktop/platform.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
 import '../../edu/edu_source_redaction.dart';
@@ -27,7 +26,7 @@ import '../../runtime/local_footprint.dart';
 import '../../speech/call/chat_call.dart';
 import '../../speech/call/voice_call.dart' show CallConversation;
 import '../../state/agent_backend_state.dart';
-import '../../state/attachments.dart' show DraftAttachment, attachmentPickerProvider, inlineImageType;
+import '../../state/attachments.dart' show attachmentPickerProvider, inlineImageType;
 import '../../state/bots_state.dart';
 import '../../state/compose_inbox.dart';
 import '../../state/composer_insert.dart';
@@ -60,7 +59,9 @@ import '../common/smooth_size.dart';
 import '../common/read_list_status.dart';
 import '../common/status_dot.dart';
 import '../edu/edu_bookshelf_drawer.dart';
+import '../edu/edu_bookshelf_material_actions.dart';
 import '../edu/edu_material_intake_sheet.dart';
+import '../edu/edu_media_source_picker.dart';
 import '../edu/edu_source_viewer_sheet.dart';
 import '../engine/file_sharing_actions.dart';
 import '../engine/root_maintenance_banner.dart';
@@ -1404,6 +1405,7 @@ List<EduDrawerSubjectGroup> _buildEduSubjectGroups({
       bucket.materials.add(
         EduDrawerMaterialItem(
           id: material.id,
+          subjectId: book.id,
           fileName: material.fileName,
           pageCount: material.pageCount,
           questionCount: material.questionCount,
@@ -1522,6 +1524,17 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     final origin = ComposeOrigin.capture(ref);
     bool current() => mounted && origin.isCurrent(ref);
     final picker = ref.read(attachmentPickerProvider);
+    try {
+      await ref.read(eduBookshelfProvider.notifier).ready;
+    } on EduBookshelfReadException {
+      if (mounted && current()) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(content: Text('书架暂时无法读取，请稍后重试')),
+        );
+      }
+      return;
+    }
+    if (!mounted || !current()) return;
     final bookshelfState = ref.read(eduBookshelfProvider);
     final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
     final subjects = <String>[];
@@ -1540,20 +1553,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       existingSubjects: subjects,
       onAnalyzePreview: _analyzeIntakePreview,
       onPickFile: () => pickEduIntakeFile(picker),
-      onPickPhoto: () async {
-        DraftAttachment? picked;
-        if (!isDesktop) {
-          try {
-            picked = await picker.takePhoto();
-          } catch (_) {
-            picked = (await picker.pickImages(limit: 1)).firstOrNull;
-          }
-        } else {
-          picked = (await picker.pickImages(limit: 1)).firstOrNull;
-        }
-        if (picked == null) return null;
-        return (name: picked.name, bytes: picked.bytes);
-      },
+      onPickPhoto: () => pickEduIntakePhoto(context, picker),
     );
     if (result == null || !current()) return;
 
@@ -1697,19 +1697,11 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
   }
 
   Future<void> _openMaterial(EduDrawerMaterialItem item) async {
-    final bookshelf = ref.read(eduBookshelfProvider);
-    EduSubjectBook? owningBook;
-    EduMaterialRecord? record;
-    for (final book in bookshelf.books) {
-      for (final m in book.materials) {
-        if (m.id == item.id) {
-          owningBook = book;
-          record = m;
-          break;
-        }
-      }
-      if (record != null) break;
-    }
+    final bookId = item.subjectId;
+    if (bookId == null) return;
+    final owningBook = ref.read(eduBookshelfProvider).bookById(bookId);
+    if (owningBook == null || owningBook.archived) return;
+    final record = owningBook.materials.where((material) => material.id == item.id).firstOrNull;
     if (record == null || !mounted) return;
 
     final pages = record.pages;
@@ -1728,19 +1720,31 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       pageLabel: pageLabel,
       pageText: redacted.safePageText,
       maskedAnswer: redacted.maskedAnswer,
-      subject: owningBook?.name,
+      subject: owningBook.name,
     );
 
     final container = ProviderScope.containerOf(context, listen: false);
-    final subjectName = owningBook?.name.trim() ?? '';
+    final subjectName = owningBook.name.trim();
     final sourceTag = record.scopedKeys && parsedQuestions.isEmpty ? '·${record.paperTag}' : '';
     final ledgerKey = '${subjectName.isEmpty ? '未分科' : subjectName}/${record.fileName}$sourceTag';
     final fileName = record.fileName;
 
+    final materialId = record.id;
     await showEduSourceViewerSheet(
       context,
       snippet: snippet,
       extractionWarning: record.warning,
+      onDeleteMaterial: ({required onError, required onDeleted}) async {
+        if (!mounted) return;
+        await deleteEduMaterialsWithUndo(
+          context,
+          bookshelf: container.read(eduBookshelfProvider.notifier),
+          materialIdsBySubject: {bookId: {materialId}},
+          fileNames: [fileName],
+          onError: onError,
+          onDeleted: onDeleted,
+        );
+      },
       material: (
         questions: parsedQuestions,
         recordView: (question) async {
@@ -1771,6 +1775,25 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       },
     );
   }
+
+  Future<bool> _deleteMaterial(String subjectId, EduDrawerMaterialItem item) => deleteEduMaterialsWithUndo(
+    context,
+    bookshelf: ref.read(eduBookshelfProvider.notifier),
+    materialIdsBySubject: {subjectId: {item.id}},
+    fileNames: [item.fileName],
+  );
+
+  Future<bool> _deleteMaterials(Map<String, List<EduDrawerMaterialItem>> bySubject) => deleteEduMaterialsWithUndo(
+    context,
+    bookshelf: ref.read(eduBookshelfProvider.notifier),
+    materialIdsBySubject: {
+      for (final entry in bySubject.entries) entry.key: {for (final m in entry.value) m.id},
+    },
+    fileNames: [
+      for (final list in bySubject.values)
+        for (final m in list) m.fileName,
+    ],
+  );
 
   void _startRetest(EduDrawerSubjectGroup subject, DateTime effectiveNow) {
     final dueKeys = [
@@ -1860,6 +1883,8 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       onAddSubject: () => unawaited(_addSubject()),
       onTrySampleBoard: () => _openBoardDoc(eduSampleBoard()),
       onOpenMaterial: (m) => unawaited(_openMaterial(m)),
+      onDeleteMaterial: _deleteMaterial,
+      onDeleteMaterials: _deleteMaterials,
       onOpenBoard: (b) => unawaited(_openArchivedBoard(b)),
       onOpenLedgerItem: (item) {
         resumeStudyLedgerItem(ref, item);

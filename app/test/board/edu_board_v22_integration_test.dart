@@ -10,6 +10,7 @@ import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
 import 'package:dsh_app/ui/board/edu_board_card.dart';
+import 'package:dsh_app/ui/board/edu_board_controllers.dart';
 import 'package:dsh_app/ui/board/edu_board_handwrite_reveal.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/board/edu_board_stroke_font.dart';
@@ -242,7 +243,8 @@ void main() {
         final visibility = find.descendant(of: first, matching: find.byType(Visibility)).first;
         expect(tester.widget<Visibility>(visibility).visible, isFalse);
         expect(tester.widget<Visibility>(visibility).maintainSemantics, isFalse);
-        expect(find.byWidgetPredicate((w) => w is EduBoardCard && w.step.id == 's2'), findsOneWidget);
+        final second = find.byWidgetPredicate((w) => w is EduBoardCard && w.step.id == 's2');
+        expect(second, findsNothing);
 
         await tester.tap(find.byKey(const ValueKey('edu-board-resume-checkpoint')));
         await tester.pump();
@@ -251,6 +253,12 @@ void main() {
         await tester.pump(const Duration(milliseconds: 140));
         expect(tester.widget<EduBoardCard>(first).writeProgress, greaterThan(0));
         expect(tester.widget<Visibility>(visibility).visible, isTrue);
+        expect(second, findsNothing);
+        for (var i = 0; i < 120 && second.evaluate().isEmpty; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(tester.canvas.activeStepId, 's2');
+        expect(tester.widget<EduBoardCard>(second).writeProgress, 0);
         await tester.pumpWidget(const SizedBox.shrink());
       });
 
@@ -274,12 +282,14 @@ void main() {
             disableAnimations: reduced,
           ),
         );
-        // First step writes for the 700ms minimum. The focus is due at 45%, or 315ms.
-        await tester.pump(const Duration(milliseconds: 300));
+        // First step writes for the default minimum duration; focus triggers at 45%.
+        final writeMs = EduBoardWritingNotifier.durationMsForStep(doc.steps.first);
+        final focusMs = (writeMs * 0.45).round();
+        await tester.pump(Duration(milliseconds: focusMs - 20));
         expect(assisted, isEmpty);
         expect(find.text('稍后提示'), findsNothing);
         expect(tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas)).activeStepId, 's1');
-        await tester.pump(const Duration(milliseconds: 30));
+        await tester.pump(const Duration(milliseconds: 40));
         expect(assisted, ['s2']);
         expect(tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas)).activeStepId, 's2');
         await tester.pumpAndSettle();

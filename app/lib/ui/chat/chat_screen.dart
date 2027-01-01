@@ -31,6 +31,7 @@ import '../board/edu_board_study.dart';
 import '../common/app_sheet.dart';
 import '../edu/edu_chat_selection_actions.dart';
 import '../edu/edu_material_intake_sheet.dart';
+import '../edu/edu_media_source_picker.dart';
 import '../edu/edu_sprint_bar.dart';
 import '../edu/edu_study_desk.dart';
 import '../agents/header_agents.dart' show HeaderBack;
@@ -1421,6 +1422,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final scope = _draftScope;
     final origin = ComposeOrigin.capture(ref);
     bool current() => mounted && identical(scope, _draftScope) && origin.isCurrent(ref);
+    try {
+      await ref.read(eduBookshelfProvider.notifier).ready;
+    } on EduBookshelfReadException {
+      if (current()) _composerToast('书架暂时无法读取，请稍后重试');
+      return;
+    }
+    if (!mounted || !current()) return;
     final bookshelfState = ref.read(eduBookshelfProvider);
     final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
     final existingSubjects = <String>[];
@@ -1451,11 +1459,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         );
       },
       onPickFile: () => pickEduIntakeFile(picker, heldBytes: totalAttachmentBytes(_drafts)),
-      onPickPhoto: () async {
-        final picked = !isDesktop ? await picker.takePhoto() : (await picker.pickImages(limit: 1)).firstOrNull;
-        if (picked == null) return null;
-        return (name: picked.name, bytes: picked.bytes);
-      },
+      onPickPhoto: () => pickEduIntakePhoto(context, picker),
     );
     if (result == null || !current()) return;
 

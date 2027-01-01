@@ -44,8 +44,10 @@ class EduBoardTitleBrush extends StatelessWidget {
       children: [
         Positioned.fill(
           child: IgnorePointer(
-            child: CustomPaint(
-              painter: EduBoardTitleBrushPainter(progress: effectiveProgress, color: color, chalk: chalk),
+            child: RepaintBoundary(
+              child: CustomPaint(
+                painter: EduBoardTitleBrushPainter(progress: effectiveProgress, color: color, chalk: chalk),
+              ),
             ),
           ),
         ),
