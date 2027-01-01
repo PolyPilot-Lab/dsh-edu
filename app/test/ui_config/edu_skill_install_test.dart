@@ -53,6 +53,16 @@ void main() {
             expect(isManagedUiSkill(modeBundle.skillMd), isTrue);
             expect(File('${dir.path}/$modeSkill/SKILL.md').readAsStringSync(), modeBundle.files['SKILL.md']);
           }
+          final eduMd = bundle.files['SKILL.md']!;
+          final boardMd = (await loadUiSkillBundle(null, eduBoardSkillName)).files['SKILL.md']!;
+          for (final doc in [eduMd, boardMd]) {
+            expect(doc, contains('signal_wave'));
+            expect(doc, contains('waveform'));
+            expect(doc, contains('harmonics'));
+            expect(doc, contains('closedBook'));
+            expect(doc, contains('correctOptionIndex'));
+            expect(doc, contains('grep'));
+          }
         }
       });
     }

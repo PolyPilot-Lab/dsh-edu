@@ -134,13 +134,14 @@ node "$DSH_HOME/skills/dsh-edu/scripts/ledger.mjs" missing --key "<科目/题号
 
 除经典多项式/向量实验（`tangent`、`integral`、`vector_plane`）外，按学科优先选用以下**通用可动实验**：
 - **`expr_calculus`**（微积分通用解析式实验）：`mode`: `"tangent"` | `"integral"` | `"taylor"`；传任意表达式 `expr`（如 `"sin(x)+0.5*x^2"`、`exp(-x^2)`）及 `at` / `lower` / `upper` / `order`（泰勒阶数）。
-- **`signal_wave`**（信号与系统 / 物理波动）：`mode`: `"fourier"`（谐波叠加合成方波/锯齿波）| `"sampling"`（采样率与混叠直觉）| `"convolution"`（滑窗卷积面积演示）。
+- **`signal_wave`**（信号与系统 / 物理波动）：`mode`: `"fourier"`（谐波叠加合成，可选 `waveform`: `"square"` | `"sawtooth"` | `"triangle"`、`harmonics`: `1..15`）| `"sampling"`（采样率与混叠，可选 `fSignal`、`fSample`）| `"convolution"`（滑窗卷积，可选 `kernelA`/`kernelB`: `"rect"` | `"tri"` | `"exp"`、`initialShift`）。
 - **`probability_area`**（概率统计 / 机器学习直觉）：`mode`: `"bayes"`（先验 × 似然的面积矩形直观更新）| `"distribution"`（正态/二项等分布均值方差与区间概率面积）。
 - **`matrix_steps`**（线性代数逐步变换）：高斯消元初等行变换、秩与主元逐步高亮，或特征值/矩阵乘法联动演示。
 - **`concept_map`**（全学科概念图谱，适合法学/经管/历史/生物/计网/操作系统）：交互式概念节点 `nodes` 与因果/包含/对比连边 `edges`，点选节点展开辨析要点。
 - **`cloze_recall`**（主动回忆挖空卡，适合定理/法条/名词/论述背诵）：把关键条件或术语挖空，让学生先想再逐空揭晓自检（不替代论述题原页二选一自核）。
 - **`predict`（「先猜后看」预测门槛）**：在直觉容易出错的实验或推导步上加可选 `"predict": {"prompt","options","answerIndex","explain"}`，鼓励学生先猜趋势、符号或结论，再揭晓曲线或推导结果，变被动观看为主动思考。
-- **嵌入通用 `ui` 与排版规范**：任意步骤也可附 `"ui": {...}`（标准 `dsh-ui` v2 交互卡，`plot.marks` 引用参数变量须写公式对象 `{"x":{"=":"a"},"y":{"=":"a*a"}}`，按曲线 `name` 区分不硬写颜色名）。`formula` 仅写纯数学 LaTeX（勿在 `\text{...}` 内写中文，中文放 `body`），单行简洁防截断。
+- **`closedBook`（「闭卷复测 · 讲解已收起」独立检验门禁）**：当需要让学生合上前文板书做闭卷核对时，在检验步骤（`"kind":"check"`）上附 `"closedBook": {"stem":"题干","kind":"choice"|"calculation"|"essay","options":["选项A","选项B","选项C"],"correctOptionIndex":1,"expectedAnswer":"标准答案","hint":"一步提示"}`（`choice` 题传 `options` 与 0-based `correctOptionIndex`）。客户端会自动收起所有前文讲解栏并计入独立掌握度；**使用 `closedBook` 时切勿在下方紧跟可见的解析/答案步骤剧透**。
+- **嵌入通用 `ui` 与排版规范**：任意步骤也可附 `"ui": {...}`（标准 `dsh-ui` v2 交互卡，`plot.marks` 引用参数变量须写公式对象 `{"x":{"=":"a"},"y":{"=":"a*a"}}`，按曲线 `name` 区分不硬写颜色名）。`formula` 仅写纯数学 LaTeX（勿在 `\text{...}` 内写中文，中文放 `body`），单行简洁防截断。所有合法的白板 `lab`、`predict` 与 `closedBook` 字段均已列明，**严禁为核对白板 JSON 字段规范而运行终端 `grep` 或本机命令**。
 
 ### 白板实时追问与动态教学批注（`dsh-board-cue` 围栏）
 
