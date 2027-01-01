@@ -8,6 +8,7 @@ import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/composer_insert.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/draft_store.dart';
+import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
@@ -15,6 +16,7 @@ import 'package:dsh_app/ui/chat/composer.dart';
 import 'package:dsh_app/ui/chat/composer_toast.dart';
 import 'package:dsh_app/ui/chat/empty_actions.dart';
 import 'package:dsh_app/ui/chat/empty_state.dart';
+import 'package:dsh_app/ui/edu/edu_study_desk.dart';
 import 'package:dsh_app/ui/phone/phone_skill_detail_page.dart';
 import 'package:dsh_app/ui/safe_mode/engine_failure_card.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
@@ -101,7 +103,7 @@ void main() {
     await pumpFrames(tester, 6);
 
     expect(container.read(currentSessionProvider), isNull);
-    expect(find.byType(ChatEmptyState), findsOneWidget);
+    expect(find.byType(eduEdition ? EduStudyDesk : ChatEmptyState), findsOneWidget);
     expect(_field(tester).text, '/pdf ');
     expect(_focused(tester), isTrue);
     expect(container.read(draftStoreProvider).drafts['s1']?.text, '还没发的话');
@@ -226,7 +228,7 @@ void main() {
     );
     await pumpFrames(tester, 8);
     expect(find.byType(EngineFailureCard), findsNothing);
-    expect(find.byType(ChatEmptyState), findsOneWidget);
+    expect(find.byType(eduEdition ? EduStudyDesk : ChatEmptyState), findsOneWidget);
   });
 }
 

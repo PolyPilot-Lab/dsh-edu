@@ -7,13 +7,16 @@
 // test/arch/import_direction_test.dart.
 
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../board/edu_board_archive.dart';
 import '../board/edu_math_expr.dart';
+import '../state/hosts_state.dart';
 import '../state/study_ledger_state.dart';
 import 'edu_bookshelf_model.dart';
 import 'edu_bookshelf_store.dart';
@@ -33,10 +36,21 @@ class EduBoardArchiveRevision extends Notifier<int> {
   void bump() => state++;
 }
 
-/// Shared file-backed whiteboard archive; overridable in tests with a temp dir.
-final eduBoardArchiveProvider = Provider<EduBoardArchive>(
-  (ref) => EduBoardArchive(),
+final eduBoardSupportDirectoryProvider = Provider<Future<Directory> Function()>(
+  (ref) => getApplicationSupportDirectory,
 );
+
+/// Legacy archives may belong to any host. Even the default host needs its
+/// own namespace; a display name is neither stable nor an owner identifier.
+final eduBoardArchiveProvider = Provider<EduBoardArchive>((ref) {
+  final host = ref.watch(activeHostProvider);
+  final support = ref.watch(eduBoardSupportDirectoryProvider);
+  final scope = sha256.convert(utf8.encode(jsonEncode([host.kind.name, host.id]))).toString();
+  return EduBoardArchive(
+    hostScope: scope,
+    rootDir: () async => Directory.fromUri((await support()).uri.resolve('edu_boards_by_host/$scope/')),
+  );
+});
 
 /// Revision counter bumped whenever snapshots in [eduBoardArchiveProvider] change.
 final eduBoardArchiveRevisionProvider = NotifierProvider<EduBoardArchiveRevision, int>(
@@ -111,12 +125,12 @@ Future<EduBoardSnapshot> saveEduBoardSnapshot(
       throw ArgumentError.value(ref, 'ref', 'Expected WidgetRef, Ref, or ProviderContainer');
   }
 
-  final saved = await archive.saveSnapshot(snapshot);
+  final saved = await archive.saveSnapshot(snapshot.copyWith(sessionId: snapshot.sessionId ?? sessionId));
   bumpEduBoardArchive(ref);
 
   if (bookshelf != null && effectiveSubject != null) {
     final book = await bookshelf.ensureSubject(effectiveSubject);
-    await bookshelf.linkBoard(book.id, saved.id);
+    await bookshelf.linkBoard(book.id, saved.shelfKey);
   }
 
   if (ledgerWriter != null && effectiveLedgerKey != null) {
@@ -124,7 +138,7 @@ Future<EduBoardSnapshot> saveEduBoardSnapshot(
       await ledgerWriter.linkBoard(
         key: effectiveLedgerKey,
         boardId: saved.id,
-        sessionId: sessionId ?? saved.sessionId,
+        sessionId: saved.sessionId,
       );
     } on Object {
       // Best-effort ledger linking when guest filesystem is unavailable.
@@ -174,16 +188,6 @@ abstract final class EduMaterialIntakePipeline {
   static int _materialIdSeq = 0;
 
   static final RegExp _kControlCharsRe = RegExp(r'[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]');
-  static final RegExp _kAnswerLineGuardRe = RegExp(
-    r'^\s*(?:#{1,6}\s*)?(?:'
-    r'[【\[]?(?:参考答案(?:及解析)?|正确答案|标准答案|答案汇总|答案及解析|答案解析|参考解析|参考解答|answer\s*key|answers)[】\]]?(?:\s*[:：]?|\s|$)'
-    r'|[【\[](?:答案|解析|详解|解题思路|解答|答|解|answer|solution|explanation)[】\]]'
-    r'|(?:答案|解析|详解|解题思路|解答|answer|solution|explanation)(?:\s*[:：]|\s*$)'
-    r'|答案\s+\S'
-    r'|(?:答|解)\s*[:：]'
-    r')',
-    caseSensitive: false,
-  );
   static final RegExp _kSectionHeadingRe = RegExp(
     r'^\s*(?:'
     r'#{1,6}\s+\S'
@@ -260,7 +264,7 @@ abstract final class EduMaterialIntakePipeline {
     }
 
     final questions = splitExamQuestions(extracted);
-    final rawFirstStem = questions.isEmpty ? null : questions.first.stem.trim();
+    final rawFirstStem = questions.isEmpty ? null : questions.first.studentStem.trim();
 
     return EduAnalyzedIntake(
       extracted: extracted,
@@ -365,7 +369,10 @@ abstract final class EduMaterialIntakePipeline {
       buf.writeln('进度：第 ${questionIndex + 1} / $totalQuestions 题');
     }
     if (sprintMinutes != null && sprintMinutes > 0) {
-      buf.writeln('冲刺时间盒：$sprintMinutes 分钟（保持冷静节奏，一题一练）');
+      final key = eduLedgerKeyForQuestion(subject: effectiveSubject, question: question);
+      buf
+        ..writeln('冲刺时间盒：$sprintMinutes 分钟（保持冷静节奏，一题一练）')
+        ..writeln('本题白板的 ledgerKey 请原样填写「$key」。');
     }
     buf
       ..writeln('来源：${question.sourceFile} · ${question.pageLabel}（第 ${question.numberLabel} 题）')
@@ -416,7 +423,7 @@ abstract final class EduMaterialIntakePipeline {
 
     if (analyzed.hasText) {
       for (final page in analyzed.extracted.pages) {
-        final excerpt = _safeExcerpt(page.text, stripAnswerLines: true, maxChars: 600);
+        final excerpt = _safeExcerpt(page.text, maxChars: 600);
         if (excerpt.isNotEmpty) {
           buf
             ..writeln('来源页：${page.label}')
@@ -468,7 +475,7 @@ abstract final class EduMaterialIntakePipeline {
 
     if (analyzed.hasText) {
       final firstPage = analyzed.extracted.pages.first;
-      final excerpt = _safeExcerpt(firstPage.text, stripAnswerLines: false, maxChars: 800);
+      final excerpt = _safeExcerpt(firstPage.text, maxChars: 800);
       buf
         ..writeln('精讲节选（${firstPage.label}）：')
         ..writeln()
@@ -507,7 +514,7 @@ abstract final class EduMaterialIntakePipeline {
       buf.writeln('已收录页签：$pageLabels$suffix');
 
       final firstPage = analyzed.extracted.pages.first;
-      final preview = _safeExcerpt(firstPage.text, stripAnswerLines: false, maxChars: 700);
+      final preview = _safeExcerpt(firstPage.text, maxChars: 700);
       buf
         ..writeln()
         ..writeln('首页摘录（${firstPage.label}）：')
@@ -547,36 +554,33 @@ abstract final class EduMaterialIntakePipeline {
     return 'mat_${timestampUtc.microsecondsSinceEpoch.toRadixString(36)}_$digest';
   }
 
-  static String _safeExcerpt(String raw, {required bool stripAnswerLines, required int maxChars}) {
+  static String _safeExcerpt(String raw, {required int maxChars}) {
     final sanitized = stripPromptInjectionLines(raw);
+    if (containsAnswerTable(sanitized)) return '';
     final lines = sanitized.split('\n');
     final kept = <String>[];
     var inAnswerBlock = false;
     for (final line in lines) {
       final trimmed = line.trim();
       if (trimmed.isEmpty) continue;
-      if (stripAnswerLines) {
-        final norm = normalizeHalfWidth(trimmed);
-        if (_kAnswerLineGuardRe.hasMatch(norm)) {
-          inAnswerBlock = true;
+      final norm = normalizeHalfWidth(trimmed);
+      if (isStandaloneAnswerLine(norm)) {
+        inAnswerBlock = true;
+        continue;
+      }
+      if (inAnswerBlock) {
+        if (_kSectionHeadingRe.hasMatch(norm) || _kNewQuestionStemRe.hasMatch(norm)) {
+          inAnswerBlock = false;
+        } else {
           continue;
         }
-        if (inAnswerBlock) {
-          if (_kSectionHeadingRe.hasMatch(norm) || _kNewQuestionStemRe.hasMatch(norm)) {
-            inAnswerBlock = false;
-          } else {
-            continue;
-          }
-        }
-        final stripped = _stripInlineAnswers(trimmed);
-        if (stripped.enteredAnswerTail) {
-          inAnswerBlock = true;
-        }
-        if (stripped.text.isEmpty) continue;
-        kept.add(stripped.text);
-      } else {
-        kept.add(trimmed);
       }
+      final stripped = _stripInlineAnswers(trimmed);
+      if (stripped.enteredAnswerTail) {
+        inAnswerBlock = true;
+      }
+      if (stripped.text.isEmpty) continue;
+      kept.add(stripped.text);
     }
     final joined = kept.join('\n');
     if (joined.length <= maxChars) return joined;
@@ -717,7 +721,7 @@ final class EduActiveSprint {
     final nextIdx = currentIndex + 1;
     if (nextIdx < 0 || nextIdx >= queue.length) return null;
     final next = queue[nextIdx];
-    final singleLine = _clipSingleLine(next.stem, 56);
+    final singleLine = _clipSingleLine(next.studentStem, 56);
     if (singleLine.isEmpty) return '第 ${next.numberLabel} 题';
     return '第 ${next.numberLabel} 题 · $singleLine';
   }
@@ -873,7 +877,7 @@ final class EduActiveSprint {
       'remainingSeconds: $remainingSeconds, index: $currentIndex/${queue.length}, paused: $paused)';
 
   static String _formatSummaryQuestionLine(EduParsedQuestion q) {
-    final stemPreview = _clipSingleLine(q.stem, 72);
+    final stemPreview = _clipSingleLine(q.studentStem, 72);
     return '- 第 ${q.numberLabel} 题（${q.sourceFile} · ${q.pageLabel}）：$stemPreview';
   }
 
@@ -890,6 +894,34 @@ final class EduActiveSprint {
 
 /// Riverpod controller managing an active exam-sprint time-box session.
 class EduSprintController extends Notifier<EduActiveSprint?> {
+  String? _sessionId;
+
+  void bindNewSession(String id) {
+    if (state != null) _sessionId ??= id;
+  }
+
+  /// Capture before opening the gate. A timer tick keeps the queue identity,
+  /// while restarting even the same paper creates a new queue.
+  void Function(bool passed)? bindQuestion(String originalKey, String? sessionId) {
+    final sprint = state;
+    final question = sprint?.currentQuestion;
+    if (sprint == null || question == null || _sessionId != sessionId ||
+        eduLedgerKeyForQuestion(subject: sprint.subject, question: question) != originalKey) {
+      return null;
+    }
+    return (passed) {
+      if (!ref.mounted || !identical(state?.queue, sprint.queue) ||
+          state?.currentQuestion?.id != question.id || _sessionId != sessionId) {
+        return;
+      }
+      if (passed) {
+        markPassed(question.id);
+      } else {
+        markAssisted(question.id);
+      }
+    };
+  }
+
   @override
   EduActiveSprint? build() => null;
 
@@ -906,13 +938,30 @@ class EduSprintController extends Notifier<EduActiveSprint?> {
     Set<String> assistedOrWrongIds = const {},
     Set<String> passedIds = const {},
     int? targetDifficulty,
+    String? sessionId,
+    StudyLedger ledger = StudyLedger.empty,
   }) {
+    _sessionId = sessionId;
+    final byKey = {for (final item in ledger.items) item.key: item};
+    final weak = {...assistedOrWrongIds};
+    final passed = {...passedIds};
+    for (final q in allQuestions) {
+      final item = byKey[eduLedgerKeyForQuestion(subject: subject, question: q)];
+      if (item == null) continue;
+      if (item.assisted || item.seenAnswer || item.status == StudyItemStatus.viewed ||
+          item.status == StudyItemStatus.assistedOrGap || item.status == StudyItemStatus.needsReview) {
+        weak.add(q.id);
+        passed.remove(q.id);
+      } else if (item.status == StudyItemStatus.independentPass) {
+        passed.add(q.id);
+      }
+    }
     final effectiveMinutes = minutes < 1 ? 15 : minutes;
     final planned = planExamSprint(
       questions: allQuestions,
       minutes: effectiveMinutes,
-      assistedOrWrongIds: assistedOrWrongIds,
-      passedIds: passedIds,
+      assistedOrWrongIds: weak,
+      passedIds: passed,
       targetDifficulty: targetDifficulty,
     );
     final queue = planned.isNotEmpty
@@ -1026,6 +1075,7 @@ String eduLedgerKeyForQuestion({
 }) {
   final cleanSubject = normalizeEduSubjectDisplayName(subject);
   final effectiveSubject = cleanSubject.isEmpty ? '未分科' : cleanSubject;
+  if (question.ledgerKey case final key?) return key;
   final source = question.sourceFile.trim().isEmpty ? '练习' : question.sourceFile.trim();
   return '$effectiveSubject/$source·第${question.numberLabel}题';
 }
@@ -1044,6 +1094,7 @@ Future<StudyLedgerWriteResult> recordEduSprintOutcome({
   String? note,
   DateTime? now,
 }) async {
+  final queue = sprint.activeSprint?.queue;
   final subject = sprint.activeSprint?.subject ?? '未分科';
   final key = eduLedgerKeyForQuestion(subject: subject, question: question);
   final sourceRef = '${question.sourceFile} · ${question.pageLabel}';
@@ -1069,6 +1120,7 @@ Future<StudyLedgerWriteResult> recordEduSprintOutcome({
           now: now,
         );
 
+  if (queue == null || !identical(sprint.activeSprint?.queue, queue)) return result;
   if (result.ok) {
     if (independentPass) {
       sprint.markPassed(question.id);

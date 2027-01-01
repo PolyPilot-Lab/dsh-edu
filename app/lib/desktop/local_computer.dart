@@ -17,6 +17,7 @@ import '../state/app_info.dart';
 import '../state/account_state.dart' show DshAccountApi, accountApiProvider, loopbackCallbackOrigin;
 import '../state/connection_state.dart' show remoteConnectionProvider, thisHostPlaceProvider;
 import '../state/hosts_state.dart' show HostRef, defaultHostProvider;
+import '../state/study_ledger_state.dart' show studyLedgerFileProvider;
 import 'codex_models.dart';
 import 'dsh_presence.dart';
 import 'this_computer.dart';
@@ -51,6 +52,16 @@ class LocalHostPlace {
 
   /// Added to what the host's processes get; `HOME` and `USERPROFILE` always point at [home].
   final Map<String, String> environment;
+
+  /// Mirrors resolveLedgerPath in the engine's tutoring skill.
+  File get studyLedger {
+    final env = {...Platform.environment, ...environment};
+    final override = env['DSH_EDU_LEDGER']?.trim() ?? '';
+    if (override.isNotEmpty) return File(override);
+    final configured = env['DSH_HOME']?.trim() ?? '';
+    final dshHome = configured.isEmpty ? '${home.path}/.dsh' : configured;
+    return File('$dshHome/dsh-edu/ledger.json');
+  }
 
   Directory get root => Directory('${home.path}/.dsh-go');
   Directory get data => dataRoot ?? Directory('${root.path}/agents');
@@ -466,6 +477,7 @@ class LocalDshPresence extends DshPresenceController {
 /// the one it starts on.
 List<Override> thisComputerOverrides() => [
   defaultHostProvider.overrideWithValue(HostRef.thisComputer),
+  studyLedgerFileProvider.overrideWith((ref) => ref.watch(localHostPlaceProvider).studyLedger),
   if (Platform.isMacOS)
     codexModelLoaderProvider.overrideWith((ref) {
       final place = ref.watch(localHostPlaceProvider);

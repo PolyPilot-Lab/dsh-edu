@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds the conversation viewer pages from one source (docs/design/sharing.md).
+"""Builds the conversation viewer pages from one source (docs/architecture.md).
 
 Sources (site/share/): viewer.js, viewer.css, viewer.html (the page skeleton).
 
@@ -11,10 +11,11 @@ Outputs:
   <out>/ (default site/build/share, or --out DIR)
       What the share host publishes: c.html (the hosted viewer, the same page
       with `connect-src 'self'`, served for /c/<id>), and the landing page
-      (index.html, share.js, viewer.js, viewer.css, icons) as is.
+      (index.html, share.js, viewer.js, viewer.css) with DSH-EDU's app icons.
 
 The inline script is pinned by a CSP hash, so a page can't run anything else.
 
+  python3 app/tool/make_replay_viewer.py --app-only # offline app export only
   python3 app/tool/make_replay_viewer.py            # write both
   python3 app/tool/make_replay_viewer.py --check    # fail if the .g.dart is stale
 """
@@ -29,7 +30,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SITE = ROOT / 'site' / 'share'
 DART = ROOT / 'app' / 'lib' / 'share_code' / 'replay_viewer.g.dart'
-LANDING = ['index.html', 'share.js', 'viewer.js', 'viewer.css', 'favicon.svg', 'apple-touch-icon.png']
+BRAND = ROOT / 'app' / 'assets' / 'brand'
+LANDING = {
+    'index.html': SITE / 'index.html',
+    'share.js': SITE / 'share.js',
+    'viewer.js': SITE / 'viewer.js',
+    'viewer.css': SITE / 'viewer.css',
+    'favicon.svg': BRAND / 'emblem.svg',
+    'apple-touch-icon.png': BRAND / 'dsh-edu-icon-1024.png',
+}
 
 
 def sources():
@@ -86,22 +95,31 @@ def dart(src):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--out', type=Path, default=ROOT / 'site' / 'build' / 'share')
-    parser.add_argument('--check', action='store_true')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--check', action='store_true')
+    modes.add_argument('--app-only', action='store_true')
     args = parser.parse_args()
     src = sources()
     generated = dart(src)
     if args.check:
         current = DART.read_text(encoding='utf-8') if DART.exists() else ''
         if current != generated:
-            sys.exit(f'{DART.relative_to(ROOT)} is stale: run app/tool/make_replay_viewer.py')
+            sys.exit(f'{DART.relative_to(ROOT)} is stale: run python3 app/tool/make_replay_viewer.py --app-only')
         print('up to date')
         return
-    DART.write_text(generated, encoding='utf-8', newline='\n')
+    if not args.app_only:
+        missing = [str(path.relative_to(ROOT)) for path in LANDING.values() if not path.is_file()]
+        if missing:
+            sys.exit('Missing landing page assets: ' + ', '.join(missing) + '. Use --app-only for the offline viewer.')
+    DART.write_bytes(generated.encode('utf-8'))
+    if args.app_only:
+        print(f'wrote {DART.relative_to(ROOT)}')
+        return
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
-    (out / 'c.html').write_text(page(src, connect="'self'", title='dsh-go 对话', data=''), encoding='utf-8', newline='\n')
-    for name in LANDING:
-        shutil.copyfile(SITE / name, out / name)
+    (out / 'c.html').write_bytes(page(src, connect="'self'", title='DSH-EDU 对话', data='').encode('utf-8'))
+    for name, path in LANDING.items():
+        shutil.copyfile(path, out / name)
     print(f'wrote {DART.relative_to(ROOT)} and {out}')
 
 

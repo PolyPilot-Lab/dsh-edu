@@ -1,0 +1,588 @@
+// Pure geometry for circle-to-ask (lasso) gesture classification, sub-region
+// hit testing, and deterministic hand-drawn superellipse tightening morphs.
+// Kept in lib/board/ with zero lib/ui/ or Flutter Widget imports.
+
+import 'dart:math' as math;
+import 'dart:ui' show Offset, Rect;
+
+import 'edu_board_cue.dart' show EduCueTarget;
+import 'edu_board_layout.dart' show EduBoardLayout, EduPlacedStep;
+
+/// Duration (ms) for tightening a freehand lasso stroke into a clean superellipse.
+const double lassoMorphDurationMs = 320.0;
+
+/// Uniform point count used when resampling and morphing lasso loops.
+const int kLassoLoopPointCount = 48;
+
+/// Coarse gesture shape recognized from a single-finger lasso stroke.
+enum EduLassoGesture { tap, line, loop }
+
+/// World-space sub-region hit resolved from a student lasso gesture.
+final class EduLassoRegionHit {
+  const EduLassoRegionHit({
+    required this.stepId,
+    required this.target,
+    required this.worldRect,
+    this.stepOrder = 0,
+  });
+
+  final String stepId;
+  final int stepOrder;
+  final EduCueTarget target;
+  final Rect worldRect;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is EduLassoRegionHit &&
+          stepId == other.stepId &&
+          stepOrder == other.stepOrder &&
+          target == other.target &&
+          worldRect == other.worldRect;
+
+  @override
+  int get hashCode => Object.hash(stepId, stepOrder, target, worldRect);
+
+  @override
+  String toString() =>
+      'EduLassoRegionHit(stepId: $stepId, stepOrder: $stepOrder, target: ${target.name}, worldRect: $worldRect)';
+}
+
+/// Classifies a world-space lasso stroke as [EduLassoGesture.tap],
+/// [EduLassoGesture.line], or [EduLassoGesture.loop] using zoom-normalized
+/// thresholds so recognition feels consistent across zoom levels.
+EduLassoGesture classifyLassoGesture(List<Offset> points, {double zoom = 1.0}) {
+  if (points.length <= 1) return EduLassoGesture.tap;
+  final k = zoom.isFinite && zoom > 0 ? zoom : 1.0;
+
+  final box = _boundsOf(points);
+  final w = box.width;
+  final h = box.height;
+  final diag = math.sqrt(w * w + h * h);
+  final arcLen = _polylineLength(points);
+
+  if (diag < 16.0 / k || arcLen < 16.0 / k) {
+    return EduLassoGesture.tap;
+  }
+
+  // Evaluate closed/nearly-closed loops before horizontal lines so circling a
+  // wide single-line formula (w > h * 2.2) is still recognized as a loop.
+  final span = math.max(w, h);
+  final closure = (points.first - points.last).distance;
+  if (points.length >= 6 && w > 18.0 / k && h > 18.0 / k && closure <= span * 0.5) {
+    return EduLassoGesture.loop;
+  }
+
+  if (w > h * 2.2 && w > 36.0 / k) {
+    return EduLassoGesture.line;
+  }
+
+  return w >= h ? EduLassoGesture.line : EduLassoGesture.tap;
+}
+
+/// Resamples [points] to [count] points evenly spaced by cumulative arc length.
+///
+/// When [closed] is true, the closing segment back to the first point is
+/// included in the perimeter and the final duplicate vertex is omitted so the
+/// resulting ring can be cyclically rotated without creating a zero-length seam.
+List<Offset> resamplePolyline(List<Offset> points, int count, {bool closed = false}) {
+  if (count <= 0 || points.isEmpty) return const [];
+  if (count == 1) return [points.first];
+  if (points.length == 1) return List<Offset>.filled(count, points.first);
+
+  final src = <Offset>[...points];
+  if (closed && (src.first - src.last).distance > 1e-6) {
+    src.add(src.first);
+  }
+
+  final cum = List<double>.filled(src.length, 0.0);
+  for (var i = 1; i < src.length; i++) {
+    cum[i] = cum[i - 1] + (src[i] - src[i - 1]).distance;
+  }
+  final total = cum.last;
+  if (total <= 1e-9) {
+    return List<Offset>.filled(count, points.first);
+  }
+
+  final divisor = closed ? count : (count - 1);
+  final out = <Offset>[];
+  var seg = 0;
+  for (var i = 0; i < count; i++) {
+    if (!closed && i == count - 1) {
+      out.add(src.last);
+      continue;
+    }
+    final targetDist = (total * i) / divisor;
+    while (seg < src.length - 2 && cum[seg + 1] < targetDist) {
+      seg++;
+    }
+    final segStart = cum[seg];
+    final segLen = cum[seg + 1] - segStart;
+    final frac = segLen > 1e-9 ? ((targetDist - segStart) / segLen).clamp(0.0, 1.0) : 0.0;
+    out.add(Offset.lerp(src[seg], src[seg + 1], frac)!);
+  }
+  return out;
+}
+
+/// Generates a deterministic hand-drawn superellipse ring around [target].
+///
+/// The effective exponent is raised only when needed on large cards so every
+/// sampled point stays outside [target] while hugging `target.inflate(pad)`.
+List<Offset> superellipseLoop(
+  Rect target, {
+  int count = kLassoLoopPointCount,
+  double exponent = 2.6,
+  double startAngle = -math.pi * 0.82,
+  double sweep = math.pi * 2.14,
+  double pad = 8.0,
+}) {
+  if (count <= 0) return const [];
+  final safePad = pad.isFinite && pad > 0 ? pad : 0.0;
+  final baseExp = exponent.isFinite && exponent >= 0.5 ? exponent : 2.6;
+
+  final cx = target.center.dx;
+  final cy = target.center.dy;
+  final halfW = math.max(0.0, target.width * 0.5);
+  final halfH = math.max(0.0, target.height * 0.5);
+
+  // Reserve a small non-negative outward wobble band inside `pad` so the inner
+  // superellipse envelope strictly encloses all four corners of `target`.
+  final wobbleAmp = safePad > 0 ? math.min(safePad * 0.16, 2.0) : 0.0;
+  final innerPad = safePad - wobbleAmp;
+  final rx = math.max(1.0, halfW + innerPad);
+  final ry = math.max(1.0, halfH + innerPad);
+
+  final nEff = _cornerClearingExponent(halfW, halfH, rx, ry, baseExp);
+  final invPow = 2.0 / nEff;
+
+  if (count == 1) {
+    return [_superellipsePoint(cx, cy, rx, ry, invPow, startAngle, wobbleAmp, 0.0)];
+  }
+
+  final out = <Offset>[];
+  for (var i = 0; i < count; i++) {
+    final u = i / (count - 1);
+    final angle = startAngle + sweep * u;
+    out.add(_superellipsePoint(cx, cy, rx, ry, invPow, angle, wobbleAmp, u));
+  }
+  return out;
+}
+
+/// Smoothly morphs a freehand [from] stroke into a target [to] loop at `t ∈ [0, 1]`.
+///
+/// Resamples [from] as a closed ring, aligns its winding and starting vertex to
+/// `to.first` so the loop never twists inside-out or tears the overshoot tail of
+/// [superellipseLoop], and linearly interpolates each vertex pair.
+/// At `t == 0` the result equals the aligned [from] loop; at `t == 1` it equals
+/// the resampled (or exact 48-point) [to] loop.
+List<Offset> morphLoopPoints(List<Offset> from, List<Offset> to, double t) {
+  if (from.isEmpty && to.isEmpty) return const [];
+  final target = to.isEmpty
+      ? resamplePolyline(from, kLassoLoopPointCount, closed: true)
+      : (to.length == kLassoLoopPointCount
+            ? List<Offset>.of(to)
+            : resamplePolyline(to, kLassoLoopPointCount, closed: true));
+  if (from.isEmpty) return target;
+
+  var source = resamplePolyline(from, kLassoLoopPointCount, closed: true);
+
+  // Match winding order so opposite-direction hand strokes never bow-tie at t = 0.5.
+  final fromArea = _signedArea(source);
+  final toArea = _signedArea(target);
+  if (fromArea * toArea < -1e-3) {
+    source = source.reversed.toList(growable: false);
+  }
+
+  // Rotate cyclic `source` so its first vertex starts nearest `target.first`.
+  final anchor = target.first;
+  var bestIndex = 0;
+  var bestDistSq = double.infinity;
+  for (var i = 0; i < source.length; i++) {
+    final d = (source[i] - anchor).distanceSquared;
+    if (d < bestDistSq) {
+      bestDistSq = d;
+      bestIndex = i;
+    }
+  }
+  final alignedFrom = bestIndex == 0
+      ? source
+      : <Offset>[...source.sublist(bestIndex), ...source.sublist(0, bestIndex)];
+
+  final clamped = t.isFinite ? t.clamp(0.0, 1.0) : 0.0;
+  if (clamped == 0.0) return alignedFrom;
+  if (clamped == 1.0) return target;
+
+  return [
+    for (var i = 0; i < kLassoLoopPointCount; i++) Offset.lerp(alignedFrom[i], target[i], clamped)!,
+  ];
+}
+
+/// Resolves which card and sub-region a world-space lasso stroke targets.
+///
+/// [stepAnchors] maps each `stepId` to its measured local-space sub-region
+/// rectangles (relative to `placedStep.rect.topLeft`). When a measured anchor
+/// matches, [EduLassoRegionHit.worldRect] is that translated anchor rectangle;
+/// otherwise it falls back to the step card's world rectangle.
+EduLassoRegionHit? hitTestLassoRegion({
+  required List<Offset> points,
+  required EduBoardLayout layout,
+  required Map<String, Map<EduCueTarget, Rect>> stepAnchors,
+  double zoom = 1.0,
+}) {
+  if (points.isEmpty || layout.steps.isEmpty) return null;
+  final gesture = classifyLassoGesture(points, zoom: zoom);
+  return switch (gesture) {
+    EduLassoGesture.tap => _hitTestTap(_boundsOf(points).center, layout, stepAnchors),
+    EduLassoGesture.line => _hitTestLine(points, layout, stepAnchors),
+    EduLassoGesture.loop => _hitTestLoop(points, layout, stepAnchors),
+  };
+}
+
+/// Resolves the world-space rectangle for drawing a cue or tightened lasso ring
+/// around [target] on [stepId].
+///
+/// Uses the card's measured local anchor when available, falls back to a
+/// bounded proportional estimate inside the card for unmeasured sub-regions,
+/// and returns the full card rect for [EduCueTarget.card].
+Rect? resolveCueTargetWorldRect(
+  String stepId,
+  EduCueTarget target,
+  EduBoardLayout layout,
+  Map<String, Map<EduCueTarget, Rect>> stepAnchors,
+) {
+  final placed = layout.steps[stepId];
+  if (placed == null) return null;
+  final card = placed.rect;
+  if (target == EduCueTarget.card) return card;
+
+  final local = stepAnchors[stepId]?[target];
+  if (local != null && local.width > 0 && local.height > 0) {
+    return local.shift(card.topLeft);
+  }
+
+  final padX = math.min(14.0, card.width * 0.08);
+  final left = card.left + padX;
+  final right = math.max(left + 1.0, card.right - padX);
+  final h = card.height;
+  final hasLab = placed.step.lab != null || placed.step.uiJson != null;
+
+  return switch (target) {
+    EduCueTarget.card => card,
+    EduCueTarget.title => _clampedBand(
+      card,
+      left,
+      right,
+      card.top + math.min(10.0, h * 0.08),
+      card.top + math.min(54.0, h * 0.30),
+    ),
+    EduCueTarget.formula => _clampedBand(
+      card,
+      left,
+      right,
+      card.top + math.min(56.0, h * 0.25),
+      card.top + math.min(112.0, h * 0.56),
+    ),
+    EduCueTarget.lab => _clampedBand(
+      card,
+      left,
+      right,
+      card.top + h * 0.52,
+      card.bottom - math.min(12.0, h * 0.06),
+    ),
+    EduCueTarget.body => _clampedBand(
+      card,
+      left,
+      right,
+      card.top + math.min(104.0, h * 0.40),
+      hasLab ? card.top + h * 0.56 : card.bottom - math.min(14.0, h * 0.08),
+    ),
+  };
+}
+
+EduLassoRegionHit? _hitTestTap(
+  Offset point,
+  EduBoardLayout layout,
+  Map<String, Map<EduCueTarget, Rect>> stepAnchors,
+) {
+  EduPlacedStep? matched;
+  var bestDist = 36.0;
+  var bestContainingArea = double.infinity;
+
+  for (final placed in layout.steps.values) {
+    final rect = placed.rect;
+    if (rect.contains(point)) {
+      final area = rect.width * rect.height;
+      if (bestDist > 0 || area < bestContainingArea) {
+        bestDist = 0.0;
+        bestContainingArea = area;
+        matched = placed;
+      }
+      continue;
+    }
+    if (bestDist == 0.0) continue;
+    final d = _pointToRectDistance(point, rect);
+    if (d <= bestDist) {
+      bestDist = d;
+      matched = placed;
+    }
+  }
+  if (matched == null) return null;
+
+  final anchors = stepAnchors[matched.step.id];
+  if (anchors != null && anchors.isNotEmpty) {
+    EduCueTarget? bestTarget;
+    Rect? bestWorld;
+    var bestArea = double.infinity;
+    for (final MapEntry(key: target, value: local) in anchors.entries) {
+      if (target == EduCueTarget.card || local.width <= 0 || local.height <= 0) continue;
+      final world = local.shift(matched.rect.topLeft);
+      if (!world.contains(point)) continue;
+      final area = world.width * world.height;
+      if (area < bestArea) {
+        bestArea = area;
+        bestTarget = target;
+        bestWorld = world;
+      }
+    }
+    if (bestTarget != null && bestWorld != null) {
+      return EduLassoRegionHit(
+        stepId: matched.step.id,
+        stepOrder: matched.step.order,
+        target: bestTarget,
+        worldRect: bestWorld,
+      );
+    }
+  }
+
+  return EduLassoRegionHit(
+    stepId: matched.step.id,
+    stepOrder: matched.step.order,
+    target: EduCueTarget.card,
+    worldRect: matched.rect,
+  );
+}
+
+EduLassoRegionHit? _hitTestLine(
+  List<Offset> points,
+  EduBoardLayout layout,
+  Map<String, Map<EduCueTarget, Rect>> stepAnchors,
+) {
+  final box = _boundsOf(points);
+  final lineY = box.center.dy;
+  // An underline refers to the content immediately above it (~28 world units tall).
+  final bandLeft = box.width >= 1.0 ? box.left : box.center.dx - 6.0;
+  final bandRight = box.width >= 1.0 ? box.right : box.center.dx + 6.0;
+  final aboveBand = Rect.fromLTRB(bandLeft, lineY - 28.0, bandRight, lineY);
+
+  EduPlacedStep? bestAnchorCard;
+  EduCueTarget? bestAnchorTarget;
+  Rect? bestAnchorWorld;
+  var bestAnchorOverlap = 0.0;
+
+  EduPlacedStep? bestCard;
+  var bestCardOverlap = 0.0;
+
+  for (final placed in layout.steps.values) {
+    final cardOverlap = _overlapArea(aboveBand, placed.rect);
+    if (cardOverlap <= 0) continue;
+    if (cardOverlap > bestCardOverlap) {
+      bestCardOverlap = cardOverlap;
+      bestCard = placed;
+    }
+
+    final anchors = stepAnchors[placed.step.id];
+    if (anchors == null || anchors.isEmpty) continue;
+    for (final MapEntry(key: target, value: local) in anchors.entries) {
+      if (target == EduCueTarget.card || local.width <= 0 || local.height <= 0) continue;
+      final world = local.shift(placed.rect.topLeft);
+      final overlap = _overlapArea(aboveBand, world);
+      if (overlap > bestAnchorOverlap) {
+        bestAnchorOverlap = overlap;
+        bestAnchorCard = placed;
+        bestAnchorTarget = target;
+        bestAnchorWorld = world;
+      }
+    }
+  }
+
+  if (bestAnchorCard != null && bestAnchorTarget != null && bestAnchorWorld != null) {
+    return EduLassoRegionHit(
+      stepId: bestAnchorCard.step.id,
+      stepOrder: bestAnchorCard.step.order,
+      target: bestAnchorTarget,
+      worldRect: bestAnchorWorld,
+    );
+  }
+
+  if (bestCard != null) {
+    return EduLassoRegionHit(
+      stepId: bestCard.step.id,
+      stepOrder: bestCard.step.order,
+      target: EduCueTarget.card,
+      worldRect: bestCard.rect,
+    );
+  }
+
+  return _hitTestTap(Offset(box.center.dx, lineY), layout, stepAnchors);
+}
+
+EduLassoRegionHit? _hitTestLoop(
+  List<Offset> points,
+  EduBoardLayout layout,
+  Map<String, Map<EduCueTarget, Rect>> stepAnchors,
+) {
+  final box = _boundsOf(points);
+  EduPlacedStep? bestCard;
+  var bestCardOverlap = 0.0;
+
+  for (final placed in layout.steps.values) {
+    final overlap = _overlapArea(box, placed.rect);
+    if (overlap > bestCardOverlap) {
+      bestCardOverlap = overlap;
+      bestCard = placed;
+    }
+  }
+  if (bestCard == null) return null;
+
+  final anchors = stepAnchors[bestCard.step.id];
+  if (anchors != null && anchors.isNotEmpty) {
+    EduCueTarget? bestTarget;
+    Rect? bestWorld;
+    var bestOverlap = 0.0;
+    for (final MapEntry(key: target, value: local) in anchors.entries) {
+      if (target == EduCueTarget.card || local.width <= 0 || local.height <= 0) continue;
+      final world = local.shift(bestCard.rect.topLeft);
+      final overlap = _overlapArea(box, world);
+      if (overlap > bestOverlap) {
+        bestOverlap = overlap;
+        bestTarget = target;
+        bestWorld = world;
+      }
+    }
+    if (bestTarget != null && bestWorld != null) {
+      return EduLassoRegionHit(
+        stepId: bestCard.step.id,
+        stepOrder: bestCard.step.order,
+        target: bestTarget,
+        worldRect: bestWorld,
+      );
+    }
+  }
+
+  final relY = box.center.dy - bestCard.rect.top;
+  final estimated = _estimateTargetByRelY(bestCard, relY);
+  return EduLassoRegionHit(
+    stepId: bestCard.step.id,
+    stepOrder: bestCard.step.order,
+    target: estimated,
+    worldRect: bestCard.rect,
+  );
+}
+
+EduCueTarget _estimateTargetByRelY(EduPlacedStep placed, double relY) {
+  final hasLab = placed.step.lab != null || placed.step.uiJson != null;
+  if (relY < 60.0) return EduCueTarget.title;
+  if (relY < 110.0) return EduCueTarget.formula;
+  if (hasLab && relY > placed.rect.height * 0.55) return EduCueTarget.lab;
+  return EduCueTarget.body;
+}
+
+double _cornerClearingExponent(double halfW, double halfH, double rx, double ry, double baseExp) {
+  if (halfW <= 0 || halfH <= 0 || rx <= halfW || ry <= halfH) return baseExp;
+  final u = halfW / rx;
+  final v = halfH / ry;
+  if (math.pow(u, baseExp) + math.pow(v, baseExp) <= 0.98) return baseExp;
+
+  final maxRatio = math.max(u, v);
+  if (maxRatio >= 0.9999) return 64.0;
+  var lo = baseExp;
+  var hi = math.max(baseExp, math.log(0.49) / math.log(maxRatio)).clamp(baseExp, 64.0);
+  for (var i = 0; i < 16; i++) {
+    final mid = (lo + hi) * 0.5;
+    if (math.pow(u, mid) + math.pow(v, mid) <= 0.98) {
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return hi;
+}
+
+Offset _superellipsePoint(
+  double cx,
+  double cy,
+  double rx,
+  double ry,
+  double invPow,
+  double angle,
+  double wobbleAmp,
+  double u,
+) {
+  final c = math.cos(angle);
+  final s = math.sin(angle);
+  final dx = rx * (c < 0 ? -1.0 : 1.0) * math.pow(c.abs(), invPow).toDouble();
+  final dy = ry * (s < 0 ? -1.0 : 1.0) * math.pow(s.abs(), invPow).toDouble();
+  if (wobbleAmp <= 0) return Offset(cx + dx, cy + dy);
+
+  final dist = math.sqrt(dx * dx + dy * dy);
+  if (dist <= 1e-6) return Offset(cx + dx, cy + dy);
+
+  // Strictly non-negative deterministic outward wave plus a gentle pen-lift
+  // flare on the overshoot tail so the curve never dips inside the target rect.
+  final wave = 0.5 + 0.30 * math.sin(angle * 3.0 + 0.7) + 0.20 * math.cos(angle * 5.0 - 0.4);
+  final tailLift = u > 0.88 ? ((u - 0.88) / 0.12) * 0.45 : 0.0;
+  final radialExtra = wobbleAmp * (wave + tailLift);
+  return Offset(cx + dx + (dx / dist) * radialExtra, cy + dy + (dy / dist) * radialExtra);
+}
+
+Rect _boundsOf(List<Offset> points) {
+  var left = points.first.dx;
+  var top = points.first.dy;
+  var right = left;
+  var bottom = top;
+  for (var i = 1; i < points.length; i++) {
+    final p = points[i];
+    if (p.dx < left) left = p.dx;
+    if (p.dy < top) top = p.dy;
+    if (p.dx > right) right = p.dx;
+    if (p.dy > bottom) bottom = p.dy;
+  }
+  return Rect.fromLTRB(left, top, right, bottom);
+}
+
+double _polylineLength(List<Offset> points) {
+  var len = 0.0;
+  for (var i = 1; i < points.length; i++) {
+    len += (points[i] - points[i - 1]).distance;
+  }
+  return len;
+}
+
+double _signedArea(List<Offset> points) {
+  if (points.length < 3) return 0.0;
+  var sum = 0.0;
+  for (var i = 0; i < points.length; i++) {
+    final a = points[i];
+    final b = points[(i + 1) % points.length];
+    sum += a.dx * b.dy - b.dx * a.dy;
+  }
+  return sum * 0.5;
+}
+
+double _overlapArea(Rect a, Rect b) {
+  final inter = a.intersect(b);
+  if (inter.width <= 0 || inter.height <= 0) return 0.0;
+  return inter.width * inter.height;
+}
+
+double _pointToRectDistance(Offset p, Rect r) {
+  final cx = p.dx.clamp(r.left, r.right);
+  final cy = p.dy.clamp(r.top, r.bottom);
+  return (p - Offset(cx, cy)).distance;
+}
+
+Rect _clampedBand(Rect card, double left, double right, double top, double bottom) {
+  final t = top.clamp(card.top, math.max(card.top, card.bottom - 1.0)).toDouble();
+  final b = bottom.clamp(math.min(card.bottom, t + 1.0), card.bottom).toDouble();
+  return Rect.fromLTRB(left, t, right, b);
+}
