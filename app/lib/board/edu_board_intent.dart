@@ -207,6 +207,12 @@ EduLearningIntent detectEduLearningIntent(
     );
   }
 
+  // The material picker hands off the explicit board mode as a skill plus a file.
+  // Other slash commands and uploads without a selected mode keep their own behavior.
+  if (hasAttachments && rawText.trim() == '/edu-board') {
+    return EduLearningIntent(kind: EduLearningKind.whiteboard, topic: _topicFromAttachmentNames(attachmentNames));
+  }
+
   // Exclude slash commands, internal whiteboard voice/UI context messages, and
   // explicit view-and-leave quick-reference lookups.
   if (sanitized.startsWith('/')) return EduLearningIntent.none;

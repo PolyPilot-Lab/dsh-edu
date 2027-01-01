@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dsh_app/board/edu_board_archive.dart';
 import 'package:dsh_app/board/edu_board_ink.dart';
@@ -14,6 +16,7 @@ import 'package:dsh_app/state/adaptive_layout_state.dart';
 import 'package:dsh_app/state/app_notes.dart';
 import 'package:dsh_app/state/attachments.dart';
 import 'package:dsh_app/state/chat_state.dart';
+import 'package:dsh_app/state/compose_inbox.dart';
 import 'package:dsh_app/state/edu_board_split_state.dart';
 import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/sessions_state.dart';
@@ -263,6 +266,18 @@ void main() {
       }
     });
 
+    test('only the exact attached board skill requests a native lesson', () {
+      EduLearningIntent attached(String text) =>
+          detectEduLearningIntent(text, hasAttachments: true, attachmentNames: ['高数.pdf']);
+
+      expect(attached('/edu-board '), const EduLearningIntent(kind: EduLearningKind.whiteboard, topic: '高数'));
+      expect(detectEduLearningIntent('/edu-board'), EduLearningIntent.none);
+      for (final text in ['/edu-practice', '/edu-source', '/edu-board-extra', '/edu-board 不用白板', '/compact']) {
+        expect(attached(text), EduLearningIntent.none, reason: text);
+      }
+      expect(attached('').kind, EduLearningKind.uploadStudy);
+    });
+
     test('excludes slash commands, short acknowledgements, quick reference, and non-study file ops', () {
       expect(detectEduLearningIntent('/compact').isLearning, isFalse);
       expect(detectEduLearningIntent('好的谢谢').isLearning, isFalse);
@@ -279,6 +294,44 @@ void main() {
   });
 
   group('native whiteboard lessons', () {
+    testWidgets('the board skill keeps its attachment and opens on its own first streamed step', (tester) async {
+      _useTabletView(tester);
+      final harness = ChatHarness(created: 'sent');
+      await _pumpShell(tester, harness: harness, requestIds: true);
+      final file = DraftAttachment.sniff('lesson.txt', Uint8List.fromList(utf8.encode('Triangle area')));
+      _container(tester)
+          .read(composeInboxProvider.notifier)
+          .push(ComposeRequest(text: '/edu-board ', attachments: [file]));
+      await pumpFrames(tester, 10);
+      await tester.tap(find.byIcon(AppIcons.send).first);
+      await pumpFrames(tester, 4);
+
+      final chat = harness.controllers['sent']!;
+      expect(chat.sentAttachments.single.single, same(file));
+      final sent = chat.sent.single;
+      expect(withoutAppNotes(sent), '/edu-board');
+      expect(sent, contains(eduBoardTeachingNote));
+      expect(find.byType(EduBoardPage), findsNothing);
+      chat.emit(
+        ChatState(
+          loading: false,
+          running: true,
+          items: [
+            UserChatItem(seq: 1, time: DateTime(2027), text: sent, images: const [], files: const [], requestId: 'r1'),
+            const AssistantChatItem(
+              id: 'd1',
+              rowKey: 'm1.0',
+              text: _streamingStep1Prefix,
+              reasoning: '',
+              streaming: true,
+            ),
+          ],
+        ),
+      );
+      await pumpFrames(tester, 8);
+      expect(tester.widget<EduBoardPage>(find.byType(EduBoardPage)).doc.id, 'board-lagrange-stream');
+    });
+
     for (final phone in [false, true]) {
       testWidgets('${phone ? 'phone 秒讲' : 'tablet import'} follows the first real step through commit', (tester) async {
         phone ? usePhoneView(tester) : _useTabletView(tester);
