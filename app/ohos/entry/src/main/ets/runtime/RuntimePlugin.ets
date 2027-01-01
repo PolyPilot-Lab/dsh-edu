@@ -237,7 +237,7 @@ export class RuntimePlugin implements FlutterPlugin, MethodCallHandler, StreamHa
       case 'start':
         await controller.start((call.argument('env') ?? null) as Map<string, Object> | null,
           call.argument('phoneStorage') === true, (call.argument('mode') ?? null) as string | null,
-          call.argument('visualReplies') !== false);
+          call.argument('visualReplies') !== false, call.argument('eduEdition') === true);
         result.success(null); return;
       case 'stop':
         try { this.phone?.retire(); } finally { await controller.stop(); }

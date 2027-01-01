@@ -739,7 +739,8 @@ export class RuntimeController {
     }
   }
 
-  async start(env: Map<string, Object> | null, phoneStorage: boolean, mode: string | null, visualReplies: boolean): Promise<void> {
+  async start(env: Map<string, Object> | null, phoneStorage: boolean, mode: string | null,
+    visualReplies: boolean, eduEdition: boolean): Promise<void> {
     validateStartOptions(phoneStorage, mode);
     const environment = validateEnvironment(env);
     const native = nativeHostState();
@@ -770,7 +771,7 @@ export class RuntimeController {
       await this.storage.ensureDirectory(this.paths.outputs);
       await this.storage.ensureDirectory(this.paths.linuxDirectory);
       await new OhosRuntimeStorage(this.context.resourceManager, this.context.cacheDir).ensureDirectory(cache);
-      await this.writeInstructions(dshHome, workspace, visualReplies);
+      await this.writeInstructions(dshHome, workspace, visualReplies, eduEdition);
       this.traceStart('directories ready');
       if (this.startCancelled) throw new RuntimeChannelError('ohos_start_cancelled', '启动已取消。');
       if (selectedMode === 'safe') {
@@ -988,7 +989,8 @@ export class RuntimeController {
     } catch (_) { return null; }
   }
 
-  private async writeInstructions(home: string, workspace: string, visual: boolean): Promise<void> {
+  private async writeInstructions(home: string, workspace: string, visual: boolean,
+    eduEdition: boolean): Promise<void> {
     const path = home + '/AGENTS.md';
     const marker = '<!-- dsh-app:managed';
     if (await this.storage.exists(path) && !(await this.storage.readText(path)).startsWith(marker)) return;
@@ -1013,10 +1015,10 @@ export class RuntimeController {
       '```\n' +
       '- 含 options 或 confirm 的卡片放在回复最后，然后结束这一轮；用户的选择会以 "[dsh-ui reply]" 开头的消息发回来。只问一个简单问题时用 ask_user_question。不要用卡片收集密码、密钥或验证码。\n' +
       '- 要写交互卡（"v":2，滑块、输入、公式）、题目或表单、函数图 plot、计时器 / 倒计时 / 清单、bar/hbar/line/area/donut 以外的图表，或 ```dsh-app 单文件 HTML 小应用（游戏、动画模拟这类 dsh-ui 做不到的）时，先加载 `dsh-go-visual` 技能，照它写。\n';
-    text += '\n## 教学互动白板（dsh-board）\n\n' +
+    if (eduEdition) text += '\n## 教学互动白板（dsh-board）\n\n' +
       '- 在 DSH-EDU 中讲新概念、公式推导、例题拆解、复习，或用户明确要求「白板 / 秒讲」时，直接把回复里单个 ```dsh-board 围栏的 JSON 画成原生互动白板。\n' +
       '- 严禁为了讲题或画白板调用工具去创建 `board.html`、网页、独立 HTML 文件或附件；题意清楚就直接从围栏开始，不要在写出第 1 步之前先报计划或做无关工具探索。\n' +
-      '- 首步秒出：先写 `"title"`、`"reveal":"step"`，再写 `"steps":[...]`，尽快闭合一个简短、有用的 `steps[0]`（唯一 `id`、`title`、`body`、一句口语 `say`），应用收到第 1 步就会立刻展开白板，再在同一 `steps` 数组续写后续步骤；按需补 `formula`、`cues`、`lab`、`sourceRef`。\n' +
+      '- 首步预览：先写 `"title"`、`"reveal":"step"`，再写 `"steps":[...]`，尽快闭合一个简短、有用的 `steps[0]`（唯一 `id`、`title`、`body`、一句口语 `say`）。客户端即可解析并预览第 1 步，是否展开白板遵循客户端设置。继续在同一 `steps` 数组续写后续步骤；按需补 `formula`、`cues`、`lab`、`sourceRef`。\n' +
       '- 例：\n' +
       '```dsh-board\n' +
       '{"title":"幂函数求导","reveal":"step","steps":[{"id":"s1","title":"套用幂法则","body":"求 f(x)=x² 的导函数，先把指数 2 移到系数前再把指数减 1。","formula":"(x^n)\'=nx^{n-1}","say":"我们先看 x 的平方，套用幂法则把指数 2 移到前面，指数减 1。"}]}\n' +

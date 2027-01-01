@@ -144,6 +144,7 @@ D. 1/6
       );
       expect(boardPrompt, contains('dsh-board'));
       expect(boardPrompt, contains('steps[0]'));
+      expect(boardPrompt, contains('解析并预览，是否展开白板遵循客户端设置'));
       expect(boardPrompt, contains('严禁创建 HTML'));
       expect(boardPrompt, contains('say'));
       expect(boardPrompt, contains('cues'));

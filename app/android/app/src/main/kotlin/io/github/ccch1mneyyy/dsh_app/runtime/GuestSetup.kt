@@ -112,7 +112,7 @@ object GuestSetup {
         |""".trimMargin()
 
     /**
-     * Always-on DSH-EDU native whiteboard contract written into managed AGENTS.md.
+     * Education-only whiteboard contract, independent of the visual replies preference.
      * EngineChannel.swift and RuntimeController.ets carry the exact same Chinese text
      * (app/test/board/edu_board_agents_protocol_test.dart verifies parity and JSON parsing).
      */
@@ -123,7 +123,7 @@ object GuestSetup {
         |
         |- 在 DSH-EDU 中讲新概念、公式推导、例题拆解、复习，或用户明确要求「白板 / 秒讲」时，直接把回复里单个 ```dsh-board 围栏的 JSON 画成原生互动白板。
         |- 严禁为了讲题或画白板调用工具去创建 `board.html`、网页、独立 HTML 文件或附件；题意清楚就直接从围栏开始，不要在写出第 1 步之前先报计划或做无关工具探索。
-        |- 首步秒出：先写 `"title"`、`"reveal":"step"`，再写 `"steps":[...]`，尽快闭合一个简短、有用的 `steps[0]`（唯一 `id`、`title`、`body`、一句口语 `say`），应用收到第 1 步就会立刻展开白板，再在同一 `steps` 数组续写后续步骤；按需补 `formula`、`cues`、`lab`、`sourceRef`。
+        |- 首步预览：先写 `"title"`、`"reveal":"step"`，再写 `"steps":[...]`，尽快闭合一个简短、有用的 `steps[0]`（唯一 `id`、`title`、`body`、一句口语 `say`）。客户端即可解析并预览第 1 步，是否展开白板遵循客户端设置。继续在同一 `steps` 数组续写后续步骤；按需补 `formula`、`cues`、`lab`、`sourceRef`。
         |- 例：
         |```dsh-board
         |{"title":"幂函数求导","reveal":"step","steps":[{"id":"s1","title":"套用幂法则","body":"求 f(x)=x² 的导函数，先把指数 2 移到系数前再把指数减 1。","formula":"(x^n)'=nx^{n-1}","say":"我们先看 x 的平方，套用幂法则把指数 2 移到前面，指数减 1。"}]}
@@ -139,7 +139,7 @@ object GuestSetup {
         |
         |- In DSH-EDU, when explaining a new concept, derivation, worked example, or review—or when the user asks for a whiteboard / instant lecture—render a native interactive whiteboard directly via a single ```dsh-board JSON fence in the reply.
         |- Never call tools to create `board.html`, web pages, standalone HTML files, or attachments for lecturing; once the question is clear, start straight with the fence instead of writing a plan preamble or doing unrelated tool exploration before step 1.
-        |- Stream step 1 immediately: put `"title"`, `"reveal":"step"`, and `"steps":[...]` first, close a short useful `steps[0]` (unique `id`, `title`, `body`, one spoken `say` sentence) so the app opens the board immediately, then append remaining steps in the same `steps` array; add `formula`, `cues`, `lab`, or `sourceRef` as needed.
+        |- Preview step 1: put `"title"`, `"reveal":"step"`, and `"steps":[...]` first, close a short useful `steps[0]` (unique `id`, `title`, `body`, one spoken `say` sentence). The client can parse and preview step 1. Its settings control whether the board opens. Then append remaining steps in the same `steps` array; add `formula`, `cues`, `lab`, or `sourceRef` as needed.
         |- Example:
         |```dsh-board
         |{"title":"Power rule derivative","reveal":"step","steps":[{"id":"s1","title":"Apply power rule","body":"For f(x)=x², move the exponent 2 in front and reduce the exponent by 1.","formula":"(x^n)'=nx^{n-1}","say":"Start with x squared: move the exponent 2 in front and subtract 1 from the exponent."}]}
@@ -208,6 +208,7 @@ object GuestSetup {
         visualReplies: Boolean = true,
         directEngine: Boolean = false,
         nativeLocale: String = "zh-CN",
+        eduEdition: Boolean = false,
     ) {
         try {
             val file = File(rootfs, "root/.dsh/AGENTS.md")
@@ -247,7 +248,9 @@ object GuestSetup {
                 },
             ) + (if (visualReplies) {
                 if (english) DSH_UI_SECTION_EN else DSH_UI_SECTION
-            } else "") + (if (english) DSH_EDU_BOARD_SECTION_EN else DSH_EDU_BOARD_SECTION) + (if (phoneControl) {
+            } else "") + (if (eduEdition) {
+                if (english) DSH_EDU_BOARD_SECTION_EN else DSH_EDU_BOARD_SECTION
+            } else "") + (if (phoneControl) {
                 if (english) PhoneGuest.AGENTS_SECTION_EN else PhoneGuest.AGENTS_SECTION
             } else "") + (if (english) DIAGNOSTICS_SECTION_EN else DIAGNOSTICS_SECTION).replace(
                 "{PATH}",

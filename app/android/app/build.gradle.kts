@@ -1,5 +1,6 @@
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
+import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -7,6 +8,15 @@ plugins {
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+// LaunchStart and service recovery can run before Dart. Mirror bool.fromEnvironment
+// in lib/state/edu_edition.dart, using the same Flutter build input.
+val eduEdition = providers.gradleProperty("dart-defines").orNull.orEmpty()
+    .split(',')
+    .filter { it.isNotEmpty() }
+    .map { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }
+    .lastOrNull { it.startsWith("DSH_EDU_EDITION=") }
+    ?.substringAfter('=')?.toBooleanStrictOrNull() ?: true
 
 val keyProps = Properties().apply {
     rootProject.file("key.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
@@ -117,6 +127,7 @@ android {
     }
 
     defaultConfig {
+        buildConfigField("boolean", "DSH_EDU_EDITION", eduEdition.toString())
         applicationId = "org.dshedu.app"
         if (variantSuffix.isNotEmpty()) applicationIdSuffix = variantSuffix
         manifestPlaceholders["appLabel"] = when {

@@ -1,11 +1,17 @@
-// Verifies the always-on native whiteboard (dsh-board) section written into
+// Verifies the education-only native whiteboard (dsh-board) section written into
 // managed AGENTS.md across Android, iOS, and HarmonyOS, as well as the bundled
 // dsh-edu skill examples. Mirrors dsh_ui_skill_examples_test.dart for dsh-board.
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_board_stream.dart';
+import 'package:dsh_app/runtime/runtime_bridge.dart';
+import 'package:dsh_app/runtime/runtime_state.dart';
+import 'package:dsh_app/state/edu_edition.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _eduSkillMd = 'assets/skills/dsh-edu/SKILL.md';
@@ -51,8 +57,7 @@ List<String> _swiftEduBoardSection() {
   expect(close, greaterThan(heading), reason: 'missing closing triple quote in EngineChannel.swift');
   final indent = lines[close].indexOf('"""');
   return _trimBlank([
-    for (final line in lines.sublist(open + 1, close))
-      line.length <= indent ? line.trim() : line.substring(indent),
+    for (final line in lines.sublist(open + 1, close)) line.length <= indent ? line.trim() : line.substring(indent),
   ]);
 }
 
@@ -82,6 +87,19 @@ int _expectParseableBoards(String text, String where) {
     expect(doc!.steps, isNotEmpty, reason: '$at has no steps');
     expect(doc.steps.first.body.trim(), isNotEmpty, reason: '$at step 1 missing body');
     expect(doc.steps.first.say?.trim() ?? '', isNotEmpty, reason: '$at step 1 missing say');
+    if (count == 1) {
+      // Stop exactly after the first step in each compact example, before
+      // the array, root object and Markdown fence have been closed.
+      final data = jsonDecode(payload) as Map<String, dynamic>;
+      final first = jsonEncode((data['steps'] as List).first);
+      final stepStart = payload.indexOf(first);
+      expect(stepStart, greaterThan(0), reason: at);
+      final partial = payload.substring(0, stepStart + first.length);
+      final preview = parseStreamingEduBoard('```dsh-board\n$partial', fallbackId: 'test-$count');
+      expect(preview?.completedStepCount, 1, reason: at);
+      expect(preview!.isComplete, isFalse, reason: at);
+      expect(preview.doc.steps.single.body, doc.steps.first.body, reason: at);
+    }
     final streamSnap = parseStreamingEduBoard('```dsh-board\n$payload\n```', fallbackId: 'test-$count');
     expect(streamSnap, isNotNull, reason: '$at failed parseStreamingEduBoard');
     expect(streamSnap!.completedStepCount, greaterThanOrEqualTo(1), reason: at);
@@ -90,6 +108,69 @@ int _expectParseableBoards(String text, String where) {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('runtime start sends the build edition and keeps it independent of visual replies', () async {
+    const channel = MethodChannel('dsh/runtime');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final starts = <Map<Object?, Object?>>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'start');
+      starts.add(call.arguments as Map<Object?, Object?>);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    await RuntimeBridge().start();
+    expect(starts.single['eduEdition'], const bool.fromEnvironment('DSH_EDU_EDITION', defaultValue: true));
+    for (final edu in [true, false]) {
+      final container = ProviderContainer(overrides: [eduEditionProvider.overrideWithValue(edu)]);
+      addTearDown(container.dispose);
+      for (final visual in [true, false]) {
+        await container.read(runtimeBridgeProvider).start(visualReplies: visual);
+        expect(starts.last['eduEdition'], edu);
+        expect(starts.last['visualReplies'], visual);
+      }
+    }
+    expect(starts, hasLength(5));
+  });
+
+  test('native startup gates board instructions by edition, including cold start and restart', () {
+    final androidPath = File(_kotlin).parent.path;
+    final kotlin = File(_kotlin).readAsStringSync();
+    final controller = File('$androidPath/RuntimeController.kt').readAsStringSync();
+    final plugin = File('$androidPath/RuntimePlugin.kt').readAsStringSync();
+    expect(plugin, contains('call.argument<Boolean>("eduEdition") == true'));
+    final build = File('android/app/build.gradle.kts').readAsStringSync();
+    expect(build, contains('providers.gradleProperty("dart-defines")'));
+    expect(build, contains('buildConfigField("boolean", "DSH_EDU_EDITION", eduEdition.toString())'));
+    expect(controller, contains('var pendingEduEdition = BuildConfig.DSH_EDU_EDITION'));
+    expect(controller, contains('pendingEduEdition = BuildConfig.DSH_EDU_EDITION && eduEdition'));
+    expect(controller, contains('eduEdition = pendingEduEdition'));
+    expect(
+      kotlin,
+      contains(
+        RegExp(
+          r'else ""\) \+ \(if \(eduEdition\) \{\s+if \(english\) DSH_EDU_BOARD_SECTION_EN else DSH_EDU_BOARD_SECTION',
+        ),
+      ),
+    );
+
+    final swift = File(_swift).readAsStringSync();
+    expect(swift, contains('arguments["eduEdition"] as? Bool ?? false'));
+    expect(swift, contains('queuedStart = (environment, visualReplies, eduEdition)'));
+    expect(swift, contains('lastStart = (environment, visualReplies, eduEdition)'));
+    expect(swift, contains('eduEdition: next.eduEdition'));
+    expect(swift, contains('writeInstructions(visualReplies: visualReplies, eduEdition: eduEdition)'));
+    expect(swift, contains(RegExp(r'}\s+if eduEdition \{\s+text \+= "{3}\s+## 教学互动白板')));
+
+    final arkts = File(_arkts).readAsStringSync();
+    final ohosPath = File(_arkts).parent.path;
+    expect(File('$ohosPath/RuntimePlugin.ets').readAsStringSync(), contains("call.argument('eduEdition') === true"));
+    expect(arkts, contains('writeInstructions(dshHome, workspace, visualReplies, eduEdition)'));
+    expect(arkts, contains(r"if (eduEdition) text += '\n## 教学互动白板"));
+  });
+
   group('managed AGENTS.md dsh-board section', () {
     test('stays identical across Android, iOS, and HarmonyOS', () {
       final kotlin = _kotlinSection('DSH_EDU_BOARD_SECTION');
@@ -107,6 +188,14 @@ void main() {
         expect(text, contains('`dsh-edu`'), reason: name);
         expect(text, contains('board.html'), reason: name);
         expect(text, contains('steps[0]'), reason: name);
+        if (name.endsWith('EN')) {
+          expect(text, contains('parse and preview step 1'));
+          expect(text, contains('settings control whether the board opens'));
+          expect(text, isNot(contains('opens the board immediately')));
+        } else {
+          expect(text, contains('解析并预览第 1 步，是否展开白板遵循客户端设置'));
+          expect(text, isNot(contains('立刻展开白板')));
+        }
         expect(_expectParseableBoards(text, name), 1, reason: name);
         expect(text.length, lessThan(name.endsWith('EN') ? 2200 : 1100), reason: '$name: ${text.length}');
       }
@@ -118,6 +207,8 @@ void main() {
       final skill = File(_eduSkillMd).readAsStringSync();
       expect(skill, contains('board.html'));
       expect(skill, contains('steps[0]'));
+      expect(skill, contains('解析并预览第 1 步，是否展开白板遵循客户端设置'));
+      expect(skill, isNot(contains('立刻展开白板')));
       expect(_expectParseableBoards(skill, _eduSkillMd), greaterThanOrEqualTo(2));
     });
   });
