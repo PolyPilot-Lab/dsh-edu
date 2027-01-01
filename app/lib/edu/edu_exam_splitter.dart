@@ -228,7 +228,8 @@ final RegExp _kSyllabusLine = RegExp(
 );
 
 final RegExp _kAnswerLabel = RegExp(
-  r'(?:[【\[]?(?:参考答案|正确答案|标准答案|答案|答|解答|解|\banswer|\bans|\bsolution)[】\]]\s*[:：]?'
+  r'(?:^(?:参考|正确|标准)?答案\s*[是为]\s*[:：]?(?![^\n]*[?？])'
+  r'|[【\[]?(?:参考答案|正确答案|标准答案|答案|答|解答|解|\banswer|\bans|\bsolution)[】\]]\s*[:：]?'
   r'|(?:参考答案|正确答案|标准答案|答案|(?<![作回])答|解答|(?<![求详图无理])解|\banswer|\bans|\bsolution)\s*[:：])',
   caseSensitive: false,
 );
