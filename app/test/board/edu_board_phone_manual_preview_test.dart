@@ -1,0 +1,133 @@
+import 'package:dsh_app/state/chat_state.dart';
+import 'package:dsh_app/state/edu_host_scope.dart';
+import 'package:dsh_app/state/sessions_state.dart';
+import 'package:dsh_app/ui/board/edu_board_page.dart';
+import 'package:dsh_app/ui/chat/chat_list.dart';
+import 'package:dsh_client/dsh_client.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../chat/support/harness.dart';
+
+const _start = '```dsh-board\n{"title":"原题","steps":[{"id":"s1","body":"第一步"},';
+const _second = '$_start{"id":"s2","body":"第二步"}';
+const _final = '$_second],"id":"final-id"}\n```';
+const _other = '```dsh-board\n{"title":"其他白板","steps":[{"body":"其他答案"}]}\n```';
+
+AssistantChatItem _row(String text, {bool done = false, String key = 'm1.0', int seq = 2}) => AssistantChatItem(
+  id: done ? 'a$seq' : 'd1',
+  rowKey: key,
+  seq: done ? seq : null,
+  text: text,
+  reasoning: '',
+  streaming: !done,
+);
+
+ChatState _state(List<AssistantChatItem> rows) => ChatState(
+  loading: false,
+  running: rows.any((row) => row.streaming),
+  items: [
+    UserChatItem(seq: 1, time: DateTime(2027), text: '例题', images: const [], files: const []),
+    ...rows,
+  ],
+);
+
+Future<FakeChatController> _open(WidgetTester tester, {String text = _start, String Function()? host}) async {
+  usePhoneView(tester);
+  mockClipboard(tester);
+  final harness = ChatHarness(
+    session: 's1',
+    states: {
+      's1': _state([_row(text)]),
+    },
+    extra: [eduHostScopeProvider.overrideWith((_) => host?.call() ?? 'host-a')],
+  );
+  await tester.pumpWidget(
+    testApp(
+      const Scaffold(body: ChatList(sessionId: 's1', topInset: 24, bottomInset: 0)),
+      overrides: harness.overrides,
+    ),
+  );
+  await pumpFrames(tester, 12);
+  final enter = find.byKey(const ValueKey('edu-board-streaming-open'));
+  expect(enter, findsOneWidget);
+  await tester.ensureVisible(enter);
+  await tester.pump();
+  await tester.tap(enter);
+  await pumpFrames(tester);
+  expect(_board(tester).isStreaming, isTrue);
+  expect(_board(tester).doc.steps.single.body, '第一步');
+  return harness.controllers['s1']!;
+}
+
+EduBoardPage _board(WidgetTester tester) => tester.widget<EduBoardPage>(find.byType(EduBoardPage));
+
+void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('manual phone preview follows its row and fence until a late explicit ID is committed', (tester) async {
+    final chat = await _open(tester);
+    expect(_board(tester).doc.id, 's1_m1.0');
+    expect(_board(tester).study?.sessionId, 's1');
+    chat.emit(_state([_row(_second)]));
+    await pumpFrames(tester);
+    expect(_board(tester).doc.steps.last.body, '第二步');
+    expect(_board(tester).isStreaming, isTrue);
+
+    final unrelated = _row(_other, key: 'm1.1', seq: 3, done: true);
+    chat.emit(_state([_row('$_final\n$_other', done: true), unrelated]));
+    await pumpFrames(tester);
+    final finalBoard = _board(tester);
+    expect(finalBoard.doc.id, 'final-id');
+    expect(finalBoard.doc.legacyId, isNull);
+    expect(finalBoard.doc.steps, hasLength(2));
+    expect(finalBoard.isStreaming, isFalse);
+    expect(finalBoard.rawBoardJson, contains('final-id'));
+    expect(finalBoard.rawBoardJson, isNot(contains('其他答案')));
+
+    chat.emit(_state([_row(_final.replaceFirst('final-id', 'replacement'), done: true)]));
+    await pumpFrames(tester);
+    expect(_board(tester).doc.id, 'final-id');
+  });
+
+  testWidgets('manual phone preview binds the second fence and its numbered archive aliases', (tester) async {
+    final chat = await _open(tester, text: '$_other\n$_start');
+    expect(_board(tester).doc.id, 's1_m1.0_2');
+    chat.emit(_state([_row('$_other\n$_second]}\n```', done: true)]));
+    await pumpFrames(tester);
+    final board = _board(tester);
+    expect(board.isStreaming, isFalse);
+    expect(board.doc.id, 's1_m1.0_2');
+    expect(board.doc.legacyId, 's1_a2_2');
+    expect(board.doc.steps.last.body, '第二步');
+  });
+
+  testWidgets('a repeated payload is not enough to choose a different fence', (tester) async {
+    final chat = await _open(tester, text: '$_final\n$_start');
+    chat.emit(_state([_row('$_final\n$_final', done: true)]));
+    await pumpFrames(tester);
+    expect(_board(tester).doc.steps, hasLength(1));
+    expect(_board(tester).rawBoardJson, isNot(contains('第二步')));
+  });
+
+  for (final changed in ['host', 'session', 'row']) {
+    testWidgets('manual phone preview ignores the same payload from a different $changed', (tester) async {
+      var host = 'host-a';
+      final chat = await _open(tester, host: () => host);
+      final container = ProviderScope.containerOf(tester.element(find.byType(EduBoardPage)), listen: false);
+      if (changed == 'host') {
+        host = 'host-b';
+        container.invalidate(eduHostScopeProvider);
+      } else if (changed == 'session') {
+        container.read(currentSessionProvider.notifier).select('s2');
+      }
+      chat.emit(_state([_row(_final, key: changed == 'row' ? 'm1.1' : 'm1.0', done: true)]));
+      await pumpFrames(tester);
+      expect(_board(tester).doc.id, 's1_m1.0');
+      expect(_board(tester).doc.steps, hasLength(1));
+      expect(_board(tester).rawBoardJson, isNot(contains('第二步')));
+    });
+  }
+}

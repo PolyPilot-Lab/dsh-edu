@@ -16,6 +16,7 @@ class DshUiScope extends InheritedWidget {
     required this.sessionId,
     required this.messageId,
     this.rowKey,
+    this.liveBoardSource,
     required this.state,
     this.onReply,
     this.onAskResend,
@@ -30,6 +31,9 @@ class DshUiScope extends InheritedWidget {
 
   /// Stable across a draft becoming a committed message.
   final String? rowKey;
+
+  /// The host and row as rendered, before a newer delta can add another fence.
+  final ({String host, String text})? liveBoardSource;
 
   /// 由 `dshUiStateFor` 从消息顺序推出来的交互状态。
   final DshUiState state;
@@ -50,6 +54,7 @@ class DshUiScope extends InheritedWidget {
       old.sessionId != sessionId ||
       old.messageId != messageId ||
       old.rowKey != rowKey ||
+      old.liveBoardSource != liveBoardSource ||
       old.state != state ||
       old.onReply != onReply ||
       old.onAskResend != onAskResend ||

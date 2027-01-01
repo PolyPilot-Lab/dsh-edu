@@ -25,6 +25,7 @@ import '../../state/chat_reveal.dart';
 import '../../state/chat_state.dart';
 import '../../state/connection_state.dart';
 import '../../state/edu_edition.dart';
+import '../../state/edu_host_scope.dart' show eduHostScopeProvider;
 import '../../state/fork_prompt_receipt.dart' show firstOwnForkPrompt;
 import '../../companion/companion_reply.dart' show companionHasMarks, companionWithoutMarks;
 import '../../companion/companion_state.dart' show companionSessionFilterProvider;
@@ -1298,6 +1299,9 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
       sessionId: widget.sessionId,
       messageId: item.id,
       rowKey: item.rowKey,
+      liveBoardSource: item.streaming && item.text.contains('dsh-board')
+          ? (host: ref.read(eduHostScopeProvider), text: item.text)
+          : null,
       state: !item.text.contains('dsh-ui') && !item.text.contains('dsh-app') && !item.text.contains('{')
           ? DshUiState.expired
           : dshUiStateFor(
