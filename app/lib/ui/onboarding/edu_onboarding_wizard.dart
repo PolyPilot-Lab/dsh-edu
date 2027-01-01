@@ -85,29 +85,74 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
   int _index = 0;
   bool _finishing = false;
   bool _addingSubject = false;
+  bool _retryingHydrate = false;
+  bool _allowReplayPop = false;
+  bool _themeTouched = false;
+  Future<void> _themeOp = Future<void>.value();
   String? _submitError;
   String? _subjectEditError;
   ({bool skipped, bool launchStarter})? _failedAction;
   EduOnboardingProfile? _replayInitialProfile;
   ThemeMode? _replayInitialThemeMode;
 
+  bool get _busy => _finishing || _addingSubject || _retryingHydrate;
+
+  void _tryCaptureReplayBaseline(EduOnboardingState onboarding) {
+    if (!widget.isReplay) return;
+    if (_replayInitialProfile == null && onboarding.loaded && !onboarding.hydrateFailed) {
+      _replayInitialProfile = onboarding.profile;
+    }
+    _replayInitialThemeMode ??= ref.read(settingsProvider).themeMode;
+  }
+
+  Future<void> _queueThemeMode(ThemeMode mode) {
+    if (widget.isReplay) {
+      _replayInitialThemeMode ??= ref.read(settingsProvider).themeMode;
+    }
+    _themeTouched = true;
+    final run = _themeOp.then((_) async {
+      if (!mounted) return;
+      await ref.read(settingsProvider.notifier).setThemeMode(mode);
+    });
+    _themeOp = run.catchError((_) {});
+    return run;
+  }
+
+  Future<void> _retryHydrate() async {
+    if (_busy) return;
+    setState(() {
+      _retryingHydrate = true;
+      _submitError = null;
+      _failedAction = null;
+    });
+    try {
+      final ok = await ref.read(eduOnboardingProvider.notifier).retryHydrate();
+      if (!mounted) return;
+      if (ok) {
+        _tryCaptureReplayBaseline(ref.read(eduOnboardingProvider));
+      }
+    } finally {
+      if (mounted) setState(() => _retryingHydrate = false);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     if (widget.isReplay) {
       final onboarding = ref.read(eduOnboardingProvider);
-      if (onboarding.loaded) {
-        _replayInitialProfile = onboarding.profile;
-      } else {
+      _tryCaptureReplayBaseline(onboarding);
+      if (_replayInitialProfile == null) {
         unawaited(
           ref.read(eduOnboardingProvider.notifier).ready.then((_) {
-            if (mounted && _replayInitialProfile == null) {
-              _replayInitialProfile = ref.read(eduOnboardingProvider).profile;
+            if (!mounted) return;
+            final latest = ref.read(eduOnboardingProvider);
+            if (latest.loaded && !latest.hydrateFailed && _replayInitialProfile == null) {
+              setState(() => _tryCaptureReplayBaseline(latest));
             }
           }),
         );
       }
-      _replayInitialThemeMode = ref.read(settingsProvider).themeMode;
     }
   }
 
@@ -138,7 +183,9 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
   _WizardStep get _currentStep => _steps[_index];
 
   void _next() {
-    if (_finishing) return;
+    if (_busy) return;
+    final onboarding = ref.read(eduOnboardingProvider);
+    if (!onboarding.loaded || onboarding.hydrateFailed) return;
     if (_index + 1 < _steps.length) {
       setState(() {
         _submitError = null;
@@ -149,7 +196,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
   }
 
   void _back() {
-    if (_finishing) return;
+    if (_busy) return;
     if (_index > 0) {
       setState(() {
         _submitError = null;
@@ -169,7 +216,15 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
   }
 
   Future<void> _finish({bool skipped = false, bool launchStarter = false}) async {
-    if (_finishing) return;
+    if (_busy) return;
+    final onboarding = ref.read(eduOnboardingProvider);
+    final hydrateBlocked = !onboarding.loaded || onboarding.hydrateFailed;
+    // Block finishing or non-replay skipping while initial hydration has not
+    // succeeded; in replay mode, cancelling on hydrate failure closes cleanly
+    // without touching profile storage because editing was locked.
+    if (hydrateBlocked && !(skipped && widget.isReplay && onboarding.hydrateFailed)) {
+      return;
+    }
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _finishing = true;
@@ -180,17 +235,22 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
       final ctrl = ref.read(eduOnboardingProvider.notifier);
       if (skipped && widget.isReplay) {
         final prior = _replayInitialProfile;
-        if (prior != null && ref.read(eduOnboardingProvider).profile != prior) {
+        if (prior != null) {
+          // Always restore through the controller's serialized FIFO queue
+          // (never pre-comparing against an out-of-queue snapshot) so any
+          // in-flight edit settles first and is cleanly reverted.
           final restored = await ctrl.restoreProfile(prior);
           if (!restored) {
             throw const EduOnboardingPersistenceException('恢复原有学习档案失败');
           }
         }
+        await _themeOp;
         final priorTheme = _replayInitialThemeMode;
-        if (priorTheme != null && ref.read(settingsProvider).themeMode != priorTheme) {
+        if (priorTheme != null && (_themeTouched || ref.read(settingsProvider).themeMode != priorTheme)) {
           await ref.read(settingsProvider.notifier).setThemeMode(priorTheme);
         }
         if (!mounted) return;
+        setState(() => _allowReplayPop = true);
         widget.onComplete();
         return;
       }
@@ -202,6 +262,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
         skipped: skipped,
         syncBookshelf: widget.syncBookshelfOnComplete,
       );
+      await _themeOp;
       if (!mounted) return;
       if (!skipped) {
         ref.read(eduBoardActiveSurfaceProvider.notifier).select(
@@ -210,6 +271,9 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
       }
       if (launchStarter) {
         widget.onLaunchStarterLesson?.call(committed.recommendedStarterLesson);
+      }
+      if (widget.isReplay) {
+        setState(() => _allowReplayPop = true);
       }
       widget.onComplete();
     } catch (error) {
@@ -227,7 +291,9 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
   }
 
   Future<void> _submitCustomSubject() async {
-    if (_finishing || _addingSubject) return;
+    if (_busy) return;
+    final onboarding = ref.read(eduOnboardingProvider);
+    if (!onboarding.loaded || onboarding.hydrateFailed) return;
     final text = _customSubjectController.text.trim();
     if (text.isEmpty) return;
     _clearErrorOnEdit();
@@ -257,11 +323,24 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
     final theme = Theme.of(context);
     final palette = EduStudioPalette.of(context);
     final english = Localizations.localeOf(context).languageCode == 'en';
-    final profile = ref.watch(eduOnboardingProvider.select((s) => s.profile));
+    final onboarding = ref.watch(eduOnboardingProvider);
+    final profile = onboarding.profile;
     final themeMode = ref.watch(settingsProvider.select((s) => s.themeMode));
+    if (widget.isReplay && _replayInitialProfile == null && onboarding.loaded && !onboarding.hydrateFailed) {
+      _replayInitialProfile = profile;
+      _replayInitialThemeMode ??= themeMode;
+    }
+    final hydrateBlocked = !onboarding.loaded || onboarding.hydrateFailed;
+    final editingLocked = _busy || hydrateBlocked;
 
     return PopScope(
-      canPop: !_finishing,
+      canPop: !_busy && (!widget.isReplay || _allowReplayPop),
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (widget.isReplay && !_busy) {
+          unawaited(_finish(skipped: true));
+        }
+      },
       child: LayoutBuilder(
         builder: (context, constraints) {
           final compact = constraints.maxWidth < 460;
@@ -277,30 +356,38 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
                     children: [
                       Padding(
                         padding: EdgeInsets.fromLTRB(horizontalPad, compact ? 10 : 18, horizontalPad, 8),
-                        child: _buildTopBar(theme, palette, english),
+                        child: _buildTopBar(theme, palette, english, onboarding),
                       ),
+                      if (onboarding.hydrateFailed)
+                        Padding(
+                          padding: EdgeInsets.fromLTRB(horizontalPad, 0, horizontalPad, 8),
+                          child: _buildHydrateErrorBanner(theme, palette, english, compact),
+                        ),
                       Expanded(
                         child: FocusScope(
-                          canRequestFocus: !_finishing,
+                          canRequestFocus: !editingLocked,
                           child: AbsorbPointer(
-                            absorbing: _finishing,
-                            child: SingleChildScrollView(
-                              padding: EdgeInsets.fromLTRB(horizontalPad, 8, horizontalPad, 16),
-                              child: AnimatedSwitcher(
-                                duration: AppMotion.reduced(context) ? Duration.zero : const Duration(milliseconds: 220),
-                                child: switch (_currentStep) {
-                                  _WizardStep.welcome => _buildWelcomeStep(theme, palette, english, compact, profile),
-                                  _WizardStep.studyGoal => _buildStudyGoalStep(theme, palette, english, compact, profile),
-                                  _WizardStep.studioFeel => _buildStudioFeelStep(
-                                    theme,
-                                    palette,
-                                    english,
-                                    compact,
-                                    profile,
-                                    themeMode,
-                                  ),
-                                  _WizardStep.ready => _buildReadyStep(theme, palette, english, compact, profile),
-                                },
+                            absorbing: editingLocked,
+                            child: Opacity(
+                              opacity: hydrateBlocked ? 0.55 : 1.0,
+                              child: SingleChildScrollView(
+                                padding: EdgeInsets.fromLTRB(horizontalPad, 8, horizontalPad, 16),
+                                child: AnimatedSwitcher(
+                                  duration: AppMotion.reduced(context) ? Duration.zero : const Duration(milliseconds: 220),
+                                  child: switch (_currentStep) {
+                                    _WizardStep.welcome => _buildWelcomeStep(theme, palette, english, compact, profile),
+                                    _WizardStep.studyGoal => _buildStudyGoalStep(theme, palette, english, compact, profile),
+                                    _WizardStep.studioFeel => _buildStudioFeelStep(
+                                      theme,
+                                      palette,
+                                      english,
+                                      compact,
+                                      profile,
+                                      themeMode,
+                                    ),
+                                    _WizardStep.ready => _buildReadyStep(theme, palette, english, compact, profile),
+                                  },
+                                ),
                               ),
                             ),
                           ),
@@ -308,7 +395,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
                       ),
                       Padding(
                         padding: EdgeInsets.fromLTRB(horizontalPad, 8, horizontalPad, compact ? 14 : 20),
-                        child: _buildBottomBar(theme, palette, english, compact, profile),
+                        child: _buildBottomBar(theme, palette, english, compact, profile, editingLocked),
                       ),
                     ],
                   ),
@@ -321,14 +408,59 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
     );
   }
 
-  Widget _buildTopBar(ThemeData theme, EduStudioPalette palette, bool english) {
+  Widget _buildHydrateErrorBanner(ThemeData theme, EduStudioPalette palette, bool english, bool compact) {
+    return DecoratedBox(
+      key: const ValueKey('edu-wizard-hydrate-error'),
+      decoration: ShapeDecoration(
+        color: palette.amberContainer,
+        shape: Squircle.border(AppShape.md, side: BorderSide(color: palette.amber.withValues(alpha: 0.55))),
+      ),
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12, vertical: 8),
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            Text(
+              english
+                  ? 'Could not read your saved study profile. Retry before editing.'
+                  : '读取原有学习档案失败，请先重试加载后再编辑。',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: palette.onAmberContainer,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            TextButton(
+              key: const ValueKey('edu-wizard-hydrate-retry'),
+              onPressed: _busy ? null : _retryHydrate,
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              ),
+              child: Text(
+                _retryingHydrate ? (english ? 'Loading…' : '读取中…') : (english ? 'Retry load' : '重试读取'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTopBar(ThemeData theme, EduStudioPalette palette, bool english, EduOnboardingState onboarding) {
+    final skipLocked =
+        _busy ||
+        (!widget.isReplay && (!onboarding.loaded || onboarding.hydrateFailed)) ||
+        (widget.isReplay && !onboarding.loaded);
     return Row(
       children: [
         if (_index > 0) ...[
           IconButton(
             key: const ValueKey('edu-wizard-back'),
             tooltip: english ? 'Back' : '上一步',
-            onPressed: _finishing ? null : _back,
+            onPressed: _busy ? null : _back,
             icon: Icon(AppIcons.back, size: 18, color: palette.inkSecondary),
             visualDensity: VisualDensity.compact,
           ),
@@ -356,7 +488,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
         const SizedBox(width: 12),
         TextButton(
           key: const ValueKey('edu-wizard-skip'),
-          onPressed: _finishing ? null : () => _finish(skipped: true),
+          onPressed: skipLocked ? null : () => _finish(skipped: true),
           child: Text(
             english ? 'Skip' : '直接进入',
             style: theme.textTheme.labelMedium?.copyWith(color: palette.inkSecondary),
@@ -695,7 +827,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
                 selected: themeMode == mode,
                 onSelected: (_) {
                   _clearErrorOnEdit();
-                  unawaited(ref.read(settingsProvider.notifier).setThemeMode(mode));
+                  unawaited(_queueThemeMode(mode));
                 },
               ),
           ],
@@ -961,6 +1093,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
     bool english,
     bool compact,
     EduOnboardingProfile profile,
+    bool editingLocked,
   ) {
     final isLast = _index == _steps.length - 1;
     final nextLabel = switch (_currentStep) {
@@ -1001,7 +1134,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
                   ),
                   TextButton(
                     key: const ValueKey('edu-wizard-retry'),
-                    onPressed: _finishing
+                    onPressed: _busy
                         ? null
                         : () => _finish(
                             skipped: failedAction?.skipped ?? false,
@@ -1021,11 +1154,11 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
         ],
         if (widget.statusFooter != null) ...[
           FocusScope(
-            canRequestFocus: !_finishing,
+            canRequestFocus: !_busy,
             child: AbsorbPointer(
-              absorbing: _finishing,
+              absorbing: _busy,
               child: Opacity(
-                opacity: _finishing ? 0.55 : 1.0,
+                opacity: _busy ? 0.55 : 1.0,
                 child: widget.statusFooter!,
               ),
             ),
@@ -1035,7 +1168,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
         if (isLast && widget.onLaunchStarterLesson != null) ...[
           OutlinedButton.icon(
             key: const ValueKey('edu-wizard-launch-starter'),
-            onPressed: _finishing ? null : () => _finish(launchStarter: true),
+            onPressed: editingLocked ? null : () => _finish(launchStarter: true),
             icon: const Icon(AppIcons.write, size: 16),
             label: Text(
               english ? 'Open Starter Board' : '立即打开首节互动白板课',
@@ -1047,7 +1180,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
         ],
         FilledButton(
           key: isLast ? (widget.primaryFinishKey ?? const ValueKey('edu-wizard-finish')) : const ValueKey('edu-wizard-next'),
-          onPressed: _finishing ? null : (isLast ? () => _finish() : _next),
+          onPressed: editingLocked ? null : (isLast ? () => _finish() : _next),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             mainAxisSize: MainAxisSize.min,
