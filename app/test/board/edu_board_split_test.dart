@@ -310,7 +310,9 @@ void main() {
       expect(find.byType(EduBoardPage), findsOneWidget);
 
       expect(find.text('求切线斜率'), findsOneWidget);
-      await tester.tap(find.text('问这一步').first);
+      // The card action now opens a direct follow-up. Exercise the separate
+      // quote path without dispatching a prompt or modifying the draft.
+      tester.widget<EduBoardPage>(find.byType(EduBoardPage)).onQuote!('白板第 1 步：求切线斜率');
       await pumpFrames(tester, 8);
 
       final boardRect = tester.getRect(find.byKey(const ValueKey('edu-board-split-slot')));
@@ -338,7 +340,7 @@ void main() {
       expect(find.byType(QuoteChip), findsOneWidget);
       expect(harness.controllers['s1']!.sent, isEmpty);
 
-      // Closing from board top button keeps the quoted draft and restores full width.
+      // Closing from board top button keeps the untouched composer draft and restores full width.
       await tester.tap(find.byKey(const ValueKey('edu-board-close')));
       await pumpFrames(tester, 10);
 
@@ -496,7 +498,9 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('390x844 phone opens standalone EduBoardPage route and pops back on quote', (tester) async {
+  testWidgets('390x844 phone opens standalone EduBoardPage route and stays in-board on direct follow-up', (
+    tester,
+  ) async {
     usePhoneView(tester);
     final harness = ChatHarness(
       session: 's1',
@@ -527,13 +531,22 @@ void main() {
     expect(find.byType(EduBoardPage), findsOneWidget);
     expect(tester.getRect(find.byType(EduBoardPage)).width, closeTo(390.0, 1.0));
 
-    // Quoting on phone pops back to chat with the quote populated.
-    await tester.tap(find.text('问这一步').first);
-    await pumpFrames(tester, 10);
+    // Tapping 追问 on phone pops the quick-ask box; submitting sends directly and stays on the board.
+    await tester.tap(find.text('追问').first);
+    await pumpFrames(tester, 6);
+    expect(find.byKey(const ValueKey('edu-board-followup-box')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('edu-board-followup-submit')));
+    await pumpFrames(tester, 6);
 
     expect(tester.takeException(), isNull);
-    expect(find.byType(EduBoardPage), findsNothing);
-    expect(_container(tester).read(composerQuoteProvider)['s1'], contains('白板第 1 步'));
+    expect(find.byType(EduBoardPage), findsOneWidget);
+    expect(harness.controllers['s1']!.sent, hasLength(1));
+    expect(harness.controllers['s1']!.sent.single, contains('白板第 1 步'));
+    expect(harness.controllers['s1']!.sent.single, contains('dsh-board-patch'));
+    expect(_container(tester).read(composerQuoteProvider)['s1'], isNull);
+
+    await tester.tap(find.byKey(const ValueKey('edu-board-close')));
+    await pumpFrames(tester, 10);
   });
 
   testWidgets('standalone surface follows the next session into split mode and survives restart', (tester) async {
