@@ -260,6 +260,63 @@ class DocsHygieneTest(_TempRepoMixin, unittest.TestCase):
         self.assertTrue(any("test/edu/missing_test.dart" in m for m in msgs), msgs)
         self.assertTrue(any("tooling/missing_script.py" in m for m in msgs), msgs)
 
+    def test_readme_commands_resolve_from_current_directory_per_block(self):
+        root = self.make_repo()
+        self.write(root, "app/test/ok.dart", "")
+        md = self.write(root, "README.md", (
+            "~~~bash\n"
+            "flutter test test/ok.dart\n"
+            "cd app # test/ignored.dart\n"
+            "flutter test test/ok.dart # test/absent.dart\n"
+            "python3 tooling/check_docs_hygiene.py\n"
+            "cd .. && python3 tooling/check_docs_hygiene.py\n"
+            "cd ./app && flutter test 'test/ok.dart'\n"
+            "~~~\n"
+            "~~~sh\n"
+            "flutter test \\\n"
+            "  test/ok.dart\n"
+            "~~~\n"
+        ))
+        errors = hygiene._check_readme_bash_paths(root, md)
+        self.assertEqual([v.line for v in errors], [2, 5, 11], errors)
+        self.assertIn("app/tooling/check_docs_hygiene.py", errors[1].message)
+
+    def test_readme_srcset_after_src_checks_every_nonempty_candidate(self):
+        root = self.make_repo()
+        self.write(root, "docs/assets/hero.jpg", "")
+        self.write(root, "README.md", (
+            '[English](./README.en.md)\n'
+            '<img src="docs/assets/hero.jpg" srcset="docs/assets/hero.jpg 1x, docs/assets/large.jpg 2x, ">\n'
+        ))
+        self.write(root, "README.en.md", (
+            '<a href="./README.md#intro">中文</a>\n'
+            '<source srcset="docs/assets/hero.jpg 1x, ">\n'
+        ))
+        errors = hygiene.check_entry_links(root)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("docs/assets/large.jpg", errors[0].message)
+        parity = hygiene.check_readme_parity(root)
+        self.assertEqual(len(parity), 1, parity)
+        self.assertIn("local image set mismatch", parity[0].message)
+
+    def test_readme_cross_links_require_links_to_the_local_peer(self):
+        root = self.make_repo()
+        self.write(root, "README.md", (
+            '[English](https://example.org/README.en.md)\n'
+            'README.en.md and `[English](README.en.md)`\n'
+            '![English](README.en.md)\n'
+        ))
+        self.write(root, "README.en.md", (
+            '<a href="https://example.org/README.md">中文</a>\n'
+            '![English](README.en.md)\n'
+        ))
+        errors = hygiene.check_readme_parity(root)
+        self.assertEqual([v.path for v in errors], ["README.md", "README.en.md"], errors)
+        self.assertTrue(all("missing cross-link" in v.message for v in errors))
+        self.write(root, "README.md", '<a href="README.en.md">English</a>\n')
+        self.write(root, "README.en.md", '[中文](./README.md#intro)\n')
+        self.assertEqual(hygiene.check_readme_parity(root), [])
+
     def test_live_agents_and_skills_pass_registry_and_entry_checks(self):
         # Verify the real repository's AGENTS.md, READMEs, and .agents/skills/ stay healthy.
         self.assertEqual(hygiene.check_skill_registry(REPO_ROOT), [])
