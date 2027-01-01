@@ -11,6 +11,7 @@ import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../board/edu_board_patch.dart';
+import '../../../board/edu_board_stream.dart' show numberEduBoardCards;
 import '../../../l10n/l10n.dart';
 import '../../../links/page_links.dart' show openReplyPageLink;
 import '../../../state/artifacts.dart';
@@ -469,6 +470,7 @@ class MarkdownBody extends StatefulWidget {
     'ink',
   };
 
+  static final _boardOrdinal = RegExp(r' dsh-card=([0-9]+)$');
   static final _hostLabel = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
   static final _whitespace = RegExp(r'\s');
   static final _whitespaceRun = RegExp(r'\s+');
@@ -548,6 +550,7 @@ class MarkdownBody extends StatefulWidget {
     // An infinite whiteboard (dsh-board / dsh-board-stream): native preview card opening EduBoardPage.
     if (language == 'dsh-board' || language == 'dsh-board-stream') {
       return EduBoardBlock(
+        fenceIndex: int.tryParse(_boardOrdinal.firstMatch(info)?.group(1) ?? '') ?? 0,
         source: code.replaceAll(_cursorSentinel, ''),
         streaming: !closed && (code.contains(_cursorSentinel) || _RevealStreaming.of(context)),
         closed: closed,
@@ -694,7 +697,8 @@ class _MarkdownBodyState extends State<MarkdownBody> {
     }
     final source = _preparation?.prepare(widget.text) ?? prepare(widget.text);
     _repair = streaming ? (_repair ?? StreamingMarkdownRepair()) : null;
-    return _repair == null ? source : _repair!.repair(source, cursor: _cursorSentinel);
+    final rendered = _repair == null ? source : _repair!.repair(source, cursor: _cursorSentinel);
+    return numberEduBoardCards(rendered);
   }
 
   /// 这棵树里有没有 ProviderScope。只在依赖变化时向上找一次 —— 正文随流式

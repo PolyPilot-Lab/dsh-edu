@@ -88,11 +88,13 @@ class EduBoardBlock extends ConsumerStatefulWidget {
   const EduBoardBlock({
     super.key,
     required this.source,
+    this.fenceIndex = 0,
     this.streaming = false,
     this.closed = true,
   });
 
   final String source;
+  final int fenceIndex;
   final bool streaming;
   final bool closed;
 
@@ -214,7 +216,9 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
     final activeSurface = ref.watch(eduBoardActiveSurfaceProvider);
     final palette = EduBoardTilePalette.forContext(context, activeSurface);
     final scope = DshUiScope.maybeOf(context);
-    final fallbackId = scope == null ? null : '${scope.sessionId}_${scope.rowKey ?? scope.messageId}';
+    final fallbackId = scope == null
+        ? null
+        : numberedEduBoardId('${scope.sessionId}_${scope.rowKey ?? scope.messageId}', widget.fenceIndex);
 
     if (!widget.closed && widget.streaming) {
       final streamSnap = parseStreamingEduBoard(widget.source, fallbackId: fallbackId);
@@ -391,9 +395,11 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
       );
     }
 
-    final legacyId = scope == null || scope.rowKey == null || widget.streaming
+    // A closed card may still belong to a draft. Only the committed row
+    // can point to an older message-based archive.
+    final legacyId = scope == null || scope.rowKey == null || widget.streaming || scope.liveBoardSource != null
         ? null
-        : '${scope.sessionId}_${scope.messageId}';
+        : numberedEduBoardId('${scope.sessionId}_${scope.messageId}', widget.fenceIndex);
     final doc = parseStreamingEduBoard(widget.source, fallbackId: fallbackId, legacyFallbackId: legacyId)?.doc;
     if (doc == null) {
       return CodeBlock(code: widget.source, language: 'dsh-board', replyActions: true);

@@ -52,7 +52,29 @@ final class _ExtractedFence {
   final bool isStreamHint;
 }
 
-String? _numberedId(String? id, int index) => id == null || index == 0 ? id : '${id}_${index + 1}';
+String? numberedEduBoardId(String? id, int index) => id == null || index == 0 ? id : '${id}_${index + 1}';
+
+/// Markdown's code builder only receives the info string and the body.
+/// Carry the ordinal in the rendered info string, never in the message or
+/// its JSON. Even identical payloads then have distinct card/cache keys.
+String numberEduBoardCards(String markdown) {
+  const tag = 'dsh-board';
+  final first = markdown.indexOf(tag);
+  if (first < 0 || !markdown.contains(tag, first + tag.length)) return markdown;
+  final fences = _extractBoardFences(markdown);
+  if (fences.length < 2) return markdown;
+  final result = StringBuffer();
+  var cursor = 0;
+  for (var i = 1; i < fences.length; i++) {
+    final offset = markdown.indexOf(tag, fences[i].start);
+    final end = offset + (fences[i].isStreamHint ? 'dsh-board-stream'.length : tag.length);
+    result
+      ..write(markdown.substring(cursor, end))
+      ..write(' dsh-card=$i');
+    cursor = end;
+  }
+  return (result..write(markdown.substring(cursor))).toString();
+}
 
 /// Parse each complete board separately, keeping fallback ids in message
 /// order even if the author mixes regular JSON and NDJSON fences.
@@ -68,8 +90,8 @@ Iterable<EduBoardDoc> completedEduBoardFences(
     try {
       final parsed = _parsePayload(
         fence.payload,
-        fallbackId: _numberedId(fallbackId, index),
-        legacyFallbackId: _numberedId(legacyFallbackId, index),
+        fallbackId: numberedEduBoardId(fallbackId, index),
+        legacyFallbackId: numberedEduBoardId(legacyFallbackId, index),
         hasFence: true,
         isFenceClosed: true,
         preferNdjson: fence.isStreamHint,
@@ -108,8 +130,8 @@ EduBoardStreamSnapshot? parseStreamingEduBoard(
         final f = fences[i];
         final snap = _parsePayload(
           f.payload,
-          fallbackId: _numberedId(fallbackId, i),
-          legacyFallbackId: _numberedId(legacyFallbackId, i),
+          fallbackId: numberedEduBoardId(fallbackId, i),
+          legacyFallbackId: numberedEduBoardId(legacyFallbackId, i),
           hasFence: true,
           isFenceClosed: f.isClosed,
           preferNdjson: f.isStreamHint,

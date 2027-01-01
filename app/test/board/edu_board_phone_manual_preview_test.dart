@@ -1,3 +1,8 @@
+import 'dart:io';
+
+import 'package:dsh_app/board/edu_board_archive.dart';
+import 'package:dsh_app/board/edu_board_ink.dart';
+import 'package:dsh_app/edu/edu_session_record.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/edu_host_scope.dart';
 import 'package:dsh_app/state/sessions_state.dart';
@@ -102,6 +107,80 @@ void main() {
     expect(board.doc.id, 's1_m1.0_2');
     expect(board.doc.legacyId, 's1_a2_2');
     expect(board.doc.steps.last.body, '第二步');
+  });
+
+  for (final committed in [false, true]) {
+    testWidgets('closed second card and importer share ink (committed=$committed)', (tester) async {
+      usePhoneView(tester);
+      mockClipboard(tester);
+      const first = '```dsh-board\n{"id":"other","steps":[{"body":"其他"}]}\n```';
+      const text = '$first\n\n$_second]}\n```';
+      final row = _row(text, done: committed);
+      final harness = ChatHarness(
+        session: 's1',
+        states: {
+          's1': _state([row]),
+        },
+        extra: [eduHostScopeProvider.overrideWith((_) => 'host-a')],
+      );
+      await tester.pumpWidget(
+        testApp(
+          const Scaffold(body: ChatList(sessionId: 's1', topInset: 24, bottomInset: 0)),
+          overrides: harness.overrides,
+        ),
+      );
+      await pumpFrames(tester, 12);
+      final enter = find.text('原题');
+      expect(enter, findsOneWidget);
+      await tester.ensureVisible(enter);
+      await tester.pump();
+      await tester.tap(enter);
+      await pumpFrames(tester);
+      final doc = _board(tester).doc;
+      final imported = EduSessionRecordExtractor.completedBoards('s1', _row(text, done: true)).last;
+      expect(doc.id, 's1_m1.0_2');
+      expect(doc.id, imported.id);
+      expect(doc.legacyId, committed ? 's1_a2_2' : null);
+      expect(doc.steps.last.body, '第二步');
+      await tester.runAsync(() async {
+        final dir = await Directory.systemTemp.createTemp('board-second-card-');
+        try {
+          final archive = EduBoardArchive(rootDir: () async => dir);
+          final ink =
+              (EduInkController()
+                    ..begin(const Offset(20, 8), EduBoardTool.bluePen, 1)
+                    ..end())
+                  .encodeJson();
+          await archive.saveDocument(EduBoardSnapshot.fromDoc(doc, sessionId: 's1', inkJson: ink));
+          await archive.saveDocument(EduBoardSnapshot.fromDoc(imported, sessionId: 's1'));
+          final saved = (await archive.listSnapshots(includePayload: true)).single;
+          expect(saved.id, imported.id);
+          expect(saved.inkJson, ink);
+        } finally {
+          await dir.delete(recursive: true);
+        }
+      });
+    });
+  }
+
+  testWidgets('identical closed boards still have separate card identities', (tester) async {
+    usePhoneView(tester);
+    const text = '$_other\n\n$_other';
+    final harness = ChatHarness(
+      session: 's1',
+      states: {
+        's1': _state([_row(text, done: true)]),
+      },
+    );
+    await tester.pumpWidget(
+      testApp(
+        const Scaffold(body: ChatList(sessionId: 's1', topInset: 24, bottomInset: 0)),
+        overrides: harness.overrides,
+      ),
+    );
+    await pumpFrames(tester, 12);
+    expect(find.byKey(const ValueKey('edu-board-card-s1_m1.0')), findsOneWidget);
+    expect(find.byKey(const ValueKey('edu-board-card-s1_m1.0_2')), findsOneWidget);
   });
 
   testWidgets('a repeated payload is not enough to choose a different fence', (tester) async {
