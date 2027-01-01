@@ -1359,7 +1359,8 @@ class ChatController extends Notifier<ChatState> {
   String? _lastEduRecordSyncKey;
 
   void _syncEduSessionRecord(List<ChatItem> items, {required bool running, String? title}) {
-    if (!ref.mounted || items.isEmpty) return;
+    // A status event can publish retained history before the selected Host's first snapshot.
+    if (!ref.mounted || items.isEmpty || !_canControl) return;
     try {
       if (!ref.read(eduEditionProvider)) return;
       final last = items.last;

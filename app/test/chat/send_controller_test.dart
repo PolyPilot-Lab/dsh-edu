@@ -386,6 +386,66 @@ void main() {
   });
 
   group('an overtaken send', () {
+    testWidgets('a status before the new host snapshot cannot copy retained previews across hosts', (tester) async {
+      await inTestClock(tester);
+      final other = _FakeClient();
+      addTearDown(other.events.close);
+      SessionSnapshotEvent snapshot(String name) => SessionSnapshotEvent.fromJson('s1', {
+        'header': {'id': 's1'},
+        'cursor': 0,
+        'records': [
+          {
+            'type': 'event',
+            'event': {
+              'seq': 0,
+              'time': 1792700000000,
+              'type': 'user/message',
+              'data': {
+                'id': 'u1',
+                'role': 'user',
+                'source': {'kind': 'user'},
+                'content': [
+                  {'type': 'text', 'text': name},
+                  {
+                    'type': 'file',
+                    'attachment': {'name': '$name.pdf', 'bytes': 200},
+                  },
+                ],
+              },
+            },
+          },
+        ],
+      });
+
+      client.events.add(snapshot('private-A'));
+      await tester.pump();
+      expect(container.read(eduSessionRecordsProvider)['s1']!.files.single.name, 'private-A.pdf');
+      container.read(activeHostProvider.notifier).select(const HostRef.relay('B'));
+      container.updateOverrides([
+        activeConnectionProvider.overrideWithValue(
+          AsyncData(HostConnection(client: other, isLocal: false, kind: HostKind.relay, hostId: 'B')),
+        ),
+      ]);
+      await tester.pump();
+      expect(container.read(eduSessionRecordsProvider), isEmpty);
+
+      expect(state().syncing, isTrue);
+      expect(other.events.hasListener, isTrue);
+      other.events.add(const SessionStatusEvent('s1', true));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(state().controlReady, isFalse);
+      expect(state().running, isTrue, reason: 'the pre-snapshot status has been published');
+      final beforeSnapshot = container.read(eduSessionRecordsProvider);
+
+      other.events.add(snapshot('current-B'));
+      await tester.pump();
+      expect(state().controlReady, isTrue);
+      final current = container.read(eduSessionRecordsProvider)['s1']!;
+      expect(current.files.map((f) => f.name), ['current-B.pdf']);
+      expect(beforeSnapshot, isEmpty);
+    });
+
     test('a late successful prompt cannot seed previews on the replacement host', () async {
       final gate = client.promptResult = Completer<String>();
       final sending = chat().send('仅属于旧主机');
