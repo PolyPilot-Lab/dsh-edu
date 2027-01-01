@@ -69,6 +69,7 @@ Map<String, Object?> _step(EduBoardStep step) => {
           'atPhrase': ?step.cuePhrases[cue.id],
         },
     ],
+  if (step.blockPhrases.isNotEmpty) 'blockPhrases': step.blockPhrases,
   if (step.predict case final predict?) 'predict': _predict(predict),
   if (step.sourceRef case final ref?)
     'sourceRef': {'file': ref.file, 'page': ref.page, 'quote': ?ref.quote, 'maskedAnswer': ?ref.maskedAnswer},

@@ -598,6 +598,7 @@ final class EduBoardStep {
     this.uiJson,
     this.cues = const [],
     this.cuePhrases = const {},
+    this.blockPhrases = const {},
     this.predict,
     this.sourceRef,
     this.closedBook,
@@ -632,6 +633,9 @@ final class EduBoardStep {
 
   /// Optional `cue.id -> spoken phrase` alignment map extracted from cue `atPhrase` fields.
   final Map<String, String> cuePhrases;
+
+  /// Optional `slot -> spoken phrase` beat anchors (`title`, `formula`, `body`, `why`, `lab`).
+  final Map<String, String> blockPhrases;
 
   /// Optional "先猜后看" intuition check gating this step's formula/lab reveal.
   final EduPredictChallenge? predict;
@@ -836,6 +840,9 @@ EduBoardDoc? parseEduBoardMap(
       final stepCues = rawCues == null
           ? const <EduBoardCue>[]
           : _parseStepCuesWithPhrases(rawCues, stepId, cuePhrases, archived: archived);
+      final blockPhrases = parseEduBoardBlockPhrases(
+        m['blockPhrases'] ?? m['block_phrases'] ?? m['beats'],
+      );
       final allowScratchpad =
           m['scratchpad'] == true || m['allowScratchpad'] == true || m['allow_scratchpad'] == true;
       final step = EduBoardStep(
@@ -853,6 +860,7 @@ EduBoardDoc? parseEduBoardMap(
         uiJson: uiJson,
         cues: List.unmodifiable(stepCues),
         cuePhrases: cuePhrases.isEmpty ? const {} : Map.unmodifiable(cuePhrases),
+        blockPhrases: blockPhrases.isEmpty ? const {} : Map.unmodifiable(blockPhrases),
         predict: predict,
         sourceRef: sourceRef,
         closedBook: closedBook,
@@ -1161,6 +1169,39 @@ EduBoardDoc eduSampleBoard({String id = 'edu-sample-board'}) {
     ],
     steps: const [s1, s2, s3, s4],
   );
+}
+
+String? _normalizeBlockSlot(String? raw) {
+  if (raw == null) return null;
+  return switch (raw.trim().toLowerCase()) {
+    'title' || 'heading' => 'title',
+    'formula' || 'latex' || 'equation' || 'eq' => 'formula',
+    'body' || 'text' || 'prose' => 'body',
+    'why' || 'reason' || 'tip' => 'why',
+    'lab' || 'ui' || 'interactive' || 'plot' || 'graph' => 'lab',
+    _ => null,
+  };
+}
+
+/// Parses optional `slot -> spoken phrase` beat anchors from a JSON map or list.
+Map<String, String> parseEduBoardBlockPhrases(Object? raw) {
+  final out = <String, String>{};
+  if (raw is Map) {
+    for (final entry in raw.entries) {
+      final slot = _normalizeBlockSlot(_str(entry.key));
+      final phrase = _str(entry.value);
+      if (slot != null && phrase != null) out[slot] = phrase;
+    }
+  } else if (raw is List) {
+    for (final item in raw.take(12)) {
+      if (item is! Map) continue;
+      final m = Map<String, Object?>.from(item);
+      final slot = _normalizeBlockSlot(_str(m['slot'] ?? m['block'] ?? m['target'] ?? m['part']));
+      final phrase = _str(m['phrase'] ?? m['atPhrase'] ?? m['at_phrase'] ?? m['word'] ?? m['text']);
+      if (slot != null && phrase != null) out[slot] = phrase;
+    }
+  }
+  return out;
 }
 
 String? _str(Object? v) {
