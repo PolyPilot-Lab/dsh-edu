@@ -4,6 +4,7 @@
 
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../companion/companion_voice.dart';
@@ -27,9 +28,12 @@ class ReadAloudState {
     this.phase = ReadAloudPhase.idle,
     this.playbackRate = 1.0,
     this.elapsedMs = 0,
+    int? audioDurationMs,
     this.activeBoundaries = const [],
     this.boundariesComplete = false,
-  });
+    // Public named param backs private override so audioDurationMs falls back to activeBoundaries.
+    // ignore: prefer_initializing_formals
+  }) : _audioDurationMs = audioDurationMs;
 
   /// The reply being read (its message id), or null.
   final String? id;
@@ -44,6 +48,22 @@ class ReadAloudState {
 
   /// Elapsed playback time in milliseconds while [phase] is [ReadAloudPhase.playing].
   final int elapsedMs;
+
+  final int? _audioDurationMs;
+
+  /// Known total utterance duration in milliseconds (explicitly reported or
+  /// derived from the final [EdgeWordBoundary] end time once [boundariesComplete]
+  /// is true), or `null` while unknown.
+  int? get audioDurationMs {
+    final explicit = _audioDurationMs;
+    if (explicit != null && explicit > 0) return explicit;
+    if (!boundariesComplete || activeBoundaries.isEmpty) return null;
+    var maxEnd = 0;
+    for (final b in activeBoundaries) {
+      if (b.endMs > maxEnd) maxEnd = b.endMs;
+    }
+    return maxEnd > 0 ? maxEnd : null;
+  }
 
   /// Word-level timing boundaries captured from Edge TTS for the active utterance.
   final List<EdgeWordBoundary> activeBoundaries;
@@ -61,6 +81,8 @@ class ReadAloudState {
     ReadAloudPhase? phase,
     double? playbackRate,
     int? elapsedMs,
+    int? audioDurationMs,
+    bool clearAudioDuration = false,
     List<EdgeWordBoundary>? activeBoundaries,
     bool? boundariesComplete,
   }) => ReadAloudState(
@@ -68,6 +90,7 @@ class ReadAloudState {
     phase: phase ?? this.phase,
     playbackRate: playbackRate ?? this.playbackRate,
     elapsedMs: elapsedMs ?? this.elapsedMs,
+    audioDurationMs: clearAudioDuration ? null : (audioDurationMs ?? _audioDurationMs),
     activeBoundaries: activeBoundaries ?? this.activeBoundaries,
     boundariesComplete: boundariesComplete ?? this.boundariesComplete,
   );
@@ -267,11 +290,11 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     return [...chunker.take(), ...chunker.take(final_: true)];
   }
 
-  (List<EdgeWordBoundary>, bool) _collectActiveBoundaries() {
+  (List<EdgeWordBoundary>, bool, int?) _collectActiveBoundaries() {
     final voice = _activeEdgeVoice;
     final rate = _activeEdgeRate;
     if (voice == null || rate == null || _activeChunks.isEmpty) {
-      return (const [], true);
+      return (const [], true, null);
     }
     final merged = <EdgeWordBoundary>[];
     var offsetShiftMs = 0;
@@ -294,22 +317,26 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       }
       offsetShiftMs += hit.inferredDurationMs;
     }
-    return (List<EdgeWordBoundary>.unmodifiable(merged), allFound);
+    final durationMs = allFound && offsetShiftMs > 0 ? offsetShiftMs : null;
+    return (List<EdgeWordBoundary>.unmodifiable(merged), allFound, durationMs);
   }
 
   void _startTicker(String messageId) {
     _ticker?.cancel();
     _ticker = null;
     _playClock?.stop();
-    final clock = Stopwatch()..start();
-    _playClock = clock;
-    final (initialBoundaries, complete) = _collectActiveBoundaries();
+    // Use clock.stopwatch() so widget tests using FakeAsync advance elapsedMs
+    // in lockstep with pumped frames while production uses a native Stopwatch.
+    final playClock = clock.stopwatch()..start();
+    _playClock = playClock;
+    final (initialBoundaries, complete, initialDurationMs) = _collectActiveBoundaries();
     _boundariesComplete = complete;
     state = ReadAloudState(
       id: messageId,
       phase: ReadAloudPhase.playing,
       playbackRate: state.playbackRate,
       elapsedMs: 0,
+      audioDurationMs: initialDurationMs,
       activeBoundaries: initialBoundaries,
       boundariesComplete: complete,
     );
@@ -319,15 +346,22 @@ class ReadAloudController extends Notifier<ReadAloudState> {
         return;
       }
       var boundaries = state.activeBoundaries;
+      var durationMs = state.audioDurationMs;
       if (!_boundariesComplete) {
-        final (updated, done) = _collectActiveBoundaries();
+        final (updated, done, resolvedDurationMs) = _collectActiveBoundaries();
         _boundariesComplete = done;
         if (updated.length != boundaries.length) {
           boundaries = updated;
         }
+        if (resolvedDurationMs != null) {
+          durationMs = resolvedDurationMs;
+        }
       }
+      final sampledElapsed = playClock.elapsedMilliseconds;
+      final monotonicElapsed = sampledElapsed >= state.elapsedMs ? sampledElapsed : state.elapsedMs;
       state = state.copyWith(
-        elapsedMs: clock.elapsedMilliseconds,
+        elapsedMs: monotonicElapsed,
+        audioDurationMs: durationMs,
         activeBoundaries: boundaries,
         boundariesComplete: _boundariesComplete,
       );
@@ -375,7 +409,9 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     if (state.id != null ||
         state.phase != ReadAloudPhase.idle ||
         state.elapsedMs != 0 ||
-        state.activeBoundaries.isNotEmpty) {
+        state.audioDurationMs != null ||
+        state.activeBoundaries.isNotEmpty ||
+        state.boundariesComplete) {
       state = _idleState();
     }
     if (_modifiedEdgeDefaultSpeed) setEdgeTtsDefaultSpeed(state.playbackRate);

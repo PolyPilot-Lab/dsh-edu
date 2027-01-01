@@ -1,6 +1,7 @@
 import 'package:dsh_app/board/edu_board_cue.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_board_player.dart';
+import 'package:dsh_app/board/edu_board_store.dart' show EduBoardWritePace;
 import 'package:dsh_app/speech/edge_tts.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -668,6 +669,183 @@ void main() {
       expect(player.tick(5000), isEmpty);
       expect(player.onVoiceStarted('s1', nowMs: 5000), isEmpty);
       expect(player.onInterruptAnswered(nowMs: 5000), isEmpty);
+    });
+  });
+
+  group('Audio-clock calibration & single-clock sync', () {
+    test('calibrates write duration to ~88% of audioDurationMs with pace bounds and preserves upstream 0ms', () {
+      final shortStep = _makeStep(id: 'short', body: 'x=2'); // 3 chars -> normal base = 1200ms
+      final mediumStep = _makeStep(id: 'mid', body: '导' * 40); // 40 chars -> normal base = 5000ms
+      final longStep = _makeStep(id: 'long', body: '字' * 100); // 100 chars -> normal base = 12500ms
+
+      final normalPlayer = EduBoardPlayer(doc: _makeDoc([shortStep, mediumStep, longStep]), pace: EduBoardWritePace.normal);
+      // Medium step with 7000ms voice -> exact 88% = 6160ms.
+      expect(normalPlayer.computeWriteDurationMs(mediumStep, audioDurationMs: 7000), 6160);
+      // Long step (base 12500ms) with shorter 6000ms voice -> tightens to 88% = 5280ms.
+      expect(normalPlayer.computeWriteDurationMs(longStep, audioDurationMs: 6000), 5280);
+      // Short step (base 1200ms) with 10s monologue -> capped at 2*base (2400ms) so it does not crawl.
+      expect(normalPlayer.computeWriteDurationMs(shortStep, audioDurationMs: 10000), 2400);
+      // Tiny utterance respects pace minMs floor.
+      expect(normalPlayer.computeWriteDurationMs(mediumStep, audioDurationMs: 500), EduBoardWritePace.normal.minMs);
+      // Null / non-positive audioDurationMs leaves pace-based duration untouched.
+      expect(normalPlayer.computeWriteDurationMs(mediumStep, audioDurationMs: null), 5000);
+      expect(normalPlayer.computeWriteDurationMs(mediumStep, audioDurationMs: 0), 5000);
+
+      // Upstream fastest tier stays 0ms regardless of audioDurationMs.
+      final upstreamPlayer = EduBoardPlayer(doc: _makeDoc([mediumStep]), pace: EduBoardWritePace.upstream);
+      expect(upstreamPlayer.computeWriteDurationMs(mediumStep, audioDurationMs: 7000), 0);
+      upstreamPlayer.start(nowMs: 0);
+      final start = upstreamPlayer.onVoiceStarted('mid', nowMs: 50, audioDurationMs: 7000).single as EduPlayerStartWritingEffect;
+      expect(start.durationMs, 0);
+      expect(upstreamPlayer.currentProgress, 1.0);
+    });
+
+    test('tickAudioClock drives handwriting progress and cues from the same elapsedMs clock without wall drift', () {
+      const c1 = EduBoardCue(id: 'c1', kind: EduCueKind.circle, stepId: 's1', word: '斜率');
+      const c2 = EduBoardCue(id: 'c2', kind: EduCueKind.underline, stepId: 's1', word: '结论');
+      final step = _makeStep(
+        id: 's1',
+        body: '求' * 32, // 32 chars -> normal base = 4000ms
+        say: '先看斜率变化再写结论',
+        cues: const [c1, c2],
+      );
+      final player = EduBoardPlayer(doc: _makeDoc([step]), pace: EduBoardWritePace.normal);
+
+      player.start(nowMs: 0);
+      // Voice starts with known 5000ms audio -> calibrated writeDuration = 4400ms (88%).
+      final start = player.onVoiceStarted('s1', nowMs: 100, audioDurationMs: 5000).single as EduPlayerStartWritingEffect;
+      expect(start.durationMs, 4400);
+      expect(player.currentWriteDurationMs, 4400);
+      expect(player.currentAudioDurationMs, 5000);
+
+      // c1 triggerMs = 1200 - 120 = 1080ms; c2 triggerMs = 3000 - 120 = 2880ms.
+      expect(
+        player.onWordBoundaries(
+          's1',
+          const [
+            EdgeWordBoundary(offsetMs: 0, durationMs: 600, text: '先看'),
+            EdgeWordBoundary(offsetMs: 1200, durationMs: 400, text: '斜率'),
+            EdgeWordBoundary(offsetMs: 3000, durationMs: 500, text: '结论'),
+            EdgeWordBoundary(offsetMs: 4500, durationMs: 500, text: '。'),
+          ],
+          elapsedMs: 0,
+          nowMs: 100,
+          boundariesComplete: true,
+        ),
+        isEmpty,
+      );
+
+      // Wall clock jumps +1500ms while audio only reaches 1000ms -> progress & cues follow audio (1000ms).
+      expect(player.tickAudioClock('s1', elapsedMs: 1000, audioDurationMs: 5000, nowMs: 1600), isEmpty);
+      expect(player.currentProgress, closeTo(1000 / 4400, 1e-6));
+
+      // Audio stalls at 1000ms while wall clock advances: tick() must freeze progress and not fire c1 early.
+      expect(player.tickAudioClock('s1', elapsedMs: 1000, audioDurationMs: 5000, nowMs: 1650), isEmpty);
+      expect(player.tick(2500), isEmpty);
+      expect(player.currentProgress, closeTo(1000 / 4400, 1e-6));
+
+      // Non-monotonic backward audio sample never decreases progress.
+      expect(player.tickAudioClock('s1', elapsedMs: 800, audioDurationMs: 5000, nowMs: 2550), isEmpty);
+      expect(player.currentProgress, closeTo(1000 / 4400, 1e-6));
+
+      // Audio advances to 1100ms -> c1 fires on audio clock and progress matches 1100 / 4400.
+      final cue1 = player.tickAudioClock('s1', elapsedMs: 1100, audioDurationMs: 5000, nowMs: 2600);
+      expect(cue1.map((e) => (e as EduPlayerCueEffect).cue.id), ['c1']);
+      expect(player.currentProgress, closeTo(1100 / 4400, 1e-6));
+
+      // Audio reaches 2900ms -> c2 fires; writing still in progress.
+      final cue2 = player.tickAudioClock('s1', elapsedMs: 2900, audioDurationMs: 5000, nowMs: 4400);
+      expect(cue2.map((e) => (e as EduPlayerCueEffect).cue.id), ['c2']);
+      expect(player.phase, EduPlayerPhase.writing);
+
+      // Audio reaches 4400ms (88% of 5000ms) -> writing completes right before speech concludes.
+      expect(player.tickAudioClock('s1', elapsedMs: 4400, audioDurationMs: 5000, nowMs: 5900), isEmpty);
+      expect(player.currentProgress, 1.0);
+      expect(player.phase, EduPlayerPhase.speaking);
+    });
+
+    test('mid-write audioDurationMs recalibration stays strictly monotonic and preserves checkpoint resume', () {
+      final step = _makeStep(id: 's1', body: '导' * 20); // 20 chars -> normal base = 2500ms
+      final player = EduBoardPlayer(doc: _makeDoc([step]), pace: EduBoardWritePace.normal);
+
+      player.start(nowMs: 0);
+      expect((player.onVoiceStarted('s1', nowMs: 0).single as EduPlayerStartWritingEffect).durationMs, 2500);
+
+      // Advance halfway on base pace (1250 / 2500 = 0.50).
+      player.tickAudioClock('s1', elapsedMs: 1250, nowMs: 1250);
+      expect(player.currentProgress, closeTo(0.50, 1e-6));
+
+      // Late audioDurationMs = 5000ms resolves mid-write -> calibrated = 4400ms (> 2500ms).
+      // Progress must NOT jump backwards from 0.50 to 1250/4400.
+      player.tickAudioClock('s1', elapsedMs: 1250, audioDurationMs: 5000, nowMs: 1250);
+      expect(player.currentWriteDurationMs, 4400);
+      expect(player.currentProgress, closeTo(0.50, 1e-6));
+
+      // Halfway through the remaining 3150ms span (at 2825ms) -> progress = 0.75.
+      player.tickAudioClock('s1', elapsedMs: 2825, audioDurationMs: 5000, nowMs: 2825);
+      expect(player.currentProgress, closeTo(0.75, 1e-6));
+
+      // Interrupt at 0.75 and resume silently after a 5s pause -> finishes smoothly over remaining 1575ms.
+      player.onInterrupt(nowMs: 2825);
+      final resumed = player.onInterruptAnswered(nowMs: 7825, voiceStopped: true).single as EduPlayerResumeEffect;
+      expect(resumed.writeProgress, closeTo(0.75, 1e-6));
+      expect(resumed.remainingWriteMs, 1575);
+      expect(player.currentProgress, closeTo(0.75, 1e-6));
+
+      player.tick(7825 + 1575);
+      expect(player.currentProgress, 1.0);
+      expect(player.phase, EduPlayerPhase.speaking);
+    });
+
+    test('interleaved slower-than-realtime audio ticks never accumulate cumulative drift', () {
+      final step = _makeStep(id: 's1', body: '导' * 40); // normal base = 5000ms
+      final player = EduBoardPlayer(doc: _makeDoc([step]), pace: EduBoardWritePace.normal);
+      player.start(nowMs: 0);
+      player.onVoiceStarted('s1', nowMs: 0, audioDurationMs: 6000); // calibrated = 5280ms
+      player.tickAudioClock('s1', elapsedMs: 0, audioDurationMs: 6000, nowMs: 0);
+
+      // Simulate 2 seconds of wall time while audio advances at 0.6x (1200ms total),
+      // with 16ms vsync frames interleaved between 50ms audio clock ticks.
+      var wallMs = 0;
+      for (var sample = 1; sample <= 40; sample++) {
+        player.tick(wallMs + 16);
+        player.tick(wallMs + 32);
+        wallMs = sample * 50;
+        final audioMs = sample * 30;
+        player.tickAudioClock('s1', elapsedMs: audioMs, audioDurationMs: 6000, nowMs: wallMs);
+      }
+
+      // After 2000ms wall time vs 1200ms audio time, progress tracks ~1200ms (not 2000ms).
+      expect(player.currentProgress, closeTo(1200 / 5280, 0.02));
+      expect(player.currentElapsedMs, inInclusiveRange(1200, 1235));
+    });
+
+    test('finishWritingNow completes writing cleanly without cancelling active voice or cues', () {
+      const cue = EduBoardCue(id: 'c_after', kind: EduCueKind.circle, stepId: 's1', word: '重点');
+      final step = _makeStep(id: 's1', body: '导' * 30, say: '后面强调重点', cues: const [cue]);
+      final player = EduBoardPlayer(doc: _makeDoc([step]), pace: EduBoardWritePace.normal);
+
+      player.start(nowMs: 0);
+      player.onVoiceStarted('s1', nowMs: 0, audioDurationMs: 4000);
+      player.onWordBoundaries(
+        's1',
+        const [
+          EdgeWordBoundary(offsetMs: 0, durationMs: 1000, text: '后面强调'),
+          EdgeWordBoundary(offsetMs: 2500, durationMs: 400, text: '重点'),
+          EdgeWordBoundary(offsetMs: 2900, durationMs: 1100, text: '内容'),
+        ],
+        elapsedMs: 0,
+        nowMs: 0,
+        boundariesComplete: true,
+      );
+
+      expect(player.finishWritingNow(nowMs: 300), isEmpty);
+      expect(player.currentProgress, 1.0);
+      expect(player.phase, EduPlayerPhase.speaking);
+
+      // Word-aligned cue still fires at 2380ms on the active audio clock.
+      final due = player.tickAudioClock('s1', elapsedMs: 2400, audioDurationMs: 4000, nowMs: 2400);
+      expect(due.map((e) => (e as EduPlayerCueEffect).cue.id), ['c_after']);
     });
   });
 }
