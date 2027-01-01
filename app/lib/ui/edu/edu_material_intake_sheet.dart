@@ -945,8 +945,10 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                       _buildInputModeBar(context, theme, palette),
                       const SizedBox(height: AppSpace.md),
                       _buildInputArea(context, theme, palette),
-                      const SizedBox(height: AppSpace.lg),
-                      _buildPreviewSection(context, theme, palette),
+                      if (_hasActiveInput) ...[
+                        const SizedBox(height: AppSpace.md),
+                        _buildPreviewSection(context, theme, palette),
+                      ],
                     ] else ...[
                       _buildInputModeBar(context, theme, palette),
                       const SizedBox(height: AppSpace.md),
@@ -1028,108 +1030,98 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
     ];
     final typed = _customSubjectController.text.trim();
 
-    return Container(
-      padding: const EdgeInsets.all(AppSpace.md),
-      decoration: ShapeDecoration(
-        color: palette.cardBg,
-        shape: AppShape.outlined(
-          typed.isNotEmpty ? palette.accentBorder : palette.hairline,
-          radius: AppShape.lg,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Text('科目名称', style: AppType.eyebrow(color: palette.mutedInk)),
+            const Spacer(),
+            if (_typedMatchesExistingSubject)
+              Text(
+                '已在书架中，将归入该科目',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: palette.accent,
+                  fontWeight: FontWeight.w600,
+                ),
+              )
+            else
+              Text(
+                '必填',
+                style: theme.textTheme.labelSmall?.copyWith(color: palette.mutedInk),
+              ),
+          ],
         ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Text('科目名称', style: AppType.eyebrow(color: palette.mutedInk)),
-              const Spacer(),
-              if (_typedMatchesExistingSubject)
-                Text(
-                  '已在书架中，将归入该科目',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: palette.accent,
-                    fontWeight: FontWeight.w600,
+        const SizedBox(height: AppSpace.sm),
+        TextField(
+          key: const ValueKey('edu_intake_custom_subject_field'),
+          controller: _customSubjectController,
+          focusNode: _customSubjectFocus,
+          maxLength: 32,
+          buildCounter: (_, {required currentLength, required isFocused, required maxLength}) => null,
+          textInputAction: TextInputAction.done,
+          onChanged: (_) => setState(() {}),
+          onSubmitted: (_) => _customSubjectFocus.unfocus(),
+          style: theme.textTheme.titleSmall?.copyWith(
+            color: palette.ink,
+            fontWeight: FontWeight.w600,
+          ),
+          decoration: InputDecoration(
+            isDense: true,
+            filled: true,
+            fillColor: palette.cardBg,
+            hintText: '例如：高等数学、概率论、商法',
+            hintStyle: theme.textTheme.bodyMedium?.copyWith(color: palette.mutedInk.withValues(alpha: 0.72)),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+            suffixIcon: typed.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: '清空',
+                    onPressed: () {
+                      _customSubjectController.clear();
+                      setState(() {});
+                    },
+                    icon: Icon(AppIcons.clear, size: 16, color: palette.mutedInk),
                   ),
-                )
-              else
-                Text(
-                  '必填',
-                  style: theme.textTheme.labelSmall?.copyWith(color: palette.mutedInk),
+            border: OutlineInputBorder(
+              borderRadius: AppShape.radiusMd,
+              borderSide: BorderSide(color: palette.hairline),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: AppShape.radiusMd,
+              borderSide: BorderSide(color: typed.isNotEmpty ? palette.accentBorder : palette.hairline),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: AppShape.radiusMd,
+              borderSide: BorderSide(color: palette.accent, width: 1.4),
+            ),
+          ),
+        ),
+        if (suggestions.isNotEmpty) ...[
+          const SizedBox(height: AppSpace.sm),
+          Wrap(
+            spacing: AppSpace.sm,
+            runSpacing: AppSpace.sm,
+            children: [
+              for (final name in suggestions)
+                _buildSubjectChip(
+                  context: context,
+                  theme: theme,
+                  palette: palette,
+                  label: name,
+                  selected: typed == name,
+                  onTap: () {
+                    _customSubjectController.value = TextEditingValue(
+                      text: name,
+                      selection: TextSelection.collapsed(offset: name.length),
+                    );
+                    setState(() {});
+                  },
                 ),
             ],
           ),
-          const SizedBox(height: AppSpace.sm),
-          TextField(
-            key: const ValueKey('edu_intake_custom_subject_field'),
-            controller: _customSubjectController,
-            focusNode: _customSubjectFocus,
-            maxLength: 32,
-            buildCounter: (_, {required currentLength, required isFocused, required maxLength}) => null,
-            textInputAction: TextInputAction.done,
-            onChanged: (_) => setState(() {}),
-            onSubmitted: (_) => _customSubjectFocus.unfocus(),
-            style: theme.textTheme.titleSmall?.copyWith(
-              color: palette.ink,
-              fontWeight: FontWeight.w600,
-            ),
-            decoration: InputDecoration(
-              isDense: true,
-              filled: true,
-              fillColor: palette.wellBg,
-              hintText: '例如：高等数学、概率论、商法',
-              hintStyle: theme.textTheme.bodyMedium?.copyWith(color: palette.mutedInk.withValues(alpha: 0.72)),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-              suffixIcon: typed.isEmpty
-                  ? null
-                  : IconButton(
-                      tooltip: '清空',
-                      onPressed: () {
-                        _customSubjectController.clear();
-                        setState(() {});
-                      },
-                      icon: Icon(AppIcons.clear, size: 16, color: palette.mutedInk),
-                    ),
-              border: OutlineInputBorder(
-                borderRadius: AppShape.radiusMd,
-                borderSide: BorderSide(color: palette.hairline),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: AppShape.radiusMd,
-                borderSide: BorderSide(color: palette.hairline),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: AppShape.radiusMd,
-                borderSide: BorderSide(color: palette.accent),
-              ),
-            ),
-          ),
-          if (suggestions.isNotEmpty) ...[
-            const SizedBox(height: AppSpace.sm),
-            Wrap(
-              spacing: AppSpace.sm,
-              runSpacing: AppSpace.sm,
-              children: [
-                for (final name in suggestions)
-                  _buildSubjectChip(
-                    context: context,
-                    theme: theme,
-                    palette: palette,
-                    label: name,
-                    selected: typed == name,
-                    onTap: () {
-                      _customSubjectController.value = TextEditingValue(
-                        text: name,
-                        selection: TextSelection.collapsed(offset: name.length),
-                      );
-                      setState(() {});
-                    },
-                  ),
-              ],
-            ),
-          ],
         ],
-      ),
+      ],
     );
   }
 
@@ -1152,7 +1144,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
         const SizedBox(width: 8),
         Expanded(
           child: Text(
-            '可直接上传卷子、课件或拍题，也可先建空科目',
+            '可顺手上传卷子、课件或拍题',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk),
@@ -1163,51 +1155,62 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
   }
 
   Widget _buildInputModeBar(BuildContext context, ThemeData theme, _IntakeStudioPalette palette) {
-    Widget tabChip({
+    Widget segment({
       required _IntakeTab tab,
       required IconData icon,
       required String label,
     }) {
       final selected = _activeTab == tab;
-      return Material(
-        color: selected ? palette.accentSoft : palette.cardBg,
-        shape: AppShape.outlined(selected ? palette.accentBorder : palette.hairline, radius: AppShape.md),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: () => _selectTab(tab),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 16, color: selected ? palette.accent : palette.mutedInk),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      color: selected ? palette.ink : palette.mutedInk,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+      return Expanded(
+        child: Material(
+          color: selected ? palette.cardBg : Colors.transparent,
+          shape: selected
+              ? AppShape.outlined(palette.accentBorder, radius: AppShape.sm)
+              : const SquircleBorder(borderRadius: AppShape.radiusSm),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () => _selectTab(tab),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, size: 15, color: selected ? palette.accent : palette.mutedInk),
+                    const SizedBox(width: 5),
+                    Text(
+                      label,
+                      maxLines: 1,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: selected ? palette.ink : palette.mutedInk,
+                        fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                      ),
                     ),
-                  ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         ),
       );
     }
 
-    return Wrap(
-      spacing: AppSpace.sm,
-      runSpacing: AppSpace.sm,
-      children: [
-        tabChip(tab: _IntakeTab.file, icon: AppIcons.files, label: '选卷/课件 (PDF·PPTX·DOCX)'),
-        tabChip(tab: _IntakeTab.photo, icon: AppIcons.camera, label: '拍照/选图'),
-        tabChip(tab: _IntakeTab.paste, icon: AppIcons.paste, label: '粘贴题目'),
-      ],
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: ShapeDecoration(
+        color: palette.wellBg,
+        shape: AppShape.outlined(palette.hairline, radius: AppShape.md),
+      ),
+      child: Row(
+        children: [
+          segment(tab: _IntakeTab.file, icon: AppIcons.files, label: '卷子/课件'),
+          const SizedBox(width: 3),
+          segment(tab: _IntakeTab.photo, icon: AppIcons.camera, label: '拍照/选图'),
+          const SizedBox(width: 3),
+          segment(tab: _IntakeTab.paste, icon: AppIcons.paste, label: '粘贴题目'),
+        ],
+      ),
     );
   }
 
@@ -1229,21 +1232,59 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
         child: InkWell(
           onTap: _triggerPickFile,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg, vertical: AppSpace.xl),
+            padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg, vertical: AppSpace.lg),
             child: Column(
               children: [
-                Icon(AppIcons.files, size: 28, color: palette.accent),
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: ShapeDecoration(
+                    color: palette.accentSoft,
+                    shape: AppShape.outlined(palette.accentBorder, radius: AppShape.md),
+                  ),
+                  child: Icon(AppIcons.files, size: 22, color: palette.accent),
+                ),
                 const SizedBox(height: AppSpace.sm),
                 Text(
                   _picking ? '正在打开文件选择器…' : '点击选择试卷或课件文件',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.titleSmall?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  '支持 PDF、PPTX、DOCX、TXT，原页忠实留存',
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    for (final fmt in const ['PDF', 'PPTX', 'DOCX', 'TXT'])
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: ShapeDecoration(
+                          color: palette.wellBg,
+                          shape: AppShape.outlined(palette.hairline, radius: AppShape.sm),
+                        ),
+                        child: Text(
+                          fmt,
+                          style: AppType.monoLabel(color: palette.mutedInk).copyWith(fontSize: 10.5),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(AppIcons.redacted, size: 13, color: palette.maskedInk),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        '自动遮挡参考答案 · 原页忠实留存',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(color: palette.mutedInk),
+                      ),
+                    ),
+                  ],
                 ),
                 if (_pickerNotice != null) ...[
                   const SizedBox(height: AppSpace.sm),
@@ -1325,19 +1366,27 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
         child: InkWell(
           onTap: _triggerPickPhoto,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg, vertical: AppSpace.xl),
+            padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg, vertical: AppSpace.lg),
             child: Column(
               children: [
-                Icon(AppIcons.camera, size: 28, color: palette.accent),
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: ShapeDecoration(
+                    color: palette.accentSoft,
+                    shape: AppShape.outlined(palette.accentBorder, radius: AppShape.md),
+                  ),
+                  child: Icon(AppIcons.camera, size: 22, color: palette.accent),
+                ),
                 const SizedBox(height: AppSpace.sm),
                 Text(
                   _picking ? '正在打开相机或相册…' : '拍一道题，或从相册选图',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.titleSmall?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 6),
                 Text(
-                  '支持教材例题、练习册或板书截图',
+                  '教材例题 · 练习册 · 板书截图 · 自动遮挡答案',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk),
                 ),

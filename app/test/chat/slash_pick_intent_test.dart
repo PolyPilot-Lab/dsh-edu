@@ -1,3 +1,4 @@
+import 'package:dsh_app/state/commands_state.dart';
 import 'package:dsh_app/state/features_state.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/composer.dart';
@@ -131,5 +132,24 @@ void main() {
     expect(input(tester).selection.baseOffset, '/compact '.length);
     expect(harness.controllers['s1']!.commandLines, isEmpty);
     expect(harness.controllers['s1']!.sent, isEmpty);
+  });
+
+  test('slashIcon uses per-skill icons matching inline skill badges', () {
+    expect(
+      slashIcon(const SlashCommand(name: 'edu-practice', label: 'edu-practice', description: '', kind: SlashCommandKind.skill)),
+      AppIcons.lock,
+    );
+    expect(
+      slashIcon(const SlashCommand(name: 'edu-board', label: 'edu-board', description: '', kind: SlashCommandKind.skill)),
+      AppIcons.write,
+    );
+    expect(
+      slashIcon(const SlashCommand(name: 'edu-source', label: 'edu-source', description: '', kind: SlashCommandKind.skill)),
+      AppIcons.document,
+    );
+    expect(
+      slashIcon(const SlashCommand(name: 'dsh-edu', label: 'dsh-edu', description: '', kind: SlashCommandKind.skill)),
+      AppIcons.school,
+    );
   });
 }

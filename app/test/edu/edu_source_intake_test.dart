@@ -272,7 +272,7 @@ void main() {
       await tester.tap(find.text('导入资料'));
       await tester.pumpAndSettle();
 
-      expect(find.text('选卷/课件 (PDF·PPTX·DOCX)'), findsOneWidget);
+      expect(find.text('卷子/课件'), findsOneWidget);
       expect(find.text('拍照/选图'), findsOneWidget);
       expect(find.text('粘贴题目'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -523,7 +523,7 @@ void main() {
 
       // Same unified upload tabs are immediately available on the Create Subject sheet.
       expect(find.text('新建科目'), findsOneWidget);
-      expect(find.text('选卷/课件 (PDF·PPTX·DOCX)'), findsOneWidget);
+      expect(find.text('卷子/课件'), findsOneWidget);
       expect(find.text('拍照/选图'), findsOneWidget);
       expect(find.text('粘贴题目'), findsOneWidget);
 

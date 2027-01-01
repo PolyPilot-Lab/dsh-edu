@@ -65,6 +65,14 @@ class MentionChip extends StatelessWidget {
     _ => AppIcons.skill,
   };
 
+  /// Accent color for a concrete skill icon, shared by [MentionChip] and
+  /// [SlashPalette] so the palette row and the inserted inline badge match.
+  static Color skillIconColorFor(
+    String label, {
+    required bool dark,
+    required ColorScheme colors,
+  }) => _skillColorsFor(label, dark: dark, colors: colors).icon;
+
   static ({Color icon, Color label}) _skillColorsFor(
     String label, {
     required bool dark,
@@ -72,19 +80,19 @@ class MentionChip extends StatelessWidget {
   }) {
     final defaultLabel = dark
         ? Color.lerp(colors.primary, const Color(0xFF6FAEE6), 0.55) ?? colors.primary
-        : Color.lerp(colors.primary, const Color(0xFF1F5D99), 0.35) ?? colors.primary;
+        : Color.lerp(colors.primary, const Color(0xFF1E4F8A), 0.40) ?? colors.primary;
     return switch (label) {
       'edu-practice' => (
-        icon: dark ? const Color(0xFF58D1A3) : const Color(0xFF187957),
-        label: dark ? const Color(0xFF74D6B4) : const Color(0xFF187957),
+        icon: dark ? const Color(0xFF58D1A3) : const Color(0xFF156E4F),
+        label: dark ? const Color(0xFF74D6B4) : const Color(0xFF156E4F),
       ),
       'edu-board' => (
-        icon: dark ? const Color(0xFFF0B454) : const Color(0xFFB4690E),
+        icon: dark ? const Color(0xFFF0B454) : const Color(0xFFA85E08),
         label: defaultLabel,
       ),
       'edu-source' => (
-        icon: dark ? const Color(0xFFA9A4F8) : const Color(0xFF4E4AB8),
-        label: dark ? const Color(0xFFA5B4FC) : const Color(0xFF4246A6),
+        icon: dark ? const Color(0xFFA9A4F8) : const Color(0xFF4342AC),
+        label: dark ? const Color(0xFFA5B4FC) : const Color(0xFF3F40A6),
       ),
       'dsh-edu' => (
         icon: dark ? const Color(0xFFE8B45A) : defaultLabel,
@@ -150,8 +158,9 @@ class MentionChip extends StatelessWidget {
       final skillColor = onAccentSurface ? base.color! : palette.label;
       final iconColor = onAccentSurface ? base.color! : palette.icon;
       final skillStyle = base.copyWith(
-        fontSize: size * 0.96,
-        height: 1.2,
+        fontSize: size * 0.97,
+        height: 1.15,
+        letterSpacing: -0.15,
         fontWeight: FontWeight.w600,
         color: skillColor,
         decoration: TextDecoration.none,
@@ -161,17 +170,17 @@ class MentionChip extends StatelessWidget {
         excludeSemantics: true,
         child: Container(
           constraints: const BoxConstraints(maxWidth: maxWidth),
-          margin: const EdgeInsets.only(right: 1),
-          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+          padding: const EdgeInsets.only(right: 1),
           child: Row(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Icon(
                 iconFor(kind, label: label),
-                size: MediaQuery.textScalerOf(context).scale(size * 0.95),
+                size: MediaQuery.textScalerOf(context).scale(size * 1.02),
                 color: iconColor,
               ),
-              const SizedBox(width: 4),
+              const SizedBox(width: 5),
               Flexible(
                 child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, softWrap: false, style: skillStyle),
               ),

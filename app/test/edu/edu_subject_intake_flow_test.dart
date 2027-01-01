@@ -109,7 +109,7 @@ void main() {
 
     // Opens the unified EduMaterialIntakeSheet with upload entry (NOT plain text alert dialog).
     expect(find.byType(EduMaterialIntakeSheet), findsOneWidget);
-    expect(find.text('选卷/课件 (PDF·PPTX·DOCX)'), findsOneWidget);
+    expect(find.text('卷子/课件'), findsOneWidget);
     expect(find.text('拍照/选图'), findsOneWidget);
 
     await tester.enterText(find.byKey(const ValueKey('edu_intake_custom_subject_field')), '离散数学');
