@@ -52,9 +52,15 @@ final class _ExtractedFence {
   final bool isStreamHint;
 }
 
+String? _numberedId(String? id, int index) => id == null || index == 0 ? id : '${id}_${index + 1}';
+
 /// Parse each complete board separately, keeping fallback ids in message
 /// order even if the author mixes regular JSON and NDJSON fences.
-Iterable<EduBoardDoc> completedEduBoardFences(String text, {required String fallbackId}) sync* {
+Iterable<EduBoardDoc> completedEduBoardFences(
+  String text, {
+  required String fallbackId,
+  String? legacyFallbackId,
+}) sync* {
   final fences = _extractBoardFences(text);
   for (var index = 0; index < fences.length; index++) {
     final fence = fences[index];
@@ -62,7 +68,8 @@ Iterable<EduBoardDoc> completedEduBoardFences(String text, {required String fall
     try {
       final parsed = _parsePayload(
         fence.payload,
-        fallbackId: index == 0 ? fallbackId : '${fallbackId}_${index + 1}',
+        fallbackId: _numberedId(fallbackId, index),
+        legacyFallbackId: _numberedId(legacyFallbackId, index),
         hasFence: true,
         isFenceClosed: true,
         preferNdjson: fence.isStreamHint,
@@ -99,11 +106,10 @@ EduBoardStreamSnapshot? parseStreamingEduBoard(
       for (var i = fences.length - 1; i >= 0; i--) {
         if (fenceIndex != null && i != fenceIndex) continue;
         final f = fences[i];
-        String? numbered(String? id) => id == null || i == 0 ? id : '${id}_${i + 1}';
         final snap = _parsePayload(
           f.payload,
-          fallbackId: numbered(fallbackId),
-          legacyFallbackId: numbered(legacyFallbackId),
+          fallbackId: _numberedId(fallbackId, i),
+          legacyFallbackId: _numberedId(legacyFallbackId, i),
           hasFence: true,
           isFenceClosed: f.isClosed,
           preferNdjson: f.isStreamHint,

@@ -14,7 +14,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../board/edu_board_archive.dart';
 import '../board/edu_board_encoding.dart';
 import '../board/edu_board_model.dart';
-import '../board/edu_board_stream.dart';
 import '../edu/edu_session_record.dart';
 import '../edu/edu_workspace_bridge.dart' show bumpEduBoardArchive, eduBoardArchiveProvider;
 import 'attachments.dart';
@@ -235,18 +234,27 @@ class EduSessionRecordsController extends Notifier<Map<String, EduSessionRecord>
       if (item is! AssistantChatItem || item.streaming || item.interrupted) continue;
       final seq = item.seq;
       if (boundary != null && seq != null && seq < boundary) break;
-      final same = seq != null ? seq == boundary : item.id == previous?.id;
+      final same = seq != null ? seq == boundary : item.key == previous?.id;
       if (same && through != boundary) break;
-      lastId ??= item.id;
+      lastId ??= item.key;
       // A saved position only deduplicates history. A later follow can include
       // offline deliveries, while a changed fence on an observed row is an update.
       final history = followCursor == null || seq == null
           ? !observed
           : seq <= followCursor && !(same && observed);
-      final docs = completedEduBoardFences(item.text, fallbackId: '${sessionId}_${item.id}');
+      final docs = EduSessionRecordExtractor.completedBoards(sessionId, item);
       for (final doc in docs.toList().reversed) {
         if (doc.id.startsWith('edu-sample') || boards.containsKey(doc.id)) continue;
-        if (same && previous!.sources.contains(EduSessionRecordExtractor.boardSourceDigest(doc))) continue;
+        if (same) {
+          final sources = previous!.sources;
+          if (sources.contains(EduSessionRecordExtractor.boardSourceDigest(doc))) continue;
+          // A cursor saved before the row-key change also covers a deleted
+          // anonymous sibling. Never re-import it just because its ID changed.
+          if (doc.legacyId != null &&
+              sources.contains(EduSessionRecordExtractor.boardSourceDigest(doc.copyWith(id: doc.legacyId)))) {
+            continue;
+          }
+        }
         boards[doc.id] = (doc: doc, history: history);
       }
       if (same || boards.length >= archive.maxSnapshots) break;
@@ -257,7 +265,16 @@ class EduSessionRecordsController extends Notifier<Map<String, EduSessionRecord>
     for (final (:doc, :history) in boards.values.take(archive.maxSnapshots).toList().reversed) {
       if (!current()) return;
       try {
-        final snapshot = EduBoardSnapshot.fromDoc(doc, rawBoardJson: encodeEduBoard(doc), sessionId: sessionId);
+        final data = doc.legacyId == null ? null : await archive.loadDocumentState(doc, sessionId: sessionId);
+        if (!current()) return;
+        final stored = data != null && data.id != doc.id ? doc.copyWith(id: data.id) : doc;
+        final snapshot = EduBoardSnapshot.fromDoc(
+          stored,
+          rawBoardJson: encodeEduBoard(stored),
+          sessionId: sessionId,
+          inkJson: data?.ink ?? '[]',
+          revealedCount: data?.reveal,
+        );
         final saved = history ? await archive.importMissingDocument(snapshot) : await archive.saveDocument(snapshot);
         if (saved != null) changed = true;
       } catch (_) {

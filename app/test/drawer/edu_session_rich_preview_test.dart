@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:dsh_app/board/edu_board_archive.dart';
 import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/board/edu_board_patch.dart';
+import 'package:dsh_app/board/edu_board_store.dart';
 import 'package:dsh_app/board/edu_board_stream.dart';
 import 'package:dsh_app/edu/edu_session_record.dart';
 import 'package:dsh_app/edu/edu_workspace_bridge.dart' show eduBoardArchiveProvider, eduBoardArchiveRevisionProvider, eduBoardSnapshotsProvider, eduBoardSupportDirectoryProvider;
@@ -241,6 +242,100 @@ void main() {
     AssistantChatItem board(int seq, String id) => AssistantChatItem(
       seq: seq, id: 'a$seq', reasoning: '', text: _kBoardReply.replaceFirst('board-int-1', id),
     );
+
+    const anonymous = '```dsh-board\n{"title":"First","steps":[{"body":"A"},{"body":"B"}]}\n```\n'
+        '```dsh-board-stream\n{"title":"Second","steps":[{"body":"C"},{"body":"D"}]}\n```';
+    const committed = AssistantChatItem(seq: 2, id: 'a2', rowKey: 'm1.0', reasoning: '', text: anonymous);
+    ProviderContainer withArchive(EduBoardArchive archive) {
+      SharedPreferences.setMockInitialValues({});
+      final container = ProviderContainer(overrides: [
+        eduBoardArchiveProvider.overrideWithValue(archive),
+        eduSessionRecordStoreProvider.overrideWithValue(EduSessionRecordStore(rootDir: () async => tempDir)),
+      ]);
+      addTearDown(container.dispose);
+      return container;
+    }
+
+    for (final manualFirst in [false, true]) {
+      test('anonymous fences share one archive per row and fence (manual first: $manualFirst)', () async {
+        final archive = EduBoardArchive(rootDir: () async => tempDir);
+        final container = withArchive(archive);
+        final controller = container.read(eduSessionRecordsProvider.notifier);
+        const draft = AssistantChatItem(id: 'd1', rowKey: 'm1.0', reasoning: '', text: anonymous, streaming: true);
+        await controller.syncFromChat(sessionId: 's1', items: const [draft]);
+        String? previewId() => container.read(eduSessionRecordsProvider)['s1']?.board?.boardId;
+        expect(previewId(), 's1_m1.0_2');
+        expect(await archive.listSnapshots(), isEmpty);
+
+        Future<void> deliver() => controller.syncFromChat(sessionId: 's1', items: const [committed], followCursor: 1);
+        if (!manualFirst) await deliver();
+        for (var index = 0; index < 2; index++) {
+          final board = parseStreamingEduBoard(
+            anonymous, fallbackId: 's1_m1.0', legacyFallbackId: manualFirst ? null : 's1_a2', fenceIndex: index,
+          )!.doc;
+          final data = await archive.loadDocumentState(board, sessionId: 's1');
+          expect(data.id, board.id);
+          await archive.saveDocument(EduBoardSnapshot.fromDoc(board, sessionId: 's1'));
+          final ink = EduInkController()
+            ..begin(Offset(10.0 + index, 0), EduBoardTool.bluePen, 1)
+            ..end();
+          await archive.updateInk(board.id, ink.encodeJson(), 1, sessionId: 's1');
+          await archive.updateRevealedCount(board.id, index + 1, sessionId: 's1', source: board);
+        }
+        await deliver();
+        expect(previewId(), 's1_m1.0_2');
+        final rows = await archive.listSnapshots(includePayload: true);
+        expect(rows.map((s) => s.id), unorderedEquals(['s1_m1.0', 's1_m1.0_2']));
+        for (final row in rows) {
+          final first = row.id == 's1_m1.0';
+          expect(row.title, first ? 'First' : 'Second');
+          expect(row.revealedCount, first ? 1 : 2);
+          expect(row.decodeInkStrokes().single.points.first.dx, first ? 10 : 11);
+        }
+      });
+    }
+
+    test('background import keeps matching legacy files and host-scoped progress on their numbered fences', () async {
+      final archive = EduBoardArchive(rootDir: () async => tempDir, hostScope: 'local');
+      final container = withArchive(archive);
+      final old = completedEduBoardFences(anonymous, fallbackId: 's1_a2').first;
+      final ink = EduInkController()
+        ..begin(const Offset(20, 0), EduBoardTool.bluePen, 1)
+        ..end();
+      final existing = await archive.saveSnapshot(EduBoardSnapshot.fromDoc(
+        old, sessionId: 's1', inkJson: ink.encodeJson(), revealedCount: 2,
+      ));
+      await EduBoardStore.saveRevealedCount('s1_a2_2', 2, sessionId: 's1', hostScope: 'local');
+      await EduBoardStore.saveRevealedCount('s1_a2_2', 1, sessionId: 's1', hostScope: 'remote');
+      await container.read(eduSessionRecordsProvider.notifier).syncFromChat(sessionId: 's1', items: const [committed]);
+      final rows = await archive.listSnapshots(includePayload: true);
+      expect(rows.map((s) => s.id), unorderedEquals(['s1_a2', 's1_a2_2']));
+      expect(rows.singleWhere((s) => s.id == 's1_a2'), existing);
+      expect(rows.singleWhere((s) => s.id == 's1_a2_2').revealedCount, 2);
+      final latest = EduSessionRecordExtractor.completedBoards('s1', committed).last;
+      expect((await archive.loadDocumentState(latest, sessionId: 's1')).id, 's1_a2_2');
+      expect((await archive.loadDocumentState(latest, sessionId: 'other')).id, 's1_m1.0_2');
+    });
+
+    test('matching an old fallback string does not identify an unrelated exercise or an explicit ID', () async {
+      final archive = EduBoardArchive(rootDir: () async => tempDir);
+      final container = withArchive(archive);
+      final old = completedEduBoardFences(anonymous.replaceFirst('"A"', '"Different"'), fallbackId: 's1_a2');
+      for (final doc in old) {
+        await archive.saveSnapshot(EduBoardSnapshot.fromDoc(doc, sessionId: 's1', revealedCount: 2));
+      }
+      final reply = AssistantChatItem(
+        seq: 2, id: 'a2', rowKey: 'm1.0', reasoning: '',
+        text: anonymous.replaceFirst('"title":"Second"', '"id":"s1_m1.0_2","title":"Second"'),
+      );
+      await container.read(eduSessionRecordsProvider.notifier).syncFromChat(sessionId: 's1', items: [reply]);
+      for (final doc in EduSessionRecordExtractor.completedBoards('s1', reply)) {
+        final current = await archive.loadDocumentState(doc, sessionId: 's1');
+        expect(current.id, doc.id);
+        expect(current.snapshot!.revealedCount, 1);
+      }
+      expect((await archive.loadSnapshot('s1_a2', sessionId: 's1'))!.parseBoardDoc()!.steps.first.body, 'Different');
+    });
 
     test('replaying a full archive and ordinary messages leaves all ink and progress intact', () async {
       SharedPreferences.setMockInitialValues({});

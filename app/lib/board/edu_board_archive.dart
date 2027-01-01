@@ -15,6 +15,7 @@ import 'package:path_provider/path_provider.dart';
 import 'edu_board_encoding.dart';
 import 'edu_board_ink.dart';
 import 'edu_board_model.dart';
+import 'edu_board_store.dart';
 import 'edu_board_stream.dart';
 
 /// Only steps present in both documents can carry progress. Matching IDs
@@ -605,6 +606,45 @@ class EduBoardArchive {
   /// A missing [sessionId] selects only boards saved without a session.
   Future<EduBoardSnapshot?> loadSnapshot(String id, {String? sessionId}) =>
       _serialized((root) => _readSnapshot(root, id, sessionId));
+
+  /// Resolve the storage ID once for both the background importer and the
+  /// canvas. A new board always uses its row key. An older, matching board
+  /// continues to own its ink, progress, ledger and shelf links under its ID.
+  Future<({String id, EduBoardSnapshot? snapshot, String? ink, int? reveal})> loadDocumentState(
+    EduBoardDoc doc, {
+    String? sessionId,
+  }) async {
+    Future<({String id, EduBoardSnapshot? snapshot, String? ink, int? reveal})> load(String id) async {
+      final ink = await EduBoardStore.loadInk(id, sessionId: sessionId, hostScope: hostScope);
+      final reveal = doc.revealStepByStep
+          ? await EduBoardStore.loadRevealedCount(id, sessionId: sessionId, hostScope: hostScope)
+          : null;
+      EduBoardSnapshot? snapshot;
+      try {
+        snapshot = await loadSnapshot(id, sessionId: sessionId);
+        if (snapshot?.sessionId != sessionId || snapshot?.id != id) snapshot = null;
+      } catch (_) {
+        // Preferences also work when the file archive is unavailable.
+      }
+      return (id: id, snapshot: snapshot, ink: ink, reveal: reveal);
+    }
+
+    final current = await load(doc.id);
+    final previous = doc.legacyId;
+    if (previous == null || current.snapshot != null || current.ink != null || current.reveal != null) return current;
+    final legacy = await load(previous);
+    final snapshot = legacy.snapshot;
+    if (snapshot == null) {
+      final ink = legacy.ink?.trim();
+      return (ink != null && ink.isNotEmpty && ink != '[]') || (legacy.reveal ?? 0) > 0 ? legacy : current;
+    }
+    // A model may also have used the old ID explicitly for a different
+    // exercise. Require shared content or a known source of a later edit.
+    final candidate = doc.copyWith(id: previous);
+    if (sharedEduBoardStepCount(snapshot.parseBoardDoc(), candidate) != null) return legacy;
+    final source = _boardDigest(encodeEduBoard(candidate));
+    return snapshot.sourceDigest == source || snapshot.supersededDigests.contains(source) ? legacy : current;
+  }
 
   Future<EduBoardSnapshot?> _readSnapshot(Directory root, String id, String? sessionId) async {
     if (id.trim().isEmpty) return null;

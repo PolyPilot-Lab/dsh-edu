@@ -690,13 +690,12 @@ abstract final class EduSessionRecordExtractor {
       if (item is! AssistantChatItem) continue;
       final atCursor = !item.streaming && !item.interrupted && item.seq == lastMessageSeq;
       if ((latestBoard == null || atCursor) && item.text.contains('dsh-board')) {
-        final fallbackId = '${sessionId}_${item.id}';
-        final closed = completedEduBoardFences(item.text, fallbackId: fallbackId).toList();
+        final closed = completedBoards(sessionId, item).toList();
         if (closed.isNotEmpty) {
           latestBoard ??= closed.last;
           if (atCursor) lastBoardSources = List.unmodifiable(closed.map(boardSourceDigest));
         } else if (latestBoard == null) {
-          final snap = parseStreamingEduBoard(item.text, fallbackId: fallbackId);
+          final snap = parseStreamingEduBoard(item.text, fallbackId: '${sessionId}_${item.key}');
           if (snap != null && snap.completedStepCount > 0) {
             latestBoard = snap.doc;
           }
@@ -716,7 +715,9 @@ abstract final class EduSessionRecordExtractor {
         title: latestBoard.title,
         subject: latestBoard.subject,
         stepCount: latestBoard.steps.length,
-        inkCount: existing?.board?.boardId == latestBoard.id ? (existing?.board?.inkCount ?? 0) : 0,
+        inkCount: existing?.board?.boardId == latestBoard.id || existing?.board?.boardId == latestBoard.legacyId
+            ? (existing?.board?.inkCount ?? 0)
+            : 0,
         summary: _questionTitle(latestBoard),
       );
     }
@@ -777,6 +778,14 @@ abstract final class EduSessionRecordExtractor {
 
     return existing == null ? fresh : existing.mergeWith(fresh);
   }
+
+  // The chat and drawer must agree on the row before and after delivery.
+  // Only a committed, anonymous fence can refer to an older message-based ID.
+  static Iterable<EduBoardDoc> completedBoards(String sessionId, AssistantChatItem item) => completedEduBoardFences(
+    item.text,
+    fallbackId: '${sessionId}_${item.key}',
+    legacyFallbackId: item.rowKey == null || item.streaming ? null : '${sessionId}_${item.id}',
+  );
 
   static String boardSourceDigest(EduBoardDoc doc) => sha256.convert(utf8.encode(encodeEduBoard(doc))).toString();
 
