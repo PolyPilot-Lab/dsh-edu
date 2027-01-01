@@ -256,7 +256,8 @@ EduMathCheckResult? _checkExpression(_AstNode left, _AstNode right, List<String>
       final exact = _checkPolynomials(cross.left, cross.right);
       if (exact?.equivalent != null) return exact;
     }
-    final constant = _EquationProof().constantValue(cross);
+    final proof = _EquationProof();
+    final constant = proof.constantValue(cross);
     if (constant != null) {
       return EduMathCheckResult(
         equivalent: constant.isZero,
@@ -264,17 +265,34 @@ EduMathCheckResult? _checkExpression(_AstNode left, _AstNode right, List<String>
         reason: 'exact expression difference',
       );
     }
+    // Only independent variables may witness a nonzero polynomial coefficient.
+    // Opaque calls and reciprocals can have identities between their symbols.
+    if (vars.length > 1 && proof._symbols.keys.every(vars.contains)) {
+      return const EduMathCheckResult(
+        equivalent: false,
+        exactRational: true,
+        reason: 'nonzero multivariate polynomial',
+      );
+    }
   } on _PolynomialLimit {
     return const EduMathCheckResult(equivalent: null, reason: 'expression expansion undefined or over budget');
   }
   if (vars.isNotEmpty) {
-    for (final x in [1, -1, 2, -2, 0]) {
-      final point = {for (var i = 0; i < vars.length; i++) vars[i]: ExactRational.fromInt(x + i)};
+    const seeds = [1, -1, 2, -2, 0];
+    for (var i = 0; i < seeds.length; i++) {
+      final point = {
+        for (var j = 0; j < vars.length; j++) vars[j]: ExactRational.fromInt(seeds[(i + j) % seeds.length]),
+      };
       final value = _evalExactNode(difference, null, point);
       if (value != null && !value.isZero) {
         return const EduMathCheckResult(equivalent: false, exactRational: true, reason: 'exact counterexample');
       }
     }
+  }
+  // A finite probe set can disprove, but never certify, a remaining
+  // multivariate residual. Tiny coefficients can arise from small literals.
+  if (vars.length > 1) {
+    return const EduMathCheckResult(equivalent: null, reason: 'unproven multivariate expression');
   }
   if (_precisionRisk(left) || _precisionRisk(right)) {
     return const EduMathCheckResult(equivalent: null, reason: 'unresolved expression precision');

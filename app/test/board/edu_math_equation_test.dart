@@ -27,6 +27,19 @@ void main() {
     expect(EduMathVerifier.checkEquivalence('(x-1)/(x*(x-1))', '1/x').equivalent, isTrue);
   });
 
+  test('multivariate residuals cannot be certified by matching a line or a finite set of probes', () {
+    // At (1000, 1) the right side is zero while 1/x is 0.001. Every y=x+1 probe agrees.
+    _checkBothWays('1/x', '(x+(y-x-1)*(x/1000)^4)/(x*x)', false);
+    _checkBothWays('1/x', '(x+(y-x-1)*(z-x-2)*(x/1000)^4)/(x*x)', false);
+    _checkBothWays('x+y', 'x+y+(y-x-1)*(x/1000)^4', false);
+    // Even off that line every integer probe is a root or a pole.
+    const vanishes = '(x^2-1)*(x^2-4)*(y-x-1)*(x/100000)^4';
+    _checkBothWays('1/x', '(x+$vanishes)/(x*x)', false);
+    _checkBothWays('1/x', '1/x+$vanishes', null);
+    _checkBothWays('1/(x+y)', '(x+y+(10^20-10^20))/((x+y)*(x+y))', true);
+    _checkBothWays('x*(y+z)', 'x*y+z*x', true);
+  });
+
   test('bare radicals retain exact digits and unproven precision-sensitive calls require self-check', () {
     const lost = '(10^20+1-10^20)';
     const invalid = 'sin(sqrt(0.3-0.30000000000000001))';
