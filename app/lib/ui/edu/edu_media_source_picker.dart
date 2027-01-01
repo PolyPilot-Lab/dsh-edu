@@ -3,9 +3,9 @@ import 'package:flutter/services.dart';
 
 import '../../desktop/platform.dart';
 import '../../state/attachments.dart' show AttachmentPicker;
-import '../common/brief_notice.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'edu_material_intake_sheet.dart' show EduIntakePickFailure;
 import 'edu_studio_tokens.dart';
 
 enum _EduMediaSource { camera, gallery }
@@ -14,9 +14,9 @@ enum _EduMediaSource { camera, gallery }
 ///
 /// On desktop (`isDesktop`), skips the unavailable camera option and opens the
 /// image picker directly (`limit: 1`). On mobile, presents an explicit
-/// 「拍照」 / 「从相册选择」 choice; dismissing the sheet, cancelling capture, or
-/// hitting a camera platform error returns `null` without silently falling back
-/// to the gallery.
+/// 「拍照」 / 「从相册选择」 choice. Cancellation returns `null`. Platform errors
+/// throw [EduIntakePickFailure] for the intake panel to display. Neither
+/// cancellation nor failure opens another source.
 Future<({String name, Uint8List bytes})?> pickEduIntakePhoto(
   BuildContext context,
   AttachmentPicker picker, {
@@ -40,11 +40,9 @@ Future<({String name, Uint8List bytes})?> pickEduIntakePhoto(
     if (picked == null) return null;
     return (name: picked.name, bytes: picked.bytes);
   } on PlatformException catch (error) {
-    if (context.mounted) showBriefNotice(context, _mediaErrorNotice(source, error.code));
-    return null;
+    throw EduIntakePickFailure(_mediaErrorNotice(source, error.code));
   } on MissingPluginException {
-    if (context.mounted) showBriefNotice(context, _mediaUnavailableNotice(source));
-    return null;
+    throw EduIntakePickFailure(_mediaUnavailableNotice(source));
   }
 }
 
@@ -66,6 +64,8 @@ Future<_EduMediaSource?> _showEduMediaSourceSheet(BuildContext context) {
   final reduced = AppMotion.reduced(context);
   return showModalBottomSheet<_EduMediaSource>(
     context: context,
+    isScrollControlled: true,
+    showDragHandle: false,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
     elevation: 0,
@@ -98,7 +98,7 @@ class _EduMediaSourceSheet extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: SafeArea(
         top: false,
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(AppSpace.lg, 10, AppSpace.lg, AppSpace.md),
           child: Column(
             mainAxisSize: MainAxisSize.min,
