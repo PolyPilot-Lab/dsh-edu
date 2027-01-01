@@ -124,6 +124,7 @@ jobs:
             test/desktop/desktop_render_perf_test.dart \
             test/desktop/quit_agents_test.dart \
             test/speech/edge_tts_test.dart \
+            test/companion/companion_voice_test.dart \
             test/companion/companion_voice_source_test.dart \
             test/companion/companion_voice_boundaries_test.dart \
             test/ui_config/schema_sync_test.dart \
