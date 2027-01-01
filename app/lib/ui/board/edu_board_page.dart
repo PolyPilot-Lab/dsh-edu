@@ -242,10 +242,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   Set<String> _circledStepIds = const {};
 
   Size _viewport = Size.zero;
-  // Ink is stored in world coordinates. Resizing the camera must not change
-  // the column pitch or move a card to a different continuation column.
-  Size _layoutViewport = Size.zero;
-  bool _initialFramed = false;
   bool _detached = false;
   bool _overview = false;
   bool _autoPlayHeardSpeech = false;
@@ -307,10 +303,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   EduBoardLayout get _layout => EduBoardLayout.compute(
     _doc,
     measuredHeights: _measuredHeights,
-    viewportBoardHeight: _layoutViewport.isEmpty
-        ? 700
-        : (_layoutViewport.height - 170) / EduBoardCamera.baseZoomFor(_layoutViewport),
-    viewportWidth: _layoutViewport.width,
     visibleStepCount: _revealedCount,
   );
 
@@ -451,7 +443,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _anchorVersion++;
     _reportedAssistIds.clear();
     _circledStepIds = const {};
-    _layoutViewport = _viewport;
     _ink.loadJson('[]');
     _inkVersion++;
     _doc = doc;
@@ -463,8 +454,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _focusStep(0, instant: true);
       });
-    } else {
-      _initialFramed = false;
     }
     unawaited(_restoreState());
   }
@@ -583,6 +572,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     var surfaceUpdated = false;
     if (effectiveInk != null && effectiveInk.isNotEmpty) {
       _ink.loadJson(effectiveInk);
+      // Off-screen cards may never mount here. Their heights still determine
+      // the origin of every following card and continuation column.
+      if (archiveSnap != null) _measuredHeights.addAll(archiveSnap.inkCardHeights);
       _inkVersion++;
     }
     if (effectiveReveal != null && _doc.revealStepByStep && !_revealChangedWhileRestoring) {
@@ -611,13 +603,15 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   Future<void> _persistInk() async {
     if (_restoring) return;
-    final doc = _archiveDoc;
+    final doc = _archiveDoc.copyWith(
+      inkCardHeights: _ink.strokes.isEmpty ? const {} : Map.unmodifiable(_measuredHeights),
+    );
     final reveal = _revealedCount;
     final surface = _surface;
     final encoded = _ink.encodeJson();
     final strokeCount = _ink.strokes.length;
     try {
-      var saved = await _archive.updateInk(doc.id, encoded, strokeCount);
+      var saved = await _archive.updateInk(doc.id, encoded, strokeCount, inkCardHeights: doc.inkCardHeights);
       saved ??= await _archive.saveSnapshot(
         EduBoardSnapshot.fromDoc(
           doc,
@@ -1389,8 +1383,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   Future<void> _showExportSheet(BuildContext context) async {
     Feel.tick();
     final theme = Theme.of(context);
+    final doc = _doc.copyWith(inkCardHeights: Map.unmodifiable(_measuredHeights));
     final strokes = List<EduInkStroke>.unmodifiable(_ink.strokes);
-    final safeBase = _safeExportTempStem(_doc.id);
+    final safeBase = _safeExportTempStem(doc.id);
 
     void showNotice(String msg) {
       if (!mounted) return;
@@ -1415,8 +1410,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         await file.writeAsString(content, flush: true);
         await SharePlus.instance.share(
           ShareParams(
-            files: [XFile(file.path, mimeType: mimeType, name: _safeExportFileName(_doc.title, ext))],
-            subject: _doc.title,
+            files: [XFile(file.path, mimeType: mimeType, name: _safeExportFileName(doc.title, ext))],
+            subject: doc.title,
           ),
         );
       } catch (_) {
@@ -1443,7 +1438,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
               ),
               const SizedBox(height: 2),
               Text(
-                '${_doc.title} · ${_doc.steps.length} 步'
+                '${doc.title} · ${doc.steps.length} 步'
                 '${strokes.isNotEmpty ? ' · ${strokes.length} 笔手写批注' : ''}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
@@ -1457,7 +1452,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                 subtitle: const Text('含全部推导步骤、易错点与手写摘要'),
                 onTap: () async {
                   Navigator.of(sheetCtx).pop();
-                  final md = exportBoardToMarkdown(_doc, strokes: strokes);
+                  final md = exportBoardToMarkdown(doc, strokes: strokes);
                   await Clipboard.setData(ClipboardData(text: md));
                   showNotice('已复制 Markdown 学习单');
                 },
@@ -1469,7 +1464,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                 subtitle: const Text('发送到笔记软件或电脑整理'),
                 onTap: () async {
                   Navigator.of(sheetCtx).pop();
-                  final md = exportBoardToMarkdown(_doc, strokes: strokes);
+                  final md = exportBoardToMarkdown(doc, strokes: strokes);
                   await shareContent(
                     content: md,
                     ext: 'md',
@@ -1485,7 +1480,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                 subtitle: const Text('离线单文件，保留板面风格与 SVG 手写批注'),
                 onTap: () async {
                   Navigator.of(sheetCtx).pop();
-                  final html = exportBoardToHtml(_doc, strokes: strokes, surface: _surface);
+                  final html = exportBoardToHtml(doc, strokes: strokes, surface: _surface);
                   await shareContent(
                     content: html,
                     ext: 'html',
@@ -1501,7 +1496,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                 subtitle: const Text('离线打印或导出 PDF 复习单'),
                 onTap: () async {
                   Navigator.of(sheetCtx).pop();
-                  final html = exportBoardToHtml(_doc, strokes: strokes, surface: _surface);
+                  final html = exportBoardToHtml(doc, strokes: strokes, surface: _surface);
                   await Clipboard.setData(ClipboardData(text: html));
                   showNotice('已复制可打印 HTML 源码');
                 },
@@ -1713,12 +1708,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             },
             onLassoHits: _handleLassoHits,
             onViewportChanged: (size) {
-              _viewport = size;
-              if (!_initialFramed) {
-                setState(() => _layoutViewport = size);
-                _initialFramed = true;
-                _focusStep(_activeIndex, instant: true);
-              }
+              setState(() => _viewport = size);
+              if (!_detached) _focusStep(_activeIndex, instant: true);
             },
             cardBuilder: (context, step, active) {
               return EduBoardCard(

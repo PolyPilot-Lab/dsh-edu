@@ -26,6 +26,7 @@ final class EduBoardSnapshot {
     this.sessionId,
     required this.rawBoardJson,
     this.inkJson = '[]',
+    this.inkCardHeights = const {},
     this.revealedCount = 0,
     this.surface = EduBoardSurface.whiteboard,
     this.stepCount = 0,
@@ -54,6 +55,7 @@ final class EduBoardSnapshot {
       sessionId: sessionId,
       rawBoardJson: encodeEduBoard(doc),
       inkJson: inkJson,
+      inkCardHeights: doc.inkCardHeights,
       revealedCount: resolvedReveal < 0 ? 0 : resolvedReveal,
       surface: surface,
       stepCount: doc.steps.length,
@@ -71,6 +73,7 @@ final class EduBoardSnapshot {
   final String? sessionId;
   final String rawBoardJson;
   final String inkJson;
+  final Map<String, double> inkCardHeights;
   final int revealedCount;
   final EduBoardSurface surface;
   final int stepCount;
@@ -91,14 +94,16 @@ final class EduBoardSnapshot {
   /// Parses [rawBoardJson] back into an [EduBoardDoc], or null if absent/invalid.
   EduBoardDoc? parseBoardDoc() {
     if (rawBoardJson.isEmpty || rawBoardJson.length > EduBoardArchive.maxRawBoardBytes) return null;
+    EduBoardDoc? doc;
     try {
       final map = jsonDecode(rawBoardJson);
       if (map is! Map<String, Object?>) return null;
-      return parseEduBoardMap(map, fallbackId: id, archived: true);
+      doc = parseEduBoardMap(map, fallbackId: id, archived: true);
     } on FormatException {
       // Older snapshots can contain a stream of NDJSON events or a fenced board.
-      return parseStreamingEduBoard(rawBoardJson, fallbackId: id)?.doc;
+      doc = parseStreamingEduBoard(rawBoardJson, fallbackId: id)?.doc;
     }
+    return inkCardHeights.isEmpty ? doc : doc?.copyWith(inkCardHeights: inkCardHeights);
   }
 
   /// Decodes [inkJson] into sanitized world-space [EduInkStroke] instances.
@@ -116,6 +121,7 @@ final class EduBoardSnapshot {
     String? sessionId,
     String? rawBoardJson,
     String? inkJson,
+    Map<String, double>? inkCardHeights,
     int? revealedCount,
     EduBoardSurface? surface,
     int? stepCount,
@@ -129,6 +135,7 @@ final class EduBoardSnapshot {
     sessionId: sessionId ?? this.sessionId,
     rawBoardJson: rawBoardJson ?? this.rawBoardJson,
     inkJson: inkJson ?? this.inkJson,
+    inkCardHeights: inkCardHeights ?? this.inkCardHeights,
     revealedCount: revealedCount ?? this.revealedCount,
     surface: surface ?? this.surface,
     stepCount: stepCount ?? this.stepCount,
@@ -145,6 +152,7 @@ final class EduBoardSnapshot {
     if (sessionId != null) 'sessionId': sessionId,
     'rawBoardJson': rawBoardJson,
     'inkJson': inkJson,
+    if (inkCardHeights.isNotEmpty) 'inkCardHeights': inkCardHeights,
     'revealedCount': revealedCount,
     'surface': surface.name,
     'stepCount': stepCount,
@@ -175,6 +183,7 @@ final class EduBoardSnapshot {
     final title = _nonEmptyStr(map['title']) ?? '互动白板';
     final rawBoardJson = map['rawBoardJson'] is String ? map['rawBoardJson']! as String : '';
     final inkJson = map['inkJson'] is String ? map['inkJson']! as String : '[]';
+    final heights = map['inkCardHeights'];
     final revealedCount = _nonNegInt(map['revealedCount']);
     final stepCount = _nonNegInt(map['stepCount']);
     final inkStrokeCount = _nonNegInt(map['inkStrokeCount']);
@@ -187,6 +196,12 @@ final class EduBoardSnapshot {
       sessionId: _nonEmptyStr(map['sessionId']),
       rawBoardJson: rawBoardJson,
       inkJson: inkJson,
+      inkCardHeights: heights is Map
+          ? Map.unmodifiable({
+              for (final MapEntry(:key, :value) in heights.entries)
+                if (key is String && value is num && value.isFinite && value > 0) key: value.toDouble(),
+            })
+          : const {},
       revealedCount: revealedCount,
       surface: EduBoardSurface.parse(map['surface']),
       stepCount: stepCount,
@@ -206,6 +221,8 @@ final class EduBoardSnapshot {
           sessionId == other.sessionId &&
           rawBoardJson == other.rawBoardJson &&
           inkJson == other.inkJson &&
+          inkCardHeights.length == other.inkCardHeights.length &&
+          inkCardHeights.entries.every((e) => other.inkCardHeights[e.key] == e.value) &&
           revealedCount == other.revealedCount &&
           surface == other.surface &&
           stepCount == other.stepCount &&
@@ -221,6 +238,7 @@ final class EduBoardSnapshot {
     sessionId,
     rawBoardJson,
     inkJson,
+    Object.hashAllUnordered(inkCardHeights.entries.map((e) => Object.hash(e.key, e.value))),
     revealedCount,
     surface,
     stepCount,
@@ -304,6 +322,7 @@ class EduBoardArchive {
     }
     return _saveSnapshot(root, document.copyWith(
       inkJson: previous.inkJson,
+      inkCardHeights: previous.inkCardHeights,
       inkStrokeCount: previous.inkStrokeCount,
       sessionId: previous.sessionId,
       surface: previous.surface,
@@ -404,9 +423,14 @@ class EduBoardArchive {
     return removed;
   });
 
-  /// Atomically updates only the handwritten ink JSON and stroke count for an existing board.
+  /// Saves ink and its measured world geometry in the same write.
   /// Returns the updated [EduBoardSnapshot], or null if [id] does not exist.
-  Future<EduBoardSnapshot?> updateInk(String id, String inkJson, int strokeCount) => _serialized((root) async {
+  Future<EduBoardSnapshot?> updateInk(
+    String id,
+    String inkJson,
+    int strokeCount, {
+    Map<String, double> inkCardHeights = const {},
+  }) => _serialized((root) async {
     final trimmed = id.trim();
     if (trimmed.isEmpty) return null;
     _validatePayloadCaps(inkJson: inkJson);
@@ -418,6 +442,7 @@ class EduBoardArchive {
 
     final updated = existing.copyWith(
       inkJson: inkJson,
+      inkCardHeights: inkCardHeights,
       inkStrokeCount: strokeCount < 0 ? 0 : strokeCount,
       updatedAt: _nowIso(),
     );

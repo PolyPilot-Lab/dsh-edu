@@ -4,7 +4,9 @@ import 'dart:io';
 
 import 'package:dsh_app/board/edu_board_archive.dart';
 import 'package:dsh_app/board/edu_board_encoding.dart';
+import 'package:dsh_app/board/edu_board_exporter.dart';
 import 'package:dsh_app/board/edu_board_ink.dart';
+import 'package:dsh_app/board/edu_board_layout.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_board_patch.dart';
 import 'package:dsh_app/board/edu_board_stream.dart';
@@ -62,12 +64,21 @@ class _DelayedArchive extends EduBoardArchive {
   Future<EduBoardSnapshot> saveSnapshot(EduBoardSnapshot doc) async => boards[doc.id] = doc;
 
   @override
-  Future<EduBoardSnapshot?> updateInk(String id, String inkJson, int strokeCount) async {
+  Future<EduBoardSnapshot?> updateInk(
+    String id,
+    String inkJson,
+    int strokeCount, {
+    Map<String, double> inkCardHeights = const {},
+  }) async {
     if (id == 'A') {
       await saveA.future;
       return null; // Exercise the deferred saveSnapshot fallback.
     }
-    return boards[id] = boards[id]!.copyWith(inkJson: inkJson, inkStrokeCount: strokeCount);
+    return boards[id] = boards[id]!.copyWith(
+      inkJson: inkJson,
+      inkStrokeCount: strokeCount,
+      inkCardHeights: inkCardHeights,
+    );
   }
 }
 
@@ -128,7 +139,7 @@ void main() {
     final original = EduBoardSnapshot.fromDoc(base, sessionId: 'session', inkJson: _stroke(10));
     await archive.saveSnapshot(original);
     await Future.wait([
-      archive.updateInk('A', _stroke(20), 1),
+      archive.updateInk('A', _stroke(20), 1, inkCardHeights: const {'s1': 322.0}),
       archive.saveDocument(EduBoardSnapshot.fromDoc(expanded, rawBoardJson: _source('A'))),
       archive.updateRevealedCount('A', 2),
     ]);
@@ -136,6 +147,7 @@ void main() {
     final reopened = (await archive.loadSnapshot('A'))!;
     expect(reopened.sessionId, 'session');
     expect(reopened.inkJson, _stroke(20));
+    expect(EduBoardLayout.compute(reopened.parseBoardDoc()!).steps['s1']!.rect.height, 322);
     expect(reopened.revealedCount, 2);
     expect(reopened.stepCount, 2);
     expect(reopened.parseBoardDoc()!.steps.last.body, 'Second step');
@@ -213,6 +225,119 @@ void main() {
     final snap = EduBoardSnapshot.fromDoc(doc);
     expect(encodeEduBoard(snap.parseBoardDoc()!), snap.rawBoardJson);
   });
+
+  testWidgets('fourth-column edge ink stays on step four across resize, reopen and export', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1600, 800);
+    addTearDown(tester.view.reset);
+    final doc = parseEduBoard(
+      jsonEncode({
+        'id': 'four-columns',
+        'title': 'Four columns',
+        'reveal': 'all',
+        'columns': [
+          for (var i = 1; i <= 4; i++)
+            {
+              'steps': [
+                {'id': 's$i', 'title': 'Card $i', 'body': 'Content $i'},
+              ],
+            },
+        ],
+      }),
+    )!;
+    final archive = _DelayedArchive();
+    EduBoardCanvas canvas() => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+    await tester.pumpWidget(_page(doc, archive));
+    await tester.pumpAndSettle();
+    final origin = canvas().layout.steps['s4']!.rect.topLeft;
+    expect(origin.dx, 1280);
+    expect(canvas().cameraListenable!.value.zoom, 1);
+    const offset = Offset(4, 28);
+    canvas().ink
+      ..begin(origin + offset, EduBoardTool.bluePen, 1)
+      ..end();
+    canvas().onInkCommitted();
+    await tester.pumpAndSettle();
+
+    tester.view.physicalSize = const Size(390, 1000);
+    await tester.pumpAndSettle();
+    expect(canvas().layout.steps['s4']!.rect.topLeft, origin);
+    expect(canvas().cameraListenable!.value.zoom, EduBoardCamera.baseZoomFor(tester.view.physicalSize));
+    await tester.pumpWidget(const SizedBox.shrink());
+    final saved = archive.boards[doc.id]!;
+    final reopened = saved.parseBoardDoc()!;
+    await tester.pumpWidget(_page(reopened, archive));
+    await tester.pumpAndSettle();
+    expect(canvas().ink.strokes.single.points.single - canvas().layout.steps['s4']!.rect.topLeft, offset);
+    final strokes = saved.decodeInkStrokes();
+    final md = exportBoardToMarkdown(reopened, strokes: strokes);
+    final html = exportBoardToHtml(reopened, strokes: strokes);
+    expect(md, contains('第 4 步「Card 4」：** 1 笔'));
+    expect(html, contains('第 4 步「Card 4」：</strong>1 笔'));
+    expect(html, contains('<rect x="1280" y="58"'));
+    expect(html, contains('<circle cx="1284" cy="86"'));
+  });
+
+  for (final tallFirst in [true, false]) {
+    testWidgets('resize and reopen retain continuation ink and following columns (tall first: $tallFirst)', (
+      tester,
+    ) async {
+      const tall = Size(1600, 1600);
+      const short = Size(760, 600);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = tallFirst ? tall : short;
+      addTearDown(tester.view.reset);
+      final doc = parseEduBoard(
+        jsonEncode({
+          'id': 'continuation',
+          'title': 'Continuation',
+          'reveal': 'all',
+          'columns': [
+            {
+              'steps': [
+                for (var i = 1; i <= 20; i++) {'id': 's$i', 'title': 'Card $i', 'body': 'Content $i'},
+              ],
+            },
+            {
+              'steps': [
+                {'id': 'end', 'body': 'Conclusion'},
+              ],
+            },
+          ],
+        }),
+      )!;
+      final archive = _DelayedArchive();
+      EduBoardCanvas canvas() => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+      await tester.pumpWidget(_page(doc, archive));
+      await tester.pumpAndSettle();
+      final layout = canvas().layout;
+      expect(layout.columns[1].isContinuation, isTrue);
+      final placed = layout.steps.values.where((s) => s.visualColumn == 1).elementAt(1);
+      final id = placed.step.id;
+      final point = placed.rect.topLeft + const Offset(4, 4);
+      canvas().ink
+        ..begin(point, EduBoardTool.bluePen, 1)
+        ..end();
+      canvas().onInkCommitted();
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = tallFirst ? short : tall;
+      await tester.pumpAndSettle();
+      expect(canvas().layout.steps[id]!.rect.topLeft, placed.rect.topLeft);
+      await tester.pumpWidget(const SizedBox.shrink());
+      final saved = EduBoardSnapshot.fromJson(jsonDecode(jsonEncode(archive.boards[doc.id]!.toJson())))!;
+      final reopened = saved.parseBoardDoc()!;
+      archive.boards[doc.id] = saved;
+      await tester.pumpWidget(_page(doc, archive));
+      await tester.pumpAndSettle();
+      expect(canvas().layout.steps[id]!.rect.topLeft, placed.rect.topLeft);
+      expect(canvas().layout.steps['end']!.rect.topLeft, layout.steps['end']!.rect.topLeft);
+      expect(canvas().ink.strokes.single.points.single, point);
+      final exported = EduBoardLayout.compute(reopened);
+      expect(exported.steps[id]!.rect.topLeft, placed.rect.topLeft);
+      final md = exportBoardToMarkdown(reopened, strokes: saved.decodeInkStrokes());
+      expect(md, contains('「${placed.step.title}」：** 1 笔'));
+    });
+  }
 
   testWidgets('voice board switch isolates delayed writes and restores ink before accepting edits', (tester) async {
     final archive = _DelayedArchive();

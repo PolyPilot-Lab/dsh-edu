@@ -137,7 +137,7 @@ String exportBoardToMarkdown(
 
   // Handwritten annotations summary
   if (strokes.isNotEmpty) {
-    final summary = _summarizeStrokes(doc, strokes);
+    final summary = _summarizeStrokes(doc, strokes, EduBoardLayout.compute(doc));
     buf.writeln('## 手写批注摘要');
     buf.writeln();
     final counts = <String>[
@@ -174,8 +174,8 @@ String exportBoardToHtml(
   String? studentNotes,
 }) {
   final palette = _SurfacePalette.forSurface(surface);
-  final layout = EduBoardLayout.compute(doc, measuredHeights: const {});
-  final strokeSummary = strokes.isNotEmpty ? _summarizeStrokes(doc, strokes) : null;
+  final layout = EduBoardLayout.compute(doc);
+  final strokeSummary = strokes.isNotEmpty ? _summarizeStrokes(doc, strokes, layout) : null;
 
   final escapedTitle = escapeBoardHtml(doc.title);
   final escapedSubject = doc.subject != null && doc.subject!.trim().isNotEmpty
@@ -571,13 +571,12 @@ final class _BoardInkSummary {
   final int unassignedCount;
 }
 
-_BoardInkSummary _summarizeStrokes(EduBoardDoc doc, List<EduInkStroke> strokes) {
+_BoardInkSummary _summarizeStrokes(EduBoardDoc doc, List<EduInkStroke> strokes, EduBoardLayout layout) {
   var blueCount = 0;
   var redCount = 0;
   var highlighterCount = 0;
   var arrowCount = 0;
 
-  final layout = EduBoardLayout.compute(doc, measuredHeights: const {});
   final cardRects = {for (final entry in layout.steps.entries) entry.key: entry.value.rect};
   final stepById = {for (final s in doc.steps) s.id: s};
   final perStepCounts = <String, int>{};

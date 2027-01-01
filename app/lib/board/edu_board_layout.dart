@@ -9,22 +9,14 @@ import 'edu_board_model.dart';
 
 abstract final class EduBoardMetrics {
   static const double columnWidth = 380.0;
-  static const double columnGap = 48.0;
-
-  /// Viewport width threshold above which inter-column gaps tighten so two
-  /// adjacent columns stay comfortably readable side by side on tablets.
-  static const double wideBreakpoint = 820.0;
-  static const double wideColumnGap = 36.0;
-
+  // Ink is archived in world coordinates. Only the camera adapts to the
+  // viewport, so the page and offline exports must share the same grid.
+  static const double columnGap = 36.0;
+  static const double columnHeight = 1435.0;
   static const double cardGap = 13.0;
   static const double columnHeaderHeight = 34.0;
   static const double boardOriginX = 32.0;
   static const double boardOriginY = 24.0;
-
-  /// A column may stretch to 2.05× the viewport board height before wrapping
-  /// overflow cards into a continuation column to the right, keeping typical
-  /// 3–4 step derivations cohesive in one panel.
-  static const double columnStretch = 2.05;
 
   static const double minZoom = 0.15;
   static const double maxZoom = 3.0;
@@ -76,7 +68,7 @@ final class EduBoardLayout {
   final Rect bounds;
   final double columnGap;
 
-  /// Estimates a step card's height before its first real layout measurement.
+  /// Stable height budget per step for assigning continuation columns.
   static double estimateHeight(EduBoardStep step) {
     var h = 92.0;
     if (step.formula != null) h += 52.0;
@@ -94,18 +86,12 @@ final class EduBoardLayout {
   /// where available and [estimateHeight] otherwise.
   static EduBoardLayout compute(
     EduBoardDoc doc, {
-    required Map<String, double> measuredHeights,
-    double viewportBoardHeight = 700.0,
-    double viewportWidth = 0.0,
+    Map<String, double> measuredHeights = const {},
     int? visibleStepCount,
   }) {
     final limit = visibleStepCount ?? doc.steps.length;
-    final maxColBottom =
-        EduBoardMetrics.boardOriginY + math.max(540.0, viewportBoardHeight) * EduBoardMetrics.columnStretch;
-    final effectiveGap = viewportWidth.isFinite && viewportWidth >= EduBoardMetrics.wideBreakpoint
-        ? EduBoardMetrics.wideColumnGap
-        : EduBoardMetrics.columnGap;
-    final pitch = EduBoardMetrics.columnWidth + effectiveGap;
+    const firstTop = EduBoardMetrics.boardOriginY + EduBoardMetrics.columnHeaderHeight;
+    const pitch = EduBoardMetrics.columnWidth + EduBoardMetrics.columnGap;
 
     final placedCols = <EduPlacedColumn>[];
     final placedSteps = <String, EduPlacedStep>{};
@@ -118,8 +104,8 @@ final class EduBoardLayout {
       ];
       if (visibleInCol.isEmpty) continue;
 
-      var y = EduBoardMetrics.boardOriginY + EduBoardMetrics.columnHeaderHeight;
-      var colBottom = y;
+      var y = firstTop;
+      var flowHeight = EduBoardMetrics.columnHeaderHeight;
       var continuation = false;
 
       void closeColumn() {
@@ -130,40 +116,39 @@ final class EduBoardLayout {
             title: continuation ? '${col.title}（续）' : col.title,
             left: left,
             width: EduBoardMetrics.columnWidth,
-            bottom: colBottom,
+            bottom: y - EduBoardMetrics.cardGap,
             isContinuation: continuation,
           ),
         );
       }
 
-      var hasCardsInCurrent = false;
       for (final step in visibleInCol) {
-        final h = measuredHeights[step.id] ?? estimateHeight(step);
-        if (hasCardsInCurrent && y + h > maxColBottom) {
+        // Only mounted cards get measured. A resize or a pan can mount more
+        // cards, so their actual heights must not change column membership.
+        final budget = estimateHeight(step);
+        if (y > firstTop && flowHeight + budget > EduBoardMetrics.columnHeight) {
           closeColumn();
           visualCol++;
           continuation = true;
-          y = EduBoardMetrics.boardOriginY + EduBoardMetrics.columnHeaderHeight;
-          colBottom = y;
-          hasCardsInCurrent = false;
+          y = firstTop;
+          flowHeight = EduBoardMetrics.columnHeaderHeight;
         }
         final left = EduBoardMetrics.boardOriginX + visualCol * pitch;
+        final h = measuredHeights[step.id] ?? doc.inkCardHeights[step.id] ?? budget;
         final rect = Rect.fromLTWH(left, y, EduBoardMetrics.columnWidth, h);
         placedSteps[step.id] = EduPlacedStep(step: step, visualColumn: visualCol, rect: rect);
         y += h + EduBoardMetrics.cardGap;
-        colBottom = math.max(colBottom, rect.bottom);
-        hasCardsInCurrent = true;
+        flowHeight += budget + EduBoardMetrics.cardGap;
       }
       closeColumn();
       visualCol++;
     }
 
     if (placedCols.isEmpty) {
-      return EduBoardLayout(
-        columns: const [],
-        steps: const {},
-        bounds: const Rect.fromLTWH(0, 0, EduBoardMetrics.columnWidth, 400),
-        columnGap: effectiveGap,
+      return const EduBoardLayout(
+        columns: [],
+        steps: {},
+        bounds: Rect.fromLTWH(0, 0, EduBoardMetrics.columnWidth, 400),
       );
     }
 
@@ -180,7 +165,6 @@ final class EduBoardLayout {
       columns: List.unmodifiable(placedCols),
       steps: Map.unmodifiable(placedSteps),
       bounds: Rect.fromLTRB(minX, minY, maxX, maxY),
-      columnGap: effectiveGap,
     );
   }
 }

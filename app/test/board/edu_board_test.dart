@@ -140,17 +140,16 @@ void main() {
 
   group('EduBoardLayout & Camera', () {
     test('auto-wraps tall columns to the right and keeps focal zoom invariant', () {
-      final doc = parseEduBoard(_sampleFenceJson)!;
-      final layout = EduBoardLayout.compute(
-        doc,
-        measuredHeights: const {'s1': 620, 's2': 620, 's3': 300},
-        viewportBoardHeight: 540,
-      );
-      // s1 + s2 exceeds 540 * 2.05 = 1107 so s2 wraps into a continuation column.
-      expect(layout.steps['s1']!.visualColumn, 0);
-      expect(layout.steps['s2']!.visualColumn, 1);
-      expect(layout.steps['s3']!.visualColumn, 2);
+      final steps = List.filled(11, '{"body":"Step"}').join(',');
+      final doc = parseEduBoard('{"columns":[{"steps":[$steps]},{"steps":[{"body":"Result"}]}]}')!;
+      final partial = EduBoardLayout.compute(doc, visibleStepCount: 11);
+      final layout = EduBoardLayout.compute(doc);
+      expect(layout.steps[doc.steps[9].id]!.visualColumn, 0);
+      expect(layout.steps[doc.steps[10].id]!.visualColumn, 1);
+      expect(layout.steps[doc.steps[11].id]!.visualColumn, 2);
       expect(layout.columns[1].isContinuation, isTrue);
+      expect(layout.columns.map((c) => c.left), [32, 448, 864]);
+      expect(layout.steps[doc.steps[10].id]!.rect, partial.steps[doc.steps[10].id]!.rect);
 
       const cam = EduBoardCamera(x: 40, y: -20, zoom: 1.0);
       const focal = Offset(180, 260);
@@ -298,7 +297,7 @@ void main() {
       await tester.pumpAndSettle();
       EduBoardCanvas canvas() => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
       final card = canvas().layout.steps['s2']!.rect;
-      expect(canvas().layout.columnGap, EduBoardMetrics.wideColumnGap);
+      expect(canvas().layout.columnGap, EduBoardMetrics.columnGap);
       final ink = canvas().ink
         ..begin(card.topLeft + const Offset(40, 40), EduBoardTool.bluePen, 1)
         ..end();

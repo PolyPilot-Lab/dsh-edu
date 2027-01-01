@@ -659,6 +659,7 @@ final class EduBoardDoc {
     required this.columns,
     required this.steps,
     this.branchLinks = const [],
+    this.inkCardHeights = const {},
   });
 
   final String id;
@@ -673,6 +674,9 @@ final class EduBoardDoc {
 
   /// Spatial side-branch connectors linking source steps to spawned columns.
   final List<EduBoardBranchLink> branchLinks;
+
+  /// Local measurements saved with annotations, never supplied by a chat fence.
+  final Map<String, double> inkCardHeights;
 
   /// Canonical study-ledger key shared across assist reveals, closed-book checks,
   /// and sprint records so all board guardrails target the exact same ledger item.
@@ -693,6 +697,7 @@ final class EduBoardDoc {
     List<EduBoardColumn>? columns,
     List<EduBoardStep>? steps,
     List<EduBoardBranchLink>? branchLinks,
+    Map<String, double>? inkCardHeights,
   }) => EduBoardDoc(
     id: id ?? this.id,
     title: title ?? this.title,
@@ -702,6 +707,7 @@ final class EduBoardDoc {
     columns: columns ?? this.columns,
     steps: steps ?? this.steps,
     branchLinks: branchLinks ?? this.branchLinks,
+    inkCardHeights: inkCardHeights ?? this.inkCardHeights,
   );
 
   int get labCount => steps.where((s) => s.lab != null || s.uiJson != null).length;

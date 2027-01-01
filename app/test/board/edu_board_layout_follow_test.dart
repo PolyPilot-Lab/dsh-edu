@@ -41,47 +41,15 @@ EduBoardDoc _twoColumnDoc() {
 }
 
 void main() {
-  group('EduBoardLayout wide-screen column density', () {
-    test('uses wideColumnGap at or above wideBreakpoint and keeps legacy pitch below', () {
+  group('EduBoardLayout world coordinates', () {
+    test('measuring tall cards adjusts the vertical spacing without moving the following column', () {
       final doc = _twoColumnDoc();
-      const heights = {'s1': 200.0, 's2': 200.0, 's3': 200.0};
-
-      // Default call preserves legacy 48dp gap (pitch = 428).
-      final legacy = EduBoardLayout.compute(doc, measuredHeights: heights);
-      expect(legacy.columnGap, EduBoardMetrics.columnGap);
-      expect(legacy.columns[0].left, EduBoardMetrics.boardOriginX);
-      expect(legacy.columns[1].left, EduBoardMetrics.boardOriginX + 428.0);
-      expect(legacy.steps['s3']!.rect.left - legacy.steps['s1']!.rect.left, 428.0);
-
-      // Explicitly narrow viewports stay on legacy pitch = 380 + 48.
-      for (final w in [0.0, 390.0, 799.0]) {
-        final narrow = EduBoardLayout.compute(doc, measuredHeights: heights, viewportWidth: w);
-        expect(narrow.columnGap, 48.0);
-        expect(narrow.columns[1].left - narrow.columns[0].left, 380.0 + 48.0);
-      }
-
-      // Breakpoint 820 and wider tighten columnGap to 36 (pitch = 416).
-      for (final w in [820.0, 1280.0]) {
-        final wide = EduBoardLayout.compute(doc, measuredHeights: heights, viewportWidth: w);
-        expect(wide.columnGap, EduBoardMetrics.wideColumnGap);
-        expect(wide.columns[0].left, EduBoardMetrics.boardOriginX);
-        expect(wide.columns[1].left, EduBoardMetrics.boardOriginX + 380.0 + 36.0);
-        expect(wide.steps['s3']!.rect.left - wide.steps['s1']!.rect.left, 416.0);
-      }
-    });
-
-    test('applies wide pitch to wrapped continuation columns too', () {
-      final doc = _twoColumnDoc();
-      final wideWrapped = EduBoardLayout.compute(
-        doc,
-        measuredHeights: const {'s1': 620.0, 's2': 620.0, 's3': 240.0},
-        viewportBoardHeight: 540.0,
-        viewportWidth: 1280.0,
-      );
-      expect(wideWrapped.columns, hasLength(3));
-      expect(wideWrapped.columns[1].isContinuation, isTrue);
-      expect(wideWrapped.columns[1].left - wideWrapped.columns[0].left, 416.0);
-      expect(wideWrapped.columns[2].left - wideWrapped.columns[1].left, 416.0);
+      final initial = EduBoardLayout.compute(doc);
+      final measured = EduBoardLayout.compute(doc, measuredHeights: const {'s1': 720, 's2': 720});
+      expect(measured.steps['s2']!.rect.top, measured.steps['s1']!.rect.bottom + EduBoardMetrics.cardGap);
+      expect(measured.steps['s3']!.rect, initial.steps['s3']!.rect);
+      expect(measured.columns.map((c) => c.left), [32, 448]);
+      expect(measured.bounds.bottom, measured.steps['s2']!.rect.bottom);
     });
   });
 
