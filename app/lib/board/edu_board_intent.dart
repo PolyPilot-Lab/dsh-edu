@@ -185,13 +185,17 @@ final RegExp _kTrailingFillerRe = RegExp(
   r'(?:怎么(?:用|算|求|解|理解|推|证|做|回事)|如何(?:理解|求解|计算|推导)|是什么(?:意思)?|的原理|的直觉|的概念|怎么来的|吗|呢|呀|啊|吧|[?？。！!，,；;:：\s])+$',
 );
 
-/// Detects whether [rawText] (and optional attached files/images) expresses a
-/// learning/explanation/problem-solving intent suitable for offering an automatic
-/// whiteboard popup.
+final _kExplicitEduBoardSkillRe = RegExp(r'(?<!\S)/edu-board(?=\s|$)');
+final _kTopicWordRe = RegExp(r'[\p{L}\p{N}]', unicode: true);
+
+/// Detects whether [rawText] (and optional attached files/images or quoted
+/// passage) expresses a learning/explanation/problem-solving intent suitable
+/// for offering an automatic whiteboard popup.
 EduLearningIntent detectEduLearningIntent(
   String rawText, {
   bool hasAttachments = false,
   List<String> attachmentNames = const [],
+  String? quotedText,
 }) {
   final sanitized = rawText
       .replaceAll(_kControlOrBidiRe, ' ')
@@ -211,6 +215,21 @@ EduLearningIntent detectEduLearningIntent(
   // Other slash commands and uploads without a selected mode keep their own behavior.
   if (hasAttachments && rawText.trim() == '/edu-board') {
     return EduLearningIntent(kind: EduLearningKind.whiteboard, topic: _topicFromAttachmentNames(attachmentNames));
+  }
+
+  // Quoting an AI passage together with the explicit `/edu-board` skill asks for
+  // a whiteboard walkthrough of that passage (still honoring explicit opt-outs).
+  final quote = quotedText?.replaceAll(_kControlOrBidiRe, ' ').trim() ?? '';
+  if (quote.isNotEmpty && _kExplicitEduBoardSkillRe.hasMatch(sanitized)) {
+    if (_boardDeclined.hasMatch(sanitized) || _skipLesson.hasMatch(sanitized)) {
+      return EduLearningIntent.none;
+    }
+    final rest = sanitized.replaceAll(_kExplicitEduBoardSkillRe, ' ').trim();
+    final topicSource = _kTopicWordRe.hasMatch(rest) ? rest : quote;
+    return EduLearningIntent(
+      kind: EduLearningKind.whiteboard,
+      topic: _extractTopic(topicSource, fallbackAttachments: attachmentNames),
+    );
   }
 
   // Exclude slash commands, internal whiteboard voice/UI context messages, and

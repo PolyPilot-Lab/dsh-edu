@@ -29,6 +29,7 @@ import '../board/edu_board_hero_tile.dart';
 import '../board/edu_board_page.dart';
 import '../board/edu_board_study.dart';
 import '../common/app_sheet.dart';
+import '../edu/edu_chat_selection_actions.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_sprint_bar.dart';
 import '../edu/edu_study_desk.dart';
@@ -1177,6 +1178,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               typed,
               hasAttachments: drafts.isNotEmpty,
               attachmentNames: [for (final d in drafts) d.name],
+              quotedText: quote,
             )
           : EduLearningIntent.none;
       // A quote or @file usually asks about existing work, not a new lesson.
@@ -1357,6 +1359,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// 「引用」 on a reply of [sessionId]: the passage above its composer.
   void _quote(String sessionId, String passage) {
     ref.read(composerQuoteProvider.notifier).set(sessionId, passage);
+    _focus.requestFocus();
+  }
+
+  void _applyEduSelectionPlan(String sessionId, EduSelectionDraftPlan? plan) {
+    if (plan == null) return;
+    ref.read(composerQuoteProvider.notifier).set(sessionId, plan.quote);
+    if (plan.skillName case final skill?) _rememberSkill(skill);
+    if (_draftKey == sessionId && plan.draftValue.text != _input.text) {
+      _input.restoreDraft(plan.draftValue.text);
+      if (plan.draftValue.selection.isValid) {
+        _input.selection = plan.draftValue.selection;
+      }
+      _saveDraft();
+    }
     _focus.requestFocus();
   }
 
@@ -3435,6 +3451,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                           onEditPrompt: _compose,
                                           onResend: _resend,
                                           onQuote: readOnly ? null : (passage) => _quote(sessionId, passage),
+                                          onEduAskSelection: edu && !readOnly && widget.back == null && !isChild
+                                              ? (passage) => _applyEduSelectionPlan(
+                                                  sessionId,
+                                                  planEduAskSelection(selected: passage, currentDraft: _input.value),
+                                                )
+                                              : null,
+                                          onEduBoardSelection: edu && !readOnly && widget.back == null && !isChild
+                                              ? (passage) => _applyEduSelectionPlan(
+                                                  sessionId,
+                                                  planEduBoardSelection(selected: passage, currentDraft: _input.value),
+                                                )
+                                              : null,
                                           onToast: _composerToast,
                                           onSwitchModel: readOnly ? null : _switchModel,
                                         ),
