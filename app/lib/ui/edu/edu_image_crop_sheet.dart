@@ -15,6 +15,71 @@ import '../../edu/edu_image_crop.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 
+/// Resolves which interactive crop handle [pos] targets for pixel-space [rect].
+///
+/// Scales corner and edge hit radii down proportionally on small crop boxes
+/// (e.g. short edge `<= 16 px`) so an interior center grab zone for
+/// [EduCropHandle.move] always remains reachable.
+@visibleForTesting
+EduCropHandle? hitTestEduCropHandle(Offset pos, Rect rect) {
+  final minSide = math.min(rect.width, rect.height);
+  if (minSide <= 0) return null;
+  final cornerHitRadius = math.min(28.0, minSide * 0.32).clamp(2.0, 28.0);
+  final edgeHitRadius = math.min(24.0, minSide * 0.24).clamp(2.0, 24.0);
+
+  final corners = <(EduCropHandle, Offset)>[
+    (EduCropHandle.topLeft, rect.topLeft),
+    (EduCropHandle.topRight, rect.topRight),
+    (EduCropHandle.bottomRight, rect.bottomRight),
+    (EduCropHandle.bottomLeft, rect.bottomLeft),
+  ];
+  EduCropHandle? bestCorner;
+  var bestCornerDist = cornerHitRadius;
+  for (final (handle, point) in corners) {
+    final dist = (pos - point).distance;
+    if (dist <= bestCornerDist) {
+      bestCornerDist = dist;
+      bestCorner = handle;
+    }
+  }
+  if (bestCorner != null) return bestCorner;
+
+  final edges = <(EduCropHandle, double, bool)>[
+    (
+      EduCropHandle.top,
+      (pos.dy - rect.top).abs(),
+      pos.dx >= rect.left - edgeHitRadius && pos.dx <= rect.right + edgeHitRadius,
+    ),
+    (
+      EduCropHandle.bottom,
+      (pos.dy - rect.bottom).abs(),
+      pos.dx >= rect.left - edgeHitRadius && pos.dx <= rect.right + edgeHitRadius,
+    ),
+    (
+      EduCropHandle.left,
+      (pos.dx - rect.left).abs(),
+      pos.dy >= rect.top - edgeHitRadius && pos.dy <= rect.bottom + edgeHitRadius,
+    ),
+    (
+      EduCropHandle.right,
+      (pos.dx - rect.right).abs(),
+      pos.dy >= rect.top - edgeHitRadius && pos.dy <= rect.bottom + edgeHitRadius,
+    ),
+  ];
+  EduCropHandle? bestEdge;
+  var bestEdgeDist = edgeHitRadius;
+  for (final (handle, dist, withinSpan) in edges) {
+    if (withinSpan && dist <= bestEdgeDist) {
+      bestEdgeDist = dist;
+      bestEdge = handle;
+    }
+  }
+  if (bestEdge != null) return bestEdge;
+
+  if (rect.contains(pos)) return EduCropHandle.move;
+  return null;
+}
+
 /// Opens the interactive image crop & rotation studio and returns the cropped
 /// image payload, or `null` when cancelled (preserving the original image).
 Future<({String name, Uint8List bytes})?> showEduImageCropSheet(
@@ -137,6 +202,7 @@ class _EduImageCropSheetState extends State<EduImageCropSheet> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (!_imageInfo.supported) return;
     final media = MediaQuery.of(context);
     final side = (math.max(media.size.width, media.size.height) * media.devicePixelRatio).round().clamp(320, 1600);
     if (_previewProvider == null || _previewDecodeSide != side) {
@@ -221,63 +287,7 @@ class _EduImageCropSheetState extends State<EduImageCropSheet> {
     imageRect.top + _cropRect.bottom * imageRect.height,
   );
 
-  EduCropHandle? _hitTestHandle(Offset pos, Rect rect) {
-    final minSide = math.min(rect.width, rect.height);
-    final cornerHitRadius = math.min(28.0, minSide * 0.35).clamp(14.0, 28.0);
-    final edgeHitRadius = math.min(24.0, minSide * 0.25).clamp(8.0, 24.0);
-
-    final corners = <(EduCropHandle, Offset)>[
-      (EduCropHandle.topLeft, rect.topLeft),
-      (EduCropHandle.topRight, rect.topRight),
-      (EduCropHandle.bottomRight, rect.bottomRight),
-      (EduCropHandle.bottomLeft, rect.bottomLeft),
-    ];
-    EduCropHandle? bestCorner;
-    var bestCornerDist = cornerHitRadius;
-    for (final (handle, point) in corners) {
-      final dist = (pos - point).distance;
-      if (dist <= bestCornerDist) {
-        bestCornerDist = dist;
-        bestCorner = handle;
-      }
-    }
-    if (bestCorner != null) return bestCorner;
-
-    final edges = <(EduCropHandle, double, bool)>[
-      (
-        EduCropHandle.top,
-        (pos.dy - rect.top).abs(),
-        pos.dx >= rect.left - edgeHitRadius && pos.dx <= rect.right + edgeHitRadius,
-      ),
-      (
-        EduCropHandle.bottom,
-        (pos.dy - rect.bottom).abs(),
-        pos.dx >= rect.left - edgeHitRadius && pos.dx <= rect.right + edgeHitRadius,
-      ),
-      (
-        EduCropHandle.left,
-        (pos.dx - rect.left).abs(),
-        pos.dy >= rect.top - edgeHitRadius && pos.dy <= rect.bottom + edgeHitRadius,
-      ),
-      (
-        EduCropHandle.right,
-        (pos.dx - rect.right).abs(),
-        pos.dy >= rect.top - edgeHitRadius && pos.dy <= rect.bottom + edgeHitRadius,
-      ),
-    ];
-    EduCropHandle? bestEdge;
-    var bestEdgeDist = edgeHitRadius;
-    for (final (handle, dist, withinSpan) in edges) {
-      if (withinSpan && dist <= bestEdgeDist) {
-        bestEdgeDist = dist;
-        bestEdge = handle;
-      }
-    }
-    if (bestEdge != null) return bestEdge;
-
-    if (rect.contains(pos)) return EduCropHandle.move;
-    return null;
-  }
+  EduCropHandle? _hitTestHandle(Offset pos, Rect rect) => hitTestEduCropHandle(pos, rect);
 
   MouseCursor _cursorForHandle(EduCropHandle? handle) => switch (handle) {
     EduCropHandle.topLeft || EduCropHandle.bottomRight => SystemMouseCursors.resizeUpLeftDownRight,
@@ -290,7 +300,9 @@ class _EduImageCropSheetState extends State<EduImageCropSheet> {
 
   String _dimensionSummary() {
     if (!_canCrop) {
-      return _imageInfo.isAnimated ? '动图格式 · 暂不支持裁剪' : '当前图片暂不支持裁剪';
+      if (_imageInfo.isAnimated) return '动图格式 · 暂不支持裁剪';
+      if (_imageInfo.failureReason == EduCropFailureReason.imageTooLarge) return '分辨率超限 · 暂不支持裁剪';
+      return '当前图片暂不支持裁剪';
     }
     final ow = _orientedWidth;
     final oh = _orientedHeight;

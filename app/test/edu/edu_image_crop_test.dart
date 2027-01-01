@@ -697,4 +697,90 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
     });
   });
+
+  group('Review blockers: pre-decode pixel budget and small crop box hit-testing', () {
+    testWidgets('rejects 10000x10000 PNG header pre-decode and preserves original on sheet cancel', (tester) async {
+      // Minimal valid PNG (IHDR declaring 10000x10000 = 100 MP, ~381 MiB RGBA, valid CRC + IEND)
+      // with zero IDAT pixel allocation required.
+      final hugeHeaderPng = Uint8List.fromList(const [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, // PNG signature
+        0x00, 0x00, 0x00, 0x0D, // IHDR length = 13
+        0x49, 0x48, 0x44, 0x52, // 'IHDR'
+        0x00, 0x00, 0x27, 0x10, // width = 10000
+        0x00, 0x00, 0x27, 0x10, // height = 10000
+        0x08, 0x06, 0x00, 0x00, 0x00, // 8-bit RGBA
+        0xBA, 0x4E, 0x62, 0x27, // valid IHDR CRC32
+        0x00, 0x00, 0x00, 0x00, // IEND length = 0
+        0x49, 0x45, 0x4E, 0x44, // 'IEND'
+        0xAE, 0x42, 0x60, 0x82, // valid IEND CRC32
+      ]);
+
+      final info = inspectEduCropImage(hugeHeaderPng);
+      expect(info.supported, isFalse);
+      expect(info.failureReason, EduCropFailureReason.imageTooLarge);
+      expect(info.errorMessage, contains('内存上限'));
+
+      final result = cropEduImageSync(bytes: hugeHeaderPng, name: 'bomb.png');
+      expect(result.ok, isFalse);
+      expect(result.failureReason, EduCropFailureReason.imageTooLarge);
+
+      // Opening the crop sheet shows the unsupported-size notice without decoding and cancels to null (original preserved).
+      ({String name, Uint8List bytes})? sheetResult = (name: 'sentinel', bytes: Uint8List(0));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildLightTheme(),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () async {
+                  sheetResult = await showEduImageCropSheet(
+                    context,
+                    name: 'bomb.png',
+                    bytes: hugeHeaderPng,
+                  );
+                },
+                child: const Text('打开超大裁剪'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('打开超大裁剪'));
+      await tester.pumpAndSettle();
+      expect(find.text('分辨率超限 · 暂不支持裁剪'), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu_crop_preview_image')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('edu_crop_cancel')));
+      await tester.pumpAndSettle();
+      expect(sheetResult, isNull);
+      expect(tester.takeException(), isNull);
+    });
+
+    test('hitTestEduCropHandle preserves center move zone and fixed dimensions on <=16px crop boxes', () {
+      for (final rect in const [
+        Rect.fromLTWH(100, 100, 16, 16),
+        Rect.fromLTWH(100, 100, 12, 40),
+        Rect.fromLTWH(100, 100, 10, 10),
+      ]) {
+        final centerHandle = hitTestEduCropHandle(rect.center, rect);
+        expect(centerHandle, EduCropHandle.move);
+        // Dragging via the center hit-test handle translates the box without altering width or height.
+        const initial = EduCropRect(left: 0.2, top: 0.2, right: 0.3, bottom: 0.35);
+        final moved = initial.resize(centerHandle!, 0.15, -0.05);
+        expect(moved.width, closeTo(initial.width, 1e-9));
+        expect(moved.height, closeTo(initial.height, 1e-9));
+        expect(moved.left, closeTo(0.35, 1e-9));
+        expect(moved.top, closeTo(0.15, 1e-9));
+
+        expect(hitTestEduCropHandle(rect.topLeft, rect), EduCropHandle.topLeft);
+        expect(hitTestEduCropHandle(rect.bottomRight, rect), EduCropHandle.bottomRight);
+        expect(hitTestEduCropHandle(Offset(rect.center.dx, rect.top), rect), EduCropHandle.top);
+        expect(hitTestEduCropHandle(Offset(rect.left, rect.center.dy), rect), EduCropHandle.left);
+      }
+      // Normal large crop box still retains generous corner/edge handles and center move.
+      const large = Rect.fromLTWH(20, 20, 240, 180);
+      expect(hitTestEduCropHandle(large.center, large), EduCropHandle.move);
+      expect(hitTestEduCropHandle(large.topLeft + const Offset(16, 16), large), EduCropHandle.topLeft);
+      expect(hitTestEduCropHandle(Offset(large.center.dx, large.top + 12), large), EduCropHandle.top);
+    });
+  });
 }
