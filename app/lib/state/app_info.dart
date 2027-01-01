@@ -7,7 +7,7 @@ import '../update/update_config.dart' show updateMirrorOrigin, updateRepo;
 /// constant kept in sync with `pubspec.yaml` (checked by tooling tests). Release builds can
 /// override it with `--dart-define=DSH_APP_VERSION=1.2.0+7`.
 abstract final class AppInfo {
-  static const version = String.fromEnvironment('DSH_APP_VERSION', defaultValue: '2.1.0+1');
+  static const version = String.fromEnvironment('DSH_APP_VERSION', defaultValue: '0.5.0-alpha+1');
 
   /// "1.0.0 (1)" for display.
   static String get displayVersion {
@@ -31,7 +31,7 @@ abstract final class AppInfo {
   static String get slogan => appL10n.appSlogan;
 
   /// DSH-EDU repository and upstream DSH Go repository (credited under AGPL-3.0).
-  static const projectRepo = 'PolyPilot-Lab/dsh-edu-dev';
+  static const projectRepo = 'PolyPilot-Lab/dsh-edu';
   static const projectRepoUrl = 'https://github.com/$projectRepo';
   static const upstreamRepo = 'ccch1mneyyy/dsh-go';
   static const upstreamRepoUrl = 'https://github.com/$upstreamRepo';
