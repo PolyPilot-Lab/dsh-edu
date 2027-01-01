@@ -220,6 +220,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   final _assistWrites = <(int, String, EduStepKind), Future<bool>>{};
   bool _assistFailed = false;
   int _selectionRevision = 0;
+  int _cueRevision = 0;
   final Set<String> _peekedVariantKeys = {};
   final Set<String> _missedChoiceKeys = {};
   int _inkVersion = 0;
@@ -443,7 +444,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       if (widget.study != null) {
         final write = _assistWrites.putIfAbsent(key, () => _recordAssist(doc, step));
         final ok = await write;
-        if (identical(_assistWrites[key], write)) _assistWrites.remove(key);
+        if (!ok && identical(_assistWrites[key], write)) _assistWrites.remove(key);
         if (!mounted || !current()) return;
         if (!ok) {
           _stopAutoPlay();
@@ -456,8 +457,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           return;
         }
       }
-      if (_reportedAssistIds.add(key)) widget.onAssistReveal?.call(step);
-      if (!current()) return;
     }
     if (target > _revealedCount) {
       setState(() {
@@ -465,6 +464,15 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         _assistFailed = false;
       });
       if (persist) unawaited(_persistRevealedCount(target));
+    }
+    // Only report visible steps. Keep successful writes for retry if a
+    // later step in the same jump failed before the range could be shown.
+    for (final step in doc.steps.take(target)) {
+      if (!step.kind.isAssistedReveal) continue;
+      final key = (step.order, step.id, step.kind);
+      _assistWrites.remove(key);
+      if (_reportedAssistIds.add(key)) widget.onAssistReveal?.call(step);
+      if (!current()) return;
     }
     onReady?.call();
   }
@@ -837,6 +845,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   void _clearActiveCues({bool notify = true, bool showNotice = false, bool immediate = false}) {
+    // A due cue can still be waiting on the ledger after its timer has fired.
+    _cueRevision++;
     final hadCues = _cueOverlay.isNotEmpty;
     _cueOverlay.clear(notify: notify, immediate: immediate);
     if (_cueCountNotifier.value != 0) {
@@ -945,18 +955,25 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   void _presentCue(EduBoardCue cue, {required bool glideCamera}) {
     if (!mounted) return;
-    if (cue.kind != EduCueKind.clear) {
-      final target = cue.requiredVisibleCount(_doc);
-      if (target == null) return;
-      if (target > _revealedCount) {
-        if (!cue.reveal) return;
-        final revision = _selectionRevision;
-        unawaited(_revealThrough(target, stillWanted: () => revision == _selectionRevision, onReady: () {
+    if (cue.kind == EduCueKind.clear) {
+      _clearActiveCues(immediate: AppMotion.reduced(context));
+      return;
+    }
+    final target = cue.requiredVisibleCount(_doc);
+    if (target == null) return;
+    if (target > _revealedCount) {
+      if (!cue.reveal) return;
+      final selection = _selectionRevision;
+      final revision = _cueRevision;
+      unawaited(_revealThrough(
+        target,
+        stillWanted: () => selection == _selectionRevision && revision == _cueRevision,
+        onReady: () {
           _startWritingForStep(_doc.steps[target - 1]);
           _presentCue(cue, glideCamera: glideCamera);
-        }));
-        return;
-      }
+        },
+      ));
+      return;
     }
     final result = _cueOverlay.applyCues([cue], doc: _doc, vsync: this, reducedMotion: AppMotion.reduced(context));
     _applyCueResult(result, glideCamera: glideCamera);

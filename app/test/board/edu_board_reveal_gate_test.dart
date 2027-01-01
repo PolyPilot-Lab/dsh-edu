@@ -173,6 +173,51 @@ void main() {
     });
   }
 
+  testWidgets('a rejected jump cannot credit an invisible hint or write it twice on retry', (tester) async {
+    await open(tester, doc);
+    final reveal = find.byKey(const ValueKey('edu-board-reveal-all'));
+    await tester.tap(reveal);
+    await tester.pump();
+    study.writes.single.complete(true);
+    await tester.pump();
+    expect(study.requests, ['h', 'a']);
+    expect(study.credited, isEmpty);
+    study.writes.last.complete(false);
+    await tester.pumpAndSettle();
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    expect(study.credited, isEmpty);
+    expect(await EduBoardStore.loadRevealedCount(doc.id), isNull);
+    await tester.tap(reveal);
+    await tester.pump();
+    expect(study.requests, ['h', 'a', 'a']);
+    study.writes.last.complete(true);
+    await tester.pumpAndSettle();
+    expect(study.credited, ['h', 'a']);
+    expect(canvas(tester).layout.steps.keys, ['q', 'h', 'a', 'end']);
+  });
+
+  testWidgets('clearing annotations cancels a due link still waiting on the ledger', (tester) async {
+    await open(
+      tester,
+      doc,
+      cues: const [
+        EduBoardCue(id: 'mark', kind: EduCueKind.circle, stepId: 'q', until: EduCueLifetime.sticky),
+        EduBoardCue(id: 'link', kind: EduCueKind.link, stepId: 'q', toStepId: 'h', note: 'Hidden hint'),
+      ],
+    );
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(study.requests, ['h']);
+    await tester.tap(find.byKey(const ValueKey('edu-board-clear-cues')));
+    await tester.pump();
+    study.writes.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(canvas(tester).teacherCuesGetter!(), isEmpty);
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    expect(study.credited, isEmpty);
+    expect(await EduBoardStore.loadRevealedCount(doc.id), isNull);
+  });
+
   testWidgets('restored progress cannot bypass the ledger', (tester) async {
     await EduBoardStore.saveRevealedCount(doc.id, 4);
     await open(tester, doc);
