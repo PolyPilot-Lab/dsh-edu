@@ -689,8 +689,8 @@ abstract final class EduMathVerifier {
   /// 2. Compares univariate rational-coefficient polynomials exactly. For
   ///    equations, compares the real roots of each `lhs - rhs`, ignoring multiplicity.
   /// 3. For other inputs, uses domain guards and numerical probes with
-  ///    combined relative+absolute tolerance [tolerance]. Variable equations
-  ///    also require a proof before matching samples can earn credit.
+  ///    combined relative+absolute tolerance [tolerance]. Equations also
+  ///    require a proof before numerical agreement can earn credit.
   ///
   /// Never throws; returns `equivalent: null` whenever an input is unparseable,
   /// ambiguous, or undecidable.
@@ -759,8 +759,8 @@ abstract final class EduMathVerifier {
       }
       final ev = exprExp.eval();
       final av = exprAct.eval();
-      if (ev == null || av == null) {
-        return const EduMathCheckResult(equivalent: null, reason: 'undefined constant expression');
+      if (ev == null || av == null || _domainGuards(exprExp._root) == null || _domainGuards(exprAct._root) == null) {
+        return const EduMathCheckResult(equivalent: null, reason: 'undefined or unproven constant expression');
       }
       final eq = _nearlyEqual(ev, av, tolerance);
       return EduMathCheckResult(equivalent: eq, reason: eq ? 'numeric constant match' : 'numeric constant mismatch');
@@ -865,27 +865,50 @@ abstract final class EduMathVerifier {
       if (overflow.overflowed) {
         return const EduMathCheckResult(equivalent: null, reason: 'exact rational precision cap exceeded');
       }
-      final tracker = _EvalTracker();
-      final f = _equationResidual(expected, const {}, tracker, absoluteTolerance: tolerance);
-      final g = _equationResidual(actual, const {}, tracker, absoluteTolerance: tolerance);
-      if (f == null || g == null || tracker.overflowed || tracker.underflowed) {
-        return const EduMathCheckResult(equivalent: null, reason: 'undefined constant equation');
-      }
-      final expTrue = f == 0;
-      final actTrue = g == 0;
-      if (!expTrue && !actTrue) {
-        return const EduMathCheckResult(equivalent: false, reason: 'both constant equations are false');
-      }
-      final eq = expTrue && actTrue;
-      return EduMathCheckResult(
-        equivalent: eq,
-        reason: eq ? 'constant equation truth value match' : 'constant equation truth value mismatch',
-      );
-    }
-
-    if (vars.length == 1) {
+    } else if (vars.length == 1) {
       final exact = _checkPolynomials(_polynomialForm(expected), _polynomialForm(actual), equation: true);
       if (exact != null) return exact;
+    }
+
+    final expTerms = _residualTerms(expected);
+    final actTerms = _residualTerms(actual);
+    if (expTerms == null || actTerms == null) {
+      return const EduMathCheckResult(equivalent: null, reason: 'exact residual precision cap exceeded');
+    }
+    if (vars.isEmpty) {
+      final tracker = _EvalTracker();
+      final f = _equationResidual(expTerms, const {}, tracker, absoluteTolerance: tolerance);
+      final g = _equationResidual(actTerms, const {}, tracker, absoluteTolerance: tolerance);
+      if (f == null ||
+          g == null ||
+          tracker.overflowed ||
+          tracker.underflowed ||
+          _domainGuards(expected) == null ||
+          _domainGuards(actual) == null) {
+        return const EduMathCheckResult(equivalent: null, reason: 'undefined constant equation');
+      }
+      // Numeric agreement is insufficient even for a single equation. Two
+      // different arguments of sqrt, for instance, can round to the same double.
+      try {
+        final proof = _EquationProof();
+        bool? holds(_BinNode equation, double residual) {
+          final exact = proof.constantValue(equation);
+          if (exact != null) return exact.isZero;
+          return residual == 0 ? null : false;
+        }
+
+        final expTrue = holds(expected, f);
+        final actTrue = holds(actual, g);
+        if (expTrue == false || actTrue == false) {
+          return const EduMathCheckResult(equivalent: false, reason: 'false constant equation');
+        }
+        if (expTrue == true && actTrue == true) {
+          return const EduMathCheckResult(equivalent: true, reason: 'constant equations reduce to identities');
+        }
+        return const EduMathCheckResult(equivalent: null, reason: 'unproven constant equation');
+      } on _PolynomialLimit {
+        return const EduMathCheckResult(equivalent: null, reason: 'equation expansion undefined or over budget');
+      }
     }
 
     final ratios = <double>[];
@@ -895,8 +918,8 @@ abstract final class EduMathVerifier {
     final tracker = _EvalTracker();
     for (var i = 0; i < _sampleSeeds.length; i++) {
       final point = _samplePoint(vars, i);
-      final f = _equationResidual(expected, point, tracker);
-      final g = _equationResidual(actual, point, tracker);
+      final f = _equationResidual(expTerms, point, tracker);
+      final g = _equationResidual(actTerms, point, tracker);
       if (f == null || g == null) {
         if (f != g) domainMismatch = true;
         continue;
@@ -937,8 +960,8 @@ abstract final class EduMathVerifier {
       // Look for a solution on the integer axes and diagonal avoided by the seeds.
       for (final point in _solutionProbes(vars)) {
         final probe = _EvalTracker();
-        final f = _equationResidual(expected, point, probe);
-        final g = _equationResidual(actual, point, probe);
+        final f = _equationResidual(expTerms, point, probe);
+        final g = _equationResidual(actTerms, point, probe);
         if (f == null || g == null || probe.overflowed || probe.underflowed) continue;
         if ((f == 0) != (g == 0) && (f - g).abs() > tolerance) {
           return const EduMathCheckResult(equivalent: false, reason: 'only one equation holds at a solution probe');
@@ -968,29 +991,22 @@ abstract final class EduMathVerifier {
   // 10^20 can erase sin(x) before the two sides are even subtracted, and a
   // shared tiny term should not set the precision of a trig identity.
   static double? _equationResidual(
-    _BinNode equation,
+    _ResidualTerms equation,
     Map<String, double> point,
     _EvalTracker tracker, {
     double? absoluteTolerance,
   }) {
     final terms = <double, int>{};
-    bool collect(_AstNode node, int sign) {
-      if (node is _NegNode) return collect(node.operand, -sign);
-      if (node is _BinNode && (node.op == _BinOp.add || node.op == _BinOp.sub)) {
-        return collect(node.left, sign) && collect(node.right, node.op == _BinOp.add ? sign : -sign);
-      }
+    for (final (node, sign) in equation.remaining) {
       final value = _evalNodeTracked(node, point, tracker);
-      if (value == null) return false;
+      if (value == null) return null;
       final magnitude = value.abs();
       terms[magnitude] = (terms[magnitude] ?? 0) + (value < 0 ? -sign : sign);
-      return true;
     }
-
-    if (!collect(equation, 1)) return null;
     // Neumaier summation retains small terms between unlike large offsets.
-    var sum = 0.0;
+    var sum = equation.constant;
     var correction = 0.0;
-    var scale = 0.0;
+    var scale = sum.abs();
     for (final entry in terms.entries) {
       if (entry.value == 0) continue;
       final term = entry.key * entry.value;
@@ -2315,9 +2331,14 @@ ExactRational? _checkExactSize(ExactRational? r, [_ExactOverflowFlag? flag]) {
 
 ExactRational? _evalExactNode(_AstNode node, [_ExactOverflowFlag? flag]) {
   switch (node) {
-    case _NumNode(:final exactText):
-      if (exactText == null) return null;
-      return _checkExactSize(ExactRational.tryParse(exactText), flag);
+    case _NumNode():
+      // Share the bounded literal parser, including scientific notation.
+      try {
+        return _Polynomial.parse(node)?.leading;
+      } on _PolynomialLimit {
+        flag?.overflowed = true;
+        return null;
+      }
 
     case _ConstNode() || _VarNode():
       return null;

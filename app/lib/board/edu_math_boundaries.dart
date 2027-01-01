@@ -3,24 +3,41 @@ part of 'edu_math_expr.dart';
 // A finite sample away from singularities cannot establish that cancelling a
 // factor preserves a solution, or that an absolute value never changes sign.
 // Compare the *operands* that impose restrictions, before any cancellation.
-Map<String, _AstNode> _domainGuards(_AstNode root) {
+Map<String, _AstNode>? _domainGuards(_AstNode root) {
   final guards = <String, _AstNode>{};
   final keys = <_AstNode, String>{};
+  final proof = _EquationProof();
+  var unresolved = false;
 
   void guard(String kind, _AstNode operand) {
-    if (_evalNode(operand, const {}) != null) return;
-    if (kind == 'pole' && operand is _FuncNode && (operand.name == 'cos' || operand.name == 'sin')) {
-      return guard('pole:${operand.name}', operand.arg);
+    if (kind == 'pole') {
+      if (operand case _BinNode(op: _BinOp.mul, :final left, :final right)) {
+        guard(kind, left);
+        return guard(kind, right);
+      }
+      // Even a shared pole cannot rescue an identically zero denominator.
+      // Keep variable names distinct when checking cancellations such as x-y.
+      final exact = proof.constantValue(operand);
+      if (exact?.isZero == true) {
+        unresolved = true;
+        return;
+      }
+      if (_evalNode(operand, const {}) != null) {
+        if ((exact == null && !_nonzeroConstant(operand)) || _unstableConstant(operand)) unresolved = true;
+        return;
+      }
+      if (operand is _FuncNode && (operand.name == 'cos' || operand.name == 'sin')) {
+        return guard('pole:${operand.name}', operand.arg);
+      }
+    } else if (_evalNode(operand, const {}) != null) {
+      if (_unstableConstant(operand)) unresolved = true;
+      return;
     }
     if (operand case _BinNode(:final op, :final left, :final right)) {
       final r = _evalNode(right, const {});
       if (op == _BinOp.pow) {
         if (kind == 'pole' && r != null && r > 0) return guard('pole', left);
         if (kind == 'sqrt' && r == 2) return guard('abs', left);
-      }
-      if (op == _BinOp.mul && kind == 'pole') {
-        guard(kind, left);
-        return guard(kind, right);
       }
       if (op == _BinOp.mul && kind == 'positive') {
         if (r != null && r > 0) return guard(kind, left);
@@ -32,7 +49,7 @@ Map<String, _AstNode> _domainGuards(_AstNode root) {
 
   String visit(_AstNode node) {
     final key = switch (node) {
-      _NumNode(:final value) => '$value',
+      _NumNode(:final exactText) => '${_Polynomial.parse(node)?.leading ?? exactText}',
       _ConstNode(:final name) || _VarNode(:final name) => name,
       _NegNode(:final operand) => '-(${visit(operand)})',
       _FuncNode(:final name, :final arg) => '$name(${visit(arg)})',
@@ -66,8 +83,27 @@ Map<String, _AstNode> _domainGuards(_AstNode root) {
     return key;
   }
 
-  visit(root);
-  return guards;
+  try {
+    visit(root);
+    return unresolved ? null : guards;
+  } on _PolynomialLimit {
+    return null;
+  }
+}
+
+// In particular, changing a logarithm's base divides by ln(base).
+bool _nonzeroConstant(_AstNode node) {
+  if (node is _ConstNode) return true;
+  if (node is! _FuncNode) return false;
+  final arg = _evalExactNode(node.arg);
+  if (arg == null) return false;
+  if (node.name == 'exp') return true;
+  if (arg.isZero || arg.isNegative) return false;
+  return switch (node.name) {
+    'ln' || 'log' || 'log2' || 'log10' => arg != ExactRational.one,
+    'sqrt' => true,
+    _ => false,
+  };
 }
 
 // A rounded constant such as 0.1 + 0.2 - 0.3 can supply a spurious
@@ -118,6 +154,9 @@ EduMathCheckResult? _checkBoundaries(
   }
   final reference = _domainGuards(expected);
   final answer = _domainGuards(actual);
+  if (reference == null || answer == null) {
+    return const EduMathCheckResult(equivalent: null, reason: 'undefined or unproven domain');
+  }
   final zero = {for (final v in vars) v: 0.0};
   final one = {for (final v in vars) v: 1.0};
   var uncertain = false;

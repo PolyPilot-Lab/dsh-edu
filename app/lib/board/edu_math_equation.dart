@@ -1,5 +1,29 @@
 part of 'edu_math_expr.dart';
 
+// Adjacent integers can have the same double representation. Combine rational
+// terms exactly once, before evaluating the remaining terms at each probe.
+typedef _ResidualTerms = ({double constant, List<(_AstNode, int)> remaining});
+
+_ResidualTerms? _residualTerms(_BinNode equation) {
+  final remaining = <(_AstNode, int)>[];
+  var sum = ExactRational.zero;
+  bool collect(_AstNode node, int sign) {
+    if (node is _NegNode) return collect(node.operand, -sign);
+    if (node is _BinNode && (node.op == _BinOp.add || node.op == _BinOp.sub)) {
+      return collect(node.left, sign) && collect(node.right, node.op == _BinOp.add ? sign : -sign);
+    }
+    final value = _evalExactNode(node);
+    if (value == null) {
+      remaining.add((node, sign));
+      return true;
+    }
+    sum = sign > 0 ? sum + value : sum - value;
+    return _checkExactSize(sum) != null;
+  }
+
+  return collect(equation, 1) ? (constant: sum.toDouble(), remaining: remaining) : null;
+}
+
 // A residual is a sum of products with exact rational coefficients. Variables
 // and function calls are independent symbols: a formal identity then holds on
 // *every* branch, even if a common factor vanishes at every probe on one side.
@@ -75,6 +99,10 @@ final class _EquationProof {
     return terms.length == 1 ? terms[''] : null;
   }
 
+  // Includes exact cancellations in expressions with variables or function
+  // calls. A nonconstant formal sum does not prove a nonzero value.
+  ExactRational? constantValue(_AstNode node) => _evalExactNode(node) ?? _constantValue(_expand(node));
+
   _Terms _expand(_AstNode node) {
     switch (node) {
       case _NumNode():
@@ -115,7 +143,12 @@ final class _EquationProof {
           when _evalExactNode(right) == ExactRational.fromInt(2):
         return _expand(_FuncNode('abs', left));
       case _FuncNode(:final name, :final arg):
-        final key = _key(_expand(arg));
+        final argument = _expand(arg);
+        if (argument.isEmpty) {
+          if (name == 'sin') return {};
+          if (name == 'cos') return _constant(ExactRational.one);
+        }
+        final key = _key(argument);
         if (name == 'sin') _cosineOf[_id('sin($key)')] = _id('cos($key)');
         if (name == 'tan' || name == 'cot' || name == 'sec' || name == 'csc') {
           final cosine = name == 'tan' || name == 'sec';

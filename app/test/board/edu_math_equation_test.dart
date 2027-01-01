@@ -20,6 +20,43 @@ void main() {
     _checkBothWays('sin(x)^2+cos(x)^2+1E-21=1+1E-21', '0=0', true);
   });
 
+  test('a rounded denominator factor must be proven nonzero before cancellation', () {
+    for (final zero in ['10^20+1-10^20-1', '1E20+1-1E20-1']) {
+      final undefined = '-1/(x*($zero))';
+      _checkBothWays('1/x', undefined, null);
+      _checkBothWays(undefined, undefined, null);
+      _checkBothWays('1', '-1/($zero)', null);
+    }
+    _checkBothWays('1/x', 'cos(pi/2)/(x*cos(pi/2))', null);
+    _checkBothWays('1/(x-0.3)', '1/(x-0.30000000000000001)', null);
+    _checkBothWays('1/x', '2/(x*(3-1))', true);
+    _checkBothWays('1/x', 'sqrt(2)/(x*sqrt(2))', true);
+    _checkBothWays('1/x', '1E-21/(x*1E-21)', true);
+  });
+
+  test('an identically zero variable denominator has no valid samples, even against itself', () {
+    const d = '(10^20+x-10^20-x)';
+    _checkBothWays('1/$d=0', '2/$d=0', null);
+    _checkBothWays('1/$d=0', '1/$d=0', null);
+    _checkBothWays('1/$d', '1/$d', null);
+    _checkBothWays('1/(1-x)', '1/(1+$d)', null);
+    _checkBothWays('1/(x-y)', '2/(2*(x-y))', true);
+  });
+
+  test('constant equations cancel exact terms and require proof for a numeric tie', () {
+    const zero = '9007199254740992+1-9007199254740993';
+    _checkBothWays('1=1', '$zero=cos(0)', false);
+    _checkBothWays('1=1', '$zero=sin(0)', true);
+    _checkBothWays('$zero+sin(x)=0', 'sin(x)=0', true);
+    _checkBothWays('9007199254740992E0+1-9007199254740993E0+sin(x)=0', 'sin(x)=0', true);
+    _checkBothWays('1=1', 'sqrt(0.3)=sqrt(0.30000000000000001)', null);
+    _checkBothWays('1=1', 'sqrt(0.3)=sqrt(0.1+0.2)', true);
+    const invalid = 'sqrt(0.3-0.30000000000000001)';
+    _checkBothWays('1=1', '$invalid=$invalid', null);
+    _checkBothWays('1=1', 'sqrt(0.3)=sqrt(0.3)+1E-22', false);
+    _checkBothWays('1=1', '1/(10^20+1-10^20-1)=-cos(0)', null);
+  });
+
   test('absolute value and exponential equations reduce to exact real roots', () {
     _checkBothWays('abs(x)=2', 'x²=4', true);
     _checkBothWays('2=abs(x-1)', '(x-1)^2=4', true);
