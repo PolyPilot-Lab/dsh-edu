@@ -16,6 +16,7 @@ import '../common/stylus_slider.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'labs/edu_lab_calculus.dart';
+import 'labs/edu_lab_geometry.dart' show EduStemV3LabView;
 import 'labs/edu_lab_humanities.dart';
 import 'labs/edu_lab_prob_matrix.dart';
 
@@ -143,7 +144,15 @@ class EduLabView extends StatelessWidget {
         spec: spec,
         onInteractionReport: onInteractionReport,
       ),
+      EduLabStemV3(:final spec) => EduStemV3LabView(
+        spec: spec,
+        drawProgress: p,
+        onInteractionReport: onInteractionReport,
+      ),
     };
+
+    // Each STEM widget owns its gesture lock.
+    if (spec is EduLabStemV3) return inner;
 
     if (!suppressLabPredictGate) {
       final predict = switch (spec) {

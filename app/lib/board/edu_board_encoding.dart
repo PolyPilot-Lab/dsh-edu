@@ -96,6 +96,7 @@ Map<String, Object?> _predict(EduPredictChallenge p) => {
 };
 
 Map<String, Object?> _lab(EduLabSpec lab) => switch (lab) {
+  EduLabStemV3(:final spec) => spec.toJson(),
   EduLabTangent() => {
     'type': 'tangent',
     'coefficient': lab.coefficient,
