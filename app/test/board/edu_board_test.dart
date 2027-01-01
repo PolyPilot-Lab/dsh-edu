@@ -1010,9 +1010,9 @@ void main() {
 
       final doc = parseEduBoard(_sampleFenceJson)!;
       await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, onQuote: (_) {})));
-      // Advance into the formula slice of the initial writing animation.
+      // Advance into the formula slice (14 chars/s: ~410ms..~1190ms of step 1).
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 220));
+      await tester.pump(const Duration(milliseconds: 600));
       expect(find.byKey(const ValueKey('edu-stroke-formula-s1')), findsOneWidget);
 
       // Tapping the card skips the rest of the writing animation immediately.

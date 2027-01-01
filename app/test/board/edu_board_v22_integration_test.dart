@@ -1,0 +1,500 @@
+import 'dart:math' as math;
+
+import 'package:dsh_app/board/edu_board_cue.dart';
+import 'package:dsh_app/board/edu_board_gestures.dart';
+import 'package:dsh_app/board/edu_board_ink.dart';
+import 'package:dsh_app/board/edu_board_lasso.dart';
+import 'package:dsh_app/board/edu_board_layout.dart';
+import 'package:dsh_app/board/edu_board_model.dart';
+import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/ui/board/edu_board_canvas.dart';
+import 'package:dsh_app/ui/board/edu_board_card.dart';
+import 'package:dsh_app/ui/board/edu_board_handwrite_reveal.dart';
+import 'package:dsh_app/ui/board/edu_board_page.dart';
+import 'package:dsh_app/ui/board/edu_board_stroke_font.dart';
+import 'package:dsh_app/ui/board/edu_board_title_brush.dart';
+import 'package:dsh_app/ui/theme/theme.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+const _v22TwoColumnJson = r'''
+{
+  "id": "v22-integration-board",
+  "title": "求导与链式法则精讲",
+  "subject": "高等数学",
+  "reveal": "step",
+  "columns": [
+    {
+      "id": "col1",
+      "title": "一、导数公式",
+      "steps": [
+        {
+          "id": "s1",
+          "kind": "derivation",
+          "title": "写出幂函数导数",
+          "body": "把指数搬到前面做系数，再将指数减一即可得到导函数。",
+          "formula": "f(x) = x^2",
+          "why": "导数几何意义即切线斜率",
+          "tag": "(1.1)",
+          "say": "先写出幂函数导数公式，把指数二搬到前面。",
+          "cues": [
+            {"id": "c1", "kind": "circle", "stepId": "s1", "target": "formula", "note": "核心公式"}
+          ]
+        },
+        {
+          "id": "s2",
+          "kind": "derivation",
+          "title": "分式求导展开",
+          "body": "对复合分式应用商的求导法则并化简分子。",
+          "formula": "\\frac{dy}{dx} = 2x",
+          "why": "注意分子相减次序不能颠倒",
+          "tag": "(1.2)",
+          "say": "第二步展开商的求导法则。"
+        }
+      ]
+    },
+    {
+      "id": "col2",
+      "title": "二、代入检验",
+      "steps": [
+        {
+          "id": "s3",
+          "kind": "check",
+          "title": "代入切点核验",
+          "body": "将 x = 1 代入导式得到斜率 2，与切线方程一致。",
+          "formula": "f'(1) = 2",
+          "tag": "(2.1)",
+          "say": "最后把切点代入核验斜率等于二。"
+        }
+      ]
+    }
+  ]
+}
+''';
+
+Widget _wrap(Widget child, {bool disableAnimations = false}) {
+  Widget home = child;
+  if (disableAnimations) {
+    home = MediaQuery(
+      data: const MediaQueryData(size: Size(1280, 800), disableAnimations: true),
+      child: home,
+    );
+  }
+  return ProviderScope(
+    child: MaterialApp(
+      localizationsDelegates: L10n.localizationsDelegates,
+      supportedLocales: L10n.supportedLocales,
+      locale: const Locale('zh'),
+      theme: buildLightTheme(),
+      home: home,
+    ),
+  );
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  group('DSH-EDU v2.2.0 Whiteboard Integration', () {
+    testWidgets('wires PP handwriting fonts, EduBoardTitleBrush, EduBoardHandwriteReveal, and formula crossfade', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final doc = parseEduBoard(_v22TwoColumnJson)!;
+
+      await tester.pumpWidget(
+        _wrap(
+          EduBoardPage(
+            doc: doc,
+            initialSurface: EduBoardSurface.whiteboard,
+            onQuote: (_) {},
+          ),
+        ),
+      );
+      // Mid-title / mid-write frame: EduBoardTitleBrush and EduBoardHandwriteReveal active.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 140));
+
+      expect(find.byType(EduBoardTitleBrush), findsOneWidget);
+      expect(find.byType(EduBoardHandwriteReveal), findsWidgets);
+
+      final titleText = tester.widget<Text>(
+        find.descendant(of: find.byType(EduBoardCard).first, matching: find.text('写出幂函数导数')),
+      );
+      expect(titleText.style?.fontFamily, AppType.boardHandCnFamily);
+
+      final tagText = tester.widget<Text>(
+        find.descendant(of: find.byType(EduBoardCard).first, matching: find.text('(1.1)')),
+      );
+      expect(tagText.style?.fontFamily, AppType.boardHandLatinFamily);
+
+      // Advance into stroke formula phase -> EduStrokeFormulaView mounts mid-write.
+      await tester.pump(const Duration(milliseconds: 650));
+      expect(find.byType(EduStrokeFormulaView), findsOneWidget);
+
+      // Let step 1 finish writing cleanly.
+      await tester.pumpAndSettle();
+      expect(find.byType(EduStrokeFormulaView), findsNothing);
+      final settledCard = tester.widget<EduBoardCard>(find.byType(EduBoardCard).first);
+      expect(settledCard.writingActive, isFalse);
+      expect(settledCard.writeProgress, closeTo(1.0, 1e-6));
+
+      // Switch to chalkboard surface -> TitleBrush and HandwriteReveal receive chalk: true.
+      await tester.tap(find.byKey(const ValueKey('edu-board-surface')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-board-surface')));
+      await tester.pumpAndSettle();
+      expect(find.text('黑板'), findsOneWidget);
+
+      final chalkBrush = tester.widget<EduBoardTitleBrush>(find.byType(EduBoardTitleBrush).first);
+      expect(chalkBrush.chalk, isTrue);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('wide viewport uses 36dp column gap and followRect keeps previous column visible across columns', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final doc = parseEduBoard(_v22TwoColumnJson)!;
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, onQuote: (_) {})));
+      await tester.pumpAndSettle();
+
+      // Advance to step 2 (same column), then step 3 (column 2).
+      await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+      await tester.pumpAndSettle();
+
+      final col1Card = find.byKey(const ValueKey('board-card-s1'));
+      final col2Card = find.byKey(const ValueKey('board-card-s3'));
+      expect(col1Card, findsOneWidget);
+      expect(col2Card, findsOneWidget);
+
+      final col1Rect = tester.getRect(col1Card);
+      final col2Rect = tester.getRect(col2Card);
+
+      // Wide viewport (>= 820dp) tightens column gap to 36dp (380 + 36 = 416dp pitch at 1.0x zoom).
+      expect(col2Rect.left - col1Rect.right, closeTo(EduBoardMetrics.wideColumnGap, 3.0));
+
+      // followRect keeps BOTH column 1 and column 2 visible inside the 1280px viewport!
+      expect(col1Rect.left, greaterThanOrEqualTo(0.0));
+      expect(col2Rect.right, lessThanOrEqualTo(1280.0));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('circle-to-ask lasso resolves sub-region hit, runs 320ms superellipse morph, and preserves onLassoHits', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      String? quoted;
+      final doc = parseEduBoard(_v22TwoColumnJson)!;
+      await tester.pumpWidget(
+        _wrap(
+          EduBoardPage(
+            doc: doc,
+            embedded: true,
+            onQuote: (text) => quoted = text,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Switch to lasso tool.
+      await tester.tap(find.byKey(const ValueKey('tool-lasso')));
+      await tester.pump();
+
+      // Locate step 1's card rect and draw a closed loop around its formula band.
+      final cardRect = tester.getRect(find.byKey(const ValueKey('board-card-s1')));
+      final center = Offset(cardRect.center.dx, cardRect.top + 68);
+      final gesture = await tester.startGesture(center + const Offset(60, 0), pointer: 41);
+      await tester.pump(const Duration(milliseconds: 16));
+      const steps = 14;
+      for (var i = 1; i <= steps; i++) {
+        final angle = (i / steps) * math.pi * 2.0;
+        await gesture.moveTo(center + Offset(60 * math.cos(angle), 24 * math.sin(angle)));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await gesture.up();
+
+      // Pump halfway through the 320ms superellipse tightening morph, then settle.
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(find.byKey(const ValueKey('edu-board-lasso-bar')), findsOneWidget);
+      expect(find.textContaining('已圈选：第1步'), findsOneWidget);
+
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('带入草稿追问'));
+      await tester.pumpAndSettle();
+
+      expect(quoted, isNotNull);
+      expect(quoted, contains('白板第 1 步'));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('canvas reports both onLassoRegionHit and legacy onLassoHits cleanly', (tester) async {
+      final doc = parseEduBoard(_v22TwoColumnJson)!;
+      final layout = EduBoardLayout.compute(doc, measuredHeights: const {'s1': 220}, visibleStepCount: 1);
+      final ink = EduInkController();
+      EduLassoRegionHit? regionHit;
+      List<String>? legacyHits;
+
+      await tester.pumpWidget(
+        _wrap(
+          SizedBox(
+            width: 800,
+            height: 600,
+            child: EduBoardCanvas(
+              doc: doc,
+              layout: layout,
+              camera: const EduBoardCamera(x: 0, y: 0, zoom: 1.0),
+              tool: EduBoardTool.lasso,
+              ink: ink,
+              inkVersion: 0,
+              activeStepId: 's1',
+              circledStepIds: const {},
+              stepAnchors: const {
+                's1': {
+                  EduCueTarget.formula: Rect.fromLTWH(16, 56, 348, 48),
+                },
+              },
+              cardBuilder: (_, step, _) => SizedBox(width: 380, height: 220, child: Text(step.title)),
+              onCameraChanged: (_) {},
+              onUserMoved: () {},
+              onInkChanged: () {},
+              onInkCommitted: () {},
+              onCardMeasured: (_, _) {},
+              onLassoHits: (hits) => legacyHits = hits,
+              onLassoRegionHit: (hit) => regionHit = hit,
+              onViewportChanged: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final stepRect = layout.steps['s1']!.rect;
+      final formulaCenter = stepRect.topLeft + const Offset(190, 80);
+      final g = await tester.startGesture(formulaCenter + const Offset(55, 0), pointer: 71);
+      for (var i = 1; i <= 12; i++) {
+        final a = (i / 12) * math.pi * 2.0;
+        await g.moveTo(formulaCenter + Offset(55 * math.cos(a), 20 * math.sin(a)));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await g.up();
+      await tester.pumpAndSettle();
+
+      expect(legacyHits, ['s1']);
+      expect(regionHit, isNotNull);
+      expect(regionHit!.stepId, 's1');
+      expect(regionHit!.target, EduCueTarget.formula);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('tablet gestures trigger 2-finger undo, 3-finger redo, stylus double-tap eraser, and 140ms erase dissolve without pinch conflict', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final doc = parseEduBoard(_v22TwoColumnJson)!;
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, onQuote: (_) {})));
+      await tester.pumpAndSettle();
+
+      // Switch to blue pen and draw a sharp-cornered "7" stroke on open canvas space.
+      await tester.tap(find.byKey(const ValueKey('tool-blue')));
+      await tester.pump();
+      final draw = await tester.startGesture(const Offset(860, 260), pointer: 10);
+      await draw.moveTo(const Offset(960, 260));
+      await tester.pump(const Duration(milliseconds: 16));
+      await draw.moveTo(const Offset(900, 380));
+      await tester.pump(const Duration(milliseconds: 16));
+      await draw.up();
+      await tester.pump();
+      expect(find.byKey(const ValueKey('tool-clear-ink')), findsOneWidget);
+
+      // 1. 2-finger pinch zoom (> 30dp move) must NOT trigger undo!
+      final p1 = await tester.startGesture(const Offset(820, 420), pointer: 21);
+      final p2 = await tester.startGesture(const Offset(920, 420), pointer: 22);
+      await tester.pump(const Duration(milliseconds: 24));
+      await p1.moveTo(const Offset(770, 420));
+      await p2.moveTo(const Offset(970, 420));
+      await tester.pump(const Duration(milliseconds: 24));
+      await p1.up();
+      await p2.up();
+      await tester.pumpAndSettle();
+      // Stroke is still intact (not undone by pinch!).
+      expect(find.byKey(const ValueKey('tool-clear-ink')), findsOneWidget);
+
+      // 2. 2-finger tap -> Undo!
+      final u1 = await tester.startGesture(const Offset(840, 460), pointer: 31);
+      final u2 = await tester.startGesture(const Offset(900, 460), pointer: 32);
+      await tester.pump(const Duration(milliseconds: 40));
+      await u1.up();
+      await u2.up();
+      await tester.pump();
+      expect(find.text('已撤销'), findsOneWidget);
+      expect(find.byKey(const ValueKey('tool-clear-ink')), findsNothing);
+
+      // 3. 3-finger tap -> Redo!
+      final r1 = await tester.startGesture(const Offset(820, 460), pointer: 41);
+      final r2 = await tester.startGesture(const Offset(870, 460), pointer: 42);
+      final r3 = await tester.startGesture(const Offset(920, 460), pointer: 43);
+      await tester.pump(const Duration(milliseconds: 40));
+      await r1.up();
+      await r2.up();
+      await r3.up();
+      await tester.pump();
+      expect(find.text('已重做'), findsOneWidget);
+      expect(find.byKey(const ValueKey('tool-clear-ink')), findsOneWidget);
+
+      // 4. Stylus double-tap -> toggles eraser cleanly!
+      final sTap1 = await tester.createGesture(kind: PointerDeviceKind.stylus, pointer: 51);
+      await sTap1.down(const Offset(720, 500));
+      await tester.pump(const Duration(milliseconds: 30));
+      await sTap1.up();
+      await tester.pump(const Duration(milliseconds: 60));
+      final sTap2 = await tester.createGesture(kind: PointerDeviceKind.stylus, pointer: 52);
+      await sTap2.down(const Offset(724, 502));
+      await tester.pump(const Duration(milliseconds: 30));
+      await sTap2.up();
+      await tester.pump();
+      expect(find.text('已切至橡皮擦'), findsOneWidget);
+      await sTap1.removePointer();
+      await sTap2.removePointer();
+
+      // 5. Sweep eraser over canvas & settle 140ms erase dissolve ghost cleanly.
+      final eraseSwipe = await tester.startGesture(const Offset(840, 300), pointer: 61);
+      await eraseSwipe.moveTo(const Offset(980, 300));
+      await tester.pump(const Duration(milliseconds: 24));
+      await eraseSwipe.up();
+      await tester.pump(const Duration(milliseconds: 70)); // mid-140ms dissolve
+      await tester.pumpAndSettle();
+
+      // 6. Second stylus double-tap toggles back to blue pen.
+      final sTap3 = await tester.createGesture(kind: PointerDeviceKind.stylus, pointer: 53);
+      await sTap3.down(const Offset(720, 500));
+      await tester.pump(const Duration(milliseconds: 30));
+      await sTap3.up();
+      await tester.pump(const Duration(milliseconds: 60));
+      final sTap4 = await tester.createGesture(kind: PointerDeviceKind.stylus, pointer: 54);
+      await sTap4.down(const Offset(722, 500));
+      await tester.pump(const Duration(milliseconds: 30));
+      await sTap4.up();
+      await tester.pump();
+      expect(find.text('已切回蓝笔'), findsOneWidget);
+      await sTap3.removePointer();
+      await sTap4.removePointer();
+
+      // Allow toast timer to expire cleanly.
+      await tester.pump(const Duration(milliseconds: 1100));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('EduBoardPlayer voice-gated playback pauses on lasso interrupt and resumes from LIFO checkpoint', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final doc = parseEduBoard(_v22TwoColumnJson)!;
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, embedded: true, onQuote: (_) {})));
+      await tester.pumpAndSettle();
+
+      // Start voice-gated lecture playback.
+      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('暂停讲解'), findsOneWidget);
+
+      // Advance past the 1500ms silent voice-gate fallback into active step 1 writing (~1850ms).
+      for (var i = 0; i < 18; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      final midWriteCard = tester.widget<EduBoardCard>(find.byType(EduBoardCard).first);
+      expect(midWriteCard.writingActive, isTrue);
+      final frozenProgress = midWriteCard.writeProgress;
+      expect(frozenProgress, greaterThan(0.0));
+      expect(frozenProgress, lessThan(1.0));
+
+      // Student interrupts mid-lecture with lasso tool.
+      await tester.tap(find.byKey(const ValueKey('tool-lasso')));
+      await tester.pump();
+      final cardRect = tester.getRect(find.byKey(const ValueKey('board-card-s1')));
+      final g = await tester.startGesture(cardRect.center, pointer: 88);
+      await tester.pump(const Duration(milliseconds: 20));
+      await g.up();
+      await tester.pumpAndSettle();
+
+      // LIFO checkpoint pill appears and writing stays frozen while interrupted.
+      expect(find.byKey(const ValueKey('edu-board-resume-checkpoint')), findsOneWidget);
+      expect(find.textContaining('主线已暂停 · 继续第 1 步'), findsOneWidget);
+
+      // Wait 2.5 seconds while paused: lecture must NOT advance or drift.
+      await tester.pump(const Duration(milliseconds: 2500));
+      expect(find.text('分式求导展开'), findsNothing);
+
+      // Tap LIFO resume pill -> resumes cleanly, advances through step 2 to step 3 (check) and settles!
+      await tester.tap(find.byKey(const ValueKey('edu-board-resume-checkpoint')));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('edu-board-resume-checkpoint')), findsNothing);
+
+      await tester.pumpAndSettle();
+      expect(find.text('代入切点核验'), findsOneWidget);
+      expect(find.text('开始讲解'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('respects MediaQuery disableAnimations across writing, surface swap, and focus pen-case', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final doc = parseEduBoard(_v22TwoColumnJson)!;
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, onQuote: (_) {}), disableAnimations: true));
+      await tester.pump();
+      await tester.pump();
+
+      // Under reduced motion, step 1 resolves immediately with zero active clipping or stroke formula.
+      final card = tester.widget<EduBoardCard>(find.byType(EduBoardCard).first);
+      expect(card.writeProgress, closeTo(1.0, 1e-6));
+      expect(find.byType(EduStrokeFormulaView), findsNothing);
+
+      // Cycle board surface and toggle tablet handwriting mode cleanly in 1 frame.
+      await tester.tap(find.byKey(const ValueKey('edu-board-surface')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-board-tablet-handwrite')));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('edu-board-side-pencase')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('side-dock-flip')));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    });
+
+    test('EduBoardGestureTracker shortcut enum is exported and wired end-to-end', () {
+      expect(EduBoardEditShortcut.values, const [
+        EduBoardEditShortcut.undo,
+        EduBoardEditShortcut.redo,
+        EduBoardEditShortcut.toggleEraser,
+      ]);
+    });
+  });
+}

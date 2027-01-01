@@ -764,6 +764,7 @@ EduBoardDoc? _buildDoc({
       final body = _str(m['body'] ?? m['text']) ?? '';
       final formula = _str(m['formula'] ?? m['latex']);
       final why = _str(m['why']);
+      final tag = _str(m['tag']);
       final say = _str(m['say'] ?? m['narration']);
       final lab = EduLabSpec.tryParse(m['lab']);
       String? uiJson;
@@ -799,6 +800,7 @@ EduBoardDoc? _buildDoc({
         body: body,
         formula: formula,
         why: why,
+        tag: tag,
         say: say,
         lab: lab,
         uiJson: uiJson,
