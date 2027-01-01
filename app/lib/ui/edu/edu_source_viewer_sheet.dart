@@ -221,7 +221,7 @@ class EduSourceBadgeChip extends StatelessWidget {
 /// Cancellation invokes neither callback. Wait for the viewer to leave the
 /// overlay before presenting the undo action on the underlying scaffold.
 typedef EduSourceDelete = Future<void> Function({
-  required ValueChanged<String> onError,
+  required bool Function(String message) onError,
   required Future<void> Function() onDeleted,
 });
 
@@ -406,7 +406,9 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
     try {
       await onDelete(
         onError: (message) {
-          if (mounted) setState(() => _deleteError = message);
+          if (!mounted || route?.isActive == false) return false;
+          setState(() => _deleteError = message);
+          return true;
         },
         onDeleted: () async {
           if (route == null || route.isFirst) return;

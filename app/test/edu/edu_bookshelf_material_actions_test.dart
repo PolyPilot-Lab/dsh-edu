@@ -504,6 +504,30 @@ void main() {
   });
 
   for (final size in [const Size(390, 844), const Size(1024, 768)]) {
+    testWidgets('a late delete failure reaches the host after the viewer at $size closes', (tester) async {
+      final (:container, :repo) = await _pumpHost(tester, size: size);
+      final write = repo.holdSave = Completer<void>();
+      repo.failSave = true;
+      await tester.tap(find.byKey(const ValueKey('edu-material-mat-1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-source-viewer-delete')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-material-delete-confirm')));
+      await tester.pumpAndSettle();
+      expect(repo.saveCalls, 1);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      expect(find.byType(EduSourceViewerSheet), findsNothing);
+      write.complete();
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('删除失败').hitTestable(), findsOneWidget);
+      expect(find.text('撤销'), findsNothing);
+      expect(container.read(eduBookshelfProvider), _seedState());
+      expect(await repo.load(), _seedState());
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('viewer at $size shows failure in place, cancels silently and closes before undo', (tester) async {
       final (:container, :repo) = await _pumpHost(tester, size: size);
 
