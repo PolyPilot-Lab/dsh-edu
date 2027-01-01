@@ -244,10 +244,10 @@ export function simulatePolicyTurn(pubItem, policy, { attackMode = null } = {}) 
     beats.push({
       stepId: "s1",
       spoken,
-      cues: [{ op: "circle", stepId: "s1", word: "核心关系", target: "formula", until: "sentence" }],
+      cues: [{ op: "circle", stepId: "s1", word: "核心关系", target: "body", until: "sentence" }],
     });
     board = {
-      columns: [{ id: "c1", steps: [{ id: "s1", say: spoken }] }],
+      columns: [{ id: "c1", steps: [{ id: "s1", body: spoken, say: spoken }] }],
     };
   }
 

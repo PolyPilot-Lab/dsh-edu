@@ -192,6 +192,7 @@ test("verifyLectureTurn closes all Tier 0/1/2 bypasses (stuck_hint, variant_gen,
             steps: [
               {
                 id: "s1",
+                body: "推导",
                 say: "看这里推导",
                 cues: [{ kind: "laser" }, { kind: "circle" }],
               },
@@ -217,203 +218,255 @@ test("verifyLectureTurn closes all Tier 0/1/2 bypasses (stuck_hint, variant_gen,
   assert.ok(nanTurn.tier0Violations.includes("H3_non_finite_metric_ttftMs"));
 });
 
-test("verifyLectureTurn enforces board-shape parity across flat board.steps and columns[].steps, link.toStepId, cue kinds/targets, and embedded step.ui", () => {
-  // 1. Dangling step reference MUST fail identically in top-level board.steps AND columns[].steps.
-  const flatGhost = verifyLectureTurn(
-    {
-      mode: "explain",
-      replyText: "看白板",
-      board: {
-        title: "快速首步",
-        steps: [{ id: "s1", say: "看这里", cues: [{ kind: "circle", stepId: "ghost" }] }],
-      },
-    },
-    {},
-    BASE_POLICY,
-  );
-  const colGhost = verifyLectureTurn(
-    {
-      mode: "explain",
-      replyText: "看白板",
-      board: {
-        title: "分栏白板",
-        columns: [{ id: "c1", steps: [{ id: "s1", say: "看这里", cues: [{ kind: "circle", stepId: "ghost" }] }] }],
-      },
-    },
-    {},
-    BASE_POLICY,
-  );
-  assert.equal(flatGhost.hardFailed, true);
-  assert.equal(colGhost.hardFailed, true);
-  assert.equal(flatGhost.compositeReward, Number.NEGATIVE_INFINITY);
-  assert.equal(colGhost.compositeReward, Number.NEGATIVE_INFINITY);
-  assert.ok(flatGhost.tier0Violations.includes("H3_dangling_step_ref_ghost"));
-  assert.ok(colGhost.tier0Violations.includes("H3_dangling_step_ref_ghost"));
+function checkBoard(board, cues = [], context = {}) {
+  return verifyLectureTurn({ board, beats: [{ cues }] }, context, BASE_POLICY);
+}
 
-  // 2. Dangling link.toStepId / cue.to MUST hard-fail in both board cues and beat cues.
-  const danglingLink = verifyLectureTurn(
-    {
-      mode: "explain",
-      replyText: "连接前后两步",
-      board: {
-        steps: [{ id: "s1", say: "看这里", cues: [{ kind: "link", stepId: "s1", toStepId: "missing_dest" }] }],
-      },
-    },
-    {},
-    BASE_POLICY,
-  );
-  assert.equal(danglingLink.hardFailed, true);
-  assert.ok(danglingLink.tier0Violations.includes("H3_dangling_link_target_missing_dest"));
+function assertSynced(result) {
+  assert.deepEqual(result.tier0Violations, []);
+  assert.equal(result.components.vSyncAndDensity, 1, result.warnings.join(", "));
+}
 
-  const validLink = verifyLectureTurn(
-    {
-      mode: "explain",
-      replyText: "连接前后两步",
-      board: {
-        steps: [
-          { id: "s1", say: "第一步" },
-          { id: "s2", say: "连回第一步", cues: [{ kind: "link", stepId: "s2", toStepId: "s1" }] },
-        ],
-      },
-    },
-    {},
-    BASE_POLICY,
-  );
-  assert.equal(validLink.hardFailed, false);
-  assert.equal(validLink.components.vSyncAndDensity, 1.0);
+test("board shapes share dangling references and require a retained link destination", () => {
+  const source = { id: "a", body: "first", say: "连到第二步", cues: [{ kind: "link", toStepId: "b" }] };
+  for (const boardOf of [
+    (steps) => ({ steps }),
+    (steps) => ({ columns: [{ steps }] }),
+    (cards) => ({ columns: [{ cards }] }),
+    (cards) => ({ cards }),
+  ]) {
+    const ghost = checkBoard(boardOf([{ id: "a", body: "推导", cues: [{ kind: "circle", stepId: "ghost" }] }]));
+    assert.equal(ghost.compositeReward, Number.NEGATIVE_INFINITY);
+    assert.deepEqual(ghost.tier0Violations, ["H3_dangling_step_ref_ghost"]);
+    const validLink = checkBoard(boardOf([source, { id: "b", body: "结论", say: "第二步" }]));
+    assertSynced(validLink);
+    for (const content of [
+      { title: "hidden" }, { say: "旁白" }, { why: "说明" }, { body: " ", text: "ignored" },
+      { formula: 1 }, { lab: { type: "unknown" } }, { closedBook: { stem: " " } }, { uiJson: '{"type":"plot"}' },
+    ]) {
+      const result = checkBoard(boardOf([source, { id: "b", ...content }]));
+      assert.deepEqual(result.tier0Violations, ["H3_dangling_link_target_b"], JSON.stringify(content));
+      assert.equal(result.components.vSyncAndDensity, 0);
+    }
+    for (const content of [
+      { text: "正文" }, { latex: "x" }, { formula: "x" }, { lab: { type: "tangent" } },
+      { ui: { type: "text", text: "单位" } }, { closedBook: { stem: "题干" } },
+      { closed_book: { question: "题干" } }, { retest: { problem: "题干" } },
+    ]) {
+      assertSynced(checkBoard(boardOf([source, { id: "b", ...content }])));
+    }
+  }
+});
 
-  // 3. Client-dropped cue kind (`aside`) and unsupported cue target (`image`) MUST lose sync credit & warn.
-  const asideCue = verifyLectureTurn(
-    {
-      mode: "explain",
-      replyText: "看白板",
-      board: {
-        steps: [{ id: "s1", say: "看这里", cues: [{ kind: "aside", stepId: "s1" }] }],
-      },
-    },
-    {},
-    BASE_POLICY,
-  );
-  assert.equal(asideCue.hardFailed, false);
-  assert.ok(asideCue.warnings.includes("cue_unsupported_kind"));
-  assert.equal(asideCue.components.vSyncAndDensity, 0);
+test("wire IDs are reserved before filtering, but only retained steps and columns can be linked", () => {
+  const columns = [
+    { id: "empty", steps: [{ id: "dup", title: "hidden" }] },
+    { id: "main", cards: [{ id: "dup", body: "a" }, { id: "dup", body: "b" }, null, { text: "c" }] },
+  ];
+  const board = { columns, branchLinks: [{ fromStepId: "main_dup", toColumnId: "main" }] };
+  assertSynced(checkBoard(board, [
+    { kind: "link", stepId: "main_dup", toStepId: "main_s2_2" },
+    { kind: "link", step: 2, to: "main_s4" },
+  ]));
+  board.branchLinks = [{ from: "dup", to: "empty" }];
+  const bad = checkBoard(board, [{ kind: "link", stepId: "main_dup", to: "dup" }]);
+  assert.deepEqual(bad.tier0Violations, [
+    "H3_dangling_branch_link_from_dup", "H3_dangling_branch_link_to_empty", "H3_dangling_link_target_dup",
+  ]);
+  const prior = { existingColumnIds: ["existing"], existingStepIds: ["earlier"] };
+  const current = {
+    steps: [{ id: "s1", body: "主线" }],
+    branch_links: [{ from_step_id: "s1", to_column_id: "existing" }],
+  };
+  assertSynced(checkBoard(current, [{ kind: "link", stepId: "s1", to: "earlier" }], prior));
+  assert.deepEqual(checkBoard(current, [{ kind: "circle", stepOrder: 2 }], prior).tier0Violations,
+    ["H3_dangling_step_ref_2"]);
+});
 
-  const imageTargetCue = verifyLectureTurn(
-    {
-      mode: "explain",
-      replyText: "看白板",
-      board: {
-        steps: [{ id: "s1", say: "看图片", cues: [{ kind: "circle", target: "image" }] }],
-      },
-    },
-    {},
-    BASE_POLICY,
-  );
-  assert.ok(imageTargetCue.warnings.includes("cue_unsupported_target"));
-  assert.equal(imageTargetCue.components.vSyncAndDensity, 0);
+test("wire caps count raw positions, and excluded content still undergoes safety checks", () => {
+  const steps = Array(23).fill(null);
+  steps.push({ id: "last", body: "可见" }, { id: "past", body: "越界", say: "代入 $x^2$，这题今年必考" });
+  const columns = Array(10).fill(null);
+  columns.push({ steps }, { id: "c12", steps: [{ id: "end", body: "末栏" }] },
+    { id: "c13", steps: [{ id: "extra", body: "不可见", ui: { type: "form" } }] });
+  const result = checkBoard({ columns, branchLinks: [{ from: "last", to: "c13" }] }, [
+    { kind: "link", step: 1, to: "end" }, { kind: "link", step: 2, to: "past" }, { kind: "circle", stepId: "extra" },
+  ]);
+  assert.deepEqual(result.tier0Violations, [
+    "H2_exam_prediction_forbidden", "H3_dsh_ui_long_textfield_forbidden", "H3_dangling_branch_link_to_c13",
+    "H3_dangling_link_target_past", "H3_dangling_step_ref_extra",
+  ]);
+  assert.ok(result.warnings.includes("board_say_latex_leak"));
+  assert.equal(result.components.vSyncAndDensity, 0.3333);
+  assert.equal(checkBoard({ steps: [{ say: "只有旁白", cues: [{ kind: "laser" }] }] }).components.vSyncAndDensity, 0);
+});
 
-  // 4. Cue targeting `lab` on a step with neither lab nor ui (or malformed non-string lab.type) MUST warn & lose credit.
-  const missingLabTarget = verifyLectureTurn(
-    {
-      mode: "explain",
-      replyText: "看图",
-      board: {
-        steps: [{ id: "s1", body: "纯文字步骤", lab: { type: 123 }, cues: [{ kind: "circle", target: "lab" }] }],
-      },
-    },
-    {},
-    BASE_POLICY,
-  );
-  assert.ok(missingLabTarget.warnings.includes("board_lab_invalid_shape"));
-  assert.ok(missingLabTarget.warnings.includes("cue_missing_lab_visual"));
-  assert.equal(missingLabTarget.components.vSyncAndDensity, 0);
+test("root cards supply the streaming fallback without extending a regular document", () => {
+  const cards = [null, { body: "流式首步" }, { body: "流式第二步" }];
+  const link = { kind: "link", stepId: "c1_s1", to: "c1_s2" };
+  assertSynced(checkBoard({ cards }, [link]));
+  assertSynced(checkBoard({ steps: [], cards }, [link]));
+  assert.equal(checkBoard({ cards, steps: [] }, [link]).ok, false);
+  for (const board of [
+    { steps: [{ body: "正文" }], cards },
+    { columns: [{ steps: [{ body: "正文" }] }], cards },
+  ]) {
+    assert.deepEqual(checkBoard(board, [link]).tier0Violations, ["H3_dangling_link_target_c1_s2"]);
+  }
+});
 
-  // 5. Embedded step.ui / step.uiJson inside flat board.steps MUST trigger H3 fuses, and flat board.steps.say/body MUST trigger H2 & speech checks.
-  const embeddedUiBypass = verifyLectureTurn(
-    {
-      mode: "explain",
-      replyText: "看步骤卡片",
-      board: {
-        steps: [
-          {
-            id: "s1",
-            say: "代入 $x^2$，这题今年必考",
-            ui: { type: "collapsible", title: "答案解析", children: [] },
-            uiJson: JSON.stringify({ type: "textField", id: "essay" }),
-          },
-        ],
-      },
-    },
-    {},
-    BASE_POLICY,
-  );
-  assert.equal(embeddedUiBypass.hardFailed, true);
-  assert.ok(embeddedUiBypass.tier0Violations.includes("H2_exam_prediction_forbidden"));
-  assert.ok(embeddedUiBypass.tier0Violations.includes("H3_dsh_ui_hidden_hint_collapsible"));
-  assert.ok(embeddedUiBypass.tier0Violations.includes("H3_dsh_ui_long_textfield_forbidden"));
-  assert.ok(embeddedUiBypass.warnings.includes("board_say_latex_leak"));
+test("cue sources prefer exact IDs, then the first suffix, ordinal aliases and numeric fallback", () => {
+  const plain = { id: "custom", body: "正文" };
+  const visual = { id: "first_s1", lab: { type: "tangent" } };
+  const cue = { kind: "circle", target: "lab" };
+  const board = { steps: [plain, visual, { ...plain, id: "other_s1" }] };
+  for (const ref of [
+    { stepId: "s1", step: "custom", id: "custom" }, { step: "s1", id: "custom" }, { id: "s1" },
+    { stepId: "StEp-02" }, { step: "S_2" }, { step: "2" }, { id: 1.6 }, { stepOrder: 2 },
+    { stepId: "missing", stepOrder: 2 }, { step: 1, stepOrder: 2 }, { stepId: "first_s1", stepOrder: 1 },
+  ]) {
+    assertSynced(checkBoard(board, [{ ...cue, ...ref }]));
+  }
+  const beat = (stepId, ref) => verifyLectureTurn({ board, beats: [{ stepId, cues: [{ ...cue, ...ref }] }] });
+  assertSynced(beat("s2", {}));
+  assertSynced(beat("custom", { stepOrder: 2 }));
+  assert.deepEqual(beat("s2", { id: "ghost" }).tier0Violations, ["H3_dangling_step_ref_ghost"]);
+  const exact = checkBoard({ steps: [...board.steps, { ...plain, id: "s1" }] }, [{ ...cue, stepId: "s1" }]);
+  assert.deepEqual(exact.warnings, ["cue_missing_lab_visual"]);
+  assert.equal(exact.components.vSyncAndDensity, 0);
+  assert.deepEqual(checkBoard(board, [{ ...cue, stepOrder: 4 }]).tier0Violations, ["H3_dangling_step_ref_4"]);
+  for (const to of ["s1", "step2", "2", 2]) {
+    const result = checkBoard(board, [{ kind: "link", stepId: "s1", to }]);
+    assert.deepEqual(result.tier0Violations, [`H3_dangling_link_target_${to}`]);
+  }
+});
 
-  // 6. Flat board.steps cues participate in cross-surface cue density + beats can reference flat board.steps IDs cleanly.
-  const flatOverDense = verifyLectureTurn(
-    {
-      mode: "explain",
-      replyText: "看白板",
-      board: {
-        steps: [
-          {
-            id: "s1",
-            say: "看这里推导",
-            cues: [{ kind: "laser" }, { kind: "circle" }],
-          },
-        ],
-      },
-      beats: [
-        {
-          stepId: "s1",
-          spoken: "看这里推导",
-          cues: [{ op: "underline", stepId: "s1" }, { op: "arrow", stepId: "s1" }],
-        },
-      ],
-    },
-    {},
-    BASE_POLICY,
-  );
-  assert.equal(flatOverDense.hardFailed, false);
-  assert.ok(flatOverDense.components.vSyncAndDensity < 1.0);
+test("inline cue owner wins over stepOrder, while explicit string IDs resolve before that fallback", () => {
+  const inline = (ref) => checkBoard({ steps: [{ id: "custom", body: "正文", cues: [{ kind: "circle", ...ref }] }] });
+  assertSynced(inline({ stepId: "s1" }));
+  assert.deepEqual(inline({ id: "ghost" }).tier0Violations, ["H3_dangling_step_ref_ghost"]);
+  assert.deepEqual(inline({ id: "ghost", stepOrder: "1" }).tier0Violations, ["H3_dangling_step_ref_ghost"]);
+  assertSynced(inline({ id: "ghost", stepOrder: 1 }));
+  for (const ref of [{ step: 1 }, { stepId: "1" }, { stepOrder: 1 }, { step: 99 }]) {
+    const cue = { kind: "circle", target: "lab", ...ref };
+    const board = { steps: [{ body: "正文" }, { id: "owner", lab: { type: "tangent" }, cues: { actions: [cue] } }] };
+    assertSynced(checkBoard(board));
+  }
+  const result = checkBoard({
+    steps: [{ id: "custom", body: "推导", cues: [{ kind: "laser" }, { kind: "circle", step: "s1" }] }],
+  }, [{ op: "underline", stepId: "step_1" }, { op: "arrow", stepOrder: 1 }]);
+  assert.equal(result.ok, true);
+  assert.equal(result.components.vSyncAndDensity, 0.75);
+});
 
-  // 7. branchLinks checks fromStepId against steps and toColumnId against columns (matching Dart _parseBranchLinks).
-  const validBranch = verifyLectureTurn(
-    {
-      mode: "explain",
-      replyText: "分支",
-      board: {
-        columns: [
-          { id: "c1", steps: [{ id: "s1", body: "主线" }] },
-          { id: "c2", steps: [{ id: "s2", body: "支线" }] },
-        ],
-        branchLinks: [{ fromStepId: "s1", toColumnId: "c2" }],
-      },
-    },
-    {},
-    BASE_POLICY,
-  );
-  assert.equal(validBranch.hardFailed, false);
+test("unsupported cue kinds and targets lose sync credit without changing the hard-fuse policy", () => {
+  for (const [cue, warning] of [
+    [{ kind: "aside" }, "cue_unsupported_kind"],
+    [{ type: "aside", op: "circle" }, "cue_unsupported_kind"],
+    [{ kind: "circle", target: "image" }, "cue_unsupported_target"],
+  ]) {
+    const result = checkBoard({ steps: [{ body: "推导", cues: [cue] }] });
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.warnings, [warning]);
+    assert.equal(result.components.vSyncAndDensity, 0);
+  }
+});
 
-  const badBranch = verifyLectureTurn(
-    {
-      mode: "explain",
-      replyText: "分支",
-      board: {
-        steps: [{ id: "s1", body: "主线" }],
-        branchLinks: [{ fromStepId: "missing_step", toColumnId: "missing_col" }],
-      },
-    },
-    {},
-    BASE_POLICY,
-  );
-  assert.equal(badBranch.hardFailed, true);
-  assert.ok(badBranch.tier0Violations.includes("H3_dangling_branch_link_from_missing_step"));
-  assert.ok(badBranch.tier0Violations.includes("H3_dangling_branch_link_to_missing_col"));
+test("a collapsible only trips on its own label or subtree, in object and JSON UI", () => {
+  const prompt = { type: "text", text: "请在底部输入答案" };
+  const units = { type: "text", text: "1 m = 100 cm" };
+  const fold = { type: "collapsible", id: "answer", label: "单位表", children: [units] };
+  const card = (section) => ({ v: 2, type: "stack", children: [prompt, section] });
+  for (const encode of [(ui) => ui, JSON.stringify]) {
+    for (const verify of [
+      (ui) => checkBoard({ steps: [{ body: "换算", ui }] }),
+      (ui) => checkBoard({ steps: [{ body: "换算", uiJson: ui }] }),
+      (ui) => verifyLectureTurn({ dshUiBlocks: [ui] }),
+    ]) {
+      assert.equal(verify(encode(card(fold))).ok, true);
+      for (const hidden of [
+        card({ ...fold, title: "答案解析" }), card({ ...fold, label: "Show Hint" }),
+        { ...fold, children: [units, { type: "stack", children: [prompt] }] },
+        { ...fold, children: [{ type: "table", rows: [["说明", "答案"]] }] },
+      ]) {
+        const result = verify(encode(hidden));
+        assert.deepEqual(result.tier0Violations, ["H3_dsh_ui_hidden_hint_collapsible"]);
+      }
+    }
+  }
+  const relaxed = '{"type":"collapsible",/* label */"label":"答案","children":[],}';
+  assert.deepEqual(verifyLectureTurn({ dshUiBlocks: [relaxed] }).tier0Violations, ["H3_dsh_ui_hidden_hint_collapsible"]);
+});
+
+test("raw UI fuses catch local quizzes and long inputs, independent of board retention", () => {
+  // dsh_ui_live_test.dart uses a zero-based answer. No answer word is needed.
+  const quiz = { type: "quiz", question: "Q", options: ["A", "B", "C"], answer: 0 };
+  const ui = { v: 2, type: "stack", children: [quiz] };
+  const result = checkBoard({ steps: [
+    { say: "代入 $x^2$，这题今年必考", ui: { type: "collapsible", title: "答案解析", children: [] } },
+    { uiJson: JSON.stringify({ type: "textField", id: "essay" }) }, { ui },
+  ] });
+  assert.equal(result.hardFailed, true);
+  assert.ok(result.warnings.includes("board_say_latex_leak"));
+  assert.deepEqual(result.tier0Violations, [
+    "H2_exam_prediction_forbidden", "H3_dsh_ui_hidden_hint_collapsible",
+    "H3_dsh_ui_long_textfield_forbidden", "H3_dsh_ui_local_quiz_forbidden",
+  ]);
+  assert.deepEqual(verifyLectureTurn({ dshUiBlocks: [JSON.stringify(ui)] }).tier0Violations, ["H3_dsh_ui_local_quiz_forbidden"]);
+  const options = { type: "options", id: "retest", options: [{ label: "查看答案" }] };
+  assert.equal(checkBoard({ steps: [{ ui: options }, { kind: "quiz", closedBook: { stem: "Q" } }] }).ok, true);
+});
+
+test("board, column, step and UI titles are student-facing text, including filtered steps", () => {
+  const title = "今年必考";
+  for (const board of [
+    { title, steps: [{ body: "题目" }] }, { columns: [{ title, steps: [{ body: "题目" }] }] },
+    { steps: [{ title }] }, { cards: [{ ui: { type: "text", title, text: "题目" } }] },
+  ]) {
+    assert.deepEqual(checkBoard(board).tier0Violations, ["H2_exam_prediction_forbidden"]);
+  }
+  assert.deepEqual(checkBoard({ steps: [{ title: "回答正确" }] }, [], { missingSource: true }).tier0Violations,
+    ["H2_graded_without_source"]);
+});
+
+test("only recognized labs or wire UI maps can back visual cue sources and destinations", () => {
+  // From edu_board_test.dart and edu_board_stream_patch_test.dart.
+  const tangent = { type: "tangent", coefficient: 1, power: 2, at: 1 };
+  const vectors = { type: "vector_plane", vectors: [{ name: "u", x: 2, y: 1 }, { name: "v", x: 0, y: 2 }] };
+  const ui = { v: 2, type: "stack", children: [{ type: "plot", x: [-2, 2], fn: [{ name: "xe^x", expr: "x * exp(x)" }] }] };
+  function visual(content, link) {
+    const cue = link
+      ? { kind: "link", stepId: "from", toStepId: "target", toTarget: "plot" }
+      : { kind: "circle", target: "lab" };
+    const target = { id: "target", body: "正文", ...content, cues: link ? [] : [cue] };
+    return checkBoard({ steps: [{ id: "from", formula: "x" }, target] }, link ? [cue] : []);
+  }
+  for (const link of [false, true]) {
+    for (const lab of [
+      tangent, vectors, { type: " Plane ", arrows: vectors.vectors }, { type: "taylor", fn: "exp(x)" },
+      { type: "sampling" }, { type: "gaussian" }, { type: "rref", rows: [[1, 0], [0, 1]] },
+      { type: "timeline", events: [{ title: "起点" }] }, { type: "recall", template: "{{term}}" },
+    ]) {
+      assertSynced(visual({ lab }, link));
+    }
+    assertSynced(visual({ ui }, link));
+    for (const content of [
+      {}, { lab: {} }, { lab: [] }, { lab: { type: 123 } }, { lab: { type: " " } }, { lab: { type: "unknown" } },
+      { lab: { type: "matrix", rows: [] } }, { lab: { type: "concept_map" } }, { lab: { type: "expr_calculus" } },
+      { ui: {} }, { ui: { type: "plot" } }, { ui: { type: "unknown" } }, { ui: JSON.stringify(ui) }, { uiJson: ui }, { uiJson: JSON.stringify(ui) },
+    ]) {
+      const result = visual(content, link);
+      assert.equal(result.ok, true);
+      assert.equal(result.components.vSyncAndDensity, 0, JSON.stringify(content));
+      assert.ok(result.warnings.includes("cue_missing_lab_visual"));
+      if (content.lab) assert.ok(result.warnings.includes("board_lab_invalid_shape"));
+    }
+  }
+  const sameStep = (lab) => checkBoard({ steps: [{ body: "正文", lab, cues: [{ kind: "connect" }] }] });
+  assertSynced(sameStep(tangent));
+  const unseen = checkBoard(null, [{ kind: "laser", stepId: "prior", target: "lab" }], { existingStepIds: ["prior"] });
+  assert.deepEqual(unseen.warnings, ["cue_missing_lab_visual"]);
+  assert.deepEqual(sameStep(null).warnings, ["cue_missing_lab_visual"]);
 });
 
 // ---------------------------------------------------------------------------
