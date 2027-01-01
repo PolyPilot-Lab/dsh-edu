@@ -47,12 +47,17 @@ final class SpeechOutChunkStarted extends SpeechOutEvent {
   final bool fallback;
 }
 
-/// One chunk fell back from an external voice to system TTS before playback.
+/// One chunk fell back from an external voice to system TTS before playback,
+/// or ended without ever starting native playback ([settled] = true).
 final class SpeechOutChunkFallback extends SpeechOutEvent {
-  const SpeechOutChunkFallback(this.chunkIndex);
+  const SpeechOutChunkFallback(this.chunkIndex, {this.settled = false});
 
   /// Zero-based index of the chunk within this utterance.
   final int chunkIndex;
+
+  /// True when the chunk errored or completed without emitting a native start
+  /// event, so neither a start event nor external word boundaries will arrive.
+  final bool settled;
 }
 
 /// How loud the voice is now (0–1).
@@ -579,6 +584,7 @@ class SpeakerOut implements SpeechOut {
   final _events = StreamController<SpeechOutEvent>.broadcast();
   late final StreamSubscription<CompanionVoiceEvent> _sub;
   final _open = <String>{};
+  final _startedIds = <String>{};
   final _lineText = <String, String>{};
   final _lineIndex = <String, int>{};
   final _fallbackIds = <String>{};
@@ -660,6 +666,7 @@ class SpeakerOut implements SpeechOut {
     if (!_open.contains(event.id)) return;
     switch (event.type) {
       case CompanionVoiceEventType.start:
+        _startedIds.add(event.id);
         if (!_started) {
           unawaited(const DiagnosticsChannel().recordVoiceStage('playback_started'));
           _started = true;
@@ -681,8 +688,15 @@ class SpeakerOut implements SpeechOut {
         if (event.type == CompanionVoiceEventType.error) _failed++;
         if (event.type == CompanionVoiceEventType.done) _saidLines.add(_lineText[event.id] ?? '');
         _open.remove(event.id);
-        _lineIndex.remove(event.id);
+        final started = _startedIds.remove(event.id);
+        final chunkIndex = _lineIndex.remove(event.id);
         _fallbackIds.remove(event.id);
+        if (!started &&
+            event.type != CompanionVoiceEventType.stopped &&
+            chunkIndex != null &&
+            !_events.isClosed) {
+          _events.add(SpeechOutChunkFallback(chunkIndex, settled: true));
+        }
         _release();
         if (_open.isEmpty) {
           _levels?.cancel();
@@ -737,6 +751,7 @@ class SpeakerOut implements SpeechOut {
   void _retire() {
     if (_ended) return;
     _open.clear();
+    _startedIds.clear();
     _lineIndex.clear();
     _fallbackIds.clear();
     _held.clear();
@@ -749,6 +764,7 @@ class SpeakerOut implements SpeechOut {
     if (last is SpeechOutFailed) unawaited(const DiagnosticsChannel().recordVoiceStage('failed'));
     _ended = true;
     if (identical(_owners[_speaker], this)) _owners[_speaker] = null;
+    _startedIds.clear();
     _lineIndex.clear();
     _fallbackIds.clear();
     _levels?.cancel();

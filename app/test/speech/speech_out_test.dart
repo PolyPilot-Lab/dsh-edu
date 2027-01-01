@@ -339,6 +339,48 @@ print('不读');
       expect(speech.asked, ['第一句已经够长了。']);
     });
   });
+
+  group('SpeakerOut chunk fallback settlement', () {
+    test('emits settled SpeechOutChunkFallback when a chunk errors or completes without starting', () async {
+      final speaker = _SharedSpeaker();
+      addTearDown(speaker.output.close);
+      final out = SpeakerOut(speaker);
+      final events = <SpeechOutEvent>[];
+      out.events.listen(events.add);
+
+      out
+        ..add(
+          '第一句先完整写出目标函数、定义域与全部边界条件。'
+          '第二句仔细检查求导过程中的负号变化，把复合函数外层导数和内层导数逐项展开并化简分子分母的公共因子，确认各项符号都没有遗漏。'
+          '第三句最后代入切点坐标核验最终斜率结论。',
+        )
+        ..finish();
+      await pumpEventQueue();
+      expect(speaker.ids, hasLength(3));
+
+      // Chunk 0 starts and finishes normally (never settled-fallback).
+      speaker.emit(CompanionVoiceEventType.start, speaker.ids[0]);
+      speaker.emit(CompanionVoiceEventType.done, speaker.ids[0]);
+      // Chunk 1 falls back then errors before emitting any native start -> settled=true.
+      speaker.emit(CompanionVoiceEventType.fallback, speaker.ids[1]);
+      speaker.emit(CompanionVoiceEventType.error, speaker.ids[1]);
+      // Chunk 2 recovers and plays normally.
+      speaker.emit(CompanionVoiceEventType.start, speaker.ids[2]);
+      speaker.emit(CompanionVoiceEventType.done, speaker.ids[2]);
+      await pumpEventQueue();
+
+      final fallbacks = events.whereType<SpeechOutChunkFallback>().toList();
+      expect(fallbacks, hasLength(2));
+      expect(fallbacks[0].chunkIndex, 1);
+      expect(fallbacks[0].settled, isFalse);
+      expect(fallbacks[1].chunkIndex, 1);
+      expect(fallbacks[1].settled, isTrue);
+
+      final starts = events.whereType<SpeechOutChunkStarted>().toList();
+      expect(starts.map((e) => (e.chunkIndex, e.fallback)), [(0, false), (2, false)]);
+      expect((events.last as SpeechOutDone).natural, isFalse);
+    });
+  });
 }
 
 /// Every piece is 80 ms of 24 kHz PCM.

@@ -91,6 +91,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
   List<String> _activeChunks = const [];
   final Map<int, int> _chunkStartMs = {};
   final Set<int> _fallbackChunkIndices = {};
+  final Set<int> _settledWithoutStartChunks = {};
   String? _activeEdgeVoice;
   String? _activeEdgeRate;
   bool _waitingForBoundaryCache = false;
@@ -343,8 +344,8 @@ class ReadAloudController extends Notifier<ReadAloudState> {
           _startTicker(messageId);
         case SpeechOutChunkStarted(:final chunkIndex, :final fallback):
           _onChunkStarted(messageId, chunkIndex, fallback: fallback);
-        case SpeechOutChunkFallback(:final chunkIndex):
-          _onChunkFallback(messageId, chunkIndex);
+        case SpeechOutChunkFallback(:final chunkIndex, :final settled):
+          _onChunkFallback(messageId, chunkIndex, settled: settled);
         case SpeechOutDone(:final natural):
           _clear(out, completedId: natural ? messageId : null);
         case SpeechOutFailed(:final error):
@@ -400,13 +401,19 @@ class ReadAloudController extends Notifier<ReadAloudState> {
         );
       }
     }
-    final complete = !_waitingForBoundaryCache && _chunkStartMs.length == _activeChunks.length;
+    final resolvedChunks = _chunkStartMs.length + _settledWithoutStartChunks.length;
+    final complete = !_waitingForBoundaryCache && resolvedChunks == _activeChunks.length;
     return (List<EdgeWordBoundary>.unmodifiable(merged), complete);
   }
 
-  void _onChunkFallback(String messageId, int chunkIndex) {
+  void _onChunkFallback(String messageId, int chunkIndex, {bool settled = false}) {
     if (chunkIndex < 0 || chunkIndex >= _activeChunks.length) return;
     _fallbackChunkIndices.add(chunkIndex);
+    if (settled && !_chunkStartMs.containsKey(chunkIndex)) {
+      _settledWithoutStartChunks.add(chunkIndex);
+      _refreshBoundaries(messageId);
+      return;
+    }
     if (_chunkStartMs.containsKey(chunkIndex)) _refreshBoundaries(messageId);
   }
 
@@ -414,6 +421,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     if (chunkIndex < 0 || chunkIndex >= _activeChunks.length) return;
     // Chunk 0 defines t=0 of the utterance clock; later chunks anchor to real elapsed playback time.
     final nowMs = chunkIndex == 0 ? 0 : (_playClock?.elapsedMilliseconds ?? 0);
+    _settledWithoutStartChunks.remove(chunkIndex);
     _chunkStartMs.putIfAbsent(chunkIndex, () => nowMs);
     if (fallback) _fallbackChunkIndices.add(chunkIndex);
     _refreshBoundaries(messageId);
@@ -470,6 +478,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     _activeChunks = const [];
     _chunkStartMs.clear();
     _fallbackChunkIndices.clear();
+    _settledWithoutStartChunks.clear();
     _activeEdgeVoice = null;
     _activeEdgeRate = null;
     _waitingForBoundaryCache = false;
