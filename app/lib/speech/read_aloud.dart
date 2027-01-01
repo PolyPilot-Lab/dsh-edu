@@ -49,7 +49,7 @@ class ReadAloudState {
   /// Elapsed playback time in milliseconds while [phase] is [ReadAloudPhase.playing].
   final int elapsedMs;
 
-  /// Word-level timing boundaries captured from Edge TTS for the active utterance.
+  /// Edge word timings for chunks whose native playback has started.
   final List<EdgeWordBoundary> activeBoundaries;
 
   /// True once all word boundaries for the active utterance are known (including
@@ -93,7 +93,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
   final Set<int> _fallbackChunkIndices = {};
   String? _activeEdgeVoice;
   String? _activeEdgeRate;
-  bool _boundariesComplete = false;
+  bool _waitingForBoundaryCache = false;
   bool _modifiedEdgeDefaultSpeed = false;
   bool _hasUserSetPlaybackRate = false;
   int _rateWriteSerial = 0;
@@ -197,6 +197,9 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     }
   }
 
+  // Markdown can both damage a recognizable token and join fragments into one.
+  static String _speechText(String markdown) => maskSecrets(speakable(maskSecrets(markdown, mark: '')), mark: '');
+
   /// Silently pre-synthesizes up to [maxChunks] chunks of [markdown] for
   /// [messageId] into [edgeTtsCache] when the active voice source is
   /// [CompanionVoiceSource.edge].
@@ -210,7 +213,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     int maxChunks = defaultPrefetchMaxChunks,
   }) async {
     if (!ref.mounted || maxChunks <= 0) return;
-    final text = speakable(maskSecrets(markdown, mark: ''));
+    final text = _speechText(markdown);
     if (text.isEmpty) return;
 
     final prefetchRun = _run;
@@ -280,8 +283,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     final reading = state.id;
     stop();
     if (reading == messageId) return;
-    // Mask credentials at the speech boundary too so silent/direct callers can never leak secrets.
-    final text = speakable(maskSecrets(markdown, mark: ''));
+    final text = _speechText(markdown);
     if (text.isEmpty) {
       onError?.call(const DeepSeekSpeechError(DeepSeekSpeechFailure.rejected));
       return;
@@ -315,12 +317,10 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       _activeChunks = _chunkForEdge(text);
       _activeEdgeVoice = settings.edgeVoice;
       _activeEdgeRate = edgeTtsRateForSpeed(utteranceRate);
-      _boundariesComplete = false;
     } else {
       _activeChunks = const [];
       _activeEdgeVoice = null;
       _activeEdgeRate = null;
-      _boundariesComplete = true;
       if (_modifiedEdgeDefaultSpeed) setEdgeTtsDefaultSpeed(state.playbackRate);
     }
     final out = speechOutFor(
@@ -334,12 +334,8 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     _sub = out.events.listen((event) {
       if (!identical(_out, out)) return;
       switch (event) {
-        case SpeechOutStarted(:final fallbackToSystem):
-          if (fallbackToSystem) {
-            _activeChunks = const [];
-            _activeEdgeVoice = null;
-            _activeEdgeRate = null;
-          }
+        case SpeechOutStarted():
+          // A system fallback applies only to its chunk. Later chunks may still play via Edge.
           _startTicker(messageId);
         case SpeechOutChunkStarted(:final chunkIndex, :final fallback):
           _onChunkStarted(messageId, chunkIndex, fallback: fallback);
@@ -377,28 +373,17 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       return (const [], true);
     }
     final merged = <EdgeWordBoundary>[];
-    int? estimatedShiftMs = 0;
-    var allFound = true;
+    // Unstarted chunks have their own event. Only a cache miss needs a ticker retry.
+    _waitingForBoundaryCache = false;
     for (var i = 0; i < _activeChunks.length; i++) {
-      if (_fallbackChunkIndices.contains(i)) {
-        // System TTS runs on its own timing: never merge Edge boundaries for
-        // this chunk, and wait for a real native start anchor on later Edge chunks.
-        estimatedShiftMs = null;
-        continue;
-      }
-      // Anchor to the real native start clock once observed; fall back to
-      // cumulative inferred durations for upcoming chunks or legacy SpeechOut.
-      final chunkShiftMs = _chunkStartMs[i] ?? estimatedShiftMs;
-      if (chunkShiftMs == null) {
-        allFound = false;
-        continue;
-      }
+      // A prefetch cannot predict the handoff gap. Once a cue fires it cannot be retimed.
+      final chunkShiftMs = _chunkStartMs[i];
+      if (chunkShiftMs == null || _fallbackChunkIndices.contains(i)) continue;
       final chunk = _activeChunks[i];
       final key = EdgeTtsCache.keyFor(voice: voice, rate: rate, text: chunk);
       final hit = edgeTtsCache.peek(key);
       if (hit == null) {
-        allFound = false;
-        estimatedShiftMs = null;
+        _waitingForBoundaryCache = true;
         continue;
       }
       for (final b in hit.boundaries) {
@@ -410,42 +395,32 @@ class ReadAloudController extends Notifier<ReadAloudState> {
           ),
         );
       }
-      estimatedShiftMs = chunkShiftMs + hit.inferredDurationMs;
     }
-    return (List<EdgeWordBoundary>.unmodifiable(merged), allFound);
+    final complete = !_waitingForBoundaryCache && _chunkStartMs.length == _activeChunks.length;
+    return (List<EdgeWordBoundary>.unmodifiable(merged), complete);
   }
 
   void _onChunkFallback(String messageId, int chunkIndex) {
     if (chunkIndex < 0 || chunkIndex >= _activeChunks.length) return;
     _fallbackChunkIndices.add(chunkIndex);
-    _chunkStartMs.remove(chunkIndex);
-    if (!ref.mounted || state.phase != ReadAloudPhase.playing || state.id != messageId) return;
-    final (updated, done) = _collectActiveBoundaries();
-    _boundariesComplete = done;
-    if (!_sameBoundaries(updated, state.activeBoundaries) || done != state.boundariesComplete) {
-      state = state.copyWith(
-        elapsedMs: _playClock?.elapsedMilliseconds ?? state.elapsedMs,
-        activeBoundaries: updated,
-        boundariesComplete: done,
-      );
-    }
+    if (_chunkStartMs.containsKey(chunkIndex)) _refreshBoundaries(messageId);
   }
 
   void _onChunkStarted(String messageId, int chunkIndex, {bool fallback = false}) {
     if (chunkIndex < 0 || chunkIndex >= _activeChunks.length) return;
-    if (fallback) {
-      _onChunkFallback(messageId, chunkIndex);
-      return;
-    }
     // Chunk 0 defines t=0 of the utterance clock; later chunks anchor to real elapsed playback time.
     final nowMs = chunkIndex == 0 ? 0 : (_playClock?.elapsedMilliseconds ?? 0);
     _chunkStartMs.putIfAbsent(chunkIndex, () => nowMs);
+    if (fallback) _fallbackChunkIndices.add(chunkIndex);
+    _refreshBoundaries(messageId);
+  }
+
+  void _refreshBoundaries(String messageId) {
     if (!ref.mounted || state.phase != ReadAloudPhase.playing || state.id != messageId) return;
     final (updated, done) = _collectActiveBoundaries();
-    _boundariesComplete = done;
     if (!_sameBoundaries(updated, state.activeBoundaries) || done != state.boundariesComplete) {
       state = state.copyWith(
-        elapsedMs: nowMs,
+        elapsedMs: _playClock?.elapsedMilliseconds ?? state.elapsedMs,
         activeBoundaries: updated,
         boundariesComplete: done,
       );
@@ -459,7 +434,6 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     final clockHandle = clock.stopwatch()..start();
     _playClock = clockHandle;
     final (initialBoundaries, complete) = _collectActiveBoundaries();
-    _boundariesComplete = complete;
     state = ReadAloudState(
       id: messageId,
       phase: ReadAloudPhase.playing,
@@ -473,18 +447,13 @@ class ReadAloudController extends Notifier<ReadAloudState> {
         _stopTicker();
         return;
       }
-      var boundaries = state.activeBoundaries;
-      if (!_boundariesComplete) {
-        final (updated, done) = _collectActiveBoundaries();
-        _boundariesComplete = done;
-        if (!_sameBoundaries(updated, boundaries)) {
-          boundaries = updated;
-        }
-      }
+      final (boundaries, done) = _waitingForBoundaryCache
+          ? _collectActiveBoundaries()
+          : (state.activeBoundaries, state.boundariesComplete);
       state = state.copyWith(
         elapsedMs: clockHandle.elapsedMilliseconds,
-        activeBoundaries: boundaries,
-        boundariesComplete: _boundariesComplete,
+        activeBoundaries: _sameBoundaries(boundaries, state.activeBoundaries) ? state.activeBoundaries : boundaries,
+        boundariesComplete: done,
       );
     });
   }
@@ -499,7 +468,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     _fallbackChunkIndices.clear();
     _activeEdgeVoice = null;
     _activeEdgeRate = null;
-    _boundariesComplete = false;
+    _waitingForBoundaryCache = false;
   }
 
   void _clear(SpeechOut out, {String? completedId}) {

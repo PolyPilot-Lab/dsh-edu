@@ -213,8 +213,11 @@ void main() {
       expect(allChunks.length, greaterThanOrEqualTo(3));
 
       final sentSsml = <String>[];
+      final speaker = _RecordingSpeaker();
+      addTearDown(speaker.dispose);
       final container = ProviderContainer(
         overrides: [
+          speechSpeakerProvider.overrideWithValue(speaker),
           speechVoiceSettingsProvider.overrideWith(
             () => _FixedSpeechVoiceSettings(const CompanionVoiceSettings(source: CompanionVoiceSource.edge)),
           ),
@@ -240,6 +243,17 @@ void main() {
       expect(sentSsml, hasLength(1));
       expect(sentSsml.single, isNot(contains('1234567890abcdefghij')));
       expect(sentSsml.single, isNot(contains('abcdefghijklmnopqrstuvwxyz1234567890')));
+
+      // Emphasis joins the first token and strips the underscores from the second.
+      const markdown = '请核对 sk-**proj**1234567890abcdefghij 和 sk_live_secretvalue9876543210 后继续。';
+      final ctrl = container.read(readAloudProvider.notifier);
+      sentSsml.clear();
+      await ctrl.prefetch('markdown', markdown);
+      await ctrl.toggle('markdown', markdown);
+      expect(sentSsml, [speaker.spoken.single.text]);
+      expect(sentSsml.single, contains('后继续'));
+      expect(sentSsml.single, isNot(contains('1234567890abcdefghij')));
+      expect(sentSsml.single, isNot(contains('secretvalue9876543210')));
     });
   });
 
@@ -477,7 +491,7 @@ void main() {
           (_) {},
         );
 
-    test('shifts chunk 2 & 3 WordBoundary offsets right by exact 300ms player handoff gap', () async {
+    test('cached chunks wait for native start and the same player fires the circle at 630ms, never 330ms', () async {
       var now = DateTime.utc(2027, 1, 1, 12, 0, 0);
       await withClock(Clock(() => now), () async {
         const chunk1 = '第一句先完整写出目标函数、定义域与全部边界条件。';
@@ -514,12 +528,14 @@ void main() {
         final playedIds = <String>[];
         final chunk1Ready = Completer<String>();
         final chunk2Ready = Completer<String>();
+        final chunk3Ready = Completer<String>();
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
           if (call.method == 'play') {
             final id = (call.arguments as Map)['id'] as String;
             playedIds.add(id);
             if (playedIds.length == 1 && !chunk1Ready.isCompleted) chunk1Ready.complete(id);
             if (playedIds.length == 2 && !chunk2Ready.isCompleted) chunk2Ready.complete(id);
+            if (playedIds.length == 3 && !chunk3Ready.isCompleted) chunk3Ready.complete(id);
             return true;
           }
           return switch (call.method) {
@@ -544,37 +560,11 @@ void main() {
         final ctrl = container.read(readAloudProvider.notifier);
         await ctrl.toggle('calib-step', fullText);
 
-        // t = 0ms: chunk 1 starts playing -> provisional offsets use inferredDurationMs (200ms, 750ms).
+        // All three files are warm, but only the first native start is known.
         final id1 = await chunk1Ready.future.timeout(const Duration(seconds: 2));
         await emitNative('start', id1);
         await Future<void>.delayed(Duration.zero);
 
-        expect(container.read(readAloudProvider).activeBoundaries, const [
-          EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句'),
-          EdgeWordBoundary(offsetMs: 200, durationMs: 250, text: '第二句'),
-          EdgeWordBoundary(offsetMs: 450, durationMs: 300, text: '负号'),
-          EdgeWordBoundary(offsetMs: 750, durationMs: 200, text: '第三句'),
-        ]);
-
-        // t = 200ms: chunk 1 ends.
-        now = now.add(const Duration(milliseconds: 200));
-        await emitNative('done', id1);
-        final id2 = await chunk2Ready.future.timeout(const Duration(seconds: 2));
-
-        // Simulate a 300ms native player handoff gap -> chunk 2 actually starts at t = 500ms.
-        now = now.add(const Duration(milliseconds: 300));
-        await emitNative('start', id2);
-        await Future<void>.delayed(Duration.zero);
-
-        final calibrated = container.read(readAloudProvider).activeBoundaries;
-        expect(calibrated, const [
-          EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句'),
-          EdgeWordBoundary(offsetMs: 500, durationMs: 250, text: '第二句'),
-          EdgeWordBoundary(offsetMs: 750, durationMs: 300, text: '负号'),
-          EdgeWordBoundary(offsetMs: 1050, durationMs: 200, text: '第三句'),
-        ]);
-
-        // Verify EduBoardPlayer aligns the whiteboard red-circle cue to the +300ms shifted time (750 - 120 = 630ms).
         const cue = EduBoardCue(id: 'c_neg', kind: EduCueKind.circle, stepId: 's1', word: '负号');
         final step = const EduBoardStep(
           id: 's1',
@@ -596,18 +586,67 @@ void main() {
         );
         player.start(nowMs: 0);
         player.onVoiceStarted('s1', nowMs: 0);
-        expect(player.onWordBoundaries('s1', calibrated, elapsedMs: 500, nowMs: 500), isEmpty);
+        final first = container.read(readAloudProvider);
+        expect(first.activeBoundaries, const [EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句')]);
+        expect(first.boundariesComplete, isFalse);
+        expect(
+          player.onWordBoundaries('s1', first.activeBoundaries, boundariesComplete: first.boundariesComplete),
+          isEmpty,
+        );
+
+        // t = 200ms: chunk 1 ends.
+        now = now.add(const Duration(milliseconds: 200));
+        await emitNative('done', id1);
+        final id2 = await chunk2Ready.future.timeout(const Duration(seconds: 2));
+
+        // The old estimate (200 + 250 - 120) would permanently consume the cue in this gap.
+        now = now.add(const Duration(milliseconds: 130));
+        expect(player.tick(330), isEmpty);
+        expect(player.emittedCueIds, isEmpty);
+        now = now.add(const Duration(milliseconds: 170));
+        await emitNative('start', id2);
+        await Future<void>.delayed(Duration.zero);
+
+        final calibrated = container.read(readAloudProvider);
+        expect(calibrated.activeBoundaries, const [
+          EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句'),
+          EdgeWordBoundary(offsetMs: 500, durationMs: 250, text: '第二句'),
+          EdgeWordBoundary(offsetMs: 750, durationMs: 300, text: '负号'),
+        ]);
+        expect(calibrated.boundariesComplete, isFalse);
+        expect(
+          player.onWordBoundaries(
+            's1',
+            calibrated.activeBoundaries,
+            elapsedMs: calibrated.elapsedMs,
+            nowMs: 500,
+            boundariesComplete: calibrated.boundariesComplete,
+          ),
+          isEmpty,
+        );
         expect(player.tick(629), isEmpty);
         final cueEffects = player.tick(630);
         expect(cueEffects, hasLength(1));
         expect((cueEffects.single as EduPlayerCueEffect).cue.id, 'c_neg');
         expect((cueEffects.single as EduPlayerCueEffect).triggerMs, 630);
 
+        now = now.add(const Duration(milliseconds: 550));
+        await emitNative('done', id2);
+        final id3 = await chunk3Ready.future.timeout(const Duration(seconds: 2));
+        now = now.add(const Duration(milliseconds: 100));
+        await emitNative('start', id3);
+        await Future<void>.delayed(Duration.zero);
+        final complete = container.read(readAloudProvider);
+        expect(complete.boundariesComplete, isTrue);
+        expect(complete.activeBoundaries, [
+          ...calibrated.activeBoundaries,
+          const EdgeWordBoundary(offsetMs: 1150, durationMs: 200, text: '第三句'),
+        ]);
         ctrl.stop();
       });
     });
 
-    test('R2: chunk 1 403-cooldown fallback to system TTS never merges late-arriving Edge prefetch boundaries', () async {
+    test('chunk 2 403-cooldown fallback to system TTS never merges late-arriving Edge prefetch boundaries', () async {
       const chunk1 = '第一句先完整写出目标函数、定义域与全部边界条件。';
       const chunk2 = '第二句仔细检查求导过程中的负号变化，并把各项符号核对清楚。';
       const fullText = '$chunk1$chunk2';
@@ -679,6 +718,8 @@ void main() {
       // Chunk 1 finishes; chunk 2 hits 403 cooldown -> CompanionSpeaker emits fallback and speaks via system TTS.
       await emitNative('done', id1);
       final id2 = await spokenChunk2.future.timeout(const Duration(seconds: 2));
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(readAloudProvider).boundariesComplete, isFalse);
       await emitNative('start', id2);
       await Future<void>.delayed(Duration.zero);
       expect(container.read(readAloudProvider).boundariesComplete, isTrue);
@@ -706,7 +747,7 @@ void main() {
       ctrl.stop();
     });
 
-    test('R2: pre-cached chunk 1 drops Edge boundaries immediately on fallback and chunk 2 re-anchors cleanly', () async {
+    test('pre-cached chunk 2 falls back without publishing Edge timings and chunk 3 re-anchors cleanly', () async {
       var now = DateTime.utc(2027, 1, 1, 13, 0, 0);
       await withClock(Clock(() => now), () async {
         const chunk1 = '第一句先完整写出目标函数、定义域与全部边界条件。';
@@ -786,11 +827,12 @@ void main() {
         final ctrl = container.read(readAloudProvider.notifier);
         await ctrl.toggle('r2-precached-fallback', fullText);
 
-        // During chunk 1 playback, provisional boundaries include all 3 cached chunks.
+        // Neither the refused clip nor the following clip has started yet.
         final id1 = await play1.future.timeout(const Duration(seconds: 2));
         await emitNative('start', id1);
         await Future<void>.delayed(Duration.zero);
-        expect(container.read(readAloudProvider).activeBoundaries, hasLength(4));
+        expect(container.read(readAloudProvider).activeBoundaries, hasLength(1));
+        expect(container.read(readAloudProvider).boundariesComplete, isFalse);
 
         // Chunk 1 ends -> chunk 2 play fails -> fallback emitted BEFORE native start!
         now = now.add(const Duration(milliseconds: 200));
@@ -798,8 +840,7 @@ void main() {
         final id2 = await fallbackSpeak2.future.timeout(const Duration(seconds: 2));
         await Future<void>.delayed(Duration.zero);
 
-        // Immediately upon fallback (even before chunk 2's system-TTS start), chunk 2's Edge boundaries
-        // are stripped AND chunk 3 waits for its real Edge start anchor rather than taking a bogus 200ms shift.
+        // Refusal cannot expose the cached Edge timings for either remaining chunk.
         expect(container.read(readAloudProvider).activeBoundaries, const [
           EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句'),
         ]);

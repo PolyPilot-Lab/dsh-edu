@@ -734,12 +734,11 @@ void main() {
     test('P1-7: mid-utterance setPlaybackRate preserves in-flight utterance rate and boundary lookups', () async {
       final mp3 = [0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB];
       final playedNativeId = Completer<String>();
+      final secondNativeId = Completer<String>();
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
         if (call.method == 'play') {
-          final id = (call.arguments as Map)['id'] as String?;
-          if (id != null && !playedNativeId.isCompleted) {
-            playedNativeId.complete(id);
-          }
+          final id = (call.arguments as Map)['id'] as String;
+          (playedNativeId.isCompleted ? secondNativeId : playedNativeId).complete(id);
         }
         return switch (call.method) {
           'ready' || 'play' || 'speak' => true,
@@ -793,22 +792,25 @@ void main() {
       expect(container.read(readAloudProvider).playbackRate, 1.5);
       expect(edgeTtsDefaultRate, '+0%');
 
-      // Complete chunk 2 at the utterance's captured rate (+0%) and verify ticker merges its boundaries.
+      // Completing the +0% synthesis does not start the second playback clock.
       chunk2Gate.complete(
         EdgeTtsSynthesisResult(
           audio: CompanionVoiceAudio(Uint8List.fromList(mp3), 'mp3'),
           boundaries: const [EdgeWordBoundary(offsetMs: 0, durationMs: 250, text: '第二句')],
         ),
       );
-      final waitClock = Stopwatch()..start();
-      while (container.read(readAloudProvider).activeBoundaries.length < 2 &&
-          waitClock.elapsed < const Duration(seconds: 3)) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
+      await emitNative('done', nativeId);
+      final nextId = await secondNativeId.future.timeout(const Duration(seconds: 5));
       expect(container.read(readAloudProvider).activeBoundaries, const [
         EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句'),
-        EdgeWordBoundary(offsetMs: 200, durationMs: 250, text: '第二句'),
       ]);
+      expect(container.read(readAloudProvider).boundariesComplete, isFalse);
+      await emitNative('start', nextId);
+      await Future<void>.delayed(Duration.zero);
+      final playing = container.read(readAloudProvider);
+      expect(playing.activeBoundaries.map((b) => b.text), ['第一句', '第二句']);
+      expect(playing.activeBoundaries.last.durationMs, 250);
+      expect(playing.boundariesComplete, isTrue);
 
       // Stopping the utterance applies the pending 1.5 (+50%) default rate for future utterances.
       ctrl.stop();

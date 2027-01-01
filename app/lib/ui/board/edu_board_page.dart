@@ -1700,9 +1700,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   /// (LIFO) so a student question or lasso interruption freezes the timeline
   /// without losing progress or repeating cues on resume.
   void _interruptLectureForQuestion() {
-    final player = _player;
-    if (player == null || player.isDisposed) return;
-    if (player.phase == EduPlayerPhase.idle || player.phase == EduPlayerPhase.done) return;
+    if (!_isPlayerRunning) {
+      // Before pace or ledger approval there is no checkpoint. Invalidate the pending start instead.
+      if (_pendingAutoLectureStart || _autoPlayNotifier.active) _stopAutoPlay();
+      return;
+    }
+    final player = _player!;
     // Do not let a late cue or hint approval reveal cards while paused.
     _lectureRevision++;
     player.onInterrupt(nowMs: _pendingAdvance?.$2 ?? _playerNowMs());
@@ -1864,6 +1867,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         if (next.activeBoundaries.isNotEmpty &&
             (_timeRefStepId != playingStep.id ||
                 next.activeBoundaries.length > _timeRefBoundaryCount ||
+                prev?.boundariesComplete != next.boundariesComplete ||
                 !identical(prev?.activeBoundaries, next.activeBoundaries))) {
           if (_timeRefStepId != playingStep.id) {
             _timeRefFiredCueIds.clear();
@@ -1876,10 +1880,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             boundaries: next.activeBoundaries,
             cuePhrases: playingStep.cuePhrases,
           );
-          final hasPhraseMatch = timings.any((t) => t.matchedPhrase);
-          if (hasPhraseMatch) {
+          final hasTimedCue =
+              playingStep.cuePhrases.isNotEmpty ||
+              timings.any((t) => t.matchedPhrase || (t.cue.word?.isNotEmpty ?? false));
+          if (hasTimedCue) {
             _cueOverlay.cancelScheduled();
             for (final timing in timings) {
+              // A partial transcript cannot predict the timing of a later phrase.
+              if (!timing.matchedPhrase && !next.boundariesComplete) continue;
               if (_timeRefFiredCueIds.contains(timing.cue.id)) continue;
               // Word-boundary callbacks bypass _applyCues and must never bypass the ledger.
               if (timing.cue.kind != EduCueKind.clear && !timing.cue.targetsVisible(_doc, _revealedCount)) continue;
@@ -1952,7 +1960,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   void _startLectureWalkthrough({bool glideCamera = true}) {
-    if (_revealedCount == 0 || !mounted) {
+    if (_revealedCount == 0 || !mounted || _voiceCallActive) {
       if (_pendingAutoLectureStart) {
         _pendingAutoLectureStart = false;
         _writingNotifier.finishNow();
@@ -2505,9 +2513,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       });
       return;
     }
-    if (_isPlayerRunning) {
-      _interruptLectureForQuestion();
-    }
+    _interruptLectureForQuestion();
     Feel.tick();
     setState(() {
       _circledStepIds = hits.toSet();
@@ -2660,7 +2666,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             },
             onActiveChanged: (on) {
               if (!isCurrent()) return;
-              if (on && _isPlayerRunning) _interruptLectureForQuestion();
+              if (on) _interruptLectureForQuestion();
               if (_voiceCallActive != on) setState(() => _voiceCallActive = on);
             },
             playbackSpeed: readState.playbackRate,
@@ -2754,13 +2760,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             onEditShortcut: _handleEditShortcut,
             onLassoRegionHit: _handleLassoRegionHit,
             onUserMoved: () {
-              if (_tool != EduBoardTool.lasso && _autoPlayNotifier.active) {
-                if (_isPlayerRunning) {
-                  _interruptLectureForQuestion();
-                } else {
-                  _stopAutoPlay();
-                }
-              }
+              if (_tool != EduBoardTool.lasso) _interruptLectureForQuestion();
               if (!_detached || _overview) {
                 setState(() {
                   _detached = true;
