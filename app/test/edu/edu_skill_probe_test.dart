@@ -17,7 +17,12 @@ class _ProbeBridge extends SkillFileBridge {
   final Directory root;
   final changes = <String>[];
   RuntimePhase phase = RuntimePhase.notInstalled;
-  int generation = 1;
+  int? generation = 1;
+  String? token = 'fixture';
+  String version = 'v1';
+  String? url = 'http://127.0.0.1:1';
+  void Function()? onStatus;
+  void Function()? onStop;
 
   @override
   Stream<RuntimeEvent> get events => const Stream.empty();
@@ -26,8 +31,17 @@ class _ProbeBridge extends SkillFileBridge {
   Future<RuntimeLogSnapshot> logSnapshot({int lines = 300}) async => const RuntimeLogSnapshot([], 0);
 
   @override
-  Future<RuntimeStatus> status() async =>
-      RuntimeStatus(phase: phase, baseUrl: 'http://127.0.0.1:1', token: 'fixture', managedSkillGeneration: generation);
+  Future<RuntimeStatus> status() async {
+    onStatus?.call();
+    final running = phase == RuntimePhase.running;
+    return RuntimeStatus(
+      phase: phase,
+      installedVersion: phase == RuntimePhase.notInstalled ? null : version,
+      baseUrl: running ? url : null,
+      token: running ? token : null,
+      managedSkillGeneration: running ? generation : null,
+    );
+  }
 
   @override
   Future<void> install({bool dropKept = false}) async {
@@ -51,6 +65,7 @@ class _ProbeBridge extends SkillFileBridge {
   Future<void> stop() async {
     changes.add('stop');
     phase = RuntimePhase.installed;
+    onStop?.call();
   }
 }
 
@@ -66,7 +81,11 @@ void main() {
     });
     tearDown(() => root.deleteSync(recursive: true));
 
-    Future<String> launch({bool install = true, UiSkillBundleLoader? visual}) async {
+    Future<String> launch({
+      bool install = true,
+      UiSkillBundleLoader? visual,
+      Duration stopLimit = const Duration(seconds: 3),
+    }) async {
       final container = ProviderContainer(
         overrides: [
           eduEditionProvider.overrideWithValue(true),
@@ -77,7 +96,7 @@ void main() {
         ],
       );
       try {
-        return await checkEduSkills(container, allowInstall: install);
+        return await checkEduSkills(container, allowInstall: install, stopLimit: stopLimit);
       } finally {
         container.dispose();
       }
@@ -100,6 +119,7 @@ void main() {
       bridge.changes.clear();
       expect(await launch(), 'read-only 8/8');
       bridge.phase = RuntimePhase.running;
+      expect(await launch(), 'running 8/8 (read-only)');
       final path = '${root.path}/root/.dsh/skills/$eduSkillName/scripts/ledger.mjs';
       final bytes = await File(path).readAsBytes();
       bytes[0] ^= 1;
@@ -117,17 +137,107 @@ void main() {
       expect(bridge.changes, ['install', 'start', 'stop']);
     });
 
-    test('does not stop another engine generation after the batch', () async {
-      await expectLater(
-        launch(
-          visual: () {
-            bridge.generation++;
-            return loadUiSkillBundle(null, visualSkillName);
-          },
-        ),
-        failure('engine changed'),
-      );
-      expect(bridge.changes, ['install', 'start']);
+    test('waits for native shutdown after acknowledgement, allowing a retired skill grant', () async {
+      final observations = [RuntimePhase.running, RuntimePhase.stopping, RuntimePhase.installed];
+      bridge.onStop = () {
+        bridge.generation = null;
+        bridge.onStatus = () => bridge.phase = observations.removeAt(0);
+      };
+      expect(await launch(), 'fresh 8/8');
+      expect(observations, isEmpty);
+      expect(bridge.changes, ['install', 'start', 'stop']);
     });
+
+    test('does not start or stop an engine that appeared during installation', () async {
+      bridge.onStatus = () {
+        if (bridge.phase == RuntimePhase.installed) bridge.phase = RuntimePhase.running;
+      };
+      await expectLater(launch(), failure('engine changed'));
+      expect(bridge.changes, ['install']);
+    });
+
+    test('does not certify an engine replacement during shutdown or issue another stop', () async {
+      bridge.onStop = () {
+        bridge.phase = RuntimePhase.running;
+        bridge.generation = 2;
+      };
+      await expectLater(launch(), failure('engine changed'));
+      expect(bridge.changes, ['install', 'start', 'stop']);
+    });
+
+    test('does not certify a different installation after stop', () async {
+      bridge.onStop = () => bridge.version = 'v2';
+      await expectLater(launch(), failure('engine changed'));
+      expect(bridge.changes, ['install', 'start', 'stop']);
+    });
+
+    test('does not treat an error after stop as a verified shutdown', () async {
+      bridge.onStop = () => bridge.phase = RuntimePhase.error;
+      await expectLater(launch(), failure('stop failed'));
+      expect(bridge.changes, ['install', 'start', 'stop']);
+    });
+
+    test('does not report success on a stuck stop or retry the stop', () async {
+      bridge.onStop = () => bridge.phase = RuntimePhase.stopping;
+      await expectLater(launch(stopLimit: const Duration(milliseconds: 20)), failure('stop timeout'));
+      expect(bridge.changes, ['install', 'start', 'stop']);
+    });
+
+    test('cannot certify cold files when the engine started during the check', () async {
+      await launch();
+      bridge.changes.clear();
+      var reads = 0;
+      bridge.onStatus = () {
+        if (++reads == 2) bridge.phase = RuntimePhase.running;
+      };
+      await expectLater(launch(), failure('engine changed'));
+      expect(bridge.changes, isEmpty);
+    });
+
+    test('does not certify a running read if its generation changes', () async {
+      await launch();
+      bridge.changes.clear();
+      bridge.phase = RuntimePhase.running;
+      var reads = 0;
+      bridge.onStatus = () {
+        if (++reads == 2) bridge.generation = 2;
+      };
+      await expectLater(launch(), failure('engine changed'));
+      expect(bridge.changes, isEmpty);
+    });
+
+    for (final missing in <String, void Function()>{
+      'grant': () => bridge.generation = null,
+      'endpoint': () => bridge.url = null,
+      'token': () => bridge.token = '',
+    }.entries) {
+      test('does not install skills or stop a run with no ${missing.key}', () async {
+        missing.value();
+        await expectLater(launch(), failure('engine start'));
+        expect(bridge.changes, ['install', 'start']);
+        expect(Directory('${root.path}/root/.dsh/skills').existsSync(), isFalse);
+      });
+    }
+
+    for (final change in <String, void Function()>{
+      'version': () => bridge.version = 'v2',
+      'generation': () => bridge.generation = 2,
+      'missing grant': () => bridge.generation = null,
+      'token': () => bridge.token = 'new',
+      'endpoint': () => bridge.url = 'http://127.0.0.1:2',
+    }.entries) {
+      test('does not stop another engine after a change in ${change.key}', () async {
+        await expectLater(
+          launch(
+            visual: () {
+              change.value();
+              return loadUiSkillBundle(null, visualSkillName);
+            },
+          ),
+          failure('engine changed'),
+        );
+        expect(bridge.changes, ['install', 'start']);
+      });
+    }
   });
 }
