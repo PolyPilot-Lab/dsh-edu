@@ -4,6 +4,7 @@ import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/board/edu_board_lasso.dart';
 import 'package:dsh_app/board/edu_board_layout.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
+import 'package:dsh_app/board/edu_lab_humanities_spec.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -59,6 +60,78 @@ EduBoardLayout _layout([Rect card = _card]) => EduBoardLayout(
 );
 
 void main() {
+  const formulaCard = Rect.fromLTWH(40, 80, 380, 120);
+  const labelAnchors = {
+    EduCueTarget.title: Rect.fromLTWH(96, 9, 272, 22),
+    EduCueTarget.formula: Rect.fromLTWH(142, 43, 64, 40),
+  };
+  EduBoardLayout single(EduBoardStep step, Rect rect) => EduBoardLayout(
+    columns: const [],
+    steps: {step.id: EduPlacedStep(step: step, visualColumn: 0, rect: rect)},
+    bounds: rect,
+  );
+
+  for (final body in ['', 'Evaluate.']) {
+    test('loop around a right aligned equation tag selects its measured formula (body=$body)', () {
+      final step = EduBoardStep(
+        id: 's',
+        columnIndex: 0,
+        order: 0,
+        kind: EduStepKind.derivation,
+        title: 'Slope',
+        formula: '2x',
+        tag: '(1.1)',
+        body: body,
+      );
+      final layout = single(step, formulaCard);
+      const anchors = {'s': labelAnchors};
+      final hit = hitTestLassoRegion(
+        points: superellipseLoop(const Rect.fromLTWH(368, 131, 40, 28), pad: 0),
+        layout: layout,
+        stepAnchors: anchors,
+      )!;
+      expect(hit.target, EduCueTarget.formula);
+      expect(resolveCueTargetWorldRect('s', hit.target, layout, anchors), const Rect.fromLTWH(182, 123, 64, 40));
+    });
+  }
+
+  test('a locked prediction never infers a formula below the measured heading', () {
+    const step = EduBoardStep(
+      id: 's',
+      columnIndex: 0,
+      order: 0,
+      kind: EduStepKind.derivation,
+      title: 'Slope',
+      formula: '2x',
+      predict: EduPredictChallenge(question: 'Slope?', options: ['2x', 'x']),
+    );
+    const card = Rect.fromLTWH(0, 0, 380, 300);
+    final layout = single(step, card);
+    final points = superellipseLoop(const Rect.fromLTWH(150, 43, 80, 24), pad: 0);
+    const anchors = {
+      's': {EduCueTarget.title: Rect.fromLTWH(96, 9, 272, 22)},
+    };
+    final hit = hitTestLassoRegion(points: points, layout: layout, stepAnchors: anchors)!;
+    expect(hit.target, EduCueTarget.card);
+    expect(resolveCueTargetWorldRect('s', hit.target, layout, anchors), card);
+    const measured = {'s': labelAnchors};
+    final unlocked = <String>{'s'};
+    EduLassoRegionHit select(List<Offset> stroke) =>
+        hitTestLassoRegion(points: stroke, layout: layout, stepAnchors: measured, unlockedPredictStepIds: unlocked)!;
+    expect(select(points).target, EduCueTarget.formula);
+    expect(select(points).worldRect, labelAnchors[EduCueTarget.formula]);
+    unlocked.clear();
+    for (final stroke in [
+      points,
+      const [Offset(180, 62)],
+      const [Offset(150, 82), Offset(210, 82)],
+    ]) {
+      expect(select(stroke).target, EduCueTarget.card);
+      expect(select(stroke).worldRect, card);
+    }
+    expect(select(const [Offset(180, 20)]).target, EduCueTarget.title);
+  });
+
   test('measured local regions win, while empty and non-finite measurements use the same fallback', () {
     final layout = _layout();
     for (final target in _local.keys) {

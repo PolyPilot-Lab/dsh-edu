@@ -88,6 +88,7 @@ class EduBoardCanvas extends StatefulWidget {
     this.activeLassoPolygon = const [],
     this.activeLassoHighlightRect,
     this.isStepVisibleForLasso,
+    this.unlockedPredictStepIds = const {},
     this.onEditShortcut,
     this.onCameraSettle,
     this.onPointerInteractionStart,
@@ -155,6 +156,9 @@ class EduBoardCanvas extends StatefulWidget {
   /// Optional visibility predicate excluding 0-progress voice-gated cards from
   /// lasso hit-testing and morph targets.
   final bool Function(String stepId)? isStepVisibleForLasso;
+
+  /// Read at the end of each gesture, including after a prediction reset.
+  final Set<String> unlockedPredictStepIds;
 
   /// Optional tablet gesture shortcut callback (2-finger undo, 3-finger redo, stylus double-tap eraser).
   final ValueChanged<EduBoardEditShortcut>? onEditShortcut;
@@ -851,6 +855,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
           points: pts,
           layout: lassoLayout,
           stepAnchors: widget.stepAnchors,
+          unlockedPredictStepIds: widget.unlockedPredictStepIds,
           zoom: cam.zoom,
         );
         final rects = {for (final entry in lassoLayout.steps.entries) entry.key: entry.value.rect};

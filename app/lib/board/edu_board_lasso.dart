@@ -252,15 +252,28 @@ EduLassoRegionHit? hitTestLassoRegion({
   required List<Offset> points,
   required EduBoardLayout layout,
   required Map<String, Map<EduCueTarget, Rect>> stepAnchors,
+  Set<String> unlockedPredictStepIds = const {},
   double zoom = 1.0,
 }) {
   if (points.isEmpty || layout.steps.isEmpty) return null;
   final gesture = classifyLassoGesture(points, zoom: zoom);
-  return switch (gesture) {
+  final hit = switch (gesture) {
     EduLassoGesture.tap => _hitTestTap(_boundsOf(points).center, layout, stepAnchors),
     EduLassoGesture.line => _hitTestLine(points, layout, stepAnchors),
     EduLassoGesture.loop => _hitTestLoop(points, layout, stepAnchors),
   };
+  if (hit == null || hit.target == EduCueTarget.card) return hit;
+  final placed = layout.steps[hit.stepId]!;
+  final step = placed.step;
+  if (step.predict == null || unlockedPredictStepIds.contains(step.id)) return hit;
+
+  // A prediction replaces the answer with a question. Measurements may
+  // lag a reset by one frame. Only the title and a measured prompt above
+  // a media gate remain selectable while the question is locked.
+  final hasMedia = (step.formula?.trim().isNotEmpty ?? false) || step.lab != null || step.uiJson != null;
+  final prompt = hit.target == EduCueTarget.body && hasMedia && step.body.trim().isNotEmpty;
+  if ((hit.target == EduCueTarget.title || prompt) && hit.worldRect != placed.rect) return hit;
+  return EduLassoRegionHit(stepId: step.id, stepOrder: step.order, target: EduCueTarget.card, worldRect: placed.rect);
 }
 
 /// Selects student handwriting strokes actually enclosed or touched by a
@@ -585,12 +598,24 @@ EduLassoRegionHit? _hitTestLoop(
   // Keep the full-card hit box for an unmeasured loop, but infer its
   // label from the same bands used for painting and tightening the ring.
   final step = bestCard.step;
+  // The equation number is drawn separately to the right of the measured
+  // formula. A loop on the number still belongs to the same equation row.
+  final formula = _measuredTargetRect(bestCard.rect, EduCueTarget.formula, anchors?[EduCueTarget.formula]);
+  if (formula != null &&
+      (step.tag?.trim().isNotEmpty ?? false) &&
+      box.center.dx >= formula.right &&
+      box.center.dy >= formula.top &&
+      box.center.dy < formula.bottom) {
+    return EduLassoRegionHit(
+      stepId: step.id, stepOrder: step.order, target: EduCueTarget.formula, worldRect: formula,
+    );
+  }
   var estimated = EduCueTarget.card;
   var nearest = double.infinity;
   for (final target in [
     EduCueTarget.title,
     if (step.formula?.trim().isNotEmpty ?? false) EduCueTarget.formula,
-    EduCueTarget.body,
+    if (step.body.trim().isNotEmpty) EduCueTarget.body,
     if (step.lab != null || step.uiJson != null) EduCueTarget.lab,
   ]) {
     final rect = resolveEduCueTargetRect(cardRect: bestCard.rect, step: step, target: target, measuredAnchors: anchors);
