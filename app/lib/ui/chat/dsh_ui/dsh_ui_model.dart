@@ -10,6 +10,8 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:gpt_markdown/plusparse/scanner.dart' as md;
+
 import '../../../board/edu_board_model.dart' show parseEduBoard;
 import '../../../l10n/l10n.dart';
 import '../../../plugins/native/native_icons.dart' show nativeIcon;
@@ -1190,10 +1192,10 @@ final _dshAppOpenFence = RegExp(r'^(\s{0,3})(`{3,}|~{3,})\s*dsh-app(?:\s.*)?$');
 
 // Read the first info word after any nesting of quote and list markers. Use
 // the same containers for ordinary code so examples inside it stay verbatim.
-final _plainTextPrefix = RegExp(r'^\s*(?:(?:>|(?:[-+*]|\d{1,9}[.)])\s)\s*)*');
-final _plainTextFence = RegExp(r'(`{3,}|~{3,})\s*(\S*)');
+final _plainTextPrefix = RegExp(r'^\s*(?:(?:>|(?:[-+*]|\d{1,9}[.)])(?:\s|$))\s*)*');
 const _boardLanguages = {'dsh-board', 'dsh-board-stream', 'dsh-board-patch', 'dsh-board-cue'};
 final _quoteSeparator = RegExp(r'>\s?');
+final _blankQuoteLine = RegExp(r'^[\s>]*$');
 final _quoteContinuation = RegExp(r'\s*>\s?');
 final _fenceWhitespace = RegExp(r'\s*');
 
@@ -1210,13 +1212,13 @@ int _fenceWidth(String prefix, {int startColumn = 0}) {
 
 // Each quote has its own stack of list content columns. Blank lines preserve
 // it. A dedent removes only the items whose content columns have been left.
-void _trackListIndents(List<List<int>> lists, List<String> parts) {
+void _trackListIndents(List<List<int>> lists, List<String> parts, {required bool emptyItem}) {
   if (lists.length > parts.length) lists.length = parts.length;
   for (final (level, part) in parts.indexed) {
     if (lists.length == level) lists.add([0]);
     final stack = lists[level];
     final leading = _fenceWhitespace.matchAsPrefix(part)![0]!;
-    var column = _fenceWidth(leading);
+    var column = md.indentWidth(leading);
     // A new item or a dedent also ends any quotes nested inside the old item.
     if (column < stack.last || leading.length < part.length) lists.length = level + 1;
     while (stack.last > column) {
@@ -1224,19 +1226,13 @@ void _trackListIndents(List<List<int>> lists, List<String> parts) {
     }
     // Pop before adding the marker width: a wider sibling isn't a child.
     for (final marker in _listMarkerWithPadding.allMatches(part, leading.length)) {
-      column = _fenceWidth(marker[0]!, startColumn: column);
+      // An empty item's first content line starts one column after the marker,
+      // regardless of the presence or amount of trailing whitespace.
+      final empty = emptyItem && level == parts.length - 1 && marker.end == part.length;
+      column = empty ? column + marker[0]!.trimRight().length + 1 : _fenceWidth(marker[0]!, startColumn: column);
       stack.add(column);
     }
   }
-}
-
-int _fenceIndent(String part, int listIndent, {required bool keep}) {
-  if (part.trim().isNotEmpty) return listIndent;
-  if (!keep) return 0;
-  // A fence can have three columns of padding inside its list. Four or more
-  // start literal code, so a dedent back to the item must expose the next board.
-  final width = _fenceWidth(part);
-  return width >= listIndent + 4 ? width : listIndent;
 }
 
 /// Each quote level may itself contain list markers. On subsequent lines
@@ -1244,18 +1240,15 @@ int _fenceIndent(String part, int listIndent, {required bool keep}) {
 /// ends an unfinished block without consuming the following line.
 String? _fenceContent(String line, List<int> indents) {
   var start = 0;
-  for (var level = 0; level < indents.length; level++) {
-    if (level > 0) {
-      final quote = _quoteContinuation.matchAsPrefix(line, start);
-      if (quote == null) return null;
-      start = quote.end;
-    }
-    if (indents[level] == 0) continue;
-    final space = _fenceWhitespace.matchAsPrefix(line, start)!;
-    if (space.end < line.length && _fenceWidth(space[0]!) < indents[level]) return null;
-    start = space.end;
+  for (var level = 0; level < indents.length - 1; level++) {
+    final quote = _quoteContinuation.matchAsPrefix(line, start);
+    if (quote == null || md.indentWidth(quote[0]!) < indents[level]) return null;
+    start = quote.end;
   }
-  return line.substring(start);
+  // Keep the last level's padding until the closer's indentation is checked.
+  final text = line.substring(start);
+  if (md.indentWidth(text) < indents.last && text.trim().isNotEmpty) return null;
+  return text;
 }
 
 /// The same inside a block quote (`> ```dsh-app`, nested too): the renderer
@@ -1378,9 +1371,12 @@ String dshUiPlainText(String markdown) {
   final lines = repaired.split('\n');
   final out = <String>[];
   final listIndents = <List<int>>[];
+  int? paragraphIndent;
   var i = 0;
   while (i < lines.length) {
     final line = lines[i];
+    final previousIndent = paragraphIndent;
+    paragraphIndent = null;
     final quoted = _quotedDshAppFence.firstMatch(line);
     if (quoted != null) {
       // A quoted app: its line keeps the quote, the HTML goes.
@@ -1401,29 +1397,62 @@ String dshUiPlainText(String markdown) {
     }
     final prefix = _plainTextPrefix.firstMatch(line)![0]!;
     final parts = prefix.split(_quoteSeparator);
-    if (prefix.length < line.length) _trackListIndents(listIndents, parts);
-    final match = _plainTextFence.matchAsPrefix(line, prefix.length);
-    if (match == null) {
+    final emptyItem = prefix.length == line.length;
+    if (!emptyItem || parts.last.trim().isNotEmpty) {
+      // An empty marker cannot interrupt a paragraph in the same container
+      // (a lone '-' can even be a heading underline). A second blank ends it.
+      final inParagraph =
+          emptyItem &&
+          previousIndent != null &&
+          parts.length == listIndents.length &&
+          md.indentWidth(parts.last) >= previousIndent &&
+          md.listMarkerAt(parts.last)?.blank == true;
+      _trackListIndents(listIndents, parts, emptyItem: emptyItem);
+      if (inParagraph || (emptyItem && i + 1 < lines.length && _blankQuoteLine.hasMatch(lines[i + 1]))) {
+        listIndents.last.removeLast();
+      }
+    }
+    // An inline code span such as ```example``` is not a fence.
+    final content = line.substring(prefix.length);
+    final fence = md.fenceOpen(content);
+    if (fence == null) {
+      if (!emptyItem && md.isHeading(content) == null && !md.isHr(content)) {
+        paragraphIndent = listIndents.last.last;
+      }
       out.add(line);
       i++;
       continue;
     }
-    final fence = match.group(1)!;
-    final language = match.group(2)!;
+    final language = fence.info.split(_whitespace).first;
     final board = _boardLanguages.contains(language);
     final app = _dshAppOpenFence.hasMatch(line);
     final keep = !board && !app && !_dshUiOpenFence.hasMatch(line);
     final indents = [
-      for (final (level, part) in parts.indexed) _fenceIndent(part, listIndents[level].last, keep: keep),
+      for (final (level, part) in parts.indexed)
+        if (keep || part.trim().isNotEmpty) listIndents[level].last else 0,
     ];
+    // The renderer permits at most three columns of padding for a closer,
+    // or as many as the opener had, relative to its innermost container.
+    final openingIndent = md.indentWidth(parts.last);
+    final closerIndent = math.max(listIndents.last.last + 3, openingIndent);
+    final literal = keep && openingIndent > listIndents.last.last + 3;
     final start = i++;
     final body = <String>[];
     while (i < lines.length) {
       final inner = _fenceContent(lines[i], indents);
       if (inner == null) break;
+      final indent = md.indentWidth(inner);
+      if (literal && indent < openingIndent) {
+        // Indented examples can end by dedent without a closing fence.
+        // A real, shallower closing fence still belongs to this example.
+        final rest = inner.substring(_plainTextPrefix.firstMatch(inner)!.end);
+        final next = md.fenceOpen(rest);
+        final kind = next?.info.split(_whitespace).first;
+        if (_boardLanguages.contains(kind) || kind == 'dsh-ui' || kind == 'dsh-app') break;
+      }
       i++;
-      if (_closes(inner, fence)) break;
-      if (!keep) body.add(inner);
+      if (indent <= closerIndent && md.isFenceClose(inner, fence)) break;
+      if (!keep) body.add(indents.last == 0 ? inner : inner.trimLeft());
     }
     if (keep) {
       out.addAll(lines.getRange(start, i));

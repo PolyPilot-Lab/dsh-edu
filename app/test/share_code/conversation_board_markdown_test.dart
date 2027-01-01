@@ -3,6 +3,7 @@ import 'package:dsh_app/share_code/conversation_share.dart';
 import 'package:dsh_app/ui/replay/continue_chat.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gpt_markdown/plusparse/plusparse.dart';
 
 ConversationShare _export(String reply) {
   final now = DateTime.utc(2027);
@@ -15,6 +16,42 @@ ConversationShare _export(String reply) {
       ],
     ),
   ).build(now: now);
+}
+
+Iterable<MdCodeBlock> _renderedBlocks(List<MdNode> nodes) sync* {
+  for (final node in nodes) {
+    switch (node) {
+      case MdCodeBlock():
+        yield node;
+      case MdBlockQuote(:final children):
+        yield* _renderedBlocks(children);
+      case MdUnorderedList(:final items) || MdOrderedList(:final items):
+        for (final item in items) {
+          yield* _renderedBlocks(item.children);
+        }
+      default:
+        break;
+    }
+  }
+}
+
+void _checkBoardAfter(String ordinary, String indent, String kind) {
+  final reply = [
+    ordinary,
+    '$indent~~~$kind',
+    '$indent{"expectedAnswer":"private-solution"}',
+    '$indent~~~',
+    'After',
+  ].join('\n');
+  // The renderer must see a real board here, not an example inside code.
+  final block = _renderedBlocks(Plusparse.parse(reply).children).last;
+  expect(block.language, kind, reason: reply);
+  expect(block.code, contains('private-solution'), reason: reply);
+  final markdown = conversationMarkdown(_export(reply));
+  expect(markdown, contains(ordinary), reason: reply);
+  expect(markdown, isNot(contains('expectedAnswer')), reason: reply);
+  expect(markdown, isNot(contains('private-solution')), reason: reply);
+  expect(markdown, contains('After'), reason: reply);
 }
 
 void main() {
@@ -35,6 +72,44 @@ After''';
   });
 
   for (final kind in ['dsh-board', 'dsh-board-stream', 'dsh-board-patch', 'dsh-board-cue']) {
+    test('inline backticks in a nested list do not hide a rendered $kind', () {
+      for (final inline in ['```example```', '```dart `example`']) {
+        _checkBoardAfter('- Outer\n  - Inner\n\n    $inline', '    ', kind);
+      }
+    });
+
+    test('over-indented code lines do not close ordinary fences before a rendered $kind', () {
+      for (final (items, indent) in [('', ''), ('- Outer\n  - Inner\n\n', '    '), ('> - Outer\n', '>   ')]) {
+        for (final deep in ['    ', '\t']) {
+          final ordinary = ['$items$indent~~~dart', '$indent$deep~~~', '$indent~~~'].join('\n');
+          _checkBoardAfter(ordinary, indent, kind);
+        }
+      }
+    });
+
+    test('deep ordinary fences allow a shallower real closer before a rendered $kind', () {
+      _checkBoardAfter('Intro\n\n    ~~~dart\n     ~~~\n    ~~~', '', kind);
+      _checkBoardAfter('Intro\n\n    ~~~dart\n  print(1);\n~~~', '', kind);
+    });
+
+    test('empty list markers set the content column before a rendered $kind', () {
+      for (final (items, indent) in [
+        ('-', '  '),
+        ('+  ', '  '),
+        ('1.', '   '),
+        ('> *', '>   '),
+        ('- Outer\n\n  -', '    '),
+      ]) {
+        final ordinary = [items, '$indent  ~~~dart', '${indent}print(1);', '$indent~~~'].join('\n');
+        _checkBoardAfter(ordinary, indent, kind);
+        _checkBoardAfter('$items\n$indent~~~dart\n$indent   ~~~', indent, kind);
+      }
+      _checkBoardAfter('- Outer\n  -\n    ~~~dart\n      ~~~\n    ~~~', '    ', kind);
+      _checkBoardAfter('Title\n-\n  ~~~dart\n    ~~~\n  ~~~', '  ', kind);
+      _checkBoardAfter('-\n\n  ~~~dart\n    ~~~\n  ~~~', '  ', kind);
+      _checkBoardAfter('> -\n>\n>   ~~~dart\n>     ~~~\n>   ~~~', '>   ', kind);
+    });
+
     test('Markdown restores the parent list for ordinary examples before $kind', () {
       for (final (quote, items, indent) in [
         ('', ['- Outer', '  - Inner', '    - Deep'], '    '),
