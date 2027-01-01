@@ -203,3 +203,81 @@ EduMathCheckResult? _checkBoundaries(
   }
   return uncertain ? const EduMathCheckResult(equivalent: null, reason: 'unresolved domain or branch') : null;
 }
+
+// A large scale or a fine rational increment can hide a whole term within
+// the sampling tolerance. Inspect exact input digits even inside opaque calls.
+final _precisionLimit = BigInt.from(1 / EduMathVerifier.defaultTolerance);
+
+bool _precisionRisk(_AstNode node) {
+  final nested = switch (node) {
+    _NegNode(:final operand) => _precisionRisk(operand),
+    _FuncNode(:final arg) => _precisionRisk(arg),
+    _NthRootNode(:final degree, :final radicand) => _precisionRisk(degree) || _precisionRisk(radicand),
+    _BinNode(:final left, :final right) => _precisionRisk(left) || _precisionRisk(right),
+    _ => false,
+  };
+  if (nested) return true;
+  final value = _evalExactNode(node);
+  return value != null && (value.denominator >= _precisionLimit || value.numerator.abs() >= _precisionLimit);
+}
+
+// Only run after domain checks. A single exact counterexample suffices, but
+// agreeing probes cannot certify a high-risk expression or cancel a pole.
+EduMathCheckResult? _checkExpression(_AstNode left, _AstNode right, List<String> vars) {
+  final rootA = left is _FuncNode && left.name == 'sqrt';
+  final rootB = right is _FuncNode && right.name == 'sqrt';
+  if (rootA || rootB) {
+    final a = _evalExactNode(rootA ? left.arg : left);
+    final b = _evalExactNode(rootB ? right.arg : right);
+    if (a != null && b != null) {
+      if ((rootA && a.isNegative) || (rootB && b.isNegative)) {
+        return const EduMathCheckResult(equivalent: null, reason: 'negative radicand');
+      }
+      final sameSquare = (rootA ? a : a * a) == (rootB ? b : b * b);
+      return EduMathCheckResult(
+        equivalent: sameSquare && !a.isNegative && !b.isNegative,
+        exactRational: true,
+        reason: 'exact radicands',
+      );
+    }
+  }
+  final difference = _BinNode(_BinOp.sub, left, right);
+  try {
+    // Compare products only on the already checked domain. Unlike the pole
+    // set, these products retain every occurrence of a repeated factor.
+    final cross = left is _BinNode && left.op == _BinOp.div && right is _BinNode && right.op == _BinOp.div
+        ? _BinNode(
+            _BinOp.sub,
+            _BinNode(_BinOp.mul, left.left, right.right),
+            _BinNode(_BinOp.mul, right.left, left.right),
+          )
+        : difference;
+    if (cross != difference && vars.length == 1) {
+      final exact = _checkPolynomials(cross.left, cross.right);
+      if (exact?.equivalent != null) return exact;
+    }
+    final constant = _EquationProof().constantValue(cross);
+    if (constant != null) {
+      return EduMathCheckResult(
+        equivalent: constant.isZero,
+        exactRational: true,
+        reason: 'exact expression difference',
+      );
+    }
+  } on _PolynomialLimit {
+    return const EduMathCheckResult(equivalent: null, reason: 'expression expansion undefined or over budget');
+  }
+  if (vars.isNotEmpty) {
+    for (final x in [1, -1, 2, -2, 0]) {
+      final point = {for (var i = 0; i < vars.length; i++) vars[i]: ExactRational.fromInt(x + i)};
+      final value = _evalExactNode(difference, null, point);
+      if (value != null && !value.isZero) {
+        return const EduMathCheckResult(equivalent: false, exactRational: true, reason: 'exact counterexample');
+      }
+    }
+  }
+  if (_precisionRisk(left) || _precisionRisk(right)) {
+    return const EduMathCheckResult(equivalent: null, reason: 'unresolved expression precision');
+  }
+  return null;
+}

@@ -9,6 +9,39 @@ void _checkBothWays(String a, String b, bool? expected) {
 }
 
 void main() {
+  test('exact expression witnesses survive cancellation and shared poles', () {
+    const lost = '(10^20+1-10^20)';
+    const shifted = '(x+$lost)/(x*x)';
+    _checkBothWays('1/x', shifted, false);
+    _checkBothWays('1/x', '(x+0.00000000000001)/(x*x)', false);
+    _checkBothWays('1/(x-1)', '(x-1+$lost)/((x-1)*(x-1))', false);
+    // Every integer probe is either a root of this perturbation or a pole.
+    _checkBothWays('1/x', '(x+(x^2-1)*(x^2-4)*$lost)/(x*x)', false);
+    _checkBothWays('1/x', '1/x+$lost/x', false);
+    _checkBothWays('1/(x+y)', '(x+y+$lost)/((x+y)*(x+y))', false);
+    _checkBothWays('1/x', 'x/(x*x)', true);
+    _checkBothWays('1/x', '(x+(10^20-10^20))/(x*x)', true);
+    _checkBothWays('1/x', '10^20*x/(10^20*x*x)', true);
+    _checkBothWays(shifted, shifted, true);
+    expect(EduMathVerifier.checkEquivalence('1/x', '(x-1)/(x*(x-1))').equivalent, isFalse);
+    expect(EduMathVerifier.checkEquivalence('(x-1)/(x*(x-1))', '1/x').equivalent, isTrue);
+  });
+
+  test('bare radicals retain exact digits and unproven precision-sensitive calls require self-check', () {
+    const lost = '(10^20+1-10^20)';
+    const invalid = 'sin(sqrt(0.3-0.30000000000000001))';
+    _checkBothWays('sqrt(0.3)', 'sqrt(0.30000000000000001)', false);
+    _checkBothWays('sqrt(0.25)', '0.50000000000000001', false);
+    _checkBothWays('sqrt(0.3)', 'sqrt(0.1+0.2)', true);
+    _checkBothWays(invalid, invalid, null);
+    _checkBothWays('sin(x)', 'sin(x)+$lost', false);
+    _checkBothWays('sin(x)', 'sin(x+$lost)', null);
+    _checkBothWays('sin(x)', 'sin(x+10^-20)', null);
+    _checkBothWays('sin(0.3)', 'sin(0.30000000000000001)', null);
+    _checkBothWays('sin(x+$lost)', 'sin(x+$lost)', true);
+    _checkBothWays('sin(x)^14', 'sin(x)^14', true);
+  });
+
   test('a shared offset cannot hide a nonzero residual or change its roots', () {
     for (final offset in ['10^10', '10^20']) {
       _checkBothWays('$offset+sin(x)=$offset', '0=0', false);

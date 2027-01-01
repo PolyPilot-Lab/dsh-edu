@@ -763,6 +763,10 @@ abstract final class EduMathVerifier {
         return const EduMathCheckResult(equivalent: null, reason: 'undefined or unproven constant expression');
       }
       final eq = _nearlyEqual(ev, av, tolerance);
+      if (eq && normExp != normAct) {
+        final evidence = _checkExpression(exprExp._root, exprAct._root, const []);
+        if (evidence != null) return evidence;
+      }
       return EduMathCheckResult(equivalent: eq, reason: eq ? 'numeric constant match' : 'numeric constant mismatch');
     }
 
@@ -813,8 +817,10 @@ abstract final class EduMathVerifier {
       );
     }
 
-    final boundary = _checkBoundaries(exprExp._root, exprAct._root, vars, tolerance);
-    if (boundary != null) return boundary;
+    final evidence =
+        _checkBoundaries(exprExp._root, exprAct._root, vars, tolerance) ??
+        (normExp == normAct ? null : _checkExpression(exprExp._root, exprAct._root, vars));
+    if (evidence != null) return evidence;
     return EduMathCheckResult(
       equivalent: true,
       reason: 'matched across $bothValid/${_sampleSeeds.length} deterministic sample points',
@@ -2329,7 +2335,7 @@ ExactRational? _checkExactSize(ExactRational? r, [_ExactOverflowFlag? flag]) {
   return r;
 }
 
-ExactRational? _evalExactNode(_AstNode node, [_ExactOverflowFlag? flag]) {
+ExactRational? _evalExactNode(_AstNode node, [_ExactOverflowFlag? flag, Map<String, ExactRational>? point]) {
   switch (node) {
     case _NumNode():
       // Share the bounded literal parser, including scientific notation.
@@ -2340,17 +2346,19 @@ ExactRational? _evalExactNode(_AstNode node, [_ExactOverflowFlag? flag]) {
         return null;
       }
 
-    case _ConstNode() || _VarNode():
+    case _ConstNode():
       return null;
+    case _VarNode(:final name):
+      return point?[name];
 
     case _NegNode(:final operand):
-      final v = _evalExactNode(operand, flag);
+      final v = _evalExactNode(operand, flag, point);
       return v == null ? null : -v;
 
     case _BinNode(:final op, :final left, :final right):
-      final l = _evalExactNode(left, flag);
+      final l = _evalExactNode(left, flag, point);
       if (l == null) return null;
-      final r = _evalExactNode(right, flag);
+      final r = _evalExactNode(right, flag, point);
       if (r == null) return null;
       switch (op) {
         case _BinOp.add:
@@ -2374,7 +2382,7 @@ ExactRational? _evalExactNode(_AstNode node, [_ExactOverflowFlag? flag]) {
       return null;
 
     case _FuncNode(:final name, :final arg):
-      final v = _evalExactNode(arg, flag);
+      final v = _evalExactNode(arg, flag, point);
       if (v == null) return null;
       switch (name) {
         case 'abs':
