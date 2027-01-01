@@ -9,6 +9,7 @@ import 'dart:math';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../board/edu_board_archive.dart' show EduBoardRetestHistory;
 import '../share_code/guest_fs.dart';
 import 'composer_insert.dart';
 import 'sessions_state.dart';
@@ -338,7 +339,7 @@ class StudyLedgerWriteResult {
   final StudyLedgerItem? item;
 
   /// Non-null when the anti-self-deception guardrail rejected the transition
-  /// (`'assisted_attempt'`, `'same_key_variant'`, or `'not_independent_pass'`).
+  /// (`'assisted_attempt'`, `'same_key_variant'`, `'not_independent_pass'`, or `'retest_owner_mismatch'`).
   final String? blocked;
   final String? error;
   final String? message;
@@ -461,7 +462,7 @@ class StudyLedgerLocalWriter {
   }
 
   Future<StudyLedgerWriteResult> _mutate(
-    StudyLedgerWriteResult Function(List<Map<String, Object?>> items, DateTime utcNow, String nowIso) fn, {
+    StudyLedgerWriteResult? Function(List<Map<String, Object?>> items, DateTime utcNow, String nowIso) fn, {
     DateTime? now,
   }) async {
     final file = await resolveFile();
@@ -527,6 +528,8 @@ class StudyLedgerLocalWriter {
       final utcNow = (now ?? _clock()).toUtc();
       final nowIso = _formatUtcMillisIso(utcNow);
       final result = fn(items, utcNow, nowIso);
+      // No matching history: leave the file (including an absent ledger) alone.
+      if (result == null) return const StudyLedgerWriteResult(ok: true);
       if (!result.ok) {
         return result;
       }
@@ -675,6 +678,46 @@ class StudyLedgerLocalWriter {
       return StudyLedgerWriteResult(ok: true, item: StudyLedgerItem.fromJson(item));
     }, now: now);
   }
+
+  /// Before replacing an old board, carry only exposure forward under the
+  /// visible prompt's key. Never move a pass or rewrite an explicit alias.
+  Future<StudyLedgerWriteResult> preserveRetestHistory(EduBoardRetestHistory history) =>
+      _mutate((items, utcNow, nowIso) {
+        bool belongsToBoard(Map<String, Object?>? item) =>
+            item != null &&
+            item['boardId'] == history.boardId &&
+            _trimOrNull(item['sessionId']) == history.sessionId;
+
+        // A successful no-op would let the page replace a sessionless legacy
+        // fence, destroying the evidence its actual owner needs on replay.
+        const mismatch = StudyLedgerWriteResult(ok: false, blocked: 'retest_owner_mismatch');
+        final original = _findItem(items, history.original);
+        if (original?['boardId'] == history.boardId && !belongsToBoard(original)) return mismatch;
+        var changed = false;
+        for (final entry in history.aliases.entries) {
+          final old = _findItem(items, entry.key);
+          if (old == null || old['boardId'] != history.boardId || !_hasViewedOrAssisted(old)) continue;
+          if (old['variantOf'] != null && old['variantOf'] != history.original) continue;
+          if (!belongsToBoard(old) || !belongsToBoard(original)) return mismatch;
+          final existing = _findItem(items, entry.value);
+          if (existing != null && _hasViewedOrAssisted(existing)) continue;
+          final item = existing ?? _findOrCreate(
+            items,
+            entry.value,
+            _trimOrNull(old['updatedAt']) ?? nowIso,
+            sessionId: history.sessionId,
+            boardId: history.boardId,
+          );
+          item['variantOf'] = history.original;
+          if (old['seenAnswer'] == true || old['status'] == 'viewed') item['seenAnswer'] = true;
+          if (old['assisted'] == true) item['assisted'] = true;
+          if (item['status'] == 'unattempted') {
+            item['status'] = item['assisted'] == true ? 'assisted_or_gap' : 'viewed';
+          }
+          changed = true;
+        }
+        return changed ? const StudyLedgerWriteResult(ok: true) : null;
+      });
 
   /// Marks an item `independent_pass` ONLY if unassisted & unseen (or via an unseen
   /// structurally distinct variant passing `--variant-of`). Rejects without writing
