@@ -42,8 +42,10 @@ class EduBoardCard extends StatefulWidget {
     double writeProgress = 1.0,
     bool writingActive = false,
     this.restingNib = false,
+    this.lecturePaused = false,
     this.writeProgressListenable,
     this.onAnchorsMeasured,
+    this.scratchpadController,
     this.onScratchpadSubmit,
     this.onLabInteraction,
     this.onOpenClosedBook,
@@ -56,6 +58,7 @@ class EduBoardCard extends StatefulWidget {
 
   final EduBoardStep step;
   final bool active;
+  final bool lecturePaused;
   final ReadAloudPhase readingPhase;
   final VoidCallback onSelect;
   final VoidCallback onReadStep;
@@ -80,6 +83,9 @@ class EduBoardCard extends StatefulWidget {
 
   /// Reports measured card-local bounding boxes for cue sub-regions (`formula`, `lab`).
   final ValueChanged<Map<EduCueTarget, Rect>>? onAnchorsMeasured;
+
+  /// Only request the page's ink history for a card that has a scratchpad.
+  final ValueGetter<EduInkController>? scratchpadController;
 
   /// Fired when the student submits handwritten strokes from the inline scratchpad for AI grading.
   final void Function(List<EduInkStroke> strokes, Size size)? onScratchpadSubmit;
@@ -281,11 +287,20 @@ class _EduBoardCardState extends State<EduBoardCard> {
     final whyUnderFormula = hasWhy && hasFormula;
     // Allocate contiguous timeline slices across present sections so exactly
     // one section holds the moving pen/chalk nib at every instant in (0, 1).
+    // Scale prose body/why weights with their text length so multi-line
+    // explanations get proportional time instead of rushing past in < 1s, while
+    // preserving the exact 0.18:0.34 title/formula ratio when body is absent.
     const titleWeight = 0.18;
     final formulaWeight = hasFormula ? 0.34 : 0.0;
-    final whyFormulaWeight = whyUnderFormula ? 0.12 : 0.0;
-    final bodyWeight = hasBody ? 0.36 : 0.0;
-    final whyWeight = hasWhy && !whyUnderFormula ? 0.14 : 0.0;
+    final whyFormulaWeight = whyUnderFormula
+        ? (step.why!.trim().runes.length / 32.0).clamp(0.12, 0.85)
+        : 0.0;
+    final bodyWeight = hasBody
+        ? (step.body.trim().runes.length / 22.0).clamp(0.36, 3.20)
+        : 0.0;
+    final whyWeight = hasWhy && !whyUnderFormula
+        ? (step.why!.trim().runes.length / 32.0).clamp(0.14, 1.10)
+        : 0.0;
     final interactiveWeight = step.lab != null ? 0.26 : (hasInteractive ? 0.16 : 0.0);
     final totalWeight = titleWeight + formulaWeight + whyFormulaWeight + bodyWeight + whyWeight + interactiveWeight;
 
@@ -728,6 +743,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
                     const SizedBox(height: 8),
                     EduBoardScratchpad(
                       stepId: step.id,
+                      controller: widget.scratchpadController?.call(),
                       surface: widget.surface,
                       initiallyExpanded: false,
                       onSubmitForCheck: widget.onScratchpadSubmit,
@@ -780,12 +796,26 @@ class _EduBoardCardState extends State<EduBoardCard> {
 
     // Waiting for speech is a visibility gate, independent of motion preferences.
     // Retain geometry for camera targeting without exposing controls or semantics.
-    final gatedCard = Visibility(
-      visible: rawProgress > 0,
-      maintainState: true,
-      maintainAnimation: true,
-      maintainSize: true,
-      child: cardContent,
+    final gatedCard = Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Visibility(
+          visible: rawProgress > 0,
+          maintainState: true,
+          maintainAnimation: true,
+          maintainSize: true,
+          child: cardContent,
+        ),
+        if (active && widget.lecturePaused && rawProgress == 0)
+          Positioned.fill(
+            child: Center(
+              child: Text(
+                '第 ${step.order + 1} 步已暂停',
+                style: theme.textTheme.titleMedium?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ),
+          ),
+      ],
     );
     final enterDuration = EduBoardMotion.of(context, EduBoardMotion.cardEnter);
     return GestureDetector(

@@ -1152,7 +1152,7 @@ EduBoardDoc eduSampleBoard({String id = 'edu-sample-board'}) {
     id: id,
     title: '微积分与线性代数 · 可动白板示例',
     subject: '高数 / 线代',
-    revealStepByStep: false,
+    revealStepByStep: true,
     columns: const [
       EduBoardColumn(id: 'c1', title: '1. 导数与切线斜率', steps: [s1]),
       EduBoardColumn(id: 'c2', title: '2. 定积分中点逼近', steps: [s2]),

@@ -6,6 +6,7 @@ import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/edu/edu_bookshelf_model.dart';
 import 'package:dsh_app/edu/edu_bookshelf_store.dart';
 import 'package:dsh_app/edu/edu_onboarding_profile.dart';
+import 'package:dsh_app/edu/edu_workspace_bridge.dart';
 import 'package:dsh_app/state/edu_onboarding_state.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1097,6 +1098,242 @@ void main() {
         expect(a.examDateIso, '2027-02-01');
         expect(state.bookByName('概率论'), isNull);
       }
+    });
+
+    test('onboarding preserves #99 bookshelf read safety across transient retry, persistent failure, and failed rollback read', () async {
+      SharedPreferences.setMockInitialValues({});
+      final dir = Directory.systemTemp.createTempSync('edu_onboarding_read_safety_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+
+      // Seed existing bookshelf A (old.txt, exam 2027-02-01) on disk.
+      final stable = EduBookshelfRepository(rootDir: () async => dir);
+      final setup = ProviderContainer(overrides: [eduBookshelfRepoProvider.overrideWithValue(stable)]);
+      final initial = setup.read(eduBookshelfProvider.notifier);
+      await initial.ready;
+      final a = await initial.ensureSubject('A', examDateIso: '2027-02-01');
+      const oldMat = EduMaterialRecord(
+        id: 'old',
+        fileName: 'old.txt',
+        format: 'txt',
+        importedAt: '2027-01-01T01:00:00Z',
+        questionCount: 1,
+      );
+      await initial.addMaterial(a.id, oldMat);
+      setup.dispose();
+
+      // Case 1: Single transient rootDir lookup failure on startup -> completeOnboarding(['B'])
+      // retries via #99's shared ready recovery and merges B alongside A without wiping old.txt!
+      var lookups1 = 0;
+      final transientRepo = EduBookshelfRepository(
+        rootDir: () async {
+          if (++lookups1 == 1) throw const FileSystemException('simulated temporary lookup failure');
+          return dir;
+        },
+      );
+      final c1 = ProviderContainer(overrides: [eduBookshelfRepoProvider.overrideWithValue(transientRepo)]);
+      addTearDown(c1.dispose);
+      final ctrl1 = c1.read(eduOnboardingProvider.notifier);
+      await ctrl1.ready;
+      await ctrl1.setSubjects(['B']);
+      final committed1 = await ctrl1.completeOnboarding(syncBookshelf: true);
+      expect(committed1.completed, isTrue);
+
+      final afterTransient = await stable.load();
+      expect(afterTransient.bookById(a.id)?.materials.map((m) => m.id), ['old']);
+      expect(afterTransient.bookById(a.id)?.examDateIso, '2027-02-01');
+      expect(afterTransient.bookByName('B'), isNotNull);
+
+      // Case 2: Persistent read failure -> completeOnboarding refuses with retryable error,
+      // leaves disk untouched and completed=false, then succeeds cleanly once storage recovers.
+      SharedPreferences.setMockInitialValues({});
+      var unavailable = true;
+      final persistentRepo = EduBookshelfRepository(
+        rootDir: () async {
+          if (unavailable) throw const FileSystemException('storage offline');
+          return dir;
+        },
+      );
+      final c2 = ProviderContainer(overrides: [eduBookshelfRepoProvider.overrideWithValue(persistentRepo)]);
+      addTearDown(c2.dispose);
+      final ctrl2 = c2.read(eduOnboardingProvider.notifier);
+      await ctrl2.ready;
+      await ctrl2.setSubjects(['C']);
+      await expectLater(
+        ctrl2.completeOnboarding(syncBookshelf: true),
+        throwsA(isA<EduOnboardingPersistenceException>()),
+      );
+      expect(c2.read(eduOnboardingProvider).profile.completed, isFalse);
+      final afterRefused = await stable.load();
+      expect(afterRefused.bookByName('C'), isNull);
+      expect(afterRefused.bookById(a.id)?.materials.map((m) => m.id), ['old']);
+
+      unavailable = false;
+      final committed2 = await ctrl2.completeOnboarding(syncBookshelf: true);
+      expect(committed2.completed, isTrue);
+      final afterRecovered = await stable.load();
+      expect(afterRecovered.bookById(a.id)?.materials.map((m) => m.id), ['old']);
+      expect(afterRecovered.bookByName('C'), isNotNull);
+
+      // Case 3: I/O error during repo.update(clearIfEmpty: true) / notifier.updateAtomic
+      // MUST propagate (never swallow into empty shelf or delete the shelf file with newly
+      // imported materials!) and leave _loading failed until recovery succeeds.
+      var failUpdateRead = true;
+      final failingUpdateRepo = EduBookshelfRepository(
+        rootDir: () async {
+          if (failUpdateRead) throw const FileSystemException('disk temporarily unreadable');
+          return dir;
+        },
+      );
+      await expectLater(
+        failingUpdateRepo.update((s) => EduBookshelfState.empty, clearIfEmpty: true),
+        throwsA(isA<FileSystemException>()),
+      );
+      final c3 = ProviderContainer(overrides: [eduBookshelfRepoProvider.overrideWithValue(failingUpdateRepo)]);
+      addTearDown(c3.dispose);
+      final shelf3 = c3.read(eduBookshelfProvider.notifier);
+      await expectLater(
+        shelf3.updateAtomic((s) => EduBookshelfState.empty, clearIfEmpty: true),
+        throwsA(isA<EduBookshelfReadException>()),
+      );
+      // Subsequent write while still unreadable MUST also fail with EduBookshelfReadException!
+      await expectLater(
+        shelf3.ensureSubject('D'),
+        throwsA(isA<EduBookshelfReadException>()),
+      );
+      failUpdateRead = false;
+      await shelf3.ready;
+      expect(c3.read(eduBookshelfProvider).bookById(a.id)?.materials.map((m) => m.id), ['old']);
+      final stillIntact = await stable.load();
+      expect(stillIntact.bookById(a.id)?.materials.map((m) => m.id), ['old']);
+      expect(stillIntact.bookByName('C'), isNotNull);
+      expect(stillIntact.bookByName('D'), isNull);
+    });
+
+    test('atomic import into onboarding-created same-name subject survives rollback and direct addMaterial refuses deleted id', () async {
+      // Part A: Real EduMaterialIntakePipeline.persistToBookshelf into newly created subject '线性代数'
+      // submitted right while rollback's updateAtomic is paused mid-read -> rollback deletes empty '线性代数',
+      // then atomic import wakes up, recreates '线性代数' WITH the material (zero silent loss, zero fake success)!
+      SharedPreferences.setMockInitialValues({});
+      final dirA = Directory.systemTemp.createTempSync('edu_onboarding_same_subject_atomic_');
+      addTearDown(() => dirA.deleteSync(recursive: true));
+
+      final rollbackReadStarted = Completer<void>();
+      final allowRollbackRead = Completer<void>();
+      var trapNextRead = false;
+      final repoA = EduBookshelfRepository(
+        rootDir: () async {
+          if (trapNextRead) {
+            trapNextRead = false;
+            rollbackReadStarted.complete();
+            await allowRollbackRead.future;
+          }
+          return dirA;
+        },
+      );
+      var failNextPrefs = false;
+      final cA = ProviderContainer(
+        overrides: [
+          eduBookshelfRepoProvider.overrideWithValue(repoA),
+          eduOnboardingPrefsWriterProvider.overrideWithValue((key, value) async {
+            if (failNextPrefs) {
+              trapNextRead = true;
+              return false;
+            }
+            return (await SharedPreferences.getInstance()).setString(key, value);
+          }),
+        ],
+      );
+      addTearDown(cA.dispose);
+
+      final shelfA = cA.read(eduBookshelfProvider.notifier);
+      await shelfA.ready;
+      final ctrlA = cA.read(eduOnboardingProvider.notifier);
+      await ctrlA.ready;
+      await ctrlA.setSubjects(['线性代数']);
+      await ctrlA.setExamGoal(examDateIso: '2027-06-30');
+
+      failNextPrefs = true;
+      final failedOnboarding = expectLater(
+        ctrlA.completeOnboarding(syncBookshelf: true),
+        throwsA(isA<EduOnboardingPersistenceException>()),
+      );
+      await rollbackReadStarted.future;
+
+      // Import a real paper into the exact same subject name '线性代数' while rollback is mid-read!
+      final analyzed = EduMaterialIntakePipeline.analyze(
+        fileName: '线代第一章.txt',
+        rawText: '1. 计算二阶行列式 det([[3,1],[2,4]])。',
+      );
+      final importFuture = EduMaterialIntakePipeline.persistToBookshelf(
+        bookshelf: shelfA,
+        subjectName: '线性代数',
+        analyzed: analyzed,
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      allowRollbackRead.complete();
+      final savedRecord = await importFuture;
+      await failedOnboarding;
+
+      final diskA = await EduBookshelfRepository(rootDir: () async => dirA).load();
+      for (final state in [cA.read(eduBookshelfProvider), diskA]) {
+        final book = state.bookByName('线性代数');
+        expect(book, isNotNull);
+        expect(book!.materials.map((m) => m.id), [savedRecord.id]);
+        expect(book.examDateIso, isNull);
+      }
+
+      // Part B: If a non-atomic caller holds a subject id from ensureSubject('概率论') that rollback
+      // then deletes before addMaterial(id, mat) runs, addMaterial MUST throw StateError (never silently return!).
+      SharedPreferences.setMockInitialValues({});
+      final dirB = Directory.systemTemp.createTempSync('edu_onboarding_deleted_id_guard_');
+      addTearDown(() => dirB.deleteSync(recursive: true));
+      final repoB = EduBookshelfRepository(rootDir: () async => dirB);
+      final prefsStartedB = Completer<void>();
+      final prefsGateB = Completer<bool>();
+      var pausePrefsB = false;
+      final cB = ProviderContainer(
+        overrides: [
+          eduBookshelfRepoProvider.overrideWithValue(repoB),
+          eduOnboardingPrefsWriterProvider.overrideWithValue((key, value) async {
+            if (pausePrefsB) {
+              pausePrefsB = false;
+              prefsStartedB.complete();
+              if (!await prefsGateB.future) return false;
+            }
+            return (await SharedPreferences.getInstance()).setString(key, value);
+          }),
+        ],
+      );
+      addTearDown(cB.dispose);
+
+      final shelfB = cB.read(eduBookshelfProvider.notifier);
+      await shelfB.ready;
+      final ctrlB = cB.read(eduOnboardingProvider.notifier);
+      await ctrlB.ready;
+      await ctrlB.setSubjects(['概率论']);
+
+      pausePrefsB = true;
+      final completeB = ctrlB.completeOnboarding(syncBookshelf: true);
+      await prefsStartedB.future;
+
+      // Caller grabs temporary onboarding book id via ensureSubject, then rollback deletes it before addMaterial!
+      final tempBook = await shelfB.ensureSubject('概率论');
+      prefsGateB.complete(false);
+      await expectLater(completeB, throwsA(isA<EduOnboardingPersistenceException>()));
+      expect(cB.read(eduBookshelfProvider).bookById(tempBook.id), isNull);
+
+      const strayMat = EduMaterialRecord(
+        id: 'stray-mat',
+        fileName: '概率论真题.txt',
+        format: 'txt',
+        importedAt: '2027-01-01T12:00:00Z',
+        questionCount: 1,
+      );
+      await expectLater(
+        shelfB.addMaterial(tempBook.id, strayMat),
+        throwsStateError,
+      );
     });
 
     test('restoreProfile waits behind a queued slow edit inside _opQueue and restores exact prior snapshot', () async {
