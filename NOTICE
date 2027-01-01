@@ -5,6 +5,10 @@ This project is a derivative work based on:
 - DSH-Go (https://github.com/ccch1mneyyy/dsh-go) by ccch1mneyyy, licensed under GNU AGPL-3.0.
 - DeepSeek Harness (https://github.com/deepseek-ai/deepseek-harness), underlying agent runtime.
 
+The conversation viewer in site/share/ is adapted from ccch1mneyyy/dsh-Go
+commit 50bafbf3bbfd3091b0f9c89eac9ba82d0324a717 under GNU AGPL-3.0.
+DSH-EDU contributors updated its branding and release links on 2027-01-01.
+
 Acknowledgements & Inspirations:
 - DSH-Grind (https://github.com/SenmuuuuW/dsh-Grind) by SenmuuuuW (MIT), whose interactive whiteboard live-teaching, circle-to-ask, predict-first, and past-exam study workflows inspired DSH-EDU's study studio.
 - Bundled SIL OFL 1.1 open-source fonts: LXGW WenKai (https://github.com/lxgw/LxgwWenKai), Caveat (https://github.com/googlefonts/caveat), and JetBrains Mono (https://github.com/JetBrains/JetBrainsMono) — full notices in THIRD_PARTY_NOTICES.md and ASSETS.md.

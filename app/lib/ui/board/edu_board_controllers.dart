@@ -755,19 +755,21 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
   /// active count drops to zero synchronously; [immediate] skips the fade.
   void clear({bool notify = true, int fadeMs = 300, bool immediate = false}) {
     final hadEntries = _clearInternal(cancelScheduled: true, fadeMs: immediate ? 0 : fadeMs);
-    if (hadEntries) {
-      _version++;
-      if (notify && !_disposed) {
-        notifyListeners();
-      }
-    }
+    if (hadEntries) _rebuildCacheAndNotify(notify: notify);
   }
 
   bool _clearInternal({required bool cancelScheduled, int fadeMs = 0}) {
     if (cancelScheduled) {
       this.cancelScheduled();
     }
-    if (_entries.isEmpty) return false;
+    final purgeFading = fadeMs <= 0 && _fading.isNotEmpty;
+    if (purgeFading) {
+      for (final entry in _fading) {
+        entry.dispose();
+      }
+      _fading.clear();
+    }
+    if (_entries.isEmpty) return purgeFading;
     final pending = List.of(_entries);
     _entries.clear();
     for (final entry in pending) {
@@ -816,7 +818,7 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _rebuildCacheAndNotify() {
+  void _rebuildCacheAndNotify({bool notify = true}) {
     if (_disposed) return;
     _cachedStates = _entries.isEmpty
         ? const []
@@ -828,7 +830,7 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
             for (final entry in _fading) entry.toState(),
           ]);
     _version++;
-    notifyListeners();
+    if (notify) notifyListeners();
   }
 
   static bool _sameCueStates(List<EduTeacherCueState> a, List<EduTeacherCueState> b) {
@@ -850,10 +852,6 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    for (final entry in _fading) {
-      entry.dispose();
-    }
-    _fading.clear();
     _clearInternal(cancelScheduled: true, fadeMs: 0);
     _cachedStates = const [];
     _visibleStates = const [];
