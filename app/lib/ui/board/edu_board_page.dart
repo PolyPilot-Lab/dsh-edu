@@ -2399,7 +2399,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         // Use the allocated pane width so embedded split mode adapts to its real column width.
         final width = constraints.maxWidth.isFinite ? constraints.maxWidth : screenWidth;
         final narrow = width < 520;
-        final compactTop = width < 600;
+        // During a rail animation the pane can be much narrower than the window.
+        // Leave room for both the title and the reveal button at intermediate widths.
+        final hasChatRail = widget.embedded && widget.onToggleChatRail != null;
+        final compactTop = width < (hasChatRail ? 760 : 600);
         final tabletOrWide = width >= 640;
         final chalk = _surface == EduBoardSurface.chalkboard;
 
@@ -2724,7 +2727,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               Flexible(
                                 child: voiceDock(compact: width < 760),
                               ),
-                              if (widget.embedded && widget.onToggleChatRail != null) ...[
+                              if (hasChatRail) ...[
                                 const SizedBox(width: 6),
                                 _RailTogglePill(
                                   collapsed: widget.chatRailCollapsed,
@@ -3005,12 +3008,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               onTap: _toggleOverview,
                             ),
                           ],
-                          if (widget.embedded && widget.onToggleChatRail != null) ...[
+                          if (hasChatRail) ...[
                             const SizedBox(width: 5),
                             _RailTogglePill(
                               collapsed: widget.chatRailCollapsed,
                               hasUnread: widget.hasUnreadChat,
-                              compact: width < 680,
+                              compact: compactTop,
                               bg: chromeBg,
                               border: chromeBorder,
                               fg: chromeFg,
