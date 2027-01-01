@@ -1194,5 +1194,216 @@ void main() {
         expect(mathBook.materials.any((m) => m.fileName == '补充习题.txt'), isTrue);
       },
     );
+
+    test('desk subject chips merge renamed ledger alias counts and exclude archived subjects and aliases', () {
+      final shelf = EduBookshelfState(
+        activeSubjectId: 'subj-math',
+        books: [
+          _seedState().bookById('subj-math')!.copyWith(
+            name: '微积分终版',
+            ledgerSubject: '高等数学',
+          ),
+          _seedState().bookById('subj-law')!.copyWith(
+            name: '商法总论',
+            ledgerSubject: '商法学',
+            archived: true,
+          ),
+          const EduSubjectBook(
+            id: 'subj-phys',
+            name: '大学物理',
+            updatedAt: '2026-05-10T10:00:00Z',
+            archived: true,
+          ),
+        ],
+      );
+      const ledger = StudyLedger(
+        items: [
+          StudyLedgerItem(
+            key: '高等数学/高数期末卷A.pdf/1',
+            subject: '高等数学',
+            title: '第 1 题',
+            sessionId: 'sess-1',
+            status: StudyItemStatus.assistedOrGap,
+            assisted: true,
+            updatedAt: '2026-05-01T10:00:00Z',
+            nextReviewAt: '2026-05-10T00:00:00Z',
+          ),
+          StudyLedgerItem(
+            key: '微积分终版/新讲义.pdf/2',
+            subject: '微积分终版',
+            title: '第 2 题',
+            sessionId: 'sess-2',
+            status: StudyItemStatus.needsReview,
+            assisted: false,
+            updatedAt: '2026-05-10T10:00:00Z',
+            nextReviewAt: '2026-05-20T00:00:00Z',
+          ),
+          StudyLedgerItem(
+            key: '商法学/商法案例汇编.txt/1',
+            subject: '商法学',
+            title: '旧商法题',
+            sessionId: 'sess-3',
+            status: StudyItemStatus.assistedOrGap,
+            assisted: true,
+            updatedAt: '2026-05-09T10:00:00Z',
+            nextReviewAt: '2026-05-10T00:00:00Z',
+          ),
+          StudyLedgerItem(
+            key: '商法总论/商法案例汇编.txt/2',
+            subject: '商法总论',
+            title: '归档商法题',
+            sessionId: 'sess-4',
+            status: StudyItemStatus.assistedOrGap,
+            assisted: true,
+            updatedAt: '2026-05-09T10:00:00Z',
+          ),
+          StudyLedgerItem(
+            key: '大学物理/力学.pdf/1',
+            subject: '大学物理',
+            title: '归档物理题',
+            sessionId: 'sess-5',
+            status: StudyItemStatus.needsReview,
+            assisted: false,
+            updatedAt: '2026-05-09T10:00:00Z',
+          ),
+          StudyLedgerItem(
+            key: '线性代数/矩阵.pdf/1',
+            subject: '线性代数',
+            title: '未归档账本题',
+            sessionId: 'sess-6',
+            status: StudyItemStatus.assistedOrGap,
+            assisted: true,
+            updatedAt: '2026-05-09T10:00:00Z',
+          ),
+        ],
+      );
+
+      final chips = buildEduDeskSubjectsForTest(shelf, ledger, DateTime.utc(2026, 5, 11));
+      expect(chips.map((c) => c.name), ['微积分终版', '线性代数']);
+      final mathChip = chips.first;
+      expect(mathChip.id, 'subj-math');
+      expect(mathChip.pendingCount, 2);
+      expect(mathChip.dueRetestCount, 1);
+      expect(chips.any((c) => c.name == '高等数学'), isFalse);
+      expect(chips.any((c) => c.name == '商法学' || c.name == '商法总论' || c.name == '大学物理'), isFalse);
+    });
+
+    testWidgets(
+      'quick sprint on a renamed subject uses effectiveLedgerSubject so pre-rename assisted history is triaged first',
+      (tester) async {
+        usePhoneView(tester);
+        mockClipboard(tester);
+        final renamedMath = _seedState().bookById('subj-math')!.copyWith(
+          name: '微积分终版',
+          ledgerSubject: '高等数学',
+          materials: const [_mathExam],
+        );
+        final renamedState = EduBookshelfState(
+          activeSubjectId: 'subj-math',
+          books: [renamedMath, _seedState().bookById('subj-law')!],
+        );
+        final questions = eduSprintQuestionsForBook(renamedMath);
+        expect(questions, hasLength(2));
+        final q1Key = eduLedgerKeyForQuestion(subject: '高等数学', question: questions[0]);
+        final q2Key = eduLedgerKeyForQuestion(subject: '高等数学', question: questions[1]);
+        final historicalLedger = StudyLedger(
+          items: [
+            StudyLedgerItem(
+              key: q1Key,
+              subject: '高等数学',
+              title: '第 1 题',
+              sessionId: 'sess-prev',
+              status: StudyItemStatus.independentPass,
+              assisted: false,
+              updatedAt: '2026-05-09T10:00:00Z',
+            ),
+            StudyLedgerItem(
+              key: q2Key,
+              subject: '高等数学',
+              title: '第 2 题',
+              sessionId: 'sess-prev',
+              status: StudyItemStatus.assistedOrGap,
+              assisted: true,
+              updatedAt: '2026-05-10T10:00:00Z',
+            ),
+          ],
+        );
+        final repo = _ControllableBookshelfRepo(initial: renamedState);
+        final harness = ChatHarness();
+
+        await tester.pumpWidget(
+          testApp(
+            const ChatScreen(),
+            overrides: [
+              ...harness.overrides,
+              eduEditionProvider.overrideWithValue(true),
+              eduBookshelfRepoProvider.overrideWithValue(repo),
+              studyLedgerProvider.overrideWith((ref) async => historicalLedger),
+            ],
+          ),
+        );
+        await pumpFrames(tester, 8);
+
+        final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+        await container.read(eduBookshelfProvider.notifier).ready;
+        await pumpFrames(tester, 4);
+
+        tester.widget<EduStudyDesk>(find.byType(EduStudyDesk)).onStartSprint!();
+        await pumpFrames(tester, 6);
+        expect(find.textContaining('微积分终版'), findsWidgets);
+        await tester.tap(find.byKey(const ValueKey('edu-sprint-duration-15')));
+        await pumpFrames(tester, 8);
+
+        final sprint = container.read(eduSprintControllerProvider);
+        expect(sprint, isNotNull);
+        expect(sprint!.subject, '高等数学');
+        // Q2 had an assisted record under pre-rename '高等数学', so it must be triaged ahead of passed Q1.
+        expect(sprint.currentQuestion?.numberLabel, '2');
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(milliseconds: 500));
+      },
+    );
+
+    testWidgets(
+      'drawer batch import keeps accurate success summary when post-import setActiveSubject disk write fails',
+      (tester) async {
+        // Start with subj-law active so batch-importing into 高等数学 triggers setActiveSubject('subj-math')
+        // on save call #2 (after material persistence succeeds on save call #1).
+        final initial = _seedState().copyWith(activeSubjectId: 'subj-law');
+        final sources = [
+          EduBatchImportSource.fromBytes(
+            fileName: '高数补漏卷.txt',
+            bytes: Uint8List.fromList(utf8.encode('1. 求极限 lim(x->0) (1+x)^(1/x)。')),
+          ),
+        ];
+
+        final (:container, :repo) = await _pumpHost(
+          tester,
+          initial: initial,
+          batchRunner: (consume) => consume(sources),
+        );
+        repo.failSaveOnCall = 2;
+
+        await tester.tap(find.byKey(const ValueKey('edu-drawer-batch-import')));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byKey(const ValueKey('edu-batch-import-subject-field')), '高等数学');
+        await tester.tap(find.byKey(const ValueKey('edu-batch-import-subject-confirm')));
+        await tester.pumpAndSettle();
+
+        // Must NOT misreport a file-read failure; must show the accurate import summary SnackBar.
+        expect(find.byKey(const ValueKey('edu-batch-import-error')), findsNothing);
+        expect(find.byKey(const ValueKey('edu-batch-import-summary')), findsOneWidget);
+        expect(find.textContaining('已导入 1 份到「高等数学」'), findsOneWidget);
+        expect(find.textContaining('当前科目切换未保存'), findsOneWidget);
+
+        // Reloading from disk confirms the imported file was durably persisted despite active-subject write failure.
+        final reloaded = await repo.load();
+        expect(
+          reloaded.bookById('subj-math')!.materials.any((m) => m.fileName == '高数补漏卷.txt'),
+          isTrue,
+        );
+      },
+    );
   });
 }

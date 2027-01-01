@@ -2015,6 +2015,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       );
       if (report == null) return;
 
+      var activeSubjectWriteFailed = false;
       if (report.hasSuccess && mounted) {
         final book = ref.read(eduBookshelfProvider).bookByNameOrLedgerSubject(report.subjectName);
         if (book != null) {
@@ -2025,7 +2026,12 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
               // Non-fatal if unarchive write fails after import.
             }
           }
-          await notifier.setActiveSubject(book.id);
+          try {
+            await notifier.setActiveSubject(book.id);
+          } on Object {
+            // Non-fatal: imported materials are already persisted on disk.
+            activeSubjectWriteFailed = true;
+          }
         }
         if (mounted) setState(() => _selectedTab = EduDrawerTab.bookshelf);
       }
@@ -2037,7 +2043,11 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         messenger.showSnackBar(
           SnackBar(
             key: const ValueKey('edu-batch-import-summary'),
-            content: Text(report.formatSummary()),
+            content: Text(
+              activeSubjectWriteFailed
+                  ? '${report.formatSummary()}（当前科目切换未保存）'
+                  : report.formatSummary(),
+            ),
             duration: const Duration(seconds: 5),
             persist: false,
             action: report.failed.length > 1
