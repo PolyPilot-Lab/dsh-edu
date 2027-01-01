@@ -15,10 +15,12 @@ mkdir -p "$base" "$cache"
   flutter pub get --enforce-lockfile
   flutter analyze --no-pub
   flutter test --no-pub test/desktop
+  version=$(sed -n 's/^version:[[:space:]]*\([^+[:space:]]*\).*/\1/p' pubspec.yaml)
+  [[ -n $version ]] || { echo "Missing version in app/pubspec.yaml" >&2; exit 1; }
   flutter assemble --no-version-check --output="$base/assembly" \
     -dTargetPlatform=darwin -dDarwinArchs=arm64 -dTargetFile=lib/main.dart \
     -dBuildMode=release -dSdkRoot="$SDKROOT" -dTreeShakeIcons=false \
-    -dBuildName=2.1.0 -dBuildNumber=1 release_macos_bundle_flutter_assets
+    -dBuildName="$version" -dBuildNumber=1 release_macos_bundle_flutter_assets
 )
 # flutter_webrtc 1.6.3 macOS Package.swift pins this binary and checksum.
 archive="$cache/WebRTC-150.7871.04.zip"

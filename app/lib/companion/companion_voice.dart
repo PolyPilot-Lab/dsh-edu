@@ -137,7 +137,10 @@ final companionVoiceProvider = Provider<CompanionVoice>((ref) {
 
 /// Where fetched requests go out, and where their audio waits to be played; tests answer both.
 final companionVoiceClientProvider = Provider<http.Client Function()>((ref) => http.Client.new);
-final companionVoiceFolderProvider = Provider<Future<Directory> Function()>((ref) => getTemporaryDirectory);
+// On macOS the cache is scoped by bundle ID and may not exist until the first use.
+final companionVoiceFolderProvider = Provider<Future<Directory> Function()>(
+  (ref) => Platform.isMacOS ? getApplicationCacheDirectory : getTemporaryDirectory,
+);
 
 /// Where the recording to clone her voice from is kept (it outlives the cache).
 final companionVoiceSampleFolderProvider = Provider<Future<Directory> Function()>(

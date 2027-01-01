@@ -71,10 +71,11 @@ class _Archive extends EduBoardArchive {
   );
 
   @override
-  Future<EduBoardSnapshot?> loadSnapshot(String id) async => snapshot;
+  Future<EduBoardSnapshot?> loadSnapshot(String id, {String? sessionId}) async =>
+      id == snapshot.id && sessionId == snapshot.sessionId ? snapshot : null;
 
   @override
-  Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot doc) async => null;
+  Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot doc, {bool liveUpdate = false}) async => null;
 }
 
 void main() {

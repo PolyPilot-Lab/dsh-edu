@@ -2,8 +2,17 @@ DSH-EDU
 Copyright (c) 2026 PolyPilot-Lab / DSH-EDU Contributors
 
 This project is a derivative work based on:
-- DSH Go (https://github.com/ccch1mneyyy/dsh-go) by ccch1mneyyy, licensed under GNU AGPL-3.0.
+- DSH-Go (https://github.com/ccch1mneyyy/dsh-go) by ccch1mneyyy, licensed under GNU AGPL-3.0.
 - DeepSeek Harness (https://github.com/deepseek-ai/deepseek-harness), underlying agent runtime.
+
+The conversation viewer and share landing page in site/share/ are adapted from ccch1mneyyy/dsh-Go
+commit 50bafbf3bbfd3091b0f9c89eac9ba82d0324a717 under GNU AGPL-3.0.
+On 2027-01-01 DSH-EDU contributors updated branding and release links,
+reused the app's own icons and aligned share decoding with the viewer.
+
+Acknowledgements & Inspirations:
+- DSH-Grind (https://github.com/SenmuuuuW/dsh-Grind) by SenmuuuuW (MIT), whose interactive whiteboard live-teaching, circle-to-ask, predict-first, and past-exam study workflows inspired DSH-EDU's study studio.
+- Bundled SIL OFL 1.1 open-source fonts: LXGW WenKai (https://github.com/lxgw/LxgwWenKai), Caveat (https://github.com/googlefonts/caveat), and JetBrains Mono (https://github.com/JetBrains/JetBrainsMono) — full notices in THIRD_PARTY_NOTICES.md and ASSETS.md.
 
 In accordance with AGPL-3.0 and the upstream repository's ASSETS.md:
 1. All source code modifications and original DSH-EDU replacement visual assets

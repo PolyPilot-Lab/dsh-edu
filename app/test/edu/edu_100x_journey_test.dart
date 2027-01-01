@@ -448,7 +448,7 @@ void main() {
           expect(saved.inkStrokeCount, 3);
           expect(saved.stepCount, 3);
 
-          final loaded = await archive.loadSnapshot(branchedDoc.id);
+          final loaded = await archive.loadSnapshot(branchedDoc.id, sessionId: snapshot.sessionId);
           expect(loaded, equals(saved));
           expect(loaded!.parseBoardDoc()!.title, branchedDoc.title);
           expect(loaded.decodeInkStrokes(), hasLength(3));
