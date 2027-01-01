@@ -1541,6 +1541,24 @@ class ChatController extends Notifier<ChatState> {
     if (failedCard == null) _unsettled = null;
     final hostScope = _approvalScope;
 
+    // An older Host can restore the original while a manual retry stages
+    // files under a fresh ID. Keep the original bytes and drop the new send.
+    bool originalRecovered() {
+      if (failedCard == null || !ref.mounted || !identical(hostScope, _approvalScope)) return false;
+      final original = failedCard.requestId;
+      final restored = _inboxIds().contains(original);
+      if (!restored && !_transcript.items.whereType<UserChatItem>().any((item) => item.requestId == original)) {
+        return false;
+      }
+      _pending = List.unmodifiable([
+        for (final p in _pending)
+          if (p.requestId != requestId && p.requestId != original) p,
+        if (restored) failedCard.placed(null, null),
+      ]);
+      state = state.copyWith(pending: _placePending());
+      return true;
+    }
+
     // A retry card owns its own uncertain attempt. It must never consume or
     // overwrite the composer's identity, even when the two texts are equal.
     void giveBack({required bool uncertain}) {
@@ -1549,8 +1567,7 @@ class ChatController extends Notifier<ChatState> {
         if (uncertain && identical(_client, operation.client)) {
           _unsettled = (content: content, requestId: requestId);
         }
-      } else if (!_inboxIds().contains(failedCard.requestId) &&
-          !_transcript.items.whereType<UserChatItem>().any((item) => item.requestId == failedCard.requestId)) {
+      } else {
         _pending = List.unmodifiable([
           ..._pending,
           failedCard.failedAt(failedCard.failureSeq!, editedText: body, retryRequestId: uncertain ? requestId : null),
@@ -1613,6 +1630,7 @@ class ChatController extends Notifier<ChatState> {
 
       if (settledAttachmentRetry()) return true;
       final receipts = await _stageFiles(operation, attachments);
+      if (originalRecovered()) return false;
       if (!_currentOperation(operation)) return retire();
       var promptMode = effective == SendMode.steer ? PromptMode.steer : PromptMode.queue;
       String? stopFailed;
@@ -1670,6 +1688,7 @@ class ChatController extends Notifier<ChatState> {
       state = state.copyWith(error: stopFailed, notice: notice);
       return true;
     } catch (e) {
+      if (originalRecovered()) return false;
       // The echo or durable inbox/claim/end feedback proves acceptance (also when a preparation
       // failure never writes a user/message echo, and across a reconnect of the same Host).
       if (ref.mounted &&
@@ -2308,7 +2327,17 @@ class ChatController extends Notifier<ChatState> {
       _transcript.cursor,
       retryRequestId: _outcomeUnknown(failures[p.requestId]!, p.attachments) ? p.requestId : null,
     );
-    List<PendingPrompt> retire(int next) => _retireTaken(hostScope, [...lost.map(asCard), ...prompts.skip(next)]);
+    List<PendingPrompt> retire(int next) {
+      if (!ref.mounted || !identical(hostScope, _approvalScope)) return const [];
+      // A reissued ID stays pending until its echo or removal. A withdrawn
+      // row may already be gone along with its transient withdrawal mark.
+      final live = {for (final p in _pending) p.requestId};
+      return _retireTaken(hostScope, [
+        for (final p in lost)
+          if (live.contains(p.requestId) && !_withdrawn.contains(p.requestId)) asCard(p),
+        ...prompts.skip(next),
+      ]);
+    }
 
     for (var i = 0; i < prompts.length; i++) {
       if (!_currentOperation(operation)) return retire(i);
@@ -2352,17 +2381,20 @@ class ChatController extends Notifier<ChatState> {
     }
     final first = lost.first;
     final failure = failures[first.requestId]!;
-    _unsettled = _outcomeUnknown(failure, first.attachments)
-        ? (content: _contentKey(first.text, first.attachments), requestId: first.requestId)
-        : null;
-    final cards = {for (final prompt in lost.skip(1)) prompt.requestId: asCard(prompt)};
+    // An existing uncertain draft still owns the composer. Keep the entire
+    // failed batch as cards in that case, even for a definite refusal.
+    final toComposer = _unsettled == null;
+    if (toComposer && _outcomeUnknown(failure, first.attachments)) {
+      _unsettled = (content: _contentKey(first.text, first.attachments), requestId: first.requestId);
+    }
+    final cards = {for (final prompt in lost.skip(toComposer ? 1 : 0)) prompt.requestId: asCard(prompt)};
     _pending = List.unmodifiable([
       for (final p in _pending)
-        if (p.requestId != first.requestId) cards[p.requestId] ?? p,
+        if (!toComposer || p.requestId != first.requestId) cards[p.requestId] ?? p,
     ]);
     _showError(_sendFailure(failure));
     _publish();
-    return [first];
+    return toComposer ? [first] : const [];
   }
 
   /// [prompt]'s bubble and move under a new request id, for [_putBack].

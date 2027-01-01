@@ -1379,6 +1379,43 @@ void main() {
       });
     }
 
+    for (final uploadFails in [true, false]) {
+      test('restored original keeps local attachments during manual retry, uploadFails=$uploadFails', () async {
+        final failed = await failedSubmission();
+        client.receiptResult = Completer<FileReceipt>();
+        final retry = chat().retryFailed(failed, failed.text);
+        await pumpEventQueue();
+        expect(client.uploads, hasLength(2));
+        client.events.add(
+          SessionLogEvent.fromJson({
+            'seq': 5,
+            'time': 1792700000005,
+            'type': 'agent/inbox/spliced',
+            'data': {
+              'target': 'next-turn',
+              'start': 0,
+              'removedCount': 0,
+              'inserted': [msg('restored', failed.text, failed.requestId)],
+            },
+          }),
+        );
+        await waitForChat((next) => next.pending.any((p) => p.inboxId == 'restored'));
+        if (uploadFails) {
+          client.receiptResult!.completeError(const DshRemoteException('UPLOAD_LIMIT', 'refused'));
+        } else {
+          client.receiptResult!.complete(const FileReceipt('late', FileAttachment()));
+        }
+        await retry;
+        expect(client.prompts, hasLength(1), reason: 'The restored original already belongs to the Host.');
+        final restored = state().pending.single;
+        expect(restored.requestId, failed.requestId);
+        expect(restored.attachments, [image, file]);
+        expect(restored.inboxId, 'restored');
+        expect(restored.resendable, isTrue);
+        expect(restored.failed, isFalse);
+      });
+    }
+
     test('a restored queue item retires an open failed editor without a duplicate send', () async {
       final failed = await failedSubmission();
       client.events.add(
@@ -1870,6 +1907,30 @@ void main() {
       expect(client.prompts.last.requestId, reissued);
     });
 
+    for (final unknown in [false, true]) {
+      test('立即发送: a queue failure preserves an unrelated composer retry, unknown=$unknown', () async {
+        await waiting([], ['排队 B']);
+        client.promptErrors['草稿 A'] = const DshCarrierLostException('unknown A');
+        expect(await chat().send('草稿 A'), isFalse);
+        final draftId = client.prompts.last.requestId!;
+        client.promptErrors['排队 B'] = unknown
+            ? const DshCarrierLostException('unknown B')
+            : const DshRemoteException('session/agent-busy', 'busy');
+        final returned = await sendNowAfterStop(bubble('排队 B'));
+        final queueId = client.prompts.last.requestId!;
+        splice('next-turn', removed: 1, canceled: true);
+        await waitForChat((next) => next.pending.every((p) => p.inboxId == null));
+        client.promptErrors.clear();
+        expect(await chat().send('草稿 A'), isTrue);
+        expect(client.prompts.last.requestId, draftId);
+        expect(returned, isEmpty, reason: 'The composer already owns a different draft.');
+        final queued = bubble('排队 B');
+        expect(queued.failed, isTrue);
+        expect(await chat().retryFailed(queued, queued.text), isTrue);
+        expect(client.prompts.last.requestId, unknown ? queueId : isNot(queueId));
+      });
+    }
+
     test('立即发送: identical failed drafts keep independent ids even when the card retries first', () async {
       client.events.add(const SessionStatusEvent('s1', true));
       await waitForChat((next) => next.running);
@@ -1964,6 +2025,29 @@ void main() {
       client.promptResult = null;
       expect(await chat().send(returned.single.text), isTrue);
       expect(client.prompts.last.requestId, second);
+    });
+
+    test('立即发送: a withdrawn reissue stays gone across same-host resync', () async {
+      await waiting([], ['已撤回', '待确认']);
+      client.promptErrors['已撤回'] = const DshCarrierLostException('unknown');
+      client.promptResult = Completer<String>();
+      client.promptWaiting = Completer<void>();
+      final sending = sendNowAfterStop(bubble('已撤回'));
+      await client.promptWaiting!.future;
+      final first = client.prompts[2].requestId!;
+      final second = client.prompts[3].requestId!;
+      splice('next-turn', removed: 2, canceled: true);
+      splice('next-turn', inserted: [msg('restored', '已撤回', first)]);
+      await waitForChat((next) => next.pending.any((p) => p.inboxId == 'restored'));
+      splice('next-turn', removed: 1, canceled: true);
+      await waitForChat((next) => next.pending.length == 1 && next.pending.single.requestId == second);
+      client.events.add(SessionSyncEvent(SessionFollowEpoch()));
+      await waitForChat((next) => !next.controlReady);
+      client.promptResult!.completeError(const DshCarrierLostException('retired'));
+      expect(await sending, isEmpty);
+      expect(state().pending.map((p) => p.requestId), [second]);
+      expect(state().pending.single.retryRequestId, second);
+      expect(chat().awaitingPromptOutcome(first), isFalse);
     });
 
     test('立即发送: a new follow on the same host keeps failed and unsent messages as cards', () async {
