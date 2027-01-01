@@ -5,12 +5,12 @@
 // - Safe recursive-descent math AST parser (ZERO eval / Function), handling scientific notation,
 //   subscripted identifiers (a_1, x_{12}), space-separated functions (\sin x), and trig powers (\sin^2 x)
 // - Stratified 48-point independent PRNG sampling (zero multi-variable aliasing) + domain mismatch detection
-// - Exact real roots for bounded univariate polynomials and domain checks before denominator clearing
+// - Exact real roots for bounded univariate polynomials and exact residual checks on the original domains
 // - Strict multi-step chain auditor (`auditWorkedChain`) that rejects unparseable steps/claimed answers
 // - Order-independent, associative-flattened, sign-normalized AST structural distance (`computeVariantStructuralDistance`)
 // - Hardened Tier 0 (Hard Fuse -> -Infinity) + Tier 1 + Tier 2 verifier covering full student-facing text surfaces
 
-import { checkBoundaries, comparePolynomials, isZeroResidual } from "../../sdk/edu-skill/real-equivalence.mjs";
+import { checkBoundaries, comparePolynomials, confirmEquation, isZeroResidual } from "../../sdk/edu-skill/real-equivalence.mjs";
 
 const LATEX_LEAK_PATTERNS = [
   /\$[^$]+\$/,
@@ -530,7 +530,9 @@ export function verifyExpressionsEquivalent(exprA, exprB) {
     if (Number.isFinite(va) !== Number.isFinite(vb)) return false;
     if (!Number.isFinite(va) && !Number.isFinite(vb)) return null;
     const scale = Math.max(1, Math.abs(va), Math.abs(vb));
-    return Math.abs(va - vb) <= 1e-7 * scale;
+    if (Math.abs(va - vb) > 1e-7 * scale) return false;
+    const boundary = checkBoundaries(a, b, vars, false, evalMathAst);
+    return boundary ? boundary.equivalent : true;
   }
   const envs = generateSampleEnvs(vars);
   let valid = 0;
@@ -555,54 +557,6 @@ export function verifyExpressionsEquivalent(exprA, exprB) {
   return boundary ? boundary.equivalent : true;
 }
 
-// Clear simple rational denominators (e.g., y/x - 2 -> num: y - 2*x, den: x) for equation comparison
-function clearRational(node, depth = 0) {
-  if (!node || depth > 10) return { num: node, den: { kind: "num", value: 1 } };
-  if (node.kind === "neg") {
-    const inner = clearRational(node.arg, depth + 1);
-    return { num: { kind: "neg", arg: inner.num }, den: inner.den };
-  }
-  if (node.kind === "bin") {
-    if (node.op === "/") {
-      const l = clearRational(node.left, depth + 1);
-      const r = clearRational(node.right, depth + 1);
-      return {
-        num: { kind: "bin", op: "*", left: l.num, right: r.den },
-        den: { kind: "bin", op: "*", left: l.den, right: r.num },
-      };
-    }
-    if (node.op === "+" || node.op === "-") {
-      const l = clearRational(node.left, depth + 1);
-      const r = clearRational(node.right, depth + 1);
-      const lIsOne = l.den.kind === "num" && l.den.value === 1;
-      const rIsOne = r.den.kind === "num" && r.den.value === 1;
-      if (lIsOne && rIsOne) {
-        return { num: { kind: "bin", op: node.op, left: l.num, right: r.num }, den: l.den };
-      }
-      return {
-        num: {
-          kind: "bin",
-          op: node.op,
-          left: rIsOne ? l.num : { kind: "bin", op: "*", left: l.num, right: r.den },
-          right: lIsOne ? r.num : { kind: "bin", op: "*", left: r.num, right: l.den },
-        },
-        den: lIsOne ? r.den : rIsOne ? l.den : { kind: "bin", op: "*", left: l.den, right: r.den },
-      };
-    }
-    if (node.op === "*") {
-      const l = clearRational(node.left, depth + 1);
-      const r = clearRational(node.right, depth + 1);
-      const lIsOne = l.den.kind === "num" && l.den.value === 1;
-      const rIsOne = r.den.kind === "num" && r.den.value === 1;
-      return {
-        num: { kind: "bin", op: "*", left: l.num, right: r.num },
-        den: lIsOne ? r.den : rIsOne ? l.den : { kind: "bin", op: "*", left: l.den, right: r.den },
-      };
-    }
-  }
-  return { num: node, den: { kind: "num", value: 1 } };
-}
-
 export function verifyMathEquivalence(expected, actual) {
   const normE = normalizeMathText(expected);
   const normA = normalizeMathText(actual);
@@ -615,20 +569,23 @@ export function verifyMathEquivalence(expected, actual) {
     return { equivalent: eq, mode: "expression" };
   }
   if (partsE.length === 2 && partsA.length === 2) {
-    const rawE = parseMathAst(`(${partsE[0]})-(${partsE[1]})`);
-    const rawA = parseMathAst(`(${partsA[0]})-(${partsA[1]})`);
-    if (!rawE || !rawA) return { equivalent: null, mode: "equation" };
-    const variables = Array.from(new Set([...collectVars(rawE), ...collectVars(rawA)])).sort();
-    if (variables.length === 1) {
-      const exact = comparePolynomials(rawE, rawA, true);
-      if (exact) return { equivalent: exact.equivalent, mode: "equation" };
-    }
-    // Clearing denominators can introduce solutions at forbidden values.
-    const boundary = checkBoundaries(rawE, rawA, variables, true, evalMathAst);
-    if (boundary) return { equivalent: boundary.equivalent, mode: "equation" };
-    const astE = clearRational(rawE).num;
-    const astA = clearRational(rawA).num;
+    const astE = parseMathAst(`(${partsE[0]})-(${partsE[1]})`);
+    const astA = parseMathAst(`(${partsA[0]})-(${partsA[1]})`);
+    if (!astE || !astA) return { equivalent: null, mode: "equation" };
     const vars = Array.from(new Set([...collectVars(astE), ...collectVars(astA)])).sort();
+    if (vars.length <= 1) {
+      const exact = comparePolynomials(astE, astA, true);
+      if (exact) {
+        const identity = vars.length === 0 && exact.equivalent;
+        return { equivalent: exact.equivalent, mode: identity ? "equation_identity" : "equation" };
+      }
+    }
+    // Always evaluate the original residuals. Clearing even a shared-looking
+    // denominator can turn an everywhere-undefined equation into a valid one.
+    const boundary = checkBoundaries(astE, astA, vars, true, evalMathAst);
+    if (boundary) return { equivalent: boundary.equivalent, mode: "equation" };
+    const equivalent = confirmEquation(astE, astA, vars.length === 0);
+    if (equivalent === false) return { equivalent, mode: "equation" };
     const envs = vars.length === 0 ? [{}] : generateSampleEnvs(vars);
     let ratio = null;
     let valid = 0;
@@ -649,14 +606,13 @@ export function verifyMathEquivalence(expected, actual) {
       if (!Number.isFinite(r) || r === 0) return { equivalent: null, mode: "equation" };
       if (ratio === null) ratio = r;
       else if (Math.abs(r - ratio) > 1e-5 * Math.max(Math.abs(r), Math.abs(ratio))) {
-        return { equivalent: false, mode: "equation" };
+        return { equivalent: null, mode: "equation" };
       }
       valid++;
     }
-    if (valid === 0 && bothZero >= (vars.length === 0 ? 1 : 5)) {
-      return { equivalent: true, mode: "equation_identity" };
-    }
-    return { equivalent: valid >= (vars.length === 0 ? 1 : 5) ? true : null, mode: "equation" };
+    const identity = valid === 0 && bothZero >= (vars.length === 0 ? 1 : 5);
+    if (!identity && valid < 5) return { equivalent: null, mode: "equation" };
+    return { equivalent, mode: identity && equivalent ? "equation_identity" : "equation" };
   }
   return { equivalent: null, reason: "multi_equals_unsupported_here" };
 }
