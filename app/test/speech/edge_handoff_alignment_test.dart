@@ -871,5 +871,107 @@ void main() {
         ctrl.stop();
       });
     });
+
+    test('chunk 2 fallback error without start still completes boundaries when chunk 3 recovers on Edge', () async {
+      var now = DateTime.utc(2027, 1, 1, 13, 30, 0);
+      await withClock(Clock(() => now), () async {
+        const chunk1 = '第一句先完整写出目标函数、定义域与全部边界条件。';
+        const chunk2 = '第二句仔细检查求导过程中的负号变化，把复合函数外层导数和内层导数逐项展开并化简分子分母的公共因子，确认各项符号都没有遗漏。';
+        const chunk3 = '第三句最后代入切点坐标核验最终斜率结论。';
+        const fullText = '$chunk1$chunk2$chunk3';
+        expect(chunkForSpeakerOut(fullText), [chunk1, chunk2, chunk3]);
+
+        edgeTtsCache.put(
+          EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: chunk1),
+          EdgeTtsSynthesisResult(
+            audio: CompanionVoiceAudio(Uint8List.fromList(mp3), 'mp3'),
+            boundaries: const [EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句')],
+          ),
+        );
+        edgeTtsCache.put(
+          EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: chunk2),
+          EdgeTtsSynthesisResult(
+            audio: CompanionVoiceAudio(Uint8List.fromList(mp3), 'mp3'),
+            boundaries: const [EdgeWordBoundary(offsetMs: 0, durationMs: 250, text: '负号')],
+          ),
+        );
+        edgeTtsCache.put(
+          EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: chunk3),
+          EdgeTtsSynthesisResult(
+            audio: CompanionVoiceAudio(Uint8List.fromList(mp3), 'mp3'),
+            boundaries: const [EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第三句')],
+          ),
+        );
+
+        var playCount = 0;
+        final play1 = Completer<String>();
+        final play3 = Completer<String>();
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'play') {
+            final id = (call.arguments as Map)['id'] as String;
+            playCount++;
+            if (playCount == 1) {
+              if (!play1.isCompleted) play1.complete(id);
+              return true;
+            }
+            if (playCount == 2) {
+              // Chunk 2 MP3 playback fails -> triggers system fallback.
+              return false;
+            }
+            if (playCount == 3) {
+              if (!play3.isCompleted) play3.complete(id);
+              return true;
+            }
+          }
+          if (call.method == 'speak') {
+            // System fallback ALSO fails before emitting start -> CompanionSpeaker emits error for chunk 2.
+            return false;
+          }
+          return call.method == 'ready' ? true : null;
+        });
+
+        final container = ProviderContainer(
+          overrides: [
+            companionVoiceClientProvider.overrideWithValue(
+              () => MockClient((_) async => throw StateError('unexpected HTTP')),
+            ),
+            companionVoiceFolderProvider.overrideWithValue(() async => tempDir),
+            speechVoiceSettingsProvider.overrideWith(
+              () => _FixedSpeechVoiceSettings(const CompanionVoiceSettings(source: CompanionVoiceSource.edge)),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final ctrl = container.read(readAloudProvider.notifier);
+        await ctrl.toggle('r2-fallback-error-recovery', fullText);
+
+        final id1 = await play1.future.timeout(const Duration(seconds: 2));
+        await emitNative('start', id1);
+        await Future<void>.delayed(Duration.zero);
+        expect(container.read(readAloudProvider).boundariesComplete, isFalse);
+
+        // Chunk 1 ends -> chunk 2 play fails -> system speak returns false (error without start)
+        // -> chunk 3 starts via Edge at t = 900ms.
+        now = now.add(const Duration(milliseconds: 900));
+        await emitNative('done', id1);
+        final id3 = await play3.future.timeout(const Duration(seconds: 2));
+        // Before chunk 3 starts, boundariesComplete must still be false so chunk 3's Edge boundaries aren't skipped.
+        expect(container.read(readAloudProvider).boundariesComplete, isFalse);
+
+        await emitNative('start', id3);
+        await Future<void>.delayed(Duration.zero);
+
+        // Chunk 2 settled without start, while chunks 1 & 3 keep their exact Edge timings and boundariesComplete=true!
+        expect(container.read(readAloudProvider).phase, ReadAloudPhase.playing);
+        expect(container.read(readAloudProvider).activeBoundaries, const [
+          EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句'),
+          EdgeWordBoundary(offsetMs: 900, durationMs: 200, text: '第三句'),
+        ]);
+        expect(container.read(readAloudProvider).boundariesComplete, isTrue);
+
+        ctrl.stop();
+      });
+    });
   });
 }
