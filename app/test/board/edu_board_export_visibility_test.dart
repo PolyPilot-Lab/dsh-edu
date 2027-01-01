@@ -123,6 +123,39 @@ void main() {
     }
   });
 
+  test('a mixed plot exposes only its prompt when the renderer confirms it', () {
+    final doc = parseEduBoardMap({
+      'steps': [
+        {
+          'id': 'mixed',
+          'body': '看图回答',
+          'predict': _predict,
+          'ui': {
+            'v': 2,
+            'type': 'stack',
+            'children': [
+              {'type': 'plot', 'x': [-10, -1], 'fn': 'sqrt(x)'},
+              {'type': 'plot', 'fn': 'x'},
+            ],
+          },
+        },
+      ],
+    })!;
+    final vision = visibleBoardForVision(doc, revealedCount: 1, canRenderUi: _canRenderUi);
+    final sheet = visibleBoardForExport(doc, 1, canRenderUi: _canRenderUi, unlockedPredictStepIds: const {});
+    for (final visible in [vision, sheet]) {
+      expect(visible.steps.single.body, '看图回答');
+      expect(visible.steps.single.uiJson, isNull);
+    }
+    expect(buildInkVisionPrompt(doc: vision, steps: doc.steps, strokeCount: 0), contains('看图回答'));
+    for (final output in _sheets(sheet)) {
+      expect(output, contains('看图回答'));
+      expect(output, isNot(contains('AnswerOption')));
+    }
+    expect(visibleBoardForVision(doc, revealedCount: 1).steps.single.body, isEmpty);
+    expect(visibleBoardForVision(doc, revealedCount: 1, canRenderUi: (_) => false).steps.single.body, isEmpty);
+  });
+
   for (final ui in [
     {},
     {'title': 'SecretPanel'},
@@ -189,6 +222,33 @@ void main() {
       }
     });
   }
+
+  test('a zero-progress gap preserves the next visible step number, cue and attached ink', () {
+    final doc = parseEduBoard('''
+      {"steps":[
+        {"id":"first","body":"Hidden"},
+        {"id":"second","title":"Proof","body":"Visible","cues":[
+          {"kind":"circle","note":"Keep this"},
+          {"kind":"link","toStepId":"first","note":"Hidden link"}]}
+      ]}
+    ''')!;
+    final visible = visibleBoardForExport(doc, 2, stepWriteProgress: const {'first': 0});
+    final ink = EduInkController()
+      ..placeCards(const {'second': Rect.fromLTWH(10, 120, 380, 180)})
+      ..begin(const Offset(60, 150), EduBoardTool.bluePen, 1)
+      ..move(const Offset(110, 180))
+      ..end();
+    expect(ink.strokes.single.cardId, 'second');
+    for (final sheet in [
+      exportBoardToMarkdown(visible, strokes: ink.strokes),
+      exportBoardToHtml(visible, strokes: ink.strokes),
+    ]) {
+      expect(sheet, contains('第 2 步「Proof」'));
+      expect(sheet, contains('Keep this'));
+      expect(sheet, isNot(contains('Hidden')));
+      expect(sheet, isNot(contains('空白草稿区')));
+    }
+  });
 
   test('control cues never become printed notes when a hidden exact ID aliases step one', () {
     final doc = parseEduBoard('''

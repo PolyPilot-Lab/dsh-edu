@@ -73,12 +73,19 @@ String _visibleExportStep(String body, EduPredictChallenge predict) {
   ].join('\n');
 }
 
+// A replay can temporarily hide an earlier step. Keep the original step
+// numbers in the sheet and use their upper bound for layout and cues.
+int _orderLimit(EduBoardDoc doc) => doc.steps.isEmpty ? 0 : doc.steps.last.order + 1;
+
+EduBoardLayout _sheetLayout(EduBoardDoc doc) =>
+    EduBoardLayout.compute(doc, visibleStepCount: _orderLimit(doc));
+
 List<String> _visibleCueNotes(EduBoardDoc doc, EduBoardStep step) => [
   for (final cue in step.cues)
     if (cue.kind != EduCueKind.clear &&
         cue.note != null &&
         cue.note!.trim().isNotEmpty &&
-        cue.targetsVisible(doc, doc.steps.length, owner: step))
+        cue.targetsVisible(doc, _orderLimit(doc), owner: step))
       cue.note!.trim(),
 ];
 
@@ -178,7 +185,7 @@ String exportBoardToMarkdown(
 
   // Handwritten annotations summary
   if (strokes.isNotEmpty) {
-    final summary = _summarizeStrokes(doc, strokes, EduBoardLayout.compute(doc));
+    final summary = _summarizeStrokes(doc, strokes, _sheetLayout(doc));
     buf.writeln('## 手写批注摘要');
     buf.writeln();
     final counts = <String>[
@@ -215,7 +222,7 @@ String exportBoardToHtml(
   String? studentNotes,
 }) {
   final palette = _SurfacePalette.forSurface(surface);
-  final layout = EduBoardLayout.compute(doc);
+  final layout = _sheetLayout(doc);
   strokes = [
     for (final stroke in strokes) stroke.atCardOrigin(layout.steps[stroke.cardId]?.rect.topLeft),
   ];
