@@ -102,6 +102,22 @@ void main() {
       expect(notifier.cues, isEmpty);
     });
 
+    test('sticky circles survive a mark on another target even when a reply reuses the cue ID', () {
+      final notifier = EduBoardCueOverlayNotifier();
+      addTearDown(notifier.dispose);
+      const formula = EduBoardCue(id: 'a', kind: EduCueKind.circle, stepId: 's1', until: EduCueLifetime.sticky);
+      const card = EduBoardCue(id: 'b', kind: EduCueKind.circle, stepId: 's1', target: EduCueTarget.card);
+      const replacement = EduBoardCue(id: 'a', kind: EduCueKind.circle, stepId: 's1', target: EduCueTarget.card);
+
+      notifier.applyCues(const [formula], reducedMotion: true);
+      notifier.applyCues(const [card], reducedMotion: true);
+      expect(notifier.cues.map((s) => s.cue), [formula, card]);
+      notifier.applyCues(const [replacement], reducedMotion: true);
+      expect(notifier.visibleCues.map((s) => s.cue), [formula, replacement]);
+      notifier.clear(immediate: true);
+      expect(notifier.cues, isEmpty);
+    });
+
     testWidgets('EduBoardCanvas paints spotlight, cross, and link cues cleanly on whiteboard and chalkboard', (
       tester,
     ) async {
