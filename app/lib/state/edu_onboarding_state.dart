@@ -2,7 +2,6 @@
 // personalized onboarding profile and first-day progress checklist.
 // Kept outside lib/ui/ to satisfy test/arch/import_direction_test.dart.
 
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -147,10 +146,12 @@ final eduOnboardingClockProvider = Provider<DateTime Function()>((ref) => DateTi
 class EduOnboardingController extends Notifier<EduOnboardingState> {
   static const prefsKey = 'edu_onboarding_profile_v1';
 
-  Future<void> _loading = Future.value();
+  late Future<void> _loading;
   // All controllers persist the same profile key. Keep its entire completion
   // and compensation together while allowing independent bookshelf edits.
-  static Future<void> _opQueue = Future.value();
+  static final _opQueue = EduPersistenceQueue();
+  static int _committedRevision = 0;
+  int? _loadedRevision;
   bool _hydratedFromStorage = false;
   bool _initialHydrating = false;
 
@@ -161,7 +162,16 @@ class EduOnboardingController extends Notifier<EduOnboardingState> {
   EduOnboardingState build() {
     _hydratedFromStorage = false;
     _initialHydrating = true;
-    _loading = _hydrate().whenComplete(() => _initialHydrating = false);
+    // A legacy preference write exposes its optimistic cache until the
+    // platform acknowledges it or the writer repairs it. Queue initial reads
+    // too, so a new container cannot publish that intermediate value.
+    _loading = _opQueue.run(() async {
+      try {
+        if (ref.mounted) await _hydrate();
+      } finally {
+        _initialHydrating = false;
+      }
+    });
     return const EduOnboardingState();
   }
 
@@ -171,6 +181,7 @@ class EduOnboardingController extends Notifier<EduOnboardingState> {
       if (!ref.mounted) return false;
       final parsed = raw != null ? EduOnboardingProfile.tryFromJson(raw) : null;
       _hydratedFromStorage = true;
+      _loadedRevision = _committedRevision;
       state = EduOnboardingState(
         loaded: true,
         hydrateFailed: false,
@@ -189,26 +200,11 @@ class EduOnboardingController extends Notifier<EduOnboardingState> {
 
   /// Explicitly retries reading the persisted profile after a transient read
   /// error. Returns `true` once storage hydration has succeeded.
-  Future<bool> retryHydrate() {
-    final completer = Completer<bool>();
-    _opQueue = _opQueue.then((_) async {
-      try {
-        await _loading;
-        if (!ref.mounted) {
-          completer.complete(false);
-          return;
-        }
-        if (_hydratedFromStorage) {
-          completer.complete(true);
-          return;
-        }
-        completer.complete(await _hydrate());
-      } catch (error, stack) {
-        completer.completeError(error, stack);
-      }
-    });
-    return completer.future;
-  }
+  Future<bool> retryHydrate() => _opQueue.run(() async {
+    if (!ref.mounted) return false;
+    if (_hydratedFromStorage && _loadedRevision == _committedRevision) return true;
+    return _hydrate();
+  });
 
   /// Runs a write operation strictly after initial hydration and any prior
   /// queued operations.
@@ -223,37 +219,19 @@ class EduOnboardingController extends Notifier<EduOnboardingState> {
     required T Function() onHydrateBlocked,
   }) {
     final queuedDuringInitialHydrate = _initialHydrating && !_hydratedFromStorage;
-    final completer = Completer<T>();
-    _opQueue = _opQueue.then((_) async {
-      try {
-        await _loading;
-        if (!ref.mounted) {
-          completer.completeError(StateError('EduOnboardingController disposed'));
-          return;
-        }
-        final wasHydrated = _hydratedFromStorage;
-        if (!wasHydrated) {
-          if (queuedDuringInitialHydrate) {
-            completer.complete(onHydrateBlocked());
-            return;
-          }
-          final recovered = await _hydrate();
-          if (!ref.mounted) {
-            completer.completeError(StateError('EduOnboardingController disposed'));
-            return;
-          }
-          if (!recovered) {
-            completer.complete(onHydrateBlocked());
-            return;
-          }
-        }
-        final result = await action(wasHydrated);
-        completer.complete(result);
-      } catch (error, stack) {
-        completer.completeError(error, stack);
+    return _opQueue.run(() async {
+      if (!ref.mounted) throw StateError('EduOnboardingController disposed');
+      final wasHydrated = _hydratedFromStorage;
+      // Another controller may have committed after this one loaded.
+      // Refresh inline in our queue turn, never by enqueuing a nested read.
+      if (!wasHydrated || _loadedRevision != _committedRevision) {
+        if (!wasHydrated && queuedDuringInitialHydrate) return onHydrateBlocked();
+        final recovered = await _hydrate();
+        if (!ref.mounted) throw StateError('EduOnboardingController disposed');
+        if (!recovered) return onHydrateBlocked();
       }
+      return action(wasHydrated);
     });
-    return completer.future;
   }
 
   Future<void> _persistOrThrow(EduOnboardingProfile profile) async {
@@ -268,6 +246,7 @@ class EduOnboardingController extends Notifier<EduOnboardingState> {
     if (!ok) {
       throw const EduOnboardingPersistenceException('保存学习档案失败：持久化返回 false');
     }
+    _loadedRevision = ++_committedRevision;
   }
 
   /// Mutates and persists the hydrated profile. Returns `true` when written
