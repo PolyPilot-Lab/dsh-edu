@@ -123,6 +123,7 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
     Navigator.of(context).push(
       EduBoardPage.route(
         doc: doc,
+        autoStartLecture: autoStartLecture,
         onQuote: scope?.onQuote,
         study: container == null ? null : EduBoardStudy(container, scope?.sessionId),
         onSubmitInkVision: hostScope?.onSubmitInkVision,

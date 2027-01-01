@@ -8,6 +8,7 @@ import 'dart:ui' show Brightness;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../board/edu_board_archive.dart' show EduBoardSnapshot;
 import '../board/edu_board_cue.dart';
 import '../board/edu_board_ink.dart';
 import '../board/edu_board_model.dart';
@@ -213,6 +214,7 @@ final eduBoardQuickExitPromptProvider =
 final class EduBoardSplitRequest {
   const EduBoardSplitRequest({
     this.doc,
+    this.archivedSnapshot,
     this.cues = const [],
     this.autoStartLecture = false,
     this.sessionId,
@@ -224,6 +226,10 @@ final class EduBoardSplitRequest {
   /// Specific board document to display; null resolves the active session's
   /// latest `dsh-board` or the built-in starter board.
   final EduBoardDoc? doc;
+
+  /// A shelf selection belongs to its original session even when [sessionId]
+  /// (the chat hosting the split) has a live document with the same board ID.
+  final EduBoardSnapshot? archivedSnapshot;
 
   /// Optional cues paired with [doc].
   final List<EduBoardCue> cues;
@@ -252,6 +258,7 @@ class EduBoardSplitRequestController extends Notifier<EduBoardSplitRequest?> {
 
   void set({
     EduBoardDoc? doc,
+    EduBoardSnapshot? archivedSnapshot,
     List<EduBoardCue> cues = const [],
     bool autoStartLecture = false,
     String? sessionId,
@@ -261,6 +268,7 @@ class EduBoardSplitRequestController extends Notifier<EduBoardSplitRequest?> {
     _revision++;
     state = EduBoardSplitRequest(
       doc: doc,
+      archivedSnapshot: archivedSnapshot,
       cues: List.unmodifiable(cues),
       autoStartLecture: autoStartLecture,
       sessionId: sessionId,
@@ -358,6 +366,7 @@ class EduBoardSplitOpenController extends Notifier<bool> {
   /// Opens the split whiteboard for an optional explicit [doc] and/or [autoStartLecture].
   void openWith({
     EduBoardDoc? doc,
+    EduBoardSnapshot? archivedSnapshot,
     List<EduBoardCue> cues = const [],
     bool autoStartLecture = false,
     String? sessionId,
@@ -366,6 +375,7 @@ class EduBoardSplitOpenController extends Notifier<bool> {
     ref.read(eduBoardQuickExitPromptProvider.notifier).dismiss();
     ref.read(eduBoardSplitRequestProvider.notifier).set(
           doc: doc,
+          archivedSnapshot: archivedSnapshot,
           cues: cues,
           autoStartLecture: autoStartLecture,
           sessionId: sessionId,

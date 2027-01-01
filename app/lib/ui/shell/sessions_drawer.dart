@@ -1614,15 +1614,15 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     if (mounted) setState(() => _selectedTab = EduDrawerTab.bookshelf);
   }
 
-  void _openBoardDoc(EduBoardDoc doc, {String? sessionId, String? rawBoardJson}) {
+  void _openBoardDoc(EduBoardDoc doc, {EduBoardSnapshot? snapshot}) {
     final shellWindow = AdaptiveChrome.layoutOf(context)?.window ?? MediaQuery.sizeOf(context);
     final splitCapable = WindowClass.ofSize(shellWindow) == WindowClass.expanded;
-    final effectiveSessionId = sessionId ?? ref.read(currentSessionProvider);
+    final activeSessionId = ref.read(currentSessionProvider);
     if (splitCapable) {
       ref.read(eduBoardSplitOpenProvider.notifier).openWith(
         doc: doc,
-        autoStartLecture: false,
-        sessionId: effectiveSessionId,
+        archivedSnapshot: snapshot,
+        sessionId: activeSessionId,
       );
       widget.onClose();
       return;
@@ -1631,6 +1631,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     final container = ProviderScope.containerOf(context, listen: false);
     final host = ref.read(activeHostProvider);
     final archive = ref.read(eduBoardArchiveProvider);
+    final effectiveSessionId = snapshot == null ? activeSessionId : snapshot.sessionId;
     var pinnedSessionId = effectiveSessionId;
 
     CallConversation callFactory() => ChatCallConversation(container, () async {
@@ -1656,7 +1657,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
           .push(
             EduBoardPage.route(
               doc: doc,
-              rawBoardJson: rawBoardJson,
+              rawBoardJson: snapshot?.rawBoardJson,
               archive: archive,
               onQuote: (passage) {
                 container.read(composerInsertProvider.notifier).request(
@@ -1687,13 +1688,15 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
   }
 
   Future<void> _openArchivedBoard(EduDrawerBoardItem item) async {
+    final host = ref.read(activeHostProvider);
+    final session = ref.read(currentSessionProvider);
     EduBoardSnapshot? snap;
     try {
       snap = await ref.read(eduBoardArchiveProvider).loadSnapshot(item.id);
     } catch (_) {
       snap = null;
     }
-    if (!mounted) return;
+    if (!mounted || host != ref.read(activeHostProvider) || session != ref.read(currentSessionProvider)) return;
     final doc = snap?.parseBoardDoc();
     if (doc == null) {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
@@ -1701,7 +1704,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       );
       return;
     }
-    _openBoardDoc(doc, sessionId: snap?.sessionId, rawBoardJson: snap?.rawBoardJson);
+    _openBoardDoc(doc, snapshot: snap);
   }
 
   Future<void> _openMaterial(EduDrawerMaterialItem item) async {

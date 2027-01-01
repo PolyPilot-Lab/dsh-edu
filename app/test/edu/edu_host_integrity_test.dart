@@ -6,8 +6,12 @@ import 'package:dsh_app/edu/edu_bookshelf_model.dart';
 import 'package:dsh_app/edu/edu_bookshelf_store.dart';
 import 'package:dsh_app/edu/edu_workspace_bridge.dart';
 import 'package:dsh_app/state/attachments.dart';
+import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/composer_insert.dart';
+import 'package:dsh_app/state/composer_quote.dart';
 import 'package:dsh_app/state/draft_store.dart';
+import 'package:dsh_app/state/edu_board_split_state.dart';
+import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
@@ -15,7 +19,9 @@ import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/edu/edu_bookshelf_drawer.dart';
 import 'package:dsh_app/ui/edu/edu_source_viewer_sheet.dart';
 import 'package:dsh_app/ui/edu/edu_study_desk.dart';
+import 'package:dsh_app/ui/shell/home_shell.dart';
 import 'package:dsh_app/ui/shell/sessions_drawer.dart';
+import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -161,6 +167,74 @@ void main() {
     expect(insert.attachment, same(image));
     expect(insert.token, '请批改手写答案');
     expect(insert.sessionId, 'current');
+  });
+
+  testWidgets('1280x800 shelf pins the selected archive even when the active chat has the same board ID', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 800);
+    addTearDown(tester.view.reset);
+    mockClipboard(tester);
+    final archive = _Archive();
+    final harness = ChatHarness(
+      session: 'current',
+      states: {
+        'current': ChatState(
+          loading: false,
+          items: [
+            AssistantChatItem(
+              id: 'reply',
+              text: '```dsh-board\n{"id":"archived","title":"当前对话","steps":[{"id":"one","body":"另一题"}]}\n```',
+              reasoning: '',
+              streaming: false,
+              seq: 1,
+            ),
+          ],
+        ),
+      },
+    );
+    await tester.pumpWidget(
+      testApp(
+        const HomeShell(),
+        overrides: [
+          ...harness.overrides,
+          studyLedgerFileProvider.overrideWith((_) => file),
+          eduBookshelfProvider.overrideWith(_Shelf.new),
+          workspacesProvider.overrideWith(_Workspaces.new),
+          eduBoardArchiveProvider.overrideWithValue(archive),
+          eduBoardSnapshotsProvider.overrideWith((_) async => [archive.snapshot]),
+        ],
+      ),
+    );
+    await pumpFrames(tester, 8);
+    final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+    final body = tester.widget<EduBookshelfDrawerBody>(find.byType(EduBookshelfDrawerBody));
+    body.onOpenBoard!(body.subjects.first.boards.single);
+    await pumpFrames(tester, 10);
+
+    final page = tester.widget<EduBoardPage>(find.byType(EduBoardPage));
+    expect(page.embedded, isTrue);
+    expect(page.doc.title, '归档');
+    expect(page.doc.steps.single.body, '一道题');
+    expect(page.rawBoardJson, archive.snapshot.rawBoardJson);
+    expect(page.study!.sessionId, 'archived-session');
+    expect(container.read(currentSessionProvider), 'current');
+    page.onQuote!('引用归档');
+    expect(container.read(composerQuoteProvider)['current'], '引用归档');
+    final call = page.callConversationFactory!()!;
+    try {
+      expect(await call.send('继续讲解'), isTrue);
+      expect(harness.controllers['archived-session']!.sent, ['继续讲解']);
+      expect(harness.controllers['current']!.sent, isEmpty);
+    } finally {
+      call.dispose();
+    }
+
+    container.read(currentSessionProvider.notifier).select('other');
+    await pumpFrames(tester);
+    expect(container.read(eduBoardSplitRequestProvider), isNull);
+    expect(tester.widget<EduBoardPage>(find.byType(EduBoardPage)).study!.sessionId, 'other');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
   });
 
   testWidgets('chat consumes the grading image and prompt together without sending', (tester) async {
