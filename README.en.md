@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/PolyPilot-Lab/dsh-edu/releases/latest"><b>Download for macOS / Android</b></a> ·
+  <a href="https://github.com/PolyPilot-Lab/dsh-edu/releases"><b>Download for macOS / Android</b></a> ·
   <a href="docs/guide/en/02-models.md">Set up a model</a> ·
   <a href="https://github.com/PolyPilot-Lab/dsh-edu-site">Website source</a>
 </p>

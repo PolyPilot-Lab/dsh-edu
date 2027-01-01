@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/PolyPilot-Lab/dsh-edu/releases/latest"><b>下载 macOS / Android 客户端</b></a> ·
+  <a href="https://github.com/PolyPilot-Lab/dsh-edu/releases"><b>下载 macOS / Android 客户端</b></a> ·
   <a href="docs/guide/zh/02-models.md">配置模型</a> ·
   <a href="https://github.com/PolyPilot-Lab/dsh-edu-site">官网源码</a>
 </p>
