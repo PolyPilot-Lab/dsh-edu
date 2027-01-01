@@ -300,6 +300,7 @@ EduOnboardingStarterLesson eduStarterLessonFor({
   final normalized = normalizeEduSubjectDisplayName(subject);
   final lower = normalized.toLowerCase();
   final directive = style.directiveZh;
+  final boardTutorWhy = '当前导师策略：$directive（闭卷自检环节严格禁提示优先，须先独立作答。）';
 
   if (lower.contains('高数') || lower.contains('微积分') || lower.contains('数学') || lower.contains('math')) {
     final effectiveSubject = normalized.isEmpty ? '高等数学' : normalized;
@@ -326,6 +327,7 @@ EduOnboardingStarterLesson eduStarterLessonFor({
                 'kind': 'concept',
                 'title': '把切线斜率看成瞬时变化率',
                 'body': '拖动下方实验中的切点 x₀：当切线从下坡变水平再变上坡时，导数 f\'(x₀) 正好跨过 0。',
+                'why': boardTutorWhy,
                 'formula': r"f(x) = x^2 - 2x - 3,\quad f'(x_0) = 2x_0 - 2",
                 'lab': {
                   'type': 'expr_calculus',
@@ -397,6 +399,7 @@ EduOnboardingStarterLesson eduStarterLessonFor({
                 'kind': 'concept',
                 'title': '矩阵的列就是变换后的基向量',
                 'body': '拖动向量端点观察平行四边形面积变化：当两列共线时，面积塌缩为 0，行列式也为 0。',
+                'why': boardTutorWhy,
                 'formula': r'A = \begin{pmatrix} 2 & 1 \\ 0 & 1.5 \end{pmatrix},\quad \det(A) = 3',
                 'lab': {
                   'type': 'vector_plane',
@@ -459,6 +462,7 @@ EduOnboardingStarterLesson eduStarterLessonFor({
                 'kind': 'concept',
                 'title': '先定区间开闭，再写 while 条件',
                 'body': '若定义搜索空间为闭区间 [lo, hi]，则 lo == hi 时区间仍有 1 个元素，循环条件必为 lo <= hi。',
+                'why': boardTutorWhy,
                 'formula': r'a[mid] < target \implies lo = mid + 1',
               },
               {
@@ -517,6 +521,7 @@ EduOnboardingStarterLesson eduStarterLessonFor({
               'kind': 'concept',
               'title': '先遮答案，写出你的第一步思路',
               'body': '看懂老师写的过程最容易产生「我会了」的错觉；卡住时只向老师要下一步提示。',
+              'why': boardTutorWhy,
               'formula': r'\text{卡壳} \to \text{一步提示} \to \text{自己推导}',
             },
             {
@@ -529,11 +534,29 @@ EduOnboardingStarterLesson eduStarterLessonFor({
         },
         {
           'id': 'check',
-          'title': '2. 立即开工',
+          'title': '2. 闭卷自检与开工',
           'steps': [
             {
               'id': 's3',
-              'kind': 'summary',
+              'kind': 'check',
+              'title': '自检：哪种情况算真正独立掌握？',
+              'body': '在不看提示与答案的前提下，选出唯一可记为「独立过关」的条件。',
+              'closedBook': {
+                'stem': '在防自欺学习规则下，以下哪种做法才记为「独立过关」？',
+                'kind': 'choice',
+                'options': [
+                  '先看完整解答，再照着抄一遍',
+                  '要了一步提示后把原题补完',
+                  '无提示不看答案，独立做对一道换结构的同考点新题',
+                ],
+                'correctOptionIndex': 2,
+                'hint': '受助或看过原题答案后，需要用同考点的换结构变式题重新无提示独立验证。',
+                'variantKey': '$fallbackSubject::拆题与防自欺闭环::v1',
+              },
+            },
+            {
+              'id': 's4',
+              'kind': 'note',
               'title': '把你的第一道题或讲义拖进书桌',
               'body': '现在可以直接发题、拍试卷或圈出任意一步向我追问。',
             },

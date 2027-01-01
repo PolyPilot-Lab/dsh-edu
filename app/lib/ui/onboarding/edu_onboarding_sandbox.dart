@@ -211,9 +211,12 @@ class _EduOnboardingSandboxState extends State<EduOnboardingSandbox> {
   }
 
   void _onInkCancel() {
-    if (_rawStroke.length >= 4) {
-      _onInkEnd();
-    }
+    if (_rawStroke.isEmpty && _snappedResult == null && !_sketchAttemptedWithoutMatch) return;
+    setState(() {
+      _rawStroke = const [];
+      _snappedResult = null;
+      _sketchAttemptedWithoutMatch = false;
+    });
   }
 
   void _runSampleWobblyCircle(Size canvasSize) {
@@ -562,6 +565,25 @@ class _EduOnboardingSandboxState extends State<EduOnboardingSandbox> {
     );
   }
 
+  String _formatDerivationHeadline(EduDerivationStepResult stepResult, {required bool english}) {
+    if (!english) {
+      return stepResult.status == EduDerivationStatus.equivalent
+          ? '等价推导 ✓ — 完整保留了全部实根'
+          : '${stepResult.status.badgeLabel} · ${stepResult.message}';
+    }
+    return switch (stepResult.status) {
+      EduDerivationStatus.equivalent => 'Equivalent step ✓ — all real roots preserved',
+      EduDerivationStatus.rootSetChanged => 'Solution set changed · Dividing by x dropped a real root',
+      EduDerivationStatus.signFlipSuspected => 'Sign error suspected · Term sign flipped during transposition',
+      EduDerivationStatus.constantOffsetError => 'Constant offset error · Step differs by a constant term',
+      EduDerivationStatus.domainMismatch => 'Domain changed · Check excluded values before simplifying',
+      EduDerivationStatus.notEquivalent => 'Not equivalent · Solution set differs from the previous line',
+      EduDerivationStatus.undecided => 'Could not verify locally · Check algebraic assumptions',
+      EduDerivationStatus.syntaxError => 'Syntax error · Check brackets and operators',
+      EduDerivationStatus.empty => 'Empty step',
+    };
+  }
+
   Widget _buildDerivationToy(ThemeData theme, EduStudioPalette palette, bool english) {
     final stepResult = _derivationReport?.steps.isNotEmpty == true ? _derivationReport!.steps.first : null;
     final choices = const [
@@ -640,9 +662,7 @@ class _EduOnboardingSandboxState extends State<EduOnboardingSandbox> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    stepResult.status == EduDerivationStatus.equivalent
-                        ? (english ? 'Equivalent step ✓' : '等价推导 ✓ — 完整保留了全部实根')
-                        : '${stepResult.status.badgeLabel} · ${stepResult.message}',
+                    _formatDerivationHeadline(stepResult, english: english),
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: stepResult.status == EduDerivationStatus.equivalent
                           ? palette.onMasteryContainer

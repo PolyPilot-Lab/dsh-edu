@@ -10,6 +10,7 @@ import 'package:dsh_app/state/edu_onboarding_state.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 class _FailingBookshelfRepository extends EduBookshelfRepository {
   _FailingBookshelfRepository({required super.rootDir, required this.shouldFail});
@@ -23,6 +24,67 @@ class _FailingBookshelfRepository extends EduBookshelfRepository {
     }
     return super.save(state);
   }
+}
+
+/// Real platform-layer [SharedPreferencesStorePlatform] test double that lets
+/// us inject `getAll` errors, `setValue == false`, and `setValue` throws while
+/// exercising `SharedPreferences` 2.5.6's real singleton legacy cache.
+class _FaultyPlatformPrefsStore extends SharedPreferencesStorePlatform {
+  _FaultyPlatformPrefsStore([Map<String, Object> initial = const {}])
+    : _backing = {
+        for (final entry in initial.entries)
+          entry.key.startsWith('flutter.') ? entry.key : 'flutter.${entry.key}': entry.value,
+      };
+
+  final Map<String, Object> _backing;
+  bool failGetAll = false;
+  bool returnFalseOnSetValue = false;
+  bool throwOnSetValue = false;
+  bool throwOnRemove = false;
+  int setValueCalls = 0;
+
+  Object? rawValue(String unprefixedKey) => _backing['flutter.$unprefixedKey'];
+
+  @override
+  Future<bool> clear() async {
+    _backing.clear();
+    return true;
+  }
+
+  @override
+  Future<Map<String, Object>> getAll() async {
+    if (failGetAll) {
+      throw StateError('Simulated platform getAll failure');
+    }
+    return Map<String, Object>.from(_backing);
+  }
+
+  @override
+  Future<bool> remove(String key) async {
+    if (throwOnRemove) {
+      throw StateError('Simulated platform remove failure');
+    }
+    _backing.remove(key);
+    return true;
+  }
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async {
+    setValueCalls++;
+    if (throwOnSetValue) {
+      throw StateError('Simulated platform setValue exception');
+    }
+    if (returnFalseOnSetValue) {
+      return false;
+    }
+    _backing[key] = value;
+    return true;
+  }
+}
+
+void _installPlatformStore(_FaultyPlatformPrefsStore store) {
+  SharedPreferences.resetStatic();
+  SharedPreferencesStorePlatform.instance = store;
 }
 
 void main() {
@@ -142,13 +204,35 @@ void main() {
       expect(algoDoc!.steps.length, 3);
       expect(algoDoc.steps.last.closedBook?.expectedAnswer, '10');
 
-      // 4. General fallback branch (e.g. physics/chemistry/empty)
+      // 4. General fallback branch (e.g. physics/chemistry/empty): zero assisted steps, note footer, valid closedBook!
       for (final subj in ['大学物理', '化学', '']) {
-        final general = eduStarterLessonFor(subject: subj);
-        final generalDoc = parseEduBoard(general.boardJson);
-        expect(generalDoc, isNotNull, reason: 'Fallback parse failed for "$subj"');
-        expect(generalDoc!.columns.length, 2);
-        expect(generalDoc.steps.length, 3);
+        for (final style in EduTutorStyle.values) {
+          final general = eduStarterLessonFor(subject: subj, style: style);
+          final generalDoc = parseEduBoard(general.boardJson);
+          expect(generalDoc, isNotNull, reason: 'Fallback parse failed for "$subj"');
+          expect(generalDoc!.columns.length, 2);
+          expect(generalDoc.steps.length, 4);
+          // Never mark any starter step as assisted reveal (e.g. summary -> result)!
+          expect(
+            generalDoc.steps.any((s) => s.kind.isAssistedReveal),
+            isFalse,
+            reason: 'Starter lesson "$subj" must not contain assisted-reveal steps',
+          );
+          expect(generalDoc.steps.last.kind, EduStepKind.note);
+          expect(generalDoc.steps.first.why, contains(style.directiveZh));
+          expect(generalDoc.steps.first.why, contains('闭卷自检环节严格禁提示优先'));
+          final checkStep = generalDoc.steps.firstWhere((s) => s.closedBook != null);
+          expect(checkStep.closedBook!.kind, 'choice');
+          expect(checkStep.closedBook!.options.length, 3);
+          expect(checkStep.closedBook!.correctOptionIndex, 2);
+        }
+      }
+      // Also verify calculus/linalg/algo starter lessons have zero assisted-reveal steps and embed tutor directive.
+      for (final subj in ['高等数学', '线性代数', '数据结构与算法']) {
+        final lesson = eduStarterLessonFor(subject: subj, style: EduTutorStyle.strictClosedBook);
+        final doc = parseEduBoard(lesson.boardJson)!;
+        expect(doc.steps.any((s) => s.kind.isAssistedReveal), isFalse);
+        expect(doc.steps.first.why, contains(EduTutorStyle.strictClosedBook.directiveZh));
       }
     });
   });
@@ -218,7 +302,7 @@ void main() {
     });
 
     test('recordSandboxInteraction waits for async hydration and never overwrites an existing profile', () async {
-      final existing = const EduOnboardingProfile(
+      const existing = EduOnboardingProfile(
         completed: true,
         stage: EduStudyStage.postgrad,
         subjects: ['自动控制原理', '高等数学'],
@@ -268,6 +352,233 @@ void main() {
       expect(persisted, isNotNull);
       expect(persisted!.subjects, ['自动控制原理', '高等数学']);
       expect(persisted.examDateIso, '2027-12-20');
+    });
+
+    test('R1: initial reader error blocks queued writes to protect old profile, then allows retry & edit', () async {
+      const existing = EduOnboardingProfile(
+        completed: true,
+        stage: EduStudyStage.postgrad,
+        subjects: ['自动控制原理', '线性代数'],
+        examLabel: '考研初试',
+        examDateIso: '2027-12-20',
+        tutorStyle: EduTutorStyle.strictClosedBook,
+        paperStyle: EduPaperPreference.plain,
+      );
+      final encodedExisting = jsonEncode(existing.toJson());
+
+      var failRead = true;
+      var writeCount = 0;
+      String? lastWritten;
+
+      final container = ProviderContainer(
+        overrides: [
+          eduOnboardingPrefsReaderProvider.overrideWithValue((_) async {
+            if (failRead) throw StateError('Transient storage read failure');
+            return encodedExisting;
+          }),
+          eduOnboardingPrefsWriterProvider.overrideWithValue((_, value) async {
+            writeCount++;
+            lastWritten = value;
+            return true;
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      // Queue recordSandboxInteraction immediately while initial _hydrate() is throwing.
+      final ctrl = container.read(eduOnboardingProvider.notifier);
+      final queuedOk = await ctrl.recordSandboxInteraction('equation');
+      expect(queuedOk, isFalse);
+      expect(writeCount, 0);
+      expect(lastWritten, isNull);
+      expect(container.read(eduOnboardingProvider).hydrateFailed, isTrue);
+
+      // Subsequent writes while reader STILL fails must stay blocked too.
+      expect(await ctrl.recordSandboxInteraction('ink'), isFalse);
+      await expectLater(
+        ctrl.completeOnboarding(syncBookshelf: false),
+        throwsA(isA<EduOnboardingPersistenceException>()),
+      );
+      expect(writeCount, 0);
+
+      // Once storage read recovers, retryHydrate loads the old profile and edits merge cleanly.
+      failRead = false;
+      expect(await ctrl.retryHydrate(), isTrue);
+      final hydrated = container.read(eduOnboardingProvider);
+      expect(hydrated.hydrateFailed, isFalse);
+      expect(hydrated.hasPersistedProfile, isTrue);
+      expect(hydrated.profile.subjects, ['自动控制原理', '线性代数']);
+      expect(hydrated.profile.examDateIso, '2027-12-20');
+      expect(hydrated.profile.paperStyle, EduPaperPreference.plain);
+
+      expect(await ctrl.recordSandboxInteraction('equation'), isTrue);
+      expect(writeCount, 1);
+      final saved = EduOnboardingProfile.tryFromJson(lastWritten);
+      expect(saved, isNotNull);
+      expect(saved!.completed, isTrue);
+      expect(saved.subjects, ['自动控制原理', '线性代数']);
+      expect(saved.examDateIso, '2027-12-20');
+      expect(saved.paperStyle, EduPaperPreference.plain);
+      expect(saved.sandboxInteractions, contains('equation'));
+    });
+
+    test('R1 (platform layer): getAll failure blocks writes without clobbering disk, then auto-recovers on retry', () async {
+      const existing = EduOnboardingProfile(
+        completed: true,
+        stage: EduStudyStage.competition,
+        subjects: ['量子力学'],
+        examDateIso: '2027-11-11',
+        paperStyle: EduPaperPreference.plain,
+      );
+      final encodedExisting = jsonEncode(existing.toJson());
+      final store = _FaultyPlatformPrefsStore({EduOnboardingController.prefsKey: encodedExisting})..failGetAll = true;
+      _installPlatformStore(store);
+
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      final ctrl = container.read(eduOnboardingProvider.notifier);
+      // Queued write while platform getAll() throws must NOT overwrite backing store.
+      expect(await ctrl.recordSandboxInteraction('equation'), isFalse);
+      expect(store.setValueCalls, 0);
+      expect(store.rawValue(EduOnboardingController.prefsKey), encodedExisting);
+      expect(container.read(eduOnboardingProvider).hydrateFailed, isTrue);
+
+      // Platform read recovers -> direct subsequent write retries hydration first and merges cleanly!
+      store.failGetAll = false;
+      expect(await ctrl.recordSandboxInteraction('equation'), isTrue);
+      expect(store.setValueCalls, 1);
+      expect(container.read(eduOnboardingProvider).hydrateFailed, isFalse);
+
+      final saved = EduOnboardingProfile.tryFromJson(store.rawValue(EduOnboardingController.prefsKey));
+      expect(saved, isNotNull);
+      expect(saved!.subjects, ['量子力学']);
+      expect(saved.examDateIso, '2027-11-11');
+      expect(saved.paperStyle, EduPaperPreference.plain);
+      expect(saved.sandboxInteractions, contains('equation'));
+    });
+
+    test('R5 (platform layer): setValue=false on absent key rolls back SharedPreferences 2.5.6 legacy cache', () async {
+      final store = _FaultyPlatformPrefsStore()..returnFalseOnSetValue = true;
+      _installPlatformStore(store);
+
+      final container1 = ProviderContainer();
+      addTearDown(container1.dispose);
+      final ctrl1 = container1.read(eduOnboardingProvider.notifier);
+      await ctrl1.ready;
+
+      await expectLater(
+        ctrl1.completeOnboarding(syncBookshelf: false),
+        throwsA(isA<EduOnboardingPersistenceException>()),
+      );
+      expect(container1.read(eduOnboardingProvider).profile.completed, isFalse);
+
+      // SharedPreferences legacy singleton cache MUST NOT retain poisoned completed=true!
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.containsKey(EduOnboardingController.prefsKey), isFalse);
+      expect(prefs.getString(EduOnboardingController.prefsKey), isNull);
+
+      // Rebuilding a fresh ProviderContainer without resetting SharedPreferences must read completed=false!
+      final container2 = ProviderContainer();
+      addTearDown(container2.dispose);
+      await container2.read(eduOnboardingProvider.notifier).ready;
+      expect(container2.read(eduOnboardingProvider).profile.completed, isFalse);
+      expect(container2.read(eduOnboardingProvider).hasPersistedProfile, isFalse);
+
+      // Once platform store recovers, retrying completes and persists genuinely.
+      store.returnFalseOnSetValue = false;
+      await container2.read(eduOnboardingProvider.notifier).completeOnboarding(syncBookshelf: false);
+
+      final container3 = ProviderContainer();
+      addTearDown(container3.dispose);
+      await container3.read(eduOnboardingProvider.notifier).ready;
+      expect(container3.read(eduOnboardingProvider).profile.completed, isTrue);
+    });
+
+    test('R5 (platform layer): setValue throw restores previous profile even when reload fails too', () async {
+      const oldProfile = EduOnboardingProfile(
+        completed: false,
+        stage: EduStudyStage.highSchool,
+        subjects: ['物理', '数学'],
+        examDateIso: '2027-06-07',
+        paperStyle: EduPaperPreference.plain,
+      );
+      final oldJson = jsonEncode(oldProfile.toJson());
+      final store = _FaultyPlatformPrefsStore({EduOnboardingController.prefsKey: oldJson});
+      _installPlatformStore(store);
+
+      final container1 = ProviderContainer();
+      addTearDown(container1.dispose);
+      final ctrl1 = container1.read(eduOnboardingProvider.notifier);
+      await ctrl1.ready;
+      expect(container1.read(eduOnboardingProvider).profile, oldProfile);
+
+      // Case A: setValue throws while getAll succeeds -> reload restores old profile in legacy cache.
+      store.throwOnSetValue = true;
+      await expectLater(
+        ctrl1.completeOnboarding(syncBookshelf: false),
+        throwsA(isA<EduOnboardingPersistenceException>()),
+      );
+      expect(container1.read(eduOnboardingProvider).profile.completed, isFalse);
+
+      final container2 = ProviderContainer();
+      addTearDown(container2.dispose);
+      await container2.read(eduOnboardingProvider.notifier).ready;
+      expect(container2.read(eduOnboardingProvider).profile, oldProfile);
+
+      // Case B: setValue returns false AND getAll also throws during rollback -> direct cache restore repairs it.
+      store
+        ..throwOnSetValue = false
+        ..returnFalseOnSetValue = true
+        ..failGetAll = true;
+      await expectLater(
+        container2.read(eduOnboardingProvider.notifier).completeOnboarding(syncBookshelf: false),
+        throwsA(isA<EduOnboardingPersistenceException>()),
+      );
+      // Direct SharedPreferences cache check immediately after failed write: oldJson restored, never completed=true!
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(EduOnboardingController.prefsKey), oldJson);
+
+      store.failGetAll = false;
+      final container3 = ProviderContainer();
+      addTearDown(container3.dispose);
+      await container3.read(eduOnboardingProvider.notifier).ready;
+      expect(container3.read(eduOnboardingProvider).profile, oldProfile);
+    });
+
+    test('R5 (platform layer): setValue throw on absent key with reload+remove failing still cleans legacy cache', () async {
+      final store = _FaultyPlatformPrefsStore();
+      _installPlatformStore(store);
+
+      final container1 = ProviderContainer();
+      addTearDown(container1.dispose);
+      final ctrl1 = container1.read(eduOnboardingProvider.notifier);
+      await ctrl1.ready;
+
+      store
+        ..throwOnSetValue = true
+        ..failGetAll = true
+        ..throwOnRemove = true;
+
+      await expectLater(
+        ctrl1.completeOnboarding(syncBookshelf: false),
+        throwsA(isA<EduOnboardingPersistenceException>()),
+      );
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.containsKey(EduOnboardingController.prefsKey), isFalse);
+      expect(prefs.getString(EduOnboardingController.prefsKey), isNull);
+
+      store
+        ..throwOnSetValue = false
+        ..failGetAll = false
+        ..throwOnRemove = false;
+
+      final container2 = ProviderContainer();
+      addTearDown(container2.dispose);
+      await container2.read(eduOnboardingProvider.notifier).ready;
+      expect(container2.read(eduOnboardingProvider).profile.completed, isFalse);
+      expect(container2.read(eduOnboardingProvider).hasPersistedProfile, isFalse);
     });
 
     test('skipping onboarding preserves existing bookshelf subjects and exam dates untouched', () async {
@@ -393,6 +704,129 @@ void main() {
       await ctrl.completeOnboarding(syncBookshelf: true);
       expect(container.read(eduOnboardingProvider).profile.completed, isTrue);
       expect(container.read(eduBookshelfProvider).books, isNotEmpty);
+    });
+
+    test('prefs save failure rolls back just-written bookshelf so a subsequent Skip leaves zero side effects', () async {
+      final tmpDir = Directory.systemTemp.createTempSync('edu_onboarding_bookshelf_rollback_');
+      addTearDown(() => tmpDir.deleteSync(recursive: true));
+      final repo = EduBookshelfRepository(rootDir: () async => tmpDir);
+
+      // Subcase A: Bookshelf started empty -> prefs save fails -> bookshelf rolled back to empty -> Skip stays empty!
+      var allowPrefsWrite = false;
+      final containerEmpty = ProviderContainer(
+        overrides: [
+          eduBookshelfRepoProvider.overrideWithValue(repo),
+          eduOnboardingPrefsWriterProvider.overrideWithValue((key, value) async {
+            if (!allowPrefsWrite) return false;
+            final prefs = await SharedPreferences.getInstance();
+            return prefs.setString(key, value);
+          }),
+        ],
+      );
+      addTearDown(containerEmpty.dispose);
+
+      final ctrlEmpty = containerEmpty.read(eduOnboardingProvider.notifier);
+      await ctrlEmpty.ready;
+      await expectLater(
+        ctrlEmpty.completeOnboarding(syncBookshelf: true),
+        throwsA(isA<EduOnboardingPersistenceException>()),
+      );
+      expect(containerEmpty.read(eduBookshelfProvider).books, isEmpty);
+      expect((await repo.load()).books, isEmpty);
+
+      // User then decides to Skip -> zero side-effect books left behind!
+      allowPrefsWrite = true;
+      await ctrlEmpty.completeOnboarding(skipped: true, syncBookshelf: true);
+      expect(containerEmpty.read(eduBookshelfProvider).books, isEmpty);
+      expect((await repo.load()).books, isEmpty);
+
+      // Subcase B: Bookshelf had existing book + examDateIso -> prefs save fails -> original book & examDateIso restored!
+      SharedPreferences.setMockInitialValues({});
+      final shelf2Dir = Directory.systemTemp.createTempSync('edu_onboarding_bookshelf_rollback_existing_');
+      addTearDown(() => shelf2Dir.deleteSync(recursive: true));
+      final repo2 = EduBookshelfRepository(rootDir: () async => shelf2Dir);
+
+      var allowPrefs2 = true;
+      final containerExisting = ProviderContainer(
+        overrides: [
+          eduBookshelfRepoProvider.overrideWithValue(repo2),
+          eduOnboardingPrefsWriterProvider.overrideWithValue((key, value) async {
+            if (!allowPrefs2) return false;
+            final prefs = await SharedPreferences.getInstance();
+            return prefs.setString(key, value);
+          }),
+        ],
+      );
+      addTearDown(containerExisting.dispose);
+
+      final shelf2 = containerExisting.read(eduBookshelfProvider.notifier);
+      await shelf2.ready;
+      final origBook = await shelf2.ensureSubject('高等数学', examDateIso: '2027-06-07');
+      await shelf2.setActiveSubject(origBook.id);
+
+      final ctrl2 = containerExisting.read(eduOnboardingProvider.notifier);
+      await ctrl2.ready;
+      await ctrl2.setStage(EduStudyStage.postgrad);
+      await ctrl2.setExamGoal(label: '新考期', examDateIso: '2027-09-09');
+
+      // Now fail prefs write during completeOnboarding!
+      allowPrefs2 = false;
+      await expectLater(
+        ctrl2.completeOnboarding(syncBookshelf: true),
+        throwsA(isA<EduOnboardingPersistenceException>()),
+      );
+
+      // Bookshelf must be restored to ONLY original book with examDateIso='2027-06-07' on both memory & disk!
+      final restoredMem = containerExisting.read(eduBookshelfProvider);
+      expect(restoredMem.books.length, 1);
+      expect(restoredMem.books.single.id, origBook.id);
+      expect(restoredMem.books.single.examDateIso, '2027-06-07');
+      expect(restoredMem.activeSubjectId, origBook.id);
+      final restoredDisk = await repo2.load();
+      expect(restoredDisk.books.length, 1);
+      expect(restoredDisk.books.single.examDateIso, '2027-06-07');
+
+      // Subsequent Skip preserves original bookshelf cleanly.
+      allowPrefs2 = true;
+      await ctrl2.completeOnboarding(skipped: true, syncBookshelf: true);
+      expect(containerExisting.read(eduBookshelfProvider).books.length, 1);
+      expect(containerExisting.read(eduBookshelfProvider).books.single.examDateIso, '2027-06-07');
+    });
+
+    test('completeOnboarding queued behind a slow subject edit returns the exact post-edit committed profile', () async {
+      final firstWriteGate = Completer<bool>();
+      var writeCalls = 0;
+
+      final container = ProviderContainer(
+        overrides: [
+          eduOnboardingPrefsWriterProvider.overrideWithValue((key, value) async {
+            writeCalls++;
+            if (writeCalls == 1) {
+              final ok = await firstWriteGate.future;
+              if (!ok) return false;
+            }
+            final prefs = await SharedPreferences.getInstance();
+            return prefs.setString(key, value);
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ctrl = container.read(eduOnboardingProvider.notifier);
+      await ctrl.ready;
+
+      // Queue a slow subject change and immediately queue completeOnboarding behind it.
+      final editFuture = ctrl.setSubjects(['线性代数']);
+      final completeFuture = ctrl.completeOnboarding(syncBookshelf: false);
+
+      firstWriteGate.complete(true);
+      expect(await editFuture, isTrue);
+      final committed = await completeFuture;
+
+      expect(committed.completed, isTrue);
+      expect(committed.subjects, ['线性代数']);
+      expect(committed.recommendedStarterLesson.id, 'starter-linalg-vectors');
+      expect(container.read(eduOnboardingProvider).profile, committed);
     });
 
     test('checklist dismissal and replayOnboarding behave cleanly without erasing subjects', () async {
