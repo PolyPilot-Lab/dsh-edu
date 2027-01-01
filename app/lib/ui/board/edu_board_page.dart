@@ -34,6 +34,8 @@ import '../../feel/feel.dart';
 import '../../speech/call/voice_call.dart';
 import '../../speech/read_aloud.dart';
 import '../../state/attachments.dart' show DraftAttachment;
+import '../../state/hosts_state.dart' show activeHostProvider;
+import '../../state/sessions_state.dart' show currentSessionProvider;
 import '../../state/study_ledger_state.dart' show StudyItemStatus, studyLedgerProvider;
 import '../edu/edu_source_viewer_sheet.dart';
 import '../speech/speech_ui.dart';
@@ -364,18 +366,41 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
   }
 
-  // The source sheet can outlive its card, including a change of session.
-  Future<bool> Function() _sourceAnswerReveal(EduBoardStep step) {
+  // A source sheet can outlive the card, and the active chat can change
+  // before an embedded board is rebuilt. Bind both owners at the tap.
+  void _openSource(EduBoardStep step, EduSourceSnippet snippet) {
     final doc = _doc;
     final generation = _restoreGeneration;
-    bool current() => mounted && generation == _restoreGeneration && identical(_doc, doc);
-    return () async {
-      if (!current()) return false;
-      if (widget.study != null && !await _recordAssist(doc, step)) return false;
-      if (!current()) return false;
-      widget.onAssistReveal?.call(step);
-      return true;
-    };
+    final session = widget.study?.sessionId;
+    final host = ref.read(activeHostProvider);
+    final selected = ref.read(currentSessionProvider);
+    final revision = ref.read(currentSessionProvider.notifier).selectionRevision;
+    bool current() =>
+        mounted &&
+        generation == _restoreGeneration &&
+        identical(doc, _doc) &&
+        session == widget.study?.sessionId &&
+        host == ref.read(activeHostProvider) &&
+        selected == ref.read(currentSessionProvider) &&
+        revision == ref.read(currentSessionProvider.notifier).selectionRevision;
+
+    unawaited(showEduSourceViewerSheet(
+      context,
+      snippet: snippet,
+      isCurrent: current,
+      onRevealMaskedAnswer: () async {
+        if (!current()) return false;
+        if (widget.study != null && !await _recordAssist(doc, step)) return false;
+        if (!current()) return false;
+        widget.onAssistReveal?.call(step);
+        return true;
+      },
+      onSendToBoard: widget.onQuote == null
+          ? null
+          : (source) {
+              if (current()) _sendSourceSnippetToBoard(source);
+            },
+    ));
   }
 
   /// Authorize the whole newly visible range, including steps skipped by a jump.
@@ -1897,8 +1922,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                     : null,
                 onLabInteraction: widget.onLabInteraction,
                 onOpenClosedBook: _hasClosedBookFor(step) ? () => unawaited(_openClosedBook(step)) : null,
-                onSourceAnswerReveal: _sourceAnswerReveal(step),
-                onSendSourceToBoard: widget.onQuote == null ? null : _sendSourceSnippetToBoard,
+                onOpenSource: (snippet) => _openSource(step, snippet),
               );
             },
           ),

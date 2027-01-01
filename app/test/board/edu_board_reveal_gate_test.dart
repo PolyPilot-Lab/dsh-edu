@@ -6,6 +6,7 @@ import 'package:dsh_app/board/edu_board_exporter.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_board_store.dart';
 import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/ui/board/edu_board_block.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
@@ -34,7 +35,7 @@ const _protected = '''
 ''';
 
 class _Study extends EduBoardStudy {
-  _Study() : super(ProviderContainer(), null);
+  _Study({ProviderContainer? owner, String? sessionId}) : super(owner ?? ProviderContainer(), sessionId);
 
   final requests = <String>[];
   final writes = <Completer<bool>>[];
@@ -76,6 +77,7 @@ void main() {
     EduBoardDoc board, {
     List<EduBoardCue> cues = const [],
     bool streaming = false,
+    ValueChanged<String>? onQuote,
   }) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1;
@@ -85,6 +87,8 @@ void main() {
         EduBoardPage(
           doc: board,
           study: study,
+          onQuote: onQuote,
+          embedded: onQuote != null,
           archive: archive,
           isStreaming: streaming,
           initialCues: cues,
@@ -228,17 +232,92 @@ void main() {
     expect(study.requests, ['h']);
   });
 
-  Future<void> openSource(WidgetTester tester) async {
-    final board = parseEduBoard(
-      '{"id":"A","steps":[{"id":"q","kind":"problem","body":"Question",'
-      '"sourceRef":{"file":"Exam","page":"1","maskedAnswer":"Answer A"}}]}',
-    )!;
-    await open(tester, board);
+  final sourceBoard = parseEduBoard(
+    '{"id":"A","steps":[{"id":"q","kind":"problem","body":"Question",'
+    '"sourceRef":{"file":"Exam","page":"1","maskedAnswer":"Answer A"}}]}',
+  )!;
+
+  Future<void> openSource(WidgetTester tester, {ValueChanged<String>? onQuote}) async {
+    study = _Study(owner: study.container, sessionId: 'A');
+    await open(tester, sourceBoard, onQuote: onQuote);
     await tester.tap(find.byKey(const ValueKey('edu-card-source-q')));
     await tester.pumpAndSettle();
   }
 
   final revealSource = find.text('查看原卷参考答案（记为已看）');
+  final sendSource = find.text('送上白板细讲');
+
+  testWidgets('a source quote cannot enter another session with the same document', (tester) async {
+    final first = <String>[];
+    final second = <String>[];
+    await openSource(tester, onQuote: first.add);
+    study = _Study(owner: study.container, sessionId: 'B');
+    await open(tester, sourceBoard, onQuote: second.add);
+    await tester.tap(sendSource);
+    await tester.pumpAndSettle();
+    expect(first, isEmpty);
+    expect(second, isEmpty);
+    expect(find.byType(EduBoardPage), findsOneWidget);
+  });
+
+  testWidgets('a selection change invalidates the open source even before the board is replaced', (tester) async {
+    final quotes = <String>[];
+    await openSource(tester, onQuote: quotes.add);
+    final container = ProviderScope.containerOf(tester.element(find.byType(EduBoardPage)), listen: false);
+    container.read(currentSessionProvider.notifier).select('B');
+    await tester.tap(sendSource);
+    await tester.pumpAndSettle();
+    expect(quotes, isEmpty);
+  });
+
+  testWidgets('a current source quote passes the page text once without the masked answer', (tester) async {
+    final quotes = <String>[];
+    await openSource(tester, onQuote: quotes.add);
+    await tester.tap(sendSource);
+    await tester.pumpAndSettle();
+    expect(quotes.single, contains('Question'));
+    expect(quotes.single, isNot(contains('Answer A')));
+  });
+
+  testWidgets('a source write finishing after the session changes cannot reveal or credit another board', (tester) async {
+    await openSource(tester);
+    final original = study;
+    await tester.ensureVisible(revealSource);
+    await tester.tap(revealSource);
+    await tester.pump();
+    study = _Study(owner: original.container, sessionId: 'B');
+    await open(tester, sourceBoard);
+    original.writes.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.text('Answer A'), findsNothing);
+    expect(original.credited, isEmpty);
+    expect(study.credited, isEmpty);
+    expect(study.requests, isEmpty);
+  });
+
+  testWidgets('a previously logged source cannot reveal again after a round trip between sessions', (tester) async {
+    await openSource(tester);
+    final original = study;
+    await tester.ensureVisible(revealSource);
+    await tester.tap(revealSource);
+    await tester.pump();
+    original.writes.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.text('Answer A'), findsOneWidget);
+    await tester.ensureVisible(find.text('重新遮挡'));
+    await tester.tap(find.text('重新遮挡'));
+    await tester.pumpAndSettle();
+    for (final id in ['B', 'A']) {
+      study = _Study(owner: original.container, sessionId: id);
+      await open(tester, sourceBoard);
+    }
+    await tester.ensureVisible(revealSource);
+    await tester.tap(revealSource);
+    await tester.pumpAndSettle();
+    expect(find.text('Answer A'), findsNothing);
+    expect(original.credited, ['q']);
+    expect(study.requests, isEmpty);
+  });
 
   testWidgets('a source sheet left open across a board switch cannot charge the new board', (tester) async {
     await openSource(tester);
