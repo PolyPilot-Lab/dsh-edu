@@ -806,6 +806,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final result = _cueOverlay.applyCues(
       cues,
       doc: _doc,
+      currentDoc: () => _doc,
       vsync: this,
       reducedMotion: AppMotion.reduced(context),
       initialDelayMs: initialDelayMs,
@@ -838,7 +839,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _detached = false;
       needsRebuild = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && docId == _doc.id && !_overview) _focusStep(focusTarget);
+        if (mounted && docId == _doc.id && _activeIndex == focusTarget && !_overview) _focusStep(focusTarget);
       });
     }
     if (needsRebuild) setState(() {});
@@ -1407,6 +1408,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                 timing.cue,
                 remainingMs,
                 doc: _doc,
+                currentDoc: () => _doc,
                 vsync: this,
                 reducedMotion: AppMotion.reduced(context),
                 onFired: () => _timeRefFiredCueIds.add(timing.cue.id),

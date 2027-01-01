@@ -175,6 +175,34 @@ void main() {
       });
     }
 
+    testWidgets('removing a pending focus target on the same board discards its timer', (tester) async {
+      final original = parseEduBoard('''
+        {"id":"revised","title":"练习","reveal":"step","steps":[
+          {"id":"s1","kind":"problem","body":"题干"},
+          {"id":"s2","kind":"hint","body":"旧提示"}
+        ]}
+      ''')!;
+      final replacement = parseEduBoard('''
+        {"id":"revised","title":"练习","reveal":"step","steps":[{"id":"s1","kind":"problem","body":"新题干"}]}
+      ''')!;
+      final assisted = <String>[];
+      Widget board(EduBoardDoc doc) => _wrap(
+        EduBoardPage(
+          doc: doc,
+          initialCues: const [EduBoardCue(id: 'focus', kind: EduCueKind.focus, stepId: 's2')],
+          onAssistReveal: (step) => assisted.add(step.id),
+        ),
+      );
+      await tester.pumpWidget(board(original));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpWidget(board(replacement));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(assisted, isEmpty);
+      expect(tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas)).activeStepId, 's1');
+    });
+
     testWidgets('wires PP handwriting fonts, EduBoardTitleBrush, EduBoardHandwriteReveal, and formula crossfade', (
       tester,
     ) async {
