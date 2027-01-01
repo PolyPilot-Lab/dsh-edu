@@ -989,9 +989,10 @@ void main() {
 
     for (final (os, sources) in [
       ('ohos', ['deepseek', 'system']),
-      ('android', ['deepseek', 'system', 'preset', 'openai', 'custom']),
+      ('android', ['edge', 'deepseek', 'system', 'preset', 'openai', 'custom']),
+      ('macos', ['edge', 'deepseek', 'system', 'preset', 'openai', 'custom']),
     ]) {
-      testWidgets('朗读 on $os offers the voices it can play: $sources', (tester) async {
+      testWidgets('朗读 on $os shows its configured voice sources: $sources', (tester) async {
         SharedPreferences.setMockInitialValues({});
         // The page saves on its way out, so the container outlives it.
         final container = ProviderContainer(overrides: [operatingSystemProvider.overrideWithValue(os)]);

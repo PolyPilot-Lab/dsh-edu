@@ -223,6 +223,7 @@ class EduSourceBadgeChip extends StatelessWidget {
 Future<void> showEduSourceViewerSheet(
   BuildContext context, {
   required EduSourceSnippet snippet,
+  bool Function()? isCurrent,
   EduSourceMaterial? material,
   Future<bool> Function()? onRevealMaskedAnswer,
   ValueChanged<EduSourceSnippet>? onSendToBoard,
@@ -248,6 +249,7 @@ Future<void> showEduSourceViewerSheet(
             snippet: snippet,
             material: material,
             isSideDrawer: true,
+            isCurrent: isCurrent,
             onRevealMaskedAnswer: onRevealMaskedAnswer,
             onSendToBoard: onSendToBoard,
           ),
@@ -283,6 +285,7 @@ Future<void> showEduSourceViewerSheet(
         snippet: snippet,
         material: material,
         isSideDrawer: false,
+        isCurrent: isCurrent,
         onRevealMaskedAnswer: onRevealMaskedAnswer,
         onSendToBoard: onSendToBoard,
       ),
@@ -298,6 +301,7 @@ class EduSourceViewerSheet extends StatefulWidget {
     required this.snippet,
     this.material,
     this.isSideDrawer = false,
+    this.isCurrent,
     this.onRevealMaskedAnswer,
     this.onSendToBoard,
   });
@@ -305,6 +309,7 @@ class EduSourceViewerSheet extends StatefulWidget {
   final EduSourceSnippet snippet;
   final EduSourceMaterial? material;
   final bool isSideDrawer;
+  final bool Function()? isCurrent;
   final Future<bool> Function()? onRevealMaskedAnswer;
   final ValueChanged<EduSourceSnippet>? onSendToBoard;
 
@@ -321,6 +326,8 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
   String? _saving;
   String? _failed;
 
+  bool get _isCurrent => widget.isCurrent?.call() ?? true;
+
   @override
   void didUpdateWidget(EduSourceViewerSheet oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -333,6 +340,10 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
   Future<void> _handleRevealAnswer([EduParsedQuestion? question]) async {
     if (_saving != null) return;
     final id = question?.id ?? _single;
+    if (!_isCurrent) {
+      setState(() => _failed = id);
+      return;
+    }
     final logged = _logged;
     final material = widget.material;
     final record = material == null ? widget.onRevealMaskedAnswer : () => material.recordView(question);
@@ -341,8 +352,9 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
         _saving = id;
         _failed = null;
       });
-      final saved = await Future<bool>.sync(record).catchError((Object _) => false);
+      final recorded = await Future<bool>.sync(record).catchError((Object _) => false);
       if (!mounted || !identical(_logged, logged)) return;
+      final saved = recorded && _isCurrent;
       setState(() {
         _saving = null;
         if (saved) {
@@ -368,6 +380,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
     if (nav.canPop()) {
       nav.pop();
     }
+    if (!_isCurrent) return;
     final snippet = widget.snippet;
     widget.onSendToBoard?.call(
       EduSourceSnippet(

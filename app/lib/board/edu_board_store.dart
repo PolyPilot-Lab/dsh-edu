@@ -1,11 +1,22 @@
 // Lightweight local persistence for infinite whiteboard ink strokes and
-// step reveal progress, keyed per board id in SharedPreferences.
+// step reveal progress, keyed per host, conversation and board in SharedPreferences.
+
+import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
 abstract final class EduBoardStore {
-  static const _inkPrefix = 'edu_board.ink.v1.';
-  static const _revealPrefix = 'edu_board.reveal.v1.';
+  // Legacy preferences have no ownership metadata. Never import them into a
+  // named conversation, even when the model chose the same board ID.
+  static String _key(String field, String boardId, String? sessionId, String? hostScope) {
+    final owner = sessionId?.trim();
+    if (hostScope != null) {
+      return 'edu_board.$field.v3.${jsonEncode([hostScope, owner ?? '', boardId.trim()])}';
+    }
+    if (owner == null || owner.isEmpty) return 'edu_board.$field.v1.$boardId';
+    return 'edu_board.$field.v2.${jsonEncode([owner, boardId.trim()])}';
+  }
+
   static const _surfaceKey = 'edu_board.surface.v1';
   static const _expandPolicyKey = 'edu_board.expand_policy.v1';
   static const _expandStreakKey = 'edu_board.expand_streak.v1';
@@ -58,39 +69,39 @@ abstract final class EduBoardStore {
     } catch (_) {}
   }
 
-  static Future<String?> loadInk(String boardId) async {
+  static Future<String?> loadInk(String boardId, {String? sessionId, String? hostScope}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      return prefs.getString('$_inkPrefix$boardId');
+      return prefs.getString(_key('ink', boardId, sessionId, hostScope));
     } catch (_) {
       return null;
     }
   }
 
-  static Future<void> saveInk(String boardId, String encodedJson) async {
+  static Future<void> saveInk(String boardId, String encodedJson, {String? sessionId, String? hostScope}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       if (encodedJson == '[]') {
-        await prefs.remove('$_inkPrefix$boardId');
+        await prefs.remove(_key('ink', boardId, sessionId, hostScope));
       } else {
-        await prefs.setString('$_inkPrefix$boardId', encodedJson);
+        await prefs.setString(_key('ink', boardId, sessionId, hostScope), encodedJson);
       }
     } catch (_) {}
   }
 
-  static Future<int?> loadRevealedCount(String boardId) async {
+  static Future<int?> loadRevealedCount(String boardId, {String? sessionId, String? hostScope}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      return prefs.getInt('$_revealPrefix$boardId');
+      return prefs.getInt(_key('reveal', boardId, sessionId, hostScope));
     } catch (_) {
       return null;
     }
   }
 
-  static Future<void> saveRevealedCount(String boardId, int count) async {
+  static Future<void> saveRevealedCount(String boardId, int count, {String? sessionId, String? hostScope}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt('$_revealPrefix$boardId', count);
+      await prefs.setInt(_key('reveal', boardId, sessionId, hostScope), count);
     } catch (_) {}
   }
 }

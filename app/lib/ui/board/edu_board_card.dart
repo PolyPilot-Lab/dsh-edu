@@ -42,8 +42,7 @@ class EduBoardCard extends StatefulWidget {
     this.onScratchpadSubmit,
     this.onLabInteraction,
     this.onOpenClosedBook,
-    this.onSourceAnswerReveal,
-    this.onSendSourceToBoard,
+    this.onOpenSource,
     // Public named params back private fallbacks so getters reflect writeProgressListenable live.
     // ignore: prefer_initializing_formals
   }) : _writeProgress = writeProgress,
@@ -83,11 +82,8 @@ class EduBoardCard extends StatefulWidget {
   /// Opens the closed-book variant check sheet for this step.
   final VoidCallback? onOpenClosedBook;
 
-  /// Guardrail callback invoked when a student reveals a masked reference answer in the source viewer.
-  final Future<bool> Function()? onSourceAnswerReveal;
-
-  /// Invoked when a student sends an original textbook/slide page snippet to the board.
-  final ValueChanged<EduSourceSnippet>? onSendSourceToBoard;
+  /// The page binds source actions to the board and selection at tap time.
+  final ValueChanged<EduSourceSnippet>? onOpenSource;
 
   @override
   State<EduBoardCard> createState() => _EduBoardCardState();
@@ -534,16 +530,15 @@ class _EduBoardCardState extends State<EduBoardCard> {
                       ),
 
                       // Source provenance badge (clickable -> 原页溯源层 sheet/drawer)
-                      if (sourceSnippet != null) ...[
+                      if (sourceSnippet case final snippet?) ...[
                         const SizedBox(height: 6),
                         Align(
                           alignment: Alignment.centerLeft,
                           child: EduSourceBadgeChip.fromSnippet(
                             key: ValueKey('edu-card-source-${step.id}'),
-                            snippet: sourceSnippet,
+                            snippet: snippet,
                             compact: true,
-                            onRevealMaskedAnswer: widget.onSourceAnswerReveal,
-                            onSendToBoard: widget.onSendSourceToBoard,
+                            onTap: widget.onOpenSource == null ? null : () => widget.onOpenSource?.call(snippet),
                           ),
                         ),
                       ],
