@@ -469,11 +469,13 @@ EduBoardStep _sanitizeVisibleStep(
   final whyVisible = !predictLocked && (fullyRevealed || (forStudySheet && finished(EduBoardBeatSlot.why)));
   final lab = complete && !labLocked ? step.lab : null;
   final uiJson = complete && hasUi ? step.uiJson : null;
-  final visibleCues = <EduBoardCue>[
-    for (final cue in step.cues)
-      if ((!forStudySheet || cue.kind != EduCueKind.clear) &&
-          _cueTargetsVisibleIds(fullDoc, cue, owner: step, visibleIdSet: visibleIdSet)) cue,
-  ];
+  final visibleCues = <EduBoardCue>[];
+  var cuesChanged = false;
+  for (final cue in step.cues) {
+    final resolved = _visibleCue(fullDoc, cue, step, visibleIdSet, forStudySheet: forStudySheet);
+    if (resolved != null) visibleCues.add(resolved);
+    if (!identical(resolved, cue)) cuesChanged = true;
+  }
   final visiblePhrases = {
     for (final cue in visibleCues) cue.id: ?step.cuePhrases[cue.id],
   };
@@ -486,7 +488,7 @@ EduBoardStep _sanitizeVisibleStep(
       lab == step.lab &&
       uiJson == step.uiJson &&
       body == step.body &&
-      visibleCues.length == step.cues.length &&
+      !cuesChanged &&
       visiblePhrases.length == step.cuePhrases.length) {
     return step;
   }
@@ -513,20 +515,35 @@ EduBoardStep _sanitizeVisibleStep(
   );
 }
 
-bool _cueTargetsVisibleIds(
+EduBoardCue? _visibleCue(
   EduBoardDoc doc,
-  EduBoardCue cue, {
-  required EduBoardStep owner,
-  required Set<String> visibleIdSet,
+  EduBoardCue cue,
+  EduBoardStep owner,
+  Set<String> visibleIdSet, {
+  required bool forStudySheet,
 }) {
-  if (cue.kind == EduCueKind.clear) return true;
-  final target = (cue.stepId == null && cue.stepOrder == null) ? owner : cue.resolveStep(doc);
-  if (target == null || !visibleIdSet.contains(target.id)) return false;
-  if (cue.toStepId case final destId?) {
-    final dest = EduBoardCue(id: cue.id, kind: EduCueKind.focus, stepId: destId).resolveStep(doc);
-    if (dest == null || !visibleIdSet.contains(dest.id)) return false;
-  }
-  return true;
+  if (cue.kind == EduCueKind.clear) return forStudySheet ? null : cue;
+  // Destinations are exact canvas keys. Only the source accepts an ordinal
+  // or suffix, and its meaning must stay fixed when earlier steps disappear.
+  if (cue.toStepId != null && !visibleIdSet.contains(cue.toStepId)) return null;
+  final implicit = cue.stepId == null && cue.stepOrder == null;
+  final target = implicit ? owner : cue.resolveStep(doc);
+  if (target == null || !visibleIdSet.contains(target.id)) return null;
+  if (implicit || cue.stepId == target.id) return cue;
+  return EduBoardCue(
+    id: cue.id,
+    kind: cue.kind,
+    stepId: target.id,
+    target: cue.target,
+    note: cue.note,
+    color: cue.color,
+    reveal: cue.reveal,
+    until: cue.until,
+    leadMs: cue.leadMs,
+    word: cue.word,
+    toStepId: cue.toStepId,
+    toTarget: cue.toTarget,
+  );
 }
 
 List<EduInkStroke> _selectLatestInkCluster(List<EduInkStroke> allStrokes, {required double gap}) {

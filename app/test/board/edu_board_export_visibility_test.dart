@@ -229,6 +229,9 @@ void main() {
         {"id":"first","body":"Hidden"},
         {"id":"second","title":"Proof","body":"Visible","cues":[
           {"kind":"circle","note":"Keep this"},
+          {"kind":"circle","stepId":"s2","note":"Visible alias","atPhrase":"here"},
+          {"kind":"circle","stepId":"s1","note":"Hidden alias"},
+          {"kind":"link","toStepId":"s2","note":"Hidden nonexistent destination"},
           {"kind":"link","toStepId":"first","note":"Hidden link"}]}
       ]}
     ''')!;
@@ -245,8 +248,25 @@ void main() {
     ]) {
       expect(sheet, contains('第 2 步「Proof」'));
       expect(sheet, contains('Keep this'));
+      expect(sheet, contains('Visible alias'));
       expect(sheet, isNot(contains('Hidden')));
       expect(sheet, isNot(contains('空白草稿区')));
+    }
+  });
+
+  test('rebinding an ordinal alone survives the unchanged-step fast path', () {
+    final doc = parseEduBoard('''
+      {"steps":[{"id":"first","body":"Hidden"},
+        {"id":"second","body":"Visible","cues":[
+          {"kind":"circle","stepId":"s2","note":"Keep this","atPhrase":"here"}]}]}
+    ''')!;
+    final visible = visibleBoardForExport(doc, 2, stepWriteProgress: const {'first': 0});
+    final step = visible.steps.single;
+    expect(step.cues.single.stepId, 'second');
+    expect(step.cuePhrases[step.cues.single.id], 'here');
+    expect(doc.steps.last.cues.single.stepId, 's2');
+    for (final sheet in _sheets(visible)) {
+      expect(sheet, contains('Keep this'));
     }
   });
 
