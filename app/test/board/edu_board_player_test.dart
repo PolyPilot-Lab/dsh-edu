@@ -95,6 +95,17 @@ void main() {
       expect(player.onVoiceStarted('s1', nowMs: 1700), isEmpty);
     });
 
+    test('late voice start completes cue-free fallback writing and waits for speech to end', () {
+      final player = EduBoardPlayer(doc: _makeDoc([_makeStep(id: 's1')]))..start();
+      expect((player.tick(1500).single as EduPlayerStartWritingEffect).fromGateFallback, isTrue);
+      expect(player.onVoiceStarted('s1', nowMs: 2500), isEmpty);
+      expect(player.currentProgress, 1.0);
+      expect(player.phase, EduPlayerPhase.speaking);
+      expect(player.tick(3500), isEmpty);
+      expect(player.onVoiceEnded('s1', nowMs: 3600), isEmpty);
+      expect(player.tick(4050).single, isA<EduPlayerCompleteEffect>());
+    });
+
     test('computes writing duration at 14 chars/sec and clamps to 700..2600ms', () {
       final shortStep = _makeStep(id: 's_short', body: '短句'); // 2 chars -> 143ms -> 700ms
       final exactStep = _makeStep(id: 's_mid', body: 'a' * 21); // 21 chars -> 1500ms
