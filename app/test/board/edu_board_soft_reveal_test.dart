@@ -6,6 +6,7 @@ import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/speech/read_aloud.dart';
 import 'package:dsh_app/ui/board/edu_board_card.dart';
 import 'package:dsh_app/ui/board/edu_board_handwrite_reveal.dart';
+import 'package:dsh_app/ui/board/edu_board_handwritten_math.dart';
 import 'package:dsh_app/ui/board/edu_board_stroke_font.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
@@ -272,7 +273,7 @@ void main() {
     },
   );
 
-  testWidgets('stroke formula preserves semantics and anchor measurement while complex TeX falls back to Math', (
+  testWidgets('stroke formula preserves semantics and anchor measurement while complex TeX keeps its full layout', (
     tester,
   ) async {
     final semantics = tester.ensureSemantics();
@@ -307,7 +308,10 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.byKey(_stroke), findsNothing);
-      expect(find.byType(Math), findsOneWidget);
+      final fullFormula = find.byType(EduBoardHandwrittenMathView);
+      expect(fullFormula, findsOneWidget);
+      expect(tester.widget<EduBoardHandwrittenMathView>(fullFormula).tex, r'\frac{dy}{dx} = 2x');
+      expect(tester.getSemantics(fullFormula).label, isNotEmpty);
       expect(texAnchors?[EduCueTarget.formula], isNotNull);
       expect(texAnchors![EduCueTarget.formula]!.width, greaterThan(20));
     } finally {

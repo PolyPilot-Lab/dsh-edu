@@ -22,6 +22,7 @@ import '../edu/edu_source_viewer_sheet.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'edu_board_handwrite_reveal.dart';
+import 'edu_board_handwritten_math.dart';
 import 'edu_board_labs.dart';
 import 'edu_board_motion.dart';
 import 'edu_board_scratchpad.dart';
@@ -228,13 +229,16 @@ class _EduBoardCardState extends State<EduBoardCard> {
     if (listenable != null) {
       return Theme(
         data: effectiveTheme,
-        child: ValueListenableBuilder<double>(
-          valueListenable: listenable,
-          builder: (context, progress, _) => _buildZone(
-            context,
-            chalk,
-            rawProgress: progress,
-            isWritingActive: progress < 0.999,
+        child: EduBoardHandwrittenMathScope(
+          chalk: chalk,
+          child: ValueListenableBuilder<double>(
+            valueListenable: listenable,
+            builder: (context, progress, _) => _buildZone(
+              context,
+              chalk,
+              rawProgress: progress,
+              isWritingActive: progress < 0.999,
+            ),
           ),
         ),
       );
@@ -242,12 +246,15 @@ class _EduBoardCardState extends State<EduBoardCard> {
 
     return Theme(
       data: effectiveTheme,
-      child: Builder(
-        builder: (context) => _buildZone(
-          context,
-          chalk,
-          rawProgress: widget.writeProgress,
-          isWritingActive: widget.writingActive,
+      child: EduBoardHandwrittenMathScope(
+        chalk: chalk,
+        child: Builder(
+          builder: (context) => _buildZone(
+            context,
+            chalk,
+            rawProgress: widget.writeProgress,
+            isWritingActive: widget.writingActive,
+          ),
         ),
       ),
     );
@@ -892,8 +899,9 @@ class _BoardFormulaView extends StatelessWidget {
   Widget build(BuildContext context) {
     final fontSize = style.fontSize ?? 15.0;
     final color = style.color ?? Theme.of(context).colorScheme.onSurface;
+    final chalk = EduBoardHandwrittenMathScope.maybeOf(context)?.chalk ?? false;
     // Render ASCII math operators like \text{rank} with \mathrm{rank} so they
-    // use the bundled Latin Modern Roman math font cleanly everywhere.
+    // use upright handwritten glyphs cleanly everywhere.
     final normalized = tex.replaceAllMapped(_asciiTextRe, (m) => '\\mathrm{${m.group(1)}}');
     return FittedBox(
       key: formulaKey,
@@ -901,12 +909,10 @@ class _BoardFormulaView extends StatelessWidget {
       alignment: Alignment.center,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 2),
-        child: Math.tex(
+        child: EduBoardHandwrittenMathView(
           normalized,
           displayMode: true,
-          block: false,
-          wrap: false,
-          overflow: MathOverflow.visible,
+          chalk: chalk,
           textStyle: TextStyle(
             fontSize: fontSize * mathScale,
             color: color,
