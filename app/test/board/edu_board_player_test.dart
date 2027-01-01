@@ -764,6 +764,32 @@ void main() {
       expect(player.phase, EduPlayerPhase.speaking);
     });
 
+    for (final instant in [false, true]) {
+      test('generated cues keep media time after ${instant ? 'instant reveal' : 'tap to skip'}', () {
+        const first = EduBoardCue(id: 'one', kind: EduCueKind.laser, stepId: 's1');
+        const second = EduBoardCue(id: 'two', kind: EduCueKind.underline, stepId: 's1');
+        final player = EduBoardPlayer(
+          doc: _makeDoc([_makeStep(id: 's1', body: '字' * 32)]),
+          pace: instant ? EduBoardWritePace.upstream : EduBoardWritePace.normal,
+          fallbackCues: (_) => const [first, second],
+        )..start();
+        final opening = player.onVoiceStarted('s1', nowMs: 0, audioDurationMs: 5000);
+        expect(opening.whereType<EduPlayerCueEffect>().map((e) => e.cue), instant ? [first] : isEmpty);
+        expect(player.tickAudioClock('s1', elapsedMs: instant ? 0 : 1000), isEmpty);
+        if (!instant) expect(player.finishWritingNow(nowMs: 1000), isEmpty);
+        expect(player.currentProgress, 1.0);
+        expect(player.tick(5000), isEmpty);
+        if (!instant) {
+          expect(player.tickAudioClock('s1', elapsedMs: 1979), isEmpty);
+          expect((player.tickAudioClock('s1', elapsedMs: 1980).single as EduPlayerCueEffect).cue, first);
+        }
+        final due = instant ? 450 : 2430;
+        expect(player.tickAudioClock('s1', elapsedMs: due - 1), isEmpty);
+        expect((player.tickAudioClock('s1', elapsedMs: due).single as EduPlayerCueEffect).cue, second);
+        expect(player.tickAudioClock('s1', elapsedMs: due + 1), isEmpty);
+      });
+    }
+
     test('a silent position stream cannot spend the remaining cue delay while buffering or paused', () {
       const cue = EduBoardCue(id: 'mark', kind: EduCueKind.underline, stepId: 's1');
       final player = EduBoardPlayer(

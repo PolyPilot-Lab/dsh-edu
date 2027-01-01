@@ -667,7 +667,7 @@ final class EduBoardPlayer {
     if (_phase == EduPlayerPhase.awaitingVoice) {
       // A manual resume starts a fresh utterance at media time zero.
       // Only the remaining handwriting advances from that new origin.
-      _writePreVoiceElapsedMs = _writeElapsedMs;
+      _writePreVoiceElapsedMs = _writingCompleted ? _stepElapsedMs : _writeElapsedMs;
       if (audioDurationMs != null) _calibrateWriteDuration(step, audioDurationMs);
       _voiceElapsedMs = 0;
       _voiceElapsedFloorMs = 0;
@@ -1157,8 +1157,12 @@ final class EduBoardPlayer {
   bool get _awaitingWordBoundaries =>
       !_boundariesExhausted && (_voiceLoadHoldActive || (_voiceStarted && !_voiceEnded));
 
-  bool _shouldDeferTiming(EduBoardStep step, EduCueTiming timing) =>
-      _awaitingWordBoundaries && !timing.matchedPhrase && _isVoiceAlignedCue(step, timing.cue);
+  bool _shouldDeferTiming(EduBoardStep step, EduCueTiming timing) {
+    // Completing the ink (including instant pace) must not spend audio time.
+    // A natural voice end or a silent fallback can still flush the remaining marks.
+    if (step.cues.isEmpty && _voiceStarted && !_voiceEnded) return _stepElapsedMs < timing.triggerMs;
+    return _awaitingWordBoundaries && !timing.matchedPhrase && _isVoiceAlignedCue(step, timing.cue);
+  }
 
   bool get _canAutoAdvance => _voiceEnded ? _voiceEndedNaturally : (!_voiceStarted && !_voiceLoadHoldActive);
 
@@ -1416,7 +1420,8 @@ final class EduBoardPlayer {
     for (final timing in _scheduledCues) {
       if (_emittedCueIds.contains(timing.cue.id)) continue;
       if (_shouldDeferTiming(step, timing)) continue;
-      if (_activeCueClockMs >= timing.triggerMs) {
+      final clock = step.cues.isEmpty ? _stepElapsedMs : _activeCueClockMs;
+      if (clock >= timing.triggerMs) {
         _emittedCueIds.add(timing.cue.id);
         effects.add(
           EduPlayerCueEffect(

@@ -1383,12 +1383,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     EduBoardStep step, {
     bool glideCamera = false,
     bool replayWriting = true,
+    bool scheduleCues = true,
   }) {
     if (!mounted) return;
     final writeMs = _writingDurationMsFor(step);
     if (replayWriting) {
       _startWritingForStep(step, durationMs: writeMs);
     }
+    if (!scheduleCues) return;
     _applyCues(
       _cuesForStep(step),
       glideCamera: glideCamera,
@@ -1762,14 +1764,33 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       });
       _resetTimeRefState();
       if (!replayWriting) _finishWritingNow();
-      _playStepChoreography(step, glideCamera: false, replayWriting: replayWriting);
+      final readStep = speak || playback == _ManualSwitchPlayback.speak;
+      final voiceOwnsCues = readStep && silentIfUnconfigured;
+      _playStepChoreography(step, replayWriting: replayWriting, scheduleCues: !voiceOwnsCues);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         // The shared ledger write can finish before the append rebuilds in this frame.
         if (_pendingManualSelection == selection) _pendingManualSelection = null;
         if (mounted && _activeIndex == target && !_overview) _focusStep(target, fromIndex: prevIndex);
       });
-      if (speak || playback == _ManualSwitchPlayback.speak) {
-        _speakStep(step, forceStart: true, silentIfUnconfigured: silentIfUnconfigured);
+      if (readStep) {
+        final revision = _cueRevision;
+        _speakStep(
+          step,
+          forceStart: true,
+          silentIfUnconfigured: silentIfUnconfigured,
+          onUnavailable: () {
+            // Loading never became playback. Restore only this selection's
+            // silent marks, without restarting the handwriting or a stopped read.
+            if (!mounted || selection != _selectionRevision || revision != _cueRevision) return;
+            if (_activeIndex != target || _doc.steps.elementAtOrNull(target)?.id != step.id) return;
+            _applyCues(
+              _cuesForStep(step),
+              glideCamera: false,
+              initialDelayMs: replayWriting ? (_writingDurationMsFor(step) * 0.45).round() : 0,
+              staggerMs: 450,
+            );
+          },
+        );
       }
       onSelected?.call();
     }));
@@ -2527,6 +2548,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     EduBoardStep step, {
     bool forceStart = false,
     bool silentIfUnconfigured = false,
+    VoidCallback? onUnavailable,
   }) {
     final id = _readIdFor(step);
     final current = ref.read(readAloudProvider).phaseOf(id);
@@ -2534,7 +2556,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final starting = current == ReadAloudPhase.idle;
     final spoken = _spokenTextForStep(step);
     if (silentIfUnconfigured) {
-      unawaited(_readAloud.toggle(id, spoken));
+      unawaited(_readAloud.toggle(id, spoken, onError: (error) {
+        if (error is ReadAloudNotSetUp || spoken.trim().isEmpty) onUnavailable?.call();
+      }));
     } else {
       readAloudReply(context, id, spoken);
     }
