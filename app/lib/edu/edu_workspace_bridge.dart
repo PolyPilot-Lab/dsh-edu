@@ -280,17 +280,19 @@ abstract final class EduMaterialIntakePipeline {
 
   /// Ensures [subjectName] exists on the personal bookshelf, converts extracted
   /// [EduMaterialPage] entries into [EduSourcePageRecord] provenance records,
-  /// saves via [EduBookshelfNotifier.addMaterial], and returns the persisted record.
+  /// saves via [EduBookshelfNotifier], and returns the persisted record.
+  ///
+  /// When [strictPersist] is `true`, uses [EduBookshelfNotifier.ensureSubjectAndAddMaterialPersisted]
+  /// so read/write failures propagate without mutating in-memory bookshelf state.
   static Future<EduMaterialRecord> persistToBookshelf({
     required EduBookshelfNotifier bookshelf,
     required String subjectName,
     required EduAnalyzedIntake analyzed,
     DateTime? now,
+    bool strictPersist = false,
   }) async {
     final normalizedSubject = normalizeEduSubjectDisplayName(subjectName);
     final effectiveSubject = normalizedSubject.isEmpty ? '未分科' : normalizedSubject;
-    final book = await bookshelf.ensureSubject(effectiveSubject);
-
     final timestamp = (now ?? DateTime.now()).toUtc();
     final pages = List<EduSourcePageRecord>.unmodifiable([
       for (var i = 0; i < analyzed.extracted.pages.length; i++)
@@ -301,24 +303,32 @@ abstract final class EduMaterialIntakePipeline {
         ),
     ]);
 
-    // Reimporting the very same legacy paper must not clear an earlier view.
-    late final tag = eduPaperTag(analyzed.extracted.fileName, pages.map((p) => p.text));
-    final previous = book.materials
-        .where((m) => m.hasLegacyKeys && m.fileName.trim() == analyzed.extracted.fileName.trim() && m.paperTag == tag)
-        .firstOrNull;
-    final removedNumbers = book.removedLegacyNumbers.isEmpty ? null : book.removedLegacyNumbers[tag];
-    final record = EduMaterialRecord(
-      scopedKeys: previous?.scopedKeys ?? (removedNumbers?.isNotEmpty ?? true),
-      legacyNumbers: previous?.legacyNumbers ?? removedNumbers ?? const [],
-      id: _nextMaterialId(analyzed.extracted, timestamp),
-      fileName: analyzed.extracted.fileName,
-      format: analyzed.extracted.format,
-      importedAt: timestamp.toIso8601String(),
-      pages: pages,
-      questionCount: analyzed.questionCount,
-      warning: analyzed.warning,
-    );
+    EduMaterialRecord buildRecord(EduSubjectBook? book) {
+      // Reimporting the very same legacy paper must not clear an earlier view.
+      late final tag = eduPaperTag(analyzed.extracted.fileName, pages.map((p) => p.text));
+      final previous = book?.materials
+          .where((m) => m.hasLegacyKeys && m.fileName.trim() == analyzed.extracted.fileName.trim() && m.paperTag == tag)
+          .firstOrNull;
+      final removedNumbers = (book == null || book.removedLegacyNumbers.isEmpty) ? null : book.removedLegacyNumbers[tag];
+      return EduMaterialRecord(
+        scopedKeys: previous?.scopedKeys ?? (removedNumbers?.isNotEmpty ?? true),
+        legacyNumbers: previous?.legacyNumbers ?? removedNumbers ?? const [],
+        id: _nextMaterialId(analyzed.extracted, timestamp),
+        fileName: analyzed.extracted.fileName,
+        format: analyzed.extracted.format,
+        importedAt: timestamp.toIso8601String(),
+        pages: pages,
+        questionCount: analyzed.questionCount,
+        warning: analyzed.warning,
+      );
+    }
 
+    if (strictPersist) {
+      return bookshelf.ensureSubjectAndAddMaterialPersisted(effectiveSubject, buildRecord);
+    }
+
+    final book = await bookshelf.ensureSubject(effectiveSubject);
+    final record = buildRecord(book);
     await bookshelf.addMaterial(book.id, record);
     return record;
   }

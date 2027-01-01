@@ -11,6 +11,7 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -18,6 +19,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../state/attachment_files_ohos.dart';
+import '../state/attachments.dart' show maxAttachments, maxFileBytes, maxImageBytes, maxMessageBytes;
 import 'edu_bookshelf_model.dart';
 import 'edu_bookshelf_store.dart';
 import 'edu_material_parser.dart';
@@ -27,8 +29,10 @@ import 'edu_workspace_bridge.dart';
 /// import (48 MiB, aligned with [edu_material_parser.dart]'s offline archive cap).
 const int kEduBatchImportMaxFileBytes = 48 * 1024 * 1024;
 
-/// Maximum files accepted in a single OHOS native grant batch.
-const int _kOhosBatchLimit = 32;
+/// Native OHOS batch limits aligned with `AttachmentFileStore.ets`.
+const int kEduBatchImportOhosMaxFiles = maxAttachments;
+const int kEduBatchImportOhosMaxImageBytes = maxImageBytes;
+const int kEduBatchImportOhosMaxTotalBytes = maxMessageBytes;
 
 /// Lazy single-file byte source for sequential bookshelf batch import.
 ///
@@ -213,12 +217,21 @@ abstract final class EduBookshelfBatchImporter {
           continue;
         }
 
-        final record = await EduMaterialIntakePipeline.persistToBookshelf(
-          bookshelf: bookshelf,
-          subjectName: effectiveSubject,
-          analyzed: analyzed,
-          now: clock?.call(),
-        );
+        final EduMaterialRecord record;
+        try {
+          record = await EduMaterialIntakePipeline.persistToBookshelf(
+            bookshelf: bookshelf,
+            subjectName: effectiveSubject,
+            analyzed: analyzed,
+            now: clock?.call(),
+            strictPersist: true,
+          );
+        } on EduBookshelfReadException {
+          rethrow;
+        } on Object {
+          failed.add(EduBatchImportFailure(fileName: displayName, reason: '写入本地书架失败'));
+          continue;
+        }
         succeeded.add(
           EduBatchImportSuccess(
             fileName: record.fileName,
@@ -333,11 +346,13 @@ EduBatchImportSourceRunner createEduBatchImportRunner({String? operatingSystem})
   final os = operatingSystem ?? (kIsWeb ? 'web' : Platform.operatingSystem);
   if (os == 'ohos') {
     const ohosFiles = OhosAttachmentFiles();
+    final ohosPerFileLimit = math.min(kEduBatchImportMaxFileBytes, maxFileBytes);
+    final ohosTotalLimit = math.min(ohosPerFileLimit * kEduBatchImportOhosMaxFiles, kEduBatchImportOhosMaxTotalBytes);
     return (consumeSources) => ohosFiles.consume<EduBatchImportReport?>(
-      limit: _kOhosBatchLimit,
-      maxFileBytes: kEduBatchImportMaxFileBytes,
-      maxTotalBytes: kEduBatchImportMaxFileBytes * _kOhosBatchLimit,
-      maxImageBytes: kEduBatchImportMaxFileBytes,
+      limit: kEduBatchImportOhosMaxFiles,
+      maxFileBytes: ohosPerFileLimit,
+      maxTotalBytes: ohosTotalLimit,
+      maxImageBytes: kEduBatchImportOhosMaxImageBytes,
       allowEmpty: false,
       use: (entries) async {
         if (entries.isEmpty) return null;

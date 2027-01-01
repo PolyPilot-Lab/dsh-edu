@@ -253,6 +253,58 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
     await _commit(_replaceBook(state, updated));
   });
 
+  /// Atomically ensures [subjectName] exists and adds (or replaces) the
+  /// material built by [buildMaterial] in a single serialized queue step and
+  /// strict disk write ([_commitPersisted]).
+  ///
+  /// Throws on read or persistence failure without mutating in-memory [state],
+  /// so callers such as batch import never count unsaved files as succeeded.
+  Future<EduMaterialRecord> ensureSubjectAndAddMaterialPersisted(
+    String subjectName,
+    EduMaterialRecord Function(EduSubjectBook? existingBook) buildMaterial,
+  ) => _enqueueMutation(() async {
+    final cleanName = normalizeEduSubjectDisplayName(subjectName);
+    if (cleanName.isEmpty) {
+      throw ArgumentError.value(subjectName, 'subjectName', 'Subject name must not be empty');
+    }
+    if (!ref.mounted) {
+      throw StateError('EduBookshelfNotifier is no longer mounted');
+    }
+    final existing = state.bookByName(cleanName);
+    final record = buildMaterial(existing);
+    final now = ref.read(eduBookshelfClockProvider)().toUtc();
+    final nowIso = now.toIso8601String();
+    final EduBookshelfState next;
+    if (existing != null) {
+      final idx = existing.materials.indexWhere((m) => m.id == record.id);
+      final updatedMaterials = [...existing.materials];
+      if (idx >= 0) {
+        updatedMaterials[idx] = record;
+      } else {
+        updatedMaterials.add(record);
+      }
+      final updatedBook = _withMaterials(existing, updatedMaterials, nowIso, added: [record]);
+      next = _replaceBook(state, updatedBook);
+    } else {
+      final newBook = EduSubjectBook(
+        id: _nextSubjectId(now),
+        name: cleanName,
+        accentIndex: state.books.length % eduBookshelfAccentCount,
+        materials: [record],
+        updatedAt: nowIso,
+      );
+      next = state.copyWith(
+        books: [...state.books, newBook],
+        activeSubjectId: state.activeSubjectId ?? newBook.id,
+      );
+    }
+    final committed = await _commitPersisted(next);
+    if (!committed) {
+      throw StateError('EduBookshelfNotifier is no longer mounted');
+    }
+    return record;
+  });
+
   /// Adds [material] to [subjectId], or replaces an existing material with the
   /// same [EduMaterialRecord.id].
   Future<void> addMaterial(String subjectId, EduMaterialRecord material) => _enqueueMutation(() async {
@@ -484,6 +536,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
     if (collision) return false;
     final updated = book.copyWith(
       name: cleanName,
+      ledgerSubject: book.effectiveLedgerSubject,
       updatedAt: _nowIso(),
     );
     return _commitPersisted(_replaceBook(state, updated));

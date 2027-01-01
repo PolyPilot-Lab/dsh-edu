@@ -1375,6 +1375,19 @@ class _EduSubjectBucket {
   final Set<String> seenBoardIds = <String>{};
 }
 
+@visibleForTesting
+({List<EduDrawerSubjectGroup> active, List<EduDrawerArchivedSubject> archived}) buildEduBookshelfSectionsForTest({
+  required EduBookshelfState bookshelf,
+  required StudyLedger ledger,
+  required List<EduBoardSnapshot> archivedBoards,
+  required DateTime now,
+}) => _buildEduBookshelfSections(
+  bookshelf: bookshelf,
+  ledger: ledger,
+  archivedBoards: archivedBoards,
+  now: now,
+);
+
 ({List<EduDrawerSubjectGroup> active, List<EduDrawerArchivedSubject> archived}) _buildEduBookshelfSections({
   required EduBookshelfState bookshelf,
   required StudyLedger ledger,
@@ -1382,7 +1395,10 @@ class _EduSubjectBucket {
   required DateTime now,
 }) {
   final archivedNormNames = <String>{
-    for (final book in bookshelf.archivedBooks) book.normalizedName,
+    for (final book in bookshelf.archivedBooks) ...[
+      book.normalizedName,
+      if (book.ledgerSubject != null) normalizeEduSubjectName(book.effectiveLedgerSubject),
+    ],
   };
   final archivedBoardIds = <String>{
     for (final book in bookshelf.archivedBooks) ...book.boardIds,
@@ -1425,6 +1441,12 @@ class _EduSubjectBucket {
       canRename: true,
     );
     bucketsByBookId[book.id] = bucket;
+    if (book.ledgerSubject != null) {
+      final ledgerNorm = normalizeEduSubjectName(book.effectiveLedgerSubject);
+      if (ledgerNorm.isNotEmpty) {
+        bucketsByNormName.putIfAbsent(ledgerNorm, () => bucket);
+      }
+    }
     for (final material in book.materials) {
       bucket.materials.add(
         EduDrawerMaterialItem(
@@ -1452,10 +1474,12 @@ class _EduSubjectBucket {
 
   for (final snap in archivedBoards) {
     if (archivedBoardIds.contains(snap.shelfKey)) continue;
+    final linkedBookId = boardIdToBookId[snap.shelfKey];
     final rawSubject = snap.subject?.trim();
-    if (rawSubject != null &&
-        rawSubject.isNotEmpty &&
-        archivedNormNames.contains(normalizeEduSubjectName(rawSubject))) {
+    final hasExplicitSubject = rawSubject != null && rawSubject.isNotEmpty;
+    final effectiveSubject = hasExplicitSubject ? rawSubject : '白板笔记';
+    final effectiveNorm = normalizeEduSubjectName(effectiveSubject);
+    if (linkedBookId == null && archivedNormNames.contains(effectiveNorm)) {
       continue;
     }
     final boardItem = EduDrawerBoardItem(
@@ -1471,18 +1495,15 @@ class _EduSubjectBucket {
       updatedAtLabel: formatEduRecordTimeLabel(snap.updatedAtDateTime, now),
     );
     _EduSubjectBucket? target;
-    final linkedBookId = boardIdToBookId[snap.shelfKey];
     if (linkedBookId != null) {
       target = bucketsByBookId[linkedBookId];
     }
-    if (target == null) {
-      if (rawSubject != null && rawSubject.isNotEmpty) {
-        final norm = normalizeEduSubjectName(rawSubject);
-        target = bucketsByNormName[norm] ?? ensureBucket(id: 'board-subj-$norm', name: rawSubject);
-      } else {
-        target = ensureBucket(id: 'board-subj-unfiled', name: '白板笔记');
-      }
-    }
+    target ??=
+        bucketsByNormName[effectiveNorm] ??
+        ensureBucket(
+          id: hasExplicitSubject ? 'board-subj-$effectiveNorm' : 'board-subj-unfiled',
+          name: effectiveSubject,
+        );
     if (target.seenBoardIds.add(snap.shelfKey)) {
       target.boards.add(boardItem);
     }
@@ -1589,8 +1610,17 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     final seen = <String>{};
     for (final book in bookshelfState.activeBooks) {
       if (seen.add(book.normalizedName)) subjects.add(book.name);
+      if (book.ledgerSubject != null) {
+        final ledgerNorm = normalizeEduSubjectName(book.effectiveLedgerSubject);
+        if (ledgerNorm.isNotEmpty) seen.add(ledgerNorm);
+      }
     }
-    final archivedNames = {for (final b in bookshelfState.archivedBooks) b.normalizedName};
+    final archivedNames = {
+      for (final b in bookshelfState.archivedBooks) ...[
+        b.normalizedName,
+        if (b.ledgerSubject != null) normalizeEduSubjectName(b.effectiveLedgerSubject),
+      ],
+    };
     for (final s in ledger.subjects) {
       final norm = normalizeEduSubjectName(s.name);
       if (norm.isNotEmpty && !archivedNames.contains(norm) && seen.add(norm)) subjects.add(s.name);
@@ -1651,11 +1681,12 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     if (!current()) return;
 
     final target = origin.afterSelectingNewChat;
+    final persistedBook = ref.read(eduBookshelfProvider).bookByName(result.subject);
     final request = buildEduIntakeRequest(
       result,
       analyzed,
       origin: target,
-      subject: ref.read(eduBookshelfProvider).bookByName(result.subject)?.name ?? result.subject,
+      subject: persistedBook?.effectiveLedgerSubject ?? persistedBook?.name ?? result.subject,
       savedMaterial: savedMaterial,
     );
     if (request == null) return;
@@ -1786,9 +1817,9 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     );
 
     final container = ProviderScope.containerOf(context, listen: false);
-    final subjectName = owningBook.name.trim();
+    final ledgerSubject = owningBook.effectiveLedgerSubject.trim();
     final sourceTag = record.scopedKeys && parsedQuestions.isEmpty ? '·${record.paperTag}' : '';
-    final ledgerKey = '${subjectName.isEmpty ? '未分科' : subjectName}/${record.fileName}$sourceTag';
+    final ledgerKey = '${ledgerSubject.isEmpty ? '未分科' : ledgerSubject}/${record.fileName}$sourceTag';
     final fileName = record.fileName;
 
     final materialId = record.id;
@@ -1812,7 +1843,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         recordView: (question) async {
           // A raw key with no reliable mapping can expose the whole paper.
           final viewed = question == null ? parsedQuestions : [question];
-          final keys = viewed.map((q) => eduLedgerKeyForQuestion(subject: subjectName, question: q));
+          final keys = viewed.map((q) => eduLedgerKeyForQuestion(subject: ledgerSubject, question: q));
           final result = await container.read(studyLedgerWriterProvider).recordView(
             key: keys.firstOrNull ?? ledgerKey,
             relatedKeys: keys.skip(1),

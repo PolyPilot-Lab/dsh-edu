@@ -11,7 +11,6 @@
 
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:dsh_app/board/edu_board_archive.dart';
 import 'package:dsh_app/edu/edu_bookshelf_batch_import.dart';
@@ -19,6 +18,8 @@ import 'package:dsh_app/edu/edu_bookshelf_model.dart';
 import 'package:dsh_app/edu/edu_bookshelf_store.dart';
 import 'package:dsh_app/edu/edu_paper_identity.dart';
 import 'package:dsh_app/edu/edu_workspace_bridge.dart';
+import 'package:dsh_app/state/attachment_files_ohos.dart';
+import 'package:dsh_app/state/attachments.dart' show maxAttachments, maxFileBytes, maxImageBytes, maxMessageBytes;
 import 'package:dsh_app/state/compose_inbox.dart';
 import 'package:dsh_app/state/composer_insert.dart';
 import 'package:dsh_app/state/edu_edition.dart';
@@ -29,6 +30,7 @@ import 'package:dsh_app/ui/shell/sessions_drawer.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -43,6 +45,7 @@ class _ControllableBookshelfRepo extends EduBookshelfRepository {
   bool failLoad = false;
   bool failSave = false;
   int saveCalls = 0;
+  int? failSaveOnCall;
 
   @override
   Future<EduBookshelfState> load() async {
@@ -55,7 +58,7 @@ class _ControllableBookshelfRepo extends EduBookshelfRepository {
   @override
   Future<void> save(EduBookshelfState state) async {
     saveCalls++;
-    if (failSave) {
+    if (failSave || (failSaveOnCall != null && saveCalls == failSaveOnCall)) {
       throw const FileSystemException('simulated write failure');
     }
     _disk = state;
@@ -835,6 +838,195 @@ void main() {
       final disk = await repo.load();
       expect(disk.bookById('subj-math')!.materials, hasLength(3));
       expect(disk.bookByName('大学物理')!.materials.map((m) => m.fileName), ['力学.txt']);
+    });
+
+    test('batch import reports disk write failure per file, does not mutate memory, and survives reload', () async {
+      final repo = _ControllableBookshelfRepo(initial: _seedState())..failSaveOnCall = 2;
+      final container = ProviderContainer(
+        overrides: [eduBookshelfRepoProvider.overrideWithValue(repo)],
+      );
+      addTearDown(container.dispose);
+      final notifier = container.read(eduBookshelfProvider.notifier);
+      await notifier.ready;
+
+      final report = await EduBookshelfBatchImporter.importSources(
+        bookshelf: notifier,
+        subjectName: '大学物理',
+        sources: [
+          EduBatchImportSource.fromBytes(
+            fileName: '第一份成功.txt',
+            bytes: Uint8List.fromList(utf8.encode('1. 求匀加速运动位移公式。')),
+          ),
+          EduBatchImportSource.fromBytes(
+            fileName: '第二份写盘失败.txt',
+            bytes: Uint8List.fromList(utf8.encode('2. 简述动量守恒条件。')),
+          ),
+          EduBatchImportSource.fromBytes(
+            fileName: '第三份恢复成功.txt',
+            bytes: Uint8List.fromList(utf8.encode('3. 写出能量守恒表达式。')),
+          ),
+        ],
+      );
+
+      expect(report.succeeded.map((s) => s.fileName), ['第一份成功.txt', '第三份恢复成功.txt']);
+      expect(report.failed.map((f) => f.fileName), ['第二份写盘失败.txt']);
+      expect(report.failed.single.reason, contains('写入本地书架失败'));
+
+      // In-memory state matches persisted disk state (failed file never leaked into memory).
+      final inMemory = container.read(eduBookshelfProvider).bookByName('大学物理')!;
+      expect(inMemory.materials.map((m) => m.fileName), ['第一份成功.txt', '第三份恢复成功.txt']);
+
+      // Reloading into a fresh container confirms persistence matches the report exactly.
+      final reloaded = ProviderContainer(
+        overrides: [eduBookshelfRepoProvider.overrideWithValue(repo)],
+      );
+      addTearDown(reloaded.dispose);
+      await reloaded.read(eduBookshelfProvider.notifier).ready;
+      final diskBook = reloaded.read(eduBookshelfProvider).bookByName('大学物理')!;
+      expect(diskBook.materials.map((m) => m.fileName), ['第一份成功.txt', '第三份恢复成功.txt']);
+    });
+
+    test('OHOS batch import runner respects AttachmentFileStore native caps (9 / 200MiB / 400MiB / 20MiB)', () async {
+      Map<Object?, Object?>? capturedPickArgs;
+      var released = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        OhosAttachmentFiles.channel,
+        (call) async {
+          if (call.method == 'pick') {
+            capturedPickArgs = call.arguments as Map<Object?, Object?>?;
+            return const <Object?>[];
+          }
+          if (call.method == 'release') {
+            released = true;
+            return null;
+          }
+          return null;
+        },
+      );
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+          OhosAttachmentFiles.channel,
+          null,
+        );
+      });
+
+      final runner = createEduBatchImportRunner(operatingSystem: 'ohos');
+      final result = await runner((sources) async {
+        fail('consumeSources must not be called for empty selection');
+      });
+
+      expect(result, isNull);
+      expect(released, isTrue);
+      expect(capturedPickArgs, isNotNull);
+      expect(capturedPickArgs!['limit'], inInclusiveRange(1, maxAttachments));
+      expect(capturedPickArgs!['maxFileBytes'], inInclusiveRange(1, maxFileBytes));
+      expect(capturedPickArgs!['maxTotalBytes'], inInclusiveRange(1, maxMessageBytes));
+      expect(capturedPickArgs!['maxImageBytes'], inInclusiveRange(1, maxImageBytes));
+      expect(capturedPickArgs!['allowEmpty'], isFalse);
+    });
+
+    test('archiving 白板笔记 suppresses unfiled board snapshots without resurrecting the group', () {
+      const shelf = EduBookshelfState(
+        books: [
+          EduSubjectBook(
+            id: 'subj-unfiled',
+            name: '白板笔记',
+            updatedAt: '2026-05-10T10:00:00Z',
+            archived: true,
+          ),
+        ],
+      );
+      final unfiledBoard = EduBoardSnapshot(
+        id: 'board-unfiled-1',
+        title: '未分科草稿白板',
+        subject: null,
+        stepCount: 2,
+        inkStrokeCount: 0,
+        revealedCount: 2,
+        rawBoardJson: '{}',
+        updatedAt: '2026-05-10T12:00:00Z',
+      );
+      final blankSubjectBoard = EduBoardSnapshot(
+        id: 'board-unfiled-2',
+        title: '空白科目白板',
+        subject: '   ',
+        stepCount: 1,
+        inkStrokeCount: 0,
+        revealedCount: 1,
+        rawBoardJson: '{}',
+        updatedAt: '2026-05-10T12:05:00Z',
+      );
+
+      final grouped = buildEduBookshelfSectionsForTest(
+        bookshelf: shelf,
+        ledger: StudyLedger.empty,
+        archivedBoards: [unfiledBoard, blankSubjectBoard],
+        now: DateTime.utc(2026, 5, 11),
+      );
+
+      expect(grouped.active, isEmpty);
+      expect(grouped.archived.map((a) => a.name), ['白板笔记']);
+    });
+
+    test('renaming a subject preserves stable ledgerSubject across reload, grouping, undo, and legacy re-import', () async {
+      final repo = _ControllableBookshelfRepo(initial: _seedState());
+      final container = ProviderContainer(
+        overrides: [eduBookshelfRepoProvider.overrideWithValue(repo)],
+      );
+      addTearDown(container.dispose);
+      final notifier = container.read(eduBookshelfProvider.notifier);
+      await notifier.ready;
+
+      expect(await notifier.renameSubject('subj-math', '微积分（重命名）'), isTrue);
+      expect(await notifier.renameSubject('subj-math', '微积分终版'), isTrue);
+
+      final renamed = container.read(eduBookshelfProvider).bookById('subj-math')!;
+      expect(renamed.name, '微积分终版');
+      expect(renamed.effectiveLedgerSubject, '高等数学');
+
+      // JSON roundtrip preserves ledgerSubject.
+      final decoded = EduSubjectBook.fromJson(renamed.toJson());
+      expect(decoded.effectiveLedgerSubject, '高等数学');
+
+      // Historical ledger under pre-rename name merges into renamed group without duplicating 高等数学.
+      const historicalLedger = StudyLedger(
+        items: [
+          StudyLedgerItem(
+            key: '高等数学/高数期末卷A.pdf/1',
+            subject: '高等数学',
+            title: '第 1 题',
+            sessionId: 'sess-rename',
+            status: StudyItemStatus.assistedOrGap,
+            assisted: true,
+            updatedAt: '2026-05-10T10:00:00Z',
+          ),
+        ],
+      );
+      final grouped = buildEduBookshelfSectionsForTest(
+        bookshelf: container.read(eduBookshelfProvider),
+        ledger: historicalLedger,
+        archivedBoards: const [],
+        now: DateTime.utc(2026, 5, 11),
+      );
+      expect(grouped.active.map((g) => g.name), ['微积分终版', '商法学']);
+      expect(grouped.active.first.ledgerItems, hasLength(1));
+
+      // Delete + re-import of legacy material in renamed book retains legacy key ownership & stable ledgerSubject.
+      final removed = await notifier.removeMaterials('subj-math', {_mathExam.id});
+      expect(removed, hasLength(1));
+      final reimported = await EduMaterialIntakePipeline.persistToBookshelf(
+        bookshelf: notifier,
+        subjectName: '微积分终版',
+        analyzed: EduMaterialIntakePipeline.analyze(
+          fileName: _mathExam.fileName,
+          rawText: '1. 求极限 lim(x->0) sin(x)/x。\n2. 计算定积分 ∫_0^1 x^2 dx。',
+        ),
+        strictPersist: true,
+      );
+      expect(reimported.fileName, _mathExam.fileName);
+      final afterReimport = container.read(eduBookshelfProvider).bookById('subj-math')!;
+      expect(afterReimport.effectiveLedgerSubject, '高等数学');
+      expect(afterReimport.materials.any((m) => m.id == reimported.id), isTrue);
     });
   });
 }
