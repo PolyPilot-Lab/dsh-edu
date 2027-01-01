@@ -268,6 +268,32 @@ void main() {
 
   final single = parseEduBoard('{"id":"last","steps":[{"id":"s1","kind":"concept","body":"最后一步"}]}')!;
 
+  for (final fromPage in [true, false]) {
+    testWidgets('lecture reuses a pending read but expires only its own request (from page: $fromPage)', (tester) async {
+      final container = await openBoard(tester, single);
+      const id = 'edu_board:last:s1';
+      if (fromPage) {
+        await tester.tap(find.byKey(const ValueKey('edu-board-speak')));
+      } else {
+        unawaited(container.read(readAloudProvider.notifier).toggle(id, '另一页的同一步'));
+      }
+      await tester.pump();
+      await tester.pump();
+      final loading = container.read(readAloudProvider);
+      expect(loading.phaseOf(id), ReadAloudPhase.loading);
+      await startLoadingLecture(tester, container);
+      expect(container.read(readAloudProvider), same(loading));
+      final stops = speaker.stopCount;
+      await passVoiceDeadline(tester);
+      expect(find.text('暂停讲解'), findsNothing);
+      expect(speaker.stopCount, fromPage ? greaterThan(stops) : equals(stops));
+      speaker.emitLatest(CompanionVoiceEventType.start);
+      await tester.pump();
+      expect(container.read(readAloudProvider).phase, fromPage ? ReadAloudPhase.idle : ReadAloudPhase.playing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   for (final lastStep in [false, true]) {
     testWidgets('a timed-out voice cannot start after leaving its step (last: $lastStep)', (tester) async {
       final container = await openBoard(tester, lastStep ? single : parseEduBoard(_gatedBoardJson)!);

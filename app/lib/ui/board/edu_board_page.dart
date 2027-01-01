@@ -336,7 +336,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   final Set<String> _timeRefFiredCueIds = {};
 
   late final ReadAloudController _readAloud;
-  ReadAloudState? _lectureLoad;
+  ReadAloudState? _ownedSpeechLoad;
 
   EduBoardCamera get _camera => _cameraNotifier.value;
 
@@ -727,6 +727,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   // Step IDs and kinds can survive a replacement even when the answer changes.
   void _resetAssistAuthorization({EduBoardDoc? previous}) {
     _contentRevision++;
+    _ownedSpeechLoad = null;
     _pendingSwitchPlayback = _ManualSwitchPlayback.none;
     // A revision can update one hint without changing the student's problem.
     // A new document or session never receives the previous page's work.
@@ -1566,7 +1567,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   bool _pendingAutoLectureStart = false;
 
   void _stopPlayer() {
-    _lectureLoad = null;
     final hadPendingLecture = _pendingAutoLectureStart;
     _pendingAutoLectureStart = false;
     _pendingAdvance = null;
@@ -1636,8 +1636,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   void _cancelExpiredLectureLoad(String stepId) {
     // The voice deadline can expire before the first audio frame. A different
     // board may already be loading the very same step ID in the shared provider.
-    final load = _lectureLoad;
-    _lectureLoad = null;
+    final load = _ownedSpeechLoad;
+    _ownedSpeechLoad = null;
     if (load != null &&
         load.phaseOf('$_readPrefix$stepId') == ReadAloudPhase.loading &&
         identical(load, ref.read(readAloudProvider))) {
@@ -1859,11 +1859,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   void _onReadAloudChanged(ReadAloudState? prev, ReadAloudState next) {
-    if (prev != null && identical(prev, _lectureLoad)) {
+    if (prev != null && identical(prev, _ownedSpeechLoad)) {
       // Changing speed copies the loading state without replacing its request.
-      _lectureLoad = next.phase == ReadAloudPhase.loading && next.id == prev.id && next.playbackRate != prev.playbackRate
-          ? next
-          : null;
+      final speedChanged = next.id == prev.id && next.playbackRate != prev.playbackRate;
+      _ownedSpeechLoad = next.phase == ReadAloudPhase.loading && speedChanged ? next : null;
     }
     if (!mounted || _doc.steps.isEmpty) return;
     if (next.phase != ReadAloudPhase.idle) {
@@ -2156,10 +2155,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _prefetchNextStepFor(step.order);
     if (silentIfUnconfigured) {
       unawaited(_readAloud.toggle(id, spoken));
-      if (_isPlayerRunning) _lectureLoad = ref.read(readAloudProvider);
     } else {
       readAloudReply(context, id, spoken);
     }
+    // A lecture can adopt this page's in-flight single-step read without
+    // issuing another toggle. Never claim a pre-existing read by its ID alone.
+    final started = ref.read(readAloudProvider);
+    _ownedSpeechLoad = started.phaseOf(id) == ReadAloudPhase.loading ? started : null;
   }
 
   Future<void> _submitInkVision({
