@@ -1254,8 +1254,8 @@ abstract final class EduLiveEquationEvaluator {
     return '${spec.lhs} = ${parts.join()}';
   }
 
-  /// Formats [value] cleanly with up to [maxDecimals] digits, stripping `-0`
-  /// and trailing decimal zeros (unless [forceDecimal] is set).
+  /// Trims trailing zeros and keeps three significant digits for small values
+  /// that would otherwise round to zero (unless [forceDecimal] is set).
   static String formatNumber(double value, {int maxDecimals = 2, bool forceDecimal = false}) {
     if (!value.isFinite) return '—';
     final clean = value.abs() < 1e-9 ? 0.0 : value;
@@ -1269,6 +1269,9 @@ abstract final class EduLiveEquationEvaluator {
       if (trimmed.endsWith('.')) {
         trimmed = trimmed.substring(0, trimmed.length - 1);
       }
+    }
+    if (clean != 0 && (trimmed == '0' || trimmed == '-0')) {
+      return double.parse(clean.toStringAsPrecision(3)).toString();
     }
     return trimmed == '-0' ? '0' : trimmed;
   }
@@ -1422,8 +1425,9 @@ abstract final class EduLiveEquationEvaluator {
       final y0 = ys[i];
       if (y0 == null || !y0.isFinite) continue;
 
-      if (y0.abs() <= 1e-11) {
-        candidates.add(EduRootPoint(x: xs[i].abs() < 1e-12 ? 0.0 : xs[i], residual: y0.abs()));
+      if (y0 == 0) {
+        candidates.add(EduRootPoint(x: xs[i].abs() < 1e-12 ? 0.0 : xs[i], residual: 0));
+        continue;
       }
 
       if (i < gridSteps) {
@@ -1442,7 +1446,7 @@ abstract final class EduLiveEquationEvaluator {
             yNext != null &&
             yPrev.isFinite &&
             yNext.isFinite &&
-            y0.abs() <= yPrev.abs() &&
+            y0.abs() < yPrev.abs() &&
             y0.abs() <= yNext.abs() &&
             y0.abs() <= math.max(0.08, ySpan * 0.02)) {
           final touched = _refineTouchingRoot(f, xs[i - 1], xs[i + 1]);
@@ -1478,7 +1482,7 @@ abstract final class EduLiveEquationEvaluator {
       final mid = 0.5 * (lo + hi);
       final fMid = f(mid);
       if (fMid == null || !fMid.isFinite) return null;
-      if (fMid.abs() <= 1e-12 || (hi - lo) <= 1e-10) {
+      if (fMid == 0 || (hi - lo) <= 1e-10) {
         // Reject poles/asymptotes where |f(mid)| blows up instead of shrinking to 0.
         if (fMid.abs() > 1e-4 || fMid.abs() > initialMag * 0.5 + 1e-6) return null;
         final xClean = mid.abs() < 1e-10 ? 0.0 : mid;
@@ -1532,6 +1536,10 @@ abstract final class EduLiveEquationEvaluator {
     final xBest = 0.5 * (lo + hi);
     final yBest = f(xBest);
     if (yBest == null || !yBest.isFinite || yBest.abs() > 1e-6) return null;
+    // A nonzero minimum levels off across the final bracket, even if tiny.
+    final yLo = f(lo)?.abs();
+    final yHi = f(hi)?.abs();
+    if (yLo == null || yHi == null || yBest.abs() > 0.5 * math.max(yLo, yHi)) return null;
     return EduRootPoint(x: xBest.abs() < 1e-10 ? 0.0 : xBest, residual: yBest.abs());
   }
 

@@ -186,6 +186,22 @@ void main() {
       expect(touchAnalysis.roots.first.x, closeTo(0.0, 1e-5));
     });
 
+    test('rejects small nonzero constants and minima while keeping off-grid roots', () {
+      for (final formula in [
+        'y = 0.000001',
+        'y = -0.000000000001',
+        'x² + 0.0000001',
+        '(x - 0.125)^2 + 0.000000000001',
+      ]) {
+        final spec = EduLiveEquationSpec.fromFormula(formula)!;
+        expect(EduLiveEquationEvaluator.analyze(spec).roots, isEmpty, reason: formula);
+      }
+      for (final formula in ['(x - 0.125)^2', '0.000000000001*(x - 0.125)']) {
+        final spec = EduLiveEquationSpec.fromFormula(formula)!;
+        expect(EduLiveEquationEvaluator.analyze(spec).roots.single.x, closeTo(0.125, 1e-6), reason: formula);
+      }
+    });
+
     test('splits discontinuities/asymptotes cleanly for 1/x without reporting spurious roots', () {
       for (final sampleCount in <int>[320, 321]) {
         final invSpec = EduLiveEquationSpec.fromFormula('1/x', xMin: -5, xMax: 5, yMin: -5, yMax: 5)!;
@@ -383,6 +399,14 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('live-eq-reset')));
       await tester.pumpAndSettle();
       expect(lastParams!['a'], closeTo(1.0, 1e-9));
+    });
+
+    testWidgets('probe and slope display small nonzero values', (tester) async {
+      final spec = EduLiveEquationSpec.fromFormula('y = 0.001*x', probeX: 1)!;
+      await tester.pumpWidget(_wrapLiveEquation(EduLiveEquationWidget(spec: spec), width: 480));
+
+      expect(find.text("斜率 f'(1) 0.001", findRichText: true), findsOneWidget);
+      expect(find.text('探针 (1, 0.001)', findRichText: true), findsOneWidget);
     });
 
     testWidgets('dragging on curve graph moves tangent probe and updates (x, f(x), f\'(x)) readout', (tester) async {
