@@ -617,6 +617,15 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
       // fades out (400ms) instead of vanishing so the board never piles up loops.
       for (var i = _entries.length - 1; i >= 0; i--) {
         final existing = _entries[i];
+        // Generated cue IDs can repeat across replies and omit the target.
+        // A mark on a different region must not retire a sticky annotation.
+        if (existing.cue.until == EduCueLifetime.sticky &&
+            (existing.resolvedStepId != resolvedStepId ||
+                existing.cue.target != cue.target ||
+                existing.cue.toStepId != cue.toStepId ||
+                existing.cue.toTarget != cue.toTarget)) {
+          continue;
+        }
         final sameId = existing.cue.id == cue.id;
         final replaceTransient =
             cue.until == EduCueLifetime.sentence &&

@@ -884,7 +884,7 @@ final class EduBoardPlayer {
   }
 
   List<EduBoardPlayerEffect> _emitDueCues(EduBoardStep step) {
-    if (_scheduledCues.isEmpty) return const [];
+    // _completeWriting appends to this list even for steps without cues.
     final effects = <EduBoardPlayerEffect>[];
     for (final timing in _scheduledCues) {
       if (_emittedCueIds.contains(timing.cue.id)) continue;

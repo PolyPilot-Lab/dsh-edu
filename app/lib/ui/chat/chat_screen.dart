@@ -10,7 +10,6 @@ import 'dart:math' as math;
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -544,6 +543,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// A page/client change retires an intent even when its draft key returns.
   Object _draftScope = Object();
 
+  // Only a successful send can supersede an earlier learning prompt.
+  int _promptSendSequence = 0;
+  int _lastAcceptedPromptSend = 0;
+
   /// Only this wait may resume a send or clear the composer's busy state.
   Object? _syncWait;
 
@@ -740,6 +743,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       ref.read(currentSessionProvider.notifier).select(insert.sessionId);
     }
     _switchDraft(insert.sessionId);
+    if (insert.attachment case final attachment?) {
+      _addDrafts([attachment]);
+      if (!_drafts.contains(attachment)) return;
+    }
     if (insert.skill case final name?) _handedSkills.add(name);
     _input.value = insertComposerToken(_input.value, insert.token);
     _focus.requestFocus();
@@ -1074,6 +1081,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // One open question and nothing else waiting: the text is its answer
     // (a steer would wait behind the question).
     final current = ref.read(chatProvider(sessionId));
+    final sendSequence = ++_promptSendSequence;
     final bool ok;
     var answeredQuestion = false;
     if (current.singleQuestion case final request?
@@ -1091,7 +1099,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     // The send sound once it has really gone: not for a slash command, an @ pick, or a failed send.
     if (ok) Feel.cue(Cue.send);
-    if (ok && !answeredQuestion && mounted && ref.read(eduEditionProvider)) {
+    if (ok &&
+        !answeredQuestion &&
+        sendSequence > _lastAcceptedPromptSend &&
+        ownsDraft() &&
+        ref.read(currentSessionProvider) == sessionId &&
+        ref.read(eduEditionProvider)) {
+      _lastAcceptedPromptSend = sendSequence;
       if (ref.read(eduBoardSplitOpenProvider)) {
         ref.read(eduBoardAutoPromptProvider.notifier).clear();
       } else {
@@ -1260,6 +1274,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   void _injectInkVision(DraftAttachment snapshot, String prompt) {
     if (!mounted) return;
     _addDrafts([snapshot]);
+    if (!_drafts.contains(snapshot)) return;
     _compose(prompt, quoteChip: false);
     _composerToast('已截取手写板书附到输入框，核对后点击发送');
   }
@@ -1727,12 +1742,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
-  Future<void> _showSprintSummary(EduActiveSprint sprint) async {
+  Future<void> _showSprintSummary(BuildContext railContext, EduActiveSprint sprint) async {
     final summary = sprint.summaryMarkdown();
     ref.read(eduSprintControllerProvider.notifier).end();
     if (!mounted) return;
     final insertToComposer = await showAppSheet<bool>(
-      context,
+      railContext,
       isScrollControlled: true,
       builder: (sheetCtx) {
         final theme = Theme.of(sheetCtx);
@@ -3200,7 +3215,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                   _loadSprintQuestionPrompt(next);
                                 }
                               },
-                              onViewSummary: () => unawaited(_showSprintSummary(activeSprint)),
+                              onViewSummary: () => unawaited(_showSprintSummary(railContext, activeSprint)),
                             ),
                           ),
                         ),
@@ -4692,19 +4707,6 @@ class _EduBoardSplitPaneState extends ConsumerState<_EduBoardSplitPane> {
     cues: const [],
   );
 
-  void _reportSurface(EduBoardSurface surface) {
-    void update() {
-      if (!mounted) return;
-      ref.read(eduBoardActiveSurfaceProvider.notifier).set(surface);
-    }
-
-    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => update());
-    } else {
-      update();
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final sessionId = widget.sessionId;
@@ -4733,7 +4735,7 @@ class _EduBoardSplitPaneState extends ConsumerState<_EduBoardSplitPane> {
               : (matchingRequest.doc!.id == _resolved.doc.id ? _resolved.cues : const <EduBoardCue>[]))
         : _resolved.cues;
     final autoStartLecture = matchingRequest?.autoStartLecture ?? false;
-    final initialSurface = ref.read(eduBoardActiveSurfaceProvider);
+    final initialSurface = ref.watch(eduBoardActiveSurfaceProvider);
     final railCollapsed = ref.watch(eduBoardChatRailCollapsedProvider);
     final hasUnreadChat = ref.watch(eduBoardChatRailUnreadProvider);
 
@@ -4754,7 +4756,7 @@ class _EduBoardSplitPaneState extends ConsumerState<_EduBoardSplitPane> {
       onClosedBookResult: (result) => widget.onClosedBookResult(doc, result),
       callConversationFactory: widget.callConversationFactory,
       initialSurface: initialSurface,
-      onSurfaceChanged: _reportSurface,
+      onSurfaceChanged: ref.read(eduBoardActiveSurfaceProvider.notifier).useFallback,
       autoStartLecture: autoStartLecture,
       chatRailCollapsed: railCollapsed,
       hasUnreadChat: hasUnreadChat,
