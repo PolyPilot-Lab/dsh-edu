@@ -63,17 +63,356 @@ class EduRevealLineBand {
   );
 }
 
-/// Shared layout-time cache of measured visual line bands so clip, soft
-/// feather, and moving nib stay pixel-locked with O(1) per-frame cost.
+/// Precomputed layout-time reveal plan built once per layout/content change so
+/// clip, soft feather, and moving nib share O(log n) lookup and O(1) path
+/// generation with zero per-frame band extraction or O(n²) overlap scans.
+class _RevealBandPlan {
+  _RevealBandPlan._({
+    required this.size,
+    required this.bands,
+    required this.bandStartWeight,
+    required this.bandEndWeight,
+    required this.totalWeight,
+    required this.slots,
+    required this.groupStarts,
+    required this.groupClipTops,
+  });
+
+  static const double _minBandWeight = 24.0;
+  static const double _interLinePauseWeight = 18.0;
+
+  final Size size;
+  final List<EduRevealLineBand> bands;
+  final List<double> bandStartWeight;
+  final List<double> bandEndWeight;
+  final double totalWeight;
+  final List<_BandSlot> slots;
+  final List<int> groupStarts;
+  final List<double> groupClipTops;
+
+  static _RevealBandPlan build(List<EduRevealLineBand> bands, Size size) {
+    final n = bands.length;
+    final startWeights = List<double>.filled(n, 0.0);
+    final endWeights = List<double>.filled(n, 0.0);
+    var acc = 0.0;
+    for (var i = 0; i < n; i++) {
+      final w = math.max(_minBandWeight, bands[i].width);
+      startWeights[i] = acc;
+      acc += w;
+      endWeights[i] = acc;
+      if (i < n - 1) acc += _interLinePauseWeight;
+    }
+
+    // Partition sorted bands into vertical-overlap connected components in O(n).
+    // Non-overlapping paragraphs (singleton groups) always keep full-row vertical
+    // ceilings/floors against adjacent groups, while side-by-side layouts (such as
+    // a Markdown table row or Row with tall formula + wrapped lines) only apply
+    // column clipping locally inside their own vertical-overlap component.
+    final groupStarts = <int>[];
+    final groupEnds = <int>[];
+    final groupSlotTops = <double>[];
+    final groupSlotBottoms = <double>[];
+    final groupInkTops = <double>[];
+    final groupInkBottoms = <double>[];
+
+    var gStart = 0;
+    var gSlotTop = bands[0].slotTop;
+    var gSlotBottom = bands[0].slotBottom;
+    var gInkTop = bands[0].top;
+    var gInkBottom = bands[0].bottom;
+
+    for (var i = 1; i < n; i++) {
+      final b = bands[i];
+      if (b.slotTop < gSlotBottom - 1.0) {
+        if (b.slotTop < gSlotTop) gSlotTop = b.slotTop;
+        if (b.slotBottom > gSlotBottom) gSlotBottom = b.slotBottom;
+        if (b.top < gInkTop) gInkTop = b.top;
+        if (b.bottom > gInkBottom) gInkBottom = b.bottom;
+      } else {
+        groupStarts.add(gStart);
+        groupEnds.add(i);
+        groupSlotTops.add(gSlotTop);
+        groupSlotBottoms.add(gSlotBottom);
+        groupInkTops.add(gInkTop);
+        groupInkBottoms.add(gInkBottom);
+
+        gStart = i;
+        gSlotTop = b.slotTop;
+        gSlotBottom = b.slotBottom;
+        gInkTop = b.top;
+        gInkBottom = b.bottom;
+      }
+    }
+    groupStarts.add(gStart);
+    groupEnds.add(n);
+    groupSlotTops.add(gSlotTop);
+    groupSlotBottoms.add(gSlotBottom);
+    groupInkTops.add(gInkTop);
+    groupInkBottoms.add(gInkBottom);
+
+    final groupCount = groupStarts.length;
+    final groupClipTops = List<double>.filled(groupCount, 0.0);
+    final groupClipBottoms = List<double>.filled(groupCount, size.height);
+    for (var g = 1; g < groupCount; g++) {
+      final split = _RevealGeometry._splitYBetweenBounds(
+        upperInkBottom: groupInkBottoms[g - 1],
+        upperSlotBottom: groupSlotBottoms[g - 1],
+        lowerInkTop: groupInkTops[g],
+        lowerSlotTop: groupSlotTops[g],
+        maxH: size.height,
+      );
+      groupClipTops[g] = split;
+      groupClipBottoms[g - 1] = split;
+    }
+
+    final slots = List<_BandSlot>.filled(n, const _BandSlot.empty());
+    for (var g = 0; g < groupCount; g++) {
+      final start = groupStarts[g];
+      final end = groupEnds[g];
+      final gTop = groupClipTops[g];
+      final gBottom = math.max(gTop, groupClipBottoms[g]);
+
+      if (end - start == 1) {
+        slots[start] = _BandSlot(
+          groupIndex: g,
+          isSideBySide: false,
+          left: 0.0,
+          right: size.width,
+          top: gTop,
+          bottom: gBottom,
+          atLeftEdge: true,
+          atRightEdge: true,
+          atTopEdge: g == 0,
+          atBottomEdge: g == groupCount - 1,
+        );
+        continue;
+      }
+
+      // Pass 1 (inside local overlap group g): horizontal column split edges.
+      final count = end - start;
+      final colLefts = List<double>.filled(count, 0.0);
+      final colRights = List<double>.filled(count, size.width);
+      final atLeftEdges = List<bool>.filled(count, true);
+      final atRightEdges = List<bool>.filled(count, true);
+
+      for (var k = 0; k < count; k++) {
+        final b = bands[start + k];
+        double? nearestLeftEdge;
+        double? nearestRightEdge;
+        for (var m = 0; m < count; m++) {
+          if (k == m) continue;
+          final o = bands[start + m];
+          if (!_verticallyOverlaps(b.slotTop, b.slotBottom, o.slotTop, o.slotBottom)) continue;
+          if (o.right <= b.left + 1.0) {
+            if (nearestLeftEdge == null || o.right > nearestLeftEdge) nearestLeftEdge = o.right;
+          } else if (o.left >= b.right - 1.0) {
+            if (nearestRightEdge == null || o.left < nearestRightEdge) nearestRightEdge = o.left;
+          }
+        }
+        if (nearestLeftEdge != null) {
+          colLefts[k] = (nearestLeftEdge + b.left) * 0.5;
+          atLeftEdges[k] = false;
+        }
+        if (nearestRightEdge != null) {
+          colRights[k] = (b.right + nearestRightEdge) * 0.5;
+          atRightEdges[k] = false;
+        }
+      }
+
+      // Pass 2 (inside local overlap group g): vertical intra-column split edges,
+      // strictly bounded by [gTop, gBottom] so no column can leak into other groups.
+      for (var k = 0; k < count; k++) {
+        final b = bands[start + k];
+        final bMidY = (b.slotTop + b.slotBottom) * 0.5;
+        EduRevealLineBand? upper;
+        EduRevealLineBand? lower;
+
+        for (var m = 0; m < count; m++) {
+          if (k == m) continue;
+          final o = bands[start + m];
+          final colOverlap = math.min(colRights[k], colRights[m]) - math.max(colLefts[k], colLefts[m]) > 0.5;
+          if (!colOverlap) continue;
+          final oMidY = (o.slotTop + o.slotBottom) * 0.5;
+          if (oMidY < bMidY - 0.5 && o.slotBottom <= b.slotTop + 2.0) {
+            if (upper == null || o.slotBottom > upper.slotBottom) upper = o;
+          } else if (oMidY > bMidY + 0.5 && o.slotTop >= b.slotBottom - 2.0) {
+            if (lower == null || o.slotTop < lower.slotTop) lower = o;
+          }
+        }
+
+        final top = upper == null ? gTop : _RevealGeometry._splitYBetween(upper, b, size.height).clamp(gTop, gBottom);
+        final bottom = lower == null
+            ? gBottom
+            : _RevealGeometry._splitYBetween(b, lower, size.height).clamp(top, gBottom);
+        slots[start + k] = _BandSlot(
+          groupIndex: g,
+          isSideBySide: true,
+          left: colLefts[k],
+          right: math.max(colLefts[k], colRights[k]),
+          top: top,
+          bottom: math.max(top, bottom),
+          atLeftEdge: atLeftEdges[k],
+          atRightEdge: atRightEdges[k],
+          atTopEdge: upper == null && g == 0,
+          atBottomEdge: lower == null && g == groupCount - 1,
+        );
+      }
+    }
+
+    return _RevealBandPlan._(
+      size: size,
+      bands: bands,
+      bandStartWeight: startWeights,
+      bandEndWeight: endWeights,
+      totalWeight: acc,
+      slots: slots,
+      groupStarts: groupStarts,
+      groupClipTops: groupClipTops,
+    );
+  }
+
+  Rect clipRectFor(int index, {double overhang = 0.0}) {
+    final s = slots[index];
+    return Rect.fromLTRB(
+      s.atLeftEdge ? -overhang : s.left,
+      s.atTopEdge ? -overhang : s.top,
+      s.atRightEdge ? size.width + overhang : s.right,
+      s.atBottomEdge ? size.height + overhang : s.bottom,
+    );
+  }
+
+  _RevealGeometry resolve(double progress, {double overhang = 0.0}) {
+    final n = bands.length;
+    final target = progress * totalWeight;
+
+    // Binary search for the first band whose end-of-slot (including inter-line
+    // beat) exceeds target in O(log n).
+    var lo = 0;
+    var hi = n - 1;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      final slotEnd = mid < n - 1 ? bandEndWeight[mid] + _interLinePauseWeight : totalWeight;
+      if (target < slotEnd) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    final activeLine = lo;
+    final startW = bandStartWeight[activeLine];
+    final endW = bandEndWeight[activeLine];
+    final double lineFrac;
+    final bool inLinePause;
+    if (target < endW || activeLine == n - 1) {
+      final span = endW - startW;
+      lineFrac = span > 0.0 ? ((target - startW) / span).clamp(0.0, 1.0) : 1.0;
+      inLinePause = false;
+    } else {
+      lineFrac = 1.0;
+      inLinePause = true;
+    }
+
+    final band = bands[activeLine];
+    final slot = slots[activeLine];
+    final activeTop = slot.top;
+    final activeBottom = slot.bottom;
+    final activeClipLeft = slot.atLeftEdge ? -overhang : slot.left;
+    final activeClipRight = slot.atRightEdge ? size.width + overhang : slot.right;
+    final tipX = band.left + band.width * lineFrac;
+    final tipY = band.top + band.height * 0.62;
+
+    return _RevealGeometry(
+      activeLine: activeLine,
+      activeGroup: slot.groupIndex,
+      activeGroupStart: groupStarts[slot.groupIndex],
+      groupClipTop: groupClipTops[slot.groupIndex],
+      lines: n,
+      rowHeight: math.max(12.0, band.height),
+      activeTop: activeTop,
+      activeBottom: activeBottom,
+      activeClipLeft: activeClipLeft,
+      activeClipRight: activeClipRight,
+      atBottomEdge: slot.atBottomEdge,
+      lineFrac: lineFrac,
+      tipX: tipX,
+      tipY: tipY,
+      inLinePause: inLinePause,
+      isSideBySideBand: slot.isSideBySide,
+      plan: this,
+    );
+  }
+}
+
+class _BandSlot {
+  const _BandSlot({
+    required this.groupIndex,
+    required this.isSideBySide,
+    required this.left,
+    required this.right,
+    required this.top,
+    required this.bottom,
+    required this.atLeftEdge,
+    required this.atRightEdge,
+    required this.atTopEdge,
+    required this.atBottomEdge,
+  });
+
+  const _BandSlot.empty()
+    : groupIndex = 0,
+      isSideBySide = false,
+      left = 0.0,
+      right = 0.0,
+      top = 0.0,
+      bottom = 0.0,
+      atLeftEdge = true,
+      atRightEdge = true,
+      atTopEdge = true,
+      atBottomEdge = true;
+
+  final int groupIndex;
+  final bool isSideBySide;
+  final double left;
+  final double right;
+  final double top;
+  final double bottom;
+  final bool atLeftEdge;
+  final bool atRightEdge;
+  final bool atTopEdge;
+  final bool atBottomEdge;
+}
+
+/// Shared layout-time cache of measured visual line bands and their precomputed
+/// reveal plan so clip, soft feather, and moving nib stay pixel-locked with
+/// O(log n) per-frame cost and zero re-extraction during progress ticks.
 class EduRevealLineBandCache extends ChangeNotifier {
   List<EduRevealLineBand> bands = const [];
+  _RevealBandPlan? _cachedPlan;
   bool _notifyScheduled = false;
   bool _disposed = false;
 
-  bool update(List<EduRevealLineBand> next) {
-    if (_bandsEqual(bands, next)) return false;
-    bands = next;
-    return true;
+  bool update(List<EduRevealLineBand> next, {Size? size}) {
+    final bandsChanged = !_bandsEqual(bands, next);
+    if (bandsChanged) {
+      bands = next;
+      _cachedPlan = null;
+    }
+    if (size != null && !size.isEmpty && bands.isNotEmpty) {
+      if (_cachedPlan == null || _cachedPlan!.size != size) {
+        _cachedPlan = _RevealBandPlan.build(bands, size);
+      }
+    } else if (bands.isEmpty) {
+      _cachedPlan = null;
+    }
+    return bandsChanged;
+  }
+
+  _RevealBandPlan? _planFor(Size size) {
+    if (bands.isEmpty || size.isEmpty) return null;
+    final existing = _cachedPlan;
+    if (existing != null && existing.size == size) return existing;
+    final built = _RevealBandPlan.build(bands, size);
+    _cachedPlan = built;
+    return built;
   }
 
   /// Schedules a post-frame reclip/repaint notification when layout metrics
@@ -88,7 +427,7 @@ class EduRevealLineBandCache extends ChangeNotifier {
   }
 
   /// Synchronously invalidates attached clippers/painters BEFORE flushPaint
-  /// (safe only when called outside paint, e.g. from markNeedsPaint/layout).
+  /// (safe only when called outside paint, e.g. from child markNeedsPaint/layout).
   void invalidateClip() {
     if (!_disposed) notifyListeners();
   }
@@ -165,6 +504,17 @@ bool _isStandalonePlaceholder(String plain, int offset) {
 bool _verticallyOverlaps(double topA, double bottomA, double topB, double bottomB) =>
     math.min(bottomA, bottomB) - math.max(topA, topB) > 1.0;
 
+/// Debug counter of full visual-line band extractions for regression testing
+/// that progress ticks never trigger redundant subtree traversals.
+@visibleForTesting
+int debugEduRevealExtractCount = 0;
+
+bool _bandsShareRow(_MutableBand a, _MutableBand b) {
+  final aMid = (a.slotTop + a.slotBottom) * 0.5;
+  final bMid = (b.slotTop + b.slotBottom) * 0.5;
+  return (bMid >= a.slotTop && bMid <= a.slotBottom) || (aMid >= b.slotTop && aMid <= b.slotBottom);
+}
+
 /// Extracts exact visual line bands from laid-out [RenderParagraph]s and atomic
 /// display blocks (`MetaData(metaData: #dshRevealAtomic)`) inside [root].
 ///
@@ -176,8 +526,12 @@ bool _verticallyOverlaps(double topA, double bottomA, double topB, double bottom
 /// Returns an empty list when the subtree has no paragraphs or atomic blocks
 /// (such as a solid placeholder box), allowing callers to fall back seamlessly
 /// to the uniform [lineHeight] grid.
-List<EduRevealLineBand> _extractVisualLineBands(RenderBox root) {
+List<EduRevealLineBand> _extractVisualLineBands(RenderBox root, {RenderObject? scanRoot}) {
   if (!root.hasSize || root.size.isEmpty) return const [];
+  assert(() {
+    debugEduRevealExtractCount++;
+    return true;
+  }());
   final extracted = <_MutableBand>[];
   var sawVisualNode = false;
 
@@ -327,78 +681,77 @@ List<EduRevealLineBand> _extractVisualLineBands(RenderBox root) {
     node.visitChildren((child) => collectFrom(child, out));
   }
 
-  root.visitChildren((child) => collectFrom(child, extracted));
+  (scanRoot ?? root).visitChildren((child) => collectFrom(child, extracted));
   if (!sawVisualNode || extracted.isEmpty) return const [];
-
-  // Index each source's lines so tall side-by-side blocks (e.g. a display
-  // formula or independent column spanning multiple lines of a sibling
-  // paragraph) never absorb or merge with that multi-line paragraph.
-  final bySource = <RenderObject, List<_MutableBand>>{};
-  for (final band in extracted) {
-    final src = band.sources.first;
-    (bySource[src] ??= []).add(band);
-  }
-
-  bool spansMultipleLinesOfOther(_MutableBand tall, _MutableBand other) {
-    for (final src in other.sources) {
-      final siblingLines = bySource[src];
-      if (siblingLines == null || siblingLines.length <= 1) continue;
-      var overlapCount = 0;
-      for (final line in siblingLines) {
-        if (_verticallyOverlaps(tall.slotTop, tall.slotBottom, line.slotTop, line.slotBottom)) {
-          overlapCount++;
-          if (overlapCount >= 2) return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  bool mergedWouldAbsorbSibling(_MutableBand existing, _MutableBand band) {
-    final unionTop = math.min(existing.slotTop, band.slotTop);
-    final unionBottom = math.max(existing.slotBottom, band.slotBottom);
-    for (final src in {...existing.sources, ...band.sources}) {
-      final lines = bySource[src];
-      if (lines == null || lines.length <= 1) continue;
-      var count = 0;
-      for (final line in lines) {
-        if (_verticallyOverlaps(unionTop, unionBottom, line.slotTop, line.slotBottom)) {
-          count++;
-          if (count >= 2) return true;
-        }
-      }
-    }
-    return false;
-  }
 
   extracted.sort((a, b) {
     final cmpY = a.slotTop.compareTo(b.slotTop);
     return cmpY != 0 ? cmpY : a.left.compareTo(b.left);
   });
 
-  // Merge side-by-side items from DIFFERENT RenderObjects sharing the same
-  // single visual row (e.g. a bullet marker or leading icon beside line 1 of a
-  // list item, or two single-line table cells) without ever merging distinct
-  // lines from the same source or letting a tall formula/column absorb a
-  // sibling paragraph's lines.
-  final merged = <_MutableBand>[];
-  for (final band in extracted) {
-    _MutableBand? target;
-    for (final existing in merged) {
-      if (existing.sources.any(band.sources.contains)) continue;
-      final existingMid = (existing.slotTop + existing.slotBottom) * 0.5;
-      final bandMid = (band.slotTop + band.slotBottom) * 0.5;
-      final sameRow =
-          (bandMid >= existing.slotTop && bandMid <= existing.slotBottom) ||
-          (existingMid >= band.slotTop && existingMid <= band.slotBottom);
-      if (!sameRow) continue;
-      if (spansMultipleLinesOfOther(existing, band) ||
-          spansMultipleLinesOfOther(band, existing) ||
-          mergedWouldAbsorbSibling(existing, band)) {
-        continue;
+  // Precompute prefix max slotBottom so we can find all bands vertically
+  // overlapping an interval [top, bottom] in O(k) local window time instead of O(n).
+  final n = extracted.length;
+  final prefixMaxBottom = List<double>.filled(n, 0.0);
+  var runMax = -double.infinity;
+  for (var i = 0; i < n; i++) {
+    if (extracted[i].slotBottom > runMax) runMax = extracted[i].slotBottom;
+    prefixMaxBottom[i] = runMax;
+  }
+
+  // Returns true if [top, bottom] vertically overlaps any two bands that are
+  // stacked on different visual rows (whether from the same RenderParagraph or
+  // from independent stacked Text widgets), preventing a tall formula or column
+  // from merging with or absorbing an adjacent multi-line stack.
+  bool spansStackedLines(double top, double bottom) {
+    // Binary search for the first index i with prefixMaxBottom[i] > top + 1.0.
+    var lo = 0;
+    var hi = n;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (prefixMaxBottom[mid] > top + 1.0) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
       }
-      target = existing;
-      break;
+    }
+    final local = <_MutableBand>[];
+    for (var i = lo; i < n; i++) {
+      final b = extracted[i];
+      if (b.slotTop >= bottom - 1.0) break;
+      if (_verticallyOverlaps(top, bottom, b.slotTop, b.slotBottom)) {
+        for (final prev in local) {
+          if (prev.sources.any(b.sources.contains) || !_bandsShareRow(prev, b)) {
+            return true;
+          }
+        }
+        local.add(b);
+      }
+    }
+    return false;
+  }
+
+  // Merge side-by-side items from DIFFERENT RenderObjects sharing the same
+  // single visual row (e.g. a bullet marker beside line 1 of a list item, or
+  // single-line table header cells) in O(n) using an active sweep window,
+  // without ever merging distinct lines from the same source or letting a tall
+  // formula/column absorb a stacked multi-line peer (same-paragraph or separate
+  // Text widgets).
+  final merged = <_MutableBand>[];
+  final activeMerged = <_MutableBand>[];
+  for (final band in extracted) {
+    activeMerged.removeWhere((m) => m.slotBottom <= band.slotTop + 1.0);
+    _MutableBand? target;
+    if (!spansStackedLines(band.slotTop, band.slotBottom)) {
+      for (final existing in activeMerged) {
+        if (existing.sources.any(band.sources.contains)) continue;
+        if (!_bandsShareRow(existing, band)) continue;
+        final unionTop = math.min(existing.slotTop, band.slotTop);
+        final unionBottom = math.max(existing.slotBottom, band.slotBottom);
+        if (spansStackedLines(unionTop, unionBottom)) continue;
+        target = existing;
+        break;
+      }
     }
     if (target != null) {
       target
@@ -411,6 +764,7 @@ List<EduRevealLineBand> _extractVisualLineBands(RenderBox root) {
         ..inkBottom = math.max(target.inkBottom, band.inkBottom);
     } else {
       merged.add(band);
+      activeMerged.add(band);
     }
   }
 
@@ -439,33 +793,41 @@ List<EduRevealLineBand> _extractVisualLineBands(RenderBox root) {
 class _RevealGeometry {
   const _RevealGeometry({
     required this.activeLine,
+    required this.activeGroup,
+    required this.activeGroupStart,
+    required this.groupClipTop,
     required this.lines,
     required this.rowHeight,
     required this.activeTop,
     required this.activeBottom,
     required this.activeClipLeft,
     required this.activeClipRight,
+    required this.atBottomEdge,
     required this.lineFrac,
     required this.tipX,
     required this.tipY,
     required this.inLinePause,
-    required this.hasSideBySideColumns,
-    this.bandClipRects = const [],
+    required this.isSideBySideBand,
+    this.plan,
   });
 
   final int activeLine;
+  final int activeGroup;
+  final int activeGroupStart;
+  final double groupClipTop;
   final int lines;
   final double rowHeight;
   final double activeTop;
   final double activeBottom;
   final double activeClipLeft;
   final double activeClipRight;
+  final bool atBottomEdge;
   final double lineFrac;
   final double tipX;
   final double tipY;
   final bool inLinePause;
-  final bool hasSideBySideColumns;
-  final List<Rect> bandClipRects;
+  final bool isSideBySideBand;
+  final _RevealBandPlan? plan;
 
   static _RevealGeometry compute({
     required Size size,
@@ -473,28 +835,37 @@ class _RevealGeometry {
     required double lineHeight,
     required bool singleLine,
     List<EduRevealLineBand>? lineBands,
+    EduRevealLineBandCache? measuredBands,
     double overhang = 0.0,
   }) {
     final p = progress.clamp(0.0, 1.0);
     if (singleLine) {
       return _RevealGeometry(
         activeLine: 0,
+        activeGroup: 0,
+        activeGroupStart: 0,
+        groupClipTop: 0.0,
         lines: 1,
         rowHeight: size.height,
         activeTop: 0.0,
         activeBottom: size.height,
         activeClipLeft: -overhang,
         activeClipRight: size.width + overhang,
+        atBottomEdge: true,
         lineFrac: p,
         tipX: size.width * p,
         tipY: size.height * 0.62,
         inLinePause: false,
-        hasSideBySideColumns: false,
+        isSideBySideBand: false,
       );
     }
 
     if (lineBands != null && lineBands.isNotEmpty) {
-      return _computeFromBands(size: size, progress: p, bands: lineBands, overhang: overhang);
+      return _RevealBandPlan.build(lineBands, size).resolve(p, overhang: overhang);
+    }
+    final cachedPlan = measuredBands?._planFor(size);
+    if (cachedPlan != null) {
+      return cachedPlan.resolve(p, overhang: overhang);
     }
 
     final safeLineHeight = (lineHeight.isFinite && lineHeight > 0.0) ? lineHeight : 22.0;
@@ -508,158 +879,50 @@ class _RevealGeometry {
 
     return _RevealGeometry(
       activeLine: activeLine,
+      activeGroup: activeLine,
+      activeGroupStart: activeLine,
+      groupClipTop: activeTop,
       lines: lines,
       rowHeight: rowH,
       activeTop: activeTop,
       activeBottom: activeBottom,
       activeClipLeft: -overhang,
       activeClipRight: size.width + overhang,
+      atBottomEdge: activeLine == lines - 1,
       lineFrac: lineFrac,
       tipX: size.width * lineFrac,
       tipY: activeTop + rowH * 0.62,
       inLinePause: false,
-      hasSideBySideColumns: false,
+      isSideBySideBand: false,
     );
   }
 
   /// Places the clip boundary inside the whitespace gap between [upper] and
   /// [lower], biased closer to [upper.bottom] so 65% of the gap forms a safety
   /// moat above [lower.top] against cursive ascender overhang and high-DPR AA.
-  static double _splitYBetween(EduRevealLineBand upper, EduRevealLineBand lower, double maxH) {
-    final inkGap = lower.top - upper.bottom;
+  static double _splitYBetween(EduRevealLineBand upper, EduRevealLineBand lower, double maxH) =>
+      _splitYBetweenBounds(
+        upperInkBottom: upper.bottom,
+        upperSlotBottom: upper.slotBottom,
+        lowerInkTop: lower.top,
+        lowerSlotTop: lower.slotTop,
+        maxH: maxH,
+      );
+
+  static double _splitYBetweenBounds({
+    required double upperInkBottom,
+    required double upperSlotBottom,
+    required double lowerInkTop,
+    required double lowerSlotTop,
+    required double maxH,
+  }) {
+    final inkGap = lowerInkTop - upperInkBottom;
     if (inkGap > 0.0) {
-      final biased = upper.bottom + inkGap * 0.35;
-      final maxSafe = inkGap >= 1.5 ? lower.top - 0.75 : biased;
+      final biased = upperInkBottom + inkGap * 0.35;
+      final maxSafe = inkGap >= 1.5 ? lowerInkTop - 0.75 : biased;
       return math.min(biased, maxSafe).clamp(0.0, maxH);
     }
-    return ((upper.slotBottom + lower.slotTop) * 0.5).clamp(0.0, maxH);
-  }
-
-  static _RevealGeometry _computeFromBands({
-    required Size size,
-    required double progress,
-    required List<EduRevealLineBand> bands,
-    required double overhang,
-  }) {
-    // Allocate reveal progress proportionally to each visual line's actual width
-    // with a brief carriage-return beat between consecutive lines so each line
-    // settles crisply before the next line starts.
-    const minBandWeight = 24.0;
-    const interLinePauseWeight = 18.0;
-    var totalWeight = 0.0;
-    final weights = List<double>.filled(bands.length, 0.0);
-    for (var i = 0; i < bands.length; i++) {
-      final w = math.max(minBandWeight, bands[i].width);
-      weights[i] = w;
-      totalWeight += w;
-      if (i < bands.length - 1) totalWeight += interLinePauseWeight;
-    }
-
-    final target = progress * totalWeight;
-    var activeLine = bands.length - 1;
-    var acc = 0.0;
-    var lineFrac = 1.0;
-    var inLinePause = false;
-    for (var i = 0; i < bands.length; i++) {
-      final lineEnd = acc + weights[i];
-      if (target < lineEnd || i == bands.length - 1) {
-        activeLine = i;
-        lineFrac = ((target - acc) / weights[i]).clamp(0.0, 1.0);
-        break;
-      }
-      final pauseEnd = lineEnd + interLinePauseWeight;
-      if (target < pauseEnd) {
-        activeLine = i;
-        lineFrac = 1.0;
-        inLinePause = true;
-        break;
-      }
-      acc = pauseEnd;
-    }
-
-    // Detect whether any two bands share vertical extent (e.g. a tall formula
-    // or independent column beside a multi-line paragraph).
-    var hasSideBySide = false;
-    for (var i = 0; i < bands.length && !hasSideBySide; i++) {
-      for (var j = i + 1; j < bands.length; j++) {
-        if (_verticallyOverlaps(bands[i].slotTop, bands[i].slotBottom, bands[j].slotTop, bands[j].slotBottom)) {
-          hasSideBySide = true;
-          break;
-        }
-      }
-    }
-
-    final clipRects = <Rect>[];
-    if (hasSideBySide) {
-      for (var i = 0; i < bands.length; i++) {
-        final b = bands[i];
-        var clipLeft = -overhang;
-        var clipRight = size.width + overhang;
-        double? nearestLeftEdge;
-        double? nearestRightEdge;
-        EduRevealLineBand? upper;
-        EduRevealLineBand? lower;
-
-        for (var j = 0; j < bands.length; j++) {
-          if (i == j) continue;
-          final o = bands[j];
-          if (_verticallyOverlaps(b.slotTop, b.slotBottom, o.slotTop, o.slotBottom)) {
-            if (o.right <= b.left + 1.0) {
-              if (nearestLeftEdge == null || o.right > nearestLeftEdge) nearestLeftEdge = o.right;
-            } else if (o.left >= b.right - 1.0) {
-              if (nearestRightEdge == null || o.left < nearestRightEdge) nearestRightEdge = o.left;
-            }
-          }
-          final horizOverlap = math.min(b.right, o.right) - math.max(b.left, o.left) > 0.5;
-          if (!horizOverlap) continue;
-          final bMidY = (b.slotTop + b.slotBottom) * 0.5;
-          final oMidY = (o.slotTop + o.slotBottom) * 0.5;
-          if (oMidY < bMidY - 0.5 && o.slotBottom <= b.slotTop + 2.0) {
-            if (upper == null || o.slotBottom > upper.slotBottom) upper = o;
-          } else if (oMidY > bMidY + 0.5 && o.slotTop >= b.slotBottom - 2.0) {
-            if (lower == null || o.slotTop < lower.slotTop) lower = o;
-          }
-        }
-
-        if (nearestLeftEdge != null) clipLeft = (nearestLeftEdge + b.left) * 0.5;
-        if (nearestRightEdge != null) clipRight = (b.right + nearestRightEdge) * 0.5;
-        final clipTop = upper == null ? -overhang : _splitYBetween(upper, b, size.height);
-        final clipBottom = lower == null
-            ? size.height + overhang
-            : math.max(clipTop, _splitYBetween(b, lower, size.height));
-        clipRects.add(Rect.fromLTRB(clipLeft, clipTop, math.max(clipLeft, clipRight), clipBottom));
-      }
-    }
-
-    final band = bands[activeLine];
-    final activeTop = hasSideBySide
-        ? clipRects[activeLine].top
-        : (activeLine == 0 ? 0.0 : _splitYBetween(bands[activeLine - 1], band, size.height));
-    final activeBottom = hasSideBySide
-        ? clipRects[activeLine].bottom
-        : (activeLine == bands.length - 1
-            ? size.height
-            : math.max(activeTop, _splitYBetween(band, bands[activeLine + 1], size.height)));
-    final activeClipLeft = hasSideBySide ? clipRects[activeLine].left : -overhang;
-    final activeClipRight = hasSideBySide ? clipRects[activeLine].right : size.width + overhang;
-    final tipX = band.left + band.width * lineFrac;
-    final tipY = band.top + band.height * 0.62;
-
-    return _RevealGeometry(
-      activeLine: activeLine,
-      lines: bands.length,
-      rowHeight: math.max(12.0, band.height),
-      activeTop: activeTop,
-      activeBottom: activeBottom,
-      activeClipLeft: activeClipLeft,
-      activeClipRight: activeClipRight,
-      lineFrac: lineFrac,
-      tipX: tipX,
-      tipY: tipY,
-      inLinePause: inLinePause,
-      hasSideBySideColumns: hasSideBySide,
-      bandClipRects: clipRects,
-    );
+    return ((upperSlotBottom + lowerSlotTop) * 0.5).clamp(0.0, maxH);
   }
 }
 
@@ -724,18 +987,11 @@ class EduBoardHandwriteReveal extends StatefulWidget {
 
 class _EduBoardHandwriteRevealState extends State<EduBoardHandwriteReveal> {
   final EduRevealLineBandCache _measuredBands = EduRevealLineBandCache();
-  int _contentRevision = 0;
-
-  @override
-  void didUpdateWidget(covariant EduBoardHandwriteReveal oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!identical(widget.child, oldWidget.child)) {
-      _contentRevision++;
-    }
-  }
+  final _LineProbeLink _probeLink = _LineProbeLink();
 
   @override
   void dispose() {
+    _probeLink.detach();
     _measuredBands.dispose();
     super.dispose();
   }
@@ -762,8 +1018,10 @@ class _EduBoardHandwriteRevealState extends State<EduBoardHandwriteReveal> {
       lineHeight: widget.lineHeight,
       singleLine: widget.singleLine,
       measuredBands: bandsCache,
-      contentRevision: _contentRevision,
     );
+    final observedChild = !done && bandsCache != null
+        ? _ChildContentObserver(link: _probeLink, child: widget.child)
+        : widget.child;
     final ink = done
         ? widget.child
         : ClipPath(
@@ -771,7 +1029,7 @@ class _EduBoardHandwriteRevealState extends State<EduBoardHandwriteReveal> {
             child: _Feather(
               clipper: clipper,
               measuredBands: bandsCache,
-              child: widget.child,
+              child: observedChild,
             ),
           );
     if (!done && !widget.showNib) {
@@ -779,7 +1037,7 @@ class _EduBoardHandwriteRevealState extends State<EduBoardHandwriteReveal> {
           ? ink
           : _LineBandProbe(
               measuredBands: bandsCache,
-              contentRevision: _contentRevision,
+              link: _probeLink,
               child: ink,
             );
     }
@@ -815,47 +1073,145 @@ class _EduBoardHandwriteRevealState extends State<EduBoardHandwriteReveal> {
     return !done && bandsCache != null
         ? _LineBandProbe(
             measuredBands: bandsCache,
-            contentRevision: _contentRevision,
+            link: _probeLink,
             child: content,
           )
         : content;
   }
 }
 
+// Bridges the inner child-subtree observer (_ChildContentObserver, mounted below
+// ClipPath and _Feather) with the outer measurement probe (_LineBandProbe,
+// mounted above ClipPath) so:
+// 1. Progress ticks repainting ClipPath/_Feather/Nib NEVER mark bands dirty
+//    (0 redundant re-extractions across progress animations), while
+// 2. Actual content/layout changes inside widget.child (including same-size
+//    text swaps and loose RepaintBoundary chunks like MarkdownBody blocks)
+//    synchronously mark the outer probe dirty and invalidate RenderClipPath's
+//    cached clip BEFORE flushPaint so Frame 1 is pixel-locked.
+class _LineProbeLink {
+  _RenderLineBandProbe? probe;
+  _RenderChildContentObserver? observer;
+  bool _invalidating = false;
+
+  void markContentDirty({bool invalidateClip = true}) {
+    final p = probe;
+    if (p == null) return;
+    final alreadyDirty = p._needsMeasure;
+    p._needsMeasure = true;
+    if (!invalidateClip || alreadyDirty || !p.attached || _invalidating) return;
+    _invalidating = true;
+    try {
+      p.markNeedsPaint();
+      p._measuredBands.invalidateClip();
+    } finally {
+      _invalidating = false;
+    }
+  }
+
+  void detach() {
+    probe = null;
+    observer = null;
+  }
+}
+
+class _ChildContentObserver extends SingleChildRenderObjectWidget {
+  const _ChildContentObserver({
+    required this.link,
+    required super.child,
+  });
+
+  final _LineProbeLink link;
+
+  @override
+  _RenderChildContentObserver createRenderObject(BuildContext context) => _RenderChildContentObserver(link);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderChildContentObserver renderObject) {
+    renderObject.link = link;
+  }
+}
+
+class _RenderChildContentObserver extends RenderProxyBox {
+  _RenderChildContentObserver(this._link);
+
+  _LineProbeLink _link;
+
+  set link(_LineProbeLink value) {
+    if (identical(_link, value)) return;
+    if (identical(_link.observer, this)) _link.observer = null;
+    _link = value;
+    if (attached) {
+      _link.observer = this;
+      _link.markContentDirty();
+    }
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _link.observer = this;
+    _link.markContentDirty(invalidateClip: false);
+  }
+
+  @override
+  void detach() {
+    if (identical(_link.observer, this)) _link.observer = null;
+    super.detach();
+  }
+
+  @override
+  void markNeedsLayout() {
+    super.markNeedsLayout();
+    if (attached) _link.markContentDirty();
+  }
+
+  @override
+  void markNeedsPaint() {
+    super.markNeedsPaint();
+    if (attached) _link.markContentDirty();
+  }
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    _link.markContentDirty(invalidateClip: false);
+  }
+}
+
 // Probes laid-out RenderParagraph line boxes and atomic display-math blocks
 // right before ClipPath, _Feather, and NibPainter paint (during paint, after
 // flushLayout finishes so reading descendant sizes never trips Flutter's debug
-// sizeAccessAllowed assertion), while invalidating cached RenderClipPath clips
-// synchronously during markNeedsPaint/update before flushPaint begins.
+// sizeAccessAllowed assertion), re-extracting strictly when _ChildContentObserver
+// or a container resize marks content dirty.
 class _LineBandProbe extends SingleChildRenderObjectWidget {
   const _LineBandProbe({
     required this.measuredBands,
-    required this.contentRevision,
+    required this.link,
     required super.child,
   });
 
   final EduRevealLineBandCache measuredBands;
-  final int contentRevision;
+  final _LineProbeLink link;
 
   @override
-  _RenderLineBandProbe createRenderObject(BuildContext context) =>
-      _RenderLineBandProbe(measuredBands, contentRevision);
+  _RenderLineBandProbe createRenderObject(BuildContext context) => _RenderLineBandProbe(measuredBands, link);
 
   @override
   void updateRenderObject(BuildContext context, _RenderLineBandProbe renderObject) {
     renderObject
       ..measuredBands = measuredBands
-      ..contentRevision = contentRevision;
+      ..link = link;
   }
 }
 
 class _RenderLineBandProbe extends RenderProxyBox {
-  _RenderLineBandProbe(this._measuredBands, this._contentRevision);
+  _RenderLineBandProbe(this._measuredBands, this._link);
 
   EduRevealLineBandCache _measuredBands;
-  int _contentRevision;
+  _LineProbeLink _link;
   bool _needsMeasure = true;
-  bool _notifyingInvalidation = false;
+  Size? _lastMeasuredSize;
 
   set measuredBands(EduRevealLineBandCache value) {
     if (identical(_measuredBands, value)) return;
@@ -864,41 +1220,45 @@ class _RenderLineBandProbe extends RenderProxyBox {
     markNeedsPaint();
   }
 
-  set contentRevision(int value) {
-    if (_contentRevision == value) return;
-    _contentRevision = value;
-    _needsMeasure = true;
-    markNeedsPaint();
+  set link(_LineProbeLink value) {
+    if (identical(_link, value)) return;
+    if (identical(_link.probe, this)) _link.probe = null;
+    _link = value;
+    if (attached) {
+      _link.probe = this;
+      _needsMeasure = true;
+    }
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _link.probe = this;
+  }
+
+  @override
+  void detach() {
+    if (identical(_link.probe, this)) _link.probe = null;
+    super.detach();
   }
 
   @override
   void performLayout() {
     super.performLayout();
-    _needsMeasure = true;
-  }
-
-  @override
-  void markNeedsPaint() {
-    super.markNeedsPaint();
-    _needsMeasure = true;
-    // Invalidate RenderClipPath's cached path BEFORE flushPaint starts so a
-    // same-size content update at constant progress clips and draws the nib
-    // against the new line bands on the very first frame.
-    if (attached && !_notifyingInvalidation) {
-      _notifyingInvalidation = true;
-      try {
-        _measuredBands.invalidateClip();
-      } finally {
-        _notifyingInvalidation = false;
-      }
+    if (_lastMeasuredSize != size) {
+      _needsMeasure = true;
     }
   }
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    if (_needsMeasure) {
+    if (_needsMeasure || _lastMeasuredSize != size) {
       _needsMeasure = false;
-      _measuredBands.update(_extractVisualLineBands(this));
+      _lastMeasuredSize = size;
+      _measuredBands.update(
+        _extractVisualLineBands(this, scanRoot: _link.observer ?? this),
+        size: size,
+      );
     }
     super.paint(context, offset);
   }
@@ -958,7 +1318,7 @@ class _RenderFeather extends RenderProxyBox {
       progress: _clipper.progress,
       lineHeight: _clipper.lineHeight,
       singleLine: _clipper.singleLine,
-      lineBands: _measuredBands?.bands,
+      measuredBands: _measuredBands,
       overhang: _clipper.overhang,
     );
     // During the brief carriage-return beat at the end of a completed line,
@@ -968,22 +1328,35 @@ class _RenderFeather extends RenderProxyBox {
       super.paint(context, offset);
       return;
     }
-    final stripLeft = math.max(geo.activeClipLeft, geo.tipX - _width);
+    final fullStripLeft = geo.tipX - _width;
+    final stripLeft = geo.isSideBySideBand
+        ? math.max(geo.activeClipLeft, fullStripLeft)
+        : fullStripLeft;
     final strip = Rect.fromLTRB(
       stripLeft,
-      geo.hasSideBySideColumns
+      geo.isSideBySideBand
           ? geo.activeTop
-          : (geo.activeLine == 0 ? -_clipper.overhang : geo.activeTop),
+          : (geo.activeGroup == 0 ? -_clipper.overhang : geo.activeTop),
       math.max(stripLeft, geo.tipX),
-      geo.hasSideBySideColumns
+      geo.isSideBySideBand
           ? geo.activeBottom
-          : (geo.activeLine == geo.lines - 1 ? size.height + _clipper.overhang : geo.activeBottom),
+          : (geo.atBottomEdge ? size.height + _clipper.overhang : geo.activeBottom),
     );
+    // When a side-by-side column clamps stripLeft to avoid erasing the left
+    // neighbor column, shift the gradient origin by the same delta so the tip
+    // still fades softly to transparent instead of turning hard-edged.
+    final shift = stripLeft - fullStripLeft;
+    final shader = shift <= 0.001
+        ? _gradient
+        : ui.Gradient.linear(Offset(-shift, 0), Offset(_width - shift, 0), const [
+            Colors.transparent,
+            Colors.black,
+          ]);
     final mask = (layer as ShaderMaskLayer?) ?? ShaderMaskLayer();
     mask
       ..maskRect = strip.shift(offset)
       ..blendMode = BlendMode.dstOut
-      ..shader = _gradient;
+      ..shader = shader;
     layer = mask;
     context.pushLayer(mask, super.paint, offset);
   }
@@ -1049,7 +1422,6 @@ class EduBoardHandwritingClipper extends CustomClipper<Path> {
     this.overhang = defaultOverhang,
     this.lineBands,
     EduRevealLineBandCache? measuredBands,
-    this.contentRevision = 0,
   }) : _measuredBands = measuredBands,
        super(reclip: measuredBands);
 
@@ -1063,17 +1435,13 @@ class EduBoardHandwritingClipper extends CustomClipper<Path> {
   final double overhang;
   final List<EduRevealLineBand>? lineBands;
   final EduRevealLineBandCache? _measuredBands;
-  final int contentRevision;
 
   /// Exposes the currently active visual line bands for test assertions.
   @visibleForTesting
-  List<EduRevealLineBand> get resolvedBands => _effectiveBands ?? const [];
-
-  List<EduRevealLineBand>? get _effectiveBands {
+  List<EduRevealLineBand> get resolvedBands {
     final explicit = lineBands;
     if (explicit != null && explicit.isNotEmpty) return explicit;
-    final cached = _measuredBands?.bands;
-    return (cached != null && cached.isNotEmpty) ? cached : null;
+    return _measuredBands?.bands ?? const [];
   }
 
   @override
@@ -1100,15 +1468,20 @@ class EduBoardHandwritingClipper extends CustomClipper<Path> {
       progress: p,
       lineHeight: lineHeight,
       singleLine: false,
-      lineBands: _effectiveBands,
+      lineBands: lineBands,
+      measuredBands: _measuredBands,
       overhang: pad,
     );
 
-    if (geo.hasSideBySideColumns && geo.bandClipRects.length == geo.lines) {
-      for (var i = 0; i < geo.activeLine; i++) {
-        path.addRect(geo.bandClipRects[i]);
+    if (geo.isSideBySideBand && geo.plan != null) {
+      final plan = geo.plan!;
+      if (geo.activeGroup > 0) {
+        path.addRect(Rect.fromLTRB(-pad, -pad, size.width + pad, geo.groupClipTop));
       }
-      final activeRect = geo.bandClipRects[geo.activeLine];
+      for (var i = geo.activeGroupStart; i < geo.activeLine; i++) {
+        path.addRect(plan.clipRectFor(i, overhang: pad));
+      }
+      final activeRect = plan.clipRectFor(geo.activeLine, overhang: pad);
       if (geo.lineFrac > 0.0) {
         final right = geo.lineFrac >= 1.0 ? activeRect.right : math.min(activeRect.right, geo.tipX);
         if (right > activeRect.left) {
@@ -1119,12 +1492,12 @@ class EduBoardHandwritingClipper extends CustomClipper<Path> {
     }
 
     final currentW = geo.lineFrac <= 0.0 ? 0.0 : geo.tipX;
-    // Extend bottom overhang only on the final line so intermediate lines never
-    // bleed down into the ascenders of the unrevealed line below.
-    final activeBottom = geo.activeLine == geo.lines - 1 ? size.height + pad : geo.activeBottom;
+    // Extend bottom overhang only on the final group/line so intermediate lines
+    // never bleed down into the ascenders of the unrevealed line below.
+    final activeBottom = geo.atBottomEdge ? size.height + pad : geo.activeBottom;
     final lineDone = geo.lineFrac >= 1.0 || currentW >= size.width;
 
-    if (geo.activeLine == 0) {
+    if (geo.activeGroup == 0) {
       if (currentW > 0.0) {
         final right = lineDone ? size.width + pad : currentW;
         path.addRect(Rect.fromLTRB(-pad, -pad, right, activeBottom));
@@ -1161,7 +1534,6 @@ class EduBoardHandwritingClipper extends CustomClipper<Path> {
       oldClipper.lineHeight != lineHeight ||
       oldClipper.singleLine != singleLine ||
       oldClipper.overhang != overhang ||
-      oldClipper.contentRevision != contentRevision ||
       !identical(oldClipper._measuredBands, _measuredBands) ||
       !identical(oldClipper.lineBands, lineBands);
 }
@@ -1203,7 +1575,7 @@ class EduBoardHandwritingNibPainter extends CustomPainter {
       progress: progress.isFinite ? progress.clamp(0.0, 1.0) : 0.0,
       lineHeight: lineHeight,
       singleLine: singleLine,
-      lineBands: _measuredBands?.bands,
+      measuredBands: _measuredBands,
     );
     return Offset(geo.tipX, geo.tipY);
   }
@@ -1223,7 +1595,7 @@ class EduBoardHandwritingNibPainter extends CustomPainter {
       progress: p,
       lineHeight: lineHeight,
       singleLine: singleLine,
-      lineBands: _measuredBands?.bands,
+      measuredBands: _measuredBands,
     );
 
     final scale = (geo.rowHeight / 22.0).clamp(0.75, 1.25);
