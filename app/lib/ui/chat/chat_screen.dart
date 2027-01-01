@@ -10,7 +10,6 @@ import 'dart:math' as math;
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -4692,19 +4691,6 @@ class _EduBoardSplitPaneState extends ConsumerState<_EduBoardSplitPane> {
     cues: const [],
   );
 
-  void _reportSurface(EduBoardSurface surface) {
-    void update() {
-      if (!mounted) return;
-      ref.read(eduBoardActiveSurfaceProvider.notifier).set(surface);
-    }
-
-    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => update());
-    } else {
-      update();
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final sessionId = widget.sessionId;
@@ -4733,7 +4719,7 @@ class _EduBoardSplitPaneState extends ConsumerState<_EduBoardSplitPane> {
               : (matchingRequest.doc!.id == _resolved.doc.id ? _resolved.cues : const <EduBoardCue>[]))
         : _resolved.cues;
     final autoStartLecture = matchingRequest?.autoStartLecture ?? false;
-    final initialSurface = ref.read(eduBoardActiveSurfaceProvider);
+    final initialSurface = ref.watch(eduBoardActiveSurfaceProvider);
     final railCollapsed = ref.watch(eduBoardChatRailCollapsedProvider);
     final hasUnreadChat = ref.watch(eduBoardChatRailUnreadProvider);
 
@@ -4754,7 +4740,7 @@ class _EduBoardSplitPaneState extends ConsumerState<_EduBoardSplitPane> {
       onClosedBookResult: (result) => widget.onClosedBookResult(doc, result),
       callConversationFactory: widget.callConversationFactory,
       initialSurface: initialSurface,
-      onSurfaceChanged: _reportSurface,
+      onSurfaceChanged: ref.read(eduBoardActiveSurfaceProvider.notifier).useFallback,
       autoStartLecture: autoStartLecture,
       chatRailCollapsed: railCollapsed,
       hasUnreadChat: hasUnreadChat,
