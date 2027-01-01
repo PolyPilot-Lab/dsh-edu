@@ -2,6 +2,42 @@
 
 每个版本先中文、后英文。发版时把对应版本的正文（不含版本标题）作为 Release 正文，见 `docs/release.md`。
 
+## 0.6.0-alpha · 2027-01-02
+
+### 简体中文
+
+**公开预发布版。** 已安装 v0.5.0-alpha 的用户请先备份重要学习记录，再手动下载对应安装包。教育版不会自动提醒、下载或安装更新。请保留原有应用和数据，遇到签名不匹配时不要先卸载。
+
+#### 这次可以试试
+
+- 首次使用时，先在引导里试写白板，再选择讲解风格和语音偏好。已完成设置的用户可直接回到书桌。
+- 书架可切换列表和网格，支持一次导入多份资料、给科目改名和归档。误删资料可在 5 秒内撤销。
+- 题图可先旋转再裁剪。Android 支持从 PDF 选一页，只截取其中一道题。在 macOS 上可先截屏再导入。
+- 本次练习或讲解可以选「零基础」「懂概念」或「考前速通」，不影响原有的答案遮挡。
+- 选中 AI 回复中的一段文字即可追问或发起白板讲解。在板上圈选内容追问时，可留在当前板面。
+- 白板可随时切换「连着讲」和「一步一停」。公式写完后保留手写样式，语音提供时间信息时，板书会跟随播放进度。
+
+#### 下载与限制
+
+- **Android** 适用于 Android 8.0 及以上的 arm64-v8a 设备。构建号 `101020619`，沿用上一预发布版的 Android Debug 签名，仅供侧载测试。已核对签名及旧数据读写，本次未在 Android 真机上实测覆盖安装。
+- **macOS** 适用于 Apple Silicon，解压 ZIP 后使用。本地 ad-hoc 签名，未经 Apple 公证，系统可能阻止首次打开。
+- 下载后请对照 `SHA256SUMS.txt` 校验。AI 讲解和批改需联网，所选模型服务会收到你发送的内容，可能产生费用。请勿发送敏感资料。
+
+### English
+
+**Public prerelease.** Back up important study records and download the package for your platform manually. The education edition does not prompt for, download, or install updates automatically. If Android reports a signature mismatch, keep your existing app and data in place.
+
+- Try the whiteboard during setup and choose teaching and voice preferences. Returning users who completed setup can go straight to their desk.
+- Switch between list and grid views, import several files into a subject, and rename or archive subjects. Undo material deletion within five seconds.
+- Rotate and crop question images. On Android, select a PDF page and crop a single question. On macOS, import a screenshot instead.
+- Choose a one-off pace for a beginner lesson, worked examples, or exam review. Answer masking stays in place.
+- Select text in an AI reply to ask a follow-up or start a board lesson. Ask about a circled area without leaving the board.
+- Play continuously or pause after each step. Formulas keep their handwritten appearance, and the board follows narration when timing data is available.
+
+**Android 8+ arm64-v8a** uses the same Android Debug signing certificate as the previous prerelease, for sideload testing only. Build `101020619`. Signing continuity and saved data were checked. An in-place upgrade on a physical Android device was not tested this time. **macOS for Apple Silicon** is ad-hoc signed and not notarized. Gatekeeper may block the first launch.
+
+Verify downloads with `SHA256SUMS.txt`. AI tutoring and grading send submitted content to the selected provider and may incur charges. Avoid sensitive data.
+
 ## 0.5.0-alpha · 2027-01-01
 
 ### 中文

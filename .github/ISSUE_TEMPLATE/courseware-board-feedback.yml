@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        感谢在 `v0.5.0-alpha` 阶段帮忙挑刺！提交前请确认**已遮盖个人隐私信息、真实姓名与模型 API Key**。
+        感谢帮忙测试预发布版！提交前请确认**已遮盖个人隐私信息、真实姓名与模型 API Key**。
 
   - type: dropdown
     id: category
@@ -23,7 +23,7 @@ body:
     id: version
     attributes:
       label: DSH-EDU 版本与平台
-      placeholder: 0.5.0-alpha / macOS arm64 或 Android arm64
+      placeholder: 0.6.0-alpha / macOS arm64 或 Android arm64
     validations:
       required: true
 
