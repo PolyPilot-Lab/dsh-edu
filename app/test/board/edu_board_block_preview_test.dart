@@ -1,0 +1,75 @@
+import 'package:dsh_app/ui/board/edu_board_block.dart';
+import 'package:dsh_app/ui/theme/theme.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  group('cleanEduBoardFormulaPreview', () {
+    test('strips LaTeX spacing escapes such as backslash-space and thin spaces', () {
+      expect(cleanEduBoardFormulaPreview(r'2+2=\ ?'), '2+2= ?');
+      expect(cleanEduBoardFormulaPreview(r'f(x)=x^2,\quad x_0\;=\:1\!'), 'f(x)=x^2, x_0 = 1');
+      expect(cleanEduBoardFormulaPreview('   '), isNull);
+      expect(cleanEduBoardFormulaPreview(null), isNull);
+    });
+
+    test('formats common math fractions, integrals, symbols, and text wrappers cleanly', () {
+      expect(
+        cleanEduBoardFormulaPreview(r'b_n = \frac{2}{\pi}\int_0^\pi \sin(nx)\,dx = \frac{2(1-\cos n\pi)}{n\pi}'),
+        'b_n = 2/π∫_0^π sin(nx) dx = (2(1-cos nπ))/(nπ)',
+      );
+      expect(
+        cleanEduBoardFormulaPreview(r'\int_0^2 3x^2\,dx = \left.x^3\right|_0^2 = 8'),
+        '∫_0^2 3x^2 dx = x^3|_0^2 = 8',
+      );
+      expect(
+        cleanEduBoardFormulaPreview(r'n \in \{1,3,5,7\} \Rightarrow 4\text{ terms}, \max n = 7'),
+        'n ∈ {1,3,5,7} ⇒ 4 terms, max n = 7',
+      );
+    });
+
+    test('does not corrupt longer commands sharing a prefix with short symbols', () {
+      expect(cleanEduBoardFormulaPreview(r'\int_0^1 x\,dx \to 1/2'), '∫_0^1 x dx → 1/2');
+      expect(cleanEduBoardFormulaPreview(r'x \leq y \neq z'), 'x ≤ y ≠ z');
+    });
+  });
+
+  testWidgets('EduBoardBlock preview tile renders cleaned formula without raw backslashes', (tester) async {
+    const fence = r'''
+{
+  "id": "preview_escape_test",
+  "title": "2+2 为什么等于 4",
+  "columns": [
+    {
+      "id": "c1",
+      "title": "推导",
+      "steps": [
+        {
+          "id": "s1",
+          "kind": "derivation",
+          "title": "先读懂题",
+          "body": "计算 $2+2=\\ ?$ 并对比 $\\frac{4}{\\pi}\\sin t$。",
+          "formula": "2+2=\\ ?"
+        }
+      ]
+    }
+  ]
+}
+''';
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: buildDarkTheme(),
+          home: const Scaffold(body: EduBoardBlock(source: fence)),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.text('2+2= ?'), findsOneWidget);
+    expect(find.textContaining(r'\ ?'), findsNothing);
+    expect(find.textContaining(r'\frac'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+}
