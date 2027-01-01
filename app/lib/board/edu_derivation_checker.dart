@@ -507,13 +507,15 @@ abstract final class EduDerivationChecker {
         message: '第 ${lineIndex + 1} 步表达式语法有误，请检查括号配对、运算符或等号是否完整',
       );
     }
-    if (currParsed.isHigherMathUnsupported) {
+    if (!currParsed.isParseable) {
       return EduDerivationStepResult(
         lineIndex: lineIndex,
         expression: current,
         status: EduDerivationStatus.undecided,
         comparedToIndex: comparedToIndex,
-        message: '第 ${lineIndex + 1} 步包含微积分、不等式或符号记法，本地代数引擎暂无法直接判定',
+        message: currParsed.isMultipleEquals
+            ? '第 ${lineIndex + 1} 步包含多个等号，建议拆成逐行等式以便精确检验'
+            : '第 ${lineIndex + 1} 步包含微积分、不等式或符号记法，本地代数引擎暂无法直接判定',
       );
     }
     if (prevParsed == null || !prevParsed.isParseable) {

@@ -274,6 +274,13 @@ void main() {
       expect(report.steps[2].comparedToIndex, 0);
     });
 
+    test('single transitions leave chained equalities undecided and flag missing operands', () {
+      final step = EduDerivationChecker.checkTransition('x=2', 'x=2=2');
+      expect(step.status, EduDerivationStatus.undecided);
+      expect(step.message, contains('多个等号'));
+      expect(EduDerivationChecker.checkTransition('x=2', 'x==2').status, EduDerivationStatus.syntaxError);
+    });
+
     test('classifies higher-math calculus/inequality symbols as undecided rather than syntaxError', () {
       final report = EduDerivationChecker.check(const ['x^2 >= 0', 'lim(x → 0)', '∫(x^2)']);
       // Note `>=` isn't higher-math symbol `≥`, so let's verify unicode STEM keys directly.
