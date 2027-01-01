@@ -68,6 +68,7 @@ class EduExtractedMaterial {
     required this.pages,
     required this.truncated,
     this.warning,
+    this.sourcePageCount,
   });
 
   final String fileName;
@@ -75,6 +76,24 @@ class EduExtractedMaterial {
   final List<EduMaterialPage> pages;
   final bool truncated;
   final String? warning;
+
+  /// Original total page count of the source file when known (e.g. PDF page
+  /// count before skipping image/blank pages). Omitted in legacy JSON payloads,
+  /// in which case [totalSourcePageCount] falls back to `pages.length`.
+  final int? sourcePageCount;
+
+  /// Effective total page count of the source document.
+  int get totalSourcePageCount {
+    final recorded = sourcePageCount;
+    if (recorded == null || recorded < 0) return pages.length;
+    return math.max(recorded, pages.length);
+  }
+
+  /// Number of pages that yielded non-empty extracted text.
+  int get extractedTextPageCount => pages.where((p) => p.text.trim().isNotEmpty).length;
+
+  /// Number of source pages without extracted text (e.g. scanned/image/blank pages).
+  int get missingTextPageCount => math.max(0, totalSourcePageCount - extractedTextPageCount);
 
   bool get hasText => pages.any((p) => p.text.trim().isNotEmpty);
 
@@ -101,6 +120,7 @@ class EduExtractedMaterial {
     'pages': [for (final p in pages) p.toJson()],
     'truncated': truncated,
     if (warning != null) 'warning': warning,
+    if (sourcePageCount != null) 'sourcePageCount': sourcePageCount,
   };
 
   factory EduExtractedMaterial.fromJson(Map<String, Object?> json) => EduExtractedMaterial(
@@ -112,11 +132,13 @@ class EduExtractedMaterial {
     ],
     truncated: json['truncated'] == true,
     warning: json['warning'] as String?,
+    sourcePageCount: (json['sourcePageCount'] as num?)?.toInt(),
   );
 
   @override
   String toString() =>
-      'EduExtractedMaterial(fileName: $fileName, format: $format, pages: ${pages.length}, truncated: $truncated, warning: $warning)';
+      'EduExtractedMaterial(fileName: $fileName, format: $format, pages: ${pages.length}, '
+      'sourcePageCount: $sourcePageCount, truncated: $truncated, warning: $warning)';
 }
 
 // ---------------------------------------------------------------------------
@@ -1807,6 +1829,10 @@ EduExtractedMaterial _extractPdfUnsafe(String fileName, Uint8List bytes, int max
       (hasImages && readability.readableChars < 12) ||
       (!hasImages && readability.readableChars < 4);
 
+  final int? sourcePageCount = orderedPageObjs.isNotEmpty
+      ? orderedPageObjs.length
+      : (rawPageTexts.isNotEmpty ? rawPageTexts.length : null);
+
   final warnings = <String>[];
   final collector = _PageCollector(maxChars);
   if (tooLittleOrGarbage) {
@@ -1824,7 +1850,21 @@ EduExtractedMaterial _extractPdfUnsafe(String fileName, Uint8List bytes, int max
     if (collector.pages.isEmpty) {
       warnings.add(kEduPdfScannedWarning);
     } else if (missingPages.isNotEmpty) {
-      warnings.add('第 ${missingPages.join('、')} 页未提取到文字，请核对原件');
+      final inspectedCount = rawPageTexts.length;
+      final extractedCount = inspectedCount - missingPages.length;
+      if (missingPages.length <= 5) {
+        if (pageLimitExceeded) {
+          warnings.add('第 ${missingPages.join('、')} 页未提取到文字，请核对原件，建议按页截图框选单题');
+        } else {
+          warnings.add(
+            '共 $inspectedCount 页，提取到 $extractedCount 页文字，第 ${missingPages.join('、')} 页未提取到文字，建议按页截图框选单题',
+          );
+        }
+      } else {
+        final prefix = pageLimitExceeded ? '前 $inspectedCount 页中提取到' : '共 $inspectedCount 页，提取到';
+        final reason = hasImages ? '疑似扫描/图片页' : '未提取到文字';
+        warnings.add('$prefix $extractedCount 页文字，另有 ${missingPages.length} 页$reason，建议按页截图框选单题');
+      }
     }
   }
   if (pageLimitExceeded) warnings.add('仅处理了前 $_kMaxPdfPages 页');
@@ -1836,6 +1876,7 @@ EduExtractedMaterial _extractPdfUnsafe(String fileName, Uint8List bytes, int max
     pages: List.unmodifiable(collector.pages),
     truncated: pageLimitExceeded || collector.truncated,
     warning: warnings.isEmpty ? null : warnings.join('；'),
+    sourcePageCount: sourcePageCount,
   );
 }
 

@@ -1506,12 +1506,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       bytes: bytes,
       rawText: text,
     );
-    return EduIntakePreview(
-      pageCount: analyzed.pageCount > 0 ? analyzed.pageCount : 1,
-      questionCount: analyzed.questionCount,
-      firstQuestionStem: analyzed.firstQuestionStem,
-      warning: analyzed.warning,
-    );
+    return EduIntakePreview.fromAnalyzed(analyzed);
   }
 
   Future<void> _importMaterial() => _openMaterialIntake(intent: EduIntakeIntent.importMaterial);

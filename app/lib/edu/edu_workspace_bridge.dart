@@ -8,6 +8,7 @@
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -175,13 +176,23 @@ final class EduAnalyzedIntake {
   /// First parsed question, or `null` when no explicit question was extracted.
   EduParsedQuestion? get firstQuestion => questions.isEmpty ? null : questions.first;
 
+  /// Original total page count (equals [pageCount]).
+  int get sourcePageCount => pageCount;
+
+  /// Number of pages that yielded non-empty extracted text.
+  int get extractedTextPageCount => extracted.extractedTextPageCount;
+
+  /// Number of source pages without extracted text (e.g. scanned/image pages).
+  int get missingTextPageCount => math.max(0, pageCount - extractedTextPageCount);
+
+  bool get hasMissingTextPages => missingTextPageCount > 0;
   bool get hasQuestions => questions.isNotEmpty;
   bool get hasText => extracted.hasText;
 
   @override
   String toString() =>
       'EduAnalyzedIntake(fileName: ${extracted.fileName}, pages: $pageCount, '
-      'questions: $questionCount, warning: $warning)';
+      'extractedTextPages: $extractedTextPageCount, questions: $questionCount, warning: $warning)';
 }
 
 /// Pure-Dart offline orchestration for material intake:
@@ -271,7 +282,7 @@ abstract final class EduMaterialIntakePipeline {
     return EduAnalyzedIntake(
       extracted: extracted,
       questions: questions,
-      pageCount: extracted.pages.length,
+      pageCount: extracted.totalSourcePageCount,
       questionCount: questions.length,
       firstQuestionStem: (rawFirstStem == null || rawFirstStem.isEmpty) ? null : rawFirstStem,
       warning: extracted.warning,
@@ -406,6 +417,12 @@ abstract final class EduMaterialIntakePipeline {
       ..writeln(
         '资料：《$fileName》（共 ${analyzed.pageCount} 页，拆出 ${analyzed.questionCount} 道题，参考答案与解析已离线遮挡）',
       );
+    if (analyzed.hasMissingTextPages && analyzed.hasText) {
+      buf.writeln(
+        '说明：共 ${analyzed.pageCount} 页，提取到 ${analyzed.extractedTextPageCount} 页文字，'
+        '另有 ${analyzed.missingTextPageCount} 页未提取到文字，如涉及扫描/图片页请提醒我按页截图框选单题。',
+      );
+    }
     if (sprintMinutes != null) {
       buf.writeln('时间盒：本次开启 $sprintMinutes 分钟考前冲刺，按一题一节奏推进。');
     }
@@ -460,6 +477,12 @@ abstract final class EduMaterialIntakePipeline {
     final buf = StringBuffer()
       ..writeln('【白板分步精讲】科目：$subject')
       ..writeln('资料：《$fileName》（共 ${analyzed.pageCount} 页，拆出 ${analyzed.questionCount} 道题）');
+    if (analyzed.hasMissingTextPages && analyzed.hasText) {
+      buf.writeln(
+        '说明：共 ${analyzed.pageCount} 页，提取到 ${analyzed.extractedTextPageCount} 页文字，'
+        '另有 ${analyzed.missingTextPageCount} 页未提取到文字，如涉及扫描/图片页请提醒我按页截图框选单题。',
+      );
+    }
     if (sprintMinutes != null) {
       buf.writeln('节奏：控制在 $sprintMinutes 分钟冲刺时间盒内，精炼分步讲解。');
     }
@@ -514,6 +537,12 @@ abstract final class EduMaterialIntakePipeline {
     final buf = StringBuffer()
       ..writeln('【原页速查】科目：$subject')
       ..writeln('资料：《$fileName》（共 ${analyzed.pageCount} 页）');
+    if (analyzed.hasMissingTextPages && analyzed.hasText) {
+      buf.writeln(
+        '说明：共 ${analyzed.pageCount} 页，提取到 ${analyzed.extractedTextPageCount} 页文字，'
+        '另有 ${analyzed.missingTextPageCount} 页未提取到文字。',
+      );
+    }
 
     if (analyzed.hasText) {
       final pageLabels = [

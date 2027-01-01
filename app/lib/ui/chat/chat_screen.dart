@@ -1410,12 +1410,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           bytes: bytes,
           rawText: text,
         );
-        return EduIntakePreview(
-          pageCount: analyzed.pageCount > 0 ? analyzed.pageCount : 1,
-          questionCount: analyzed.questionCount,
-          firstQuestionStem: analyzed.firstQuestionStem,
-          warning: analyzed.warning,
-        );
+        return EduIntakePreview.fromAnalyzed(analyzed);
       },
       onPickFile: () => pickEduIntakeFile(picker, heldBytes: totalAttachmentBytes(_drafts)),
       onPickPhoto: () => pickEduIntakePhoto(context, picker),
