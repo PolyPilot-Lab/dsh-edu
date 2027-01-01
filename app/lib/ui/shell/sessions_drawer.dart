@@ -1724,9 +1724,13 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     if (record == null || !mounted) return;
 
     final pages = record.pages;
-    final pageLabel = pages.isEmpty
-        ? '原件'
-        : (pages.length == 1 ? pages.first.displayLabel : '${pages.first.displayLabel} · 共 ${pages.length} 页');
+    // The number of readable pages need not equal the original page count.
+    final pageLabel = switch (pages.length) {
+      0 => '原件',
+      1 => pages.first.displayLabel,
+      _ when record.warning?.trim().isNotEmpty ?? false => '${pages.first.displayLabel} – ${pages.last.displayLabel}',
+      _ => '${pages.first.displayLabel} · 共 ${pages.length} 页',
+    };
     final extracted = EduExtractedMaterial(
       fileName: record.fileName,
       format: record.format,
@@ -1737,9 +1741,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       warning: record.warning,
     );
     final parsedQuestions = pages.isEmpty ? const <EduParsedQuestion>[] : splitExamQuestions(extracted);
-    final redacted = pages.isEmpty
-        ? (safePageText: record.warning ?? '', maskedAnswer: null)
-        : redactMaterialPages(pages, parsedQuestions);
+    final redacted = redactMaterialPages(pages, parsedQuestions);
 
     final snippet = EduSourceSnippet(
       fileName: record.fileName,
@@ -1757,6 +1759,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     await showEduSourceViewerSheet(
       context,
       snippet: snippet,
+      extractionWarning: record.warning,
       material: (
         questions: parsedQuestions,
         recordView: (question) async {

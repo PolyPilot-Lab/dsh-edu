@@ -223,6 +223,7 @@ class EduSourceBadgeChip extends StatelessWidget {
 Future<void> showEduSourceViewerSheet(
   BuildContext context, {
   required EduSourceSnippet snippet,
+  String? extractionWarning,
   bool Function()? isCurrent,
   EduSourceMaterial? material,
   Future<bool> Function()? onRevealMaskedAnswer,
@@ -247,6 +248,7 @@ Future<void> showEduSourceViewerSheet(
           height: double.infinity,
           child: EduSourceViewerSheet(
             snippet: snippet,
+            extractionWarning: extractionWarning,
             material: material,
             isSideDrawer: true,
             isCurrent: isCurrent,
@@ -283,6 +285,7 @@ Future<void> showEduSourceViewerSheet(
       heightFactor: 0.88,
       child: EduSourceViewerSheet(
         snippet: snippet,
+        extractionWarning: extractionWarning,
         material: material,
         isSideDrawer: false,
         isCurrent: isCurrent,
@@ -299,6 +302,7 @@ class EduSourceViewerSheet extends StatefulWidget {
   const EduSourceViewerSheet({
     super.key,
     required this.snippet,
+    this.extractionWarning,
     this.material,
     this.isSideDrawer = false,
     this.isCurrent,
@@ -307,6 +311,8 @@ class EduSourceViewerSheet extends StatefulWidget {
   });
 
   final EduSourceSnippet snippet;
+  // Kept out of the verbatim excerpt and any subsequent whiteboard prompt.
+  final String? extractionWarning;
   final EduSourceMaterial? material;
   final bool isSideDrawer;
   final bool Function()? isCurrent;
@@ -410,6 +416,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
     final hasAnswer = snippet.maskedAnswer != null && snippet.maskedAnswer!.trim().isNotEmpty;
     final questions = widget.material?.questions;
     final structured = questions != null && questions.any((q) => q.hasMaskedSolution);
+    final warning = _buildExtractionWarning(context, palette);
 
     final borderRadius = widget.isSideDrawer
         ? const BorderRadius.horizontal(left: Radius.circular(AppShape.xl))
@@ -452,9 +459,15 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
                       itemCount: questions.length + 1,
                       itemBuilder: (context, index) {
                         if (index == 0) {
-                          return Text(
-                            context.l10n.eduSourceOneNotice,
-                            style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk),
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              ?warning,
+                              Text(
+                                context.l10n.eduSourceOneNotice,
+                                style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk),
+                              ),
+                            ],
                           );
                         }
                         final q = questions[index - 1];
@@ -470,7 +483,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
                         );
                       },
                     )
-                  : _buildPage(context, palette, hasAnswer),
+                  : _buildPage(context, palette, hasAnswer, warning),
             ),
             Divider(height: 1, thickness: 1, color: palette.hairline),
             _buildFooter(context, palette, scheme),
@@ -480,7 +493,30 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
     );
   }
 
-  Widget _buildPage(BuildContext context, _SourcePaperPalette palette, bool hasAnswer) {
+  Widget? _buildExtractionWarning(BuildContext context, _SourcePaperPalette palette) {
+    final message = widget.extractionWarning?.trim() ?? '';
+    if (message.isEmpty) return null;
+    return Container(
+      margin: const EdgeInsets.only(bottom: AppSpace.md),
+      padding: const EdgeInsets.all(AppSpace.md),
+      decoration: ShapeDecoration(
+        color: palette.highlightBannerBg,
+        shape: AppShape.outlined(palette.highlightBannerBorder, radius: AppShape.md),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(AppIcons.warning, size: 16, color: palette.highlightInk),
+          const SizedBox(width: AppSpace.sm),
+          Expanded(
+            child: Text(message, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: palette.highlightInk)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPage(BuildContext context, _SourcePaperPalette palette, bool hasAnswer, Widget? warning) {
     final theme = Theme.of(context);
     final snippet = widget.snippet;
     final query = snippet.highlightQuery?.trim() ?? '';
@@ -507,11 +543,13 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          ?warning,
           if (query.isNotEmpty) ...[
             _buildEvidenceBanner(context, palette, query, highlighted.matchCount),
             const SizedBox(height: AppSpace.md),
           ],
-          _buildVerbatimPageCard(context, palette, snippet, highlighted.spans),
+          if (warning == null || snippet.pageText.trim().isNotEmpty)
+            _buildVerbatimPageCard(context, palette, snippet, highlighted.spans),
           if (hasAnswer) ...[
             const SizedBox(height: AppSpace.lg),
             _buildMaskedAnswerCard(context, palette, snippet.maskedAnswer!.trim()),
