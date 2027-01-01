@@ -943,6 +943,14 @@ class EduSprintController extends Notifier<EduActiveSprint?> {
   }) {
     _sessionId = sessionId;
     final byKey = {for (final item in ledger.items) item.key: item};
+    // A first pass can write only the variant. An actual original record
+    // always wins, especially after the student has opened its answer.
+    for (final item in ledger.items) {
+      final original = item.variantOf;
+      if (original != null && item.status == StudyItemStatus.independentPass && !item.assisted && !item.seenAnswer) {
+        byKey.putIfAbsent(original, () => item);
+      }
+    }
     final weak = {...assistedOrWrongIds};
     final passed = {...passedIds};
     for (final q in allQuestions) {
