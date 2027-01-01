@@ -555,6 +555,23 @@ test("a distant absolute-value branch cannot masquerade as an equation identity"
   assert.equal(verifyMathEquivalence(first, "2*abs(x+100)=2*(x+100)").equivalent, true);
 });
 
+test("roundoff after constant cancellation cannot supply an equation scale", async () => {
+  const { verifyMath } = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
+  for (const check of [verifyMath, verifyMathEquivalence]) {
+    const equation = "abs(x+10)-1=0";
+    for (const factor of ["0.1+0.2-0.3", "0.3+(-0.1-0.2)"]) {
+      const rounded = "(" + factor + ")*(abs(x+10)-1)=0";
+      assert.equal(check(rounded, equation).equivalent, null, check.name);
+      assert.equal(check(equation, rounded).equivalent, null, check.name);
+    }
+    const lost = "(0.1+0.2-0.30000000000000004)*(abs(x+10)-1)=0";
+    const identity = "(1-1)*(abs(x+10)-1)=0";
+    assert.equal(check(lost, identity).equivalent, null, check.name);
+    assert.equal(check(identity, lost).equivalent, null, check.name);
+    assert.equal(check(identity, identity).equivalent, true, check.name);
+  }
+});
+
 test("small equation scales preserve branch checks and proportionality in both directions", async () => {
   const { verifyMath } = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
   for (const check of [verifyMath, verifyMathEquivalence]) {

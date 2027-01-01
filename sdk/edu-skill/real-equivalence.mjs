@@ -195,7 +195,33 @@ export function isZeroResidual(value, difference, env, evaluate) {
   return Math.abs(value) <= 1e-9 * Math.abs(evaluate(difference.left, env));
 }
 
+// A rounded constant such as 0.1 + 0.2 - 0.3 can supply a spurious
+// nonzero scale at every sample. Compare cancellation with the operands,
+// never with a fixed floor that would also reject tiny literal coefficients.
+function unstableConstant(node, evaluate, env = Object.create(null)) {
+  if (node.arg) return unstableConstant(node.arg, evaluate, env);
+  if ((node.type ?? node.kind) !== "bin") return false;
+  if (unstableConstant(node.left, evaluate, env) || unstableConstant(node.right, evaluate, env)) return true;
+  if (node.op !== "+" && node.op !== "-") return false;
+  const a = evaluate(node.left, env);
+  const b = evaluate(node.right, env);
+  const scale = Math.max(Math.abs(a), Math.abs(b));
+  if (!Number.isFinite(scale) || scale === 0) return false;
+  const sum = node.op === "+" ? a + b : a - b;
+  if (sum !== 0) return Math.abs(sum) <= 1e-12 * scale;
+  // Conversely, rounding can erase a genuine difference. Preserve exact zeros.
+  try {
+    return asPolynomial(node)?.nums.length !== 0;
+  } catch (err) {
+    if (err !== polynomialLimit) throw err;
+    return true;
+  }
+}
+
 export function checkBoundaries(expected, actual, vars, equation, evaluate, refRatio) {
+  if (equation && (unstableConstant(expected, evaluate) || unstableConstant(actual, evaluate))) {
+    return { ok: true, equivalent: null, reason: "equation_constant_cancellation" };
+  }
   const reference = domainGuards(expected, evaluate);
   const answer = domainGuards(actual, evaluate);
   const env = (x) => Object.fromEntries(vars.map((v) => [v, x]));
