@@ -35,6 +35,33 @@ After''';
   });
 
   for (final kind in ['dsh-board', 'dsh-board-stream', 'dsh-board-patch', 'dsh-board-cue']) {
+    for (final blank in [false, true]) {
+      test('Markdown hides $kind after dedenting from code in a nested list (blank=$blank)', () {
+        for (final (items, codeIndent, boardIndent, emptyLine) in [
+          ('- Outer\n  - Inner', '        ', '    ', ''),
+          ('- Outer\n  - Inner', '        ', '       ', ''),
+          ('- Outer\n  - Inner', '\t\t', '\t', ''),
+          ('- Outer\n  - Inner\n    - Deep', '          ', '      ', ''),
+          ('> - Outer\n>   1. Inner', '>          ', '>      ', '>'),
+        ]) {
+          final code = '$items\n$emptyLine\n$codeIndent~~~dart\n${codeIndent}print(1);';
+          final reply = [
+            code,
+            if (blank) emptyLine,
+            '$boardIndent~~~$kind',
+            '$boardIndent{"expectedAnswer":"private-solution"}',
+            '$boardIndent~~~',
+            'After',
+          ].join('\n');
+          final markdown = conversationMarkdown(_export(reply));
+          expect(markdown, contains(code), reason: reply);
+          expect(markdown, isNot(contains('private-solution')), reason: reply);
+          expect(markdown, isNot(contains('expectedAnswer')), reason: reply);
+          expect(markdown, contains('After'), reason: reply);
+        }
+      });
+    }
+
     for (final closed in [false, true]) {
       for (final (prefix, gap, body, after) in [
         ('', '', '', ''),
@@ -92,6 +119,28 @@ After''';
     final markdown = conversationMarkdown(_export(reply));
     expect(markdown, contains('$examples\n> - 【无限白板】Geometry'));
     expect(markdown, contains('>   More on geometry\nAfter'));
+  });
+
+  test('a nested list keeps a board example inside an ordinary fence verbatim', () {
+    for (final padding in ['', '  ']) {
+      final example = '''
+- Outer
+  - Inner
+
+    $padding````markdown
+    ~~~dsh-board
+    example
+    ~~~
+    ````''';
+      final reply = '''
+$example
+    ~~~dsh-board
+    {"expectedAnswer":"private-solution"}
+    ~~~''';
+      final markdown = conversationMarkdown(_export(reply));
+      expect(markdown, isNot(contains('private-solution')), reason: reply);
+      expect(markdown, contains(example), reason: reply);
+    }
   });
 
   test('a literal fence in indented code cannot conceal a subsequent board', () {

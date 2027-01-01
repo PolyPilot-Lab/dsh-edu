@@ -1190,7 +1190,8 @@ final _dshAppOpenFence = RegExp(r'^(\s{0,3})(`{3,}|~{3,})\s*dsh-app(?:\s.*)?$');
 
 // Read the first info word after any nesting of quote and list markers. Use
 // the same containers for ordinary code so examples inside it stay verbatim.
-final _plainTextFence = RegExp(r'^(\s*(?:(?:>|(?:[-+*]|\d{1,9}[.)])\s)\s*)*)(`{3,}|~{3,})\s*(\S*)');
+final _plainTextPrefix = RegExp(r'^\s*(?:(?:>|(?:[-+*]|\d{1,9}[.)])\s)\s*)*');
+final _plainTextFence = RegExp(r'(`{3,}|~{3,})\s*(\S*)');
 const _boardLanguages = {'dsh-board', 'dsh-board-stream', 'dsh-board-patch', 'dsh-board-cue'};
 final _quoteSeparator = RegExp(r'>\s?');
 final _quoteContinuation = RegExp(r'\s*>\s?');
@@ -1204,11 +1205,28 @@ int _fenceWidth(String prefix) {
   return width;
 }
 
-int _fenceIndent(String part, {required bool keep}) {
-  if (part.trim().isNotEmpty) return _fenceWidth(part);
-  // An ordinary marker inside indented code is literal. Its scope ends on
-  // dedent, so it cannot hide a later board from the scanner.
-  return keep && _fenceWidth(part) >= 4 ? 4 : 0;
+// A list marker may be several lines above a fence. Blank lines preserve the
+// item's content column, but leaving the quote or dedenting ends its scope.
+void _trackListIndents(List<int> lists, List<String> parts) {
+  if (lists.length > parts.length) lists.length = parts.length;
+  for (final (level, part) in parts.indexed) {
+    if (lists.length == level) lists.add(0);
+    final width = _fenceWidth(part);
+    if (part.trim().isNotEmpty) {
+      lists[level] = width;
+    } else if (width < lists[level]) {
+      lists[level] = 0;
+    }
+  }
+}
+
+int _fenceIndent(String part, int listIndent, {required bool keep}) {
+  if (part.trim().isNotEmpty) return listIndent;
+  if (!keep) return 0;
+  // A fence can have three columns of padding inside its list. Four or more
+  // start literal code, so a dedent back to the item must expose the next board.
+  final width = _fenceWidth(part);
+  return width >= listIndent + 4 ? width : listIndent;
 }
 
 /// Each quote level may itself contain list markers. On subsequent lines
@@ -1349,6 +1367,7 @@ String dshUiPlainText(String markdown) {
   if (!repaired.contains('dsh-ui') && !repaired.contains('dsh-app') && !repaired.contains('dsh-board')) return repaired;
   final lines = repaired.split('\n');
   final out = <String>[];
+  final listIndents = <int>[];
   var i = 0;
   while (i < lines.length) {
     final line = lines[i];
@@ -1370,20 +1389,22 @@ String dshUiPlainText(String markdown) {
       out.add('$prefix${quoted.group(2)}${dshAppSummaryOf(body.join('\n'))}');
       continue;
     }
-    final match = _plainTextFence.firstMatch(line);
+    final prefix = _plainTextPrefix.firstMatch(line)![0]!;
+    final parts = prefix.split(_quoteSeparator);
+    if (prefix.length < line.length) _trackListIndents(listIndents, parts);
+    final match = _plainTextFence.matchAsPrefix(line, prefix.length);
     if (match == null) {
       out.add(line);
       i++;
       continue;
     }
-    final prefix = match.group(1)!;
-    final fence = match.group(2)!;
-    final language = match.group(3)!;
+    final fence = match.group(1)!;
+    final language = match.group(2)!;
     final board = _boardLanguages.contains(language);
     final app = _dshAppOpenFence.hasMatch(line);
     final keep = !board && !app && !_dshUiOpenFence.hasMatch(line);
     final indents = [
-      for (final part in prefix.split(_quoteSeparator)) _fenceIndent(part, keep: keep),
+      for (final (level, part) in parts.indexed) _fenceIndent(part, listIndents[level], keep: keep),
     ];
     final start = i++;
     final body = <String>[];
