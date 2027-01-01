@@ -111,12 +111,12 @@ Future<EduBoardSnapshot> saveEduBoardSnapshot(
       throw ArgumentError.value(ref, 'ref', 'Expected WidgetRef, Ref, or ProviderContainer');
   }
 
-  final saved = await archive.saveSnapshot(snapshot);
+  final saved = await archive.saveSnapshot(snapshot.copyWith(sessionId: snapshot.sessionId ?? sessionId));
   bumpEduBoardArchive(ref);
 
   if (bookshelf != null && effectiveSubject != null) {
     final book = await bookshelf.ensureSubject(effectiveSubject);
-    await bookshelf.linkBoard(book.id, saved.id);
+    await bookshelf.linkBoard(book.id, saved.shelfKey);
   }
 
   if (ledgerWriter != null && effectiveLedgerKey != null) {
@@ -124,7 +124,7 @@ Future<EduBoardSnapshot> saveEduBoardSnapshot(
       await ledgerWriter.linkBoard(
         key: effectiveLedgerKey,
         boardId: saved.id,
-        sessionId: sessionId ?? saved.sessionId,
+        sessionId: saved.sessionId,
       );
     } on Object {
       // Best-effort ledger linking when guest filesystem is unavailable.

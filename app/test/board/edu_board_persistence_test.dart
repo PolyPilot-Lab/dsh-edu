@@ -7,10 +7,12 @@ import 'package:dsh_app/board/edu_board_encoding.dart';
 import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_board_patch.dart';
+import 'package:dsh_app/board/edu_board_store.dart';
 import 'package:dsh_app/board/edu_board_stream.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
+import 'package:dsh_app/ui/board/edu_board_study.dart';
 import 'package:dsh_app/ui/board/edu_board_voice_dock.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
@@ -46,7 +48,7 @@ class _DelayedArchive extends EduBoardArchive {
   final saveA = Completer<void>();
 
   @override
-  Future<EduBoardSnapshot?> loadSnapshot(String id) async {
+  Future<EduBoardSnapshot?> loadSnapshot(String id, {String? sessionId}) async {
     if (id == 'B') await loadB.future;
     return boards[id];
   }
@@ -62,7 +64,7 @@ class _DelayedArchive extends EduBoardArchive {
   Future<EduBoardSnapshot> saveSnapshot(EduBoardSnapshot doc) async => boards[doc.id] = doc;
 
   @override
-  Future<EduBoardSnapshot?> updateInk(String id, String inkJson, int strokeCount) async {
+  Future<EduBoardSnapshot?> updateInk(String id, String inkJson, int strokeCount, {String? sessionId}) async {
     if (id == 'A') {
       await saveA.future;
       return null; // Exercise the deferred saveSnapshot fallback.
@@ -71,13 +73,22 @@ class _DelayedArchive extends EduBoardArchive {
   }
 }
 
-Widget _page(EduBoardDoc doc, EduBoardArchive archive, {bool streaming = false}) => ProviderScope(
+class _SessionArchive extends EduBoardArchive {
+  @override
+  Future<EduBoardSnapshot?> loadSnapshot(String id, {String? sessionId}) async =>
+      EduBoardSnapshot.fromDoc(_board(id), sessionId: sessionId, inkJson: _stroke(sessionId == 'left' ? 10 : 20));
+
+  @override
+  Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot doc) async => null;
+}
+
+Widget _page(EduBoardDoc doc, EduBoardArchive archive, {bool streaming = false, EduBoardStudy? study}) => ProviderScope(
   child: MaterialApp(
     localizationsDelegates: L10n.localizationsDelegates,
     supportedLocales: L10n.supportedLocales,
     locale: const Locale('zh'),
     theme: buildLightTheme(),
-    home: EduBoardPage(doc: doc, rawBoardJson: _source(doc.id), archive: archive, isStreaming: streaming),
+    home: EduBoardPage(doc: doc, rawBoardJson: _source(doc.id), archive: archive, isStreaming: streaming, study: study),
   ),
 );
 
@@ -128,12 +139,12 @@ void main() {
     final original = EduBoardSnapshot.fromDoc(base, sessionId: 'session', inkJson: _stroke(10));
     await archive.saveSnapshot(original);
     await Future.wait([
-      archive.updateInk('A', _stroke(20), 1),
-      archive.saveDocument(EduBoardSnapshot.fromDoc(expanded, rawBoardJson: _source('A'))),
-      archive.updateRevealedCount('A', 2),
+      archive.updateInk('A', _stroke(20), 1, sessionId: 'session'),
+      archive.saveDocument(EduBoardSnapshot.fromDoc(expanded, rawBoardJson: _source('A'), sessionId: 'session')),
+      archive.updateRevealedCount('A', 2, sessionId: 'session'),
     ]);
     await archive.saveDocument(original); // Reopening the initial chat card must not truncate a later branch.
-    final reopened = (await archive.loadSnapshot('A'))!;
+    final reopened = (await archive.loadSnapshot('A', sessionId: 'session'))!;
     expect(reopened.sessionId, 'session');
     expect(reopened.inkJson, _stroke(20));
     expect(reopened.revealedCount, 2);
@@ -141,6 +152,73 @@ void main() {
     expect(reopened.parseBoardDoc()!.steps.last.body, 'Second step');
     expect(reopened.parseBoardDoc()!.branchLinks, expanded.branchLinks);
     expect((await archive.listSnapshots()).single.stepCount, 2);
+  });
+
+  test('identical board IDs retain separate payloads, owner-only legacy access and index entries', () async {
+    final root = await Directory.systemTemp.createTemp('dsh-board-owner-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(rootDir: () async => root);
+    final doc = _board('shared');
+    final original = EduBoardSnapshot.fromDoc(doc, sessionId: 'left', inkJson: _stroke(10), revealedCount: 1);
+    final dir = await Directory('${root.path}/boards').create();
+    final legacy = File('${dir.path}/${EduBoardArchive.sanitizeBoardId(doc.id)}.json');
+    await legacy.writeAsString(jsonEncode({'version': 1, 'snapshot': original.toJson()}));
+
+    expect(await archive.loadSnapshot(doc.id), isNull);
+    expect(await archive.loadSnapshot(doc.id, sessionId: 'right'), isNull);
+    expect(await archive.updateInk(doc.id, '[]', 0, sessionId: 'right'), isNull);
+    expect(await archive.deleteSnapshot(doc.id, sessionId: 'right'), isFalse);
+    expect(await archive.loadSnapshot(doc.id, sessionId: 'left'), original);
+
+    final other = await archive.saveDocument(EduBoardSnapshot.fromDoc(_branch(doc), sessionId: 'right'));
+    expect(other!.inkJson, '[]');
+    expect(other.shelfKey, isNot(original.shelfKey));
+    await Future.wait([
+      archive.updateInk(doc.id, _stroke(20), 1, sessionId: 'right'),
+      archive.updateRevealedCount(doc.id, 2, sessionId: 'right'),
+      archive.updateInk(doc.id, _stroke(30), 1, sessionId: 'left'),
+    ]);
+    expect((await archive.listSnapshots()).map((s) => s.sessionId), unorderedEquals(['left', 'right']));
+    await File('${root.path}/index.json').delete();
+    final rebuilt = {for (final s in await archive.listSnapshots(includePayload: true)) s.sessionId: s};
+    expect(rebuilt['left']!.inkJson, _stroke(30));
+    expect(rebuilt['left']!.revealedCount, 1);
+    expect(rebuilt['right']!.inkJson, _stroke(20));
+    expect(rebuilt['right']!.revealedCount, 2);
+    expect(await archive.deleteSnapshot(doc.id, sessionId: 'left'), isTrue);
+    expect(await archive.loadSnapshot(doc.id, sessionId: 'left'), isNull);
+    expect(await archive.loadSnapshot(doc.id, sessionId: 'right'), rebuilt['right']);
+    expect((await archive.listSnapshots()).single.sessionId, 'right');
+  });
+
+  test('legacy and scoped preference fallbacks cannot overwrite another conversation', () async {
+    await EduBoardStore.saveInk('shared', _stroke(10));
+    await EduBoardStore.saveRevealedCount('shared', 1);
+    expect(await EduBoardStore.loadInk('shared', sessionId: 'left'), isNull);
+    expect(await EduBoardStore.loadRevealedCount('shared', sessionId: 'left'), isNull);
+    await EduBoardStore.saveInk('shared', _stroke(20), sessionId: 'left');
+    await EduBoardStore.saveRevealedCount('shared', 2, sessionId: 'left');
+    await EduBoardStore.saveInk('shared', '[]', sessionId: 'right');
+    expect(await EduBoardStore.loadInk('shared', sessionId: 'right'), isNull);
+    expect(await EduBoardStore.loadInk('shared', sessionId: 'left'), _stroke(20));
+    expect(await EduBoardStore.loadRevealedCount('shared', sessionId: 'left'), 2);
+    expect(await EduBoardStore.loadInk('shared'), _stroke(10));
+    expect(await EduBoardStore.loadRevealedCount('shared'), 1);
+  });
+
+  testWidgets('switching session with the same embedded document reloads only that session’s ink', (tester) async {
+    final archive = _SessionArchive();
+    final doc = _board('shared');
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    EduBoardCanvas canvas() => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+    await tester.pumpWidget(_page(doc, archive, study: EduBoardStudy(container, 'left')));
+    await tester.pumpAndSettle();
+    expect(canvas().ink.strokes.single.points.first.dx, 10);
+    await tester.pumpWidget(_page(doc, archive, study: EduBoardStudy(container, 'right')));
+    await tester.pumpAndSettle();
+    expect(canvas().ink.strokes.single.points.first.dx, 20);
+    expect(canvas().ink.canUndo, isFalse);
   });
 
   test('accumulated patches are not clipped to a single chat fence on reload', () {

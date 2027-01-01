@@ -406,7 +406,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _surface = widget.initialSurface!;
       _notifySurfaceChangedPostFrame(_surface);
     }
-    if (!identical(oldWidget.doc, widget.doc) && _doc.id != widget.doc.id) {
+    if (oldWidget.study?.sessionId != widget.study?.sessionId ||
+        (!identical(oldWidget.doc, widget.doc) && _doc.id != widget.doc.id)) {
       _switchDocument(widget.doc);
       _scheduleInitialPresentation();
     } else if (!identical(oldWidget.doc, widget.doc) || (oldWidget.isStreaming && !widget.isStreaming)) {
@@ -455,6 +456,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _measuredAnchors.clear();
     _anchorVersion++;
     _reportedAssistIds.clear();
+    _peekedVariantKeys.clear();
+    _missedChoiceKeys.clear();
     _circledStepIds = const {};
     _ink.loadJson('[]');
     _inkVersion++;
@@ -500,7 +503,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         final bookshelf = ref.read(eduBookshelfProvider.notifier);
         final book = await bookshelf.ensureSubject(subj);
         if (!mounted) return;
-        await bookshelf.linkBoard(book.id, saved.id);
+        await bookshelf.linkBoard(book.id, saved.shelfKey);
       } catch (_) {}
     }
   }
@@ -539,15 +542,16 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final revealStepByStep = doc.revealStepByStep;
     final loadSurface = widget.initialSurface == null;
     final archive = _archive;
-    final legacyInk = await EduBoardStore.loadInk(docId);
-    final legacyReveal = revealStepByStep ? await EduBoardStore.loadRevealedCount(docId) : null;
+    final sessionId = widget.study?.sessionId;
+    final legacyInk = await EduBoardStore.loadInk(docId, sessionId: sessionId);
+    final legacyReveal = revealStepByStep ? await EduBoardStore.loadRevealedCount(docId, sessionId: sessionId) : null;
     final savedSurface = loadSurface ? await EduBoardStore.loadSurface() : null;
     if (!mounted || gen != _restoreGeneration) return;
 
     // File-backed EduBoardArchive restore with automatic legacy SharedPreferences migration.
     EduBoardSnapshot? archiveSnap;
     try {
-      archiveSnap = await archive.loadSnapshot(docId);
+      archiveSnap = await archive.loadSnapshot(docId, sessionId: sessionId);
       if (!mounted || gen != _restoreGeneration) return;
       final hasLegacyData = (legacyInk != null && legacyInk.isNotEmpty && legacyInk != '[]') ||
           (legacyReveal != null && legacyReveal > 0);
@@ -560,15 +564,15 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           subject: doc.subject,
           ledgerKey: doc.ledgerKey,
           rawBoardJson: encodeEduBoard(doc),
-          sessionId: widget.study?.sessionId,
+          sessionId: sessionId,
           surface: _surface,
         );
         if (migrated != null) {
           archiveSnap = migrated;
           unawaited(_notifyArchiveSaved(migrated));
-          if (legacyInk != null && legacyInk.isNotEmpty && legacyInk != '[]') {
-            // Legacy ink is now durably stored on disk: remove duplicate SharedPreferences copy.
-            unawaited(EduBoardStore.saveInk(docId, '[]'));
+          if (legacyInk != null && legacyInk == migrated.inkJson) {
+            // A legacy merge may retain the existing archive instead of our fallback.
+            unawaited(EduBoardStore.saveInk(docId, '[]', sessionId: sessionId));
           }
         }
       }
@@ -624,7 +628,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final strokeCount = _ink.strokes.length;
     final sessionId = widget.study?.sessionId;
     try {
-      var saved = await _archive.updateInk(doc.id, encoded, strokeCount);
+      var saved = await _archive.updateInk(doc.id, encoded, strokeCount, sessionId: sessionId);
       saved ??= await _archive.saveSnapshot(
         EduBoardSnapshot.fromDoc(
           doc,
@@ -635,10 +639,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           surface: surface,
         ),
       );
-      unawaited(EduBoardStore.saveInk(doc.id, '[]'));
+      unawaited(EduBoardStore.saveInk(doc.id, '[]', sessionId: sessionId));
       await _notifyArchiveSaved(saved);
     } catch (_) {
-      await EduBoardStore.saveInk(doc.id, encoded);
+      await EduBoardStore.saveInk(doc.id, encoded, sessionId: sessionId);
     }
   }
 
@@ -648,14 +652,15 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       return;
     }
     final docId = _doc.id;
+    final sessionId = widget.study?.sessionId;
     try {
-      final saved = await _archive.updateRevealedCount(docId, count);
+      final saved = await _archive.updateRevealedCount(docId, count, sessionId: sessionId);
       if (saved != null) {
         await _notifyArchiveSaved(saved);
         return;
       }
     } catch (_) {}
-    await EduBoardStore.saveRevealedCount(docId, count);
+    await EduBoardStore.saveRevealedCount(docId, count, sessionId: sessionId);
   }
 
   @override

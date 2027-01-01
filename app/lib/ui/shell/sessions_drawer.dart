@@ -1425,12 +1425,13 @@ List<EduDrawerSubjectGroup> _buildEduSubjectGroups({
   for (final snap in archivedBoards) {
     final boardItem = EduDrawerBoardItem(
       id: snap.id,
+      sessionId: snap.sessionId,
       title: snap.title,
       stepCount: snap.stepCount,
       inkCount: snap.inkStrokeCount,
     );
     _EduSubjectBucket? target;
-    final linkedBookId = boardIdToBookId[snap.id];
+    final linkedBookId = boardIdToBookId[snap.shelfKey];
     if (linkedBookId != null) {
       target = bucketsByBookId[linkedBookId];
     }
@@ -1443,7 +1444,7 @@ List<EduDrawerSubjectGroup> _buildEduSubjectGroups({
         target = ensureBucket(id: 'board-subj-unfiled', name: '白板笔记');
       }
     }
-    if (target.seenBoardIds.add(snap.id)) {
+    if (target.seenBoardIds.add(snap.shelfKey)) {
       target.boards.add(boardItem);
     }
   }
@@ -1692,7 +1693,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     final session = ref.read(currentSessionProvider);
     EduBoardSnapshot? snap;
     try {
-      snap = await ref.read(eduBoardArchiveProvider).loadSnapshot(item.id);
+      snap = await ref.read(eduBoardArchiveProvider).loadSnapshot(item.id, sessionId: item.sessionId);
     } catch (_) {
       snap = null;
     }

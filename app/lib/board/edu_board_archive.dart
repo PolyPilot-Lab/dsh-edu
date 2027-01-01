@@ -69,6 +69,12 @@ final class EduBoardSnapshot {
   final String? subject;
   final String? ledgerKey;
   final String? sessionId;
+
+  /// Board IDs come from the model and are unique only inside a conversation.
+  /// Keep the document ID unchanged for patch targets and the study ledger.
+  (String?, String) get _identity => (_nonEmptyStr(sessionId), id.trim());
+
+  String get shelfKey => _nonEmptyStr(sessionId) == null ? id : _storageKey(id, sessionId);
   final String rawBoardJson;
   final String inkJson;
   final int revealedCount;
@@ -296,7 +302,7 @@ class EduBoardArchive {
   /// Merge the resolved content under the same lock as ink and progress writes.
   /// Opening an earlier chat card must not roll an expanded board back to its base.
   Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot document) => _serialized((root) async {
-    final previous = await _readBoardPayloadFile(_boardFileForId(root, document.id));
+    final previous = await _readSnapshot(root, document.id, document.sessionId);
     if (previous == null) return _saveSnapshot(root, document);
     if (previous.rawBoardJson == document.rawBoardJson ||
         (previous.hasBoardPayload && previous.stepCount > document.stepCount)) {
@@ -305,7 +311,6 @@ class EduBoardArchive {
     return _saveSnapshot(root, document.copyWith(
       inkJson: previous.inkJson,
       inkStrokeCount: previous.inkStrokeCount,
-      sessionId: previous.sessionId,
       surface: previous.surface,
       revealedCount: previous.revealedCount,
     ));
@@ -328,26 +333,26 @@ class EduBoardArchive {
     );
 
     await _ensureRoot(root);
-    final boardFile = _boardFileForId(root, normalized.id);
+    final boardFile = await _boardFileForId(root, normalized.id, normalized.sessionId);
     await _atomicWriteJson(boardFile, {
       'version': schemaVersion,
       'snapshot': normalized.toJson(),
     });
 
-    await _upsertIndexWithEviction(root, normalized);
+    await _upsertIndexWithEviction(root, normalized, boardFile.uri.pathSegments.last);
     return normalized;
   }
 
-  /// Loads the full [EduBoardSnapshot] payload for [id], or null if missing/corrupt.
-  Future<EduBoardSnapshot?> loadSnapshot(String id) => _serialized((root) async {
-    final trimmed = id.trim();
-    if (trimmed.isEmpty) return null;
-    if (!await root.exists()) return null;
-    final file = _boardFileForId(root, trimmed);
+  /// A missing [sessionId] selects only boards saved without a session.
+  Future<EduBoardSnapshot?> loadSnapshot(String id, {String? sessionId}) =>
+      _serialized((root) => _readSnapshot(root, id, sessionId));
+
+  Future<EduBoardSnapshot?> _readSnapshot(Directory root, String id, String? sessionId) async {
+    if (id.trim().isEmpty) return null;
+    final file = await _boardFileForId(root, id, sessionId);
     final snap = await _readBoardPayloadFile(file);
-    if (snap == null || snap.id != trimmed) return null;
-    return snap;
-  });
+    return snap?._identity == (_nonEmptyStr(sessionId), id.trim()) ? snap : null;
+  }
 
   /// Lists archived board snapshots sorted newest-first, optionally filtered by [subject].
   ///
@@ -375,19 +380,19 @@ class EduBoardArchive {
     for (final entry in filtered) {
       final file = _boardFileFromFileName(boardsDir, entry.fileName);
       final full = file == null ? null : await _readBoardPayloadFile(file);
-      hydrated.add(full ?? entry.snapshot);
+      hydrated.add(full != null && full._identity == entry.snapshot._identity ? full : entry.snapshot);
     }
     return List.unmodifiable(hydrated);
   });
 
   /// Deletes the snapshot for [id] from both `boards/` and `index.json`.
   /// Returns true if a board file or index entry was removed.
-  Future<bool> deleteSnapshot(String id) => _serialized((root) async {
+  Future<bool> deleteSnapshot(String id, {String? sessionId}) => _serialized((root) async {
     final trimmed = id.trim();
     if (trimmed.isEmpty) return false;
     if (!await root.exists()) return false;
 
-    final file = _boardFileForId(root, trimmed);
+    final file = await _boardFileForId(root, trimmed, sessionId);
     var removed = false;
     if (await file.exists()) {
       await file.delete();
@@ -396,7 +401,8 @@ class EduBoardArchive {
 
     final entries = await _readOrRebuildIndex(root);
     final before = entries.length;
-    entries.removeWhere((e) => e.snapshot.id == trimmed);
+    final key = (_nonEmptyStr(sessionId), trimmed);
+    entries.removeWhere((e) => e.snapshot._identity == key);
     if (entries.length != before) {
       removed = true;
       await _writeIndex(root, entries);
@@ -406,50 +412,45 @@ class EduBoardArchive {
 
   /// Atomically updates only the handwritten ink JSON and stroke count for an existing board.
   /// Returns the updated [EduBoardSnapshot], or null if [id] does not exist.
-  Future<EduBoardSnapshot?> updateInk(String id, String inkJson, int strokeCount) => _serialized((root) async {
+  Future<EduBoardSnapshot?> updateInk(
+    String id,
+    String inkJson,
+    int strokeCount, {
+    String? sessionId,
+  }) => _serialized((root) async {
     final trimmed = id.trim();
     if (trimmed.isEmpty) return null;
     _validatePayloadCaps(inkJson: inkJson);
 
-    if (!await root.exists()) return null;
-    final file = _boardFileForId(root, trimmed);
-    final existing = await _readBoardPayloadFile(file);
-    if (existing == null || existing.id != trimmed) return null;
+    final existing = await _readSnapshot(root, trimmed, sessionId);
+    if (existing == null) return null;
 
     final updated = existing.copyWith(
       inkJson: inkJson,
       inkStrokeCount: strokeCount < 0 ? 0 : strokeCount,
       updatedAt: _nowIso(),
     );
-    await _atomicWriteJson(file, {
-      'version': schemaVersion,
-      'snapshot': updated.toJson(),
-    });
-    await _upsertIndexOnly(root, updated);
-    return updated;
+    return _saveSnapshot(root, updated);
   });
 
   /// Atomically updates the revealed step progress for an existing board.
   /// Returns the updated [EduBoardSnapshot], or null if [id] does not exist.
-  Future<EduBoardSnapshot?> updateRevealedCount(String id, int count) => _serialized((root) async {
+  Future<EduBoardSnapshot?> updateRevealedCount(
+    String id,
+    int count, {
+    String? sessionId,
+  }) => _serialized((root) async {
     final trimmed = id.trim();
     if (trimmed.isEmpty) return null;
 
-    if (!await root.exists()) return null;
-    final file = _boardFileForId(root, trimmed);
-    final existing = await _readBoardPayloadFile(file);
-    if (existing == null || existing.id != trimmed) return null;
+    final existing = await _readSnapshot(root, trimmed, sessionId);
+    if (existing == null) return null;
 
     final updated = existing.copyWith(
       revealedCount: count < 0 ? 0 : count,
       updatedAt: _nowIso(),
     );
-    await _atomicWriteJson(file, {
-      'version': schemaVersion,
-      'snapshot': updated.toJson(),
-    });
-    await _upsertIndexOnly(root, updated);
-    return updated;
+    return _saveSnapshot(root, updated);
   });
 
   /// Safely migrates legacy SharedPreferences ink strokes and reveal progress
@@ -492,11 +493,8 @@ class EduBoardArchive {
       return null;
     }
 
-    await _ensureRoot(root);
-    final file = _boardFileForId(root, trimmed);
-    final existing = await _readBoardPayloadFile(file);
-
-    if (existing != null && existing.id == trimmed) {
+    final existing = await _readSnapshot(root, trimmed, sessionId);
+    if (existing != null) {
       final existingHasInk =
           existing.inkStrokeCount > 0 ||
           (existing.inkJson.trim().isNotEmpty && existing.inkJson.trim() != '[]');
@@ -520,12 +518,7 @@ class EduBoardArchive {
         revealedCount: nextReveal,
         updatedAt: _nowIso(),
       );
-      await _atomicWriteJson(file, {
-        'version': schemaVersion,
-        'snapshot': updated.toJson(),
-      });
-      await _upsertIndexOnly(root, updated);
-      return updated;
+      return _saveSnapshot(root, updated);
     }
 
     final effectiveRawBoard = rawBoardJson ?? '';
@@ -548,12 +541,7 @@ class EduBoardArchive {
       updatedAt: _nowIso(),
     );
 
-    await _atomicWriteJson(file, {
-      'version': schemaVersion,
-      'snapshot': created.toJson(),
-    });
-    await _upsertIndexWithEviction(root, created);
-    return created;
+    return _saveSnapshot(root, created);
   });
 
   // ---------------------------------------------------------------------------
@@ -600,17 +588,17 @@ class EduBoardArchive {
   File _indexFile(Directory root) =>
       File('${root.path}${Platform.pathSeparator}$indexFileName');
 
-  File _boardFileForId(Directory root, String id) {
-    final safeId = sanitizeBoardId(id);
-    if (!_safeNameRe.hasMatch(safeId)) {
-      throw StateError('Sanitized board id failed safety check: $safeId');
-    }
-    final boardsDir = _boardsDir(root);
-    final file = File('${boardsDir.path}${Platform.pathSeparator}$safeId.json');
-    if (file.parent.path != boardsDir.path) {
-      throw StateError('Resolved board path escaped boards directory.');
-    }
-    return file;
+  Future<File> _boardFileForId(Directory root, String id, String? sessionId) async {
+    final dir = _boardsDir(root);
+    final key = _storageKey(id, sessionId);
+    final scoped = _boardFileFromFileName(dir, '$key.json')!;
+    if (await scoped.exists()) return scoped;
+
+    // Legacy filenames encode only the board ID. Keep using the original file
+    // for its recorded owner, without allowing another session to claim it.
+    final legacy = _boardFileFromFileName(dir, '${sanitizeBoardId(id)}.json')!;
+    final previous = await _readBoardPayloadFile(legacy);
+    return previous?._identity == (_nonEmptyStr(sessionId), id.trim()) ? legacy : scoped;
   }
 
   File? _boardFileFromFileName(Directory boardsDir, String fileName) {
@@ -680,11 +668,11 @@ class EduBoardArchive {
         final decoded = jsonDecode(raw);
         if (decoded is Map && decoded['entries'] is List) {
           final records = <_IndexRecord>[];
-          final seenIds = <String>{};
+          final seenIds = <(String?, String)>{};
           for (final item in decoded['entries'] as List) {
             if (item is! Map) continue;
             final snap = EduBoardSnapshot.fromJson(item);
-            if (snap == null || !seenIds.add(snap.id)) continue;
+            if (snap == null || !seenIds.add(snap._identity)) continue;
             final rawName = _nonEmptyStr(item['fileName']) ?? '${sanitizeBoardId(snap.id)}.json';
             records.add(_IndexRecord(snapshot: snap, fileName: rawName));
           }
@@ -702,13 +690,13 @@ class EduBoardArchive {
     final boardsDir = _boardsDir(root);
     if (!await boardsDir.exists()) return [];
     final records = <_IndexRecord>[];
-    final seenIds = <String>{};
+    final seenIds = <(String?, String)>{};
     await for (final entity in boardsDir.list(followLinks: false)) {
       if (entity is! File) continue;
       final name = entity.uri.pathSegments.isEmpty ? '' : entity.uri.pathSegments.last;
       if (!name.endsWith('.json')) continue;
       final snap = await _readBoardPayloadFile(entity);
-      if (snap == null || !seenIds.add(snap.id)) continue;
+      if (snap == null || !seenIds.add(snap._identity)) continue;
       // Strip heavy payloads for index entries.
       final meta = snap.copyWith(rawBoardJson: '', inkJson: '[]');
       records.add(_IndexRecord(snapshot: meta, fileName: name));
@@ -720,19 +708,10 @@ class EduBoardArchive {
     return records;
   }
 
-  Future<void> _upsertIndexOnly(Directory root, EduBoardSnapshot snapshot) async {
+  Future<void> _upsertIndexWithEviction(Directory root, EduBoardSnapshot snapshot, String fileName) async {
     final entries = await _readOrRebuildIndex(root);
-    final fileName = '${sanitizeBoardId(snapshot.id)}.json';
-    entries.removeWhere((e) => e.snapshot.id == snapshot.id);
-    entries.insert(0, _IndexRecord(snapshot: snapshot, fileName: fileName));
-    _sortRecordsNewestFirst(entries);
-    await _writeIndex(root, entries);
-  }
-
-  Future<void> _upsertIndexWithEviction(Directory root, EduBoardSnapshot snapshot) async {
-    final entries = await _readOrRebuildIndex(root);
-    final fileName = '${sanitizeBoardId(snapshot.id)}.json';
-    entries.removeWhere((e) => e.snapshot.id == snapshot.id);
+    final key = snapshot._identity;
+    entries.removeWhere((e) => e.snapshot._identity == key);
     entries.insert(0, _IndexRecord(snapshot: snapshot, fileName: fileName));
     _sortRecordsNewestFirst(entries);
     final evicted = <_IndexRecord>[];
@@ -759,7 +738,7 @@ class EduBoardArchive {
   void _sortRecordsNewestFirst(List<_IndexRecord> records) {
     // Capture current order for stable tie-breaking when two snapshots share the same timestamp.
     final originalOrder = <String, int>{
-      for (var i = 0; i < records.length; i++) records[i].snapshot.id: i,
+      for (var i = 0; i < records.length; i++) records[i].fileName: i,
     };
     records.sort((a, b) {
       final ta = a.snapshot.updatedAtDateTime;
@@ -771,7 +750,7 @@ class EduBoardArchive {
         final cmp = b.snapshot.updatedAt.compareTo(a.snapshot.updatedAt);
         if (cmp != 0) return cmp;
       }
-      return (originalOrder[a.snapshot.id] ?? 0).compareTo(originalOrder[b.snapshot.id] ?? 0);
+      return (originalOrder[a.fileName] ?? 0).compareTo(originalOrder[b.fileName] ?? 0);
     });
   }
 }
@@ -781,6 +760,11 @@ final class _IndexRecord {
 
   final EduBoardSnapshot snapshot;
   final String fileName;
+}
+
+String _storageKey(String id, String? sessionId) {
+  final identity = jsonEncode([_nonEmptyStr(sessionId), id.trim()]);
+  return 'v2-${sha256.convert(utf8.encode(identity))}';
 }
 
 String? _nonEmptyStr(Object? v) {
