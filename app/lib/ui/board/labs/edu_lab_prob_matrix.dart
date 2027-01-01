@@ -18,6 +18,7 @@ import 'package:flutter/material.dart';
 
 import '../../../board/edu_lab_prob_matrix_spec.dart';
 import '../../../feel/feel.dart';
+import '../../common/stylus_slider.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
 import '../edu_board_labs.dart';
@@ -1691,13 +1692,15 @@ class _CompactSliderRow extends StatelessWidget {
               thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
               overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
             ),
-            child: Slider(
-              key: sliderKey,
-              value: value.clamp(min, max),
-              min: min,
-              max: max,
-              divisions: math.max(1, divisions),
-              onChanged: onChanged,
+            child: StylusSlider(
+              child: Slider(
+                key: sliderKey,
+                value: value.clamp(min, max),
+                min: min,
+                max: max,
+                divisions: math.max(1, divisions),
+                onChanged: onChanged,
+              ),
             ),
           ),
         ),
@@ -1767,13 +1770,15 @@ class _CompactRangeSliderRow extends StatelessWidget {
               rangeThumbShape: const RoundRangeSliderThumbShape(enabledThumbRadius: 7),
               overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
             ),
-            child: RangeSlider(
-              key: sliderKey,
-              values: RangeValues(start, end),
-              min: min,
-              max: safeMax,
-              divisions: math.max(1, divisions),
-              onChanged: onChanged,
+            child: StylusSlider(
+              child: RangeSlider(
+                key: sliderKey,
+                values: RangeValues(start, end),
+                min: min,
+                max: safeMax,
+                divisions: math.max(1, divisions),
+                onChanged: onChanged,
+              ),
             ),
           ),
         ),

@@ -12,6 +12,7 @@ import 'package:flutter/material.dart';
 import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
 import '../../common/pressable.dart';
+import '../../common/stylus_slider.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
 import 'dsh_ui_model.dart';
@@ -155,21 +156,23 @@ class _LiveSliderState extends State<_LiveSlider> {
               trackShape: const RoundedRectSliderTrackShape(),
               showValueIndicator: ShowValueIndicator.never,
             ),
-            child: Slider(
-              value: value,
-              min: node.min,
-              max: node.max,
-              divisions: divisions,
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 14),
-              semanticFormatterCallback: (v) => '${node.label}: ${dshUiLiveNumber(node, v)}',
-              onChangeStart: (_) => setState(() => _held = true),
-              onChangeEnd: (_) => setState(() => _held = false),
-              onChanged: widget.onChanged == null
-                  ? null
-                  : (v) {
-                      if (v != value) Feel.detent();
-                      widget.onChanged!(v);
-                    },
+            child: StylusSlider(
+              child: Slider(
+                value: value,
+                min: node.min,
+                max: node.max,
+                divisions: divisions,
+                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 14),
+                semanticFormatterCallback: (v) => '${node.label}: ${dshUiLiveNumber(node, v)}',
+                onChangeStart: (_) => setState(() => _held = true),
+                onChangeEnd: (_) => setState(() => _held = false),
+                onChanged: widget.onChanged == null
+                    ? null
+                    : (v) {
+                        if (v != value) Feel.detent();
+                        widget.onChanged!(v);
+                      },
+              ),
             ),
           ),
           // The ends of the scale, under the ends of the track.

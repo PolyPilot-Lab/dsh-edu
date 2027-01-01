@@ -20,6 +20,7 @@ import '../../board/edu_board_ink.dart';
 import '../../feel/feel.dart';
 import '../common/pressable.dart';
 import '../common/smooth_size.dart';
+import '../common/stylus_slider.dart';
 import '../theme/app_icons.dart';
 import '../theme/motion.dart';
 import '../theme/typography.dart';
@@ -224,8 +225,8 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
   }
 
   void _onPointerDown(PointerDownEvent e) {
-    if (e.buttons != 0 && (e.buttons & kPrimaryButton) == 0) return;
     final isStylus = e.kind == PointerDeviceKind.stylus || e.kind == PointerDeviceKind.invertedStylus;
+    if (!isStylus && e.buttons != 0 && (e.buttons & kPrimaryButton) == 0) return;
 
     // Palm rejection: ignore stray touches while a stylus is actively writing,
     // and ignore extra fingers once a stroke is in progress.
@@ -323,9 +324,16 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
   Widget build(BuildContext context) {
     final palette = EduBoardTilePalette.of(widget.surface);
     final disableAnimations = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    final content = _expanded
-        ? _buildExpanded(context, palette, disableAnimations)
-        : _buildCollapsed(context, palette);
+    final controls = StylusControlScope.maybeOf(context);
+    final content = Listener(
+      onPointerDown: (e) {
+        // The scratchpad has its own ink history and tool buttons.
+        if (e.kind == PointerDeviceKind.stylus || e.kind == PointerDeviceKind.invertedStylus) {
+          controls?.claim(e.pointer);
+        }
+      },
+      child: _expanded ? _buildExpanded(context, palette, disableAnimations) : _buildCollapsed(context, palette),
+    );
 
     return EduBoardInteractiveZone(
       child: DecoratedBox(

@@ -12,6 +12,7 @@ import 'package:flutter/material.dart';
 
 import '../../board/edu_board_model.dart';
 import '../../feel/feel.dart';
+import '../common/stylus_slider.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'labs/edu_lab_calculus.dart';
@@ -257,12 +258,14 @@ class _TangentLabWidgetState extends State<TangentLabWidget> {
             children: [
               Text('切点 x = ${_fmt(_x)}', style: AppType.tabular(theme.textTheme.labelMedium!)),
               Expanded(
-                child: Slider(
-                  value: _x.clamp(-_radius, _radius),
-                  min: -_radius,
-                  max: _radius,
-                  divisions: (_radius * 20).round().clamp(10, 200),
-                  onChanged: _setX,
+                child: StylusSlider(
+                  child: Slider(
+                    value: _x.clamp(-_radius, _radius),
+                    min: -_radius,
+                    max: _radius,
+                    divisions: (_radius * 20).round().clamp(10, 200),
+                    onChanged: _setX,
+                  ),
                 ),
               ),
             ],
@@ -646,16 +649,18 @@ class _IntegralLabWidgetState extends State<IntegralLabWidget> with SingleTicker
             children: [
               Text('分成 $_n 段', style: AppType.tabular(theme.textTheme.labelMedium!)),
               Expanded(
-                child: Slider(
-                  value: _n.toDouble(),
-                  min: 1,
-                  max: 32,
-                  divisions: 31,
-                  onChanged: (v) {
-                    _sweep.stop();
-                    final next = v.round().clamp(1, 32);
-                    if (next != _n) setState(() => _n = next);
-                  },
+                child: StylusSlider(
+                  child: Slider(
+                    value: _n.toDouble(),
+                    min: 1,
+                    max: 32,
+                    divisions: 31,
+                    onChanged: (v) {
+                      _sweep.stop();
+                      final next = v.round().clamp(1, 32);
+                      if (next != _n) setState(() => _n = next);
+                    },
+                  ),
                 ),
               ),
             ],
@@ -1082,14 +1087,16 @@ class _VectorPlaneLabWidgetState extends State<VectorPlaneLabWidget> with Single
               children: [
                 Text('矩阵变换 ${(_transformT * 100).round()}%', style: AppType.tabular(theme.textTheme.labelMedium!)),
                 Expanded(
-                  child: Slider(
-                    value: _transformT,
-                    min: 0,
-                    max: 1,
-                    onChanged: (v) {
-                      _anim.stop();
-                      setState(() => _transformT = v);
-                    },
+                  child: StylusSlider(
+                    child: Slider(
+                      value: _transformT,
+                      min: 0,
+                      max: 1,
+                      onChanged: (v) {
+                        _anim.stop();
+                        setState(() => _transformT = v);
+                      },
+                    ),
                   ),
                 ),
               ],
@@ -1103,12 +1110,14 @@ class _VectorPlaneLabWidgetState extends State<VectorPlaneLabWidget> with Single
                   style: AppType.tabular(theme.textTheme.labelMedium!),
                 ),
                 Expanded(
-                  child: Slider(
-                    value: _coeffs[i].clamp(-3.0, 3.0),
-                    min: -3,
-                    max: 3,
-                    divisions: 12,
-                    onChanged: (v) => setState(() => _coeffs[i] = (v * 2).roundToDouble() / 2),
+                  child: StylusSlider(
+                    child: Slider(
+                      value: _coeffs[i].clamp(-3.0, 3.0),
+                      min: -3,
+                      max: 3,
+                      divisions: 12,
+                      onChanged: (v) => setState(() => _coeffs[i] = (v * 2).roundToDouble() / 2),
+                    ),
                   ),
                 ),
               ],
