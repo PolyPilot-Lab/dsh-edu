@@ -307,6 +307,9 @@ test("root cards supply the streaming fallback without extending a regular docum
   assertSynced(checkBoard({ cards }, [link]));
   assertSynced(checkBoard({ steps: [], cards }, [link]));
   assertSynced(checkBoard({ columns: [{ title: "方法" }], cards }, [link]));
+  const recovered = { columns: [{ steps: "bad", cards: [{ id: "actual", body: "列内容" }] }], cards };
+  assertSynced(checkBoard(recovered, [{ kind: "circle", stepId: "actual" }]));
+  assert.equal(checkBoard(recovered, [link]).ok, false);
   assert.equal(checkBoard({ columns: [{ steps: [] }], cards }, [link]).ok, false);
   assert.equal(checkBoard({ cards, steps: [] }, [link]).ok, false);
   for (const board of [
@@ -423,6 +426,26 @@ test("fold checks follow the displayed value, not a path name or unused data", (
   }
 });
 
+test("live choices seed bindings before calc replaces data, without changing the source", () => {
+  const fold = { type: "collapsible", label: "展开", children: [{ type: "text", text: { $: "data.item.msg" } }] };
+  const choice = { type: "select", bind: "item.msg", value: "答案是42", options: ["答案是42", "其他"] };
+  const ui = { v: 2, type: "stack", children: [fold, choice], data: { item: {} } };
+  const inspect = (ui) => verifyLectureTurn({ dshUiBlocks: [ui] }).tier0Violations;
+  assert.deepEqual(inspect(ui), ["H3_dsh_ui_hidden_hint_collapsible"]);
+  assert.deepEqual(ui.data, { item: {} });
+  assert.deepEqual(inspect({ ...ui, data: { item: { msg: "说明" } } }), []);
+  const input = { type: "textField", bind: "msg", label: "输入" };
+  const field = { v: 2, ...fold, children: [input], data: { msg: "答案是42" } };
+  assert.ok(inspect(field).includes("H3_dsh_ui_hidden_hint_collapsible"));
+  assert.ok(!inspect({ ...field, data: {} }).includes("H3_dsh_ui_hidden_hint_collapsible"));
+  const calc = {
+    v: 2, type: "collapsible", data: { msg: "答案是42" }, calc: { msg: "6*7" },
+    children: [{ type: "text", text: { $: "data.msg" } }],
+  };
+  assert.deepEqual(inspect(calc), []);
+  assert.deepEqual(inspect({ ...calc, calc: { msg: 0 } }), ["H3_dsh_ui_hidden_hint_collapsible"]);
+});
+
 test("raw UI fuses catch local quizzes and long inputs, independent of board retention", () => {
   // dsh_ui_live_test.dart uses a zero-based answer. No answer word is needed.
   const quiz = { type: "quiz", question: "Q", options: ["A", "B", "C"], answer: 0 };
@@ -491,6 +514,8 @@ test("only recognized labs or wire UI maps can back visual cue sources and desti
     assertSynced(visual({ ui }, link));
     for (const valid of [
       { v: 2, type: "plot", points: [[0, 1]] }, { v: 2, type: "plot", marks: [{ x: 1, y: 0 }] },
+      { v: 2, type: "text", text: { "=": "1+1" } }, { v: 2, type: "plot", points: [[0, { "=": "1+1" }]] },
+      { v: 2, type: "plot", points: [[0, { $: "data.y" }]], calc: { y: "1+1" } },
       { v: 2, type: "stack", children: { $: "data.rows" }, data: { rows: [{ type: "text", text: "图" }] } },
     ]) assertSynced(visual({ ui: valid }, link));
     for (const content of [

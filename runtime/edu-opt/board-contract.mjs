@@ -4,15 +4,61 @@ const isMap = (value) => value !== null && typeof value === "object" && !Array.i
 const text = (value) => typeof value === "string" ? value.trim() : "";
 const list = (value) => Array.isArray(value) ? value : [];
 const finite = (value, fallback) => Number.isFinite(value) ? value : fallback;
+const INPUTS = new Set([
+  "textField", "number", "stepper", "toggle", "slider", "select", "segmented", "chips", "date", "time", "rating",
+]);
+// Represent a numeric formula slot without executing expressions or treating
+// the source as displayed text. The client owns the actual evaluation.
+const FORMULA = Symbol("numeric formula");
+const numericSlot = (v) => Number.isFinite(v) || v === FORMULA;
+
+function inputPath(node) {
+  if (!INPUTS.has(node.type) || typeof node.bind !== "string") return null;
+  const path = node.bind.startsWith("data.") ? node.bind : "data." + node.bind;
+  const keys = path.slice(5).split(".");
+  if (path.length > 256 || keys.length > 16 || keys.some((key) =>
+    !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(key) || ["__proto__", "constructor", "prototype"].includes(key))) return null;
+  return keys;
+}
+
+function initialData(ui) {
+  const data = isMap(ui.data) ? structuredClone(ui.data) : {};
+  function seed(node, depth = 0) {
+    if (depth > 64 || !node || typeof node !== "object" || Object.hasOwn(node, "=")) return;
+    for (const [key, child] of Object.entries(node)) {
+      if (key !== "data" && key !== "calc") seed(child, depth + 1);
+    }
+    const path = inputPath(node);
+    if (!path || node.value == null) return;
+    const value = isMap(node.value) ? (text(node.value["="]) ? FORMULA : null) : node.value;
+    if (value == null) return;
+    let at = data;
+    for (const key of path.slice(0, -1)) {
+      if (!Object.hasOwn(at, key) || !isMap(at[key])) at[key] = {};
+      at = at[key];
+    }
+    const last = path.at(-1);
+    if (!Object.hasOwn(at, last) || at[last] == null) at[last] = value;
+  }
+  seed(ui);
+  let count = 0;
+  for (const [name, source] of Object.entries(isMap(ui.calc) ? ui.calc : {})) {
+    if (typeof source !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name)) continue;
+    if (++count > 24) break;
+    Object.defineProperty(data, name, { value: text(source) ? FORMULA : null, enumerable: true });
+  }
+  return data;
+}
 
 // dsh_ui_bind.dart resolves the template once. Data inserted by a binding
 // is a value, not a second template, and an unused data field is not visible.
 export function resolveUiTemplate(ui) {
   if (!isMap(ui)) return ui;
+  const data = initialData(ui);
   function lookup(path) {
     if (!path.startsWith("data")) return null;
     const segment = /\.([^.\[\]]+)|\[(\d+)\]/y;
-    let value = ui.data;
+    let value = data;
     for (let pos = 4, count = 0; pos < path.length; count++) {
       if (count >= 16) return null;
       segment.lastIndex = pos;
@@ -34,9 +80,14 @@ export function resolveUiTemplate(ui) {
     if (Array.isArray(value)) return value.map((v) => visit(v, depth + 1));
     if (!isMap(value)) return value;
     if (typeof value.$ === "string" && Object.keys(value).length === 1) return lookup(value.$);
-    return Object.fromEntries(Object.entries(value)
+    if (text(value["="]) && Object.keys(value).length === 1) return FORMULA;
+    const path = inputPath(value);
+    const resolved = Object.fromEntries(Object.entries(value)
       .filter(([key]) => key !== "data" && key !== "calc")
       .map(([key, v]) => [key, key === "type" ? v : visit(v, depth + 1)]));
+    // The live renderer also binds inputs whose template omits a value.
+    if (path) resolved.value = lookup("data." + path.join("."));
+    return resolved;
   }
   return visit(ui);
 }
@@ -109,11 +160,11 @@ const UI_TYPES = new Set([
 
 function hasUiRoot(ui) {
   if (!isMap(ui) || !UI_TYPES.has(ui.type)) return false;
-  if (ui.type === "text") return typeof ui.text === "string" || Number.isFinite(ui.text) || typeof ui.text === "boolean";
+  if (ui.type === "text") return typeof ui.text === "string" || numericSlot(ui.text) || typeof ui.text === "boolean";
   if (ui.type === "stack" || ui.type === "row") return list(ui.children).some(hasUiRoot);
   if (ui.type === "plot") {
-    const xy = (p) => isMap(p) && Number.isFinite(p.x) && Number.isFinite(p.y);
-    if (list(ui.points).some((p) => xy(p) || (Array.isArray(p) && p.length === 2 && p.every(Number.isFinite))) ||
+    const xy = (p) => isMap(p) && numericSlot(p.x) && numericSlot(p.y);
+    if (list(ui.points).some((p) => xy(p) || (Array.isArray(p) && p.length === 2 && p.every(numericSlot))) ||
         list(ui.marks).slice(0, 8).some(xy)) return true;
     const curves = ui.fn ?? ui.fns ?? ui.functions ?? text(ui.y);
     return (Array.isArray(curves) ? curves : [curves]).some(
@@ -162,6 +213,10 @@ export function collectBoardStructure(board) {
   }
 
   const columns = list(board?.columns);
+  // Complete documents prefer steps. Only a failed full parse uses the
+  // streaming scanner, which can recover a cards array after malformed steps.
+  const canRecover = columns.some((col) => isMap(col) && col.steps != null &&
+    !Array.isArray(col.steps) && Array.isArray(col.cards));
   for (const [i, column] of columns.entries()) {
     if (!isMap(column)) continue;
     titles.push(column.title);
@@ -172,7 +227,19 @@ export function collectBoardStructure(board) {
   scan(board?.steps, columns.length ? null : "c1");
   // The incremental scanner takes the last root steps/cards array, counting
   // only complete maps. It runs only when the regular document did not parse.
-  const hasStreamColumns = columns.some((column) => isMap(column) && Array.isArray(column.steps ?? column.cards));
+  if (canRecover && !visualsById.size) {
+    rawSteps.length = 0;
+    seen.clear();
+    for (const [i, col] of columns.entries()) {
+      if (!isMap(col)) continue;
+      const id = i < 12 ? text(col.id) || `c${i + 1}` : null;
+      scan(col.steps, id);
+      scan(col.cards, Array.isArray(col.steps) ? null : id, true);
+    }
+    scan(board?.steps, null);
+  }
+  const hasStreamColumns = columns.some((col) => isMap(col) &&
+    (Array.isArray(col.steps) || Array.isArray(col.cards)));
   const streamCards = !hasStreamColumns && !visualsById.size && Array.isArray(board?.cards) &&
     Object.keys(board).findLast((key) => key === "cards" || (key === "steps" && Array.isArray(board.steps))) === "cards";
   if (streamCards) seen.clear();
