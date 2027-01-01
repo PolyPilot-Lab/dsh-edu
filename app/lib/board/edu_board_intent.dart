@@ -1,5 +1,9 @@
-// Pure-Dart learning-intent detector for DSH-EDU automatic whiteboard prompts.
+// Pure-Dart learning-intent detector and lightweight board-followup harness for DSH-EDU.
 // Kept outside lib/ui/ to obey test/arch/import_direction_test.dart.
+
+import 'dart:convert';
+
+import 'edu_board_model.dart' show EduBoardStep;
 
 /// High-level pedagogical intent detected from a student's newly sent prompt.
 enum EduLearningKind {
@@ -81,6 +85,60 @@ const eduBoardTeachingNote = r'''
 每步 id 唯一。按需补 formula、cues、lab，有原页时用 sourceRef 标注 file 和 page。围栏后简述要点。
 追问已有板书用 dsh-board-patch。资料不足先问清，不猜题。只要提示、练习、查阅或不需要讲解时遵从原请求。
 ''';
+
+/// Compact payload prepared for an in-board follow-up so the model streams a
+/// targeted `dsh-board-patch` branch immediately without preamble or tool detours.
+final class EduBoardFollowUpPayload {
+  const EduBoardFollowUpPayload({
+    required this.visibleMessage,
+    required this.modelNote,
+    required this.parentStepId,
+  });
+
+  final String visibleMessage;
+  final String modelNote;
+  final String parentStepId;
+}
+
+/// Builds a minimal, fast-path whiteboard follow-up prompt + hidden model harness
+/// note targeting [steps] (anchoring the branch on `steps.first.id`).
+///
+/// Leaving [question] empty produces a concise default request to unpack the step
+/// directly so the student can tap the right-side button and start listening at once.
+EduBoardFollowUpPayload buildEduBoardFollowUpPayload({
+  required List<EduBoardStep> steps,
+  String? regionLabel,
+  String? question,
+}) {
+  assert(steps.isNotEmpty, 'Follow-up requires at least one target whiteboard step.');
+  final primary = steps.first;
+  final region = regionLabel?.trim();
+  final regionNote = region != null && region.isNotEmpty ? '（$region）' : '';
+  final stepAnchor = steps.length == 1
+      ? '白板第 ${primary.order + 1} 步「${primary.title.trim()}」$regionNote'
+      : '白板${steps.map((s) => '第 ${s.order + 1} 步').join('、')}$regionNote';
+  final asked = question?.trim() ?? '';
+  final visible = asked.isEmpty ? '请把$stepAnchor再讲细一点' : '针对$stepAnchor：$asked';
+
+  final stepIds = jsonEncode([for (final step in steps) step.id]);
+  final note =
+      '白板快捷追问（直接开讲）：无需开场白、无需调用工具/账本/建文件，直接以 ```dsh-board-patch 开头，'
+      '按 {"op":"branch_from","from":${jsonEncode(primary.id)},"title":"追问精讲","steps":[{"id":"b1","title":"核心拆解","body":"简短板书要点","formula":"可选纯LaTeX","say":"自然口语，不写LaTeX"}]} '
+      '输出 1–2 个简短步骤（关联步骤 $stepIds）。先写完第 1 步应用即刻开讲；围栏后最多 1 句收尾，不复述板书。';
+
+  return EduBoardFollowUpPayload(
+    visibleMessage: visible,
+    modelNote: note,
+    parentStepId: primary.id,
+  );
+}
+
+/// Returns true when [rawText] is a direct whiteboard follow-up message that
+/// should stay inside the active board instead of spawning the 3s auto-prompt.
+bool isEduBoardFollowUpMessage(String rawText) {
+  final t = rawText.trimLeft();
+  return t.startsWith('针对白板第 ') || t.startsWith('请把白板第 ') || t.startsWith('请把白板第');
+}
 
 final _boardRequest = RegExp(
   r'秒讲|(?:用|打开|开启|开|上|在)(?:一块)?(?:互动|原生)?白板|白板(?:分步)?(?:精讲|讲解|讲讲|讲一下)|\b(?:use|open|on) (?:a |the )?whiteboard\b',
@@ -221,6 +279,7 @@ EduLearningIntent detectEduLearningIntent(
       sanitized.startsWith('【原页速查】') ||
       sanitized.startsWith('【遮答案练题】') ||
       sanitized.startsWith('【白板手写截图') ||
+      isEduBoardFollowUpMessage(sanitized) ||
       _boardDeclined.hasMatch(sanitized) ||
       _skipLesson.hasMatch(sanitized)) {
     return EduLearningIntent.none;
