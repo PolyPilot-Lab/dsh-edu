@@ -58,7 +58,13 @@ class DshUiLiveInput extends StatelessWidget {
     void change(Object? next) => controller?.edit(node, next);
     final error = node.bind == null ? null : controller?.errors[node.bind];
     final Widget body = switch (node.kind) {
-      'slider' => _LiveSlider(node: node, value: _number(value, node.min), onChanged: enabled ? change : null),
+      'slider' => _LiveSlider(
+        node: node,
+        value: _number(value, node.min),
+        onChanged: enabled ? change : null,
+        onInteractionStart: enabled ? (v) => controller?.notifyInteractionStart(node, v) : null,
+        onInteractionEnd: enabled ? () => controller?.notifyInteractionEnd(node) : null,
+      ),
       'stepper' => _LiveStepper(node: node, value: _number(value, node.min), onChanged: enabled ? change : null),
       'segmented' => _LiveSegmented(node: node, value: value, onChanged: enabled ? change : null),
       'chips' => _LiveChips(node: node, value: value, onChanged: enabled ? change : null),
@@ -82,11 +88,19 @@ TextStyle _labelStyle(BuildContext context) =>
 // ───────────────────────── slider ─────────────────────────
 
 class _LiveSlider extends StatefulWidget {
-  const _LiveSlider({required this.node, required this.value, required this.onChanged});
+  const _LiveSlider({
+    required this.node,
+    required this.value,
+    required this.onChanged,
+    this.onInteractionStart,
+    this.onInteractionEnd,
+  });
 
   final DshUiInput node;
   final double value;
   final ValueChanged<Object?>? onChanged;
+  final ValueChanged<double>? onInteractionStart;
+  final VoidCallback? onInteractionEnd;
 
   @override
   State<_LiveSlider> createState() => _LiveSliderState();
@@ -164,8 +178,14 @@ class _LiveSliderState extends State<_LiveSlider> {
                 divisions: divisions,
                 padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 14),
                 semanticFormatterCallback: (v) => '${node.label}: ${dshUiLiveNumber(node, v)}',
-                onChangeStart: (_) => setState(() => _held = true),
-                onChangeEnd: (_) => setState(() => _held = false),
+                onChangeStart: (v) {
+                  setState(() => _held = true);
+                  widget.onInteractionStart?.call(v);
+                },
+                onChangeEnd: (_) {
+                  setState(() => _held = false);
+                  widget.onInteractionEnd?.call();
+                },
                 onChanged: widget.onChanged == null
                     ? null
                     : (v) {

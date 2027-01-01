@@ -36,6 +36,8 @@ class PluginDraftController extends ChangeNotifier {
   Object? _remote;
   Object? get remote => _remote;
   PluginActionHandler? handler;
+  void Function(DshUiInput input, Object? displayedValue)? onInteractionStart;
+  void Function(DshUiInput input)? onInteractionEnd;
   bool _disposed = false;
   bool _draining = false;
   Timer? _changeCooldown;
@@ -88,6 +90,19 @@ class PluginDraftController extends ChangeNotifier {
   Object? value(DshUiInput input) {
     final draft = _drafts[input.bind];
     return draft == null ? input.value : draft.value;
+  }
+
+  /// Signals that a learner has begun manipulating [input] at [displayedValue],
+  /// without mutating drafts or dispatching any action.
+  void notifyInteractionStart(DshUiInput input, Object? displayedValue) {
+    if (_disposed) return;
+    onInteractionStart?.call(input, displayedValue);
+  }
+
+  /// Signals that the learner finished manipulating [input].
+  void notifyInteractionEnd(DshUiInput input) {
+    if (_disposed) return;
+    onInteractionEnd?.call(input);
   }
 
   /// Called while rebuilding, so it intentionally does not notify listeners.

@@ -34,6 +34,7 @@ class DshUiCard extends StatefulWidget {
     required this.view,
     this.animate = false,
     this.memoryKey,
+    this.lectureValues,
     this.trailing,
     this.appear = false,
     this.liveLook = false,
@@ -54,6 +55,9 @@ class DshUiCard extends StatefulWidget {
 
   /// A live card keeps the person's edits under this key (see [DshUiLiveHost]).
   final String? memoryKey;
+
+  /// Optional nonpersistent lecture demonstration values forwarded to [DshUiLiveHost].
+  final Map<String, Object?>? lectureValues;
 
   /// 刚生成完（流式结束）时为 true：图表轻轻生长。翻历史时为 false。
   final bool animate;
@@ -155,6 +159,7 @@ class _DshUiCardState extends State<DshUiCard> {
             : DshUiLiveHost(
                 view: view,
                 memoryKey: widget.memoryKey,
+                lectureValues: widget.lectureValues,
                 onSubmit: _send,
                 // A form goes like an answer: only while the message waits for one.
                 submits: answering.enabled || sendingForm,

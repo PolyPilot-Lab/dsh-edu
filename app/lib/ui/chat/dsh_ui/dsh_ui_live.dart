@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import '../../../l10n/l10n.dart';
 import 'dsh_ui_bind.dart';
 import 'dsh_ui_live_controls.dart';
+import 'dsh_ui_live_projection.dart';
 import 'dsh_ui_model.dart';
 import 'dsh_ui_plugin.dart';
 import 'dsh_ui_plugin_controls.dart';
@@ -83,6 +84,7 @@ class DshUiLiveHost extends StatefulWidget {
     required this.view,
     required this.builder,
     this.memoryKey,
+    this.lectureValues,
     this.onSubmit,
     this.submits = false,
     this.formsOpen = true,
@@ -96,6 +98,11 @@ class DshUiLiveHost extends StatefulWidget {
   /// Where the card's edits are kept (session, message, source); null keeps
   /// them only while this widget lives.
   final String? memoryKey;
+
+  /// Optional nonpersistent lecture demonstration values (e.g. `{"k": 3.0}` or
+  /// `{"data.k": 3.0}`). Validated against declared scalar numeric controls,
+  /// never persisted to memory, and always superseded by real learner edits.
+  final Map<String, Object?>? lectureValues;
 
   /// Sends a form; false when it did not go (the form stays editable).
   final Future<bool> Function(DshUiReply reply)? onSubmit;
@@ -112,21 +119,70 @@ class _DshUiLiveHostState extends State<DshUiLiveHost> {
   late final PluginDraftController _drafts = PluginDraftController(data: _live.data)
     ..holdFormsWhileSending = true
     ..handler = _act
+    ..onInteractionStart = _freezeOverlayOnTouch
+    ..onInteractionEnd = _releaseFrozenOverlay
     ..restoreDrafts(_recall(widget.memoryKey)?.drafts ?? const {})
     ..addListener(_edited);
   late final DshUiQuizState _quiz = DshUiQuizState(_recall(widget.memoryKey)?.quiz ?? const {})..addListener(_answered);
 
-  /// The view for the current drafts; null after an edit until the next build.
+  /// The baseline view rendered from template + learner drafts (never overlay).
+  DshUiView? _baseView;
+
+  /// Currently active validated lecture projection (deduplicated after quantization).
+  DshUiLiveProjection _projection = DshUiLiveProjection.empty;
+
+  /// In-memory freeze for sliders currently held by the learner during an overlay.
+  /// Never persisted to `_remembered` unless the learner performs a real edit.
+  final Map<String, double> _frozenOverlay = <String, double>{};
+
+  /// The view for the current drafts + projection; null until the next build.
   DshUiView? _current;
 
   void _edited() {
     if (!mounted) return;
-    if (widget.memoryKey case final key?) _keep(key).drafts = _drafts.draftValues;
-    setState(() => _current = null);
+    final drafts = _drafts.draftValues;
+    for (final binding in drafts.keys) {
+      _frozenOverlay.remove(binding);
+    }
+    if (widget.memoryKey case final key?) _keep(key).drafts = drafts;
+    setState(() {
+      _baseView = null;
+      _current = null;
+    });
   }
 
   void _answered() {
     if (widget.memoryKey case final key?) _keep(key).quiz = _quiz.picks;
+  }
+
+  void _freezeOverlayOnTouch(DshUiInput input, Object? displayedValue) {
+    final binding = input.bind;
+    if (binding == null || _drafts.draftValues.containsKey(binding)) return;
+    if (_projection[binding] == null) return;
+    if (displayedValue is! num || !displayedValue.isFinite) return;
+    _frozenOverlay[binding] = displayedValue.toDouble();
+    final base = _ensureBaseView();
+    final next = _computeProjection(base);
+    if (next != _projection && mounted) {
+      setState(() {
+        _projection = next;
+        _current = null;
+      });
+    }
+  }
+
+  void _releaseFrozenOverlay(DshUiInput input) {
+    final binding = input.bind;
+    if (binding == null || _frozenOverlay.remove(binding) == null) return;
+    if (!mounted) return;
+    final base = _ensureBaseView();
+    final next = _computeProjection(base);
+    if (next != _projection) {
+      setState(() {
+        _projection = next;
+        _current = null;
+      });
+    }
   }
 
   Future<bool> _act(PluginAction action) async {
@@ -135,21 +191,60 @@ class _DshUiLiveHostState extends State<DshUiLiveHost> {
     final send = widget.onSubmit;
     if (send == null) return false;
     // The submit itself notified (the form is busy): draw the latest edits now.
-    final view = _current ??= _draw();
+    final view = _ensureBaseView();
     // The form's fields are held still from its checks until now
     // (holdFormsWhileSending): the drafts are what passed them.
     return send(dshUiFormReply(view, action.path, _drafts));
   }
 
-  DshUiView _draw() => switch (parseDshUiLive(_live, _drafts.data)) {
+  DshUiView _ensureBaseView() => _baseView ??= switch (parseDshUiLive(_live, _drafts.data)) {
     DshUiParsed(:final view) => view,
     // The template parsed once already; a later failure keeps the first.
     DshUiInvalid() => widget.view,
   };
 
+  DshUiLiveProjection _computeProjection(DshUiView base) => resolveDshUiLiveProjection(
+    declaredInputs: base.nodes.whereType<DshUiInput>(),
+    lectureValues: widget.lectureValues,
+    learnerOwnedBindings: _drafts.draftValues.keys.toSet(),
+    frozenValues: _frozenOverlay,
+  );
+
+  DshUiView _draw(DshUiView base) {
+    if (_projection.isEmpty) return base;
+    final projectedData = projectDshUiLiveData(
+      templateData: _live.data,
+      projection: _projection,
+      learnerDrafts: _drafts.draftValues,
+    );
+    return switch (parseDshUiLive(_live, projectedData)) {
+      DshUiParsed(:final view)
+          when sameDshUiInputTopology(base.nodes.whereType<DshUiInput>(), view.nodes.whereType<DshUiInput>()) =>
+        view,
+      // Reject transient frames that fail parsing or alter input topology,
+      // keeping learner drafts and controls intact on the baseline view.
+      _ => base,
+    };
+  }
+
+  @override
+  void didUpdateWidget(covariant DshUiLiveHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.lectureValues, widget.lectureValues)) {
+      final base = _ensureBaseView();
+      final next = _computeProjection(base);
+      if (next != _projection) {
+        _projection = next;
+        _current = null;
+      }
+    }
+  }
+
   @override
   void dispose() {
     _drafts
+      ..onInteractionStart = null
+      ..onInteractionEnd = null
       ..removeListener(_edited)
       ..dispose();
     _quiz
@@ -166,8 +261,16 @@ class _DshUiLiveHostState extends State<DshUiLiveHost> {
       ..submits = widget.submits
       ..formsOpen = widget.formsOpen
       ..submitNote = widget.submitNote;
-    final current = _current ??= _draw();
-    _drafts.syncInputs(current.nodes.whereType<DshUiInput>());
+    final base = _ensureBaseView();
+    // Always sync controls against the true template+drafts topology so a
+    // transient lecture frame can never prune learner drafts or pending queues.
+    _drafts.syncInputs(base.nodes.whereType<DshUiInput>());
+    final nextProjection = _computeProjection(base);
+    if (nextProjection != _projection) {
+      _projection = nextProjection;
+      _current = null;
+    }
+    final current = _current ??= _draw(base);
     return DshUiLiveMarker(
       child: PluginControlsScope(
         controller: _drafts,
