@@ -10,6 +10,8 @@ import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
 import 'package:dsh_app/ui/board/edu_board_card.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
+import 'package:dsh_app/ui/board/edu_board_scratchpad.dart';
+import 'package:dsh_app/ui/board/edu_board_study.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -140,6 +142,95 @@ void main() {
   });
 
   group('EduBoardPage strict progressive step-by-step reveal', () {
+    EduInkController scratchInk(WidgetTester tester) =>
+        tester.widget<EduBoardScratchpad>(find.byType(EduBoardScratchpad)).controller!;
+
+    testWidgets('replaying a lecture preserves scratch work when a later check remounts', (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final doc = parseEduBoard(
+        '{"id":"quiz","steps":[{"id":"first","kind":"concept","body":"Observe"},'
+        '{"id":"check","kind":"check","body":"Show your work"}]}',
+      )!;
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, archive: _MemoryArchive(), onSubmitInkVision: (_, _) {})));
+      await tester.pumpAndSettle();
+      final next = find.byKey(const ValueKey('edu-board-next'));
+      final toggle = find.byKey(EduBoardScratchpad.toggleKey('check'));
+      expect(toggle, findsNothing);
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      await tester.drag(find.byKey(EduBoardScratchpad.canvasKey('check')), const Offset(60, 20));
+      await tester.pumpAndSettle();
+      expect(find.text('1 笔'), findsOneWidget);
+      expect(_canvas(tester).ink.strokes, isEmpty);
+      final ink = scratchInk(tester);
+
+      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(_card('check'), findsNothing);
+      expect(toggle, findsNothing);
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(scratchInk(tester), same(ink));
+      expect(find.text('1 笔'), findsOneWidget);
+      await tester.tap(find.byKey(EduBoardScratchpad.undoKey('check')));
+      await tester.pumpAndSettle();
+      expect(find.text('1 笔'), findsNothing);
+      await tester.tap(find.byKey(EduBoardScratchpad.redoKey('check')));
+      await tester.pumpAndSettle();
+      expect(find.text('1 笔'), findsOneWidget);
+    });
+
+    for (final change in ['document', 'content', 'session']) {
+      testWidgets('scratch work never follows a reused step ID across a $change change', (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final archive = _MemoryArchive();
+        final owner = ProviderContainer();
+        addTearDown(owner.dispose);
+        const raw = '{"id":"quiz","title":"Quiz","steps":[{"id":"check","kind":"check","body":"First task"}]}';
+        final doc = parseEduBoard(raw)!;
+        Future<void> open(EduBoardDoc board, String session) async {
+          await tester.pumpWidget(
+            _wrap(
+              EduBoardPage(
+                doc: board,
+                archive: archive,
+                study: EduBoardStudy(owner, session),
+                onSubmitInkVision: (_, _) {},
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(EduBoardScratchpad.toggleKey('check')));
+          await tester.pumpAndSettle();
+          expect(find.byKey(EduBoardScratchpad.canvasKey('check')), findsOneWidget);
+        }
+
+        await open(doc, 'A');
+        await tester.drag(find.byKey(EduBoardScratchpad.canvasKey('check')), const Offset(60, 20));
+        await tester.pumpAndSettle();
+        expect(find.text('1 笔'), findsOneWidget);
+        final original = scratchInk(tester);
+        final replacement = switch (change) {
+          'document' => doc.copyWith(id: 'other'),
+          'content' => parseEduBoard(raw.replaceFirst('First task', 'Second task'))!,
+          _ => doc,
+        };
+        await open(replacement, change == 'session' ? 'B' : 'A');
+        expect(scratchInk(tester), isNot(same(original)));
+        expect(scratchInk(tester).strokes, isEmpty);
+        expect(scratchInk(tester).canUndo, isFalse);
+        expect(find.text('1 笔'), findsNothing);
+      });
+    }
+
     testWidgets('streaming a step-by-step board keeps future steps hidden during and after stream', (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
@@ -579,6 +670,56 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
+    });
+
+    testWidgets('reopening the default tutorial never evicts a real board from a full archive', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final root = Directory.systemTemp.createTempSync('edu-tutorial-archive-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final archive = EduBoardArchive(rootDir: () async => root, maxSnapshots: 1);
+      final real = EduBoardSnapshot.fromDoc(parseEduBoard(_fourStepJson)!, revealedCount: 3);
+      await tester.runAsync(() => archive.saveSnapshot(real));
+
+      // Real archive I/O completes outside the widget's fake clock.
+      Future<void> pumpUntil(bool Function() ready) async {
+        final elapsed = Stopwatch()..start();
+        while (!ready()) {
+          if (elapsed.elapsed > const Duration(seconds: 5)) fail('Timed out waiting for the tutorial archive');
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1)));
+          await tester.pump();
+        }
+      }
+
+      Future<List<EduBoardSnapshot>> snapshots() async {
+        // The archive queues this read behind pending writes to the same root.
+        List<EduBoardSnapshot>? result;
+        unawaited(archive.listSnapshots(includePayload: true).then((rows) => result = rows));
+        await pumpUntil(() => result != null);
+        return result!;
+      }
+
+      Future<void> openTutorial() async {
+        await tester.pumpWidget(_wrap(EduBoardPage(doc: eduSampleBoard(), archive: archive)));
+        await pumpUntil(() => _canvas(tester).ink.inputEnabled);
+        await tester.pumpAndSettle();
+      }
+
+      await openTutorial();
+      expect(_canvas(tester).layout.steps.keys, ['s1_tangent']);
+      await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+      await tester.pumpAndSettle();
+      expect(_canvas(tester).layout.steps.keys, ['s1_tangent', 's2_integral']);
+      expect((await snapshots()).single.id, real.id);
+      await tester.pumpWidget(const SizedBox.shrink());
+
+      await openTutorial();
+      expect(_canvas(tester).layout.steps.keys, ['s1_tangent', 's2_integral']);
+      final saved = await snapshots();
+      expect(saved.map((row) => row.id), [real.id]);
+      expect(saved.single.rawBoardJson, real.rawBoardJson);
+      expect(saved.single.revealedCount, 3);
     });
 
     testWidgets('eduSampleBoard opens progressively on step 1 and hides columns 2..4 until reached', (tester) async {

@@ -217,6 +217,8 @@ class EduBoardPage extends ConsumerStatefulWidget {
 
 class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProviderStateMixin {
   final EduInkController _ink = EduInkController();
+  // A later check can leave the visible prefix during replay, then remount.
+  final _scratchpads = <String, EduInkController>{};
   final Map<String, double> _measuredHeights = {};
   final Map<String, Map<EduCueTarget, Rect>> _measuredAnchors = {};
   int _anchorVersion = 0;
@@ -685,6 +687,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   // Step IDs and kinds can survive a replacement even when the answer changes.
   void _resetAssistAuthorization() {
     _contentRevision++;
+    _scratchpads.clear();
     _circledStepIds = const {};
     _activeLassoRegion = null;
     _furthestReveal = 0;
@@ -843,7 +846,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       }
       final hasLegacyData = (legacyInk != null && legacyInk.isNotEmpty && legacyInk != '[]') ||
           (legacyReveal != null && legacyReveal > 0);
-      if (hasLegacyData) {
+      // Tutorial progress must never allocate an archive slot or evict a lesson.
+      if (hasLegacyData && !_isTutorial) {
         final migrated = await archive.migrateLegacyInk(
           docId,
           legacyInkJson: legacyInk,
@@ -924,6 +928,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final encoded = _ink.encodeJson();
     final strokeCount = _ink.strokes.length;
     final sessionId = widget.study?.sessionId;
+    final tutorial = _isTutorial;
     try {
       var saved = await archive.updateInk(
         doc.id,
@@ -932,6 +937,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         sessionId: sessionId,
         inkCardHeights: doc.inkCardHeights,
       );
+      // Older builds may already have a saved tutorial. Update it in place,
+      // but keep new examples out of the archive's capacity limit.
+      if (saved == null && tutorial) {
+        await EduBoardStore.saveInk(doc.id, encoded, sessionId: sessionId, hostScope: archive.hostScope);
+        return;
+      }
       saved ??= await archive.saveSnapshot(
         EduBoardSnapshot.fromDoc(
           doc,
@@ -2612,6 +2623,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             cardBuilder: (context, step, active) {
               return EduBoardCard(
                 step: step,
+                scratchpadController: () => _scratchpads.putIfAbsent(step.id, EduInkController.new),
                 active: active,
                 surface: _surface,
                 lecturePaused: _player?.hasCheckpoint ?? false,
