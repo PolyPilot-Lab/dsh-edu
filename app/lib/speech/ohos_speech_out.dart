@@ -9,7 +9,7 @@ class _OhosSpeechLane {
   Future<void> _retiring = Future.value();
 
   Future<void> claim(_OhosDeepSeekOut next) {
-    owner?._finish(const SpeechOutDone(), stopNative: true);
+    owner?._finish(const SpeechOutDone(natural: false), stopNative: true);
     owner = next;
     return _retiring;
   }
@@ -197,7 +197,7 @@ class _OhosDeepSeekOut implements SpeechOut {
   }
 
   @override
-  void stop() => _finish(const SpeechOutDone(), stopNative: true);
+  void stop() => _finish(const SpeechOutDone(natural: false), stopNative: true);
 
   void _finish(SpeechOutEvent terminal, {required bool stopNative}) {
     if (_ended) return;
@@ -243,7 +243,7 @@ class _OhosDeepSeekOut implements SpeechOut {
             _played = _written;
             _finish(const SpeechOutDone(), stopNative: false);
           case PlayPhase.stopped:
-            _finish(const SpeechOutDone(), stopNative: false);
+            _finish(const SpeechOutDone(natural: false), stopNative: false);
           case PlayPhase.error:
             _finish(const SpeechOutFailed('playback'), stopNative: true);
         }

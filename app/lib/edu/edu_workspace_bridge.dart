@@ -16,7 +16,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../board/edu_board_archive.dart';
 import '../board/edu_math_expr.dart';
-import '../state/hosts_state.dart';
+import '../state/edu_host_scope.dart';
 import '../state/study_ledger_state.dart';
 import 'edu_bookshelf_model.dart';
 import 'edu_bookshelf_store.dart';
@@ -43,9 +43,8 @@ final eduBoardSupportDirectoryProvider = Provider<Future<Directory> Function()>(
 /// Legacy archives may belong to any host. Even the default host needs its
 /// own namespace; a display name is neither stable nor an owner identifier.
 final eduBoardArchiveProvider = Provider<EduBoardArchive>((ref) {
-  final host = ref.watch(activeHostProvider);
+  final scope = ref.watch(eduHostScopeProvider);
   final support = ref.watch(eduBoardSupportDirectoryProvider);
-  final scope = sha256.convert(utf8.encode(jsonEncode([host.kind.name, host.id]))).toString();
   return EduBoardArchive(
     hostScope: scope,
     rootDir: () async => Directory.fromUri((await support()).uri.resolve('edu_boards_by_host/$scope/')),
@@ -943,6 +942,14 @@ class EduSprintController extends Notifier<EduActiveSprint?> {
   }) {
     _sessionId = sessionId;
     final byKey = {for (final item in ledger.items) item.key: item};
+    // A first pass can write only the variant. An actual original record
+    // always wins, especially after the student has opened its answer.
+    for (final item in ledger.items) {
+      final original = item.variantOf;
+      if (original != null && item.status == StudyItemStatus.independentPass && !item.assisted && !item.seenAnswer) {
+        byKey.putIfAbsent(original, () => item);
+      }
+    }
     final weak = {...assistedOrWrongIds};
     final passed = {...passedIds};
     for (final q in allQuestions) {
@@ -1068,7 +1075,7 @@ final eduSprintControllerProvider = NotifierProvider<EduSprintController, EduAct
   EduSprintController.new,
 );
 
-/// Builds the canonical study-ledger key (`<科目>/<来源·第N题>`) for a parsed question.
+/// Builds the canonical study-ledger key for a parsed question.
 String eduLedgerKeyForQuestion({
   required String subject,
   required EduParsedQuestion question,
@@ -1077,7 +1084,8 @@ String eduLedgerKeyForQuestion({
   final effectiveSubject = cleanSubject.isEmpty ? '未分科' : cleanSubject;
   if (question.ledgerKey case final key?) return key;
   final source = question.sourceFile.trim().isEmpty ? '练习' : question.sourceFile.trim();
-  return '$effectiveSubject/$source·第${question.numberLabel}题';
+  final suffix = question.ledgerTag == null ? '' : '·${question.ledgerTag}';
+  return '$effectiveSubject/$source·第${question.numberLabel}题$suffix';
 }
 
 /// Atomically records a sprint question outcome in [StudyLedgerLocalWriter]

@@ -335,6 +335,37 @@ void main() {
       expect(player.currentProgress, closeTo(1000 / 1500, 1e-6));
     });
 
+    test('a stopped voice resumes silently and fires only previously unseen cues', () {
+      final step = _makeStep(
+        id: 's1',
+        cues: const [
+          EduBoardCue(id: 'first', kind: EduCueKind.circle, stepId: 's1'),
+          EduBoardCue(id: 'second', kind: EduCueKind.arrow, stepId: 's1'),
+        ],
+      );
+      final player = EduBoardPlayer(doc: _makeDoc([step]));
+      player.start();
+      player.onVoiceStarted('s1', nowMs: 0);
+      expect((player.tick(400).single as EduPlayerCueEffect).cue.id, 'first');
+      player.onInterrupt(nowMs: 400);
+      player.onInterruptAnswered(nowMs: 5000, voiceStopped: true);
+      expect((player.tick(5300).single as EduPlayerCueEffect).cue.id, 'second');
+      expect(player.tick(6049), isEmpty);
+      expect(player.tick(6050).single, isA<EduPlayerCompleteEffect>());
+    });
+
+    test('an interrupted speaking phase cannot wait forever for the cancelled utterance', () {
+      final player = EduBoardPlayer(doc: _makeDoc([_makeStep(id: 's1')]));
+      player.start();
+      player.onVoiceStarted('s1', nowMs: 0);
+      player.tick(1200);
+      expect(player.phase, EduPlayerPhase.speaking);
+      player.onInterrupt(nowMs: 1300);
+      player.onInterruptAnswered(nowMs: 6000, voiceStopped: true);
+      expect(player.tick(6449), isEmpty);
+      expect(player.tick(6450).single, isA<EduPlayerCompleteEffect>());
+    });
+
     test('handles nested interrupts strictly in LIFO order', () {
       final doc = _makeDoc([_makeStep(id: 's1')]);
       final player = EduBoardPlayer(doc: doc);

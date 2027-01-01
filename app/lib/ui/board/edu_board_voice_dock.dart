@@ -194,6 +194,12 @@ class _EduBoardVoiceDockState extends ConsumerState<EduBoardVoiceDock> {
     setState(() {});
   }
 
+  void _claimAudio() {
+    // The host must freeze the lecture before stop() synchronously emits idle.
+    _syncActiveCallback();
+    ref.read(readAloudProvider.notifier).stop();
+  }
+
   Future<void> _startFullDuplex() async {
     Feel.tick();
     if (_active) return;
@@ -217,13 +223,12 @@ class _EduBoardVoiceDockState extends ConsumerState<EduBoardVoiceDock> {
         _statusNotice = null;
         _call = ctrl;
       });
-      _syncActiveCallback();
+      _claimAudio();
       unawaited(ctrl.start());
       return;
     }
 
     if (isDesktop) {
-      ref.read(readAloudProvider.notifier).stop();
       final EduDesktopVoiceSession session;
       if (widget.desktopSessionFactory case final customDesktopFactory?) {
         session = customDesktopFactory(wrapped);
@@ -251,11 +256,10 @@ class _EduBoardVoiceDockState extends ConsumerState<EduBoardVoiceDock> {
         _statusNotice = null;
         _desktopSession = session;
       });
-      _syncActiveCallback();
+      _claimAudio();
       return;
     }
 
-    ref.read(readAloudProvider.notifier).stop();
     final callSettings = ref.read(callSettingsProvider.notifier);
     final voices = ref.read(speechVoiceSettingsProvider.notifier);
     _voice = ref.read(speechVoiceSettingsProvider) ?? voices.defaults;
@@ -317,7 +321,7 @@ class _EduBoardVoiceDockState extends ConsumerState<EduBoardVoiceDock> {
       _statusNotice = null;
       _call = ctrl;
     });
-    _syncActiveCallback();
+    _claimAudio();
     unawaited(ctrl.start());
   }
 

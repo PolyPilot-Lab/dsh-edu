@@ -183,12 +183,33 @@ bool isPromptInjectionLine(String line) {
   return false;
 }
 
-final RegExp _kQuotedFieldStart = RegExp(r'(?:^|[,\t]) *"');
-
-bool _continuesQuotedRecord(String line, bool open) {
-  if (!line.contains('"') || (!open && !_kQuotedFieldStart.hasMatch(line))) return open;
-  // Escaped quotes always contribute an even count.
-  return '"'.allMatches(line).length.isOdd ? !open : open;
+/// Only a quote at the start of a field can open a multiline record. A
+/// literal inch mark inside an unquoted value must not consume a separator.
+/// Before a table header is known, protect either possible delimiter.
+bool continuesQuotedRecord(String line, bool open, {String? delimiter}) {
+  if (!line.contains('"')) return open;
+  if (delimiter == null) {
+    return continuesQuotedRecord(line, open, delimiter: ',') || continuesQuotedRecord(line, open, delimiter: '\t');
+  }
+  if (delimiter == '|') return false;
+  var fieldStart = !open;
+  for (var i = 0; i < line.length; i++) {
+    final c = line[i];
+    if (open) {
+      if (c != '"') continue;
+      if (i + 1 < line.length && line[i + 1] == '"') {
+        i++; // Escaped quote inside a quoted field.
+      } else {
+        open = false;
+      }
+    } else if (c == delimiter) {
+      fieldStart = true;
+    } else if (c != ' ') {
+      open = fieldStart && c == '"';
+      fieldStart = false;
+    }
+  }
+  return open;
 }
 
 /// Drop a poisoned quoted record as a unit. Removing just its opening line
@@ -202,7 +223,7 @@ String stripPromptInjectionLines(String text) {
   for (var i = 0; i < lines.length; i++) {
     final start = i;
     var poisoned = isPromptInjectionLine(lines[i]);
-    while (delimited && i + 1 < lines.length && _continuesQuotedRecord(lines[i], i > start)) {
+    while (delimited && i + 1 < lines.length && continuesQuotedRecord(lines[i], i > start)) {
       i++;
       if (isPromptInjectionLine(lines[i])) poisoned = true;
     }
@@ -391,7 +412,7 @@ EduExtractedMaterial _extractPlainText(String fileName, String format, Uint8List
         flushSegment();
         continue;
       }
-      if (delimited) quoted = _continuesQuotedRecord(line, quoted);
+      if (delimited) quoted = continuesQuotedRecord(line, quoted);
       if (i > 0 && current.isNotEmpty) current.writeln();
       current.write(line);
     }
