@@ -598,7 +598,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with SingleTickerProvid
               ),
               if (col.visualIndex + 1 < widget.layout.columns.length)
                 Positioned(
-                  left: sx(col.left + col.width + EduBoardMetrics.columnGap / 2),
+                  left: sx(col.left + col.width + widget.layout.columnGap / 2),
                   top: sy(EduBoardMetrics.boardOriginY + 12),
                   child: IgnorePointer(
                     child: Transform.scale(

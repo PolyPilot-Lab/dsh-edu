@@ -242,6 +242,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   Set<String> _circledStepIds = const {};
 
   Size _viewport = Size.zero;
+  // Ink is stored in world coordinates. Resizing the camera must not change
+  // the column pitch or move a card to a different continuation column.
+  Size _layoutViewport = Size.zero;
   bool _initialFramed = false;
   bool _detached = false;
   bool _overview = false;
@@ -304,7 +307,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   EduBoardLayout get _layout => EduBoardLayout.compute(
     _doc,
     measuredHeights: _measuredHeights,
-    viewportBoardHeight: _viewport.height > 0 ? (_viewport.height - 170) / EduBoardCamera.baseZoomFor(_viewport) : 700,
+    viewportBoardHeight: _layoutViewport.isEmpty
+        ? 700
+        : (_layoutViewport.height - 170) / EduBoardCamera.baseZoomFor(_layoutViewport),
+    viewportWidth: _layoutViewport.width,
     visibleStepCount: _revealedCount,
   );
 
@@ -445,6 +451,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _anchorVersion++;
     _reportedAssistIds.clear();
     _circledStepIds = const {};
+    _layoutViewport = _viewport;
     _ink.loadJson('[]');
     _inkVersion++;
     _doc = doc;
@@ -1708,6 +1715,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             onViewportChanged: (size) {
               _viewport = size;
               if (!_initialFramed) {
+                setState(() => _layoutViewport = size);
                 _initialFramed = true;
                 _focusStep(_activeIndex, instant: true);
               }
