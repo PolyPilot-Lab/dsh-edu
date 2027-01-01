@@ -12,6 +12,7 @@ import '../board/edu_board_archive.dart' show EduBoardSnapshot;
 import '../board/edu_board_cue.dart';
 import '../board/edu_board_ink.dart';
 import '../board/edu_board_model.dart';
+import '../board/edu_board_player.dart' show EduLectureAdvanceMode;
 import '../board/edu_board_store.dart';
 import 'edu_host_scope.dart';
 
@@ -761,6 +762,63 @@ class EduBoardWritePaceController extends Notifier<EduBoardWritePace> {
 final eduBoardWritePaceProvider = NotifierProvider<EduBoardWritePaceController, EduBoardWritePace>(
   EduBoardWritePaceController.new,
 );
+
+/// Persisted whiteboard step-advance mode preference (default: [EduLectureAdvanceMode.continuous]).
+class EduBoardAdvanceModeController extends Notifier<EduLectureAdvanceMode> {
+  bool _mutatedLocally = false;
+  bool _loaded = false;
+  Future<void>? _hydrateFuture;
+
+  /// Whether the persisted advance mode has finished hydrating (or was explicitly set).
+  bool get isLoaded => _loaded;
+
+  @override
+  EduLectureAdvanceMode build() {
+    _mutatedLocally = false;
+    _loaded = false;
+    var disposed = false;
+    ref.onDispose(() => disposed = true);
+    _hydrateFuture = _hydrate(() => !disposed);
+    return EduLectureAdvanceMode.continuous;
+  }
+
+  Future<void> _hydrate(bool Function() isAlive) async {
+    try {
+      final saved = await EduBoardStore.loadAdvanceMode();
+      if (!isAlive() || _mutatedLocally || saved == null || saved.isEmpty) return;
+      final parsed = EduLectureAdvanceMode.fromName(saved);
+      if (state != parsed) state = parsed;
+    } finally {
+      if (isAlive()) _loaded = true;
+    }
+  }
+
+  /// Awaits initial storage hydration when still in flight and returns the resolved mode.
+  Future<EduLectureAdvanceMode> ensureLoaded() async {
+    if (!_loaded) {
+      await _hydrateFuture;
+    }
+    return state;
+  }
+
+  void select(EduLectureAdvanceMode mode) {
+    _mutatedLocally = true;
+    _loaded = true;
+    if (state != mode) state = mode;
+    unawaited(EduBoardStore.saveAdvanceMode(mode.name));
+  }
+
+  void toggle() => select(
+    state == EduLectureAdvanceMode.stepByStep
+        ? EduLectureAdvanceMode.continuous
+        : EduLectureAdvanceMode.stepByStep,
+  );
+}
+
+final eduBoardAdvanceModeProvider =
+    NotifierProvider<EduBoardAdvanceModeController, EduLectureAdvanceMode>(
+      EduBoardAdvanceModeController.new,
+    );
 
 /// Right-hand live chat & explanation rail width in split mode (~30% of width,
 /// clamped to 320..420dp so formulas, cards and composer breathe cleanly).
