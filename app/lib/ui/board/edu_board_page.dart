@@ -1498,7 +1498,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (!current()) return;
     final history = _pendingRetests;
     if (history != null && history.aliases.containsValue(task.variantKey) && !await _preserveRetests(history, gen)) {
-      if (current()) {
+      if (mounted && current()) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('无法读取复测记录，请稍后重试。')));
       }
       return;
@@ -1507,7 +1507,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final ledger = anonymous || save != null
         ? await _owner.read(studyLedgerProvider.future)
         : _owner.read(studyLedgerProvider).value;
-    if (!current()) return;
+    if (!mounted || !current()) return;
     final existing = ledger?.findByKey(task.variantKey);
     final initiallyWrong = task.kind == EduVariantKind.choice &&
         (_missedChoiceKeys.contains(task.variantKey) || existing?.status == StudyItemStatus.needsReview);
@@ -1519,7 +1519,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       if (!current()) return;
       widget.onClosedBookResult?.call(result);
       final error = await save?.call(result);
-      if (current() && error != null) {
+      if (mounted && current() && error != null) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(error)));
       }
     }
