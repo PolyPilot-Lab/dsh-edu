@@ -2,6 +2,36 @@
 
 每个版本先中文、后英文。发版时把对应版本的正文（不含版本标题）作为 Release 正文，见 `docs/release.md`。
 
+## 0.5.0-alpha · 2027-01-01
+
+### 中文
+
+欢迎来到 **DSH-EDU `0.5.0-alpha`**！本次更新围绕**白板手写质感、声画同步节奏与全场景动效打磨**全面升级，带来与 PolyPilot 一致的开源手写字体、实时逐行落笔书写、转角保真笔迹引擎、智能超椭圆套索圈问、语音门控时间轴断点续讲与平板多指/手写笔快捷手势。
+
+#### 新功能与体验升级
+
+- **内置手写字体与标题荧光笔刷（SIL OFL 1.1）**：随包集成 **LXGW WenKai（霞鹜文楷 Medium 子集）** 与 **Caveat（Medium / Bold）** 静态手写字体，全面覆盖白板栏标题、步骤正文、便签、推导批注与公式内中文回退，同时保持顶底工具栏与聊天区清爽无衬线；步骤标题配备同步扫过的手绘荧光笔底色（黑板模式自动收窄为底部细高光条）。
+- **实时逐行手写揭露与矢量公式平滑接力**：新增 `EduBoardHandwriteReveal` 阶梯逐行/单行公式揭露与随行倾斜笔尖（白板马克笔 / 黑板粉笔与粉尘点），支持 ±4dp 防裁切余量与 0.92→1.0 矢量笔顺公式到原生 `Math.tex` 的平滑过渡。
+- **转角保真自由笔迹与 O(1) 渲染管线**：自由手写升级为转角保真二次贝塞尔拟合与斜接限幅笔锋轮廓（手写 `4`、`7`、`z`、`=` 锐利不发糊），并通过共享 `EduInkStrokeRenderer`（`Expando` O(1) 路径缓存）统一画布、演算纸与 Ink-to-Vision 批改截图；新增黑板干粉笔肌理与 140ms 橡皮擦除笔迹消散动效。
+- **宽屏多列镜头跟随与弹性缩放**：宽屏（≥820dp）自动收紧列距（36dp），跨列推进改用 `EduBoardCamera.followRect` 保留前一列视野避免跳至空白区，配合距离自适应 `cubic-bezier(0.22, 1, 0.36, 1)` 滑行、触控即时打断与双指过界橡皮筋弹簧回弹。
+- **智能套索超椭圆收紧与局部圈问**：套索工具可区分点按、下划线与闭合圈选，精准命中公式/实验/标题/正文子区域，并在 320ms 内将手绘圈平滑收紧为 48 点手绘超椭圆环。
+- **语音门控讲解时间轴与 LIFO 断点续讲**：接入 `EduBoardPlayer` 语音门控引擎（等待 TTS 开声或 1500ms 静音兜底后落笔，支持 `WordBoundary` 词级批注提前触发），在圈问或语音插话打断时自动压栈保存精确进度并在回答后一键从断点续讲，不重复触发已播批注。
+- **平板多指与手写笔快捷手势**：新增纯手势识别器 `EduBoardGestureTracker`，支持双指轻点撤销、三指轻点重做、手写笔双击切换橡皮擦/画笔，严格防掌触且与双指缩放互不冲突；全场景动效统一遵守系统「减少动画」无障碍设置。
+
+### English
+
+Welcome to **DSH-EDU `0.5.0-alpha`**! This release upgrades the **interactive whiteboard handwriting feel, voice-synchronized pacing, and 120fps motion choreography**, bringing PolyPilot-parity open-source handwriting fonts, live line-by-line handwriting reveal, corner-preserving ink rendering, smart superellipse circle-to-ask lasso, voice-gated timeline checkpoints, and tablet multi-finger/stylus editing shortcuts.
+
+#### New Features & Improvements
+
+- **Bundled Handwriting Fonts & Title Highlighter Brush (SIL OFL 1.1):** Ships static **LXGW WenKai (Medium subset)** and **Caveat (Medium / Bold)** fonts for board headers, step prose, sticky notes, derivation callouts, and CJK fallback inside formulas, while keeping toolbars and chat in crisp system sans. Step titles render over a synchronized hand-drawn highlighter brush wash (`EduBoardTitleBrush`, tuned to a slim bottom-third highlight on dark chalkboards).
+- **Live Line-by-Line Handwriting Reveal & Smooth Formula Handoff:** Wires `EduBoardHandwriteReveal` with ±4dp descender/italic overhang bleed and a tracking angled marker/chalk nib, plus a smooth `0.92 -> 1.0` crossfade from stroke-order vector formulas into crisp native `Math.tex`.
+- **Corner-Preserving Freehand Ink & O(1) Shared Renderer:** Upgrades `edu_board_ink.dart` with corner-preserving quadratic Bezier cutoffs and miter-clamped tapered outlines (keeping crisp corners on `4`, `7`, `z`, `=`) via a shared `EduInkStrokeRenderer` (`Expando` O(1) path cache across main canvas, inline scratchpad, and VLM ink snapshots), chalkboard dry-grain texture, and 140ms erased-stroke ghost dissolve feedback.
+- **Wide-Screen Multi-Column `followRect` & Elastic Pinch Settle:** Tightens wide-viewport (`>= 820dp`) column gaps to 36dp and frames prior columns alongside new columns via `EduBoardCamera.followRect` with distance-adaptive `cubic-bezier(0.22, 1, 0.36, 1)` glides, instant touch interrupt, and rubber-band pinch spring settle.
+- **Smart Superellipse Circle-to-Ask Lasso:** Recognizes taps, underlines, and closed loops against measured sub-regions (`title` / `formula` / `body` / `lab`), tightening freehand strokes over 320ms into a 48-point hand-drawn superellipse ring.
+- **Voice-Gated Lecture Player & LIFO Checkpoint Resume:** Integrates `EduBoardPlayer` for voice-gated step writing (1500ms silent fallback + `WordBoundary` cue scheduling) and LIFO interrupt checkpoints so circle-to-ask or voice questions pause cleanly and resume at exact writing progress without repeating cues.
+- **Tablet Multi-Finger & Stylus Shortcuts + Reduced-Motion Discipline:** Wires `EduBoardGestureTracker` for 2-finger tap undo, 3-finger tap redo, and stylus double-tap eraser toggle with palm rejection, pinch mutual exclusion, HUD micro-feedback toasts, and full `AppMotion.reduced` compliance across all transitions.
+
 ## 2.1.0 · 2026-12-17
 
 ### 中文

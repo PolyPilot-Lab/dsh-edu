@@ -20,7 +20,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # dsh-go: only the version name is kept here. `+1` is a placeholder: the
 # versionCode is the build minute, stamped by tooling/build-apk.sh (see
 # docs/release.md「构建号」). Don't bump it by hand.
-version: 2.1.0+1
+version: 0.5.0-alpha+1
 
 environment:
   sdk: ^3.13.4
@@ -176,6 +176,18 @@ flutter:
       fonts:
         - asset: assets/fonts/WhaleIslandItalic.ttf
           style: italic
+    # Whiteboard handwriting fonts (SIL OFL 1.1, synced by tool/sync_pp_hand_fonts.py):
+    # LXGW WenKai Medium (GB2312 + math subset) & Caveat (static Latin Medium/Bold).
+    - family: EduHandCn
+      fonts:
+        - asset: assets/fonts/LxgwWenKai-Medium-Subset.ttf
+          weight: 500
+    - family: EduHandLatin
+      fonts:
+        - asset: assets/fonts/Caveat-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Caveat-Bold.ttf
+          weight: 700
 
   assets:
     - assets/brand/mac_tray.png

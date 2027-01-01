@@ -307,6 +307,37 @@ test("persists sourceRef, boardId, and mistake metadata while keeping v: 1 schem
   });
 });
 
+test("verify-math checks missing roots and branch changes beyond ordinary samples", () => {
+  assert.equal(verifyMath("x=0", "x^2/x=0").equivalent, false);
+  assert.equal(verifyMath("x^2/x=0", "x=0").equivalent, false);
+  assert.equal(verifyMath("x=37", "(x-37)^2/(x-37)=0").equivalent, false);
+  assert.equal(verifyMath("x=2", "(2*x-4)^2/(2*x-4)=0").equivalent, false);
+  assert.equal(verifyMath("x=0", "x^2*x^-1=0").equivalent, false);
+  assert.notEqual(verifyMath("x", "x^2/x").equivalent, true);
+  assert.notEqual(verifyMath("x^2-2=0", "(x^2-2)^2/(x^2-2)=0").equivalent, true);
+  assert.equal(verifyMath("1/x=1", "2/x=2").equivalent, true);
+  assert.equal(verifyMath("x", "abs(x+10)-10").equivalent, false);
+  assert.equal(verifyMath("x", "abs(x+3000)-3000").equivalent, false);
+  assert.equal(verifyMath("x", "sqrt((x+23)^2)-23").equivalent, false);
+  assert.notEqual(verifyMath("x", "abs(x+y+100)-100-y").equivalent, true);
+  assert.equal(verifyMath("sqrt((x+23)^2)", "abs(x+23)").equivalent, true);
+});
+
+test("equations must keep their sampled ratio across a shared absolute-value boundary", () => {
+  // Exactly one equation in each pair has the root -11, outside the sample range.
+  for (const [a, b] of [
+    ["abs(x+10)=1", "2*abs(x+10)=x+11"],
+    ["3*abs(x+10)=3", "2*abs(x+10)=x+11"],
+    ["abs(x+10)=x+10", "(abs(x+10)-(x+10))*(x+11)=0"],
+  ]) {
+    assert.equal(verifyMath(a, b).equivalent, null);
+    assert.equal(verifyMath(b, a).equivalent, null);
+  }
+  assert.equal(verifyMath("3*abs(x+10)=3", "2*abs(x+10)=2").equivalent, true);
+  assert.equal(verifyMath("2=2*abs(x+10)", "3*abs(x+10)=3").equivalent, true);
+  assert.equal(verifyMath("abs(x+10)=abs(x+10)", "2*abs(x+10)=2*abs(x+10)").equivalent, true);
+});
+
 test("verify-math handles exact BigInt rationals, percentages, algebraic sampling, equations, and rejects malicious input safely", () => {
   // 1. Exact BigInt rationals, decimals & percentages
   assert.equal(verifyMath("1/2", "0.5").equivalent, true);
@@ -583,5 +614,22 @@ test("P1-4 & P2-4: lock reclaims stale lock, preserves live foreign lock, and no
       /Timed out waiting for ledger lock/,
     );
     assert.equal(readFileSync(lockPath, "utf8"), foreignToken);
+  });
+});
+
+test("a duplicate variant cannot erase a later hint or clear another question", () => {
+  withTmpLedger((filePath) => {
+    const run = (...args) => runCommand(args, { filePath });
+    const pass = (key, original) => run("pass", "--key", key, "--variant-of", original);
+    run("assist", "--key", "O");
+    assert.equal(pass("V", "O").ok, true);
+    assert.equal(pass("V", "O").ok, true);
+    run("assist", "--key", "O");
+    const before = readFileSync(filePath, "utf8");
+    assert.equal(pass("V", "O").blocked, "used_variant");
+    assert.equal(pass("V", "another").blocked, "used_variant");
+    assert.equal(readFileSync(filePath, "utf8"), before);
+    assert.equal(pass("V2", "O").ok, true);
+    assert.equal(loadLedger(filePath).items.find((i) => i.key === "O").assisted, false);
   });
 });
