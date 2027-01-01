@@ -637,6 +637,7 @@ class ChatController extends Notifier<ChatState> {
       // Retire only the local cards; do not answer or cancel the old Host's work.
       _retireHostRequests();
       _approvalHost = host;
+      _lastEduRecordSyncKey = null;
       _defaultModelSaveFailed = false;
       _approvalScope = Object();
       _autoApprove = false;
@@ -1581,7 +1582,7 @@ class ChatController extends Notifier<ChatState> {
         deliveryAllowed: deliveryAllowed,
       );
       _sent();
-      if (ref.mounted) {
+      if (_currentOperation(operation)) {
         try {
           if (ref.read(eduEditionProvider)) {
             ref.read(eduSessionRecordsProvider.notifier).recordOutgoing(

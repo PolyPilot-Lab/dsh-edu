@@ -6,6 +6,8 @@ import 'package:dsh_app/state/attachments.dart';
 import 'package:dsh_app/state/android_features.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
+import 'package:dsh_app/state/edu_session_records_state.dart';
+import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -384,6 +386,19 @@ void main() {
   });
 
   group('an overtaken send', () {
+    test('a late successful prompt cannot seed previews on the replacement host', () async {
+      final gate = client.promptResult = Completer<String>();
+      final sending = chat().send('仅属于旧主机');
+      await settle();
+      expect(client.prompts, hasLength(1));
+      container.read(activeHostProvider.notifier).select(const HostRef.ssh('other'));
+      await container.pump();
+      expect(container.read(eduSessionRecordsProvider), isEmpty);
+      gate.complete('r');
+      expect(await sending, isTrue);
+      expect(container.read(eduSessionRecordsProvider), isEmpty);
+    });
+
     test('does not keep waiting as 插话中 after a new follow takes over', () async {
       client.events.add(const SessionStatusEvent('s1', true));
       await settle();

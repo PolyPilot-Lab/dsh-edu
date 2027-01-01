@@ -687,7 +687,7 @@ abstract final class EduSessionRecordExtractor {
         subject: latestBoard.subject,
         stepCount: latestBoard.steps.length,
         inkCount: existing?.board?.boardId == latestBoard.id ? (existing?.board?.inkCount ?? 0) : 0,
-        summary: _summarizeBoardForSession(latestBoard),
+        summary: _questionTitle(latestBoard),
       );
     }
 
@@ -696,10 +696,8 @@ abstract final class EduSessionRecordExtractor {
       final excerpt = _extractImageExcerpt(
         userText: firstImageUserText,
         boardTitle: latestBoard?.title,
-        boardStepText: latestBoard != null && latestBoard.steps.isNotEmpty
-            ? _cleanPlainText('${latestBoard.steps.first.title} ${latestBoard.steps.first.body}')
-            : null,
-        assistantSummary: assistantLead,
+        boardStepText: latestBoard == null ? null : _questionTitle(latestBoard),
+        assistantSummary: latestBoard == null ? assistantLead : null,
         imageName: firstImage.name,
       );
       imagePreview = EduSessionImagePreview(
@@ -1022,21 +1020,10 @@ abstract final class EduSessionRecordExtractor {
     return parts.isEmpty ? null : parts.join(' · ');
   }
 
-  static String? _summarizeBoardForSession(EduBoardDoc doc) {
-    final titles = <String>[];
-    for (final step in doc.steps) {
-      final t = _cleanPlainText(step.title);
-      if (t.isNotEmpty && t != doc.title.trim() && !titles.contains(t)) {
-        titles.add(t);
-        if (titles.length >= 2) break;
-      }
-    }
-    if (titles.isNotEmpty) return titles.join(' → ');
-    if (doc.steps.isNotEmpty) {
-      final body = _cleanPlainText(doc.steps.first.body);
-      if (body.isNotEmpty) return body;
-    }
-    return null;
+  // Chat history carries no reveal progress. Only the opening problem is public.
+  static String? _questionTitle(EduBoardDoc doc) {
+    if (doc.steps.isEmpty || doc.steps.first.kind != EduStepKind.problem) return null;
+    return _nonEmptyStr(_cleanPlainText(doc.steps.first.title));
   }
 }
 
@@ -1051,7 +1038,7 @@ class EduSessionRecordStore {
        maxRecords = maxRecords < 1 ? 1 : maxRecords,
        maxThumbnailBytes = maxThumbnailBytes < 1024 ? 1024 : maxThumbnailBytes;
 
-  static const int schemaVersion = 1;
+  static const int schemaVersion = 2;
   static const int defaultMaxRecords = 300;
   static const int defaultMaxThumbnailBytes = 2 * 1024 * 1024;
   static const String _thumbsDirName = 'thumbs';
@@ -1068,23 +1055,71 @@ class EduSessionRecordStore {
     return Directory('${support.path}${Platform.pathSeparator}edu_session_records');
   }
 
-  Future<Map<String, EduSessionRecord>> loadAll(String hostKey) => _serialized((root) async {
+  final _deleted = <(String, String)>{};
+
+  bool wasDeleted(String hostKey, String sessionId) => _deleted.contains((hostKey, sessionId));
+
+  Future<Map<String, EduSessionRecord>> loadAll(String hostKey) =>
+      _serialized((root) async => Map.unmodifiable(await _readRecords(root, hostKey)));
+
+  Future<Map<String, EduSessionRecord>> _readRecords(Directory root, String hostKey) async {
+    final out = <String, EduSessionRecord>{};
     final file = _indexFile(root, hostKey);
-    if (!await file.exists()) return const {};
+    if (!await file.exists()) return out;
+    final Object? decoded;
     try {
-      final raw = await file.readAsString();
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map || decoded['records'] is! List) return const {};
-      final out = <String, EduSessionRecord>{};
-      for (final item in decoded['records'] as List) {
-        final rec = EduSessionRecord.fromJson(item);
-        if (rec != null) out[rec.sessionId] = rec;
-      }
-      return Map.unmodifiable(out);
-    } catch (_) {
-      return const {};
+      decoded = jsonDecode(await file.readAsString());
+    } on FormatException {
+      return out;
     }
-  });
+    if (decoded is! Map || decoded['records'] is! List) return out;
+    // Early previews could contain unrevealed answers and original image bytes.
+    if (decoded['version'] != schemaVersion) {
+      if (decoded['version'] == 1) {
+        for (final item in decoded['records'] as List) {
+          if (item is Map && item['sessionId'] is String) {
+            await _deleteThumbnails(root, hostKey, item['sessionId'] as String);
+          }
+        }
+        await file.delete();
+      }
+      return out;
+    }
+    for (final item in decoded['records'] as List) {
+      final rec = EduSessionRecord.fromJson(item);
+      if (rec != null) out[rec.sessionId] = rec;
+    }
+    return out;
+  }
+
+  Future<void> removeSession(String hostKey, String sessionId) {
+    _deleted.add((hostKey, sessionId));
+    return _serialized((root) async {
+      final map = await _readRecords(root, hostKey);
+      if (map.remove(sessionId) != null) {
+        final file = _indexFile(root, hostKey);
+        await _atomicWriteJson(file, {
+          'version': schemaVersion,
+          'records': [for (final record in map.values) record.toJson()],
+        });
+      }
+      await _deleteThumbnails(root, hostKey, sessionId);
+    });
+  }
+
+  static String _thumbName(String hostKey, String sessionId) {
+    final digest = sha256.convert(utf8.encode('$hostKey::$sessionId')).toString().substring(0, 20);
+    return 'thumb_$digest';
+  }
+
+  // Derive paths from the owner, never from an index field.
+  Future<void> _deleteThumbnails(Directory root, String hostKey, String sessionId) async {
+    final prefix = '${root.path}${Platform.pathSeparator}$_thumbsDirName${Platform.pathSeparator}${_thumbName(hostKey, sessionId)}';
+    for (final ext in const ['png', 'webp', 'gif', 'jpg']) {
+      final file = File('$prefix.$ext');
+      if (await file.exists()) await file.delete();
+    }
+  }
 
   /// Persists a compact image thumbnail for [sessionId] and returns its absolute
   /// file path, or null if [bytes] is empty or exceeds [maxThumbnailBytes].
@@ -1094,7 +1129,7 @@ class EduSessionRecordStore {
     required Uint8List bytes,
     String? mediaType,
   }) => _serialized((root) async {
-    if (bytes.isEmpty || bytes.length > maxThumbnailBytes) return null;
+    if (wasDeleted(hostKey, sessionId) || bytes.isEmpty || bytes.length > maxThumbnailBytes) return null;
     final thumbsDir = Directory('${root.path}${Platform.pathSeparator}$_thumbsDirName');
     await thumbsDir.create(recursive: true);
     final ext = switch (mediaType?.toLowerCase()) {
@@ -1103,8 +1138,7 @@ class EduSessionRecordStore {
       'image/gif' => 'gif',
       _ => 'jpg',
     };
-    final digest = sha256.convert(utf8.encode('$hostKey::$sessionId')).toString().substring(0, 20);
-    final target = File('${thumbsDir.path}${Platform.pathSeparator}thumb_$digest.$ext');
+    final target = File('${thumbsDir.path}${Platform.pathSeparator}${_thumbName(hostKey, sessionId)}.$ext');
     final nonce = '${DateTime.now().microsecondsSinceEpoch}_${_writeNonce++}';
     final tmp = File('${target.path}.$nonce.tmp');
     try {
@@ -1120,21 +1154,9 @@ class EduSessionRecordStore {
   });
 
   Future<EduSessionRecord> upsert(String hostKey, EduSessionRecord record) => _serialized((root) async {
-    await root.create(recursive: true);
+    if (wasDeleted(hostKey, record.sessionId)) return record;
     final file = _indexFile(root, hostKey);
-    final map = <String, EduSessionRecord>{};
-    if (await file.exists()) {
-      try {
-        final decoded = jsonDecode(await file.readAsString());
-        if (decoded is Map && decoded['records'] is List) {
-          for (final item in decoded['records'] as List) {
-            final parsed = EduSessionRecord.fromJson(item);
-            if (parsed != null) map[parsed.sessionId] = parsed;
-          }
-        }
-      } catch (_) {}
-    }
-
+    final map = await _readRecords(root, hostKey);
     final existing = map[record.sessionId];
     final merged = existing == null ? record : existing.mergeWith(record);
     map[merged.sessionId] = merged;
@@ -1152,13 +1174,7 @@ class EduSessionRecordStore {
     });
 
     for (final old in evicted) {
-      final path = old.image?.thumbnailPath;
-      if (path != null && path.isNotEmpty) {
-        try {
-          final f = File(path);
-          if (await f.exists()) await f.delete();
-        } catch (_) {}
-      }
+      await _deleteThumbnails(root, hostKey, old.sessionId);
     }
     return merged;
   });

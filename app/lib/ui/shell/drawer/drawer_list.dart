@@ -7,9 +7,7 @@ import 'package:dsh_client/dsh_client.dart' show SessionSummary;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../board/edu_board_archive.dart' show EduBoardSnapshot;
 import '../../../edu/edu_session_record.dart';
-import '../../../edu/edu_workspace_bridge.dart' show eduBoardSnapshotsProvider;
 import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
 import '../../../state/drawer_view_state.dart';
@@ -83,24 +81,12 @@ class DrawerConversationList extends ConsumerWidget {
     final selectionNotifier = ref.read(drawerSelectionProvider.notifier);
     final edu = ref.watch(eduEditionProvider);
     final eduRecords = edu ? ref.watch(eduSessionRecordsProvider) : const <String, EduSessionRecord>{};
-    final eduBoardsBySession = <String, EduBoardSnapshot>{};
-    if (edu) {
-      final snapshots = ref.watch(eduBoardSnapshotsProvider).value ?? const <EduBoardSnapshot>[];
-      for (final snap in snapshots) {
-        final sid = snap.sessionId?.trim();
-        if (sid != null && sid.isNotEmpty) {
-          eduBoardsBySession.putIfAbsent(sid, () => snap);
-        }
-      }
-    }
-
     Widget tile(SessionSummary s, {bool inFolder = false, bool pinned = false}) {
       final id = s.sessionId;
       final eduRecord = edu
           ? resolveEduSessionPreview(
               summary: s,
               stored: eduRecords[id],
-              latestBoard: eduBoardsBySession[id],
             )
           : null;
       final title = edu

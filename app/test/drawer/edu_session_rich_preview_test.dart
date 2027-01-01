@@ -4,9 +4,10 @@ import 'dart:typed_data';
 
 import 'package:dsh_app/board/edu_board_archive.dart';
 import 'package:dsh_app/edu/edu_session_record.dart';
-import 'package:dsh_app/edu/edu_workspace_bridge.dart' show eduBoardSnapshotsProvider;
+import 'package:dsh_app/edu/edu_workspace_bridge.dart' show eduBoardArchiveProvider, eduBoardSnapshotsProvider;
 import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/edu_session_records_state.dart';
+import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/session_attention_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
@@ -14,6 +15,7 @@ import 'package:dsh_app/ui/shell/drawer/drawer_list.dart';
 import 'package:dsh_app/ui/shell/drawer/session_tile.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -140,6 +142,70 @@ void main() {
       expect(synced.board?.title, '分部积分与定积分技巧');
       expect(synced.board?.stepCount, 2);
       expect(synced.description, contains('白板 2步'));
+    });
+
+    test('a preview cannot expose a result or overwrite a same-id whiteboard in another session', () async {
+      SharedPreferences.setMockInitialValues({});
+      final archive = EduBoardArchive(rootDir: () async => tempDir);
+      const original = EduBoardSnapshot(
+        id: 'board-int-1',
+        title: '会话 A 的板',
+        sessionId: 'A',
+        rawBoardJson: '{}',
+        inkJson: '[{"stroke":1}]',
+        inkStrokeCount: 1,
+        stepCount: 1,
+        updatedAt: '2027-01-01T06:20:00Z',
+      );
+      await archive.saveSnapshot(original);
+      final store = EduSessionRecordStore(rootDir: () async => tempDir);
+      final container = ProviderContainer(overrides: [
+        eduBoardArchiveProvider.overrideWithValue(archive),
+        eduSessionRecordStoreProvider.overrideWithValue(store),
+      ]);
+      addTearDown(container.dispose);
+      final host = EduSessionRecordsController.hostKeyOf(container.read(activeHostProvider));
+      final reply = _kBoardReply.replaceFirst('代入上下限求值', '答案 x=4');
+      final controller = container.read(eduSessionRecordsProvider.notifier);
+      controller.syncFromChat(
+        sessionId: 'B',
+        items: [AssistantChatItem(id: 'a2', text: reply, reasoning: '', seq: 2)],
+      );
+      final cached = (await store.loadAll(host))['B']!;
+      expect(cached.description, contains('识别分部积分结构'));
+      expect(jsonEncode(cached.toJson()), isNot(contains('答案 x=4')));
+      expect(await archive.loadSnapshot(original.id), original);
+      expect((await archive.listSnapshots()).single.sessionId, 'A');
+    });
+
+    test('opening assisted card is not used as the image excerpt or the board summary', () {
+      final reply = _kBoardReply.replaceFirst('"problem"', '"hint"').replaceFirst('识别分部积分结构', '不可见提示');
+      final preview = EduSessionRecordExtractor.fromChatItems(
+        sessionId: 's',
+        items: [
+          UserChatItem(
+            seq: 1, time: DateTime(2027), text: '老师帮我看看这张图',
+            images: const [ImageAttachment(attachmentId: 'img', mediaType: 'image/png')], files: const [],
+          ),
+          AssistantChatItem(id: 'a', text: reply, reasoning: '', seq: 2),
+        ],
+      )!;
+      expect(jsonEncode(preview.toJson()), isNot(contains('不可见提示')));
+      expect(preview.board!.summary, isNull);
+    });
+
+    test('legacy preview text and original image bytes are not restored on startup', () async {
+      final store = EduSessionRecordStore(rootDir: () async => tempDir);
+      final rec = EduSessionRecordExtractor.fromOutgoingMessage(sessionId: 's1', text: '答案 x=4');
+      await store.upsert('local:this', rec);
+      final path = await store.saveThumbnail(hostKey: 'local:this', sessionId: 's1', bytes: _kTinyPng);
+      final file = tempDir.listSync().whereType<File>().single;
+      final payload = jsonDecode(await file.readAsString()) as Map;
+      payload['version'] = 1;
+      await file.writeAsString(jsonEncode(payload));
+      final restored = await EduSessionRecordStore(rootDir: () async => tempDir).loadAll('local:this');
+      expect(restored, isEmpty);
+      expect(File(path!).existsSync(), isFalse);
     });
 
     test('cleanSessionTitle & cold fallback strip raw intake boilerplate and infer file badges', () {
@@ -290,6 +356,12 @@ void main() {
       ];
 
       final records = <String, EduSessionRecord>{
+        's-board': const EduSessionRecord(
+          sessionId: 's-board',
+          displayTitle: '拉格朗日中值定理几何直觉',
+          board: EduSessionBoardBadge(boardId: 'b-lagrange', title: '拉格朗日中值定理几何直觉', stepCount: 3),
+          updatedAt: '2027-01-01T05:50:00Z',
+        ),
         's-file': EduSessionRecord(
           sessionId: 's-file',
           displayTitle: '高数期末卷第3题精讲',
@@ -317,11 +389,11 @@ void main() {
       final archivedBoards = [
         EduBoardSnapshot(
           id: 'b-lagrange',
-          title: '拉格朗日中值定理几何直觉',
+          title: '其他主机的同号归档',
           subject: '高数',
           sessionId: 's-board',
           rawBoardJson: '{}',
-          stepCount: 3,
+          stepCount: 9,
           inkStrokeCount: 5,
           updatedAt: '2027-01-01T05:50:00Z',
         ),
@@ -387,6 +459,7 @@ void main() {
           // 3. Whiteboard-linked session displays compact whiteboard badge + clear description.
           expect(find.byKey(const ValueKey('session-board-badge-s-board')), findsOneWidget);
           expect(find.text('白板 3步'), findsOneWidget);
+          expect(find.text('白板 9步'), findsNothing);
         }
       }
     });

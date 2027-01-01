@@ -6,11 +6,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../board/edu_board_archive.dart' show EduBoardSnapshot;
 import '../../desktop/platform.dart';
 import '../../desktop/ui/desktop_bits.dart' show desktopFocusRing, desktopHoverFill;
 import '../../edu/edu_session_record.dart';
-import '../../edu/edu_workspace_bridge.dart' show eduBoardSnapshotsProvider;
 import '../../l10n/l10n.dart';
 import '../../state/connection_state.dart';
 import '../../state/edu_edition.dart';
@@ -545,23 +543,12 @@ class _SearchBody extends ConsumerWidget {
     final current = ref.watch(currentSessionProvider);
     final clock = now ?? DateTime.now();
     final eduRecords = edu ? ref.watch(eduSessionRecordsProvider) : const <String, EduSessionRecord>{};
-    final eduBoardsBySession = <String, EduBoardSnapshot>{};
-    if (edu) {
-      final snapshots = ref.watch(eduBoardSnapshotsProvider).value ?? const <EduBoardSnapshot>[];
-      for (final snap in snapshots) {
-        final sid = snap.sessionId?.trim();
-        if (sid != null && sid.isNotEmpty) {
-          eduBoardsBySession.putIfAbsent(sid, () => snap);
-        }
-      }
-    }
     Widget tile(SessionSearchResult r, int flatIndex) {
       final highlighted = flatIndex == activeHighlight;
       final eduRecord = edu
           ? resolveEduSessionPreview(
               summary: r.session,
               stored: eduRecords[r.session.sessionId],
-              latestBoard: eduBoardsBySession[r.session.sessionId],
             )
           : null;
       return SearchResultTile(

@@ -10,6 +10,7 @@ import 'composer_quote.dart';
 import 'connection_state.dart';
 import 'draft_store.dart';
 import 'drawer_view_state.dart';
+import 'edu_session_records_state.dart';
 import 'hosts_state.dart';
 import 'image_snapshots.dart';
 import 'read_list_cache.dart';
@@ -142,6 +143,8 @@ class SessionDeletionController extends Notifier<bool> {
     final identity = ref.read(readListIdentityProvider);
     final snapshots = ref.read(imageSnapshotsProvider);
     final snapshotHost = imageSnapshotHost(owner.connection);
+    final previews = ref.read(eduSessionRecordStoreProvider);
+    final previewHost = EduSessionRecordsController.hostKeyOf(owner.host);
     state = true;
     try {
       if (!owned()) return const SessionDeletionResult(retired: true);
@@ -166,6 +169,14 @@ class SessionDeletionController extends Notifier<bool> {
               debugPrint('Image snapshot cleanup failed: ${error.runtimeType}');
             }),
           );
+          unawaited(
+            previews.removeSession(previewHost, id).catchError((Object error) {
+              debugPrint('Session preview cleanup failed: ${error.runtimeType}');
+            }),
+          );
+          if (ref.mounted && ref.exists(eduSessionRecordsProvider)) {
+            ref.read(eduSessionRecordsProvider.notifier).forget(previewHost, id);
+          }
           // A late response belongs to its old Host, never to a new screen.
           if (!owned()) break;
           deleted.add(id);
