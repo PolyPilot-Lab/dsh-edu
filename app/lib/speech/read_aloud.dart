@@ -104,6 +104,10 @@ class ReadAloudController extends Notifier<ReadAloudState> {
   static double _clampPlaybackRate(double rate) =>
       rate.isFinite ? rate.clamp(0.75, 1.5).toDouble() : 1.0;
 
+  /// Identifies one read across loading, rate changes and playback ticks.
+  /// Different pages can start successive reads of the same message ID.
+  int? get activeRun => state.id == null ? null : _run;
+
   @override
   ReadAloudState build() {
     _hasUserSetPlaybackRate = false;
@@ -288,12 +292,12 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       onError?.call(const DeepSeekSpeechError(DeepSeekSpeechFailure.rejected));
       return;
     }
+    final run = ++_run;
     state = ReadAloudState(
       id: messageId,
       phase: ReadAloudPhase.loading,
       playbackRate: state.playbackRate,
     );
-    final run = ++_run;
     // Wait for persisted speed and chosen voice before starting playback.
     await _loadedRate;
     if (run != _run || !ref.mounted) return;
