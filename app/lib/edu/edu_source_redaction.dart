@@ -1,14 +1,10 @@
 import 'edu_bookshelf_model.dart';
 import 'edu_exam_splitter.dart';
 import 'edu_material_parser.dart';
-import 'edu_workspace_bridge.dart';
 
-Iterable<String> revealedQuestionKeys(String subject, List<EduParsedQuestion> questions) {
-  final withAnswers = questions.where((q) => q.maskedAnswer != null || q.maskedExplanation != null);
-  // When only the raw answer block is available, the reveal covers the paper.
-  return (withAnswers.isEmpty ? questions : withAnswers).map(
-    (q) => eduLedgerKeyForQuestion(subject: subject, question: q),
-  );
+extension EduSourceQuestion on EduParsedQuestion {
+  bool get hasMaskedSolution =>
+      (maskedAnswer?.trim().isNotEmpty ?? false) || (maskedExplanation?.trim().isNotEmpty ?? false);
 }
 
 final RegExp _kAnswerSectionHeaderRe = RegExp(
@@ -32,35 +28,18 @@ final RegExp _kNewQuestionStemRe = RegExp(
   r'^\s*(?:第\s*\d{1,4}\s*题|[（(]\d{1,4}[）)]|\d{1,4}[.．、)）:：])\s*(?![A-H](?:\s|$))(?:.*[?？]|.{6,})',
 );
 
-/// Separates answer/explanation text out of raw material pages into
-/// the hidden field. The visible text is also used for sending to the board.
+/// Mapped answers stay on their original questions. Only a key that could
+/// not be split needs a single masked field. The board receives safePageText.
 ({String safePageText, String? maskedAnswer}) redactMaterialPages(
   List<EduSourcePageRecord> pages,
   List<EduParsedQuestion> parsedQuestions,
 ) {
-  // The splitter already removes inline keys, table columns and explanations.
-  // Never concatenate its hidden fields back into a verbatim page or a prompt.
-  final structuredAnswers = <String>[];
-  for (final q in parsedQuestions) {
-    final ans = q.maskedAnswer?.trim() ?? '';
-    final expl = q.maskedExplanation?.trim() ?? '';
-    if (ans.isEmpty && expl.isEmpty) continue;
-    structuredAnswers.add(
-      [
-        if (ans.isNotEmpty) '第 ${q.numberLabel} 题：$ans',
-        if (expl.isNotEmpty) (ans.isEmpty ? '第 ${q.numberLabel} 题解析：$expl' : '解析：$expl'),
-      ].join('\n'),
-    );
+  if (parsedQuestions.any((q) => q.hasMaskedSolution)) {
+    final prompts = parsedQuestions.map((q) => '第 ${q.numberLabel} 题 · ${q.pageLabel}\n${q.buildStudentPrompt()}');
+    return (safePageText: prompts.join('\n\n'), maskedAnswer: null);
   }
-  final table = pages.any((p) => containsAnswerTable(p.text));
-  if (structuredAnswers.isNotEmpty || table) {
-    final visible = (structuredAnswers.isEmpty ? const <EduParsedQuestion>[] : parsedQuestions).map(
-      (q) => '第 ${q.numberLabel} 题 · ${q.pageLabel}\n${q.buildStudentPrompt()}',
-    );
-    return (
-      safePageText: visible.isEmpty ? '（含参考答案的表格已遮挡）' : visible.join('\n\n'),
-      maskedAnswer: structuredAnswers.isEmpty ? pages.map((p) => p.text).join('\n') : structuredAnswers.join('\n\n'),
-    );
+  if (pages.any((p) => containsAnswerTable(p.text))) {
+    return (safePageText: '（含参考答案的表格已遮挡）', maskedAnswer: pages.map((p) => p.text).join('\n'));
   }
 
   final safePageChunks = <String>[];

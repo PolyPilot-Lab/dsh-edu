@@ -1754,17 +1754,22 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     await showEduSourceViewerSheet(
       context,
       snippet: snippet,
-      onRevealMaskedAnswer: () async {
-        final keys = revealedQuestionKeys(subjectName, parsedQuestions);
-        final result = await container.read(studyLedgerWriterProvider).recordView(
-          key: keys.firstOrNull ?? ledgerKey,
-          relatedKeys: keys.skip(1),
-          source: fileName,
-          sourceRef: pageLabel,
-          note: '在原页溯源层查看了参考答案',
-        );
-        return result.ok;
-      },
+      material: (
+        questions: parsedQuestions,
+        recordView: (question) async {
+          // A raw key with no reliable mapping can expose the whole paper.
+          final viewed = question == null ? parsedQuestions : [question];
+          final keys = viewed.map((q) => eduLedgerKeyForQuestion(subject: subjectName, question: q));
+          final result = await container.read(studyLedgerWriterProvider).recordView(
+            key: keys.firstOrNull ?? ledgerKey,
+            relatedKeys: keys.skip(1),
+            source: fileName,
+            sourceRef: question?.pageLabel ?? pageLabel,
+            note: '在原页溯源层查看了参考答案',
+          );
+          return result.ok;
+        },
+      ),
       onSendToBoard: (s) {
         final trimmed = s.pageText.trim();
         final excerpt = trimmed.length > 700 ? '${trimmed.substring(0, 700)}…' : trimmed;

@@ -100,24 +100,52 @@ void main() {
     return ProviderScope.containerOf(tester.element(find.byType(chat ? ChatScreen : EduBookshelfDrawerBody)));
   }
 
-  testWidgets('drawer masks CSV before reveal and registers every revealed question', (tester) async {
-    await pump(tester);
+  testWidgets('drawer reveals only the requested CSV answer and never includes answers in a board prompt', (
+    tester,
+  ) async {
+    final container = await pump(tester);
     final body = tester.widget<EduBookshelfDrawerBody>(find.byType(EduBookshelfDrawerBody));
     body.onOpenMaterial!(body.subjects.first.materials.single);
     await pumpFrames(tester);
     final viewer = tester.widget<EduSourceViewerSheet>(find.byType(EduSourceViewerSheet));
     expect(viewer.snippet.pageText, contains('加上十'));
     expect(viewer.snippet.pageText, isNot(contains('秘密解析')));
-    expect(viewer.snippet.maskedAnswer, contains('秘密解析'));
+    expect(viewer.snippet.maskedAnswer, isNull);
+    expect(find.textContaining('秘密解析'), findsNothing);
     expect(file.existsSync(), isFalse);
-    final reveal = find.text('查看原卷参考答案（记为已看）');
-    await tester.ensureVisible(reveal);
-    await pumpFrames(tester);
-    await tester.tap(reveal);
-    await pumpFrames(tester);
+
+    Future<void> tap(String label) async {
+      final button = find.text(label);
+      await Scrollable.ensureVisible(tester.element(button), alignment: 0.5);
+      await pumpFrames(tester);
+      await tester.tap(button);
+      await pumpFrames(tester);
+    }
+
+    final revision = container.read(studyLedgerRevisionProvider);
+    await tap('查看第 2 题答案');
+    expect(find.textContaining('秘密解析2'), findsOneWidget);
+    expect(find.textContaining(RegExp('秘密解析[13456]')), findsNothing);
+    expect(find.bySemanticsLabel(RegExp('秘密解析[13456]')), findsNothing);
     final items = StudyLedger.parse(file.readAsStringSync()).items;
-    expect(items.map((e) => e.key), [for (int i = 1; i <= 6; i++) '数学/试卷.csv·第$i题']);
-    expect(items.every((e) => e.seenAnswer), isTrue);
+    expect(items.single.key, '数学/试卷.csv·第2题');
+    expect(items.single.seenAnswer, isTrue);
+    await tap('重新遮挡');
+    expect(find.textContaining('秘密解析'), findsNothing);
+    await tap('查看第 2 题答案');
+    expect(container.read(studyLedgerRevisionProvider), revision + 1);
+    await tap('查看第 1 题答案');
+    expect(find.textContaining('秘密解析2'), findsNothing);
+    expect(find.textContaining('秘密解析1'), findsOneWidget);
+    expect(
+      StudyLedger.parse(file.readAsStringSync()).items.map((item) => item.key),
+      unorderedEquals(['数学/试卷.csv·第2题', '数学/试卷.csv·第1题']),
+    );
+
+    await tap('送上白板细讲');
+    final prompt = container.read(composerInsertProvider)!.token;
+    expect(prompt, contains('加上十'));
+    expect(prompt, isNot(contains('秘密解析')));
   });
 
   testWidgets('narrow archive route passes the actual grading attachment to the current draft', (tester) async {

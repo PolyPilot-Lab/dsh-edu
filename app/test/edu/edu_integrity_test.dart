@@ -106,7 +106,7 @@ void main() {
     expect(StudyLedger.parse(file.readAsStringSync()).findByKey('O')?.clearedBy, 'V2');
   });
 
-  test('masked CSV and TSV rows map to the exact questions revealed in one transaction', () async {
+  test('CSV and TSV solutions stay on their questions, not in the shared snippet', () async {
     for (final delim in [',', '\t']) {
       final text = '题目,答案,解析\n太阳系中最大的行星是什么？,木星,体积最大\n地球的卫星是什么？,月球,天然卫星'.replaceAll(',', delim);
       final questions = splitExamQuestions(
@@ -121,8 +121,9 @@ void main() {
       expect(view.safePageText, contains('太阳系'));
       expect(view.safePageText, isNot(contains('木星')));
       expect(view.safePageText, isNot(contains('天然卫星')));
-      expect(view.maskedAnswer, contains('木星'));
-      final keys = revealedQuestionKeys('数学', questions).toList();
+      expect(view.maskedAnswer, isNull);
+      expect(questions.first.maskedAnswer, '木星');
+      final keys = questions.map((q) => eduLedgerKeyForQuestion(subject: '数学', question: q)).toList();
       expect(keys, ['数学/练习.txt·第1题', '数学/练习.txt·第2题']);
       final revision = container.read(studyLedgerRevisionProvider);
       expect((await writer.recordView(key: keys.first, relatedKeys: keys.skip(1))).ok, isTrue);
@@ -246,6 +247,86 @@ void main() {
     await tester.tap(reveal);
     await tester.pumpAndSettle();
     expect(find.text('已记为已看'), findsOneWidget);
+  });
+
+  testWidgets('a pending or failed view stays masked, and a late reply cannot reveal a different paper', (
+    tester,
+  ) async {
+    final questions = splitExamQuestions(
+      const EduExtractedMaterial(
+        fileName: '练习.csv',
+        format: 'csv',
+        pages: [EduMaterialPage(pageNumber: 1, label: 'P.1', text: '题目,答案,解析\n地球的卫星是什么？,月球,天然卫星')],
+        truncated: false,
+      ),
+    );
+    final pending = Completer<bool>();
+    final retry = Completer<bool>();
+    var writes = 0;
+    Widget build(String fileName) => _app(
+      EduSourceViewerSheet(
+        snippet: EduSourceSnippet(fileName: fileName, pageLabel: 'P.1', pageText: '地球的卫星是什么？'),
+        material: (
+          questions: questions,
+          recordView: (question) {
+            expect(question, same(questions.single));
+            return switch (++writes) {
+              1 => pending.future,
+              2 => retry.future,
+              _ => Future.value(true),
+            };
+          },
+        ),
+      ),
+    );
+    await tester.pumpWidget(build('甲卷'));
+    final reveal = find.text('查看第 1 题答案');
+    await tester.tap(reveal);
+    await tester.tap(reveal);
+    await tester.pump();
+    expect(writes, 1);
+    expect(find.textContaining('月球'), findsNothing);
+    pending.complete(false);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('未能保存查看记录'), findsOneWidget);
+    expect(find.textContaining('月球'), findsNothing);
+    await tester.tap(reveal);
+    await tester.pumpWidget(build('乙卷'));
+    retry.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('月球'), findsNothing);
+    expect(find.text('已记为已看'), findsNothing);
+    await tester.tap(reveal);
+    await tester.pumpAndSettle();
+    expect(writes, 3);
+    expect(find.textContaining('月球'), findsOneWidget);
+  });
+
+  testWidgets('a raw answer key discloses its scope and records the whole group before opening', (tester) async {
+    final questions = [_question(1), _question(2)];
+    var calls = 0;
+    await tester.pumpWidget(
+      _app(
+        EduSourceViewerSheet(
+          snippet: const EduSourceSnippet(fileName: '原卷', pageLabel: 'P.1', pageText: '问题', maskedAnswer: '全卷答案'),
+          material: (
+            questions: questions,
+            recordView: (question) async {
+              expect(question, isNull);
+              return ++calls == 2;
+            },
+          ),
+        ),
+      ),
+    );
+    expect(find.textContaining('全部记为已看'), findsOneWidget);
+    final reveal = find.text('查看原卷参考答案（记为已看）');
+    await tester.tap(reveal);
+    await tester.pumpAndSettle();
+    expect(find.text('全卷答案'), findsNothing);
+    await tester.tap(reveal);
+    await tester.pumpAndSettle();
+    expect(find.text('全卷答案'), findsOneWidget);
   });
 
   testWidgets('gate never advertises a scheduled retest on pending or failed writes', (tester) async {
