@@ -9,6 +9,7 @@
 
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' show ClipOp;
 
 import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
@@ -26,6 +27,7 @@ import '../../board/edu_board_patch.dart' show EduBoardBranchLink;
 import '../../feel/feel.dart';
 import '../common/stylus_slider.dart';
 import '../theme/typography.dart';
+import 'edu_board_card.dart' show EduBoardCardAnchors;
 import 'edu_board_ink_renderer.dart';
 import 'edu_board_labs.dart';
 import 'edu_board_motion.dart';
@@ -1860,6 +1862,32 @@ class _WorldInkPainter extends CustomPainter {
       old.circledRects.length != circledRects.length;
 }
 
+/// Endpoints for a curved callout arrow cue (`tail -> ctrl -> tip`).
+/// Numbered formulas need room for both wings and the moving marker.
+@visibleForTesting
+({Offset tail, Offset ctrl, Offset tip}) computeEduCueArrowGeometry({
+  required Rect cardRect,
+  required Rect targetRect,
+  required EduCueTarget target,
+  Rect? formulaTag,
+}) {
+  if (target == EduCueTarget.formula && formulaTag != null) {
+    // A wing reaches hypot(12.5, 6.8) plus half its 3.1 stroke width.
+    final x = math.min(targetRect.right - 2, formulaTag.left - 17);
+    final y = math.min(targetRect.top - 10, formulaTag.top - 18);
+    return (
+      tip: Offset(x, math.min(targetRect.top + 6, formulaTag.top)),
+      tail: Offset(cardRect.right + 12, y),
+      ctrl: Offset(x, y),
+    );
+  }
+  return (
+    tip: Offset(math.min(cardRect.right - 6, targetRect.right + 4), targetRect.center.dy),
+    tail: Offset(cardRect.right + 14, targetRect.top - 2),
+    ctrl: Offset(cardRect.right + 20, targetRect.center.dy - 10),
+  );
+}
+
 class _TeacherCueOverlayPainter extends CustomPainter {
   _TeacherCueOverlayPainter({
     required this.camera,
@@ -1921,12 +1949,14 @@ class _TeacherCueOverlayPainter extends CustomPainter {
 
   /// Draws a crisp moving red marker / chalk nib highlight right at the live
   /// stroke tip while a teacher circle, underline, or arrow is being traced.
-  void _drawTeacherMarkerNib(Canvas canvas, Offset pos, Color color, double alpha) {
+  void _drawTeacherMarkerNib(Canvas canvas, Offset pos, Color color, double alpha, {Rect? formulaTag}) {
+    canvas.save();
+    // The barrel and its glow can extend beyond even a fitted stroke.
+    if (formulaTag != null) canvas.clipRect(formulaTag.inflate(1), clipOp: ClipOp.difference);
     canvas.drawCircle(pos, 11.0, Paint()..color = color.withValues(alpha: (chalk ? 0.34 : 0.24) * alpha));
     canvas.drawCircle(pos, 5.8, Paint()..color = color.withValues(alpha: 0.72 * alpha));
     canvas.drawCircle(pos, 2.8, Paint()..color = Colors.white.withValues(alpha: 0.96 * alpha));
 
-    canvas.save();
     canvas.translate(pos.dx, pos.dy);
     canvas.rotate(0.62);
     if (chalk) {
@@ -2035,6 +2065,12 @@ class _TeacherCueOverlayPainter extends CustomPainter {
     // A delayed mark may outlive its destination in the visible layout.
     // Never paint the callout on the source card alone.
     if (cue.toStepId != null && !stepRects.containsKey(cue.toStepId)) return;
+    final anchors = stepAnchors[state.resolvedStepId];
+    final formulaMark =
+        cue.target == EduCueTarget.formula && (cue.kind == EduCueKind.arrow || cue.kind == EduCueKind.circle);
+    // Wait for the first card layout rather than painting across an unmeasured number.
+    if (formulaMark && anchors == null && (stepModels[state.resolvedStepId]?.tag?.trim().isNotEmpty ?? false)) return;
+    final tag = formulaMark && anchors is EduBoardCardAnchors ? anchors.formulaTag?.shift(cardRect.topLeft) : null;
     final color = _cueColor(cue.color);
     final alpha = state.opacity.clamp(0.0, 1.0);
     // A constant laser speed keeps the persistence window fixed in both time and distance.
@@ -2091,7 +2127,7 @@ class _TeacherCueOverlayPainter extends CustomPainter {
 
     switch (cue.kind) {
       case EduCueKind.circle:
-        final loop = Path();
+        var loop = Path();
         final isElongated =
             targetRect.width > targetRect.height * 3.5 || targetRect.height > targetRect.width * 2.2;
         if (isElongated) {
@@ -2120,6 +2156,17 @@ class _TeacherCueOverlayPainter extends CustomPainter {
             } else {
               loop.lineTo(x, y);
             }
+          }
+        }
+        if (tag != null) {
+          // Fit the actual loop, including superellipse padding or ellipse wobble,
+          // and leave room for half the outer 7.4 stroke. Keep the left edge fixed.
+          final bounds = loop.getBounds();
+          final right = tag.left - 5;
+          if (bounds.right > right) {
+            final scale = (right - bounds.left) / bounds.width;
+            final fit = Matrix4.diagonal3Values(scale, 1, 1)..setTranslationRaw(bounds.left * (1 - scale), 0, 0);
+            loop = loop.transform(fit.storage);
           }
         }
         _drawPartialPath(
@@ -2156,7 +2203,7 @@ class _TeacherCueOverlayPainter extends CustomPainter {
             ..strokeJoin = StrokeJoin.round,
         );
         if (tip != null) {
-          _drawTeacherMarkerNib(canvas, tip, color, alpha);
+          _drawTeacherMarkerNib(canvas, tip, color, alpha, formulaTag: tag);
         }
         if (cue.note case final note? when t > 0.45) {
           final noteAlpha = ((t - 0.45) / 0.35).clamp(0.0, 1.0) * alpha;
@@ -2215,9 +2262,12 @@ class _TeacherCueOverlayPainter extends CustomPainter {
         }
 
       case EduCueKind.arrow:
-        final tip = Offset(math.min(cardRect.right - 6, targetRect.right + 4), targetRect.center.dy);
-        final tail = Offset(cardRect.right + 14, targetRect.top - 2);
-        final ctrl = Offset(cardRect.right + 20, targetRect.center.dy - 10);
+        final (:tail, :ctrl, :tip) = computeEduCueArrowGeometry(
+          cardRect: cardRect,
+          targetRect: targetRect,
+          target: cue.target,
+          formulaTag: tag,
+        );
         final shaft = Path()
           ..moveTo(tail.dx, tail.dy)
           ..quadraticBezierTo(ctrl.dx, ctrl.dy, tip.dx, tip.dy);
@@ -2251,9 +2301,9 @@ class _TeacherCueOverlayPainter extends CustomPainter {
           canvas.drawLine(w2, tip, paint);
         }
         if (shaftTip != null) {
-          _drawTeacherMarkerNib(canvas, shaftTip, color, alpha);
+          _drawTeacherMarkerNib(canvas, shaftTip, color, alpha, formulaTag: tag);
         } else if (t > 0.01 && t < 0.99) {
-          _drawTeacherMarkerNib(canvas, tip, color, alpha);
+          _drawTeacherMarkerNib(canvas, tip, color, alpha, formulaTag: tag);
         }
         if (cue.note case final note? when t > 0.30) {
           final noteAlpha = ((t - 0.30) / 0.32).clamp(0.0, 1.0) * alpha;

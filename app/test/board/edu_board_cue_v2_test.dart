@@ -251,5 +251,35 @@ void main() {
         expect(tester.takeException(), isNull);
       }
     });
+
+    test('only a numbered formula moves the arrow above the tag', () {
+      const cardRect = Rect.fromLTWH(0, 0, 320, 140);
+      const targetRect = Rect.fromLTWH(20, 48, 238, 44);
+      const tag = Rect.fromLTWH(258, 62, 50, 16);
+
+      final formula = computeEduCueArrowGeometry(
+        cardRect: cardRect,
+        targetRect: targetRect,
+        target: EduCueTarget.formula,
+        formulaTag: tag,
+      );
+      final body = computeEduCueArrowGeometry(
+        cardRect: cardRect,
+        targetRect: targetRect,
+        target: EduCueTarget.body,
+        formulaTag: tag,
+      );
+      final unnumbered = computeEduCueArrowGeometry(
+        cardRect: cardRect,
+        targetRect: targetRect,
+        target: EduCueTarget.formula,
+      );
+
+      expect(formula.tip.dy, lessThan(tag.top));
+      expect(formula.tip.dx, lessThan(tag.left));
+      expect(formula.tail.dy, lessThan(targetRect.top));
+      expect(unnumbered, body);
+      expect(body, (tail: const Offset(334, 46), ctrl: const Offset(340, 60), tip: const Offset(262, 70)));
+    });
   });
 }

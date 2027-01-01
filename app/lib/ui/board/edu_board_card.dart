@@ -3,6 +3,7 @@
 // left marker accent bar, crisp chalk/marker active outline, and smooth
 // chalkboard surface adaptation) rather than a heavy nested SaaS box.
 
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -99,7 +100,7 @@ class EduBoardCard extends StatefulWidget {
       writeProgressListenable != null ? writeProgressListenable!.value < 0.999 : _writingActive;
 
   /// Reports measured card-local bounding boxes for cue sub-regions (`formula`, `lab`).
-  final ValueChanged<Map<EduCueTarget, Rect>>? onAnchorsMeasured;
+  final ValueChanged<EduBoardCardAnchors>? onAnchorsMeasured;
 
   /// Only request the page's ink history for a card that has a scratchpad.
   final ValueGetter<EduInkController>? scratchpadController;
@@ -126,13 +127,21 @@ class EduBoardCard extends StatefulWidget {
   State<EduBoardCard> createState() => _EduBoardCardState();
 }
 
+/// Keep the equation number clear of strokes without adding a new cue target.
+final class EduBoardCardAnchors extends UnmodifiableMapView<EduCueTarget, Rect> {
+  EduBoardCardAnchors(super.source, {this.formulaTag});
+
+  final Rect? formulaTag;
+}
+
 class _EduBoardCardState extends State<EduBoardCard> {
   final GlobalKey _cardKey = GlobalKey();
   final GlobalKey _titleKey = GlobalKey();
   final GlobalKey _formulaKey = GlobalKey();
+  final GlobalKey _formulaTagKey = GlobalKey();
   final GlobalKey _bodyKey = GlobalKey();
   final GlobalKey _labKey = GlobalKey();
-  Map<EduCueTarget, Rect> _lastAnchors = const {};
+  EduBoardCardAnchors _lastAnchors = EduBoardCardAnchors(const {});
   bool _anchorMeasureScheduled = false;
   String? _uiMemoryKey;
 
@@ -161,7 +170,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
         oldWidget.active != widget.active ||
         (oldWidget.onAnchorsMeasured == null) != (widget.onAnchorsMeasured == null)) {
       if (oldWidget.step.id != widget.step.id) {
-        _lastAnchors = const {};
+        _lastAnchors = EduBoardCardAnchors(const {});
       }
       _scheduleAnchorMeasure();
     }
@@ -211,9 +220,10 @@ class _EduBoardCardState extends State<EduBoardCard> {
     if (localRectOf(_formulaKey) case final f?) next[EduCueTarget.formula] = f;
     if (localRectOf(_bodyKey) case final b?) next[EduCueTarget.body] = b;
     if (localRectOf(_labKey) case final l?) next[EduCueTarget.lab] = l;
-    if (_anchorsClose(_lastAnchors, next)) return;
-    _lastAnchors = next;
-    cb(Map.unmodifiable(next));
+    final tag = localRectOf(_formulaTagKey);
+    if (_lastAnchors.formulaTag == tag && _anchorsClose(_lastAnchors, next)) return;
+    _lastAnchors = EduBoardCardAnchors(next, formulaTag: tag);
+    cb(_lastAnchors);
   }
 
   Color _kindColor(BuildContext context, bool chalk) {
@@ -449,6 +459,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
                 padding: const EdgeInsets.only(left: 4),
                 child: Text(
                   tag,
+                  key: _formulaTagKey,
                   style: AppType.tabular(
                     AppType.boardHandStyle(
                       size: 13.5,
