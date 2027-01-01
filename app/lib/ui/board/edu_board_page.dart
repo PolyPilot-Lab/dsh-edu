@@ -1140,7 +1140,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   void _stopPlayer() {
     _playerTicker?.stop();
-    if (_player?.phase == EduPlayerPhase.awaitingVoice) _writingNotifier.finishNow();
+    // Discarding a paused checkpoint also discards the only way to restart a held card.
+    if (_player?.phase == EduPlayerPhase.awaitingVoice || _player?.phase == EduPlayerPhase.interrupted) {
+      _writingNotifier.finishNow();
+    }
     _player?.dispose();
     _player = null;
   }

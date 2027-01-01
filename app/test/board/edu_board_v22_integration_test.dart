@@ -175,6 +175,25 @@ void main() {
       });
     }
 
+    testWidgets('overview releases a card interrupted while waiting for speech', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final doc = parseEduBoard(_v22TwoColumnJson)!;
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, autoStartLecture: true)));
+      await tester.pump(const Duration(milliseconds: 100));
+      final card = find.byWidgetPredicate((w) => w is EduBoardCard && w.step.id == 's1');
+      expect(tester.widget<EduBoardCard>(card).writeProgress, 0);
+      await tester.dragFrom(const Offset(780, 430), const Offset(-120, 40));
+      await tester.pump();
+      expect(find.textContaining('主线已暂停'), findsOneWidget);
+      await tester.tap(find.byTooltip('全览白板'));
+      await tester.pump();
+      expect(find.textContaining('主线已暂停'), findsNothing);
+      expect(tester.widget<EduBoardCard>(card).writeProgress, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets('removing a pending focus target on the same board discards its timer', (tester) async {
       final original = parseEduBoard('''
         {"id":"revised","title":"练习","reveal":"step","steps":[
