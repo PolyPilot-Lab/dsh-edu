@@ -16,7 +16,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../board/edu_board_archive.dart';
 import '../board/edu_math_expr.dart';
-import '../state/hosts_state.dart';
+import '../state/edu_host_scope.dart';
 import '../state/study_ledger_state.dart';
 import 'edu_bookshelf_model.dart';
 import 'edu_bookshelf_store.dart';
@@ -43,9 +43,8 @@ final eduBoardSupportDirectoryProvider = Provider<Future<Directory> Function()>(
 /// Legacy archives may belong to any host. Even the default host needs its
 /// own namespace; a display name is neither stable nor an owner identifier.
 final eduBoardArchiveProvider = Provider<EduBoardArchive>((ref) {
-  final host = ref.watch(activeHostProvider);
+  final scope = ref.watch(eduHostScopeProvider);
   final support = ref.watch(eduBoardSupportDirectoryProvider);
-  final scope = sha256.convert(utf8.encode(jsonEncode([host.kind.name, host.id]))).toString();
   return EduBoardArchive(
     hostScope: scope,
     rootDir: () async => Directory.fromUri((await support()).uri.resolve('edu_boards_by_host/$scope/')),
