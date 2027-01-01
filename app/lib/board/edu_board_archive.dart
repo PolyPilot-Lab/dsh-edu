@@ -11,8 +11,10 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'edu_board_encoding.dart';
 import 'edu_board_ink.dart';
 import 'edu_board_model.dart';
+import 'edu_board_stream.dart';
 
 /// Immutable persisted snapshot of a single DSH-EDU whiteboard session.
 final class EduBoardSnapshot {
@@ -31,10 +33,10 @@ final class EduBoardSnapshot {
     required this.updatedAt,
   });
 
-  /// Builds a snapshot directly from a parsed [EduBoardDoc] and its raw JSON source.
+  /// The effective document takes precedence over a caller's original chat fence.
   factory EduBoardSnapshot.fromDoc(
     EduBoardDoc doc, {
-    required String rawBoardJson,
+    String? rawBoardJson,
     String? sessionId,
     String inkJson = '[]',
     int? inkStrokeCount,
@@ -50,7 +52,7 @@ final class EduBoardSnapshot {
       subject: doc.subject,
       ledgerKey: doc.ledgerKey,
       sessionId: sessionId,
-      rawBoardJson: rawBoardJson,
+      rawBoardJson: encodeEduBoard(doc),
       inkJson: inkJson,
       revealedCount: resolvedReveal < 0 ? 0 : resolvedReveal,
       surface: surface,
@@ -88,8 +90,15 @@ final class EduBoardSnapshot {
 
   /// Parses [rawBoardJson] back into an [EduBoardDoc], or null if absent/invalid.
   EduBoardDoc? parseBoardDoc() {
-    if (rawBoardJson.trim().isEmpty) return null;
-    return parseEduBoard(rawBoardJson, fallbackId: id);
+    if (rawBoardJson.isEmpty || rawBoardJson.length > EduBoardArchive.maxRawBoardBytes) return null;
+    try {
+      final map = jsonDecode(rawBoardJson);
+      if (map is! Map<String, Object?>) return null;
+      return parseEduBoardMap(map, fallbackId: id, archived: true);
+    } on FormatException {
+      // Older snapshots can contain a stream of NDJSON events or a fenced board.
+      return parseStreamingEduBoard(rawBoardJson, fallbackId: id)?.doc;
+    }
   }
 
   /// Decodes [inkJson] into sanitized world-space [EduInkStroke] instances.
@@ -281,7 +290,28 @@ class EduBoardArchive {
 
   /// Atomically persists [snapshot] to `boards/<safeId>.json` and updates `index.json`.
   /// Evicts oldest snapshots beyond [maxSnapshots] and cleans up their payload files.
-  Future<EduBoardSnapshot> saveSnapshot(EduBoardSnapshot snapshot) => _serialized((root) async {
+  Future<EduBoardSnapshot> saveSnapshot(EduBoardSnapshot snapshot) =>
+      _serialized((root) => _saveSnapshot(root, snapshot));
+
+  /// Merge the resolved content under the same lock as ink and progress writes.
+  /// Opening an earlier chat card must not roll an expanded board back to its base.
+  Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot document) => _serialized((root) async {
+    final previous = await _readBoardPayloadFile(_boardFileForId(root, document.id));
+    if (previous == null) return _saveSnapshot(root, document);
+    if (previous.rawBoardJson == document.rawBoardJson ||
+        (previous.hasBoardPayload && previous.stepCount > document.stepCount)) {
+      return null;
+    }
+    return _saveSnapshot(root, document.copyWith(
+      inkJson: previous.inkJson,
+      inkStrokeCount: previous.inkStrokeCount,
+      sessionId: previous.sessionId,
+      surface: previous.surface,
+      revealedCount: previous.revealedCount,
+    ));
+  });
+
+  Future<EduBoardSnapshot> _saveSnapshot(Directory root, EduBoardSnapshot snapshot) async {
     final id = snapshot.id.trim();
     if (id.isEmpty) {
       throw ArgumentError.value(snapshot.id, 'snapshot.id', 'Board id must not be empty.');
@@ -306,7 +336,7 @@ class EduBoardArchive {
 
     await _upsertIndexWithEviction(root, normalized);
     return normalized;
-  });
+  }
 
   /// Loads the full [EduBoardSnapshot] payload for [id], or null if missing/corrupt.
   Future<EduBoardSnapshot?> loadSnapshot(String id) => _serialized((root) async {
