@@ -390,6 +390,15 @@ class EduBoardArchive {
   Future<EduBoardSnapshot> saveSnapshot(EduBoardSnapshot snapshot) =>
       _serialized((root) => _saveSnapshot(root, snapshot));
 
+  /// History has no evidence of a new delivery. Only fill a vacancy, checking
+  /// capacity and ownership under the same lock as competing board writes.
+  Future<EduBoardSnapshot?> importMissingDocument(EduBoardSnapshot document) => _serialized((root) async {
+    final entries = await _readOrRebuildIndex(root);
+    if (entries.length >= maxSnapshots || entries.any((e) => e.snapshot._identity == document._identity)) return null;
+    if (await _readSnapshot(root, document.id, document.sessionId) != null) return null;
+    return _saveSnapshot(root, document);
+  });
+
   /// Merge the resolved content under the same lock as ink and progress writes.
   /// Only an observed [liveUpdate] can intentionally replace an edit with a raw card.
   Future<EduBoardSnapshot?> saveDocument(

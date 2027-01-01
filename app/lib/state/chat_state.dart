@@ -1370,7 +1370,7 @@ class ChatController extends Notifier<ChatState> {
     _syncEduSessionRecord(items, running: running, title: _transcript.title);
   }
 
-  String? _lastEduRecordSyncKey;
+  (int, bool, String?, String, (String, String, bool)?)? _lastEduRecordSyncKey;
 
   void _syncEduSessionRecord(List<ChatItem> items, {required bool running, String? title}) {
     // A status event can publish retained history before the selected Host's first snapshot.
@@ -1381,13 +1381,18 @@ class ChatController extends Notifier<ChatState> {
       final lastStreaming = last is AssistantChatItem && last.streaming;
       // Avoid disk churn while tokens stream; sync on user messages, snapshots, and finished turns.
       if (lastStreaming) return;
-      final key = '${items.length}|$running|${title ?? ''}|${last.key}';
+      // A replacement can keep every row key while changing the board body.
+      final reply = last is AssistantChatItem ? (last.id, last.text, last.interrupted) : null;
+      final key = (items.length, running, title, last.key, reply);
       if (key == _lastEduRecordSyncKey) return;
       _lastEduRecordSyncKey = key;
-      ref.read(eduSessionRecordsProvider.notifier).syncFromChat(
-        sessionId: sessionId,
-        items: items,
-        rawTitle: title,
+      unawaited(
+        ref.read(eduSessionRecordsProvider.notifier).syncFromChat(
+          sessionId: sessionId,
+          items: items,
+          rawTitle: title,
+          followCursor: _followSnapshot?.cursor,
+        ),
       );
     } catch (_) {
       // Never disturb chat state if an isolated test container omits EDU providers.
