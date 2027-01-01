@@ -824,6 +824,27 @@ void main() {
       expect(unlocked.steps[0].formula, r'SECRET_FORMULA_2X');
       expect(unlocked.steps[0].why, 'SECRET_WHY_RULE');
       expect(unlocked.steps[1].body, 'SECRET_BODY_CONCLUSION');
+
+      // Body-first writing order (#112): when predict wraps a formula, body writes
+      // before formula — mid-write during the body slice must keep formula hidden
+      // even if unlocked, and reveal formula only after body's slice finishes.
+      final midBody = visibleBoardForVision(
+        doc,
+        revealedCount: 1,
+        stepWriteProgress: const {'p_formula': 0.35},
+        unlockedPredictStepIds: const {'p_formula'},
+      );
+      expect(midBody.steps.single.body, '已知 f(x) = x^2');
+      expect(midBody.steps.single.formula, isNull);
+
+      final inFormula = visibleBoardForVision(
+        doc,
+        revealedCount: 1,
+        stepWriteProgress: const {'p_formula': 0.72},
+        unlockedPredictStepIds: const {'p_formula'},
+      );
+      expect(inFormula.steps.single.body, '已知 f(x) = x^2');
+      expect(inFormula.steps.single.formula, r'SECRET_FORMULA_2X');
     });
 
     testWidgets('hiding ink excludes canvas strokes from card lasso vision submission', (tester) async {
@@ -931,6 +952,7 @@ void main() {
       );
       final archive = EduBoardArchive(rootDir: () async => throw StateError('No platform storage'));
       final quotes = <String>[];
+      final visionPrompts = <String>[];
 
       await tester.pumpWidget(
         _wrap(
@@ -939,7 +961,7 @@ void main() {
             embedded: true,
             archive: archive,
             onQuote: quotes.add,
-            onSubmitInkVision: (_, _) {},
+            onSubmitInkVision: (_, prompt) => visionPrompts.add(prompt),
           ),
         ),
       );
@@ -957,6 +979,49 @@ void main() {
       await tester.tap(find.text('问这一步'));
       await tester.pump();
       expect(quotes, hasLength(2));
+      expect(quotes.last, contains('HIDDEN_DERIVATIVE_3X2'));
+
+      // Tap 重猜 (predict-reset) -> revokes unlocked bit so quote & vision omit hidden formula again.
+      await tester.tap(find.byKey(const ValueKey('predict-reset')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('问这一步'));
+      await tester.pump();
+      expect(quotes, hasLength(3));
+      expect(quotes.last, isNot(contains('HIDDEN_DERIVATIVE_3X2')));
+
+      // Circle the card after re-guessing and submit ink vision -> prompt must NOT leak hidden formula.
+      final canvasWidget = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+      final stepRect = canvasWidget.layout.steps['predict_step_1']!.rect;
+      final cam = canvasWidget.cameraListenable!.value;
+      final stepScreen = Rect.fromPoints(
+        cam.worldToScreen(stepRect.topLeft),
+        cam.worldToScreen(stepRect.bottomRight),
+      );
+      await tester.tap(find.byKey(const ValueKey('tool-lasso')));
+      await tester.pump();
+      final g = await tester.startGesture(stepScreen.center + const Offset(80, 0), pointer: 99);
+      await tester.pump(const Duration(milliseconds: 16));
+      for (var i = 1; i <= 14; i++) {
+        final angle = (i / 14) * math.pi * 2.0;
+        await g.moveTo(stepScreen.center + Offset(80 * math.cos(angle), 55 * math.sin(angle)));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await g.up();
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-board-lasso-vision')));
+      for (var i = 0; i < 60 && visionPrompts.isEmpty; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump();
+      }
+      expect(visionPrompts, hasLength(1));
+      expect(visionPrompts.single, isNot(contains('HIDDEN_DERIVATIVE_3X2')));
+
+      // Skipping directly (跳过直看) unlocks again.
+      await tester.tap(find.byKey(const ValueKey('predict-skip')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('问这一步'));
+      await tester.pump();
+      expect(quotes, hasLength(4));
       expect(quotes.last, contains('HIDDEN_DERIVATIVE_3X2'));
     });
 

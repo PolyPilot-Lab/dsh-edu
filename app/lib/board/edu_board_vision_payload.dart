@@ -420,10 +420,20 @@ EduBoardStep _sanitizeVisibleStep(
   final fullyRevealed = writeProgress >= 0.999;
   final predictLocked = step.predict != null && !predictUnlocked;
   final hasFormula = step.formula != null && step.formula!.trim().isNotEmpty;
-  final predictWrapsMedia = predictLocked && (hasFormula || step.lab != null || step.uiJson != null);
-  final predictWrapsBodyOnly = predictLocked && !predictWrapsMedia && step.body.trim().isNotEmpty;
-  final formulaVisible = !predictWrapsMedia && (fullyRevealed || _hasFormulaSliceStarted(step, writeProgress));
-  final bodyVisible = !predictWrapsBodyOnly && fullyRevealed;
+  final hasBody = step.body.trim().isNotEmpty;
+  final hasInteractive = step.lab != null || step.uiJson != null;
+  final predictHasMedia = step.predict != null && (hasFormula || hasInteractive);
+  final predictWrapsMedia = predictLocked && (hasFormula || hasInteractive);
+  final predictWrapsBodyOnly = predictLocked && !predictWrapsMedia && hasBody;
+  final slices = _writingSliceStarts(step, predictHasMedia: predictHasMedia);
+  final formulaVisible =
+      !predictWrapsMedia && hasFormula && (fullyRevealed || writeProgress > slices.formulaStart + 0.001);
+  // When predict wraps the formula/lab, EduBoardCard renders and writes the
+  // prompt body above the gate before the formula slice begins.
+  final bodyVisible =
+      !predictWrapsBodyOnly &&
+      hasBody &&
+      (fullyRevealed || (predictHasMedia && writeProgress > slices.bodyStart + 0.001));
   final visibleCues = <EduBoardCue>[
     for (final cue in step.cues)
       if (_cueTargetsVisibleIds(fullDoc, cue, owner: step, visibleIdSet: visibleIdSet)) cue,
@@ -459,19 +469,35 @@ EduBoardStep _sanitizeVisibleStep(
   );
 }
 
-bool _hasFormulaSliceStarted(EduBoardStep step, double writeProgress) {
+/// Mirrors `EduBoardCard`'s visual top-to-bottom section timeline weights so
+/// mid-write vision/quote trimming never reveals a formula before its writing
+/// slice begins (including body-first ordering when `predict` wraps media).
+({double bodyStart, double formulaStart}) _writingSliceStarts(
+  EduBoardStep step, {
+  required bool predictHasMedia,
+}) {
   final hasFormula = step.formula != null && step.formula!.trim().isNotEmpty;
-  if (!hasFormula) return false;
   final hasBody = step.body.trim().isNotEmpty;
   final hasWhy = step.why != null && step.why!.trim().isNotEmpty;
   final hasInteractive = step.lab != null || step.uiJson != null;
+  final whyUnderFormula = hasWhy && hasFormula;
   const titleWeight = 0.18;
-  const formulaWeight = 0.34;
-  final whyWeight = hasWhy ? 0.12 : 0.0;
-  final bodyWeight = hasBody ? 0.36 : 0.0;
+  final formulaWeight = hasFormula ? 0.34 : 0.0;
+  final whyFormulaWeight = whyUnderFormula ? (step.why!.trim().runes.length / 32.0).clamp(0.12, 0.85) : 0.0;
+  final bodyWeight = hasBody ? (step.body.trim().runes.length / 22.0).clamp(0.36, 3.20) : 0.0;
+  final whyWeight = hasWhy && !whyUnderFormula ? (step.why!.trim().runes.length / 32.0).clamp(0.14, 1.10) : 0.0;
   final interactiveWeight = step.lab != null ? 0.26 : (hasInteractive ? 0.16 : 0.0);
-  final totalWeight = titleWeight + formulaWeight + whyWeight + bodyWeight + interactiveWeight;
-  return writeProgress > (titleWeight / totalWeight) + 0.001;
+  final totalWeight = titleWeight + formulaWeight + whyFormulaWeight + bodyWeight + whyWeight + interactiveWeight;
+  if (predictHasMedia) {
+    return (
+      bodyStart: titleWeight / totalWeight,
+      formulaStart: (titleWeight + bodyWeight) / totalWeight,
+    );
+  }
+  return (
+    bodyStart: (titleWeight + formulaWeight + whyFormulaWeight) / totalWeight,
+    formulaStart: titleWeight / totalWeight,
+  );
 }
 
 bool _cueTargetsVisibleIds(

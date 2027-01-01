@@ -2969,7 +2969,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                         )
                     : null,
                 onLabInteraction: widget.onLabInteraction,
-                onPredictUnlocked: () => _unlockedPredictStepIds.add(step.id),
+                onPredictUnlockedChanged: (unlocked) {
+                  if (unlocked) {
+                    _unlockedPredictStepIds.add(step.id);
+                  } else {
+                    _unlockedPredictStepIds.remove(step.id);
+                  }
+                },
                 onOpenClosedBook: _hasClosedBookFor(step) ? () => unawaited(_openClosedBook(step)) : null,
                 onOpenSource: (snippet) => _openSource(step, snippet),
               );
