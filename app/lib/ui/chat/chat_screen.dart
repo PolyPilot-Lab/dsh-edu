@@ -779,9 +779,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   void _syncEduOnboardingMilestonesFromLedger(StudyLedger ledger) {
-    final hasRealPass = ledger.items.any(
-      (item) => item.status == StudyItemStatus.independentPass || item.status == StudyItemStatus.selfChecked,
-    );
+    final hasRealPass = ledger.items.any((item) => item.status == StudyItemStatus.independentPass);
     if (hasRealPass) {
       _markEduOnboardingMilestone(EduFirstDayMilestone.passFirstClosedBook);
     }
@@ -845,6 +843,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       MaterialPageRoute<void>(
         builder: (routeCtx) => EduOnboardingWizard(
           includeWelcomeSandbox: true,
+          isReplay: true,
           onLaunchStarterLesson: (lesson) => pendingStarter = lesson,
           onComplete: () => Navigator.of(routeCtx).pop(),
         ),
@@ -1256,6 +1255,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final current = ref.read(chatProvider(sessionId));
     final sendSequence = ++_promptSendSequence;
     final bool ok;
+    var countsAsStudyQuestion = false;
     if (current.singleQuestion case final request?
         when drafts.isEmpty &&
             quote == null &&
@@ -1273,6 +1273,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               attachmentNames: [for (final d in drafts) d.name],
             )
           : EduLearningIntent.none;
+      countsAsStudyQuestion =
+          edu &&
+          generate == null &&
+          (detected.isLearning ||
+              handedSkills.any((s) => s.name.startsWith('dsh-edu') || s.name.startsWith('edu-')));
       // A quote or @file usually asks about existing work, not a new lesson.
       final intent =
           detected.isLearning &&
@@ -1337,7 +1342,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // The send sound once it has really gone: not for a slash command, an @ pick, or a failed send.
     if (ok) {
       Feel.cue(Cue.send);
-      _markEduOnboardingMilestone(EduFirstDayMilestone.importOrAskQuestion);
+      if (countsAsStudyQuestion) {
+        _markEduOnboardingMilestone(EduFirstDayMilestone.importOrAskQuestion);
+      }
     }
     if (!ok && _sameHost(client)) _giveBack(sessionId, typed, drafts, quote: quote, handedSkills: handedSkills);
   }
@@ -1559,7 +1566,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       subject: ref.read(eduBookshelfProvider).bookByName(result.subject)?.name ?? result.subject,
       savedMaterial: savedMaterial,
     );
-    if (savedMaterial != null || request != null) {
+    if (savedMaterial != null) {
       _markEduOnboardingMilestone(EduFirstDayMilestone.importOrAskQuestion);
     }
     if (request != null) _applyCompose(request);
@@ -1597,6 +1604,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         eduDeskPromptWithTutorStyle(
           '我想开始今日到期复测，请先挑一道待复测的题出换结构新题，不要提示也不要泄底。',
           onboardingState,
+          closedBook: true,
         ),
         quoteChip: false,
       );
@@ -1608,6 +1616,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       eduDeskPromptWithTutorStyle(
         '今日有 ${due.length} 道到期复测题（$preview$more）。请先为第 1 道「${due.first.key}」出一道换结构新题，不要给提示也不要泄底，等我闭卷作答。',
         onboardingState,
+        closedBook: true,
       ),
       quoteChip: false,
     );
@@ -2994,6 +3003,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (ref.watch(eduEditionProvider)) {
       ref.listen(eduPendingStarterLessonProvider, (_, next) {
         if (next != null) scheduleMicrotask(_takePendingStarterLesson);
+      });
+      ref.listen(eduBoardSplitOpenProvider, (prev, next) {
+        if (next && prev != true) {
+          _markEduOnboardingMilestone(EduFirstDayMilestone.tryInteractiveBoard);
+        }
       });
       ref.listen(studyLedgerProvider, (_, next) {
         final ledger = next.value;

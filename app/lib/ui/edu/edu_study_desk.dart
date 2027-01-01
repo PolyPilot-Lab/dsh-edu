@@ -370,6 +370,18 @@ class EduStudyDesk extends StatelessWidget {
                     onStartSprint: onStartSprint,
                   ),
                 ),
+                if (!compactRail && onboardingProfile != null && onboardingProfile!.shouldShowFirstDayChecklist) ...[
+                  const SizedBox(height: 12),
+                  enter(
+                    EduFirstDayChecklist(
+                      profile: onboardingProfile!,
+                      english: Localizations.localeOf(context).languageCode == 'en',
+                      onTriggerMilestone: onTriggerMilestone ?? (_) {},
+                      onDismiss: onDismissFirstDayChecklist ?? () {},
+                      onReplayOnboarding: onReplayOnboarding,
+                    ),
+                  ),
+                ],
               ] else if (isPhone) ...[
                 enter(
                   _PhoneImportPrimaryAction(

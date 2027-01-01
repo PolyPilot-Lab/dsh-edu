@@ -8,14 +8,20 @@ import 'package:dsh_app/edu/edu_bookshelf_store.dart';
 import 'package:dsh_app/edu/edu_onboarding_profile.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
+import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/edu_board_split_state.dart';
 import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/edu_onboarding_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/state/media_generation.dart';
 import 'package:dsh_app/state/onboarding_state.dart';
+import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
+import 'package:dsh_app/ui/board/edu_board_block.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
+import 'package:dsh_app/ui/theme/app_icons.dart';
+import 'package:dsh_client/dsh_client.dart' show QuestionOption, UserQuestion, UserQuestionRequest;
 import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
 import 'package:dsh_app/ui/edu/edu_study_desk.dart';
 import 'package:dsh_app/ui/onboarding/edu_onboarding_launch.dart';
@@ -67,6 +73,16 @@ class _InMemoryBookshelfRepo extends EduBookshelfRepository {
   @override
   Future<void> clear() async {
     _state = EduBookshelfState.empty;
+  }
+
+  @override
+  Future<EduBookshelfState> update(
+    EduBookshelfState Function(EduBookshelfState current) transform, {
+    bool clearIfEmpty = false,
+  }) async {
+    final next = transform(_state);
+    _state = (clearIfEmpty && next.books.isEmpty && next.activeSubjectId == null) ? EduBookshelfState.empty : next;
+    return _state;
   }
 }
 
@@ -303,6 +319,8 @@ void main() {
       expect(container.read(eduBoardSplitOpenProvider), isTrue);
       final req = container.read(eduBoardSplitRequestProvider);
       expect(req?.doc?.id, 'starter-calculus-tangent');
+      expect(req?.doc?.steps.first.why, contains(EduTutorStyle.strictClosedBook.directiveZh));
+      expect(req?.doc?.steps.any((s) => s.kind.isAssistedReveal), isFalse);
       expect(req?.autoStartLecture, isFalse);
       expect(
         container.read(eduOnboardingProvider).profile.completedMilestones,
@@ -342,7 +360,29 @@ void main() {
       final composerField = tester.widget<TextField>(find.byType(TextField).first);
       expect(composerField.controller?.text ?? '', contains(EduTutorStyle.strictClosedBook.directiveZh));
 
-      // 5. Real study ledger independentPass automatically completes passFirstClosedBook (3/3) and hides checklist.
+      // 5a. Self-checked ledger status MUST NOT count for passFirstClosedBook!
+      currentLedger = const StudyLedger(
+        items: [
+          StudyLedgerItem(
+            key: '高等数学/自评简答题',
+            subject: '高等数学',
+            title: '自评简答题',
+            sessionId: 's1',
+            status: StudyItemStatus.selfChecked,
+            assisted: false,
+            updatedAt: '2027-01-01T14:04:00Z',
+          ),
+        ],
+      );
+      bumpStudyLedger(container);
+      await pumpFrames(tester, 6);
+      expect(
+        container.read(eduOnboardingProvider).profile.completedMilestones,
+        isNot(contains(EduFirstDayMilestone.passFirstClosedBook)),
+      );
+      expect(find.byKey(const ValueKey('edu-first-day-checklist')), findsOneWidget);
+
+      // 5b. Real study ledger independentPass automatically completes passFirstClosedBook (3/3) and hides checklist.
       currentLedger = const StudyLedger(
         items: [
           StudyLedgerItem(
@@ -367,10 +407,279 @@ void main() {
       expect(find.byKey(const ValueKey('edu-first-day-checklist')), findsNothing);
     });
 
-    testWidgets('ChatScreen supports dismissing and replaying onboarding from the Study Desk checklist', (
+    testWidgets('R2: excludes ordinary chat, host questions, media generation & unaccepted drafts from importOrAskQuestion', (
       tester,
     ) async {
-      const savedProfile = EduOnboardingProfile(completed: true, skipped: false, subjects: ['线性代数']);
+      const savedProfile = EduOnboardingProfile(completed: true, skipped: false, subjects: ['高等数学']);
+      SharedPreferences.setMockInitialValues({
+        EduOnboardingController.prefsKey: jsonEncode(savedProfile.toJson()),
+      });
+      tester.view.physicalSize = const Size(1024, 768);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      mockClipboard(tester);
+
+      final harness = ChatHarness(
+        session: 's1',
+        states: const {'s1': ChatState(loading: false)},
+      );
+      const imageEntry = MediaEntry(
+        namespace: 'media',
+        service: MediaService(id: 'svc', label: 'Test'),
+        model: MediaModel(id: 'img-1', label: 'Test Image', kind: GenerateKind.image),
+      );
+      final testMediaCatalog = MediaCatalog(
+        entries: const [imageEntry],
+        models: {imageEntry.model.id: imageEntry.model},
+      );
+      await tester.pumpWidget(
+        testApp(
+          const ChatScreen(),
+          overrides: [
+            ...harness.overrides,
+            eduEditionProvider.overrideWithValue(true),
+            eduBookshelfRepoProvider.overrideWithValue(_InMemoryBookshelfRepo()),
+            studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
+            mediaCatalogProvider.overrideWithValue(testMediaCatalog),
+          ],
+        ),
+      );
+      await pumpFrames(tester, 10);
+      final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+      await container.read(eduOnboardingProvider.notifier).ready;
+      await pumpFrames(tester, 4);
+
+      Future<void> sendMessage(String text) async {
+        await tester.enterText(find.byType(TextField).first, text);
+        await pumpFrames(tester, 2);
+        await tester.tap(find.byIcon(AppIcons.send).last);
+        await pumpFrames(tester, 6);
+      }
+
+      final sessionId = container.read(currentSessionProvider)!;
+      final chatCtrl = harness.controllers[sessionId]!;
+
+      // 1. Ordinary chitchat ("你好") -> sent, MUST NOT mark importOrAskQuestion.
+      await sendMessage('你好');
+      expect(chatCtrl.sent.length, 1);
+      expect(
+        container.read(eduOnboardingProvider).profile.completedMilestones,
+        isNot(contains(EduFirstDayMilestone.importOrAskQuestion)),
+      );
+
+      // 2. Host singleQuestion answer -> MUST NOT mark importOrAskQuestion.
+      chatCtrl.emit(
+        const ChatState(
+          loading: false,
+          questions: [
+            UserQuestionRequest(
+              eventId: 'q1',
+              sessionId: 's1',
+              questions: [
+                UserQuestion(
+                  id: 'p1',
+                  question: '你想先看哪一章？',
+                  options: [QuestionOption('第一章', '导数')],
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+      await pumpFrames(tester, 4);
+      await sendMessage('第一章');
+      expect(chatCtrl.answers, isNotEmpty);
+      expect(
+        container.read(eduOnboardingProvider).profile.completedMilestones,
+        isNot(contains(EduFirstDayMilestone.importOrAskQuestion)),
+      );
+      chatCtrl.emit(const ChatState(loading: false));
+      await pumpFrames(tester, 4);
+
+      // 3. Media generation mode -> actually sent through _send(), MUST NOT mark importOrAskQuestion.
+      container
+          .read(generateModeProvider.notifier)
+          .set(sessionId, GenerateParams(kind: GenerateKind.image, model: imageEntry.ref));
+      await pumpFrames(tester, 2);
+      await sendMessage('帮我讲解微积分并画一张示意图');
+      expect(chatCtrl.sent.length, 2);
+      expect(
+        container.read(eduOnboardingProvider).profile.completedMilestones,
+        isNot(contains(EduFirstDayMilestone.importOrAskQuestion)),
+      );
+      container.read(generateModeProvider.notifier).set(sessionId, null);
+      await pumpFrames(tester, 2);
+
+      // 4. Unaccepted draft left in composer (not sent) -> MUST NOT mark importOrAskQuestion.
+      await tester.enterText(find.byType(TextField).first, '帮我讲解一道高数微分方程题');
+      await pumpFrames(tester, 4);
+      expect(chatCtrl.sent.length, 2);
+      expect(
+        container.read(eduOnboardingProvider).profile.completedMilestones,
+        isNot(contains(EduFirstDayMilestone.importOrAskQuestion)),
+      );
+
+      // 5. Actually sending a genuine study question -> marks importOrAskQuestion!
+      await tester.tap(find.byIcon(AppIcons.send).last);
+      await pumpFrames(tester, 6);
+      expect(chatCtrl.sent.length, 3);
+      expect(
+        container.read(eduOnboardingProvider).profile.completedMilestones,
+        contains(EduFirstDayMilestone.importOrAskQuestion),
+      );
+    });
+
+    testWidgets('R2: tapping an inline EduBoardBlock card directly marks tryInteractiveBoard', (tester) async {
+      const savedProfile = EduOnboardingProfile(completed: true, skipped: false, subjects: ['高等数学']);
+      SharedPreferences.setMockInitialValues({
+        EduOnboardingController.prefsKey: jsonEncode(savedProfile.toJson()),
+      });
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final container = ProviderContainer(
+        overrides: [
+          eduEditionProvider.overrideWithValue(true),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(eduOnboardingProvider.notifier).ready;
+
+      final starter = eduStarterLessonFor(subject: '高等数学');
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: withTestFonts(applyEduStudioTheme(buildLightTheme())),
+            home: Scaffold(
+              body: Center(
+                child: EduBoardBlock(
+                  source: starter.boardJson,
+                  closed: true,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await pumpFrames(tester, 6);
+
+      await tester.tap(find.byType(EduBoardBlock));
+      await pumpFrames(tester, 6);
+
+      expect(
+        container.read(eduOnboardingProvider).profile.completedMilestones,
+        contains(EduFirstDayMilestone.tryInteractiveBoard),
+      );
+    });
+
+    testWidgets('R2: 320dp standalone Study Desk keeps checklist reachable while compactRail still omits it', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      EduFirstDayMilestone? tapped;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: withTestFonts(applyEduStudioTheme(buildLightTheme())),
+          home: Scaffold(
+            body: EduStudyDesk(
+              compactRail: false,
+              onboardingProfile: const EduOnboardingProfile(completed: true, skipped: false),
+              onTriggerMilestone: (m) => tapped = m,
+            ),
+          ),
+        ),
+      );
+      await pumpFrames(tester, 8);
+
+      final checklist = find.byKey(const ValueKey('edu-first-day-checklist'));
+      expect(checklist, findsOneWidget);
+      final item = find.byKey(const ValueKey('edu-checklist-item-tryInteractiveBoard'));
+      await tester.ensureVisible(item);
+      await pumpFrames(tester, 2);
+      await tester.tap(item);
+      await pumpFrames(tester, 2);
+      expect(tapped, EduFirstDayMilestone.tryInteractiveBoard);
+      expect(tester.takeException(), isNull);
+
+      // Split-rail (compactRail: true) still omits checklist.
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: withTestFonts(applyEduStudioTheme(buildLightTheme())),
+          home: const Scaffold(
+            body: EduStudyDesk(
+              compactRail: true,
+              onboardingProfile: EduOnboardingProfile(completed: true, skipped: false),
+            ),
+          ),
+        ),
+      );
+      await pumpFrames(tester, 6);
+      expect(find.byKey(const ValueKey('edu-first-day-checklist')), findsNothing);
+    });
+
+    test('R3: eduDeskPromptWithTutorStyle gates on loaded && completed && !skipped and enforces closedBook no-hint', () {
+      const base = '请出一道复测题，不要提示。';
+      // Remote user who only interacted with Welcome sandbox (completed=false) must NOT get tutor injection.
+      const sandboxOnly = EduOnboardingState(
+        loaded: true,
+        hasPersistedProfile: true,
+        profile: EduOnboardingProfile(
+          completed: false,
+          skipped: false,
+          sandboxInteractions: {'equation'},
+          tutorStyle: EduTutorStyle.socratic,
+        ),
+      );
+      expect(eduDeskPromptWithTutorStyle(base, sandboxOnly), base);
+
+      // Unloaded or skipped must NOT inject.
+      const unloaded = EduOnboardingState(
+        loaded: false,
+        hasPersistedProfile: true,
+        profile: EduOnboardingProfile(completed: true, skipped: false),
+      );
+      expect(eduDeskPromptWithTutorStyle(base, unloaded), base);
+      const skipped = EduOnboardingState(
+        loaded: true,
+        hasPersistedProfile: true,
+        profile: EduOnboardingProfile(completed: true, skipped: true),
+      );
+      expect(eduDeskPromptWithTutorStyle(base, skipped), base);
+
+      // Completed Socratic user: normal prompt uses Socratic directive, closedBook puts no-hint FIRST without step hint!
+      const completedSocratic = EduOnboardingState(
+        loaded: true,
+        hasPersistedProfile: true,
+        profile: EduOnboardingProfile(
+          completed: true,
+          skipped: false,
+          tutorStyle: EduTutorStyle.socratic,
+        ),
+      );
+      expect(
+        eduDeskPromptWithTutorStyle(base, completedSocratic, closedBook: false),
+        contains(EduTutorStyle.socratic.directiveZh),
+      );
+      final closedBookPrompt = eduDeskPromptWithTutorStyle(base, completedSocratic, closedBook: true);
+      expect(closedBookPrompt, contains('闭卷禁提示优先'));
+      expect(closedBookPrompt, isNot(contains('先只给下一步切入提示')));
+    });
+
+    testWidgets('ChatScreen supports dismissing and replaying onboarding (Skip preserves completed & prefs)', (
+      tester,
+    ) async {
+      const savedProfile = EduOnboardingProfile(
+        completed: true,
+        skipped: false,
+        subjects: ['线性代数'],
+        tutorStyle: EduTutorStyle.strictClosedBook,
+        paperStyle: EduPaperPreference.plain,
+      );
       SharedPreferences.setMockInitialValues({
         EduOnboardingController.prefsKey: jsonEncode(savedProfile.toJson()),
       });
@@ -399,7 +708,7 @@ void main() {
       await pumpFrames(tester, 6);
       expect(find.byKey(const ValueKey('edu-first-day-checklist')), findsOneWidget);
 
-      // Replay opens EduOnboardingWizard modal route cleanly.
+      // Replay opens EduOnboardingWizard modal route cleanly; browsing + tapping Skip preserves original completed & prefs!
       final replayBtn = find.byKey(const ValueKey('edu-checklist-replay'));
       await tester.ensureVisible(replayBtn);
       await pumpFrames(tester, 2);
@@ -407,9 +716,20 @@ void main() {
       await pumpFrames(tester, 8);
       expect(find.byType(EduOnboardingWizard), findsOneWidget);
 
-      // Pop back via Navigator so checklist remains active, then verify Dismiss persists.
-      Navigator.of(tester.element(find.byType(EduOnboardingWizard))).pop();
+      await tester.tap(find.byKey(const ValueKey('edu-wizard-next')));
+      await pumpFrames(tester, 4);
+      await tester.tap(find.byKey(const ValueKey('edu-wizard-stage-highSchool')));
+      await pumpFrames(tester, 4);
+      await tester.tap(find.byKey(const ValueKey('edu-wizard-skip')));
       await pumpFrames(tester, 8);
+
+      expect(find.byType(EduOnboardingWizard), findsNothing);
+      final afterReplaySkip = container.read(eduOnboardingProvider).profile;
+      expect(afterReplaySkip.completed, isTrue);
+      expect(afterReplaySkip.skipped, isFalse);
+      expect(afterReplaySkip.subjects, ['线性代数']);
+      expect(afterReplaySkip.tutorStyle, EduTutorStyle.strictClosedBook);
+      expect(afterReplaySkip.paperStyle, EduPaperPreference.plain);
       expect(find.byKey(const ValueKey('edu-first-day-checklist')), findsOneWidget);
 
       final dismissBtn = find.byKey(const ValueKey('edu-checklist-dismiss'));
@@ -430,7 +750,7 @@ void main() {
       mockClipboard(tester);
 
       final harness = ChatHarness();
-      final starter = eduStarterLessonFor(subject: '线性代数');
+      final starter = eduStarterLessonFor(subject: '线性代数', style: EduTutorStyle.examSprint);
 
       await tester.pumpWidget(
         testApp(
@@ -456,7 +776,10 @@ void main() {
 
       expect(container.read(eduPendingStarterLessonProvider), isNull);
       expect(container.read(eduBoardSplitOpenProvider), isTrue);
-      expect(container.read(eduBoardSplitRequestProvider)?.doc?.id, 'starter-linalg-vectors');
+      final openedDoc = container.read(eduBoardSplitRequestProvider)?.doc;
+      expect(openedDoc?.id, 'starter-linalg-vectors');
+      expect(openedDoc?.steps.first.why, contains(EduTutorStyle.examSprint.directiveZh));
+      expect(openedDoc?.steps.first.why, contains('闭卷自检环节严格禁提示优先'));
     });
   });
 

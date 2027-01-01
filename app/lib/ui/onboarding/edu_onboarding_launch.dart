@@ -28,10 +28,27 @@ bool eduShouldTrackOnboardingMilestones(EduOnboardingState state) =>
     !state.profile.isChecklistAllDone;
 
 /// Appends the student's chosen [EduTutorStyle] directive to a Study Desk prompt
-/// only when a non-skipped onboarding profile has been saved.
-String eduDeskPromptWithTutorStyle(String basePrompt, EduOnboardingState onboardingState) {
-  if (!onboardingState.hasPersistedProfile || onboardingState.profile.skipped) {
+/// ONLY when onboarding is hydrated, completed, and not skipped (so remote users
+/// who merely tried the Welcome sandbox are never opted into tutor injection).
+///
+/// When [closedBook] is `true`, closed-book no-hint guardrails strictly take
+/// priority over step-by-step hint phrasing (such as Socratic hints).
+String eduDeskPromptWithTutorStyle(
+  String basePrompt,
+  EduOnboardingState onboardingState, {
+  bool closedBook = false,
+}) {
+  if (!onboardingState.loaded ||
+      !onboardingState.hasPersistedProfile ||
+      !onboardingState.profile.completed ||
+      onboardingState.profile.skipped) {
     return basePrompt;
+  }
+  if (closedBook) {
+    final closedBookDirective =
+        '闭卷禁提示优先：严格禁止先给任何提示或泄底；须待学生独立作答提交后，再按「${onboardingState.profile.tutorStyle.labelZh}」风格点评复盘。';
+    if (basePrompt.contains(closedBookDirective)) return basePrompt;
+    return '$basePrompt\n\n$closedBookDirective';
   }
   final directive = onboardingState.profile.tutorStyle.directiveZh;
   if (basePrompt.contains(directive)) return basePrompt;
