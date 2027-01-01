@@ -531,11 +531,37 @@ class _TableSpec {
   final int whyCol;
   final int hintCol;
 
-  bool matchesRow(String row) {
-    if (delimiter == '|' || !row.contains('"')) return row.contains(delimiter);
-    // A leading quote can open a multiline field. In ordinary numbered
-    // questions a quoted expression such as "4,5" is not a column boundary.
-    return row.startsWith('"') || row.replaceAll(_quotedSpan, '').contains(delimiter);
+  bool matchesRow(String row) => row.contains(delimiter) || (delimiter != '|' && row.trimLeft().startsWith('"'));
+
+  // One or more truncated rows can look like free text. Skip that gap
+  // only if the same table resumes before an ordinary question's answer.
+  int? recordAfterGap(List<String> lines, int index, String row) {
+    final numbered = _kNumberedPrefix.hasMatch(row) || _kLeadPrompt.hasMatch(row);
+    for (var next = index + 1; next < lines.length; next++) {
+      final probe = lines[next];
+      if (probe == '\f') break;
+      final clean = _cleanLine(probe);
+      if (clean.isEmpty) continue;
+      // An unfinished quoted record cannot be split into cells yet.
+      // Keep its continuation lines opaque even when its prompt starts
+      // with a word that can also introduce a standalone answer.
+      if (matchesRow(probe) && continuesQuotedRecord(probe, false, delimiter: delimiter)) return next;
+      if (numbered) {
+        final marker = _kStandaloneAnswerOrExplanation.firstMatch(clean)?.group(0);
+        if (marker != null) {
+          // A row such as “答案是什么？,木星” can itself be a valid table
+          // question. Otherwise the numeric list after “答案是” belongs
+          // to the preceding numbered prompt, even without a colon.
+          final prompt = splitRow(probe)?.elementAtOrNull(promptCol)?.trimRight();
+          if (prompt == null || !prompt.endsWith('?') && !prompt.endsWith('？') || RegExp(r'[:：=]').hasMatch(marker)) {
+            break;
+          }
+        }
+      }
+      if (matchesRow(probe)) return _detectTableHeader(probe) == null ? next : null;
+      if (clean.startsWith('工作表 · ') || _kPageHeaderLine.hasMatch(clean) || _kHeadingLine.hasMatch(clean)) break;
+    }
+    return null;
   }
 
   List<String>? splitRow(String row) {
@@ -549,9 +575,12 @@ class _TableSpec {
 
 // Consume the separator with each field so a malformed quote cannot shift an
 // answer into a visible column. A final comma still produces an empty field.
-final _quotedSpan = RegExp(r'"[^"]*"');
-final _csvField = RegExp(r'(?: *"((?:[^"]|"")*)" *|([^",]*))(,|$)');
-final _tsvField = RegExp(r'(?: *"((?:[^"]|"")*)" *|([^"\t]*))(\t|$)');
+final _csvField = RegExp(r'(?: *"((?:[^"]|"")*)" *|((?! *")[^,]*))(,|$)');
+final _tsvField = RegExp(r'(?: *"((?:[^"]|"")*)" *|((?! *")[^\t]*))(\t|$)');
+
+// A separate numbered question with its own answer may quote a list such
+// as "4,5". Never strip apparent quoted spans from a candidate table row.
+final _quotedListQuestion = RegExp(r'^[^",]*\s"[^"]*"[^",]*[?？]$');
 
 List<String>? _tableCells(String row, String delimiter) {
   if (delimiter == '|' || !row.contains('"')) {
@@ -847,7 +876,7 @@ List<EduParsedQuestion> _splitSegments(
     for (var i = 0; i < lines.length; i++) {
       final rawLine = lines[i];
       if (skippingQuotedRecord) {
-        if ('"'.allMatches(rawLine).length.isOdd) skippingQuotedRecord = false;
+        skippingQuotedRecord = continuesQuotedRecord(rawLine, true, delimiter: table!.delimiter);
         continue;
       }
       if (rawLine == '\f') {
@@ -869,8 +898,22 @@ List<EduParsedQuestion> _splitSegments(
       // is stripped cleanly while a poisoned promptCol/optionCol drops the row.
       // Leading and trailing tabs are empty cells, including in the header.
       final tableRow = rawLine.contains('\t') ? normalizeHalfWidth(rawLine) : row;
+      if (table != null && !table.matchesRow(tableRow)) {
+        final next = table.recordAfterGap(lines, i, row);
+        if (next != null) {
+          i = next - 1;
+          continue;
+        }
+      }
+      if (table?.delimiter == ',' &&
+          _kNumberedPrefix.hasMatch(row) &&
+          _quotedListQuestion.hasMatch(row) &&
+          i + 1 < lines.length &&
+          _kStandaloneAnswerOrExplanation.hasMatch(_cleanLine(lines[i + 1]))) {
+        table = null;
+      }
       if (table != null && table.matchesRow(tableRow)) {
-        if (table.delimiter != '|' && '"'.allMatches(tableRow).length.isOdd) {
+        if (continuesQuotedRecord(tableRow, false, delimiter: table.delimiter)) {
           skippingQuotedRecord = true;
           continue;
         }
@@ -957,7 +1000,7 @@ List<EduParsedQuestion> _splitSegments(
       final headerSpec = _detectTableHeader(tableRow);
       if (headerSpec != null) {
         table = headerSpec;
-        skippingQuotedRecord = table.delimiter != '|' && '"'.allMatches(tableRow).length.isOdd;
+        skippingQuotedRecord = continuesQuotedRecord(tableRow, false, delimiter: table.delimiter);
         current = null;
         inKey = false;
         continue;
