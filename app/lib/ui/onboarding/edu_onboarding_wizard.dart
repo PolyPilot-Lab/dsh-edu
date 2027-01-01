@@ -147,7 +147,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
       builder: (context, constraints) {
         final compact = constraints.maxWidth < 460;
         final horizontalPad = compact ? 16.0 : 28.0;
-        return ColoredBox(
+        return Material(
           color: palette.canvas,
           child: SafeArea(
             child: Center(

@@ -17,6 +17,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../board/edu_board_ink.dart';
+import '../../edu/edu_onboarding_profile.dart';
 import '../../feel/feel.dart';
 import '../../state/study_ledger_state.dart';
 import '../board/edu_board_hero_tile.dart';
@@ -24,6 +25,7 @@ import '../common/fade_in.dart';
 import '../common/pressable.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'edu_first_day_checklist.dart';
 
 /// Lightweight summary of a subject notebook shown on [EduStudyDesk]'s shelf.
 @immutable
@@ -221,6 +223,10 @@ class EduStudyDesk extends StatelessWidget {
     this.boardSurface,
     this.now,
     this.dueRetestCount,
+    this.onboardingProfile,
+    this.onTriggerMilestone,
+    this.onDismissFirstDayChecklist,
+    this.onReplayOnboarding,
   });
 
   static const resumePillKey = ValueKey('edu-desk-resume-pill');
@@ -269,6 +275,13 @@ class EduStudyDesk extends StatelessWidget {
 
   /// Optional explicit count for the due-retest pill; defaults to summing [subjects].
   final int? dueRetestCount;
+
+  /// Optional onboarding profile powering the collapsible day-one exploration
+  /// checklist on non-rail Study Desk layouts.
+  final EduOnboardingProfile? onboardingProfile;
+  final ValueChanged<EduFirstDayMilestone>? onTriggerMilestone;
+  final VoidCallback? onDismissFirstDayChecklist;
+  final VoidCallback? onReplayOnboarding;
 
   /// Effective count of due spaced-retest items shown in the amber status pill.
   int get effectiveDueRetestCount {
@@ -396,6 +409,17 @@ class EduStudyDesk extends StatelessWidget {
                     onStartSprint: onStartSprint,
                   ),
                 ),
+                if (onboardingProfile != null && onboardingProfile!.shouldShowFirstDayChecklist) ...[
+                  const SizedBox(height: 14),
+                  enter(
+                    EduFirstDayChecklist(
+                      profile: onboardingProfile!,
+                      onTriggerMilestone: onTriggerMilestone ?? (_) {},
+                      onDismiss: onDismissFirstDayChecklist ?? () {},
+                      onReplayOnboarding: onReplayOnboarding,
+                    ),
+                  ),
+                ],
               ] else ...[
                 enter(
                   _buildWideCenterpiece(
@@ -423,6 +447,17 @@ class EduStudyDesk extends StatelessWidget {
                     onStartSprint: onStartSprint,
                   ),
                 ),
+                if (onboardingProfile != null && onboardingProfile!.shouldShowFirstDayChecklist) ...[
+                  const SizedBox(height: 16),
+                  enter(
+                    EduFirstDayChecklist(
+                      profile: onboardingProfile!,
+                      onTriggerMilestone: onTriggerMilestone ?? (_) {},
+                      onDismiss: onDismissFirstDayChecklist ?? () {},
+                      onReplayOnboarding: onReplayOnboarding,
+                    ),
+                  ),
+                ],
               ],
             ],
           ),

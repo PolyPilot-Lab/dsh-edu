@@ -93,6 +93,8 @@ OnboardingStep? initialOnboardingStep({
       SetupStep.appearance => OnboardingStep.appearance,
       SetupStep.access when eduMode => !connected ? OnboardingStep.apiKey : (needsRuntime ? OnboardingStep.finishing : null),
       SetupStep.access => OnboardingStep.access,
+      SetupStep.studyProfile when eduMode => OnboardingStep.studyProfile,
+      SetupStep.studyProfile => !connected ? OnboardingStep.apiKey : (needsRuntime ? OnboardingStep.finishing : null),
       SetupStep.connect when !connected => OnboardingStep.apiKey,
       _ => needsRuntime ? OnboardingStep.finishing : null,
     };
@@ -254,7 +256,8 @@ class _RootGateState extends ConsumerState<RootGate> {
     _beside = true;
     _startUnpack();
     if (isEdu) {
-      _afterAccess();
+      unawaited(_prefs.setSetupStep(SetupStep.studyProfile));
+      _goTo(OnboardingStep.studyProfile);
       return;
     }
     unawaited(_prefs.setSetupStep(SetupStep.slim));
@@ -285,6 +288,9 @@ class _RootGateState extends ConsumerState<RootGate> {
     unawaited(_prefs.setSetupStep(SetupStep.connect));
     _goTo(OnboardingStep.apiKey);
   }
+
+  /// Past DSH-EDU study studio forging: proceed to model connection or finish.
+  void _afterStudyProfile() => _afterAccess();
 
   /// Everything set: home if the runtime is there, else wait for it.
   void _finishBeside() {
@@ -509,6 +515,7 @@ class _RootGateState extends ConsumerState<RootGate> {
           onSlimDone: _afterSlim,
           onAppearanceDone: _afterAppearance,
           onAccessDone: _afterAccess,
+          onStudyProfileDone: _afterStudyProfile,
           onFinished: _afterFinishing,
           onRemote: _useRemote,
           onWelcomeDone: () {

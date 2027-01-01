@@ -5,9 +5,11 @@ import '../../state/edu_edition.dart';
 import 'access_step.dart';
 import 'appearance_step.dart';
 import 'connect_page.dart';
+import 'edu_onboarding_wizard.dart';
 import 'official_channels_page.dart';
 import 'onboarding_scaffold.dart';
 import 'runtime_setup_page.dart';
+import 'setup_progress.dart';
 import 'slim_step.dart';
 import 'welcome_page.dart';
 
@@ -20,7 +22,7 @@ import 'welcome_page.dart';
 /// it unpacks, and [finishing] waits for whatever is left of it. A remote host
 /// picked there goes [runtime] → [slim] → home. Upgrades, resets and a phone
 /// that only needs a key go [runtime] (the unpack itself) → [apiKey].
-enum OnboardingStep { welcome, officialChannels, runtime, slim, appearance, access, apiKey, finishing }
+enum OnboardingStep { welcome, officialChannels, runtime, slim, appearance, access, studyProfile, apiKey, finishing }
 
 /// Moves between the first-run pages. The step itself is owned by the root
 /// gate, which also decides where a returning user resumes.
@@ -44,6 +46,7 @@ class OnboardingFlow extends ConsumerStatefulWidget {
     this.onSlimDone,
     this.onAppearanceDone,
     this.onAccessDone,
+    this.onStudyProfileDone,
     this.onFinished,
     this.beside = false,
   });
@@ -75,6 +78,9 @@ class OnboardingFlow extends ConsumerStatefulWidget {
 
   /// Past 想让 DSH Go 帮你做哪些事 (picked and walked, or skipped).
   final VoidCallback? onAccessDone;
+
+  /// Past DSH-EDU 30-second study desk forging during background unpack.
+  final VoidCallback? onStudyProfileDone;
 
   /// The unpack [OnboardingStep.finishing] waited for is done.
   final VoidCallback? onFinished;
@@ -111,6 +117,13 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow> {
       OnboardingStep.slim => SlimStepPage(onDone: widget.onSlimDone ?? () {}),
       OnboardingStep.appearance => AppearanceStepPage(onDone: widget.onAppearanceDone ?? () {}),
       OnboardingStep.access => AccessStepPage(onDone: widget.onAccessDone ?? () {}),
+      OnboardingStep.studyProfile => EduOnboardingWizard(
+        includeWelcomeSandbox: false,
+        statusFooter: widget.beside
+            ? Center(child: SetupProgressCapsule(onRemote: widget.onRemote))
+            : null,
+        onComplete: widget.onStudyProfileDone ?? () {},
+      ),
       OnboardingStep.apiKey => ConnectPage(onDone: widget.onKeyDone),
       OnboardingStep.finishing => RuntimeSetupPage(
         onDone: widget.onFinished ?? widget.onRuntimeDone,
@@ -121,11 +134,12 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow> {
     final edu = ref.watch(eduEditionProvider);
     // The step bar counts first run's questions: where DSH runs, what to put
     // away, the look, what DSH Go should do, then the connection. A remote
-    // host has only the first two; DSH-EDU visits only runtime → apiKey.
+    // host has only the first two; DSH-EDU runs runtime → studyProfile → apiKey
+    // while unpacking in the background.
     final steps = !widget.chooseRuntime && !widget.beside
         ? const <OnboardingStep>[]
         : edu
-        ? const [OnboardingStep.runtime, OnboardingStep.apiKey]
+        ? const [OnboardingStep.runtime, OnboardingStep.studyProfile, OnboardingStep.apiKey]
         : step == OnboardingStep.slim && !widget.beside
         ? const [OnboardingStep.runtime, OnboardingStep.slim]
         : const [

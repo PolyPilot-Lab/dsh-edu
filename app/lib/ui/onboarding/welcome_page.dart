@@ -1,15 +1,19 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
 import '../../state/app_info.dart';
 import '../../state/edu_edition.dart';
+import '../../state/edu_onboarding_state.dart';
 import '../common/fade_in.dart';
 import '../edu/edu_studio_tokens.dart';
 import '../fx/metal/metal_text.dart';
 import '../shell/brand_mark.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'edu_onboarding_sandbox.dart';
 import 'onboarding_scaffold.dart';
 import 'usage_notice_row.dart';
 
@@ -81,6 +85,11 @@ class WelcomePage extends ConsumerWidget {
             delay: const Duration(milliseconds: 250),
             child: _EduStudioHighlights(english: english, palette: studio!),
           ),
+          const SizedBox(height: 14),
+          FadeSlideIn(
+            delay: const Duration(milliseconds: 265),
+            child: _EduWelcomeLivePreview(english: english, palette: studio),
+          ),
         ],
         Spacer(flex: edu ? 3 : 6),
         const FadeSlideIn(delay: Duration(milliseconds: 280), child: UsageNoticeRow()),
@@ -96,6 +105,53 @@ class WelcomePage extends ConsumerWidget {
           style: theme.textTheme.labelSmall?.copyWith(color: colors.textTertiary),
         ),
       ],
+    );
+  }
+}
+
+/// Expandable 10-second offline sandbox embedded on DSH-EDU WelcomePage.
+/// Expands automatically on roomy screens and starts as a calm 1-tap studio
+/// pill on ultra-compact / large-font viewports so 320dp @ 2x never overflows.
+class _EduWelcomeLivePreview extends ConsumerStatefulWidget {
+  const _EduWelcomeLivePreview({required this.english, required this.palette});
+
+  final bool english;
+  final EduStudioPalette palette;
+
+  @override
+  ConsumerState<_EduWelcomeLivePreview> createState() => _EduWelcomeLivePreviewState();
+}
+
+class _EduWelcomeLivePreviewState extends ConsumerState<_EduWelcomeLivePreview> {
+  bool? _expandedOverride;
+
+  @override
+  Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+    final roomy = size.width >= 380 && size.height >= 720 && textScale <= 1.3;
+    final expanded = _expandedOverride ?? roomy;
+    final theme = Theme.of(context);
+    final palette = widget.palette;
+
+    if (!expanded) {
+      return OutlinedButton.icon(
+        key: const ValueKey('edu-welcome-try-sandbox'),
+        onPressed: () => setState(() => _expandedOverride = true),
+        icon: Icon(AppIcons.write, size: 15, color: palette.accent),
+        label: Text(
+          widget.english ? 'Try 10s interactive board preview' : '先试 10 秒：活体公式 / 笔迹规整 / 逐行查错',
+          style: theme.textTheme.labelMedium?.copyWith(color: palette.ink),
+        ),
+      );
+    }
+
+    return EduOnboardingSandbox(
+      compact: true,
+      english: widget.english,
+      onInteracted: (toyId) => unawaited(
+        ref.read(eduOnboardingProvider.notifier).recordSandboxInteraction(toyId),
+      ),
     );
   }
 }

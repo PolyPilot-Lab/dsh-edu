@@ -25,6 +25,7 @@ import '../../state/edu_edition.dart';
 import '../../ui/chat/agent/agent_mark.dart';
 import '../../ui/common/fluid_bits.dart' show DrawnCheck;
 import '../../ui/common/status_dot.dart' show StatusTone;
+import '../../ui/onboarding/edu_onboarding_wizard.dart';
 import '../../ui/remote/agent_settings_page.dart' show AgentSettingsPage, agentBackendStatus, installAgentWithNotice;
 import '../../ui/remote/agent_sign_in_page.dart' show AgentRowSpinner;
 import '../../ui/shell/brand_mark.dart';
@@ -686,8 +687,10 @@ class _Ready extends ConsumerWidget {
   }
 }
 
-/// Warm DSH-EDU personal study-studio onboarding for desktop first launch.
-/// Keeps zero Go / coding-agent / phone-control phrasing.
+/// Interactive 100x DSH-EDU personal study-studio onboarding for desktop first
+/// launch. Lets students test live math/ink/CAS offline, forge their subject
+/// notebooks & exam countdown, calibrate tutor/paper/theme live, and enter
+/// their desk with zero Go / coding-agent phrasing.
 class _EduFirstRun extends ConsumerWidget {
   const _EduFirstRun({required this.onDone});
 
@@ -698,7 +701,6 @@ class _EduFirstRun extends ConsumerWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final colors = DshColors.of(context);
-    final hairline = DshSurfaces.of(context).card.hairline;
     final phase = ref.watch(thisComputerProvider.select((c) => c.phase));
     final (readyIcon, readyText) = switch (phase) {
       ThisComputerPhase.starting => (
@@ -719,171 +721,27 @@ class _EduFirstRun extends ConsumerWidget {
       ),
     };
 
-    const highlights = [
-      (
-        icon: AppIcons.document,
-        title: '原卷与讲义 · 自动遮答案',
-        body: '导入 PDF、PPTX、DOCX 或题目图片，原页忠实留存，参考答案默认遮挡防剧透。',
-      ),
-      (
-        icon: AppIcons.edit,
-        title: '无限互动白板 · 分步讲透',
-        body: '板书推导、语音领读、可动实验与手写草稿同屏联动，卡住之处随时圈选追问。',
-      ),
-      (
-        icon: AppIcons.verified,
-        title: '闭卷复测 · 诚实学习账本',
-        body: '换结构新题零提示独立过才记真懂，按 1 / 3 / 7 / 14 天节奏安排考前复测。',
-      ),
-    ];
-
     return Material(
       key: const ValueKey('edu-desktop-first-run'),
       type: MaterialType.transparency,
-      child: LayoutBuilder(
-        builder: (context, box) {
-          final lift = box.maxHeight >= 560 ? 20.0 : 0.0;
-          return SingleChildScrollView(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(minHeight: box.maxHeight),
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(40, 24, 40, 28 + lift),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 640),
-                    child: GlassSurface(
-                      tier: GlassTier.card,
-                      borderRadius: AppShape.radiusXl,
-                      padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 34),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Row(
-                            children: [
-                              const BrandMark(size: 44, tile: true),
-                              const SizedBox(width: 14),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      '欢迎来到 DSH-EDU 个人书桌',
-                                      style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600),
-                                    ),
-                                    const SizedBox(height: 3),
-                                    Text(
-                                      '先自己想一步，再把真懂带进考场',
-                                      style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 24),
-                          DecoratedBox(
-                            decoration: ShapeDecoration(
-                              color: desktopWell(context),
-                              shape: RoundedSuperellipseBorder(
-                                borderRadius: AppShape.radiusMd,
-                                side: BorderSide(color: hairline, width: 0.5),
-                              ),
-                            ),
-                            child: ClipRSuperellipse(
-                              borderRadius: AppShape.radiusMd,
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  for (var i = 0; i < highlights.length; i++) ...[
-                                    if (i > 0)
-                                      Divider(
-                                        height: 1,
-                                        thickness: 0.5,
-                                        indent: 16,
-                                        endIndent: 16,
-                                        color: hairline,
-                                      ),
-                                    Padding(
-                                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 15),
-                                      child: Row(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Container(
-                                            width: 34,
-                                            height: 34,
-                                            decoration: BoxDecoration(
-                                              color: scheme.primary.withValues(
-                                                alpha: theme.brightness == Brightness.dark ? 0.18 : 0.10,
-                                              ),
-                                              borderRadius: AppShape.radiusSm,
-                                            ),
-                                            child: Icon(highlights[i].icon, size: 18, color: scheme.primary),
-                                          ),
-                                          const SizedBox(width: 14),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  highlights[i].title,
-                                                  style: theme.textTheme.bodyLarge?.copyWith(
-                                                    fontSize: 15,
-                                                    height: 1.35,
-                                                    fontWeight: FontWeight.w600,
-                                                  ),
-                                                ),
-                                                const SizedBox(height: 2),
-                                                Text(
-                                                  highlights[i].body,
-                                                  style: theme.textTheme.bodySmall?.copyWith(
-                                                    color: colors.textTertiary,
-                                                    height: 1.45,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 22),
-                          Row(
-                            children: [
-                              readyIcon,
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  readyText,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
-                                ),
-                              ),
-                              const SizedBox(width: 16),
-                              FilledButton(
-                                key: const ValueKey('edu-desktop-first-run-start'),
-                                style: _primaryButtonStyle(theme),
-                                autofocus: true,
-                                onPressed: onDone,
-                                child: const Text('进入我的书桌'),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
+      child: EduOnboardingWizard(
+        includeWelcomeSandbox: true,
+        primaryFinishKey: const ValueKey('edu-desktop-first-run-start'),
+        statusFooter: Row(
+          children: [
+            readyIcon,
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                readyText,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
               ),
             ),
-          );
-        },
+          ],
+        ),
+        onComplete: onDone,
       ),
     );
   }
