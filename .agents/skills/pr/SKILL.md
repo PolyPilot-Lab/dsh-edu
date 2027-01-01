@@ -3,9 +3,9 @@ name: pr
 description: Open or update a pull request in PolyPilot-Lab/dsh-edu or PolyPilot-Lab/dsh-edu-dev under the DSH-EDU PR-First workflow, including writing or rewriting its description. Use for every completed DSH-EDU change by any tool or agent, and for /pr.
 ---
 
-Ship every completed and verified DSH-EDU change as a clean Pull Request a reviewer can understand from the description alone: why it exists, the shape of the implementation, and what was actually verified. 所有开发 DSH-EDU 的工具与 Agent（Claude Code / Codex / Antigravity / Cursor / Copilot / 子代理 / Swarm）均须采用此 PR-First 方案：**做完即提 PR，合不合并由维护者另行决定**。
+Ship every completed and verified DSH-EDU change as an **atomic, clean Pull Request** a reviewer can understand from the description alone: why it exists, the shape of the implementation, and what was actually verified. 所有开发 DSH-EDU 的工具与 Agent（Claude Code / Codex / Antigravity / Cursor / Copilot / 子代理 / Swarm）均须采用此原子化 PR-First 方案：**所有 PR 全部原子化、做完即提 PR，合不合并由维护者另行决定**。
 
-1. 一个 PR 一个主题。确认改动有明确目标并与相关 issue 关联（如有）。
+1. **严格原子化（一个 PR 一个单一职责）**：严禁将多个无关修复、多模块新功能、字体/资源包与文档改动打包进巨型合集 PR。每个 PR 必须在其基准分支上独立编译、通过 `flutter analyze --no-pub` 与受影响测试并绿 CI。独立改动直指 `main`；存在严格先后依赖时拆分堆叠 PR（`--base <parent-branch>`，堆叠分支统一使用 `feat/**` 前缀以触发 push CI），并在正文写清堆叠顺序表。确认改动与相关 issue 关联（如有）。
 2. 从目标基准分支（默认 `origin/main`，若需避免与开放中的集成 PR 冲突可基于对应分支堆叠）切出独立分支或独立 `git worktree`，绝不混入其他并行线程的改动。只暂存明确路径（禁 `git add .`/`-A`），提交信息用 `type(scope): summary`。
 3. 推送到独立分支（分支 upstream 是它自己，**绝不直接 push 到 `main`**）。若 macOS 下 HTTPS 推送 > 1 MiB 出现 `HTTP 401` / `curl 56`，使用 `git -c http.postBuffer=524288000 -c http.version=HTTP/1.1 push origin <branch>`。
 4. 读完整 diff 与相关代码，确认能解释所有权与行为；收集实际跑过的验证。

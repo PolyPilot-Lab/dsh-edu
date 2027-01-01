@@ -23,7 +23,7 @@ DSH-EDU：面向学习与教学场景的 Flutter UI + Dart 客户端 + 补丁 DS
 
 ## 硬红线
 
-- **PR-First 交付规范（最高，适用所有工具与 Agent）**：开发 DSH-EDU 完成验证后，统一在独立特性/修复分支提交并推送，直接向目标仓库 `main`（或指定堆叠基准分支）发起 PR；**禁止直接 push 到 `main`、禁止自动合并或擅自合并 PR**（合不合并由维护者另行决定）。多 remote 时执行 `gh` 须显式传入 `-R PolyPilot-Lab/dsh-edu` 或 `-R PolyPilot-Lab/dsh-edu-dev`；详见 [pr 技能](.agents/skills/pr/SKILL.md) 与 [`.github/copilot-instructions.md`](.github/copilot-instructions.md)。
+- **原子化 PR-First 交付规范（最高，适用所有工具与 Agent）**：**所有 PR 必须严格原子化**（单 PR 单职责、最小可审 diff、独立编译且 CI 全绿；独立改动直指 `main`，存在依赖时用 `--base <parent-branch>` 堆叠 PR 并以 `feat/**` 分支前缀触发 push CI，禁止巨型合集 PR）。完成验证后统一在独立分支提交并推送，直接发起 PR；**禁止直接 push 到 `main`、禁止自动合并或擅自合并 PR**（合不合并由维护者另行决定）。多 remote 时执行 `gh` 须显式传入 `-R PolyPilot-Lab/dsh-edu` 或 `-R PolyPilot-Lab/dsh-edu-dev`；详见 [pr 技能](.agents/skills/pr/SKILL.md) 与 [`.github/copilot-instructions.md`](.github/copilot-instructions.md)。
 - **源码与生成物**：禁手改 `app/build/`、`.dart_tool/`、`app/lib/l10n/gen/`、`app/assets/skills/*`、`sdk/plugin-kit/types/`、`replay_viewer.g.dart`；改 `app/lib/l10n/parts/*_zh.arb` 与 `*_en.arb`、`docs/guide/`（含 `harmony/`）、`sdk/plugin-kit/skill/` 跑生成器；`runtime/patches/` 同步 `pins.json`（含 `targetSets`）；`README`/`CONTRIBUTING`/`SECURITY` 中英同步。
 - **协议与危险操作**：改客户端/桥/插件查对端兼容；删会话/权限/凭据以 Host 为准，失败给稳定错误码不吞错。
 - **三端与真机**：Android 操控/PRoot/直启/更新须真机，缺引擎写「未运行」；iOS 通道核 `tooling/ios/CHANNEL_COVERAGE.md`；鸿蒙同 UI 优先，专属判 `operatingSystemProvider == 'ohos'`（非 `androidSystemFeaturesProvider`），不改 Android 字节，严写 ArkTS，HMS/后台/语音/卡片须真机。
