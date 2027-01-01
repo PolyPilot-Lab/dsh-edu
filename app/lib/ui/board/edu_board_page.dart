@@ -517,6 +517,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (_restoring || _isTutorial || (identical(_doc, widget.doc) && widget.isStreaming)) return;
     final snapshot = EduBoardSnapshot.fromDoc(
       _archiveDoc,
+      rawBoardJson: identical(_doc, widget.doc) ? widget.rawBoardJson : null,
       sessionId: widget.study?.sessionId,
       revealedCount: _revealedCount,
       surface: _surface,
@@ -622,6 +623,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   Future<void> _persistInk() async {
     if (_restoring) return;
     final doc = _archiveDoc;
+    final source = identical(_doc, widget.doc) ? widget.rawBoardJson : null;
     final reveal = _revealedCount;
     final surface = _surface;
     final encoded = _ink.encodeJson();
@@ -632,6 +634,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       saved ??= await _archive.saveSnapshot(
         EduBoardSnapshot.fromDoc(
           doc,
+          rawBoardJson: source,
           sessionId: sessionId,
           inkJson: encoded,
           inkStrokeCount: strokeCount,

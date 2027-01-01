@@ -154,6 +154,49 @@ void main() {
     expect((await archive.listSnapshots()).single.stepCount, 2);
   });
 
+  test('raw chat replays preserve same-length updates and still allow subsequent replacements', () async {
+    final root = await Directory.systemTemp.createTemp('dsh-board-revisions-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(rootDir: () async => root);
+    final original = _board('A');
+    final updated = applyEduBoardPatches(original, const [
+      EduBoardUpdateStepPatch(stepId: 's1', body: 'Updated A'),
+    ]).doc;
+    final replaced = applyEduBoardPatches(updated, const [
+      EduBoardReplaceStepPatch(stepId: 's1', step: EduBoardStepDraft(body: 'Revised A')),
+    ]).doc;
+    EduBoardSnapshot snapshot(EduBoardDoc doc) =>
+        EduBoardSnapshot.fromDoc(doc, sessionId: 'session', rawBoardJson: _source('A'));
+
+    expect(await archive.saveDocument(snapshot(original)), isNotNull);
+    expect(await archive.saveDocument(snapshot(updated)), isNotNull);
+    await archive.updateInk('A', _stroke(20), 1, sessionId: 'session');
+    // An explicit split request can carry only the decoded document, without a fence.
+    final replay = EduBoardSnapshot.fromDoc(original, sessionId: 'session');
+    expect(await archive.saveDocument(replay), isNull);
+    expect((await archive.loadSnapshot('A', sessionId: 'session'))!.parseBoardDoc()!.steps.single.body, 'Updated A');
+
+    expect(await archive.saveDocument(snapshot(replaced)), isNotNull);
+    final reopened = EduBoardArchive(rootDir: () async => root);
+    expect(await reopened.saveDocument(snapshot(original)), isNull);
+    final saved = (await reopened.loadSnapshot('A', sessionId: 'session'))!;
+    expect(saved.parseBoardDoc()!.steps.single.body, 'Revised A');
+    expect(saved.inkJson, _stroke(20));
+  });
+
+  test('an original fence cannot overwrite a same-size legacy edit without stored provenance', () async {
+    final root = await Directory.systemTemp.createTemp('dsh-board-legacy-revision-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(rootDir: () async => root);
+    final original = _board('A');
+    final updated = applyEduBoardPatches(original, const [
+      EduBoardUpdateStepPatch(stepId: 's1', body: 'Updated A'),
+    ]).doc;
+    await archive.saveSnapshot(EduBoardSnapshot.fromDoc(updated));
+    expect(await archive.saveDocument(EduBoardSnapshot.fromDoc(original, rawBoardJson: _source('A'))), isNull);
+    expect((await archive.loadSnapshot('A'))!.parseBoardDoc()!.steps.single.body, 'Updated A');
+  });
+
   test('identical board IDs retain separate payloads, owner-only legacy access and index entries', () async {
     final root = await Directory.systemTemp.createTemp('dsh-board-owner-');
     addTearDown(() => root.delete(recursive: true));
@@ -335,6 +378,9 @@ void main() {
     await tester.pumpWidget(_page(expanded, archive));
     await tester.pumpAndSettle();
     expect(archive.boards['A']!.parseBoardDoc()!.branchLinks, expanded.branchLinks);
+    final original = EduBoardSnapshot.fromDoc(_board('A'), rawBoardJson: _source('A'));
+    expect(archive.boards['A']!.sourceDigest, isNotNull);
+    expect(archive.boards['A']!.sourceDigest, original.sourceDigest);
     expect(archive.boards['A']!.inkJson, _stroke(10));
   });
 }
