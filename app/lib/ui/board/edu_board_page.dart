@@ -371,6 +371,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   List<EduInkStroke> _circledInkStrokes = const [];
   double _activeLassoZoom = 1.0;
   final Map<String, EduPredictResponse> _unlockedPredictions = {};
+  Set<String> get _unlockedPredictStepIds => _unlockedPredictions.keys.toSet();
 
   void _clearLassoSelection() {
     _circledStepIds = const {};
@@ -2691,7 +2692,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _doc,
       revealedCount: _revealedCount,
       stepWriteProgress: _visionWriteProgressMap(),
-      unlockedPredictStepIds: _unlockedPredictions.keys.toSet(),
+      unlockedPredictStepIds: _unlockedPredictStepIds,
       canRenderUi: _canRenderUi,
     );
     final allStepRects = {for (final entry in _layout.steps.entries) entry.key: entry.value.rect};
@@ -2984,7 +2985,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       doc,
       _revealedCount,
       stepWriteProgress: _visionWriteProgressMap(),
-      unlockedPredictStepIds: _unlockedPredictions.keys.toSet(),
+      unlockedPredictStepIds: _unlockedPredictStepIds,
       canRenderUi: _canRenderUi,
     );
     // Freeze geometry and ink at the same reveal boundary as the exported text.
@@ -3643,10 +3644,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                     ? null
                     : (unlocked) {
                         if (!mounted || revision != _contentRevision) return;
+                        // Rebuild the canvas with the same visibility as the
+                        // study sheet, even if the card's height did not change.
                         if (unlocked && response.revealed) {
-                          _unlockedPredictions[step.id] = response;
+                          setState(() => _unlockedPredictions[step.id] = response);
                         } else if (identical(_unlockedPredictions[step.id], response)) {
-                          _unlockedPredictions.remove(step.id);
+                          setState(() => _unlockedPredictions.remove(step.id));
                         }
                       },
                 onOpenClosedBook: _hasClosedBookFor(step) ? () => unawaited(_openClosedBook(step)) : null,
