@@ -1,11 +1,30 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:dsh_app/board/edu_board_model.dart';
+import 'package:dsh_app/desktop/local_computer.dart';
 import 'package:dsh_app/edu/edu_bookshelf_model.dart';
 import 'package:dsh_app/edu/edu_exam_splitter.dart';
 import 'package:dsh_app/edu/edu_material_parser.dart';
 import 'package:dsh_app/edu/edu_source_redaction.dart';
 import 'package:dsh_app/edu/edu_workspace_bridge.dart';
+import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
+import 'package:dsh_app/ui/board/edu_board_page.dart';
+import 'package:dsh_app/ui/board/edu_board_study.dart';
+import 'package:dsh_app/ui/board/edu_closed_book_gate.dart';
+import 'package:dsh_app/ui/edu/edu_source_viewer_sheet.dart';
+import 'package:dsh_app/ui/theme/theme.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _Session extends CurrentSessionController {
+  @override
+  String? build() => 'session';
+}
 
 EduParsedQuestion _question(int i) => EduParsedQuestion(
   id: 'q$i',
@@ -19,8 +38,75 @@ EduParsedQuestion _question(int i) => EduParsedQuestion(
   answerStatus: EduAnswerStatus.missingSource,
 );
 
+EduBoardDoc _board(String key) => parseEduBoard('''{
+  "id":"b","title":"练习","ledgerKey":"$key",
+  "steps":[{"id":"s","kind":"text","body":"练习问题","closedBook":{
+    "variantKey":"${key}_v","stem":"请选择第二项","kind":"choice","options":["甲","乙"],"correctOptionIndex":1
+  }}]
+}''')!;
+
+Widget _app(Widget child) => MaterialApp(
+  localizationsDelegates: L10n.localizationsDelegates,
+  supportedLocales: L10n.supportedLocales,
+  locale: const Locale('zh'),
+  theme: buildLightTheme(),
+  home: Scaffold(body: child),
+);
+
 void main() {
-  test('masked CSV and TSV rows map to the exact questions revealed', () {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory home;
+  late ProviderContainer container;
+  late StudyLedgerLocalWriter writer;
+  late File file;
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    home = Directory.systemTemp.createTempSync('edu-integrity-');
+    file = File('${home.path}/ledger.json');
+    container = ProviderContainer(
+      overrides: [studyLedgerFileProvider.overrideWith((_) => file), currentSessionProvider.overrideWith(_Session.new)],
+    );
+    writer = container.read(studyLedgerWriterProvider);
+  });
+  tearDown(() {
+    container.dispose();
+    home.deleteSync(recursive: true);
+  });
+
+  test('desktop ledger and skill share one path without a mobile rootfs', () async {
+    final place = LocalHostPlace(home: home, environment: const {'DSH_HOME': '', 'DSH_EDU_LEDGER': ''});
+    expect(place.studyLedger.path, '${home.path}/.dsh/dsh-edu/ledger.json');
+    final configured = LocalHostPlace(home: home, environment: {'DSH_HOME': home.path, 'DSH_EDU_LEDGER': ''});
+    expect(configured.studyLedger.path, '${home.path}/dsh-edu/ledger.json');
+    final desktop = ProviderContainer(
+      overrides: [
+        ...thisComputerOverrides(),
+        localHostPlaceProvider.overrideWithValue(
+          LocalHostPlace(home: home, environment: {'DSH_EDU_LEDGER': file.path}),
+        ),
+        currentSessionProvider.overrideWith(_Session.new),
+      ],
+    );
+    addTearDown(desktop.dispose);
+    expect((await desktop.read(studyLedgerWriterProvider).recordAssist(key: '数学/1')).ok, isTrue);
+    expect(file.existsSync(), isTrue);
+    expect((await desktop.read(studyLedgerProvider.future)).findByKey('数学/1')?.assisted, isTrue);
+  });
+
+  test('a used variant cannot clear a new exposure, but a fresh one can', () async {
+    await writer.recordAssist(key: 'O');
+    Future<StudyLedgerWriteResult> pass(String key) => writer.recordIndependentPass(key: key, variantOf: 'O');
+    expect((await pass('V')).ok, isTrue);
+    expect((await pass('V')).ok, isTrue);
+    await writer.recordView(key: 'O');
+    final before = file.readAsStringSync();
+    expect((await pass('V')).blocked, 'used_variant');
+    expect(file.readAsStringSync(), before);
+    expect((await pass('V2')).ok, isTrue);
+    expect(StudyLedger.parse(file.readAsStringSync()).findByKey('O')?.clearedBy, 'V2');
+  });
+
+  test('masked CSV and TSV rows map to the exact questions revealed in one transaction', () async {
     for (final delim in [',', '\t']) {
       final text = '题目,答案,解析\n太阳系中最大的行星是什么？,木星,体积最大\n地球的卫星是什么？,月球,天然卫星'.replaceAll(',', delim);
       final questions = splitExamQuestions(
@@ -38,6 +124,12 @@ void main() {
       expect(view.maskedAnswer, contains('木星'));
       final keys = revealedQuestionKeys('数学', questions).toList();
       expect(keys, ['数学/练习.txt·第1题', '数学/练习.txt·第2题']);
+      final revision = container.read(studyLedgerRevisionProvider);
+      expect((await writer.recordView(key: keys.first, relatedKeys: keys.skip(1))).ok, isTrue);
+      expect(container.read(studyLedgerRevisionProvider), revision + 1);
+      for (final key in keys) {
+        expect((await writer.recordIndependentPass(key: key)).blocked, 'assisted_attempt');
+      }
     }
   });
 
@@ -48,19 +140,15 @@ void main() {
     expect(result.maskedAnswer, contains('木星'));
   });
 
-  test('sprint triage uses canonical ledger keys and requests the same key from the tutor', () {
-    final container = ProviderContainer();
-    addTearDown(container.dispose);
-    final ledger = StudyLedger.parse(
-      '{"v":1,"items":[{"key":"数学/练习.txt·第1题","status":"independent_pass"},'
-      '{"key":"数学/练习.txt·第6题","assisted":true,"status":"assisted_or_gap"}]}',
-    );
+  test('sprint triage uses canonical ledger keys and requests the same key from the tutor', () async {
+    await writer.recordIndependentPass(key: '数学/练习.txt·第1题');
+    await writer.recordAssist(key: '数学/练习.txt·第6题');
     final ctrl = container.read(eduSprintControllerProvider.notifier);
     ctrl.start(
       subject: '数学',
       allQuestions: [for (var i = 1; i <= 6; i++) _question(i)],
       minutes: 15,
-      ledger: ledger,
+      ledger: await container.read(studyLedgerProvider.future),
     );
     expect(ctrl.activeSprint!.queue.map((q) => q.id), ['q6', 'q2', 'q3', 'q4', 'q5']);
     final prompt = EduMaterialIntakePipeline.buildQuestionPrompt(
@@ -69,5 +157,117 @@ void main() {
       sprintMinutes: 15,
     );
     expect(prompt, contains('数学/练习.txt·第6题'));
+  });
+
+  test('credit is bound to question, session and sprint at gate open, across asynchronous saves', () async {
+    final ctrl = container.read(eduSprintControllerProvider.notifier);
+    void start() => ctrl.start(subject: '法学', allQuestions: [_question(1), _question(2)], minutes: 15, sessionId: 's');
+    const key = '法学/练习.txt·第1题';
+    Future<String?> Function() gate(String session, String original, String variant) {
+      final persist = EduBoardStudy(container, session).openGate(_board(original));
+      return () => persist(
+        EduClosedBookResult(originalKey: original, variantKey: variant, outcome: EduGateOutcome.independentPass),
+      );
+    }
+
+    start();
+    await gate('s', '数学/1', 'math')();
+    await gate('other', key, 'other')();
+    expect(ctrl.activeSprint!.passedIds, isEmpty);
+    final old = gate('s', key, 'old');
+    start();
+    await old();
+    expect(ctrl.activeSprint!.passedIds, isEmpty);
+    final saving = gate('s', key, 'next')();
+    ctrl.nextQuestion();
+    await saving;
+    expect(ctrl.activeSprint!.passedIds, isEmpty);
+    start();
+    final current = gate('s', key, 'new');
+    ctrl.tickSecond();
+    expect(await current(), isNull);
+    expect(ctrl.activeSprint!.passedIds, {'q1'});
+  });
+
+  testWidgets('reopening a missed choice cannot turn it into an independent pass', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(900, 820));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const key = '数学/1';
+    Future<void> mountBoard() => tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: _app(EduBoardPage(doc: _board(key), study: EduBoardStudy(container, 'session'))),
+      ),
+    );
+    await mountBoard();
+    await tester.pumpAndSettle();
+    Future<void> tap(String id) async {
+      final target = find.byKey(ValueKey(id));
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('edu-board-closed-book');
+    await tap('edu-closed-book-option-0');
+    await tap('edu-closed-book-submit');
+    await tap('edu-closed-book-close');
+    expect(StudyLedger.parse(file.readAsStringSync()).findByKey('${key}_v')?.assisted, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await mountBoard();
+    await tester.pumpAndSettle();
+    await tap('edu-board-closed-book');
+    expect(find.text('本题已试错，答对后仍需换题复测。'), findsOneWidget);
+    expect(find.byKey(const ValueKey('edu-closed-book-peek-notice')), findsNothing);
+    await tap('edu-closed-book-option-1');
+    await tap('edu-closed-book-submit');
+    expect(find.text('✓ 独立过 · 已加入明日复测'), findsNothing);
+    final persisted = StudyLedger.parse(file.readAsStringSync());
+    expect(persisted.items, hasLength(2));
+    expect(persisted.items.any((q) => q.status == StudyItemStatus.independentPass), isFalse);
+  });
+
+  testWidgets('source reveal waits for a successful write and retries failures', (tester) async {
+    var attempts = 0;
+    await tester.pumpWidget(
+      _app(
+        EduSourceViewerSheet(
+          snippet: const EduSourceSnippet(fileName: '原卷', pageLabel: 'P.1', pageText: '问题', maskedAnswer: '正确答案'),
+          onRevealMaskedAnswer: () async => ++attempts == 2,
+        ),
+      ),
+    );
+    final reveal = find.text('查看原卷参考答案（记为已看）');
+    await tester.tap(reveal);
+    await tester.pumpAndSettle();
+    expect(find.text('已记为已看'), findsNothing);
+    expect(find.text('正确答案'), findsNothing);
+    await tester.tap(reveal);
+    await tester.pumpAndSettle();
+    expect(find.text('已记为已看'), findsOneWidget);
+  });
+
+  testWidgets('gate never advertises a scheduled retest on pending or failed writes', (tester) async {
+    final saved = Completer<String?>();
+    await tester.pumpWidget(
+      _app(
+        SingleChildScrollView(
+          child: EduClosedBookGatePanel(
+            task: const EduClosedBookTask(variantKey: 'V', originalKey: 'O', stem: '1+1', expectedAnswer: '2'),
+            onSave: (_) => saved.future,
+          ),
+        ),
+      ),
+    );
+    await tester.enterText(find.byKey(const ValueKey('edu-closed-book-calc-input')), '2');
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('edu-closed-book-submit')));
+    await tester.pump();
+    expect(find.text('正在保存学习记录…'), findsOneWidget);
+    saved.complete('未能写入');
+    await tester.pumpAndSettle();
+    expect(find.text('未能写入'), findsOneWidget);
+    expect(find.text('✓ 独立过 · 已加入明日复测'), findsNothing);
   });
 }

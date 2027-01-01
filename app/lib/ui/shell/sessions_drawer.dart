@@ -49,7 +49,7 @@ import '../../state/read_list_cache.dart';
 import '../../state/read_list_identity.dart';
 import '../../state/workspaces_state.dart';
 import '../board/edu_board_page.dart';
-import '../board/edu_closed_book_gate.dart' show EduClosedBookResult, EduGateOutcome;
+import '../board/edu_board_study.dart';
 import '../bots/bots_page.dart' show BotsPage, UnreadBadge;
 import '../chat/media/media_format.dart' show chatTitleShown;
 import '../companion/companion_drawer_row.dart';
@@ -1462,17 +1462,6 @@ List<EduDrawerSubjectGroup> _buildEduSubjectGroups({
   ];
 }
 
-String _ledgerKeyForBoard(EduBoardDoc doc) {
-  final explicit = doc.ledgerKey?.trim();
-  if (explicit != null && explicit.isNotEmpty) return explicit;
-  final subject = doc.subject?.trim();
-  final title = doc.title.trim();
-  if (subject != null && subject.isNotEmpty && title.isNotEmpty) {
-    return '$subject/$title';
-  }
-  return title.isNotEmpty ? title : doc.id;
-}
-
 /// Shared DSH-EDU 「我的书桌 · 科目书架」 drawer/sidebar host connecting
 /// [eduBookshelfProvider], [studyLedgerProvider], [eduBoardSnapshotsProvider],
 /// [EduMaterialIntakePipeline], [EduSourceViewerSheet], and [EduBoardPage].
@@ -1642,7 +1631,6 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     final container = ProviderScope.containerOf(context, listen: false);
     final host = ref.read(activeHostProvider);
     final archive = ref.read(eduBoardArchiveProvider);
-    final ledgerKey = _ledgerKeyForBoard(doc);
     var pinnedSessionId = effectiveSessionId;
 
     CallConversation callFactory() => ChatCallConversation(container, () async {
@@ -1662,110 +1650,6 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       }
     });
 
-    void handleAssistReveal(EduBoardStep step) {
-      if (EduBoardExpandPolicyController.isTutorialBoardId(doc.id)) return;
-      unawaited(
-        recordLocalAssist(
-          container,
-          key: ledgerKey,
-          sessionId: effectiveSessionId,
-          boardId: doc.id,
-          note: '白板展开提示/结论：${step.title}',
-        ).catchError((Object _) => const StudyLedgerWriteResult(ok: false)),
-      );
-    }
-
-    void handleClosedBookResult(EduClosedBookResult result) {
-      if (result.outcome == EduGateOutcome.skipped) return;
-      final origKey = result.originalKey.trim().isNotEmpty ? result.originalKey.trim() : ledgerKey;
-      final variantKey = result.variantKey.trim().isNotEmpty ? result.variantKey.trim() : '${origKey}_retest';
-      final writer = container.read(studyLedgerWriterProvider);
-
-      unawaited(() async {
-        try {
-          final StudyLedgerWriteResult res;
-          switch (result.outcome) {
-            case EduGateOutcome.independentPass:
-              res = await writer.recordIndependentPass(
-                key: variantKey,
-                variantOf: variantKey == origKey ? null : origKey,
-                sessionId: effectiveSessionId,
-                boardId: doc.id,
-                note: '白板闭卷复测独立通过',
-              );
-            case EduGateOutcome.selfChecked:
-              res = await writer.recordSelfCheck(
-                key: origKey,
-                ok: true,
-                sessionId: effectiveSessionId,
-                boardId: doc.id,
-                note: '白板闭卷自核要点齐全',
-              );
-            case EduGateOutcome.needsReview:
-              res = await writer.recordNeedsReview(
-                key: origKey,
-                sessionId: effectiveSessionId,
-                boardId: doc.id,
-                mistake: result.mistakeReason,
-                note: '白板闭卷复测待复习',
-              );
-              if (variantKey != origKey) {
-                await writer.recordAssist(
-                  key: variantKey,
-                  sessionId: effectiveSessionId,
-                  boardId: doc.id,
-                  mistake: result.mistakeReason,
-                  note: '白板闭卷复测未通过',
-                );
-                await writer.recordNeedsReview(
-                  key: variantKey,
-                  sessionId: effectiveSessionId,
-                  boardId: doc.id,
-                  mistake: result.mistakeReason,
-                  note: '白板闭卷复测未通过',
-                );
-              }
-            case EduGateOutcome.peekedHint:
-              res = await writer.recordAssist(
-                key: origKey,
-                sessionId: effectiveSessionId,
-                boardId: doc.id,
-                note: '白板闭卷复测偷看提示',
-              );
-              if (variantKey != origKey) {
-                await writer.recordAssist(
-                  key: variantKey,
-                  sessionId: effectiveSessionId,
-                  boardId: doc.id,
-                  note: '白板闭卷复测偷看提示',
-                );
-              }
-            case EduGateOutcome.skipped:
-              return;
-          }
-
-          bumpStudyLedger(container);
-          final activeSprint = container.read(eduSprintControllerProvider);
-          final currentQ = activeSprint?.currentQuestion;
-          if (currentQ != null) {
-            final sprintCtrl = container.read(eduSprintControllerProvider.notifier);
-            if (result.outcome == EduGateOutcome.independentPass) {
-              if (res.ok) {
-                sprintCtrl.markPassed(currentQ.id);
-              } else if (res.blocked == 'assisted_attempt') {
-                sprintCtrl.markAssisted(currentQ.id);
-              }
-            } else if (result.outcome == EduGateOutcome.peekedHint ||
-                result.outcome == EduGateOutcome.needsReview) {
-              sprintCtrl.markAssisted(currentQ.id);
-            }
-          }
-        } on Object {
-          // Best-effort offline write when guest filesystem or container is disposed.
-        }
-      }());
-    }
-
     widget.onClose();
     unawaited(
       Navigator.of(context)
@@ -1779,8 +1663,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
                   ComposerInsert(token: passage, sessionId: container.read(currentSessionProvider)),
                 );
               },
-              onAssistReveal: handleAssistReveal,
-              onClosedBookResult: handleClosedBookResult,
+              study: EduBoardStudy(container, effectiveSessionId),
               onSubmitInkVision: (snapshot, prompt) {
                 container.read(composerInsertProvider.notifier).request(
                   ComposerInsert(
@@ -1871,16 +1754,16 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     await showEduSourceViewerSheet(
       context,
       snippet: snippet,
-      onRevealMaskedAnswer: () {
-        unawaited(
-          recordLocalView(
-            container,
-            key: ledgerKey,
-            source: fileName,
-            sourceRef: pageLabel,
-            note: '在原页溯源层查看了参考答案',
-          ).catchError((Object _) => const StudyLedgerWriteResult(ok: false)),
+      onRevealMaskedAnswer: () async {
+        final keys = revealedQuestionKeys(subjectName, parsedQuestions);
+        final result = await container.read(studyLedgerWriterProvider).recordView(
+          key: keys.firstOrNull ?? ledgerKey,
+          relatedKeys: keys.skip(1),
+          source: fileName,
+          sourceRef: pageLabel,
+          note: '在原页溯源层查看了参考答案',
         );
+        return result.ok;
       },
       onSendToBoard: (s) {
         final trimmed = s.pageText.trim();

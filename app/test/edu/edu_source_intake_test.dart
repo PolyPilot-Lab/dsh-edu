@@ -67,7 +67,10 @@ void main() {
             body: Center(
               child: EduSourceBadgeChip.fromSnippet(
                 snippet: sampleSnippet,
-                onRevealMaskedAnswer: () => revealed += 1,
+                onRevealMaskedAnswer: () async {
+                  revealed += 1;
+                  return true;
+                },
                 onSendToBoard: (s) => sent = s,
               ),
             ),
@@ -106,7 +109,10 @@ void main() {
                 onPressed: () => showEduSourceViewerSheet(
                   context,
                   snippet: sampleSnippet,
-                  onRevealMaskedAnswer: () => revealCount += 1,
+                  onRevealMaskedAnswer: () async {
+                    revealCount += 1;
+                    return true;
+                  },
                   onSendToBoard: (s) => boardSnippet = s,
                 ),
                 child: const Text('打开原页'),

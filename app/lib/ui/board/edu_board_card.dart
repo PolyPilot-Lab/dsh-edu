@@ -84,7 +84,7 @@ class EduBoardCard extends StatefulWidget {
   final VoidCallback? onOpenClosedBook;
 
   /// Guardrail callback invoked when a student reveals a masked reference answer in the source viewer.
-  final VoidCallback? onSourceAnswerReveal;
+  final Future<bool> Function()? onSourceAnswerReveal;
 
   /// Invoked when a student sends an original textbook/slide page snippet to the board.
   final ValueChanged<EduSourceSnippet>? onSendSourceToBoard;
