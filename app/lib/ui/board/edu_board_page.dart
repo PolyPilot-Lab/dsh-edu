@@ -304,6 +304,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   late final EduBoardCameraNotifier _cameraNotifier = EduBoardCameraNotifier();
   late final EduBoardWritingNotifier _writingNotifier = EduBoardWritingNotifier(vsync: this);
+  // Shared per-step progress listenables fed by EduBoardPlayer during voice-gated
+  // lectures and by _writingNotifier during standalone replay, so cards never
+  // drift across dual clocks or detach on mode transitions.
+  final Map<String, ValueNotifier<double>> _cardWriteProgress = {};
+  String? _playerWriteStepId;
   late final EduBoardCueOverlayNotifier _cueOverlay = EduBoardCueOverlayNotifier(vsync: this)
     ..addListener(_onCueOverlayChanged);
   late final EduBoardAutoPlayNotifier _autoPlayNotifier = EduBoardAutoPlayNotifier(
@@ -398,7 +403,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   // WordBoundary TimeRef synchronization state for standalone single-step read-aloud.
   String? _timeRefStepId;
-  int _timeRefBoundaryCount = 0;
+  List<EduCueTiming> _timeRefTimings = const [];
   final Set<String> _timeRefFiredCueIds = {};
 
   late final ReadAloudController _readAloud;
@@ -463,6 +468,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   @override
   void initState() {
     super.initState();
+    _writingNotifier.addListener(_mirrorStandaloneWriteProgress);
     _readAloud = ref.read(readAloudProvider.notifier);
     _restoration = _restoreState();
     _scheduleInitialPresentation();
@@ -905,6 +911,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _resetTimeRefState();
     _cameraNotifier.stopGlide();
     _writingNotifier.clear();
+    _resetCardWriteProgress();
     _stopReadAloudDeferred();
     _clearActiveCues(notify: false, immediate: true);
     _measuredHeights.clear();
@@ -1199,7 +1206,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _cueOverlay.dispose();
     _cueCountNotifier.dispose();
     _autoPlayNotifier.dispose();
+    _writingNotifier.removeListener(_mirrorStandaloneWriteProgress);
     _writingNotifier.dispose();
+    for (final notifier in _cardWriteProgress.values) {
+      notifier.dispose();
+    }
+    _cardWriteProgress.clear();
     _cameraNotifier.dispose();
     _stopReadAloudDeferred();
     super.dispose();
@@ -1216,7 +1228,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   void _resetTimeRefState() {
     _timeRefStepId = null;
-    _timeRefBoundaryCount = 0;
+    _timeRefTimings = const [];
     _timeRefFiredCueIds.clear();
     _cueOverlay.cancelScheduled();
   }
@@ -1224,6 +1236,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   void _clearActiveCues({bool notify = true, bool showNotice = false, bool immediate = false}) {
     // A due cue can still be waiting on the ledger after its timer has fired.
     _cueRevision++;
+    _timeRefTimings = const [];
     final hadCues = _cueOverlay.isNotEmpty;
     _cueOverlay.clear(notify: notify, immediate: immediate);
     if (_cueCountNotifier.value != 0) {
@@ -1234,13 +1247,86 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
   }
 
+  ValueNotifier<double> _cardProgressFor(String stepId) => _cardWriteProgress.putIfAbsent(
+    stepId,
+    () => ValueNotifier<double>(_currentWriteProgressFor(stepId)),
+  );
+
+  double _currentWriteProgressFor(String stepId) {
+    final player = _player;
+    if (player != null && !player.isDisposed) {
+      return player.currentStepId == stepId ? _effectivePlayerWriteProgress(player) : 1.0;
+    }
+    return _writingNotifier.progressOf(stepId);
+  }
+
+  double _effectivePlayerWriteProgress(EduBoardPlayer player) {
+    final raw = player.currentProgress;
+    if (raw <= 0.0) {
+      final waitingForVoice =
+          player.phase == EduPlayerPhase.awaitingVoice ||
+          player.phase == EduPlayerPhase.paused ||
+          (player.phase == EduPlayerPhase.interrupted &&
+              player.breakStack.isNotEmpty &&
+              player.breakStack.last.previousPhase == EduPlayerPhase.awaitingVoice);
+      if (waitingForVoice) return 0.0;
+    }
+    if (mounted && AppMotion.reduced(context)) return 1.0;
+    return raw;
+  }
+
+  bool _isStepWriting(String stepId) => (_cardWriteProgress[stepId]?.value ?? _currentWriteProgressFor(stepId)) < 0.999;
+
+  void _mirrorStandaloneWriteProgress() {
+    if (_player != null && !_player!.isDisposed) return;
+    for (final entry in _cardWriteProgress.entries) {
+      final next = _writingNotifier.progressOf(entry.key);
+      if (entry.value.value != next) entry.value.value = next;
+    }
+  }
+
+  void _syncPlayerWriteProgress() {
+    final player = _player;
+    if (player == null || player.isDisposed) return;
+    final activeId = player.currentStepId;
+    final prevId = _playerWriteStepId;
+    if (prevId != null && prevId != activeId) {
+      _cardWriteProgress[prevId]?.value = 1.0;
+    }
+    _playerWriteStepId = activeId;
+    if (activeId == null) return;
+    final next = _effectivePlayerWriteProgress(player);
+    final existing = _cardWriteProgress[activeId];
+    if (existing != null) {
+      if (existing.value != next) existing.value = next;
+    } else {
+      _cardWriteProgress[activeId] = ValueNotifier<double>(next);
+    }
+  }
+
+  void _resetCardWriteProgress() {
+    _playerWriteStepId = null;
+    if (_cardWriteProgress.isEmpty) return;
+    final stale = List<ValueNotifier<double>>.of(_cardWriteProgress.values);
+    _cardWriteProgress.clear();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      for (final notifier in stale) {
+        notifier.dispose();
+      }
+    });
+  }
+
   /// Immediately completes an in-progress writing animation without disturbing
   /// scheduled laser/red-circle teacher cues (tap-to-skip for impatient students).
   void _finishWritingNow() {
-    if (_pendingAutoLectureStart ||
-        _player?.phase == EduPlayerPhase.awaitingVoice ||
-        _player?.phase == EduPlayerPhase.interrupted ||
-        _player?.phase == EduPlayerPhase.paused) {
+    if (_pendingAutoLectureStart) return;
+    final player = _player;
+    if (player != null && !player.isDisposed) {
+      if (player.phase != EduPlayerPhase.writing) return;
+      final effects = player.finishWritingNow(nowMs: _playerNowMs());
+      _syncPlayerWriteProgress();
+      _autoPlayNotifier.setProgress(_playerBarProgress());
+      if (effects.isNotEmpty) _handlePlayerEffects(effects);
       return;
     }
     _writingNotifier.finishNow();
@@ -1297,12 +1383,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     EduBoardStep step, {
     bool glideCamera = false,
     bool replayWriting = true,
+    bool scheduleCues = true,
   }) {
     if (!mounted) return;
     final writeMs = _writingDurationMsFor(step);
     if (replayWriting) {
       _startWritingForStep(step, durationMs: writeMs);
     }
+    if (!scheduleCues) return;
     _applyCues(
       _cuesForStep(step),
       glideCamera: glideCamera,
@@ -1676,14 +1764,33 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       });
       _resetTimeRefState();
       if (!replayWriting) _finishWritingNow();
-      _playStepChoreography(step, glideCamera: false, replayWriting: replayWriting);
+      final readStep = speak || playback == _ManualSwitchPlayback.speak;
+      final voiceOwnsCues = readStep && silentIfUnconfigured;
+      _playStepChoreography(step, replayWriting: replayWriting, scheduleCues: !voiceOwnsCues);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         // The shared ledger write can finish before the append rebuilds in this frame.
         if (_pendingManualSelection == selection) _pendingManualSelection = null;
         if (mounted && _activeIndex == target && !_overview) _focusStep(target, fromIndex: prevIndex);
       });
-      if (speak || playback == _ManualSwitchPlayback.speak) {
-        _speakStep(step, forceStart: true, silentIfUnconfigured: silentIfUnconfigured);
+      if (readStep) {
+        final revision = _cueRevision;
+        _speakStep(
+          step,
+          forceStart: true,
+          silentIfUnconfigured: silentIfUnconfigured,
+          onUnavailable: () {
+            // Loading never became playback. Restore only this selection's
+            // silent marks, without restarting the handwriting or a stopped read.
+            if (!mounted || selection != _selectionRevision || revision != _cueRevision) return;
+            if (_activeIndex != target || _doc.steps.elementAtOrNull(target)?.id != step.id) return;
+            _applyCues(
+              _cuesForStep(step),
+              glideCamera: false,
+              initialDelayMs: replayWriting ? (_writingDurationMsFor(step) * 0.45).round() : 0,
+              staggerMs: 450,
+            );
+          },
+        );
       }
       onSelected?.call();
     }));
@@ -1726,8 +1833,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   void _stopPlayer() {
     final hadPendingLecture = _pendingAutoLectureStart;
+    final prevPlayerStep = _playerWriteStepId;
     _pendingAutoLectureStart = false;
     _pendingAdvance = null;
+    _playerWriteStepId = null;
     _playerTicker?.stop();
     // Discarding a paused checkpoint, manual pause, or pre-player lecture hold
     // (awaiting preference hydration or initial study-ledger authorization)
@@ -1740,6 +1849,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
     _player?.dispose();
     _player = null;
+    if (prevPlayerStep != null) {
+      _cardWriteProgress[prevPlayerStep]?.value = 1.0;
+    }
+    _mirrorStandaloneWriteProgress();
   }
 
   void _stopAutoPlay({bool stopSpeech = false}) {
@@ -1784,6 +1897,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       return;
     }
     final effects = player.tick(_playerNowMs());
+    _syncPlayerWriteProgress();
     _autoPlayNotifier.setProgress(_playerBarProgress());
     if (effects.isNotEmpty) {
       _handlePlayerEffects(effects);
@@ -1802,40 +1916,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (!mounted || effects.isEmpty) return;
     for (final effect in effects) {
       switch (effect) {
-        case EduPlayerStartWritingEffect(:final stepId, :final durationMs, :final isResume):
-          EduBoardStep? targetStep;
-          for (final s in _doc.steps) {
-            if (s.id == stepId) {
-              targetStep = s;
-              break;
-            }
-          }
-          if (targetStep == null) continue;
-          if (isResume) {
-            final fromProgress = math.max(
-              _writingNotifier.progressOf(stepId),
-              _player?.currentProgress ?? 0.0,
-            );
-            _writingNotifier.resumeWriting(
-              stepId,
-              fromProgress: fromProgress,
-              remainingMs: durationMs,
-              vsync: this,
-              reducedMotion: AppMotion.reduced(context),
-            );
-          } else {
-            _startWritingForStep(targetStep, durationMs: durationMs);
-            if (targetStep.cues.isEmpty) {
-              _applyCues(
-                _cuesForStep(targetStep),
-                glideCamera: false,
-                initialDelayMs: (durationMs * 0.45).round(),
-                staggerMs: 450,
-              );
-            }
-          }
+        case EduPlayerStartWritingEffect():
+          _syncPlayerWriteProgress();
         case EduPlayerCueEffect(:final cue):
-          _applyCues([cue], glideCamera: false, initialDelayMs: 0);
+          // The player already accounts for buffering and every paused span.
+          _presentCue(cue, glideCamera: false);
         case EduPlayerAdvanceEffect(:final fromStepId, :final toIndex):
           _cancelExpiredLectureLoad(fromStepId);
           if (toIndex < 0 || toIndex >= _doc.steps.length) {
@@ -1863,7 +1948,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             unawaited(_revealThrough(toIndex + 1, stillWanted: () => identical(_player, player), onReady: () {
               _pendingAdvance = null;
               _playerEpochMs += _playerNowMs() - pausedAt;
-              _writingNotifier.holdForVoice(nextStep.id);
+              _syncPlayerWriteProgress();
               setState(() {
                 _activeIndex = toIndex;
                 _clearLassoSelection();
@@ -1889,18 +1974,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                 );
               } else if (nextPhase == ReadAloudPhase.playing) {
                 _autoPlayHeardSpeech = true;
-                _handlePlayerEffects(player.onVoiceStarted(nextStep.id, nowMs: _playerNowMs()));
-                _syncPlayerReadAloudBoundaries(player, nextStep, null, readState, justStartedPlaying: true);
+                _handlePlayerEffects(
+                  player.onVoiceStarted(
+                    nextStep.id,
+                    nowMs: _playerNowMs(),
+                    audioDurationMs: readState.audioDurationMs,
+                  ),
+                );
+                _syncPlayerReadAloudState(player, nextStep, null, readState, justStartedPlaying: true);
               }
             }));
           }
-        case EduPlayerResumeEffect(
-          :final stepId,
-          :final stepIndex,
-          :final writeProgress,
-          :final remainingWriteMs,
-          :final restoredPhase,
-        ):
+        case EduPlayerResumeEffect(:final stepId, :final stepIndex):
           final prevIndex = _activeIndex;
           final clampedIndex = stepIndex.clamp(0, math.max(0, _doc.steps.length - 1)).toInt();
           setState(() {
@@ -1912,16 +1997,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted && !_overview) _focusStep(clampedIndex, fromIndex: prevIndex);
           });
-          if (restoredPhase == EduPlayerPhase.writing && remainingWriteMs > 0) {
-            final fromProgress = math.max(_writingNotifier.progressOf(stepId), writeProgress);
-            _writingNotifier.resumeWriting(
-              stepId,
-              fromProgress: fromProgress,
-              remainingMs: remainingWriteMs,
-              vsync: this,
-              reducedMotion: EduBoardMotion.reduced(context),
-            );
-          }
+          _syncPlayerWriteProgress();
           if (_player != null && _player!.isActive) {
             _autoPlayNotifier.startStep(stepId, vsync: this, startProgress: false);
             _autoPlayNotifier.setProgress(_playerBarProgress());
@@ -1960,6 +2036,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _lectureRevision++;
     player.onInterrupt(nowMs: _pendingAdvance?.$2 ?? _playerNowMs());
     _playerTicker?.stop();
+    _syncPlayerWriteProgress();
     _writingNotifier.pauseWriting();
     _autoPlayHeardSpeech = false;
     _autoPlayNotifier.stop();
@@ -2021,34 +2098,47 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     );
   }
 
-  void _syncPlayerReadAloudBoundaries(
+  void _syncPlayerReadAloudState(
     EduBoardPlayer player,
     EduBoardStep step,
     ReadAloudState? prev,
     ReadAloudState next, {
     required bool justStartedPlaying,
   }) {
-    if (next.activeBoundaries.isNotEmpty) {
+    final nowMs = _playerNowMs();
+    final boundariesChanged =
+        justStartedPlaying ||
+        prev == null ||
+        !identical(next.playbackBoundaries, prev.playbackBoundaries) ||
+        next.boundariesComplete != prev.boundariesComplete;
+
+    // Install the latest chunk's schedule before advancing the clock. A late
+    // boundary or fallback must never fire a cue from the previous schedule.
+    if (boundariesChanged &&
+        (next.playbackBoundaries.isNotEmpty || next.boundariesComplete || (prev?.playbackBoundaries.isNotEmpty ?? false))) {
       _handlePlayerEffects(
         player.onWordBoundaries(
           step.id,
-          next.activeBoundaries,
+          next.playbackBoundaries,
           elapsedMs: next.elapsedMs,
-          nowMs: _playerNowMs(),
+          nowMs: nowMs,
           boundariesComplete: next.boundariesComplete,
-        ),
-      );
-    } else if (next.boundariesComplete && (justStartedPlaying || prev?.boundariesComplete != true)) {
-      _handlePlayerEffects(
-        player.onWordBoundaries(
-          step.id,
-          const [],
-          elapsedMs: next.elapsedMs,
-          nowMs: _playerNowMs(),
-          boundariesComplete: true,
+          audioDurationMs: next.audioDurationMs,
+          hasFinalBoundary: next.hasFinalBoundary,
         ),
       );
     }
+    _handlePlayerEffects(
+      player.tickAudioClock(
+        step.id,
+        elapsedMs: next.elapsedMs,
+        audioDurationMs: next.audioDurationMs,
+        nowMs: nowMs,
+      ),
+    );
+
+    _syncPlayerWriteProgress();
+    _autoPlayNotifier.setProgress(_playerBarProgress());
   }
 
   void _onReadAloudChanged(ReadAloudState? prev, ReadAloudState next) {
@@ -2078,9 +2168,15 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           if (justStartedPlaying) {
             _autoPlayHeardSpeech = true;
             _prefetchNextStepFor(currentStep.order, hasIntent: true);
-            _handlePlayerEffects(player.onVoiceStarted(currentStep.id, nowMs: _playerNowMs()));
+            _handlePlayerEffects(
+              player.onVoiceStarted(
+                currentStep.id,
+                nowMs: _playerNowMs(),
+                audioDurationMs: next.audioDurationMs,
+              ),
+            );
           }
-          _syncPlayerReadAloudBoundaries(
+          _syncPlayerReadAloudState(
             player,
             currentStep,
             prev,
@@ -2105,63 +2201,52 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       return;
     }
 
-    // 1. Standalone single-step WordBoundary TimeRef audio-visual cue alignment + prefetch.
-    if (next.phase == ReadAloudPhase.playing && next.id != null && next.id!.startsWith(_readPrefix)) {
-      EduBoardStep? playingStep;
-      for (final s in _doc.steps) {
-        if (_readIdFor(s) == next.id) {
-          playingStep = s;
-          break;
+    // A paused lecture retains its own cue schedule. A different read
+    // cannot restart it via the standalone path.
+    if (player?.phase == EduPlayerPhase.interrupted || _isPlayerPaused) return;
+
+    // Standalone read-aloud also consumes media samples directly. Never arm
+    // a future wall timer for a word that may not have played yet.
+    if (next.id != null && next.id!.startsWith(_readPrefix)) {
+      final step = _doc.steps.where((s) => _readIdFor(s) == next.id).firstOrNull;
+      if (step != null) {
+        if (next.phase == ReadAloudPhase.loading && prev?.phaseOf(next.id!) != ReadAloudPhase.loading) {
+          _resetTimeRefState();
         }
-      }
-      if (playingStep != null) {
-        final prevPhase = prev?.phaseOf(next.id!) ?? ReadAloudPhase.idle;
-        if (prevPhase != ReadAloudPhase.playing) {
-          _prefetchNextStepFor(playingStep.order, hasIntent: true);
-        }
-        if (next.activeBoundaries.isNotEmpty &&
-            (_timeRefStepId != playingStep.id ||
-                next.activeBoundaries.length > _timeRefBoundaryCount ||
-                prev?.boundariesComplete != next.boundariesComplete ||
-                !identical(prev?.activeBoundaries, next.activeBoundaries))) {
-          if (_timeRefStepId != playingStep.id) {
-            _timeRefFiredCueIds.clear();
+        if (next.phase == ReadAloudPhase.playing) {
+          final starting = _timeRefStepId != step.id || prev?.phaseOf(next.id!) != ReadAloudPhase.playing;
+          if (starting) {
+            _resetTimeRefState();
+            _timeRefStepId = step.id;
+            _prefetchNextStepFor(step.order, hasIntent: true);
           }
-          _timeRefStepId = playingStep.id;
-          _timeRefBoundaryCount = next.activeBoundaries.length;
-          final timings = resolveCueTimings(
-            cues: _cuesForStep(playingStep),
-            spokenText: _spokenTextForStep(playingStep),
-            boundaries: next.activeBoundaries,
-            cuePhrases: playingStep.cuePhrases,
-          );
-          final hasTimedCue =
-              playingStep.cuePhrases.isNotEmpty ||
-              timings.any((t) => t.matchedPhrase || (t.cue.word?.isNotEmpty ?? false));
-          if (hasTimedCue) {
-            _cueOverlay.cancelScheduled();
-            for (final timing in timings) {
-              // A partial transcript cannot predict the timing of a later phrase.
-              if (!timing.matchedPhrase && !next.boundariesComplete) continue;
-              if (_timeRefFiredCueIds.contains(timing.cue.id)) continue;
-              // Word-boundary callbacks bypass _applyCues and must never bypass the ledger.
-              if (timing.cue.kind != EduCueKind.clear && !timing.cue.targetsVisible(_doc, _revealedCount)) continue;
-              final remainingMs = math.max(0, timing.triggerMs - next.elapsedMs);
-              _cueOverlay.scheduleTimedCue(
-                timing.cue,
-                remainingMs,
-                doc: _doc,
-                currentDoc: () => _doc,
-                vsync: this,
-                reducedMotion: AppMotion.reduced(context),
-                onFired: () => _timeRefFiredCueIds.add(timing.cue.id),
-                onDue: () => _presentCue(timing.cue, glideCamera: false),
-              );
-            }
+          if (starting ||
+              !identical(prev?.playbackBoundaries, next.playbackBoundaries) ||
+              prev?.boundariesComplete != next.boundariesComplete) {
+            final timings = resolveCueTimings(
+              cues: _cuesForStep(step),
+              spokenText: _spokenTextForStep(step),
+              boundaries: next.playbackBoundaries,
+              cuePhrases: step.cuePhrases,
+              fallbackStartMs: (_writingDurationMsFor(step) * 0.45).round(),
+              fallbackStaggerMs: 450,
+            );
+            _timeRefTimings = [
+              for (final timing in timings)
+                if (timing.matchedPhrase || next.boundariesComplete) timing,
+            ]..sort((a, b) => a.triggerMs.compareTo(b.triggerMs));
+          }
+          for (final timing in _timeRefTimings) {
+            if (timing.triggerMs > next.elapsedMs) break;
+            final cue = timing.cue;
+            if (!_timeRefFiredCueIds.add(cue.id)) continue;
+            // Word-boundary callbacks must never bypass the study ledger.
+            if (cue.kind != EduCueKind.clear && !cue.targetsVisible(_doc, _revealedCount)) continue;
+            _presentCue(cue, glideCamera: false);
           }
         }
       }
-    } else if (next.phase == ReadAloudPhase.idle && _timeRefStepId != null) {
+    } else if (_timeRefStepId != null) {
       _resetTimeRefState();
     }
 
@@ -2271,9 +2356,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       doc: _doc,
       pace: _currentWritePace(),
       advanceMode: _currentAdvanceMode(),
+      fallbackCues: _cuesForStep,
     )..start(fromIndex: startIdx, nowMs: 0);
     _player = player;
-    _writingNotifier.holdForVoice(step.id);
+    _syncPlayerWriteProgress();
+    _writingNotifier.finishNow();
     _clearActiveCues(immediate: true);
 
     setState(() {
@@ -2305,8 +2392,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _handlePlayerEffects(player.onVoiceLoadingChanged(step.id, loading: true, nowMs: _playerNowMs()));
     } else if (phase == ReadAloudPhase.playing) {
       _autoPlayHeardSpeech = true;
-      _handlePlayerEffects(player.onVoiceStarted(step.id, nowMs: _playerNowMs()));
-      _syncPlayerReadAloudBoundaries(player, step, null, readState, justStartedPlaying: true);
+      _handlePlayerEffects(
+        player.onVoiceStarted(
+          step.id,
+          nowMs: _playerNowMs(),
+          audioDurationMs: readState.audioDurationMs,
+        ),
+      );
+      _syncPlayerReadAloudState(player, step, null, readState, justStartedPlaying: true);
     }
   }
 
@@ -2319,6 +2412,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     // transition does not register as an unexpected speech interruption.
     player.pause(nowMs: _pendingAdvance?.$2 ?? _playerNowMs());
     _playerTicker?.stop();
+    _syncPlayerWriteProgress();
     _writingNotifier.pauseWriting();
     _cueOverlay.cancelScheduled();
     _autoPlayHeardSpeech = false;
@@ -2371,8 +2465,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _handlePlayerEffects(player.onVoiceLoadingChanged(step.id, loading: true, nowMs: _playerNowMs()));
     } else if (phase == ReadAloudPhase.playing) {
       _autoPlayHeardSpeech = true;
-      _handlePlayerEffects(player.onVoiceStarted(step.id, nowMs: _playerNowMs()));
-      _syncPlayerReadAloudBoundaries(player, step, null, readState, justStartedPlaying: true);
+      _handlePlayerEffects(
+        player.onVoiceStarted(
+          step.id,
+          nowMs: _playerNowMs(),
+          audioDurationMs: readState.audioDurationMs,
+        ),
+      );
+      _syncPlayerReadAloudState(player, step, null, readState, justStartedPlaying: true);
     }
   }
 
@@ -2448,6 +2548,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     EduBoardStep step, {
     bool forceStart = false,
     bool silentIfUnconfigured = false,
+    VoidCallback? onUnavailable,
   }) {
     final id = _readIdFor(step);
     final current = ref.read(readAloudProvider).phaseOf(id);
@@ -2455,7 +2556,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final starting = current == ReadAloudPhase.idle;
     final spoken = _spokenTextForStep(step);
     if (silentIfUnconfigured) {
-      unawaited(_readAloud.toggle(id, spoken));
+      unawaited(_readAloud.toggle(id, spoken, onError: (error) {
+        if (error is ReadAloudNotSetUp || spoken.trim().isEmpty) onUnavailable?.call();
+      }));
     } else {
       readAloudReply(context, id, spoken);
     }
@@ -2468,9 +2571,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   Map<String, double> _visionWriteProgressMap() {
-    final activeId = _writingNotifier.activeStepId;
+    final activeId = _player?.currentStepId ?? _writingNotifier.activeStepId;
     if (activeId == null) return const {};
-    final raw = _writingNotifier.progressOf(activeId);
+    final raw = _currentWriteProgressFor(activeId);
     if (raw <= 0.0) return {activeId: 0.0};
     if (EduBoardMotion.reduced(context)) return {activeId: 1.0};
     return raw < 0.999 ? {activeId: raw} : const {};
@@ -2479,7 +2582,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   bool _isStepVisibleForInteraction(String stepId) {
     for (final step in _doc.steps) {
       if (step.id == stepId) {
-        return step.order < _revealedCount && _writingNotifier.progressOf(stepId) > 0.0;
+        return step.order < _revealedCount && _currentWriteProgressFor(stepId) > 0.0;
       }
     }
     return false;
@@ -3388,7 +3491,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                 active: active,
                 surface: _surface,
                 lecturePaused: (_player?.hasCheckpoint ?? false) || _player?.phase == EduPlayerPhase.paused,
-                writeProgressListenable: _writingNotifier.progressFor(step.id),
+                writeProgressListenable: _cardProgressFor(step.id),
                 readingPhase: readState.phaseOf(_readIdFor(step)),
                 onAnchorsMeasured: (anchors) {
                   if (!mounted) return;
@@ -3398,7 +3501,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                   });
                 },
                 onSelect: () {
-                  if (_writingNotifier.isWritingStep(step.id)) {
+                  if (_isStepWriting(step.id)) {
                     _finishWritingNow();
                     if (_activeIndex == step.order) return;
                   }

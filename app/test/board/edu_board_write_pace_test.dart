@@ -966,18 +966,22 @@ void main() {
       read.emitState(partial);
       await tester.pump(const Duration(milliseconds: 500));
       expect(words(), ['等式']);
-      read.emitState(
-        partial.copyWith(
-          elapsedMs: 500,
-          activeBoundaries: const [
-            first,
-            EdgeWordBoundary(offsetMs: 750, durationMs: 300, text: '负号'),
-          ],
-          boundariesComplete: true,
-        ),
+      final complete = partial.copyWith(
+        elapsedMs: 500,
+        activeBoundaries: const [
+          first,
+          EdgeWordBoundary(offsetMs: 750, durationMs: 300, text: '负号'),
+        ],
+        boundariesComplete: true,
       );
+      read.emitState(complete);
+      // A buffered clip can remain at 500 ms longer than the entire line.
+      await tester.pump(const Duration(milliseconds: 1200));
+      expect(words(), ['等式']);
+      read.emitState(complete.copyWith(elapsedMs: 629));
       await tester.pump(const Duration(milliseconds: 129));
       expect(words(), ['等式']);
+      read.emitState(complete.copyWith(elapsedMs: 630));
       await tester.pump(const Duration(milliseconds: 1));
       expect(words().first, '负号');
       await tester.pumpWidget(const SizedBox.shrink());
@@ -1339,26 +1343,30 @@ void main() {
         expect(activeCueIds(), isEmpty);
 
         // Chunked boundaries arrive at 1200ms placing '斜率' at 1500ms (-120 -> 1380ms) and '切线' at 2100ms (-120 -> 1980ms).
-        controlled.emitState(
-          ReadAloudState(
-            id: readId,
-            phase: ReadAloudPhase.playing,
-            elapsedMs: 1200,
-            activeBoundaries: const [
-              EdgeWordBoundary(offsetMs: 0, durationMs: 600, text: '先求导数'),
-              EdgeWordBoundary(offsetMs: 1500, durationMs: 300, text: '斜率'),
-              EdgeWordBoundary(offsetMs: 2100, durationMs: 300, text: '切线'),
-            ],
-            boundariesComplete: true,
-          ),
+        final timed = ReadAloudState(
+          id: readId,
+          phase: ReadAloudPhase.playing,
+          elapsedMs: 1200,
+          activeBoundaries: const [
+            EdgeWordBoundary(offsetMs: 0, durationMs: 600, text: '先求导数'),
+            EdgeWordBoundary(offsetMs: 1500, durationMs: 300, text: '斜率'),
+            EdgeWordBoundary(offsetMs: 2100, durationMs: 300, text: '切线'),
+          ],
+          boundariesComplete: true,
         );
+        controlled.emitState(timed);
         await tester.pump();
         expect(activeCueIds(), isEmpty);
-
-        await tester.pump(const Duration(milliseconds: 250)); // t=1450ms > 1380ms
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(activeCueIds(), isEmpty);
+        controlled.emitState(timed.copyWith(elapsedMs: 1450));
+        await tester.pump();
         expect(activeCueIds(), ['c1']);
 
-        await tester.pump(const Duration(milliseconds: 600)); // t=2050ms > 1980ms
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(activeCueIds(), ['c1']);
+        controlled.emitState(timed.copyWith(elapsedMs: 2050));
+        await tester.pump();
         expect(activeCueIds().first, 'c2');
 
         await tester.pumpWidget(const SizedBox.shrink());

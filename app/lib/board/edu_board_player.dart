@@ -281,6 +281,11 @@ final class _InternalCheckpoint {
     required this.gateElapsedMs,
     required this.writeElapsedMs,
     required this.writeDurationMs,
+    required this.writeStartMs,
+    required this.writeStartProgress,
+    required this.writePreVoiceElapsedMs,
+    required this.audioDurationMs,
+    required this.lastAudioClockMs,
     required this.voiceElapsedMs,
     required this.voiceElapsedFloorMs,
     required this.writingStarted,
@@ -303,6 +308,11 @@ final class _InternalCheckpoint {
   final int gateElapsedMs;
   final int writeElapsedMs;
   final int writeDurationMs;
+  final int writeStartMs;
+  final double writeStartProgress;
+  final int writePreVoiceElapsedMs;
+  final int? audioDurationMs;
+  final int? lastAudioClockMs;
   final int voiceElapsedMs;
   final int voiceElapsedFloorMs;
   final bool writingStarted;
@@ -338,6 +348,7 @@ final class EduBoardPlayer {
     int maxWriteMs = 2600,
     this.pace,
     this._advanceMode = EduLectureAdvanceMode.continuous,
+    this.fallbackCues,
   }) : gateMs = math.max(0, gateMs),
        gapMs = math.max(0, gapMs),
        breathMs = math.max(0, breathMs),
@@ -377,6 +388,10 @@ final class EduBoardPlayer {
   /// legacy [charsPerSecond]/[minWriteMs]/[maxWriteMs] defaults.
   final EduBoardWritePace? pace;
 
+  /// Optional teacher marks for steps without authored cues. They live in the
+  /// same checkpointed schedule as explicit cues, including during silent replay.
+  final List<EduBoardCue> Function(EduBoardStep step)? fallbackCues;
+
   EduLectureAdvanceMode _advanceMode;
   EduPlayerPhase _phase = EduPlayerPhase.idle;
   int _currentIndex = -1;
@@ -387,6 +402,11 @@ final class EduBoardPlayer {
   int _stepElapsedMs = 0;
   int _writeElapsedMs = 0;
   int _writeDurationMs = 0;
+  int _writeStartMs = 0;
+  double _writeStartProgress = 0.0;
+  int _writePreVoiceElapsedMs = 0;
+  int? _audioDurationMs;
+  int? _lastAudioClockMs;
   int _voiceElapsedMs = 0;
   int _voiceElapsedFloorMs = 0;
 
@@ -449,8 +469,17 @@ final class EduBoardPlayer {
   double get currentProgress {
     if (!_writingStarted) return 0.0;
     if (_writingCompleted || _writeDurationMs <= 0) return 1.0;
-    return (_writeElapsedMs / _writeDurationMs).clamp(0.0, 1.0);
+    final span = _writeDurationMs - _writeStartMs;
+    if (span <= 0) return 1.0;
+    final seg = ((_writeElapsedMs - _writeStartMs) / span).clamp(0.0, 1.0);
+    return (_writeStartProgress + (1.0 - _writeStartProgress) * seg).clamp(0.0, 1.0);
   }
+
+  /// Active target writing duration in milliseconds for the current step.
+  int get currentWriteDurationMs => _writeDurationMs;
+
+  /// Known audio duration in milliseconds for the current step, if reported.
+  int? get currentAudioDurationMs => _audioDurationMs;
 
   /// Active playback milliseconds since writing/voice began on the current step,
   /// excluding awaiting-voice wait and interrupted spans.
@@ -467,7 +496,11 @@ final class EduBoardPlayer {
 
   /// Computes handwriting reveal duration from written board content using
   /// [pace] when configured, else [charsPerSecond] clamped to `[minWriteMs, maxWriteMs]`.
-  int computeWriteDurationMs(EduBoardStep step) {
+  ///
+  /// When real [audioDurationMs] is positive and [pace] is not [EduBoardWritePace.upstream],
+  /// calibrates writing to ~88% of [audioDurationMs] (clamped by pace/bounds so
+  /// short boards do not crawl and long boards finish just before speech ends).
+  int computeWriteDurationMs(EduBoardStep step, {int? audioDurationMs}) {
     final visible = <String>[
       if (step.title.trim().isNotEmpty) step.title.trim(),
       if (step.body.trim().isNotEmpty) step.body.trim(),
@@ -475,11 +508,17 @@ final class EduBoardPlayer {
       if (step.why != null && step.why!.trim().isNotEmpty) step.why!.trim(),
     ].join();
     final content = visible.isNotEmpty ? visible : step.spokenText.trim();
-    if (pace case final p?) {
-      return p.durationMsForChars(content.runes.length);
+    final baseMs = pace != null
+        ? pace!.durationMsForChars(content.runes.length)
+        : (content.runes.length * 1000 / charsPerSecond).round().clamp(minWriteMs, maxWriteMs);
+    if (baseMs <= 0 || audioDurationMs == null || audioDurationMs <= 0) {
+      return baseMs;
     }
-    final rawMs = (content.runes.length * 1000 / charsPerSecond).round();
-    return rawMs.clamp(minWriteMs, maxWriteMs);
+    final minFloorMs = pace?.minMs ?? minWriteMs;
+    final maxCeilMs = pace?.maxMs ?? maxWriteMs;
+    final upperMs = math.max(minFloorMs, math.min(maxCeilMs, baseMs * 2));
+    final targetMs = (audioDurationMs * 0.88).round();
+    return targetMs.clamp(minFloorMs, upperMs);
   }
 
   /// Starts playback from [fromIndex]. Pass [nowMs] when driving with wall-clock
@@ -604,7 +643,11 @@ final class EduBoardPlayer {
   }
 
   /// Voice gate opening: begins handwriting immediately for the active [stepId].
-  List<EduBoardPlayerEffect> onVoiceStarted(String stepId, {required int nowMs}) {
+  List<EduBoardPlayerEffect> onVoiceStarted(
+    String stepId, {
+    required int nowMs,
+    int? audioDurationMs,
+  }) {
     if (!isActive) return const [];
     final step = currentStep;
     if (step == null || step.id != stepId || _voiceStarted) return const [];
@@ -615,12 +658,17 @@ final class EduBoardPlayer {
 
     _voiceLoading = false;
     _voiceStarted = true;
+    _lastAudioClockMs = null;
     // Cancel silent-mode auto-advance if delayed TTS arrives before stepping.
     if (!_voiceEnded) {
       _disarmAdvance();
     }
 
     if (_phase == EduPlayerPhase.awaitingVoice) {
+      // A manual resume starts a fresh utterance at media time zero.
+      // Only the remaining handwriting advances from that new origin.
+      _writePreVoiceElapsedMs = _writingCompleted ? _stepElapsedMs : _writeElapsedMs;
+      if (audioDurationMs != null) _calibrateWriteDuration(step, audioDurationMs);
       _voiceElapsedMs = 0;
       _voiceElapsedFloorMs = 0;
       return _openVoiceGate(step, fromGateFallback: false);
@@ -630,8 +678,13 @@ final class EduBoardPlayer {
     // anchor voice clock to 0 so delayed Edge WordBoundaries stay aligned with
     // actual audio start rather than pre-voice silent writing time.
     final overflowDt = _accumulateActiveDelta(dt);
+    _writePreVoiceElapsedMs = _writeElapsedMs;
     _voiceElapsedMs = 0;
     _voiceElapsedFloorMs = 0;
+    if (audioDurationMs != null && audioDurationMs > 0) _audioDurationMs = audioDurationMs;
+    if (_audioDurationMs case final durationMs?) {
+      _applyWriteCalibration(step, durationMs);
+    }
     final effects = _emitDueCues(step);
     if (_phase == EduPlayerPhase.writing && _writeElapsedMs >= _writeDurationMs) {
       _completeWriting(step, effects, overflowDt: overflowDt);
@@ -696,6 +749,61 @@ final class EduBoardPlayer {
     return effects;
   }
 
+  /// Drives handwriting calibration, writing progress, and due cues from the
+  /// active audio playback clock ([elapsedMs]) for [stepId].
+  ///
+  /// After the first sample only media time advances this utterance. A stalled
+  /// backend may suppress identical samples for the entire buffering interval.
+  List<EduBoardPlayerEffect> tickAudioClock(
+    String stepId, {
+    required int elapsedMs,
+    int? audioDurationMs,
+    int? nowMs,
+  }) {
+    if (!isActive) return const [];
+    final step = currentStep;
+    if (step == null || step.id != stepId) return const [];
+
+    if (!_voiceStarted || _voiceEnded) return const [];
+    if (nowMs != null) _lastNowMs = _clampNow(nowMs);
+    if (audioDurationMs != null && audioDurationMs > 0) {
+      _calibrateWriteDuration(step, audioDurationMs);
+    }
+
+    final monotonicAudio = math.max(_lastAudioClockMs ?? 0, elapsedMs);
+    _lastAudioClockMs = monotonicAudio;
+    _voiceElapsedMs = monotonicAudio;
+    _voiceElapsedFloorMs = monotonicAudio;
+    if (!_writingStarted) return const [];
+
+    final target = _writePreVoiceElapsedMs + monotonicAudio;
+    _stepElapsedMs = math.max(_stepElapsedMs, target);
+    if (!_writingCompleted) {
+      _writeElapsedMs = math.max(_writeElapsedMs, math.min(target, _writeDurationMs));
+    }
+    final overflowDt = math.max(0, target - _writeDurationMs);
+    final effects = _emitDueCues(step);
+    if (_phase == EduPlayerPhase.writing && _writeElapsedMs >= _writeDurationMs) {
+      _completeWriting(step, effects, overflowDt: overflowDt);
+    }
+    return effects;
+  }
+
+  /// Immediately finishes the active step's handwriting reveal (e.g. tap-to-skip)
+  /// without cancelling voice playback or word-aligned cues.
+  List<EduBoardPlayerEffect> finishWritingNow({required int nowMs}) {
+    if (_disposed || _phase != EduPlayerPhase.writing) return const [];
+    final step = currentStep;
+    if (step == null) return const [];
+
+    final safeNow = _clampNow(nowMs);
+    _lastNowMs = safeNow;
+    _writeElapsedMs = _writeDurationMs;
+    final effects = <EduBoardPlayerEffect>[];
+    _completeWriting(step, effects, overflowDt: 0);
+    return effects;
+  }
+
   /// Aligns [stepId]'s cues against Edge TTS [boundaries] (or falls back to
   /// proportional staggered timing when [boundaries] is empty) and emits any
   /// cues already due at [elapsedMs] / [nowMs].
@@ -704,22 +812,36 @@ final class EduBoardPlayer {
     List<EdgeWordBoundary> boundaries, {
     int elapsedMs = 0,
     int nowMs = 0,
-    bool boundariesComplete = false,
+    bool? boundariesComplete,
+    int? audioDurationMs,
+    bool hasFinalBoundary = true,
   }) {
     if (!isActive) return const [];
     final step = currentStep;
     if (step == null || step.id != stepId) return const [];
 
-    final writeDuration = _writeDurationMs > 0 ? _writeDurationMs : computeWriteDurationMs(step);
+    var resolvedDurationMs = audioDurationMs != null && audioDurationMs > 0 ? audioDurationMs : 0;
+    if (resolvedDurationMs <= 0 && hasFinalBoundary && boundariesComplete == true && boundaries.isNotEmpty) {
+      for (final b in boundaries) {
+        if (b.endMs > resolvedDurationMs) resolvedDurationMs = b.endMs;
+      }
+    }
+    if (resolvedDurationMs > 0) {
+      _calibrateWriteDuration(step, resolvedDurationMs);
+    }
+
+    final writeDuration = _writeDurationMs > 0
+        ? _writeDurationMs
+        : computeWriteDurationMs(step, audioDurationMs: _audioDurationMs);
     final candidates = _cuesForSchedule(step, hasBoundaries: boundaries.isNotEmpty);
 
-    if (boundaries.isEmpty) {
+    if (boundaries.isEmpty || step.cues.isEmpty) {
       _hasWordBoundaries = false;
-      _boundariesExhausted = true;
+      _boundariesExhausted = boundariesComplete ?? boundaries.isEmpty;
       _scheduledCues = _buildFallbackTimings(step, candidates, writeDuration);
     } else {
       _hasWordBoundaries = true;
-      _boundariesExhausted = boundariesComplete;
+      _boundariesExhausted = boundariesComplete ?? false;
       final slotMs = math.max(1, writeDuration ~/ (candidates.length + 1));
       final resolved = resolveCueTimings(
         cues: candidates,
@@ -822,6 +944,7 @@ final class EduBoardPlayer {
     _lastNowMs = _clampNow(nowMs);
     _gateElapsedMs = 0;
     _gateTimedOut = false;
+    _lastAudioClockMs = null;
     _voiceStarted = false;
     _voiceEnded = false;
     _voiceEndedNaturally = false;
@@ -901,6 +1024,11 @@ final class EduBoardPlayer {
         gateElapsedMs: _gateElapsedMs,
         writeElapsedMs: _writeElapsedMs,
         writeDurationMs: _writeDurationMs,
+        writeStartMs: _writeStartMs,
+        writeStartProgress: _writeStartProgress,
+        writePreVoiceElapsedMs: _writePreVoiceElapsedMs,
+        audioDurationMs: _audioDurationMs,
+        lastAudioClockMs: _lastAudioClockMs,
         voiceElapsedMs: _voiceElapsedMs,
         voiceElapsedFloorMs: _voiceElapsedFloorMs,
         writingStarted: _writingStarted,
@@ -944,6 +1072,11 @@ final class EduBoardPlayer {
     _stepElapsedMs = cp.elapsedMs;
     _writeElapsedMs = frame.writeElapsedMs;
     _writeDurationMs = frame.writeDurationMs;
+    _writeStartMs = frame.writeStartMs;
+    _writeStartProgress = frame.writeStartProgress;
+    _writePreVoiceElapsedMs = frame.writePreVoiceElapsedMs;
+    _audioDurationMs = frame.audioDurationMs;
+    _lastAudioClockMs = frame.lastAudioClockMs;
     _voiceElapsedMs = frame.voiceElapsedMs;
     _voiceElapsedFloorMs = frame.voiceElapsedFloorMs;
     _writingStarted = frame.writingStarted;
@@ -971,6 +1104,7 @@ final class EduBoardPlayer {
     if (voiceStopped && _phase != EduPlayerPhase.interrupted && (_voiceStarted || _voiceLoading) && !_voiceEnded) {
       _voiceStarted = false;
       _voiceLoading = false;
+      _lastAudioClockMs = null;
       if (_writingCompleted && _canAutoAdvance) _armAdvanceIfNeeded();
     }
 
@@ -1023,8 +1157,12 @@ final class EduBoardPlayer {
   bool get _awaitingWordBoundaries =>
       !_boundariesExhausted && (_voiceLoadHoldActive || (_voiceStarted && !_voiceEnded));
 
-  bool _shouldDeferTiming(EduBoardStep step, EduCueTiming timing) =>
-      _awaitingWordBoundaries && !timing.matchedPhrase && _isVoiceAlignedCue(step, timing.cue);
+  bool _shouldDeferTiming(EduBoardStep step, EduCueTiming timing) {
+    // Completing the ink (including instant pace) must not spend audio time.
+    // A natural voice end or a silent fallback can still flush the remaining marks.
+    if (step.cues.isEmpty && _voiceStarted && !_voiceEnded) return _stepElapsedMs < timing.triggerMs;
+    return _awaitingWordBoundaries && !timing.matchedPhrase && _isVoiceAlignedCue(step, timing.cue);
+  }
 
   bool get _canAutoAdvance => _voiceEnded ? _voiceEndedNaturally : (!_voiceStarted && !_voiceLoadHoldActive);
 
@@ -1039,6 +1177,11 @@ final class EduBoardPlayer {
     _stepElapsedMs = 0;
     _writeElapsedMs = 0;
     _writeDurationMs = 0;
+    _writeStartMs = 0;
+    _writeStartProgress = 0.0;
+    _writePreVoiceElapsedMs = 0;
+    _audioDurationMs = null;
+    _lastAudioClockMs = null;
     _voiceElapsedMs = 0;
     _voiceElapsedFloorMs = 0;
     _writingStarted = false;
@@ -1070,17 +1213,20 @@ final class EduBoardPlayer {
   int get _activeCueClockMs {
     final effectiveVoiceMs = math.max(_voiceElapsedMs, _voiceElapsedFloorMs);
     if (!_hasWordBoundaries) return _writeElapsedMs;
-    return _voiceStarted ? effectiveVoiceMs : math.max(effectiveVoiceMs, _writeElapsedMs);
+    // A silent resume must not charge pre-voice fallback writing against
+    // a cue whose timestamps start at the first audible sample.
+    return _voiceStarted ? effectiveVoiceMs : math.max(effectiveVoiceMs, _writeElapsedMs - _writePreVoiceElapsedMs);
   }
 
   /// Accumulates active playback delta and returns any time past writing
   /// completion so a coarse tick carries leftover pause time accurately.
   int _accumulateActiveDelta(int dt) {
     if (dt <= 0) return 0;
+    // A position stream can stop emitting entirely while buffering. Vsync,
+    // pause and completion callbacks must not advance beyond the last sample.
+    if (_voiceStarted && !_voiceEnded && _lastAudioClockMs != null) return 0;
     _stepElapsedMs += dt;
-    if (_voiceStarted && !_voiceEnded) {
-      _voiceElapsedMs += dt;
-    }
+    if (_voiceStarted && !_voiceEnded) _voiceElapsedMs += dt;
     if (_advanceArmed) {
       _advanceElapsedMs += dt;
     }
@@ -1166,12 +1312,34 @@ final class EduBoardPlayer {
     return effects;
   }
 
+  void _calibrateWriteDuration(EduBoardStep step, int audioDurationMs) {
+    if (audioDurationMs <= 0 || _audioDurationMs == audioDurationMs) return;
+    _audioDurationMs = audioDurationMs;
+    _applyWriteCalibration(step, audioDurationMs);
+  }
+
+  void _applyWriteCalibration(EduBoardStep step, int audioDurationMs) {
+    if (!_writingStarted || _writingCompleted || (pace?.isUpstreamSpeed ?? false)) return;
+    final calibratedMs = computeWriteDurationMs(step, audioDurationMs: audioDurationMs);
+    if (calibratedMs <= 0) return;
+    // Preserve monotonic visual progress when audio duration resolves mid-write.
+    final targetTotalMs = _writePreVoiceElapsedMs + calibratedMs;
+    _writeStartProgress = currentProgress;
+    _writeStartMs = _writeElapsedMs;
+    _writeDurationMs = math.max(_writeElapsedMs, targetTotalMs);
+    if (step.cues.isEmpty && fallbackCues != null) {
+      _scheduledCues = _buildFallbackTimings(step, const [], _writeDurationMs);
+    }
+  }
+
   List<EduBoardPlayerEffect> _beginWriting(EduBoardStep step, {required bool fromGateFallback}) {
     _writingStarted = true;
     _writingCompleted = false;
     _stepElapsedMs = 0;
     _writeElapsedMs = 0;
-    _writeDurationMs = computeWriteDurationMs(step);
+    _writeStartMs = 0;
+    _writeStartProgress = 0.0;
+    _writeDurationMs = computeWriteDurationMs(step, audioDurationMs: _audioDurationMs);
     _phase = EduPlayerPhase.writing;
 
     if (!_hasWordBoundaries) {
@@ -1212,6 +1380,17 @@ final class EduBoardPlayer {
   }
 
   List<EduCueTiming> _buildFallbackTimings(EduBoardStep step, List<EduBoardCue> candidates, int writeDurationMs) {
+    if (step.cues.isEmpty && fallbackCues != null) {
+      final generated = fallbackCues!(step);
+      return [
+        for (var i = 0; i < generated.length; i++)
+          EduCueTiming(
+            cue: generated[i],
+            triggerMs: (writeDurationMs * 0.45).round() + i * 450,
+            matchedPhrase: false,
+          ),
+      ];
+    }
     if (candidates.isEmpty) return const [];
     final slotMs = math.max(1, writeDurationMs ~/ (candidates.length + 1));
     final resolved = resolveCueTimings(
@@ -1241,7 +1420,8 @@ final class EduBoardPlayer {
     for (final timing in _scheduledCues) {
       if (_emittedCueIds.contains(timing.cue.id)) continue;
       if (_shouldDeferTiming(step, timing)) continue;
-      if (_activeCueClockMs >= timing.triggerMs) {
+      final clock = step.cues.isEmpty ? _stepElapsedMs : _activeCueClockMs;
+      if (clock >= timing.triggerMs) {
         _emittedCueIds.add(timing.cue.id);
         effects.add(
           EduPlayerCueEffect(
