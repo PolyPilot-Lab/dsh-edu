@@ -23,7 +23,11 @@ void main() {
       hash.add([0]);
     }
     hash.close();
-    expect(replayViewerSourceHash, out.digest.toString(), reason: 'run python3 app/tool/make_replay_viewer.py');
+    expect(
+      replayViewerSourceHash,
+      out.digest.toString(),
+      reason: 'run python3 app/tool/make_replay_viewer.py --app-only',
+    );
   });
 
   test('the inline script is pinned by its hash; nothing loads from outside', () {
@@ -31,15 +35,18 @@ void main() {
     final pinned = base64.encode(sha256.convert(utf8.encode(script)).bytes);
     expect(replayViewerPage, contains("script-src 'sha256-$pinned'"));
     expect(replayViewerPage, contains("connect-src 'none'"));
+    expect(replayViewerPage, contains('https://github.com/PolyPilot-Lab/dsh-edu/releases/latest'));
+    expect(replayViewerPage, isNot(contains('ccch1mneyyy/dsh-go/releases')));
     expect(replayViewerPage, isNot(contains('src="http')));
     expect(replayViewerPage, isNot(contains('href="http')));
   });
 
   test('a filled page keeps its data inside the data block', () {
-    const file = '{"dshgo":2,"kind":"conversation",'
+    const file =
+        '{"dshgo":2,"kind":"conversation",'
         '"name":"</script><script>alert(1)</script> __DSHGO_TITLE__ __DSHGO_DATA__","code":"x.y"}';
     final html = conversationHtml(file, title: '<b>__DSHGO_DATA__ 标题 __DSHGO_TITLE__</b>');
-    expect(html, contains('<title>&lt;b&gt;__DSHGO_DATA__ 标题 __DSHGO_TITLE__&lt;/b&gt; · DSH Go</title>'));
+    expect(html, contains('<title>&lt;b&gt;__DSHGO_DATA__ 标题 __DSHGO_TITLE__&lt;/b&gt; · DSH-EDU</title>'));
     final block = RegExp(
       r'<script type="application/json" id="dshgo-data">(.*?)</script>',
       dotAll: true,

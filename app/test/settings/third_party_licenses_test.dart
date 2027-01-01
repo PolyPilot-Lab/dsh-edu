@@ -43,6 +43,8 @@ const _expected = <String, String>{
   'JetBrains Mono': 'Copyright 2020 The JetBrains Mono Project Authors',
   'Noto Serif SC': '© 2017-2023 Adobe (http://www.adobe.com/)',
   'Cormorant Garamond': 'Copyright 2015 The Cormorant Project Authors',
+  'Edu Hand CN': 'Copyright 2021-2026 LXGW (https://github.com/lxgw/LxgwWenKai)',
+  'Caveat': 'Copyright 2014 The Caveat Project Authors (https://github.com/googlefonts/caveat)',
   'jQuery': 'Copyright OpenJS Foundation and other contributors, https://openjsf.org/',
   'Lodash': 'Copyright OpenJS Foundation and other contributors <https://openjsf.org/>',
   'Zod': 'Copyright (c) 2025 Colin McDonnell',
@@ -171,6 +173,22 @@ void main() {
     }
   });
 
+  test('whiteboard font notices preserve the reserved names and identify each shipped font', () {
+    final notices = File('../THIRD_PARTY_NOTICES.md').readAsStringSync();
+    for (final credit in [
+      "with Reserved Font Name '霞鹜', '霞鶩', '落霞孤鹜', '落霞孤鶩' and 'LXGW'.",
+      'Copyright 2020 The Klee Project Authors (https://github.com/fontworks-fonts/Klee)',
+    ]) {
+      expect(textOf('Edu Hand CN'), contains(credit));
+      expect(notices, contains(credit));
+    }
+    for (final name in ['LxgwWenKai-Medium-Subset.ttf', 'Caveat-Medium.ttf', 'Caveat-Bold.ttf']) {
+      final file = File('assets/fonts/$name');
+      final line = notices.split('\n').singleWhere((row) => row.contains('app/${file.path}'));
+      expect(line, contains(sha256.convert(file.readAsBytesSync()).toString()), reason: name);
+    }
+  });
+
   test('each entry carries its own licence text', () {
     for (final package in [
       'PiPilot',
@@ -206,7 +224,7 @@ void main() {
     expect(textOf('flutter_webrtc'), contains(_mit));
     expect(textOf('WebRTC'), allOf(contains('Neither the name of Google'), contains('Additional IP Rights Grant')));
     expect(textOf('XZ for Java'), contains('Permission to use, copy, modify, and/or distribute'));
-    for (final font in ['JetBrains Mono', 'Noto Serif SC', 'Cormorant Garamond']) {
+    for (final font in ['JetBrains Mono', 'Noto Serif SC', 'Cormorant Garamond', 'Edu Hand CN', 'Caveat']) {
       expect(textOf(font), contains('SIL OPEN FONT LICENSE Version 1.1'), reason: font);
     }
     expect(textOf('Unicode Character Database (15.0.0)'), File('tool/unicode-15.0-LICENSE.txt').readAsStringSync());

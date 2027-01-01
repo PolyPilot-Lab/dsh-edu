@@ -559,6 +559,7 @@ final class EduBoardStep {
     this.body = '',
     this.formula,
     this.why,
+    this.tag,
     this.say,
     this.lab,
     this.uiJson,
@@ -580,6 +581,9 @@ final class EduBoardStep {
   final String body;
   final String? formula;
   final String? why;
+
+  /// Optional right-aligned formula number such as `(1.1)`.
+  final String? tag;
 
   /// Spoken narration for Edge TTS / system TTS.
   final String? say;
@@ -758,6 +762,7 @@ EduBoardDoc? parseEduBoardMap(Map<String, Object?> map, {String? fallbackId, boo
       final body = _str(m['body'] ?? m['text']) ?? '';
       final formula = _str(m['formula'] ?? m['latex']);
       final why = _str(m['why']);
+      final tag = _str(m['tag']);
       final say = _str(m['say'] ?? m['narration']);
       final lab = EduLabSpec.tryParse(m['lab']);
       final predict = EduPredictChallenge.tryParse(m['predict'] ?? m['predictChallenge']);
@@ -778,7 +783,7 @@ EduBoardDoc? parseEduBoardMap(Map<String, Object?> map, {String? fallbackId, boo
       final cuePhrases = <String, String>{};
       final stepCues = rawCues == null
           ? const <EduBoardCue>[]
-          : _parseStepCuesWithPhrases(rawCues, stepId, cuePhrases);
+          : _parseStepCuesWithPhrases(rawCues, stepId, cuePhrases, archived: archived);
       final allowScratchpad =
           m['scratchpad'] == true || m['allowScratchpad'] == true || m['allow_scratchpad'] == true;
       final step = EduBoardStep(
@@ -790,6 +795,7 @@ EduBoardDoc? parseEduBoardMap(Map<String, Object?> map, {String? fallbackId, boo
         body: body,
         formula: formula,
         why: why,
+        tag: tag,
         say: say,
         lab: lab,
         uiJson: uiJson,
@@ -843,8 +849,9 @@ EduBoardDoc? parseEduBoardMap(Map<String, Object?> map, {String? fallbackId, boo
 List<EduBoardCue> _parseStepCuesWithPhrases(
   Object rawCues,
   String stepId,
-  Map<String, String> cuePhrases,
-) {
+  Map<String, String> cuePhrases, {
+  required bool archived,
+}) {
   final rawList = switch (rawCues) {
     final List list => list,
     final Map map when map['cues'] is List => map['cues']! as List,
@@ -858,8 +865,11 @@ List<EduBoardCue> _parseStepCuesWithPhrases(
     final m = Map<String, Object?>.from(item);
     final parsed = EduBoardCue.tryParseOne(m, fallbackId: 'step_${stepId}_$i');
     if (parsed == null) continue;
+    // Encoding makes implicit step targets explicit. Rebuilding the ID from
+    // that target would change the key used for cue timing and deduplication.
+    final savedId = archived ? _str(m['cueId']) : null;
     final bound = EduBoardCue(
-      id: parsed.id,
+      id: savedId ?? parsed.id,
       kind: parsed.kind,
       stepId: parsed.stepId ?? stepId,
       stepOrder: parsed.stepOrder,
@@ -869,7 +879,7 @@ List<EduBoardCue> _parseStepCuesWithPhrases(
       reveal: parsed.reveal,
       until: parsed.until,
       leadMs: parsed.leadMs,
-      word: parsed.word,
+      word: savedId == null ? parsed.word : _str(m['word']),
       toStepId: parsed.toStepId,
       toTarget: parsed.toTarget,
     );
@@ -946,6 +956,8 @@ EduBoardDoc eduSampleBoard({String id = 'edu-sample-board'}) {
     title: '拖动切点，观察切线变化',
     body: r"求函数 $f(x) = x^2$ 在 $x_0 = 1$ 处的切线方程。直接在下方坐标系拖动红点，体会斜率 $f'(x_0)=2x_0$ 如何随切点变化。",
     formula: r"f(x) = x^2,\quad f'(1) = 2,\quad y = 2x - 1",
+    why: '切点处的导数就是这条切线的斜率',
+    tag: '(1.1)',
     say: '我们先看第一栏的切线实验。拖动图上的红色切点，观察切线斜率如何随 x 变化，并对照题设 x 等于 1 的切线。',
     lab: EduLabTangent(coefficient: 1, power: 2, at: 1, label: '拖动红点或滑块移动切点'),
     cues: [
@@ -982,6 +994,8 @@ EduBoardDoc eduSampleBoard({String id = 'edu-sample-board'}) {
     title: '细分矩形，逼近曲边面积',
     body: r'估算 $\int_0^2 3x^2\,dx$。拖动分段数滑块，比较各段中点矩形面积之和与精确积分值 $8$ 的差距。',
     formula: r'\int_0^2 3x^2\,dx = \left.x^3\right|_0^2 = 8',
+    why: '定积分是曲边面积的极限值',
+    tag: '(1.2)',
     say: '第二栏是定积分中点逼近实验。增加分段数时，矩形面积之和会迅速逼近精确值 8。',
     lab: EduLabIntegral(coefficient: 3, power: 2, lower: 0, upper: 2, initialDivisions: 6),
     cues: [
@@ -1017,6 +1031,8 @@ EduBoardDoc eduSampleBoard({String id = 'edu-sample-board'}) {
     title: '拖拽箭头与线性变换面积',
     body: r'在坐标平面上**直接拖动向量终点**，并用下方滑块调节线性组合系数 $a\vec{u}+b\vec{v}$ 或观察矩阵变换对单位正方形面积 $\det(A)$ 的缩放。',
     formula: r'A = \begin{pmatrix}1.5 & 0.5\\ 0 & 1.2\end{pmatrix},\quad \det(A) = 1.8',
+    why: '行列式是线性变换对面积的缩放倍数',
+    tag: '(1.3)',
     say: '第三栏是向量与矩阵变换平面。你可以直接拖住箭头尖端改变向量，再拉动变换进度条观察网格变形和行列式面积。',
     lab: EduLabVectorPlane(
       vectors: [
@@ -1055,6 +1071,8 @@ EduBoardDoc eduSampleBoard({String id = 'edu-sample-board'}) {
     order: 3,
     kind: EduStepKind.check,
     title: '复用 dsh-ui 交互函数图',
+    why: '拖动滑块实时观察振幅与频率对曲线的影响',
+    tag: '(1.4)',
     body: r'任意白板步骤可直接嵌入 `dsh-ui` v2 交互卡，用滑块实时驱动函数曲线与全屏缩放。',
     say: '第四栏展示了直接复用的 dsh-ui 交互函数图，拖动频率或振幅滑块，下方正弦波会实时重绘。',
     uiJson:
