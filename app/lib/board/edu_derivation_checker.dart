@@ -695,7 +695,7 @@ abstract final class EduDerivationChecker {
     if (last.isEquation == target.isEquation) {
       final forward = EduMathVerifier.checkEquivalence(target.normalized, last.normalized, tolerance: tolerance);
       if (forward.equivalent != true) return false;
-      if (!last.isEquation) {
+      if (!last.isEquation && !forward.exactRational) {
         final backward = EduMathVerifier.checkEquivalence(last.normalized, target.normalized, tolerance: tolerance);
         if (backward.equivalent == false && _isDomainReason(backward.reason)) {
           return false;
@@ -795,7 +795,11 @@ abstract final class EduDerivationChecker {
     final vars = <String>{...prevExpr.variables, ...currExpr.variables}.toList()..sort();
 
     final forward = EduMathVerifier.checkEquivalence(prev.normalized, curr.normalized, tolerance: tolerance);
-    final backward = EduMathVerifier.checkEquivalence(curr.normalized, prev.normalized, tolerance: tolerance);
+    // Exact rational and polynomial comparisons already cover both sides.
+    // Keep the reverse domain check for sampled expressions.
+    final backward = forward.exactRational
+        ? forward
+        : EduMathVerifier.checkEquivalence(curr.normalized, prev.normalized, tolerance: tolerance);
 
     // 1. Domain mismatch in either direction (e.g. `(x^2-1)/(x-1)` -> `x+1`
     //    changes domain at `x = 1`, `ln(x^2)` -> `2*ln(x)` shrinks domain to `x > 0`).
