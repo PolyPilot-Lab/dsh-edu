@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:dsh_app/board/edu_board_archive.dart';
 import 'package:dsh_app/board/edu_board_cue.dart';
 import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/board/edu_board_layout.dart';
@@ -161,17 +162,16 @@ void main() {
 
   group('EduBoardLayout & Camera', () {
     test('auto-wraps tall columns to the right and keeps focal zoom invariant', () {
-      final doc = parseEduBoard(_sampleFenceJson)!;
-      final layout = EduBoardLayout.compute(
-        doc,
-        measuredHeights: const {'s1': 620, 's2': 620, 's3': 300},
-        viewportBoardHeight: 540,
-      );
-      // s1 + s2 exceeds 540 * 2.05 = 1107 so s2 wraps into a continuation column.
-      expect(layout.steps['s1']!.visualColumn, 0);
-      expect(layout.steps['s2']!.visualColumn, 1);
-      expect(layout.steps['s3']!.visualColumn, 2);
+      final steps = List.filled(11, '{"body":"Step"}').join(',');
+      final doc = parseEduBoard('{"columns":[{"steps":[$steps]},{"steps":[{"body":"Result"}]}]}')!;
+      final partial = EduBoardLayout.compute(doc, visibleStepCount: 11);
+      final layout = EduBoardLayout.compute(doc);
+      expect(layout.steps[doc.steps[9].id]!.visualColumn, 0);
+      expect(layout.steps[doc.steps[10].id]!.visualColumn, 1);
+      expect(layout.steps[doc.steps[11].id]!.visualColumn, 2);
       expect(layout.columns[1].isContinuation, isTrue);
+      expect(layout.columns.map((c) => c.left), [32, 460, 888]);
+      expect(layout.steps[doc.steps[10].id]!.rect, partial.steps[doc.steps[10].id]!.rect);
 
       const cam = EduBoardCamera(x: 40, y: -20, zoom: 1.0);
       const focal = Offset(180, 260);
@@ -321,6 +321,40 @@ void main() {
       expect(page.autoStartLecture, isTrue);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
+    });
+
+    testWidgets('zoom, split view and rotation keep ink aligned with the second column', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final doc = parseEduBoard('''
+{"title":"Resize","reveal":"all","columns":[
+  {"id":"first","steps":[{"id":"s1","body":"First"}]},
+  {"id":"second","steps":[{"id":"s2","body":"Second"}]}
+]}
+''')!;
+      final archive = EduBoardArchive(rootDir: () async => throw StateError('No platform storage'));
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive, onQuote: (_) {})));
+      await tester.pumpAndSettle();
+      EduBoardCanvas canvas() => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+      final card = canvas().layout.steps['s2']!.rect;
+      expect(canvas().layout.columnGap, EduBoardMetrics.columnGap);
+      final ink = canvas().ink
+        ..begin(card.topLeft + const Offset(40, 40), EduBoardTool.bluePen, 1)
+        ..end();
+      canvas().onInkChanged();
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('tool-zoom-in')));
+      await tester.pumpAndSettle();
+
+      for (final size in const [Size(760, 800), Size(800, 1280), Size(1280, 800)]) {
+        tester.view.physicalSize = size;
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('tool-blue')));
+        await tester.pumpAndSettle();
+        final step = canvas().layout.steps['s2']!;
+        expect(ink.strokes.single.points.single - step.rect.topLeft, const Offset(40, 40), reason: '$size');
+      }
     });
 
     testWidgets('EduBoardPage sample board renders all three movable labs and tools', (tester) async {
