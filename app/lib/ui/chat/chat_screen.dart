@@ -694,8 +694,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (tier == null || isEduQuickReferencePrompt(text)) return null;
     if (attachments.isNotEmpty) return tier;
     final words = text.split(RegExp(r'\s+'));
-    if (words.contains('/$kEduPracticeSkillName') || words.contains('/$kEduBoardSkillName')) return tier;
-    return eduCountsAsStudySubmission(text) ? tier : null;
+    // The first-day milestone uses a broad study-intent heuristic. It cannot
+    // establish that ordinary text still belongs to this material.
+    return words.contains('/$kEduPracticeSkillName') || words.contains('/$kEduBoardSkillName') ? tier : null;
   }
 
   void _saveDraft() {

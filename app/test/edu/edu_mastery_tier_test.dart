@@ -959,8 +959,13 @@ void main() {
       },
     );
 
-    for (final removeFileFirst in [true, false]) {
-      testWidgets('discarded intake does not pace ordinary chat (remove file first: $removeFileFirst)', (tester) async {
+    for (final (removeFileFirst, replacement) in [
+      (true, ''),
+      (false, ''),
+      (false, '帮我推荐一家餐厅'),
+    ]) {
+      final message = replacement.isEmpty ? '你好' : replacement;
+      testWidgets('discarded intake does not pace $message (remove file first: $removeFileFirst)', (tester) async {
         _useTabletView(tester);
         final harness = ChatHarness(created: 'ordinary');
         await _pumpShell(tester, harness: harness);
@@ -981,27 +986,25 @@ void main() {
         if (removeFileFirst) {
           removeFile();
         } else {
-          await tester.enterText(field, '');
+          await tester.enterText(field, replacement);
         }
         await pumpFrames(tester, 5);
         expect(chip, findsOneWidget, reason: 'The skill or the material is still present.');
-        if (removeFileFirst) {
-          await tester.enterText(field, '你好');
-        } else {
+        if (!removeFileFirst) {
           removeFile();
           await pumpFrames(tester, 3);
-          expect(container.read(draftStoreProvider).drafts['new'], isNull);
-          await tester.enterText(field, '你好');
+          if (replacement.isEmpty) expect(container.read(draftStoreProvider).drafts['new'], isNull);
         }
+        if (replacement.isEmpty) await tester.enterText(field, message);
         await pumpFrames(tester, 5);
         final draft = container.read(draftStoreProvider).drafts['new']!;
-        expect(draft.text, '你好');
+        expect(draft.text, message);
         expect(draft.attachments, isEmpty);
         expect(draft.masteryTierFor(container.read(eduHostScopeProvider)), isNull);
         expect(chip, findsNothing);
         await tester.tap(find.byIcon(AppIcons.send).first);
         await pumpFrames(tester, 5);
-        expect(harness.controllers['ordinary']!.sent.single, '你好');
+        expect(harness.controllers['ordinary']!.sent.single, message);
       });
     }
 
