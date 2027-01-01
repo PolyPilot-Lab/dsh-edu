@@ -16,6 +16,7 @@ import 'package:flutter/material.dart';
 
 import '../../../board/edu_lab_calculus_spec.dart';
 import '../../../feel/feel.dart';
+import '../../common/stylus_slider.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
 import '../edu_board_labs.dart' show EduBoardInteractiveZone;
@@ -407,6 +408,7 @@ class _ExprCalculusLabWidgetState extends State<ExprCalculusLabWidget> with Sing
 
                 return GestureDetector(
                   key: const ValueKey('calc-graph-area'),
+                  supportedDevices: StylusControlScope.surfaceDevicesOf(context),
                   behavior: HitTestBehavior.opaque,
                   onTapDown: (d) => handlePointer(d.localPosition),
                   onHorizontalDragStart: (d) => handlePointer(d.localPosition),
@@ -1351,6 +1353,7 @@ class _SignalWaveLabWidgetState extends State<SignalWaveLabWidget> with SingleTi
 
                 return GestureDetector(
                   key: const ValueKey('wave-viewport'),
+                  supportedDevices: StylusControlScope.surfaceDevicesOf(context),
                   behavior: HitTestBehavior.opaque,
                   onTapDown: _mode == EduSignalWaveMode.convolution ? (d) => handleConvDrag(d.localPosition) : null,
                   onHorizontalDragStart:
@@ -2279,14 +2282,16 @@ class _LabeledSliderRow extends StatelessWidget {
           ),
         ),
         Expanded(
-          child: Slider(
-            key: sliderKey,
-            value: value.clamp(min, max),
-            min: min,
-            max: max,
-            divisions: divisions,
-            onChanged: onChanged,
-            onChangeEnd: onChangeEnd,
+          child: StylusSlider(
+            child: Slider(
+              key: sliderKey,
+              value: value.clamp(min, max),
+              min: min,
+              max: max,
+              divisions: divisions,
+              onChanged: onChanged,
+              onChangeEnd: onChangeEnd,
+            ),
           ),
         ),
       ],

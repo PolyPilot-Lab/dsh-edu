@@ -8,6 +8,7 @@ import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
 import '../../common/expand_reveal.dart';
 import '../../common/fluid_bits.dart';
+import '../../common/stylus_slider.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
 import '../render/code_block.dart';
@@ -495,7 +496,10 @@ class _DshUiInputViewState extends State<DshUiInputView> {
             ),
             ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 48),
-              child: SliderTheme(data: _sliderTheme(context, tones, divisions), child: slider),
+              child: SliderTheme(
+                data: _sliderTheme(context, tones, divisions),
+                child: StylusSlider(child: slider),
+              ),
             ),
           ],
         );

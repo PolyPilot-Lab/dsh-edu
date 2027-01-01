@@ -12,6 +12,7 @@ import 'package:flutter/material.dart';
 
 import '../../board/edu_board_model.dart';
 import '../../feel/feel.dart';
+import '../common/stylus_slider.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'labs/edu_lab_calculus.dart';
@@ -318,6 +319,7 @@ class _TangentLabWidgetState extends State<TangentLabWidget> {
               }
 
               return GestureDetector(
+                supportedDevices: StylusControlScope.surfaceDevicesOf(context),
                 behavior: HitTestBehavior.opaque,
                 onHorizontalDragStart: (d) {
                   _setManipulating(true);
@@ -364,14 +366,16 @@ class _TangentLabWidgetState extends State<TangentLabWidget> {
                 ),
               ),
               Expanded(
-                child: Slider(
-                  value: _x.clamp(-_radius, _radius),
-                  min: -_radius,
-                  max: _radius,
-                  divisions: (_radius * 20).round().clamp(10, 200),
-                  onChangeStart: (_) => _setManipulating(true),
-                  onChanged: _setX,
-                  onChangeEnd: (_) => _setManipulating(false),
+                child: StylusSlider(
+                  child: Slider(
+                    value: _x.clamp(-_radius, _radius),
+                    min: -_radius,
+                    max: _radius,
+                    divisions: (_radius * 20).round().clamp(10, 200),
+                    onChangeStart: (_) => _setManipulating(true),
+                    onChanged: _setX,
+                    onChangeEnd: (_) => _setManipulating(false),
+                  ),
                 ),
               ),
             ],
@@ -784,23 +788,25 @@ class _IntegralLabWidgetState extends State<IntegralLabWidget> with SingleTicker
                 ),
               ),
               Expanded(
-                child: Slider(
-                  value: _n.toDouble(),
-                  min: 1,
-                  max: 32,
-                  divisions: 31,
-                  onChangeStart: (_) => setState(() => _manipulating = true),
-                  onChanged: (v) {
-                    _sweep.stop();
-                    final next = v.round().clamp(1, 32);
-                    if (next != _n) {
-                      if (crossedIntegralPartitionMilestone(_n, next)) {
-                        Feel.detent();
+                child: StylusSlider(
+                  child: Slider(
+                    value: _n.toDouble(),
+                    min: 1,
+                    max: 32,
+                    divisions: 31,
+                    onChangeStart: (_) => setState(() => _manipulating = true),
+                    onChanged: (v) {
+                      _sweep.stop();
+                      final next = v.round().clamp(1, 32);
+                      if (next != _n) {
+                        if (crossedIntegralPartitionMilestone(_n, next)) {
+                          Feel.detent();
+                        }
+                        setState(() => _n = next);
                       }
-                      setState(() => _n = next);
-                    }
-                  },
-                  onChangeEnd: (_) => setState(() => _manipulating = false),
+                    },
+                    onChangeEnd: (_) => setState(() => _manipulating = false),
+                  ),
                 ),
               ),
             ],
@@ -1202,6 +1208,7 @@ class _VectorPlaneLabWidgetState extends State<VectorPlaneLabWidget> with Single
               }
 
               return GestureDetector(
+                supportedDevices: StylusControlScope.surfaceDevicesOf(context),
                 behavior: HitTestBehavior.opaque,
                 onPanStart: (d) => grabStart(d.localPosition),
                 onPanUpdate: (d) => grabUpdate(d.localPosition),
@@ -1245,33 +1252,35 @@ class _VectorPlaneLabWidgetState extends State<VectorPlaneLabWidget> with Single
                   ),
                 ),
                 Expanded(
-                  child: Slider(
-                    value: _transformT,
-                    min: 0,
-                    max: 1,
-                    onChangeStart: (_) {
-                      _lastTransformMilestone = null;
-                      setState(() => _matrixDragging = true);
-                    },
-                    onChanged: (v) {
-                      _anim.stop();
-                      final snapped = snapLabTransformMilestone(v);
-                      if (snapped == 0.0 || snapped == 0.5 || snapped == 1.0) {
-                        if (_lastTransformMilestone != snapped) {
-                          _lastTransformMilestone = snapped;
-                          Feel.detent();
-                        }
-                      } else {
+                  child: StylusSlider(
+                    child: Slider(
+                      value: _transformT,
+                      min: 0,
+                      max: 1,
+                      onChangeStart: (_) {
                         _lastTransformMilestone = null;
-                      }
-                      if (snapped != _transformT) {
-                        setState(() => _transformT = snapped);
-                      }
-                    },
-                    onChangeEnd: (_) {
-                      _lastTransformMilestone = null;
-                      setState(() => _matrixDragging = false);
-                    },
+                        setState(() => _matrixDragging = true);
+                      },
+                      onChanged: (v) {
+                        _anim.stop();
+                        final snapped = snapLabTransformMilestone(v);
+                        if (snapped == 0.0 || snapped == 0.5 || snapped == 1.0) {
+                          if (_lastTransformMilestone != snapped) {
+                            _lastTransformMilestone = snapped;
+                            Feel.detent();
+                          }
+                        } else {
+                          _lastTransformMilestone = null;
+                        }
+                        if (snapped != _transformT) {
+                          setState(() => _transformT = snapped);
+                        }
+                      },
+                      onChangeEnd: (_) {
+                        _lastTransformMilestone = null;
+                        setState(() => _matrixDragging = false);
+                      },
+                    ),
                   ),
                 ),
               ],
@@ -1290,22 +1299,24 @@ class _VectorPlaneLabWidgetState extends State<VectorPlaneLabWidget> with Single
                   ),
                 ),
                 Expanded(
-                  child: Slider(
-                    value: _coeffs[i].clamp(-3.0, 3.0),
-                    min: -3,
-                    max: 3,
-                    divisions: 12,
-                    onChangeStart: (_) => setState(() => _coeffDraggingIndex = i),
-                    onChanged: (v) {
-                      final next = (v * 2).roundToDouble() / 2;
-                      if (next != _coeffs[i]) {
-                        if (crossedLabIntegerMilestone(_coeffs[i], next) != null) {
-                          Feel.detent();
+                  child: StylusSlider(
+                    child: Slider(
+                      value: _coeffs[i].clamp(-3.0, 3.0),
+                      min: -3,
+                      max: 3,
+                      divisions: 12,
+                      onChangeStart: (_) => setState(() => _coeffDraggingIndex = i),
+                      onChanged: (v) {
+                        final next = (v * 2).roundToDouble() / 2;
+                        if (next != _coeffs[i]) {
+                          if (crossedLabIntegerMilestone(_coeffs[i], next) != null) {
+                            Feel.detent();
+                          }
+                          setState(() => _coeffs[i] = next);
                         }
-                        setState(() => _coeffs[i] = next);
-                      }
-                    },
-                    onChangeEnd: (_) => setState(() => _coeffDraggingIndex = null),
+                      },
+                      onChangeEnd: (_) => setState(() => _coeffDraggingIndex = null),
+                    ),
                   ),
                 ),
               ],
