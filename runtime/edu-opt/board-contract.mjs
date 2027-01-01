@@ -1,5 +1,7 @@
 // Wire-level checks shared by board and beat cues. The Dart renderers own
 // expression evaluation, numeric lab invariants and component layout.
+import { hasStemLab } from "./stem-contract.mjs";
+
 const isMap = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const text = (value) => typeof value === "string" ? value.trim() : "";
 const list = (value) => Array.isArray(value) ? value : [];
@@ -165,13 +167,13 @@ function hasLab(lab) {
         (text(s.blank ?? s.cloze) || ((s.isBlank === true || s.is_blank === true) && text(s.text))));
     }
     default:
-      return false;
+      return hasStemLab(lab);
   }
 }
 
-// EduBoardStep.uiJson is derived from a wire `ui` map, never from a
-// `uiJson` field. A map keeps a step in the model even if its root cannot
-// produce a DshUiCard. Check the v1/v2 catalog separately for visual credit.
+// Only a structurally usable card can keep a UI-only step or back a cue.
+// The raw-content checks in verify.mjs still inspect both fields, even
+// when one is shadowed by the other or the board drops the step.
 const UI_TYPES = new Set([
   "stack", "row", "text", "metric", "chart", "compare", "steps", "callout", "options", "confirm",
   "list", "keyValue", "progress", "table", "textField", "number", "stepper", "toggle", "slider", "select",
@@ -179,10 +181,29 @@ const UI_TYPES = new Set([
   "timeline", "grid", "badge", "tag", "codeBlock", "divider", "spacer", "plot", "quiz", "timer", "countdown", "checklist",
 ]);
 
-function hasUiRoot(ui) {
-  if (!isMap(ui) || !UI_TYPES.has(ui.type)) return false;
+function hasBoardUi(step) {
+  // parseEduBoardUiJson decodes at most once. An explicit invalid ui
+  // must not fall through to an older uiJson.
+  let ui = step.ui ?? step.uiJson;
+  if (typeof ui === "string") {
+    try {
+      ui = JSON.parse(ui);
+    } catch {
+      return false;
+    }
+  }
+  if (!isMap(ui) || Buffer.byteLength(JSON.stringify(ui)) > 16384) return false;
+  return hasUiRoot(resolveUiTemplate(ui), { remaining: 80 }, 1);
+}
+
+// Use the live renderer's upper bounds. Invalid children still consume
+// slots, and a valid sibling can keep a mixed layout visible.
+function hasUiRoot(ui, budget, depth) {
+  if (--budget.remaining < 0 || depth > 8 || !isMap(ui) || !UI_TYPES.has(ui.type)) return false;
   if (ui.type === "text") return typeof ui.text === "string" || numericSlot(ui.text) || typeof ui.text === "boolean";
-  if (ui.type === "stack" || ui.type === "row") return list(ui.children).some(hasUiRoot);
+  if (["stack", "row", "grid", "form", "collapsible"].includes(ui.type)) {
+    return list(ui.children).slice(0, 24).some((child) => hasUiRoot(child, budget, depth + 1));
+  }
   if (ui.type === "plot") {
     const xy = (p) => isMap(p) && numericSlot(p.x) && numericSlot(p.y);
     if (list(ui.points).some((p) => xy(p) || (Array.isArray(p) && p.length === 2 && p.every(numericSlot))) ||
@@ -195,9 +216,9 @@ function hasUiRoot(ui) {
   return true;
 }
 
-function hasStepContent(step, validLab) {
+function hasStepContent(step, hasVisual) {
   const check = step.closedBook ?? step.closed_book ?? step.retest;
-  return text(step.body ?? step.text) || text(step.formula ?? step.latex) || validLab || isMap(step.ui) ||
+  return text(step.body ?? step.text) || text(step.formula ?? step.latex) || hasVisual ||
     (isMap(check) && text(check.stem ?? check.question ?? check.prompt ?? check.problem));
 }
 
@@ -226,9 +247,10 @@ export function collectBoardStructure(board) {
         while (seen.has(id)) id = `${columnId}_s${visualsById.size + 1}_${suffix++}`;
       }
       seen.add(id);
-      if (!hasStepContent(step, entry.validLab)) continue;
+      const hasVisual = entry.validLab || hasBoardUi(step);
+      if (!hasStepContent(step, hasVisual)) continue;
       entry.stepId = id;
-      visualsById.set(id, entry.validLab || hasUiRoot(resolveUiTemplate(step.ui)));
+      visualsById.set(id, hasVisual);
       columnIds.add(columnId);
     }
   }
