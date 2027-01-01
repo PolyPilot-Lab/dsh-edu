@@ -106,6 +106,31 @@ EduBoardDoc _buildTheoremDoc() {
   );
 }
 
+EduBoardDoc _linkedColumns(String target, {String? source, String left = 'a', String right = 'b'}) =>
+    parseEduBoardMap({
+      'id': 'links',
+      'columns': [
+        {
+          'id': 'left',
+          'steps': [
+            {
+              'id': left,
+              'body': 'First',
+              'cues': [
+                {'kind': 'link', 'stepId': ?source, 'toStepId': target},
+              ],
+            },
+          ],
+        },
+        {
+          'id': 'right',
+          'steps': [
+            {'id': right, 'body': 'Second'},
+          ],
+        },
+      ],
+    })!;
+
 Widget _wrapHarness(Widget child, {required Size size, bool dark = false}) {
   final base = dark ? buildDarkTheme() : buildLightTheme();
   return MaterialApp(
@@ -156,6 +181,80 @@ void main() {
       final branchEdge = graph.edges.firstWhere((e) => e.fromId == 's2_def' && e.toId == 's6_branch');
       expect(branchEdge.kind, EduProofEdgeKind.branch);
       expect(branchEdge.label, '条件缺失反例');
+    });
+
+    test('a missing cue target never becomes a step number or a suffix match', () {
+      for (final doc in [
+        _linkedColumns('s2'),
+        _linkedColumns('end', left: 'left_end', right: 'right_end'),
+        _linkedColumns('end', right: 'right_end'),
+      ]) {
+        final graph = EduProofGraphBuilder.fromBoardDoc(doc);
+        expect(graph.edges, isEmpty);
+        expect(graph.brokenCycleEdges, isEmpty);
+      }
+    });
+
+    test('an unresolved explicit cue source never falls back to the containing step', () {
+      final doc = _linkedColumns('b', source: 'missing');
+      expect(doc.steps.first.cues.single.resolveStep(doc), isNull);
+      expect(EduProofGraphBuilder.fromBoardDoc(doc).edges, isEmpty);
+    });
+
+    test('real cross-column links use canvas source resolution and exact destination IDs', () {
+      for (final doc in [
+        _linkedColumns('b'),
+        _linkedColumns('b', source: 'step_1'),
+        _linkedColumns('b', source: 'start', left: 'left_start'),
+        _linkedColumns('end', left: 'left_end', right: 'end'),
+      ]) {
+        final edge = EduProofGraphBuilder.fromBoardDoc(doc).edges.single;
+        expect(edge.fromId, doc.steps.first.id);
+        expect(edge.toId, doc.steps.last.id);
+        expect(edge.kind, EduProofEdgeKind.explicit);
+      }
+    });
+
+    test('caller links and branch anchors require actual step IDs', () {
+      final doc = _linkedColumns('missing', left: 'left_end');
+      final graph = EduProofGraphBuilder.fromBoardDoc(
+        doc,
+        extraLinks: const [
+          EduProofLink(fromStepId: 'end', toStepId: 'b'),
+          EduProofLink(fromStepId: 'left_end', toStepId: 's2'),
+        ],
+        extraBranchLinks: const [EduBoardBranchLink(fromStepId: 's1', toColumnId: 'right')],
+      );
+      expect(graph.edges, isEmpty);
+      expect(graph.brokenCycleEdges, isEmpty);
+    });
+
+    test('formula previews preserve grouped powers, indices and unknown TeX', () {
+      expect(EduProofGraphBuilder.compactMathPreview(r'x^{n+1}'), 'x^(n+1)');
+      expect(EduProofGraphBuilder.compactMathPreview(r'a_{i+j}'), 'a_(i+j)');
+      expect(EduProofGraphBuilder.compactMathPreview(r'A \subseteq B'), 'A ⊆ B');
+      expect(EduProofGraphBuilder.compactMathPreview(r'\frac{a}{b}^{n+1}'), '((a)/(b))^(n+1)');
+      expect(EduProofGraphBuilder.compactMathPreview(r'\begin{pmatrix}a&b\\c&d\end{pmatrix}'), '[a, b; c, d]');
+      for (final source in [
+        r'\custom{x^{n+1}}',
+        r'\intensity{x}',
+        r'\frac{1}{\sqrt{x}}',
+        r'\vec{a+b}',
+        r'\begin{cases}a&b\\c&d\end{cases}',
+        r'x^{n+1',
+      ]) {
+        expect(EduProofGraphBuilder.compactMathPreview(source), source);
+      }
+    });
+
+    test('inline formulas keep captures and mathematical punctuation inside Markdown prose', () {
+      final doc = parseEduBoardMap({
+        'steps': [
+          {'body': r'**Given** $a_i > 0$ and $x^{n+1}$, use $a_i * x$.'},
+        ],
+      })!;
+      final node = EduProofGraphBuilder.fromBoardDoc(doc).nodes.single;
+      expect(node.snippet, 'Given a_i > 0 and x^(n+1), use a_i * x.');
     });
 
     test('guarantees Sugiyama layer monotonicity (layer(from) < layer(to)) and zero overlapping rects', () {

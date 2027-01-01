@@ -438,21 +438,18 @@ abstract final class EduProofGraphBuilder {
     for (final step in steps) {
       for (final cue in step.cues) {
         if (cue.kind != EduCueKind.link) continue;
-        final rawTo = cue.toStepId;
-        if (rawTo == null || rawTo.trim().isEmpty) continue;
-        final fromStep = cue.resolveStep(doc) ?? step;
-        final toStep = _resolveStepReference(doc, steps, stepById, rawTo);
-        if (toStep == null) continue;
-        addCandidate(fromStep.id, toStep.id, EduProofEdgeKind.explicit, cue.note);
+        // The overlay resolves the source, but the canvas looks up the
+        // destination by its exact ID. A missing destination is not an ordinal.
+        final fromStep = cue.resolveStep(doc);
+        final toId = cue.toStepId;
+        if (fromStep == null || toId == null) continue;
+        addCandidate(fromStep.id, toId, EduProofEdgeKind.explicit, cue.note);
       }
     }
 
     // 2b. Caller-supplied explicit dependency links.
     for (final link in extraLinks) {
-      final fromStep = _resolveStepReference(doc, steps, stepById, link.fromStepId);
-      final toStep = _resolveStepReference(doc, steps, stepById, link.toStepId);
-      if (fromStep == null || toStep == null) continue;
-      addCandidate(fromStep.id, toStep.id, EduProofEdgeKind.explicit, link.label);
+      addCandidate(link.fromStepId, link.toStepId, EduProofEdgeKind.explicit, link.label);
     }
 
     // 2c. Spatial branch links (doc.branchLinks + extraBranchLinks).
@@ -460,7 +457,7 @@ abstract final class EduProofGraphBuilder {
     final branchLabelByColId = <String, String?>{};
     final allBranchLinks = <EduBoardBranchLink>[...doc.branchLinks, ...extraBranchLinks];
     for (final link in allBranchLinks) {
-      final fromStep = _resolveStepReference(doc, steps, stepById, link.fromStepId);
+      final fromStep = stepById[link.fromStepId];
       final toCol = colById[link.toColumnId];
       if (fromStep == null || toCol == null || toCol.steps.isEmpty) continue;
       branchColumnIds.add(toCol.id);
@@ -727,21 +724,27 @@ abstract final class EduProofGraphBuilder {
     } else if (s.startsWith(r'$') && s.endsWith(r'$') && s.length > 2) {
       s = s.substring(1, s.length - 1).trim();
     }
-    // Collapse matrix environments to a compact inline tag.
-    s = s.replaceAll(RegExp(r'\\begin\{[a-zA-Z*]+\}'), '[');
-    s = s.replaceAll(RegExp(r'\\end\{[a-zA-Z*]+\}'), ']');
-    s = s.replaceAll(r'\\', '; ');
-    s = s.replaceAll('&', ', ');
-    // Convert simple \frac{a}{b} -> (a)/(b).
-    s = s.replaceAllMapped(RegExp(r'\\frac\{([^{}]+)\}\{([^{}]+)\}'), (m) => '(${m[1]})/(${m[2]})');
-    s = s.replaceAllMapped(RegExp(r'\\sqrt\{([^{}]+)\}'), (m) => '√(${m[1]})');
-    s = s.replaceAllMapped(RegExp(r'\\vec\{([^{}]+)\}'), (m) => '${m[1]}⃗');
-    s = s.replaceAllMapped(RegExp(r'\\(?:text|mathrm|mathbf|operatorname)\{([^{}]+)\}'), (m) => m[1]!);
-    for (final entry in _latexSymbols.entries) {
-      s = s.replaceAll(entry.key, entry.value);
+    final original = s;
+    final matrix = RegExp(r'^\\begin\{([bp]?matrix|smallmatrix)\}([\s\S]*)\\end\{\1\}$').firstMatch(s);
+    if (matrix != null) {
+      final cells = matrix[2]!.replaceAll(r'\\', '; ').replaceAll('&', ', ');
+      s = '[$cells]';
     }
-    s = s.replaceAll(RegExp(r'\\left|\\right|\\,|\\;|\\:|\\!'), ' ');
-    s = s.replaceAll(RegExp(r'[{}]'), '');
+    // A following exponent or index applies to the entire fraction.
+    s = s.replaceAllMapped(RegExp(r'\\frac\{([^{}]+)\}\{([^{}]+)\}(\s*[_^])?'), (m) {
+      final fraction = '(${m[1]})/(${m[2]})';
+      return m[3] == null ? fraction : '($fraction)${m[3]}';
+    });
+    s = s.replaceAllMapped(RegExp(r'\\sqrt\{([^{}]+)\}'), (m) => '√(${m[1]})');
+    s = s.replaceAllMapped(RegExp(r'\\vec\{([a-zA-Z])\}'), (m) => '${m[1]}⃗');
+    s = s.replaceAllMapped(RegExp(r'\\(?:text|mathrm|mathbf|operatorname)\{([^{}]+)\}'), (m) => m[1]!);
+    s = s.replaceAllMapped(RegExp(r'([_^])\{([^{}]+)\}'), (m) => '${m[1]}(${m[2]})');
+    // Match complete commands: replacing \in or \subset as a prefix would
+    // silently change the meaning of \intensity or \subseteq.
+    s = s.replaceAllMapped(RegExp(r'\\[a-zA-Z]+'), (m) => _latexSymbols[m[0]] ?? m[0]!);
+    s = s.replaceAll(RegExp(r'\\[,;:!]'), ' ');
+    // Leave unhandled grouping and commands intact instead of flattening them.
+    if (s.contains(RegExp(r'[\\{}]'))) return original;
     s = s.replaceAll(RegExp(r'\s+'), ' ').trim();
     return s;
   }
@@ -751,37 +754,17 @@ abstract final class EduProofGraphBuilder {
     if (source.isEmpty) return '';
     var text = source
         .replaceAll(RegExp(r'\$\$[\s\S]*?\$\$'), ' ')
-        .replaceAll(RegExp(r'\$([^$]+)\$'), r'$1')
-        .replaceAll(RegExp(r'[*_`#>]'), '')
+        .splitMapJoin(
+          RegExp(r'\$([^$]+)\$'),
+          onMatch: (m) => compactMathPreview(m[1]!),
+          onNonMatch: (text) => text.replaceAll(RegExp(r'[*_`#>]'), ''),
+        )
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
     if (text.length > 64) {
       text = '${text.substring(0, 63)}…';
     }
     return text;
-  }
-
-  static EduBoardStep? _resolveStepReference(
-    EduBoardDoc doc,
-    List<EduBoardStep> steps,
-    Map<String, EduBoardStep> stepById,
-    String rawRef,
-  ) {
-    final needle = rawRef.trim();
-    if (needle.isEmpty) return null;
-    final exact = stepById[needle];
-    if (exact != null) return exact;
-    for (final s in steps) {
-      if (s.id.endsWith('_$needle')) return s;
-    }
-    final alias = _stepAliasRe.firstMatch(needle);
-    if (alias != null) {
-      final idx = int.tryParse(alias.group(1)!);
-      if (idx != null && idx >= 1 && idx <= doc.steps.length) {
-        return doc.steps[idx - 1];
-      }
-    }
-    return null;
   }
 
   static ({List<_RawEdge> kept, List<_RawEdge> removed}) _breakCyclesDeterministically({
@@ -1386,8 +1369,6 @@ final class _DfsFrame {
   int edgeCursor;
 }
 
-final _stepAliasRe = RegExp(r'^(?:s|step)[_-]?(\d+)$', caseSensitive: false);
-
 const List<String> _branchTitleCues = [
   '反例',
   '支路',
@@ -1467,6 +1448,8 @@ const List<String> _premiseBodyCues = ['已知', '假设', '题设', '不妨设'
 const List<String> _softConclusionBodyCues = ['结论', '综上', '故定理成立', '最终得'];
 
 const Map<String, String> _latexSymbols = {
+  r'\left': ' ',
+  r'\right': ' ',
   r'\quad': '  ',
   r'\qquad': '  ',
   r'\Rightarrow': '⇒',
