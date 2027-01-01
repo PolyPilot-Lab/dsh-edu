@@ -3,6 +3,7 @@
 // Kept outside lib/ui/ to obey test/arch/import_direction_test.dart.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -40,8 +41,8 @@ class EduBookshelfRepository {
     return File('${dir.path}${Platform.pathSeparator}$fileName');
   }
 
-  /// Loads and parses [EduBookshelfState] from disk. Missing, unreadable, or
-  /// corrupt files degrade cleanly to [EduBookshelfState.empty].
+  /// Missing and malformed files keep their existing empty-shelf behavior.
+  /// Storage errors must reach callers before they can replace an unread shelf.
   Future<EduBookshelfState> load() async {
     // Drain any in-flight save from this repository instance before reading.
     try {
@@ -49,14 +50,12 @@ class EduBookshelfRepository {
     } on Object {
       // Previous write error should not prevent attempting a read.
     }
+    final file = await storageFile();
     try {
-      final file = await storageFile();
-      if (!await file.exists()) return EduBookshelfState.empty;
-      final raw = await file.readAsString();
-      return EduBookshelfState.parse(raw);
-    } on FileSystemException {
+      return EduBookshelfState.parse(utf8.decode(await file.readAsBytes()));
+    } on PathNotFoundException {
       return EduBookshelfState.empty;
-    } on Object {
+    } on FormatException {
       return EduBookshelfState.empty;
     }
   }
@@ -111,6 +110,12 @@ final eduBookshelfRepoProvider = Provider<EduBookshelfRepository>(
   (ref) => EduBookshelfRepository(),
 );
 
+final class EduBookshelfReadException implements Exception {
+  const EduBookshelfReadException(this.cause);
+
+  final Object cause;
+}
+
 /// Riverpod notifier managing offline personal subject books, imported
 /// materials, whiteboard links, exam countdowns, and provenance lookup.
 class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
@@ -121,29 +126,43 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
 
   String _nowIso() => ref.read(eduBookshelfClockProvider)().toUtc().toIso8601String();
 
-  /// Completes once the initial disk hydration started in [build] has finished.
-  Future<void> get ready => _loading;
+  /// Concurrent writers must share the same read before deriving new state.
+  Future<void> get ready async {
+    final pending = _loading;
+    try {
+      await pending;
+    } on EduBookshelfReadException {
+      if (!ref.mounted) rethrow;
+      if (identical(pending, _loading)) _loading = _hydrate(_repo);
+      await _loading;
+    }
+  }
 
   @override
   EduBookshelfState build() {
     final repo = ref.watch(eduBookshelfRepoProvider);
-    _loading = _hydrate(repo);
+    // Background hydration can fail before anyone awaits ready.
+    _loading = _hydrate(repo)..ignore();
     return EduBookshelfState.empty;
   }
 
-  Future<void> _hydrate(EduBookshelfRepository repo) async {
-    final loaded = await repo.load();
-    if (!ref.mounted) return;
-    state = loaded;
+  Future<EduBookshelfState> _hydrate(EduBookshelfRepository repo) async {
+    final EduBookshelfState loaded;
+    try {
+      loaded = await repo.load();
+    } on Object catch (error) {
+      throw EduBookshelfReadException(error);
+    }
+    if (ref.mounted) state = loaded;
+    return loaded;
   }
 
-  /// Explicitly reloads the bookshelf state from disk.
-  Future<EduBookshelfState> reload() async {
-    await _loading;
-    final loaded = await _repo.load();
-    if (!ref.mounted) return loaded;
-    state = loaded;
-    return loaded;
+  /// Keep the last known state visible while a reload is in flight or fails.
+  Future<EduBookshelfState> reload() {
+    final repo = _repo;
+    final next = _loading.then((_) => _hydrate(repo), onError: (_) => _hydrate(repo));
+    _loading = next;
+    return next;
   }
 
   /// Returns an existing subject book matching [name] (case- and whitespace-
@@ -157,7 +176,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
       throw ArgumentError.value(name, 'name', 'Subject name must not be empty');
     }
 
-    await _loading;
+    await ready;
     final normalizedExamDate = _normalizeOptionalString(examDateIso);
     final existing = state.bookByName(cleanName);
     if (existing != null) {
@@ -192,7 +211,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
 
   /// Sets the active subject selection, or clears it when [subjectId] is `null`.
   Future<void> setActiveSubject(String? subjectId) async {
-    await _loading;
+    await ready;
     if (!ref.mounted) return;
     if (subjectId == null) {
       if (state.activeSubjectId == null) return;
@@ -206,7 +225,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
 
   /// Sets or clears (`null`/blank) the exam countdown date for [subjectId].
   Future<void> setExamDate(String subjectId, String? examDateIso) async {
-    await _loading;
+    await ready;
     if (!ref.mounted) return;
     final book = state.bookById(subjectId);
     if (book == null) return;
@@ -223,7 +242,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
   /// Adds [material] to [subjectId], or replaces an existing material with the
   /// same [EduMaterialRecord.id].
   Future<void> addMaterial(String subjectId, EduMaterialRecord material) async {
-    await _loading;
+    await ready;
     if (!ref.mounted) return;
     final book = state.bookById(subjectId);
     if (book == null) return;
@@ -243,7 +262,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
 
   /// Removes the material matching [materialId] from [subjectId].
   Future<void> removeMaterial(String subjectId, String materialId) async {
-    await _loading;
+    await ready;
     if (!ref.mounted) return;
     final book = state.bookById(subjectId);
     if (book == null) return;
@@ -263,7 +282,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
   Future<void> linkBoard(String subjectId, String boardId) async {
     final trimmed = boardId.trim();
     if (trimmed.isEmpty) return;
-    await _loading;
+    await ready;
     if (!ref.mounted) return;
     final book = state.bookById(subjectId);
     if (book == null) return;
@@ -279,7 +298,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
   Future<void> unlinkBoard(String subjectId, String boardId) async {
     final trimmed = boardId.trim();
     if (trimmed.isEmpty) return;
-    await _loading;
+    await ready;
     if (!ref.mounted) return;
     final book = state.bookById(subjectId);
     if (book == null) return;
@@ -300,7 +319,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
   Future<void> renameSubject(String subjectId, String newName) async {
     final cleanName = normalizeEduSubjectDisplayName(newName);
     if (cleanName.isEmpty) return;
-    await _loading;
+    await ready;
     if (!ref.mounted) return;
     final book = state.bookById(subjectId);
     if (book == null) return;
@@ -321,7 +340,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
   /// automatically shifts [EduBookshelfState.activeSubjectId] to the first
   /// remaining active book (or `null` if none remain).
   Future<void> archiveSubject(String subjectId, bool archived) async {
-    await _loading;
+    await ready;
     if (!ref.mounted) return;
     final book = state.bookById(subjectId);
     if (book == null || book.archived == archived) return;

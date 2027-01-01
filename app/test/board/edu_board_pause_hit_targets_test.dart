@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:dsh_app/board/edu_board_model.dart';
+import 'package:dsh_app/board/edu_board_store.dart';
 import 'package:dsh_app/companion/companion_voice.dart';
 import 'package:dsh_app/companion/companion_voice_source.dart';
 import 'package:dsh_app/desktop/platform.dart';
@@ -11,6 +12,7 @@ import 'package:dsh_app/speech/read_aloud.dart';
 import 'package:dsh_app/speech/speech_audio.dart';
 import 'package:dsh_app/speech/speech_out.dart';
 import 'package:dsh_app/speech/speech_settings.dart';
+import 'package:dsh_app/state/edu_board_split_state.dart';
 import 'package:dsh_app/ui/board/edu_board_desktop_voice.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/board/edu_board_study.dart';
@@ -36,6 +38,7 @@ class _SystemVoice extends SpeechVoiceSettingsController {
 class _FakeSpeaker extends Fake implements CompanionSpeaker {
   final output = StreamController<CompanionVoiceEvent>.broadcast();
   final lines = <String>[];
+  double speechRate = CompanionVoice.rate;
 
   @override
   set settings(CompanionVoiceSettings value) {}
@@ -134,6 +137,19 @@ Widget _wrapApp(
   ),
 );
 
+class _DelayedPace extends EduBoardWritePaceController {
+  final loaded = Completer<EduBoardWritePace>();
+
+  @override
+  EduBoardWritePace build() => EduBoardWritePace.normal;
+
+  @override
+  bool get isLoaded => loaded.isCompleted;
+
+  @override
+  Future<EduBoardWritePace> ensureLoaded() => loaded.future;
+}
+
 class _PendingStudy extends EduBoardStudy {
   _PendingStudy() : super(ProviderContainer(), null);
 
@@ -215,6 +231,38 @@ void main() {
     expect(board.audio.calls, contains('mute:true'));
     await tester.tap(hangup);
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('a pending lecture cannot claim narration after the call takes over', (tester) async {
+    final board = _VoiceBoard();
+    final pace = _DelayedPace();
+    final speaker = _FakeSpeaker();
+    addTearDown(speaker.output.close);
+    await tester.pumpWidget(_wrapApp(
+      board.page(),
+      overrides: [
+        eduBoardWritePaceProvider.overrideWith(() => pace),
+        speechVoiceSettingsProvider.overrideWith(_SystemVoice.new),
+        speechSpeakerProvider.overrideWithValue(speaker),
+      ],
+    ));
+    await tester.pumpAndSettle();
+    final lecture = find.byKey(const ValueKey('edu-board-autoplay'));
+    await tester.tap(lecture);
+    await tester.pump();
+    expect(speaker.lines, isEmpty);
+    await board.start(tester);
+    expect(board.call.phase, CallPhase.listening);
+    pace.loaded.complete(EduBoardWritePace.normal);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(speaker.lines, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('voice-hangup')));
+    await tester.pumpAndSettle();
+    await tester.tap(lecture);
+    await tester.pump();
+    expect(speaker.lines, hasLength(1));
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('hangup while connecting prevents a late mic start', (tester) async {

@@ -29,10 +29,14 @@ bool sameEduBoardStepPrefix(EduBoardDoc a, EduBoardDoc b) {
   for (var i = 0; i < a.steps.length && i < b.steps.length; i++) {
     final left = a.steps[i];
     final right = b.steps[i];
-    if (!identical(left, right) && jsonEncode(_step(left)) != jsonEncode(_step(right))) return false;
+    if (!sameEduBoardStepContent(left, right)) return false;
   }
   return true;
 }
+
+/// Compare the teaching content independently of its position on the page.
+bool sameEduBoardStepContent(EduBoardStep left, EduBoardStep right) =>
+    identical(left, right) || jsonEncode(_step(left)) == jsonEncode(_step(right));
 
 Map<String, Object?> _step(EduBoardStep step) => {
   'id': step.id,
