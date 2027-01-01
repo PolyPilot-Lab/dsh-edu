@@ -155,7 +155,8 @@ void main() {
     expect((await writer.preserveRetestHistory(history)).ok, isTrue);
     expect(writes, 3);
     await archive.saveDocument(EduBoardSnapshot.fromDoc(replay, sessionId: session));
-    final reopened = (await archive.loadSnapshot(old.id))!.parseBoardDoc()!;
+    expect(await archive.loadSnapshot(old.id), previous);
+    final reopened = (await archive.loadSnapshot(old.id, sessionId: session))!.parseBoardDoc()!;
     expect(_variant(reopened), _variant(replay));
     final freshWriter = StudyLedgerLocalWriter.forFs(fs);
     Future<StudyLedgerWriteResult> submit(EduBoardDoc board) => freshWriter.recordIndependentPass(
@@ -199,8 +200,11 @@ void main() {
     }
     final archive = EduBoardArchive(rootDir: () async => root);
     await archive.saveSnapshot(first);
-    expect(await archive.saveDocument(EduBoardSnapshot.fromDoc(other, sessionId: 'two')), isNull);
-    expect(await archive.loadSnapshot(first.id), first);
+    final otherSession = EduBoardSnapshot.fromDoc(other, sessionId: 'two');
+    expect(await archive.saveDocument(otherSession), otherSession);
+    expect(await archive.loadSnapshot(first.id, sessionId: 'one'), first);
+    expect(await archive.loadSnapshot(first.id, sessionId: 'two'), otherSession);
+    expect(await archive.loadSnapshot(first.id), isNull);
     final firstHistory = first.retestHistoryFor(replay, sessionId: 'one')!;
     final secondHistory = second.retestHistoryFor(other, sessionId: 'two')!;
     expect(first.retestHistoryFor(replay, sessionId: 'two'), isNull);

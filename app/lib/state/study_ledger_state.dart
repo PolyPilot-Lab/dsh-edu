@@ -302,15 +302,20 @@ void bumpStudyLedger(Object ref) {
   }
 }
 
-/// Reads the on-device engine's ledger (`root/.dsh/dsh-edu/ledger.json`).
+/// Desktop hosts override only the ledger location, never the guest filesystem.
+final studyLedgerFileProvider = FutureProvider<File?>((ref) async {
+  final fs = await ref.watch(guestFsProvider.future);
+  return fs?.file(StudyLedgerLocalWriter._ledgerGuestPath);
+});
+
+/// Reads the same file as the engine's ledger script.
 /// Tests override it with a fixed [StudyLedger].
 final studyLedgerProvider = FutureProvider.autoDispose<StudyLedger>((ref) async {
   // Switching conversations or bumping revision re-reads ledger.json immediately.
   ref.watch(currentSessionProvider);
   ref.watch(studyLedgerRevisionProvider);
-  final fs = await ref.watch(guestFsProvider.future);
-  if (fs == null) return StudyLedger.empty;
-  final file = fs.file('${GuestFs.dshHome}/dsh-edu/ledger.json');
+  final file = await ref.watch(studyLedgerFileProvider.future);
+  if (file == null) return StudyLedger.empty;
   try {
     if (!file.existsSync()) return StudyLedger.empty;
     return StudyLedger.parse(file.readAsStringSync());
@@ -345,7 +350,14 @@ class StudyLedgerWriteResult {
 /// coordinates via the same `.lock` + atomic-rename protocol.
 class StudyLedgerLocalWriter {
   StudyLedgerLocalWriter({
-    required this.resolveFs,
+    required Future<GuestFs?> Function() resolveFs,
+    this.onChanged,
+    DateTime Function()? clock,
+  }) : resolveFile = (() async => (await resolveFs())?.file(_ledgerGuestPath)),
+       _clock = clock ?? DateTime.now;
+
+  StudyLedgerLocalWriter.forFile({
+    required this.resolveFile,
     this.onChanged,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
@@ -355,7 +367,7 @@ class StudyLedgerLocalWriter {
     GuestFs fs, {
     this.onChanged,
     DateTime Function()? clock,
-  }) : resolveFs = (() async => fs),
+  }) : resolveFile = (() async => fs.file(_ledgerGuestPath)),
        _clock = clock ?? DateTime.now;
 
   static const _ledgerGuestPath = '${GuestFs.dshHome}/dsh-edu/ledger.json';
@@ -363,7 +375,7 @@ class StudyLedgerLocalWriter {
   static const _lockTimeoutMs = 2000;
   static final _rng = Random.secure();
 
-  final Future<GuestFs?> Function() resolveFs;
+  final Future<File?> Function() resolveFile;
   final void Function()? onChanged;
   final DateTime Function() _clock;
 
@@ -453,9 +465,8 @@ class StudyLedgerLocalWriter {
     StudyLedgerWriteResult? Function(List<Map<String, Object?>> items, DateTime utcNow, String nowIso) fn, {
     DateTime? now,
   }) async {
-    final fs = await resolveFs();
-    if (fs == null) return const StudyLedgerWriteResult(ok: false, error: 'no_guest_fs');
-    final file = fs.file(_ledgerGuestPath);
+    final file = await resolveFile();
+    if (file == null) return const StudyLedgerWriteResult(ok: false, error: 'no_guest_fs');
     final lockFile = File('${file.path}.lock');
     final lockToken = _randomLockToken();
     final deadline = DateTime.now().millisecondsSinceEpoch + _lockTimeoutMs;
@@ -565,6 +576,7 @@ class StudyLedgerLocalWriter {
   /// Marks an item as viewed (answer or original source opened before answering).
   Future<StudyLedgerWriteResult> recordView({
     required String key,
+    Iterable<String> relatedKeys = const [],
     String? sessionId,
     String? source,
     String? sourceRef,
@@ -576,26 +588,62 @@ class StudyLedgerLocalWriter {
     final trimmedKey = key.trim();
     if (trimmedKey.isEmpty) return const StudyLedgerWriteResult(ok: false, error: 'missing_key');
     return _mutate((items, utcNow, nowIso) {
-      final item = _findOrCreate(
-        items,
-        trimmedKey,
-        nowIso,
-        sessionId: sessionId,
-        source: source,
-        sourceRef: sourceRef,
-        boardId: boardId,
-        note: note,
-        mistake: mistake,
-      );
-      item['seenAnswer'] = true;
-      final status = item['status'];
-      if (status == 'unattempted') {
-        item['status'] = 'viewed';
-      } else if (status == 'assisted_or_gap' || status == 'needs_review') {
-        item['assisted'] = true;
+      final keys = {trimmedKey, ...relatedKeys.map((k) => k.trim())}..remove('');
+      for (final viewedKey in keys) {
+        final item = _findOrCreate(
+          items,
+          viewedKey,
+          nowIso,
+          sessionId: sessionId,
+          source: source,
+          sourceRef: sourceRef,
+          boardId: boardId,
+          note: note,
+          mistake: mistake,
+        );
+        item['seenAnswer'] = true;
+        final status = item['status'];
+        if (status == 'unattempted') {
+          item['status'] = 'viewed';
+        } else if (status == 'assisted_or_gap' || status == 'needs_review') {
+          item['assisted'] = true;
+        }
       }
-      return StudyLedgerWriteResult(ok: true, item: StudyLedgerItem.fromJson(item));
+      return StudyLedgerWriteResult(ok: true, item: StudyLedgerItem.fromJson(_findItem(items, trimmedKey)));
     }, now: now);
+  }
+
+  /// A wrong choice or a hint affects both keys in the same transaction.
+  Future<StudyLedgerWriteResult> recordGateExposure({
+    required String variantKey,
+    required String originalKey,
+    required bool needsReview,
+    required String boardId,
+    String? sessionId,
+    String? mistake,
+  }) {
+    return _mutate((items, utcNow, nowIso) {
+      for (final key in {variantKey, originalKey}) {
+        final item = _findOrCreate(
+          items,
+          key,
+          nowIso,
+          sessionId: sessionId,
+          boardId: boardId,
+          mistake: mistake,
+          note: needsReview ? '白板闭卷复测待复习' : '白板闭卷复测查看提示',
+        );
+        item['assisted'] = true;
+        if (needsReview) {
+          item['status'] = 'needs_review';
+          item['reviewStage'] = 0;
+          item.remove('nextReviewAt');
+        } else if (item['status'] != 'independent_pass' && item['status'] != 'needs_review') {
+          item['status'] = 'assisted_or_gap';
+        }
+      }
+      return StudyLedgerWriteResult(ok: true, item: StudyLedgerItem.fromJson(_findItem(items, variantKey)));
+    });
   }
 
   /// Marks an item as assisted (hint or walkthrough used before independent answer).
@@ -710,6 +758,20 @@ class StudyLedgerLocalWriter {
         );
       }
 
+      if (trimmedVariantOf.isNotEmpty && existing != null && existing['status'] != 'unattempted') {
+        final orig = _findItem(items, trimmedVariantOf);
+        if (existing['variantOf'] == trimmedVariantOf &&
+            existing['status'] == 'independent_pass' &&
+            (orig == null || (orig['status'] == 'independent_pass' && !_hasViewedOrAssisted(orig)))) {
+          return StudyLedgerWriteResult(ok: true, item: StudyLedgerItem.fromJson(existing));
+        }
+        return StudyLedgerWriteResult(
+          ok: false,
+          blocked: 'used_variant',
+          item: StudyLedgerItem.fromJson(existing),
+          message: '该变式已做过，请换一道新变式复测。',
+        );
+      }
       final wasIndependentPass = existing?['status'] == 'independent_pass';
       final item = _findOrCreate(
         items,
@@ -928,11 +990,11 @@ class StudyLedgerLocalWriter {
   }
 }
 
-/// Provides a [StudyLedgerLocalWriter] wired to [guestFsProvider] and
+/// Provides a [StudyLedgerLocalWriter] wired to [studyLedgerFileProvider] and
 /// [studyLedgerRevisionProvider] so writes refresh UI with 0ms latency.
 final studyLedgerWriterProvider = Provider<StudyLedgerLocalWriter>((ref) {
-  return StudyLedgerLocalWriter(
-    resolveFs: () => ref.read(guestFsProvider.future),
+  return StudyLedgerLocalWriter.forFile(
+    resolveFile: () => ref.read(studyLedgerFileProvider.future),
     onChanged: () => ref.read(studyLedgerRevisionProvider.notifier).bump(),
   );
 });

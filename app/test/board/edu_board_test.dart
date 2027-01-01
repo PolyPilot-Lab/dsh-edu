@@ -9,6 +9,7 @@ import 'package:dsh_app/speech/call/edu_board_call.dart';
 import 'package:dsh_app/speech/call/voice_call.dart';
 import 'package:dsh_app/speech/speech_audio.dart';
 import 'package:dsh_app/speech/speech_out.dart';
+import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/ui/board/edu_board_block.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
 import 'package:dsh_app/ui/board/edu_board_card.dart';
@@ -82,7 +83,27 @@ const _sampleFenceJson = r'''
 }
 ''';
 
-Widget _wrap(Widget child) => ProviderScope(
+class _AssistWriter extends Fake implements StudyLedgerLocalWriter {
+  final sessions = <String?>[];
+
+  @override
+  Future<StudyLedgerWriteResult> recordAssist({
+    required String key,
+    String? sessionId,
+    String? source,
+    String? sourceRef,
+    String? boardId,
+    String? note,
+    String? mistake,
+    DateTime? now,
+  }) async {
+    sessions.add(sessionId);
+    return const StudyLedgerWriteResult(ok: true);
+  }
+}
+
+Widget _wrap(Widget child, {_AssistWriter? writer}) => ProviderScope(
+  overrides: [if (writer != null) studyLedgerWriterProvider.overrideWithValue(writer)],
   child: MaterialApp(
     localizationsDelegates: L10n.localizationsDelegates,
     supportedLocales: L10n.supportedLocales,
@@ -240,7 +261,7 @@ void main() {
   group('EduBoard widgets', () {
     testWidgets('EduBoardBlock opens fullscreen EduBoardPage, reveals steps, and quotes back', (tester) async {
       String? quoted;
-      EduBoardStep? assisted;
+      final writer = _AssistWriter();
 
       await tester.pumpWidget(
         _wrap(
@@ -253,6 +274,7 @@ void main() {
               child: EduBoardBlock(source: _sampleFenceJson),
             ),
           ),
+          writer: writer,
         ),
       );
       await tester.pumpAndSettle();
@@ -261,8 +283,9 @@ void main() {
       expect(find.text('切线可动实验'), findsOneWidget);
       expect(find.text('向量与变换平面'), findsOneWidget);
 
-      await tester.tap(find.byKey(const ValueKey('edu-board-open')));
+      await tester.tap(find.text('定积分与向量综合'));
       await tester.pumpAndSettle();
+      expect(tester.widget<EduBoardPage>(find.byType(EduBoardPage)).autoStartLecture, isFalse);
 
       // Progressive reveal: initially only step 1 is visible.
       expect(find.text('求切线斜率'), findsOneWidget);
@@ -279,7 +302,24 @@ void main() {
       await tester.pumpAndSettle();
       expect(quoted, isNotNull);
       expect(quoted, contains('白板第 1 步'));
-      expect(assisted, isNull);
+      expect(writer.sessions, ['sess1']);
+    });
+
+    testWidgets('the narrow inline lecture button starts the standalone walkthrough', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(_wrap(const Scaffold(body: EduBoardBlock(source: _sampleFenceJson))));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('edu-board-open')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      final page = tester.widget<EduBoardPage>(find.byType(EduBoardPage));
+      expect(page.embedded, isFalse);
+      expect(page.autoStartLecture, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
     });
 
     testWidgets('EduBoardPage sample board renders all three movable labs and tools', (tester) async {
@@ -777,7 +817,9 @@ void main() {
       );
       expect(find.byKey(const ValueKey('edu-board-cue-chip')), findsOneWidget);
       expect(find.textContaining('白板批注'), findsOneWidget);
-      expect(find.textContaining('指数2降到前面'), findsOneWidget);
+      expect(find.textContaining('圈出 · 指点'), findsOneWidget);
+      expect(find.textContaining('指数2降到前面'), findsNothing);
+      expect(find.textContaining('指数再减1'), findsNothing);
     });
 
     testWidgets('Tablet Handwriting Mode mounts side pen case, supports stylus hover/laser & preserves live full-duplex call', (
