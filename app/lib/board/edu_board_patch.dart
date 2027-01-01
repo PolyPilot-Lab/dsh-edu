@@ -67,6 +67,7 @@ final class EduBoardStepDraft {
     this.body = '',
     this.formula,
     this.why,
+    this.tag,
     this.say,
     this.lab,
     this.uiJson,
@@ -84,6 +85,7 @@ final class EduBoardStepDraft {
   final String body;
   final String? formula;
   final String? why;
+  final String? tag;
   final String? say;
   final EduLabSpec? lab;
   final String? uiJson;
@@ -128,6 +130,7 @@ final class EduBoardStepDraft {
       body: body,
       formula: formula,
       why: _str(m['why']),
+      tag: _str(m['tag']),
       say: _str(m['say'] ?? m['narration']),
       lab: lab,
       uiJson: uiJson,
@@ -250,6 +253,7 @@ sealed class EduBoardPatchOp {
       body: _str(fields['body'] ?? fields['text']),
       formula: _str(fields['formula'] ?? fields['latex']),
       why: _str(fields['why']),
+      tag: _str(fields['tag']),
       say: _str(fields['say'] ?? fields['narration']),
       lab: EduLabSpec.tryParse(fields['lab']),
       uiJson: _parseUiJson(fields['ui'] ?? fields['uiJson']),
@@ -327,6 +331,7 @@ final class EduBoardUpdateStepPatch extends EduBoardPatchOp {
     this.body,
     this.formula,
     this.why,
+    this.tag,
     this.say,
     this.lab,
     this.uiJson,
@@ -344,6 +349,7 @@ final class EduBoardUpdateStepPatch extends EduBoardPatchOp {
   final String? body;
   final String? formula;
   final String? why;
+  final String? tag;
   final String? say;
   final EduLabSpec? lab;
   final String? uiJson;
@@ -360,6 +366,7 @@ final class EduBoardUpdateStepPatch extends EduBoardPatchOp {
       body != null ||
       formula != null ||
       why != null ||
+      tag != null ||
       say != null ||
       lab != null ||
       uiJson != null ||
@@ -543,6 +550,7 @@ EduBoardPatchedResult applyEduBoardPatches(
       body: draft.body,
       formula: draft.formula,
       why: draft.why,
+      tag: draft.tag,
       say: draft.say,
       lab: draft.lab,
       uiJson: draft.uiJson,
@@ -648,6 +656,7 @@ EduBoardPatchedResult applyEduBoardPatches(
           body: op.body ?? existing.body,
           formula: op.formula ?? existing.formula,
           why: op.why ?? existing.why,
+          tag: op.tag ?? existing.tag,
           say: op.say ?? existing.say,
           lab: op.lab ?? existing.lab,
           uiJson: op.uiJson ?? existing.uiJson,
@@ -711,6 +720,7 @@ EduBoardPatchedResult applyEduBoardPatches(
         body: s.body,
         formula: s.formula,
         why: s.why,
+        tag: s.tag,
         say: s.say,
         lab: s.lab,
         uiJson: s.uiJson,
@@ -735,6 +745,7 @@ EduBoardPatchedResult applyEduBoardPatches(
 
   final nextDoc = EduBoardDoc(
     id: base.id,
+    legacyId: base.legacyId,
     title: base.title,
     subject: base.subject,
     ledgerKey: base.ledgerKey,
@@ -848,6 +859,11 @@ Map<String, String> _parseCuePhrasesMap(Object? raw) {
         note: c.note,
         color: c.color,
         reveal: c.reveal,
+        until: c.until,
+        leadMs: c.leadMs,
+        word: c.word,
+        toStepId: c.toStepId,
+        toTarget: c.toTarget,
       ),
     );
     final phrase = cuePhrases[c.id] ?? cuePhrases[newId];

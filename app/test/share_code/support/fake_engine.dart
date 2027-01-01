@@ -177,7 +177,9 @@ class FakeShareNet implements ShareNet {
   }
 
   @override
-  Future<String> fetchGist(String id) async => gists[id] ?? (throw const GistException('找不到这个 Gist'));
+  Stream<String> fetchGistFiles(String id) async* {
+    yield gists[id] ?? (throw const GistException('找不到这个 Gist'));
+  }
 }
 
 /// A throwaway rootfs with DSH home in it.

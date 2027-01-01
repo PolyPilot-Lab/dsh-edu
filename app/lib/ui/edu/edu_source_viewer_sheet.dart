@@ -134,7 +134,7 @@ class EduSourceBadgeChip extends StatelessWidget {
   final String sourceKindLabel;
   final VoidCallback? onTap;
   final EduSourceSnippet? snippet;
-  final VoidCallback? onRevealMaskedAnswer;
+  final Future<bool> Function()? onRevealMaskedAnswer;
   final ValueChanged<EduSourceSnippet>? onSendToBoard;
   final bool compact;
 
@@ -212,7 +212,8 @@ class EduSourceBadgeChip extends StatelessWidget {
 Future<void> showEduSourceViewerSheet(
   BuildContext context, {
   required EduSourceSnippet snippet,
-  VoidCallback? onRevealMaskedAnswer,
+  bool Function()? isCurrent,
+  Future<bool> Function()? onRevealMaskedAnswer,
   ValueChanged<EduSourceSnippet>? onSendToBoard,
 }) {
   final size = MediaQuery.sizeOf(context);
@@ -235,6 +236,7 @@ Future<void> showEduSourceViewerSheet(
           child: EduSourceViewerSheet(
             snippet: snippet,
             isSideDrawer: true,
+            isCurrent: isCurrent,
             onRevealMaskedAnswer: onRevealMaskedAnswer,
             onSendToBoard: onSendToBoard,
           ),
@@ -269,6 +271,7 @@ Future<void> showEduSourceViewerSheet(
       child: EduSourceViewerSheet(
         snippet: snippet,
         isSideDrawer: false,
+        isCurrent: isCurrent,
         onRevealMaskedAnswer: onRevealMaskedAnswer,
         onSendToBoard: onSendToBoard,
       ),
@@ -283,13 +286,15 @@ class EduSourceViewerSheet extends StatefulWidget {
     super.key,
     required this.snippet,
     this.isSideDrawer = false,
+    this.isCurrent,
     this.onRevealMaskedAnswer,
     this.onSendToBoard,
   });
 
   final EduSourceSnippet snippet;
   final bool isSideDrawer;
-  final VoidCallback? onRevealMaskedAnswer;
+  final bool Function()? isCurrent;
+  final Future<bool> Function()? onRevealMaskedAnswer;
   final ValueChanged<EduSourceSnippet>? onSendToBoard;
 
   @override
@@ -300,10 +305,30 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
   bool _answerRevealed = false;
   bool _hasLoggedReveal = false;
 
-  void _handleRevealAnswer() {
-    if (!_hasLoggedReveal) {
-      _hasLoggedReveal = true;
-      widget.onRevealMaskedAnswer?.call();
+  bool _logging = false;
+  bool _logFailed = false;
+
+  bool get _isCurrent => widget.isCurrent?.call() ?? true;
+
+  Future<void> _handleRevealAnswer() async {
+    if (_logging) return;
+    // The previous write suppresses duplicate logging, not the ownership check.
+    if (!_isCurrent) {
+      setState(() => _logFailed = true);
+      return;
+    }
+    final record = widget.onRevealMaskedAnswer;
+    if (!_hasLoggedReveal && record != null) {
+      setState(() => _logging = true);
+      final recorded = await record().catchError((Object _) => false);
+      if (!mounted) return;
+      final saved = recorded && _isCurrent;
+      setState(() {
+        _logging = false;
+        _logFailed = !saved;
+        _hasLoggedReveal = saved;
+      });
+      if (!saved) return;
     }
     setState(() => _answerRevealed = true);
   }
@@ -321,7 +346,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
     if (nav.canPop()) {
       nav.pop();
     }
-    widget.onSendToBoard?.call(widget.snippet);
+    if (_isCurrent) widget.onSendToBoard?.call(widget.snippet);
   }
 
   IconData _fileIcon(String name) {
@@ -693,14 +718,16 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
           const SizedBox(height: AppSpace.sm),
           if (!_answerRevealed) ...[
             Text(
-              '为防止看懂答案误以为会做，本题参考答案默认遮挡。查看后会在学习记录中标为「已看参考答案」。',
+              _logFailed
+                  ? '未能保存查看记录，答案仍然遮挡。请重试。'
+                  : '为防止看懂答案误以为会做，本题参考答案默认遮挡。查看后会在学习记录中标为「已看参考答案」。',
               style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk, height: 1.5),
             ),
             const SizedBox(height: AppSpace.md),
             Align(
               alignment: Alignment.centerLeft,
               child: OutlinedButton.icon(
-                onPressed: _handleRevealAnswer,
+                onPressed: _logging ? null : _handleRevealAnswer,
                 icon: const Icon(AppIcons.showSecret, size: 16),
                 label: const Text('查看原卷参考答案（记为已看）'),
                 style: OutlinedButton.styleFrom(

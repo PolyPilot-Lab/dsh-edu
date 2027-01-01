@@ -1,14 +1,25 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:dsh_app/board/edu_board_archive.dart';
+import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/board/edu_board_intent.dart';
+import 'package:dsh_app/board/edu_board_model.dart';
+import 'package:dsh_app/board/edu_board_patch.dart';
+import 'package:dsh_app/board/edu_board_store.dart';
 import 'package:dsh_app/board/edu_board_stream.dart';
 import 'package:dsh_app/edu/edu_workspace_bridge.dart';
 import 'package:dsh_app/media/media_format.dart';
-import 'package:dsh_app/state/app_notes.dart';
 import 'package:dsh_app/state/adaptive_layout_state.dart';
+import 'package:dsh_app/state/app_notes.dart';
+import 'package:dsh_app/state/attachments.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/edu_board_split_state.dart';
 import 'package:dsh_app/state/edu_edition.dart';
+import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
+import 'package:dsh_app/ui/board/edu_board_canvas.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/shell/home_shell.dart';
@@ -98,9 +109,45 @@ class _FixedLayoutPrefs extends LayoutPrefsController {
   Future<void> togglePanel() => setPanelOpen(!state.panelOpen);
 }
 
+class _HistoryArchive extends EduBoardArchive {
+  _HistoryArchive(this.record) : super(hostScope: 'local', rootDir: () async => throw const FileSystemException());
+
+  final EduBoardSnapshot? record;
+  final saved = <(String?, String)>[];
+
+  @override
+  Future<EduBoardSnapshot?> loadSnapshot(String id, {String? sessionId}) async =>
+      record?.id == id && record?.sessionId == sessionId ? record : null;
+
+  @override
+  Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot doc, {bool liveUpdate = false}) async {
+    saved.add((doc.sessionId, doc.id));
+    return null;
+  }
+}
+
+class _RequestChat extends FakeChatController {
+  _RequestChat(super.sessionId, super.initial);
+
+  @override
+  Future<bool> send(
+    String text, {
+    List<DraftAttachment> attachments = const [],
+    SendMode mode = SendMode.now,
+    bool verbatim = false,
+    String? originalRequestId,
+    Future<bool> Function(String requestId)? beforeDeliver,
+    bool Function()? deliveryAllowed,
+  }) async {
+    if (beforeDeliver != null) await beforeDeliver('r${sent.length + 1}');
+    return super.send(text, attachments: attachments, mode: mode);
+  }
+}
+
 Future<void> _pumpShell(
   WidgetTester tester, {
   required ChatHarness harness,
+  bool requestIds = false,
   Brightness brightness = Brightness.light,
 }) async {
   mockClipboard(tester);
@@ -112,7 +159,12 @@ Future<void> _pumpShell(
         studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
         workspacesProvider.overrideWith(_FakeWorkspaces.new),
         layoutPrefsProvider.overrideWith(_FixedLayoutPrefs.new),
-        ...harness.overrides,
+        for (final override in harness.overrides)
+          if (!requestIds || override.origin != chatProvider) override,
+        if (requestIds)
+          chatProvider.overrideWith2(
+            (id) => harness.controllers[id] = _RequestChat(id, harness.states[id] ?? const ChatState(loading: false)),
+          ),
       ],
     ),
   );
@@ -252,6 +304,7 @@ void main() {
         await stream('$start},');
         final live = tester.widget<EduBoardPage>(find.byType(EduBoardPage));
         expect(live.isStreaming, isTrue);
+        expect(live.study?.sessionId, 's1');
         expect(live.doc.steps.single.title, '看输出');
         await stream('$start},{"title":"对比","body":"生成新样本，或预测类别"}]}\n```', done: true);
         final finished = tester.widget<EduBoardPage>(find.byType(EduBoardPage));
@@ -260,6 +313,204 @@ void main() {
         expect(finished.isStreaming, isFalse);
         expect(finished.doc.steps.last.title, '对比');
         expect(chat.sent, hasLength(1));
+      });
+    }
+
+    test('numbered fallback IDs keep the matching historical fence through patches', () {
+      const fence = '```dsh-board\n{"steps":[{"id":"step","body":"题意"}]}\n```\n';
+      const text = '$fence$fence';
+      final boards = extractEduBoardsFromMessage(text, fallbackId: 's1_m1.0', legacyFallbackId: 's1_a2');
+      expect(boards.map((doc) => doc.legacyId), ['s1_a2', 's1_a2_2']);
+      final latest = parseStreamingEduBoard(text, fallbackId: 's1_m1.0', legacyFallbackId: 's1_a2')!.doc;
+      expect(latest.id, 's1_m1.0_2');
+      final updated = applyEduBoardPatches(latest, const [EduBoardUpdateStepPatch(stepId: 'step', body: '更新')]).doc;
+      expect(updated.legacyId, 's1_a2_2');
+    });
+
+    for (final source in ['archive', 'preferences', 'other session', 'explicit ID', 'newer archive']) {
+      testWidgets('ID-less historical card restores only its own message record ($source)', (tester) async {
+        final phone = source == 'archive' || source == 'explicit ID';
+        phone ? usePhoneView(tester) : _useTabletView(tester);
+        final session = source == 'other session' ? 's2' : 's1';
+        final explicit = source == 'explicit ID' ? '"id":"s1_m1.0",' : '';
+        final json = '{$explicit"title":"历史课","steps":[{"body":"前提"},{"body":"结论"}]}';
+        final ink =
+            (EduInkController()
+                  ..begin(const Offset(25, 0), EduBoardTool.bluePen, 1)
+                  ..end())
+                .encodeJson();
+        final old = EduBoardSnapshot.fromDoc(
+          parseEduBoard(json, fallbackId: 's1_a2')!.copyWith(id: 's1_a2'),
+          sessionId: 's1',
+          inkJson: ink,
+          revealedCount: 2,
+        );
+        final prefs = source == 'preferences' || source == 'newer archive';
+        if (prefs) {
+          await EduBoardStore.saveInk('s1_a2', ink, sessionId: 's1', hostScope: 'local');
+          await EduBoardStore.saveRevealedCount('s1_a2', 2, sessionId: 's1', hostScope: 'local');
+        }
+        final archive = _HistoryArchive(
+          source == 'newer archive'
+              ? old.copyWith(id: 's1_m1.0', inkJson: '[]', inkStrokeCount: 0, revealedCount: 1)
+              : prefs
+              ? null
+              : old,
+        );
+        final harness = ChatHarness(
+          session: session,
+          extra: [eduBoardArchiveProvider.overrideWithValue(archive)],
+          states: {
+            session: ChatState(
+              loading: false,
+              items: [
+                AssistantChatItem(id: 'a2', rowKey: 'm1.0', text: '```dsh-board\n$json\n```', reasoning: '', seq: 2),
+              ],
+            ),
+          },
+        );
+        await _pumpShell(tester, harness: harness);
+        final card = find.byKey(ValueKey('edu-board-card-${session}_m1.0'));
+        await tester.ensureVisible(card);
+        await tester.tap(card);
+        await pumpFrames(tester, 10);
+        final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+        final restore = source == 'archive' || source == 'preferences';
+        expect(canvas.doc.id, '${session}_m1.0');
+        expect(canvas.ink.encodeJson(), restore ? ink : '[]');
+        expect(canvas.layout.steps, hasLength(restore ? 2 : 1));
+        expect(archive.saved.last, (session, restore ? 's1_a2' : '${session}_m1.0'));
+      });
+    }
+
+    testWidgets('a matching reply can open before its send receipt without reopening on receipt', (tester) async {
+      _useTabletView(tester);
+      final harness = ChatHarness(session: 's1');
+      await _pumpShell(tester, harness: harness, requestIds: true);
+      final chat = harness.controllers['s1']!;
+      final receipt = Completer<bool>();
+      chat.sendResult = receipt.future;
+      await _sendFromComposer(tester, '秒讲中值定理');
+      chat.emit(
+        ChatState(
+          loading: false,
+          running: true,
+          items: [
+            UserChatItem(
+              seq: 1,
+              time: DateTime(2027),
+              text: chat.sent.single,
+              images: const [],
+              files: const [],
+              requestId: 'r1',
+            ),
+            const AssistantChatItem(
+              id: 'd1',
+              rowKey: 'm1.0',
+              text: _streamingStep1Prefix,
+              reasoning: '',
+              streaming: true,
+            ),
+          ],
+        ),
+      );
+      await pumpFrames(tester, 8);
+      expect(tester.widget<EduBoardPage>(find.byType(EduBoardPage)).doc.id, 'board-lagrange-stream');
+      await tester.tap(find.byKey(const ValueKey('edu-board-close')));
+      await pumpFrames(tester, 10);
+      receipt.complete(true);
+      await pumpFrames(tester);
+      expect(_container(tester).read(eduBoardAutoPromptProvider), isNull);
+      expect(_container(tester).read(eduBoardSplitOpenProvider), isFalse);
+    });
+
+    for (final withdraw in [false, true]) {
+      testWidgets('a queued lecture ignores the previous stream and its end (withdraw: $withdraw)', (tester) async {
+        _useTabletView(tester);
+        const old = AssistantChatItem(
+          id: 'd1',
+          rowKey: 'm1.0',
+          text: _streamingStep1Prefix,
+          reasoning: '',
+          streaming: true,
+        );
+        final harness = ChatHarness(
+          session: 's1',
+          states: {
+            's1': const ChatState(loading: false, running: true, items: [old]),
+          },
+        );
+        await _pumpShell(tester, harness: harness, requestIds: true);
+        final chat = harness.controllers['s1']!;
+        _container(tester).read(eduBoardExpandPolicyProvider.notifier).setPolicy(EduBoardExpandPolicy.autoConfirmed);
+        await tester.enterText(find.byType(TextField).first, '秒讲贝叶斯公式');
+        await pumpFrames(tester, 2);
+        await tester.longPress(find.byIcon(AppIcons.send).first);
+        await pumpFrames(tester);
+        await tester.tap(find.text('排队'));
+        await pumpFrames(tester);
+        expect(chat.sentModes, [SendMode.queue]);
+        expect(find.byType(EduBoardPage), findsNothing);
+        final pending = PendingPrompt(
+          requestId: 'r1',
+          time: DateTime(2027),
+          text: chat.sent.single,
+          inboxId: 'q1',
+          slot: InboxSlot.nextTurn,
+          mode: SendMode.queue,
+        );
+        chat.emit(ChatState(loading: false, running: true, items: const [old], pending: [pending]));
+        await pumpFrames(tester);
+        if (withdraw) {
+          await tester.tap(find.text('撤回'));
+          await pumpFrames(tester);
+          expect(chat.withdrawn, ['r1']);
+          expect(_container(tester).read(eduBoardAutoPromptProvider), isNull);
+        }
+        final closed = AssistantChatItem(
+          id: 'a2',
+          rowKey: 'm1.0',
+          reasoning: '',
+          seq: 2,
+          text: '${_streamingStep1Prefix.trimRight()}","body":"作差"}]}]}\n```',
+        );
+        chat.emit(ChatState(loading: false, items: [closed], pending: [if (!withdraw) pending]));
+        await pumpFrames(tester);
+        expect(find.byType(EduBoardPage), findsNothing);
+        void reply(String id) => chat.emit(
+          ChatState(
+            loading: false,
+            running: true,
+            items: [
+              closed,
+              UserChatItem(
+                seq: 3,
+                time: DateTime(2027),
+                text: chat.sent.single,
+                images: const [],
+                files: const [],
+                requestId: id,
+              ),
+              const AssistantChatItem(
+                id: 'd2',
+                rowKey: 'm2.0',
+                text: '```dsh-board\n{"title":"贝叶斯","steps":[{"body":"先验"},',
+                reasoning: '',
+                streaming: true,
+              ),
+            ],
+          ),
+        );
+        reply('other');
+        await pumpFrames(tester);
+        expect(find.byType(EduBoardPage), findsNothing);
+        reply('r1');
+        await pumpFrames(tester);
+        if (withdraw) {
+          expect(find.byType(EduBoardPage), findsNothing);
+        } else {
+          expect(tester.widget<EduBoardPage>(find.byType(EduBoardPage)).doc.title, '贝叶斯');
+        }
       });
     }
 
@@ -291,6 +542,7 @@ void main() {
       await tester.tap(find.text('撤回'));
       await pumpFrames(tester);
       expect(tester.widget<TextField>(find.byType(TextField).first).controller!.text, question);
+      expect(_container(tester).read(eduBoardAutoPromptProvider), isNull);
     });
 
     testWidgets('a failed lesson restores just the question and leaves no pending board', (tester) async {
@@ -375,6 +627,90 @@ void main() {
   });
 
   group('3-second auto-whiteboard prompt & 3-open fallback', () {
+    testWidgets('a failed send preserves an already accepted choice', (tester) async {
+      _useTabletView(tester);
+      final harness = ChatHarness(session: 's1');
+      await _pumpShell(tester, harness: harness);
+      final container = _container(tester);
+      await _sendFromComposer(tester, '秒讲傅里叶变换');
+      final accepted = container.read(eduBoardAutoPromptProvider)!;
+      harness.controllers['s1']!.sendResult = Future.value(false);
+      await _sendFromComposer(tester, '秒讲中值定理');
+      expect(container.read(eduBoardAutoPromptProvider)?.token, accepted.token);
+      expect(container.read(eduBoardAutoPromptProvider)?.wantsAutoOpen, isTrue);
+    });
+
+    testWidgets('a rejected later send cannot retire the only successful learning prompt', (tester) async {
+      _useTabletView(tester);
+      final harness = ChatHarness(session: 'a');
+      await _pumpShell(tester, harness: harness);
+      final container = _container(tester);
+      final first = Completer<bool>();
+      harness.controllers['a']!.sendResult = first.future;
+      await _sendFromComposer(tester, '我想学傅里叶变换');
+      harness.controllers['a']!.sendResult = Future.value(false);
+      await _sendFromComposer(tester, '我想学拉格朗日中值定理');
+      expect(harness.controllers['a']!.sent, hasLength(2));
+      expect(container.read(eduBoardAutoPromptProvider), isNull);
+      first.complete(true);
+      await pumpFrames(tester, 3);
+      expect(container.read(eduBoardAutoPromptProvider)?.topic, contains('傅里叶'));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 500));
+    });
+
+    for (final returnToOriginal in [false, true]) {
+      testWidgets('a retired draft cannot revive a prompt (return to original: $returnToOriginal)', (tester) async {
+        _useTabletView(tester);
+        final harness = ChatHarness(session: 'a');
+        await _pumpShell(tester, harness: harness);
+        final container = _container(tester);
+        final first = Completer<bool>();
+        harness.controllers['a']!.sendResult = first.future;
+        await _sendFromComposer(tester, '我想学傅里叶变换');
+        expect(harness.controllers['a']!.sent, hasLength(1));
+        container.read(currentSessionProvider.notifier).select('b');
+        await pumpFrames(tester, 3);
+        if (returnToOriginal) {
+          container.read(currentSessionProvider.notifier).select('a');
+          await pumpFrames(tester, 3);
+        }
+        first.complete(true);
+        await pumpFrames(tester, 3);
+        expect(container.read(eduBoardAutoPromptProvider), isNull);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(milliseconds: 500));
+      });
+    }
+
+    for (final switchSession in [false, true]) {
+      testWidgets('late receipt cannot replace a newer prompt (switch session: $switchSession)', (tester) async {
+        _useTabletView(tester);
+        final harness = ChatHarness(session: 'a');
+        await _pumpShell(tester, harness: harness);
+        final container = _container(tester);
+        final first = Completer<bool>();
+        harness.controllers['a']!.sendResult = first.future;
+        await _sendFromComposer(tester, '我想学傅里叶变换');
+        expect(harness.controllers['a']!.sent, hasLength(1));
+        if (switchSession) {
+          container.read(currentSessionProvider.notifier).select('b');
+          await pumpFrames(tester, 3);
+        } else {
+          harness.controllers['a']!.sendResult = null;
+        }
+        await _sendFromComposer(tester, '我想学拉格朗日中值定理');
+        final latest = container.read(eduBoardAutoPromptProvider)!;
+        expect(latest.sessionId, switchSession ? 'b' : 'a');
+        expect(latest.topic, contains('拉格朗日'));
+        first.complete(true);
+        await pumpFrames(tester, 3);
+        expect(container.read(eduBoardAutoPromptProvider)?.token, latest.token);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(milliseconds: 500));
+      });
+    }
+
     testWidgets('sends to LLM immediately, shows 3s countdown, and falls back to chat when streak < 3', (
       tester,
     ) async {

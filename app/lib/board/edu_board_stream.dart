@@ -51,7 +51,11 @@ final class _ExtractedFence {
 ///
 /// Returns `null` until at least one complete step object has closed, or if the
 /// payload is malformed / exceeds the 64KB cap. Never throws.
-EduBoardStreamSnapshot? parseStreamingEduBoard(String rawMarkdownOrJson, {String? fallbackId}) {
+EduBoardStreamSnapshot? parseStreamingEduBoard(
+  String rawMarkdownOrJson, {
+  String? fallbackId,
+  String? legacyFallbackId,
+}) {
   if (rawMarkdownOrJson.isEmpty) return null;
   try {
     final fences = _extractBoardFences(rawMarkdownOrJson);
@@ -61,10 +65,11 @@ EduBoardStreamSnapshot? parseStreamingEduBoard(String rawMarkdownOrJson, {String
       // until its first step completes.
       for (var i = fences.length - 1; i >= 0; i--) {
         final f = fences[i];
-        final id = fallbackId == null ? null : (i == 0 ? fallbackId : '${fallbackId}_${i + 1}');
+        String? numbered(String? id) => id == null || i == 0 ? id : '${id}_${i + 1}';
         final snap = _parsePayload(
           f.payload,
-          fallbackId: id,
+          fallbackId: numbered(fallbackId),
+          legacyFallbackId: numbered(legacyFallbackId),
           hasFence: true,
           isFenceClosed: f.isClosed,
           preferNdjson: f.isStreamHint,
@@ -80,6 +85,7 @@ EduBoardStreamSnapshot? parseStreamingEduBoard(String rawMarkdownOrJson, {String
     return _parsePayload(
       rawMarkdownOrJson,
       fallbackId: fallbackId,
+      legacyFallbackId: legacyFallbackId,
       hasFence: false,
       isFenceClosed: false,
       preferNdjson: false,
@@ -142,6 +148,7 @@ RegExpMatch? _findNextMatch(RegExp re, String input, int start) {
 EduBoardStreamSnapshot? _parsePayload(
   String rawPayload, {
   required String? fallbackId,
+  required String? legacyFallbackId,
   required bool hasFence,
   required bool isFenceClosed,
   required bool preferNdjson,
@@ -150,7 +157,7 @@ EduBoardStreamSnapshot? _parsePayload(
   if (trimmed.isEmpty || trimmed.length > _maxBoardChars) return null;
 
   // Fast path: full standard JSON already parses via parseEduBoard.
-  final fullDoc = parseEduBoard(trimmed, fallbackId: fallbackId);
+  final fullDoc = parseEduBoard(trimmed, fallbackId: fallbackId, legacyFallbackId: legacyFallbackId);
   if (fullDoc != null) {
     final complete = !hasFence || isFenceClosed;
     return EduBoardStreamSnapshot(
@@ -165,13 +172,14 @@ EduBoardStreamSnapshot? _parsePayload(
     final ndjsonSnap = _parseNdjsonStream(
       trimmed,
       fallbackId: fallbackId,
+      legacyFallbackId: legacyFallbackId,
       isFenceClosed: hasFence && isFenceClosed,
     );
     if (ndjsonSnap != null) return ndjsonSnap;
   }
 
   // Incremental single-object JSON scanner.
-  final jsonSnap = _parseIncrementalJsonDoc(trimmed, fallbackId: fallbackId);
+  final jsonSnap = _parseIncrementalJsonDoc(trimmed, fallbackId: fallbackId, legacyFallbackId: legacyFallbackId);
   if (jsonSnap != null) return jsonSnap;
 
   // Final fallback: try NDJSON in case single-line header/step wasn't recognized early.
@@ -179,6 +187,7 @@ EduBoardStreamSnapshot? _parsePayload(
     return _parseNdjsonStream(
       trimmed,
       fallbackId: fallbackId,
+      legacyFallbackId: legacyFallbackId,
       isFenceClosed: hasFence && isFenceClosed,
     );
   }
@@ -207,7 +216,11 @@ bool _looksLikeNdjson(String trimmed) {
 }
 
 /// Parses a partially-streamed single root JSON board object `{...`.
-EduBoardStreamSnapshot? _parseIncrementalJsonDoc(String source, {String? fallbackId}) {
+EduBoardStreamSnapshot? _parseIncrementalJsonDoc(
+  String source, {
+  String? fallbackId,
+  String? legacyFallbackId,
+}) {
   final cursor = _JsonCursor(source);
   cursor.skipWs();
   if (cursor.isEof || cursor.peek != 0x7B) return null; // must start with '{'
@@ -296,6 +309,7 @@ EduBoardStreamSnapshot? _parseIncrementalJsonDoc(String source, {String? fallbac
   final doc = _buildDoc(
     docId: docId,
     fallbackId: fallbackId,
+    legacyFallbackId: legacyFallbackId,
     title: effectiveTitle,
     subject: subject,
     ledgerKey: ledgerKey,
@@ -573,6 +587,7 @@ String? _extractPendingTitle(String source, int objStart) {
 EduBoardStreamSnapshot? _parseNdjsonStream(
   String source, {
   required String? fallbackId,
+  required String? legacyFallbackId,
   required bool isFenceClosed,
 }) {
   final cursor = _JsonCursor(source);
@@ -706,6 +721,7 @@ EduBoardStreamSnapshot? _parseNdjsonStream(
   final doc = _buildDoc(
     docId: docId,
     fallbackId: fallbackId,
+    legacyFallbackId: legacyFallbackId,
     title: effectiveTitle,
     subject: subject,
     ledgerKey: ledgerKey,
@@ -735,6 +751,7 @@ bool _looksLikeStepMap(Map<String, Object?> m) {
 EduBoardDoc? _buildDoc({
   required String? docId,
   required String? fallbackId,
+  required String? legacyFallbackId,
   required String title,
   required String? subject,
   required String? ledgerKey,
@@ -749,7 +766,7 @@ EduBoardDoc? _buildDoc({
   'columns': [
     for (final col in rawColumns) {'id': col.id, 'title': col.title, 'steps': col.steps},
   ],
-}, fallbackId: fallbackId);
+}, fallbackId: fallbackId, legacyFallbackId: legacyFallbackId);
 
 /// String-aware, escape-safe balanced-brace cursor for partial JSON streams.
 final class _JsonCursor {
