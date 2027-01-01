@@ -143,6 +143,8 @@ D. 1/6
         modeName: 'whiteboardLecture',
       );
       expect(boardPrompt, contains('dsh-board'));
+      expect(boardPrompt, contains('steps[0]'));
+      expect(boardPrompt, contains('严禁创建 HTML'));
       expect(boardPrompt, contains('say'));
       expect(boardPrompt, contains('cues'));
       expect(boardPrompt, contains('interactive lab'));

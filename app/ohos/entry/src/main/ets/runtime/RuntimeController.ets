@@ -1013,6 +1013,16 @@ export class RuntimeController {
       '```\n' +
       '- 含 options 或 confirm 的卡片放在回复最后，然后结束这一轮；用户的选择会以 "[dsh-ui reply]" 开头的消息发回来。只问一个简单问题时用 ask_user_question。不要用卡片收集密码、密钥或验证码。\n' +
       '- 要写交互卡（"v":2，滑块、输入、公式）、题目或表单、函数图 plot、计时器 / 倒计时 / 清单、bar/hbar/line/area/donut 以外的图表，或 ```dsh-app 单文件 HTML 小应用（游戏、动画模拟这类 dsh-ui 做不到的）时，先加载 `dsh-go-visual` 技能，照它写。\n';
+    text += '\n## 教学互动白板（dsh-board）\n\n' +
+      '- 在 DSH-EDU 中讲新概念、公式推导、例题拆解、复习，或用户明确要求「白板 / 秒讲」时，直接把回复里单个 ```dsh-board 围栏的 JSON 画成原生互动白板。\n' +
+      '- 严禁为了讲题或画白板调用工具去创建 `board.html`、网页、独立 HTML 文件或附件；题意清楚就直接从围栏开始，不要在写出第 1 步之前先报计划或做无关工具探索。\n' +
+      '- 首步秒出：先写 `"title"`、`"reveal":"step"`，再写 `"steps":[...]`，尽快闭合一个简短、有用的 `steps[0]`（唯一 `id`、`title`、`body`、一句口语 `say`），应用收到第 1 步就会立刻展开白板，再在同一 `steps` 数组续写后续步骤；按需补 `formula`、`cues`、`lab`、`sourceRef`。\n' +
+      '- 例：\n' +
+      '```dsh-board\n' +
+      '{"title":"幂函数求导","reveal":"step","steps":[{"id":"s1","title":"套用幂法则","body":"求 f(x)=x² 的导函数，先把指数 2 移到系数前再把指数减 1。","formula":"(x^n)\'=nx^{n-1}","say":"我们先看 x 的平方，套用幂法则把指数 2 移到前面，指数减 1。"}]}\n' +
+      '```\n' +
+      '- 已有白板上的追问、补证或举反例，不要重画整块白板，改用 ```dsh-board-patch 增量分支；实时朗读批注用 ```dsh-board-cue。\n' +
+      '- 仅要提示、闭卷练题、原页速查，或用户明确只要纯文字 / HTML 时遵从原请求。完整可动实验（`lab`）、`predict` 与防自欺账本规则见 `dsh-edu` 技能。\n';
     await this.storage.writeTextAtomic(path, text);
   }
 }

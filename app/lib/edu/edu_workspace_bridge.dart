@@ -459,8 +459,10 @@ abstract final class EduMaterialIntakePipeline {
         ..writeln(first.buildStudentPrompt())
         ..writeln()
         ..write(
-          '要求：请为这道题打开一块分步互动白板（dsh-board，开启 revealStepByStep），每步提供简洁的语音讲解 say、'
-          '与步骤同步的视觉高亮线索 cues，并在合适时嵌入互动实验区（interactive lab）供我动手调节验证，'
+          '要求：请直接在回复里输出单个 dsh-board 围栏 JSON 打开原生分步互动白板（开启 revealStepByStep / "reveal":"step"），'
+          '先闭合简短有用的第 1 步 steps[0]（含 body 与简洁的语音讲解 say）再在同一 steps 数组续写后续步骤；'
+          '无需调用工具绘图，严禁创建 HTML、网页或文件附件，也不要先报计划。'
+          '每步配合与步骤同步的视觉高亮线索 cues，并在合适时嵌入互动实验区（interactive lab）供我动手调节验证，'
           '同时标注来源原页（${first.pageLabel}）。',
         );
       return buf.toString();
@@ -475,8 +477,10 @@ abstract final class EduMaterialIntakePipeline {
         ..writeln(excerpt)
         ..writeln()
         ..write(
-          '要求：请围绕上方节选打开一块分步互动白板（dsh-board，开启 revealStepByStep），每步配备 say 讲解与 cues 高亮引导，'
-          '并在合适时嵌入互动实验区（interactive lab）直观演示核心概念，注明来源页 ${firstPage.label}。',
+          '要求：请围绕上方节选直接在回复里输出单个 dsh-board 围栏 JSON 打开原生分步互动白板（开启 revealStepByStep / "reveal":"step"），'
+          '先闭合简短有用的第 1 步 steps[0]（含 body 与简洁 say 讲解）再续写后续步骤；'
+          '无需调用工具绘图，严禁创建 HTML、网页或文件附件，也不要先报计划。'
+          '每步配备 cues 高亮引导，并在合适时嵌入互动实验区（interactive lab）直观演示核心概念，注明来源页 ${firstPage.label}。',
         );
       return buf.toString();
     }

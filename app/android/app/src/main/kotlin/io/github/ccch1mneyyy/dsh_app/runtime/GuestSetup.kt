@@ -111,6 +111,43 @@ object GuestSetup {
         |- Before writing a live card ("v":2: sliders, inputs, formulas), a quiz or form, a plot, a timer / countdown / checklist, a chart kind other than bar/hbar/line/area/donut, or a ```dsh-app single-file HTML mini app (games, animated simulations and other things dsh-ui cannot do), load the `dsh-go-visual` skill and follow it.
         |""".trimMargin()
 
+    /**
+     * Always-on DSH-EDU native whiteboard contract written into managed AGENTS.md.
+     * EngineChannel.swift and RuntimeController.ets carry the exact same Chinese text
+     * (app/test/board/edu_board_agents_protocol_test.dart verifies parity and JSON parsing).
+     */
+    // l10n:keep-begin agent prompt
+    private val DSH_EDU_BOARD_SECTION = """
+        |
+        |## 教学互动白板（dsh-board）
+        |
+        |- 在 DSH-EDU 中讲新概念、公式推导、例题拆解、复习，或用户明确要求「白板 / 秒讲」时，直接把回复里单个 ```dsh-board 围栏的 JSON 画成原生互动白板。
+        |- 严禁为了讲题或画白板调用工具去创建 `board.html`、网页、独立 HTML 文件或附件；题意清楚就直接从围栏开始，不要在写出第 1 步之前先报计划或做无关工具探索。
+        |- 首步秒出：先写 `"title"`、`"reveal":"step"`，再写 `"steps":[...]`，尽快闭合一个简短、有用的 `steps[0]`（唯一 `id`、`title`、`body`、一句口语 `say`），应用收到第 1 步就会立刻展开白板，再在同一 `steps` 数组续写后续步骤；按需补 `formula`、`cues`、`lab`、`sourceRef`。
+        |- 例：
+        |```dsh-board
+        |{"title":"幂函数求导","reveal":"step","steps":[{"id":"s1","title":"套用幂法则","body":"求 f(x)=x² 的导函数，先把指数 2 移到系数前再把指数减 1。","formula":"(x^n)'=nx^{n-1}","say":"我们先看 x 的平方，套用幂法则把指数 2 移到前面，指数减 1。"}]}
+        |```
+        |- 已有白板上的追问、补证或举反例，不要重画整块白板，改用 ```dsh-board-patch 增量分支；实时朗读批注用 ```dsh-board-cue。
+        |- 仅要提示、闭卷练题、原页速查，或用户明确只要纯文字 / HTML 时遵从原请求。完整可动实验（`lab`）、`predict` 与防自欺账本规则见 `dsh-edu` 技能。
+        |""".trimMargin()
+    // l10n:keep-end
+
+    private val DSH_EDU_BOARD_SECTION_EN = """
+        |
+        |## Interactive whiteboard (dsh-board)
+        |
+        |- In DSH-EDU, when explaining a new concept, derivation, worked example, or review—or when the user asks for a whiteboard / instant lecture—render a native interactive whiteboard directly via a single ```dsh-board JSON fence in the reply.
+        |- Never call tools to create `board.html`, web pages, standalone HTML files, or attachments for lecturing; once the question is clear, start straight with the fence instead of writing a plan preamble or doing unrelated tool exploration before step 1.
+        |- Stream step 1 immediately: put `"title"`, `"reveal":"step"`, and `"steps":[...]` first, close a short useful `steps[0]` (unique `id`, `title`, `body`, one spoken `say` sentence) so the app opens the board immediately, then append remaining steps in the same `steps` array; add `formula`, `cues`, `lab`, or `sourceRef` as needed.
+        |- Example:
+        |```dsh-board
+        |{"title":"Power rule derivative","reveal":"step","steps":[{"id":"s1","title":"Apply power rule","body":"For f(x)=x², move the exponent 2 in front and reduce the exponent by 1.","formula":"(x^n)'=nx^{n-1}","say":"Start with x squared: move the exponent 2 in front and subtract 1 from the exponent."}]}
+        |```
+        |- For follow-up questions, sub-proofs, or counterexamples on an existing board, emit ```dsh-board-patch instead of redrawing the whole board; use ```dsh-board-cue for live spoken annotations.
+        |- Follow the original request when the user only wants a hint, closed-book practice, source lookup, plain text, or an explicit HTML file. See the `dsh-edu` skill for interactive `lab`, `predict`, and study-ledger rules.
+        |""".trimMargin()
+
     // l10n:keep agent prompt
     private val DIAGNOSTICS_SECTION = """
         |
@@ -210,7 +247,7 @@ object GuestSetup {
                 },
             ) + (if (visualReplies) {
                 if (english) DSH_UI_SECTION_EN else DSH_UI_SECTION
-            } else "") + (if (phoneControl) {
+            } else "") + (if (english) DSH_EDU_BOARD_SECTION_EN else DSH_EDU_BOARD_SECTION) + (if (phoneControl) {
                 if (english) PhoneGuest.AGENTS_SECTION_EN else PhoneGuest.AGENTS_SECTION
             } else "") + (if (english) DIAGNOSTICS_SECTION_EN else DIAGNOSTICS_SECTION).replace(
                 "{PATH}",
