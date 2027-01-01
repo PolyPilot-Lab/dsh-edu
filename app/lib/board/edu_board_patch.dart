@@ -858,6 +858,11 @@ Map<String, String> _parseCuePhrasesMap(Object? raw) {
         note: c.note,
         color: c.color,
         reveal: c.reveal,
+        until: c.until,
+        leadMs: c.leadMs,
+        word: c.word,
+        toStepId: c.toStepId,
+        toTarget: c.toTarget,
       ),
     );
     final phrase = cuePhrases[c.id] ?? cuePhrases[newId];

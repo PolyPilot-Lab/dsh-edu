@@ -2,7 +2,8 @@ name: DSH-EDU CI
 
 on:
   pull_request:
-    branches: [main]
+    # Stacked PRs need a merge check against their parent and after retargeting.
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   push:
     branches: [main, 'feat/**']
   workflow_dispatch:
@@ -68,7 +69,9 @@ jobs:
           print("COMPLIANCE_AUDIT_OK")
           PY
       - name: Run study ledger unit tests
-        run: node --test runtime/tests/dsh-edu-ledger.test.mjs
+        run: |
+          node sdk/edu-skill/sync.mjs --check
+          node --test runtime/tests/dsh-edu-ledger.test.mjs
       - name: Run DSH-EDU backend optimization and anti-benchmaxxing tests
         run: |
           node --test runtime/tests/dsh-edu-opt.test.mjs
@@ -77,6 +80,8 @@ jobs:
         run: node app/assets/skills/dsh-go-ui/check.mjs app/assets/skills/dsh-edu/ui-preset.json
       - name: Verify l10n parts are in sync
         run: python3 app/tool/l10n_merge.py --check
+      - name: Verify offline viewer sources
+        run: python3 app/tool/make_replay_viewer.py --check
       - name: Verify documentation hygiene
         run: python3 tooling/check_docs_hygiene.py
 
@@ -124,9 +129,11 @@ jobs:
             test/desktop/desktop_render_perf_test.dart \
             test/desktop/quit_agents_test.dart \
             test/speech/edge_tts_test.dart \
+            test/companion/companion_voice_test.dart \
             test/companion/companion_voice_source_test.dart \
             test/companion/companion_voice_boundaries_test.dart \
             test/ui_config/schema_sync_test.dart \
+            test/ui_config/edu_skill_install_test.dart \
             test/ui_config/skill_install_test.dart \
             test/arch/social_boundary_test.dart \
             test/arch/import_direction_test.dart

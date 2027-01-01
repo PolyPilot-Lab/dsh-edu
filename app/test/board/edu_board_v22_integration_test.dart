@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:dsh_app/board/edu_board_archive.dart';
 import 'package:dsh_app/board/edu_board_cue.dart';
 import 'package:dsh_app/board/edu_board_gestures.dart';
 import 'package:dsh_app/board/edu_board_ink.dart';
@@ -174,6 +175,53 @@ void main() {
         expect(find.text('稍后提示'), findsOneWidget);
       });
     }
+
+    testWidgets('overview releases a card interrupted while waiting for speech', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final doc = parseEduBoard(_v22TwoColumnJson)!;
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, autoStartLecture: true)));
+      await tester.pump(const Duration(milliseconds: 100));
+      final card = find.byWidgetPredicate((w) => w is EduBoardCard && w.step.id == 's1');
+      expect(tester.widget<EduBoardCard>(card).writeProgress, 0);
+      await tester.dragFrom(const Offset(780, 430), const Offset(-120, 40));
+      await tester.pump();
+      expect(find.textContaining('主线已暂停'), findsOneWidget);
+      await tester.tap(find.byTooltip('全览白板'));
+      await tester.pump();
+      expect(find.textContaining('主线已暂停'), findsNothing);
+      expect(tester.widget<EduBoardCard>(card).writeProgress, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('removing a pending focus target on the same board discards its timer', (tester) async {
+      final original = parseEduBoard('''
+        {"id":"revised","title":"练习","reveal":"step","steps":[
+          {"id":"s1","kind":"problem","body":"题干"},
+          {"id":"s2","kind":"hint","body":"旧提示"}
+        ]}
+      ''')!;
+      final replacement = parseEduBoard('''
+        {"id":"revised","title":"练习","reveal":"step","steps":[{"id":"s1","kind":"problem","body":"新题干"}]}
+      ''')!;
+      final assisted = <String>[];
+      Widget board(EduBoardDoc doc) => _wrap(
+        EduBoardPage(
+          doc: doc,
+          initialCues: const [EduBoardCue(id: 'focus', kind: EduCueKind.focus, stepId: 's2')],
+          onAssistReveal: (step) => assisted.add(step.id),
+        ),
+      );
+      await tester.pumpWidget(board(original));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpWidget(board(replacement));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(assisted, isEmpty);
+      expect(tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas)).activeStepId, 's1');
+    });
 
     testWidgets('wires PP handwriting fonts, EduBoardTitleBrush, EduBoardHandwriteReveal, and formula crossfade', (
       tester,
@@ -377,6 +425,66 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('stylus double-taps over ink preserve undo and redo, single erases commit once', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final doc = parseEduBoard(_v22TwoColumnJson)!;
+      final archive = EduBoardArchive(rootDir: () async => throw StateError('No platform storage'));
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive, onQuote: (_) {})));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('tool-eraser')));
+      await tester.pumpAndSettle();
+
+      EduBoardCanvas canvas() => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+      const hit = Offset(860, 260);
+      final cam = canvas().cameraListenable!.value;
+      final world = cam.screenToWorld(hit);
+      final ink = canvas().ink
+        ..begin(world, EduBoardTool.bluePen, cam.zoom)
+        ..move(world + const Offset(80, 0))
+        ..end()
+        ..begin(world + const Offset(0, 80), EduBoardTool.redPen, cam.zoom)
+        ..end()
+        ..undo();
+      final original = ink.strokes.single;
+      canvas().onInkChanged();
+      await tester.pump();
+
+      Future<void> tap(int pointer, {int holdMs = 20}) async {
+        final pen = await tester.createGesture(kind: PointerDeviceKind.stylus, pointer: pointer);
+        await pen.down(hit);
+        await tester.pump(Duration(milliseconds: holdMs));
+        await pen.up();
+        await pen.removePointer();
+        await tester.pump();
+      }
+
+      for (final nextTool in [EduBoardTool.bluePen, EduBoardTool.eraser]) {
+        await tap(71);
+        expect(ink.strokes.single, same(original));
+        await tester.pump(const Duration(milliseconds: 310));
+        await tap(72, holdMs: 60);
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(canvas().tool, nextTool);
+        expect(ink.strokes.single, same(original));
+        expect(ink.redo(), isTrue);
+        expect(ink.strokes.last.kind, EduInkKind.red);
+        expect(ink.undo(), isTrue);
+        expect(ink.strokes.single, same(original));
+      }
+
+      await tap(73);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(ink.strokes, isEmpty);
+      expect(ink.undo(), isTrue);
+      expect(ink.strokes.single, same(original));
+      expect(ink.undo(), isTrue);
+      expect(ink.strokes, isEmpty);
+      expect(ink.canUndo, isFalse);
+      await tester.pumpAndSettle();
+    });
+
     testWidgets('tablet gestures trigger 2-finger undo, 3-finger redo, stylus double-tap eraser, and 140ms erase dissolve without pinch conflict', (
       tester,
     ) async {
@@ -385,9 +493,12 @@ void main() {
       addTearDown(tester.view.reset);
 
       final doc = parseEduBoard(_v22TwoColumnJson)!;
-      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, onQuote: (_) {})));
+      // Widget tests have no platform documents directory. Exercise the preferences fallback.
+      final archive = EduBoardArchive(rootDir: () async => throw StateError('No platform storage'));
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive, onQuote: (_) {})));
       await tester.pumpAndSettle();
 
+      expect(tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas)).ink.inputEnabled, isTrue);
       // Switch to blue pen and draw a sharp-cornered "7" stroke on open canvas space.
       await tester.tap(find.byKey(const ValueKey('tool-blue')));
       await tester.pump();

@@ -1,0 +1,127 @@
+part of 'edu_math_expr.dart';
+
+// A finite sample away from singularities cannot establish that cancelling a
+// factor preserves a solution, or that an absolute value never changes sign.
+// Compare the *operands* that impose restrictions, before any cancellation.
+Map<String, _AstNode> _domainGuards(_AstNode root) {
+  final guards = <String, _AstNode>{};
+  final keys = <_AstNode, String>{};
+
+  void guard(String kind, _AstNode operand) {
+    if (_evalNode(operand, const {}) != null) return;
+    if (kind == 'pole' && operand is _FuncNode && (operand.name == 'cos' || operand.name == 'sin')) {
+      return guard('pole:${operand.name}', operand.arg);
+    }
+    if (operand case _BinNode(:final op, :final left, :final right)) {
+      final r = _evalNode(right, const {});
+      if (op == _BinOp.pow) {
+        if (kind == 'pole' && r != null && r > 0) return guard('pole', left);
+        if (kind == 'sqrt' && r == 2) return guard('abs', left);
+      }
+      if (op == _BinOp.mul && (kind == 'positive' || kind == 'pole')) {
+        if (r != null && r > 0) return guard(kind, left);
+        if ((_evalNode(left, const {}) ?? 0) > 0) return guard(kind, right);
+      }
+    }
+    guards['$kind:${keys[operand]}'] = operand;
+  }
+
+  String visit(_AstNode node) {
+    final key = switch (node) {
+      _NumNode(:final value) => '$value',
+      _ConstNode(:final name) || _VarNode(:final name) => name,
+      _NegNode(:final operand) => '-(${visit(operand)})',
+      _FuncNode(:final name, :final arg) => '$name(${visit(arg)})',
+      _NthRootNode(:final degree, :final radicand) => 'root(${visit(degree)},${visit(radicand)})',
+      _BinNode(:final op, :final left, :final right) => '${op.name}(${visit(left)},${visit(right)})',
+    };
+    keys[node] = key;
+    switch (node) {
+      case _BinNode(op: _BinOp.div, :final right):
+        guard('pole', right);
+      case _BinNode(op: _BinOp.pow, :final left, :final right):
+        final exponent = _evalNode(right, const {});
+        if (exponent != null && exponent < 0) guard('pole', left);
+        if (exponent == null || exponent.truncateToDouble() != exponent) guard('sqrt', left);
+      case _FuncNode(:final name, :final arg):
+        switch (name) {
+          case 'tan' || 'sec':
+            guard('pole:cos', arg);
+          case 'cot' || 'csc':
+            guard('pole:sin', arg);
+          case 'ln' || 'log' || 'log2' || 'log10':
+            guard('positive', arg);
+          case 'abs' || 'floor' || 'ceil' || 'sqrt' || 'asin' || 'acos':
+            guard(name, arg);
+        }
+      case _NthRootNode(:final degree, :final radicand):
+        guard('root:${keys[degree]}', radicand);
+      default:
+        break;
+    }
+    return key;
+  }
+
+  visit(root);
+  return guards;
+}
+
+/// A probe can disprove equivalence, never prove it. For an affine operand
+/// a*x+b, evaluation at 0 and 1 locates the exact candidate -b/a. Nonlinear
+/// operands or multiple variables can leave a guard unresolved, so an
+/// unmatched restriction still goes to self-check even if every probe agrees.
+EduMathCheckResult? _checkBoundaries(
+  _AstNode expected,
+  _AstNode actual,
+  List<String> vars,
+  double tolerance, {
+  bool equation = false,
+}) {
+  final reference = _domainGuards(expected);
+  final answer = _domainGuards(actual);
+  final zero = {for (final v in vars) v: 0.0};
+  final one = {for (final v in vars) v: 1.0};
+  var uncertain = false;
+  for (final entry in {...reference, ...answer}.entries) {
+    final pole = entry.key.startsWith('pole:');
+    // An expression may be simplified on the given domain. An equation must
+    // preserve solutions in *both* directions, including at excluded points.
+    if (pole && !equation && !answer.containsKey(entry.key)) continue;
+    final shared = reference.containsKey(entry.key) && answer.containsKey(entry.key);
+    if (!shared) uncertain = true;
+    if (shared && pole) continue;
+    final b = _evalNode(entry.value, zero);
+    final atOne = _evalNode(entry.value, one);
+    if (b == null || atOne == null || b == atOne) continue;
+    final center = -b / (atOne - b);
+    final delta = math.max(1.0, center.abs());
+    // A trig denominator vanishes at phases kπ or (k+½)π. Probe both
+    // signs because sin(x)=1 and sin(x)=-1 lose different solutions.
+    final cosine = entry.key.startsWith('pole:cos:');
+    final trig = cosine || entry.key.startsWith('pole:sin:');
+    final phases = cosine ? [math.pi / 2, -math.pi / 2] : [0.0, math.pi, -math.pi];
+    final candidates = trig
+        ? [for (final phase in phases) (phase - b) / (atOne - b)]
+        : [center, center - delta, center + delta];
+    for (final x in candidates) {
+      if (!x.isFinite) continue;
+      final point = {for (final v in vars) v: x};
+      // Direct division sees cos(π/2) as a tiny nonzero float. Apply the
+      // same pole convention as the built-in tan/sec and cot/csc evaluators.
+      final angle = trig ? _evalNode(entry.value, point) : null;
+      final atPole = angle != null && (cosine ? math.cos(angle) : math.sin(angle)).abs() < 1e-14;
+      final a = atPole && reference.containsKey(entry.key) ? null : _evalNode(expected, point);
+      final b = atPole && answer.containsKey(entry.key) ? null : _evalNode(actual, point);
+      if (equation) {
+        if ((a == 0) != (b == 0) && (a == null || b == null || (a - b).abs() > tolerance)) {
+          return const EduMathCheckResult(equivalent: false, reason: 'equation solution lost at domain boundary');
+        }
+      } else if (pole && a != null && b == null) {
+        return const EduMathCheckResult(equivalent: false, reason: 'answer excludes a point in the original domain');
+      } else if (a != null && b != null && !EduMathVerifier._nearlyEqual(a, b, tolerance)) {
+        return const EduMathCheckResult(equivalent: false, reason: 'expressions differ across branch boundary');
+      }
+    }
+  }
+  return uncertain ? const EduMathCheckResult(equivalent: null, reason: 'unresolved domain or branch') : null;
+}

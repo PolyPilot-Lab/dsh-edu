@@ -555,6 +555,7 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
   EduCueApplyResult applyCues(
     List<EduBoardCue> cues, {
     EduBoardDoc? doc,
+    EduBoardDoc Function()? currentDoc,
     String? Function(EduBoardCue cue)? resolveStepId,
     TickerProvider? vsync,
     bool reducedMotion = false,
@@ -598,6 +599,7 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
           cue,
           delayMs,
           doc: doc,
+          currentDoc: currentDoc,
           resolveStepId: resolveStepId,
           vsync: vsync,
           reducedMotion: reducedMotion,
@@ -712,6 +714,7 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
     EduBoardCue cue,
     int delayMs, {
     EduBoardDoc? doc,
+    EduBoardDoc Function()? currentDoc,
     String? Function(EduBoardCue cue)? resolveStepId,
     TickerProvider? vsync,
     bool reducedMotion = false,
@@ -721,9 +724,16 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
     if (_disposed) return () {};
     void fire() {
       if (_disposed) return;
+      // Patches can remove or reorder steps without changing the board ID.
+      // Resolve again before mutating either the overlay or the visible range.
+      final live = currentDoc?.call() ?? doc;
+      if (doc != null && live != null && !identical(doc, live)) {
+        final target = cue.resolveStep(doc)?.id;
+        if (target == null || cue.resolveStep(live)?.id != target) return;
+      }
       final result = applyCues(
         [cue],
-        doc: doc,
+        doc: live,
         resolveStepId: resolveStepId,
         vsync: vsync,
         reducedMotion: reducedMotion,

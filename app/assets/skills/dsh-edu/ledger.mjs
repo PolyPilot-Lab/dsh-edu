@@ -900,6 +900,98 @@ function buildSampleEnv(varList, sampleIndex) {
   return env;
 }
 
+// Mirrors edu_math_boundaries.dart. Ordinary sample points deliberately avoid
+// singularities and cannot on their own confirm a cancellation or branch change.
+function domainGuards(root) {
+  const guards = new Map();
+  const constants = Object.create(null);
+  function guard(kind, operand) {
+    if (Number.isFinite(evalFloat(operand, constants))) return;
+    if (operand.type === "bin") {
+      const { left, right, op } = operand;
+      const r = evalFloat(right, constants);
+      if (op === "^") {
+        if (kind === "pole" && r > 0) return guard("pole", left);
+        if (kind === "sqrt" && r === 2) return guard("abs", left);
+      }
+      if (op === "*" && (kind === "positive" || kind === "pole")) {
+        if (r > 0) return guard(kind, left);
+        if (evalFloat(left, constants) > 0) return guard(kind, right);
+      }
+    }
+    const key = JSON.stringify(operand, (key, value) => key === "raw" ? undefined : value);
+    guards.set(kind + ":" + key, operand);
+  }
+  function visit(node) {
+    if (node.type === "bin") {
+      visit(node.left);
+      visit(node.right);
+      if (node.op === "/") guard("pole", node.right);
+      if (node.op === "^") {
+        const exponent = evalFloat(node.right, constants);
+        if (exponent < 0) guard("pole", node.left);
+        if (!Number.isInteger(exponent)) guard("sqrt", node.left);
+      }
+    } else if (node.arg) {
+      visit(node.arg);
+      if (node.type === "call") {
+        const name = node.name.replace(/^arc/, "a");
+        if (["ln", "lg", "log10"].includes(name)) guard("positive", node.arg);
+        if (["abs", "sqrt", "asin", "acos"].includes(name)) guard(name, node.arg);
+      }
+    }
+  }
+  visit(root);
+  return guards;
+}
+
+function checkBoundaries(expected, actual, vars, equation, refRatio) {
+  const reference = domainGuards(expected);
+  const answer = domainGuards(actual);
+  const env = (x) => Object.fromEntries(vars.map((v) => [v, x]));
+  const zero = env(0);
+  const one = env(1);
+  let uncertain = false;
+  for (const [key, operand] of new Map([...reference, ...answer])) {
+    const pole = key.startsWith("pole:");
+    // Expressions may be simplified over the original domain. Equations must
+    // preserve solutions in both directions, even at excluded points.
+    if (pole && !equation && !answer.has(key)) continue;
+    const shared = reference.has(key) && answer.has(key);
+    if (!shared) uncertain = true;
+    if (shared && pole) continue;
+    // Affine operands give an exact candidate. For nonlinear operands these
+    // probes may disprove equivalence but cannot discharge a missing guard.
+    const offset = evalFloat(operand, zero);
+    const center = -offset / (evalFloat(operand, one) - offset);
+    const delta = Math.max(1, Math.abs(center));
+    for (const x of [center, center - delta, center + delta]) {
+      if (!Number.isFinite(x)) continue;
+      const point = env(x);
+      const a = evalFloat(expected, point);
+      const b = evalFloat(actual, point);
+      const both = Number.isFinite(a) && Number.isFinite(b);
+      if (equation) {
+        if ((a === 0) !== (b === 0) && (!both || Math.abs(a - b) > 1e-7)) {
+          return { ok: true, equivalent: false, reason: "equation_solution_lost" };
+        }
+        // Losing proportionality is not proof of a lost root. Withhold credit
+        // if a branch breaks the sampled ratio or a presumed identity.
+        if (both && Math.max(Math.abs(a), Math.abs(b)) > 1e-9) {
+          const ratio = a / b;
+          if (refRatio === null || !Number.isFinite(ratio) || ratio === 0 ||
+              Math.abs(ratio - refRatio) > 1e-7 * Math.max(Math.abs(ratio), Math.abs(refRatio))) {
+            uncertain = true;
+          }
+        }
+      } else if (both && Math.abs(a - b) > 1e-7 * Math.max(1, Math.abs(a), Math.abs(b))) {
+        return { ok: true, equivalent: false, reason: "branch_mismatch" };
+      }
+    }
+  }
+  return uncertain ? { ok: true, equivalent: null, reason: "unresolved_domain_or_branch" } : null;
+}
+
 function parseMaybeEquation(raw) {
   const norm = normalizeMathSource(raw);
   if (!norm.ok) return norm;
@@ -1035,7 +1127,8 @@ function compareEquations(expEq, actEq) {
     if (anyOverflow || anyUnderflow) {
       return { ok: true, equivalent: null, reason: "numeric_overflow_or_underflow" };
     }
-    return { ok: true, equivalent: true, reason: "equation_identity_equal" };
+    return checkBoundaries(diff1, diff2, allVars, true, refRatio)
+      ?? { ok: true, equivalent: true, reason: "equation_identity_equal" };
   }
   if (oneValidOverflow > 0) {
     return { ok: true, equivalent: null, reason: "numeric_overflow" };
@@ -1048,7 +1141,8 @@ function compareEquations(expEq, actEq) {
   if (f1Const && f2Const) {
     return { ok: true, equivalent: false, reason: "equation_false_constants" };
   }
-  return { ok: true, equivalent: true, reason: "equation_equivalent" };
+  return checkBoundaries(diff1, diff2, allVars, true, refRatio)
+    ?? { ok: true, equivalent: true, reason: "equation_equivalent" };
 }
 
 /**
@@ -1167,7 +1261,8 @@ export function verifyMath(expectedRaw, actualRaw) {
   if (oneValidOverflow > 0) {
     return { ok: true, equivalent: null, reason: "numeric_overflow" };
   }
-  return { ok: true, equivalent: true, reason: "algebraic_sampling_equal" };
+  return checkBoundaries(exp.ast, act.ast, allVars, false)
+    ?? { ok: true, equivalent: true, reason: "algebraic_sampling_equal" };
 }
 
 // ── CLI / Command Dispatcher ────────────────────────────────────────────────
@@ -1268,6 +1363,14 @@ export function runCommand(args, { filePath = resolveLedgerPath(), now = new Dat
               item: existing ?? null,
               message: "换新题复测的 --variant-of 不能与当前 --key 相同，请使用新的变式题号。",
             };
+          }
+          if (variantOf && existing && existing.status !== "unattempted") {
+            const orig = ledger.items.find((x) => x.key === variantOf);
+            if (existing.variantOf === variantOf && existing.status === "independent_pass" &&
+                (!orig || (orig.status === "independent_pass" && !hasViewedOrAssisted(orig)))) {
+              return { ok: true, item: existing };
+            }
+            return { ok: false, blocked: "used_variant", item: existing, message: "该变式已做过，请换一道新变式复测。" };
           }
           const wasIndependentPass = existing?.status === "independent_pass";
           const item = findOrCreate(ledger, key, opts, effectiveNow);

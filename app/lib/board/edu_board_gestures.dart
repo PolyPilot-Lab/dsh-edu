@@ -57,6 +57,9 @@ final class EduBoardGestureTracker {
 
   _StylusTap? _pendingStylusTap;
 
+  /// The most recent stylus up can still become a double-tap.
+  bool get hasPendingStylusTap => _pendingStylusTap != null;
+
   /// True once 2+ touch pointers participated in the current touch cycle and
   /// any touch pointer moved beyond [tapSlop]; resets only when all active
   /// touch pointers lift or cancel.

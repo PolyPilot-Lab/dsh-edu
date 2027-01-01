@@ -20,6 +20,7 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../board/edu_board_archive.dart';
 import '../../board/edu_board_cue.dart';
+import '../../board/edu_board_encoding.dart';
 import '../../board/edu_board_exporter.dart';
 import '../../board/edu_board_gestures.dart';
 import '../../board/edu_board_ink.dart';
@@ -136,7 +137,7 @@ class EduBoardPage extends ConsumerStatefulWidget {
   /// Optional title of the next step currently being streamed.
   final String? pendingStepTitle;
 
-  /// Optional raw JSON board source persisted in [EduBoardArchive] snapshots.
+  /// Original chat fence, which may predate the resolved [doc].
   final String? rawBoardJson;
 
   /// Optional file-backed archive instance (defaults to app-support `edu_boards/`).
@@ -211,6 +212,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   final Set<String> _peekedVariantKeys = {};
   int _inkVersion = 0;
   int _restoreGeneration = 0;
+  bool get _restoring => !_ink.inputEnabled;
+  bool _revealChangedWhileRestoring = false;
 
   late final EduBoardArchive _archive = widget.archive ?? ref.read(eduBoardArchiveProvider);
   late final EduBoardCameraNotifier _cameraNotifier = EduBoardCameraNotifier();
@@ -279,6 +282,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   bool get _isInkOrLasso => _tool != EduBoardTool.pan;
 
   List<EduBoardBranchLink> get _effectiveBranchLinks {
+    if (!identical(_doc, widget.doc)) return _doc.branchLinks;
     if (_doc.branchLinks.isEmpty) return widget.branchLinks;
     if (widget.branchLinks.isEmpty) return _doc.branchLinks;
     final merged = <EduBoardBranchLink>[];
@@ -397,7 +401,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           ca.target != cb.target ||
           ca.note != cb.note ||
           ca.color != cb.color ||
-          ca.reveal != cb.reveal) {
+          ca.reveal != cb.reveal ||
+          ca.until != cb.until ||
+          ca.leadMs != cb.leadMs ||
+          ca.word != cb.word ||
+          ca.toStepId != cb.toStepId ||
+          ca.toTarget != cb.toTarget) {
         return false;
       }
     }
@@ -414,40 +423,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _surfaceFollowsSystem = false;
       _notifySurfaceChangedPostFrame(_surface);
     }
-    if (oldWidget.doc.id != widget.doc.id) {
-      final oldPrefix = _readPrefix;
-      _stopPlayer(clearCheckpoints: true);
-      _autoPlayNotifier.stop();
-      _autoPlayHeardSpeech = false;
-      _resetTimeRefState();
-      _cameraNotifier.stopGlide();
-      _writingNotifier.clear();
-      _stopReadAloudDeferred(oldPrefix);
-      _clearActiveCues(notify: false, immediate: true);
-      _measuredHeights.clear();
-      _measuredAnchors.clear();
-      _anchorVersion++;
-      _reportedAssistIds.clear();
-      _circledStepIds = const {};
-      _activeLassoRegion = null;
-      _lastFocusedIndex = null;
-      _ink.loadJson('[]');
-      _inkVersion++;
-      _doc = widget.doc;
-      _revealedCount = widget.doc.revealStepByStep ? 1 : widget.doc.steps.length;
-      _activeIndex = 0;
-      _overview = false;
-      _detached = false;
-      if (_viewport.width > 0 && _viewport.height > 0) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _focusStep(0, instant: true);
-        });
-      } else {
-        _initialFramed = false;
-      }
-      unawaited(_restoreState());
+    if (!identical(oldWidget.doc, widget.doc) && _doc.id != widget.doc.id) {
+      _switchDocument(widget.doc);
       _scheduleInitialPresentation();
-    } else if (!identical(oldWidget.doc, widget.doc)) {
+    } else if (!identical(oldWidget.doc, widget.doc) || (oldWidget.isStreaming && !widget.isStreaming)) {
       final prevLen = _doc.steps.length;
       final wasAllRevealed = _revealedCount >= prevLen;
       _doc = widget.doc;
@@ -457,6 +436,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         _revealedCount = _revealedCount.clamp(1, _doc.steps.length);
       }
       _activeIndex = _activeIndex.clamp(0, math.max(0, _doc.steps.length - 1));
+      _saveDocument();
       if (widget.isStreaming && _doc.steps.length > prevLen) {
         final newest = _doc.steps.last;
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -481,6 +461,38 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         if (mounted) _applyCues(widget.initialCues);
       });
     }
+  }
+
+  void _switchDocument(EduBoardDoc doc) {
+    final oldPrefix = _readPrefix;
+    _stopAutoPlay();
+    _resetTimeRefState();
+    _cameraNotifier.stopGlide();
+    _writingNotifier.clear();
+    _stopReadAloudDeferred(oldPrefix);
+    _clearActiveCues(notify: false, immediate: true);
+    _measuredHeights.clear();
+    _measuredAnchors.clear();
+    _anchorVersion++;
+    _reportedAssistIds.clear();
+    _circledStepIds = const {};
+    _activeLassoRegion = null;
+    _lastFocusedIndex = null;
+    _ink.loadJson('[]');
+    _inkVersion++;
+    _doc = doc;
+    _revealedCount = doc.revealStepByStep ? 1 : doc.steps.length;
+    _activeIndex = 0;
+    _overview = false;
+    _detached = false;
+    if (_viewport.width > 0 && _viewport.height > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _focusStep(0, instant: true);
+      });
+    } else {
+      _initialFramed = false;
+    }
+    unawaited(_restoreState());
   }
 
   bool get _isTutorial => _doc.id.startsWith('edu-sample');
@@ -527,7 +539,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     try {
       bumpEduBoardArchive(ref);
     } catch (_) {}
-    final subj = (saved.subject ?? _doc.subject)?.trim();
+    final subj = saved.subject?.trim();
     if (subj != null && subj.isNotEmpty) {
       try {
         final bookshelf = ref.read(eduBookshelfProvider.notifier);
@@ -538,30 +550,60 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
   }
 
+  EduBoardDoc get _archiveDoc {
+    final links = _effectiveBranchLinks;
+    return identical(links, _doc.branchLinks) ? _doc : _doc.copyWith(branchLinks: links);
+  }
+
+  void _saveDocument() {
+    if (_restoring || _isTutorial || (identical(_doc, widget.doc) && widget.isStreaming)) return;
+    final snapshot = EduBoardSnapshot.fromDoc(
+      _archiveDoc,
+      revealedCount: _revealedCount,
+      surface: _surface,
+    );
+    unawaited(_writeDocument(snapshot));
+  }
+
+  Future<void> _writeDocument(EduBoardSnapshot snapshot) async {
+    try {
+      final saved = await _archive.saveDocument(snapshot);
+      if (saved != null) await _notifyArchiveSaved(saved);
+    } catch (_) {
+      // Ink and progress can still use the legacy store if the archive is unavailable.
+    }
+  }
+
   Future<void> _restoreState() async {
     final gen = ++_restoreGeneration;
-    final docId = _doc.id;
-    final docStepsLen = _doc.steps.length;
-    final revealStepByStep = _doc.revealStepByStep;
+    _ink.inputEnabled = false;
+    _revealChangedWhileRestoring = false;
+    final doc = _archiveDoc;
+    final docId = doc.id;
+    final revealStepByStep = doc.revealStepByStep;
+    final loadSurface = widget.initialSurface == null;
+    final archive = _archive;
     final legacyInk = await EduBoardStore.loadInk(docId);
     final legacyReveal = revealStepByStep ? await EduBoardStore.loadRevealedCount(docId) : null;
-    final savedSurface = widget.initialSurface == null ? await EduBoardStore.loadSurface() : null;
+    final savedSurface = loadSurface ? await EduBoardStore.loadSurface() : null;
+    if (!mounted || gen != _restoreGeneration) return;
 
     // File-backed EduBoardArchive restore with automatic legacy SharedPreferences migration.
     EduBoardSnapshot? archiveSnap;
     try {
-      archiveSnap = await _archive.loadSnapshot(docId);
+      archiveSnap = await archive.loadSnapshot(docId);
+      if (!mounted || gen != _restoreGeneration) return;
       final hasLegacyData = (legacyInk != null && legacyInk.isNotEmpty && legacyInk != '[]') ||
           (legacyReveal != null && legacyReveal > 0);
       if (hasLegacyData) {
-        final migrated = await _archive.migrateLegacyInk(
+        final migrated = await archive.migrateLegacyInk(
           docId,
           legacyInkJson: legacyInk,
           legacyReveal: legacyReveal,
-          title: _doc.title,
-          subject: _doc.subject,
-          ledgerKey: _doc.ledgerKey,
-          rawBoardJson: widget.rawBoardJson,
+          title: doc.title,
+          subject: doc.subject,
+          ledgerKey: doc.ledgerKey,
+          rawBoardJson: encodeEduBoard(doc),
           surface: _surface,
         );
         if (migrated != null) {
@@ -572,17 +614,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             unawaited(EduBoardStore.saveInk(docId, '[]'));
           }
         }
-      } else if (archiveSnap == null && widget.rawBoardJson != null && widget.rawBoardJson!.trim().isNotEmpty) {
-        archiveSnap = await _archive.saveSnapshot(
-          EduBoardSnapshot.fromDoc(
-            _doc,
-            rawBoardJson: widget.rawBoardJson!,
-            inkJson: '[]',
-            revealedCount: _revealedCount,
-            surface: _surface,
-          ),
-        );
-        unawaited(_notifyArchiveSaved(archiveSnap));
       }
     } catch (_) {
       // Headless tests without path_provider fall back gracefully to EduBoardStore.
@@ -597,20 +628,17 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         ? archiveSnap.revealedCount
         : legacyReveal;
 
-    var dirty = false;
     var revealIncreased = false;
     var surfaceUpdated = false;
     if (effectiveInk != null && effectiveInk.isNotEmpty) {
       _ink.loadJson(effectiveInk);
       _inkVersion++;
-      dirty = true;
     }
-    if (effectiveReveal != null) {
-      final clamped = effectiveReveal.clamp(1, docStepsLen);
+    if (effectiveReveal != null && _doc.revealStepByStep && !_revealChangedWhileRestoring) {
+      final clamped = effectiveReveal.clamp(1, _doc.steps.length);
       if (clamped != _revealedCount) {
         revealIncreased = clamped > _revealedCount;
         _revealedCount = clamped;
-        dirty = true;
       }
     }
     if (widget.initialSurface == null && savedSurface != null && !_userChangedSurface) {
@@ -618,11 +646,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _surfaceFollowsSystem = false;
       if (parsed != _surface) {
         _surface = parsed;
-        dirty = true;
         surfaceUpdated = true;
       }
     }
-    if (dirty) setState(() {});
+    setState(() => _ink.inputEnabled = true);
+    _saveDocument();
+    if (_revealChangedWhileRestoring) unawaited(_persistRevealedCount(_revealedCount));
     if (revealIncreased) _reportVisibleAssistedSteps();
     if (surfaceUpdated) {
       _lastNotifiedSurface = _surface;
@@ -631,57 +660,44 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   Future<void> _persistInk() async {
+    if (_restoring) return;
+    final doc = _archiveDoc;
+    final reveal = _revealedCount;
+    final surface = _surface;
     final encoded = _ink.encodeJson();
     final strokeCount = _ink.strokes.length;
-    var archivedCleanly = false;
     try {
-      var saved = await _archive.updateInk(_doc.id, encoded, strokeCount);
+      var saved = await _archive.updateInk(doc.id, encoded, strokeCount);
       saved ??= await _archive.saveSnapshot(
         EduBoardSnapshot.fromDoc(
-          _doc,
-          rawBoardJson: widget.rawBoardJson ?? '',
+          doc,
           inkJson: encoded,
           inkStrokeCount: strokeCount,
-          revealedCount: _revealedCount,
-          surface: _surface,
+          revealedCount: reveal,
+          surface: surface,
         ),
       );
-      archivedCleanly = true;
-      // Stop duplicating ink into SharedPreferences once archived cleanly on disk.
-      unawaited(EduBoardStore.saveInk(_doc.id, '[]'));
+      unawaited(EduBoardStore.saveInk(doc.id, '[]'));
       await _notifyArchiveSaved(saved);
     } catch (_) {
-      // Headless tests without path_provider fall back to SharedPreferences below.
-    }
-    if (!archivedCleanly) {
-      await EduBoardStore.saveInk(_doc.id, encoded);
+      await EduBoardStore.saveInk(doc.id, encoded);
     }
   }
 
   Future<void> _persistRevealedCount(int count) async {
-    var archivedCleanly = false;
+    if (_restoring) {
+      _revealChangedWhileRestoring = true;
+      return;
+    }
+    final docId = _doc.id;
     try {
-      var saved = await _archive.updateRevealedCount(_doc.id, count);
-      if (saved == null && widget.rawBoardJson != null && widget.rawBoardJson!.trim().isNotEmpty) {
-        saved = await _archive.saveSnapshot(
-          EduBoardSnapshot.fromDoc(
-            _doc,
-            rawBoardJson: widget.rawBoardJson!,
-            inkJson: _ink.encodeJson(),
-            inkStrokeCount: _ink.strokes.length,
-            revealedCount: count,
-            surface: _surface,
-          ),
-        );
-      }
+      final saved = await _archive.updateRevealedCount(docId, count);
       if (saved != null) {
-        archivedCleanly = true;
         await _notifyArchiveSaved(saved);
+        return;
       }
     } catch (_) {}
-    if (!archivedCleanly) {
-      await EduBoardStore.saveRevealedCount(_doc.id, count);
-    }
+    await EduBoardStore.saveRevealedCount(docId, count);
   }
 
   @override
@@ -806,6 +822,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final result = _cueOverlay.applyCues(
       cues,
       doc: _doc,
+      currentDoc: () => _doc,
       vsync: this,
       reducedMotion: AppMotion.reduced(context),
       initialDelayMs: initialDelayMs,
@@ -838,7 +855,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _detached = false;
       needsRebuild = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && docId == _doc.id && !_overview) _focusStep(focusTarget);
+        if (mounted && docId == _doc.id && _activeIndex == focusTarget && !_overview) _focusStep(focusTarget);
       });
     }
     if (needsRebuild) setState(() {});
@@ -847,19 +864,23 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   void _onLiveBoardUpdated(String rawReply) {
     final updated = extractLatestEduBoard([rawReply], fallbackId: _doc.id);
     if (updated == null || !mounted) return;
-    _stopAutoPlay();
-    _clearActiveCues(notify: false, immediate: true);
     setState(() {
-      _doc = updated;
-      _revealedCount = updated.revealStepByStep ? 1 : updated.steps.length;
-      _activeIndex = 0;
+      if (updated.id != _doc.id) {
+        _switchDocument(updated);
+      } else {
+        _stopAutoPlay();
+        _clearActiveCues(notify: false, immediate: true);
+        _doc = updated;
+        _revealedCount = updated.revealStepByStep ? 1 : updated.steps.length;
+        _activeIndex = 0;
+        _saveDocument();
+      }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || !identical(_doc, updated)) return;
       _focusStep(0);
-      if (_doc.steps.isNotEmpty) {
-        _playStepChoreography(_doc.steps.first, glideCamera: false);
-      }
+      _reportVisibleAssistedSteps();
+      _playStepChoreography(updated.steps.first, glideCamera: false);
     });
   }
 
@@ -1137,18 +1158,19 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _player!.phase != EduPlayerPhase.done &&
       _player!.phase != EduPlayerPhase.interrupted;
 
-  void _stopPlayer({bool clearCheckpoints = true}) {
+  void _stopPlayer() {
     _playerTicker?.stop();
-    if (clearCheckpoints) {
-      if (_player?.phase == EduPlayerPhase.awaitingVoice) _writingNotifier.finishNow();
-      _player?.dispose();
-      _player = null;
+    // Discarding a paused checkpoint also discards the only way to restart a held card.
+    if (_player?.phase == EduPlayerPhase.awaitingVoice || _player?.phase == EduPlayerPhase.interrupted) {
+      _writingNotifier.finishNow();
     }
+    _player?.dispose();
+    _player = null;
   }
 
-  void _stopAutoPlay({bool clearCheckpoints = true}) {
+  void _stopAutoPlay() {
     _autoPlayHeardSpeech = false;
-    _stopPlayer(clearCheckpoints: clearCheckpoints);
+    _stopPlayer();
     _autoPlayNotifier.stop();
   }
 
@@ -1219,14 +1241,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           _applyCues([cue], glideCamera: false, initialDelayMs: 0);
         case EduPlayerAdvanceEffect(:final toIndex):
           if (toIndex < 0 || toIndex >= _doc.steps.length) {
-            _stopAutoPlay(clearCheckpoints: true);
+            _stopAutoPlay();
             continue;
           }
           final prevIndex = _activeIndex;
           final nextStep = _doc.steps[toIndex];
           final stopAfterNext = nextStep.kind == EduStepKind.problem || nextStep.kind == EduStepKind.check;
           if (stopAfterNext) {
-            _stopAutoPlay(clearCheckpoints: true);
+            _stopAutoPlay();
             _selectStep(toIndex, speak: true, silentIfUnconfigured: true);
           } else {
             _writingNotifier.holdForVoice(nextStep.id);
@@ -1290,7 +1312,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             _ensurePlayerTickerRunning();
           }
         case EduPlayerCompleteEffect():
-          _stopAutoPlay(clearCheckpoints: true);
+          _stopAutoPlay();
       }
     }
   }
@@ -1305,6 +1327,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     player.onInterrupt(nowMs: _playerNowMs());
     _playerTicker?.stop();
     _writingNotifier.pauseWriting();
+    _autoPlayHeardSpeech = false;
     _autoPlayNotifier.stop();
     _readAloud.stopWhere((id) => id.startsWith(_readPrefix));
     if (mounted) setState(() {});
@@ -1315,7 +1338,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final player = _player;
     if (player == null || player.isDisposed || !player.hasCheckpoint) return;
     Feel.tick();
-    final effects = player.onInterruptAnswered(nowMs: _playerNowMs());
+    final effects = player.onInterruptAnswered(nowMs: _playerNowMs(), voiceStopped: true);
     _handlePlayerEffects(effects);
     if (mounted) setState(() {});
   }
@@ -1364,7 +1387,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             prevPhase == ReadAloudPhase.playing &&
             nextPhase == ReadAloudPhase.idle) {
           _autoPlayHeardSpeech = false;
-          _handlePlayerEffects(player.onVoiceEnded(currentStep.id, nowMs: _playerNowMs(), natural: true));
+          if (next.completedId == activeReadId) {
+            _handlePlayerEffects(player.onVoiceEnded(currentStep.id, nowMs: _playerNowMs()));
+          } else {
+            _interruptLectureForQuestion();
+          }
         }
       }
       return;
@@ -1407,6 +1434,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                 timing.cue,
                 remainingMs,
                 doc: _doc,
+                currentDoc: () => _doc,
                 vsync: this,
                 reducedMotion: AppMotion.reduced(context),
                 onFired: () => _timeRefFiredCueIds.add(timing.cue.id),
@@ -1435,6 +1463,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         prevPhase == ReadAloudPhase.playing &&
         nextPhase == ReadAloudPhase.idle) {
       _autoPlayHeardSpeech = false;
+      if (next.completedId != activeReadId) {
+        _stopAutoPlay();
+        return;
+      }
       _autoPlayNotifier.runCompletionBreath(
         duration: const Duration(milliseconds: 600),
         vsync: this,
@@ -1466,7 +1498,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final startIdx = _activeIndex >= _doc.steps.length - 1 && _doc.steps.length > 1 ? 0 : _activeIndex;
     final step = _doc.steps[startIdx];
 
-    _stopPlayer(clearCheckpoints: true);
+    _stopPlayer();
     _playerEpochMs = clock.now().millisecondsSinceEpoch;
     final player = EduBoardPlayer(doc: _doc)..start(fromIndex: startIdx, nowMs: 0);
     _player = player;
@@ -1502,7 +1534,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   void _toggleAutoPlay() {
     Feel.tick();
     if (_autoPlayNotifier.active) {
-      _stopAutoPlay(clearCheckpoints: true);
+      _stopAutoPlay();
       _readAloud.stopWhere((id) => id.startsWith(_readPrefix));
       return;
     }
@@ -2054,6 +2086,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         children: [
           // 1. 2D Infinite Canvas
           EduBoardCanvas(
+            key: ValueKey(_doc.id),
             doc: _doc,
             layout: layout,
             camera: _camera,
@@ -2086,8 +2119,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             onEditShortcut: _handleEditShortcut,
             onLassoRegionHit: _handleLassoRegionHit,
             onUserMoved: () {
-              if (_tool != EduBoardTool.lasso) {
-                _stopAutoPlay(clearCheckpoints: false);
+              if (_tool != EduBoardTool.lasso && _autoPlayNotifier.active) {
+                if (_isPlayerRunning) {
+                  _interruptLectureForQuestion();
+                } else {
+                  _stopAutoPlay();
+                }
               }
               if (!_detached || _overview) {
                 setState(() {
@@ -3287,7 +3324,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                         padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
                         shape: const StadiumBorder(),
                       ),
-                      onPressed: _resumeLectureFromCheckpoint,
+                      onPressed: _voiceCallActive ? null : _resumeLectureFromCheckpoint,
                       icon: const Icon(AppIcons.play, size: 14),
                       label: Text(
                         '主线已暂停 · 继续第 ${_player!.breakStack.last.stepOrder + 1} 步'
@@ -3522,7 +3559,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                 message: autoPlay ? '暂停逐步板书讲解' : '开始逐步讲解（逐笔板书 + 激光红圈 + 朗读）',
                                 child: InkWell(
                                   key: const ValueKey('edu-board-autoplay'),
-                                  onTap: _toggleAutoPlay,
+                                  onTap: _voiceCallActive ? null : _toggleAutoPlay,
                                   borderRadius: BorderRadius.circular(14),
                                   child: ClipRRect(
                                     borderRadius: BorderRadius.circular(14),
