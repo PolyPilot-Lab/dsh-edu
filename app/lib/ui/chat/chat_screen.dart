@@ -22,6 +22,7 @@ import '../../board/edu_board_stream.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
 import '../../edu/edu_exam_splitter.dart';
+import '../../edu/edu_mastery_tier.dart';
 import '../../edu/edu_onboarding_profile.dart';
 import '../../edu/edu_workspace_bridge.dart';
 import '../../speech/call/chat_call.dart';
@@ -33,6 +34,7 @@ import '../board/edu_board_study.dart';
 import '../common/app_sheet.dart';
 import '../edu/edu_chat_selection_actions.dart';
 import '../edu/edu_image_crop_sheet.dart';
+import '../edu/edu_mastery_tier_selector.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_media_source_picker.dart';
 import '../edu/edu_sprint_bar.dart';
@@ -609,6 +611,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// Picked in the ＋ menu, not sent yet.
   List<DraftAttachment> _drafts = const [];
 
+  /// Optional single-lesson pacing preference for the unsent draft.
+  EduMasteryTier? _masteryTier;
+  String _draftHostScope = '';
+
   /// Only this creation may own the composer's busy state.
   Object? _creating;
 
@@ -682,22 +688,41 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
+  EduMasteryTier? _tierForDraft(EduMasteryTier? tier, String text, List<DraftAttachment> attachments) {
+    if (tier == null || !keepsEduMasteryTier(text, hasAttachments: attachments.isNotEmpty)) return null;
+    return tier;
+  }
+
   void _saveDraft() {
+    if (_masteryTier != null && _tierForDraft(_masteryTier, _input.text, _drafts) == null) {
+      setState(() => _masteryTier = null);
+    }
     if (_handedSkills.isNotEmpty) {
       final words = _input.text.split(RegExp(r'\s+')).toSet();
       final count = _handedSkills.length;
       _handedSkills.removeWhere((entry) => !words.contains('/${entry.name}'));
       if (count != _handedSkills.length) _updateDraftSkills();
     }
-    _draftStore.save(_draftKey, _input.text, _drafts, handedSkills: _handedSkills);
+    final hostScope = _draftHostScope.isNotEmpty ? _draftHostScope : ref.read(eduHostScopeProvider);
+    _draftStore.save(
+      _draftKey,
+      _input.text,
+      _drafts,
+      handedSkills: _handedSkills,
+      masteryTierHostScope: hostScope,
+      masteryTier: _masteryTier,
+    );
   }
 
   /// Attachments first: setting the text saves both.
   void _showDraft(ChatDraft? draft) {
+    final text = draft?.text ?? '';
+    _draftHostScope = ref.read(eduHostScopeProvider);
     _drafts = draft?.attachments ?? const [];
     _handedSkills = {...?draft?.handedSkills};
+    _masteryTier = _tierForDraft(draft?.masteryTierFor(_draftHostScope), text, _drafts);
     _updateDraftSkills();
-    _input.restoreDraft(draft?.text ?? '');
+    _input.restoreDraft(text);
   }
 
   void _reportVoice() => _voiceFlag.set(_voice.active);
@@ -777,7 +802,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       }
     }
 
-    ref.listenManual(eduHostScopeProvider, (_, _) => retireConnection());
+    ref.listenManual(eduHostScopeProvider, (previous, next) {
+      retireConnection();
+      if (previous == next) return;
+      _draftHostScope = next;
+      final nextTier = _tierForDraft(
+        ref.read(draftStoreProvider).drafts[_draftKey]?.masteryTierFor(next),
+        _input.text,
+        _drafts,
+      );
+      if (_masteryTier != nextTier) {
+        setState(() => _masteryTier = nextTier);
+      }
+    });
     ref.listenManual(activeConnectionProvider.select((c) => c.value?.client), (_, _) => retireConnection());
     // A create, and its failure, belong to their host, and another host may
     // keep the client (an unknown SSH host falls back to this one).
@@ -790,7 +827,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     });
     // Saved drafts arrive a moment after launch.
     ref.listenManual(draftStoreProvider.select((s) => s.loaded), (_, loaded) {
-      if (loaded && _input.text.isEmpty) {
+      if (loaded && _input.text.isEmpty && _drafts.isEmpty && _masteryTier == null) {
         setState(() => _showDraft(ref.read(draftStoreProvider).drafts[_draftKey]));
       }
     });
@@ -1211,6 +1248,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (_mentions.pickHighlighted()) return;
     final typed = _input.text.trim();
     final drafts = _drafts;
+    final masteryTier = _masteryTier;
     if ((typed.isEmpty && drafts.isEmpty) || _creating != null || _syncWait != null) return;
     // Generation mode: an ordinary message whose first line is the
     // parameter header (media-generation §8, revision of 2026-10-28).
@@ -1272,6 +1310,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             !current() ||
             _input.text.trim() != typed ||
             !identical(_drafts, drafts) ||
+            _masteryTier != masteryTier ||
             ref.read(composerQuoteProvider)[sessionId] != quote) {
           return;
         }
@@ -1285,12 +1324,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         _draftKey != sessionId ||
         _input.text.trim() != typed ||
         !identical(_drafts, drafts) ||
+        _masteryTier != masteryTier ||
         ref.read(composerQuoteProvider)[sessionId] != quote) {
       return;
     }
     final handedSkills = _handedSkills;
     _handedSkills = {};
-    setState(() => _drafts = const []);
+    setState(() {
+      _drafts = const [];
+      _masteryTier = null;
+    });
     // A new message: the reply being read aloud is old news.
     ref.read(readAloudProvider.notifier).stop();
     if (ref.read(eduEditionProvider)) {
@@ -1343,7 +1386,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           : detected;
       // A bare upload is not by itself a request to solve the exercise.
       final lecture = intent.isLearning && intent.kind != EduLearningKind.uploadStudy;
-      final message = lecture ? '$text\n${appNote(eduBoardTeachingNote)}' : text;
+      final activeMasteryTier = edu && generate == null ? _tierForDraft(masteryTier, typed, drafts) : null;
+      final message = composeEduOutgoingMessage(
+        text,
+        boardTeachingNote: lecture ? eduBoardTeachingNote : null,
+        masteryTier: activeMasteryTier,
+      );
       final declined = edu && !intent.isLearning && explicitlyDeclinesEduBoard(typed);
       final turn = intent.isLearning || declined ? EduBoardTurn(message, current) : null;
       void accept() {
@@ -1403,7 +1451,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       }
     }
     if (!ok && _sameHost(client, hostScope)) {
-      _giveBack(sessionId, typed, drafts, quote: quote, handedSkills: handedSkills);
+      _giveBack(
+        sessionId,
+        typed,
+        drafts,
+        hostScope: hostScope,
+        quote: quote,
+        handedSkills: handedSkills,
+        masteryTier: masteryTier,
+      );
     }
   }
 
@@ -1430,21 +1486,37 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     String sessionId,
     String text,
     List<DraftAttachment> attachments, {
+    required String hostScope,
     String? quote,
     Set<DraftSkill> handedSkills = const {},
+    EduMasteryTier? masteryTier,
   }) {
     final quotes = ref.read(composerQuoteProvider.notifier);
     if (quote != null && ref.read(composerQuoteProvider)[sessionId] == null) {
       quotes.set(sessionId, quote);
     }
+    if (!_matchesHostScope(hostScope)) return;
     if (_draftKey != sessionId) {
       // Moved on to another conversation: back into its own draft.
-      if (ref.read(draftStoreProvider).drafts[sessionId] == null) {
-        _draftStore.save(sessionId, text, attachments, handedSkills: handedSkills);
+      if (ref.read(draftStoreProvider).drafts[sessionId]?.hasContentFor(hostScope) != true) {
+        _draftStore.save(
+          sessionId,
+          text,
+          attachments,
+          handedSkills: handedSkills,
+          masteryTierHostScope: hostScope,
+          masteryTier: masteryTier,
+        );
       }
       return;
     }
     if (_drafts.isEmpty) setState(() => _drafts = attachments);
+    if (_masteryTier == null && masteryTier != null && _input.text.isEmpty) {
+      setState(() {
+        _draftHostScope = hostScope;
+        _masteryTier = masteryTier;
+      });
+    }
     if (_input.text.isEmpty) {
       _handedSkills = {...handedSkills};
       _updateDraftSkills();
@@ -1526,7 +1598,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       if (ok || !_sameHost(client, hostScope)) return;
     }
     final (:quote, :body) = splitQuote(withoutAppNotes(text));
-    _giveBack(sessionId, body, images, quote: quote);
+    final masteryTier = isEduQuickReferencePrompt(body) ? null : extractEduMasteryTierFromPrompt(text);
+    _giveBack(sessionId, body, images, hostScope: hostScope, quote: quote, masteryTier: masteryTier);
   }
 
   /// A selection sheet or board route can survive switching conversations.
@@ -2183,6 +2256,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       return;
     }
     setState(() {
+      _draftHostScope = ref.read(eduHostScopeProvider);
       _drafts = merged.attachments;
       _sendToolbar = null;
     });
@@ -2202,6 +2276,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       if (!request.voice) _focus.requestFocus();
     } else {
       _compose(merged.text, quoteChip: false, focus: !request.voice);
+    }
+    if (request.masteryTier != null || skill.isNotEmpty) {
+      _masteryTier = skill == kEduSourceSkillName ? null : request.masteryTier;
     }
     _saveDraft();
     if (request.voice) {
@@ -2225,6 +2302,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       text: _input.text,
       drafts: _drafts,
       quote: ref.read(composerQuoteProvider)[sessionId],
+      masteryTier: _masteryTier,
     );
   }
 
@@ -2238,6 +2316,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       intent.client!.mux.lastReadyGenerationNumber == intent.readyNumber &&
       _input.text == intent.text &&
       identical(_drafts, intent.drafts) &&
+      _masteryTier == intent.masteryTier &&
       ref.read(composerQuoteProvider)[intent.sessionId] == intent.quote;
 
   void _pickSendToolbarMode(SendMode mode) {
@@ -2285,16 +2364,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (client == null) return;
     final generation = client.mux.generation;
     final lost = await ref.read(chatProvider(sessionId).notifier).sendNow(prompt);
-    if (_matchesHostScope(hostScope) && _sameConnection(client, generation)) _giveBackLost(sessionId, lost);
+    if (_matchesHostScope(hostScope) && _sameConnection(client, generation)) {
+      _giveBackLost(hostScope, sessionId, lost);
+    }
   }
 
   /// A waiting message taken out to go again did not make it back: into the
   /// composer, like any send that failed.
-  void _giveBackLost(String sessionId, List<PendingPrompt> lost) {
+  void _giveBackLost(String hostScope, String sessionId, List<PendingPrompt> lost) {
     final prompt = lost.firstOrNull;
     if (prompt == null) return;
     final (:quote, :body) = splitQuote(withoutAppNotes(prompt.text));
-    _giveBack(sessionId, body, prompt.attachments, quote: quote);
+    final masteryTier = isEduQuickReferencePrompt(body) ? null : extractEduMasteryTierFromPrompt(prompt.text);
+    _giveBack(sessionId, body, prompt.attachments, hostScope: hostScope, quote: quote, masteryTier: masteryTier);
   }
 
   /// "撤回" on a queued message: out of the inbox and back into the composer
@@ -2324,27 +2406,41 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (_draftKey != sessionId) {
       // The queue removal succeeded, but its text still belongs to that chat.
       // Preserve an existing draft as a whole, including its quote.
-      if (ref.read(draftStoreProvider).drafts[sessionId] == null) {
-        _giveBackLost(sessionId, [prompt]);
+      if (ref.read(draftStoreProvider).drafts[sessionId]?.hasContentFor(hostScope) != true) {
+        _giveBackLost(hostScope, sessionId, [prompt]);
       }
       return;
     }
     var restored = false;
     final text = withoutAppNotes(prompt.text);
-    if (_input.text.trim().isEmpty && text.isNotEmpty) {
-      final (:quote, :body) = splitQuote(text);
+    final (:quote, :body) = splitQuote(text);
+    final masteryTier = isEduQuickReferencePrompt(body) ? null : extractEduMasteryTierFromPrompt(prompt.text);
+    final canRestoreText = _input.text.trim().isEmpty && text.isNotEmpty;
+    final canRestoreAttachments = _drafts.isEmpty && prompt.attachments.isNotEmpty;
+    if (_masteryTier == null &&
+        masteryTier != null &&
+        (canRestoreText || (canRestoreAttachments && _input.text.trim().isEmpty))) {
+      setState(() {
+        _draftHostScope = hostScope;
+        _masteryTier = masteryTier;
+      });
+      restored = true;
+    }
+    if (canRestoreAttachments) {
+      setState(() => _drafts = prompt.attachments);
+      restored = true;
+    }
+    if (canRestoreText) {
       if (quote != null && ref.read(composerQuoteProvider)[sessionId] == null) {
         ref.read(composerQuoteProvider.notifier).set(sessionId, quote);
       }
       _input.text = body;
       restored = true;
     }
-    if (_drafts.isEmpty && prompt.attachments.isNotEmpty) {
-      setState(() => _drafts = prompt.attachments);
+    if (restored) {
       _saveDraft();
-      restored = true;
+      _focus.requestFocus();
     }
-    if (restored) _focus.requestFocus();
     showBriefNotice(context, restored ? appL10n.chatWithdrawnEditable : appL10n.chatWithdrawn);
   }
 
@@ -2877,7 +2973,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final generation = client.mux.generation;
     final hostScope = ref.read(eduHostScopeProvider);
     final lost = await ref.read(chatProvider(sessionId).notifier).cancel();
-    if (_matchesHostScope(hostScope) && _sameConnection(client, generation)) _giveBackLost(sessionId, lost);
+    if (_matchesHostScope(hostScope) && _sameConnection(client, generation)) {
+      _giveBackLost(hostScope, sessionId, lost);
+    }
   }
 
   /// The engine could not be reached: try again.
@@ -4192,6 +4290,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                       ),
                                       null => null,
                                     },
+                                    meta: !edu ||
+                                            generate != null ||
+                                            _masteryTier == null ||
+                                            isEduQuickReferencePrompt(_input.text)
+                                        ? null
+                                        : EduMasteryTierDraftChip(
+                                            tier: _masteryTier!,
+                                            onRemove: () {
+                                              _dismissSendToolbar();
+                                              setState(() => _masteryTier = null);
+                                              _saveDraft();
+                                            },
+                                          ),
                                     attachments: _drafts.isEmpty
                                         ? null
                                         : ComposerTray(
@@ -4571,6 +4682,7 @@ class _SendToolbarIntent {
     required this.text,
     required this.drafts,
     required this.quote,
+    this.masteryTier,
   });
 
   final Object scope;
@@ -4581,6 +4693,7 @@ class _SendToolbarIntent {
   final String text;
   final List<DraftAttachment> drafts;
   final String? quote;
+  final EduMasteryTier? masteryTier;
 }
 
 Set<String> _archivedEduSubjectNorms(EduBookshelfState bookshelf) => <String>{

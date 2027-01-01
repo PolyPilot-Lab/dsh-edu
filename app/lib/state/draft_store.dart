@@ -1,11 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show listEquals, setEquals;
+import 'package:flutter/foundation.dart' show listEquals, mapEquals, setEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../clipboard/binary_text.dart';
+import '../edu/edu_mastery_tier.dart';
 import 'attachments.dart';
 import 'hosts_state.dart';
 
@@ -13,14 +14,29 @@ typedef DraftSkill = ({HostRef host, String name});
 
 /// What is in the composer of one conversation and not sent yet.
 class ChatDraft {
-  const ChatDraft({this.text = '', this.attachments = const [], this.handedSkills = const {}, required this.updatedAt});
+  const ChatDraft({
+    this.text = '',
+    this.attachments = const [],
+    this.handedSkills = const {},
+    this.masteryTiers = const {},
+    required this.updatedAt,
+  });
 
   final String text;
   final List<DraftAttachment> attachments;
   // Like attachments, explicit skill choices live only for this draft in
   // memory. The new-chat slot can be viewed on more than one host.
   final Set<DraftSkill> handedSkills;
+  // Single-lesson optional pacing preference kept in memory per unsent draft
+  // scoped by host identity (`eduHostScopeProvider`) and never persisted to
+  // SharedPreferences.
+  final Map<String, EduMasteryTier> masteryTiers;
   final DateTime updatedAt;
+
+  EduMasteryTier? masteryTierFor(String hostScope) => masteryTiers[hostScope];
+
+  // A different host's pacing choice can keep an otherwise empty slot alive.
+  bool hasContentFor(String hostScope) => text.isNotEmpty || attachments.isNotEmpty || masteryTierFor(hostScope) != null;
 }
 
 class DraftState {
@@ -94,24 +110,45 @@ class DraftStore extends Notifier<DraftState> {
     return Map.unmodifiable(Map.fromEntries(entries.take(limit)));
   }
 
-  /// Empty text and no attachments drops the slot.
-  void save(String key, String text, List<DraftAttachment> attachments, {Set<DraftSkill> handedSkills = const {}}) {
+  /// Empty text, no attachments, and no mastery tier drops the slot.
+  void save(
+    String key,
+    String text,
+    List<DraftAttachment> attachments, {
+    Set<DraftSkill> handedSkills = const {},
+    String? masteryTierHostScope,
+    EduMasteryTier? masteryTier,
+  }) {
     if (_forgotten.contains(key)) return;
     final current = state.drafts[key];
+    final nextTiers = Map<String, EduMasteryTier>.from(current?.masteryTiers ?? const {});
+    if (masteryTierHostScope != null) {
+      if (masteryTier == null) {
+        nextTiers.remove(masteryTierHostScope);
+      } else {
+        nextTiers[masteryTierHostScope] = masteryTier;
+      }
+    } else if (masteryTier != null) {
+      nextTiers[''] = masteryTier;
+    } else if (text.isEmpty && attachments.isEmpty) {
+      nextTiers.clear();
+    }
     if ((current?.text ?? '') == text &&
         listEquals(current?.attachments ?? const [], attachments) &&
-        setEquals(current?.handedSkills ?? const {}, handedSkills)) {
+        setEquals(current?.handedSkills ?? const {}, handedSkills) &&
+        mapEquals(current?.masteryTiers ?? const {}, nextTiers)) {
       return;
     }
     _editedBeforeRestore?.add(key);
     final next = {...state.drafts};
-    if (text.isEmpty && attachments.isEmpty) {
+    if (text.isEmpty && attachments.isEmpty && nextTiers.isEmpty) {
       next.remove(key);
     } else {
       next[key] = ChatDraft(
         text: text,
         attachments: List.unmodifiable(attachments),
         handedSkills: Set.unmodifiable(handedSkills),
+        masteryTiers: Map.unmodifiable(nextTiers),
         updatedAt: DateTime.now(),
       );
     }

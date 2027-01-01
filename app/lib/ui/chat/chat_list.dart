@@ -14,6 +14,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../edu/edu_mastery_tier.dart' show withEduAppNotesOf;
 import '../../l10n/l10n.dart';
 import '../../pets/pet_signals.dart' show petHeadroomProvider;
 import '../../plugins/native/native_surface.dart' show nativeTurnNoteProvider;
@@ -1266,7 +1267,9 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
         return;
       }
       // Emptied: as before, nothing to send (the notes alone are not a message).
-      final retry = edited.trim().isEmpty ? edited : withAppNotesOf(prompt.text, edited);
+      final retry = edited.trim().isEmpty
+          ? edited
+          : withEduAppNotesOf(prompt.text, edited, hasAttachments: prompt.attachments.isNotEmpty);
       await ref.read(chatProvider(sessionId).notifier).retryFailed(prompt, retry);
     } finally {
       connection.close();
