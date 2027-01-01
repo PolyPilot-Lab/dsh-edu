@@ -9,17 +9,24 @@
 
 import 'dart:math' as math;
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../board/edu_board_cue.dart';
+import '../../board/edu_board_gestures.dart';
 import '../../board/edu_board_ink.dart';
+import '../../board/edu_board_lasso.dart';
 import '../../board/edu_board_layout.dart';
 import '../../board/edu_board_model.dart';
 import '../../board/edu_board_patch.dart' show EduBoardBranchLink;
+import '../../feel/feel.dart';
+import '../theme/typography.dart';
+import 'edu_board_ink_renderer.dart';
 import 'edu_board_labs.dart';
+import 'edu_board_motion.dart';
 
 /// Animated render state of one AI teacher dynamic annotation on the whiteboard.
 final class EduTeacherCueState {
@@ -74,6 +81,10 @@ class EduBoardCanvas extends StatefulWidget {
     this.cueOverlayListenable,
     this.teacherCuesGetter,
     this.cameraListenable,
+    this.onLassoRegionHit,
+    this.onEditShortcut,
+    this.onCameraSettle,
+    this.onPointerInteractionStart,
   });
 
   final EduBoardDoc doc;
@@ -120,6 +131,18 @@ class EduBoardCanvas extends StatefulWidget {
   /// Optional live camera listenable (`EduBoardCameraNotifier`) for 120fps pan/zoom/glide isolation.
   final ValueListenable<EduBoardCamera>? cameraListenable;
 
+  /// Optional sub-region hit reported alongside legacy [onLassoHits] for circle-to-ask lasso.
+  final ValueChanged<EduLassoRegionHit?>? onLassoRegionHit;
+
+  /// Optional tablet gesture shortcut callback (2-finger undo, 3-finger redo, stylus double-tap eraser).
+  final ValueChanged<EduBoardEditShortcut>? onEditShortcut;
+
+  /// Optional smooth spring settle callback when an overscaled pinch zoom releases.
+  final ValueChanged<EduBoardCamera>? onCameraSettle;
+
+  /// Optional callback fired immediately on pointer down so active camera glides stop cleanly.
+  final VoidCallback? onPointerInteractionStart;
+
   @override
   State<EduBoardCanvas> createState() => _EduBoardCanvasState();
 }
@@ -130,14 +153,30 @@ class _LaserSample {
   final int atMs;
 }
 
-class _EduBoardCanvasState extends State<EduBoardCanvas> with SingleTickerProviderStateMixin {
+class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStateMixin {
   final Map<int, Offset> _pointers = {};
+  final EduBoardGestureTracker _gestureTracker = EduBoardGestureTracker();
   int? _activeStylusPointer;
+  EduInkStroke? _lastStylusTapDot;
   final List<_LaserSample> _laserTrail = [];
-  late final AnimationController _laserTicker = AnimationController(
+  final List<EduErasedStrokeGhost> _erasedGhosts = [];
+  final ValueNotifier<int> _inkFxTick = ValueNotifier<int>(0);
+  int _lastEraseHapticMs = 0;
+
+  late final AnimationController _fxTicker = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 1200),
-  )..addListener(_pruneLaser);
+  )..addListener(_onFxTick);
+
+  late final AnimationController _lassoMorphController = AnimationController(
+    vsync: this,
+    duration: EduBoardMotion.lassoMorph,
+  )..addListener(_onLassoMorphTick);
+
+  List<Offset> _lassoMorphFrom = const [];
+  List<Offset> _lassoMorphTarget = const [];
+  Rect? _lassoMorphRect;
+  String? _lassoMorphStepId;
 
   bool _childLocked = false;
   bool _panning = false;
@@ -147,8 +186,10 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with SingleTickerProvid
   Offset? _panStartLocal;
   EduBoardCamera? _panStartCam;
   Offset? _pinchStartFocal;
+  Offset? _pinchLastFocal;
   double? _pinchStartDist;
   EduBoardCamera? _pinchStartCam;
+  bool _pinchMovedNotified = false;
   Offset? _activeTipWorld;
   Offset? _hoverWorld;
   bool _hoverIsStylus = false;
@@ -157,35 +198,132 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with SingleTickerProvid
 
   static const _laserLifetimeMs = 1100;
 
+  int get _nowMs => clock.now().millisecondsSinceEpoch;
+
+  @override
+  void didUpdateWidget(covariant EduBoardCanvas oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.circledStepIds.isEmpty && _lassoMorphTarget.isNotEmpty) {
+      _clearLassoMorph();
+    }
+  }
+
   @override
   void dispose() {
-    _laserTicker.dispose();
+    _fxTicker.dispose();
+    _lassoMorphController.dispose();
+    _inkFxTick.dispose();
     super.dispose();
   }
 
-  void _pruneLaser() {
-    if (_laserTrail.isEmpty) {
-      if (_laserTicker.isAnimating) _laserTicker.stop();
-      return;
+  void _bumpInkFx() {
+    if (mounted) _inkFxTick.value++;
+  }
+
+  void _onLassoMorphTick() {
+    _bumpInkFx();
+  }
+
+  void _onFxTick() {
+    final now = _nowMs;
+    if (_laserTrail.isNotEmpty) {
+      _laserTrail.removeWhere((s) => now - s.atMs > _laserLifetimeMs);
     }
-    final now = DateTime.now().millisecondsSinceEpoch;
-    _laserTrail.removeWhere((s) => now - s.atMs > _laserLifetimeMs);
-    if (_laserTrail.isEmpty && !_lasering) {
-      _laserTicker.stop();
+    if (_erasedGhosts.isNotEmpty) {
+      EduErasedStrokeGhost.pruneExpired(
+        _erasedGhosts,
+        now,
+        reducedMotion: mounted && EduBoardMotion.reduced(context),
+      );
     }
-    if (mounted) setState(() {});
+    if (_laserTrail.isEmpty && _erasedGhosts.isEmpty && !_lasering) {
+      if (_fxTicker.isAnimating) _fxTicker.stop();
+    }
+    _bumpInkFx();
+  }
+
+  void _ensureFxTicker() {
+    if (!_fxTicker.isAnimating) _fxTicker.repeat();
+  }
+
+  void _spawnErasedGhosts(List<EduInkStroke> erased) {
+    if (erased.isEmpty) return;
+    final now = _nowMs;
+    if (now - _lastEraseHapticMs >= 80) {
+      _lastEraseHapticMs = now;
+      Feel.tick();
+    }
+    if (EduBoardMotion.reduced(context)) return;
+    for (final stroke in erased) {
+      _erasedGhosts.add(EduErasedStrokeGhost(stroke: stroke, startedAtMs: now));
+    }
+    _ensureFxTicker();
+    _bumpInkFx();
+  }
+
+  void _startLassoMorph(List<Offset> rawPoints, EduLassoRegionHit hit) {
+    final targetLoop = superellipseLoop(hit.worldRect, pad: 8.0);
+    _lassoMorphFrom = List<Offset>.of(rawPoints);
+    _lassoMorphTarget = targetLoop;
+    _lassoMorphRect = hit.worldRect;
+    _lassoMorphStepId = hit.stepId;
+
+    final duration = EduBoardMotion.of(context, EduBoardMotion.lassoMorph);
+    if (duration == Duration.zero) {
+      _lassoMorphController.stop();
+      _lassoMorphController.value = 1.0;
+    } else {
+      _lassoMorphController
+        ..stop()
+        ..duration = duration
+        ..value = 0.0
+        ..forward();
+    }
+    _bumpInkFx();
+  }
+
+  void _clearLassoMorph() {
+    _lassoMorphController.stop();
+    _lassoMorphFrom = const [];
+    _lassoMorphTarget = const [];
+    _lassoMorphRect = null;
+    _lassoMorphStepId = null;
+    _bumpInkFx();
+  }
+
+  ({List<Offset> points, Rect rect, double fillOpacity, String stepId})? _currentLassoMorphState() {
+    if (_lassoMorphTarget.isEmpty || _lassoMorphRect == null || _lassoMorphStepId == null) {
+      return null;
+    }
+    if (!widget.circledStepIds.contains(_lassoMorphStepId) && !_lassoMorphController.isAnimating) {
+      return null;
+    }
+    final rawT = _lassoMorphController.value.clamp(0.0, 1.0);
+    final curvedT = rawT >= 0.999 ? 1.0 : EduBoardMotion.lassoMorphCurve.transform(rawT);
+    final pts = rawT >= 0.999
+        ? _lassoMorphTarget
+        : morphLoopPoints(_lassoMorphFrom, _lassoMorphTarget, curvedT);
+    // Soft tinted fill fades in monotonically over the first ~220ms of the 320ms morph.
+    final fillOpacity = (rawT / (220.0 / 320.0)).clamp(0.0, 1.0);
+    return (
+      points: pts,
+      rect: _lassoMorphRect!,
+      fillOpacity: fillOpacity,
+      stepId: _lassoMorphStepId!,
+    );
   }
 
   EduBoardCamera get _liveCamera => widget.cameraListenable?.value ?? widget.camera;
 
   void _pushLaser(Offset world) {
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = _nowMs;
     if (_laserTrail.isEmpty || (world - _laserTrail.last.world).distance >= 1.5 / _liveCamera.zoom) {
       _laserTrail.add(_LaserSample(world, now));
       if (_laserTrail.length > 90) _laserTrail.removeAt(0);
     }
-    if (!_laserTicker.isAnimating) _laserTicker.repeat();
-    setState(() => _activeTipWorld = world);
+    _ensureFxTicker();
+    _activeTipWorld = world;
+    _bumpInkFx();
   }
 
   bool get _isInkTool =>
@@ -227,6 +365,9 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with SingleTickerProvid
 
   void _handlePointerDown(PointerDownEvent e) {
     if (e.buttons != 0 && (e.buttons & kPrimaryButton) == 0) return;
+    widget.onPointerInteractionStart?.call();
+    _gestureTracker.down(e.pointer, e.localPosition, kind: e.kind, timeMs: e.timeStamp.inMilliseconds);
+
     final isStylus = e.kind == PointerDeviceKind.stylus || e.kind == PointerDeviceKind.invertedStylus;
 
     // Hardware-grade palm rejection: a stray touch/palm landing while Apple Pencil /
@@ -243,16 +384,19 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with SingleTickerProvid
       _panStartLocal = null;
       _panStartCam = null;
       _pinchStartFocal = null;
+      _pinchLastFocal = null;
       _pinchStartDist = null;
       _pinchStartCam = null;
+      _pinchMovedNotified = false;
       _activeStylusPointer = e.pointer;
       _hoverWorld = null;
     } else {
       _pointers[e.pointer] = e.localPosition;
       _hoverWorld = null;
 
-      // Second finger (touch-only) promotes to focal pinch-zoom and cleanly cancels
-      // any tentative single-finger stroke so pinch never leaves stray dots.
+      // Second finger (touch-only) arms focal pinch-zoom (or a 2-finger undo tap)
+      // and cleanly cancels any tentative single-finger stroke so pinch/tap never
+      // leaves stray dots.
       if (_pointers.length == 2) {
         if (_drawing) {
           _drawing = false;
@@ -269,12 +413,21 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with SingleTickerProvid
         _panning = false;
         final pts = _pointers.values.toList();
         _pinchStartFocal = (pts[0] + pts[1]) / 2;
+        _pinchLastFocal = _pinchStartFocal;
         _pinchStartDist = math.max(8.0, (pts[0] - pts[1]).distance);
         _pinchStartCam = _liveCamera;
-        widget.onUserMoved();
+        _pinchMovedNotified = false;
         return;
       }
-      if (_pointers.length > 2) return;
+      if (_pointers.length > 2) {
+        // 3+ fingers (e.g. 3-finger redo tap) disarms 2-finger pinch cleanly.
+        _pinchStartFocal = null;
+        _pinchLastFocal = null;
+        _pinchStartDist = null;
+        _pinchStartCam = null;
+        _pinchMovedNotified = false;
+        return;
+      }
     }
 
     if (widget.tool == EduBoardTool.laser && (!widget.stylusOnly || isStylus)) {
@@ -285,6 +438,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with SingleTickerProvid
 
     if (widget.tool == EduBoardTool.lasso && (!widget.stylusOnly || isStylus)) {
       widget.onUserMoved();
+      _clearLassoMorph();
       setState(() {
         _lassoing = true;
         _lassoPoints = [_liveCamera.screenToWorld(e.localPosition)];
@@ -321,6 +475,9 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with SingleTickerProvid
       );
       if (started) {
         _drawing = true;
+        if (effectiveInkTool == EduBoardTool.eraser && widget.ink.lastErasedStrokes.isNotEmpty) {
+          _spawnErasedGhosts(widget.ink.lastErasedStrokes);
+        }
         setState(() => _activeTipWorld = world);
         widget.onInkChanged();
       }
@@ -334,6 +491,8 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with SingleTickerProvid
   }
 
   void _handlePointerMove(PointerMoveEvent e) {
+    _gestureTracker.move(e.pointer, e.localPosition, timeMs: e.timeStamp.inMilliseconds);
+
     if (_activeStylusPointer != null) {
       if (e.pointer != _activeStylusPointer) return;
     } else {
@@ -341,15 +500,27 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with SingleTickerProvid
       _pointers[e.pointer] = e.localPosition;
 
       if (_pointers.length == 2 && _pinchStartFocal != null && _pinchStartDist != null && _pinchStartCam != null) {
+        if (!_gestureTracker.isPinching) return;
+        if (!_pinchMovedNotified) {
+          _pinchMovedNotified = true;
+          widget.onUserMoved();
+        }
         final pts = _pointers.values.toList();
         final focal = (pts[0] + pts[1]) / 2;
         final dist = math.max(8.0, (pts[0] - pts[1]).distance);
         final scaleFactor = dist / _pinchStartDist!;
         final base = _pinchStartCam!;
-        final nextZoom = (base.zoom * scaleFactor).clamp(EduBoardMetrics.minZoom, EduBoardMetrics.maxZoom);
+        final rawZoom = base.zoom * scaleFactor;
+        final nextZoom = EduBoardMotion.rubberBandZoom(
+          rawZoom,
+          minZoom: EduBoardMetrics.minZoom,
+          maxZoom: EduBoardMetrics.maxZoom,
+          reducedMotion: EduBoardMotion.reduced(context),
+        );
         final ratio = nextZoom / base.zoom;
         final nextX = focal.dx - (_pinchStartFocal!.dx - base.x) * ratio;
         final nextY = focal.dy - (_pinchStartFocal!.dy - base.y) * ratio;
+        _pinchLastFocal = focal;
         widget.onCameraChanged(EduBoardCamera(x: nextX, y: nextY, zoom: nextZoom));
         return;
       }
@@ -373,6 +544,9 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with SingleTickerProvid
         pressure: _stylusPressure(e),
         timestampMicros: e.timeStamp.inMicroseconds,
       );
+      if (widget.ink.lastErasedStrokes.isNotEmpty) {
+        _spawnErasedGhosts(widget.ink.lastErasedStrokes);
+      }
       setState(() => _activeTipWorld = world);
       if (changed) widget.onInkChanged();
       return;
@@ -387,15 +561,38 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with SingleTickerProvid
   }
 
   void _handlePointerUpOrCancel(PointerEvent e, {required bool cancelled}) {
+    final EduBoardEditShortcut? shortcut;
+    if (cancelled) {
+      _gestureTracker.cancel(e.pointer);
+      shortcut = null;
+    } else {
+      shortcut = _gestureTracker.up(e.pointer, timeMs: e.timeStamp.inMilliseconds);
+    }
+
     final isActiveStylus = _activeStylusPointer == e.pointer;
     if (isActiveStylus) {
       _activeStylusPointer = null;
     } else {
       _pointers.remove(e.pointer);
       if (_pointers.length < 2) {
+        if (_pinchMovedNotified) {
+          final cam = _liveCamera;
+          if (cam.zoom < EduBoardMetrics.minZoom || cam.zoom > EduBoardMetrics.maxZoom) {
+            final clampedZoom = cam.zoom.clamp(EduBoardMetrics.minZoom, EduBoardMetrics.maxZoom).toDouble();
+            final focal = _pinchLastFocal ?? Offset(_lastViewport.width * 0.5, _lastViewport.height * 0.5);
+            final target = cam.zoomAround(focal, clampedZoom / cam.zoom);
+            if (widget.onCameraSettle case final settle?) {
+              settle(target);
+            } else {
+              widget.onCameraChanged(target);
+            }
+          }
+        }
         _pinchStartFocal = null;
+        _pinchLastFocal = null;
         _pinchStartDist = null;
         _pinchStartCam = null;
+        _pinchMovedNotified = false;
       }
       // If stylus is still writing, lifting a resting palm does not disturb it.
       if (_activeStylusPointer != null || _pointers.isNotEmpty) return;
@@ -405,9 +602,36 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with SingleTickerProvid
     _panStartLocal = null;
     _panStartCam = null;
 
+    // Multi-finger touch shortcuts (2-finger undo, 3-finger redo).
+    if (!isActiveStylus && (shortcut == EduBoardEditShortcut.undo || shortcut == EduBoardEditShortcut.redo)) {
+      _lastStylusTapDot = null;
+      widget.onEditShortcut?.call(shortcut!);
+      return;
+    }
+
+    // Stylus double-tap toggles eraser cleanly without leaving stray tap dots.
+    if (isActiveStylus && shortcut == EduBoardEditShortcut.toggleEraser) {
+      if (_drawing) {
+        _drawing = false;
+        setState(() => _activeTipWorld = null);
+        if (widget.ink.cancel()) widget.onInkChanged();
+      }
+      final prevDot = _lastStylusTapDot;
+      _lastStylusTapDot = null;
+      if (prevDot != null && widget.ink.strokes.isNotEmpty && identical(widget.ink.strokes.last, prevDot)) {
+        if (widget.ink.undo()) {
+          widget.onInkChanged();
+          widget.onInkCommitted();
+        }
+      }
+      widget.onEditShortcut?.call(EduBoardEditShortcut.toggleEraser);
+      return;
+    }
+
     if (_lasering) {
       _lasering = false;
-      setState(() => _activeTipWorld = null);
+      _activeTipWorld = null;
+      _bumpInkFx();
       return;
     }
     if (_lassoing) {
@@ -417,19 +641,47 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with SingleTickerProvid
         _lassoPoints = const [];
       });
       if (!cancelled && pts.isNotEmpty) {
+        final cam = _liveCamera;
+        final regionHit = hitTestLassoRegion(
+          points: pts,
+          layout: widget.layout,
+          stepAnchors: widget.stepAnchors,
+          zoom: cam.zoom,
+        );
         final rects = {for (final entry in widget.layout.steps.entries) entry.key: entry.value.rect};
-        widget.onLassoHits(hitTestLasso(pts, rects));
+        final legacyHits = hitTestLasso(pts, rects);
+        final mergedHits = <String>[
+          if (regionHit != null) regionHit.stepId,
+          for (final id in legacyHits)
+            if (regionHit == null || id != regionHit.stepId) id,
+        ];
+        if (regionHit != null) {
+          _startLassoMorph(pts, regionHit);
+        } else {
+          _clearLassoMorph();
+        }
+        widget.onLassoRegionHit?.call(regionHit);
+        widget.onLassoHits(mergedHits);
       }
       return;
     }
     if (_drawing) {
       _drawing = false;
+      final candidateTapDot = isActiveStylus &&
+              widget.ink.activeStroke != null &&
+              widget.ink.activeStroke!.points.length == 1
+          ? widget.ink.activeStroke
+          : null;
       setState(() => _activeTipWorld = null);
       if (cancelled) {
+        _lastStylusTapDot = null;
         if (widget.ink.cancel()) widget.onInkChanged();
       } else if (widget.ink.end()) {
+        _lastStylusTapDot = candidateTapDot;
         widget.onInkChanged();
         widget.onInkCommitted();
+      } else {
+        _lastStylusTapDot = null;
       }
     }
   }
@@ -569,17 +821,28 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with SingleTickerProvid
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(
-                            col.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              color: headerTextColor,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 0.2,
+                          Flexible(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(maxWidth: col.width),
+                                child: Text(
+                                  col.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppType.boardHandStyle(
+                                    size: 16.0,
+                                    weight: FontWeight.w700,
+                                    height: 1.25,
+                                    color: headerTextColor,
+                                    letterSpacing: 0.2,
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
-                          const SizedBox(height: 3),
+                          const SizedBox(height: 2),
                           SizedBox(
                             width: math.min(col.width * 0.72, math.max(96.0, col.title.length * 14.5)),
                             height: 6,
@@ -598,7 +861,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with SingleTickerProvid
               ),
               if (col.visualIndex + 1 < widget.layout.columns.length)
                 Positioned(
-                  left: sx(col.left + col.width + EduBoardMetrics.columnGap / 2),
+                  left: sx(col.left + col.width + widget.layout.columnGap / 2),
                   top: sy(EduBoardMetrics.boardOriginY + 12),
                   child: IgnorePointer(
                     child: Transform.scale(
@@ -678,31 +941,37 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with SingleTickerProvid
                 ),
               ),
 
-          // 6. World-space student ink + fading laser + hover ring + lasso (isolated RepaintBoundary)
+          // 6. World-space student ink + 140ms erase dissolve + fading laser + hover ring + 320ms lasso morph
           Positioned.fill(
             child: IgnorePointer(
               child: RepaintBoundary(
                 child: CustomPaint(
                   painter: _WorldInkPainter(
                     camera: cam,
+                    surface: widget.surface,
                     ink: widget.ink,
                     version: widget.inkVersion,
                     showInk: widget.showInk,
                     darkBoard: darkBoard,
                     chalk: chalk,
+                    reducedMotion: EduBoardMotion.reduced(context),
                     lassoPoints: _lassoPoints,
+                    lassoMorphGetter: _currentLassoMorphState,
                     circledRects: [
-                      for (final id in widget.circledStepIds) ?widget.layout.steps[id]?.rect,
+                      for (final id in widget.circledStepIds)
+                        if (id != _lassoMorphStepId) ?widget.layout.steps[id]?.rect,
                     ],
-                    laserTrail: List.of(_laserTrail),
-                    laserNowMs: DateTime.now().millisecondsSinceEpoch,
+                    erasedGhostsGetter: () => _erasedGhosts,
+                    laserTrailGetter: () => _laserTrail,
+                    nowMsGetter: () => _nowMs,
                     accentColor: accentColor,
                     activeTool: widget.tool,
                     quickStylusTool: widget.quickStylusTool,
                     inkWeight: widget.inkWeight,
-                    activeTipWorld: _activeTipWorld,
+                    activeTipGetter: () => _activeTipWorld,
                     hoverWorld: _hoverWorld,
                     hoverIsStylus: _hoverIsStylus,
+                    repaint: _inkFxTick,
                   ),
                 ),
               ),
@@ -745,7 +1014,9 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with SingleTickerProvid
           });
         }
 
-        return ColoredBox(
+        return AnimatedContainer(
+          duration: EduBoardMotion.of(context, EduBoardMotion.surfaceCrossfade),
+          curve: EduBoardMotion.surfaceCrossfadeCurve,
           color: paperColor,
           child: MouseRegion(
             onExit: (_) {
@@ -1071,117 +1342,54 @@ class _BranchLinksPainter extends CustomPainter {
 class _WorldInkPainter extends CustomPainter {
   _WorldInkPainter({
     required this.camera,
+    required this.surface,
     required this.ink,
     required this.version,
     required this.showInk,
     required this.darkBoard,
     required this.chalk,
+    required this.reducedMotion,
     required this.lassoPoints,
+    required this.lassoMorphGetter,
     required this.circledRects,
-    required this.laserTrail,
-    required this.laserNowMs,
+    required this.erasedGhostsGetter,
+    required this.laserTrailGetter,
+    required this.nowMsGetter,
     required this.accentColor,
     required this.activeTool,
     required this.quickStylusTool,
     required this.inkWeight,
-    required this.activeTipWorld,
+    required this.activeTipGetter,
     required this.hoverWorld,
     required this.hoverIsStylus,
+    super.repaint,
   });
 
   final EduBoardCamera camera;
+  final EduBoardSurface surface;
   final EduInkController ink;
   final int version;
   final bool showInk;
   final bool darkBoard;
   final bool chalk;
+  final bool reducedMotion;
   final List<Offset> lassoPoints;
+  final ({List<Offset> points, Rect rect, double fillOpacity, String stepId})? Function() lassoMorphGetter;
   final List<Rect> circledRects;
-  final List<_LaserSample> laserTrail;
-  final int laserNowMs;
+  final List<EduErasedStrokeGhost> Function() erasedGhostsGetter;
+  final List<_LaserSample> Function() laserTrailGetter;
+  final int Function() nowMsGetter;
   final Color accentColor;
   final EduBoardTool activeTool;
   final EduBoardTool quickStylusTool;
   final EduInkWeight inkWeight;
-  final Offset? activeTipWorld;
+  final Offset? Function() activeTipGetter;
   final Offset? hoverWorld;
   final bool hoverIsStylus;
 
-  Color _colorFor(EduInkKind kind) => switch (kind) {
-    EduInkKind.blue => chalk
-        ? const Color(0xFF7FD0FF)
-        : darkBoard
-        ? const Color(0xFF7CA7FF)
-        : const Color(0xFF1F4EC4),
-    EduInkKind.red => chalk
-        ? const Color(0xFFFF9080)
-        : darkBoard
-        ? const Color(0xFFFF8370)
-        : const Color(0xFFD9402B),
-    EduInkKind.highlighter => const Color(0xFFFFDF59).withValues(alpha: darkBoard ? 0.30 : 0.44),
-  };
+  EduInkRenderStyle get _inkStyle => EduInkRenderStyle.forSurface(surface, darkBoard: darkBoard);
 
-  void _drawStroke(Canvas canvas, EduInkStroke stroke) {
-    final pts = stroke.points;
-    if (pts.isEmpty) return;
-    final color = _colorFor(stroke.kind);
-
-    if (stroke.kind == EduInkKind.highlighter) {
-      final paint = Paint()
-        ..color = color
-        ..strokeWidth = stroke.width
-        ..strokeCap = StrokeCap.square
-        ..strokeJoin = StrokeJoin.round
-        ..style = PaintingStyle.stroke
-        ..blendMode = darkBoard ? BlendMode.srcOver : BlendMode.multiply;
-      if (pts.length == 1) {
-        canvas.drawCircle(pts.first, stroke.width / 2, Paint()..color = color);
-        return;
-      }
-      final path = Path()..moveTo(pts.first.dx, pts.first.dy);
-      for (var i = 1; i < pts.length - 1; i++) {
-        final mid = (pts[i] + pts[i + 1]) / 2;
-        path.quadraticBezierTo(pts[i].dx, pts[i].dy, mid.dx, mid.dy);
-      }
-      path.lineTo(pts.last.dx, pts.last.dy);
-      canvas.drawPath(path, paint);
-      return;
-    }
-
-    if (pts.length == 1) {
-      canvas.drawCircle(pts.first, stroke.width * 0.48, Paint()..color = color);
-      return;
-    }
-
-    void fillTapered(List<Offset> segPts, List<double> segPrs, double w) {
-      final outline = buildTaperedStrokeOutline(segPts, segPrs, w);
-      if (outline.length < 3) return;
-      final path = Path()..moveTo(outline.first.dx, outline.first.dy);
-      for (var i = 1; i < outline.length; i++) {
-        final prev = outline[i - 1];
-        final curr = outline[i];
-        final mid = Offset((prev.dx + curr.dx) / 2, (prev.dy + curr.dy) / 2);
-        path.quadraticBezierTo(prev.dx, prev.dy, mid.dx, mid.dy);
-      }
-      path.close();
-      canvas.drawPath(
-        path,
-        Paint()
-          ..color = color
-          ..style = PaintingStyle.fill
-          ..isAntiAlias = true,
-      );
-    }
-
-    fillTapered(pts, stroke.pressures, stroke.width);
-    for (final wing in stroke.extras) {
-      if (wing.length >= 2) {
-        fillTapered(wing, List.filled(wing.length, 0.92), stroke.width * 0.92);
-      }
-    }
-  }
-
-  void _drawFadingLaserTrail(Canvas canvas) {
+  void _drawFadingLaserTrail(Canvas canvas, List<_LaserSample> laserTrail, int laserNowMs) {
     if (laserTrail.isEmpty) return;
     const life = _EduBoardCanvasState._laserLifetimeMs;
     for (var i = 1; i < laserTrail.length; i++) {
@@ -1219,28 +1427,30 @@ class _WorldInkPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    final nowMs = nowMsGetter();
+    final inkStyle = _inkStyle;
+    final laserTrail = laserTrailGetter();
+    final activeTipWorld = activeTipGetter();
+
     canvas.save();
     canvas.translate(camera.x, camera.y);
     canvas.scale(camera.zoom);
 
-    // 1. Student world-space ink (highlighters underneath pen strokes)
+    // 1. Student world-space ink (O(1) cached committed strokes + 140ms erase dissolve ghosts)
     if (showInk) {
-      for (final s in ink.strokes) {
-        if (s.kind == EduInkKind.highlighter) _drawStroke(canvas, s);
-      }
-      if (ink.activeStroke case final active? when active.kind == EduInkKind.highlighter) {
-        _drawStroke(canvas, active);
-      }
-      for (final s in ink.strokes) {
-        if (s.kind != EduInkKind.highlighter) _drawStroke(canvas, s);
-      }
-      if (ink.activeStroke case final active? when active.kind != EduInkKind.highlighter) {
-        _drawStroke(canvas, active);
-      }
+      EduInkStrokeRenderer.paintStrokes(
+        canvas,
+        ink.strokes,
+        style: inkStyle,
+        activeStroke: ink.activeStroke,
+        erasedGhosts: erasedGhostsGetter(),
+        nowMs: nowMs,
+        reducedMotion: reducedMotion,
+      );
     }
 
     // 2. Fading glowing laser pointer comet trail
-    _drawFadingLaserTrail(canvas);
+    _drawFadingLaserTrail(canvas, laserTrail, nowMs);
 
     // 3. Live tactile nib / eraser / Apple Pencil hover preview ring
     final cursorWorld = activeTipWorld ?? hoverWorld;
@@ -1269,7 +1479,7 @@ class _WorldInkPainter extends CustomPainter {
           EduBoardTool.highlighter => EduInkKind.highlighter,
           _ => EduInkKind.blue,
         };
-        final ringColor = _colorFor(kind);
+        final ringColor = inkStyle.colorFor(kind);
         final r = (ink.activeStroke?.width ?? ((kind == EduInkKind.highlighter ? 14.0 : 4.2) * inkWeight.factor)) * 0.65;
         canvas.drawCircle(
           cursorWorld,
@@ -1282,7 +1492,41 @@ class _WorldInkPainter extends CustomPainter {
       }
     }
 
-    // 4. Settled circle-to-ask highlight ring(s)
+    // 4. Tightened 48-point superellipse circle-to-ask lasso ring + soft region highlight
+    if (lassoMorphGetter() case final morph? when morph.points.length >= 2) {
+      if (morph.fillOpacity > 0.01) {
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(morph.rect.inflate(6), const Radius.circular(14)),
+          Paint()
+            ..color = accentColor.withValues(alpha: 0.11 * morph.fillOpacity)
+            ..style = PaintingStyle.fill,
+        );
+      }
+      final loopPath = Path()..moveTo(morph.points.first.dx, morph.points.first.dy);
+      for (var i = 1; i < morph.points.length; i++) {
+        loopPath.lineTo(morph.points[i].dx, morph.points[i].dy);
+      }
+      canvas.drawPath(
+        loopPath,
+        Paint()
+          ..color = accentColor.withValues(alpha: 0.20)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 6.0
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+      canvas.drawPath(
+        loopPath,
+        Paint()
+          ..color = accentColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.6
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+    }
+
+    // 4b. Fallback settled highlight ring(s) for additional circled cards
     for (final rect in circledRects) {
       final padded = rect.inflate(10);
       canvas.drawRRect(
@@ -1300,7 +1544,7 @@ class _WorldInkPainter extends CustomPainter {
       );
     }
 
-    // 5. Live lasso trail
+    // 5. Live freehand lasso trail
     if (lassoPoints.length >= 2) {
       final path = Path()..moveTo(lassoPoints.first.dx, lassoPoints.first.dy);
       for (var i = 1; i < lassoPoints.length; i++) {
@@ -1325,14 +1569,13 @@ class _WorldInkPainter extends CustomPainter {
       old.camera.x != camera.x ||
       old.camera.y != camera.y ||
       old.camera.zoom != camera.zoom ||
+      old.surface != surface ||
       old.version != version ||
       old.showInk != showInk ||
       old.darkBoard != darkBoard ||
       old.chalk != chalk ||
-      old.activeTipWorld != activeTipWorld ||
+      old.reducedMotion != reducedMotion ||
       old.hoverWorld != hoverWorld ||
-      old.laserTrail.isNotEmpty ||
-      laserTrail.isNotEmpty ||
       old.lassoPoints.length != lassoPoints.length ||
       old.circledRects.length != circledRects.length;
 }
@@ -1450,9 +1693,10 @@ class _TeacherCueOverlayPainter extends CustomPainter {
     final tp = TextPainter(
       text: TextSpan(
         text: note,
-        style: labelStyle.copyWith(
-          fontSize: 11.5,
-          fontWeight: FontWeight.w700,
+        style: AppType.boardHandStyle(
+          size: 12.0,
+          weight: FontWeight.w700,
+          height: 1.25,
           color: (chalk ? const Color(0xFF14221C) : Colors.white).withValues(alpha: alpha),
         ),
       ),
@@ -1491,7 +1735,7 @@ class _TeacherCueOverlayPainter extends CustomPainter {
     final tp = TextPainter(
       text: TextSpan(
         text: note,
-        style: labelStyle.copyWith(fontSize: 11.5, fontWeight: FontWeight.w700),
+        style: AppType.boardHandStyle(size: 12.0, weight: FontWeight.w700, height: 1.25),
       ),
       textDirection: TextDirection.ltr,
       maxLines: 1,
@@ -1562,21 +1806,35 @@ class _TeacherCueOverlayPainter extends CustomPainter {
 
     switch (cue.kind) {
       case EduCueKind.circle:
-        final cx = targetRect.center.dx;
-        final cy = targetRect.center.dy;
-        final rx = targetRect.width * 0.52;
-        final ry = targetRect.height * 0.58;
         final loop = Path();
-        const steps = 44;
-        for (var i = 0; i <= steps; i++) {
-          final a = -math.pi * 0.82 + (i / steps) * (math.pi * 2.14);
-          final wobble = 1.0 + 0.026 * math.sin(a * 3.0);
-          final x = cx + math.cos(a) * rx * wobble;
-          final y = cy + math.sin(a) * ry * wobble;
-          if (i == 0) {
-            loop.moveTo(x, y);
-          } else {
-            loop.lineTo(x, y);
+        final isElongated =
+            targetRect.width > targetRect.height * 3.5 || targetRect.height > targetRect.width * 2.2;
+        if (isElongated) {
+          // Elongated formulas/strips get a hugging hand-drawn superellipse capsule so
+          // the stroke never slices through corners.
+          final pts = superellipseLoop(targetRect, count: kLassoLoopPointCount, exponent: 3.4, pad: 6.0);
+          if (pts.isNotEmpty) {
+            loop.moveTo(pts.first.dx, pts.first.dy);
+            for (var i = 1; i < pts.length; i++) {
+              loop.lineTo(pts[i].dx, pts[i].dy);
+            }
+          }
+        } else {
+          final cx = targetRect.center.dx;
+          final cy = targetRect.center.dy;
+          final rx = targetRect.width * 0.52;
+          final ry = targetRect.height * 0.58;
+          const steps = 44;
+          for (var i = 0; i <= steps; i++) {
+            final a = -math.pi * 0.82 + (i / steps) * (math.pi * 2.14);
+            final wobble = 1.0 + 0.026 * math.sin(a * 3.0);
+            final x = cx + math.cos(a) * rx * wobble;
+            final y = cy + math.sin(a) * ry * wobble;
+            if (i == 0) {
+              loop.moveTo(x, y);
+            } else {
+              loop.lineTo(x, y);
+            }
           }
         }
         _drawPartialPath(
@@ -1787,7 +2045,14 @@ class _TeacherCueOverlayPainter extends CustomPainter {
         }
 
       case EduCueKind.spotlight:
-        final spotRect = RRect.fromRectAndRadius(targetRect.inflate(6), const Radius.circular(10));
+        final enterScale = EduBoardMotion.spotlightEnterScale + (1.0 - EduBoardMotion.spotlightEnterScale) * t;
+        final baseSpot = targetRect.inflate(6);
+        final scaledRect = Rect.fromCenter(
+          center: baseSpot.center,
+          width: baseSpot.width * enterScale,
+          height: baseSpot.height * enterScale,
+        );
+        final spotRect = RRect.fromRectAndRadius(scaledRect, const Radius.circular(10));
         final spotColor = cue.color == 'red' ? const Color(0xFFF59E0B) : color;
         canvas.drawRRect(
           spotRect,
