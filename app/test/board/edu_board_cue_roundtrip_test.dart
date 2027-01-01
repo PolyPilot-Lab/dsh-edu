@@ -123,6 +123,7 @@ void main() {
 ]}
 ''')!;
     final fields = <String, Object?>{'kind': 'link', 'stepId': 's1', 'toStepId': 's2', 'toTarget': 'card'};
+    final expected = <EduBoardCue>[];
     for (final change in <Map<String, Object?>>[
       {},
       {'until': 'sticky'},
@@ -130,6 +131,7 @@ void main() {
       {'word': 'trigger'},
       {'toStepId': 's3'},
       {'toTarget': 'formula'},
+      {'word': 'finish'},
     ]) {
       fields.addAll(change);
       final cue = EduBoardCue.tryParseOne(fields, fallbackId: 'teacher')!;
@@ -146,7 +148,17 @@ void main() {
       );
       await tester.pumpAndSettle();
       final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
-      expect(canvas.teacherCuesGetter!().single.cue, same(cue), reason: 'change: $change');
+      // Timing and word edits replace the current link. A new sticky
+      // destination keeps earlier links, even when the cue ID is reused.
+      if (expected.isNotEmpty && !change.containsKey('toStepId') && !change.containsKey('toTarget')) {
+        expected.removeLast();
+      }
+      expected.add(cue);
+      final visible = canvas.teacherCuesGetter!();
+      expect(visible, hasLength(expected.length), reason: 'change: $change');
+      for (var i = 0; i < expected.length; i++) {
+        expect(visible[i].cue, same(expected[i]), reason: 'change: $change, link: $i');
+      }
     }
   });
 }
