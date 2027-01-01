@@ -108,7 +108,7 @@ void main() {
     expect(StudyLedger.parse(file.readAsStringSync()).findByKey('O')?.clearedBy, 'V2');
   });
 
-  test('masked CSV and TSV rows map to the exact questions revealed in one transaction', () async {
+  test('CSV and TSV solutions stay on their questions, not in the shared snippet', () async {
     for (final delim in [',', '\t']) {
       final text = '题目,答案,解析\n太阳系中最大的行星是什么？,木星,体积最大\n地球的卫星是什么？,月球,天然卫星'.replaceAll(',', delim);
       final questions = splitExamQuestions(
@@ -123,9 +123,11 @@ void main() {
       expect(view.safePageText, contains('太阳系'));
       expect(view.safePageText, isNot(contains('木星')));
       expect(view.safePageText, isNot(contains('天然卫星')));
-      expect(view.maskedAnswer, contains('木星'));
-      final keys = revealedQuestionKeys('数学', questions).toList();
-      expect(keys, ['数学/练习.txt·第1题', '数学/练习.txt·第2题']);
+      expect(view.maskedAnswer, isNull);
+      expect(questions.first.maskedAnswer, '木星');
+      final keys = questions.map((q) => eduLedgerKeyForQuestion(subject: '数学', question: q)).toList();
+      expect(keys.first, startsWith('数学/练习.txt·第1题·'));
+      expect(keys.last, startsWith('数学/练习.txt·第2题·'));
       final revision = container.read(studyLedgerRevisionProvider);
       expect((await writer.recordView(key: keys.first, relatedKeys: keys.skip(1))).ok, isTrue);
       expect(container.read(studyLedgerRevisionProvider), revision + 1);
@@ -181,8 +183,9 @@ void main() {
     expect(view.safePageText, contains('请计算 "4,5" 中两数之和？'));
     expect(view.safePageText, isNot(contains('木星')));
     expect(view.safePageText, isNot(contains('气态巨行星')));
-    expect(view.maskedAnswer, contains('木星'));
-    expect(view.maskedAnswer, contains('气态巨行星'));
+    expect(view.maskedAnswer, isNull);
+    expect(analyzed.questions.first.maskedAnswer, '木星');
+    expect(analyzed.questions.first.maskedExplanation, '气态巨行星');
     expect(analyzed.questions.last.maskedAnswer, '9');
   });
 
@@ -196,7 +199,7 @@ void main() {
       final view = redactMaterialPages([EduSourcePageRecord(pageNumber: 1, text: source)], analyzed.questions);
       expect(analyzed.firstQuestionStem, '最大行星？', reason: source);
       expect(analyzed.questions.map((q) => q.maskedAnswer), ['木星', '2'], reason: source);
-      expect(view.maskedAnswer, contains('木星'));
+      expect(view.maskedAnswer, isNull);
       expect(view.safePageText, contains('计算1+1？'));
       for (final preview in [
         view.safePageText,
@@ -237,6 +240,91 @@ void main() {
       expect(analyzed.firstQuestionStem, '最大行星？', reason: source);
       expect(analyzed.questions.map((q) => q.maskedAnswer), ['木星', '2'], reason: source);
       expect(analyzed.questions.map((q) => q.buildStudentPrompt()).join(), isNot(contains('木星')));
+    }
+  });
+
+  test('inch marks in unquoted fields never swallow the separator or the next record', () {
+    for (final delimiter in [',', '\t']) {
+      for (final answer in ['1"=2.54厘米', '2.54厘米']) {
+        final table = '题目,答案\n1" 等于多少厘米？,$answer'.replaceAll(',', delimiter);
+        for (final source in [table, '$table\n最大行星？$delimiter木星\n\n3. 计算1+1？\n答案：2']) {
+          final analysis = EduMaterialIntakePipeline.analyze(fileName: '试卷.txt', rawText: source);
+          final view = redactMaterialPages([EduSourcePageRecord(pageNumber: 1, text: source)], analysis.questions);
+          expect(analysis.firstQuestionStem, '1" 等于多少厘米？', reason: source);
+          expect(analysis.questions.map((q) => q.maskedAnswer), [
+            answer,
+            if (source != table) ...['木星', '2'],
+          ]);
+          for (final preview in [
+            view.safePageText,
+            for (final q in analysis.questions) q.buildStudentPrompt(),
+            for (final mode in ['practiceMasked', 'whiteboardLecture', 'quickReference'])
+              EduMaterialIntakePipeline.buildIntakePrompt(subject: '数学', analyzed: analysis, modeName: mode),
+          ]) {
+            expect(preview, isNot(matches(RegExp(r'2\.54|木星'))), reason: source);
+          }
+        }
+      }
+    }
+  });
+
+  test('one-column gaps do not end a table or turn damaged records into questions', () {
+    for (final delimiter in [',', '\t']) {
+      for (final gap in ['未填', '1. SECRET？\n\n未填', '尚未录入\n\nSECRET？']) {
+        final table = '题目,答案\n$gap\n最大行星？,木星'.replaceAll(',', delimiter);
+        for (final source in [table, '$table\n\n2. 计算1+1？\n答案：2']) {
+          final analysis = EduMaterialIntakePipeline.analyze(fileName: '试卷.txt', rawText: source);
+          expect(analysis.firstQuestionStem, '最大行星？', reason: source);
+          expect(analysis.questions.map((q) => q.maskedAnswer), ['木星', if (source != table) '2']);
+          final view = redactMaterialPages([EduSourcePageRecord(pageNumber: 1, text: source)], analysis.questions);
+          expect(view.safePageText, isNot(matches(RegExp('木星|SECRET|未填'))));
+        }
+      }
+    }
+  });
+
+  test('a numbered question after the table can have its own comma-separated answer', () {
+    const source = '题目,答案\n1. 未填？\n答案是什么？,木星\n\n2. 最小的两个素数是？\n答案：2,3';
+    final analysis = EduMaterialIntakePipeline.analyze(fileName: '试卷.csv', rawText: source);
+    expect(analysis.questions.map((q) => q.stem), ['答案是什么？', '最小的两个素数是？']);
+    expect(analysis.questions.map((q) => q.maskedAnswer), ['木星', '2,3']);
+  });
+
+  test('a standalone answer with no colon ends a table before numeric separators', () {
+    for (final label in ['答案是', '答案为', '参考答案 ', 'Answer is ', '答案']) {
+      final source = '题目,答案\n最大行星？,木星\n\n2. 最小的两个素数是？\n${label}2,3';
+      final analysis = EduMaterialIntakePipeline.analyze(fileName: '试卷.csv', rawText: source);
+      expect(analysis.questions.map((q) => q.stem), ['最大行星？', '最小的两个素数是？'], reason: label);
+      expect(analysis.questions.map((q) => q.maskedAnswer), ['木星', '2,3'], reason: label);
+      final page = redactMaterialPages([EduSourcePageRecord(pageNumber: 1, text: source)], analysis.questions);
+      expect(page.safePageText, isNot(matches(RegExp('木星|2,3'))), reason: label);
+    }
+  });
+
+  test('an open answer field after a truncated record cannot create a new question', () {
+    for (final delimiter in [',', '\t']) {
+      for (final prompt in ['答案是什么？', '答案为哪一项？', '参考答案']) {
+        final source = '题目,答案\n地球卫星？,月球\n1. 未填？\n$prompt,"首行\n2. 木星？\n末行"\n3. 计算1+1？\n答案：2'
+            .replaceAll(',', delimiter);
+        final analysis = EduMaterialIntakePipeline.analyze(fileName: '试卷.csv', rawText: source);
+        final view = redactMaterialPages([EduSourcePageRecord(pageNumber: 1, text: source)], analysis.questions);
+        expect(view.safePageText, isNot(matches(RegExp('首行|木星|末行'))), reason: source);
+        expect(analysis.questions.map((q) => q.stem), ['地球卫星？', '计算1+1？'], reason: source);
+        expect(analysis.questions.last.maskedAnswer, '2');
+      }
+    }
+  });
+
+  test('an inch mark before a multiline field cannot cancel its opening quote', () {
+    for (final delimiter in [',', '\t']) {
+      final source = '题目,答案\n1" 等于多少？,"第一行\n---\n2. SECRET？\n末行"\n地球卫星？,月球\n\n3. 计算1+1？\n答案：2'.replaceAll(
+        ',',
+        delimiter,
+      );
+      final analysis = EduMaterialIntakePipeline.analyze(fileName: '试卷.txt', rawText: source);
+      expect(analysis.extracted.pages, hasLength(1));
+      expect(analysis.questions.map((q) => q.maskedAnswer), ['月球', '2']);
+      expect(analysis.questions.map((q) => q.buildStudentPrompt()).join(), isNot(matches(RegExp('月球|SECRET|末行'))));
     }
   });
 
@@ -419,6 +507,86 @@ void main() {
     await tester.tap(reveal);
     await tester.pumpAndSettle();
     expect(find.text('已记为已看'), findsOneWidget);
+  });
+
+  testWidgets('a pending or failed view stays masked, and a late reply cannot reveal a different paper', (
+    tester,
+  ) async {
+    final questions = splitExamQuestions(
+      const EduExtractedMaterial(
+        fileName: '练习.csv',
+        format: 'csv',
+        pages: [EduMaterialPage(pageNumber: 1, label: 'P.1', text: '题目,答案,解析\n地球的卫星是什么？,月球,天然卫星')],
+        truncated: false,
+      ),
+    );
+    final pending = Completer<bool>();
+    final retry = Completer<bool>();
+    var writes = 0;
+    Widget build(String fileName) => _app(
+      EduSourceViewerSheet(
+        snippet: EduSourceSnippet(fileName: fileName, pageLabel: 'P.1', pageText: '地球的卫星是什么？'),
+        material: (
+          questions: questions,
+          recordView: (question) {
+            expect(question, same(questions.single));
+            return switch (++writes) {
+              1 => pending.future,
+              2 => retry.future,
+              _ => Future.value(true),
+            };
+          },
+        ),
+      ),
+    );
+    await tester.pumpWidget(build('甲卷'));
+    final reveal = find.text('查看第 1 题答案');
+    await tester.tap(reveal);
+    await tester.tap(reveal);
+    await tester.pump();
+    expect(writes, 1);
+    expect(find.textContaining('月球'), findsNothing);
+    pending.complete(false);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('未能保存查看记录'), findsOneWidget);
+    expect(find.textContaining('月球'), findsNothing);
+    await tester.tap(reveal);
+    await tester.pumpWidget(build('乙卷'));
+    retry.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('月球'), findsNothing);
+    expect(find.text('已记为已看'), findsNothing);
+    await tester.tap(reveal);
+    await tester.pumpAndSettle();
+    expect(writes, 3);
+    expect(find.textContaining('月球'), findsOneWidget);
+  });
+
+  testWidgets('a raw answer key discloses its scope and records the whole group before opening', (tester) async {
+    final questions = [_question(1), _question(2)];
+    var calls = 0;
+    await tester.pumpWidget(
+      _app(
+        EduSourceViewerSheet(
+          snippet: const EduSourceSnippet(fileName: '原卷', pageLabel: 'P.1', pageText: '问题', maskedAnswer: '全卷答案'),
+          material: (
+            questions: questions,
+            recordView: (question) async {
+              expect(question, isNull);
+              return ++calls == 2;
+            },
+          ),
+        ),
+      ),
+    );
+    expect(find.textContaining('全部记为已看'), findsOneWidget);
+    final reveal = find.text('查看原卷参考答案（记为已看）');
+    await tester.tap(reveal);
+    await tester.pumpAndSettle();
+    expect(find.text('全卷答案'), findsNothing);
+    await tester.tap(reveal);
+    await tester.pumpAndSettle();
+    expect(find.text('全卷答案'), findsOneWidget);
   });
 
   testWidgets('gate never advertises a scheduled retest on pending or failed writes', (tester) async {

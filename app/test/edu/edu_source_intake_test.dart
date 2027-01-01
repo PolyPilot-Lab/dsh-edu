@@ -90,7 +90,8 @@ void main() {
 
       await tester.tap(find.text('送上白板细讲'));
       await tester.pumpAndSettle();
-      expect(sent, sampleSnippet);
+      expect(sent!.pageText, sampleSnippet.pageText);
+      expect(sent!.maskedAnswer, isNull);
       expect(find.text('忠实原页 · 仅展示可读原文'), findsNothing);
     });
   });
@@ -166,7 +167,8 @@ void main() {
       // Send to board closes sheet and delivers snippet.
       await tester.tap(find.text('送上白板细讲'));
       await tester.pumpAndSettle();
-      expect(boardSnippet, sampleSnippet);
+      expect(boardSnippet!.pageText, sampleSnippet.pageText);
+      expect(boardSnippet!.maskedAnswer, isNull);
       expect(find.text('忠实原页 · 仅展示可读原文'), findsNothing);
       expect(tester.takeException(), isNull);
     });

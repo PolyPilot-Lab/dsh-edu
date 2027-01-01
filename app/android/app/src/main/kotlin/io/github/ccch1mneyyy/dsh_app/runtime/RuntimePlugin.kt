@@ -202,6 +202,7 @@ class RuntimePlugin :
                         phoneStorage = call.argument<Boolean>("phoneStorage") == true,
                         mode = call.argument<String>("mode"),
                         visualReplies = call.argument<Boolean>("visualReplies") != false,
+                        eduEdition = call.argument<Boolean>("eduEdition") == true,
                     )
                     result.success(null)
                 } catch (error: RootMaintenanceActiveException) {

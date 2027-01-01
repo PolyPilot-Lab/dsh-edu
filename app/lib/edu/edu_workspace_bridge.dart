@@ -16,12 +16,15 @@ import 'package:path_provider/path_provider.dart';
 
 import '../board/edu_board_archive.dart';
 import '../board/edu_math_expr.dart';
-import '../state/hosts_state.dart';
+import '../state/edu_host_scope.dart';
 import '../state/study_ledger_state.dart';
 import 'edu_bookshelf_model.dart';
 import 'edu_bookshelf_store.dart';
 import 'edu_exam_splitter.dart';
 import 'edu_material_parser.dart';
+import 'edu_paper_identity.dart';
+
+export 'edu_bookshelf_model.dart' show eduQuestionsFromRecord;
 
 // ---------------------------------------------------------------------------
 // 1. Whiteboard Archive Providers
@@ -43,9 +46,8 @@ final eduBoardSupportDirectoryProvider = Provider<Future<Directory> Function()>(
 /// Legacy archives may belong to any host. Even the default host needs its
 /// own namespace; a display name is neither stable nor an owner identifier.
 final eduBoardArchiveProvider = Provider<EduBoardArchive>((ref) {
-  final host = ref.watch(activeHostProvider);
+  final scope = ref.watch(eduHostScopeProvider);
   final support = ref.watch(eduBoardSupportDirectoryProvider);
-  final scope = sha256.convert(utf8.encode(jsonEncode([host.kind.name, host.id]))).toString();
   return EduBoardArchive(
     hostScope: scope,
     rootDir: () async => Directory.fromUri((await support()).uri.resolve('edu_boards_by_host/$scope/')),
@@ -299,7 +301,14 @@ abstract final class EduMaterialIntakePipeline {
         ),
     ]);
 
+    // Reimporting the very same legacy paper must not clear an earlier view.
+    late final tag = eduPaperTag(analyzed.extracted.fileName, pages.map((p) => p.text));
+    final previous = book.materials
+        .where((m) => m.hasLegacyKeys && m.fileName.trim() == analyzed.extracted.fileName.trim() && m.paperTag == tag)
+        .firstOrNull;
     final record = EduMaterialRecord(
+      scopedKeys: previous?.scopedKeys ?? true,
+      legacyNumbers: previous?.legacyNumbers ?? const [],
       id: _nextMaterialId(analyzed.extracted, timestamp),
       fileName: analyzed.extracted.fileName,
       format: analyzed.extracted.format,
@@ -326,6 +335,7 @@ abstract final class EduMaterialIntakePipeline {
     required String subject,
     required EduAnalyzedIntake analyzed,
     required String modeName,
+    EduMaterialRecord? savedMaterial,
     int? sprintMinutes,
   }) {
     final cleanSubject = normalizeEduSubjectDisplayName(subject);
@@ -333,24 +343,19 @@ abstract final class EduMaterialIntakePipeline {
     final normalizedMode = modeName.trim().toLowerCase();
     final validSprintMinutes = (sprintMinutes != null && sprintMinutes > 0) ? sprintMinutes : null;
 
-    if (normalizedMode == 'whiteboardlecture' || normalizedMode == 'whiteboard_lecture') {
-      return _buildWhiteboardLecturePrompt(
-        subject: effectiveSubject,
-        analyzed: analyzed,
-        sprintMinutes: validSprintMinutes,
-      );
-    }
     if (normalizedMode == 'quickreference' || normalizedMode == 'quick_reference') {
-      return _buildQuickReferencePrompt(
-        subject: effectiveSubject,
-        analyzed: analyzed,
-      );
+      return _buildQuickReferencePrompt(subject: effectiveSubject, analyzed: analyzed);
     }
-    return _buildPracticeMaskedPrompt(
-      subject: effectiveSubject,
-      analyzed: analyzed,
-      sprintMinutes: validSprintMinutes,
-    );
+    final build = normalizedMode == 'whiteboardlecture' || normalizedMode == 'whiteboard_lecture'
+        ? _buildWhiteboardLecturePrompt
+        : _buildPracticeMaskedPrompt;
+    final prompt = build(subject: effectiveSubject, analyzed: analyzed, sprintMinutes: validSprintMinutes);
+    final first = savedMaterial != null && savedMaterial.hasLegacyKeys
+        ? eduQuestionsFromRecord(savedMaterial).firstOrNull
+        : analyzed.firstQuestion;
+    if (first == null) return prompt;
+    final key = eduLedgerKeyForQuestion(subject: effectiveSubject, question: first);
+    return '$prompt\n本题白板的 ledgerKey 请原样填写「$key」。';
   }
 
   /// Builds a zero-answer-leak practice prompt for a specific [question] inside
@@ -466,8 +471,10 @@ abstract final class EduMaterialIntakePipeline {
         ..writeln(first.buildStudentPrompt())
         ..writeln()
         ..write(
-          '要求：请为这道题打开一块分步互动白板（dsh-board，开启 revealStepByStep），每步提供简洁的语音讲解 say、'
-          '与步骤同步的视觉高亮线索 cues，并在合适时嵌入互动实验区（interactive lab）供我动手调节验证，'
+          '要求：请直接在回复里输出单个 dsh-board 围栏 JSON 生成原生分步互动白板（开启 revealStepByStep / "reveal":"step"），'
+          '先闭合简短有用的第 1 步 steps[0]（含 body 与简洁的语音讲解 say），供客户端解析并预览，是否展开白板遵循客户端设置。继续在同一 steps 数组续写后续步骤；'
+          '无需调用工具绘图，严禁创建 HTML、网页或文件附件，也不要先报计划。'
+          '每步配合与步骤同步的视觉高亮线索 cues，并在合适时嵌入互动实验区（interactive lab）供我动手调节验证，'
           '同时标注来源原页（${first.pageLabel}）。',
         );
       return buf.toString();
@@ -482,8 +489,10 @@ abstract final class EduMaterialIntakePipeline {
         ..writeln(excerpt)
         ..writeln()
         ..write(
-          '要求：请围绕上方节选打开一块分步互动白板（dsh-board，开启 revealStepByStep），每步配备 say 讲解与 cues 高亮引导，'
-          '并在合适时嵌入互动实验区（interactive lab）直观演示核心概念，注明来源页 ${firstPage.label}。',
+          '要求：请围绕上方节选直接在回复里输出单个 dsh-board 围栏 JSON 生成原生分步互动白板（开启 revealStepByStep / "reveal":"step"），'
+          '先闭合简短有用的第 1 步 steps[0]（含 body 与简洁 say 讲解），供客户端解析并预览，是否展开白板遵循客户端设置。继续在同一 steps 数组续写后续步骤；'
+          '无需调用工具绘图，严禁创建 HTML、网页或文件附件，也不要先报计划。'
+          '每步配备 cues 高亮引导，并在合适时嵌入互动实验区（interactive lab）直观演示核心概念，注明来源页 ${firstPage.label}。',
         );
       return buf.toString();
     }
@@ -943,6 +952,14 @@ class EduSprintController extends Notifier<EduActiveSprint?> {
   }) {
     _sessionId = sessionId;
     final byKey = {for (final item in ledger.items) item.key: item};
+    // A first pass can write only the variant. An actual original record
+    // always wins, especially after the student has opened its answer.
+    for (final item in ledger.items) {
+      final original = item.variantOf;
+      if (original != null && item.status == StudyItemStatus.independentPass && !item.assisted && !item.seenAnswer) {
+        byKey.putIfAbsent(original, () => item);
+      }
+    }
     final weak = {...assistedOrWrongIds};
     final passed = {...passedIds};
     for (final q in allQuestions) {
@@ -1068,7 +1085,17 @@ final eduSprintControllerProvider = NotifierProvider<EduSprintController, EduAct
   EduSprintController.new,
 );
 
-/// Builds the canonical study-ledger key (`<科目>/<来源·第N题>`) for a parsed question.
+/// Repeated imports share the same ledger entry and consume one sprint slot.
+List<EduParsedQuestion> eduSprintQuestionsForBook(EduSubjectBook book) {
+  final seen = <String>{};
+  return [
+    for (final material in book.materials)
+      for (final question in eduQuestionsFromRecord(material))
+        if (seen.add(question.id)) question,
+  ];
+}
+
+/// Builds the canonical study-ledger key for a parsed question.
 String eduLedgerKeyForQuestion({
   required String subject,
   required EduParsedQuestion question,
@@ -1077,7 +1104,8 @@ String eduLedgerKeyForQuestion({
   final effectiveSubject = cleanSubject.isEmpty ? '未分科' : cleanSubject;
   if (question.ledgerKey case final key?) return key;
   final source = question.sourceFile.trim().isEmpty ? '练习' : question.sourceFile.trim();
-  return '$effectiveSubject/$source·第${question.numberLabel}题';
+  final suffix = question.ledgerTag == null ? '' : '·${question.ledgerTag}';
+  return '$effectiveSubject/$source·第${question.numberLabel}题$suffix';
 }
 
 /// Atomically records a sprint question outcome in [StudyLedgerLocalWriter]

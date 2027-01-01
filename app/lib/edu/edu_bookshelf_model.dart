@@ -4,6 +4,10 @@
 
 import 'dart:convert';
 
+import 'edu_exam_splitter.dart';
+import 'edu_material_parser.dart';
+import 'edu_paper_identity.dart';
+
 /// Current persisted schema version for [EduBookshelfState].
 const int eduBookshelfSchemaVersion = 1;
 
@@ -107,6 +111,8 @@ final class EduMaterialRecord {
     required this.importedAt,
     this.pages = const [],
     this.questionCount = 0,
+    this.scopedKeys = false,
+    this.legacyNumbers = const [],
     this.warning,
   });
 
@@ -116,6 +122,14 @@ final class EduMaterialRecord {
   final String importedAt;
   final List<EduSourcePageRecord> pages;
   final int questionCount;
+
+  /// Absent on older shelves whose unambiguous history uses filename and number.
+  final bool scopedKeys;
+
+  /// After resolving namesakes, only these numbers still own an untagged key.
+  final List<String> legacyNumbers;
+  bool get hasLegacyKeys => !scopedKeys || legacyNumbers.isNotEmpty;
+  String get paperTag => eduPaperTag(fileName, pages.map((page) => page.text));
   final String? warning;
 
   int get pageCount => pages.length;
@@ -135,6 +149,8 @@ final class EduMaterialRecord {
     String? importedAt,
     List<EduSourcePageRecord>? pages,
     int? questionCount,
+    bool? scopedKeys,
+    List<String>? legacyNumbers,
     String? warning,
     bool clearWarning = false,
   }) => EduMaterialRecord(
@@ -144,6 +160,8 @@ final class EduMaterialRecord {
     importedAt: importedAt ?? this.importedAt,
     pages: pages == null ? this.pages : List.unmodifiable(pages),
     questionCount: questionCount ?? this.questionCount,
+    scopedKeys: scopedKeys ?? this.scopedKeys,
+    legacyNumbers: legacyNumbers == null ? this.legacyNumbers : List.unmodifiable(legacyNumbers),
     warning: clearWarning ? null : (warning ?? this.warning),
   );
 
@@ -154,6 +172,8 @@ final class EduMaterialRecord {
     'importedAt': importedAt,
     'pages': [for (final page in pages) page.toJson()],
     'questionCount': questionCount,
+    if (scopedKeys) 'scopedKeys': true,
+    if (legacyNumbers.isNotEmpty) 'legacyNumbers': legacyNumbers,
     if (warning != null) 'warning': warning,
   };
 
@@ -183,6 +203,11 @@ final class EduMaterialRecord {
       importedAt: importedAt,
       pages: List.unmodifiable(pages),
       questionCount: questionCount,
+      scopedKeys: raw['scopedKeys'] == true,
+      legacyNumbers: switch (raw['legacyNumbers']) {
+        final List numbers => List.unmodifiable(numbers.whereType<String>()),
+        _ => const [],
+      },
       warning: warning,
     );
   }
@@ -204,6 +229,8 @@ final class EduMaterialRecord {
           format == other.format &&
           importedAt == other.importedAt &&
           questionCount == other.questionCount &&
+          scopedKeys == other.scopedKeys &&
+          _listEquals(legacyNumbers, other.legacyNumbers) &&
           warning == other.warning &&
           _listEquals(pages, other.pages);
 
@@ -214,6 +241,8 @@ final class EduMaterialRecord {
     format,
     importedAt,
     questionCount,
+    scopedKeys,
+    Object.hashAll(legacyNumbers),
     warning,
     Object.hashAll(pages),
   );
@@ -222,6 +251,24 @@ final class EduMaterialRecord {
   String toString() =>
       'EduMaterialRecord(id: $id, fileName: $fileName, format: $format, '
       'pages: ${pages.length}, questionCount: $questionCount)';
+}
+
+/// Reopening and sprint planning must agree on the same paper and position.
+List<EduParsedQuestion> eduQuestionsFromRecord(EduMaterialRecord record) {
+  if (record.pages.isEmpty) return const [];
+  return splitExamQuestions(
+    EduExtractedMaterial(
+      fileName: record.fileName,
+      format: record.format,
+      pages: [
+        for (final p in record.pages) EduMaterialPage(pageNumber: p.pageNumber, label: p.displayLabel, text: p.text),
+      ],
+      truncated: false,
+      warning: record.warning,
+    ),
+    legacyKeys: record.hasLegacyKeys,
+    legacyNumbers: record.scopedKeys ? record.legacyNumbers.toSet() : null,
+  );
 }
 
 /// One course/subject book on the student's personal offline bookshelf.
@@ -330,6 +377,39 @@ final class EduSubjectBook {
         final parsed = EduMaterialRecord.tryFromJson(entry);
         if (parsed != null && seenMaterialIds.add(parsed.id)) {
           materials.add(parsed);
+        }
+      }
+    }
+
+    // A legacy key uses both filename and number. Count each paper once,
+    // then persist ownership so removing a sibling cannot reassign a collision.
+    final legacy = <String, List<int>>{};
+    for (final (index, material) in materials.indexed) {
+      if (!material.scopedKeys) (legacy[material.fileName.trim()] ??= []).add(index);
+    }
+    for (final group in legacy.values) {
+      if (group.length < 2) continue;
+      final papers = <String, List<int>>{};
+      for (final i in group) {
+        (papers[materials[i].paperTag] ??= []).add(i);
+      }
+      if (papers.length < 2) continue;
+      final counts = <String, int>{};
+      final numbers = {
+        for (final copies in papers.values)
+          // Repeated labels already used distinct tagged keys on the old shelf.
+          copies: [
+            for (final q in eduQuestionsFromRecord(materials[copies.first]))
+              if (q.ledgerTag == null) q.numberLabel,
+          ],
+      };
+      for (final number in numbers.values.expand((labels) => labels)) {
+        counts[number] = (counts[number] ?? 0) + 1;
+      }
+      for (final entry in numbers.entries) {
+        final unique = entry.value.where((n) => counts[n] == 1).toList();
+        for (final i in entry.key) {
+          materials[i] = materials[i].copyWith(scopedKeys: true, legacyNumbers: unique);
         }
       }
     }

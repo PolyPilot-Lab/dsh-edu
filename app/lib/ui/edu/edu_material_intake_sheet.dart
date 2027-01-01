@@ -11,6 +11,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../../edu/edu_bookshelf_model.dart' show EduMaterialRecord;
 import '../../edu/edu_exam_splitter.dart' show containsAnswerTable, isStandaloneAnswerLine;
 import '../../edu/edu_material_parser.dart';
 import '../../edu/edu_workspace_bridge.dart';
@@ -40,6 +41,8 @@ String eduIntakeSkillForMode(EduIntakeMode mode) => switch (mode) {
 ({String name, Uint8List bytes})? buildEduIntakeUploadPayload({
   required EduIntakeResult result,
   required EduAnalyzedIntake analyzed,
+  String? subject,
+  EduMaterialRecord? savedMaterial,
 }) {
   final rawBytes = result.imageBytes;
   final fromFile = rawBytes != null && rawBytes.isNotEmpty;
@@ -50,7 +53,8 @@ String eduIntakeSkillForMode(EduIntakeMode mode) => switch (mode) {
   }
   if (!fromFile && result.rawText.trim().isEmpty) return null;
   final maskedContent = EduMaterialIntakePipeline.buildIntakePrompt(
-    subject: result.subject,
+    subject: subject ?? result.subject,
+    savedMaterial: savedMaterial,
     analyzed: analyzed,
     modeName: result.mode.name,
   );
@@ -67,8 +71,15 @@ ComposeRequest? buildEduIntakeRequest(
   EduIntakeResult result,
   EduAnalyzedIntake analyzed, {
   required ComposeOrigin origin,
+  required String subject,
+  required EduMaterialRecord? savedMaterial,
 }) {
-  final upload = buildEduIntakeUploadPayload(result: result, analyzed: analyzed);
+  final upload = buildEduIntakeUploadPayload(
+    result: result,
+    analyzed: analyzed,
+    subject: subject,
+    savedMaterial: savedMaterial,
+  );
   if (upload == null) return null;
   return ComposeRequest(
     origin: origin,

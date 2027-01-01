@@ -23,6 +23,7 @@ enum ReadAloudPhase { idle, loading, playing }
 class ReadAloudState {
   const ReadAloudState({
     this.id,
+    this.completedId,
     this.phase = ReadAloudPhase.idle,
     this.playbackRate = 1.0,
     this.elapsedMs = 0,
@@ -31,6 +32,10 @@ class ReadAloudState {
 
   /// The reply being read (its message id), or null.
   final String? id;
+
+  /// Set only on the transition to idle after a whole utterance played.
+  /// Cancellation, replacement and failures must not advance a lecture.
+  final String? completedId;
   final ReadAloudPhase phase;
 
   /// Playback speed multiplier (`0.75..1.5`, default `1.0`).
@@ -90,7 +95,8 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     return const ReadAloudState();
   }
 
-  ReadAloudState _idleState() => ReadAloudState(playbackRate: state.playbackRate);
+  ReadAloudState _idleState({String? completedId}) =>
+      ReadAloudState(playbackRate: state.playbackRate, completedId: completedId);
 
   /// Updates the read-aloud speed multiplier (clamped to `0.75..1.5`).
   ///
@@ -229,8 +235,8 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       switch (event) {
         case SpeechOutStarted():
           _startTicker(messageId);
-        case SpeechOutDone():
-          _clear(out);
+        case SpeechOutDone(:final natural):
+          _clear(out, completedId: natural ? messageId : null);
         case SpeechOutFailed(:final error):
           _clear(out);
           onError?.call(error);
@@ -324,13 +330,13 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     _boundariesComplete = false;
   }
 
-  void _clear(SpeechOut out) {
+  void _clear(SpeechOut out, {String? completedId}) {
     if (!identical(_out, out)) return;
     _stopTicker();
     _out = null;
     unawaited(_sub?.cancel());
     _sub = null;
-    state = _idleState();
+    state = _idleState(completedId: completedId);
     if (_modifiedEdgeDefaultSpeed) setEdgeTtsDefaultSpeed(state.playbackRate);
   }
 

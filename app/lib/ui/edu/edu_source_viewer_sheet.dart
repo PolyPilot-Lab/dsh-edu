@@ -9,8 +9,19 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../edu/edu_exam_splitter.dart';
+import '../../edu/edu_source_redaction.dart';
+import '../../l10n/l10n.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+
+part 'edu_source_question_card.dart';
+
+/// A null question denotes an unsplittable key covering the material.
+typedef EduSourceMaterial = ({
+  List<EduParsedQuestion> questions,
+  Future<bool> Function(EduParsedQuestion? question) recordView,
+});
 
 /// Immutable verbatim page snippet surfaced from a textbook, slide deck, or exam.
 @immutable
@@ -212,7 +223,9 @@ class EduSourceBadgeChip extends StatelessWidget {
 Future<void> showEduSourceViewerSheet(
   BuildContext context, {
   required EduSourceSnippet snippet,
+  String? extractionWarning,
   bool Function()? isCurrent,
+  EduSourceMaterial? material,
   Future<bool> Function()? onRevealMaskedAnswer,
   ValueChanged<EduSourceSnippet>? onSendToBoard,
 }) {
@@ -235,6 +248,8 @@ Future<void> showEduSourceViewerSheet(
           height: double.infinity,
           child: EduSourceViewerSheet(
             snippet: snippet,
+            extractionWarning: extractionWarning,
+            material: material,
             isSideDrawer: true,
             isCurrent: isCurrent,
             onRevealMaskedAnswer: onRevealMaskedAnswer,
@@ -270,6 +285,8 @@ Future<void> showEduSourceViewerSheet(
       heightFactor: 0.88,
       child: EduSourceViewerSheet(
         snippet: snippet,
+        extractionWarning: extractionWarning,
+        material: material,
         isSideDrawer: false,
         isCurrent: isCurrent,
         onRevealMaskedAnswer: onRevealMaskedAnswer,
@@ -285,6 +302,8 @@ class EduSourceViewerSheet extends StatefulWidget {
   const EduSourceViewerSheet({
     super.key,
     required this.snippet,
+    this.extractionWarning,
+    this.material,
     this.isSideDrawer = false,
     this.isCurrent,
     this.onRevealMaskedAnswer,
@@ -292,6 +311,9 @@ class EduSourceViewerSheet extends StatefulWidget {
   });
 
   final EduSourceSnippet snippet;
+  // Kept out of the verbatim excerpt and any subsequent whiteboard prompt.
+  final String? extractionWarning;
+  final EduSourceMaterial? material;
   final bool isSideDrawer;
   final bool Function()? isCurrent;
   final Future<bool> Function()? onRevealMaskedAnswer;
@@ -302,40 +324,58 @@ class EduSourceViewerSheet extends StatefulWidget {
 }
 
 class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
-  bool _answerRevealed = false;
-  bool _hasLoggedReveal = false;
-
-  bool _logging = false;
-  bool _logFailed = false;
+  // The list is lazy. Keep reveal state here so scrolling offscreen and
+  // back does not write a second view or reveal the next row by accident.
+  static const _single = '';
+  var _logged = <String>{};
+  String? _visible;
+  String? _saving;
+  String? _failed;
 
   bool get _isCurrent => widget.isCurrent?.call() ?? true;
 
-  Future<void> _handleRevealAnswer() async {
-    if (_logging) return;
-    // The previous write suppresses duplicate logging, not the ownership check.
-    if (!_isCurrent) {
-      setState(() => _logFailed = true);
-      return;
+  @override
+  void didUpdateWidget(EduSourceViewerSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.snippet != oldWidget.snippet || widget.material?.questions != oldWidget.material?.questions) {
+      _logged = {};
+      _visible = _saving = _failed = null;
     }
-    final record = widget.onRevealMaskedAnswer;
-    if (!_hasLoggedReveal && record != null) {
-      setState(() => _logging = true);
-      final recorded = await record().catchError((Object _) => false);
-      if (!mounted) return;
-      final saved = recorded && _isCurrent;
-      setState(() {
-        _logging = false;
-        _logFailed = !saved;
-        _hasLoggedReveal = saved;
-      });
-      if (!saved) return;
-    }
-    setState(() => _answerRevealed = true);
   }
 
-  void _handleHideAnswer() {
-    setState(() => _answerRevealed = false);
+  Future<void> _handleRevealAnswer([EduParsedQuestion? question]) async {
+    if (_saving != null) return;
+    final id = question?.id ?? _single;
+    if (!_isCurrent) {
+      setState(() => _failed = id);
+      return;
+    }
+    final logged = _logged;
+    final material = widget.material;
+    final record = material == null ? widget.onRevealMaskedAnswer : () => material.recordView(question);
+    if (!logged.contains(id) && record != null) {
+      setState(() {
+        _saving = id;
+        _failed = null;
+      });
+      final recorded = await Future<bool>.sync(record).catchError((Object _) => false);
+      if (!mounted || !identical(_logged, logged)) return;
+      final saved = recorded && _isCurrent;
+      setState(() {
+        _saving = null;
+        if (saved) {
+          logged.add(id);
+          _visible = id;
+        } else {
+          _failed = id;
+        }
+      });
+      return;
+    }
+    setState(() => _visible = id);
   }
+
+  void _handleHideAnswer() => setState(() => _visible = null);
 
   void _handleClose() {
     Navigator.of(context).maybePop();
@@ -346,7 +386,17 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
     if (nav.canPop()) {
       nav.pop();
     }
-    if (_isCurrent) widget.onSendToBoard?.call(widget.snippet);
+    if (!_isCurrent) return;
+    final snippet = widget.snippet;
+    widget.onSendToBoard?.call(
+      EduSourceSnippet(
+        fileName: snippet.fileName,
+        pageLabel: snippet.pageLabel,
+        pageText: snippet.pageText,
+        highlightQuery: snippet.highlightQuery,
+        subject: snippet.subject,
+      ),
+    );
   }
 
   IconData _fileIcon(String name) {
@@ -364,24 +414,9 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
     final snippet = widget.snippet;
     final hasSubject = snippet.subject != null && snippet.subject!.trim().isNotEmpty;
     final hasAnswer = snippet.maskedAnswer != null && snippet.maskedAnswer!.trim().isNotEmpty;
-    final query = snippet.highlightQuery?.trim() ?? '';
-
-    final pageBaseStyle = (theme.textTheme.bodyMedium ?? const TextStyle(fontSize: 15)).copyWith(
-      color: palette.ink,
-      fontSize: 15,
-      height: 1.75,
-    );
-    final highlightStyle = pageBaseStyle.copyWith(
-      backgroundColor: palette.highlightBg,
-      color: palette.highlightInk,
-      fontWeight: FontWeight.w600,
-    );
-    final highlighted = buildHighlightedSourceSpans(
-      text: snippet.pageText,
-      query: query,
-      baseStyle: pageBaseStyle,
-      highlightStyle: highlightStyle,
-    );
+    final questions = widget.material?.questions;
+    final structured = questions != null && questions.any((q) => q.hasMaskedSolution);
+    final warning = _buildExtractionWarning(context, palette);
 
     final borderRadius = widget.isSideDrawer
         ? const BorderRadius.horizontal(left: Radius.circular(AppShape.xl))
@@ -418,28 +453,108 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
             _buildHeader(context, palette, hasSubject),
             Divider(height: 1, thickness: 1, color: palette.hairline),
             Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.xl),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (query.isNotEmpty) ...[
-                      _buildEvidenceBanner(context, palette, query, highlighted.matchCount),
-                      const SizedBox(height: AppSpace.md),
-                    ],
-                    _buildVerbatimPageCard(context, palette, snippet, highlighted.spans),
-                    if (hasAnswer) ...[
-                      const SizedBox(height: AppSpace.lg),
-                      _buildMaskedAnswerCard(context, palette, snippet.maskedAnswer!.trim()),
-                    ],
-                  ],
-                ),
-              ),
+              child: structured
+                  ? ListView.builder(
+                      padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.xl),
+                      itemCount: questions.length + 1,
+                      itemBuilder: (context, index) {
+                        if (index == 0) {
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              ?warning,
+                              Text(
+                                context.l10n.eduSourceOneNotice,
+                                style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk),
+                              ),
+                            ],
+                          );
+                        }
+                        final q = questions[index - 1];
+                        final visible = _visible == q.id;
+                        return _SourceQuestionCard(
+                          question: q,
+                          visible: visible,
+                          viewed: _logged.contains(q.id),
+                          failed: _failed == q.id,
+                          onToggle: visible
+                              ? _handleHideAnswer
+                              : (_saving == null ? () => _handleRevealAnswer(q) : null),
+                        );
+                      },
+                    )
+                  : _buildPage(context, palette, hasAnswer, warning),
             ),
             Divider(height: 1, thickness: 1, color: palette.hairline),
             _buildFooter(context, palette, scheme),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget? _buildExtractionWarning(BuildContext context, _SourcePaperPalette palette) {
+    final message = widget.extractionWarning?.trim() ?? '';
+    if (message.isEmpty) return null;
+    return Container(
+      margin: const EdgeInsets.only(bottom: AppSpace.md),
+      padding: const EdgeInsets.all(AppSpace.md),
+      decoration: ShapeDecoration(
+        color: palette.highlightBannerBg,
+        shape: AppShape.outlined(palette.highlightBannerBorder, radius: AppShape.md),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(AppIcons.warning, size: 16, color: palette.highlightInk),
+          const SizedBox(width: AppSpace.sm),
+          Expanded(
+            child: Text(message, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: palette.highlightInk)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPage(BuildContext context, _SourcePaperPalette palette, bool hasAnswer, Widget? warning) {
+    final theme = Theme.of(context);
+    final snippet = widget.snippet;
+    final query = snippet.highlightQuery?.trim() ?? '';
+
+    final pageBaseStyle = (theme.textTheme.bodyMedium ?? const TextStyle(fontSize: 15)).copyWith(
+      color: palette.ink,
+      fontSize: 15,
+      height: 1.75,
+    );
+    final highlightStyle = pageBaseStyle.copyWith(
+      backgroundColor: palette.highlightBg,
+      color: palette.highlightInk,
+      fontWeight: FontWeight.w600,
+    );
+    final highlighted = buildHighlightedSourceSpans(
+      text: snippet.pageText,
+      query: query,
+      baseStyle: pageBaseStyle,
+      highlightStyle: highlightStyle,
+    );
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.xl),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ?warning,
+          if (query.isNotEmpty) ...[
+            _buildEvidenceBanner(context, palette, query, highlighted.matchCount),
+            const SizedBox(height: AppSpace.md),
+          ],
+          if (warning == null || snippet.pageText.trim().isNotEmpty)
+            _buildVerbatimPageCard(context, palette, snippet, highlighted.spans),
+          if (hasAnswer) ...[
+            const SizedBox(height: AppSpace.lg),
+            _buildMaskedAnswerCard(context, palette, snippet.maskedAnswer!.trim()),
+          ],
+        ],
       ),
     );
   }
@@ -654,14 +769,13 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
 
   Widget _buildMaskedAnswerCard(BuildContext context, _SourcePaperPalette palette, String maskedAnswer) {
     final theme = Theme.of(context);
+    final revealed = _visible == _single;
+    final material = widget.material;
 
     return Container(
       decoration: ShapeDecoration(
-        color: _answerRevealed ? palette.answerRevealedBg : palette.wellBg,
-        shape: AppShape.outlined(
-          _answerRevealed ? palette.highlightBannerBorder : palette.hairline,
-          radius: AppShape.lg,
-        ),
+        color: revealed ? palette.answerRevealedBg : palette.wellBg,
+        shape: AppShape.outlined(revealed ? palette.highlightBannerBorder : palette.hairline, radius: AppShape.lg),
       ),
       padding: const EdgeInsets.all(AppSpace.lg),
       child: Column(
@@ -677,9 +791,9 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
-                    _answerRevealed ? AppIcons.unlock : AppIcons.lock,
+                    revealed ? AppIcons.unlock : AppIcons.lock,
                     size: 16,
-                    color: _answerRevealed ? palette.highlightInk : palette.mutedInk,
+                    color: revealed ? palette.highlightInk : palette.mutedInk,
                   ),
                   const SizedBox(width: 6),
                   Text(
@@ -691,7 +805,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
                   ),
                 ],
               ),
-              if (_hasLoggedReveal)
+              if (_logged.contains(_single))
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: ShapeDecoration(
@@ -704,7 +818,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
                       Icon(AppIcons.warning, size: 12, color: palette.highlightInk),
                       const SizedBox(width: 4),
                       Text(
-                        '已记为已看',
+                        context.l10n.eduSourceSaved,
                         style: theme.textTheme.labelSmall?.copyWith(
                           color: palette.highlightInk,
                           fontWeight: FontWeight.w600,
@@ -716,18 +830,22 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
             ],
           ),
           const SizedBox(height: AppSpace.sm),
-          if (!_answerRevealed) ...[
+          if (!revealed) ...[
             Text(
-              _logFailed
-                  ? '未能保存查看记录，答案仍然遮挡。请重试。'
-                  : '为防止看懂答案误以为会做，本题参考答案默认遮挡。查看后会在学习记录中标为「已看参考答案」。',
+              _failed == _single
+                  ? context.l10n.eduSourceSaveFailed
+                  : material == null
+                  ? '为防止看懂答案误以为会做，本题参考答案默认遮挡。查看后会在学习记录中标为「已看参考答案」。'
+                  : material.questions.isEmpty
+                  ? context.l10n.eduSourceFileNotice
+                  : context.l10n.eduSourceGroupNotice,
               style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk, height: 1.5),
             ),
             const SizedBox(height: AppSpace.md),
             Align(
               alignment: Alignment.centerLeft,
               child: OutlinedButton.icon(
-                onPressed: _logging ? null : _handleRevealAnswer,
+                onPressed: _saving != null ? null : _handleRevealAnswer,
                 icon: const Icon(AppIcons.showSecret, size: 16),
                 label: const Text('查看原卷参考答案（记为已看）'),
                 style: OutlinedButton.styleFrom(
@@ -760,7 +878,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
               child: TextButton.icon(
                 onPressed: _handleHideAnswer,
                 icon: const Icon(AppIcons.hideSecret, size: 15),
-                label: const Text('重新遮挡'),
+                label: Text(context.l10n.eduSourceHide),
                 style: TextButton.styleFrom(foregroundColor: palette.mutedInk),
               ),
             ),

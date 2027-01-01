@@ -17,9 +17,7 @@ import '../../board/edu_board_model.dart';
 import '../../desktop/platform.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
-import '../../edu/edu_exam_splitter.dart';
 import '../../edu/edu_source_redaction.dart';
-import '../../edu/edu_material_parser.dart';
 import '../../edu/edu_workspace_bridge.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
@@ -1568,8 +1566,9 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       bytes: result.imageBytes,
       rawText: result.rawText,
     );
+    EduMaterialRecord? savedMaterial;
     try {
-      await EduMaterialIntakePipeline.persistToBookshelf(
+      savedMaterial = await EduMaterialIntakePipeline.persistToBookshelf(
         bookshelf: ref.read(eduBookshelfProvider.notifier),
         subjectName: result.subject,
         analyzed: analyzed,
@@ -1585,7 +1584,13 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     if (!current()) return;
 
     final target = origin.afterSelectingNewChat;
-    final request = buildEduIntakeRequest(result, analyzed, origin: target);
+    final request = buildEduIntakeRequest(
+      result,
+      analyzed,
+      origin: target,
+      subject: ref.read(eduBookshelfProvider).bookByName(result.subject)?.name ?? result.subject,
+      savedMaterial: savedMaterial,
+    );
     if (request == null) return;
     setState(() => _selectedTab = EduDrawerTab.bookshelf);
     ref.read(currentSessionProvider.notifier).select(null);
@@ -1609,14 +1614,13 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     }
 
     final container = ProviderScope.containerOf(context, listen: false);
-    final host = ref.read(activeHostProvider);
     final archive = ref.read(eduBoardArchiveProvider);
     final effectiveSessionId = snapshot == null ? activeSessionId : snapshot.sessionId;
     var pinnedSessionId = effectiveSessionId;
 
     CallConversation callFactory() => ChatCallConversation(container, () async {
       try {
-        if (container.read(activeHostProvider) != host) return null;
+        if (container.read(eduBoardArchiveProvider) != archive) return null;
         final existing = pinnedSessionId ?? container.read(currentSessionProvider);
         if (existing != null && existing.isNotEmpty) {
           pinnedSessionId = existing;
@@ -1668,15 +1672,15 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
   }
 
   Future<void> _openArchivedBoard(EduDrawerBoardItem item) async {
-    final host = ref.read(activeHostProvider);
+    final archive = ref.read(eduBoardArchiveProvider);
     final session = ref.read(currentSessionProvider);
     EduBoardSnapshot? snap;
     try {
-      snap = await ref.read(eduBoardArchiveProvider).loadSnapshot(item.id, sessionId: item.sessionId);
+      snap = await archive.loadSnapshot(item.id, sessionId: item.sessionId);
     } catch (_) {
       snap = null;
     }
-    if (!mounted || host != ref.read(activeHostProvider) || session != ref.read(currentSessionProvider)) return;
+    if (!mounted || archive != ref.read(eduBoardArchiveProvider) || session != ref.read(currentSessionProvider)) return;
     final doc = snap?.parseBoardDoc();
     if (doc == null) {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
@@ -1704,22 +1708,15 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     if (record == null || !mounted) return;
 
     final pages = record.pages;
-    final pageLabel = pages.isEmpty
-        ? '原件'
-        : (pages.length == 1 ? pages.first.displayLabel : '${pages.first.displayLabel} · 共 ${pages.length} 页');
-    final extracted = EduExtractedMaterial(
-      fileName: record.fileName,
-      format: record.format,
-      pages: [
-        for (final p in pages) EduMaterialPage(pageNumber: p.pageNumber, label: p.displayLabel, text: p.text),
-      ],
-      truncated: false,
-      warning: record.warning,
-    );
-    final parsedQuestions = pages.isEmpty ? const <EduParsedQuestion>[] : splitExamQuestions(extracted);
-    final redacted = pages.isEmpty
-        ? (safePageText: record.warning ?? '', maskedAnswer: null)
-        : redactMaterialPages(pages, parsedQuestions);
+    // The number of readable pages need not equal the original page count.
+    final pageLabel = switch (pages.length) {
+      0 => '原件',
+      1 => pages.first.displayLabel,
+      _ when record.warning?.trim().isNotEmpty ?? false => '${pages.first.displayLabel} – ${pages.last.displayLabel}',
+      _ => '${pages.first.displayLabel} · 共 ${pages.length} 页',
+    };
+    final parsedQuestions = eduQuestionsFromRecord(record);
+    final redacted = redactMaterialPages(pages, parsedQuestions);
 
     final snippet = EduSourceSnippet(
       fileName: record.fileName,
@@ -1731,23 +1728,30 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
 
     final container = ProviderScope.containerOf(context, listen: false);
     final subjectName = owningBook?.name.trim() ?? '';
-    final ledgerKey = subjectName.isNotEmpty ? '$subjectName/${record.fileName}' : '未分科/${record.fileName}';
+    final sourceTag = record.scopedKeys && parsedQuestions.isEmpty ? '·${record.paperTag}' : '';
+    final ledgerKey = '${subjectName.isEmpty ? '未分科' : subjectName}/${record.fileName}$sourceTag';
     final fileName = record.fileName;
 
     await showEduSourceViewerSheet(
       context,
       snippet: snippet,
-      onRevealMaskedAnswer: () async {
-        final keys = revealedQuestionKeys(subjectName, parsedQuestions);
-        final result = await container.read(studyLedgerWriterProvider).recordView(
-          key: keys.firstOrNull ?? ledgerKey,
-          relatedKeys: keys.skip(1),
-          source: fileName,
-          sourceRef: pageLabel,
-          note: '在原页溯源层查看了参考答案',
-        );
-        return result.ok;
-      },
+      extractionWarning: record.warning,
+      material: (
+        questions: parsedQuestions,
+        recordView: (question) async {
+          // A raw key with no reliable mapping can expose the whole paper.
+          final viewed = question == null ? parsedQuestions : [question];
+          final keys = viewed.map((q) => eduLedgerKeyForQuestion(subject: subjectName, question: q));
+          final result = await container.read(studyLedgerWriterProvider).recordView(
+            key: keys.firstOrNull ?? ledgerKey,
+            relatedKeys: keys.skip(1),
+            source: fileName,
+            sourceRef: question?.pageLabel ?? pageLabel,
+            note: '在原页溯源层查看了参考答案',
+          );
+          return result.ok;
+        },
+      ),
       onSendToBoard: (s) {
         final trimmed = s.pageText.trim();
         final excerpt = trimmed.length > 700 ? '${trimmed.substring(0, 700)}…' : trimmed;
