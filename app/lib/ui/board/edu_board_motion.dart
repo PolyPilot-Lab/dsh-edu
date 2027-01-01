@@ -39,6 +39,9 @@ abstract final class EduBoardMotion {
 
   // ── Card, Surface & Chrome Transition Durations ────────────────────────────
 
+  /// Full cycle of the stationary pen's contact halo.
+  static const nibPulse = Duration(seconds: 2);
+
   /// New step card entrance (opacity `0 -> 1` + `8dp` vertical rise).
   static const cardEnter = AppMotion.standard;
 

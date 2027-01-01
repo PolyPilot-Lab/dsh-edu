@@ -20,6 +20,7 @@ import '../chat/render/markdown_math.dart';
 import '../edu/edu_source_viewer_sheet.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'edu_board_handwrite_reveal.dart';
 import 'edu_board_labs.dart';
 import 'edu_board_scratchpad.dart';
 import 'edu_board_stroke_font.dart';
@@ -37,6 +38,7 @@ class EduBoardCard extends StatefulWidget {
     this.surface = EduBoardSurface.whiteboard,
     double writeProgress = 1.0,
     bool writingActive = false,
+    this.restingNib = false,
     this.writeProgressListenable,
     this.onAnchorsMeasured,
     this.onScratchpadSubmit,
@@ -59,6 +61,9 @@ class EduBoardCard extends StatefulWidget {
   final EduBoardSurface surface;
   final double _writeProgress;
   final bool _writingActive;
+
+  /// Park a single pen on the last written section of the active card.
+  final bool restingNib;
 
   /// Optional per-card progressive writing listenable (`EduBoardWritingNotifier.progressFor(step.id)`)
   /// so only the active card rebuilds during 60/120fps board writing animations.
@@ -250,9 +255,10 @@ class _EduBoardCardState extends State<EduBoardCard> {
 
     // Pre-lay out every section so lines never jump, then progressively sweep
     // left-to-right / line-by-line with a live chalk/pen nib while writing.
-    final disableAnim = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final disableAnim = AppMotion.reduced(context);
     final wp = disableAnim ? 1.0 : rawProgress.clamp(0.0, 1.0);
     final revealRunning = !disableAnim && wp < 0.999;
+    final resting = active && widget.restingNib && !disableAnim && !revealRunning;
     final showPenFrontier = revealRunning && (isWritingActive || wp > 0.001);
 
     final hasFormula = step.formula != null && step.formula!.trim().isNotEmpty;
@@ -275,6 +281,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
     var cursor = 0.0;
     double takeSlice(double weight) {
       if (weight <= 0 || !revealRunning) return 1.0;
+      if (wp <= 0.001) return 0.0;
       final start = cursor / totalWeight;
       cursor += weight;
       final end = cursor / totalWeight;
@@ -290,53 +297,55 @@ class _EduBoardCardState extends State<EduBoardCard> {
     // Build reusable formula & interactive subtrees so step.predict can wrap them cleanly.
     Widget? formulaWidget;
     if (step.formula case final formula? when formula.trim().isNotEmpty) {
+      Widget ink = _BoardFormulaView(
+        formulaKey: _formulaKey,
+        tex: formula.trim(),
+        style: theme.textTheme.bodyMedium!.copyWith(color: scheme.onSurface),
+      );
       if (normalizeTexForStrokeFont(formula.trim()) case final strokeFormula?
           when revealRunning && formulaProgress < 0.999) {
-        formulaWidget = Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              Opacity(
-                opacity: 0.0,
-                child: _BoardFormulaView(
-                  formulaKey: _formulaKey,
-                  tex: formula.trim(),
-                  style: theme.textTheme.bodyMedium!.copyWith(color: scheme.onSurface),
+        // Finish the last stroke before dissolving. Only the final typeset
+        // formula participates in layout, including during a seek or skip.
+        const tail = 0.85;
+        final mix = const Interval(tail, 1, curve: Curves.easeInOut).transform(formulaProgress);
+        ink = Stack(
+          alignment: Alignment.center,
+          children: [
+            Opacity(opacity: mix, child: ink),
+            if (formulaProgress > 0.001)
+              Positioned.fill(
+                child: Opacity(
+                  opacity: 1 - mix,
+                  child: EduStrokeFormulaView(
+                    key: ValueKey('edu-stroke-formula-${step.id}'),
+                    text: strokeFormula,
+                    progress: (formulaProgress / tail).clamp(0.0, 1.0),
+                    color: scheme.onSurface,
+                    fontSize: (theme.textTheme.bodyMedium?.fontSize ?? 15.0) * 1.48,
+                    strokeWidth: chalk ? 2.15 : 2.0,
+                    chalk: chalk,
+                    nibColor: badgeColor,
+                    showNib: showPenFrontier && formulaProgress < tail,
+                  ),
                 ),
               ),
-              if (formulaProgress > 0.001)
-                EduStrokeFormulaView(
-                  key: ValueKey('edu-stroke-formula-${step.id}'),
-                  text: strokeFormula,
-                  progress: formulaProgress,
-                  color: scheme.onSurface,
-                  fontSize: (theme.textTheme.bodyMedium?.fontSize ?? 15.0) * 1.48,
-                  strokeWidth: chalk ? 2.15 : 2.0,
-                  chalk: chalk,
-                  nibColor: badgeColor,
-                  showNib: showPenFrontier,
-                ),
-            ],
-          ),
+          ],
         );
       } else {
-        formulaWidget = _WritingReveal(
+        ink = EduBoardHandwriteReveal(
           progress: formulaProgress,
           singleLine: true,
           showNib: showPenFrontier,
+          restingNib: resting && !hasBody && !hasWhy,
           nibColor: badgeColor,
           chalk: chalk,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-            child: _BoardFormulaView(
-              formulaKey: _formulaKey,
-              tex: formula.trim(),
-              style: theme.textTheme.bodyMedium!.copyWith(color: scheme.onSurface),
-            ),
-          ),
+          child: ink,
         );
       }
+      formulaWidget = Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        child: Center(child: ink),
+      );
     }
 
     Widget? labWidget;
@@ -371,8 +380,9 @@ class _EduBoardCardState extends State<EduBoardCard> {
 
     Widget? bodyWidget;
     if (hasBody) {
-      bodyWidget = _WritingReveal(
+      bodyWidget = EduBoardHandwriteReveal(
         progress: bodyProgress,
+        restingNib: resting && !hasWhy,
         lineHeight: 22.0,
         showNib: showPenFrontier,
         nibColor: badgeColor,
@@ -413,9 +423,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
         ? (chalk ? const Color(0xFF21372F).withValues(alpha: 0.78) : Colors.white.withValues(alpha: 0.88))
         : Colors.transparent;
 
-    final borderColor = active
-        ? badgeColor.withValues(alpha: chalk ? (showPenFrontier ? 0.92 : 0.72) : (showPenFrontier ? 0.86 : 0.58))
-        : Colors.transparent;
+    final borderColor = active ? badgeColor.withValues(alpha: chalk ? 0.72 : 0.58) : Colors.transparent;
 
     return GestureDetector(
       onTap: widget.onSelect,
@@ -439,19 +447,12 @@ class _EduBoardCardState extends State<EduBoardCard> {
               decoration: BoxDecoration(
                 color: zoneFill,
                 borderRadius: BorderRadius.circular(14),
-                border: active
-                    ? Border.all(
-                        color: borderColor,
-                        width: showPenFrontier ? 1.8 : 1.4,
-                      )
-                    : null,
+                border: active ? Border.all(color: borderColor, width: 1.4) : null,
                 boxShadow: active
                     ? [
                         BoxShadow(
-                          color: badgeColor.withValues(
-                            alpha: chalk ? (showPenFrontier ? 0.22 : 0.12) : (showPenFrontier ? 0.14 : 0.07),
-                          ),
-                          blurRadius: showPenFrontier ? 18 : 12,
+                          color: badgeColor.withValues(alpha: chalk ? 0.12 : 0.07),
+                          blurRadius: 12,
                           offset: const Offset(0, 3),
                         ),
                       ]
@@ -513,8 +514,9 @@ class _EduBoardCardState extends State<EduBoardCard> {
                           ),
                           const SizedBox(width: 8),
                           Expanded(
-                            child: _WritingReveal(
+                            child: EduBoardHandwriteReveal(
                               progress: titleProgress,
+                              restingNib: resting && !hasFormula && !hasBody && !hasWhy,
                               lineHeight: 22.0,
                               showNib: showPenFrontier,
                               nibColor: badgeColor,
@@ -604,8 +606,9 @@ class _EduBoardCardState extends State<EduBoardCard> {
                       // Derivation reason note
                       if (step.why case final why? when why.trim().isNotEmpty) ...[
                         const SizedBox(height: 7),
-                        _WritingReveal(
+                        EduBoardHandwriteReveal(
                           progress: whyProgress,
+                          restingNib: resting,
                           lineHeight: 18.0,
                           showNib: showPenFrontier,
                           nibColor: badgeColor,
@@ -699,212 +702,6 @@ class _EduBoardCardState extends State<EduBoardCard> {
   }
 }
 
-/// Pre-laid-out progressive left-to-right / line-by-line board writing reveal
-/// inspired by Grind's `WriteCard`: keeps final text geometry locked so nothing
-/// ever jumps lines while a tilted chalk/marker nib tracks the writing frontier.
-class _WritingReveal extends StatelessWidget {
-  const _WritingReveal({
-    required this.progress,
-    required this.showNib,
-    required this.nibColor,
-    required this.chalk,
-    required this.child,
-    this.lineHeight = 22.0,
-    this.singleLine = false,
-  });
-
-  final double progress;
-  final bool showNib;
-  final Color nibColor;
-  final bool chalk;
-  final Widget child;
-  final double lineHeight;
-  final bool singleLine;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = progress.clamp(0.0, 1.0);
-    if (p >= 0.999) return child;
-    if (p <= 0.001) {
-      // Reserve full final layout size with zero ink before this section's turn.
-      return Opacity(opacity: 0.0, child: child);
-    }
-    return Stack(
-      clipBehavior: Clip.none,
-      children: [
-        ClipPath(
-          clipper: _WritingStaircaseClipper(
-            progress: p,
-            lineHeight: lineHeight,
-            singleLine: singleLine,
-          ),
-          child: child,
-        ),
-        if (showNib)
-          Positioned.fill(
-            child: IgnorePointer(
-              child: CustomPaint(
-                painter: _WritingNibPainter(
-                  progress: p,
-                  lineHeight: lineHeight,
-                  singleLine: singleLine,
-                  color: nibColor,
-                  chalk: chalk,
-                ),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-({int lineCount, int activeLine, double rowHeight, double lineFrac}) _writingCursorMetrics(
-  Size size,
-  double progress,
-  double lineHeight,
-  bool singleLine,
-) {
-  final lines = singleLine ? 1 : math.max(1, (size.height / lineHeight).round());
-  final rowH = size.height / lines;
-  final pos = progress.clamp(0.0, 1.0) * lines;
-  final activeLine = pos.floor().clamp(0, lines - 1);
-  final lineFrac = pos >= lines ? 1.0 : (pos - activeLine).clamp(0.0, 1.0);
-  return (lineCount: lines, activeLine: activeLine, rowHeight: rowH, lineFrac: lineFrac);
-}
-
-class _WritingStaircaseClipper extends CustomClipper<Path> {
-  const _WritingStaircaseClipper({
-    required this.progress,
-    required this.lineHeight,
-    required this.singleLine,
-  });
-
-  final double progress;
-  final double lineHeight;
-  final bool singleLine;
-
-  @override
-  Path getClip(Size size) {
-    final path = Path();
-    if (size.width <= 0 || size.height <= 0) return path;
-    final m = _writingCursorMetrics(size, progress, lineHeight, singleLine);
-    if (m.activeLine > 0) {
-      path.addRect(Rect.fromLTWH(-4, -4, size.width + 8, m.activeLine * m.rowHeight + 4));
-    }
-    final activeTop = m.activeLine * m.rowHeight;
-    final revealW = (size.width * m.lineFrac).clamp(0.0, size.width);
-    if (revealW > 0.2) {
-      path.addRect(Rect.fromLTWH(-4, activeTop - 1, revealW + 4, m.rowHeight + 6));
-    }
-    return path;
-  }
-
-  @override
-  bool shouldReclip(_WritingStaircaseClipper old) =>
-      old.progress != progress || old.lineHeight != lineHeight || old.singleLine != singleLine;
-}
-
-class _WritingNibPainter extends CustomPainter {
-  const _WritingNibPainter({
-    required this.progress,
-    required this.lineHeight,
-    required this.singleLine,
-    required this.color,
-    required this.chalk,
-  });
-
-  final double progress;
-  final double lineHeight;
-  final bool singleLine;
-  final Color color;
-  final bool chalk;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (size.width <= 0 || size.height <= 0) return;
-    final m = _writingCursorMetrics(size, progress, lineHeight, singleLine);
-    final activeTop = m.activeLine * m.rowHeight;
-    final tipX = (size.width * m.lineFrac).clamp(2.0, math.max(2.0, size.width - 1.0)).toDouble();
-    final tipY = activeTop + m.rowHeight * 0.62;
-
-    // Soft glowing writing frontier line along the active row.
-    final beamPaint = Paint()
-      ..color = (chalk ? const Color(0xFFF3FAF5) : color).withValues(alpha: chalk ? 0.34 : 0.26)
-      ..strokeWidth = 1.6
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(
-      Offset(tipX, activeTop + 2),
-      Offset(tipX, activeTop + m.rowHeight - 2),
-      beamPaint,
-    );
-
-    // Luminous ink/chalk contact spark right at the writing tip.
-    canvas.drawCircle(
-      Offset(tipX, tipY),
-      9.0,
-      Paint()..color = color.withValues(alpha: chalk ? 0.30 : 0.20),
-    );
-    canvas.drawCircle(
-      Offset(tipX, tipY),
-      4.2,
-      Paint()..color = (chalk ? const Color(0xFFF8FCF9) : color).withValues(alpha: 0.78),
-    );
-    canvas.drawCircle(
-      Offset(tipX, tipY),
-      2.1,
-      Paint()..color = Colors.white.withValues(alpha: 0.96),
-    );
-
-    // Tilted chalk stick (chalkboard) or dry-erase marker nib (whiteboard/grid).
-    canvas.save();
-    canvas.translate(tipX, tipY);
-    canvas.rotate(0.64); // ~37° natural right-handed writing tilt
-    if (chalk) {
-      // Crisp white/tinted chalk stick angled up-right from the writing point.
-      final stick = RRect.fromRectAndRadius(
-        const Rect.fromLTRB(-2.6, -15.5, 2.6, -0.5),
-        const Radius.circular(1.4),
-      );
-      canvas.drawRRect(stick, Paint()..color = const Color(0xFFF5FAF6));
-      canvas.drawRRect(
-        stick,
-        Paint()
-          ..color = color.withValues(alpha: 0.55)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 0.9,
-      );
-    } else {
-      // Tapered nib cone touching (0, 0).
-      final nib = Path()
-        ..moveTo(0, 0)
-        ..lineTo(-2.4, -5.0)
-        ..lineTo(2.4, -5.0)
-        ..close();
-      canvas.drawPath(nib, Paint()..color = color);
-      // Marker barrel + metallic collar band.
-      final barrel = RRect.fromRectAndRadius(
-        const Rect.fromLTRB(-3.0, -17.0, 3.0, -4.6),
-        const Radius.circular(1.6),
-      );
-      canvas.drawRRect(barrel, Paint()..color = const Color(0xFF2B3442));
-      canvas.drawRect(
-        const Rect.fromLTRB(-3.0, -9.2, 3.0, -7.2),
-        Paint()..color = color.withValues(alpha: 0.92),
-      );
-    }
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(_WritingNibPainter old) =>
-      old.progress != progress ||
-      old.lineHeight != lineHeight ||
-      old.singleLine != singleLine ||
-      old.color != color ||
-      old.chalk != chalk;
-}
-
 /// Auto-fitting display formula for board cards: stays full display size when
 /// it fits, and smoothly scales down (rather than silently clipping) when wide.
 class _BoardFormulaView extends StatelessWidget {
@@ -927,28 +724,26 @@ class _BoardFormulaView extends StatelessWidget {
     // Render ASCII math operators like \text{rank} with \mathrm{rank} so they
     // use the bundled Latin Modern Roman math font cleanly everywhere.
     final normalized = tex.replaceAllMapped(_asciiTextRe, (m) => '\\mathrm{${m.group(1)}}');
-    return Center(
-      child: FittedBox(
-        key: formulaKey,
-        fit: BoxFit.scaleDown,
-        alignment: Alignment.center,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 2),
-          child: Math.tex(
-            normalized,
-            displayMode: true,
-            block: false,
-            wrap: false,
-            overflow: MathOverflow.visible,
-            textStyle: TextStyle(
-              fontSize: fontSize * mathScale,
-              color: color,
-              fontFamily: style.fontFamily,
-              fontFamilyFallback: style.fontFamilyFallback,
-            ),
-            parseOptions: const ParseOptions(strict: Strict.ignore, streaming: false),
-            onError: (context, _) => MathSource(source: tex, style: style, display: true),
+    return FittedBox(
+      key: formulaKey,
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.center,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Math.tex(
+          normalized,
+          displayMode: true,
+          block: false,
+          wrap: false,
+          overflow: MathOverflow.visible,
+          textStyle: TextStyle(
+            fontSize: fontSize * mathScale,
+            color: color,
+            fontFamily: style.fontFamily,
+            fontFamilyFallback: style.fontFamilyFallback,
           ),
+          parseOptions: const ParseOptions(strict: Strict.ignore, streaming: false),
+          onError: (context, _) => MathSource(source: tex, style: style, display: true),
         ),
       ),
     );
