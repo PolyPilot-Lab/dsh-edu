@@ -3544,6 +3544,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                 ? blankInkBounds
                 : null,
             isStepVisibleForLasso: _isStepVisibleForInteraction,
+            unlockedPredictStepIds: _unlockedPredictStepIds,
             onCameraChanged: _cameraNotifier.jumpTo,
             onCameraSettle: (target) => _cameraNotifier.settleTo(
               target,
