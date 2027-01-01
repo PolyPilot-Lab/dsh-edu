@@ -19,13 +19,18 @@ import 'package:dsh_app/edu/edu_bookshelf_store.dart';
 import 'package:dsh_app/edu/edu_paper_identity.dart';
 import 'package:dsh_app/edu/edu_workspace_bridge.dart';
 import 'package:dsh_app/state/attachment_files_ohos.dart';
-import 'package:dsh_app/state/attachments.dart' show maxAttachments, maxFileBytes, maxImageBytes, maxMessageBytes;
+import 'package:dsh_app/state/attachments.dart'
+    show DraftAttachment, maxAttachments, maxFileBytes, maxImageBytes, maxMessageBytes;
 import 'package:dsh_app/state/compose_inbox.dart';
 import 'package:dsh_app/state/composer_insert.dart';
+import 'package:dsh_app/state/draft_store.dart';
 import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
+import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/edu/edu_bookshelf_views.dart';
+import 'package:dsh_app/ui/edu/edu_material_intake_sheet.dart';
 import 'package:dsh_app/ui/edu/edu_source_viewer_sheet.dart';
+import 'package:dsh_app/ui/edu/edu_study_desk.dart';
 import 'package:dsh_app/ui/shell/sessions_drawer.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/gestures.dart';
@@ -1028,5 +1033,166 @@ void main() {
       expect(afterReimport.effectiveLedgerSubject, '高等数学');
       expect(afterReimport.materials.any((m) => m.id == reimported.id), isTrue);
     });
+
+    testWidgets(
+      'E2E chat intake after subject rename hides old ledger alias and keeps pre-rename ledger subject key',
+      (tester) async {
+        usePhoneView(tester);
+        mockClipboard(tester);
+        const paperName = '高数期末卷A.txt';
+        const paperBody = '1. 求极限 lim(x->0) sin(x)/x。\n参考答案：1\n2. 计算定积分 ∫_0^1 x^2 dx。\n参考答案：1/3';
+        const legacyTxtMaterial = EduMaterialRecord(
+          id: 'mat-math-legacy-txt',
+          fileName: paperName,
+          format: 'txt',
+          importedAt: '2026-05-10T10:00:00Z',
+          pages: [EduSourcePageRecord(pageNumber: 1, label: 'P.1', text: paperBody)],
+          questionCount: 2,
+          scopedKeys: false,
+        );
+        final renamedState = EduBookshelfState(
+          activeSubjectId: 'subj-math',
+          books: [
+            _seedState().bookById('subj-math')!.copyWith(
+              name: '微积分终版',
+              ledgerSubject: '高等数学',
+              materials: const [legacyTxtMaterial, _mathSlides, _mathDocx],
+            ),
+            _seedState().bookById('subj-law')!,
+          ],
+        );
+        const historicalLedger = StudyLedger(
+          items: [
+            StudyLedgerItem(
+              key: '高等数学/高数期末卷A.txt/1',
+              subject: '高等数学',
+              title: '第 1 题',
+              sessionId: 'sess-prev',
+              status: StudyItemStatus.viewed,
+              assisted: false,
+              updatedAt: '2026-05-10T10:00:00Z',
+            ),
+          ],
+        );
+        final repo = _ControllableBookshelfRepo(initial: renamedState);
+        final harness = ChatHarness();
+        harness.picker.files = [
+          DraftAttachment(name: paperName, bytes: Uint8List.fromList(utf8.encode(paperBody))),
+        ];
+
+        await tester.pumpWidget(
+          testApp(
+            const ChatScreen(),
+            overrides: [
+              ...harness.overrides,
+              eduEditionProvider.overrideWithValue(true),
+              eduBookshelfRepoProvider.overrideWithValue(repo),
+              studyLedgerProvider.overrideWith((ref) async => historicalLedger),
+            ],
+          ),
+        );
+        await pumpFrames(tester, 8);
+
+        final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+        await container.read(eduBookshelfProvider.notifier).ready;
+        await pumpFrames(tester, 4);
+
+        // Open ChatScreen intake sheet from StudyDesk.
+        tester.widget<EduStudyDesk>(find.byType(EduStudyDesk)).onImportMaterial!();
+        await pumpFrames(tester, 6);
+        expect(find.byType(EduMaterialIntakeSheet), findsOneWidget);
+
+        // Old ledger subject name '高等数学' must NOT appear as a separate selectable chip; only '微积分终版' appears.
+        final sheet = find.byType(EduMaterialIntakeSheet);
+        expect(find.descendant(of: sheet, matching: find.text('微积分终版')), findsOneWidget);
+        expect(find.descendant(of: sheet, matching: find.text('高等数学')), findsNothing);
+
+        // Re-import the original exam under the renamed subject and inspect the staged payload.
+        await tester.tap(find.text('点击选择试卷或课件文件'));
+        await pumpFrames(tester, 6);
+        await tester.tap(find.text('遮答案先试做'));
+        await pumpFrames(tester, 8);
+
+        final draft = container.read(draftStoreProvider).drafts['new']!;
+        expect(draft.attachments, hasLength(1));
+        final staged = utf8.decode(draft.attachments.single.bytes);
+        // Outgoing ledger subject & legacy key preserve '高等数学' so re-importing never bypasses earlier viewed state.
+        expect(staged, contains('科目：高等数学'));
+        expect(staged, contains('「高等数学/$paperName·第1题」'));
+        expect(staged, isNot(contains('微积分终版')));
+        expect(staged, isNot(contains('参考答案：1')));
+        // No duplicate book created under old name.
+        final shelf = container.read(eduBookshelfProvider);
+        expect(shelf.books, hasLength(2));
+        expect(shelf.bookById('subj-math')!.name, '微积分终版');
+        expect(shelf.bookById('subj-math')!.effectiveLedgerSubject, '高等数学');
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(milliseconds: 500));
+      },
+    );
+
+    testWidgets(
+      'E2E drawer batch import after subject rename excludes old ledger name and never resurrects duplicate book',
+      (tester) async {
+        final renamedState = EduBookshelfState(
+          activeSubjectId: 'subj-math',
+          books: [
+            _seedState().bookById('subj-math')!.copyWith(
+              name: '微积分终版',
+              ledgerSubject: '高等数学',
+            ),
+            _seedState().bookById('subj-law')!,
+          ],
+        );
+        const historicalLedger = StudyLedger(
+          items: [
+            StudyLedgerItem(
+              key: '高等数学/高数期末卷A.pdf/1',
+              subject: '高等数学',
+              title: '第 1 题',
+              sessionId: 'sess-prev',
+              status: StudyItemStatus.assistedOrGap,
+              assisted: true,
+              updatedAt: '2026-05-10T10:00:00Z',
+            ),
+          ],
+        );
+        final sources = [
+          EduBatchImportSource.fromBytes(
+            fileName: '补充习题.txt',
+            bytes: Uint8List.fromList(utf8.encode('1. 求导数 d/dx (x^3)。')),
+          ),
+        ];
+
+        final (:container, :repo) = await _pumpHost(
+          tester,
+          initial: renamedState,
+          ledger: historicalLedger,
+          batchRunner: (consume) => consume(sources),
+        );
+
+        await tester.tap(find.byKey(const ValueKey('edu-drawer-batch-import')));
+        await tester.pumpAndSettle();
+
+        final dialog = find.byKey(const ValueKey('edu-batch-import-subject-dialog'));
+        expect(dialog, findsOneWidget);
+        // Batch import picker must NOT expose pre-rename ledger subject '高等数学' as a separate subject.
+        expect(find.descendant(of: dialog, matching: find.text('微积分终版')), findsWidgets);
+        expect(find.descendant(of: dialog, matching: find.text('高等数学')), findsNothing);
+
+        // Even if the user manually types the old name '高等数学', batch import routes into the existing renamed book.
+        await tester.enterText(find.byKey(const ValueKey('edu-batch-import-subject-field')), '高等数学');
+        await tester.tap(find.byKey(const ValueKey('edu-batch-import-subject-confirm')));
+        await tester.pumpAndSettle();
+
+        final persisted = await repo.load();
+        expect(persisted.books, hasLength(2));
+        final mathBook = persisted.bookById('subj-math')!;
+        expect(mathBook.name, '微积分终版');
+        expect(mathBook.effectiveLedgerSubject, '高等数学');
+        expect(mathBook.materials.any((m) => m.fileName == '补充习题.txt'), isTrue);
+      },
+    );
   });
 }

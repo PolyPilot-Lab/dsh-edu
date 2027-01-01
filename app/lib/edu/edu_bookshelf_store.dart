@@ -193,7 +193,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
 
     return _enqueueMutation(() async {
       final normalizedExamDate = _normalizeOptionalString(examDateIso);
-      final existing = state.bookByName(cleanName);
+      final existing = state.bookByNameOrLedgerSubject(cleanName);
       if (existing != null) {
         if (normalizedExamDate != null && existing.examDateIso != normalizedExamDate) {
           final updated = existing.copyWith(
@@ -270,7 +270,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
     if (!ref.mounted) {
       throw StateError('EduBookshelfNotifier is no longer mounted');
     }
-    final existing = state.bookByName(cleanName);
+    final existing = state.bookByNameOrLedgerSubject(cleanName);
     final record = buildMaterial(existing);
     final now = ref.read(eduBookshelfClockProvider)().toUtc();
     final nowIso = now.toIso8601String();
@@ -531,7 +531,10 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
     if (book.name == cleanName) return false;
     final normalizedNew = normalizeEduSubjectName(cleanName);
     final collision = state.books.any(
-      (other) => other.id != subjectId && other.normalizedName == normalizedNew,
+      (other) =>
+          other.id != subjectId &&
+          (other.normalizedName == normalizedNew ||
+              (other.ledgerSubject != null && normalizeEduSubjectName(other.effectiveLedgerSubject) == normalizedNew)),
     );
     if (collision) return false;
     final updated = book.copyWith(
@@ -578,7 +581,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
   Future<bool> archiveSubjectByName(String name, bool archived) => _enqueueMutation(() async {
     final cleanName = normalizeEduSubjectDisplayName(name);
     if (cleanName.isEmpty || !ref.mounted) return false;
-    final existing = state.bookByName(cleanName);
+    final existing = state.bookByNameOrLedgerSubject(cleanName);
     if (existing != null) {
       if (existing.archived == archived) return false;
       final updated = existing.copyWith(

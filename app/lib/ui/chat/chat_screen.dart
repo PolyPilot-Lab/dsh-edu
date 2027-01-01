@@ -1395,15 +1395,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (!mounted || !current()) return;
     final bookshelfState = ref.read(eduBookshelfProvider);
     final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
-    final existingSubjects = <String>[];
-    final seen = <String>{};
-    for (final book in bookshelfState.activeBooks) {
-      if (seen.add(book.normalizedName)) existingSubjects.add(book.name);
-    }
-    for (final subj in ledger.subjects) {
-      final norm = normalizeEduSubjectName(subj.name);
-      if (norm.isNotEmpty && seen.add(norm)) existingSubjects.add(subj.name);
-    }
+    final existingSubjects = bookshelfState.selectableSubjectNames(ledger.subjects.map((s) => s.name));
 
     final picker = ref.read(attachmentPickerProvider);
     final result = await showEduMaterialIntakeSheet(
@@ -1454,7 +1446,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         analyzed: analyzed,
       );
       if (!current()) return;
-      final book = ref.read(eduBookshelfProvider).bookByName(result.subject);
+      final book = ref.read(eduBookshelfProvider).bookByNameOrLedgerSubject(result.subject);
       if (book != null) {
         await ref.read(eduBookshelfProvider.notifier).setActiveSubject(book.id);
       }
@@ -1466,7 +1458,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       result,
       analyzed,
       origin: origin,
-      subject: ref.read(eduBookshelfProvider).bookByName(result.subject)?.name ?? result.subject,
+      subject: ref.read(eduBookshelfProvider).ledgerSubjectForName(result.subject),
       savedMaterial: savedMaterial,
     );
     if (request != null) _applyCompose(request);

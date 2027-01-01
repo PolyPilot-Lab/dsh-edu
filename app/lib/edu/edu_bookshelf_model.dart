@@ -602,6 +602,57 @@ final class EduBookshelfState {
     return null;
   }
 
+  /// Finds a subject book matching [name] by current display name first, then
+  /// by its pre-rename [EduSubjectBook.effectiveLedgerSubject] alias.
+  EduSubjectBook? bookByNameOrLedgerSubject(String name) {
+    final exact = bookByName(name);
+    if (exact != null) return exact;
+    final key = normalizeEduSubjectName(name);
+    if (key.isEmpty) return null;
+    for (final book in books) {
+      if (book.ledgerSubject != null && normalizeEduSubjectName(book.effectiveLedgerSubject) == key) {
+        return book;
+      }
+    }
+    return null;
+  }
+
+  /// Returns selectable active subject display names for material intake and
+  /// batch import pickers, including unmatched historical [ledgerSubjects]
+  /// while never resurrecting archived subjects or pre-rename ledger aliases.
+  List<String> selectableSubjectNames(Iterable<String> ledgerSubjects) {
+    final result = <String>[];
+    final seen = <String>{};
+    for (final book in activeBooks) {
+      if (seen.add(book.normalizedName)) result.add(book.name);
+      if (book.ledgerSubject != null) {
+        final ledgerNorm = normalizeEduSubjectName(book.effectiveLedgerSubject);
+        if (ledgerNorm.isNotEmpty) seen.add(ledgerNorm);
+      }
+    }
+    final archivedNames = {
+      for (final book in archivedBooks) ...[
+        book.normalizedName,
+        if (book.ledgerSubject != null) normalizeEduSubjectName(book.effectiveLedgerSubject),
+      ],
+    };
+    for (final raw in ledgerSubjects) {
+      final trimmed = raw.trim();
+      final norm = normalizeEduSubjectName(trimmed);
+      if (norm.isNotEmpty && !archivedNames.contains(norm) && seen.add(norm)) {
+        result.add(trimmed);
+      }
+    }
+    return result;
+  }
+
+  /// Resolves the stable study-ledger subject key for [subjectName], preserving
+  /// the owning book's pre-rename [EduSubjectBook.effectiveLedgerSubject].
+  String ledgerSubjectForName(String subjectName) {
+    final book = bookByNameOrLedgerSubject(subjectName);
+    return book?.effectiveLedgerSubject ?? subjectName;
+  }
+
   /// Locates the exact [EduSourcePageRecord] matching the supplied provenance
   /// filters for instant `[P.14 原页]` jumping.
   EduSourcePageRecord? findSourcePage({
@@ -702,7 +753,9 @@ final class EduBookshelfState {
     if (subjectFilter.isNotEmpty) {
       final exact = <EduSubjectBook>[
         for (final book in books)
-          if (book.normalizedName == subjectFilter) book,
+          if (book.normalizedName == subjectFilter ||
+              (book.ledgerSubject != null && normalizeEduSubjectName(book.effectiveLedgerSubject) == subjectFilter))
+            book,
       ];
       if (exact.isNotEmpty) return exact;
       return [

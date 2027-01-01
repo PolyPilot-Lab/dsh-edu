@@ -1606,25 +1606,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     if (!mounted || !current()) return;
     final bookshelfState = ref.read(eduBookshelfProvider);
     final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
-    final subjects = <String>[];
-    final seen = <String>{};
-    for (final book in bookshelfState.activeBooks) {
-      if (seen.add(book.normalizedName)) subjects.add(book.name);
-      if (book.ledgerSubject != null) {
-        final ledgerNorm = normalizeEduSubjectName(book.effectiveLedgerSubject);
-        if (ledgerNorm.isNotEmpty) seen.add(ledgerNorm);
-      }
-    }
-    final archivedNames = {
-      for (final b in bookshelfState.archivedBooks) ...[
-        b.normalizedName,
-        if (b.ledgerSubject != null) normalizeEduSubjectName(b.effectiveLedgerSubject),
-      ],
-    };
-    for (final s in ledger.subjects) {
-      final norm = normalizeEduSubjectName(s.name);
-      if (norm.isNotEmpty && !archivedNames.contains(norm) && seen.add(norm)) subjects.add(s.name);
-    }
+    final subjects = bookshelfState.selectableSubjectNames(ledger.subjects.map((s) => s.name));
 
     final result = await showEduMaterialIntakeSheet(
       context,
@@ -1671,7 +1653,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         analyzed: analyzed,
       );
       if (!current()) return;
-      final book = ref.read(eduBookshelfProvider).bookByName(result.subject);
+      final book = ref.read(eduBookshelfProvider).bookByNameOrLedgerSubject(result.subject);
       if (book != null) {
         await ref.read(eduBookshelfProvider.notifier).setActiveSubject(book.id);
       }
@@ -1681,12 +1663,11 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     if (!current()) return;
 
     final target = origin.afterSelectingNewChat;
-    final persistedBook = ref.read(eduBookshelfProvider).bookByName(result.subject);
     final request = buildEduIntakeRequest(
       result,
       analyzed,
       origin: target,
-      subject: persistedBook?.effectiveLedgerSubject ?? persistedBook?.name ?? result.subject,
+      subject: ref.read(eduBookshelfProvider).ledgerSubjectForName(result.subject),
       savedMaterial: savedMaterial,
     );
     if (request == null) return;
@@ -2016,18 +1997,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     if (!mounted) return;
     final bookshelfState = ref.read(eduBookshelfProvider);
     final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
-    final archivedNames = {for (final b in bookshelfState.archivedBooks) b.normalizedName};
-    final activeSubjects = <String>[];
-    final seen = <String>{};
-    for (final book in bookshelfState.activeBooks) {
-      if (seen.add(book.normalizedName)) activeSubjects.add(book.name);
-    }
-    for (final s in ledger.subjects) {
-      final norm = normalizeEduSubjectName(s.name);
-      if (norm.isNotEmpty && !archivedNames.contains(norm) && seen.add(norm)) {
-        activeSubjects.add(s.name);
-      }
-    }
+    final activeSubjects = bookshelfState.selectableSubjectNames(ledger.subjects.map((s) => s.name));
     final activeBook = bookshelfState.activeSubject;
     final initial = (activeBook != null && !activeBook.archived) ? activeBook.name : activeSubjects.firstOrNull;
     final chosen = await showBatchImportSubjectPickerDialog(
@@ -2059,7 +2029,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       if (report == null) return;
 
       if (report.hasSuccess && mounted) {
-        final book = ref.read(eduBookshelfProvider).bookByName(report.subjectName);
+        final book = ref.read(eduBookshelfProvider).bookByNameOrLedgerSubject(report.subjectName);
         if (book != null) {
           if (book.archived) {
             try {
