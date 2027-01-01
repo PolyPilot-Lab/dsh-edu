@@ -532,12 +532,16 @@ test("STEM defaults require a supported type, distinct from mode and kind aliase
 
 test("algorithm aliases agree after parsing and integer arrays keep their supplied keys", () => {
   checkStemLab(true, [
+    { type: "binary_search", target: "9223372036854775807", array: ["-9223372036854775808", 1] },
     { type: "binary_search", array: [1, 1000], target: 1000 },
     { type: "algo", kind: "binarySearch", name: "bsearch", algorithm: "binary_search", mode: "binary" },
     { type: "sorting", kind: "bubbleSort", values: ["-1000", "0x10"], initialArray: [-1000, 16] },
     { type: "insertion_sort", mode: "insertion", array: Array.from({ length: 14 }, (_, i) => i) },
   ]);
   checkStemLab(false, [
+    { type: "binary_search", target: "9223372036854775808" },
+    { type: "binary_search", target: "-9223372036854775809" },
+    { type: "binary_search", array: ["9007199254740992", "1"], values: ["9007199254740993", "1"] },
     { type: "algorithm", algorithm: "quicksort" }, { type: "algorithm", name: "merge_sort" },
     { type: "binary_search", kind: "bubble_sort" }, { type: "algorithm", kind: null },
     { type: "algorithm", mode: 42 }, { type: "binary_search", target: 1.25 },
@@ -615,6 +619,24 @@ test("geometry accepts one nondegenerate triangle, optional bounds and Dart bool
     { vertices: [[0, 0], [1, 0], [0, 0]] }, { points: [[0, 0], [1e-8, 0], [0, 1e5]] },
     { vertices: [[0, 0], [1, 0], [1, 1], [0, 1]] },
   ].map((fields) => ({ type: "geometry", ...fields })));
+});
+
+test("wrapped arrays and mixed sections match the initial live layout", () => {
+  const plot = { type: "plot", points: { item: { item: [[0, 1]] } } };
+  const metric = { type: "metric", label: "n", value: 0 };
+  const tabs = (...children) => ({ type: "tabs", items: [{ label: "A", children }] });
+  const verify = (ui) => checkBoard({ steps: [{ id: "picture", uiJson: JSON.stringify({ v: 2, ...ui }) }] },
+    [{ kind: "circle", target: "lab", stepId: "picture" }]);
+  for (const ui of [plot, metric, tabs({ type: "plot" }, metric),
+    { type: "chart", categories: ["A"], values: [1] }, { type: "chart", kind: "gauge", value: 10 }]) {
+    assertSynced(verify(ui));
+  }
+  for (const ui of [{ type: "metric" }, { type: "chart" }, tabs({ type: "plot" }),
+    { type: "callout" }, { type: "table" }, { type: "steps" }, { type: "options" },
+    { type: "plot", points: { item: { $: "data.xy" } }, data: { xy: [[0, 1]] } },
+    { type: "plot", points: { item: [[0, 1]], other: 2 } }]) {
+    assert.deepEqual(verify(ui).tier0Violations, ["H3_dangling_step_ref_picture"]);
+  }
 });
 
 test("embedded board UI retains IDs only for usable maps or encoded maps", () => {

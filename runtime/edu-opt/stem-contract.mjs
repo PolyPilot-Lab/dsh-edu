@@ -28,8 +28,19 @@ function number(v) {
 }
 
 function integer(v) {
-  if (typeof v === "string" && /^[+-]?(?:\d+|0x[\da-f]+)$/i.test(v.trim())) v = Number.parseInt(v);
-  return Number.isInteger(v) && v >= -(2 ** 63) && v < 2 ** 63 ? v : null;
+  if (typeof v !== "string") return Number.isInteger(v) && v >= -(2 ** 63) && v < 2 ** 63 ? v : null;
+  // Parse string aliases exactly before comparing them. Rounding to a JS
+  // number first can merge distinct keys or reject Dart's largest int.
+  const match = /^([+-]?)(0x[\da-f]+|\d+)$/i.exec(v.trim());
+  if (!match) return null;
+  const hex = /^0x/i.test(match[2]);
+  const digits = match[2].slice(hex ? 2 : 0).replace(/^0+/, "") || "0";
+  if (digits.length > (hex ? 16 : 19)) return null;
+  let value = BigInt((hex ? "0x" : "") + digits);
+  if (match[1] === "-") value = -value;
+  if (hex && !match[1]) value = BigInt.asIntN(64, value);
+  if (value !== BigInt.asIntN(64, value)) return null;
+  return Number.isSafeInteger(Number(value)) ? Number(value) : value;
 }
 
 function range(min, max, parse = number) {
