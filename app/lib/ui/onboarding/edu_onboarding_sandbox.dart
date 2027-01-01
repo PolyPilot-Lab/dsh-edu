@@ -10,6 +10,7 @@
 
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -36,6 +37,58 @@ enum EduSandboxToy {
   String label({required bool english}) => english ? labelEn : labelZh;
 }
 
+/// Computes exact real roots for the sandbox parabola `y = a*(x - h)^2 + c`,
+/// including roots that fall outside the visible plot interval `[xMin, xMax]`.
+List<double> computeSandboxParabolaRoots({
+  required double a,
+  required double h,
+  double c = -2.0,
+}) {
+  if (!a.isFinite || !h.isFinite || !c.isFinite || a.abs() < 1e-9) {
+    return const [];
+  }
+  final rhs = -c / a;
+  if (rhs < -1e-12) return const [];
+  if (rhs.abs() <= 1e-12) return [h];
+  final delta = math.sqrt(rhs);
+  final r1 = h - delta;
+  final r2 = h + delta;
+  return r1 <= r2 ? [r1, r2] : [r2, r1];
+}
+
+/// Formats `y = a*(x - h)^2 - 2` cleanly without double minus signs (`x - -2.5`).
+String formatSandboxParabolaFormula({required double a, required double h}) {
+  final aStr = a.toStringAsFixed(1);
+  if (h.abs() < 0.05) {
+    return 'y = ${aStr}x² - 2';
+  }
+  final sign = h > 0 ? '-' : '+';
+  return 'y = $aStr(x $sign ${h.abs().toStringAsFixed(1)})² - 2';
+}
+
+/// Formats real roots of the sandbox parabola, flagging any real root located
+/// outside `[xMin, xMax]` so narrow plot viewports never hide valid solutions.
+String formatSandboxParabolaRoots({
+  required double a,
+  required double h,
+  required double xMin,
+  required double xMax,
+  required bool english,
+}) {
+  final roots = computeSandboxParabolaRoots(a: a, h: h);
+  if (roots.isEmpty) {
+    return english ? 'No real roots' : '无实根';
+  }
+  return roots
+      .map((r) {
+        final value = r.abs() < 0.05 ? '0.0' : r.toStringAsFixed(1);
+        final outside = r < xMin || r > xMax;
+        if (!outside) return value;
+        return english ? '$value (off-plot)' : '$value（窗外）';
+      })
+      .join(', ');
+}
+
 /// Self-contained 10-second interactive playground for DSH-EDU first run.
 class EduOnboardingSandbox extends StatefulWidget {
   const EduOnboardingSandbox({
@@ -55,8 +108,8 @@ class EduOnboardingSandbox extends StatefulWidget {
   final bool compact;
   final bool english;
 
-  /// Fires with `'equation'`, `'ink'`, or `'derivation'` when the student
-  /// interacts with a live micro-demo.
+  /// Fires at most once per toy (`'equation'`, `'ink'`, or `'derivation'`) when
+  /// the student interacts with that live micro-demo.
   final ValueChanged<String>? onInteracted;
 
   @override
@@ -114,10 +167,8 @@ class _EduOnboardingSandboxState extends State<EduOnboardingSandbox> {
   );
 
   void _markTried(EduSandboxToy toy) {
-    final added = _tried.add(toy.id);
-    if (added) {
-      HapticFeedback.selectionClick();
-    }
+    if (!_tried.add(toy.id)) return;
+    HapticFeedback.selectionClick();
     widget.onInteracted?.call(toy.id);
   }
 
@@ -141,7 +192,7 @@ class _EduOnboardingSandboxState extends State<EduOnboardingSandbox> {
 
   void _onInkUpdate(Offset pos) {
     if (_rawStroke.isEmpty) return;
-    if ((_rawStroke.last - pos).distance < 2.0) return;
+    if ((_rawStroke.last - pos).distance < 1.5) return;
     setState(() {
       _rawStroke = [..._rawStroke, pos];
     });
@@ -156,6 +207,12 @@ class _EduOnboardingSandboxState extends State<EduOnboardingSandbox> {
     });
     if (result != null) {
       _markTried(EduSandboxToy.ink);
+    }
+  }
+
+  void _onInkCancel() {
+    if (_rawStroke.length >= 4) {
+      _onInkEnd();
     }
   }
 
@@ -185,6 +242,17 @@ class _EduOnboardingSandboxState extends State<EduOnboardingSandbox> {
       _derivationReport = report;
     });
     _markTried(EduSandboxToy.derivation);
+  }
+
+  String _paperChipLabel(EduPaperStyle style, {required bool english}) {
+    if (!english) return style.label;
+    return switch (style) {
+      EduPaperStyle.plain => 'Plain',
+      EduPaperStyle.dotGrid => 'Dot',
+      EduPaperStyle.graphGrid => 'Graph',
+      EduPaperStyle.cornell => 'Cornell',
+      EduPaperStyle.chalkboard => 'Chalk',
+    };
   }
 
   @override
@@ -240,7 +308,7 @@ class _EduOnboardingSandboxState extends State<EduOnboardingSandbox> {
             const SizedBox(width: 6),
             Flexible(
               child: Text(
-                english ? '10-second live preview · works offline' : '10 秒先上手体验 · 无需联网与密钥',
+                english ? '10s live preview · offline' : '10 秒先上手体验 · 无需联网与密钥',
                 style: theme.textTheme.labelMedium?.copyWith(
                   color: palette.ink,
                   fontWeight: FontWeight.w600,
@@ -291,9 +359,14 @@ class _EduOnboardingSandboxState extends State<EduOnboardingSandbox> {
   Widget _buildEquationToy(ThemeData theme, EduStudioPalette palette, bool english) {
     final aParam = _eqSpec.paramByName('a')!;
     final hParam = _eqSpec.paramByName('h')!;
-    final rootText = _eqAnalysis.roots.isEmpty
-        ? (english ? 'No real roots' : '无实根')
-        : _eqAnalysis.roots.map((r) => r.x.toStringAsFixed(1)).join(', ');
+    final exactRoots = computeSandboxParabolaRoots(a: aParam.value, h: hParam.value);
+    final rootText = formatSandboxParabolaRoots(
+      a: aParam.value,
+      h: hParam.value,
+      xMin: _eqSpec.xMin,
+      xMax: _eqSpec.xMax,
+      english: english,
+    );
 
     return Column(
       key: const ValueKey('edu-sandbox-equation-pane'),
@@ -307,7 +380,7 @@ class _EduOnboardingSandboxState extends State<EduOnboardingSandbox> {
           runSpacing: 4,
           children: [
             Text(
-              'y = ${aParam.value.toStringAsFixed(1)}(x - ${hParam.value.toStringAsFixed(1)})² - 2',
+              formatSandboxParabolaFormula(a: aParam.value, h: hParam.value),
               key: const ValueKey('edu-sandbox-formula-readout'),
               style: theme.textTheme.titleSmall?.copyWith(
                 fontFamily: 'monospace',
@@ -317,6 +390,7 @@ class _EduOnboardingSandboxState extends State<EduOnboardingSandbox> {
             ),
             Text(
               english ? 'Roots: $rootText' : '实根：$rootText',
+              key: const ValueKey('edu-sandbox-roots-readout'),
               style: theme.textTheme.labelSmall?.copyWith(color: palette.accent, fontWeight: FontWeight.w600),
             ),
           ],
@@ -336,6 +410,7 @@ class _EduOnboardingSandboxState extends State<EduOnboardingSandbox> {
                 child: CustomPaint(
                   painter: _MiniParabolaPainter(
                     analysis: _eqAnalysis,
+                    exactRoots: exactRoots,
                     palette: palette,
                   ),
                 ),
@@ -398,7 +473,7 @@ class _EduOnboardingSandboxState extends State<EduOnboardingSandbox> {
               children: [
                 for (final style in [EduPaperStyle.dotGrid, EduPaperStyle.graphGrid, EduPaperStyle.chalkboard])
                   ChoiceChip(
-                    label: Text(style.label),
+                    label: Text(_paperChipLabel(style, english: english)),
                     selected: _paperStyle == style,
                     visualDensity: VisualDensity.compact,
                     onSelected: (_) => setState(() => _paperStyle = style),
@@ -407,6 +482,7 @@ class _EduOnboardingSandboxState extends State<EduOnboardingSandbox> {
             ),
             Wrap(
               spacing: 6,
+              runSpacing: 4,
               children: [
                 ActionChip(
                   key: const ValueKey('edu-sandbox-demo-circle'),
@@ -434,11 +510,26 @@ class _EduOnboardingSandboxState extends State<EduOnboardingSandbox> {
           borderRadius: AppShape.radiusMd,
           child: SizedBox(
             height: canvasHeight,
-            child: GestureDetector(
+            child: RawGestureDetector(
               key: const ValueKey('edu-sandbox-ink-canvas'),
-              onPanStart: (d) => _onInkStart(d.localPosition),
-              onPanUpdate: (d) => _onInkUpdate(d.localPosition),
-              onPanEnd: (_) => _onInkEnd(),
+              behavior: HitTestBehavior.opaque,
+              gestures: <Type, GestureRecognizerFactory>{
+                _EagerInkGestureRecognizer: GestureRecognizerFactoryWithHandlers<_EagerInkGestureRecognizer>(
+                  () => _EagerInkGestureRecognizer(
+                    onStart: _onInkStart,
+                    onUpdate: _onInkUpdate,
+                    onEnd: _onInkEnd,
+                    onCancel: _onInkCancel,
+                  ),
+                  (_EagerInkGestureRecognizer instance) {
+                    instance
+                      ..onStart = _onInkStart
+                      ..onUpdate = _onInkUpdate
+                      ..onEnd = _onInkEnd
+                      ..onCancel = _onInkCancel;
+                  },
+                ),
+              },
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -474,7 +565,7 @@ class _EduOnboardingSandboxState extends State<EduOnboardingSandbox> {
   Widget _buildDerivationToy(ThemeData theme, EduStudioPalette palette, bool english) {
     final stepResult = _derivationReport?.steps.isNotEmpty == true ? _derivationReport!.steps.first : null;
     final choices = const [
-      ('x = 1', '两边同除以 x → x = 1', 'Divide both sides by x → x = 1'),
+      ('x = 1', '两边同除以 x → x = 1', 'Divide by x → x = 1'),
       ('x*(x - 1) = 0', '移项因式分解 → x(x - 1) = 0', 'Factor → x(x - 1) = 0'),
       ('x^2 + x = 0', '移项变号错 → x² + x = 0', 'Sign flip → x² + x = 0'),
     ];
@@ -524,7 +615,10 @@ class _EduOnboardingSandboxState extends State<EduOnboardingSandbox> {
             for (final (expr, labelZh, labelEn) in choices)
               ChoiceChip(
                 key: ValueKey('edu-sandbox-deriv-$expr'),
-                label: Text(english ? labelEn : labelZh),
+                label: Text(
+                  english ? labelEn : labelZh,
+                  softWrap: true,
+                ),
                 selected: _selectedStep2 == expr,
                 onSelected: (_) => _checkDerivationChoice(expr),
               ),
@@ -576,6 +670,55 @@ class _EduOnboardingSandboxState extends State<EduOnboardingSandbox> {
       ],
     );
   }
+}
+
+/// Immediately wins the gesture arena on pointer down so slow vertical strokes
+/// inside the mini ink canvas are never stolen by an enclosing [ScrollView].
+class _EagerInkGestureRecognizer extends OneSequenceGestureRecognizer {
+  _EagerInkGestureRecognizer({
+    required this.onStart,
+    required this.onUpdate,
+    required this.onEnd,
+    required this.onCancel,
+  });
+
+  ValueChanged<Offset> onStart;
+  ValueChanged<Offset> onUpdate;
+  VoidCallback onEnd;
+  VoidCallback onCancel;
+
+  int? _activePointer;
+
+  @override
+  String get debugDescription => 'eagerInk';
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    if (_activePointer != null) return;
+    _activePointer = event.pointer;
+    startTrackingPointer(event.pointer, event.transform);
+    resolve(GestureDisposition.accepted);
+    onStart(event.localPosition);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event.pointer != _activePointer) return;
+    if (event is PointerMoveEvent) {
+      onUpdate(event.localPosition);
+    } else if (event is PointerUpEvent) {
+      _activePointer = null;
+      stopTrackingPointer(event.pointer);
+      onEnd();
+    } else if (event is PointerCancelEvent) {
+      _activePointer = null;
+      stopTrackingPointer(event.pointer);
+      onCancel();
+    }
+  }
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {}
 }
 
 class _SandboxTabChip extends StatelessWidget {
@@ -657,10 +800,11 @@ class _ParamScrubRow extends StatelessWidget {
     final theme = Theme.of(context);
     return Row(
       children: [
-        SizedBox(
-          width: 46,
+        ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 52),
           child: Text(
             '$label=${value.toStringAsFixed(1)}',
+            maxLines: 1,
             style: theme.textTheme.labelSmall?.copyWith(
               fontFamily: 'monospace',
               color: palette.ink,
@@ -690,9 +834,14 @@ class _ParamScrubRow extends StatelessWidget {
 }
 
 class _MiniParabolaPainter extends CustomPainter {
-  const _MiniParabolaPainter({required this.analysis, required this.palette});
+  const _MiniParabolaPainter({
+    required this.analysis,
+    required this.exactRoots,
+    required this.palette,
+  });
 
   final EduLiveEquationAnalysis analysis;
+  final List<double> exactRoots;
   final EduStudioPalette palette;
 
   @override
@@ -739,24 +888,38 @@ class _MiniParabolaPainter extends CustomPainter {
       canvas.drawPath(path, curvePaint);
     }
 
-    // Real-root dots.
+    // Real-root dots (in-window dots + subtle edge arrows for off-plot roots).
     final rootFill = Paint()..color = palette.mastery;
     final rootStroke = Paint()
       ..color = palette.card
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.5;
-    for (final root in analysis.roots) {
-      final pos = toScreen(root.x, 0);
-      if (pos.dx >= 0 && pos.dx <= size.width && pos.dy >= 0 && pos.dy <= size.height) {
-        canvas.drawCircle(pos, 4.5, rootFill);
-        canvas.drawCircle(pos, 4.5, rootStroke);
+    final axisY = origin.dy.clamp(8.0, size.height - 8.0);
+    for (final rootX in exactRoots) {
+      if (rootX >= xMin && rootX <= xMax) {
+        final pos = toScreen(rootX, 0);
+        if (pos.dy >= 0 && pos.dy <= size.height) {
+          canvas.drawCircle(pos, 4.5, rootFill);
+          canvas.drawCircle(pos, 4.5, rootStroke);
+        }
+      } else {
+        // Off-plot directional chevron on the left/right edge along the x-axis.
+        final isRight = rootX > xMax;
+        final tipX = isRight ? size.width - 4.0 : 4.0;
+        final baseX = isRight ? size.width - 11.0 : 11.0;
+        final chevron = Path()
+          ..moveTo(tipX, axisY)
+          ..lineTo(baseX, axisY - 4.5)
+          ..lineTo(baseX, axisY + 4.5)
+          ..close();
+        canvas.drawPath(chevron, rootFill);
       }
     }
   }
 
   @override
   bool shouldRepaint(covariant _MiniParabolaPainter oldDelegate) =>
-      oldDelegate.analysis != analysis || oldDelegate.palette != palette;
+      oldDelegate.analysis != analysis || oldDelegate.exactRoots != exactRoots || oldDelegate.palette != palette;
 }
 
 class _MiniSnapInkPainter extends CustomPainter {
@@ -801,10 +964,6 @@ class _MiniSnapInkPainter extends CustomPainter {
         snapPath.lineTo(result.snappedPoints[i].dx, result.snappedPoints[i].dy);
       }
       canvas.drawPath(snapPath, snapPaint);
-      for (final wing in result.arrowheadWings) {
-        if (wing.length < 2) continue;
-        canvas.drawLine(wing.first, wing.last, snapPaint);
-      }
     }
   }
 

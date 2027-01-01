@@ -1,7 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/edu/edu_bookshelf_store.dart';
 import 'package:dsh_app/edu/edu_onboarding_profile.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:dsh_app/state/edu_board_split_state.dart';
 import 'package:dsh_app/state/edu_onboarding_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/ui/board/edu_paper_background.dart';
@@ -21,7 +25,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  testWidgets('walks all 4 wizard steps, applies theme live, populates bookshelf, and launches starter lesson', (
+  testWidgets('walks all 4 wizard steps, applies theme & board surface, populates bookshelf, and launches starter', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -50,11 +54,9 @@ void main() {
         child: MaterialApp(
           theme: withTestFonts(applyEduStudioTheme(buildLightTheme())),
           darkTheme: withTestFonts(applyEduStudioTheme(buildDarkTheme())),
-          home: Scaffold(
-            body: EduOnboardingWizard(
-              onComplete: () => completed = true,
-              onLaunchStarterLesson: (lesson) => launchedLesson = lesson,
-            ),
+          home: EduOnboardingWizard(
+            onComplete: () => completed = true,
+            onLaunchStarterLesson: (lesson) => launchedLesson = lesson,
           ),
         ),
       ),
@@ -84,7 +86,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('edu-wizard-next')));
     await tester.pumpAndSettle();
 
-    // Step 2: Tutor Style, Dark Theme (live), Chalkboard Paper & Calm Pace.
+    // Step 2: Tutor Style, Dark Theme (live), Chalkboard Paper.
     expect(find.byKey(const ValueKey('edu-wizard-step-feel')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('edu-wizard-tutor-strictClosedBook')));
     await tester.pumpAndSettle();
@@ -114,6 +116,7 @@ void main() {
     expect(completed, isTrue);
     expect(launchedLesson, isNotNull);
     expect(launchedLesson!.subject, '高等数学');
+    expect(container.read(eduBoardActiveSurfaceProvider), EduBoardSurface.chalkboard);
 
     final profile = container.read(eduOnboardingProvider).profile;
     expect(profile.completed, isTrue);
@@ -126,22 +129,139 @@ void main() {
     expect(books.every((b) => b.examDateIso == eduSuggestedExamDateIso(fixedNow, 60)), isTrue);
   });
 
-  testWidgets('mobile 3-step mode starts directly at study goal and supports fast-track skip', (tester) async {
+  testWidgets('locks back navigation and editing while submitting so saved snapshot stays consistent', (tester) async {
+    final writeGate = Completer<bool>();
+    var completed = false;
+
+    final container = ProviderContainer(
+      overrides: [
+        eduOnboardingPrefsWriterProvider.overrideWithValue((_, _) => writeGate.future),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: withTestFonts(applyEduStudioTheme(buildLightTheme())),
+          home: EduOnboardingWizard(
+            includeWelcomeSandbox: false,
+            syncBookshelfOnComplete: false,
+            onComplete: () => completed = true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Advance from goal -> feel -> ready.
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-next')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-next')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('edu-wizard-step-ready')), findsOneWidget);
+
+    // Start finishing; persistence is blocked on writeGate.
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-finish')));
+    await tester.pump();
+
+    // Back, Skip, and Finish buttons must all be disabled while submitting!
+    final backBtn = tester.widget<IconButton>(find.byKey(const ValueKey('edu-wizard-back')));
+    final skipBtn = tester.widget<TextButton>(find.byKey(const ValueKey('edu-wizard-skip')));
+    final finishBtn = tester.widget<FilledButton>(find.byKey(const ValueKey('edu-wizard-finish')));
+    expect(backBtn.onPressed, isNull);
+    expect(skipBtn.onPressed, isNull);
+    expect(finishBtn.onPressed, isNull);
+
+    // Tapping Back while finishing must NOT navigate away from ready step.
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-back')), warnIfMissed: false);
+    await tester.pump();
+    expect(find.byKey(const ValueKey('edu-wizard-step-ready')), findsOneWidget);
+    expect(completed, isFalse);
+
+    // Release persistence -> completion succeeds cleanly.
+    writeGate.complete(true);
+    await tester.pumpAndSettle();
+    expect(completed, isTrue);
+    expect(container.read(eduOnboardingProvider).profile.completed, isTrue);
+  });
+
+  testWidgets('surfaces honest error banner and retries cleanly when save fails', (tester) async {
+    var shouldSucceed = false;
+    var completed = false;
+    EduOnboardingStarterLesson? launched;
+
+    final container = ProviderContainer(
+      overrides: [
+        eduOnboardingPrefsWriterProvider.overrideWithValue((_, _) async => shouldSucceed),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: withTestFonts(applyEduStudioTheme(buildLightTheme())),
+          home: EduOnboardingWizard(
+            includeWelcomeSandbox: false,
+            syncBookshelfOnComplete: false,
+            onLaunchStarterLesson: (lesson) => launched = lesson,
+            onComplete: () => completed = true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Reach Ready step.
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-next')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-next')));
+    await tester.pumpAndSettle();
+
+    // First attempt fails -> must NOT call onComplete or onLaunchStarterLesson!
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-launch-starter')));
+    await tester.pumpAndSettle();
+
+    expect(completed, isFalse);
+    expect(launched, isNull);
+    expect(container.read(eduOnboardingProvider).profile.completed, isFalse);
+    expect(find.byKey(const ValueKey('edu-wizard-save-error')), findsOneWidget);
+    expect(find.byKey(const ValueKey('edu-wizard-retry')), findsOneWidget);
+
+    // Storage recovers -> tapping Retry succeeds and preserves launchStarter intent!
+    shouldSucceed = true;
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-retry')));
+    await tester.pumpAndSettle();
+
+    expect(completed, isTrue);
+    expect(launched, isNotNull);
+    expect(container.read(eduOnboardingProvider).profile.completed, isTrue);
+  });
+
+  testWidgets('mobile 3-step mode starts directly at study goal and skip preserves existing surface & bookshelf', (
+    tester,
+  ) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 844);
     addTearDown(tester.view.reset);
 
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    container.read(eduBoardActiveSurfaceProvider.notifier).select(EduBoardSurface.whiteboard);
+
     var done = false;
     await tester.pumpWidget(
-      ProviderScope(
+      UncontrolledProviderScope(
+        container: container,
         child: MaterialApp(
           theme: withTestFonts(applyEduStudioTheme(buildLightTheme())),
-          home: Scaffold(
-            body: EduOnboardingWizard(
-              includeWelcomeSandbox: false,
-              syncBookshelfOnComplete: false,
-              onComplete: () => done = true,
-            ),
+          home: EduOnboardingWizard(
+            includeWelcomeSandbox: false,
+            syncBookshelfOnComplete: true,
+            onComplete: () => done = true,
           ),
         ),
       ),
@@ -152,6 +272,9 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('edu-wizard-skip')));
     await tester.pumpAndSettle();
     expect(done, isTrue);
+    // Skip must keep existing surface and NOT create bookshelf subjects.
+    expect(container.read(eduBoardActiveSurfaceProvider), EduBoardSurface.whiteboard);
+    expect(container.read(eduBookshelfProvider).books, isEmpty);
   });
 
   testWidgets('EduFirstDayChecklist shows progress, fires milestone callbacks, collapses, and dismisses', (
@@ -202,27 +325,67 @@ void main() {
     expect(dismissed, isTrue);
   });
 
-  testWidgets('wizard renders cleanly with zero overflow on narrow phone and wide desktop dark mode', (tester) async {
-    for (final (size, dark) in [(const Size(320, 640), false), (const Size(1440, 900), true)]) {
+  testWidgets('all wizard steps including ready page render with zero overflow at 320x640 @ 2.0x in ZH and EN', (
+    tester,
+  ) async {
+    for (final (locale, dark) in [(const Locale('zh'), false), (const Locale('en'), true)]) {
       tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = size;
+      tester.view.physicalSize = const Size(320, 640);
       addTearDown(tester.view.reset);
 
+      final container = ProviderContainer(
+        overrides: [
+          eduOnboardingPrefsWriterProvider.overrideWithValue((_, _) async => false),
+        ],
+      );
+      addTearDown(container.dispose);
+
       await tester.pumpWidget(
-        ProviderScope(
+        UncontrolledProviderScope(
+          container: container,
           child: MaterialApp(
+            locale: locale,
+            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            supportedLocales: const [Locale('zh'), Locale('en')],
             theme: withTestFonts(applyEduStudioTheme(dark ? buildDarkTheme() : buildLightTheme())),
-            home: Scaffold(
-              body: EduOnboardingWizard(
-                syncBookshelfOnComplete: false,
-                onComplete: () {},
-              ),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(2.0)),
+              child: child!,
+            ),
+            home: EduOnboardingWizard(
+              key: ValueKey('wizard-${locale.languageCode}'),
+              includeWelcomeSandbox: true,
+              syncBookshelfOnComplete: false,
+              onLaunchStarterLesson: (_) {},
+              onComplete: () {},
             ),
           ),
         ),
       );
       await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull, reason: 'Overflow at $size dark=$dark');
+      expect(tester.takeException(), isNull, reason: 'Step welcome overflow locale=$locale');
+
+      // Step 0 -> Step 1 (study goal)
+      await tester.tap(find.byKey(const ValueKey('edu-wizard-next')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'Step goal overflow locale=$locale');
+
+      // Step 1 -> Step 2 (studio feel)
+      await tester.tap(find.byKey(const ValueKey('edu-wizard-next')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'Step feel overflow locale=$locale');
+
+      // Step 2 -> Step 3 (ready completion page)
+      await tester.tap(find.byKey(const ValueKey('edu-wizard-next')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-wizard-step-ready')), findsOneWidget);
+      expect(tester.takeException(), isNull, reason: 'Step ready overflow locale=$locale');
+
+      // Trigger save error banner on narrow ready page and assert zero overflow too!
+      await tester.tap(find.byKey(const ValueKey('edu-wizard-finish')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-wizard-save-error')), findsOneWidget);
+      expect(tester.takeException(), isNull, reason: 'Ready page with error banner overflow locale=$locale');
     }
   });
 }

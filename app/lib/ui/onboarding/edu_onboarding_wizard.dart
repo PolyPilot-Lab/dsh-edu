@@ -12,8 +12,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../board/edu_board_ink.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_onboarding_profile.dart';
+import '../../state/edu_board_split_state.dart';
 import '../../state/edu_onboarding_state.dart';
 import '../../state/settings_state.dart';
 import '../board/edu_paper_background.dart';
@@ -22,6 +24,14 @@ import '../shell/brand_mark.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'edu_onboarding_sandbox.dart';
+
+/// Maps a studio [EduPaperPreference] to the live whiteboard [EduBoardSurface]
+/// persisted by `eduBoardActiveSurfaceProvider`.
+EduBoardSurface eduBoardSurfaceForPaperPreference(EduPaperPreference paper) => switch (paper) {
+  EduPaperPreference.plain => EduBoardSurface.whiteboard,
+  EduPaperPreference.dotGrid || EduPaperPreference.graphGrid || EduPaperPreference.cornell => EduBoardSurface.gridPaper,
+  EduPaperPreference.chalkboard => EduBoardSurface.chalkboard,
+};
 
 /// Unified Academic Studio onboarding wizard.
 class EduOnboardingWizard extends ConsumerStatefulWidget {
@@ -69,6 +79,8 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
   late List<_WizardStep> _steps = _buildSteps();
   int _index = 0;
   bool _finishing = false;
+  String? _submitError;
+  ({bool skipped, bool launchStarter})? _failedAction;
 
   List<_WizardStep> _buildSteps() => [
     if (widget.includeWelcomeSandbox) _WizardStep.welcome,
@@ -97,40 +109,80 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
   _WizardStep get _currentStep => _steps[_index];
 
   void _next() {
+    if (_finishing) return;
     if (_index + 1 < _steps.length) {
-      setState(() => _index++);
+      setState(() {
+        _submitError = null;
+        _failedAction = null;
+        _index++;
+      });
     }
   }
 
   void _back() {
+    if (_finishing) return;
     if (_index > 0) {
-      setState(() => _index--);
+      setState(() {
+        _submitError = null;
+        _failedAction = null;
+        _index--;
+      });
+    }
+  }
+
+  void _clearErrorOnEdit() {
+    if (_submitError != null || _failedAction != null) {
+      setState(() {
+        _submitError = null;
+        _failedAction = null;
+      });
     }
   }
 
   Future<void> _finish({bool skipped = false, bool launchStarter = false}) async {
     if (_finishing) return;
-    setState(() => _finishing = true);
+    final snapshot = ref.read(eduOnboardingProvider).profile;
+    setState(() {
+      _finishing = true;
+      _submitError = null;
+      _failedAction = null;
+    });
     try {
       final ctrl = ref.read(eduOnboardingProvider.notifier);
       await ctrl.completeOnboarding(
         skipped: skipped,
         syncBookshelf: widget.syncBookshelfOnComplete,
+        profileSnapshot: snapshot,
       );
       if (!mounted) return;
-      final profile = ref.read(eduOnboardingProvider).profile;
+      if (!skipped) {
+        ref.read(eduBoardActiveSurfaceProvider.notifier).select(
+          eduBoardSurfaceForPaperPreference(snapshot.paperStyle),
+        );
+      }
       if (launchStarter) {
-        widget.onLaunchStarterLesson?.call(profile.recommendedStarterLesson);
+        widget.onLaunchStarterLesson?.call(snapshot.recommendedStarterLesson);
       }
       widget.onComplete();
+    } catch (error) {
+      if (!mounted) return;
+      final english = Localizations.localeOf(context).languageCode == 'en';
+      setState(() {
+        _failedAction = (skipped: skipped, launchStarter: launchStarter);
+        _submitError = error is EduOnboardingPersistenceException
+            ? (english ? 'Could not save your study profile. Please retry.' : '${error.message}，请重试')
+            : (english ? 'Could not finish setup. Please retry.' : '保存学习档案失败，请重试');
+      });
     } finally {
       if (mounted) setState(() => _finishing = false);
     }
   }
 
   void _submitCustomSubject() {
+    if (_finishing) return;
     final text = _customSubjectController.text.trim();
     if (text.isEmpty) return;
+    _clearErrorOnEdit();
     unawaited(ref.read(eduOnboardingProvider.notifier).addCustomSubject(text));
     _customSubjectController.clear();
   }
@@ -161,29 +213,32 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
                       child: _buildTopBar(theme, palette, english),
                     ),
                     Expanded(
-                      child: SingleChildScrollView(
-                        padding: EdgeInsets.fromLTRB(horizontalPad, 8, horizontalPad, 16),
-                        child: AnimatedSwitcher(
-                          duration: AppMotion.reduced(context) ? Duration.zero : const Duration(milliseconds: 220),
-                          child: switch (_currentStep) {
-                            _WizardStep.welcome => _buildWelcomeStep(theme, palette, english, compact, profile),
-                            _WizardStep.studyGoal => _buildStudyGoalStep(theme, palette, english, compact, profile),
-                            _WizardStep.studioFeel => _buildStudioFeelStep(
-                              theme,
-                              palette,
-                              english,
-                              compact,
-                              profile,
-                              themeMode,
-                            ),
-                            _WizardStep.ready => _buildReadyStep(theme, palette, english, compact, profile),
-                          },
+                      child: AbsorbPointer(
+                        absorbing: _finishing,
+                        child: SingleChildScrollView(
+                          padding: EdgeInsets.fromLTRB(horizontalPad, 8, horizontalPad, 16),
+                          child: AnimatedSwitcher(
+                            duration: AppMotion.reduced(context) ? Duration.zero : const Duration(milliseconds: 220),
+                            child: switch (_currentStep) {
+                              _WizardStep.welcome => _buildWelcomeStep(theme, palette, english, compact, profile),
+                              _WizardStep.studyGoal => _buildStudyGoalStep(theme, palette, english, compact, profile),
+                              _WizardStep.studioFeel => _buildStudioFeelStep(
+                                theme,
+                                palette,
+                                english,
+                                compact,
+                                profile,
+                                themeMode,
+                              ),
+                              _WizardStep.ready => _buildReadyStep(theme, palette, english, compact, profile),
+                            },
+                          ),
                         ),
                       ),
                     ),
                     Padding(
                       padding: EdgeInsets.fromLTRB(horizontalPad, 8, horizontalPad, compact ? 14 : 20),
-                      child: _buildBottomBar(theme, palette, english, profile),
+                      child: _buildBottomBar(theme, palette, english, compact, profile),
                     ),
                   ],
                 ),
@@ -202,7 +257,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
           IconButton(
             key: const ValueKey('edu-wizard-back'),
             tooltip: english ? 'Back' : '上一步',
-            onPressed: _back,
+            onPressed: _finishing ? null : _back,
             icon: Icon(AppIcons.back, size: 18, color: palette.inkSecondary),
             visualDensity: VisualDensity.compact,
           ),
@@ -350,7 +405,10 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
                 subtitle: stage.tagline(english: english),
                 selected: profile.stage == stage,
                 palette: palette,
-                onTap: () => unawaited(ctrl.setStage(stage)),
+                onTap: () {
+                  _clearErrorOnEdit();
+                  unawaited(ctrl.setStage(stage));
+                },
               ),
           ],
         ),
@@ -361,7 +419,9 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
           spacing: 8,
           children: [
             Text(
-              english ? 'Main subjects (${profile.subjects.length}/$eduOnboardingMaxSubjects)' : '主攻学科（已选 ${profile.subjects.length}/$eduOnboardingMaxSubjects）',
+              english
+                  ? 'Main subjects (${profile.subjects.length}/$eduOnboardingMaxSubjects)'
+                  : '主攻学科（已选 ${profile.subjects.length}/$eduOnboardingMaxSubjects）',
               style: theme.textTheme.labelLarge?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
             ),
             Text(
@@ -381,7 +441,10 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
                 subject: subject,
                 selected: selectedKeys.contains(normalizeEduSubjectName(subject)),
                 palette: palette,
-                onTap: () => unawaited(ctrl.toggleSubject(subject)),
+                onTap: () {
+                  _clearErrorOnEdit();
+                  unawaited(ctrl.toggleSubject(subject));
+                },
               ),
           ],
         ),
@@ -392,6 +455,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
               child: TextField(
                 key: const ValueKey('edu-wizard-custom-subject-field'),
                 controller: _customSubjectController,
+                enabled: !_finishing,
                 textInputAction: TextInputAction.done,
                 onSubmitted: (_) => _submitCustomSubject(),
                 decoration: InputDecoration(
@@ -404,7 +468,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
             const SizedBox(width: 8),
             FilledButton.tonal(
               key: const ValueKey('edu-wizard-add-subject-btn'),
-              onPressed: _submitCustomSubject,
+              onPressed: _finishing ? null : _submitCustomSubject,
               child: Text(english ? 'Add' : '添加'),
             ),
           ],
@@ -424,18 +488,24 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
                 key: ValueKey('edu-wizard-exam-$days'),
                 label: Text(label),
                 selected: profile.examDateIso == eduSuggestedExamDateIso(now, days),
-                onSelected: (_) => unawaited(
-                  ctrl.setExamGoal(
-                    label: profile.stage.recommendedExamLabel(english: english),
-                    examDateIso: eduSuggestedExamDateIso(now, days),
-                  ),
-                ),
+                onSelected: (_) {
+                  _clearErrorOnEdit();
+                  unawaited(
+                    ctrl.setExamGoal(
+                      label: profile.stage.recommendedExamLabel(english: english),
+                      examDateIso: eduSuggestedExamDateIso(now, days),
+                    ),
+                  );
+                },
               ),
             ChoiceChip(
               key: const ValueKey('edu-wizard-exam-none'),
               label: Text(english ? 'No deadline yet' : '暂不设截止'),
               selected: profile.examDateIso == null,
-              onSelected: (_) => unawaited(ctrl.setExamGoal(clear: true)),
+              onSelected: (_) {
+                _clearErrorOnEdit();
+                unawaited(ctrl.setExamGoal(clear: true));
+              },
             ),
           ],
         ),
@@ -463,6 +533,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
   ) {
     final ctrl = ref.read(eduOnboardingProvider.notifier);
     final paperStyle = EduPaperStyle.parse(profile.paperStyle.wireName);
+    final mappedSurface = eduBoardSurfaceForPaperPreference(profile.paperStyle);
 
     return Column(
       key: const ValueKey('edu-wizard-step-feel'),
@@ -478,13 +549,13 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
         const SizedBox(height: 4),
         Text(
           english
-              ? 'Every option previews live right here and can be adjusted anytime in Settings.'
-              : '每一项选择都实时生效预览，之后随时可以在设置页微调。',
+              ? 'Theme, whiteboard surface, tutor prompts, and lecture auto-start apply immediately; preset options below are saved for upcoming studio engines.'
+              : '主题、白板底面、导师提问策略与开课语音播报会在完成后立即生效；其余偏好项会先保存在档案中供预览。',
           style: theme.textTheme.bodySmall?.copyWith(color: palette.inkSecondary, height: 1.45),
         ),
         const SizedBox(height: 16),
         Text(
-          english ? 'Tutor pedagogy style' : '私人导师教学风格',
+          english ? 'Tutor pedagogy style (applied to desk & starter prompts)' : '私人导师教学风格（应用于书桌提问与首课）',
           style: theme.textTheme.labelLarge?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
         ),
         const SizedBox(height: 8),
@@ -495,13 +566,16 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
             selected: profile.tutorStyle == style,
             english: english,
             palette: palette,
-            onTap: () => unawaited(ctrl.setTutorStyle(style)),
+            onTap: () {
+              _clearErrorOnEdit();
+              unawaited(ctrl.setTutorStyle(style));
+            },
           ),
           const SizedBox(height: 8),
         ],
         const SizedBox(height: 10),
         Text(
-          english ? 'Theme & paper surface (live preview)' : '明暗主题与白板纸张（实时预览）',
+          english ? 'Theme & whiteboard surface' : '明暗主题与白板底面',
           style: theme.textTheme.labelLarge?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
         ),
         const SizedBox(height: 8),
@@ -518,16 +592,29 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
                 key: ValueKey('edu-wizard-theme-${mode.name}'),
                 label: Text(english ? en : zh),
                 selected: themeMode == mode,
-                onSelected: (_) => unawaited(ref.read(settingsProvider.notifier).setThemeMode(mode)),
+                onSelected: (_) {
+                  _clearErrorOnEdit();
+                  unawaited(ref.read(settingsProvider.notifier).setThemeMode(mode));
+                },
               ),
           ],
         ),
         const SizedBox(height: 10),
         EduPaperStylePicker(
           selected: paperStyle,
-          onChanged: (next) => unawaited(ctrl.setPaperStyle(EduPaperPreference.parse(next.wireName))),
+          onChanged: (next) {
+            _clearErrorOnEdit();
+            unawaited(ctrl.setPaperStyle(EduPaperPreference.parse(next.wireName)));
+          },
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 6),
+        Text(
+          english
+              ? 'Active whiteboard surface on finish: ${mappedSurface.label} (vector texture preview below)'
+              : '完成后默认白板底面将同步为：${mappedSurface.label}（下方实时预览纸纹）',
+          style: theme.textTheme.labelSmall?.copyWith(color: palette.inkTertiary),
+        ),
+        const SizedBox(height: 8),
         ClipRRect(
           borderRadius: AppShape.radiusMd,
           child: SizedBox(
@@ -537,14 +624,20 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
               children: [
                 EduPaperBackground(style: paperStyle),
                 Center(
-                  child: Text(
-                    english
-                        ? '∫ x·eˣ dx = (x − 1)eˣ + C'
-                        : '∫ x·eˣ dx = (x − 1)eˣ + C   ·   ${paperStyle.label}预览',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      fontFamily: 'monospace',
-                      color: paperStyle.isDarkSurface ? const Color(0xFFF3F4EE) : palette.ink,
-                      fontWeight: FontWeight.w600,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        english
+                            ? '∫ x·eˣ dx = (x − 1)eˣ + C'
+                            : '∫ x·eˣ dx = (x − 1)eˣ + C  ·  ${paperStyle.label}预览',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontFamily: 'monospace',
+                          color: paperStyle.isDarkSurface ? const Color(0xFFF3F4EE) : palette.ink,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -554,7 +647,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
         ),
         const SizedBox(height: 14),
         Text(
-          english ? 'Handwriting reveal pace' : '板书逐字书写速度',
+          english ? 'Preferred handwriting pace (saved preference · preview)' : '偏好板书节奏（档案预设 · 预览）',
           style: theme.textTheme.labelLarge?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
         ),
         const SizedBox(height: 8),
@@ -567,7 +660,10 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
                 key: ValueKey('edu-wizard-pace-${pace.name}'),
                 label: Text('${pace.label(english: english)} · ${pace.detail(english: english)}'),
                 selected: profile.writingPace == pace,
-                onSelected: (_) => unawaited(ctrl.setWritingPace(pace)),
+                onSelected: (_) {
+                  _clearErrorOnEdit();
+                  unawaited(ctrl.setWritingPace(pace));
+                },
               ),
           ],
         ),
@@ -581,23 +677,33 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
               SwitchListTile.adaptive(
                 key: const ValueKey('edu-wizard-voice-switch'),
                 dense: true,
-                title: Text(english ? 'Voice-synced lecturing' : '开启 AI 语音边写边讲'),
+                title: Text(english ? 'Auto-start voice lecturing on starter board' : '开课自动开启 AI 语音边写边讲'),
                 subtitle: Text(
-                  english ? 'Zero-key Edge TTS synced to each step' : '零密钥高自然度朗读，板书与讲解逐字同步',
+                  english
+                      ? 'Applies when opening your starter lesson whiteboard'
+                      : '打开首节互动白板课时自动开始边写边讲（零密钥语音）',
                 ),
                 value: profile.voiceLecturingEnabled,
-                onChanged: (v) => unawaited(ctrl.setVoiceLecturing(v)),
+                onChanged: (v) {
+                  _clearErrorOnEdit();
+                  unawaited(ctrl.setVoiceLecturing(v));
+                },
               ),
               Divider(height: 1, thickness: 0.5, color: palette.hairline),
               SwitchListTile.adaptive(
                 key: const ValueKey('edu-wizard-ambient-switch'),
                 dense: true,
-                title: Text(english ? 'Focus ambient soundscape' : '开启专注环境微白噪音'),
+                title: Text(english ? 'Focus ambient soundscape (preference preview)' : '专注环境微白噪音偏好（档案预览）'),
                 subtitle: Text(
-                  english ? 'Offline procedural audio; auto-ducks -12dB during speech' : '纯本地合成，老师开口讲解时自动压低 12dB',
+                  english
+                      ? 'Saved to profile for focus-timer soundscapes; does not play during setup'
+                      : '先记入学习档案供专注声景预设，引导阶段暂不播放音频',
                 ),
                 value: profile.ambientAudioEnabled,
-                onChanged: (v) => unawaited(ctrl.setAmbientAudio(v)),
+                onChanged: (v) {
+                  _clearErrorOnEdit();
+                  unawaited(ctrl.setAmbientAudio(v));
+                },
               ),
             ],
           ),
@@ -616,6 +722,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
     final now = ref.read(eduOnboardingClockProvider)();
     final starter = profile.recommendedStarterLesson;
     final days = profile.daysUntilExam(now);
+    final cardPad = compact ? 12.0 : 16.0;
 
     return Column(
       key: const ValueKey('edu-wizard-step-ready'),
@@ -643,7 +750,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
             shape: Squircle.border(AppShape.lg, side: BorderSide(color: palette.hairline, width: 0.8)),
           ),
           child: Padding(
-            padding: const EdgeInsets.all(16),
+            padding: EdgeInsets.all(cardPad),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -652,8 +759,16 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
                   runSpacing: 6,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    _MetaPill(label: profile.stage.label(english: english), bg: palette.accentContainer, fg: palette.onAccentContainer),
-                    _MetaPill(label: profile.tutorStyle.label(english: english), bg: palette.masteryContainer, fg: palette.onMasteryContainer),
+                    _MetaPill(
+                      label: profile.stage.label(english: english),
+                      bg: palette.accentContainer,
+                      fg: palette.onAccentContainer,
+                    ),
+                    _MetaPill(
+                      label: profile.tutorStyle.label(english: english),
+                      bg: palette.masteryContainer,
+                      fg: palette.onMasteryContainer,
+                    ),
                     _MetaPill(
                       label: '${profile.paperStyle.label(english: english)} · ${profile.writingPace.label(english: english)}',
                       bg: palette.surfaceLow,
@@ -698,19 +813,25 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
             shape: Squircle.border(AppShape.lg, side: BorderSide(color: palette.accent.withValues(alpha: 0.35), width: 0.9)),
           ),
           child: Padding(
-            padding: const EdgeInsets.all(16),
+            padding: EdgeInsets.all(cardPad),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(AppIcons.write, size: 16, color: palette.accent),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Icon(AppIcons.write, size: 16, color: palette.accent),
+                    ),
                     const SizedBox(width: 6),
-                    Text(
-                      english ? 'Recommended Starter Whiteboard' : '为你匹配的首节互动白板课',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: palette.accent,
-                        fontWeight: FontWeight.w700,
+                    Expanded(
+                      child: Text(
+                        english ? 'Recommended Starter Whiteboard' : '为你匹配的首节互动白板课',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: palette.accent,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ],
@@ -737,20 +858,66 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
     ThemeData theme,
     EduStudioPalette palette,
     bool english,
+    bool compact,
     EduOnboardingProfile profile,
   ) {
     final isLast = _index == _steps.length - 1;
     final nextLabel = switch (_currentStep) {
-      _WizardStep.welcome => english ? 'Personalize My Study Desk (30s)' : '30 秒定制我的书桌',
+      _WizardStep.welcome => english ? 'Personalize My Desk (30s)' : '30 秒定制我的书桌',
       _WizardStep.studyGoal => english ? 'Next: Tutor & Canvas' : '下一步：调校导师与纸张',
-      _WizardStep.studioFeel => english ? 'Preview My Forged Desk' : '生成我的私人书桌',
-      _WizardStep.ready => english ? 'Enter My Study Desk' : '进入我的书桌',
+      _WizardStep.studioFeel => english ? 'Preview Forged Desk' : '生成我的私人书桌',
+      _WizardStep.ready => _finishing
+          ? (english ? 'Saving…' : '正在保存…')
+          : (english ? 'Enter My Study Desk' : '进入我的书桌'),
     };
+    final failedAction = _failedAction;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (_submitError != null) ...[
+          DecoratedBox(
+            key: const ValueKey('edu-wizard-save-error'),
+            decoration: ShapeDecoration(
+              color: palette.amberContainer,
+              shape: Squircle.border(AppShape.md, side: BorderSide(color: palette.amber.withValues(alpha: 0.5))),
+            ),
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12, vertical: 8),
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  Text(
+                    _submitError!,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: palette.onAmberContainer,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  TextButton(
+                    key: const ValueKey('edu-wizard-retry'),
+                    onPressed: _finishing
+                        ? null
+                        : () => _finish(
+                            skipped: failedAction?.skipped ?? false,
+                            launchStarter: failedAction?.launchStarter ?? false,
+                          ),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    ),
+                    child: Text(english ? 'Retry' : '重试保存'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
         if (widget.statusFooter != null) ...[
           widget.statusFooter!,
           const SizedBox(height: 10),
@@ -760,14 +927,41 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
             key: const ValueKey('edu-wizard-launch-starter'),
             onPressed: _finishing ? null : () => _finish(launchStarter: true),
             icon: const Icon(AppIcons.write, size: 16),
-            label: Text(english ? 'Open Starter Interactive Board' : '立即打开首节互动白板课'),
+            label: Text(
+              english ? 'Open Starter Board' : '立即打开首节互动白板课',
+              textAlign: TextAlign.center,
+              softWrap: true,
+            ),
           ),
           const SizedBox(height: 8),
         ],
         FilledButton(
           key: isLast ? (widget.primaryFinishKey ?? const ValueKey('edu-wizard-finish')) : const ValueKey('edu-wizard-next'),
           onPressed: _finishing ? null : (isLast ? () => _finish() : _next),
-          child: Text(nextLabel),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_finishing && isLast) ...[
+                SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: palette.onAccent,
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
+              Flexible(
+                child: Text(
+                  nextLabel,
+                  textAlign: TextAlign.center,
+                  softWrap: true,
+                ),
+              ),
+            ],
+          ),
         ),
       ],
     );
@@ -873,11 +1067,14 @@ class _SubjectSpineChip extends StatelessWidget {
                 decoration: BoxDecoration(color: spine, borderRadius: BorderRadius.circular(2)),
               ),
               const SizedBox(width: 7),
-              Text(
-                subject,
-                style: theme.textTheme.labelMedium?.copyWith(
-                  color: palette.ink,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              Flexible(
+                child: Text(
+                  subject,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: palette.ink,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  ),
                 ),
               ),
               if (selected && onTap != null) ...[
@@ -937,6 +1134,7 @@ class _TutorStyleCard extends StatelessWidget {
                   children: [
                     Wrap(
                       spacing: 6,
+                      runSpacing: 4,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Text(
