@@ -68,7 +68,9 @@ jobs:
           print("COMPLIANCE_AUDIT_OK")
           PY
       - name: Run study ledger unit tests
-        run: node --test runtime/tests/dsh-edu-ledger.test.mjs
+        run: |
+          node sdk/edu-skill/sync.mjs --check
+          node --test runtime/tests/dsh-edu-ledger.test.mjs
       - name: Run DSH-EDU backend optimization and anti-benchmaxxing tests
         run: |
           node --test runtime/tests/dsh-edu-opt.test.mjs
