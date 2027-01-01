@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:val_latex_flutter/val_latex_flutter.dart';
 
+import '../../board/edu_board_beats.dart';
 import '../../board/edu_board_cue.dart';
 import '../../board/edu_board_ink.dart';
 import '../../board/edu_board_model.dart';
@@ -45,6 +46,7 @@ class EduBoardCard extends StatefulWidget {
     this.restingNib = false,
     this.lecturePaused = false,
     this.writeProgressListenable,
+    this.beatTimeline,
     this.onAnchorsMeasured,
     this.scratchpadController,
     this.onScratchpadSubmit,
@@ -75,6 +77,11 @@ class EduBoardCard extends StatefulWidget {
   /// Optional per-card progressive writing listenable (`EduBoardWritingNotifier.progressFor(step.id)`)
   /// so only the active card rebuilds during 60/120fps board writing animations.
   final ValueListenable<double>? writeProgressListenable;
+
+  /// Optional voice-anchored beat timeline mapping linear [writeProgress] onto
+  /// per-slot reveal windows (`title`, `formula`, `body`, `why`, `lab`). When null
+  /// or unmatched, falls back to the card's default weight-proportional slicing.
+  final EduBoardBeatTimeline? beatTimeline;
 
   /// Progressive teacher board-writing reveal (`0.0..1.0`). Defaults to `1.0` (fully written).
   double get writeProgress => writeProgressListenable?.value ?? _writeProgress;
@@ -282,7 +289,9 @@ class _EduBoardCardState extends State<EduBoardCard> {
     // left-to-right / line-by-line with a live chalk/pen nib while writing.
     final disableAnim = EduBoardMotion.reduced(context);
     final wp = disableAnim ? 1.0 : rawProgress.clamp(0.0, 1.0);
-    final revealRunning = !disableAnim && wp < 0.999;
+    final beat = widget.beatTimeline;
+    final useBeats = beat != null && beat.hasMatchedBeats;
+    final revealRunning = !disableAnim && wp < (useBeats ? 1.0 : 0.999);
     final resting = widget.restingNib && active && !disableAnim && !revealRunning;
     final showPenFrontier = revealRunning && (isWritingActive || wp > 0.001);
 
@@ -321,8 +330,12 @@ class _EduBoardCardState extends State<EduBoardCard> {
     final totalWeight = titleWeight + formulaWeight + whyFormulaWeight + bodyWeight + whyWeight + interactiveWeight;
 
     var cursor = 0.0;
-    double takeSlice(double weight) {
+    double takeSlice(EduBoardBeatSlot slot, double weight) {
       if (weight <= 0 || !revealRunning) return 1.0;
+      if (useBeats) {
+        final value = beat.progressFor(slot, wp);
+        if (value != null) return value;
+      }
       if (wp <= 0.001) return 0.0;
       final start = cursor / totalWeight;
       cursor += weight;
@@ -330,23 +343,23 @@ class _EduBoardCardState extends State<EduBoardCard> {
       return ((wp - start) / math.max(0.001, end - start)).clamp(0.0, 1.0);
     }
 
-    final titleProgress = takeSlice(titleWeight);
+    final titleProgress = takeSlice(EduBoardBeatSlot.title, titleWeight);
     final double formulaProgress;
     final double whyFormulaProgress;
     final double bodyProgress;
     if (predictWrapsMedia) {
       // When predict wraps the formula/lab, the prompt body renders above the
       // gate and should write before the gated formula + derivation reason.
-      bodyProgress = takeSlice(bodyWeight);
-      formulaProgress = takeSlice(formulaWeight);
-      whyFormulaProgress = takeSlice(whyFormulaWeight);
+      bodyProgress = takeSlice(EduBoardBeatSlot.body, bodyWeight);
+      formulaProgress = takeSlice(EduBoardBeatSlot.formula, formulaWeight);
+      whyFormulaProgress = takeSlice(EduBoardBeatSlot.why, whyFormulaWeight);
     } else {
-      formulaProgress = takeSlice(formulaWeight);
-      whyFormulaProgress = takeSlice(whyFormulaWeight);
-      bodyProgress = takeSlice(bodyWeight);
+      formulaProgress = takeSlice(EduBoardBeatSlot.formula, formulaWeight);
+      whyFormulaProgress = takeSlice(EduBoardBeatSlot.why, whyFormulaWeight);
+      bodyProgress = takeSlice(EduBoardBeatSlot.body, bodyWeight);
     }
-    final whyProgress = takeSlice(whyWeight);
-    final interactiveProgress = takeSlice(interactiveWeight);
+    final whyProgress = takeSlice(EduBoardBeatSlot.why, whyWeight);
+    final interactiveProgress = takeSlice(EduBoardBeatSlot.lab, interactiveWeight);
 
     // Build reusable formula & interactive subtrees so step.predict can wrap them cleanly.
     Widget? formulaWidget;

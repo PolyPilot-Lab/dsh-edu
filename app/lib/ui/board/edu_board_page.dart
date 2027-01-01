@@ -19,6 +19,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../board/edu_board_archive.dart';
+import '../../board/edu_board_beats.dart';
 import '../../board/edu_board_cue.dart';
 import '../../board/edu_board_encoding.dart';
 import '../../board/edu_board_exporter.dart';
@@ -309,6 +310,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   // drift across dual clocks or detach on mode transitions.
   final Map<String, ValueNotifier<double>> _cardWriteProgress = {};
   String? _playerWriteStepId;
+  // The latest schedule can lag the visible ink after a chunk arrives or
+  // a manual resume starts a fresh utterance. Keep its clock separate.
+  EduBoardBeatTimeline? _audioBeatTimeline;
+  EduBoardBeatTimeline? _beatTimeline;
+  double? _beatProgress;
   late final EduBoardCueOverlayNotifier _cueOverlay = EduBoardCueOverlayNotifier(vsync: this)
     ..addListener(_onCueOverlayChanged);
   late final EduBoardAutoPlayNotifier _autoPlayNotifier = EduBoardAutoPlayNotifier(
@@ -1272,10 +1278,31 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       if (waitingForVoice) return 0.0;
     }
     if (mounted && AppMotion.reduced(context)) return 1.0;
+    if (player.currentStepId != _playerWriteStepId) return raw;
+    final beat = _beatProgress;
+    if (beat != null) return beat;
+    final step = player.currentStep;
+    // A slow first chunk can outlast the handwriting fallback timer. Do
+    // not expose an anchored answer while this utterance is still loading.
+    if (step != null &&
+        step.blockPhrases.isNotEmpty &&
+        player.currentWriteDurationMs > 0 &&
+        ref.read(readAloudProvider).phaseOf(_readIdFor(step)) == ReadAloudPhase.loading) {
+      return 0.0;
+    }
     return raw;
   }
 
-  bool _isStepWriting(String stepId) => (_cardWriteProgress[stepId]?.value ?? _currentWriteProgressFor(stepId)) < 0.999;
+  bool _isStepWriting(String stepId) {
+    final progress = _cardWriteProgress[stepId]?.value ?? _currentWriteProgressFor(stepId);
+    return progress < (stepId == _playerWriteStepId && _beatTimeline != null ? 1.0 : 0.999);
+  }
+
+  void _clearBeats() {
+    _audioBeatTimeline = null;
+    _beatTimeline = null;
+    _beatProgress = null;
+  }
 
   void _mirrorStandaloneWriteProgress() {
     if (_player != null && !_player!.isDisposed) return;
@@ -1291,6 +1318,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final activeId = player.currentStepId;
     final prevId = _playerWriteStepId;
     if (prevId != null && prevId != activeId) {
+      _clearBeats();
       _cardWriteProgress[prevId]?.value = 1.0;
     }
     _playerWriteStepId = activeId;
@@ -1305,6 +1333,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   void _resetCardWriteProgress() {
+    _clearBeats();
     _playerWriteStepId = null;
     if (_cardWriteProgress.isEmpty) return;
     final stale = List<ValueNotifier<double>>.of(_cardWriteProgress.values);
@@ -1322,7 +1351,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (_pendingAutoLectureStart) return;
     final player = _player;
     if (player != null && !player.isDisposed) {
-      if (player.phase != EduPlayerPhase.writing) return;
+      // Timed handwriting can be done while the last spoken beats are still revealing.
+      final revealingBeats = player.phase == EduPlayerPhase.speaking &&
+          player.currentStepId == _playerWriteStepId &&
+          _beatProgress != null;
+      if (player.phase != EduPlayerPhase.writing && !revealingBeats) return;
+      // Do not let another playback tick undo a deliberate tap-to-skip.
+      _beatProgress = 1.0;
       final effects = player.finishWritingNow(nowMs: _playerNowMs());
       _syncPlayerWriteProgress();
       _autoPlayNotifier.setProgress(_playerBarProgress());
@@ -1836,6 +1871,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final prevPlayerStep = _playerWriteStepId;
     _pendingAutoLectureStart = false;
     _pendingAdvance = null;
+    _clearBeats();
     _playerWriteStepId = null;
     _playerTicker?.stop();
     // Discarding a paused checkpoint, manual pause, or pre-player lecture hold
@@ -1986,6 +2022,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             }));
           }
         case EduPlayerResumeEffect(:final stepId, :final stepIndex):
+          // An interruption stops speech. On the final pop the player resumes
+          // the remaining silent handwriting, without a stale audio clock.
+          if (!(_player?.hasCheckpoint ?? false)) _clearBeats();
           final prevIndex = _activeIndex;
           final clampedIndex = stepIndex.clamp(0, math.max(0, _doc.steps.length - 1)).toInt();
           setState(() {
@@ -2005,6 +2044,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           }
         case EduPlayerStepPausedEffect(:final stepId):
           _cancelExpiredLectureLoad(stepId);
+          // The last tick may have hidden finished ink behind a pending
+          // voice load. There is no next tick while waiting for the student.
+          _beatProgress = 1.0;
+          _syncPlayerWriteProgress();
           _lectureRevision++;
           _playerTicker?.stop();
           _cueOverlay.cancelScheduled();
@@ -2112,6 +2155,46 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         !identical(next.playbackBoundaries, prev.playbackBoundaries) ||
         next.boundariesComplete != prev.boundariesComplete;
 
+    // A writing duration calibrated to 88% of speech can finish long before
+    // the last word. Beat windows use the media clock and its matching word
+    // offsets, never the handwriting estimate or offsets including buffering.
+    if (player.currentWriteDurationMs > 0 && _beatProgress != 1.0) {
+      if (boundariesChanged || prev.audioDurationMs != next.audioDurationMs) {
+        final duration = next.audioDurationMs;
+        final prefix = !next.boundariesComplete && step.blockPhrases.isNotEmpty;
+        _audioBeatTimeline = null;
+        if ((prefix || (next.boundariesComplete && duration != null)) && next.playbackBoundaries.isNotEmpty) {
+          final timeline = resolveStepBeatTimeline(
+            step,
+            boundaries: next.playbackBoundaries,
+            totalAudioMs: duration,
+            followCardOrder: true,
+            boundariesComplete: next.boundariesComplete,
+          );
+          if (timeline.hasMatchedBeats) _audioBeatTimeline = timeline;
+        }
+        if (_beatTimeline == null) _beatProgress = prefix ? 0.0 : null;
+      }
+      if (_audioBeatTimeline case final timeline?) {
+        // Exhausting a known prefix is not utterance completion. In particular
+        // progress == 1 releases every slot, including pending anchors.
+        final ceiling = next.boundariesComplete ? 1.0 : 1.0 - 1e-9;
+        final ratio = (next.elapsedMs / timeline.totalAudioMs).clamp(0.0, ceiling);
+        // Compare in card coordinates, not fractions of different recordings.
+        // Keep the displayed timeline until the new speech catches up.
+        final visible = _beatTimeline;
+        // The first complete chunk can discover a heuristic anchor after
+        // the ordinary writing clock has already revealed the same text.
+        final previous = _beatProgress ?? _cardWriteProgress[step.id]?.value ?? 0.0;
+        if (identical(visible, timeline)
+            ? ratio >= previous
+            : resolveBeatRevealProgress(ratio, timeline) >= resolveBeatRevealProgress(previous, visible)) {
+          _beatTimeline = timeline;
+          _beatProgress = ratio;
+        }
+      }
+    }
+
     // Install the latest chunk's schedule before advancing the clock. A late
     // boundary or fallback must never fire a cue from the previous schedule.
     if (boundariesChanged &&
@@ -2192,6 +2275,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             nextPhase == ReadAloudPhase.idle) {
           _autoPlayHeardSpeech = false;
           if (next.completedId == activeReadId) {
+            // A final audio sample may precede the last word's end timestamp.
+            if (_beatProgress != null) {
+              _beatProgress = 1.0;
+              _syncPlayerWriteProgress();
+            }
             _handlePlayerEffects(player.onVoiceEnded(currentStep.id, nowMs: _playerNowMs()));
           } else {
             _interruptLectureForQuestion();
@@ -2576,13 +2664,20 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final raw = _currentWriteProgressFor(activeId);
     if (raw <= 0.0) return {activeId: 0.0};
     if (EduBoardMotion.reduced(context)) return {activeId: 1.0};
+    final beat = _beatTimeline;
+    if (activeId == _playerWriteStepId && beat != null && raw < 1.0) {
+      if ((beat.progressFor(EduBoardBeatSlot.title, raw) ?? 0.0) <= 0.001) return {activeId: 0.0};
+      // The vision filter expects the card's default slice coordinates. Clamp
+      // below its completion threshold until all spoken slots have finished.
+      return {activeId: math.min(0.998, resolveBeatRevealProgress(raw, beat))};
+    }
     return raw < 0.999 ? {activeId: raw} : const {};
   }
 
   bool _isStepVisibleForInteraction(String stepId) {
     for (final step in _doc.steps) {
       if (step.id == stepId) {
-        return step.order < _revealedCount && _currentWriteProgressFor(stepId) > 0.0;
+        return step.order < _revealedCount && (_visionWriteProgressMap()[stepId] ?? 1.0) > 0.0;
       }
     }
     return false;
@@ -3429,7 +3524,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             showTeacherCues: _cueOverlay.showCues,
             stepAnchors: _measuredAnchors,
             anchorVersion: _anchorVersion,
-            onInteractiveTouch: _finishWritingNow,
+            // Prediction and lab controls use the same child gesture lock.
+            // Opening that gate must not skip the rest of a spoken answer.
+            onInteractiveTouch: () {
+              if (_beatProgress == null) _finishWritingNow();
+            },
             activeStepId: activeStep.id,
             circledStepIds: _circledStepIds,
             activeLassoPolygon: hasBlankInkSelection && _activeLassoGesture == EduLassoGesture.loop
@@ -3492,6 +3591,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                 surface: _surface,
                 lecturePaused: (_player?.hasCheckpoint ?? false) || _player?.phase == EduPlayerPhase.paused,
                 writeProgressListenable: _cardProgressFor(step.id),
+                beatTimeline: step.id == _playerWriteStepId ? _beatTimeline : null,
                 readingPhase: readState.phaseOf(_readIdFor(step)),
                 onAnchorsMeasured: (anchors) {
                   if (!mounted) return;

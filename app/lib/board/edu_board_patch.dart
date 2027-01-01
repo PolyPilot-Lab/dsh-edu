@@ -73,6 +73,7 @@ final class EduBoardStepDraft {
     this.uiJson,
     this.cues = const [],
     this.cuePhrases = const {},
+    this.blockPhrases = const {},
     this.predict,
     this.sourceRef,
     this.closedBook,
@@ -91,6 +92,7 @@ final class EduBoardStepDraft {
   final String? uiJson;
   final List<EduBoardCue> cues;
   final Map<String, String> cuePhrases;
+  final Map<String, String> blockPhrases;
   final EduPredictChallenge? predict;
   final EduStepSourceRef? sourceRef;
   final EduStepClosedBookSpec? closedBook;
@@ -120,6 +122,9 @@ final class EduBoardStepDraft {
       rawCues,
       explicitPhrases: m['cuePhrases'] ?? m['cue_phrases'],
     );
+    final blockPhrases = parseEduBoardBlockPhrases(
+      m['blockPhrases'] ?? m['block_phrases'] ?? m['beats'],
+    );
     final allowScratchpad =
         m['scratchpad'] == true || m['allowScratchpad'] == true || m['allow_scratchpad'] == true;
 
@@ -136,6 +141,7 @@ final class EduBoardStepDraft {
       uiJson: uiJson,
       cues: List.unmodifiable(cues),
       cuePhrases: cuePhrases.isEmpty ? const {} : Map.unmodifiable(cuePhrases),
+      blockPhrases: blockPhrases.isEmpty ? const {} : Map.unmodifiable(blockPhrases),
       predict: predict,
       sourceRef: sourceRef,
       closedBook: closedBook,
@@ -237,6 +243,16 @@ sealed class EduBoardPatchOp {
     final parsedCuePhrases = (hasCues || hasExplicitPhrases)
         ? (parsedCuePhrasesMap.isEmpty ? const <String, String>{} : Map<String, String>.unmodifiable(parsedCuePhrasesMap))
         : null;
+    final hasBlockPhrases =
+        fields.containsKey('blockPhrases') || fields.containsKey('block_phrases') || fields.containsKey('beats');
+    final parsedBlockPhrasesMap = hasBlockPhrases
+        ? parseEduBoardBlockPhrases(fields['blockPhrases'] ?? fields['block_phrases'] ?? fields['beats'])
+        : const <String, String>{};
+    final parsedBlockPhrases = hasBlockPhrases
+        ? (parsedBlockPhrasesMap.isEmpty
+            ? const <String, String>{}
+            : Map<String, String>.unmodifiable(parsedBlockPhrasesMap))
+        : null;
     final predict = EduPredictChallenge.tryParse(fields['predict'] ?? fields['predictChallenge']);
     final sourceRef = EduStepSourceRef.tryParse(fields['sourceRef'] ?? fields['source_ref'] ?? fields['source']);
     final closedBook = EduStepClosedBookSpec.tryParse(
@@ -259,6 +275,7 @@ sealed class EduBoardPatchOp {
       uiJson: _parseUiJson(fields['ui'] ?? fields['uiJson']),
       cues: parsedCues,
       cuePhrases: parsedCuePhrases,
+      blockPhrases: parsedBlockPhrases,
       predict: predict,
       sourceRef: sourceRef,
       closedBook: closedBook,
@@ -337,6 +354,7 @@ final class EduBoardUpdateStepPatch extends EduBoardPatchOp {
     this.uiJson,
     this.cues,
     this.cuePhrases,
+    this.blockPhrases,
     this.predict,
     this.sourceRef,
     this.closedBook,
@@ -355,6 +373,7 @@ final class EduBoardUpdateStepPatch extends EduBoardPatchOp {
   final String? uiJson;
   final List<EduBoardCue>? cues;
   final Map<String, String>? cuePhrases;
+  final Map<String, String>? blockPhrases;
   final EduPredictChallenge? predict;
   final EduStepSourceRef? sourceRef;
   final EduStepClosedBookSpec? closedBook;
@@ -372,6 +391,7 @@ final class EduBoardUpdateStepPatch extends EduBoardPatchOp {
       uiJson != null ||
       cues != null ||
       cuePhrases != null ||
+      blockPhrases != null ||
       predict != null ||
       sourceRef != null ||
       closedBook != null ||
@@ -622,6 +642,7 @@ EduBoardPatchedResult applyEduBoardPatches(
       uiJson: draft.uiJson,
       cues: boundCues,
       cuePhrases: boundPhrases,
+      blockPhrases: draft.blockPhrases,
       predict: draft.predict,
       sourceRef: draft.sourceRef,
       closedBook: draft.closedBook,
@@ -728,6 +749,7 @@ EduBoardPatchedResult applyEduBoardPatches(
           uiJson: op.uiJson ?? existing.uiJson,
           cues: nextCues,
           cuePhrases: nextCuePhrases,
+          blockPhrases: op.blockPhrases ?? existing.blockPhrases,
           predict: op.predict ?? existing.predict,
           sourceRef: op.sourceRef ?? existing.sourceRef,
           closedBook: op.closedBook ?? existing.closedBook,
@@ -793,6 +815,7 @@ EduBoardPatchedResult applyEduBoardPatches(
         uiJson: s.uiJson,
         cues: s.cues,
         cuePhrases: s.cuePhrases,
+        blockPhrases: s.blockPhrases,
         predict: s.predict,
         sourceRef: s.sourceRef,
         closedBook: s.closedBook?.bindOriginal(originalKey),
