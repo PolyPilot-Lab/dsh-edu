@@ -1794,8 +1794,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   /// without losing progress or repeating cues on resume.
   void _interruptLectureForQuestion() {
     final player = _player;
-    if (player == null || player.isDisposed) return;
-    if (player.phase == EduPlayerPhase.idle || player.phase == EduPlayerPhase.done) return;
+    if (player == null || player.isDisposed || player.phase == EduPlayerPhase.idle || player.phase == EduPlayerPhase.done) {
+      // Before pace or ledger approval there is no checkpoint. Invalidate the pending start instead.
+      if (_pendingAutoLectureStart || _autoPlayNotifier.active) _stopAutoPlay(stopSpeech: true);
+      return;
+    }
+    // An explicit nested interrupt still needs a checkpoint while paused.
     // Do not let a late cue or hint approval reveal cards while paused.
     _lectureRevision++;
     player.onInterrupt(nowMs: _pendingAdvance?.$2 ?? _playerNowMs());
@@ -1830,21 +1834,35 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (mounted) setState(() {});
   }
 
-  String _spokenStepText(EduBoardStep step) {
-    // Mask before math cleanup can remove token underscores, then check the
-    // normalized text too, just as readAloudReply does for direct speech.
-    final cleaned = cleanSpokenMathForTts(maskSecrets(step.spokenText, mark: ''));
-    return maskSecrets(cleaned, mark: '');
+  static const _boardPrefetchMaxChunks = 2;
+
+  /// Masks secrets BEFORE math subscript stripping so underscored tokens
+  /// (`ghp_...`, `sk_live_...`, etc.) cannot evade redaction.
+  String _spokenTextForStep(EduBoardStep step) =>
+      maskSecrets(cleanSpokenMathForTts(maskSecrets(step.spokenText, mark: '')), mark: '');
+
+  bool get _hasPlaybackIntent {
+    final read = ref.read(readAloudProvider);
+    final readingThisBoard =
+        _ownsSpeech && read.phase != ReadAloudPhase.idle;
+    return _pendingAutoLectureStart || _isPlayerRunning || _autoPlayNotifier.active || readingThisBoard;
   }
 
-  void _prefetchNextStepFor(int stepIndex) {
+  void _prefetchNextStepFor(int stepIndex, {bool hasIntent = false}) {
+    if (!hasIntent && !_hasPlaybackIntent) return;
     final nextIndex = stepIndex + 1;
     if (nextIndex < 0 || nextIndex >= _doc.steps.length) return;
-    if (widget.study != null && _authorizedPrefix(nextIndex + 1) <= nextIndex) return;
+    if (_authorizedPrefix(nextIndex + 1) <= nextIndex) return;
     final nextStep = _doc.steps[nextIndex];
-    final spoken = _spokenStepText(nextStep);
+    final spoken = _spokenTextForStep(nextStep);
     if (spoken.isEmpty) return;
-    unawaited(_readAloud.prefetch(_readIdFor(nextStep), spoken));
+    unawaited(
+      _readAloud.prefetch(
+        _readIdFor(nextStep),
+        spoken,
+        maxChunks: _boardPrefetchMaxChunks,
+      ),
+    );
   }
 
   void _syncPlayerReadAloudBoundaries(
@@ -1907,7 +1925,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           final justStartedPlaying = prevPhase != ReadAloudPhase.playing;
           if (justStartedPlaying) {
             _autoPlayHeardSpeech = true;
-            _prefetchNextStepFor(currentStep.order);
+            _prefetchNextStepFor(currentStep.order, hasIntent: true);
             _handlePlayerEffects(player.onVoiceStarted(currentStep.id, nowMs: _playerNowMs()));
           }
           _syncPlayerReadAloudBoundaries(
@@ -1947,10 +1965,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       if (playingStep != null) {
         final prevPhase = prev?.phaseOf(next.id!) ?? ReadAloudPhase.idle;
         if (prevPhase != ReadAloudPhase.playing) {
-          _prefetchNextStepFor(playingStep.order);
+          _prefetchNextStepFor(playingStep.order, hasIntent: true);
         }
         if (next.activeBoundaries.isNotEmpty &&
-            (_timeRefStepId != playingStep.id || next.activeBoundaries.length > _timeRefBoundaryCount)) {
+            (_timeRefStepId != playingStep.id ||
+                next.activeBoundaries.length > _timeRefBoundaryCount ||
+                prev?.boundariesComplete != next.boundariesComplete ||
+                !identical(prev?.activeBoundaries, next.activeBoundaries))) {
           if (_timeRefStepId != playingStep.id) {
             _timeRefFiredCueIds.clear();
           }
@@ -1958,14 +1979,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           _timeRefBoundaryCount = next.activeBoundaries.length;
           final timings = resolveCueTimings(
             cues: _cuesForStep(playingStep),
-            spokenText: cleanSpokenMathForTts(playingStep.spokenText),
+            spokenText: _spokenTextForStep(playingStep),
             boundaries: next.activeBoundaries,
             cuePhrases: playingStep.cuePhrases,
           );
-          final hasPhraseMatch = timings.any((t) => t.matchedPhrase);
-          if (hasPhraseMatch) {
+          final hasTimedCue =
+              playingStep.cuePhrases.isNotEmpty ||
+              timings.any((t) => t.matchedPhrase || (t.cue.word?.isNotEmpty ?? false));
+          if (hasTimedCue) {
             _cueOverlay.cancelScheduled();
             for (final timing in timings) {
+              // A partial transcript cannot predict the timing of a later phrase.
+              if (!timing.matchedPhrase && !next.boundariesComplete) continue;
               if (_timeRefFiredCueIds.contains(timing.cue.id)) continue;
               // Word-boundary callbacks bypass _applyCues and must never bypass the ledger.
               if (timing.cue.kind != EduCueKind.clear && !timing.cue.targetsVisible(_doc, _revealedCount)) continue;
@@ -2038,7 +2063,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   void _startLectureWalkthrough({bool glideCamera = true, int? startIndex, int? fromIndex}) {
-    if (_revealedCount == 0 || !mounted) {
+    if (_revealedCount == 0 || !mounted || _voiceCallActive) {
       if (_pendingAutoLectureStart) {
         _pendingAutoLectureStart = false;
         _writingNotifier.finishNow();
@@ -2166,8 +2191,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final id = _readIdFor(step);
     final current = ref.read(readAloudProvider).phaseOf(id);
     if (forceStart && current != ReadAloudPhase.idle) return;
-    final spoken = _spokenStepText(step);
-    _prefetchNextStepFor(step.order);
+    final starting = current == ReadAloudPhase.idle;
+    final spoken = _spokenTextForStep(step);
     if (silentIfUnconfigured) {
       unawaited(_readAloud.toggle(id, spoken));
     } else {
@@ -2176,6 +2201,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     // A lecture can adopt this page's in-flight single-step read without
     // issuing another toggle. Never claim a pre-existing read by its ID alone.
     _ownedSpeechRun = _readAloud.activeRun;
+    if (starting && spoken.isNotEmpty) {
+      _prefetchNextStepFor(step.order, hasIntent: true);
+    }
   }
 
   Future<void> _submitInkVision({
@@ -2591,9 +2619,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       });
       return;
     }
-    if (_isPlayerRunning) {
-      _interruptLectureForQuestion();
-    }
+    if (_isPlayerRunning || _pendingAutoLectureStart || _autoPlayNotifier.active) _interruptLectureForQuestion();
     Feel.tick();
     setState(() {
       _circledStepIds = hits.toSet();
@@ -2746,14 +2772,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             onActiveChanged: (on) {
               if (!isCurrent()) return;
               if (on) _pendingSwitchPlayback = _ManualSwitchPlayback.none;
-              if (on && _isPlayerRunning) _interruptLectureForQuestion();
+              if (on && (_isPlayerRunning || _pendingAutoLectureStart || _autoPlayNotifier.active)) {
+                _interruptLectureForQuestion();
+              }
               if (_voiceCallActive != on) setState(() => _voiceCallActive = on);
             },
             playbackSpeed: readState.playbackRate,
             onPlaybackSpeedChanged: (next) {
               if (!isCurrent()) return;
               _readAloud.setPlaybackRate(next);
-              _prefetchNextStepFor(_activeIndex);
+              if (_hasPlaybackIntent) {
+                _prefetchNextStepFor(_activeIndex);
+              }
             },
             conversationFactory: factory == null ? null : () => isCurrent() ? factory() : null,
             controllerFactory: widget.voiceControllerFactory,
@@ -2838,12 +2868,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             onEditShortcut: _handleEditShortcut,
             onLassoRegionHit: _handleLassoRegionHit,
             onUserMoved: () {
-              if (_tool != EduBoardTool.lasso && _autoPlayNotifier.active) {
-                if (_isPlayerRunning) {
-                  _interruptLectureForQuestion();
-                } else {
-                  _stopAutoPlay(stopSpeech: true);
-                }
+              if (_tool != EduBoardTool.lasso && (_pendingAutoLectureStart || _autoPlayNotifier.active)) {
+                _interruptLectureForQuestion();
               }
               if (!_detached || _overview) {
                 setState(() {

@@ -38,7 +38,11 @@ class _TrackingReadAloud extends ReadAloudController {
   final prefetched = <String>[];
 
   @override
-  Future<void> prefetch(String messageId, String markdown) async {
+  Future<void> prefetch(
+    String messageId,
+    String markdown, {
+    int maxChunks = ReadAloudController.defaultPrefetchMaxChunks,
+  }) async {
     prefetched.add(markdown);
   }
 }
