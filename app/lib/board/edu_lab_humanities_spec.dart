@@ -450,7 +450,14 @@ final class EduPredictChallenge {
     }
 
     final explanation =
-        _str(map['revealExplanation'] ?? map['reveal_explanation'] ?? map['explanation'] ?? map['reveal']) ?? '';
+        _str(
+          map['revealExplanation'] ??
+              map['reveal_explanation'] ??
+              map['explanation'] ??
+              map['explain'] ??
+              map['reveal'],
+        ) ??
+        '';
 
     return EduPredictChallenge(
       question: question,

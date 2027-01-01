@@ -31,10 +31,37 @@ import 'edu_board_stroke_font.dart';
 import 'edu_board_title_brush.dart';
 import 'labs/edu_lab_humanities.dart' show EduPredictGateCard;
 
+/// Computes an isolated, content-addressed `DshUiLiveHost` memory key for an
+/// embedded `dsh-ui` block inside a whiteboard step card.
+///
+/// Scoping by [boardId], [stepId], and a deterministic digest of [uiJson]
+/// prevents live slider/input/quiz drafts from leaking across distinct boards
+/// that share default step IDs (`s1`, `s2`) or across in-place `ui` patches,
+/// while preserving drafts across rebuilds of the same unchanged card.
+@visibleForTesting
+String eduBoardUiMemoryKey({
+  String? boardId,
+  required String stepId,
+  required String uiJson,
+}) {
+  var h1 = 0x811c9dc5;
+  var h2 = 0x01000193;
+  for (final unit in uiJson.codeUnits) {
+    h1 ^= unit;
+    h1 = (h1 * 0x01000193) & 0xFFFFFFFF;
+    h2 ^= unit ^ (h1 & 0xFF);
+    h2 = (h2 * 0x85ebca6b) & 0xFFFFFFFF;
+  }
+  final digest = '${h1.toRadixString(16).padLeft(8, '0')}${h2.toRadixString(16).padLeft(8, '0')}';
+  final scope = boardId?.trim() ?? '';
+  return 'board:$scope:$stepId:$digest';
+}
+
 class EduBoardCard extends StatefulWidget {
   const EduBoardCard({
     super.key,
     required this.step,
+    this.boardId,
     required this.active,
     required this.readingPhase,
     required this.onSelect,
@@ -61,6 +88,9 @@ class EduBoardCard extends StatefulWidget {
        _writingActive = writingActive;
 
   final EduBoardStep step;
+
+  /// Owning board ID used to isolate embedded `dsh-ui` live state across boards.
+  final String? boardId;
   final bool active;
   final bool lecturePaused;
   final ReadAloudPhase readingPhase;
@@ -135,11 +165,14 @@ class _EduBoardCardState extends State<EduBoardCard> {
   void didUpdateWidget(covariant EduBoardCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.step.id != widget.step.id ||
+        oldWidget.boardId != widget.boardId ||
         oldWidget.step.formula != widget.step.formula ||
         oldWidget.step.title != widget.step.title ||
         oldWidget.step.body != widget.step.body ||
         oldWidget.step.tag != widget.step.tag ||
         oldWidget.step.why != widget.step.why ||
+        oldWidget.step.lab != widget.step.lab ||
+        oldWidget.step.uiJson != widget.step.uiJson ||
         oldWidget.active != widget.active ||
         (oldWidget.onAnchorsMeasured == null) != (widget.onAnchorsMeasured == null)) {
       if (oldWidget.step.id != widget.step.id) {
@@ -464,10 +497,16 @@ class _EduBoardCardState extends State<EduBoardCard> {
 
     Widget? embeddedUiWidget;
     if (embeddedView != null) {
+      final uiMemoryKey = eduBoardUiMemoryKey(
+        boardId: widget.boardId,
+        stepId: step.id,
+        uiJson: step.uiJson!,
+      );
       final uiChild = EduBoardInteractiveZone(
         child: DshUiCard(
+          key: ValueKey(uiMemoryKey),
           view: embeddedView,
-          memoryKey: 'board:${step.id}',
+          memoryKey: uiMemoryKey,
         ),
       );
       embeddedUiWidget = KeyedSubtree(

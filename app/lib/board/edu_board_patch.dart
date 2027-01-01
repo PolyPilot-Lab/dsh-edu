@@ -991,24 +991,7 @@ List<EduBoardStepDraft> _parseDraftSteps(Map<String, Object?> map, {required boo
   return const [];
 }
 
-String? _parseUiJson(Object? raw) {
-  if (raw is Map) {
-    try {
-      return jsonEncode(raw);
-    } catch (_) {
-      return null;
-    }
-  }
-  if (raw is String && raw.trim().startsWith('{')) {
-    try {
-      final decoded = jsonDecode(raw.trim());
-      if (decoded is Map) return jsonEncode(decoded);
-    } on FormatException {
-      return null;
-    }
-  }
-  return null;
-}
+String? _parseUiJson(Object? raw) => parseEduBoardUiJson(raw);
 
 String? _stepRefString(Object? raw) {
   if (raw is String) return _str(raw);

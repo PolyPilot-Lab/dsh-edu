@@ -135,6 +135,10 @@ DshUiNode _plot(Map<String, Object?> raw, String path, _Ctx ctx) {
       for (var s = 0; s < dshUiPlotSamples; s++)
         if (dshUiPlotX(xMin, xMax, s) case final x when x >= lo && x <= hi) formula.evaluate(ctx.data, x: x) else null,
     ];
+    if (!ys.any((y) => y != null)) {
+      ctx.note('$path.fn[$i]', appL10n.viewUiPlotEmpty);
+      continue;
+    }
     curves.add(
       DshUiPlotCurve(
         name: item is Map ? _clip(_string(item['name']), 40) : null,

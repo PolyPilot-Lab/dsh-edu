@@ -3586,6 +3586,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             cardBuilder: (context, step, active) {
               return EduBoardCard(
                 step: step,
+                boardId: _doc.id,
                 scratchpadController: () => _scratchpads.putIfAbsent(step.id, EduInkController.new),
                 active: active,
                 surface: _surface,

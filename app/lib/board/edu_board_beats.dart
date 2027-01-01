@@ -422,7 +422,7 @@ Map<EduBoardBeatSlot, double> _slotWeights(EduBoardStep step) {
   final hasFormula = step.formula != null && step.formula!.trim().isNotEmpty;
   final hasBody = step.body.trim().isNotEmpty;
   final hasWhy = step.why != null && step.why!.trim().isNotEmpty;
-  final hasInteractive = step.lab != null || (step.uiJson != null && step.uiJson!.trim().isNotEmpty);
+  final hasInteractive = step.lab != null || parseEduBoardUiJson(step.uiJson) != null;
 
   return {
     EduBoardBeatSlot.title: 0.18,
