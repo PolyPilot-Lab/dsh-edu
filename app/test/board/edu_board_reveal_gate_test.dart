@@ -1,0 +1,370 @@
+import 'dart:async';
+
+import 'package:dsh_app/board/edu_board_archive.dart';
+import 'package:dsh_app/board/edu_board_cue.dart';
+import 'package:dsh_app/board/edu_board_exporter.dart';
+import 'package:dsh_app/board/edu_board_model.dart';
+import 'package:dsh_app/board/edu_board_store.dart';
+import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/state/sessions_state.dart';
+import 'package:dsh_app/ui/board/edu_board_block.dart';
+import 'package:dsh_app/ui/board/edu_board_canvas.dart';
+import 'package:dsh_app/ui/board/edu_board_page.dart';
+import 'package:dsh_app/ui/board/edu_board_study.dart';
+import 'package:dsh_app/ui/theme/theme.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+const _source = '''
+{"id":"board","title":"Test","columns":[
+  {"title":"Start","steps":[
+    {"id":"q","kind":"problem","body":"Question"},
+    {"id":"h","kind":"hint","body":"Hidden hint"},
+    {"id":"a","kind":"result","body":"Hidden result","why":"Hidden explanation"}
+  ]},
+  {"title":"Hidden chapter","steps":[{"id":"end","kind":"concept","body":"Last card"}]}
+]}
+''';
+
+const _protected = '''
+{"id":"protected","title":"Test","steps":[
+  {"id":"a","kind":"result","title":"Hidden title","body":"Hidden answer","formula":"Hidden formula"}
+]}
+''';
+
+class _Study extends EduBoardStudy {
+  _Study({ProviderContainer? owner, String? sessionId}) : super(owner ?? ProviderContainer(), sessionId);
+
+  final requests = <String>[];
+  final writes = <Completer<bool>>[];
+  final credited = <String>[];
+
+  @override
+  Future<bool> reveal(EduBoardDoc doc, EduBoardStep step) {
+    requests.add(step.id);
+    final write = Completer<bool>();
+    writes.add(write);
+    return write.future;
+  }
+}
+
+Widget _wrap(Widget home) => ProviderScope(
+  child: MaterialApp(
+    localizationsDelegates: L10n.localizationsDelegates,
+    supportedLocales: L10n.supportedLocales,
+    locale: const Locale('zh'),
+    theme: buildLightTheme(),
+    home: home,
+  ),
+);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late _Study study;
+  final doc = parseEduBoard(_source)!;
+  final archive = EduBoardArchive(rootDir: () async => throw StateError('Use the preferences fallback'));
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    study = _Study();
+    addTearDown(study.container.dispose);
+  });
+
+  Future<void> open(
+    WidgetTester tester,
+    EduBoardDoc board, {
+    List<EduBoardCue> cues = const [],
+    bool streaming = false,
+    ValueChanged<String>? onQuote,
+  }) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      _wrap(
+        EduBoardPage(
+          doc: board,
+          study: study,
+          onQuote: onQuote,
+          embedded: onQuote != null,
+          archive: archive,
+          isStreaming: streaming,
+          initialCues: cues,
+          onAssistReveal: (step) => study.credited.add(step.id),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  EduBoardCanvas canvas(WidgetTester tester) => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+
+  testWidgets('first result stays hidden on a failed write and can be retried', (tester) async {
+    await open(tester, parseEduBoard(_protected)!);
+    expect(find.byType(EduBoardCanvas), findsNothing);
+    expect(study.requests, ['a']);
+    study.writes.single.complete(false);
+    await tester.pumpAndSettle();
+    expect(find.byType(EduBoardCanvas), findsNothing);
+    expect(study.credited, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('edu-board-retry-reveal')));
+    await tester.pumpAndSettle();
+    expect(study.requests, ['a', 'a']);
+    study.writes.last.complete(true);
+    await tester.pumpAndSettle();
+    expect(canvas(tester).layout.steps.keys, ['a']);
+    expect(study.credited, ['a']);
+  });
+
+  for (final control in ['edu-board-chapter-1', 'edu-board-reveal-all']) {
+    testWidgets('$control waits for every crossed hint and result and shares pending writes', (tester) async {
+      await open(tester, doc);
+      final button = find.byKey(ValueKey(control));
+      await tester.tap(button);
+      await tester.tap(button);
+      await tester.pump();
+      expect(study.requests, ['h']);
+      expect(canvas(tester).layout.steps.keys, ['q']);
+      expect(canvas(tester).activeStepId, 'q');
+      study.writes.single.complete(true);
+      await tester.pump();
+      expect(study.requests, ['h', 'a']);
+      expect(canvas(tester).layout.steps.keys, isNot(contains('a')));
+      study.writes.last.complete(true);
+      await tester.pumpAndSettle();
+      expect(canvas(tester).layout.steps.keys, ['q', 'h', 'a', 'end']);
+      expect(study.credited, ['h', 'a']);
+      if (control == 'edu-board-chapter-1') expect(canvas(tester).activeStepId, 'end');
+    });
+  }
+
+  testWidgets('restored progress cannot bypass the ledger', (tester) async {
+    await EduBoardStore.saveRevealedCount(doc.id, 4);
+    await open(tester, doc);
+    expect(study.requests, ['h']);
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    study.writes.single.complete(false);
+    await tester.pumpAndSettle();
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    expect(study.credited, isEmpty);
+  });
+
+  testWidgets('a teacher cue cannot focus a hidden later card after its write was rejected', (tester) async {
+    await open(
+      tester,
+      doc,
+      cues: const [EduBoardCue(id: 'jump', kind: EduCueKind.focus, stepId: 'end')],
+    );
+    expect(study.requests, ['h']);
+    expect(canvas(tester).activeStepId, 'q');
+    study.writes.single.complete(false);
+    await tester.pumpAndSettle();
+    expect(canvas(tester).activeStepId, 'q');
+    expect(canvas(tester).layout.steps.keys, ['q']);
+  });
+
+  for (final approved in [false, true]) {
+    testWidgets('a link waits for its protected destination (approved: $approved)', (tester) async {
+      final board = parseEduBoard(
+        '{"id":"linked","steps":[{"id":"q","kind":"problem","body":"Question"},'
+        '{"id":"a","kind":"result","body":"Result"}]}',
+      )!;
+      const link = EduBoardCue(id: 'link', kind: EduCueKind.link, stepId: 'q', toStepId: 'a', note: '答案是4');
+      await open(tester, board, cues: const [link]);
+      expect(study.requests, ['a']);
+      expect(canvas(tester).teacherCuesGetter!(), isEmpty);
+      study.writes.single.complete(approved);
+      await tester.pumpAndSettle();
+      expect(canvas(tester).layout.steps.keys, approved ? ['q', 'a'] : ['q']);
+      final notes = canvas(tester).teacherCuesGetter!().map((state) => state.cue.note);
+      expect(notes, approved ? ['答案是4'] : isEmpty);
+    });
+  }
+
+  testWidgets('a non-revealing link and its standalone preview cannot disclose the destination', (tester) async {
+    const source = '{"kind":"link","stepId":"q","toStepId":"a","note":"答案是4","reveal":false}';
+    await tester.pumpWidget(_wrap(const Scaffold(body: EduBoardCueChip(source: source))));
+    expect(find.textContaining('连线'), findsOneWidget);
+    expect(find.textContaining('答案是4'), findsNothing);
+    await open(tester, doc, cues: extractEduBoardCues('```dsh-board-cue\n$source\n```'));
+    expect(study.requests, isEmpty);
+    expect(canvas(tester).teacherCuesGetter!(), isEmpty);
+  });
+
+  testWidgets('a hidden exact ID never becomes an ordinal alias in either export format', (tester) async {
+    final board = parseEduBoard(
+      '{"id":"alias","steps":[{"id":"q","kind":"problem","body":"Question","cues":['
+      '{"kind":"circle","stepId":"s1","note":"答案是4","atPhrase":"隐藏词"},'
+      '{"kind":"link","stepId":"q","toStepId":"s1","note":"隐藏连线"},'
+      '{"kind":"underline","stepId":"q","note":"已授权"}]},'
+      '{"id":"s1","kind":"result","body":"Result"}]}',
+    )!;
+    await open(tester, board);
+    expect(study.requests, ['s1']);
+    study.writes.single.complete(false);
+    await tester.pumpAndSettle();
+    final visible = visibleBoardForExport(board, canvas(tester).layout.steps.length);
+    expect(visible.steps.single.cuePhrases, isEmpty);
+    expect(visible.columns.single.steps.single.cues.single.note, '已授权');
+    for (final text in [exportBoardToMarkdown(visible), exportBoardToHtml(visible)]) {
+      expect(text, contains('已授权'));
+      expect(text, isNot(contains('答案是4')));
+      expect(text, isNot(contains('隐藏连线')));
+    }
+    for (final text in [exportBoardToMarkdown(board), exportBoardToHtml(board)]) {
+      expect(text, contains('答案是4'));
+      expect(text, contains('隐藏连线'));
+    }
+  });
+
+  testWidgets('a stale stream approval cannot reveal or credit steps on the next board', (tester) async {
+    await open(tester, visibleBoardForExport(doc, 1), streaming: true);
+    await open(tester, doc, streaming: true);
+    expect(study.requests, ['h']);
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    await open(tester, doc.copyWith(id: 'elsewhere'));
+    study.writes.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    expect(study.credited, isEmpty);
+    expect(study.requests, ['h']);
+  });
+
+  final sourceBoard = parseEduBoard(
+    '{"id":"A","steps":[{"id":"q","kind":"problem","body":"Question",'
+    '"sourceRef":{"file":"Exam","page":"1","maskedAnswer":"Answer A"}}]}',
+  )!;
+
+  Future<void> openSource(WidgetTester tester, {ValueChanged<String>? onQuote}) async {
+    study = _Study(owner: study.container, sessionId: 'A');
+    await open(tester, sourceBoard, onQuote: onQuote);
+    await tester.tap(find.byKey(const ValueKey('edu-card-source-q')));
+    await tester.pumpAndSettle();
+  }
+
+  final revealSource = find.text('查看原卷参考答案（记为已看）');
+  final sendSource = find.text('送上白板细讲');
+
+  testWidgets('a source quote cannot enter another session with the same document', (tester) async {
+    final first = <String>[];
+    final second = <String>[];
+    await openSource(tester, onQuote: first.add);
+    study = _Study(owner: study.container, sessionId: 'B');
+    await open(tester, sourceBoard, onQuote: second.add);
+    await tester.tap(sendSource);
+    await tester.pumpAndSettle();
+    expect(first, isEmpty);
+    expect(second, isEmpty);
+    expect(find.byType(EduBoardPage), findsOneWidget);
+  });
+
+  testWidgets('a selection change invalidates the open source even before the board is replaced', (tester) async {
+    final quotes = <String>[];
+    await openSource(tester, onQuote: quotes.add);
+    final container = ProviderScope.containerOf(tester.element(find.byType(EduBoardPage)), listen: false);
+    container.read(currentSessionProvider.notifier).select('B');
+    await tester.tap(sendSource);
+    await tester.pumpAndSettle();
+    expect(quotes, isEmpty);
+  });
+
+  testWidgets('a current source quote passes the page text once without the masked answer', (tester) async {
+    final quotes = <String>[];
+    await openSource(tester, onQuote: quotes.add);
+    await tester.tap(sendSource);
+    await tester.pumpAndSettle();
+    expect(quotes.single, contains('Question'));
+    expect(quotes.single, isNot(contains('Answer A')));
+  });
+
+  testWidgets('a source write finishing after the session changes cannot reveal or credit another board', (tester) async {
+    await openSource(tester);
+    final original = study;
+    await tester.ensureVisible(revealSource);
+    await tester.tap(revealSource);
+    await tester.pump();
+    study = _Study(owner: original.container, sessionId: 'B');
+    await open(tester, sourceBoard);
+    original.writes.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.text('Answer A'), findsNothing);
+    expect(original.credited, isEmpty);
+    expect(study.credited, isEmpty);
+    expect(study.requests, isEmpty);
+  });
+
+  testWidgets('a previously logged source cannot reveal again after a round trip between sessions', (tester) async {
+    await openSource(tester);
+    final original = study;
+    await tester.ensureVisible(revealSource);
+    await tester.tap(revealSource);
+    await tester.pump();
+    original.writes.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.text('Answer A'), findsOneWidget);
+    await tester.ensureVisible(find.text('重新遮挡'));
+    await tester.tap(find.text('重新遮挡'));
+    await tester.pumpAndSettle();
+    for (final id in ['B', 'A']) {
+      study = _Study(owner: original.container, sessionId: id);
+      await open(tester, sourceBoard);
+    }
+    await tester.ensureVisible(revealSource);
+    await tester.tap(revealSource);
+    await tester.pumpAndSettle();
+    expect(find.text('Answer A'), findsNothing);
+    expect(original.credited, ['q']);
+    expect(study.requests, isEmpty);
+  });
+
+  testWidgets('a source sheet left open across a board switch cannot charge the new board', (tester) async {
+    await openSource(tester);
+    await open(tester, doc);
+    expect(tester.widget<EduBoardPage>(find.byType(EduBoardPage)).doc, same(doc));
+    await tester.ensureVisible(revealSource);
+    await tester.tap(revealSource);
+    await tester.pumpAndSettle();
+    expect(study.requests, isEmpty);
+    expect(study.credited, isEmpty);
+    expect(find.text('未能保存查看记录，答案仍然遮挡。请重试。'), findsOneWidget);
+    expect(find.text('Answer A'), findsNothing);
+  });
+
+  testWidgets('the current source sheet reveals its answer only after the ledger write', (tester) async {
+    await openSource(tester);
+    await tester.ensureVisible(revealSource);
+    await tester.tap(revealSource);
+    await tester.pump();
+    expect(study.requests, ['q']);
+    expect(find.text('Answer A'), findsNothing);
+    study.writes.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(study.credited, ['q']);
+    expect(find.text('Answer A'), findsOneWidget);
+  });
+
+  testWidgets('chat preview suppresses the first protected title, formula and body', (tester) async {
+    await tester.pumpWidget(_wrap(const Scaffold(body: EduBoardBlock(source: _protected))));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Hidden'), findsNothing);
+    expect(find.byKey(const ValueKey('edu-board-open')), findsOneWidget);
+  });
+
+  test('both study sheet formats contain only visible steps, columns and cue notes', () {
+    final withCue = parseEduBoard(
+      _source.replaceFirst(
+        '"body":"Question"',
+        '"body":"Question","cues":[{"kind":"circle","stepId":"a","note":"Hidden cue"}]',
+      ),
+    )!;
+    final visible = visibleBoardForExport(withCue, 1);
+    for (final text in [exportBoardToMarkdown(visible), exportBoardToHtml(visible)]) {
+      expect(text, contains('Question'));
+      expect(text, isNot(contains('Hidden')));
+      expect(text, isNot(contains('Last card')));
+    }
+    expect(exportBoardToMarkdown(visibleBoardForExport(withCue, 4)), contains('Hidden cue'));
+  });
+}

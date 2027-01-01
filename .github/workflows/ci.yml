@@ -2,7 +2,8 @@ name: DSH-EDU CI
 
 on:
   pull_request:
-    branches: [main]
+    # Stacked PRs need a merge check against their parent and after retargeting.
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   push:
     branches: [main, 'feat/**']
   workflow_dispatch:
@@ -68,7 +69,9 @@ jobs:
           print("COMPLIANCE_AUDIT_OK")
           PY
       - name: Run study ledger unit tests
-        run: node --test runtime/tests/dsh-edu-ledger.test.mjs
+        run: |
+          node sdk/edu-skill/sync.mjs --check
+          node --test runtime/tests/dsh-edu-ledger.test.mjs
       - name: Run DSH-EDU backend optimization and anti-benchmaxxing tests
         run: |
           node --test runtime/tests/dsh-edu-opt.test.mjs
@@ -77,6 +80,10 @@ jobs:
         run: node app/assets/skills/dsh-go-ui/check.mjs app/assets/skills/dsh-edu/ui-preset.json
       - name: Verify l10n parts are in sync
         run: python3 app/tool/l10n_merge.py --check
+      - name: Verify offline viewer and share landing page
+        run: |
+          python3 app/tool/make_replay_viewer.py --check
+          node --test tooling/tests/share-landing.test.mjs
       - name: Verify documentation hygiene
         run: python3 tooling/check_docs_hygiene.py
 
@@ -111,6 +118,9 @@ jobs:
           flutter test --no-pub --concurrency=4 \
             test/state/study_ledger_state_test.dart \
             test/chat/edu_study_empty_state_test.dart \
+            test/state/composer_insert_test.dart \
+            test/chat/composer_insert_flow_test.dart \
+            test/chat/draft_store_test.dart \
             test/chat/edu_chat_cleanup_test.dart \
             test/drawer/edu_ledger_drawer_test.dart \
             test/settings/edge_tts_settings_test.dart \
