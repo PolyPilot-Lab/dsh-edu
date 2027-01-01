@@ -305,6 +305,66 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('stylus double-taps over ink preserve undo and redo, single erases commit once', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final doc = parseEduBoard(_v22TwoColumnJson)!;
+      final archive = EduBoardArchive(rootDir: () async => throw StateError('No platform storage'));
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive, onQuote: (_) {})));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('tool-eraser')));
+      await tester.pumpAndSettle();
+
+      EduBoardCanvas canvas() => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+      const hit = Offset(860, 260);
+      final cam = canvas().cameraListenable!.value;
+      final world = cam.screenToWorld(hit);
+      final ink = canvas().ink
+        ..begin(world, EduBoardTool.bluePen, cam.zoom)
+        ..move(world + const Offset(80, 0))
+        ..end()
+        ..begin(world + const Offset(0, 80), EduBoardTool.redPen, cam.zoom)
+        ..end()
+        ..undo();
+      final original = ink.strokes.single;
+      canvas().onInkChanged();
+      await tester.pump();
+
+      Future<void> tap(int pointer, {int holdMs = 20}) async {
+        final pen = await tester.createGesture(kind: PointerDeviceKind.stylus, pointer: pointer);
+        await pen.down(hit);
+        await tester.pump(Duration(milliseconds: holdMs));
+        await pen.up();
+        await pen.removePointer();
+        await tester.pump();
+      }
+
+      for (final nextTool in [EduBoardTool.bluePen, EduBoardTool.eraser]) {
+        await tap(71);
+        expect(ink.strokes.single, same(original));
+        await tester.pump(const Duration(milliseconds: 310));
+        await tap(72, holdMs: 60);
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(canvas().tool, nextTool);
+        expect(ink.strokes.single, same(original));
+        expect(ink.redo(), isTrue);
+        expect(ink.strokes.last.kind, EduInkKind.red);
+        expect(ink.undo(), isTrue);
+        expect(ink.strokes.single, same(original));
+      }
+
+      await tap(73);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(ink.strokes, isEmpty);
+      expect(ink.undo(), isTrue);
+      expect(ink.strokes.single, same(original));
+      expect(ink.undo(), isTrue);
+      expect(ink.strokes, isEmpty);
+      expect(ink.canUndo, isFalse);
+      await tester.pumpAndSettle();
+    });
+
     testWidgets('tablet gestures trigger 2-finger undo, 3-finger redo, stylus double-tap eraser, and 140ms erase dissolve without pinch conflict', (
       tester,
     ) async {

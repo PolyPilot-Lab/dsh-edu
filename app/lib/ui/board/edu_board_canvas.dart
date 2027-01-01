@@ -7,6 +7,7 @@
 // - Animated AI teacher dynamic annotations (hand-drawn red circle, wavy underline, curved callout arrow, laser sweep)
 // - Circle-to-ask lasso ring overlay
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:clock/clock.dart';
@@ -157,7 +158,9 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   final Map<int, Offset> _pointers = {};
   final EduBoardGestureTracker _gestureTracker = EduBoardGestureTracker();
   int? _activeStylusPointer;
-  EduInkStroke? _lastStylusTapDot;
+  Timer? _tapTimer;
+  VoidCallback? _pendingTap;
+  ({Offset origin, VoidCallback begin})? _deferredInk;
   final List<_LaserSample> _laserTrail = [];
   final List<EduErasedStrokeGhost> _erasedGhosts = [];
   final ValueNotifier<int> _inkFxTick = ValueNotifier<int>(0);
@@ -203,6 +206,13 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   @override
   void didUpdateWidget(covariant EduBoardCanvas oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.doc.id != widget.doc.id || oldWidget.ink != widget.ink) {
+      _tapTimer?.cancel();
+      if (_pendingTap != null) oldWidget.ink.cancel();
+      _pendingTap = null;
+      _deferredInk = null;
+      _gestureTracker.reset();
+    }
     if (widget.circledStepIds.isEmpty && _lassoMorphTarget.isNotEmpty) {
       _clearLassoMorph();
     }
@@ -210,6 +220,8 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
 
   @override
   void dispose() {
+    _tapTimer?.cancel();
+    if (_pendingTap != null) widget.ink.cancel();
     _fxTicker.dispose();
     _lassoMorphController.dispose();
     _inkFxTick.dispose();
@@ -363,8 +375,31 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     });
   }
 
+  void _commitPendingTap() {
+    _tapTimer?.cancel();
+    final commit = _pendingTap;
+    _pendingTap = null;
+    commit?.call();
+  }
+
+  void _endInk() {
+    if (widget.ink.end()) {
+      widget.onInkChanged();
+      widget.onInkCommitted();
+    }
+  }
+
   void _handlePointerDown(PointerDownEvent e) {
     if (e.buttons != 0 && (e.buttons & kPrimaryButton) == 0) return;
+    if (_pendingTap != null && _activeStylusPointer == null) {
+      // The second down may be in time even if its up falls outside the window.
+      if (e.kind == PointerDeviceKind.stylus) {
+        _tapTimer?.cancel();
+      } else {
+        _gestureTracker.reset();
+        _commitPendingTap();
+      }
+    }
     widget.onPointerInteractionStart?.call();
     _gestureTracker.down(e.pointer, e.localPosition, kind: e.kind, timeMs: e.timeStamp.inMilliseconds);
 
@@ -461,25 +496,39 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     }
 
     if (effectiveInkTool != null) {
+      final inkTool = effectiveInkTool;
       widget.onUserMoved();
       final cam = _liveCamera;
       final world = cam.screenToWorld(e.localPosition);
-      final started = widget.ink.begin(
-        world,
-        effectiveInkTool,
-        cam.zoom,
-        weight: widget.inkWeight,
-        shape: effectiveInkTool == EduBoardTool.eraser ? EduStrokeShape.freehand : widget.strokeShape,
-        pressure: _stylusPressure(e),
-        timestampMicros: e.timeStamp.inMicroseconds,
-      );
-      if (started) {
-        _drawing = true;
-        if (effectiveInkTool == EduBoardTool.eraser && widget.ink.lastErasedStrokes.isNotEmpty) {
-          _spawnErasedGhosts(widget.ink.lastErasedStrokes);
+      final weight = widget.inkWeight;
+      final shape = effectiveInkTool == EduBoardTool.eraser ? EduStrokeShape.freehand : widget.strokeShape;
+      void begin() {
+        if (!widget.ink.begin(
+          world,
+          inkTool,
+          cam.zoom,
+          weight: weight,
+          shape: shape,
+          pressure: _stylusPressure(e),
+          timestampMicros: e.timeStamp.inMicroseconds,
+        )) {
+          return;
         }
+        _drawing = true;
+        _spawnErasedGhosts(widget.ink.lastErasedStrokes);
         setState(() => _activeTipWorld = world);
         widget.onInkChanged();
+      }
+
+      // Erasing mutates committed strokes on begin. A second begin would also
+      // cancel a pen dot still being previewed while we wait for a double-tap.
+      if (!widget.ink.inputEnabled) return;
+      if (e.kind == PointerDeviceKind.stylus &&
+          widget.onEditShortcut != null &&
+          (effectiveInkTool == EduBoardTool.eraser || _pendingTap != null)) {
+        _deferredInk = (origin: e.localPosition, begin: begin);
+      } else {
+        begin();
       }
       return;
     }
@@ -495,6 +544,12 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
 
     if (_activeStylusPointer != null) {
       if (e.pointer != _activeStylusPointer) return;
+      if (_deferredInk case final ink?) {
+        if ((e.localPosition - ink.origin).distance <= _gestureTracker.tapSlop) return;
+        _deferredInk = null;
+        _commitPendingTap();
+        ink.begin();
+      }
     } else {
       if (!_pointers.containsKey(e.pointer)) return;
       _pointers[e.pointer] = e.localPosition;
@@ -604,28 +659,37 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
 
     // Multi-finger touch shortcuts (2-finger undo, 3-finger redo).
     if (!isActiveStylus && (shortcut == EduBoardEditShortcut.undo || shortcut == EduBoardEditShortcut.redo)) {
-      _lastStylusTapDot = null;
       widget.onEditShortcut?.call(shortcut!);
       return;
     }
 
-    // Stylus double-tap toggles eraser cleanly without leaving stray tap dots.
-    if (isActiveStylus && shortcut == EduBoardEditShortcut.toggleEraser) {
-      if (_drawing) {
+    if (isActiveStylus && widget.onEditShortcut != null) {
+      final deferred = _deferredInk;
+      _deferredInk = null;
+      if (shortcut == EduBoardEditShortcut.toggleEraser) {
+        _pendingTap = null;
+        _drawing = false;
+        if (widget.ink.cancel()) widget.onInkChanged();
+        widget.onEditShortcut!(EduBoardEditShortcut.toggleEraser);
+        return;
+      }
+      _commitPendingTap();
+      if (!cancelled && _gestureTracker.hasPendingStylusTap && (_drawing || deferred != null)) {
         _drawing = false;
         setState(() => _activeTipWorld = null);
-        if (widget.ink.cancel()) widget.onInkChanged();
+        _pendingTap = () {
+          deferred?.begin();
+          _drawing = false;
+          _activeTipWorld = null;
+          _endInk();
+        };
+        _tapTimer = Timer(Duration(milliseconds: _gestureTracker.doubleTapWindowMs + 1), () {
+          _gestureTracker.reset();
+          _commitPendingTap();
+        });
+        return;
       }
-      final prevDot = _lastStylusTapDot;
-      _lastStylusTapDot = null;
-      if (prevDot != null && widget.ink.strokes.isNotEmpty && identical(widget.ink.strokes.last, prevDot)) {
-        if (widget.ink.undo()) {
-          widget.onInkChanged();
-          widget.onInkCommitted();
-        }
-      }
-      widget.onEditShortcut?.call(EduBoardEditShortcut.toggleEraser);
-      return;
+      if (!cancelled) deferred?.begin();
     }
 
     if (_lasering) {
@@ -667,21 +731,11 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     }
     if (_drawing) {
       _drawing = false;
-      final candidateTapDot = isActiveStylus &&
-              widget.ink.activeStroke != null &&
-              widget.ink.activeStroke!.points.length == 1
-          ? widget.ink.activeStroke
-          : null;
       setState(() => _activeTipWorld = null);
       if (cancelled) {
-        _lastStylusTapDot = null;
         if (widget.ink.cancel()) widget.onInkChanged();
-      } else if (widget.ink.end()) {
-        _lastStylusTapDot = candidateTapDot;
-        widget.onInkChanged();
-        widget.onInkCommitted();
       } else {
-        _lastStylusTapDot = null;
+        _endInk();
       }
     }
   }
