@@ -7,6 +7,9 @@
 
 import 'dart:math' as math;
 
+part 'edu_math_boundaries.dart';
+part 'edu_math_polynomial.dart';
+
 // ---------------------------------------------------------------------------
 // Public API: Top-level convenience
 // ---------------------------------------------------------------------------
@@ -625,7 +628,7 @@ final class EduMathCheckResult {
   const EduMathCheckResult({required this.equivalent, required this.reason, this.exactRational = false});
 
   /// `true` when verified equivalent, `false` when verified non-equivalent, or
-  /// `null` when unparseable / undecidable (never falsely grades).
+  /// `null` when unparseable / undecidable.
   final bool? equivalent;
 
   /// Human-readable explanation of how the verdict was determined.
@@ -682,11 +685,10 @@ abstract final class EduMathVerifier {
   /// Checks whether [expected] and [actual] are mathematically equivalent.
   ///
   /// 1. Tries direct exact rational comparison (`12/32 == 3/8 == 0.375 == 37.5%`).
-  /// 2. Handles equations (`lhs = rhs`) by converting to `lhs - rhs` and
-  ///    checking proportional / zero-set equivalence.
-  /// 3. Parses both as [EduMathExpr], attempts exact rational AST evaluation
-  ///    when variable-free, and otherwise samples across 17 deterministic
-  ///    non-special points with combined relative+absolute tolerance [tolerance].
+  /// 2. Compares univariate rational-coefficient polynomials exactly. For
+  ///    equations, compares the real roots of each `lhs - rhs`, ignoring multiplicity.
+  /// 3. For other inputs, uses domain guards and numerical probes with
+  ///    combined relative+absolute tolerance [tolerance].
   ///
   /// Never throws; returns `equivalent: null` whenever an input is unparseable,
   /// ambiguous, or undecidable.
@@ -751,10 +753,7 @@ abstract final class EduMathVerifier {
         );
       }
       if (expOverflow.overflowed || actOverflow.overflowed) {
-        return const EduMathCheckResult(
-          equivalent: null,
-          reason: 'exact rational precision cap exceeded',
-        );
+        return const EduMathCheckResult(equivalent: null, reason: 'exact rational precision cap exceeded');
       }
       final ev = exprExp.eval();
       final av = exprAct.eval();
@@ -767,6 +766,10 @@ abstract final class EduMathVerifier {
 
     // Multi-point deterministic sampling across union of variables.
     final vars = <String>{...exprExp.variables, ...exprAct.variables}.toList()..sort();
+    if (vars.length == 1) {
+      final exact = _checkPolynomials(exprExp._root, exprAct._root);
+      if (exact != null) return exact;
+    }
     final hasPow = _containsPow(exprExp._root) || _containsPow(exprAct._root);
     var bothValid = 0;
     var oneValidOnly = 0;
@@ -798,7 +801,7 @@ abstract final class EduMathVerifier {
     if (bothValid < _minValidSamples) {
       return const EduMathCheckResult(equivalent: null, reason: 'insufficient valid domain sample points');
     }
-    if (oneValidOnly >= 3) {
+    if (oneValidOnly > 0) {
       return const EduMathCheckResult(equivalent: null, reason: 'domain mismatch across real sample points');
     }
     if (allValidNearZero && (anyOverflowed || (hasPow && anyUnderflowed))) {
@@ -808,6 +811,8 @@ abstract final class EduMathVerifier {
       );
     }
 
+    final boundary = _checkBoundaries(exprExp._root, exprAct._root, vars, tolerance);
+    if (boundary != null) return boundary;
     return EduMathCheckResult(
       equivalent: true,
       reason: 'matched across $bothValid/${_sampleSeeds.length} deterministic sample points',
@@ -874,6 +879,12 @@ abstract final class EduMathVerifier {
       );
     }
 
+    final expected = _BinNode(_BinOp.sub, expLhs._root, expRhs._root);
+    final actual = _BinNode(_BinOp.sub, actLhs._root, actRhs._root);
+    if (vars.length == 1) {
+      final exact = _checkPolynomials(expected, actual, equation: true);
+      if (exact != null) return exact;
+    }
     final fVals = <double>[];
     final gVals = <double>[];
     final expPointScales = <double>[];
@@ -916,12 +927,13 @@ abstract final class EduMathVerifier {
       return const EduMathCheckResult(equivalent: null, reason: 'insufficient valid sample points for equation');
     }
 
-    // Per-point identity check (avoids huge values at one seed masking non-zero residuals at others).
+    // Measure cancellation relative to the two sides at each point. An
+    // absolute floor would turn a scaled nonzero f(x) = 0 into an identity.
     var fIsZero = true;
     var gIsZero = true;
     for (var i = 0; i < fVals.length; i++) {
-      if (fVals[i].abs() > math.max(1e-15, 1e-9 * expPointScales[i])) fIsZero = false;
-      if (gVals[i].abs() > math.max(1e-15, 1e-9 * actPointScales[i])) gIsZero = false;
+      if (fVals[i].abs() > 1e-9 * expPointScales[i]) fIsZero = false;
+      if (gVals[i].abs() > 1e-9 * actPointScales[i]) gIsZero = false;
     }
 
     if ((fIsZero && expOverflowOrUnderflow) || (gIsZero && actOverflowOrUnderflow)) {
@@ -931,10 +943,12 @@ abstract final class EduMathVerifier {
       );
     }
 
+    if (oneValidOnly > 0) {
+      return const EduMathCheckResult(equivalent: null, reason: 'equation domain mismatch');
+    }
     if (fIsZero && gIsZero) {
-      if (oneValidOnly >= 3) {
-        return const EduMathCheckResult(equivalent: null, reason: 'equation domain mismatch');
-      }
+      final boundary = _checkBoundaries(expected, actual, vars, tolerance, equation: true);
+      if (boundary != null) return boundary;
       return const EduMathCheckResult(equivalent: true, reason: 'both equations are algebraic identities');
     }
     if (fIsZero != gIsZero) {
@@ -946,8 +960,8 @@ abstract final class EduMathVerifier {
     // and zero-set sign agreement at EVERY sample point without global maxF/maxG wipeout.
     final ratios = <double>[];
     for (var i = 0; i < fVals.length; i++) {
-      final fPtZero = fVals[i].abs() <= math.max(1e-15, 1e-9 * expPointScales[i]);
-      final gPtZero = gVals[i].abs() <= math.max(1e-15, 1e-9 * actPointScales[i]);
+      final fPtZero = fVals[i].abs() <= 1e-9 * expPointScales[i];
+      final gPtZero = gVals[i].abs() <= 1e-9 * actPointScales[i];
       if (fPtZero && gPtZero) continue;
       if (fPtZero != gPtZero) {
         return const EduMathCheckResult(equivalent: false, reason: 'equation zero-sets disagree at sample point');
@@ -978,23 +992,22 @@ abstract final class EduMathVerifier {
       if (!scaledG.isFinite) {
         return const EduMathCheckResult(equivalent: false, reason: 'equation ratio overflow');
       }
-      final fPtZero = f.abs() <= math.max(1e-15, 1e-9 * expPointScales[i]);
-      final gPtZero = g.abs() <= math.max(1e-15, 1e-9 * actPointScales[i]);
+      final fPtZero = f.abs() <= 1e-9 * expPointScales[i];
+      final gPtZero = g.abs() <= 1e-9 * actPointScales[i];
       if (fPtZero != gPtZero) {
         return const EduMathCheckResult(equivalent: false, reason: 'equation zero-sets disagree at sample point');
       }
       if (!fPtZero && !gPtZero && (f > 0) != ((g * ratioSign) > 0)) {
         return const EduMathCheckResult(equivalent: false, reason: 'equation zero-set signs disagree');
       }
-      final localBound = tolerance * (1.0 + f.abs() + scaledG.abs());
+      final localBound = tolerance * math.max(f.abs(), scaledG.abs());
       if ((f - scaledG).abs() > localBound) {
         return const EduMathCheckResult(equivalent: false, reason: 'equation zero-sets are not proportional');
       }
     }
 
-    if (oneValidOnly >= 3) {
-      return const EduMathCheckResult(equivalent: null, reason: 'equation domain mismatch');
-    }
+    final boundary = _checkBoundaries(expected, actual, vars, tolerance, equation: true, refRatio: medianRatio);
+    if (boundary != null) return boundary;
     return EduMathCheckResult(
       equivalent: true,
       reason: 'equations proportional across ${fVals.length}/${_sampleSeeds.length} sample points',
@@ -1517,7 +1530,6 @@ List<_Token>? _tokenize(String raw) {
       if (s.codeUnitAt(i - 1) == 0x2E) return null;
       if (i < s.length && s.codeUnitAt(i) == 0x2E) return null;
 
-      var hasSci = false;
       if (i < s.length && s.codeUnitAt(i) == 0x45 /* E */ ) {
         var k = i + 1;
         if (k < s.length && (s.codeUnitAt(k) == 0x2B || s.codeUnitAt(k) == 0x2D)) k++;
@@ -1526,7 +1538,6 @@ List<_Token>? _tokenize(String raw) {
           k++;
         }
         if (k > expStart) {
-          hasSci = true;
           i = k;
         }
       }
@@ -1534,7 +1545,7 @@ List<_Token>? _tokenize(String raw) {
       final text = s.substring(start, i);
       final val = double.tryParse(text);
       if (val == null || !val.isFinite) return null;
-      tokens.add(_Token(_TokKind.number, text, numValue: val, exactText: hasSci ? null : text));
+      tokens.add(_Token(_TokKind.number, text, numValue: val, exactText: text));
       continue;
     }
 

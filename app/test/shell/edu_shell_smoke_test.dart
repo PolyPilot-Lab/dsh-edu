@@ -29,6 +29,7 @@ void main() {
     expect(eduEdition, isTrue);
     expect(AppInfo.name, 'DSH-EDU');
     expect(AppInfo.wordmark, 'DSH-EDU');
+    expect(AppInfo.projectRepoUrl, 'https://github.com/PolyPilot-Lab/dsh-edu');
     expect(AppInfo.upstreamRepo, 'ccch1mneyyy/dsh-go');
 
     final container = ProviderContainer();

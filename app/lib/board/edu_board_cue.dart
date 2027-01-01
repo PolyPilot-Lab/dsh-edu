@@ -63,6 +63,8 @@ enum EduCueLifetime {
 enum EduCueTarget {
   card,
   formula,
+  title,
+  body,
   lab;
 
   static EduCueTarget parse(Object? raw) {
@@ -70,6 +72,8 @@ enum EduCueTarget {
     return switch (raw.trim().toLowerCase()) {
       'card' || 'step' || 'all' => EduCueTarget.card,
       'lab' || 'plot' || 'graph' || 'ui' => EduCueTarget.lab,
+      'title' || 'heading' => EduCueTarget.title,
+      'body' || 'text' || 'prose' => EduCueTarget.body,
       _ => EduCueTarget.formula,
     };
   }
