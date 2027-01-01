@@ -1,13 +1,38 @@
 part of 'edu_math_expr.dart';
 
+// c*sqrt(P) = 0 has exactly the roots of P only when c is a nonzero
+// constant. Never cancel a variable factor or an undefined denominator.
+_Polynomial? _equationPolynomial(_AstNode difference) {
+  final p = _Polynomial.parse(difference);
+  if (p != null || difference is! _BinNode || difference.op != _BinOp.sub) return p;
+
+  bool nonzeroConstant(_AstNode node) {
+    final value = _Polynomial.parse(node);
+    return value != null && value.degree == 0 && !value.isZero;
+  }
+
+  _Polynomial? radical(_AstNode node) => switch (node) {
+    _FuncNode(name: 'sqrt', :final arg) => _Polynomial.parse(arg),
+    _NegNode(:final operand) => radical(operand),
+    _BinNode(op: _BinOp.mul, :final left, :final right) when nonzeroConstant(left) => radical(right),
+    _BinNode(op: _BinOp.mul || _BinOp.div, :final left, :final right) when nonzeroConstant(right) => radical(left),
+    _ => null,
+  };
+
+  if (_Polynomial.parse(difference.right)?.isZero == true) return radical(difference.left);
+  if (_Polynomial.parse(difference.left)?.isZero == true) return radical(difference.right);
+  return null;
+}
+
 // A small leading term can hide an arbitrarily distant root from sampling.
 // Compare low-degree polynomials exactly, preserving the parser's bit budget.
 // Non-polynomial syntax falls through to domain checks. Budget exhaustion must
 // instead require self-check, since rounding could erase that same term.
 EduMathCheckResult? _checkPolynomials(_AstNode expected, _AstNode actual, {bool equation = false}) {
   try {
-    final a = _Polynomial.parse(expected);
-    final b = _Polynomial.parse(actual);
+    final parse = equation ? _equationPolynomial : _Polynomial.parse;
+    final a = parse(expected);
+    final b = parse(actual);
     if (a == null || b == null) return null;
     final equal = equation ? a.sameRealRoots(b) : a.sameCoefficients(b);
     return EduMathCheckResult(
