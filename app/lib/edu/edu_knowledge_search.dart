@@ -133,26 +133,41 @@ final class EduSearchDocument {
     ),
   ]);
 
-  /// Indexes one [EduBoardStep] from [doc] into an [EduSearchDocument].
-  static EduSearchDocument fromBoardStep(EduBoardDoc doc, EduBoardStep step) {
+  // A board carries no reveal receipts. Even "all" stops at the first
+  // hint/result until the board page records assistance for that prefix.
+  static Iterable<EduBoardStep> _initialSteps(EduBoardDoc doc) =>
+      (doc.revealStepByStep ? doc.steps.take(1) : doc.steps).takeWhile((step) => !step.kind.isAssistedReveal);
+
+  /// A direct lookup of a hidden step can expose only the board overview.
+  static EduSearchDocument fromBoardStep(EduBoardDoc doc, EduBoardStep step) =>
+      _initialSteps(doc).contains(step) ? _visibleBoardStep(doc, step) : _boardOverview(doc);
+
+  static EduSearchDocument _visibleBoardStep(EduBoardDoc doc, EduBoardStep step) {
     String? columnTitle;
     if (step.columnIndex >= 0 && step.columnIndex < doc.columns.length) {
       final rawColTitle = doc.columns[step.columnIndex].title.trim();
       if (rawColTitle.isNotEmpty) columnTitle = rawColTitle;
     }
 
+    // A prediction may mask the body itself. Index only its question, never
+    // the answer media or auxiliary narration, source excerpts or retest text.
+    final predict = step.predict;
+    final formula = predict == null ? _cleanOptional(step.formula) : null;
+    final labLabel = switch (step.lab) {
+      EduLabConceptMap(:final spec) when spec.predict != null => null,
+      EduLabClozeRecall(:final spec) when spec.predict != null => null,
+      final lab when predict == null => lab?.typeLabel,
+      _ => null,
+    };
     final bodyParts = <String>[
-      if (step.body.trim().isNotEmpty) step.body.trim(),
-      if (step.formula != null && step.formula!.trim().isNotEmpty) step.formula!.trim(),
-      if (step.why != null && step.why!.trim().isNotEmpty) '原因：${step.why!.trim()}',
-      if (step.say != null &&
-          step.say!.trim().isNotEmpty &&
-          step.say!.trim() != step.body.trim() &&
-          step.say!.trim() != step.title.trim())
-        step.say!.trim(),
-      if (step.sourceRef?.quote != null && step.sourceRef!.quote!.trim().isNotEmpty) step.sourceRef!.quote!.trim(),
-      if (step.closedBook != null && step.closedBook!.stem.trim().isNotEmpty) '闭卷复测：${step.closedBook!.stem.trim()}',
-      if (step.lab != null) step.lab!.typeLabel,
+      if (predict != null)
+        predict.question
+      else ...[
+        ?_cleanOptional(step.body),
+        ?formula,
+        if (_cleanOptional(step.why) case final why?) '原因：$why',
+        ?labLabel,
+      ],
     ];
 
     final tags = _dedupeStrings([
@@ -160,7 +175,7 @@ final class EduSearchDocument {
       if (doc.subject != null) doc.subject!,
       step.kind.label,
       ?columnTitle,
-      if (step.lab != null) step.lab!.typeLabel,
+      ?labLabel,
       if (step.sourceRef != null) step.sourceRef!.file,
       if (step.sourceRef != null) step.sourceRef!.page,
     ]);
@@ -188,38 +203,33 @@ final class EduSearchDocument {
         'columnIndex': step.columnIndex,
         'stepKind': step.kind.name,
         'ledgerKey': doc.effectiveLedgerKey,
-        if (step.formula != null && step.formula!.trim().isNotEmpty) 'formula': step.formula!.trim(),
+        'formula': ?formula,
         if (step.sourceRef != null) 'sourceFile': step.sourceRef!.file,
         if (step.sourceRef != null) 'sourcePage': step.sourceRef!.page,
       }),
     );
   }
 
-  /// Indexes every step of an [EduBoardDoc] (or a board overview document if
-  /// the board currently has no steps).
+  /// Indexes the initially visible prefix, or just the board if it is empty.
   static List<EduSearchDocument> fromBoardDoc(EduBoardDoc doc) {
-    if (doc.steps.isEmpty) {
-      return List.unmodifiable([
-        EduSearchDocument(
-          id: 'board:${doc.id}',
-          kind: EduSearchKind.boardStep,
-          title: doc.title.trim().isNotEmpty ? doc.title.trim() : doc.id,
-          body: doc.summaryLine,
-          subject: _cleanOptional(doc.subject),
-          subtitle: '互动白板 · ${doc.effectiveLedgerKey}',
-          tags: List.unmodifiable(
-            _dedupeStrings([doc.title, if (doc.subject != null) doc.subject!, doc.effectiveLedgerKey]),
-          ),
-          metadata: Map.unmodifiable(<String, Object?>{
-            'boardId': doc.id,
-            'boardTitle': doc.title,
-            'ledgerKey': doc.effectiveLedgerKey,
-          }),
-        ),
-      ]);
-    }
-    return List.unmodifiable([for (final step in doc.steps) fromBoardStep(doc, step)]);
+    final visible = [for (final step in _initialSteps(doc)) _visibleBoardStep(doc, step)];
+    return List.unmodifiable(visible.isEmpty ? [_boardOverview(doc)] : visible);
   }
+
+  static EduSearchDocument _boardOverview(EduBoardDoc doc) => EduSearchDocument(
+    id: 'board:${doc.id}',
+    kind: EduSearchKind.boardStep,
+    title: doc.title.trim().isNotEmpty ? doc.title.trim() : doc.id,
+    body: doc.summaryLine,
+    subject: _cleanOptional(doc.subject),
+    subtitle: '互动白板 · ${doc.effectiveLedgerKey}',
+    tags: List.unmodifiable(_dedupeStrings([doc.title, if (doc.subject != null) doc.subject!, doc.effectiveLedgerKey])),
+    metadata: Map.unmodifiable(<String, Object?>{
+      'boardId': doc.id,
+      'boardTitle': doc.title,
+      'ledgerKey': doc.effectiveLedgerKey,
+    }),
+  );
 
   // Answer keys and quoted CSV fields can span page boundaries. Split once per
   // material, retaining page identity even when several pages share a label.
@@ -598,8 +608,11 @@ class EduKnowledgeSearchIndex {
     }
   }
 
-  /// Convenience helper indexing all steps of [doc].
-  void addBoardDoc(EduBoardDoc doc) => addAll(EduSearchDocument.fromBoardDoc(doc));
+  /// Replace the whole board so a shorter visible prefix cannot leave stale hits.
+  void addBoardDoc(EduBoardDoc doc) {
+    _docsById.removeWhere((_, entry) => entry.kind == EduSearchKind.boardStep && entry.metadata['boardId'] == doc.id);
+    addAll(EduSearchDocument.fromBoardDoc(doc));
+  }
 
   /// Convenience helper indexing all pages of [material].
   void addBookshelfMaterial(EduMaterialRecord material, {String? subject, String? bookId}) =>

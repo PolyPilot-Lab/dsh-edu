@@ -123,7 +123,7 @@ StudyLedger _sampleLedger() => const StudyLedger(
 EduKnowledgeSearchIndex _buildRichIndex() {
   final index = EduKnowledgeSearchIndex();
   index.addDefaultCommands();
-  index.addBoardDoc(_sampleBoardDoc());
+  index.addBoardDoc(_sampleBoardDoc().copyWith(revealStepByStep: false));
   index.addBookshelfMaterial(_sampleMaterial(), subject: '线性代数', bookId: 'book_la');
   index.addStudyLedger(_sampleLedger());
   return index;
@@ -149,6 +149,80 @@ void main() {
   });
 
   group('EduKnowledgeSearchIndex (Okapi BM25)', () {
+    test('prediction search shows the question without gated content, even in direct documents', () {
+      final board = parseEduBoard(r'''{
+        "id":"predict", "title":"求导", "reveal":"all",
+        "steps":[
+          {"id":"media", "title":"先猜系数", "body":"先猜一猜导数结果。", "formula":"(x^2)' = 2x",
+            "why":"ReasonSecret", "say":"VoiceSecret",
+            "lab":{"type":"tangent","power":2,"at":1},
+            "sourceRef":{"file":"讲义.pdf","page":"P.42","quote":"QuoteSecret","maskedAnswer":"AnswerSecret"},
+            "closedBook":{"stem":"RetestSecret","expectedAnswer":"KeySecret","hint":"HintSecret"},
+            "predict":{"question":"系数是多少？","options":["1","2"],"correctIndex":1,"revealExplanation":"ProofSecret"}},
+          {"id":"text", "title":"再猜一次", "body":"BodySecret",
+            "predict":{"question":"哪种方法？","options":["甲","乙"]}}
+        ]
+      }''')!;
+      final index = EduKnowledgeSearchIndex()..addBoardDoc(board);
+      expect(index.search('系数').single.snippet, contains('系数是多少'));
+      expect(index.search('哪种方法').single.snippet, contains('哪种方法'));
+      final hidden = RegExp('2x|Secret|切线可动实验');
+      for (final hit in index.search('')) {
+        expect(hit.snippet, isNot(matches(hidden)));
+      }
+      for (final step in board.steps) {
+        final direct = EduSearchDocument.fromBoardStep(board, step);
+        expect(direct.body, step.predict!.question);
+        expect(direct.metadata, isNot(contains('formula')));
+        expect([direct.title, direct.subtitle, direct.tags, direct.metadata].join(), isNot(matches(hidden)));
+      }
+      for (final query in ['2x', 'VoiceSecret', 'BodySecret', '切线可动实验']) {
+        expect(index.search(query), isEmpty, reason: query);
+      }
+    });
+
+    test('board search stops at the first unrecorded assist, including on reveal-all boards', () {
+      for (final kind in ['hint', 'result']) {
+        final board = parseEduBoard('''{
+          "title":"题目", "reveal":"all", "steps":[
+            {"title":"原题","body":"PublicStem","formula":"PublicFormula","say":"VoiceSecret",
+              "sourceRef":{"file":"讲义.pdf","page":"P.42","quote":"QuoteSecret","maskedAnswer":"AnswerSecret"}},
+            {"kind":"$kind","title":"TitleSecret","body":"BodySecret","formula":"FormulaSecret"},
+            {"title":"AfterSecret","body":"LaterSecret"}
+          ]
+        }''')!;
+        final index = EduKnowledgeSearchIndex()..addBoardDoc(board);
+        final doc = index.search('').single.document;
+        expect(doc.body, contains('PublicStem'));
+        expect(doc.body, isNot(contains('Secret')));
+        expect(index.search('PublicFormula').single.document.metadata['formula'], 'PublicFormula');
+        expect(index.search('TitleSecret'), isEmpty);
+        expect(index.search('LaterSecret'), isEmpty);
+        for (final step in board.steps.skip(1)) {
+          final direct = EduSearchDocument.fromBoardStep(board, step);
+          expect(direct.metadata, isNot(contains('stepId')));
+          expect(
+            [direct.title, direct.body, direct.subtitle, direct.tags, direct.metadata].join(),
+            isNot(contains('Secret')),
+          );
+        }
+        final blocked = board.copyWith(steps: board.steps.skip(1).toList());
+        expect(EduSearchDocument.fromBoardDoc(blocked).single.metadata, isNot(contains('stepId')));
+      }
+    });
+
+    test('replacing an open board removes previously indexed steps outside its initial reveal', () {
+      final board = _sampleBoardDoc();
+      final index = EduKnowledgeSearchIndex()
+        ..addBoardDoc(board.copyWith(revealStepByStep: false))
+        ..addBoardDoc(board.copyWith(id: 'other', revealStepByStep: false));
+      expect(index.search('sin'), hasLength(2));
+      index.addBoardDoc(board);
+      expect(index.search('sin').single.document.metadata['boardId'], 'other');
+      expect(index.search('').where((hit) => hit.document.metadata['boardId'] == board.id), hasLength(1));
+      expect(EduSearchDocument.fromBoardStep(board, board.steps.last).metadata, isNot(contains('formula')));
+    });
+
     test('masked source search excludes quoted CSV answers from browse, matches and direct pages', () {
       final material = _sampleMaterial().copyWith(
         fileName: '练习.csv',
