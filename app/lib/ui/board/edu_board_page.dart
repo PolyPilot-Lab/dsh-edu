@@ -2183,11 +2183,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         // Compare in card coordinates, not fractions of different recordings.
         // Keep the displayed timeline until the new speech catches up.
         final visible = _beatTimeline;
-        final previous = _beatProgress ?? 0.0;
-        if (visible == null ||
-            (identical(visible, timeline)
-                ? ratio >= previous
-                : resolveBeatRevealProgress(ratio, timeline) >= resolveBeatRevealProgress(previous, visible))) {
+        // The first complete chunk can discover a heuristic anchor after
+        // the ordinary writing clock has already revealed the same text.
+        final previous = _beatProgress ?? _cardWriteProgress[step.id]?.value ?? 0.0;
+        if (identical(visible, timeline)
+            ? ratio >= previous
+            : resolveBeatRevealProgress(ratio, timeline) >= resolveBeatRevealProgress(previous, visible)) {
           _beatTimeline = timeline;
           _beatProgress = ratio;
         }

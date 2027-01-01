@@ -67,7 +67,13 @@ void main() {
   late _Speech speech;
   late List<EduBoardStep> submitted;
 
-  Future<void> open(WidgetTester tester, {bool predict = false, bool prose = false, bool stepByStep = false}) async {
+  Future<void> open(
+    WidgetTester tester, {
+    bool predict = false,
+    bool prose = false,
+    bool stepByStep = false,
+    bool explicitBeats = true,
+  }) async {
     SharedPreferences.setMockInitialValues({if (stepByStep) 'edu_board.advance_mode.v1': 'stepByStep'});
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1;
@@ -91,7 +97,7 @@ void main() {
               'question': '先判断符号',
               'options': ['正数', '负数'],
             },
-          'blockPhrases': {
+          if (explicitBeats) 'blockPhrases': {
             'formula': '代入',
             if (prose || predict) 'why': '解释原因',
             if (prose || predict) 'body': predict ? '先观察' : '最后总结',
@@ -187,6 +193,22 @@ void main() {
     await tester.pump();
     expect(tester.widgetList<EduBoardHandwriteReveal>(find.byType(EduBoardHandwriteReveal)).elementAt(2).progress,
         closeTo(0.5, 1e-6));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a late heuristic match cannot erase prose already shown by the default clock', (tester) async {
+    await open(tester, prose: true, explicitBeats: false);
+    const words = [
+      EdgeWordBoundary(offsetMs: 0, durationMs: 3000, text: '开头'),
+      EdgeWordBoundary(offsetMs: 8500, durationMs: 1500, text: '先观察'),
+    ];
+    speech.position(3000, [words.first], complete: false);
+    await tester.pump();
+    expect(card(tester).writeProgress, 1.0);
+    speech.position(3100, words);
+    await tester.pump();
+    expect(card(tester).writeProgress, 1.0);
+    expect(tester.widgetList<EduBoardHandwriteReveal>(find.byType(EduBoardHandwriteReveal)).last.progress, 1.0);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
