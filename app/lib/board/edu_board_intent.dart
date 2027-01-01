@@ -88,10 +88,13 @@ final _boardRequest = RegExp(
 );
 
 final _boardDeclined = RegExp(
-  r'(?:不(?:要|用|需要|想|希望|必|能)?|别|无需|禁止|勿)\s*(?:(?:再|自动|给我|帮我|为我)\s*)*'
+  r'(?:不(?:要|用|需要|想|希望|必|能|准|许|得)?|别|无需|禁止|勿)\s*(?:(?:再|自动|给我|帮我|为我)\s*)*'
   r'(?:(?:(?:使用|用|打开|开启|开|上|在|切换到)\s*)?(?:一块)?(?:原生|互动)?白板|秒讲)'
   r"|\b(?:do\s+not|don['’]t|never|not\s+to|without|no)\s+(?:want\s+to\s+)?(?:automatically\s+)?"
-  r'(?:(?:use|using|open|opening|show|showing|want|explain(?:\s+(?:it|this))?\s+on)\s+)?(?:(?:a|the)\s+)?whiteboard\b',
+  r'(?:(?:use|using|open|opening|show|showing|want|'
+  // Keep the object of "explain … on" inside its own clause.
+  r"(?:explain|teach|draw|show)(?:\s+(?!(?:but|then|instead|and)\b)[\w’'-]+)*\s+on)"
+  r'\s+)?(?:(?:a|the)\s+)?whiteboard\b',
   caseSensitive: false,
 );
 

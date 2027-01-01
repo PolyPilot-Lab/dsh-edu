@@ -22,6 +22,7 @@ import 'package:dsh_app/state/workspaces_state.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
+import 'package:dsh_app/ui/chat/edu_board_turn.dart';
 import 'package:dsh_app/ui/shell/home_shell.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_client/dsh_client.dart';
@@ -234,6 +235,8 @@ void main() {
     test('a direct whiteboard opt-out takes precedence over a request to explain', () {
       for (final text in [
         '不要使用白板，讲讲导数',
+        '不准用白板讲解导数',
+        "Don't explain derivatives on the whiteboard.",
         '请别再自动打开互动白板，讲一下概率论',
         '请勿开启白板讲解',
         '不使用白板，讲讲导数',
@@ -252,6 +255,9 @@ void main() {
         '不要直接告诉我答案，请用白板讲讲思路',
         'Please open the whiteboard',
         'Do not skip the details. Use a whiteboard.',
+        "Don't explain the proof. Draw the graph on the whiteboard.",
+        "Don't explain derivatives, but use the whiteboard for limits.",
+        '不准直接给答案，请用白板讲解思路',
       ]) {
         expect(detectEduLearningIntent(text).kind, EduLearningKind.whiteboard, reason: text);
       }
@@ -416,6 +422,100 @@ void main() {
       await _sendFromComposer(tester, 'Please open the whiteboard');
       expect(chat.sent.last, contains('<dsh-note>'));
       expect(container.read(eduBoardAutoPromptProvider)?.wantsAutoOpen, isTrue);
+    });
+
+    test('an opt-out without request IDs cannot attach to matching text in older history', () {
+      const decline = '不准用白板讲解导数';
+      final history = <ChatItem>[
+        UserChatItem(seq: 1, time: DateTime(2027), text: decline, images: const [], files: const []),
+        const AssistantChatItem(id: 'a2', seq: 2, text: '先前的回复', reasoning: ''),
+        UserChatItem(seq: 3, time: DateTime(2027), text: '谢谢', images: const [], files: const []),
+      ];
+      final turn = EduBoardTurn(decline, ChatState(loading: false, items: history));
+      const reply = AssistantChatItem(id: 'a4', seq: 4, text: _fourierBoardFence, reasoning: '');
+      expect(turn.inlineReply([...history, reply]), [reply]);
+    });
+
+    for (final queued in ['谢谢', '不准用白板讲解导数']) {
+      testWidgets('a queued receipt leaves the current opt-out in force ($queued)', (tester) async {
+        _useTabletView(tester);
+        final harness = ChatHarness(session: 's1');
+        await _pumpShell(tester, harness: harness, requestIds: true);
+        final container = _container(tester);
+        container.read(eduBoardExpandPolicyProvider.notifier).setPolicy(EduBoardExpandPolicy.autoConfirmed);
+        final chat = harness.controllers['s1']!;
+        const first = '不要使用白板，讲讲导数';
+        await _sendFromComposer(tester, first);
+        UserChatItem user(int index) => UserChatItem(
+          seq: index * 2 - 1,
+          time: DateTime(2027),
+          requestId: 'r$index',
+          text: chat.sent[index - 1],
+          images: const [],
+          files: const [],
+        );
+        final owner = user(1);
+        chat.emit(ChatState(loading: false, running: true, items: [owner]));
+        await pumpFrames(tester);
+        await tester.enterText(find.byType(TextField).first, queued);
+        await pumpFrames(tester, 2);
+        await tester.longPress(find.byIcon(AppIcons.send).first);
+        await pumpFrames(tester);
+        await tester.tap(find.text('排队'));
+        await pumpFrames(tester);
+        expect(chat.sent, [first, queued]);
+        expect(chat.sentModes.last, SendMode.queue);
+        const firstBoard = AssistantChatItem(id: 'a2', rowKey: 'm1.0', seq: 2, text: _fourierBoardFence, reasoning: '');
+        final pending = PendingPrompt(
+          requestId: 'r2',
+          time: DateTime(2027),
+          text: queued,
+          inboxId: 'q2',
+          slot: InboxSlot.nextTurn,
+          mode: SendMode.queue,
+        );
+        chat.emit(ChatState(loading: false, items: [owner, firstBoard], pending: [pending]));
+        await pumpFrames(tester);
+        expect(container.read(eduBoardSplitOpenProvider), isFalse);
+        expect(find.byType(EduBoardPage), findsNothing);
+
+        const secondBoard = AssistantChatItem(
+          id: 'a4',
+          rowKey: 'm2.0',
+          seq: 4,
+          text: '```dsh-board\n{"id":"second","steps":[{"body":"第二轮"}]}\n```',
+          reasoning: '',
+        );
+        chat.emit(ChatState(loading: false, items: [owner, firstBoard, user(2), secondBoard]));
+        await pumpFrames(tester);
+        expect(container.read(eduBoardSplitOpenProvider), queued == '谢谢');
+        if (queued == '谢谢') {
+          expect(tester.widget<EduBoardPage>(find.byType(EduBoardPage)).doc.id, 'second');
+        }
+      });
+    }
+
+    testWidgets('a new session can auto-open a reply with the same request and row IDs', (tester) async {
+      _useTabletView(tester);
+      final harness = ChatHarness(session: 's1');
+      await _pumpShell(tester, harness: harness, requestIds: true);
+      final container = _container(tester);
+      container.read(eduBoardExpandPolicyProvider.notifier).setPolicy(EduBoardExpandPolicy.autoConfirmed);
+      await _sendFromComposer(tester, "Don't explain derivatives on the whiteboard.");
+      container.read(currentSessionProvider.notifier).select('s2');
+      await pumpFrames(tester);
+      harness.controllers['s2']!.emit(
+        ChatState(
+          loading: false,
+          items: [
+            UserChatItem(seq: 1, time: DateTime(2027), text: '谢谢', images: const [], files: const [], requestId: 'r1'),
+            const AssistantChatItem(id: 'a2', rowKey: 'm1.0', seq: 2, text: _fourierBoardFence, reasoning: ''),
+          ],
+        ),
+      );
+      await pumpFrames(tester);
+      expect(container.read(eduBoardSplitOpenProvider), isTrue);
+      expect(tester.widget<EduBoardPage>(find.byType(EduBoardPage)).study?.sessionId, 's2');
     });
 
     test('numbered fallback IDs keep the matching historical fence through patches', () {
@@ -709,6 +809,8 @@ void main() {
         '【原页速查】科目：线性代数',
         '不用白板，讲讲拉格朗日中值定理',
         '不要使用白板，讲讲导数',
+        '不准用白板讲解导数',
+        "Don't explain derivatives on the whiteboard.",
         'Do not open the whiteboard',
         '这道题只给一步提示',
         '帮我写一个 HTML 网页讲解矩阵',

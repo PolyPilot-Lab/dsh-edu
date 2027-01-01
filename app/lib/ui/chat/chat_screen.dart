@@ -227,6 +227,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       final echoed = _sendingLessons.keys.where((turn) => turn.hasEcho(user)).lastOrNull;
       if (echoed != null) _sendingLessons.remove(echoed)?.call();
     }
+    // Consume only the declined reply's boards, even when a later request
+    // already owns the prompt. A queued receipt does not end the current turn.
+    _declinedBoardTurns.removeWhere((turn) {
+      final rows = turn.inlineReply(state.items);
+      if (rows.isEmpty) return false;
+      for (final doc in _allClosedEduBoards(sessionId, rows)) {
+        if (_seenBoardDocIds.add(doc.id) && !ref.read(eduBoardSplitOpenProvider)) {
+          ref.read(eduBoardExpandPolicyProvider.notifier).markBoardArrived(doc.id);
+        }
+      }
+      return !state.running && !state.pending.any(turn.owns) && rows.every((row) => !row.streaming);
+    });
     final rawPrompt = ref.read(eduBoardAutoPromptProvider);
     final activePrompt = rawPrompt != null && rawPrompt.sessionId == sessionId ? rawPrompt : null;
 
@@ -291,8 +303,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       return;
     }
     final policy = ref.read(eduBoardExpandPolicyProvider);
-    // Respect a one-turn opt-out even if the model returns a board anyway.
-    if (_currentSplitCapable && !splitOpen && policy.autoExpands && _declinedBoardTurn?.reply(state.items) == null) {
+    if (_currentSplitCapable && !splitOpen && policy.autoExpands) {
       final resolved = _resolveEduBoard(sessionId, state.items);
       ref.read(eduBoardSplitOpenProvider.notifier).openWith(
             doc: newlyClosed,
@@ -562,7 +573,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   int _lastAcceptedPromptSend = 0;
   final _sendingLessons = <EduBoardTurn, VoidCallback>{};
   EduBoardTurn? _boardTurn;
-  EduBoardTurn? _declinedBoardTurn;
+  final _declinedBoardTurns = <EduBoardTurn>{};
 
   /// Only this wait may resume a send or clear the composer's busy state.
   Object? _syncWait;
@@ -683,7 +694,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       ref.read(eduBoardExpandPolicyProvider);
       ref.listenManual(eduHostScopeProvider, (_, _) {
         _sendingLessons.clear();
-        _declinedBoardTurn = null;
+        _declinedBoardTurns.clear();
         _boardTurn = null;
         ref.read(eduBoardAutoPromptProvider.notifier).clear();
       });
@@ -698,7 +709,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       ref.read(eduBoardExpandPolicyProvider.notifier).clearPendingBoard();
       ref.read(eduBoardQuickExitPromptProvider.notifier).dismiss();
       _sendingLessons.clear();
-      _declinedBoardTurn = null;
+      _declinedBoardTurns.clear();
       _boardTurn = null;
       ref.read(eduBoardAutoPromptProvider.notifier).clear();
       ref.read(eduBoardChatRailUnreadProvider.notifier).clear();
@@ -708,7 +719,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _dropPreparedPhoneSkill();
       _draftScope = Object();
       _sendingLessons.clear();
-      _declinedBoardTurn = null;
+      _declinedBoardTurns.clear();
       _boardTurn = null;
       ref.read(eduBoardAutoPromptProvider.notifier).clear();
       // A create failure (and its Host's raw error) belongs to the old client.
@@ -1190,7 +1201,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         }
         _lastAcceptedPromptSend = sendSequence;
         final prompt = ref.read(eduBoardAutoPromptProvider.notifier);
-        _declinedBoardTurn = declined ? turn : null;
+        if (mode == SendMode.now && !current.running && current.pending.isEmpty) _declinedBoardTurns.clear();
+        if (declined && turn != null) _declinedBoardTurns.add(turn);
         if (turn == null || declined || ref.read(eduBoardSplitOpenProvider)) {
           prompt.clear();
           return;
@@ -2046,7 +2058,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     if (ref.read(currentSessionProvider) == sessionId) {
       _sendingLessons.removeWhere((turn, _) => turn.owns(prompt));
-      if (_declinedBoardTurn?.owns(prompt) ?? false) _declinedBoardTurn = null;
+      _declinedBoardTurns.removeWhere((turn) => turn.owns(prompt));
       if (_boardTurn?.owns(prompt) ?? false) {
         _boardTurn = null;
         ref.read(eduBoardAutoPromptProvider.notifier).clear();

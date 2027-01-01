@@ -24,7 +24,24 @@ final class EduBoardTurn {
   bool hasEcho(UserChatItem? user) {
     if (user == null) return false;
     if (requestId != null) return user.requestId == requestId;
-    return user.seq != _lastUserSeq && user.text == message;
+    // Looking back across a queued reply must not match an earlier reuse of this text.
+    return (_lastUserSeq == null || user.seq > _lastUserSeq) && user.text == message;
+  }
+
+  // A queue receipt can precede the previous answer's final delta. Remember
+  // the rows of the declined reply even if a new user echo overtakes them.
+  final _inlineRows = <String>{};
+
+  List<AssistantChatItem> inlineReply(List<ChatItem> items) {
+    final start = items.lastIndexWhere((item) => item is UserChatItem && hasEcho(item));
+    final own = start < 0 ? reply(items) : items.skip(start + 1).takeWhile((item) => item is! UserChatItem);
+    for (final item in own?.whereType<AssistantChatItem>() ?? const <AssistantChatItem>[]) {
+      if (!_previousRows.contains(item.key)) _inlineRows.add(item.key);
+    }
+    return [
+      for (final item in items)
+        if (item is AssistantChatItem && _inlineRows.contains(item.key)) item,
+    ];
   }
 
   /// Null while the request is still waiting. A transcript without request IDs
