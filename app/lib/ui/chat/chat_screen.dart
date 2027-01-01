@@ -8,7 +8,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:dsh_client/dsh_client.dart';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -1642,15 +1642,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (!mounted || !current()) return;
     final bookshelfState = ref.read(eduBookshelfProvider);
     final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
-    final existingSubjects = <String>[];
-    final seen = <String>{};
-    for (final book in bookshelfState.activeBooks) {
-      if (seen.add(book.normalizedName)) existingSubjects.add(book.name);
-    }
-    for (final subj in ledger.subjects) {
-      final norm = normalizeEduSubjectName(subj.name);
-      if (norm.isNotEmpty && seen.add(norm)) existingSubjects.add(subj.name);
-    }
+    final existingSubjects = bookshelfState.selectableSubjectNames(ledger.subjects.map((s) => s.name));
 
     final picker = ref.read(attachmentPickerProvider);
     final result = await showEduMaterialIntakeSheet(
@@ -1697,7 +1689,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         analyzed: analyzed,
       );
       if (!current()) return;
-      final book = ref.read(eduBookshelfProvider).bookByName(result.subject);
+      final book = ref.read(eduBookshelfProvider).bookByNameOrLedgerSubject(result.subject);
       if (book != null) {
         await ref.read(eduBookshelfProvider.notifier).setActiveSubject(book.id);
       }
@@ -1709,7 +1701,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       result,
       analyzed,
       origin: origin,
-      subject: ref.read(eduBookshelfProvider).bookByName(result.subject)?.name ?? result.subject,
+      subject: ref.read(eduBookshelfProvider).ledgerSubjectForName(result.subject),
       savedMaterial: savedMaterial,
     );
     if (savedMaterial != null) {
@@ -1877,21 +1869,26 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (!mounted) return;
 
     EduSubjectBook? chosenBook = bookshelf.activeSubject;
-    if (chosenBook == null || chosenBook.materials.isEmpty) {
+    if (chosenBook == null || chosenBook.archived || chosenBook.materials.isEmpty) {
       chosenBook = bookshelf.activeBooks.where((b) => b.materials.isNotEmpty).firstOrNull;
     }
 
     final parsedQuestions = <EduParsedQuestion>[];
-    var sprintSubject = chosenBook?.name ?? '';
+    var sprintSubject = chosenBook?.effectiveLedgerSubject ?? '';
+    var sprintDisplaySubject = chosenBook?.name ?? '';
 
     if (chosenBook != null && chosenBook.materials.isNotEmpty) {
       parsedQuestions.addAll(eduSprintQuestionsForBook(chosenBook));
     }
 
     if (parsedQuestions.isEmpty) {
-      final pending = ledger.pendingItems.toList();
+      final archivedNorms = _archivedEduSubjectNorms(bookshelf);
+      final pending = ledger.pendingItems
+          .where((item) => !archivedNorms.contains(normalizeEduSubjectName(item.subject)))
+          .toList();
       if (pending.isNotEmpty) {
         sprintSubject = pending.first.subject;
+        sprintDisplaySubject = bookshelf.bookByNameOrLedgerSubject(sprintSubject)?.name ?? sprintSubject;
         for (var i = 0; i < pending.length; i++) {
           final item = pending[i];
           final qId = item.key;
@@ -1923,11 +1920,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
 
     final resolvedSubject = sprintSubject.isEmpty ? '考前冲刺' : sprintSubject;
+    final pickerSubject = sprintDisplaySubject.isEmpty ? resolvedSubject : sprintDisplaySubject;
     var selectedMinutes = minutes;
     if (selectedMinutes == null) {
       if (!mounted) return;
       selectedMinutes = await _pickSprintDuration(
-        subject: resolvedSubject,
+        subject: pickerSubject,
         questionCount: parsedQuestions.length,
       );
       if (selectedMinutes == null || !mounted) return;
@@ -4597,6 +4595,20 @@ class _SendToolbarIntent {
   final String? quote;
 }
 
+Set<String> _archivedEduSubjectNorms(EduBookshelfState bookshelf) => <String>{
+  for (final book in bookshelf.archivedBooks) ...[
+    book.normalizedName,
+    if (book.ledgerSubject != null) normalizeEduSubjectName(book.effectiveLedgerSubject),
+  ],
+}..removeWhere((n) => n.isEmpty);
+
+@visibleForTesting
+List<EduDeskSubjectChip> buildEduDeskSubjectsForTest(
+  EduBookshelfState bookshelf,
+  StudyLedger ledger,
+  DateTime now,
+) => _buildDeskSubjects(bookshelf, ledger, now);
+
 List<EduDeskSubjectChip> _buildDeskSubjects(
   EduBookshelfState bookshelf,
   StudyLedger ledger,
@@ -4604,13 +4616,19 @@ List<EduDeskSubjectChip> _buildDeskSubjects(
 ) {
   final chips = <EduDeskSubjectChip>[];
   final seenSubjects = <String>{};
+  final archivedNorms = _archivedEduSubjectNorms(bookshelf);
 
   for (final book in bookshelf.activeBooks) {
-    seenSubjects.add(book.normalizedName);
+    final matchKeys = <String>{
+      book.normalizedName,
+      if (book.ledgerSubject != null) normalizeEduSubjectName(book.effectiveLedgerSubject),
+    }..removeWhere((n) => n.isEmpty);
+    seenSubjects.addAll(matchKeys);
     var pending = 0;
     var due = 0;
     for (final item in ledger.items) {
-      if (normalizeEduSubjectName(item.subject) != book.normalizedName) continue;
+      final itemNorm = normalizeEduSubjectName(item.subject);
+      if (!matchKeys.contains(itemNorm)) continue;
       if (item.pending) pending++;
       if (item.isDueForRetest(now)) due++;
     }
@@ -4628,7 +4646,7 @@ List<EduDeskSubjectChip> _buildDeskSubjects(
 
   for (final subj in ledger.subjects) {
     final norm = normalizeEduSubjectName(subj.name);
-    if (norm.isEmpty || !seenSubjects.add(norm)) continue;
+    if (norm.isEmpty || archivedNorms.contains(norm) || !seenSubjects.add(norm)) continue;
     chips.add(
       EduDeskSubjectChip(
         id: 'ledger:${subj.name}',
