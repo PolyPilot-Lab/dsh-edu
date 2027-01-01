@@ -28,6 +28,10 @@ final class EduBoardSnapshot {
     this.surface = EduBoardSurface.whiteboard,
     this.stepCount = 0,
     this.inkStrokeCount = 0,
+    this.summary,
+    this.labLabels = const [],
+    this.sourceFileName,
+    this.sourceFileExt,
     required this.updatedAt,
   });
 
@@ -40,10 +44,19 @@ final class EduBoardSnapshot {
     int? inkStrokeCount,
     int? revealedCount,
     EduBoardSurface surface = EduBoardSurface.whiteboard,
+    String? summary,
+    List<String>? labLabels,
+    String? sourceFileName,
+    String? sourceFileExt,
     String? updatedAt,
   }) {
     final resolvedStrokeCount = inkStrokeCount ?? _countValidInkStrokes(inkJson);
     final resolvedReveal = revealedCount ?? (doc.revealStepByStep ? (doc.steps.isEmpty ? 0 : 1) : doc.steps.length);
+    final resolvedSummary = _nonEmptyStr(summary) ?? summarizeEduBoardDoc(doc);
+    final resolvedLabs = labLabels ?? extractEduBoardLabLabels(doc);
+    final resolvedSourceFile = _nonEmptyStr(sourceFileName) ?? extractEduBoardSourceFile(doc);
+    final resolvedSourceExt = _nonEmptyStr(sourceFileExt)?.toUpperCase() ??
+        (resolvedSourceFile == null ? null : _extractFileExt(resolvedSourceFile));
     return EduBoardSnapshot(
       id: doc.id,
       title: doc.title,
@@ -56,6 +69,10 @@ final class EduBoardSnapshot {
       surface: surface,
       stepCount: doc.steps.length,
       inkStrokeCount: resolvedStrokeCount < 0 ? 0 : resolvedStrokeCount,
+      summary: resolvedSummary,
+      labLabels: List.unmodifiable(resolvedLabs),
+      sourceFileName: resolvedSourceFile,
+      sourceFileExt: resolvedSourceExt,
       updatedAt: (updatedAt != null && updatedAt.trim().isNotEmpty)
           ? updatedAt.trim()
           : DateTime.now().toUtc().toIso8601String(),
@@ -73,6 +90,18 @@ final class EduBoardSnapshot {
   final EduBoardSurface surface;
   final int stepCount;
   final int inkStrokeCount;
+
+  /// Concise, plain-text explanation summary for drawer/bookshelf cards.
+  final String? summary;
+
+  /// Distinct interactive lab labels embedded in this board (e.g. `切线可动实验`).
+  final List<String> labLabels;
+
+  /// Optional linked source file or photo name (e.g. `高数期末模拟卷A.pdf`).
+  final String? sourceFileName;
+
+  /// Optional uppercase extension badge for [sourceFileName] (e.g. `PDF`, `PNG`).
+  final String? sourceFileExt;
 
   /// ISO-8601 timestamp string (UTC recommended).
   final String updatedAt;
@@ -111,6 +140,10 @@ final class EduBoardSnapshot {
     EduBoardSurface? surface,
     int? stepCount,
     int? inkStrokeCount,
+    String? summary,
+    List<String>? labLabels,
+    String? sourceFileName,
+    String? sourceFileExt,
     String? updatedAt,
   }) => EduBoardSnapshot(
     id: id ?? this.id,
@@ -124,6 +157,10 @@ final class EduBoardSnapshot {
     surface: surface ?? this.surface,
     stepCount: stepCount ?? this.stepCount,
     inkStrokeCount: inkStrokeCount ?? this.inkStrokeCount,
+    summary: summary ?? this.summary,
+    labLabels: labLabels != null ? List.unmodifiable(labLabels) : this.labLabels,
+    sourceFileName: sourceFileName ?? this.sourceFileName,
+    sourceFileExt: sourceFileExt ?? this.sourceFileExt,
     updatedAt: updatedAt ?? this.updatedAt,
   );
 
@@ -140,6 +177,10 @@ final class EduBoardSnapshot {
     'surface': surface.name,
     'stepCount': stepCount,
     'inkStrokeCount': inkStrokeCount,
+    'summary': ?summary,
+    if (labLabels.isNotEmpty) 'labLabels': labLabels,
+    'sourceFileName': ?sourceFileName,
+    'sourceFileExt': ?sourceFileExt,
     'updatedAt': updatedAt,
   };
 
@@ -155,6 +196,10 @@ final class EduBoardSnapshot {
     'surface': surface.name,
     'stepCount': stepCount,
     'inkStrokeCount': inkStrokeCount,
+    'summary': ?summary,
+    if (labLabels.isNotEmpty) 'labLabels': labLabels,
+    'sourceFileName': ?sourceFileName,
+    'sourceFileExt': ?sourceFileExt,
     'updatedAt': updatedAt,
   };
 
@@ -170,6 +215,14 @@ final class EduBoardSnapshot {
     final stepCount = _nonNegInt(map['stepCount']);
     final inkStrokeCount = _nonNegInt(map['inkStrokeCount']);
     final updatedAt = _nonEmptyStr(map['updatedAt']) ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true).toIso8601String();
+    final rawLabs = map['labLabels'];
+    final labs = <String>[
+      if (rawLabs is List)
+        for (final entry in rawLabs.take(4)) ?_nonEmptyStr(entry),
+    ];
+    final sourceFileName = _nonEmptyStr(map['sourceFileName']);
+    final sourceFileExt = _nonEmptyStr(map['sourceFileExt'])?.toUpperCase() ??
+        (sourceFileName == null ? null : _extractFileExt(sourceFileName));
     return EduBoardSnapshot(
       id: id,
       title: title,
@@ -182,6 +235,10 @@ final class EduBoardSnapshot {
       surface: EduBoardSurface.parse(map['surface']),
       stepCount: stepCount,
       inkStrokeCount: inkStrokeCount,
+      summary: _nonEmptyStr(map['summary']),
+      labLabels: List.unmodifiable(labs),
+      sourceFileName: sourceFileName,
+      sourceFileExt: sourceFileExt,
       updatedAt: updatedAt,
     );
   }
@@ -201,6 +258,10 @@ final class EduBoardSnapshot {
           surface == other.surface &&
           stepCount == other.stepCount &&
           inkStrokeCount == other.inkStrokeCount &&
+          summary == other.summary &&
+          _stringListEquals(labLabels, other.labLabels) &&
+          sourceFileName == other.sourceFileName &&
+          sourceFileExt == other.sourceFileExt &&
           updatedAt == other.updatedAt;
 
   @override
@@ -216,6 +277,10 @@ final class EduBoardSnapshot {
     surface,
     stepCount,
     inkStrokeCount,
+    summary,
+    Object.hashAll(labLabels),
+    sourceFileName,
+    sourceFileExt,
     updatedAt,
   );
 
@@ -306,6 +371,68 @@ class EduBoardArchive {
 
     await _upsertIndexWithEviction(root, normalized);
     return normalized;
+  });
+
+  /// Atomically upserts [snapshot] while preserving any existing handwritten ink,
+  /// higher revealed step progress, and non-empty metadata already stored on disk.
+  /// Ideal for automatic background archiving when a board arrives or updates.
+  Future<EduBoardSnapshot> upsertSnapshotPreservingInk(EduBoardSnapshot snapshot) => _serialized((root) async {
+    final id = snapshot.id.trim();
+    if (id.isEmpty) {
+      throw ArgumentError.value(snapshot.id, 'snapshot.id', 'Board id must not be empty.');
+    }
+    await _ensureRoot(root);
+    final file = _boardFileForId(root, id);
+    final existing = await _readBoardPayloadFile(file);
+
+    final EduBoardSnapshot merged;
+    if (existing != null && existing.id == id) {
+      final existingHasInk = existing.inkStrokeCount > 0 ||
+          (existing.inkJson.trim().isNotEmpty && existing.inkJson.trim() != '[]');
+      final incomingHasInk = snapshot.inkStrokeCount > 0 ||
+          (snapshot.inkJson.trim().isNotEmpty && snapshot.inkJson.trim() != '[]');
+      final keepExistingInk = existingHasInk && !incomingHasInk;
+      final nextRaw = snapshot.rawBoardJson.trim().isNotEmpty ? snapshot.rawBoardJson : existing.rawBoardJson;
+      final nextStepCount = snapshot.stepCount > 0 ? snapshot.stepCount : existing.stepCount;
+      final nextReveal = existing.revealedCount > snapshot.revealedCount
+          ? existing.revealedCount
+          : snapshot.revealedCount;
+      final nextLabs = snapshot.labLabels.isNotEmpty ? snapshot.labLabels : existing.labLabels;
+      merged = existing.copyWith(
+        title: snapshot.title.trim().isNotEmpty ? snapshot.title.trim() : existing.title,
+        subject: _nonEmptyStr(snapshot.subject) ?? existing.subject,
+        ledgerKey: _nonEmptyStr(snapshot.ledgerKey) ?? existing.ledgerKey,
+        sessionId: _nonEmptyStr(snapshot.sessionId) ?? existing.sessionId,
+        rawBoardJson: nextRaw,
+        inkJson: keepExistingInk ? existing.inkJson : snapshot.inkJson,
+        inkStrokeCount: keepExistingInk ? existing.inkStrokeCount : snapshot.inkStrokeCount,
+        revealedCount: nextReveal < 0 ? 0 : nextReveal,
+        surface: snapshot.surface,
+        stepCount: nextStepCount < 0 ? 0 : nextStepCount,
+        summary: _nonEmptyStr(snapshot.summary) ?? existing.summary,
+        labLabels: nextLabs,
+        sourceFileName: _nonEmptyStr(snapshot.sourceFileName) ?? existing.sourceFileName,
+        sourceFileExt: _nonEmptyStr(snapshot.sourceFileExt) ?? existing.sourceFileExt,
+        updatedAt: snapshot.updatedAt.trim().isEmpty ? _nowIso() : snapshot.updatedAt.trim(),
+      );
+    } else {
+      merged = snapshot.copyWith(
+        id: id,
+        title: snapshot.title.trim().isEmpty ? '互动白板' : snapshot.title.trim(),
+        revealedCount: snapshot.revealedCount < 0 ? 0 : snapshot.revealedCount,
+        stepCount: snapshot.stepCount < 0 ? 0 : snapshot.stepCount,
+        inkStrokeCount: snapshot.inkStrokeCount < 0 ? 0 : snapshot.inkStrokeCount,
+        updatedAt: snapshot.updatedAt.trim().isEmpty ? _nowIso() : snapshot.updatedAt.trim(),
+      );
+    }
+
+    _validatePayloadCaps(rawBoardJson: merged.rawBoardJson, inkJson: merged.inkJson);
+    await _atomicWriteJson(file, {
+      'version': schemaVersion,
+      'snapshot': merged.toJson(),
+    });
+    await _upsertIndexWithEviction(root, merged);
+    return merged;
   });
 
   /// Loads the full [EduBoardSnapshot] payload for [id], or null if missing/corrupt.
@@ -772,4 +899,95 @@ int _countValidInkStrokes(String inkJson) {
   if (inkJson.trim().isEmpty || inkJson.trim() == '[]') return 0;
   final controller = EduInkController()..loadJson(inkJson);
   return controller.strokes.length;
+}
+
+bool _stringListEquals(List<String> a, List<String> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+String? _extractFileExt(String fileName) {
+  final base = fileName.trim().split(RegExp(r'[/\\]')).last;
+  final dot = base.lastIndexOf('.');
+  if (dot <= 0 || dot >= base.length - 1) return null;
+  final ext = base.substring(dot + 1).trim();
+  if (ext.isEmpty || ext.length > 6 || !RegExp(r'^[A-Za-z0-9]+$').hasMatch(ext)) return null;
+  return ext.toUpperCase();
+}
+
+String _cleanBoardText(String raw) => raw
+    .replaceAll(r'$$', ' ')
+    .replaceAll(r'$', '')
+    .replaceAll(RegExp(r'\\[a-zA-Z]+'), ' ')
+    .replaceAll(RegExp(r'[{}*`#]+'), '')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();
+
+/// Builds a concise, human-readable 1-line summary of what [doc] explains
+/// (used in whiteboard explanation records & bookshelf cards).
+String? summarizeEduBoardDoc(EduBoardDoc doc, {int maxChars = 64}) {
+  if (doc.steps.isEmpty) return null;
+
+  final stepTitles = <String>[];
+  final seenTitles = <String>{};
+  for (final step in doc.steps) {
+    final cleaned = _cleanBoardText(step.title);
+    if (cleaned.isEmpty || cleaned == doc.title.trim()) continue;
+    if (seenTitles.add(cleaned)) stepTitles.add(cleaned);
+    if (stepTitles.length >= 3) break;
+  }
+
+  String candidate;
+  if (stepTitles.length >= 2) {
+    candidate = stepTitles.join(' → ');
+  } else {
+    final first = doc.steps.first;
+    final body = _cleanBoardText(first.body);
+    final say = _cleanBoardText(first.say ?? '');
+    final title = stepTitles.isNotEmpty ? stepTitles.first : '';
+    if (title.isNotEmpty && body.isNotEmpty && !body.startsWith(title)) {
+      candidate = '$title：$body';
+    } else if (body.isNotEmpty) {
+      candidate = body;
+    } else if (say.isNotEmpty) {
+      candidate = say;
+    } else {
+      candidate = title;
+    }
+  }
+
+  candidate = candidate.trim();
+  if (candidate.isEmpty) return null;
+  if (candidate.length <= maxChars) return candidate;
+  return '${candidate.substring(0, maxChars).trimRight()}…';
+}
+
+/// Extracts up to 3 distinct interactive lab labels embedded in [doc].
+List<String> extractEduBoardLabLabels(EduBoardDoc doc) {
+  final labels = <String>[];
+  final seen = <String>{};
+  for (final step in doc.steps) {
+    if (step.lab case final lab?) {
+      if (seen.add(lab.typeLabel)) labels.add(lab.typeLabel);
+    } else if (step.uiJson != null) {
+      if (seen.add('交互图表')) labels.add('交互图表');
+    }
+    if (labels.length >= 3) break;
+  }
+  return List.unmodifiable(labels);
+}
+
+/// Extracts the first linked source file name declared on any step of [doc].
+String? extractEduBoardSourceFile(EduBoardDoc doc) {
+  for (final step in doc.steps) {
+    final file = step.sourceRef?.file.trim();
+    if (file != null && file.isNotEmpty && file != '课程资料') {
+      return file;
+    }
+  }
+  return null;
 }

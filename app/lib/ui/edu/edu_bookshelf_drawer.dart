@@ -57,12 +57,38 @@ class EduDrawerBoardItem {
     required this.title,
     required this.stepCount,
     required this.inkCount,
+    this.revealedCount = 0,
+    this.summary,
+    this.labLabels = const [],
+    this.sourceFileName,
+    this.updatedAtLabel,
+    this.sessionId,
   });
 
   final String id;
   final String title;
   final int stepCount;
   final int inkCount;
+
+  /// Number of steps revealed so far (0 or >= [stepCount] means full / untracked).
+  final int revealedCount;
+
+  /// Concise explanation summary of what this whiteboard covers.
+  final String? summary;
+
+  /// Interactive lab labels present on this board (e.g. `切线可动实验`).
+  final List<String> labLabels;
+
+  /// Optional linked source file/image name (e.g. `高数期末卷A.pdf`).
+  final String? sourceFileName;
+
+  /// Optional relative timestamp string (e.g. `刚刚`, `12分钟前`, `昨天`).
+  final String? updatedAtLabel;
+
+  /// Optional originating chat session id.
+  final String? sessionId;
+
+  bool get hasPartialProgress => revealedCount > 0 && stepCount > 0 && revealedCount < stepCount;
 
   @override
   bool operator ==(Object other) =>
@@ -71,13 +97,57 @@ class EduDrawerBoardItem {
           other.id == id &&
           other.title == title &&
           other.stepCount == stepCount &&
-          other.inkCount == inkCount;
+          other.inkCount == inkCount &&
+          other.revealedCount == revealedCount &&
+          other.summary == summary &&
+          listEquals(other.labLabels, labLabels) &&
+          other.sourceFileName == sourceFileName &&
+          other.updatedAtLabel == updatedAtLabel &&
+          other.sessionId == sessionId;
 
   @override
-  int get hashCode => Object.hash(id, title, stepCount, inkCount);
+  int get hashCode => Object.hash(
+    id,
+    title,
+    stepCount,
+    inkCount,
+    revealedCount,
+    summary,
+    Object.hashAll(labLabels),
+    sourceFileName,
+    updatedAtLabel,
+    sessionId,
+  );
 
   @override
-  String toString() => 'EduDrawerBoardItem(id: $id, title: $title, stepCount: $stepCount, inkCount: $inkCount)';
+  String toString() =>
+      'EduDrawerBoardItem(id: $id, title: $title, stepCount: $stepCount, '
+      'revealedCount: $revealedCount, inkCount: $inkCount)';
+}
+
+/// Formats a compact Chinese relative timestamp for whiteboard/study records.
+String? formatEduRecordTimeLabel(DateTime? updatedAt, DateTime now) {
+  if (updatedAt == null || updatedAt.millisecondsSinceEpoch <= 0) return null;
+  final localUpdated = updatedAt.toLocal();
+  final localNow = now.toLocal();
+  final diff = localNow.difference(localUpdated);
+  if (diff.isNegative || diff.inMinutes < 1) return '刚刚';
+  if (diff.inMinutes < 60) return '${diff.inMinutes}分钟前';
+
+  final today = DateTime(localNow.year, localNow.month, localNow.day);
+  final day = DateTime(localUpdated.year, localUpdated.month, localUpdated.day);
+  final dayDiff = today.difference(day).inDays;
+  if (dayDiff == 0) {
+    final hh = localUpdated.hour.toString().padLeft(2, '0');
+    final mm = localUpdated.minute.toString().padLeft(2, '0');
+    return '今天 $hh:$mm';
+  }
+  if (dayDiff == 1) return '昨天';
+  if (dayDiff > 1 && dayDiff < 7) return '$dayDiff天前';
+  if (localUpdated.year == localNow.year) {
+    return '${localUpdated.month}/${localUpdated.day}';
+  }
+  return '${localUpdated.year}/${localUpdated.month}/${localUpdated.day}';
 }
 
 /// One subject notebook on the 「我的书桌 · 科目书架」 shelf.
@@ -1463,6 +1533,16 @@ class _BoardSnapshotRow extends StatelessWidget {
   final Color spineColor;
   final VoidCallback? onTap;
 
+  static String? _sourceExt(String? fileName) {
+    if (fileName == null) return null;
+    final base = fileName.trim().split(RegExp(r'[/\\]')).last;
+    final dot = base.lastIndexOf('.');
+    if (dot <= 0 || dot >= base.length - 1) return null;
+    final ext = base.substring(dot + 1).trim();
+    if (ext.isEmpty || ext.length > 5) return null;
+    return ext.toUpperCase();
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -1470,15 +1550,32 @@ class _BoardSnapshotRow extends StatelessWidget {
     final colors = _dshColors(context);
     final dark = theme.brightness == Brightness.dark;
     final tap = feelTap(onTap);
-    final semanticLabel = board.inkCount > 0
-        ? '${board.title}，${board.stepCount} 步，${board.inkCount} 笔手写'
-        : '${board.title}，${board.stepCount} 步';
+    final summary = board.summary?.trim();
+    final hasSummary = summary != null && summary.isNotEmpty;
+    final sourceFile = board.sourceFileName?.trim();
+    final hasSource = sourceFile != null && sourceFile.isNotEmpty;
+    final timeLabel = board.updatedAtLabel?.trim();
+    final hasTime = timeLabel != null && timeLabel.isNotEmpty;
+    final hasRichMeta =
+        hasSummary || hasSource || board.labLabels.isNotEmpty || board.hasPartialProgress || hasTime;
+    final stepLabel = board.hasPartialProgress
+        ? '已讲 ${board.revealedCount}/${board.stepCount}步'
+        : '${board.stepCount}步';
+    final semanticParts = <String>[
+      board.title,
+      if (hasSummary) summary,
+      stepLabel,
+      if (board.inkCount > 0) '${board.inkCount} 笔手写',
+      if (board.labLabels.isNotEmpty) board.labLabels.first,
+      if (hasSource) sourceFile,
+      if (hasTime) timeLabel,
+    ];
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
       child: Semantics(
         button: tap != null,
-        label: semanticLabel,
+        label: semanticParts.join('，'),
         onTap: tap,
         excludeSemantics: true,
         child: Pressable(
@@ -1492,89 +1589,172 @@ class _BoardSnapshotRow extends StatelessWidget {
               onTap: tap,
               customBorder: Squircle.border(AppShape.sm),
               child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 38),
+                constraints: BoxConstraints(minHeight: hasRichMeta ? 46 : 38),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                  padding: EdgeInsets.symmetric(horizontal: 6, vertical: hasRichMeta ? 7 : 6),
                   child: Row(
+                    crossAxisAlignment: hasRichMeta ? CrossAxisAlignment.start : CrossAxisAlignment.center,
                     children: [
-                      Container(
-                        width: 22,
-                        height: 22,
-                        decoration: ShapeDecoration(
-                          color: spineColor.withValues(alpha: dark ? 0.20 : 0.12),
-                          shape: Squircle.border(AppShape.xs),
-                        ),
-                        child: Center(
-                          child: Icon(AppIcons.write, size: 13, color: spineColor),
+                      Padding(
+                        padding: EdgeInsets.only(top: hasRichMeta ? 1.5 : 0),
+                        child: Container(
+                          width: 22,
+                          height: 22,
+                          decoration: ShapeDecoration(
+                            color: spineColor.withValues(alpha: dark ? 0.20 : 0.12),
+                            shape: Squircle.border(AppShape.xs),
+                          ),
+                          child: Center(
+                            child: Icon(AppIcons.write, size: 13, color: spineColor),
+                          ),
                         ),
                       ),
                       const SizedBox(width: 8),
                       Expanded(
-                        flex: 3,
-                        child: Text(
-                          board.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            fontSize: 13.5,
-                            height: 1.3,
-                            color: scheme.onSurface,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        flex: 2,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                            Flexible(
-                              child: Text(
-                                '${board.stepCount}步',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: AppType.tabular(
-                                  theme.textTheme.labelSmall!.copyWith(
-                                    fontSize: 11,
-                                    color: colors.textTertiary,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            if (board.inkCount > 0) ...[
-                              const SizedBox(width: 5),
-                              Container(
-                                key: ValueKey('edu-board-ink-${board.id}'),
-                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-                                decoration: ShapeDecoration(
-                                  color: spineColor.withValues(alpha: dark ? 0.20 : 0.12),
-                                  shape: const StadiumBorder(),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(AppIcons.edit, size: 10, color: spineColor),
-                                    const SizedBox(width: 2),
-                                    Text(
-                                      '${board.inkCount}笔',
-                                      maxLines: 1,
-                                      softWrap: false,
-                                      style: AppType.tabular(
-                                        theme.textTheme.labelSmall!.copyWith(
-                                          fontSize: 10.5,
-                                          height: 1.15,
-                                          fontWeight: FontWeight.w600,
-                                          color: spineColor,
+                        child: hasRichMeta
+                            ? Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          board.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: theme.textTheme.bodyMedium?.copyWith(
+                                            fontSize: 13.5,
+                                            height: 1.25,
+                                            fontWeight: FontWeight.w500,
+                                            color: scheme.onSurface,
+                                          ),
                                         ),
+                                      ),
+                                      if (hasTime) ...[
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          timeLabel,
+                                          key: ValueKey('edu-board-time-${board.id}'),
+                                          maxLines: 1,
+                                          softWrap: false,
+                                          style: AppType.tabular(
+                                            theme.textTheme.labelSmall!.copyWith(
+                                              fontSize: 10.5,
+                                              color: colors.textTertiary,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                  if (hasSummary) ...[
+                                    const SizedBox(height: 2.5),
+                                    Text(
+                                      summary,
+                                      key: ValueKey('edu-board-summary-${board.id}'),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.bodySmall?.copyWith(
+                                        fontSize: 11.5,
+                                        height: 1.32,
+                                        color: scheme.onSurfaceVariant,
                                       ),
                                     ),
                                   ],
-                                ),
+                                  const SizedBox(height: 4.5),
+                                  Wrap(
+                                    spacing: 5,
+                                    runSpacing: 4,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: [
+                                      _BoardMetaPill(
+                                        key: ValueKey('edu-board-progress-${board.id}'),
+                                        label: stepLabel,
+                                        bg: dark
+                                            ? Colors.white.withValues(alpha: 0.08)
+                                            : scheme.onSurface.withValues(alpha: 0.06),
+                                        fg: colors.textTertiary,
+                                      ),
+                                      if (board.inkCount > 0)
+                                        _BoardMetaPill(
+                                          key: ValueKey('edu-board-ink-${board.id}'),
+                                          icon: AppIcons.edit,
+                                          label: '${board.inkCount}笔',
+                                          bg: spineColor.withValues(alpha: dark ? 0.20 : 0.12),
+                                          fg: spineColor,
+                                          bold: true,
+                                        ),
+                                      if (board.labLabels.isNotEmpty)
+                                        _BoardMetaPill(
+                                          key: ValueKey('edu-board-lab-${board.id}'),
+                                          icon: AppIcons.featured,
+                                          label: board.labLabels.first,
+                                          bg: colors.infoContainer.withValues(alpha: dark ? 0.55 : 0.85),
+                                          fg: colors.onInfoContainer,
+                                        ),
+                                      if (hasSource)
+                                        _BoardSourceBadge(
+                                          key: ValueKey('edu-board-source-${board.id}'),
+                                          fileName: sourceFile,
+                                          ext: _sourceExt(sourceFile),
+                                          spineColor: spineColor,
+                                        ),
+                                    ],
+                                  ),
+                                ],
+                              )
+                            : Row(
+                                children: [
+                                  Expanded(
+                                    flex: 3,
+                                    child: Text(
+                                      board.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.bodyMedium?.copyWith(
+                                        fontSize: 13.5,
+                                        height: 1.3,
+                                        color: scheme.onSurface,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    flex: 2,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      mainAxisAlignment: MainAxisAlignment.end,
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            stepLabel,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: AppType.tabular(
+                                              theme.textTheme.labelSmall!.copyWith(
+                                                fontSize: 11,
+                                                color: colors.textTertiary,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        if (board.inkCount > 0) ...[
+                                          const SizedBox(width: 5),
+                                          _BoardMetaPill(
+                                            key: ValueKey('edu-board-ink-${board.id}'),
+                                            icon: AppIcons.edit,
+                                            label: '${board.inkCount}笔',
+                                            bg: spineColor.withValues(alpha: dark ? 0.20 : 0.12),
+                                            fg: spineColor,
+                                            bold: true,
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ],
-                          ],
-                        ),
                       ),
                     ],
                   ),
@@ -1582,6 +1762,121 @@ class _BoardSnapshotRow extends StatelessWidget {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BoardMetaPill extends StatelessWidget {
+  const _BoardMetaPill({
+    super.key,
+    this.icon,
+    required this.label,
+    required this.bg,
+    required this.fg,
+    this.bold = false,
+  });
+
+  final IconData? icon;
+  final String label;
+  final Color bg;
+  final Color fg;
+  final bool bold;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1.5),
+      decoration: ShapeDecoration(color: bg, shape: const StadiumBorder()),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 10, color: fg),
+            const SizedBox(width: 2.5),
+          ],
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppType.tabular(
+                theme.textTheme.labelSmall!.copyWith(
+                  fontSize: 10.5,
+                  height: 1.15,
+                  fontWeight: bold ? FontWeight.w600 : FontWeight.w500,
+                  color: fg,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BoardSourceBadge extends StatelessWidget {
+  const _BoardSourceBadge({
+    super.key,
+    required this.fileName,
+    required this.ext,
+    required this.spineColor,
+  });
+
+  final String fileName;
+  final String? ext;
+  final Color spineColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 168),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+        decoration: ShapeDecoration(
+          color: dark ? Colors.white.withValues(alpha: 0.07) : scheme.onSurface.withValues(alpha: 0.055),
+          shape: const StadiumBorder(),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(_materialIconFor(fileName), size: 10.5, color: spineColor),
+            if (ext != null) ...[
+              const SizedBox(width: 2.5),
+              Text(
+                ext!,
+                maxLines: 1,
+                softWrap: false,
+                style: AppType.tabular(
+                  theme.textTheme.labelSmall!.copyWith(
+                    fontSize: 9.5,
+                    height: 1.1,
+                    fontWeight: FontWeight.w700,
+                    color: spineColor,
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(width: 3),
+            Flexible(
+              child: Text(
+                fileName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  fontSize: 10.5,
+                  height: 1.15,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
