@@ -173,7 +173,7 @@ RegExpMatch? _findNextMatch(RegExp re, String input, int start) {
 EduBoardStreamSnapshot? _parsePayload(
   String rawPayload, {
   required String? fallbackId,
-  required String? legacyFallbackId,
+  String? legacyFallbackId,
   required bool hasFence,
   required bool isFenceClosed,
   required bool preferNdjson,
