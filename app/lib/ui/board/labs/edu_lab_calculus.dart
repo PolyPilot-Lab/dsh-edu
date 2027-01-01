@@ -2322,11 +2322,13 @@ class _LabReadoutBar extends StatelessWidget {
   final List<(String, String, Color?)> items;
   final bool singleRow;
 
-  static BoxConstraints? _stableChipConstraints(String key) => switch (key) {
-    '波形' => const BoxConstraints(minWidth: 76),
-    '项数 N' => const BoxConstraints(minWidth: 62),
-    '最高谐波' => const BoxConstraints(minWidth: 88),
-    'RMS误差' => const BoxConstraints(minWidth: 94),
+  // Match the widest value at the current text scale so changing N does
+  // not resize the entire FittedBox. The numeric values use tabular digits.
+  static String? _widestFourierValue(String key) => switch (key) {
+    '波形' => '三角波',
+    '项数 N' => '15',
+    '最高谐波' => '29ω',
+    'RMS误差' => '0.000',
     _ => null,
   };
 
@@ -2334,37 +2336,38 @@ class _LabReadoutBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final baseStyle = theme.textTheme.labelSmall ?? const TextStyle(fontSize: 11);
+    Widget chipText(String label, String value, Color? color) => Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(text: '$label ', style: baseStyle.copyWith(color: palette.textMuted)),
+          TextSpan(
+            text: value,
+            style: AppType.tabular(baseStyle.copyWith(fontWeight: FontWeight.w600, color: color ?? palette.textPrimary)),
+          ),
+        ],
+      ),
+      maxLines: singleRow ? 1 : null,
+      softWrap: !singleRow,
+    );
+
     final chips = [
       for (final (k, v, valueColor) in items)
         Container(
           key: ValueKey('lab-readout-$k'),
-          constraints: singleRow ? _stableChipConstraints(k) : null,
           padding: EdgeInsets.symmetric(horizontal: singleRow ? 6 : 8, vertical: 4),
           decoration: BoxDecoration(
             color: palette.chipBg,
             borderRadius: BorderRadius.circular(8),
           ),
-          child: Text.rich(
-            maxLines: 1,
-            softWrap: false,
-            TextSpan(
-              children: [
-                TextSpan(
-                  text: '$k ',
-                  style: baseStyle.copyWith(color: palette.textMuted),
-                ),
-                TextSpan(
-                  text: v,
-                  style: AppType.tabular(
-                    baseStyle.copyWith(
-                      fontWeight: FontWeight.w600,
-                      color: valueColor ?? palette.textPrimary,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
+          child: singleRow
+              ? Stack(
+                  children: [
+                    if (_widestFourierValue(k) case final sample?)
+                      ExcludeSemantics(child: Opacity(opacity: 0, child: chipText(k, sample, valueColor))),
+                    chipText(k, v, valueColor),
+                  ],
+                )
+              : chipText(k, v, valueColor),
         ),
     ];
 

@@ -246,6 +246,16 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('long Taylor polynomials wrap inside a narrow readout', (tester) async {
+      final spec = EduLabExprCalculusSpec(expr: 'exp(x)', mode: EduCalculusMode.taylor, at: 1, taylorOrder: 6);
+      await tester.pumpWidget(_wrapLab(ExprCalculusLabWidget(spec: spec), width: 320));
+      await tester.pumpAndSettle();
+      final chip = find.byKey(const ValueKey('lab-readout-P_6(x)'));
+      final text = find.descendant(of: chip, matching: find.byType(RichText));
+      expect(tester.getSize(text).height, greaterThan(24));
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('switches modes, adjusts Taylor order slider, hits discovery goal & fires onInteractionReport',
         (tester) async {
       final reports = <String>[];
@@ -386,6 +396,23 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('Fourier chips keep their row height with large text', (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      const spec = EduLabSignalWaveSpec();
+      await tester.pumpWidget(_wrapLab(const SignalWaveLabWidget(spec: spec), width: 348));
+      await tester.pumpAndSettle();
+      final lab = find.byType(SignalWaveLabWidget);
+      final height = tester.getSize(lab).height;
+      await tester.tap(find.byKey(const ValueKey('wave-form-triangle')));
+      await tester.pumpAndSettle();
+      final slider = find.byKey(const ValueKey('wave-harmonics-slider'));
+      tester.widget<Slider>(slider).onChanged!(15);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(lab).height, closeTo(height, 0.5));
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('Fourier synthesis keeps zero vertical jitter and single-row readouts across N=1..15', (tester) async {
       // Standard whiteboard card inner width (380dp column - 32dp card padding = 348dp).
       const spec = EduLabSignalWaveSpec(
@@ -409,16 +436,14 @@ void main() {
       expect(find.textContaining('0.200'), findsOneWidget);
 
       final sliderFinder = find.byKey(const ValueKey('wave-harmonics-slider'));
-      final sliderRect = tester.getRect(sliderFinder);
 
-      // Drag across N=1, N=2, N=9, N=10, N=15 and check every waveform for zero vertical shift.
       for (final formKey in ['wave-form-square', 'wave-form-sawtooth', 'wave-form-triangle']) {
         await tester.tap(find.byKey(ValueKey(formKey)));
         await tester.pumpAndSettle();
-        for (final frac in [0.0, 0.15, 0.5, 0.65, 1.0]) {
-          final targetX = sliderRect.left + 12 + (sliderRect.width - 24) * frac;
-          await tester.tapAt(Offset(targetX, sliderRect.center.dy));
+        for (var n = 1; n <= 15; n++) {
+          tester.widget<Slider>(sliderFinder).onChanged!(n.toDouble());
           await tester.pumpAndSettle();
+          expect(tester.widget<Slider>(sliderFinder).value, n);
 
           final curRect = tester.getRect(find.byType(SignalWaveLabWidget));
           final curWaveRect = tester.getRect(find.byKey(const ValueKey('lab-readout-波形')));
@@ -426,21 +451,25 @@ void main() {
           expect(
             curRect.height,
             closeTo(baseRect.height, 0.5),
-            reason: 'Height jumped for $formKey at slider frac=$frac',
+            reason: 'Height jumped for $formKey at N=$n',
           );
           expect(
             curRmsRect.top,
             closeTo(curWaveRect.top, 0.5),
-            reason: 'RMS readout wrapped to second line for $formKey at slider frac=$frac',
+            reason: 'RMS readout wrapped to second line for $formKey at N=$n',
           );
         }
       }
 
+      await tester.drag(sliderFinder, const Offset(-140, 0));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Slider>(sliderFinder).value, lessThan(15));
       // Reset button is visible and returns cleanly to default without height shift.
       expect(find.byKey(const ValueKey('lab-reset-btn')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('lab-reset-btn')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('lab-reset-btn')), findsNothing);
+      expect(tester.widget<Slider>(sliderFinder).value, 5);
       expect(tester.getRect(find.byType(SignalWaveLabWidget)).height, closeTo(baseRect.height, 0.5));
       expect(tester.takeException(), isNull);
     });
