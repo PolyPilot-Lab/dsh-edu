@@ -11742,6 +11742,41 @@ class L10nEn extends L10n {
       'Stored in memory only (cleared on restart; new captures overwrite old ones). Included only when you manually ask AI to diagnose or export a ZIP; clearing doesn’t remove exported files.';
 
   @override
+  String eduSourceRevealOne(String number) {
+    return 'Show answer to question $number';
+  }
+
+  @override
+  String eduSourceTitle(String number) {
+    return 'Question $number';
+  }
+
+  @override
+  String get eduSourceOneNotice => 'Showing an answer marks only that question as viewed. The others stay hidden.';
+
+  @override
+  String get eduSourceGroupNotice =>
+      'These answers could not be matched individually. Showing them marks every recognized question in this material as viewed.';
+
+  @override
+  String get eduSourceFileNotice =>
+      'These answers could not be matched individually. Showing them marks this material as viewed.';
+
+  @override
+  String get eduSourceSaved => 'Marked as viewed';
+
+  @override
+  String get eduSourceSaveFailed => 'Could not save your progress. The answer is still hidden. Try again.';
+
+  @override
+  String get eduSourceHide => 'Hide again';
+
+  @override
+  String eduSourceExplanation(String text) {
+    return 'Explanation: $text';
+  }
+
+  @override
   String get engineNewChatDefaultsLast => 'New chat defaults (last choice)';
 
   @override

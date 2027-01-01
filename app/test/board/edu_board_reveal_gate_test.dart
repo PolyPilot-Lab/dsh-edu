@@ -101,6 +101,39 @@ void main() {
 
   EduBoardCanvas canvas(WidgetTester tester) => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
 
+  for (final approved in [false, true]) {
+    testWidgets('autoplay waits beyond the voice timeout for a ledger decision (approved: $approved)', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        _wrap(EduBoardPage(
+          doc: doc,
+          study: study,
+          archive: archive,
+          autoStartLecture: true,
+          onAssistReveal: (step) => study.credited.add(step.id),
+        )),
+      );
+      for (var i = 0; i < 100 && study.requests.isEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 150));
+      }
+      expect(study.requests, ['h']);
+      await tester.pump(const Duration(seconds: 6));
+      expect(study.credited, isEmpty);
+      expect(canvas(tester).activeStepId, 'q');
+      expect(canvas(tester).layout.steps.containsKey('h'), isFalse);
+      study.writes.single.complete(approved);
+      await tester.pump();
+      await tester.pump();
+      expect(study.credited, approved ? ['h'] : isEmpty);
+      expect(canvas(tester).activeStepId, approved ? 'h' : 'q');
+      expect(canvas(tester).layout.steps.containsKey('h'), approved);
+      expect(study.requests, ['h']);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('first result stays hidden on a failed write and can be retried', (tester) async {
     await open(tester, parseEduBoard(_protected)!);
     expect(find.byType(EduBoardCanvas), findsNothing);
@@ -139,6 +172,51 @@ void main() {
       if (control == 'edu-board-chapter-1') expect(canvas(tester).activeStepId, 'end');
     });
   }
+
+  testWidgets('a rejected jump cannot credit an invisible hint or write it twice on retry', (tester) async {
+    await open(tester, doc);
+    final reveal = find.byKey(const ValueKey('edu-board-reveal-all'));
+    await tester.tap(reveal);
+    await tester.pump();
+    study.writes.single.complete(true);
+    await tester.pump();
+    expect(study.requests, ['h', 'a']);
+    expect(study.credited, isEmpty);
+    study.writes.last.complete(false);
+    await tester.pumpAndSettle();
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    expect(study.credited, isEmpty);
+    expect(await EduBoardStore.loadRevealedCount(doc.id), isNull);
+    await tester.tap(reveal);
+    await tester.pump();
+    expect(study.requests, ['h', 'a', 'a']);
+    study.writes.last.complete(true);
+    await tester.pumpAndSettle();
+    expect(study.credited, ['h', 'a']);
+    expect(canvas(tester).layout.steps.keys, ['q', 'h', 'a', 'end']);
+  });
+
+  testWidgets('clearing annotations cancels a due link still waiting on the ledger', (tester) async {
+    await open(
+      tester,
+      doc,
+      cues: const [
+        EduBoardCue(id: 'mark', kind: EduCueKind.circle, stepId: 'q', until: EduCueLifetime.sticky),
+        EduBoardCue(id: 'link', kind: EduCueKind.link, stepId: 'q', toStepId: 'h', note: 'Hidden hint'),
+      ],
+    );
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(study.requests, ['h']);
+    await tester.tap(find.byKey(const ValueKey('edu-board-clear-cues')));
+    await tester.pump();
+    study.writes.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(canvas(tester).teacherCuesGetter!(), isEmpty);
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    expect(study.credited, isEmpty);
+    expect(await EduBoardStore.loadRevealedCount(doc.id), isNull);
+  });
 
   testWidgets('restored progress cannot bypass the ledger', (tester) async {
     await EduBoardStore.saveRevealedCount(doc.id, 4);

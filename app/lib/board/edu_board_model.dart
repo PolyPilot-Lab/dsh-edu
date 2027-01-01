@@ -4,6 +4,8 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:crypto/crypto.dart';
+
 import 'edu_board_cue.dart';
 import 'edu_board_patch.dart' show EduBoardBranchLink;
 import 'edu_lab_calculus_spec.dart' hide EduMathExpr;
@@ -432,6 +434,7 @@ final class EduStepClosedBookSpec {
   const EduStepClosedBookSpec({
     required this.variantKey,
     required this.stem,
+    this.legacyVariantKey,
     this.kind = 'calculation',
     this.options = const [],
     this.correctOptionIndex,
@@ -441,7 +444,11 @@ final class EduStepClosedBookSpec {
     this.hint,
   });
 
+  /// Empty only while an anonymous patch draft has no parent document.
   final String variantKey;
+
+  /// v2.1.0 generated this only in memory. Never encode it as a declared key.
+  final String? legacyVariantKey;
   final String stem;
   final String kind;
   final List<String> options;
@@ -451,7 +458,33 @@ final class EduStepClosedBookSpec {
   final String? structureNote;
   final String? hint;
 
-  static EduStepClosedBookSpec? tryParse(Object? raw, {String? fallbackKey}) {
+  /// A step ID is local to one drawing. Rebuilding the same quiz, shuffling
+  /// its choices or editing its hints must not clear a previous exposure.
+  String anonymousKeyFor(String originalKey) {
+    String normalize(String text) => text.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final choices = kind == 'choice' ? (options.map(normalize).toList()..sort()) : const <String>[];
+    final prompt = jsonEncode([normalize(stem), choices]);
+    final digest = sha256.convert(utf8.encode(prompt)).toString().substring(0, 16);
+    return '$originalKey·复测-$digest';
+  }
+
+  EduStepClosedBookSpec bindOriginal(String originalKey) {
+    if (variantKey.isNotEmpty) return this;
+    return EduStepClosedBookSpec(
+      variantKey: anonymousKeyFor(originalKey),
+      legacyVariantKey: legacyVariantKey,
+      stem: stem,
+      kind: kind,
+      options: options,
+      correctOptionIndex: correctOptionIndex,
+      expectedAnswer: expectedAnswer,
+      referencePoints: referencePoints,
+      structureNote: structureNote,
+      hint: hint,
+    );
+  }
+
+  static EduStepClosedBookSpec? tryParse(Object? raw, {String? legacyFallbackKey}) {
     if (raw is! Map) return null;
     final m = Map<String, Object?>.from(raw);
     final stem = _str(m['stem'] ?? m['question'] ?? m['prompt'] ?? m['problem']);
@@ -497,11 +530,10 @@ final class EduStepClosedBookSpec {
       }
     }
 
-    final variantKey =
-        _str(m['variantKey'] ?? m['variant_key'] ?? m['key'] ?? m['id']) ?? fallbackKey ?? 'variant_1';
-
+    final declared = _str(m['variantKey'] ?? m['variant_key'] ?? m['key'] ?? m['id']);
     return EduStepClosedBookSpec(
-      variantKey: variantKey,
+      variantKey: declared ?? '',
+      legacyVariantKey: declared == null ? legacyFallbackKey : null,
       stem: stem,
       kind: kind,
       options: List.unmodifiable(options),
@@ -685,13 +717,7 @@ final class EduBoardDoc {
 
   /// Canonical study-ledger key shared across assist reveals, closed-book checks,
   /// and sprint records so all board guardrails target the exact same ledger item.
-  String get effectiveLedgerKey {
-    final explicit = ledgerKey?.trim();
-    if (explicit != null && explicit.isNotEmpty) return explicit;
-    final subj = subject?.trim();
-    final cleanTitle = title.trim().isEmpty ? id : title.trim();
-    return '${(subj == null || subj.isEmpty) ? '未分科' : subj}/$cleanTitle';
-  }
+  String get effectiveLedgerKey => _originalKey(ledgerKey, subject, _str(title) ?? id);
 
   EduBoardDoc copyWith({
     String? id,
@@ -738,6 +764,9 @@ EduBoardDoc? parseEduBoard(String source, {String? fallbackId, String? legacyFal
   );
 }
 
+String _originalKey(String? ledgerKey, String? subject, String title) =>
+    _str(ledgerKey) ?? '${_str(subject) ?? '未分科'}/$title';
+
 /// Streams supply complete step maps. Archives may combine several bounded
 /// messages and patches, so only wire inputs use the single-message limits.
 EduBoardDoc? parseEduBoardMap(
@@ -749,6 +778,7 @@ EduBoardDoc? parseEduBoardMap(
   final title = _str(map['title']) ?? '互动白板';
   final subject = _str(map['subject']);
   final ledgerKey = _str(map['ledgerKey'] ?? map['key']);
+  final originalKey = _originalKey(ledgerKey, subject, title);
   final reveal = (_str(map['reveal']) ?? 'step').toLowerCase() != 'all';
 
   final rawColumns = map['columns'];
@@ -791,8 +821,8 @@ EduBoardDoc? parseEduBoardMap(
       final stepId = uniqueStepId(_str(m['id']), colId, i);
       final closedBook = EduStepClosedBookSpec.tryParse(
         m['closedBook'] ?? m['closed_book'] ?? m['retest'],
-        fallbackKey: '${stepId}_retest',
-      );
+        legacyFallbackKey: '${stepId}_retest',
+      )?.bindOriginal(originalKey);
       if (body.isEmpty && formula == null && lab == null && uiJson == null && closedBook == null) continue;
       final rawCues = m['cues'];
       final cuePhrases = <String, String>{};

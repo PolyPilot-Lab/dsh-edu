@@ -111,7 +111,7 @@ final class EduBoardStepDraft {
     final sourceRef = EduStepSourceRef.tryParse(m['sourceRef'] ?? m['source_ref'] ?? m['source']);
     final closedBook = EduStepClosedBookSpec.tryParse(
       m['closedBook'] ?? m['closed_book'] ?? m['retest'],
-      fallbackKey: rawId != null ? '${rawId}_retest' : null,
+      legacyFallbackKey: rawId == null ? 'variant_1' : '${rawId}_retest',
     );
     if (body.isEmpty && formula == null && lab == null && uiJson == null && closedBook == null) return null;
 
@@ -241,7 +241,7 @@ sealed class EduBoardPatchOp {
     final sourceRef = EduStepSourceRef.tryParse(fields['sourceRef'] ?? fields['source_ref'] ?? fields['source']);
     final closedBook = EduStepClosedBookSpec.tryParse(
       fields['closedBook'] ?? fields['closed_book'] ?? fields['retest'],
-      fallbackKey: '${stepId}_retest',
+      legacyFallbackKey: '${stepId}_retest',
     );
     final rawScratchpad = fields['scratchpad'] ?? fields['allowScratchpad'] ?? fields['allow_scratchpad'];
     final allowScratchpad = rawScratchpad is bool ? rawScratchpad : null;
@@ -703,6 +703,7 @@ EduBoardPatchedResult applyEduBoardPatches(
   }
 
   // Final normalization pass: guarantee contiguous 0-based order and accurate columnIndex.
+  final originalKey = base.effectiveLedgerKey;
   final normalizedColumns = <EduBoardColumn>[];
   final normalizedSteps = <EduBoardStep>[];
   var nextOrder = 0;
@@ -728,7 +729,7 @@ EduBoardPatchedResult applyEduBoardPatches(
         cuePhrases: s.cuePhrases,
         predict: s.predict,
         sourceRef: s.sourceRef,
-        closedBook: s.closedBook,
+        closedBook: s.closedBook?.bindOriginal(originalKey),
         allowScratchpad: s.allowScratchpad,
       );
       colSteps.add(placed);
