@@ -477,8 +477,10 @@ EduBoardBeatTimeline resolveStepBeatTimeline(
   int leadMs = 0,
   bool followCardOrder = false,
   bool boundariesComplete = true,
+  bool includeEmbeddedUi = true,
 }) {
   final weights = _slotWeights(step);
+  if (!includeEmbeddedUi && step.lab == null) weights.remove(EduBoardBeatSlot.lab);
   final hasFormula = weights.containsKey(EduBoardBeatSlot.formula);
   final promptFirst = step.predict != null && (hasFormula || weights.containsKey(EduBoardBeatSlot.lab));
   final order = followCardOrder

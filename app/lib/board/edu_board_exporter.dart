@@ -13,6 +13,8 @@ import 'edu_board_cue.dart';
 import 'edu_board_ink.dart';
 import 'edu_board_layout.dart';
 import 'edu_board_model.dart';
+import 'edu_board_vision_payload.dart';
+import 'edu_lab_humanities_spec.dart' show EduPredictChallenge;
 import 'edu_lab_prob_matrix_spec.dart' show EduProbabilityMode;
 
 /// Escapes untrusted text for safe insertion into HTML body text and quoted attributes.
@@ -38,60 +40,52 @@ String escapeBoardHtml(String input) {
   return buf.toString();
 }
 
-/// Freeze the visible prefix when opening the export sheet. Both serializers
-/// consume the columns as well as the flattened steps (including SVG labels).
-EduBoardDoc visibleBoardForExport(EduBoardDoc doc, int revealedCount) {
-  if (revealedCount >= doc.steps.length) return doc;
-  final count = math.max(0, revealedCount);
-  // Resolve cue IDs before truncation, then share the sanitized steps between
-  // both views of the document (flat list and columns).
-  final steps = [for (final step in doc.steps.take(count)) _visibleExportStep(doc, step, count)];
-  return doc.copyWith(
-    steps: steps,
-    columns: [
-      for (final col in doc.columns)
-        if (col.steps.isNotEmpty && col.steps.first.order < count)
-          EduBoardColumn(
-            id: col.id,
-            title: col.title,
-            steps: [for (final step in col.steps) if (step.order < count) steps[step.order]],
-          ),
-    ],
-    branchLinks: const [],
+/// Freeze the same visible cards and writing slices as the live board.
+/// Archives have no prediction state. Only an explicit set (even an empty
+/// one) applies live prediction gates and includes revealed quiz feedback.
+/// Live callers pass the renderer’s [canRenderUi] predicate. Without it,
+/// an unverified UI cannot make a protected body public.
+EduBoardDoc visibleBoardForExport(
+  EduBoardDoc doc,
+  int revealedCount, {
+  Map<String, double> stepWriteProgress = const {},
+  Set<String>? unlockedPredictStepIds,
+  bool Function(String json)? canRenderUi,
+}) {
+  return visibleBoardSnapshot(
+    doc,
+    revealedCount: revealedCount,
+    stepWriteProgress: stepWriteProgress,
+    unlockedPredictStepIds: unlockedPredictStepIds,
+    canRenderUi: canRenderUi,
+    forStudySheet: true,
+    formatPredictionBody: unlockedPredictStepIds == null ? null : _visibleExportStep,
   );
 }
 
-EduBoardStep _visibleExportStep(EduBoardDoc doc, EduBoardStep step, int count) {
-  if (step.cues.isEmpty) return step;
-  final cues = <EduBoardCue>[
-    for (final cue in step.cues)
-      if (cue.targetsVisible(doc, count, owner: step)) cue,
-  ];
-  if (cues.length == step.cues.length) return step;
-  return EduBoardStep(
-    id: step.id,
-    columnIndex: step.columnIndex,
-    order: step.order,
-    kind: step.kind,
-    title: step.title,
-    body: step.body,
-    formula: step.formula,
-    why: step.why,
-    say: step.say,
-    lab: step.lab,
-    uiJson: step.uiJson,
-    cues: cues,
-    cuePhrases: {for (final cue in cues) cue.id: ?step.cuePhrases[cue.id]},
-    predict: step.predict,
-    sourceRef: step.sourceRef,
-    closedBook: step.closedBook,
-    allowScratchpad: step.allowScratchpad,
-  );
+String _visibleExportStep(String body, EduPredictChallenge predict) {
+  if (!predict.hasCorrectAnswer && predict.revealExplanation.isEmpty) return body;
+  return [
+    if (body.isNotEmpty) body,
+    '先猜后看 · ${predict.question}',
+    if (predict.correctIndex case final index?) '正确选项：${String.fromCharCode(0x41 + index)}. ${predict.options[index]}',
+    if (predict.revealExplanation.isNotEmpty) predict.revealExplanation,
+  ].join('\n');
 }
+
+// A replay can temporarily hide an earlier step. Keep the original step
+// numbers in the sheet and use their upper bound for layout and cues.
+int _orderLimit(EduBoardDoc doc) => doc.steps.isEmpty ? 0 : doc.steps.last.order + 1;
+
+EduBoardLayout _sheetLayout(EduBoardDoc doc) =>
+    EduBoardLayout.compute(doc, visibleStepCount: _orderLimit(doc));
 
 List<String> _visibleCueNotes(EduBoardDoc doc, EduBoardStep step) => [
   for (final cue in step.cues)
-    if (cue.note != null && cue.note!.trim().isNotEmpty && cue.targetsVisible(doc, doc.steps.length, owner: step))
+    if (cue.kind != EduCueKind.clear &&
+        cue.note != null &&
+        cue.note!.trim().isNotEmpty &&
+        cue.targetsVisible(doc, _orderLimit(doc), owner: step))
       cue.note!.trim(),
 ];
 
@@ -191,7 +185,7 @@ String exportBoardToMarkdown(
 
   // Handwritten annotations summary
   if (strokes.isNotEmpty) {
-    final summary = _summarizeStrokes(doc, strokes, EduBoardLayout.compute(doc));
+    final summary = _summarizeStrokes(doc, strokes, _sheetLayout(doc));
     buf.writeln('## 手写批注摘要');
     buf.writeln();
     final counts = <String>[
@@ -228,7 +222,7 @@ String exportBoardToHtml(
   String? studentNotes,
 }) {
   final palette = _SurfacePalette.forSurface(surface);
-  final layout = EduBoardLayout.compute(doc);
+  final layout = _sheetLayout(doc);
   strokes = [
     for (final stroke in strokes) stroke.atCardOrigin(layout.steps[stroke.cardId]?.rect.topLeft),
   ];

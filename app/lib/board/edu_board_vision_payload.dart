@@ -7,10 +7,12 @@
 import 'dart:math' as math;
 import 'dart:ui' show Offset, Rect;
 
+import 'edu_board_beats.dart';
 import 'edu_board_cue.dart';
 import 'edu_board_ink.dart';
 import 'edu_board_lasso.dart';
 import 'edu_board_model.dart';
+import 'edu_lab_humanities_spec.dart' show EduPredictChallenge;
 
 /// Cropped world-space handwriting region + step context ready for VLM grading.
 final class EduInkRegionCapture {
@@ -42,11 +44,32 @@ final class EduInkRegionCapture {
 /// For a step still mid-writing (`0 < progress < 0.999`), unrevealed `body`,
 /// `why`, and `say` are omitted (and `formula` is kept only once its writing
 /// slice has begun), so only publicly visible content is exposed.
+/// Only UI accepted by the card renderer can move a prompt outside its gate.
 EduBoardDoc visibleBoardForVision(
   EduBoardDoc doc, {
   required int revealedCount,
   Map<String, double> stepWriteProgress = const {},
   Set<String> unlockedPredictStepIds = const {},
+  bool Function(String json)? canRenderUi,
+}) => visibleBoardSnapshot(
+  doc,
+  revealedCount: revealedCount,
+  stepWriteProgress: stepWriteProgress,
+  unlockedPredictStepIds: unlockedPredictStepIds,
+  canRenderUi: canRenderUi,
+  forStudySheet: false,
+);
+
+/// Resolve targets against the original document before trimming either view.
+/// Archives have no live gate state and retain their saved UI payloads.
+EduBoardDoc visibleBoardSnapshot(
+  EduBoardDoc doc, {
+  required int revealedCount,
+  required Map<String, double> stepWriteProgress,
+  required Set<String>? unlockedPredictStepIds,
+  required bool Function(String json)? canRenderUi,
+  required bool forStudySheet,
+  String Function(String body, EduPredictChallenge predict)? formatPredictionBody,
 }) {
   final limit = revealedCount.clamp(0, doc.steps.length);
   final visibleIdSet = <String>{};
@@ -67,7 +90,10 @@ EduBoardDoc visibleBoardForVision(
       step,
       visibleIdSet: visibleIdSet,
       writeProgress: progress,
-      predictUnlocked: unlockedPredictStepIds.contains(step.id),
+      predictUnlocked: unlockedPredictStepIds?.contains(step.id) ?? true,
+      hasUi: step.uiJson != null && (unlockedPredictStepIds == null || canRenderUi?.call(step.uiJson!) == true),
+      forStudySheet: forStudySheet,
+      formatPredictionBody: formatPredictionBody,
     );
     visibleSteps.add(sanitized);
     visibleById[step.id] = sanitized;
@@ -416,34 +442,53 @@ EduBoardStep _sanitizeVisibleStep(
   required Set<String> visibleIdSet,
   required double writeProgress,
   required bool predictUnlocked,
+  required bool hasUi,
+  required bool forStudySheet,
+  required String Function(String body, EduPredictChallenge predict)? formatPredictionBody,
 }) {
   final fullyRevealed = writeProgress >= 0.999;
   final predictLocked = step.predict != null && !predictUnlocked;
+  final labLocked = !predictUnlocked && step.lab?.predict != null;
+  final complete = fullyRevealed && !predictLocked;
   final hasFormula = step.formula != null && step.formula!.trim().isNotEmpty;
-  final hasBody = step.body.trim().isNotEmpty;
-  final hasInteractive = step.lab != null || step.uiJson != null;
-  final predictHasMedia = step.predict != null && (hasFormula || hasInteractive);
-  final predictWrapsMedia = predictLocked && (hasFormula || hasInteractive);
-  final predictWrapsBodyOnly = predictLocked && !predictWrapsMedia && hasBody;
-  final slices = _writingSliceStarts(step, predictHasMedia: predictHasMedia);
-  final formulaVisible =
-      !predictWrapsMedia && hasFormula && (fullyRevealed || writeProgress > slices.formulaStart + 0.001);
-  // When predict wraps the formula/lab, EduBoardCard renders and writes the
-  // prompt body above the gate before the formula slice begins.
+  final predictHasMedia = step.predict != null && (hasFormula || step.lab != null || hasUi);
+  final windows = fullyRevealed
+      ? const <EduBoardBeatSlot, EduBoardBeatWindow>{}
+      : resolveStepBeatTimeline(step, boundaries: const [], followCardOrder: true, includeEmbeddedUi: hasUi).windows;
+  bool started(EduBoardBeatSlot slot) => writeProgress > (windows[slot]?.startRatio ?? 1.0) + 0.001;
+  bool finished(EduBoardBeatSlot slot) => writeProgress >= (windows[slot]?.endRatio ?? 1.0);
+
+  // Vision accepts a started formula or public prompt, but omits ordinary
+  // prose until card completion. A sheet can also keep finished prose blocks.
+  final formulaVisible = !predictLocked && hasFormula && (fullyRevealed || started(EduBoardBeatSlot.formula));
   final bodyVisible =
-      !predictWrapsBodyOnly &&
-      hasBody &&
-      (fullyRevealed || (predictHasMedia && writeProgress > slices.bodyStart + 0.001));
-  final visibleCues = <EduBoardCue>[
-    for (final cue in step.cues)
-      if (_cueTargetsVisibleIds(fullDoc, cue, owner: step, visibleIdSet: visibleIdSet)) cue,
-  ];
+      (!predictLocked || predictHasMedia) &&
+      (fullyRevealed ||
+          (predictHasMedia && started(EduBoardBeatSlot.body)) ||
+          (forStudySheet && finished(EduBoardBeatSlot.body)));
+  final whyVisible = !predictLocked && (fullyRevealed || (forStudySheet && finished(EduBoardBeatSlot.why)));
+  final lab = complete && !labLocked ? step.lab : null;
+  final uiJson = complete && hasUi ? step.uiJson : null;
+  final visibleCues = <EduBoardCue>[];
+  var cuesChanged = false;
+  for (final cue in step.cues) {
+    final resolved = _visibleCue(fullDoc, cue, step, visibleIdSet, forStudySheet: forStudySheet);
+    if (resolved != null) visibleCues.add(resolved);
+    if (!identical(resolved, cue)) cuesChanged = true;
+  }
   final visiblePhrases = {
     for (final cue in visibleCues) cue.id: ?step.cuePhrases[cue.id],
   };
-  if (fullyRevealed &&
-      !predictLocked &&
-      visibleCues.length == step.cues.length &&
+  final predict = complete ? step.predict : null;
+  final feedback = predict ?? lab?.predict;
+  final body = feedback != null && formatPredictionBody != null
+      ? formatPredictionBody(step.body, feedback)
+      : (bodyVisible ? step.body : '');
+  if (complete &&
+      lab == step.lab &&
+      uiJson == step.uiJson &&
+      body == step.body &&
+      !cuesChanged &&
       visiblePhrases.length == step.cuePhrases.length) {
     return step;
   }
@@ -453,67 +498,52 @@ EduBoardStep _sanitizeVisibleStep(
     order: step.order,
     kind: step.kind,
     title: step.title,
-    body: bodyVisible ? step.body : '',
+    body: body,
     formula: formulaVisible ? step.formula : null,
-    why: fullyRevealed && !predictLocked ? step.why : null,
+    why: whyVisible ? step.why : null,
     tag: formulaVisible ? step.tag : null,
-    say: fullyRevealed && !predictLocked ? step.say : null,
-    lab: fullyRevealed && !predictWrapsMedia ? step.lab : null,
-    uiJson: fullyRevealed && !predictWrapsMedia ? step.uiJson : null,
+    say: complete ? step.say : null,
+    lab: lab,
+    uiJson: uiJson,
     cues: List.unmodifiable(visibleCues),
     cuePhrases: Map.unmodifiable(visiblePhrases),
-    predict: step.predict,
+    blockPhrases: complete ? step.blockPhrases : const {},
+    predict: predict,
     sourceRef: step.sourceRef,
     closedBook: step.closedBook,
     allowScratchpad: step.allowScratchpad,
   );
 }
 
-/// Mirrors `EduBoardCard`'s visual top-to-bottom section timeline weights so
-/// mid-write vision/quote trimming never reveals a formula before its writing
-/// slice begins (including body-first ordering when `predict` wraps media).
-({double bodyStart, double formulaStart}) _writingSliceStarts(
-  EduBoardStep step, {
-  required bool predictHasMedia,
-}) {
-  final hasFormula = step.formula != null && step.formula!.trim().isNotEmpty;
-  final hasBody = step.body.trim().isNotEmpty;
-  final hasWhy = step.why != null && step.why!.trim().isNotEmpty;
-  final hasInteractive = step.lab != null || step.uiJson != null;
-  final whyUnderFormula = hasWhy && hasFormula;
-  const titleWeight = 0.18;
-  final formulaWeight = hasFormula ? 0.34 : 0.0;
-  final whyFormulaWeight = whyUnderFormula ? (step.why!.trim().runes.length / 32.0).clamp(0.12, 0.85) : 0.0;
-  final bodyWeight = hasBody ? (step.body.trim().runes.length / 22.0).clamp(0.36, 3.20) : 0.0;
-  final whyWeight = hasWhy && !whyUnderFormula ? (step.why!.trim().runes.length / 32.0).clamp(0.14, 1.10) : 0.0;
-  final interactiveWeight = step.lab != null ? 0.26 : (hasInteractive ? 0.16 : 0.0);
-  final totalWeight = titleWeight + formulaWeight + whyFormulaWeight + bodyWeight + whyWeight + interactiveWeight;
-  if (predictHasMedia) {
-    return (
-      bodyStart: titleWeight / totalWeight,
-      formulaStart: (titleWeight + bodyWeight) / totalWeight,
-    );
-  }
-  return (
-    bodyStart: (titleWeight + formulaWeight + whyFormulaWeight) / totalWeight,
-    formulaStart: titleWeight / totalWeight,
-  );
-}
-
-bool _cueTargetsVisibleIds(
+EduBoardCue? _visibleCue(
   EduBoardDoc doc,
-  EduBoardCue cue, {
-  required EduBoardStep owner,
-  required Set<String> visibleIdSet,
+  EduBoardCue cue,
+  EduBoardStep owner,
+  Set<String> visibleIdSet, {
+  required bool forStudySheet,
 }) {
-  if (cue.kind == EduCueKind.clear) return true;
-  final target = (cue.stepId == null && cue.stepOrder == null) ? owner : cue.resolveStep(doc);
-  if (target == null || !visibleIdSet.contains(target.id)) return false;
-  if (cue.toStepId case final destId?) {
-    final dest = EduBoardCue(id: cue.id, kind: EduCueKind.focus, stepId: destId).resolveStep(doc);
-    if (dest == null || !visibleIdSet.contains(dest.id)) return false;
-  }
-  return true;
+  if (cue.kind == EduCueKind.clear) return forStudySheet ? null : cue;
+  // Destinations are exact canvas keys. Only the source accepts an ordinal
+  // or suffix, and its meaning must stay fixed when earlier steps disappear.
+  if (cue.toStepId != null && !visibleIdSet.contains(cue.toStepId)) return null;
+  final implicit = cue.stepId == null && cue.stepOrder == null;
+  final target = implicit ? owner : cue.resolveStep(doc);
+  if (target == null || !visibleIdSet.contains(target.id)) return null;
+  if (implicit || cue.stepId == target.id) return cue;
+  return EduBoardCue(
+    id: cue.id,
+    kind: cue.kind,
+    stepId: target.id,
+    target: cue.target,
+    note: cue.note,
+    color: cue.color,
+    reveal: cue.reveal,
+    until: cue.until,
+    leadMs: cue.leadMs,
+    word: cue.word,
+    toStepId: cue.toStepId,
+    toTarget: cue.toTarget,
+  );
 }
 
 List<EduInkStroke> _selectLatestInkCluster(List<EduInkStroke> allStrokes, {required double gap}) {
