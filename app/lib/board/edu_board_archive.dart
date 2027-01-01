@@ -314,22 +314,27 @@ class EduBoardArchive {
       _serialized((root) => _saveSnapshot(root, snapshot));
 
   /// Merge the resolved content under the same lock as ink and progress writes.
-  /// Opening an earlier chat card must not roll an expanded board back to its base.
-  Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot document) => _serialized((root) async {
+  /// Only an observed [liveUpdate] can intentionally replace an edit with a raw card.
+  Future<EduBoardSnapshot?> saveDocument(
+    EduBoardSnapshot document, {
+    bool liveUpdate = false,
+  }) => _serialized((root) async {
     final previous = await _readSnapshot(root, document.id, document.sessionId);
     if (previous == null) return _saveSnapshot(root, document);
     if (previous.rawBoardJson == document.rawBoardJson ||
         (previous.hasBoardPayload && previous.stepCount > document.stepCount)) {
       return null;
     }
-    // A raw card can replay the original body without removing any steps.
-    // Compare only with the source, so later edits of the same length still save.
-    final sourceDigest = previous.sourceDigest ?? document.sourceDigest;
-    if (previous.hasBoardPayload &&
-        previous.stepCount == document.stepCount &&
-        sourceDigest != null &&
-        sourceDigest == _boardDigest(document.rawBoardJson)) {
-      return null;
+    if (!liveUpdate && previous.hasBoardPayload && previous.stepCount == document.stepCount) {
+      final incoming = _boardDigest(document.rawBoardJson);
+      // A decoded replay may lack a fence. A full-screen card may instead carry a
+      // different, older fence for the same ID. Neither can supersede an edit.
+      if (incoming == previous.sourceDigest) return null;
+      if (incoming == document.sourceDigest && previous.sourceDigest != _boardDigest(previous.rawBoardJson)) {
+        // This includes legacy payloads without provenance. An unedited,
+        // identified source can still be superseded by a new complete board.
+        return null;
+      }
     }
     return _saveSnapshot(root, document.copyWith(
       sourceDigest: document.sourceDigest ?? previous.sourceDigest,
