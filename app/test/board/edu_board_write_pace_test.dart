@@ -671,5 +671,148 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
     });
+
+    test('fast pace mid-write late voice start preserves word-aligned cue until delayed word boundary (R2a)', () {
+      const cue = EduBoardCue(id: 'c_late_tts', kind: EduCueKind.circle, stepId: 's1', word: '负号');
+      // ~14 chars at fast pace (12 chars/s) -> ~1167ms write duration (fallback slot ~583ms < 600ms elapsed at 2100ms).
+      const s1 = EduBoardStep(
+        id: 's1',
+        columnIndex: 0,
+        order: 0,
+        kind: EduStepKind.derivation,
+        title: '推导',
+        body: '这里注意负号变化规律总结',
+        say: '这里注意负号变化',
+        cues: [cue],
+      );
+      const doc = EduBoardDoc(
+        id: 'b-fast-late-voice',
+        title: 'Fast Late Voice',
+        columns: [EduBoardColumn(id: 'c1', title: 'Col', steps: [s1])],
+        steps: [s1],
+      );
+
+      final player = EduBoardPlayer(
+        doc: doc,
+        pace: EduBoardWritePace.fast,
+        gateMs: 1500,
+        gapMs: 450,
+        maxVoiceLoadWaitMs: 4500,
+      )..start(nowMs: 0);
+      expect(player.onVoiceLoadingChanged('s1', loading: true, nowMs: 0), isEmpty);
+
+      final startWrite = player.tick(1500).whereType<EduPlayerStartWritingEffect>().single;
+      expect(startWrite.durationMs, inInclusiveRange(900, 1400));
+
+      // 600ms of silent writing pass (past the ~583ms fallback slot) while TTS is still loading.
+      expect(player.tick(2099), isEmpty);
+
+      // Voice starts at 2100ms while writing is STILL mid-way (600ms / ~1167ms):
+      // clearing loading MUST NOT let _emitDueCues immediately consume c_late_tts before boundaries arrive!
+      expect(player.onVoiceStarted('s1', nowMs: 2100), isEmpty);
+      expect(
+        player.onWordBoundaries(
+          's1',
+          const [
+            EdgeWordBoundary(offsetMs: 0, durationMs: 300, text: '这里注意'),
+            EdgeWordBoundary(offsetMs: 600, durationMs: 250, text: '负号'),
+            EdgeWordBoundary(offsetMs: 850, durationMs: 250, text: '变化'),
+          ],
+          elapsedMs: 0,
+          nowMs: 2100,
+        ),
+        isEmpty,
+      );
+
+      expect(player.tick(2579), isEmpty);
+      final due = player.tick(2580);
+      expect(due, hasLength(1));
+      final cueEffect = due.single as EduPlayerCueEffect;
+      expect(cueEffect.cue.id, 'c_late_tts');
+      expect(cueEffect.triggerMs, 480);
+      expect(cueEffect.matchedPhrase, isTrue);
+      expect(player.tick(2700).whereType<EduPlayerCueEffect>(), isEmpty);
+    });
+
+    test('chunked Edge boundaries defer unmatched explicit keyword until second chunk and degrade on end/failure (R2b)', () {
+      const cue = EduBoardCue(id: 'c_neg', kind: EduCueKind.circle, stepId: 's1', word: '负号');
+      const s1 = EduBoardStep(
+        id: 's1',
+        columnIndex: 0,
+        order: 0,
+        kind: EduStepKind.derivation,
+        title: '移项',
+        body: '先把所有项移到左边，再看负号变化',
+        say: '先把所有项移到左边，再看负号变化',
+        cues: [cue],
+      );
+      const s2 = EduBoardStep(
+        id: 's2',
+        columnIndex: 0,
+        order: 1,
+        kind: EduStepKind.derivation,
+        title: '下一步',
+        body: '整理结果',
+      );
+      const doc = EduBoardDoc(
+        id: 'b-chunked-boundaries',
+        title: 'Chunked Boundaries',
+        columns: [EduBoardColumn(id: 'c1', title: 'Col', steps: [s1, s2])],
+        steps: [s1, s2],
+      );
+
+      const chunk1 = [
+        EdgeWordBoundary(offsetMs: 0, durationMs: 500, text: '先把所有项'),
+        EdgeWordBoundary(offsetMs: 500, durationMs: 500, text: '移到'),
+        EdgeWordBoundary(offsetMs: 1000, durationMs: 500, text: '左边'),
+      ];
+      const chunk1And2 = [
+        ...chunk1,
+        EdgeWordBoundary(offsetMs: 1500, durationMs: 400, text: '再看'),
+        EdgeWordBoundary(offsetMs: 1900, durationMs: 300, text: '负号'),
+        EdgeWordBoundary(offsetMs: 2200, durationMs: 300, text: '变化'),
+      ];
+
+      // 1. Chunk 1 (1500ms) does not yet contain '负号'; chunk 2 arrives at 1200ms with offset 1900 (-120 -> 1780ms).
+      final player = EduBoardPlayer(doc: doc, pace: EduBoardWritePace.fast, gapMs: 450)..start(nowMs: 0);
+      expect(player.onVoiceStarted('s1', nowMs: 0).whereType<EduPlayerStartWritingEffect>(), hasLength(1));
+      expect(player.onWordBoundaries('s1', chunk1, elapsedMs: 0, nowMs: 0), isEmpty);
+
+      // Must NOT consume c_neg early via chunk-1 fallback estimate (even past 1199ms).
+      expect(player.tick(600), isEmpty);
+      expect(player.tick(1199), isEmpty);
+
+      // Second chunk arrives at 1200ms with '负号' at 1900ms -> triggerMs = 1780ms.
+      expect(player.onWordBoundaries('s1', chunk1And2, elapsedMs: 1200, nowMs: 1200), isEmpty);
+      expect(player.tick(1779), isEmpty);
+      final due = player.tick(1780);
+      expect(due, hasLength(1));
+      final matched = due.single as EduPlayerCueEffect;
+      expect(matched.cue.id, 'c_neg');
+      expect(matched.triggerMs, 1780);
+      expect(matched.matchedPhrase, isTrue);
+      expect(player.tick(2500).whereType<EduPlayerCueEffect>(), isEmpty);
+
+      // 2. Degradation on natural voice end when keyword never matches any boundary chunk.
+      final naturalFallback = EduBoardPlayer(doc: doc, pace: EduBoardWritePace.upstream, gapMs: 450)..start(nowMs: 0);
+      naturalFallback.onVoiceStarted('s1', nowMs: 0);
+      expect(naturalFallback.onWordBoundaries('s1', chunk1, elapsedMs: 0, nowMs: 0), isEmpty);
+      expect(naturalFallback.tick(1200), isEmpty);
+      final endFlush = naturalFallback.onVoiceEnded('s1', nowMs: 1500, natural: true);
+      expect(endFlush.whereType<EduPlayerCueEffect>().single.cue.id, 'c_neg');
+      expect(endFlush.whereType<EduPlayerCueEffect>().single.matchedPhrase, isFalse);
+      expect(naturalFallback.tick(1950).whereType<EduPlayerAdvanceEffect>().single.toStepId, 's2');
+
+      // 3. Degradation on voice failure (natural=false): flushes deferred cue without auto-advancing.
+      final failFallback = EduBoardPlayer(doc: doc, pace: EduBoardWritePace.upstream, gapMs: 450)..start(nowMs: 0);
+      failFallback.onVoiceStarted('s1', nowMs: 0);
+      expect(failFallback.onWordBoundaries('s1', chunk1, elapsedMs: 0, nowMs: 0), isEmpty);
+      expect(failFallback.tick(900), isEmpty);
+      final failFlush = failFallback.onVoiceEnded('s1', nowMs: 1000, natural: false);
+      expect(failFlush.whereType<EduPlayerCueEffect>().single.cue.id, 'c_neg');
+      expect(failFlush.whereType<EduPlayerCueEffect>().single.matchedPhrase, isFalse);
+      expect(failFallback.tick(3000), isEmpty);
+      expect(failFallback.currentStepId, 's1');
+    });
   });
 }
