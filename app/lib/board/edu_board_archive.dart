@@ -56,7 +56,7 @@ final class EduBoardSnapshot {
     this.sourceFileName,
     this.sourceFileExt,
     required this.updatedAt,
-    this.supersededDigest,
+    this.supersededDigests = const [],
   });
 
   /// The effective document takes precedence over a caller's original chat fence.
@@ -135,9 +135,9 @@ final class EduBoardSnapshot {
   /// ISO-8601 timestamp string (UTC recommended).
   final String updatedAt;
 
-  /// The last document shortened by a live edit can include patches that
-  /// were never part of the original chat fence represented by sourceDigest.
-  final String? supersededDigest;
+  /// Resolved documents may differ from their source fence after patches.
+  /// Consecutive corrections must retire each of those payloads independently.
+  final List<String> supersededDigests;
 
   /// Parsed UTC [DateTime] for [updatedAt], or null if malformed.
   DateTime? get updatedAtDateTime => DateTime.tryParse(updatedAt)?.toUtc();
@@ -246,7 +246,7 @@ final class EduBoardSnapshot {
     int? stepCount,
     int? inkStrokeCount,
     String? updatedAt,
-    String? supersededDigest,
+    List<String>? supersededDigests,
   }) {
     final count = revealedCount ?? this.revealedCount;
     final payload = rawBoardJson ?? this.rawBoardJson;
@@ -274,7 +274,7 @@ final class EduBoardSnapshot {
       sourceFileName: preview.source,
       sourceFileExt: preview.source == null ? null : _extractFileExt(preview.source!),
       updatedAt: updatedAt ?? this.updatedAt,
-      supersededDigest: supersededDigest ?? this.supersededDigest,
+      supersededDigests: supersededDigests ?? this.supersededDigests,
     );
   }
 
@@ -305,7 +305,7 @@ final class EduBoardSnapshot {
     'inkStrokeCount': inkStrokeCount,
     'visiblePreview': _previewJson,
     'updatedAt': updatedAt,
-    if (supersededDigest != null) 'supersededDigest': supersededDigest,
+    if (supersededDigests.isNotEmpty) 'supersededDigests': supersededDigests,
   };
 
   /// Lightweight serialization for `index.json` (omits large board/ink payloads).
@@ -370,7 +370,10 @@ final class EduBoardSnapshot {
       sourceFileName: preview.source,
       sourceFileExt: preview.source == null ? null : _extractFileExt(preview.source!),
       updatedAt: updatedAt,
-      supersededDigest: _nonEmptyStr(map['supersededDigest']),
+      supersededDigests: switch (map['supersededDigests']) {
+        final List digests => List<String>.unmodifiable(digests.whereType<String>().toSet()),
+        _ => const [],
+      },
     );
   }
 
@@ -395,7 +398,7 @@ final class EduBoardSnapshot {
           sourceFileName == other.sourceFileName &&
           sourceFileExt == other.sourceFileExt &&
           updatedAt == other.updatedAt &&
-          supersededDigest == other.supersededDigest;
+          _stringListEquals(supersededDigests, other.supersededDigests);
 
   @override
   int get hashCode => Object.hash(
@@ -416,7 +419,7 @@ final class EduBoardSnapshot {
     sourceFileName,
     sourceFileExt,
     updatedAt,
-    supersededDigest,
+    Object.hashAll(supersededDigests),
   );
 
   @override
@@ -510,7 +513,7 @@ class EduBoardArchive {
       // a different, older fence for the same ID. Neither can supersede an edit.
       // The original fence can be longer after a voice correction. Compare the
       // payload, not just its length or origin: a real append has a new digest.
-      if (incoming == previous.sourceDigest || incoming == previous.supersededDigest) return null;
+      if (incoming == previous.sourceDigest || previous.supersededDigests.contains(incoming)) return null;
       if (oldLength == newLength && document.sourceDigest == null) return null;
       if (oldLength == newLength &&
           incoming == document.sourceDigest &&
@@ -525,7 +528,9 @@ class EduBoardArchive {
     final limit = shorter ? null : sharedEduBoardStepCount(prior, next);
     return _saveSnapshot(root, document.copyWith(
       sourceDigest: document.sourceDigest ?? previous.sourceDigest,
-      supersededDigest: shorter ? _boardDigest(previous.rawBoardJson) : previous.supersededDigest,
+      supersededDigests: shorter
+          ? List<String>.unmodifiable({...previous.supersededDigests, _boardDigest(previous.rawBoardJson)})
+          : previous.supersededDigests,
       inkJson: previous.inkJson,
       inkStrokeCount: previous.inkStrokeCount,
       surface: previous.surface,
