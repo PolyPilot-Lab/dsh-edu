@@ -40,6 +40,7 @@ class EduBoardCard extends StatefulWidget {
     this.surface = EduBoardSurface.whiteboard,
     double writeProgress = 1.0,
     bool writingActive = false,
+    this.restingNib = false,
     this.writeProgressListenable,
     this.onAnchorsMeasured,
     this.onScratchpadSubmit,
@@ -61,6 +62,9 @@ class EduBoardCard extends StatefulWidget {
   final EduBoardSurface surface;
   final double _writeProgress;
   final bool _writingActive;
+
+  /// Park a single pen on the last written section of the active card.
+  final bool restingNib;
 
   /// Optional per-card progressive writing listenable (`EduBoardWritingNotifier.progressFor(step.id)`)
   /// so only the active card rebuilds during 60/120fps board writing animations.
@@ -257,9 +261,10 @@ class _EduBoardCardState extends State<EduBoardCard> {
 
     // Pre-lay out every section so lines never jump, then progressively sweep
     // left-to-right / line-by-line with a live chalk/pen nib while writing.
-    final disableAnim = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final disableAnim = EduBoardMotion.reduced(context);
     final wp = disableAnim ? 1.0 : rawProgress.clamp(0.0, 1.0);
     final revealRunning = !disableAnim && wp < 0.999;
+    final resting = widget.restingNib && active && !disableAnim && !revealRunning;
     final showPenFrontier = revealRunning && (isWritingActive || wp > 0.001);
 
     final hasFormula = step.formula != null && step.formula!.trim().isNotEmpty;
@@ -286,6 +291,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
     var cursor = 0.0;
     double takeSlice(double weight) {
       if (weight <= 0 || !revealRunning) return 1.0;
+      if (wp <= 0.001) return 0.0;
       final start = cursor / totalWeight;
       cursor += weight;
       final end = cursor / totalWeight;
@@ -310,66 +316,55 @@ class _EduBoardCardState extends State<EduBoardCard> {
         fontFamilyFallback: AppType.boardHandCnFallback,
       );
       final tag = step.tag?.trim();
-      final Widget core;
+      Widget ink = _BoardFormulaView(
+        formulaKey: _formulaKey,
+        tex: formula.trim(),
+        style: formulaStyle,
+      );
       if (normalizeTexForStrokeFont(formula.trim()) case final strokeFormula?
           when revealRunning && formulaProgress < 0.999) {
-        // Crossfade smoothly from vector stroke-order chalk into crisp Math.tex over 0.92..1.0
-        // so the completed formula settles without a hard 1-frame snap.
-        final settleT = formulaProgress <= 0.92 ? 0.0 : ((formulaProgress - 0.92) / 0.08).clamp(0.0, 1.0);
-        final strokeDrawProgress = (formulaProgress / 0.92).clamp(0.0, 1.0);
-        core = Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              Opacity(
-                opacity: settleT,
-                child: _BoardFormulaView(
-                  formulaKey: _formulaKey,
-                  tex: formula.trim(),
-                  style: formulaStyle,
-                ),
-              ),
-              if (formulaProgress > 0.001)
-                Opacity(
-                  opacity: (1.0 - settleT).clamp(0.0, 1.0),
+        // Finish the last stroke before dissolving. Only the final typeset
+        // formula participates in layout, including during a seek or skip.
+        const tail = 0.85;
+        final mix = const Interval(tail, 1, curve: Curves.easeInOut).transform(formulaProgress);
+        ink = Stack(
+          alignment: Alignment.center,
+          children: [
+            Opacity(opacity: mix, child: ink),
+            if (formulaProgress > 0.001)
+              Positioned.fill(
+                child: Opacity(
+                  opacity: 1 - mix,
                   child: EduStrokeFormulaView(
                     key: ValueKey('edu-stroke-formula-${step.id}'),
                     text: strokeFormula,
-                    progress: strokeDrawProgress,
+                    progress: (formulaProgress / tail).clamp(0.0, 1.0),
                     color: scheme.onSurface,
                     fontSize: baseFont * 1.9,
                     strokeWidth: chalk ? 2.15 : 2.0,
                     chalk: chalk,
                     nibColor: badgeColor,
-                    showNib: showPenFrontier && formulaProgress < 0.92,
+                    showNib: showPenFrontier && formulaProgress < tail,
                   ),
                 ),
-            ],
-          ),
+              ),
+          ],
         );
       } else {
-        core = Center(
-          child: KeyedSubtree(
-            key: _formulaKey,
-            child: EduBoardHandwriteReveal(
-              progress: formulaProgress,
-              singleLine: true,
-              showNib: showPenFrontier,
-              nibColor: badgeColor,
-              chalk: chalk,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                child: _BoardFormulaView(
-                  tex: formula.trim(),
-                  style: formulaStyle,
-                  centered: false,
-                ),
-              ),
-            ),
-          ),
+        ink = EduBoardHandwriteReveal(
+          progress: formulaProgress,
+          singleLine: true,
+          showNib: showPenFrontier,
+          restingNib: resting && !hasBody && !hasWhy,
+          nibColor: badgeColor,
+          chalk: chalk,
+          child: ink,
         );
       }
+      final core = Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        child: Center(child: ink),
+      );
       formulaWidget = Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -433,6 +428,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
         key: _bodyKey,
         child: EduBoardHandwriteReveal(
           progress: bodyProgress,
+          restingNib: resting && (!hasWhy || whyUnderFormula),
           lineHeight: 22.0,
           showNib: showPenFrontier,
           nibColor: badgeColor,
@@ -562,6 +558,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
                           key: _titleKey,
                           child: EduBoardHandwriteReveal(
                             progress: titleProgress,
+                            restingNib: resting && !hasFormula && !hasBody && !hasWhy,
                             lineHeight: 22.0,
                             showNib: showPenFrontier,
                             nibColor: badgeColor,
@@ -660,6 +657,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
                     const SizedBox(height: 3),
                     EduBoardHandwriteReveal(
                       progress: whyFormulaProgress,
+                      restingNib: resting && !hasBody,
                       lineHeight: 18.0,
                       showNib: showPenFrontier,
                       nibColor: badgeColor,
@@ -684,6 +682,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
                     const SizedBox(height: 7),
                     EduBoardHandwriteReveal(
                       progress: whyProgress,
+                      restingNib: resting,
                       lineHeight: 18.0,
                       showNib: showPenFrontier,
                       nibColor: badgeColor,
@@ -815,14 +814,12 @@ class _BoardFormulaView extends StatelessWidget {
   const _BoardFormulaView({
     required this.tex,
     required this.style,
-    this.formulaKey,
-    this.centered = true,
+    required this.formulaKey,
   });
 
   final String tex;
   final TextStyle style;
-  final GlobalKey? formulaKey;
-  final bool centered;
+  final GlobalKey formulaKey;
 
   static final _asciiTextRe = RegExp(r'\\text\{([A-Za-z0-9 \-\.,;:]+)\}');
 
@@ -833,7 +830,7 @@ class _BoardFormulaView extends StatelessWidget {
     // Render ASCII math operators like \text{rank} with \mathrm{rank} so they
     // use the bundled Latin Modern Roman math font cleanly everywhere.
     final normalized = tex.replaceAllMapped(_asciiTextRe, (m) => '\\mathrm{${m.group(1)}}');
-    final fitted = FittedBox(
+    return FittedBox(
       key: formulaKey,
       fit: BoxFit.scaleDown,
       alignment: Alignment.center,
@@ -856,7 +853,6 @@ class _BoardFormulaView extends StatelessWidget {
         ),
       ),
     );
-    return centered ? Center(child: fitted) : fitted;
   }
 }
 
