@@ -66,10 +66,14 @@ void main() {
 
     expect(result.pages.single.text, 'First');
     expect(result.truncated, isTrue);
+    expect(result.sourcePageCount, 201);
+    expect(result.inspectedPageCount, 200);
+    expect(result.extractableTextPageCount, 198);
+    expect(result.warning, contains('共 201 页'));
     expect(result.warning, contains('第 2、200 页未提取到文字'));
     expect(result.warning, contains('仅处理了前 200 页'));
     expect(result.warning, contains('正文仅保留前 5 字'));
-    expect(result.warning, isNot(contains('201')));
+    expect(result.warning, isNot(contains('200、201')));
   });
 
   test('page limit only flags actual overflow', () {
