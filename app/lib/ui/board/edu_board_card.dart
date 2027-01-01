@@ -48,6 +48,7 @@ class EduBoardCard extends StatefulWidget {
     this.scratchpadController,
     this.onScratchpadSubmit,
     this.onLabInteraction,
+    this.onPredictUnlockedChanged,
     this.onOpenClosedBook,
     this.onOpenSource,
     // Public named params back private fallbacks so getters reflect writeProgressListenable live.
@@ -92,6 +93,10 @@ class EduBoardCard extends StatefulWidget {
 
   /// Fired when the student interacts with an embedded lab or predict micro-gate.
   final ValueChanged<String>? onLabInteraction;
+
+  /// Fired whenever a `predict` micro-gate changes its revealed state
+  /// (`true` on pick/skip, `false` when the student taps re-guess).
+  final ValueChanged<bool>? onPredictUnlockedChanged;
 
   /// Opens the closed-book variant check sheet for this step.
   final VoidCallback? onOpenClosedBook;
@@ -661,9 +666,12 @@ class _EduBoardCardState extends State<EduBoardCard> {
                     EduPredictGateCard(
                       key: ValueKey('edu-card-predict-${step.id}'),
                       challenge: predict,
-                      onPicked: (idx) => widget.onLabInteraction?.call(
-                        '先猜后看：选择了「${predict.options[idx]}」',
-                      ),
+                      onRevealedChanged: widget.onPredictUnlockedChanged,
+                      onPicked: (idx) {
+                        widget.onLabInteraction?.call(
+                          '先猜后看：选择了「${predict.options[idx]}」',
+                        );
+                      },
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         mainAxisSize: MainAxisSize.min,
@@ -706,9 +714,12 @@ class _EduBoardCardState extends State<EduBoardCard> {
                         EduPredictGateCard(
                           key: ValueKey('edu-card-predict-${step.id}'),
                           challenge: predict,
-                          onPicked: (idx) => widget.onLabInteraction?.call(
-                            '先猜后看：选择了「${predict.options[idx]}」',
-                          ),
+                          onRevealedChanged: widget.onPredictUnlockedChanged,
+                          onPicked: (idx) {
+                            widget.onLabInteraction?.call(
+                              '先猜后看：选择了「${predict.options[idx]}」',
+                            );
+                          },
                           child: bodyWidget,
                         )
                       else

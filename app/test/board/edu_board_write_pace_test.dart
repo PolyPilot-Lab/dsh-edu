@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dsh_app/board/edu_board_archive.dart';
 import 'package:dsh_app/board/edu_board_cue.dart';
+import 'package:dsh_app/board/edu_board_lasso.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_board_player.dart';
 import 'package:dsh_app/board/edu_board_store.dart';
@@ -931,7 +932,13 @@ void main() {
           case 'pan':
             canvas.onUserMoved();
           case 'lasso':
-            canvas.onLassoHits(['s1']);
+            // The canvas now reports the final visible selection, including ink.
+            canvas.onLassoCompleted!(const EduLassoSelection(
+              lassoPolygon: [Offset(20, 20)],
+              gesture: EduLassoGesture.tap,
+              stepIds: ['s1'],
+              inkStrokes: [],
+            ));
         }
         dock.onPlaybackSpeedChanged!(1.25);
         gate.complete();
