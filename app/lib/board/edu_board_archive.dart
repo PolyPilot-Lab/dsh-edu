@@ -531,7 +531,13 @@ class EduBoardArchive {
   }) => _serialized((root) async {
     final previous = await _readSnapshot(root, document.id, document.sessionId);
     if (previous == null) return _saveSnapshot(root, document);
-    if (previous.rawBoardJson == document.rawBoardJson) return null;
+    if (previous.rawBoardJson == document.rawBoardJson) {
+      // A completed ink migration may have already removed the legacy preferences.
+      if (previous.stepCount != 0) return null;
+      final count = previous.parseBoardDoc()?.steps.length;
+      if (count == null) return null;
+      return _saveSnapshot(root, previous.copyWith(stepCount: count));
+    }
     final prior = previous.parseBoardDoc();
     final next = document.parseBoardDoc();
     final oldLength = prior?.steps.length ?? previous.stepCount;
@@ -777,6 +783,7 @@ class EduBoardArchive {
     String? ledgerKey,
     String? sessionId,
     String? rawBoardJson,
+    int? stepCount,
     EduBoardSurface surface = EduBoardSurface.whiteboard,
   }) => _serialized((root) async {
     final trimmed = boardId.trim();
@@ -803,6 +810,12 @@ class EduBoardArchive {
       return null;
     }
 
+    // A nonempty unreadable payload must stay at zero so saveDocument can
+    // recover it from a replay without tripping the same-length edit guard.
+    int migratedCount(String raw, EduBoardDoc? parsed) {
+      if (raw.trim().isNotEmpty) return parsed?.steps.length ?? 0;
+      return stepCount != null && stepCount > 0 ? stepCount : 0;
+    }
     final existing = await _readSnapshot(root, trimmed, sessionId);
     if (existing != null) {
       final existingHasInk =
@@ -815,10 +828,16 @@ class EduBoardArchive {
       final nextReveal = (validReveal != null && existing.revealedCount == 0)
           ? validReveal
           : existing.revealedCount;
+      // A larger count than the stored board is evidence of historical retest patches.
+      // The open card may contain newer steps or predate the stored document.
+      final nextStepCount = existing.stepCount != 0
+          ? existing.stepCount
+          : migratedCount(existing.rawBoardJson, existing.parseBoardDoc());
 
       if (nextInkJson == existing.inkJson &&
           nextStrokeCount == existing.inkStrokeCount &&
-          nextReveal == existing.revealedCount) {
+          nextReveal == existing.revealedCount &&
+          nextStepCount == existing.stepCount) {
         return existing;
       }
 
@@ -826,6 +845,7 @@ class EduBoardArchive {
         inkJson: nextInkJson,
         inkStrokeCount: nextStrokeCount,
         revealedCount: nextReveal,
+        stepCount: nextStepCount,
         updatedAt: _nowIso(),
       );
       return _saveSnapshot(root, updated);
@@ -846,7 +866,7 @@ class EduBoardArchive {
       inkJson: sanitizedInk ?? '[]',
       revealedCount: validReveal ?? 0,
       surface: surface,
-      stepCount: parsedDoc?.steps.length ?? 0,
+      stepCount: migratedCount(effectiveRawBoard, parsedDoc),
       inkStrokeCount: migratedStrokeCount,
       updatedAt: _nowIso(),
     );
