@@ -71,7 +71,8 @@ void main() {
     const formulas = <String>[
       r'x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}',
       r'\lim_{n \to \infty} \left(1 + \frac{1}{n}\right)^n = e',
-      r'\int_{0}^{\pi} \sin(\theta)\,d\theta = \sum_{k=1}^{\infty} \frac{1}{k^2} = \frac{\pi^2}{6}',
+      r'\int_{0}^{\pi} \sin(\theta)\,d\theta = 2',
+      r'\sum_{k=1}^{\infty} \frac{1}{k^2} = \frac{\pi^2}{6}',
       r'R(\theta) = \begin{pmatrix} \cos\theta & -\sin\theta \\ \sin\theta & \cos\theta \end{pmatrix}\ \text{旋转矩阵}',
       r'f(x) = \begin{cases} \frac{\partial u}{\partial x}, & x \in \mathbb{R}^+ \\ 0, & \forall x \le 0 \end{cases}',
       r'\mathbf{F} = m\vec{a},\quad \hat{e}_1 \cdot \overline{AB} \neq 0 \tag{1}',
@@ -105,6 +106,85 @@ void main() {
           reason: 'formula[$i] chalk=$chalk should paint visible handwritten ink',
         );
       }
+    }
+  });
+
+  testWidgets('sans keeps OpenType outlines and system bold preserves mathematical weight', (tester) async {
+    const box = ValueKey('math-alphabet');
+    Future<Uint8List> render(String tex, {bool systemBold = false}) async {
+      await tester.pumpWidget(
+        _host(
+          MediaQuery(
+            data: MediaQueryData(boldText: systemBold),
+            child: RepaintBoundary(
+              key: box,
+              child: SizedBox(
+                width: 120,
+                height: 120,
+                child: Center(
+                  child: EduBoardHandwrittenMathView(
+                    tex,
+                    textStyle: const TextStyle(fontSize: 72, color: Colors.black),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final (_, _, rgba) = await _captureRgba(tester, box);
+      expect(_countInkPixels(rgba), greaterThan(100), reason: tex);
+      return rgba;
+    }
+
+    final upright = await render(r'\mathrm{A}');
+    final view = find.byType(EduBoardHandwrittenMathView);
+    // A pen glyph is stroked only. An outline has a filled interior too.
+    expect(view, isNot(paints..path(style: PaintingStyle.fill)));
+    final sans = await render(r'\mathsf{A}');
+    expect(view, paints..path(style: PaintingStyle.fill));
+    expect(_countDifferentPixels(upright, sans), greaterThan(100));
+
+    final accessibility = await render(r'\mathrm{A}', systemBold: true);
+    final vector = await render(r'\mathbf{A}', systemBold: true);
+    final regularInk = _countInkPixels(upright, alphaThreshold: 128);
+    final accessibleInk = _countInkPixels(accessibility, alphaThreshold: 128);
+    final vectorInk = _countInkPixels(vector, alphaThreshold: 128);
+    expect(accessibleInk, greaterThan(regularInk * 1.1));
+    expect(vectorInk, greaterThan(accessibleInk * 1.1));
+  });
+
+  testWidgets('speech labels follow formula, language, verbosity and explicit overrides', (tester) async {
+    final semantics = tester.ensureSemantics();
+    const fraction = r'\frac{x}{2}';
+    Future<void> check(
+      String tex, {
+      SpeechLanguage language = SpeechLanguage.english,
+      SpeechVerbosity verbosity = SpeechVerbosity.normal,
+      String? label,
+    }) async {
+      await tester.pumpWidget(
+        _host(EduBoardHandwrittenMathView(
+          tex,
+          speechLanguage: language,
+          speechVerbosity: verbosity,
+          semanticsLabel: label,
+        )),
+      );
+      final expected = label ?? toSpeech(parseLatex(tex), language: language, verbosity: verbosity);
+      expect(tester.getSemantics(find.byType(EduBoardHandwrittenMathView)).label, expected);
+    }
+
+    try {
+      await check(fraction);
+      await check(fraction, language: SpeechLanguage.values.last);
+      await check(fraction, verbosity: SpeechVerbosity.values.last);
+      await check(fraction, label: '二分之 x');
+      await check(fraction);
+      await check(r'\sqrt{y}');
+    } finally {
+      semantics.dispose();
     }
   });
 

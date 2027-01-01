@@ -105,6 +105,8 @@ class _EduBoardHandwrittenMathViewState
   static final Map<MathTextFonts, ParagraphTextShaper> _shapers = {};
   static final Map<(String, ParseOptions), ParseResult> _parseCache = {};
   static final Map<Object, PreparedFormula> _preparedCache = {};
+  static final Map<(ParseResult, SpeechLanguage, SpeechVerbosity), String>
+      _speechCache = {};
 
   static ParagraphTextShaper _shaperFor(MathTextFonts fonts) =>
       _shapers[fonts] ??= ParagraphTextShaper(fonts);
@@ -277,10 +279,14 @@ class _EduBoardHandwrittenMathViewState
 
     final label =
         widget.semanticsLabel ??
-        toSpeech(
-          result,
-          language: widget.speechLanguage,
-          verbosity: widget.speechVerbosity,
+        _lruGet(
+          _speechCache,
+          (result, widget.speechLanguage, widget.speechVerbosity),
+          () => toSpeech(
+            result,
+            language: widget.speechLanguage,
+            verbosity: widget.speechVerbosity,
+          ),
         );
 
     return Semantics(
@@ -487,12 +493,11 @@ class _HandwrittenMathPainter extends CustomPainter {
         : yPx - 0.80 * glyphPx;
 
     final sizeScale = math.pow(item.size.clamp(0.25, 4.0), 0.72).toDouble();
-    final isBold = spec.bold || bold;
+    // Accessibility weight applies to the whole expression. A mathematical
+    // bold glyph must remain distinct even at the minimum stroke width.
     final baseRatio = chalk ? 0.076 : 0.070;
-    final strokePx = math.max(
-      0.75,
-      fontSize * baseRatio * sizeScale * (isBold ? 1.28 : 1.0),
-    );
+    final baseStroke = math.max(0.75, fontSize * baseRatio * sizeScale);
+    final strokePx = baseStroke * (bold ? 1.28 : 1.0) * (spec.bold ? 1.28 : 1.0);
     final uniformScale = glyphPx / _refFontSize;
     final localStrokeW = strokePx / uniformScale;
 
@@ -1023,7 +1028,7 @@ final Expando<Map<int, _HandGlyphSpec>> _fontGlyphTables = Expando();
 /// Intentionally EXCLUDES stretchy/tall operators (`\int`, `\sqrt`, `\sum`,
 /// `\prod`), tall delimiter size variants, primes (`′`), dotless `\imath`/
 /// `\jmath`, and distinctive math alphabets (`\mathbb`, `\mathcal`, `\mathscr`,
-/// `\mathfrak`, `\mathtt`) so those retain exact OpenType geometry with matched
+/// `\mathfrak`, `\mathsf`, `\mathtt`) so those retain OpenType geometry with matched
 /// handwritten emboldening.
 Map<int, _HandGlyphSpec> _handGlyphTable(MathFont font) {
   final existing = _fontGlyphTables[font];
@@ -1043,26 +1048,21 @@ Map<int, _HandGlyphSpec> _handGlyphTable(MathFont font) {
     }
   }
 
-  // Digits 0-9: upright, bold, sans, sans-bold (leave blackboard bold & mono).
+  // Only replace upright and bold digits. Sans letters and digits must keep
+  // their own outlines, including bold, italic and script-size variants.
   for (var d = 0; d <= 9; d++) {
     final ch = String.fromCharCode(0x30 + d);
     register(0x30 + d, _HandGlyphSpec(ch));
     register(0x1D7CE + d, _HandGlyphSpec(ch, bold: true));
-    register(0x1D7E2 + d, _HandGlyphSpec(ch));
-    register(0x1D7EC + d, _HandGlyphSpec(ch, bold: true));
   }
 
-  // Uppercase Latin A-Z: normal, bold, italic, boldItalic, sans variants.
+  // Uppercase Latin A-Z: normal, bold, italic, bold italic.
   for (var i = 0; i < 26; i++) {
     final ch = String.fromCharCode(0x41 + i);
     register(0x41 + i, _HandGlyphSpec(ch));
     register(0x1D400 + i, _HandGlyphSpec(ch, bold: true));
     register(0x1D434 + i, _HandGlyphSpec(ch, italic: true));
     register(0x1D468 + i, _HandGlyphSpec(ch, italic: true, bold: true));
-    register(0x1D5A0 + i, _HandGlyphSpec(ch));
-    register(0x1D5D4 + i, _HandGlyphSpec(ch, bold: true));
-    register(0x1D608 + i, _HandGlyphSpec(ch, italic: true));
-    register(0x1D63C + i, _HandGlyphSpec(ch, italic: true, bold: true));
   }
 
   // Lowercase Latin a-z (including Unicode math italic 'h' hole at U+210E).
@@ -1075,10 +1075,6 @@ Map<int, _HandGlyphSpec> _handGlyphTable(MathFont font) {
       _HandGlyphSpec(ch, italic: true),
     );
     register(0x1D468 + 26 + i, _HandGlyphSpec(ch, italic: true, bold: true));
-    register(0x1D5A0 + 26 + i, _HandGlyphSpec(ch));
-    register(0x1D5D4 + 26 + i, _HandGlyphSpec(ch, bold: true));
-    register(0x1D608 + 26 + i, _HandGlyphSpec(ch, italic: true));
-    register(0x1D63C + 26 + i, _HandGlyphSpec(ch, italic: true, bold: true));
   }
 
   // Greek letters present in EduStrokeFormulaLayout.

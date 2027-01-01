@@ -99,8 +99,8 @@ final class _BoundaryTranscript {
 
   bool get isEmpty => text.isEmpty;
 
-  /// Finds [needle] (already normalized) in [text], preferring matches at or
-  /// after [searchFrom] and preferring token-start alignments for ASCII terms.
+  /// Finds [needle] (already normalized) in [text], at or after [searchFrom],
+  /// preferring token-start alignments for ASCII terms.
   /// Returns `(triggerMs, matchEndIndex)` or null if unmatched.
   ({int triggerMs, int endIndex})? find(String needle, {int searchFrom = 0}) {
     if (needle.isEmpty || text.isEmpty) return null;
@@ -121,20 +121,10 @@ final class _BoundaryTranscript {
       return null;
     }
 
-    int? matchIdx;
-    // 1. Prefer monotone match aligned on a token start (at or after searchFrom).
-    if (searchFrom > 0) {
-      matchIdx = search(searchFrom, requireTokenStart: true);
-    }
-    // 2. Otherwise try token-start match from the beginning.
-    matchIdx ??= search(0, requireTokenStart: true);
-    // 3. For non-single-char-ASCII needles, allow mid-token substring match
-    //    (e.g. a Chinese keyword inside a multi-character Edge word token).
+    // Never reuse an earlier cue's boundary while the next chunk is pending.
+    var matchIdx = search(searchFrom, requireTokenStart: true);
     if (matchIdx == null && !requireWholeToken) {
-      if (searchFrom > 0) {
-        matchIdx = search(searchFrom, requireTokenStart: false);
-      }
-      matchIdx ??= search(0, requireTokenStart: false);
+      matchIdx = search(searchFrom, requireTokenStart: false);
     }
 
     if (matchIdx == null) return null;
@@ -147,7 +137,9 @@ final class _BoundaryTranscript {
 
 /// Extracts candidate normalized search terms from a cue's `note`, ordered from
 /// most specific (full phrase, then punctuation-delimited clauses, then words)
-/// to least specific.
+/// to least specific. Spoken-math forms are preferred before raw fallback terms
+/// so LaTeX/formula notes (`\frac{a}{b}`, `f'(1)=2`, `x^2`) align against TTS
+/// word boundaries without getting torn apart by punctuation splitting.
 List<String> _noteCandidateTerms(String note) {
   final out = <String>[];
   final seen = <String>{};
@@ -160,49 +152,108 @@ List<String> _noteCandidateTerms(String note) {
     if (seen.add(norm)) out.add(norm);
   }
 
-  // 1. Entire normalized note.
-  addIfValid(note, minNonAsciiLen: 1, minAsciiLen: 2);
+  void collect(String source) {
+    // 1. Entire normalized note.
+    addIfValid(source, minNonAsciiLen: 1, minAsciiLen: 2);
 
-  // 2. Punctuation-delimited clauses (longer clauses first so e.g.
-  //    "Tip: negative sign" matches "negativesign" before "tip").
-  final clauses = note
-      .split(_clauseSplitRe)
-      .map((s) => s.trim())
-      .where((s) => s.isNotEmpty)
-      .toList();
-  clauses.sort((a, b) => _normalizeForMatch(b).length.compareTo(_normalizeForMatch(a).length));
-  for (final clause in clauses) {
-    addIfValid(clause, minNonAsciiLen: 2, minAsciiLen: 3);
-  }
+    // 2. Punctuation-delimited clauses (longer clauses first so e.g.
+    //    "Tip: negative sign" matches "negativesign" before "tip").
+    final clauses = source
+        .split(_clauseSplitRe)
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    clauses.sort((a, b) => _normalizeForMatch(b).length.compareTo(_normalizeForMatch(a).length));
+    for (final clause in clauses) {
+      addIfValid(clause, minNonAsciiLen: 2, minAsciiLen: 3);
+    }
 
-  // 3. Individual whitespace-separated keywords (longer words first).
-  final words = <String>[];
-  for (final clause in clauses) {
-    for (final word in clause.split(_whitespaceSplitRe)) {
-      if (word.isNotEmpty) words.add(word);
+    // 3. Individual whitespace-separated keywords (longer words first).
+    final words = <String>[];
+    for (final clause in clauses) {
+      for (final word in clause.split(_whitespaceSplitRe)) {
+        if (word.isNotEmpty) words.add(word);
+      }
+    }
+    words.sort((a, b) => _normalizeForMatch(b).length.compareTo(_normalizeForMatch(a).length));
+    for (final word in words) {
+      addIfValid(word, minNonAsciiLen: 2, minAsciiLen: 3);
     }
   }
-  words.sort((a, b) => _normalizeForMatch(b).length.compareTo(_normalizeForMatch(a).length));
-  for (final word in words) {
-    addIfValid(word, minNonAsciiLen: 2, minAsciiLen: 3);
-  }
+
+  final spokenNote = cleanSpokenMathWithMap(note).spoken;
+  if (spokenNote.isNotEmpty) collect(spokenNote);
+  if (spokenNote != note) collect(note);
 
   return out;
+}
+
+/// True when `[wStart, wEnd)` cuts strictly inside a non-empty spoken segment
+/// (e.g. matching `"2"` inside `"^2" -> "的平方"`), which would mis-project onto
+/// a rewritten word instead of a standalone occurrence.
+bool _splitsSpokenSegment(SpokenMathMap map, int wStart, int wEnd) {
+  for (final seg in map.segments) {
+    if (seg.writtenEnd <= wStart) continue;
+    if (seg.writtenStart >= wEnd) break;
+    if (seg.spokenEnd <= seg.spokenStart) continue;
+    if ((seg.writtenStart < wStart && wStart < seg.writtenEnd) ||
+        (seg.writtenStart < wEnd && wEnd < seg.writtenEnd)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Projects clean occurrences of written [phrase] in `map.written` onto their
+/// spoken slices in `map.spoken`, starting at [searchFrom].
+Iterable<({String spokenSlice, int writtenEnd})> _projectWrittenPhrase(
+  SpokenMathMap map,
+  String phrase, {
+  required int searchFrom,
+}) sync* {
+  if (phrase.isEmpty || map.segments.isEmpty) return;
+  final written = map.written;
+
+  Iterable<({String spokenSlice, int writtenEnd})> scan(int start, int limit) sync* {
+    var from = start.clamp(0, written.length);
+    while (from < limit) {
+      final idx = written.indexOf(phrase, from);
+      if (idx < 0 || idx >= limit) break;
+      final end = idx + phrase.length;
+      if (!_splitsSpokenSegment(map, idx, end)) {
+        final range = map.writtenRangeToSpoken(idx, end);
+        if (range.end > range.start) {
+          yield (
+            spokenSlice: map.spoken.substring(range.start, range.end),
+            writtenEnd: end,
+          );
+        }
+      }
+      from = idx + 1;
+    }
+  }
+
+  final clampedStart = searchFrom.clamp(0, written.length);
+  yield* scan(clampedStart, written.length);
 }
 
 /// Resolves exact millisecond trigger timestamps for each cue in [cues].
 ///
 /// When [boundaries] are available from Microsoft Edge TTS, matches
-/// `cuePhrases[cue.id]` (or keywords from `cue.note` when no explicit phrase is
-/// given) against the concatenated, punctuation-insensitive [WordBoundary]
-/// transcript. When [boundaries] are empty (e.g. system TTS or offline fallback)
-/// or a cue cannot be matched, falls back gracefully to proportional / staggered
-/// timing based on [fallbackStartMs] and [fallbackStaggerMs].
+/// `cuePhrases[cue.id]`, `cue.word`, or keywords from `cue.note` against the
+/// concatenated, punctuation-insensitive [EdgeWordBoundary] transcript. Raw
+/// written math phrases (e.g. `f'(1)=2`, `\frac{a}{b}`, `x^2`) are projected
+/// through [spokenMap] (or `cleanSpokenMathWithMap`) onto their spoken Chinese
+/// form before matching. When [boundaries] are empty (e.g. system TTS or
+/// offline fallback) or a cue cannot be matched, falls back gracefully to
+/// proportional / staggered timing based on [fallbackStartMs] and
+/// [fallbackStaggerMs].
 List<EduCueTiming> resolveCueTimings({
   required List<EduBoardCue> cues,
   required String spokenText,
   required List<EdgeWordBoundary> boundaries,
   Map<String, String> cuePhrases = const {},
+  SpokenMathMap? spokenMap,
   int fallbackStartMs = 450,
   int fallbackStaggerMs = 550,
 }) {
@@ -225,14 +276,21 @@ List<EduCueTiming> resolveCueTimings({
 
   final transcript = _BoundaryTranscript.from(boundaries);
   final totalMs = transcript.totalDurationMs;
-  final normSpoken = _normalizeForMatch(spokenText);
+  final mathMap = spokenMap ?? cleanSpokenMathWithMap(spokenText);
+  final effectiveSpoken = mathMap.spoken.isNotEmpty ? mathMap.spoken : spokenText;
+  final normSpoken = _normalizeForMatch(effectiveSpoken);
 
   int fallbackMsFor(int index, String? rawHint) {
     // If the cue's phrase exists in spokenText (even when missing from
     // boundaries), estimate its proportional offset along totalMs.
     if (totalMs > 0 && normSpoken.isNotEmpty && rawHint != null && rawHint.isNotEmpty) {
-      final normHint = _normalizeForMatch(rawHint);
-      if (normHint.length >= 2) {
+      final cleanedHint = cleanSpokenMathWithMap(rawHint).spoken;
+      final candidates = [
+        _normalizeForMatch(cleanedHint),
+        if (cleanedHint != rawHint) _normalizeForMatch(rawHint),
+      ];
+      for (final normHint in candidates) {
+        if (normHint.length < 2) continue;
         final pos = normSpoken.indexOf(normHint);
         if (pos >= 0) {
           return (totalMs * pos / normSpoken.length).round().clamp(0, totalMs);
@@ -247,7 +305,47 @@ List<EduCueTiming> resolveCueTimings({
   }
 
   final results = <EduCueTiming>[];
-  var cursor = 0;
+  // Cues can be listed out of speech order. Only advance the search for
+  // the same phrase, so a repeated cue cannot consume an earlier match.
+  final nextOffset = <String, int>{};
+  final nextWrittenOffset = <String, int>{};
+
+  ({int triggerMs, int endIndex})? findNext(String term) {
+    final hit = transcript.find(term, searchFrom: nextOffset[term] ?? 0);
+    if (hit != null) nextOffset[term] = hit.endIndex;
+    return hit;
+  }
+
+  ({int triggerMs, int endIndex})? matchPhrase(String rawPhrase) {
+    // 1. Project exact written spans through spokenMap when math was rewritten,
+    //    preserving context-sensitive rewrites (e.g. x^2 inside x^20 vs x^2).
+    if (mathMap.segments.isNotEmpty) {
+      for (final projected in _projectWrittenPhrase(mathMap, rawPhrase, searchFrom: nextWrittenOffset[rawPhrase] ?? 0)) {
+        final normProjected = _normalizeForMatch(projected.spokenSlice);
+        if (normProjected.isEmpty) continue;
+        final hit = findNext(normProjected);
+        if (hit != null) {
+          nextWrittenOffset[rawPhrase] = projected.writtenEnd;
+          return hit;
+        }
+      }
+    }
+
+    // 2. Clean raw written math directly into spoken form and match transcript.
+    final cleaned = cleanSpokenMathWithMap(rawPhrase).spoken;
+    final normCleaned = _normalizeForMatch(cleaned);
+    if (normCleaned.isNotEmpty) {
+      final hit = findNext(normCleaned);
+      if (hit != null) return hit;
+    }
+
+    // 3. Fallback to raw normalized form when boundaries kept literal symbols.
+    final normRaw = _normalizeForMatch(rawPhrase);
+    if (normRaw.isNotEmpty && normRaw != normCleaned) {
+      return findNext(normRaw);
+    }
+    return null;
+  }
 
   for (var i = 0; i < cues.length; i++) {
     final cue = cues[i];
@@ -258,19 +356,29 @@ List<EduCueTiming> resolveCueTimings({
     ({int triggerMs, int endIndex})? hit;
 
     if (explicitPhrase != null && explicitPhrase.isNotEmpty) {
-      final normExplicit = _normalizeForMatch(explicitPhrase);
-      if (normExplicit.isNotEmpty) {
-        hit = transcript.find(normExplicit, searchFrom: cursor);
-      }
+      hit = matchPhrase(explicitPhrase);
     } else if (cue.note case final note? when note.trim().isNotEmpty) {
-      for (final term in _noteCandidateTerms(note)) {
-        hit = transcript.find(term, searchFrom: cursor);
-        if (hit != null) break;
+      final trimmedNote = note.trim();
+      if (mathMap.segments.isNotEmpty) {
+        for (final projected in _projectWrittenPhrase(mathMap, trimmedNote, searchFrom: nextWrittenOffset[trimmedNote] ?? 0)) {
+          final normProjected = _normalizeForMatch(projected.spokenSlice);
+          if (normProjected.isEmpty) continue;
+          hit = findNext(normProjected);
+          if (hit != null) {
+            nextWrittenOffset[trimmedNote] = projected.writtenEnd;
+            break;
+          }
+        }
+      }
+      if (hit == null) {
+        for (final term in _noteCandidateTerms(trimmedNote)) {
+          hit = findNext(term);
+          if (hit != null) break;
+        }
       }
     }
 
     if (hit != null) {
-      cursor = math.max(cursor, hit.endIndex);
       final triggerMs = applyLead ? math.max(0, hit.triggerMs + cue.leadMs) : hit.triggerMs;
       results.add(
         EduCueTiming(

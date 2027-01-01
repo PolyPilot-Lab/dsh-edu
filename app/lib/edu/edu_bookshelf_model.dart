@@ -286,6 +286,7 @@ final class EduSubjectBook {
   const EduSubjectBook({
     required this.id,
     required this.name,
+    this.ledgerSubject,
     this.accentIndex = 0,
     this.examDateIso,
     this.materials = const [],
@@ -297,6 +298,10 @@ final class EduSubjectBook {
 
   final String id;
   final String name;
+
+  /// Stable subject name pinned on first rename so study-ledger keys survive
+  /// renames, delete+undo, and re-imports without losing viewed/assisted state.
+  final String? ledgerSubject;
   final int accentIndex;
   final String? examDateIso;
   final List<EduMaterialRecord> materials;
@@ -310,6 +315,13 @@ final class EduSubjectBook {
 
   /// Case- and whitespace-normalized subject name for deduplication and lookup.
   String get normalizedName => normalizeEduSubjectName(name);
+
+  /// Stable subject identity used when constructing study-ledger keys.
+  String get effectiveLedgerSubject {
+    final pinned = ledgerSubject?.trim();
+    if (pinned != null && pinned.isNotEmpty) return pinned;
+    return name;
+  }
 
   /// Total cached source pages across all imported materials in this subject.
   int get totalPages {
@@ -344,6 +356,7 @@ final class EduSubjectBook {
   EduSubjectBook copyWith({
     String? id,
     String? name,
+    String? ledgerSubject,
     int? accentIndex,
     String? examDateIso,
     bool clearExamDate = false,
@@ -355,6 +368,7 @@ final class EduSubjectBook {
   }) => EduSubjectBook(
     id: id ?? this.id,
     name: name ?? this.name,
+    ledgerSubject: ledgerSubject ?? this.ledgerSubject,
     accentIndex: accentIndex ?? this.accentIndex,
     examDateIso: clearExamDate ? null : (examDateIso ?? this.examDateIso),
     materials: materials == null ? this.materials : List.unmodifiable(materials),
@@ -369,6 +383,7 @@ final class EduSubjectBook {
   Map<String, Object?> toJson() => {
     'id': id,
     'name': name,
+    if (ledgerSubject != null && ledgerSubject!.trim().isNotEmpty) 'ledgerSubject': ledgerSubject,
     'accentIndex': accentIndex,
     if (examDateIso != null) 'examDateIso': examDateIso,
     'materials': [for (final material in materials) material.toJson()],
@@ -386,6 +401,9 @@ final class EduSubjectBook {
     if (id == null || rawName == null) return null;
     final name = normalizeEduSubjectDisplayName(rawName);
     if (name.isEmpty) return null;
+    final rawLedgerSubject = _nonEmptyString(raw['ledgerSubject']);
+    final normalizedLedger = rawLedgerSubject == null ? null : normalizeEduSubjectDisplayName(rawLedgerSubject);
+    final ledgerSubject = (normalizedLedger != null && normalizedLedger.isNotEmpty) ? normalizedLedger : null;
     final accentIndex = _parseNonNegativeInt(raw['accentIndex']) ?? 0;
     final examDateIso = _nonEmptyString(raw['examDateIso']);
 
@@ -456,6 +474,7 @@ final class EduSubjectBook {
     return EduSubjectBook(
       id: id,
       name: name,
+      ledgerSubject: ledgerSubject,
       accentIndex: accentIndex,
       examDateIso: examDateIso,
       materials: List.unmodifiable(materials),
@@ -480,6 +499,7 @@ final class EduSubjectBook {
       other is EduSubjectBook &&
           id == other.id &&
           name == other.name &&
+          ledgerSubject == other.ledgerSubject &&
           accentIndex == other.accentIndex &&
           examDateIso == other.examDateIso &&
           updatedAt == other.updatedAt &&
@@ -497,6 +517,7 @@ final class EduSubjectBook {
   int get hashCode => Object.hash(
     id,
     name,
+    ledgerSubject,
     accentIndex,
     examDateIso,
     updatedAt,
@@ -579,6 +600,57 @@ final class EduBookshelfState {
       if (book.normalizedName == key) return book;
     }
     return null;
+  }
+
+  /// Finds a subject book matching [name] by current display name first, then
+  /// by its pre-rename [EduSubjectBook.effectiveLedgerSubject] alias.
+  EduSubjectBook? bookByNameOrLedgerSubject(String name) {
+    final exact = bookByName(name);
+    if (exact != null) return exact;
+    final key = normalizeEduSubjectName(name);
+    if (key.isEmpty) return null;
+    for (final book in books) {
+      if (book.ledgerSubject != null && normalizeEduSubjectName(book.effectiveLedgerSubject) == key) {
+        return book;
+      }
+    }
+    return null;
+  }
+
+  /// Returns selectable active subject display names for material intake and
+  /// batch import pickers, including unmatched historical [ledgerSubjects]
+  /// while never resurrecting archived subjects or pre-rename ledger aliases.
+  List<String> selectableSubjectNames(Iterable<String> ledgerSubjects) {
+    final result = <String>[];
+    final seen = <String>{};
+    for (final book in activeBooks) {
+      if (seen.add(book.normalizedName)) result.add(book.name);
+      if (book.ledgerSubject != null) {
+        final ledgerNorm = normalizeEduSubjectName(book.effectiveLedgerSubject);
+        if (ledgerNorm.isNotEmpty) seen.add(ledgerNorm);
+      }
+    }
+    final archivedNames = {
+      for (final book in archivedBooks) ...[
+        book.normalizedName,
+        if (book.ledgerSubject != null) normalizeEduSubjectName(book.effectiveLedgerSubject),
+      ],
+    };
+    for (final raw in ledgerSubjects) {
+      final trimmed = raw.trim();
+      final norm = normalizeEduSubjectName(trimmed);
+      if (norm.isNotEmpty && !archivedNames.contains(norm) && seen.add(norm)) {
+        result.add(trimmed);
+      }
+    }
+    return result;
+  }
+
+  /// Resolves the stable study-ledger subject key for [subjectName], preserving
+  /// the owning book's pre-rename [EduSubjectBook.effectiveLedgerSubject].
+  String ledgerSubjectForName(String subjectName) {
+    final book = bookByNameOrLedgerSubject(subjectName);
+    return book?.effectiveLedgerSubject ?? subjectName;
   }
 
   /// Locates the exact [EduSourcePageRecord] matching the supplied provenance
@@ -681,7 +753,9 @@ final class EduBookshelfState {
     if (subjectFilter.isNotEmpty) {
       final exact = <EduSubjectBook>[
         for (final book in books)
-          if (book.normalizedName == subjectFilter) book,
+          if (book.normalizedName == subjectFilter ||
+              (book.ledgerSubject != null && normalizeEduSubjectName(book.effectiveLedgerSubject) == subjectFilter))
+            book,
       ];
       if (exact.isNotEmpty) return exact;
       return [

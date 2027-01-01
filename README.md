@@ -42,6 +42,34 @@
 | 课件原答案直接露出来 | 粘贴整页易剧透，失去试做机会 | 离线拆题逐题遮挡参考答案，需要时可点出处徽章回看原页 |
 | 算错步骤靠 AI 凭感觉批 | 容易误判代数等价或口胡纠正 | 本机精确数学等价核验（`verify-math`）+ 手写演算纸圈选首诊 |
 
+### 界面预览
+
+下方界面预览自动跟随 GitHub 浅色 / 深色主题切换：
+
+<table>
+  <tr>
+    <td width="74%" align="center" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/edu-board-showcase-dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/edu-board-showcase-light.png">
+        <img src="docs/assets/edu-board-showcase-light.png" alt="DSH-EDU 互动白板：导数切线与定积分黎曼和双栏可动实验，含动态红圈批注与语音讲读" width="100%">
+      </picture>
+      <br>
+      <b>互动白板与可动实验</b><br>
+      <sub>导数切线与定积分黎曼和双栏板书，支持动态红圈批注、手写圈问与语音讲读</sub>
+    </td>
+    <td width="26%" align="center" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/edu-source-reveal-dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/edu-source-reveal-light.png">
+        <img src="docs/assets/edu-source-reveal-light.png" alt="DSH-EDU 原页溯源层：高等数学定积分讲义逐题遮挡参考答案，查看即记为已看并可预填白板讲解请求" width="100%">
+      </picture>
+      <br>
+      <b>原页溯源与遮答案试做</b><br>
+      <sub>按页对照课件原文，逐题遮挡参考答案，解锁即记入「已看」，一键预填白板讲解请求，确认后发送</sub>
+    </td>
+  </tr>
+</table>
 
 ## 功能与实现
 

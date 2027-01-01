@@ -359,39 +359,33 @@ class _EduBoardCardState extends State<EduBoardCard> {
         fontFamilyFallback: AppType.boardHandCnFallback,
       );
       final tag = step.tag?.trim();
-      Widget ink = _BoardFormulaView(
-        formulaKey: _formulaKey,
-        tex: formula.trim(),
-        style: formulaStyle,
-      );
-      if (normalizeTexForStrokeFont(formula.trim()) case final strokeFormula?
-          when revealRunning && formulaProgress < 0.999) {
-        // Finish the last stroke before dissolving. Only the final typeset
-        // formula participates in layout, including during a seek or skip.
-        const tail = 0.85;
-        final mix = const Interval(tail, 1, curve: Curves.easeInOut).transform(formulaProgress);
-        ink = Stack(
-          alignment: Alignment.center,
-          children: [
-            Opacity(opacity: mix, child: ink),
-            if (formulaProgress > 0.001)
-              Positioned.fill(
-                child: Opacity(
-                  opacity: 1 - mix,
-                  child: EduStrokeFormulaView(
-                    key: ValueKey('edu-stroke-formula-${step.id}'),
-                    text: strokeFormula,
-                    progress: (formulaProgress / tail).clamp(0.0, 1.0),
-                    color: scheme.onSurface,
-                    fontSize: baseFont * 1.9,
-                    strokeWidth: chalk ? 2.15 : 2.0,
-                    chalk: chalk,
-                    nibColor: badgeColor,
-                    showNib: showPenFrontier && formulaProgress < tail,
-                  ),
-                ),
-              ),
-          ],
+      final Widget ink;
+      if (normalizeTexForStrokeFont(formula.trim()) case final strokeFormula?) {
+        // Keep stroke-capable formulas in their handwritten vector strokes
+        // through completion, rebuild, pause, seek, skip, and reduced motion
+        // instead of crossfading into Math.tex after the last stroke.
+        final strokeProgress = revealRunning ? formulaProgress : 1.0;
+        final strokeActive = showPenFrontier && strokeProgress > 0.001 && strokeProgress < 0.999;
+        ink = EduBoardHandwriteReveal(
+          progress: 1.0,
+          singleLine: true,
+          showNib: false,
+          restingNib: resting && !hasBody && !hasWhy,
+          nibColor: badgeColor,
+          chalk: chalk,
+          child: EduStrokeFormulaView(
+            key: ValueKey('edu-stroke-formula-${step.id}'),
+            formulaKey: _formulaKey,
+            text: strokeFormula,
+            semanticsLabel: strokeFormula,
+            progress: strokeProgress,
+            color: scheme.onSurface,
+            fontSize: baseFont * 1.75,
+            strokeWidth: chalk ? 2.15 : 2.0,
+            chalk: chalk,
+            nibColor: badgeColor,
+            showNib: strokeActive,
+          ),
         );
       } else {
         ink = EduBoardHandwriteReveal(
@@ -401,7 +395,11 @@ class _EduBoardCardState extends State<EduBoardCard> {
           restingNib: resting && !hasBody && !hasWhy,
           nibColor: badgeColor,
           chalk: chalk,
-          child: ink,
+          child: _BoardFormulaView(
+            formulaKey: _formulaKey,
+            tex: formula.trim(),
+            style: formulaStyle,
+          ),
         );
       }
       final core = Padding(

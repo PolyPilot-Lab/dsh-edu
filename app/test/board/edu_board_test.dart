@@ -1073,6 +1073,26 @@ void main() {
   });
 
   group('Clean-room stroke formula font, tap-to-skip writing & progressive lab draw', () {
+    test('settled handwriting consumes full TeX commands without changing their meaning', () {
+      expect(normalizeTexForStrokeFont(r'x \leq y \geq z'), 'x ≤ y ≥ z');
+      expect(normalizeTexForStrokeFont(r'x \le y \ge z'), 'x ≤ y ≥ z');
+      expect(normalizeTexForStrokeFont(r'a \neq b'), 'a ≠ b');
+      expect(normalizeTexForStrokeFont(r'a \rightarrow b'), 'a → b');
+      expect(normalizeTexForStrokeFont(r'x \leqslant y'), isNull);
+      expect(normalizeTexForStrokeFont(r'\piano'), isNull);
+      expect(normalizeTexForStrokeFont(r'\neg P'), isNull);
+      expect(normalizeTexForStrokeFont(r'a \cdots b'), isNull);
+      expect(normalizeTexForStrokeFont(r'f^\prime(x)'), isNull);
+    });
+
+    test('settled handwriting leaves unsupported exponents to TeX', () {
+      expect(normalizeTexForStrokeFont(r'x^2 + x^{3}'), 'x² + x³');
+      expect(normalizeTexForStrokeFont(r'x^n'), isNull);
+      expect(normalizeTexForStrokeFont(r'e^4'), isNull);
+      expect(normalizeTexForStrokeFont(r'x^{23}'), isNull);
+      expect(normalizeTexForStrokeFont(r'x^2^3'), isNull);
+    });
+
     test('normalizeTexForStrokeFont accepts simple single-line math and rejects complex TeX', () {
       expect(normalizeTexForStrokeFont(r"f(x) = x^2"), 'f(x) = x²');
       expect(normalizeTexForStrokeFont(r"f'(x) = 2x"), "f'(x) = 2x");
@@ -1104,12 +1124,17 @@ void main() {
       // Advance into the formula slice (14 chars/s: ~410ms..~1190ms of step 1).
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
-      expect(find.byKey(const ValueKey('edu-stroke-formula-s1')), findsOneWidget);
+      final midStroke = tester.widget<EduStrokeFormulaView>(find.byKey(const ValueKey('edu-stroke-formula-s1')));
+      expect(midStroke.progress, allOf(greaterThan(0), lessThan(1)));
+      expect(midStroke.showNib, isTrue);
 
-      // Tapping the card skips the rest of the writing animation immediately.
+      // Tapping the card skips the rest of the writing animation immediately
+      // while preserving the completed handwritten stroke formula (no Math.tex swap).
       await tester.tap(find.text('求切线斜率'));
       await tester.pump();
-      expect(find.byKey(const ValueKey('edu-stroke-formula-s1')), findsNothing);
+      final skippedStroke = tester.widget<EduStrokeFormulaView>(find.byKey(const ValueKey('edu-stroke-formula-s1')));
+      expect(skippedStroke.progress, 1.0);
+      expect(skippedStroke.showNib, isFalse);
       // The formula can settle before the timer-driven teacher cues. Advance
       // through their original writing window even when no frame is pending.
       await tester.pump(Duration(milliseconds: EduBoardWritingNotifier.durationMsForStep(doc.steps.first)));

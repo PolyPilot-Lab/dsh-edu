@@ -280,7 +280,7 @@ abstract final class EduMaterialIntakePipeline {
 
   /// Atomically ensures [subjectName] exists on the personal bookshelf,
   /// converts extracted [EduMaterialPage] entries into [EduSourcePageRecord]
-  /// provenance records, persists them via
+  /// provenance records, persists them strictly via
   /// [EduBookshelfNotifier.ensureSubjectAndAddMaterial], and returns the
   /// persisted record.
   static Future<EduMaterialRecord> persistToBookshelf({
@@ -288,6 +288,7 @@ abstract final class EduMaterialIntakePipeline {
     required String subjectName,
     required EduAnalyzedIntake analyzed,
     DateTime? now,
+    bool strictPersist = true,
   }) async {
     final normalizedSubject = normalizeEduSubjectDisplayName(subjectName);
     final effectiveSubject = normalizedSubject.isEmpty ? '未分科' : normalizedSubject;

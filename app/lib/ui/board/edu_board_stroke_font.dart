@@ -28,27 +28,8 @@ class _StrokeGlyph {
 /// CJK labels, or long multi-term expressions).
 String? normalizeTexForStrokeFont(String raw) {
   final trimmed = raw.trim();
-  if (trimmed.isEmpty) return null;
-  if (trimmed.contains('\n') ||
-      trimmed.contains(r'\frac') ||
-      trimmed.contains(r'\dfrac') ||
-      trimmed.contains(r'\tfrac') ||
-      trimmed.contains(r'\begin') ||
-      trimmed.contains(r'\end') ||
-      trimmed.contains(r'\sum') ||
-      trimmed.contains(r'\lim') ||
-      trimmed.contains(r'\int_') ||
-      trimmed.contains(r'\sqrt{') ||
-      trimmed.contains(r'\left') ||
-      trimmed.contains(r'\right') ||
-      trimmed.contains(r'\overline') ||
-      trimmed.contains(r'\vec') ||
-      trimmed.contains(r'\hat') ||
-      trimmed.contains('_')) {
-    return null;
-  }
+  if (trimmed.isEmpty || trimmed.contains('\n') || trimmed.contains('_')) return null;
 
-  var s = trimmed;
   const replacements = <String, String>{
     r'\quad': '  ',
     r'\qquad': '  ',
@@ -81,13 +62,14 @@ String? normalizeTexForStrokeFont(String raw) {
     '^3': '³',
     '^{3}': '³',
   };
-  for (final entry in replacements.entries) {
-    s = s.replaceAll(entry.key, entry.value);
-  }
-  // Reject any remaining backslash commands or grouping braces.
-  if (s.contains(r'\') || s.contains('{') || s.contains('}')) {
-    return null;
-  }
+  // Tokenize entire control words. Replacing prefixes (e.g. \le inside
+  // \leq) would leave stray letters in the permanent handwritten result.
+  var s = trimmed.replaceAllMapped(
+    RegExp(r'\\(?:[a-zA-Z]+|.)|\^(?:\{[23]\}|[23](?![0-9]))'),
+    (match) => replacements[match[0]] ?? match[0]!,
+  );
+  // Unsupported commands, grouping and scripts need full TeX layout.
+  if (RegExp(r'[\\{}^]|[²³]\s*[²³]').hasMatch(s)) return null;
   s = s.replaceAll(RegExp(r' {3,}'), '  ').trim();
   if (s.isEmpty || s.length > 34) return null;
   return canRenderEduStrokeFormula(s) ? s : null;
@@ -106,8 +88,9 @@ bool canRenderEduStrokeFormula(String text) {
 
 /// Pre-laid-out stroke paths for a single-line mathematical expression.
 class EduStrokeFormulaLayout {
-  EduStrokeFormulaLayout._(this.paths, this.lengths, this.totalLength, this.size);
+  EduStrokeFormulaLayout._(this.text, this.paths, this.lengths, this.totalLength, this.size);
 
+  final String text;
   final List<Path> paths;
   final List<double> lengths;
   final double totalLength;
@@ -156,7 +139,7 @@ class EduStrokeFormulaLayout {
     }
 
     final width = math.max(0.0, cursorX - (cursorX > 0 ? fontSize * letterSpacing : 0.0));
-    return EduStrokeFormulaLayout._(paths, lengths, totalLen, Size(width, fontSize * 1.04));
+    return EduStrokeFormulaLayout._(text, paths, lengths, totalLen, Size(width, fontSize * 1.04));
   }
 
   static bool _isMathVariable(String ch) {
@@ -310,6 +293,8 @@ class EduStrokeFormulaView extends StatelessWidget {
     this.chalk = false,
     this.nibColor,
     this.showNib = true,
+    this.formulaKey,
+    this.semanticsLabel,
   });
 
   final String text;
@@ -321,24 +306,39 @@ class EduStrokeFormulaView extends StatelessWidget {
   final Color? nibColor;
   final bool showNib;
 
+  /// Optional key attached to the tight [FittedBox] for anchor measurement.
+  final Key? formulaKey;
+
+  /// Accessible label exposed to screen readers; defaults to [text].
+  final String? semanticsLabel;
+
   @override
   Widget build(BuildContext context) {
     final disableAnim = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final effectiveProgress = disableAnim ? 1.0 : progress.clamp(0.0, 1.0);
     final layout = EduStrokeFormulaLayout.build(text, fontSize: fontSize);
-    return FittedBox(
-      fit: BoxFit.scaleDown,
-      alignment: Alignment.center,
-      child: CustomPaint(
-        size: Size(math.max(8.0, layout.size.width + 6), math.max(12.0, layout.size.height + 4)),
-        painter: EduStrokeFormulaPainter(
-          layout: layout,
-          progress: effectiveProgress,
-          color: color,
-          strokeWidth: strokeWidth,
-          chalk: chalk,
-          nibColor: nibColor,
-          showNib: showNib && !disableAnim,
+    return Semantics(
+      container: true,
+      label: effectiveProgress > 0.001 ? (semanticsLabel ?? text) : null,
+      readOnly: true,
+      child: FittedBox(
+        key: formulaKey,
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.center,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: CustomPaint(
+            size: Size(math.max(8.0, layout.size.width + 8), math.max(12.0, layout.size.height + 4)),
+            painter: EduStrokeFormulaPainter(
+              layout: layout,
+              progress: effectiveProgress,
+              color: color,
+              strokeWidth: strokeWidth,
+              chalk: chalk,
+              nibColor: nibColor,
+              showNib: showNib && !disableAnim,
+            ),
+          ),
         ),
       ),
     );
@@ -388,6 +388,8 @@ class EduStrokeFormulaPainter extends CustomPainter {
       old.chalk != chalk ||
       old.nibColor != nibColor ||
       old.showNib != showNib ||
+      old.layout.text != layout.text ||
+      old.layout.size != layout.size ||
       old.layout.totalLength != layout.totalLength;
 }
 

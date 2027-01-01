@@ -3,6 +3,7 @@
 // and opens directly in the 70/30 tablet split whiteboard on wide EDU screens
 // (falling back to standalone [EduBoardPage.route] on narrow phones or isolated hosts).
 
+import 'dart:async' show unawaited;
 import 'dart:convert';
 
 import 'package:dsh_client/dsh_client.dart' show AssistantChatItem;
@@ -14,6 +15,7 @@ import '../../board/edu_board_fences.dart' show extractEduBoardFences;
 import '../../board/edu_board_model.dart';
 import '../../board/edu_board_patch.dart';
 import '../../board/edu_board_stream.dart';
+import '../../edu/edu_onboarding_profile.dart' show EduFirstDayMilestone;
 import '../../edu/edu_workspace_bridge.dart' show eduBoardArchiveProvider;
 import '../../feel/feel.dart';
 import '../../speech/call/chat_call.dart';
@@ -21,10 +23,12 @@ import '../../state/chat_state.dart' show chatProvider;
 import '../../state/edu_board_split_state.dart';
 import '../../state/edu_edition.dart';
 import '../../state/edu_host_scope.dart' show eduHostScopeProvider;
+import '../../state/edu_onboarding_state.dart' show eduOnboardingProvider;
 import '../../state/sessions_state.dart' show currentSessionProvider;
 import '../chat/dsh_ui/dsh_ui_scope.dart';
 import '../chat/render/code_block.dart';
 import '../common/pressable.dart';
+import '../onboarding/edu_onboarding_launch.dart' show eduShouldTrackOnboardingMilestones;
 import '../shell/adaptive/adaptive_layout.dart' show WindowClass;
 import '../shell/adaptive/adaptive_scaffold.dart' show AdaptiveChrome;
 import '../theme/app_icons.dart';
@@ -246,6 +250,15 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
 
     final shellWindow = AdaptiveChrome.maybeOf(context)?.layout.window ?? MediaQuery.sizeOf(context);
     final edu = container?.read(eduEditionProvider) ?? false;
+    if (container != null && edu) {
+      final onboardingState = container.read(eduOnboardingProvider);
+      if (eduShouldTrackOnboardingMilestones(onboardingState) &&
+          !onboardingState.profile.completedMilestones.contains(EduFirstDayMilestone.tryInteractiveBoard)) {
+        unawaited(
+          container.read(eduOnboardingProvider.notifier).completeMilestone(EduFirstDayMilestone.tryInteractiveBoard),
+        );
+      }
+    }
     final hostScope = EduBoardSplitHostScope.maybeOf(context);
     final hostCanSplit = hostScope?.canSplit ?? false;
     final canSplit =
