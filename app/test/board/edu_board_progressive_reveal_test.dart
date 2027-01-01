@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:dsh_app/board/edu_board_archive.dart';
 import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
@@ -70,6 +73,7 @@ class _MemoryArchive extends EduBoardArchive {
   _MemoryArchive() : super(rootDir: () async => throw StateError('in-memory test archive'));
 
   final Map<String, EduBoardSnapshot> boards = {};
+  Completer<void>? loadGate;
 
   @override
   Future<EduBoardSnapshot?> loadSnapshot(String id, {String? sessionId}) async => boards[id];
@@ -79,6 +83,7 @@ class _MemoryArchive extends EduBoardArchive {
     EduBoardDoc doc, {
     String? sessionId,
   }) async {
+    if (loadGate != null) await loadGate!.future;
     return (id: doc.id, snapshot: boards[doc.id], ink: null, reveal: null);
   }
 
@@ -192,6 +197,41 @@ void main() {
       expect(_canvas(tester).layout.columns, hasLength(2));
       expect(_canvas(tester).activeStepId, 's3');
       expect(_card('s4'), findsNothing);
+    });
+
+    testWidgets('streaming appends keep a paused lecture at its checkpoint and continue onto the next card', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final full = parseEduBoard(_fourStepJson)!;
+      final first = full.copyWith(
+        columns: [EduBoardColumn(id: 'c1', title: '一、引入', steps: [full.steps.first])],
+        steps: [full.steps.first],
+      );
+      final archive = _MemoryArchive();
+      Widget page(EduBoardDoc doc, {bool streaming = true}) =>
+          _wrap(EduBoardPage(doc: doc, archive: archive, isStreaming: streaming));
+      await tester.pumpWidget(page(first));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.dragFrom(const Offset(780, 430), const Offset(-120, 40));
+      await tester.pump();
+      expect(find.text('第 1 步已暂停'), findsOneWidget);
+      await tester.pumpWidget(page(full));
+      await tester.pumpWidget(page(parseEduBoard(_fourStepJson)!, streaming: false));
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.text('第 1 步已暂停'), findsOneWidget);
+      expect(_canvas(tester).layout.steps.keys, ['s1']);
+      await tester.tap(find.byKey(const ValueKey('edu-board-resume-checkpoint')));
+      for (var i = 0; i < 120 && _card('s2').evaluate().isEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(_canvas(tester).activeStepId, 's2');
+      expect(_canvas(tester).layout.steps.keys, ['s1', 's2']);
+      await tester.pumpWidget(const SizedBox.shrink());
     });
 
     testWidgets('reveal=all streaming append syncs active step, bottom bar, and camera together', (tester) async {
@@ -335,6 +375,41 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
+    });
+
+    test('replaying an earlier step does not roll back an archived board', () async {
+      final root = await Directory.systemTemp.createTemp('edu-board-replay-');
+      addTearDown(() => root.delete(recursive: true));
+      final doc = parseEduBoard(_fourStepJson)!;
+      final archive = EduBoardArchive(rootDir: () async => root);
+      await archive.saveSnapshot(EduBoardSnapshot.fromDoc(doc, revealedCount: 4));
+      await archive.updateRevealedCount(doc.id, 2, source: doc);
+      final reopened = EduBoardArchive(rootDir: () async => root);
+      expect((await reopened.loadSnapshot(doc.id))!.revealedCount, 4);
+      await reopened.updateRevealedCount(doc.id, 1);
+      expect((await reopened.loadSnapshot(doc.id))!.revealedCount, 1);
+    });
+
+    testWidgets('a delayed restore cannot expand future steps during a paused manual lecture', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final doc = parseEduBoard(_fourStepJson)!;
+      final archive = _MemoryArchive()..loadGate = Completer<void>();
+      archive.boards[doc.id] = EduBoardSnapshot.fromDoc(doc, revealedCount: 4);
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.dragFrom(const Offset(780, 430), const Offset(-120, 40));
+      await tester.pump();
+      expect(find.text('第 1 步已暂停'), findsOneWidget);
+      archive.loadGate!.complete();
+      await tester.pumpAndSettle();
+      expect(_canvas(tester).layout.steps.keys, ['s1']);
+      expect(find.text('第 1 步已暂停'), findsOneWidget);
+      expect(archive.boards[doc.id]!.revealedCount, 4);
+      await tester.pumpWidget(const SizedBox.shrink());
     });
 
     testWidgets('starting lecture after reveal-all collapses unreached cards back out of view', (tester) async {

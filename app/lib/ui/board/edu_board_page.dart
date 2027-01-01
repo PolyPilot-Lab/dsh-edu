@@ -274,7 +274,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   final ValueNotifier<int> _cueCountNotifier = ValueNotifier<int>(0);
 
   late EduBoardDoc _doc = widget.doc;
-  int get _openingCount => (widget.autoStartLecture || _doc.revealStepByStep) ? 1 : _doc.steps.length;
+  // A paused walkthrough still owns the visible prefix when a late archive read completes.
+  bool get _lectureControlsReveal => widget.autoStartLecture || _isPlayerRunning || (_player?.hasCheckpoint ?? false);
+  int get _openingCount => _doc.revealStepByStep || _lectureControlsReveal ? 1 : _doc.steps.length;
   late int _revealedCount = _authorizedPrefix(_openingCount);
   int _activeIndex = 0;
   EduBoardTool _tool = EduBoardTool.pan;
@@ -597,7 +599,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       // The committed message can arrive after an in-place voice correction.
       // Its newly available storage alias does not supersede that correction.
       if (receivedAlias && !identical(_doc, oldWidget.doc)) return;
-      if (_player != null && !identical(_doc, widget.doc)) _stopAutoPlay();
+      final lectureControlsReveal = _lectureControlsReveal;
+      final player = _player;
+      if (player != null && !identical(_doc, widget.doc)) {
+        // An in-flight ledger decision belongs to the exact document that requested it.
+        if (!oldWidget.isStreaming || _awaitingLedger || !player.followStream(widget.doc)) {
+          _stopAutoPlay();
+        }
+      }
       final prevLen = _doc.steps.length;
       final replacing = (receivedAlias || (!widget.isStreaming && !oldWidget.isStreaming)) &&
           !sameEduBoardStepPrefix(_doc, widget.doc);
@@ -618,7 +627,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         _restoration = _restoreState(liveUpdate: oldWidget.isStreaming, receivedAlias: true);
         return;
       }
-      final revealAllOnUpdate = !doc.revealStepByStep && !widget.autoStartLecture && !_isPlayerRunning;
+      final revealAllOnUpdate = !doc.revealStepByStep && !lectureControlsReveal;
       final target = revealAllOnUpdate
           ? doc.steps.length
           : replacing
@@ -873,20 +882,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     // the original fence. A subsequent live change still has write authority.
     _saveDocument(liveUpdate: _liveUpdateWhileRestoring && !(resolvedAlias && archiveSnap != null));
     if (_revealChangedWhileRestoring) unawaited(_persistRevealedCount(_revealedCount));
-    if (resolvedAlias) {
-      final target = liveUpdate &&
-              archiveSnap == null &&
-              !_doc.revealStepByStep &&
-              !widget.autoStartLecture &&
-              !_isPlayerRunning
-          ? _doc.steps.length
-          : _openingCount;
-      unawaited(_revealThrough(target));
-    }
-    if (restoreCount != null &&
-        restoreCount > _revealedCount &&
-        !widget.autoStartLecture &&
-        !_isPlayerRunning) {
+    if (resolvedAlias) unawaited(_revealThrough(_openingCount));
+    if (restoreCount != null && restoreCount > _revealedCount && !_lectureControlsReveal) {
       unawaited(_revealThrough(restoreCount, persist: false));
     }
   }
