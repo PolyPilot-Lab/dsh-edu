@@ -37,10 +37,14 @@ class EduParsedQuestion {
     this.correctOptionIndex,
     this.points,
     this.diagnosticNote,
+    this.ledgerKey,
   });
 
   /// Deterministic unique identifier for this parsed question.
   final String id;
+
+  /// Existing key for a retest loaded directly from the ledger.
+  final String? ledgerKey;
 
   /// Question number label from the paper (e.g. `'1'`, `'2'`) or fallback ordinal.
   final String numberLabel;
@@ -491,6 +495,10 @@ class _TableSpec {
     return trimmed.split(delimiter).map((c) => c.trim()).toList();
   }
 }
+
+bool containsAnswerTable(String text) => text.split('\n').any(
+  (line) => _detectTableHeader(_cleanLine(line).replaceAll('"', '')) != null,
+);
 
 _TableSpec? _detectTableHeader(String row) {
   final String delimiter;
