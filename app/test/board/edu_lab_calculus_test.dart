@@ -385,5 +385,64 @@ void main() {
 
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('Fourier synthesis keeps zero vertical jitter and single-row readouts across N=1..15', (tester) async {
+      // Standard whiteboard card inner width (380dp column - 32dp card padding = 348dp).
+      const spec = EduLabSignalWaveSpec(
+        mode: EduSignalWaveMode.fourier,
+        waveform: EduFourierWaveform.square,
+        harmonics: 5,
+      );
+
+      await tester.pumpWidget(
+        _wrapLab(const SignalWaveLabWidget(spec: spec), dark: true, width: 348),
+      );
+      await tester.pumpAndSettle();
+
+      // Default state hides reset button semantically and by key, while reserving its height.
+      expect(find.byKey(const ValueKey('lab-reset-btn')), findsNothing);
+      final baseRect = tester.getRect(find.byType(SignalWaveLabWidget));
+      final baseRmsRect = tester.getRect(find.byKey(const ValueKey('lab-readout-RMS误差')));
+      final baseWaveRect = tester.getRect(find.byKey(const ValueKey('lab-readout-波形')));
+      expect(baseRmsRect.top, closeTo(baseWaveRect.top, 0.5));
+      // Fixed 3-decimal RMS formatting (never trimmed to 0.2).
+      expect(find.textContaining('0.200'), findsOneWidget);
+
+      final sliderFinder = find.byKey(const ValueKey('wave-harmonics-slider'));
+      final sliderRect = tester.getRect(sliderFinder);
+
+      // Drag across N=1, N=2, N=9, N=10, N=15 and check every waveform for zero vertical shift.
+      for (final formKey in ['wave-form-square', 'wave-form-sawtooth', 'wave-form-triangle']) {
+        await tester.tap(find.byKey(ValueKey(formKey)));
+        await tester.pumpAndSettle();
+        for (final frac in [0.0, 0.15, 0.5, 0.65, 1.0]) {
+          final targetX = sliderRect.left + 12 + (sliderRect.width - 24) * frac;
+          await tester.tapAt(Offset(targetX, sliderRect.center.dy));
+          await tester.pumpAndSettle();
+
+          final curRect = tester.getRect(find.byType(SignalWaveLabWidget));
+          final curWaveRect = tester.getRect(find.byKey(const ValueKey('lab-readout-波形')));
+          final curRmsRect = tester.getRect(find.byKey(const ValueKey('lab-readout-RMS误差')));
+          expect(
+            curRect.height,
+            closeTo(baseRect.height, 0.5),
+            reason: 'Height jumped for $formKey at slider frac=$frac',
+          );
+          expect(
+            curRmsRect.top,
+            closeTo(curWaveRect.top, 0.5),
+            reason: 'RMS readout wrapped to second line for $formKey at slider frac=$frac',
+          );
+        }
+      }
+
+      // Reset button is visible and returns cleanly to default without height shift.
+      expect(find.byKey(const ValueKey('lab-reset-btn')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('lab-reset-btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('lab-reset-btn')), findsNothing);
+      expect(tester.getRect(find.byType(SignalWaveLabWidget)).height, closeTo(baseRect.height, 0.5));
+      expect(tester.takeException(), isNull);
+    });
   });
 }
