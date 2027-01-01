@@ -88,6 +88,10 @@ class ReadAloudController extends Notifier<ReadAloudState> {
   bool _modifiedEdgeDefaultSpeed = false;
   final Map<String, Future<void>> _prefetchInFlight = {};
 
+  /// Identifies one read across loading, rate changes and playback ticks.
+  /// Different pages can start successive reads of the same message ID.
+  int? get activeRun => state.id == null ? null : _run;
+
   @override
   ReadAloudState build() {
     ref.onDispose(() {
@@ -198,12 +202,12 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       return;
     }
     final utteranceRate = state.playbackRate;
+    final run = ++_run;
     state = ReadAloudState(
       id: messageId,
       phase: ReadAloudPhase.loading,
       playbackRate: utteranceRate,
     );
-    final run = ++_run;
     // The chosen voice, once the settings have been read (never a guess).
     final settings = await ref.read(speechVoiceSettingsProvider.notifier).ready();
     if (run != _run || !ref.mounted) return;
