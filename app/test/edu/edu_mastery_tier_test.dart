@@ -10,6 +10,7 @@
 //   quick-reference suppression, draft chip removal, session isolation, and
 //   post-send cleanup / failed-send restore.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -32,6 +33,7 @@ import 'package:dsh_app/state/workspaces_state.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/chat/chat_list.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
+import 'package:dsh_app/ui/chat/widgets/attachments.dart';
 import 'package:dsh_app/ui/edu/edu_mastery_tier_selector.dart';
 import 'package:dsh_app/ui/edu/edu_material_intake_sheet.dart';
 import 'package:dsh_app/ui/shell/home_shell.dart';
@@ -956,6 +958,114 @@ void main() {
         expect(chat.sent.single, isNot(contains('本课节奏偏好')));
       },
     );
+
+    for (final removeFileFirst in [true, false]) {
+      testWidgets('discarded intake does not pace ordinary chat (remove file first: $removeFileFirst)', (tester) async {
+        _useTabletView(tester);
+        final harness = ChatHarness(created: 'ordinary');
+        await _pumpShell(tester, harness: harness);
+        final container = _container(tester);
+        final file = DraftAttachment.sniff('notes.pdf', _scannedPdf);
+        container.read(composeInboxProvider.notifier).push(
+          ComposeRequest(
+            skill: kEduPracticeSkillName,
+            attachments: [file],
+            masteryTier: EduMasteryTier.sprint,
+          ),
+        );
+        await pumpFrames(tester, 8);
+        final chip = find.byKey(const ValueKey('edu_composer_mastery_tier_chip'));
+        final field = find.byType(TextField).first;
+        void removeFile() => tester.widget<ComposerTray>(find.byType(ComposerTray)).onRemove(file);
+
+        if (removeFileFirst) {
+          removeFile();
+        } else {
+          await tester.enterText(field, '');
+        }
+        await pumpFrames(tester, 5);
+        expect(chip, findsOneWidget, reason: 'The skill or the material is still present.');
+        if (removeFileFirst) {
+          await tester.enterText(field, '你好');
+        } else {
+          removeFile();
+          await pumpFrames(tester, 3);
+          expect(container.read(draftStoreProvider).drafts['new'], isNull);
+          await tester.enterText(field, '你好');
+        }
+        await pumpFrames(tester, 5);
+        final draft = container.read(draftStoreProvider).drafts['new']!;
+        expect(draft.text, '你好');
+        expect(draft.attachments, isEmpty);
+        expect(draft.masteryTierFor(container.read(eduHostScopeProvider)), isNull);
+        expect(chip, findsNothing);
+        await tester.tap(find.byIcon(AppIcons.send).first);
+        await pumpFrames(tester, 5);
+        expect(harness.controllers['ordinary']!.sent.single, '你好');
+      });
+    }
+
+    for (final withdraw in [true, false]) {
+      testWidgets('foreign tier alone does not block recovery after switching chat (withdraw: $withdraw)', (tester) async {
+        _useTabletView(tester);
+        final queued = PendingPrompt(
+          requestId: 'queued',
+          text: '你好',
+          time: DateTime(2027),
+          mode: SendMode.steer,
+          inboxId: 'inbox',
+          slot: InboxSlot.nextTurn,
+        );
+        final harness = ChatHarness(
+          states: {
+            's1': ChatState(loading: false, pending: [if (withdraw) queued]),
+            's2': const ChatState(loading: false),
+          },
+        );
+        await _pumpShell(tester, harness: harness);
+        final container = _container(tester);
+        final scopeA = container.read(eduHostScopeProvider);
+        container.read(draftStoreProvider.notifier).save(
+          's1',
+          '/edu-practice ',
+          const [],
+          masteryTierHostScope: scopeA,
+          masteryTier: EduMasteryTier.partial,
+        );
+        container.read(activeHostProvider.notifier).select(const HostRef.ssh('other-host'));
+        await pumpFrames(tester, 4);
+        final scopeB = container.read(eduHostScopeProvider);
+        expect(scopeB, isNot(scopeA));
+        final sessions = container.read(currentSessionProvider.notifier);
+        sessions.select('s1');
+        await pumpFrames(tester, 6);
+        final chat = harness.controllers['s1']!;
+        final field = find.byType(TextField).first;
+        if (withdraw) {
+          await tester.enterText(field, '');
+          await pumpFrames(tester, 2);
+          tester.widget<ChatList>(find.byType(ChatList)).onWithdraw!(queued);
+          expect(chat.withdrawn, ['queued']);
+          sessions.select('s2');
+        } else {
+          final result = Completer<bool>();
+          chat.sendResult = result.future;
+          await tester.enterText(field, queued.text);
+          await pumpFrames(tester, 2);
+          await tester.tap(find.byIcon(AppIcons.send).first);
+          await pumpFrames(tester, 3);
+          expect(chat.sent.single, queued.text);
+          sessions.select('s2');
+          result.complete(false);
+        }
+        await pumpFrames(tester, 5);
+        final recovered = container.read(draftStoreProvider).drafts['s1']!;
+        expect(recovered.text, queued.text);
+        expect(recovered.masteryTierFor(scopeA), EduMasteryTier.partial);
+        expect(recovered.masteryTierFor(scopeB), isNull);
+        expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+      });
+    }
 
     testWidgets(
       'switching active host clears and isolates unsent draft masteryTier on new and same-ID sessions',

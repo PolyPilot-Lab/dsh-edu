@@ -34,6 +34,9 @@ class ChatDraft {
   final DateTime updatedAt;
 
   EduMasteryTier? masteryTierFor(String hostScope) => masteryTiers[hostScope];
+
+  // A different host's pacing choice can keep an otherwise empty slot alive.
+  bool hasContentFor(String hostScope) => text.isNotEmpty || attachments.isNotEmpty || masteryTierFor(hostScope) != null;
 }
 
 class DraftState {

@@ -561,9 +561,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (_sendToolbar != null && text != _sendToolbar!.text) {
       setState(() => _sendToolbar = null);
     }
-    if (_masteryTier != null && isEduQuickReferencePrompt(text)) {
-      setState(() => _masteryTier = null);
-    }
     final slash = text.trimLeft().startsWith('/');
     _slashDraft.value = slash ? value : null;
     final dismissed = _dismissedSlashText;
@@ -691,7 +688,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
+  // Removing the last material and its skill ends this lesson. A skill can
+  // also stand alone (e.g. a quoted exercise restored from the queue).
+  EduMasteryTier? _tierForDraft(EduMasteryTier? tier, String text, List<DraftAttachment> attachments) {
+    if (tier == null || isEduQuickReferencePrompt(text)) return null;
+    if (attachments.isNotEmpty) return tier;
+    final words = text.split(RegExp(r'\s+'));
+    if (words.contains('/$kEduPracticeSkillName') || words.contains('/$kEduBoardSkillName')) return tier;
+    return eduCountsAsStudySubmission(text) ? tier : null;
+  }
+
   void _saveDraft() {
+    if (_masteryTier != null && _tierForDraft(_masteryTier, _input.text, _drafts) == null) {
+      setState(() => _masteryTier = null);
+    }
     if (_handedSkills.isNotEmpty) {
       final words = _input.text.split(RegExp(r'\s+')).toSet();
       final count = _handedSkills.length;
@@ -715,7 +725,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _draftHostScope = ref.read(eduHostScopeProvider);
     _drafts = draft?.attachments ?? const [];
     _handedSkills = {...?draft?.handedSkills};
-    _masteryTier = isEduQuickReferencePrompt(text) ? null : draft?.masteryTierFor(_draftHostScope);
+    _masteryTier = _tierForDraft(draft?.masteryTierFor(_draftHostScope), text, _drafts);
     _updateDraftSkills();
     _input.restoreDraft(text);
   }
@@ -801,9 +811,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       retireConnection();
       if (previous == next) return;
       _draftHostScope = next;
-      final nextTier = isEduQuickReferencePrompt(_input.text)
-          ? null
-          : ref.read(draftStoreProvider).drafts[_draftKey]?.masteryTierFor(next);
+      final nextTier = _tierForDraft(
+        ref.read(draftStoreProvider).drafts[_draftKey]?.masteryTierFor(next),
+        _input.text,
+        _drafts,
+      );
       if (_masteryTier != nextTier) {
         setState(() => _masteryTier = nextTier);
       }
@@ -1379,7 +1391,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           : detected;
       // A bare upload is not by itself a request to solve the exercise.
       final lecture = intent.isLearning && intent.kind != EduLearningKind.uploadStudy;
-      final activeMasteryTier = edu && generate == null && !isEduQuickReferencePrompt(typed) ? masteryTier : null;
+      final activeMasteryTier = edu && generate == null ? _tierForDraft(masteryTier, typed, drafts) : null;
       final message = composeEduOutgoingMessage(
         text,
         boardTeachingNote: lecture ? eduBoardTeachingNote : null,
@@ -1491,7 +1503,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (!_matchesHostScope(hostScope)) return;
     if (_draftKey != sessionId) {
       // Moved on to another conversation: back into its own draft.
-      if (ref.read(draftStoreProvider).drafts[sessionId] == null) {
+      if (ref.read(draftStoreProvider).drafts[sessionId]?.hasContentFor(hostScope) != true) {
         _draftStore.save(
           sessionId,
           text,
@@ -2252,11 +2264,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _draftHostScope = ref.read(eduHostScopeProvider);
       _drafts = merged.attachments;
       _sendToolbar = null;
-      if (skill == kEduSourceSkillName || (skill.isEmpty && isEduQuickReferencePrompt(merged.text))) {
-        _masteryTier = null;
-      } else if (request.masteryTier != null || skill.isNotEmpty) {
-        _masteryTier = request.masteryTier;
-      }
     });
     if (skill.isNotEmpty) {
       const intakeSkills = {
@@ -2274,6 +2281,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       if (!request.voice) _focus.requestFocus();
     } else {
       _compose(merged.text, quoteChip: false, focus: !request.voice);
+    }
+    if (request.masteryTier != null || skill.isNotEmpty) {
+      _masteryTier = skill == kEduSourceSkillName ? null : request.masteryTier;
     }
     _saveDraft();
     if (request.voice) {
@@ -2401,7 +2411,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (_draftKey != sessionId) {
       // The queue removal succeeded, but its text still belongs to that chat.
       // Preserve an existing draft as a whole, including its quote.
-      if (ref.read(draftStoreProvider).drafts[sessionId] == null) {
+      if (ref.read(draftStoreProvider).drafts[sessionId]?.hasContentFor(hostScope) != true) {
         _giveBackLost(hostScope, sessionId, [prompt]);
       }
       return;
@@ -2421,15 +2431,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       });
       restored = true;
     }
+    if (canRestoreAttachments) {
+      setState(() => _drafts = prompt.attachments);
+      restored = true;
+    }
     if (canRestoreText) {
       if (quote != null && ref.read(composerQuoteProvider)[sessionId] == null) {
         ref.read(composerQuoteProvider.notifier).set(sessionId, quote);
       }
       _input.text = body;
-      restored = true;
-    }
-    if (canRestoreAttachments) {
-      setState(() => _drafts = prompt.attachments);
       restored = true;
     }
     if (restored) {
