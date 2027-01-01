@@ -507,7 +507,8 @@ class _TableSpec {
   });
 
   final String delimiter;
-  final int columnCount;
+  // A damaged header can identify an answer table but cannot safely map cells.
+  final int? columnCount;
   final int promptCol;
   final List<int> answerCols;
   final List<({String label, int col})> optionCols;
@@ -515,15 +516,37 @@ class _TableSpec {
   final int whyCol;
   final int hintCol;
 
-  List<String> splitRow(String row) {
-    final trimmed = delimiter == '|' ? row.replaceFirst(RegExp(r'^\|'), '').replaceFirst(RegExp(r'\|$'), '') : row;
-    return trimmed.split(delimiter).map((c) => c.trim()).toList();
+  List<String>? splitRow(String row) {
+    final count = columnCount;
+    if (count == null) return null;
+    final cells = _tableCells(row, delimiter);
+    if (cells == null || (delimiter == ',' ? cells.length != count : cells.length > count)) return null;
+    return cells;
   }
 }
 
-bool containsAnswerTable(String text) => text.split('\n').any(
-  (line) => _detectTableHeader(_cleanLine(line).replaceAll('"', '')) != null,
-);
+// Consume the separator with each field so a malformed quote cannot shift an
+// answer into a visible column. A final comma still produces an empty field.
+final _csvField = RegExp(r'(?: *"((?:[^"]|"")*)" *|([^",]*))(,|$)');
+
+List<String>? _tableCells(String row, String delimiter) {
+  if (delimiter != ',' || !row.contains('"')) {
+    final trimmed = delimiter == '|' ? row.replaceFirst(RegExp(r'^\|'), '').replaceFirst(RegExp(r'\|$'), '') : row;
+    return trimmed.split(delimiter).map((c) => c.trim()).toList();
+  }
+  final cells = <String>[];
+  var offset = 0;
+  while (true) {
+    final field = _csvField.matchAsPrefix(row, offset);
+    if (field == null) return null;
+    cells.add((field.group(1)?.replaceAll('""', '"') ?? field.group(2)!).trim());
+    if (field.group(3)!.isEmpty) return cells;
+    offset = field.end;
+  }
+}
+
+bool containsAnswerTable(String text) =>
+    text.split(RegExp(r'\r\n?|\n')).any((line) => _detectTableHeader(_cleanLine(line)) != null);
 
 _TableSpec? _detectTableHeader(String row) {
   final String delimiter;
@@ -532,17 +555,23 @@ _TableSpec? _detectTableHeader(String row) {
   } else if (row.startsWith('|')) {
     delimiter = '|';
   } else if (row.contains(',')) {
-    if (row.contains('"')) return null;
     delimiter = ',';
   } else {
     return null;
   }
 
-  final rawCols = (delimiter == '|' ? row.replaceFirst(RegExp(r'^\|'), '').replaceFirst(RegExp(r'\|$'), '') : row)
-      .split(delimiter)
-      .map((x) => x.trim().toLowerCase())
-      .toList();
+  final cells = _tableCells(row, delimiter);
+  if (cells != null) {
+    final header = _headerFromCells(delimiter, cells);
+    if (header != null || !row.contains('"')) return header;
+  }
+  // Retain the conservative raw-page guard for damaged quoted headers, but
+  // never use guessed column positions to build a student prompt.
+  return _headerFromCells(delimiter, row.replaceAll('"', '').split(delimiter), redactOnly: true);
+}
 
+_TableSpec? _headerFromCells(String delimiter, List<String> cells, {bool redactOnly = false}) {
+  final rawCols = cells.map((x) => x.trim().toLowerCase()).toList();
   final promptCol = rawCols.indexWhere(
     (x) => RegExp(r'^(?:题目|题干|问题|概念|术语|名词|question|term|q)$').hasMatch(x),
   );
@@ -564,7 +593,7 @@ _TableSpec? _detectTableHeader(String row) {
 
   return _TableSpec(
     delimiter: delimiter,
-    columnCount: rawCols.length,
+    columnCount: redactOnly ? null : cells.length,
     promptCol: promptCol,
     answerCols: answerCols,
     optionCols: optionCols,
@@ -796,13 +825,17 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
       var row = _cleanLine(rawLine.trim());
       if (row.isEmpty) {
         if (!inKey && current != null) current!.hadBlankLine = true;
+        if (table?.delimiter == ',' && i + 1 < lines.length) {
+          final next = lines[i + 1].trim();
+          if (next.isEmpty || RegExp(r'(^|,)\s*"').hasMatch(next)) continue;
+        }
         table = null;
         continue;
       }
 
       // Structured table rows are sanitized cell-by-cell so a poisoned whyCol/hintCol
       // is stripped cleanly while a poisoned promptCol/optionCol drops the row.
-      if (table != null && row.contains(table.delimiter)) {
+      if (table != null && (row.contains(table.delimiter) || (table.delimiter == ',' && row.startsWith('"')))) {
         final nextHeader = _detectTableHeader(row);
         if (nextHeader != null) {
           table = nextHeader;
@@ -811,6 +844,16 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
           continue;
         }
         final cells = table.splitRow(table.delimiter == '\t' ? normalizeHalfWidth(rawLine) : row);
+        if (cells == null) {
+          // A multiline CSV field can contain question-like answer lines.
+          // Skip the entire record, including an unterminated tail.
+          if (table.delimiter == ',' && '"'.allMatches(row).length.isOdd) {
+            while (i + 1 < lines.length) {
+              if ('"'.allMatches(lines[++i]).length.isOdd) break;
+            }
+          }
+          continue;
+        }
         final question = table.promptCol < cells.length ? cells[table.promptCol] : '';
         final hasPoisonedOption = table.optionCols.any(
           (opt) => opt.col < cells.length && isPromptInjectionLine(cells[opt.col]),
@@ -818,9 +861,7 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
         if (question.isEmpty ||
             isPromptInjectionLine(question) ||
             hasPoisonedOption ||
-            RegExp(r'^:?-+:?$').hasMatch(question) ||
-            (table.delimiter == ',' && row.contains('"')) ||
-            cells.length > table.columnCount) {
+            RegExp(r'^:?-+:?$').hasMatch(question)) {
           continue;
         }
         if (table.isDefinition) {
