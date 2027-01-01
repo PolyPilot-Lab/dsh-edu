@@ -9,6 +9,9 @@ Map<String, _AstNode> _domainGuards(_AstNode root) {
 
   void guard(String kind, _AstNode operand) {
     if (_evalNode(operand, const {}) != null) return;
+    if (kind == 'pole' && operand is _FuncNode && (operand.name == 'cos' || operand.name == 'sin')) {
+      return guard('pole:${operand.name}', operand.arg);
+    }
     if (operand case _BinNode(:final op, :final left, :final right)) {
       final r = _evalNode(right, const {});
       if (op == _BinOp.pow) {
@@ -42,6 +45,10 @@ Map<String, _AstNode> _domainGuards(_AstNode root) {
         if (exponent == null || exponent.truncateToDouble() != exponent) guard('sqrt', left);
       case _FuncNode(:final name, :final arg):
         switch (name) {
+          case 'tan' || 'sec':
+            guard('pole:cos', arg);
+          case 'cot' || 'csc':
+            guard('pole:sin', arg);
           case 'ln' || 'log' || 'log2' || 'log10':
             guard('positive', arg);
           case 'abs' || 'floor' || 'ceil' || 'sqrt' || 'asin' || 'acos':
@@ -88,15 +95,29 @@ EduMathCheckResult? _checkBoundaries(
     if (b == null || atOne == null || b == atOne) continue;
     final center = -b / (atOne - b);
     final delta = math.max(1.0, center.abs());
-    for (final x in [center, center - delta, center + delta]) {
+    // A trig denominator vanishes at phases kπ or (k+½)π. Probe both
+    // signs because sin(x)=1 and sin(x)=-1 lose different solutions.
+    final cosine = entry.key.startsWith('pole:cos:');
+    final trig = cosine || entry.key.startsWith('pole:sin:');
+    final phases = cosine ? [math.pi / 2, -math.pi / 2] : [0.0, math.pi, -math.pi];
+    final candidates = trig
+        ? [for (final phase in phases) (phase - b) / (atOne - b)]
+        : [center, center - delta, center + delta];
+    for (final x in candidates) {
       if (!x.isFinite) continue;
       final point = {for (final v in vars) v: x};
-      final a = _evalNode(expected, point);
-      final b = _evalNode(actual, point);
+      // Direct division sees cos(π/2) as a tiny nonzero float. Apply the
+      // same pole convention as the built-in tan/sec and cot/csc evaluators.
+      final angle = trig ? _evalNode(entry.value, point) : null;
+      final atPole = angle != null && (cosine ? math.cos(angle) : math.sin(angle)).abs() < 1e-14;
+      final a = atPole && reference.containsKey(entry.key) ? null : _evalNode(expected, point);
+      final b = atPole && answer.containsKey(entry.key) ? null : _evalNode(actual, point);
       if (equation) {
         if ((a == 0) != (b == 0) && (a == null || b == null || (a - b).abs() > tolerance)) {
           return const EduMathCheckResult(equivalent: false, reason: 'equation solution lost at domain boundary');
         }
+      } else if (pole && a != null && b == null) {
+        return const EduMathCheckResult(equivalent: false, reason: 'answer excludes a point in the original domain');
       } else if (a != null && b != null && !EduMathVerifier._nearlyEqual(a, b, tolerance)) {
         return const EduMathCheckResult(equivalent: false, reason: 'expressions differ across branch boundary');
       }
