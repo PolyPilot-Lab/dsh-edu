@@ -23,6 +23,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:val_latex_flutter/val_latex_flutter.dart';
 
 import '../theme/typography.dart';
@@ -147,6 +148,19 @@ class _EduBoardHandwrittenMathViewState
           ? _ambientDirection
           : null,
     );
+  }
+
+  static String _spoken(_FormulaData data, [SourceSpan? span]) {
+    var result = data.result;
+    if (span != null) {
+      final tex = span.textOf(result.source.text);
+      result = _lruGet(_parseCache, (tex, const ParseOptions()), () => parseLatex(tex));
+    }
+    return _lruGet(_speechCache, (
+      result,
+      data.language,
+      data.verbosity,
+    ), () => toSpeech(result, language: data.language, verbosity: data.verbosity));
   }
 
   void _reparse() {
@@ -277,22 +291,16 @@ class _EduBoardHandwrittenMathViewState
         padX + (numbersWidth > 0 && numbersLeft ? numbersWidth + RenderMath.numberGap * fontSize : 0.0);
     final origin = Offset(formulaOriginX, padY + ascent);
 
-    final label =
-        widget.semanticsLabel ??
-        _lruGet(
-          _speechCache,
-          (result, widget.speechLanguage, widget.speechVerbosity),
-          () => toSpeech(
-            result,
-            language: widget.speechLanguage,
-            verbosity: widget.speechVerbosity,
-          ),
-        );
-
-    return Semantics(
-      container: true,
-      readOnly: true,
-      label: label,
+    return _FormulaSemantics(
+      data: (
+        result: result,
+        label: widget.semanticsLabel,
+        language: widget.speechLanguage,
+        verbosity: widget.speechVerbosity,
+        layout: layout,
+        origin: origin,
+        fontSize: fontSize,
+      ),
       child: MathBaseline(
         baseline: padY + ascent,
         child: CustomPaint(
@@ -312,6 +320,116 @@ class _EduBoardHandwrittenMathViewState
         ),
       ),
     );
+  }
+}
+
+typedef _FormulaData = ({
+  ParseResult result,
+  String? label,
+  SpeechLanguage language,
+  SpeechVerbosity verbosity,
+  MathLayout layout,
+  Offset origin,
+  double fontSize,
+});
+
+/// Keep the same navigable parts as RenderMath, using the handwritten
+/// painter's actual origin and layout. No second formula is laid out or drawn.
+class _FormulaSemantics extends SingleChildRenderObjectWidget {
+  const _FormulaSemantics({required this.data, required super.child});
+
+  final _FormulaData data;
+
+  @override
+  _RenderFormulaSemantics createRenderObject(BuildContext context) => _RenderFormulaSemantics(data);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderFormulaSemantics renderObject) {
+    renderObject.data = data;
+  }
+}
+
+class _RenderFormulaSemantics extends RenderProxyBox {
+  _RenderFormulaSemantics(this._data);
+
+  _FormulaData _data;
+  List<SemanticsNode>? _parts;
+
+  set data(_FormulaData value) {
+    if (value == _data) return;
+    _data = value;
+    _parts = null;
+    markNeedsSemanticsUpdate();
+  }
+
+  @override
+  void describeSemanticsConfiguration(SemanticsConfiguration config) {
+    super.describeSemanticsConfiguration(config);
+    config
+      ..isSemanticBoundary = true
+      ..explicitChildNodes = true
+      ..isReadOnly = true
+      ..textDirection = TextDirection.ltr
+      ..label = _data.label ?? _EduBoardHandwrittenMathViewState._spoken(_data);
+  }
+
+  Rect? _bounds(SourceSpan span) {
+    EmRect? bounds;
+    for (final item in _data.layout.items) {
+      final source = item.info.span;
+      if (source == null || source.isEmpty || source.start < span.start || source.end > span.end) {
+        continue;
+      }
+      final box = itemBounds(item);
+      bounds = bounds == null ? box : bounds.union(box);
+    }
+    if (bounds == null) return null;
+    final scale = _data.fontSize;
+    final rect = Rect.fromLTRB(
+      bounds.left * scale,
+      bounds.top * scale,
+      bounds.right * scale,
+      bounds.bottom * scale,
+    ).shift(_data.origin);
+    return rect.isEmpty ? null : rect;
+  }
+
+  List<SemanticsNode> _nodes(List<MathPart> parts, int depth) {
+    if (depth > 6 || parts.isEmpty) return const [];
+    final visible = [
+      for (final part in parts)
+        if (_bounds(part.span) case final rect?) (part, rect),
+    ];
+    // For a standalone fraction, expose numerator and denominator directly.
+    if (depth == 0 && visible.length == 1) {
+      return _nodes(visible.single.$1.children, 1);
+    }
+    if (visible.length < 2) return const [];
+    return [
+      for (final (part, rect) in visible)
+        SemanticsNode()
+          ..rect = rect
+          ..updateWith(
+            config: SemanticsConfiguration()
+              ..textDirection = TextDirection.ltr
+              ..label = _EduBoardHandwrittenMathViewState._spoken(_data, part.span),
+            childrenInInversePaintOrder: _nodes(part.children, depth + 1),
+          ),
+    ];
+  }
+
+  @override
+  void assembleSemanticsNode(SemanticsNode node, SemanticsConfiguration config, Iterable<SemanticsNode> children) {
+    // Build only for active semantics. Reuse nodes so a repaint does not
+    // move the screen reader away from the term currently being read.
+    final parts = _parts ??= _nodes(mathParts(_data.result), 0);
+    node.updateWith(config: config, childrenInInversePaintOrder: parts);
+  }
+
+  @override
+  void clearSemantics() {
+    _parts = null;
+    super.clearSemantics();
   }
 }
 
@@ -1077,7 +1195,8 @@ Map<int, _HandGlyphSpec> _handGlyphTable(MathFont font) {
     register(0x1D468 + 26 + i, _HandGlyphSpec(ch, italic: true, bold: true));
   }
 
-  // Greek letters present in EduStrokeFormulaLayout.
+  // The pen font slants Latin letters only. Leave italic and bold-italic
+  // Greek in the OpenType font so a change of math alphabet stays visible.
   const greekEntries = <(String, int, int)>[
     ('Δ', 0x0394, 3),
     ('α', 0x03B1, 26),
@@ -1090,8 +1209,6 @@ Map<int, _HandGlyphSpec> _handGlyphTable(MathFont font) {
   for (final (ch, baseCp, idx) in greekEntries) {
     register(baseCp, _HandGlyphSpec(ch));
     register(0x1D6A8 + idx, _HandGlyphSpec(ch, bold: true));
-    register(0x1D6E2 + idx, _HandGlyphSpec(ch, italic: true));
-    register(0x1D71C + idx, _HandGlyphSpec(ch, italic: true, bold: true));
   }
 
   // Math-axis-centered operators & relations.

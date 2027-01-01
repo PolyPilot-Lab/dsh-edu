@@ -6,6 +6,7 @@ import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/speech/read_aloud.dart';
 import 'package:dsh_app/ui/board/edu_board_card.dart';
+import 'package:dsh_app/ui/board/edu_board_handwrite_reveal.dart';
 import 'package:dsh_app/ui/board/edu_board_handwritten_math.dart';
 import 'package:dsh_app/ui/chat/render/markdown_math.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
@@ -109,7 +110,7 @@ void main() {
     }
   });
 
-  testWidgets('sans keeps OpenType outlines and system bold preserves mathematical weight', (tester) async {
+  testWidgets('sans and italic Greek keep distinct outlines and system bold preserves mathematical weight', (tester) async {
     const box = ValueKey('math-alphabet');
     Future<Uint8List> render(String tex, {bool systemBold = false}) async {
       await tester.pumpWidget(
@@ -146,6 +147,12 @@ void main() {
     expect(view, paints..path(style: PaintingStyle.fill));
     expect(_countDifferentPixels(upright, sans), greaterThan(100));
 
+    final delta = await render(r'\mathrm{\Delta}');
+    expect(view, isNot(paints..path(style: PaintingStyle.fill)));
+    final italicDelta = await render(r'\mathit{\Delta}');
+    expect(view, paints..path(style: PaintingStyle.fill));
+    expect(_countDifferentPixels(delta, italicDelta), greaterThan(100));
+
     final accessibility = await render(r'\mathrm{A}', systemBold: true);
     final vector = await render(r'\mathbf{A}', systemBold: true);
     final regularInk = _countInkPixels(upright, alphaThreshold: 128);
@@ -153,6 +160,96 @@ void main() {
     final vectorInk = _countInkPixels(vector, alphaThreshold: 128);
     expect(accessibleInk, greaterThan(regularInk * 1.1));
     expect(vectorInk, greaterThan(accessibleInk * 1.1));
+  });
+
+  testWidgets('screen readers can navigate formula terms and fraction children', (tester) async {
+    final semantics = tester.ensureSemantics();
+    try {
+      const tex = r'x^2 + \frac{a}{b}';
+      await tester.pumpWidget(_host(const EduBoardHandwrittenMathView(tex)));
+      final node = tester.getSemantics(find.byType(EduBoardHandwrittenMathView));
+      final labels = <String>[];
+      final inner = <String>[];
+      node.visitChildren((child) {
+        labels.add(child.label);
+        if (child.label == 'a over b') {
+          child.visitChildren((operand) {
+            inner.add(operand.label);
+            return true;
+          });
+        }
+        return true;
+      });
+      expect(labels, ['x squared', 'plus', 'a over b']);
+      expect(inner, ['a', 'b']);
+
+      // A custom title replaces only the root. Child speech follows the new
+      // language and verbosity even when neither the TeX nor its layout changes.
+      const language = SpeechLanguage.french;
+      const verbosity = SpeechVerbosity.verbose;
+      await tester.pumpWidget(
+        _host(
+          const EduBoardHandwrittenMathView(
+            tex,
+            semanticsLabel: '示例公式',
+            speechLanguage: language,
+            speechVerbosity: verbosity,
+          ),
+        ),
+      );
+      final updated = tester.getSemantics(find.byType(EduBoardHandwrittenMathView));
+      expect(updated.label, '示例公式');
+      labels.clear();
+      updated.visitChildren((child) {
+        expect(child.rect.isEmpty, isFalse);
+        labels.add(child.label);
+        return true;
+      });
+      expect(labels, [
+        for (final source in [r'x^2', '+', r'\frac{a}{b}'])
+          toSpeech(parseLatex(source), language: language, verbosity: verbosity),
+      ]);
+    } finally {
+      semantics.dispose();
+    }
+  });
+
+  testWidgets('hidden handwriting exposes neither formula nor parts to screen readers', (tester) async {
+    final semantics = tester.ensureSemantics();
+    const boundary = ValueKey('formula-gate');
+    Future<List<String>> spoken(double progress) async {
+      await tester.pumpWidget(
+        _host(
+          Semantics(
+            key: boundary,
+            container: true,
+            explicitChildNodes: true,
+            child: EduBoardHandwriteReveal(
+              singleLine: true,
+              progress: progress,
+              child: const EduBoardHandwrittenMathView(r'\frac{x}{2}', semanticsLabel: '示例公式'),
+            ),
+          ),
+        ),
+      );
+      final labels = <String>[];
+      bool collect(SemanticsNode node) {
+        if (node.label.isNotEmpty) labels.add(node.label);
+        node.visitChildren(collect);
+        return true;
+      }
+
+      collect(tester.getSemantics(find.byKey(boundary)));
+      return labels;
+    }
+
+    try {
+      expect(await spoken(0), isEmpty);
+      expect(await spoken(1), ['示例公式', 'x', '2']);
+      expect(await spoken(0), isEmpty);
+    } finally {
+      semantics.dispose();
+    }
   });
 
   testWidgets('speech labels follow formula, language, verbosity and explicit overrides', (tester) async {
