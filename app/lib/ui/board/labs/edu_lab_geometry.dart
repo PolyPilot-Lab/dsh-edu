@@ -134,6 +134,7 @@ class _EduGeometryLabWidgetState extends State<EduGeometryLabWidget> {
 
   void _onPanStart(DragStartDetails details, Size size) {
     final vp = _viewport(size);
+    if (!vp.isValid) return;
     final pos = details.localPosition;
     final candidates = <(_GeoVertex, double)>[
       (_GeoVertex.a, (vp.toScreen(_state.a) - pos).distance),
@@ -151,10 +152,12 @@ class _EduGeometryLabWidgetState extends State<EduGeometryLabWidget> {
     final active = _dragging;
     if (active == null) return;
     final vp = _viewport(size);
+    if (!vp.isValid) return;
     final world = vp.toWorld(details.localPosition);
+    if (!world.x.isFinite || !world.y.isFinite) return;
     final snapped = EduGeoPoint(
-      ((world.x * 10.0).round() / 10.0).clamp(_state.xMin + 0.3, _state.xMax - 0.3),
-      ((world.y * 10.0).round() / 10.0).clamp(_state.yMin + 0.3, _state.yMax - 0.3),
+      ((world.x * 10.0).roundToDouble() / 10.0).clamp(_state.xMin + 0.3, _state.xMax - 0.3),
+      ((world.y * 10.0).roundToDouble() / 10.0).clamp(_state.yMin + 0.3, _state.yMax - 0.3),
     );
     setState(() {
       _state = switch (active) {
@@ -424,9 +427,8 @@ final class _GeoViewport {
     final scaleY = usableH / (yMax - yMin);
     // Uniform isotropic scale preserves true circles & right angles!
     scale = math.min(scaleX, scaleY);
-    final midWorldX = 0.5 * (xMin + xMax);
-    final midWorldY = 0.5 * (yMin + yMax);
-    originScreen = Offset(size.width * 0.5 - midWorldX * scale, size.height * 0.5 + midWorldY * scale);
+    midWorldX = xMin + 0.5 * (xMax - xMin);
+    midWorldY = yMin + 0.5 * (yMax - yMin);
   }
 
   final Size size;
@@ -435,11 +437,34 @@ final class _GeoViewport {
   final double yMin;
   final double yMax;
   late final double scale;
-  late final Offset originScreen;
+  late final double midWorldX;
+  late final double midWorldY;
 
-  Offset toScreen(EduGeoPoint p) => Offset(originScreen.dx + p.x * scale, originScreen.dy - p.y * scale);
+  bool get isValid =>
+      size.isFinite && scale.isFinite && scale > 0 && xMin + 0.3 < xMax - 0.3 && yMin + 0.3 < yMax - 0.3;
 
-  EduGeoPoint toWorld(Offset s) => EduGeoPoint((s.dx - originScreen.dx) / scale, (originScreen.dy - s.dy) / scale);
+  Offset toScreen(EduGeoPoint p) =>
+      Offset(size.width * 0.5 + (p.x - midWorldX) * scale, size.height * 0.5 - (p.y - midWorldY) * scale);
+
+  EduGeoPoint toWorld(Offset s) =>
+      EduGeoPoint(midWorldX + (s.dx - size.width * 0.5) / scale, midWorldY + (size.height * 0.5 - s.dy) / scale);
+
+  // Keep unit lines when legible. Bound work by the viewport, even when
+  // adding one grid step is too small to advance a large double.
+  Iterable<double> grid(double min, double max, double pixels) sync* {
+    const gap = 16.0;
+    final step = (gap / scale).ceilToDouble();
+    if (!step.isFinite || step < 1) return;
+    final start = (min / step).ceilToDouble();
+    final limit = math.min(1024, (pixels / gap).floor() + 1);
+    var previous = double.negativeInfinity;
+    for (var i = 0; i < limit; i++) {
+      final value = (start + i) * step;
+      if (!value.isFinite || value > max || value <= previous) break;
+      yield value;
+      previous = value;
+    }
+  }
 }
 
 class _DynamicGeometryPainter extends CustomPainter {
@@ -469,18 +494,20 @@ class _DynamicGeometryPainter extends CustomPainter {
       yMax: spec.yMax,
     );
 
-    // Subtle unit grid + axes
+    if (!vp.isValid) return;
+
+    // Subtle adaptive grid + axes
     final gridPaint = Paint()
       ..color = palette.grid
       ..strokeWidth = 0.8;
-    for (var x = spec.xMin.ceil(); x <= spec.xMax.floor(); x++) {
-      final sx = vp.toScreen(EduGeoPoint(x.toDouble(), 0)).dx;
+    for (final x in vp.grid(spec.xMin, spec.xMax, size.width)) {
+      final sx = vp.toScreen(EduGeoPoint(x, 0)).dx;
       if (sx >= 0 && sx <= size.width) {
         canvas.drawLine(Offset(sx, 0), Offset(sx, size.height), gridPaint);
       }
     }
-    for (var y = spec.yMin.ceil(); y <= spec.yMax.floor(); y++) {
-      final sy = vp.toScreen(EduGeoPoint(0, y.toDouble())).dy;
+    for (final y in vp.grid(spec.yMin, spec.yMax, size.height)) {
+      final sy = vp.toScreen(EduGeoPoint(0, y)).dy;
       if (sy >= 0 && sy <= size.height) {
         canvas.drawLine(Offset(0, sy), Offset(size.width, sy), gridPaint);
       }
@@ -489,18 +516,23 @@ class _DynamicGeometryPainter extends CustomPainter {
       ..color = palette.textMuted.withValues(alpha: 0.42)
       ..strokeWidth = 1.1;
     final oScreen = vp.toScreen(const EduGeoPoint(0, 0));
-    canvas.drawLine(Offset(0, oScreen.dy), Offset(size.width, oScreen.dy), axisPaint);
-    canvas.drawLine(Offset(oScreen.dx, 0), Offset(oScreen.dx, size.height), axisPaint);
+    if (oScreen.dy >= 0 && oScreen.dy <= size.height) {
+      canvas.drawLine(Offset(0, oScreen.dy), Offset(size.width, oScreen.dy), axisPaint);
+    }
+    if (oScreen.dx >= 0 && oScreen.dx <= size.width) {
+      canvas.drawLine(Offset(oScreen.dx, 0), Offset(oScreen.dx, size.height), axisPaint);
+    }
 
     final sA = vp.toScreen(metrics.a);
     final sB = vp.toScreen(metrics.b);
     final sC = vp.toScreen(metrics.c);
+    if (!sA.isFinite || !sB.isFinite || !sC.isFinite) return;
 
     // Circumcircle
     if (spec.showCircumcircle && !metrics.isDegenerate && metrics.circumcenter != null) {
       final o = vp.toScreen(metrics.circumcenter!);
       final rPx = metrics.circumradius * vp.scale * drawProgress;
-      if (rPx.isFinite && rPx > 2.0 && rPx < 2500.0) {
+      if (o.isFinite && rPx.isFinite && rPx > 2.0 && rPx < 2500.0) {
         canvas.drawCircle(
           o,
           rPx,
@@ -568,7 +600,7 @@ class _DynamicGeometryPainter extends CustomPainter {
       final sH = vp.toScreen(metrics.orthocenter!);
       final d = sH - sO;
       final len = d.distance;
-      if (len > 2.0) {
+      if (len.isFinite && len > 2.0) {
         final dir = d / len;
         final p1 = sO - dir * 32.0;
         final p2 = sH + dir * 32.0;
@@ -633,6 +665,7 @@ class _DynamicGeometryPainter extends CustomPainter {
   }
 
   void _drawCenterDot(Canvas canvas, Offset pos, String label, Color color, TextStyle st) {
+    if (!pos.isFinite) return;
     canvas.drawCircle(pos, 4.2, Paint()..color = color);
     canvas.drawCircle(
       pos,
@@ -810,10 +843,13 @@ final class _GeoPalette {
 void _drawDashed(Canvas canvas, Offset a, Offset b, Paint paint) {
   final d = b - a;
   final len = d.distance;
-  if (len < 1) return;
+  if (!len.isFinite || len < 1) return;
   final dir = d / len;
-  for (var s = 0.0; s < len; s += 7.0) {
-    canvas.drawLine(a + dir * s, a + dir * math.min(len, s + 3.5), paint);
+  // Off-screen vertices can be arbitrarily far apart.
+  final stride = math.max(7.0, len / 256);
+  for (var i = 0; i < 256 && i * stride < len; i++) {
+    final s = i * stride;
+    canvas.drawLine(a + dir * s, a + dir * math.min(len, s + stride * 0.5), paint);
   }
 }
 

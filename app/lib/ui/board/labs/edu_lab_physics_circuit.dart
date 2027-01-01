@@ -298,8 +298,14 @@ class _EduPhysicsCircuitLabWidgetState extends State<EduPhysicsCircuitLabWidget>
     final theme = Theme.of(context);
     final res = _state.solveCircuit();
     final isRc = _state.topology == EduCircuitTopology.rcCharging;
-    final tMaxMs = math.max(5.0, res.tauMs * 5.0);
-    final clampedT = _state.timeMs.clamp(0.0, tMaxMs);
+    final tMaxMs = _state.maxTimeMs;
+
+    void reportTime() {
+      final r = _state.solveCircuit();
+      widget.onInteractionReport?.call(
+        'RC 电路：t=${_fmt(r.timeMs)}ms（τ=${_fmt(r.tauMs)}ms），V_C=${_fmt(r.capacitorVoltageV)}V',
+      );
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -331,43 +337,43 @@ class _EduPhysicsCircuitLabWidgetState extends State<EduPhysicsCircuitLabWidget>
             if (!isRc) return schematic;
 
             final curve = RepaintBoundary(
-              child: LayoutBuilder(
-                builder: (ctx, curveConstraints) {
-                  void updateTimeFromDx(double dx) {
-                    const padL = 36.0;
-                    const padR = 16.0;
-                    final plotW = math.max(1.0, curveConstraints.maxWidth - padL - padR);
-                    final frac = ((dx - padL) / plotW).clamp(0.0, 1.0);
-                    final nextT = double.parse((frac * tMaxMs).toStringAsFixed(1));
-                    _update(_state.copyWith(timeMs: nextT));
-                  }
+              child: Container(
+                height: wide ? 210 : 160,
+                decoration: BoxDecoration(
+                  color: pal.plotBg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: pal.border),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: LayoutBuilder(
+                  builder: (ctx, curveConstraints) {
+                    void updateTimeFromDx(double dx) {
+                      final plotW = _RcCurvePainter.plotWidth(curveConstraints.maxWidth);
+                      if (plotW <= 0) return;
+                      final frac = ((dx - _RcCurvePainter.padL) / plotW).clamp(0.0, 1.0);
+                      _update(_state.copyWith(timeMs: frac * tMaxMs));
+                    }
 
-                  return GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTapDown: (d) => updateTimeFromDx(d.localPosition.dx),
-                    onHorizontalDragUpdate: (d) => updateTimeFromDx(d.localPosition.dx),
-                    child: Container(
-                      height: wide ? 210 : 160,
-                      decoration: BoxDecoration(
-                        color: pal.plotBg,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: pal.border),
-                      ),
-                      clipBehavior: Clip.antiAlias,
+                    return GestureDetector(
+                      key: const ValueKey('phys-rc-curve'),
+                      behavior: HitTestBehavior.opaque,
+                      onTapDown: (d) => updateTimeFromDx(d.localPosition.dx),
+                      onTapUp: (_) => reportTime(),
+                      onHorizontalDragUpdate: (d) => updateTimeFromDx(d.localPosition.dx),
+                      onHorizontalDragEnd: (_) => reportTime(),
                       child: CustomPaint(
                         painter: _RcCurvePainter(
                           result: res,
                           tMaxMs: tMaxMs,
-                          currentTimeMs: clampedT,
                           palette: pal,
                           textStyle: theme.textTheme.labelSmall ?? const TextStyle(fontSize: 10.5),
                           drawProgress: dp,
                         ),
                         size: Size.infinite,
                       ),
-                    ),
-                  );
-                },
+                    );
+                  },
+                ),
               ),
             );
 
@@ -425,7 +431,7 @@ class _EduPhysicsCircuitLabWidgetState extends State<EduPhysicsCircuitLabWidget>
               _PhysPill(
                 palette: pal,
                 label: 'τ = RC',
-                value: '${_fmt(res.tauMs, digits: 1)} ms',
+                value: '${_fmt(res.tauMs)} ms',
                 valueColor: pal.amber,
               ),
               _PhysPill(
@@ -489,19 +495,13 @@ class _EduPhysicsCircuitLabWidgetState extends State<EduPhysicsCircuitLabWidget>
             onChanged: (v) => _update(_state.copyWith(capacitanceUf: (v / 50).round() * 50.0)),
           ),
           _PhysSliderRow(
-            label: '时间 t=${_fmt(clampedT, digits: 1)}ms',
+            label: '时间 t=${_fmt(res.timeMs)}ms',
             sliderKey: const ValueKey('phys-t-slider'),
-            value: clampedT,
+            value: res.timeMs,
             min: 0.0,
             max: tMaxMs,
-            divisions: 50,
-            onChanged: (v) => _update(_state.copyWith(timeMs: double.parse(v.toStringAsFixed(1)))),
-            onChangeEnd: (_) {
-              final r = _state.solveCircuit();
-              widget.onInteractionReport?.call(
-                'RC 电路：t=${_fmt(r.timeMs, digits: 1)}ms（τ=${_fmt(r.tauMs, digits: 1)}ms），V_C=${_fmt(r.capacitorVoltageV)}V',
-              );
-            },
+            onChanged: (v) => _update(_state.copyWith(timeMs: v)),
+            onChangeEnd: (_) => reportTime(),
           ),
         ],
       ],
@@ -930,10 +930,12 @@ class _CircuitSchematicPainter extends CustomPainter {
 }
 
 class _RcCurvePainter extends CustomPainter {
+  static const padL = 36.0;
+  static double plotWidth(double width) => width - padL - 16.0;
+
   const _RcCurvePainter({
     required this.result,
     required this.tMaxMs,
-    required this.currentTimeMs,
     required this.palette,
     required this.textStyle,
     required this.drawProgress,
@@ -941,18 +943,15 @@ class _RcCurvePainter extends CustomPainter {
 
   final EduCircuitResult result;
   final double tMaxMs;
-  final double currentTimeMs;
   final _PhysPalette palette;
   final TextStyle textStyle;
   final double drawProgress;
 
   @override
   void paint(Canvas canvas, Size size) {
-    const padL = 36.0;
-    const padR = 16.0;
     const padT = 20.0;
     const padB = 24.0;
-    final plotW = size.width - padL - padR;
+    final plotW = plotWidth(size.width);
     final plotH = size.height - padT - padB;
     if (plotW <= 20 || plotH <= 20) return;
 
@@ -1015,10 +1014,9 @@ class _RcCurvePainter extends CustomPainter {
     canvas.drawCircle(Offset(tauX, tauY), 3.6, Paint()..color = palette.amber);
     _paintText(canvas, 'τ (63.2%)', Offset(tauX + 4, tauY - 12), palette.amber, textStyle, bold: true);
 
-    // Live cursor dot at currentTimeMs
-    final curX = xOf(currentTimeMs);
-    final curV = result.capacitorVoltageAtMs(currentTimeMs);
-    final curY = yOf(curV);
+    // Use the same solved point as the live voltage readout.
+    final curX = xOf(result.timeMs);
+    final curY = yOf(result.capacitorVoltageV);
     canvas.drawLine(
       Offset(curX, padT),
       Offset(curX, padT + plotH),
@@ -1034,12 +1032,12 @@ class _RcCurvePainter extends CustomPainter {
     );
 
     _paintText(canvas, 'V_C(t) 充电曲线', Offset(padL + 6, 4), palette.textMuted, textStyle, bold: true);
-    _paintText(canvas, '5τ=${_fmt(tMaxMs, digits: 0)}ms', Offset(padL + plotW - 58, padT + plotH + 5), palette.textMuted, textStyle);
+    _paintText(canvas, '5τ=${_fmt(tMaxMs)}ms', Offset(padL + plotW - 58, padT + plotH + 5), palette.textMuted, textStyle);
   }
 
   @override
   bool shouldRepaint(covariant _RcCurvePainter oldDelegate) =>
-      oldDelegate.currentTimeMs != currentTimeMs ||
+      oldDelegate.result.timeMs != result.timeMs ||
       oldDelegate.result.tauMs != result.tauMs ||
       oldDelegate.result.sourceVoltageV != result.sourceVoltageV ||
       oldDelegate.drawProgress != drawProgress ||
@@ -1135,7 +1133,7 @@ class _PhysSliderRow extends StatelessWidget {
     required this.value,
     required this.min,
     required this.max,
-    required this.divisions,
+    this.divisions,
     required this.onChanged,
     this.onChangeEnd,
   });
@@ -1145,7 +1143,7 @@ class _PhysSliderRow extends StatelessWidget {
   final double value;
   final double min;
   final double max;
-  final int divisions;
+  final int? divisions;
   final ValueChanged<double> onChanged;
   final ValueChanged<double>? onChangeEnd;
 

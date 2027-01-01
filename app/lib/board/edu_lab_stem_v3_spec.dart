@@ -1098,7 +1098,7 @@ final class EduPhysicsCircuitLabSpec extends EduStemV3LabSpec {
        r1Ohm = r1Ohm.clamp(10.0, 2000.0),
        r2Ohm = r2Ohm.clamp(10.0, 2000.0),
        capacitanceUf = capacitanceUf.clamp(10.0, 5000.0),
-       timeMs = timeMs.clamp(0.0, 5000.0);
+       _requestedTimeMs = timeMs;
 
   final EduPhysicsCircuitMode mode;
   final double massKg;
@@ -1112,7 +1112,11 @@ final class EduPhysicsCircuitLabSpec extends EduStemV3LabSpec {
   final double r1Ohm;
   final double r2Ohm;
   final double capacitanceUf;
-  final double timeMs;
+  final double _requestedTimeMs;
+
+  /// Recompute the five-time-constant window after clamping R and C.
+  double get maxTimeMs => 5.0 * EduPhysicsCircuitSolver._rcTauMs(r1Ohm, capacitanceUf);
+  double get timeMs => _requestedTimeMs.clamp(0.0, topology == EduCircuitTopology.rcCharging ? maxTimeMs : 5000.0);
 
   @override
   String get labType => 'physics_circuit';
@@ -1262,6 +1266,8 @@ final class EduPhysicsCircuitLabSpec extends EduStemV3LabSpec {
 
 /// Exact analytical solvers for inclined-plane mechanics and DC/RC circuits.
 abstract final class EduPhysicsCircuitSolver {
+  static double _rcTauMs(double resistanceOhm, double capacitanceUf) => resistanceOhm * capacitanceUf / 1000.0;
+
   static EduInclinedPlaneResult solveInclinedPlane({
     required double massKg,
     required double angleDeg,
@@ -1372,8 +1378,8 @@ abstract final class EduPhysicsCircuitSolver {
           storedEnergyMj: 0.0,
         );
       case EduCircuitTopology.rcCharging:
-        final tauS = r1Ohm * cFarad;
-        final tauMs = tauS * 1000.0;
+        final tauMs = _rcTauMs(r1Ohm, capacitanceUf);
+        final tauS = tauMs / 1000.0;
         final ratio = tauMs > 1e-12 ? (timeMs / tauMs).clamp(0.0, 60.0) : 60.0;
         final expNeg = math.exp(-ratio);
         final vc = voltageV * (1.0 - expNeg);
@@ -2127,12 +2133,17 @@ final class EduGeometryLabSpec extends EduStemV3LabSpec {
     };
     if (rawType == null || !accepted.contains(rawType)) return null;
 
-    final xMin = _num(map['xMin']) ?? -6.0;
-    final xMax = _num(map['xMax']) ?? 6.0;
-    final yMin = _num(map['yMin']) ?? -5.0;
-    final yMax = _num(map['yMax']) ?? 5.0;
-    final safeXMax = xMax > xMin + 1.0 ? xMax : xMin + 12.0;
-    final safeYMax = yMax > yMin + 1.0 ? yMax : yMin + 10.0;
+    (double, double) bounds(String axis, double halfSpan) {
+      final min = _num(map['${axis}Min']) ?? -halfSpan;
+      final max = _num(map['${axis}Max']) ?? halfSpan;
+      final upper = max > min + 1.0 ? max : min + 2 * halfSpan;
+      // Finite endpoints can overflow on subtraction, or round to the same double.
+      if (upper <= min || !(upper - min).isFinite) return (-halfSpan, halfSpan);
+      return (min, upper);
+    }
+
+    final (xMin, xMax) = bounds('x', 6.0);
+    final (yMin, yMax) = bounds('y', 5.0);
 
     return EduGeometryLabSpec(
       a: EduGeoPoint.tryParse(map['a'] ?? map['A']) ?? const EduGeoPoint(-3.0, -2.0),
@@ -2143,9 +2154,9 @@ final class EduGeometryLabSpec extends EduStemV3LabSpec {
       showEulerLine: _bool(map['showEulerLine']) ?? true,
       showAltitudes: _bool(map['showAltitudes']) ?? false,
       xMin: xMin,
-      xMax: safeXMax,
+      xMax: xMax,
       yMin: yMin,
-      yMax: safeYMax,
+      yMax: yMax,
       label: _str(map['label']),
     );
   }

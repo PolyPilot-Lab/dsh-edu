@@ -218,6 +218,19 @@ void main() {
       expect(atTau.capacitorVoltageV + atTau.vR1, closeTo(10.0, 1e-12));
       expect(atTau.capacitorVoltageAtMs(500.0) / 10.0, closeTo(1.0 - math.exp(-5.0), 1e-9));
     });
+
+    test('RC time is bounded by five actual time constants when parsing or changing R and C', () {
+      final spec = EduPhysicsCircuitLabSpec.tryParse({'type': 'rc_circuit', 'r1': 1000, 'c': 2000, 't': 10000})!;
+      expect(spec.timeMs, 10000);
+      expect(spec.toJson()['timeMs'], 10000);
+      expect(spec.solveCircuit().capacitorVoltageV, closeTo(12 * (1 - math.exp(-5)), 1e-9));
+      final shorter = spec.copyWith(r1Ohm: 10, capacitanceUf: 10);
+      expect(shorter.timeMs, 0.5);
+      expect(shorter.solveCircuit().timeMs, 5 * shorter.solveCircuit().tauMs);
+      final longest = spec.copyWith(r1Ohm: 5000, capacitanceUf: 6000, timeMs: 60000);
+      expect(longest.timeMs, 50000);
+      expect(longest.copyWith(timeMs: -1).timeMs, 0);
+    });
   });
 
   group('EduChemistrySolver exact acid-base titration & Le Chatelier equilibrium', () {
@@ -498,6 +511,60 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('RC slider, curve cursor, readout and reports agree at 10 s and after changing R', (tester) async {
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final reports = <String>[];
+      await tester.pumpWidget(
+        _wrapLab(
+          EduPhysicsCircuitLabWidget(
+            spec: EduPhysicsCircuitLabSpec.tryParse({'type': 'rc_circuit', 'r1': 1000, 'c': 2000, 't': 0})!,
+            onInteractionReport: reports.add,
+          ),
+          width: 420,
+        ),
+      );
+      final slider = find.byKey(const ValueKey('phys-t-slider'));
+      final curve = find.byKey(const ValueKey('phys-rc-curve'));
+      await tester.drag(slider, const Offset(500, 0));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Slider>(slider).max, 10000);
+      expect(tester.widget<Slider>(slider).value, 10000);
+      expect(find.text('V_C(t) 11.92 V (99.3%)'), findsOneWidget);
+      expect(reports.single, contains('t=10000ms（τ=2000ms），V_C=11.92V'));
+
+      final paint = find.descendant(of: curve, matching: find.byType(CustomPaint));
+      final canvas = TestRecordingCanvas();
+      final size = tester.getSize(paint);
+      tester.widget<CustomPaint>(paint).painter!.paint(canvas, size);
+      final cursor = canvas.invocations.map((e) => e.invocation).singleWhere(
+        (i) => i.memberName == #drawCircle && i.positionalArguments[1] == 5.0,
+      );
+      expect((cursor.positionalArguments.first as Offset).dx, closeTo(size.width - 16, 1e-6));
+
+      final bounds = tester.getRect(curve);
+      await tester.tapAt(bounds.center + const Offset(10, 0));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Slider>(slider).value, closeTo(5000, 1e-6));
+      expect(reports.last, contains('t=5000ms（τ=2000ms），V_C=11.01V'));
+      await tester.tapAt(tester.getRect(paint).centerRight - const Offset(16, 0));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Slider>(slider).value, 10000);
+      await tester.drag(curve, const Offset(-500, 0));
+      await tester.pumpAndSettle();
+      expect(reports.last, contains('t=0ms'));
+      await tester.drag(curve, const Offset(500, 0));
+      await tester.pumpAndSettle();
+      expect(reports.last, contains('t=10000ms'));
+      await tester.drag(find.byKey(const ValueKey('phys-r1-slider')), const Offset(-500, 0));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Slider>(slider).max, 100);
+      expect(tester.widget<Slider>(slider).value, 100);
+      expect(find.text('V_C(t) 11.92 V (99.3%)'), findsOneWidget);
+    });
+
     testWidgets('EduChemistryLabWidget scrubs titration curve and shifts Le Chatelier equilibrium', (tester) async {
       tester.view.physicalSize = const Size(800, 1200);
       tester.view.devicePixelRatio = 1.0;
@@ -548,6 +615,42 @@ void main() {
       await tester.pumpAndSettle();
       expect(reports, isNotEmpty);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('geometry grid paint work scales with pixels even at extreme world coordinates', (tester) async {
+      Future<int> countLines(EduGeometryLabSpec spec) async {
+        await tester.pumpWidget(_wrapLab(EduGeometryLabWidget(spec: spec)));
+        final paint = find.descendant(of: find.byKey(const ValueKey('geo-canvas')), matching: find.byType(CustomPaint));
+        final canvas = TestRecordingCanvas();
+        final size = tester.getSize(paint);
+        tester.widget<CustomPaint>(paint).painter!.paint(canvas, size);
+        final lines = canvas.invocations.map((e) => e.invocation).where((i) => i.memberName == #drawLine);
+        for (final line in lines) {
+          expect(line.positionalArguments.whereType<Offset>().every((p) => p.isFinite), isTrue);
+        }
+        expect(tester.takeException(), isNull);
+        return lines.length;
+      }
+
+      expect(await countLines(const EduGeometryLabSpec()), greaterThanOrEqualTo(24));
+      for (final (min, max) in [(0.0, 1000.0), (0.0, 1e8), (0.0, double.maxFinite), (1e20, 1e20 + 16384)]) {
+        final spec = EduGeometryLabSpec.tryParse({'type': 'geometry', 'xMin': min, 'xMax': max})!;
+        expect(await countLines(spec), inInclusiveRange(1, 40));
+        expect(await countLines(spec.copyWith(yMin: min, yMax: max)), inInclusiveRange(1, 40));
+      }
+      final overflow = EduGeometryLabSpec.tryParse({
+        'type': 'geometry',
+        'xMin': -double.maxFinite,
+        'xMax': double.maxFinite,
+        'yMin': double.maxFinite,
+      })!;
+      expect(overflow.xMax - overflow.xMin, 12);
+      expect(overflow.yMax - overflow.yMin, 10);
+      expect(await countLines(const EduGeometryLabSpec(xMax: double.infinity)), 0);
+      expect(
+        await countLines(const EduGeometryLabSpec(c: EduGeoPoint(0, 1e8), showAltitudes: true)),
+        lessThan(850),
+      );
     });
 
     testWidgets('EduGeometryLabWidget drags vertex, toggles Euler/circumcircle/altitudes, keeps 180 deg', (tester) async {
