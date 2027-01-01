@@ -22,4 +22,13 @@ DSH-EDU 衍生自 [ccch1mneyyy/dsh-go](https://github.com/ccch1mneyyy/dsh-go)（
 | README 展示头图 | `docs/assets/hero-dsh-edu.jpg` | DSH-EDU 原创开源宣传头图（AGPL-3.0） |
 | 纯矢量活动指示器 | `app/lib/ui/chat/widgets/whale_tail.dart` | 以 Canvas 三段极简脉动条替代原鲸尾位图精灵（AGPL-3.0） |
 
+## 教学白板打包开源手写字体（SIL OFL 1.1）
+
+DSH-EDU 在教学白板书写表面随包分发以下 SIL Open Font License 1.1 开源手写字体（均与 AGPL-3.0 兼容，由 `app/tool/sync_pp_hand_fonts.py` 转换为 Flutter 跨平台静态 TrueType 资产，并登记于 `app/lib/ui/settings/font_licenses.dart`）：
+
+| 字体与 Flutter 族名 | 仓库位置 | 许可与说明 |
+| --- | --- | --- |
+| LXGW WenKai Medium（`EduHandCn`） | `app/assets/fonts/LxgwWenKai-Medium-Subset.ttf` | SIL OFL 1.1（Copyright 2021-2026 LXGW; Copyright 2020 The Klee Project Authors）；白板中文与数学手写子集（w500，8,877 字形 / 8,806 码位，3,845,528 B） |
+| Caveat Medium / Bold（`EduHandLatin`） | `app/assets/fonts/Caveat-Medium.ttf`、`app/assets/fonts/Caveat-Bold.ttf` | SIL OFL 1.1（Copyright 2014 The Caveat Project Authors）；白板拉丁手写静态字重实例（w500 / w700，350 字形 / 203 码位） |
+
 第三方开源字体、语音模型与运行时组件的许可信息仍完整保留于 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
