@@ -6,7 +6,7 @@ import 'package:dsh_app/state/app_notes.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  final baseDoc = parseEduBoard('''
+  const baseJson = '''
 {
   "id": "board-deriv",
   "title": "导数推导",
@@ -15,7 +15,8 @@ void main() {
     {"id": "s2", "kind": "derivation", "title": "幂函数求导", "body": "把指数提到前面", "formula": "f'(x)=2x", "say": "把指数二提到前面"}
   ]
 }
-''')!;
+''';
+  final baseDoc = parseEduBoard(baseJson)!;
 
   group('extractStreamingEduBoardPatches', () {
     test('emits step 1 immediately while branch_from fence is still streaming step 2', () {
@@ -74,11 +75,7 @@ void main() {
 
   group('buildEduBoardFollowUpPayload', () {
     test('builds concise default follow-up when question is empty and pins parentStepId in hidden note', () {
-      final payload = buildEduBoardFollowUpPayload(
-        steps: [baseDoc.steps[1]],
-        regionLabel: '公式区',
-        question: '   ',
-      );
+      final payload = buildEduBoardFollowUpPayload(steps: [baseDoc.steps[1]], regionLabel: '公式区', question: '   ');
 
       expect(payload.parentStepId, 's2');
       expect(payload.visibleMessage, '请把白板第 2 步「幂函数求导」（公式区）再讲细一点');
@@ -92,11 +89,15 @@ void main() {
       expect(detectEduLearningIntent(payload.visibleMessage), EduLearningIntent.none);
     });
 
+    test('serializes quotes inside follow-up anchors as JSON', () {
+      final doc = parseEduBoard(baseJson.replaceFirst('s1', r's\"1'))!;
+      final payload = buildEduBoardFollowUpPayload(steps: [doc.steps.first]);
+      expect(payload.modelNote, contains(r'"from":"s\"1"'));
+      expect(payload.modelNote, contains(r'["s\"1"]'));
+    });
+
     test('preserves custom user question and multi-step anchor', () {
-      final payload = buildEduBoardFollowUpPayload(
-        steps: baseDoc.steps,
-        question: '为什么 h 平方可以直接丢掉？',
-      );
+      final payload = buildEduBoardFollowUpPayload(steps: baseDoc.steps, question: '为什么 h 平方可以直接丢掉？');
 
       expect(payload.parentStepId, 's1');
       expect(payload.visibleMessage, '针对白板第 1 步、第 2 步：为什么 h 平方可以直接丢掉？');
@@ -104,7 +105,7 @@ void main() {
     });
   });
 
-  group('EduBoardPlayer.updateDoc', () {
+  group('EduBoardPlayer.followStream', () {
     test('seamlessly extends active playback when streaming appends step 2', () {
       final step1Only = applyEduBoardPatches(baseDoc, [
         const EduBoardBranchFromPatch(
@@ -133,7 +134,7 @@ void main() {
         ),
       ]).doc;
 
-      expect(player.updateDoc(withStep2), isTrue);
+      expect(player.followStream(withStep2), isTrue);
       expect(player.currentStepId, 'b1');
       expect(player.phase, EduPlayerPhase.writing);
 
@@ -144,11 +145,20 @@ void main() {
       expect(effects.whereType<EduPlayerAdvanceEffect>().single.toStepId, 'b2');
     });
 
+    test('rejects a rewritten step with the same IDs and leaves playback unchanged', () {
+      final player = EduBoardPlayer(doc: baseDoc)..start(fromIndex: 0, nowMs: 0);
+      final revision = parseEduBoard(baseJson.replaceFirst('两点连线斜率', '改后的第一步'))!;
+      expect(revision.effectiveLedgerKey, baseDoc.effectiveLedgerKey);
+      expect(player.followStream(revision), isFalse);
+      expect(player.doc, same(baseDoc));
+      expect(player.currentStepId, 's1');
+    });
+
     test('returns false when active step id changed', () {
       final player = EduBoardPlayer(doc: baseDoc);
       player.start(fromIndex: 1, nowMs: 0);
       final replaced = parseEduBoard('{"id":"other","title":"新板","steps":[{"id":"x1","title":"A","body":"B"}]}')!;
-      expect(player.updateDoc(replaced), isFalse);
+      expect(player.followStream(replaced), isFalse);
     });
   });
 }

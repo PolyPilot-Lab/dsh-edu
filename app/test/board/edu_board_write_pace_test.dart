@@ -714,7 +714,7 @@ void main() {
       await tester.pump();
     });
 
-    testWidgets('cancelling to overview during async study ledger authorization releases initial step-1 hold', (
+    testWidgets('overview cancels a pending lecture advance without hiding the current card', (
       tester,
     ) async {
       tester.view.physicalSize = const Size(1280, 800);
@@ -760,24 +760,30 @@ void main() {
           ),
         ),
       );
-      // Let pace hydration complete so _revealThrough blocks on async study ledger write for s2.
+      // Even reveal=all must wait until the lecture reaches the hint.
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
-      expect(study.requests, ['s2']);
-
       Finder card(String id) => find.byWidgetPredicate((w) => w is EduBoardCard && w.step.id == id);
+      expect(study.requests, isEmpty);
+      expect(card('s2'), findsNothing);
       expect(tester.widget<EduBoardCard>(card('s1')).writeProgress, 0.0);
+      for (var i = 0; i < 150 && study.requests.isEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(study.requests, ['s2']);
+      expect(card('s2'), findsNothing);
 
       // Cancel by tapping overview BEFORE study ledger authorization completes.
       await tester.tap(find.byTooltip('全览白板'));
       await tester.pump();
 
-      // Step 1 hold MUST be released immediately (never stranded hidden at 0.0).
+      // The previous step stays visible and the pending hint stays hidden.
       expect(tester.widget<EduBoardCard>(card('s1')).writeProgress, 1.0);
 
       // Completing the stale ledger write later must keep step 1 visible and not re-hold it.
       study.writes.single.complete(true);
       await tester.pump();
+      expect(card('s2'), findsNothing);
       await tester.pump(const Duration(milliseconds: 100));
       expect(tester.widget<EduBoardCard>(card('s1')).writeProgress, 1.0);
       expect(tester.takeException(), isNull);

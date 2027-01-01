@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="app/assets/brand/emblem.svg" alt="DSH-EDU" width="96" height="96">
+  <img src="docs/assets/hero-dsh-edu.jpg" alt="DSH-EDU — 课件导入，题库自生：互动白板与试卷讲义导入" width="100%">
 </p>
 
 <h1 align="center">把课件变成期末分数</h1>
