@@ -907,6 +907,7 @@ function buildSampleEnv(varList, sampleIndex) {
 // Shared by the skill and the lecture auditor. The skill ships as a single
 // script, so this module must stay self-contained (see sync.mjs).
 const polynomialLimit = Symbol("polynomial limit");
+const zeroDivisor = Symbol("zero divisor");
 const maxDegree = 12;
 const maxExponent = 64n;
 const maxTerms = 256;
@@ -969,6 +970,10 @@ function asPolynomial(node, constantsOnly = false) {
   if (type !== "bin") return null;
   const a = asPolynomial(node.left, constantsOnly);
   const b = asPolynomial(node.right, constantsOnly);
+  // A zero polynomial has no admissible input as a divisor. Do not fall
+  // through to floating-point sampling, even with an opaque numerator.
+  if (node.op === "/" && b?.nums.length === 0) throw zeroDivisor;
+  if (node.op === "^" && a?.nums.length === 0 && b?.nums.length === 1 && b.nums[0] < 0n) throw zeroDivisor;
   if (!a || !b) return null;
   switch (node.op) {
     case "-": return sum(a, b, -1n);
@@ -1077,24 +1082,32 @@ export function comparePolynomials(left, right, equation) {
     const equivalent = same || (equation && sameRealRoots(a.nums, b.nums));
     return { ok: true, equivalent, reason: equation ? "real_root_sets" : "polynomial_coefficients" };
   } catch (err) {
+    if (err === zeroDivisor) return { ok: true, equivalent: null, reason: "division_by_zero" };
     if (err !== polynomialLimit) throw err;
     return { ok: true, equivalent: null, reason: "polynomial_limit" };
   }
 }
 
-// Treat opaque calls, powers and reciprocals as formal indeterminates, keeping
-// the original digits in each key. Equal restricted subtrees must occur on
-// both sides even if their terms cancel: 0 * (1/x) still excludes x = 0.
+// Use the input digits for both domain guards and opaque factors. Distinct
+// poles can otherwise round to the same Number before we compare them.
+function nodeKey(node) {
+  return JSON.stringify(node, (_, value) => {
+    if ((value?.type ?? value?.kind) !== "num") return value;
+    const { nums, den } = asPolynomial(value);
+    return (nums[0] ?? 0n) + "/" + den;
+  });
+}
+
+// Equal restricted subtrees must occur on both sides even if their terms
+// cancel: 0 * (1/x) still excludes x = 0.
 function residualForm(root) {
   const domain = new Set();
+  let variablesOnly = true;
   const one = polynomial([1n]);
   const scalar = coefficient => [{ factors: [], coefficient }];
   function atom(node, reciprocal = false) {
-    const key = (reciprocal ? "/" : "") + JSON.stringify(node, (_, value) => {
-      if ((value?.type ?? value?.kind) !== "num") return value;
-      const { nums, den } = asPolynomial(value);
-      return (nums[0] ?? 0n) + "/" + den;
-    });
+    if ((node.type ?? node.kind) !== "var") variablesOnly = false;
+    const key = (reciprocal ? "/" : "") + nodeKey(node);
     if (reciprocal || node.arg || node.op) domain.add(key);
     return [{ factors: [key], coefficient: one }];
   }
@@ -1106,12 +1119,25 @@ function residualForm(root) {
       return { factors: x.factors.concat(y.factors), coefficient: product(x.coefficient, y.coefficient) };
     }));
   }
+  function collect(node) {
+    const terms = new Map();
+    for (const { factors, coefficient } of expand(node)) {
+      const key = JSON.stringify(factors.sort());
+      const total = sum(terms.get(key)?.coefficient ?? polynomial([]), coefficient, 1n);
+      if (total.nums.length) terms.set(key, { factors, coefficient: total });
+      else terms.delete(key);
+    }
+    return terms;
+  }
   function reciprocal(node) {
     const divisor = asPolynomial(node, true);
-    const terms = divisor ? scalar(divisor) : expand(node);
+    // Combine like terms before making a sum opaque: distinct variables
+    // must stay distinct, but a cancelled denominator is undefined everywhere.
+    const terms = divisor ? scalar(divisor) : [...collect(node).values()];
+    if (!terms.length) throw zeroDivisor;
     if (terms.length !== 1) return atom(node, true);
     const [{ factors, coefficient }] = terms;
-    if (!coefficient.nums.length) throw polynomialLimit;
+    if (!coefficient.nums.length) throw zeroDivisor;
     // 1/(k*u*v) = (1/k)*(1/u)*(1/v) only for an exact nonzero k.
     const inverse = factors.map(key => "/" + key);
     for (const key of inverse) domain.add(key);
@@ -1148,14 +1174,9 @@ function residualForm(root) {
     return a.concat(node.op === "+" ? b : multiply(scalar(polynomial([-1n])), b));
   }
 
-  const terms = new Map();
-  for (const { factors, coefficient } of expand(root)) {
-    const key = JSON.stringify(factors.sort());
-    const total = sum(terms.get(key) ?? polynomial([]), coefficient, 1n);
-    if (total.nums.length) terms.set(key, total);
-    else terms.delete(key);
-  }
-  return { terms, domain };
+  const terms = collect(root);
+  const affine = variablesOnly && !domain.size && [...terms.values()].every(t => t.factors.length <= 1);
+  return { terms, domain, affine };
 }
 
 // Sampling can disprove a candidate, but matching ratios (including all-zero
@@ -1167,19 +1188,22 @@ export function confirmEquation(left, right, requireIdentity = false) {
     // Two nonzero constants are proportional, but neither equation is true.
     if (requireIdentity && (a.terms.size || b.terms.size)) return null;
     if (a.domain.size !== b.domain.size || [...a.domain].some(key => !b.domain.has(key))) return null;
-    if (a.terms.size !== b.terms.size) return null;
+    // Affine equations with equal zero sets must be proportional.
+    // Nonlinear residuals can instead have different root multiplicities.
+    const mismatch = a.affine && b.affine ? false : null;
+    if (a.terms.size !== b.terms.size) return mismatch;
     let scale;
-    for (const [key, x] of a.terms) {
-      const y = b.terms.get(key);
-      if (!y) return null;
+    for (const [key, { coefficient: x }] of a.terms) {
+      const y = b.terms.get(key)?.coefficient;
+      if (!y) return mismatch;
       const n = x.nums[0] * y.den;
       const d = y.nums[0] * x.den;
-      if (scale && n * scale.d !== d * scale.n) return null;
+      if (scale && n * scale.d !== d * scale.n) return mismatch;
       scale = { n, d };
     }
     return true;
   } catch (err) {
-    if (err !== polynomialLimit) throw err;
+    if (err !== polynomialLimit && err !== zeroDivisor) throw err;
     return null;
   }
 }
@@ -1189,29 +1213,44 @@ export function confirmEquation(left, right, requireIdentity = false) {
 function domainGuards(root, evaluate) {
   const guards = new Map();
   const constants = Object.create(null);
+  function provablyPositive(node) {
+    if (node.op === "^" && provablyPositive(node.left)) return true;
+    return (node.type ?? node.kind) === "const" || asPolynomial(node, true)?.nums[0] > 0n;
+  }
   function guard(kind, operand) {
-    if (Number.isFinite(evaluate(operand, constants))) return;
+    if (kind === "pole" && operand.op === "*") {
+      guard(kind, operand.left);
+      return guard(kind, operand.right);
+    }
+    const constant = Number.isFinite(evaluate(operand, constants));
+    if (kind === "pole") {
+      // A finite floating-point value is not evidence that a factor is
+      // nonzero. Even a nonzero scale can acquire the wrong sign.
+      if (unstableConstant(operand, evaluate)) throw polynomialLimit;
+      if ((operand.type ?? operand.kind) === "const" || operand.name === "exp") return;
+      if (operand.arg && (operand.name === "sqrt" || operand.name === "abs")) return guard(kind, operand.arg);
+      if (operand.op === "^" && provablyPositive(operand.right)) return guard(kind, operand.left);
+      if (constant && asPolynomial(operand, true)?.nums.length === 1) return;
+      const { terms } = residualForm(operand);
+      if (!terms.size) throw zeroDivisor;
+      if (terms.size === 1 && terms.has("[]")) return;
+      if (constant) throw polynomialLimit;
+    } else if (constant) return;
     if (kind === "pole" && (operand.name === "cos" || operand.name === "sin") && operand.arg) {
       return guard(operand.name, operand.arg);
     }
     if ((operand.type ?? operand.kind) === "bin") {
       const { left, right, op } = operand;
-      const r = evaluate(right, constants);
-      if (op === "^") {
-        if (kind === "pole" && r > 0) return guard("pole", left);
-        if (kind === "sqrt" && r === 2) return guard("abs", left);
-      }
-      if (op === "*" && kind === "pole") {
-        guard(kind, left);
-        return guard(kind, right);
+      if (op === "^" && kind === "sqrt") {
+        const power = asPolynomial(right, true);
+        if (power?.den === 1n && power.nums[0] === 2n) return guard("abs", left);
       }
       if (op === "*" && kind === "positive") {
-        if (r > 0) return guard(kind, left);
-        if (evaluate(left, constants) > 0) return guard(kind, right);
+        if (provablyPositive(right)) return guard(kind, left);
+        if (provablyPositive(left)) return guard(kind, right);
       }
     }
-    const key = JSON.stringify(operand, (key, value) => key === "raw" ? undefined : value);
-    guards.set(kind + ":" + key, operand);
+    guards.set(kind + ":" + nodeKey(operand), operand);
   }
   function visit(node) {
     const type = node.type ?? node.kind;
@@ -1264,7 +1303,7 @@ function unstableConstant(node, evaluate, env = Object.create(null)) {
   try {
     return asPolynomial(node)?.nums.length !== 0;
   } catch (err) {
-    if (err !== polynomialLimit) throw err;
+    if (err !== polynomialLimit && err !== zeroDivisor) throw err;
     return true;
   }
 }
@@ -1273,8 +1312,14 @@ export function checkBoundaries(expected, actual, vars, equation, evaluate, refR
   if (equation && (unstableConstant(expected, evaluate) || unstableConstant(actual, evaluate))) {
     return { ok: true, equivalent: null, reason: "equation_constant_cancellation" };
   }
-  const reference = domainGuards(expected, evaluate);
-  const answer = domainGuards(actual, evaluate);
+  let reference, answer;
+  try {
+    reference = domainGuards(expected, evaluate);
+    answer = domainGuards(actual, evaluate);
+  } catch (err) {
+    if (err !== polynomialLimit && err !== zeroDivisor) throw err;
+    return { ok: true, equivalent: null, reason: err === zeroDivisor ? "division_by_zero" : "unresolved_domain_or_branch" };
+  }
   const env = (x) => Object.fromEntries(vars.map((v) => [v, x]));
   const zero = env(0);
   const one = env(1);
@@ -1394,6 +1439,8 @@ function compareEquations(expEq, actEq) {
     const id1 = Math.abs(v1) <= 1e-9;
     const id2 = Math.abs(v2) <= 1e-9;
     if (id1 && id2) {
+      const boundary = checkBoundaries(diff1, diff2, allVars, true, evalFloat);
+      if (boundary) return boundary;
       const equivalent = confirmEquation(diff1, diff2, true);
       return { ok: true, equivalent, reason: equivalent ? "equation_identity_equal" : "unresolved_equation" };
     }
@@ -1405,6 +1452,8 @@ function compareEquations(expEq, actEq) {
     const exact = comparePolynomials(diff1, diff2, true);
     if (exact) return exact;
   }
+  const evidence = confirmEquation(diff1, diff2);
+  if (evidence === false) return { ok: true, equivalent: false, reason: "equation_not_equivalent" };
   let validCount = 0;
   let zeroBothCount = 0;
   let oneValidDomain = 0;
@@ -1456,14 +1505,14 @@ function compareEquations(expEq, actEq) {
     }
     const ratio = f1 / f2;
     if (!Number.isFinite(ratio) || ratio === 0) {
-      return { ok: true, equivalent: false, reason: "equation_not_equivalent" };
+      return { ok: true, equivalent: null, reason: "unresolved_equation" };
     }
     if (refRatio === null) {
       refRatio = ratio;
     } else {
       const tol = 1e-7 * Math.max(Math.abs(refRatio), Math.abs(ratio));
       if (Math.abs(ratio - refRatio) > tol) {
-        return { ok: true, equivalent: false, reason: "equation_not_equivalent" };
+        return { ok: true, equivalent: null, reason: "unresolved_equation" };
       }
     }
   }
@@ -1491,7 +1540,7 @@ function compareEquations(expEq, actEq) {
   }
   const boundary = checkBoundaries(diff1, diff2, allVars, true, evalFloat, refRatio);
   if (boundary) return boundary;
-  if (!confirmEquation(diff1, diff2)) {
+  if (!evidence) {
     return { ok: true, equivalent: null, reason: "unresolved_equation" };
   }
   return { ok: true, equivalent: true, reason: identity ? "equation_identity_equal" : "equation_equivalent" };
@@ -1552,6 +1601,10 @@ export function verifyMath(expectedRaw, actualRaw) {
     const equal = Math.abs(v1 - v2) <= tol;
     if (equal && (flags1.overflowed || flags2.overflowed || flags1.underflowed || flags2.underflowed)) {
       return { ok: true, equivalent: null, reason: "numeric_overflow_or_underflow" };
+    }
+    if (equal) {
+      const boundary = checkBoundaries(exp.ast, act.ast, allVars, false, evalFloat);
+      if (boundary) return boundary;
     }
     return {
       ok: true,

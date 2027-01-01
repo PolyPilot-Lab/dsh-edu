@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { confirmEquation } from "../../sdk/edu-skill/real-equivalence.mjs";
 
 import {
   auditWorkedChain,
   computeVariantStructuralDistance,
+  parseMathAst,
   verifyExpressionsEquivalent,
   verifyLectureTurn,
   verifyMathEquivalence,
@@ -613,6 +615,55 @@ test("zero sets survive exact radical boundaries, trig poles and shared branch r
       assert.equal(check(b, a).equivalent, expected, check.name + " " + b + " vs " + a);
     }
     assert.equal(check("1+tan(x)^2", "sin(x)/(sin(x)*cos(x)*cos(x))").equivalent, false);
+  }
+});
+
+test("a rounded nonzero sample cannot discharge a zero divisor", async () => {
+  const { verifyMath } = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
+  const k = "(10^20+1-10^20-1)";
+  const d = "(10^20+x-10^20-x)";
+  const mixed = "(10^20+x*y-10^20-y*x)";
+  const opaque = "1/(10^20*sin(pi))";
+  for (const check of [verifyMath, verifyMathEquivalence]) {
+    for (const [a, b, expected] of [
+      ["1/x", "-1/(x*" + k + ")", null],
+      ["1/x", "-1/(" + k + "*x)", null],
+      ["1/x", "-1/(x*(10^20+2-10^20-1))", null],
+      ["1/x", "-(x*(10^20+2-10^20-1))^-1", null],
+      ["ln(x)", "ln(x*(10^20-1-10^20+1))", null],
+      ["1/" + k, "1/" + k, null],
+      ["1/" + d, "1/" + d, null],
+      ["1/" + d + "=0", "2/" + d + "=0", null],
+      ["1/" + d + "=0", "1/" + d + "=0", null],
+      [d + "^-1=0", "2/" + d + "=0", null],
+      ["1/" + mixed + "=0", "2/" + mixed + "=0", null],
+      [opaque, opaque, null],
+      [opaque + "=" + opaque, opaque + "=" + opaque, null],
+      ["1/(x-0.3)", "1/(x-0.30000000000000001)", null],
+      ["1/(x*(3-1))", "0.5/x", true],
+      ["1/(x*2^-1)", "2/x", true],
+      ["ln(x*2^-1)", "ln(x)-ln(2)", true],
+      ["ln(e)-1", "0", true],
+      ["1/(x-0.3)", "1/(x-0.30)", true],
+      ["1/(x-y)=0", "2/(x-y)=0", true],
+    ]) {
+      assert.equal(check(a, b).equivalent, expected, check.name + " " + a + " vs " + b);
+      assert.equal(check(b, a).equivalent, expected, check.name + " " + b + " vs " + a);
+    }
+  }
+  assert.equal(auditWorkedChain("1/x=-1/(x*" + k + ")").ok, false);
+  const a = parseMathAst("1/" + d + "-0");
+  assert.equal(confirmEquation(a, a), null);
+  assert.equal(confirmEquation(a, parseMathAst("2/" + d + "-0")), null);
+});
+
+test("a changing sample ratio alone cannot disprove equal zero sets", async () => {
+  const { verifyMath } = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
+  for (const check of [verifyMath, verifyMathEquivalence]) {
+    assert.equal(check("sin(x)=0", "sin(x)^2=0").equivalent, null, check.name);
+    assert.equal(check("sin(x)^2=0", "sin(x)=0").equivalent, null, check.name);
+    assert.equal(check("x+y=0", "(x+y)^2=0").equivalent, null, check.name);
+    assert.equal(check("x+y=0", "x-y=0").equivalent, false, check.name);
   }
 });
 

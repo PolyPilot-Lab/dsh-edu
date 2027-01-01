@@ -965,6 +965,8 @@ function compareEquations(expEq, actEq) {
     const id1 = Math.abs(v1) <= 1e-9;
     const id2 = Math.abs(v2) <= 1e-9;
     if (id1 && id2) {
+      const boundary = checkBoundaries(diff1, diff2, allVars, true, evalFloat);
+      if (boundary) return boundary;
       const equivalent = confirmEquation(diff1, diff2, true);
       return { ok: true, equivalent, reason: equivalent ? "equation_identity_equal" : "unresolved_equation" };
     }
@@ -976,6 +978,8 @@ function compareEquations(expEq, actEq) {
     const exact = comparePolynomials(diff1, diff2, true);
     if (exact) return exact;
   }
+  const evidence = confirmEquation(diff1, diff2);
+  if (evidence === false) return { ok: true, equivalent: false, reason: "equation_not_equivalent" };
   let validCount = 0;
   let zeroBothCount = 0;
   let oneValidDomain = 0;
@@ -1027,14 +1031,14 @@ function compareEquations(expEq, actEq) {
     }
     const ratio = f1 / f2;
     if (!Number.isFinite(ratio) || ratio === 0) {
-      return { ok: true, equivalent: false, reason: "equation_not_equivalent" };
+      return { ok: true, equivalent: null, reason: "unresolved_equation" };
     }
     if (refRatio === null) {
       refRatio = ratio;
     } else {
       const tol = 1e-7 * Math.max(Math.abs(refRatio), Math.abs(ratio));
       if (Math.abs(ratio - refRatio) > tol) {
-        return { ok: true, equivalent: false, reason: "equation_not_equivalent" };
+        return { ok: true, equivalent: null, reason: "unresolved_equation" };
       }
     }
   }
@@ -1062,7 +1066,7 @@ function compareEquations(expEq, actEq) {
   }
   const boundary = checkBoundaries(diff1, diff2, allVars, true, evalFloat, refRatio);
   if (boundary) return boundary;
-  if (!confirmEquation(diff1, diff2)) {
+  if (!evidence) {
     return { ok: true, equivalent: null, reason: "unresolved_equation" };
   }
   return { ok: true, equivalent: true, reason: identity ? "equation_identity_equal" : "equation_equivalent" };
@@ -1123,6 +1127,10 @@ export function verifyMath(expectedRaw, actualRaw) {
     const equal = Math.abs(v1 - v2) <= tol;
     if (equal && (flags1.overflowed || flags2.overflowed || flags1.underflowed || flags2.underflowed)) {
       return { ok: true, equivalent: null, reason: "numeric_overflow_or_underflow" };
+    }
+    if (equal) {
+      const boundary = checkBoundaries(exp.ast, act.ast, allVars, false, evalFloat);
+      if (boundary) return boundary;
     }
     return {
       ok: true,

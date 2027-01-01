@@ -530,7 +530,9 @@ export function verifyExpressionsEquivalent(exprA, exprB) {
     if (Number.isFinite(va) !== Number.isFinite(vb)) return false;
     if (!Number.isFinite(va) && !Number.isFinite(vb)) return null;
     const scale = Math.max(1, Math.abs(va), Math.abs(vb));
-    return Math.abs(va - vb) <= 1e-7 * scale;
+    if (Math.abs(va - vb) > 1e-7 * scale) return false;
+    const boundary = checkBoundaries(a, b, vars, false, evalMathAst);
+    return boundary ? boundary.equivalent : true;
   }
   const envs = generateSampleEnvs(vars);
   let valid = 0;
@@ -582,6 +584,8 @@ export function verifyMathEquivalence(expected, actual) {
     // denominator can turn an everywhere-undefined equation into a valid one.
     const boundary = checkBoundaries(astE, astA, vars, true, evalMathAst);
     if (boundary) return { equivalent: boundary.equivalent, mode: "equation" };
+    const equivalent = confirmEquation(astE, astA, vars.length === 0);
+    if (equivalent === false) return { equivalent, mode: "equation" };
     const envs = vars.length === 0 ? [{}] : generateSampleEnvs(vars);
     let ratio = null;
     let valid = 0;
@@ -602,13 +606,12 @@ export function verifyMathEquivalence(expected, actual) {
       if (!Number.isFinite(r) || r === 0) return { equivalent: null, mode: "equation" };
       if (ratio === null) ratio = r;
       else if (Math.abs(r - ratio) > 1e-5 * Math.max(Math.abs(r), Math.abs(ratio))) {
-        return { equivalent: false, mode: "equation" };
+        return { equivalent: null, mode: "equation" };
       }
       valid++;
     }
     const identity = valid === 0 && bothZero >= (vars.length === 0 ? 1 : 5);
     if (!identity && valid < 5) return { equivalent: null, mode: "equation" };
-    const equivalent = confirmEquation(astE, astA, vars.length === 0);
     return { equivalent, mode: identity && equivalent ? "equation_identity" : "equation" };
   }
   return { equivalent: null, reason: "multi_equals_unsupported_here" };
