@@ -547,6 +547,14 @@ test("Hardened 5-Wall Anti-Benchmaxxing blocks vault tampering, policy shadowing
   assert.equal(grpo.mean, 0.8);
 });
 
+test("a distant absolute-value branch cannot masquerade as an equation identity", () => {
+  const first = "abs(x+100)=x+100";
+  const extraRoot = "(abs(x+100)-(x+100))*(x+101)=0";
+  assert.equal(verifyMathEquivalence(first, extraRoot).equivalent, null);
+  assert.equal(verifyMathEquivalence(extraRoot, first).equivalent, null);
+  assert.equal(verifyMathEquivalence(first, "2*abs(x+100)=2*(x+100)").equivalent, true);
+});
+
 test("the shipped skill and lecture auditor agree on the whiteboard's real-number cases", async () => {
   const { verifyMath } = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
   const cases = JSON.parse(readFileSync(join(HERE, "../../app/test/board/fixtures/real_equivalence.json"), "utf8"));

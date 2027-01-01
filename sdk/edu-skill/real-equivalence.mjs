@@ -187,7 +187,7 @@ function domainGuards(root, evaluate) {
   return guards;
 }
 
-export function checkBoundaries(expected, actual, vars, equation, evaluate) {
+export function checkBoundaries(expected, actual, vars, equation, evaluate, refRatio) {
   const reference = domainGuards(expected, evaluate);
   const answer = domainGuards(actual, evaluate);
   const env = (x) => Object.fromEntries(vars.map((v) => [v, x]));
@@ -214,6 +214,9 @@ export function checkBoundaries(expected, actual, vars, equation, evaluate) {
     const candidates = trig
       ? (cosine ? [-0.5, 0.5] : [-1, 0, 1]).map(k => (k * Math.PI - offset) / slope)
       : [center, center - delta, center + delta];
+    // Before the lecture auditor has sampled a reference scale, look twice
+    // on each branch. One entire branch may have zero residuals.
+    if (equation && refRatio === undefined && !trig) candidates.push(center - delta / 2, center + delta / 2);
     for (const x of candidates) {
       if (!Number.isFinite(x)) continue;
       const point = env(x);
@@ -225,6 +228,18 @@ export function checkBoundaries(expected, actual, vars, equation, evaluate) {
       if (equation) {
         if ((a === 0) !== (b === 0) && (!both || Math.abs(a - b) > 1e-7)) {
           return { ok: true, equivalent: false, reason: "equation_solution_lost" };
+        }
+        // Losing proportionality is not proof of a lost root. Withhold credit
+        // if a branch breaks the sampled ratio or a presumed identity.
+        if (both && Math.max(Math.abs(a), Math.abs(b)) > 1e-9) {
+          const ratio = a / b;
+          // The lecture auditor probes before sampling. Only the ledger passes
+          // an explicit null for an all-zero sample.
+          if (refRatio === undefined) refRatio = ratio;
+          if (refRatio === null || !Number.isFinite(ratio) || ratio === 0 ||
+              Math.abs(ratio - refRatio) > 1e-7 * Math.max(Math.abs(ratio), Math.abs(refRatio))) {
+            uncertain = true;
+          }
         }
       } else if (pole && Number.isFinite(a) && !Number.isFinite(b)) {
         return { ok: true, equivalent: false, reason: "expression_domain_lost" };

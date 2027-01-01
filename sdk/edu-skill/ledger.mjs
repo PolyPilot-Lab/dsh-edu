@@ -1045,7 +1045,7 @@ function compareEquations(expEq, actEq) {
     if (anyOverflow || anyUnderflow) {
       return { ok: true, equivalent: null, reason: "numeric_overflow_or_underflow" };
     }
-    return checkBoundaries(diff1, diff2, allVars, true, evalFloat)
+    return checkBoundaries(diff1, diff2, allVars, true, evalFloat, refRatio)
       ?? { ok: true, equivalent: true, reason: "equation_identity_equal" };
   }
   if (oneValidOverflow > 0) {
@@ -1059,7 +1059,7 @@ function compareEquations(expEq, actEq) {
   if (f1Const && f2Const) {
     return { ok: true, equivalent: false, reason: "equation_false_constants" };
   }
-  return checkBoundaries(diff1, diff2, allVars, true, evalFloat)
+  return checkBoundaries(diff1, diff2, allVars, true, evalFloat, refRatio)
     ?? { ok: true, equivalent: true, reason: "equation_equivalent" };
 }
 

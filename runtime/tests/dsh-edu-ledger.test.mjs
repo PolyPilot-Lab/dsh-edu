@@ -323,6 +323,21 @@ test("verify-math checks missing roots and branch changes beyond ordinary sample
   assert.equal(verifyMath("sqrt((x+23)^2)", "abs(x+23)").equivalent, true);
 });
 
+test("equations must keep their sampled ratio across a shared absolute-value boundary", () => {
+  // Exactly one equation in each pair has the root -11, outside the sample range.
+  for (const [a, b] of [
+    ["abs(x+10)=1", "2*abs(x+10)=x+11"],
+    ["3*abs(x+10)=3", "2*abs(x+10)=x+11"],
+    ["abs(x+10)=x+10", "(abs(x+10)-(x+10))*(x+11)=0"],
+  ]) {
+    assert.equal(verifyMath(a, b).equivalent, null);
+    assert.equal(verifyMath(b, a).equivalent, null);
+  }
+  assert.equal(verifyMath("3*abs(x+10)=3", "2*abs(x+10)=2").equivalent, true);
+  assert.equal(verifyMath("2=2*abs(x+10)", "3*abs(x+10)=3").equivalent, true);
+  assert.equal(verifyMath("abs(x+10)=abs(x+10)", "2*abs(x+10)=2*abs(x+10)").equivalent, true);
+});
+
 test("verify-math handles exact BigInt rationals, percentages, algebraic sampling, equations, and rejects malicious input safely", () => {
   // 1. Exact BigInt rationals, decimals & percentages
   assert.equal(verifyMath("1/2", "0.5").equivalent, true);
