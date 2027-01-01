@@ -2,6 +2,11 @@
 // parentheses and implicit multiplication such as 2x or 3(x+2).
 type Tok = { k: 'n'; v: number } | { k: 'x' } | { k: 'op'; v: string };
 
+function finite(value: number) {
+  if (!Number.isFinite(value)) throw new Error('non-finite');
+  return value;
+}
+
 function lex(src: string): Tok[] {
   const s = src.replace(/\s+/g, '').replace(/[−–]/g, '-').replace(/[×·]/g, '*').replace(/÷/g, '/').toLowerCase();
   const out: Tok[] = [];
@@ -10,7 +15,7 @@ function lex(src: string): Tok[] {
     if (/[0-9.]/.test(c)) {
       let j = i;
       while (j < s.length && /[0-9.]/.test(s[j])) j++;
-      out.push({ k: 'n', v: Number(s.slice(i, j)) });
+      out.push({ k: 'n', v: finite(Number(s.slice(i, j))) });
       i = j;
     } else if (c === 'x') { out.push({ k: 'x' }); i++; }
     else if ('+-*/^()'.includes(c)) { out.push({ k: 'op', v: c }); i++; }
@@ -38,7 +43,7 @@ export function compile(src: string): (x: number) => number {
     while (isOp('+') || isOp('-')) {
       const op = (t[i++] as { v: string }).v;
       const a = l, b = term();
-      l = op === '+' ? (x) => a(x) + b(x) : (x) => a(x) - b(x);
+      l = op === '+' ? (x) => finite(a(x) + b(x)) : (x) => finite(a(x) - b(x));
     }
     return l;
   };
@@ -47,7 +52,7 @@ export function compile(src: string): (x: number) => number {
     while (isOp('*') || isOp('/')) {
       const op = (t[i++] as { v: string }).v;
       const a = l, b = unary();
-      l = op === '*' ? (x) => a(x) * b(x) : (x) => a(x) / b(x);
+      l = op === '*' ? (x) => finite(a(x) * b(x)) : (x) => finite(a(x) / b(x));
     }
     return l;
   };
@@ -58,7 +63,7 @@ export function compile(src: string): (x: number) => number {
   };
   const power = (): ((x: number) => number) => {
     const base = atom();
-    if (isOp('^')) { i++; const e = unary(); return (x) => base(x) ** e(x); }
+    if (isOp('^')) { i++; const e = unary(); return (x) => finite(base(x) ** e(x)); }
     return base;
   };
   const atom = (): ((x: number) => number) => {
@@ -87,18 +92,18 @@ export function mountGate() {
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    let f: (x: number) => number;
+    let miss: { x: number; value: number } | undefined;
     try {
-      f = compile(input.value);
+      const f = compile(input.value);
+      miss = samples.map(x => ({ x, value: f(x) })).find(({ x, value }) => Math.abs(value - target(x)) > 1e-9);
     } catch {
       fb.className = 'fb bad';
-      fb.textContent = '没看懂这个式子，试试 x+4 这样的写法。';
+      fb.textContent = '请检查算式格式和除数，再试一次。';
       return;
     }
-    const miss = samples.find((x) => Math.abs(f(x) - target(x)) > 1e-9);
     if (miss !== undefined) {
       fb.className = 'fb bad';
-      fb.textContent = `还不对：x = ${miss} 时你的式子得 ${+f(miss).toFixed(3)}，应为 ${+target(miss).toFixed(3)}。`;
+      fb.textContent = `还不对：x = ${miss.x} 时你的式子得 ${+miss.value.toFixed(3)}，应为 ${+target(miss.x).toFixed(3)}。`;
       form.classList.remove('shake');
       void form.offsetWidth;
       form.classList.add('shake');
