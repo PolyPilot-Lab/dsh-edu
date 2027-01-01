@@ -104,7 +104,7 @@ class OhosSpeechSpeaker implements CompanionSpeaker {
           // visible through the existing preview Future<String?> contract.
           _complete(out, out._completed ? null : 'cancelled',
             CompanionVoiceEvent(out._completed ? CompanionVoiceEventType.done : CompanionVoiceEventType.stopped, id));
-        case SpeechOutLevel() || SpeechOutChunkStarted():
+        case SpeechOutLevel() || SpeechOutChunkStarted() || SpeechOutChunkFallback():
           break;
       }
     });

@@ -606,5 +606,224 @@ void main() {
         ctrl.stop();
       });
     });
+
+    test('R2: chunk 1 403-cooldown fallback to system TTS never merges late-arriving Edge prefetch boundaries', () async {
+      const chunk1 = '第一句先完整写出目标函数、定义域与全部边界条件。';
+      const chunk2 = '第二句仔细检查求导过程中的负号变化，并把各项符号核对清楚。';
+      const fullText = '$chunk1$chunk2';
+      expect(chunkForSpeakerOut(fullText), [chunk1, chunk2]);
+
+      // Warm chunk 1 so chunk 1 plays via Edge TTS with real WordBoundary timings.
+      edgeTtsCache.put(
+        EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: chunk1),
+        EdgeTtsSynthesisResult(
+          audio: CompanionVoiceAudio(Uint8List.fromList(mp3), 'mp3'),
+          boundaries: const [EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句')],
+        ),
+      );
+
+      // Trip the Edge TTS 403 circuit breaker so chunk 2 fails fast and falls back to system TTS.
+      final now = DateTime.utc(2027, 1, 1, 12, 30, 0);
+      setEdgeTtsCircuitBreakerClock(() => now);
+      await expectLater(
+        fetchEdgeTtsWithTimings(
+          '触发冷却',
+          useCache: false,
+          connect: (_, _) async => throw const EdgeTtsHttpException(403, 'Forbidden'),
+        ),
+        throwsA(isA<CompanionVoiceError>()),
+      );
+      expect(isEdgeTtsCircuitOpen(now), isTrue);
+
+      final playedChunk1 = Completer<String>();
+      final spokenChunk2 = Completer<String>();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'play') {
+          final id = (call.arguments as Map)['id'] as String;
+          if (!playedChunk1.isCompleted) playedChunk1.complete(id);
+          return true;
+        }
+        if (call.method == 'speak') {
+          final id = (call.arguments as Map)['id'] as String;
+          if (!spokenChunk2.isCompleted) spokenChunk2.complete(id);
+          return true;
+        }
+        return call.method == 'ready' ? true : null;
+      });
+
+      final container = ProviderContainer(
+        overrides: [
+          companionVoiceClientProvider.overrideWithValue(
+            () => MockClient((_) async => throw StateError('unexpected HTTP')),
+          ),
+          companionVoiceFolderProvider.overrideWithValue(() async => tempDir),
+          speechVoiceSettingsProvider.overrideWith(
+            () => _FixedSpeechVoiceSettings(const CompanionVoiceSettings(source: CompanionVoiceSource.edge)),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ctrl = container.read(readAloudProvider.notifier);
+      await ctrl.toggle('r2-403-fallback', fullText);
+
+      // Chunk 1 plays via Edge TTS -> activeBoundaries contains chunk 1's boundary.
+      final id1 = await playedChunk1.future.timeout(const Duration(seconds: 2));
+      await emitNative('start', id1);
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(readAloudProvider).activeBoundaries, const [
+        EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句'),
+      ]);
+
+      // Chunk 1 finishes; chunk 2 hits 403 cooldown -> CompanionSpeaker emits fallback and speaks via system TTS.
+      await emitNative('done', id1);
+      final id2 = await spokenChunk2.future.timeout(const Duration(seconds: 2));
+      await emitNative('start', id2);
+      await Future<void>.delayed(Duration.zero);
+
+      // Late-arriving prefetch for chunk 2 now writes Edge boundaries into edgeTtsCache.
+      edgeTtsCache.put(
+        EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: chunk2),
+        EdgeTtsSynthesisResult(
+          audio: CompanionVoiceAudio(Uint8List.fromList(mp3), 'mp3'),
+          boundaries: const [
+            EdgeWordBoundary(offsetMs: 0, durationMs: 250, text: '第二句'),
+            EdgeWordBoundary(offsetMs: 250, durationMs: 300, text: '负号'),
+          ],
+        ),
+      );
+
+      // Advance across several 50ms ticker cycles: chunk 2's Edge boundaries MUST NEVER be merged.
+      await Future<void>.delayed(const Duration(milliseconds: 140));
+      expect(container.read(readAloudProvider).phase, ReadAloudPhase.playing);
+      expect(container.read(readAloudProvider).activeBoundaries, const [
+        EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句'),
+      ]);
+
+      ctrl.stop();
+    });
+
+    test('R2: pre-cached chunk 1 drops Edge boundaries immediately on fallback and chunk 2 re-anchors cleanly', () async {
+      var now = DateTime.utc(2027, 1, 1, 13, 0, 0);
+      await withClock(Clock(() => now), () async {
+        const chunk1 = '第一句先完整写出目标函数、定义域与全部边界条件。';
+        const chunk2 = '第二句仔细检查求导过程中的负号变化，把复合函数外层导数和内层导数逐项展开并化简分子分母的公共因子，确认各项符号都没有遗漏。';
+        const chunk3 = '第三句最后代入切点坐标核验最终斜率结论。';
+        const fullText = '$chunk1$chunk2$chunk3';
+        expect(chunkForSpeakerOut(fullText), [chunk1, chunk2, chunk3]);
+
+        // All 3 chunks are already in edgeTtsCache before playback begins.
+        edgeTtsCache.put(
+          EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: chunk1),
+          EdgeTtsSynthesisResult(
+            audio: CompanionVoiceAudio(Uint8List.fromList(mp3), 'mp3'),
+            boundaries: const [EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句')],
+          ),
+        );
+        edgeTtsCache.put(
+          EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: chunk2),
+          EdgeTtsSynthesisResult(
+            audio: CompanionVoiceAudio(Uint8List.fromList(mp3), 'mp3'),
+            boundaries: const [
+              EdgeWordBoundary(offsetMs: 0, durationMs: 250, text: '第二句'),
+              EdgeWordBoundary(offsetMs: 250, durationMs: 300, text: '负号'),
+            ],
+          ),
+        );
+        edgeTtsCache.put(
+          EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: chunk3),
+          EdgeTtsSynthesisResult(
+            audio: CompanionVoiceAudio(Uint8List.fromList(mp3), 'mp3'),
+            boundaries: const [EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第三句')],
+          ),
+        );
+
+        var playCount = 0;
+        final play1 = Completer<String>();
+        final fallbackSpeak2 = Completer<String>();
+        final play3 = Completer<String>();
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'play') {
+            final id = (call.arguments as Map)['id'] as String;
+            playCount++;
+            if (playCount == 1) {
+              if (!play1.isCompleted) play1.complete(id);
+              return true;
+            }
+            if (playCount == 2) {
+              // Simulate native MP3 play refusal on chunk 2 -> forces CompanionSpeaker fallback to system TTS.
+              return false;
+            }
+            if (playCount == 3) {
+              if (!play3.isCompleted) play3.complete(id);
+              return true;
+            }
+          }
+          if (call.method == 'speak') {
+            final id = (call.arguments as Map)['id'] as String;
+            if (!fallbackSpeak2.isCompleted) fallbackSpeak2.complete(id);
+            return true;
+          }
+          return call.method == 'ready' ? true : null;
+        });
+
+        final container = ProviderContainer(
+          overrides: [
+            companionVoiceClientProvider.overrideWithValue(
+              () => MockClient((_) async => throw StateError('unexpected HTTP')),
+            ),
+            companionVoiceFolderProvider.overrideWithValue(() async => tempDir),
+            speechVoiceSettingsProvider.overrideWith(
+              () => _FixedSpeechVoiceSettings(const CompanionVoiceSettings(source: CompanionVoiceSource.edge)),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final ctrl = container.read(readAloudProvider.notifier);
+        await ctrl.toggle('r2-precached-fallback', fullText);
+
+        // During chunk 1 playback, provisional boundaries include all 3 cached chunks.
+        final id1 = await play1.future.timeout(const Duration(seconds: 2));
+        await emitNative('start', id1);
+        await Future<void>.delayed(Duration.zero);
+        expect(container.read(readAloudProvider).activeBoundaries, hasLength(4));
+
+        // Chunk 1 ends -> chunk 2 play fails -> fallback emitted BEFORE native start!
+        now = now.add(const Duration(milliseconds: 200));
+        await emitNative('done', id1);
+        final id2 = await fallbackSpeak2.future.timeout(const Duration(seconds: 2));
+        await Future<void>.delayed(Duration.zero);
+
+        // Immediately upon fallback (even before chunk 2's system-TTS start), chunk 2's Edge boundaries
+        // are stripped AND chunk 3 waits for its real Edge start anchor rather than taking a bogus 200ms shift.
+        expect(container.read(readAloudProvider).activeBoundaries, const [
+          EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句'),
+        ]);
+
+        // System TTS plays chunk 2; boundaries remain strictly chunk 1 only.
+        now = now.add(const Duration(milliseconds: 100));
+        await emitNative('start', id2);
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        expect(container.read(readAloudProvider).activeBoundaries, const [
+          EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句'),
+        ]);
+
+        // Chunk 2 finishes and chunk 3 recovers on Edge TTS at t = 1800ms -> anchored cleanly at 1800ms!
+        now = now.add(const Duration(milliseconds: 1400));
+        await emitNative('done', id2);
+        final id3 = await play3.future.timeout(const Duration(seconds: 2));
+        now = now.add(const Duration(milliseconds: 100));
+        await emitNative('start', id3);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(container.read(readAloudProvider).activeBoundaries, const [
+          EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句'),
+          EdgeWordBoundary(offsetMs: 1800, durationMs: 200, text: '第三句'),
+        ]);
+
+        ctrl.stop();
+      });
+    });
   });
 }

@@ -34,7 +34,18 @@ final class SpeechOutStarted extends SpeechOutEvent {
 
 /// One chunk in a multi-chunk utterance started playing natively.
 final class SpeechOutChunkStarted extends SpeechOutEvent {
-  const SpeechOutChunkStarted(this.chunkIndex);
+  const SpeechOutChunkStarted(this.chunkIndex, {this.fallback = false});
+
+  /// Zero-based index of the chunk within this utterance.
+  final int chunkIndex;
+
+  /// True when this chunk fell back from an external voice to system TTS.
+  final bool fallback;
+}
+
+/// One chunk fell back from an external voice to system TTS before playback.
+final class SpeechOutChunkFallback extends SpeechOutEvent {
+  const SpeechOutChunkFallback(this.chunkIndex);
 
   /// Zero-based index of the chunk within this utterance.
   final int chunkIndex;
@@ -558,6 +569,7 @@ class SpeakerOut implements SpeechOut {
   final _open = <String>{};
   final _lineText = <String, String>{};
   final _lineIndex = <String, int>{};
+  final _fallbackIds = <String>{};
   final _saidLines = <String>[];
 
   /// Pieces not handed to the speaker yet: it fetches each line as soon as it
@@ -635,7 +647,14 @@ class SpeakerOut implements SpeechOut {
           if (!_events.isClosed) _events.add(const SpeechOutStarted());
         }
         if (_lineIndex[event.id] case final chunkIndex?) {
-          if (!_events.isClosed) _events.add(SpeechOutChunkStarted(chunkIndex));
+          if (!_events.isClosed) {
+            _events.add(
+              SpeechOutChunkStarted(
+                chunkIndex,
+                fallback: _fallbackIds.contains(event.id),
+              ),
+            );
+          }
         }
         onPlaying?.call(true);
         _animate(event.loudness);
@@ -644,6 +663,7 @@ class SpeakerOut implements SpeechOut {
         if (event.type == CompanionVoiceEventType.done) _saidLines.add(_lineText[event.id] ?? '');
         _open.remove(event.id);
         _lineIndex.remove(event.id);
+        _fallbackIds.remove(event.id);
         _release();
         if (_open.isEmpty) {
           _levels?.cancel();
@@ -656,7 +676,10 @@ class SpeakerOut implements SpeechOut {
         // The phone's voice: a rough level while it speaks.
         if (!_events.isClosed) _events.add(SpeechOutLevel(0.4 + Random().nextDouble() * 0.4));
       case CompanionVoiceEventType.fallback:
-        break;
+        _fallbackIds.add(event.id);
+        if (_lineIndex[event.id] case final chunkIndex?) {
+          if (!_events.isClosed) _events.add(SpeechOutChunkFallback(chunkIndex));
+        }
     }
   }
 
@@ -690,6 +713,7 @@ class SpeakerOut implements SpeechOut {
     if (_open.isNotEmpty) _speaker.stop();
     _open.clear();
     _lineIndex.clear();
+    _fallbackIds.clear();
     _held.clear();
     onPlaying?.call(false);
     _close(const SpeechOutDone(natural: false));
@@ -700,6 +724,7 @@ class SpeakerOut implements SpeechOut {
     if (last is SpeechOutFailed) unawaited(const DiagnosticsChannel().recordVoiceStage('failed'));
     _ended = true;
     _lineIndex.clear();
+    _fallbackIds.clear();
     _levels?.cancel();
     if (!_events.isClosed) {
       _events.add(last);

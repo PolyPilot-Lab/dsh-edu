@@ -409,7 +409,7 @@ class EduDesktopVoiceSession extends ChangeNotifier {
             case SpeechOutStarted():
               _voiceLevel = 0.65;
               notifyListeners();
-            case SpeechOutChunkStarted():
+            case SpeechOutChunkStarted() || SpeechOutChunkFallback():
               break;
             case SpeechOutLevel(:final value):
               _voiceLevel = value.clamp(0.08, 1.0);

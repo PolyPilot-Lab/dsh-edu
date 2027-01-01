@@ -82,6 +82,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
   Stopwatch? _playClock;
   List<String> _activeChunks = const [];
   final Map<int, int> _chunkStartMs = {};
+  final Set<int> _fallbackChunkIndices = {};
   String? _activeEdgeVoice;
   String? _activeEdgeRate;
   bool _boundariesComplete = false;
@@ -325,8 +326,10 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       switch (event) {
         case SpeechOutStarted():
           _startTicker(messageId);
-        case SpeechOutChunkStarted(:final chunkIndex):
-          _onChunkStarted(messageId, chunkIndex);
+        case SpeechOutChunkStarted(:final chunkIndex, :final fallback):
+          _onChunkStarted(messageId, chunkIndex, fallback: fallback);
+        case SpeechOutChunkFallback(:final chunkIndex):
+          _onChunkFallback(messageId, chunkIndex);
         case SpeechOutDone(:final natural):
           _clear(out, completedId: natural ? messageId : null);
         case SpeechOutFailed(:final error):
@@ -359,19 +362,27 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       return (const [], true);
     }
     final merged = <EdgeWordBoundary>[];
-    var estimatedShiftMs = 0;
+    int? estimatedShiftMs = 0;
     var allFound = true;
     for (var i = 0; i < _activeChunks.length; i++) {
+      if (_fallbackChunkIndices.contains(i)) {
+        // System TTS runs on its own timing: never merge Edge boundaries for
+        // this chunk, and wait for a real native start anchor on later Edge chunks.
+        estimatedShiftMs = null;
+        continue;
+      }
+      // Anchor to the real native start clock once observed; fall back to
+      // cumulative inferred durations for upcoming chunks or legacy SpeechOut.
+      final chunkShiftMs = _chunkStartMs[i] ?? estimatedShiftMs;
+      if (chunkShiftMs == null) continue;
       final chunk = _activeChunks[i];
       final key = EdgeTtsCache.keyFor(voice: voice, rate: rate, text: chunk);
       final hit = edgeTtsCache.peek(key);
       if (hit == null) {
         allFound = false;
-        break;
+        estimatedShiftMs = null;
+        continue;
       }
-      // Anchor to the real native start clock once observed; fall back to
-      // cumulative inferred durations for upcoming chunks or legacy SpeechOut.
-      final chunkShiftMs = _chunkStartMs[i] ?? estimatedShiftMs;
       for (final b in hit.boundaries) {
         merged.add(
           EdgeWordBoundary(
@@ -386,8 +397,27 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     return (List<EdgeWordBoundary>.unmodifiable(merged), allFound);
   }
 
-  void _onChunkStarted(String messageId, int chunkIndex) {
+  void _onChunkFallback(String messageId, int chunkIndex) {
     if (chunkIndex < 0 || chunkIndex >= _activeChunks.length) return;
+    _fallbackChunkIndices.add(chunkIndex);
+    _chunkStartMs.remove(chunkIndex);
+    if (!ref.mounted || state.phase != ReadAloudPhase.playing || state.id != messageId) return;
+    final (updated, done) = _collectActiveBoundaries();
+    _boundariesComplete = done;
+    if (!_sameBoundaries(updated, state.activeBoundaries)) {
+      state = state.copyWith(
+        elapsedMs: _playClock?.elapsedMilliseconds ?? state.elapsedMs,
+        activeBoundaries: updated,
+      );
+    }
+  }
+
+  void _onChunkStarted(String messageId, int chunkIndex, {bool fallback = false}) {
+    if (chunkIndex < 0 || chunkIndex >= _activeChunks.length) return;
+    if (fallback) {
+      _onChunkFallback(messageId, chunkIndex);
+      return;
+    }
     // Chunk 0 defines t=0 of the utterance clock; later chunks anchor to real elapsed playback time.
     final nowMs = chunkIndex == 0 ? 0 : (_playClock?.elapsedMilliseconds ?? 0);
     _chunkStartMs.putIfAbsent(chunkIndex, () => nowMs);
@@ -444,6 +474,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     _playClock = null;
     _activeChunks = const [];
     _chunkStartMs.clear();
+    _fallbackChunkIndices.clear();
     _activeEdgeVoice = null;
     _activeEdgeRate = null;
     _boundariesComplete = false;
