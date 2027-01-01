@@ -229,6 +229,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   final _assistWrites = <(int, String, EduStepKind), Future<bool>>{};
   bool _assistFailed = false;
   int _selectionRevision = 0;
+  int? _pendingManualSelection;
   _ManualSwitchPlayback _pendingSwitchPlayback = _ManualSwitchPlayback.none;
   // Only an unchanged prefix can keep an outstanding ledger request. A new
   // walkthrough takes over visibility without discarding that request.
@@ -698,14 +699,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         return;
       }
       final content = _contentRevision;
-      // A manual switch may finish first on the same ledger write, clearing
-      // its pending mode. An append can still reveal cards without taking focus.
+      // A call or another read can revoke speech while a manual selection
+      // still owns focus. The append may reveal new cards in the meantime.
       final selection = _selectionRevision;
       final followAppend =
           streamUpdate &&
           revealAllOnUpdate &&
           doc.steps.length > prevLen &&
-          _pendingSwitchPlayback == _ManualSwitchPlayback.none &&
+          _pendingManualSelection == null &&
           !_ownsSpeech;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (resolveAlias) await _restoration;
@@ -739,6 +740,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   void _resetAssistAuthorization({EduBoardDoc? previous}) {
     _contentRevision++;
     _ownedSpeechRun = null;
+    _pendingManualSelection = null;
     _pendingSwitchPlayback = _ManualSwitchPlayback.none;
     // A revision can update one hint without changing the student's problem.
     // A new document or session never receives the previous page's work.
@@ -1496,13 +1498,15 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     bool speak = false,
     bool silentIfUnconfigured = false,
     bool replayWriting = true,
-    _ManualSwitchPlayback manualPlayback = _ManualSwitchPlayback.none,
+    _ManualSwitchPlayback? manualPlayback,
     VoidCallback? onSelected,
   }) {
     final prevIndex = _activeIndex;
     final target = index.clamp(0, _doc.steps.length - 1);
     final selection = ++_selectionRevision;
-    _pendingSwitchPlayback = manualPlayback;
+    // Null denotes an automatic transition. A silent manual tap still selects a card.
+    _pendingManualSelection = manualPlayback == null ? null : selection;
+    _pendingSwitchPlayback = manualPlayback ?? _ManualSwitchPlayback.none;
     final step = _doc.steps[target];
     unawaited(_revealThrough(target + 1, stillWanted: () => selection == _selectionRevision, onReady: () {
       // New audio revokes playback, not the selection. An unchanged streaming
@@ -1524,6 +1528,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       if (!replayWriting) _finishWritingNow();
       _playStepChoreography(step, glideCamera: false, replayWriting: replayWriting);
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        // The shared ledger write can finish before the append rebuilds in this frame.
+        if (_pendingManualSelection == selection) _pendingManualSelection = null;
         if (mounted && _activeIndex == target && !_overview) _focusStep(target, fromIndex: prevIndex);
       });
       if (speak || playback == _ManualSwitchPlayback.speak) {
@@ -1592,6 +1598,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   void _stopAutoPlay({bool stopSpeech = false}) {
     _selectionRevision++;
+    _pendingManualSelection = null;
     _pendingSwitchPlayback = _ManualSwitchPlayback.none;
     _autoPlayHeardSpeech = false;
     _stopPlayer();
@@ -2031,6 +2038,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
     _lectureRevision++;
     _selectionRevision++;
+    _pendingManualSelection = null;
     _pendingSwitchPlayback = _ManualSwitchPlayback.none;
     // Only a toolbar restart may wrap from the last card back to the first.
     final prevIndex = fromIndex ?? _activeIndex;

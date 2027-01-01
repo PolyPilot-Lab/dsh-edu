@@ -424,6 +424,51 @@ void main() {
     });
   }
 
+  for (final sameFrame in [false, true]) {
+    testWidgets('reveal-all append keeps manual focus after same-ID audio takeover (same frame: $sameFrame)', (
+      tester,
+    ) async {
+      final full = parseEduBoard(_rapidThreeStepJson)!.copyWith(revealStepByStep: false);
+      final stream = ValueNotifier(full.copyWith(columns: [full.columns.first], steps: full.columns.first.steps));
+      addTearDown(stream.dispose);
+      final container = await openBoard(tester, stream.value, stream: stream);
+      const id = 'edu_board:step-switch-rapid:s1';
+      expect(study.requests, ['s2']);
+      await startSingleStepSpeech(tester, container, id);
+      await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+      await tester.pump();
+      expect(container.read(readAloudProvider).phase, ReadAloudPhase.idle);
+
+      final controller = container.read(readAloudProvider.notifier);
+      unawaited(controller.toggle(id, '另一页的同一步'));
+      await tester.pump();
+      await tester.pump();
+      speaker.emitLatest(CompanionVoiceEventType.start);
+      await tester.pump();
+      expect(container.read(readAloudProvider).phaseOf(id), ReadAloudPhase.playing);
+      final stops = speaker.stopCount;
+      final run = controller.activeRun;
+
+      stream.value = full;
+      if (!sameFrame) await tester.pump();
+      expect(canvas(tester).layout.steps.keys, ['s1']);
+      study.writes.single.complete(true);
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(study.requests, ['s2']);
+      expect(study.credited, ['s2']);
+      expect(canvas(tester).layout.steps.keys, ['s1', 's2', 's3']);
+      expect(canvas(tester).activeStepId, 's2');
+      expect(controller.activeRun, run);
+      expect(container.read(readAloudProvider).phaseOf(id), ReadAloudPhase.playing);
+      expect(speaker.stopCount, stops);
+      expect(speaker.spoken.map((e) => e.text), ['第一步内容', '另一页的同一步']);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   for (final playing in [false, true]) {
     testWidgets('manual switch spares another page reading the same ID (playing: $playing)', (tester) async {
       final doc = parseEduBoard(_rapidThreeStepJson)!;
