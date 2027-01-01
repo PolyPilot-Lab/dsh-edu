@@ -9,9 +9,12 @@ import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_board_patch.dart';
 import 'package:dsh_app/board/edu_board_stream.dart';
 import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/share_code/guest_fs.dart';
+import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/board/edu_board_voice_dock.dart';
+import 'package:dsh_app/ui/board/edu_closed_book_gate.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -71,13 +74,19 @@ class _DelayedArchive extends EduBoardArchive {
   }
 }
 
-Widget _page(EduBoardDoc doc, EduBoardArchive archive, {bool streaming = false}) => ProviderScope(
+Widget _page(EduBoardDoc doc, EduBoardArchive archive, {bool streaming = false, String? sessionId}) => ProviderScope(
   child: MaterialApp(
     localizationsDelegates: L10n.localizationsDelegates,
     supportedLocales: L10n.supportedLocales,
     locale: const Locale('zh'),
     theme: buildLightTheme(),
-    home: EduBoardPage(doc: doc, rawBoardJson: _source(doc.id), archive: archive, isStreaming: streaming),
+    home: EduBoardPage(
+      doc: doc,
+      rawBoardJson: _source(doc.id),
+      archive: archive,
+      isStreaming: streaming,
+      sessionId: sessionId,
+    ),
   ),
 );
 
@@ -212,6 +221,79 @@ void main() {
     expect(doc.labCount, labs.length);
     final snap = EduBoardSnapshot.fromDoc(doc);
     expect(encodeEduBoard(snap.parseBoardDoc()!), snap.rawBoardJson);
+  });
+
+  for (final available in [true, false]) {
+    testWidgets('a replay waits for the ledger before replacing the old board (available: $available)', (tester) async {
+      final root = Directory.systemTemp.createTempSync('board-replay-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final fs = GuestFs(root);
+      final writer = StudyLedgerLocalWriter.forFs(fs);
+      const session = 'math-session';
+      const original = 'math/1';
+      EduBoardDoc board({String? key}) => parseEduBoardMap({
+        'id': 'B',
+        'ledgerKey': original,
+        'steps': [
+          {
+            'id': 's1',
+            'closedBook': {'variantKey': ?key, 'stem': '1+1=?', 'expectedAnswer': '2'},
+          },
+        ],
+      })!;
+      final old = EduBoardSnapshot.fromDoc(board(key: 's1_retest'), sessionId: session);
+      final archive = _DelayedArchive()..boards['B'] = old;
+      final replay = board();
+      await writer.recordAssist(key: original, boardId: old.id, sessionId: session);
+      await writer.recordView(key: 's1_retest', boardId: old.id, sessionId: session);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [guestFsProvider.overrideWith((ref) async => available ? fs : null)],
+          child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('zh'),
+            theme: buildLightTheme(),
+            home: EduBoardPage(doc: replay, archive: archive, sessionId: session),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-board-closed-book')));
+      await tester.pumpAndSettle();
+      expect(find.byType(EduClosedBookGatePanel), findsNothing);
+      archive.loadB.complete();
+      await tester.pumpAndSettle();
+      if (available) {
+        final key = replay.steps.single.closedBook!.variantKey;
+        expect(archive.boards['B']!.parseBoardDoc()!.steps.single.closedBook!.variantKey, key);
+        expect(find.byKey(const ValueKey('edu-closed-book-peek-notice')), findsOneWidget);
+        expect((await writer.recordIndependentPass(key: key)).blocked, 'assisted_attempt');
+      } else {
+        expect(archive.boards['B'], old);
+        expect(find.byType(EduClosedBookGatePanel), findsNothing);
+      }
+    });
+  }
+
+  testWidgets('a delayed restore cannot overwrite a different session with the same board ID', (tester) async {
+    final first = _DelayedArchive();
+    final second = _DelayedArchive();
+    final original = first.boards['B'];
+    final doc = _board('B');
+    await tester.pumpWidget(_page(doc, first, sessionId: 'one'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(_page(doc.copyWith(title: 'Session two'), second, sessionId: 'two'));
+    await tester.pumpAndSettle();
+    second.loadB.complete();
+    await tester.pumpAndSettle();
+    expect(second.boards['B']!.sessionId, 'two');
+    expect(second.boards['B']!.title, 'Session two');
+    first.loadB.complete();
+    await tester.pumpAndSettle();
+    expect(first.boards['B'], original);
+    expect(second.boards['B']!.title, 'Session two');
   });
 
   testWidgets('voice board switch isolates delayed writes and restores ink before accepting edits', (tester) async {

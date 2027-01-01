@@ -34,7 +34,8 @@ import '../../feel/feel.dart';
 import '../../speech/call/voice_call.dart';
 import '../../speech/read_aloud.dart';
 import '../../state/attachments.dart' show DraftAttachment;
-import '../../state/study_ledger_state.dart' show StudyItemStatus, studyLedgerProvider;
+import '../../state/hosts_state.dart' show HostRef, activeHostProvider;
+import '../../state/study_ledger_state.dart' show StudyItemStatus, studyLedgerProvider, studyLedgerWriterProvider;
 import '../edu/edu_source_viewer_sheet.dart';
 import '../speech/speech_ui.dart';
 import '../theme/app_icons.dart';
@@ -51,6 +52,7 @@ class EduBoardPage extends ConsumerStatefulWidget {
   const EduBoardPage({
     super.key,
     required this.doc,
+    this.sessionId,
     this.onQuote,
     this.onAssistReveal,
     this.callConversationFactory,
@@ -75,6 +77,7 @@ class EduBoardPage extends ConsumerStatefulWidget {
   });
 
   final EduBoardDoc doc;
+  final String? sessionId;
 
   /// Sends a quoted step excerpt back into the chat composer draft without auto-sending.
   final ValueChanged<String>? onQuote;
@@ -142,6 +145,7 @@ class EduBoardPage extends ConsumerStatefulWidget {
 
   static Route<void> route({
     required EduBoardDoc doc,
+    String? sessionId,
     ValueChanged<String>? onQuote,
     ValueChanged<EduBoardStep>? onAssistReveal,
     CallConversation? Function()? callConversationFactory,
@@ -163,6 +167,7 @@ class EduBoardPage extends ConsumerStatefulWidget {
     reverseTransitionDuration: const Duration(milliseconds: 190),
     pageBuilder: (_, _, _) => EduBoardPage(
       doc: doc,
+      sessionId: sessionId,
       onQuote: onQuote,
       onAssistReveal: onAssistReveal,
       callConversationFactory: callConversationFactory,
@@ -206,10 +211,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   final Set<String> _peekedVariantKeys = {};
   int _inkVersion = 0;
   int _restoreGeneration = 0;
+  late Future<void> _restoration;
+  late HostRef _restoreHost;
+  EduBoardRetestHistory? _pendingRetests;
   bool get _restoring => !_ink.inputEnabled;
   bool _revealChangedWhileRestoring = false;
 
-  late final EduBoardArchive _archive = widget.archive ?? ref.read(eduBoardArchiveProvider);
+  EduBoardArchive get _archive => widget.archive ?? ref.read(eduBoardArchiveProvider);
   late final EduBoardCameraNotifier _cameraNotifier = EduBoardCameraNotifier();
   late final EduBoardWritingNotifier _writingNotifier = EduBoardWritingNotifier(vsync: this);
   late final EduBoardCueOverlayNotifier _cueOverlay = EduBoardCueOverlayNotifier(vsync: this)
@@ -312,7 +320,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   void initState() {
     super.initState();
     _readAloud = ref.read(readAloudProvider.notifier);
-    unawaited(_restoreState());
+    _restoration = _restoreState();
     _scheduleInitialPresentation();
   }
 
@@ -395,7 +403,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _surface = widget.initialSurface!;
       _notifySurfaceChangedPostFrame(_surface);
     }
-    if (!identical(oldWidget.doc, widget.doc) && _doc.id != widget.doc.id) {
+    final ownerChanged = oldWidget.sessionId != widget.sessionId ||
+        oldWidget.archive != widget.archive ||
+        _restoreHost != ref.read(activeHostProvider);
+    if (ownerChanged || (!identical(oldWidget.doc, widget.doc) && _doc.id != widget.doc.id)) {
+      if (ownerChanged) _peekedVariantKeys.clear();
       _switchDocument(widget.doc);
       _scheduleInitialPresentation();
     } else if (!identical(oldWidget.doc, widget.doc) || (oldWidget.isStreaming && !widget.isStreaming)) {
@@ -459,7 +471,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     } else {
       _initialFramed = false;
     }
-    unawaited(_restoreState());
+    _restoration = _restoreState();
   }
 
   bool get _isTutorial => _doc.id.startsWith('edu-sample');
@@ -503,16 +515,32 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (_restoring || _isTutorial || (identical(_doc, widget.doc) && widget.isStreaming)) return;
     final snapshot = EduBoardSnapshot.fromDoc(
       _archiveDoc,
+      sessionId: widget.sessionId,
       revealedCount: _revealedCount,
       surface: _surface,
     );
     unawaited(_writeDocument(snapshot));
   }
 
+  bool _ownsRestore(int gen) => gen == _restoreGeneration && ref.read(activeHostProvider) == _restoreHost;
+
+  Future<bool> _preserveRetests(EduBoardRetestHistory history, int gen) async {
+    final result = await ref.read(studyLedgerWriterProvider).preserveRetestHistory(history);
+    return result.ok && mounted && _ownsRestore(gen);
+  }
+
   Future<void> _writeDocument(EduBoardSnapshot snapshot) async {
     try {
+      // Do not overwrite the evidence if the ledger is unavailable.
+      final gen = _restoreGeneration;
+      if (!mounted || !_ownsRestore(gen)) return;
+      final history = _pendingRetests;
+      if (history != null && !await _preserveRetests(history, gen)) return;
       final saved = await _archive.saveDocument(snapshot);
-      if (saved != null) await _notifyArchiveSaved(saved);
+      if (saved != null && mounted && _ownsRestore(gen)) {
+        _pendingRetests = saved.retestHistoryFor(_doc, sessionId: widget.sessionId);
+        await _notifyArchiveSaved(saved);
+      }
     } catch (_) {
       // Ink and progress can still use the legacy store if the archive is unavailable.
     }
@@ -520,6 +548,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   Future<void> _restoreState() async {
     final gen = ++_restoreGeneration;
+    _restoreHost = ref.read(activeHostProvider);
+    _pendingRetests = null;
     _ink.inputEnabled = false;
     _revealChangedWhileRestoring = false;
     final doc = _archiveDoc;
@@ -547,6 +577,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           title: doc.title,
           subject: doc.subject,
           ledgerKey: doc.ledgerKey,
+          sessionId: widget.sessionId,
           rawBoardJson: encodeEduBoard(doc),
           surface: _surface,
         );
@@ -565,6 +596,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
     // Ignore stale async disk loads if the embedded board switched documents mid-flight.
     if (!mounted || gen != _restoreGeneration || _doc.id != docId) return;
+    _pendingRetests = archiveSnap?.retestHistoryFor(_doc, sessionId: widget.sessionId);
     final effectiveInk = (archiveSnap != null && archiveSnap.inkJson.trim().isNotEmpty && archiveSnap.inkJson.trim() != '[]')
         ? archiveSnap.inkJson
         : legacyInk;
@@ -607,13 +639,16 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final doc = _archiveDoc;
     final reveal = _revealedCount;
     final surface = _surface;
+    final sessionId = widget.sessionId;
+    final archive = _archive;
     final encoded = _ink.encodeJson();
     final strokeCount = _ink.strokes.length;
     try {
-      var saved = await _archive.updateInk(doc.id, encoded, strokeCount);
-      saved ??= await _archive.saveSnapshot(
+      var saved = await archive.updateInk(doc.id, encoded, strokeCount);
+      saved ??= await archive.saveSnapshot(
         EduBoardSnapshot.fromDoc(
           doc,
+          sessionId: sessionId,
           inkJson: encoded,
           inkStrokeCount: strokeCount,
           revealedCount: reveal,
@@ -1309,7 +1344,20 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _stopAutoPlay();
     _readAloud.stopWhere((id) => id.startsWith(_readPrefix));
 
-    final existing = ref.read(studyLedgerProvider).value?.findByKey(task.variantKey);
+    final gen = _restoreGeneration;
+    final anonymous = step.closedBook?.anonymousKeyFor(task.originalKey) == task.variantKey;
+    if (anonymous) await _restoration;
+    if (!mounted || !_ownsRestore(gen)) return;
+    final history = _pendingRetests;
+    if (history != null && history.aliases.containsValue(task.variantKey) && !await _preserveRetests(history, gen)) {
+      if (mounted && _ownsRestore(gen)) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('无法读取复测记录，请稍后重试。')));
+      }
+      return;
+    }
+    final ledger = anonymous ? await ref.read(studyLedgerProvider.future) : ref.read(studyLedgerProvider).value;
+    if (!mounted || !_ownsRestore(gen)) return;
+    final existing = ledger?.findByKey(task.variantKey);
     final initiallyPeeked = _peekedVariantKeys.contains(task.variantKey) ||
         (existing != null &&
             (existing.assisted || existing.seenAnswer || existing.status == StudyItemStatus.viewed));
@@ -1330,6 +1378,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             initiallyPeeked: initiallyPeeked,
             verifier: (expected, actual) => EduMathVerifier.checkEquivalence(expected, actual).equivalent,
             onPeekHint: () {
+              if (!mounted || !_ownsRestore(gen)) return;
               _peekedVariantKeys.add(task.variantKey);
               widget.onClosedBookResult?.call(
                 EduClosedBookResult(
@@ -1340,6 +1389,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
               );
             },
             onCompleted: (result) {
+              if (!mounted || !_ownsRestore(gen)) return;
               if (result.outcome == EduGateOutcome.peekedHint ||
                   result.outcome == EduGateOutcome.needsReview) {
                 _peekedVariantKeys.add(task.variantKey);

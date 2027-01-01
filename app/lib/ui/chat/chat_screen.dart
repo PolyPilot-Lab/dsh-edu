@@ -1717,6 +1717,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       Navigator.of(context).push(
         EduBoardPage.route(
           doc: resolved.doc,
+          sessionId: sessionId,
           initialCues: resolved.cues,
           branchLinks: resolved.branchLinks,
           isStreaming: resolved.isStreaming,
@@ -4413,6 +4414,7 @@ class _EduBoardSplitPaneState extends ConsumerState<_EduBoardSplitPane> {
     return EduBoardPage(
       key: ValueKey(autoStartLecture ? 'edu-split-lecture-${matchingRequest!.revision}' : 'edu-split-board'),
       doc: doc,
+      sessionId: sessionId,
       initialCues: cues,
       branchLinks: branchLinks,
       isStreaming: isStreaming,

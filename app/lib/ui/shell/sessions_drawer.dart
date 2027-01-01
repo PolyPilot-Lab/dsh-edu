@@ -1909,6 +1909,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
           .push(
             EduBoardPage.route(
               doc: doc,
+              sessionId: effectiveSessionId,
               rawBoardJson: rawBoardJson,
               archive: archive,
               onQuote: (passage) {

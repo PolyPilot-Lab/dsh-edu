@@ -41,6 +41,153 @@ void main() {
     expect((await submit(rebuilt)).blocked, 'assisted_attempt');
   });
 
+  test('a replay preserves a confirmed exposure after the archive is replaced and the ledger reopened', () async {
+    final root = await Directory.systemTemp.createTemp('board-retest-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(rootDir: () async => root);
+    final fs = GuestFs(root);
+    var writes = 0;
+    final writer = StudyLedgerLocalWriter.forFs(fs, onChanged: () => writes++);
+    const task = {'stem': '1+1=?', 'kind': 'calculation', 'expectedAnswer': '2'};
+    const session = 'session-a';
+    final old = _board('math/1', task: {...task, 'variantKey': 's1_retest'});
+    // Older board pages omitted sessionId, but both ledger rows identify the owner.
+    await archive.saveSnapshot(EduBoardSnapshot.fromDoc(old));
+    await writer.recordAssist(key: old.effectiveLedgerKey, boardId: old.id, sessionId: session);
+    await writer.recordView(key: _variant(old), boardId: old.id, sessionId: session);
+
+    final replay = _board(
+      'math/1',
+      stepId: 'new',
+      task: {
+        ...task,
+        'options': ['hidden', 'ignored'],
+      },
+    );
+    final previous = (await archive.loadSnapshot(old.id))!;
+    final history = previous.retestHistoryFor(replay, sessionId: session)!;
+    expect((await writer.preserveRetestHistory(history)).ok, isTrue);
+    expect((await writer.preserveRetestHistory(history)).ok, isTrue);
+    expect(writes, 3);
+    await archive.saveDocument(EduBoardSnapshot.fromDoc(replay, sessionId: session));
+    final reopened = (await archive.loadSnapshot(old.id))!.parseBoardDoc()!;
+    expect(_variant(reopened), _variant(replay));
+    final freshWriter = StudyLedgerLocalWriter.forFs(fs);
+    Future<StudyLedgerWriteResult> submit(EduBoardDoc board) => freshWriter.recordIndependentPass(
+      key: _variant(board),
+      variantOf: board.effectiveLedgerKey,
+      boardId: board.id,
+      sessionId: session,
+    );
+    final result = await submit(reopened);
+    expect(result.blocked, 'assisted_attempt');
+    expect(result.item?.seenAnswer, isTrue);
+    expect(result.item?.sessionId, session);
+    expect((await submit(old)).blocked, 'assisted_attempt');
+    expect((await submit(_board('math/1', task: {...task, 'stem': '1+3=?'}))).ok, isTrue);
+    expect((await submit(_board('math/2', task: task))).ok, isTrue);
+  });
+
+  test('reading a colliding board cannot supply evidence to another writer or another session', () async {
+    final root = await Directory.systemTemp.createTemp('board-retest-');
+    addTearDown(() => root.delete(recursive: true));
+    final a = StudyLedgerLocalWriter.forFs(GuestFs(Directory('${root.path}/a')));
+    final b = StudyLedgerLocalWriter.forFs(GuestFs(Directory('${root.path}/b')));
+    final replay = _board('math/1');
+    final other = _board('math/1', task: {'stem': 'Other prompt?'});
+    EduBoardSnapshot snapshot(EduBoardDoc board, String session) => EduBoardSnapshot.fromDoc(
+      _board(
+        'math/1',
+        task: {
+          'variantKey': 's1_retest',
+          'stem': board.steps.single.closedBook!.stem,
+          'options': board.steps.single.closedBook!.options,
+        },
+      ),
+      sessionId: session,
+    );
+    final first = snapshot(replay, 'one');
+    final second = snapshot(other, 'two');
+    for (final (writer, session) in [(a, 'one'), (b, 'two')]) {
+      await writer.recordAssist(key: 'math/1', boardId: replay.id, sessionId: session);
+      await writer.recordAssist(key: 's1_retest', boardId: replay.id, sessionId: session);
+    }
+    final archive = EduBoardArchive(rootDir: () async => root);
+    await archive.saveSnapshot(first);
+    expect(await archive.saveDocument(EduBoardSnapshot.fromDoc(other, sessionId: 'two')), isNull);
+    expect(await archive.loadSnapshot(first.id), first);
+    final firstHistory = first.retestHistoryFor(replay, sessionId: 'one')!;
+    final secondHistory = second.retestHistoryFor(other, sessionId: 'two')!;
+    expect(first.retestHistoryFor(replay, sessionId: 'two'), isNull);
+    expect(first.retestHistoryFor(_board('math/2'), sessionId: 'one'), isNull);
+    expect(first.retestHistoryFor(_board('math/1', id: 'other'), sessionId: 'one'), isNull);
+    expect((await b.preserveRetestHistory(firstHistory)).ok, isTrue);
+    expect((await a.preserveRetestHistory(firstHistory)).ok, isTrue);
+    expect((await b.preserveRetestHistory(secondHistory)).ok, isTrue);
+    for (final (writer, session, seen, unseen) in [(a, 'one', replay, other), (b, 'two', other, replay)]) {
+      Future<StudyLedgerWriteResult> submit(EduBoardDoc doc) => writer.recordIndependentPass(
+        key: _variant(doc),
+        variantOf: doc.effectiveLedgerKey,
+        boardId: doc.id,
+        sessionId: session,
+      );
+      expect((await submit(seen)).blocked, 'assisted_attempt');
+      expect((await submit(unseen)).ok, isTrue);
+    }
+  });
+
+  test('unrelated, missing or ambiguous history never creates an exposure', () async {
+    final root = await Directory.systemTemp.createTemp('board-retest-');
+    addTearDown(() => root.delete(recursive: true));
+    var writes = 0;
+    final writer = StudyLedgerLocalWriter.forFs(GuestFs(root), onChanged: () => writes++);
+    final replay = _board('math/1');
+    final task = {..._task, 'variantKey': 's1_retest'};
+    final old = _board('math/1', task: task);
+    final history = EduBoardSnapshot.fromDoc(old).retestHistoryFor(replay, sessionId: null)!;
+    final ambiguous = parseEduBoardMap({
+      'id': old.id,
+      'ledgerKey': old.effectiveLedgerKey,
+      'steps': [
+        {'id': 's1', 'closedBook': task},
+        {'id': 's2', 'closedBook': task},
+      ],
+    })!;
+    expect(EduBoardSnapshot.fromDoc(ambiguous).retestHistoryFor(replay, sessionId: null), isNull);
+    expect((await writer.preserveRetestHistory(history)).ok, isTrue);
+    expect(writes, 0);
+    await writer.recordView(key: _variant(old), boardId: 'other');
+    await writer.recordAssist(key: old.effectiveLedgerKey, boardId: old.id);
+    expect((await writer.preserveRetestHistory(history)).ok, isTrue);
+    expect(writes, 2);
+    await writer.recordView(key: _variant(old), boardId: old.id, sessionId: 'other');
+    expect((await writer.preserveRetestHistory(history)).ok, isTrue);
+    expect(writes, 3);
+    expect(
+      (await writer.recordIndependentPass(
+        key: _variant(replay),
+        boardId: old.id,
+        variantOf: old.effectiveLedgerKey,
+      )).ok,
+      isTrue,
+    );
+  });
+
+  test('invisible options never distinguish non-choice retests', () {
+    for (final kind in ['calculation', 'essay']) {
+      final task = {'kind': kind, 'stem': '1+1=?'};
+      final plain = _board('math/1', task: task);
+      final extra = _board(
+        'math/1',
+        task: {
+          ...task,
+          'options': ['a', 'b'],
+        },
+      );
+      expect(_variant(extra), _variant(plain));
+    }
+  });
+
   test('changing hints, answers, layout, or choice order does not mint a fresh retest', () {
     final first = _variant(_board('math/1'));
     final changed = _board(

@@ -9,6 +9,7 @@ import 'dart:math';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../board/edu_board_archive.dart' show EduBoardRetestHistory;
 import '../share_code/guest_fs.dart';
 import 'composer_insert.dart';
 import 'sessions_state.dart';
@@ -449,7 +450,7 @@ class StudyLedgerLocalWriter {
   }
 
   Future<StudyLedgerWriteResult> _mutate(
-    StudyLedgerWriteResult Function(List<Map<String, Object?>> items, DateTime utcNow, String nowIso) fn, {
+    StudyLedgerWriteResult? Function(List<Map<String, Object?>> items, DateTime utcNow, String nowIso) fn, {
     DateTime? now,
   }) async {
     final fs = await resolveFs();
@@ -516,6 +517,8 @@ class StudyLedgerLocalWriter {
       final utcNow = (now ?? _clock()).toUtc();
       final nowIso = _formatUtcMillisIso(utcNow);
       final result = fn(items, utcNow, nowIso);
+      // No matching history: leave the file (including an absent ledger) alone.
+      if (result == null) return const StudyLedgerWriteResult(ok: true);
       if (!result.ok) {
         return result;
       }
@@ -627,6 +630,41 @@ class StudyLedgerLocalWriter {
       return StudyLedgerWriteResult(ok: true, item: StudyLedgerItem.fromJson(item));
     }, now: now);
   }
+
+  /// Before replacing an old board, carry only exposure forward under the
+  /// visible prompt's key. Never move a pass or rewrite an explicit alias.
+  Future<StudyLedgerWriteResult> preserveRetestHistory(EduBoardRetestHistory history) =>
+      _mutate((items, utcNow, nowIso) {
+        bool belongsToBoard(Map<String, Object?>? item) =>
+            item != null &&
+            item['boardId'] == history.boardId &&
+            _trimOrNull(item['sessionId']) == history.sessionId;
+
+        if (!belongsToBoard(_findItem(items, history.original))) return null;
+        var changed = false;
+        for (final entry in history.aliases.entries) {
+          final old = _findItem(items, entry.key);
+          if (old == null || !belongsToBoard(old) || !_hasViewedOrAssisted(old)) continue;
+          if (old['variantOf'] != null && old['variantOf'] != history.original) continue;
+          final existing = _findItem(items, entry.value);
+          if (existing != null && _hasViewedOrAssisted(existing)) continue;
+          final item = existing ?? _findOrCreate(
+            items,
+            entry.value,
+            _trimOrNull(old['updatedAt']) ?? nowIso,
+            sessionId: history.sessionId,
+            boardId: history.boardId,
+          );
+          item['variantOf'] = history.original;
+          if (old['seenAnswer'] == true || old['status'] == 'viewed') item['seenAnswer'] = true;
+          if (old['assisted'] == true) item['assisted'] = true;
+          if (item['status'] == 'unattempted') {
+            item['status'] = item['assisted'] == true ? 'assisted_or_gap' : 'viewed';
+          }
+          changed = true;
+        }
+        return changed ? const StudyLedgerWriteResult(ok: true) : null;
+      });
 
   /// Marks an item `independent_pass` ONLY if unassisted & unseen (or via an unseen
   /// structurally distinct variant passing `--variant-of`). Rejects without writing

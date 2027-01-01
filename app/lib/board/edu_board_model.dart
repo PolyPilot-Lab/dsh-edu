@@ -456,13 +456,18 @@ final class EduStepClosedBookSpec {
 
   /// A step ID is local to one drawing. Rebuilding the same quiz, shuffling
   /// its choices or editing its hints must not clear a previous exposure.
+  String anonymousKeyFor(String originalKey) {
+    String normalize(String text) => text.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final choices = kind == 'choice' ? (options.map(normalize).toList()..sort()) : const <String>[];
+    final prompt = jsonEncode([normalize(stem), choices]);
+    final digest = sha256.convert(utf8.encode(prompt)).toString().substring(0, 16);
+    return '$originalKey·复测-$digest';
+  }
+
   EduStepClosedBookSpec bindOriginal(String originalKey) {
     if (variantKey.isNotEmpty) return this;
-    String normalize(String text) => text.trim().replaceAll(RegExp(r'\s+'), ' ');
-    final prompt = jsonEncode([normalize(stem), options.map(normalize).toList()..sort()]);
-    final digest = sha256.convert(utf8.encode(prompt)).toString().substring(0, 16);
     return EduStepClosedBookSpec(
-      variantKey: '$originalKey·复测-$digest',
+      variantKey: anonymousKeyFor(originalKey),
       stem: stem,
       kind: kind,
       options: options,

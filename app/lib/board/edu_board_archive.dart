@@ -16,6 +16,17 @@ import 'edu_board_ink.dart';
 import 'edu_board_model.dart';
 import 'edu_board_stream.dart';
 
+/// A step-local key alone cannot identify a prompt. Keep the correspondence
+/// with the snapshot's owner and pass it only to the ledger being restored.
+final class EduBoardRetestHistory {
+  const EduBoardRetestHistory._(this.boardId, this.original, this.sessionId, this.aliases);
+
+  final String boardId;
+  final String original;
+  final String? sessionId;
+  final Map<String, String> aliases;
+}
+
 /// Immutable persisted snapshot of a single DSH-EDU whiteboard session.
 final class EduBoardSnapshot {
   const EduBoardSnapshot({
@@ -99,6 +110,31 @@ final class EduBoardSnapshot {
       // Older snapshots can contain a stream of NDJSON events or a fenced board.
       return parseStreamingEduBoard(rawBoardJson, fallbackId: id)?.doc;
     }
+  }
+
+  /// Recover only unambiguous step defaults from this board's previous payload.
+  /// Older pages did not save sessionId, so the ledger must also verify both rows.
+  EduBoardRetestHistory? retestHistoryFor(EduBoardDoc current, {required String? sessionId}) {
+    if (current.id != id || (this.sessionId != null && this.sessionId != sessionId)) return null;
+    if (!rawBoardJson.contains('_retest')) return null;
+    final archived = parseBoardDoc();
+    final original = current.effectiveLedgerKey;
+    if (ledgerKey != null && ledgerKey != original) return null;
+    if (archived == null || archived.id != id || archived.effectiveLedgerKey != original) return null;
+    final aliases = <String, String>{};
+    final seen = <String>{};
+    for (final step in archived.steps) {
+      final spec = step.closedBook;
+      if (spec == null) continue;
+      final key = spec.variantKey;
+      if (!seen.add(key)) {
+        aliases.remove(key);
+      } else if (key == '${step.id}_retest' && key != original) {
+        aliases[key] = spec.anonymousKeyFor(original);
+      }
+    }
+    if (aliases.isEmpty) return null;
+    return EduBoardRetestHistory._(id, original, sessionId, Map.unmodifiable(aliases));
   }
 
   /// Decodes [inkJson] into sanitized world-space [EduInkStroke] instances.
@@ -298,6 +334,10 @@ class EduBoardArchive {
   Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot document) => _serialized((root) async {
     final previous = await _readBoardPayloadFile(_boardFileForId(root, document.id));
     if (previous == null) return _saveSnapshot(root, document);
+    // A reused board ID must not replace the evidence owned by another session.
+    if (previous.sessionId != null && document.sessionId != null && previous.sessionId != document.sessionId) {
+      return null;
+    }
     if (previous.rawBoardJson == document.rawBoardJson ||
         (previous.hasBoardPayload && previous.stepCount > document.stepCount)) {
       return null;
