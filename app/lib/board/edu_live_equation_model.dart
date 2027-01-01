@@ -1418,13 +1418,43 @@ abstract final class EduLiveEquationEvaluator {
       if (root != null && roots.length < _maxRoots) roots.add(root);
     }
 
+    // A grid point can be an exact root and still have another crossing
+    // inside its neighboring interval. Approach it from the nonzero end.
+    void probeNeighbor(double zero, double x, double value) {
+      for (var step = 0; step < 48 && roots.length < _maxRoots; step++) {
+        final mid = _rootProbe(zero, x);
+        if (mid == zero || mid == x) return;
+        final y = f(mid);
+        if (y == null) return;
+        if (y == 0) {
+          // Distinguish an isolated zero from a flat zero interval.
+          final between = f(_rootProbe(zero, mid));
+          if (between != null && between != 0) roots.add(EduRootPoint(x: mid, residual: 0));
+          return;
+        }
+        if (value.sign != y.sign) {
+          if (x < mid) {
+            addCrossing(x, value, mid, y);
+          } else {
+            addCrossing(mid, y, x, value);
+          }
+          return;
+        }
+        x = mid;
+        value = y;
+      }
+    }
+
     // Each sample or bracket owns its roots. Merging by screen distance can
     // discard distinct crossings on opposite sides of the same sample.
     for (var i = 0; i <= gridSteps && roots.length < _maxRoots; i++) {
       final y = ys[i];
       if (y == null) continue;
       if (y == 0) {
+        if (i > 0 && ys[i - 1] != null && ys[i - 1] != 0) probeNeighbor(xs[i], xs[i - 1], ys[i - 1]!);
+        if (roots.length >= _maxRoots) break;
         if (roots.isEmpty || roots.last.x != xs[i]) roots.add(EduRootPoint(x: xs[i], residual: 0));
+        if (i < gridSteps && ys[i + 1] != null && ys[i + 1] != 0) probeNeighbor(xs[i], xs[i + 1], ys[i + 1]!);
         continue;
       }
       if (i == gridSteps) break;
@@ -1458,13 +1488,21 @@ abstract final class EduLiveEquationEvaluator {
   static double _rootProbe(double a, double b) => a.sign == -b.sign ? 0.0 : a + (b - a) * 0.5;
 
   static EduRootPoint? _bisectRoot(double? Function(double x) f, double lo, double fLo, double hi, double fHi) {
-    final initialMag = math.max(fLo.abs(), fHi.abs());
+    // Compare the final bracket with a nearby one. A sloping jump may
+    // shrink a lot relative to the grid, then stop approaching zero.
+    var reference = math.max(fLo.abs(), fHi.abs());
+    var checkpoint = reference;
+    var iterations = 0;
     while (true) {
       final mid = _rootProbe(lo, hi);
       if (mid == lo || mid == hi) break;
       final fMid = f(mid);
       if (fMid == null) return null;
       if (fMid == 0) return EduRootPoint(x: mid, residual: 0);
+      if (++iterations % 8 == 0) {
+        reference = checkpoint;
+        checkpoint = math.max(fLo.abs(), fHi.abs());
+      }
       if (fLo.sign != fMid.sign) {
         hi = mid;
         fHi = fMid;
@@ -1475,7 +1513,7 @@ abstract final class EduLiveEquationEvaluator {
     }
 
     // Even a very small jump or pole can change sign without converging to zero.
-    if (math.max(fLo.abs(), fHi.abs()) >= initialMag * 0.5) return null;
+    if (math.max(fLo.abs(), fHi.abs()) >= reference * 0.5) return null;
     final residual = math.min(fLo.abs(), fHi.abs());
     if (residual > 1e-4) return null;
     return EduRootPoint(x: fLo.abs() < fHi.abs() ? lo : hi, residual: residual);

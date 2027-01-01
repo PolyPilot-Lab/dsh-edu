@@ -227,6 +227,23 @@ void main() {
       }
     });
 
+    test('rejects a sloping jump even with an endpoint close to zero', () {
+      for (final formula in ['x+0.001*floor(x)+0.00001', 'x+0.001*floor(x)-0.00001+0.001']) {
+        final spec = EduLiveEquationSpec.fromFormula(formula)!;
+        expect(EduLiveEquationEvaluator.analyze(spec).roots, isEmpty, reason: formula);
+      }
+    });
+
+    test('keeps a crossing next to an exact grid root on either side', () {
+      for (final offset in [-0.001, 0.001]) {
+        final spec = EduLiveEquationSpec.fromFormula('x*(x-($offset))')!;
+        final roots = EduLiveEquationEvaluator.analyze(spec).roots;
+        expect(roots, hasLength(2));
+        expect(roots.first.x, closeTo(math.min(offset, 0), 1e-12));
+        expect(roots.last.x, closeTo(math.max(offset, 0), 1e-12));
+      }
+    });
+
     test('rejects tiny jumps and scaled poles despite a sign change', () {
       for (final formula in ['10^(-12)*(floor(x-0.125)+0.5)', '10^(-20)/(x-0.1234567)']) {
         final spec = EduLiveEquationSpec.fromFormula(formula)!;
