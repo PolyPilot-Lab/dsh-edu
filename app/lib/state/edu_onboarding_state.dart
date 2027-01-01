@@ -419,8 +419,7 @@ class EduOnboardingController extends Notifier<EduOnboardingState> {
 
       EduBookshelfNotifier? bookshelf;
       EduBookshelfRepository? repo;
-      EduBookshelfState? bookshelfBefore;
-      var bookshelfTouched = false;
+      _BookshelfSyncJournal? journal;
 
       // Skipping must leave the student's existing bookshelf & exam dates intact.
       if (!skipped && syncBookshelf) {
@@ -434,19 +433,31 @@ class EduOnboardingController extends Notifier<EduOnboardingState> {
             throw StateError('EduOnboardingController disposed');
           }
           final prior = ref.read(eduBookshelfProvider);
-          bookshelfBefore = prior;
-          bookshelfTouched = true;
-          await applyProfileToBookshelf(
-            shelf,
-            next,
-            hasActiveSubject: prior.activeSubjectId != null,
+          final syncJournal = _BookshelfSyncJournal(
+            beforeWasEmpty: prior.books.isEmpty && prior.activeSubjectId == null,
+            priorActiveSubjectId: prior.activeSubjectId,
           );
+          journal = syncJournal;
+          await _syncProfileToBookshelfWithJournal(
+            shelf: shelf,
+            readState: () => ref.read(eduBookshelfProvider),
+            isMounted: () => ref.mounted,
+            profile: next,
+            journal: syncJournal,
+          );
+          if (!ref.mounted) {
+            throw StateError('EduOnboardingController disposed');
+          }
           // Verify durable disk write directly because EduBookshelfNotifier._commit
           // keeps memory-only fallback when storage is unavailable.
           await shelfRepo.save(ref.read(eduBookshelfProvider));
         } catch (error) {
-          if (ref.mounted) {
-            await _restoreBookshelf(shelf, shelfRepo, bookshelfBefore);
+          if (journal != null && journal.hasChanges) {
+            await _rollbackBookshelf(shelf, shelfRepo, journal);
+          } else if (ref.mounted) {
+            try {
+              await shelf.reload();
+            } catch (_) {}
           }
           if (error is EduOnboardingPersistenceException) rethrow;
           throw EduOnboardingPersistenceException('同步个人学科书架失败', error);
@@ -456,8 +467,10 @@ class EduOnboardingController extends Notifier<EduOnboardingState> {
       try {
         await _persistOrThrow(next);
       } catch (_) {
-        if (bookshelfTouched && ref.mounted) {
-          await _restoreBookshelf(bookshelf!, repo!, bookshelfBefore);
+        if (journal != null && journal.hasChanges && repo != null) {
+          // Always roll back disk using the captured repository even if the
+          // ProviderContainer was disposed while awaiting preference storage.
+          await _rollbackBookshelf(bookshelf, repo, journal);
         }
         rethrow;
       }
@@ -474,30 +487,55 @@ class EduOnboardingController extends Notifier<EduOnboardingState> {
     onHydrateBlocked: () => throw const EduOnboardingPersistenceException('读取既有学习档案失败，请重试后再保存'),
   );
 
-  Future<void> _restoreBookshelf(
-    EduBookshelfNotifier bookshelf,
+  Future<void> _rollbackBookshelf(
+    EduBookshelfNotifier? bookshelf,
     EduBookshelfRepository repo,
-    EduBookshelfState? prior,
+    _BookshelfSyncJournal journal,
   ) async {
     try {
-      if (prior != null) {
-        if (prior.books.isEmpty && prior.activeSubjectId == null) {
-          await repo.clear();
-        } else {
-          await repo.save(prior);
-        }
+      // Load the latest persisted bookshelf (draining repo._writeQueue first)
+      // so concurrent writes such as addMaterial are preserved intact while
+      // only this onboarding sync's own mutations are undone.
+      final latest = await repo.load();
+      final reverted = journal.undoOn(latest);
+      if (reverted.books.isEmpty && reverted.activeSubjectId == null && journal.beforeWasEmpty) {
+        await repo.clear();
+      } else if (reverted != latest) {
+        await repo.save(reverted);
       }
     } catch (_) {
-      // Best-effort disk restore before reloading truth from storage.
+      // Best-effort disk rollback before reloading truth from storage.
     }
     try {
-      if (ref.mounted) await bookshelf.reload();
+      if (ref.mounted && bookshelf != null) await bookshelf.reload();
     } catch (_) {}
   }
 
-  /// Restores a previously saved [snapshot] (for example, cancelling or
-  /// skipping a replay session without losing original `completed` or settings).
-  Future<bool> restoreProfile(EduOnboardingProfile snapshot) => _update((_) => snapshot);
+  /// Restores a previously saved [snapshot] strictly inside the serialized
+  /// operation queue (so any queued edits finish before restoration runs).
+  ///
+  /// Preserves [snapshot] verbatim, including its original `updatedAtIso`.
+  Future<bool> restoreProfile(EduOnboardingProfile snapshot) => _serializedWrite(
+    (_) async {
+      if (state.hasPersistedProfile && state.profile == snapshot) {
+        return true;
+      }
+      try {
+        await _persistOrThrow(snapshot);
+      } on Object {
+        return false;
+      }
+      if (!ref.mounted) return false;
+      state = state.copyWith(
+        loaded: true,
+        hydrateFailed: false,
+        hasPersistedProfile: true,
+        profile: snapshot,
+      );
+      return true;
+    },
+    onHydrateBlocked: () => false,
+  );
 
   /// Re-opens onboarding for replay while preserving the student's existing profile.
   Future<bool> replayOnboarding() => _update(
@@ -529,6 +567,146 @@ Future<void> applyProfileToBookshelf(
   }
   if (primaryBook != null && !hasActiveSubject) {
     await bookshelf.setActiveSubject(primaryBook.id);
+  }
+}
+
+final class _ExamDateEditRecord {
+  const _ExamDateEditRecord({
+    required this.priorExamDate,
+    required this.priorUpdatedAt,
+    required this.appliedExamDate,
+    required this.appliedUpdatedAt,
+  });
+
+  final String? priorExamDate;
+  final String priorUpdatedAt;
+  final String? appliedExamDate;
+  final String appliedUpdatedAt;
+}
+
+/// Surgical delta journal recording only the exact bookshelf mutations made by
+/// one `completeOnboarding` sync so rollback never wipes concurrent writes
+/// (e.g. `addMaterial`, new subjects, or independent exam-date edits).
+final class _BookshelfSyncJournal {
+  _BookshelfSyncJournal({
+    required this.beforeWasEmpty,
+    required this.priorActiveSubjectId,
+  });
+
+  final bool beforeWasEmpty;
+  final String? priorActiveSubjectId;
+  String? appliedActiveSubjectId;
+  final Map<String, EduSubjectBook> createdBooks = <String, EduSubjectBook>{};
+  final Map<String, _ExamDateEditRecord> examDateEdits = <String, _ExamDateEditRecord>{};
+
+  bool get hasChanges =>
+      createdBooks.isNotEmpty || examDateEdits.isNotEmpty || appliedActiveSubjectId != null;
+
+  EduBookshelfState undoOn(EduBookshelfState latest) {
+    final revertedBooks = <EduSubjectBook>[];
+    for (final book in latest.books) {
+      final created = createdBooks[book.id];
+      if (created != null) {
+        final modifiedConcurrently =
+            book.materials.isNotEmpty ||
+            book.boardIds.isNotEmpty ||
+            book.archived != created.archived ||
+            book.name != created.name ||
+            book.examDateIso != created.examDateIso;
+        if (!modifiedConcurrently) {
+          // Purely created by this onboarding sync with no concurrent user data -> undo creation.
+          continue;
+        }
+        // User concurrently added materials or edited this book -> preserve the book and all user data,
+        // undoing only an untouched onboarding-supplied examDateIso if present.
+        if (created.examDateIso != null && book.examDateIso == created.examDateIso) {
+          revertedBooks.add(book.copyWith(clearExamDate: true));
+        } else {
+          revertedBooks.add(book);
+        }
+        continue;
+      }
+
+      final edit = examDateEdits[book.id];
+      if (edit != null) {
+        if (book.examDateIso == edit.appliedExamDate) {
+          revertedBooks.add(
+            book.copyWith(
+              examDateIso: edit.priorExamDate,
+              clearExamDate: edit.priorExamDate == null,
+              updatedAt: book.updatedAt == edit.appliedUpdatedAt ? edit.priorUpdatedAt : book.updatedAt,
+            ),
+          );
+        } else {
+          // Concurrent caller changed examDateIso independently -> preserve it.
+          revertedBooks.add(book);
+        }
+        continue;
+      }
+
+      revertedBooks.add(book);
+    }
+
+    var nextActive = latest.activeSubjectId;
+    if (appliedActiveSubjectId != null && nextActive == appliedActiveSubjectId) {
+      nextActive = priorActiveSubjectId;
+    }
+    if (nextActive != null && !revertedBooks.any((b) => b.id == nextActive)) {
+      if (priorActiveSubjectId != null && revertedBooks.any((b) => b.id == priorActiveSubjectId)) {
+        nextActive = priorActiveSubjectId;
+      } else {
+        nextActive = revertedBooks.where((b) => !b.archived).firstOrNull?.id;
+      }
+    }
+
+    return EduBookshelfState(
+      books: List.unmodifiable(revertedBooks),
+      activeSubjectId: nextActive,
+    );
+  }
+}
+
+Future<void> _syncProfileToBookshelfWithJournal({
+  required EduBookshelfNotifier shelf,
+  required EduBookshelfState Function() readState,
+  required bool Function() isMounted,
+  required EduOnboardingProfile profile,
+  required _BookshelfSyncJournal journal,
+}) async {
+  if (profile.skipped) return;
+  await shelf.ready;
+  if (!isMounted()) throw StateError('EduOnboardingController disposed');
+  final subjects = profile.subjects.isEmpty ? profile.stage.defaultSubjects : profile.subjects;
+  EduSubjectBook? primaryBook;
+  for (final name in subjects) {
+    if (!isMounted()) throw StateError('EduOnboardingController disposed');
+    final cleanName = normalizeEduSubjectDisplayName(name);
+    if (cleanName.isEmpty) continue;
+    final stateBefore = readState();
+    final preExisting = stateBefore.bookByName(cleanName);
+    final book = await shelf.ensureSubject(cleanName, examDateIso: profile.examDateIso);
+    primaryBook ??= book;
+    if (preExisting == null) {
+      journal.createdBooks.putIfAbsent(book.id, () => book);
+      if (journal.priorActiveSubjectId == null && journal.appliedActiveSubjectId == null) {
+        journal.appliedActiveSubjectId = book.id;
+      }
+    } else if (preExisting.examDateIso != book.examDateIso) {
+      journal.examDateEdits.putIfAbsent(
+        book.id,
+        () => _ExamDateEditRecord(
+          priorExamDate: preExisting.examDateIso,
+          priorUpdatedAt: preExisting.updatedAt,
+          appliedExamDate: book.examDateIso,
+          appliedUpdatedAt: book.updatedAt,
+        ),
+      );
+    }
+  }
+  if (!isMounted()) throw StateError('EduOnboardingController disposed');
+  if (primaryBook != null && journal.priorActiveSubjectId == null) {
+    await shelf.setActiveSubject(primaryBook.id);
+    journal.appliedActiveSubjectId = primaryBook.id;
   }
 }
 
