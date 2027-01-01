@@ -4293,18 +4293,14 @@ List<EduBoardDoc> _allClosedEduBoards(String sessionId, List<ChatItem> items) {
   final boards = <EduBoardDoc>[];
   for (final item in items) {
     if (item is AssistantChatItem && item.text.contains('dsh-board')) {
-      final standard = extractEduBoardsFromMessage(
-        item.text,
-        fallbackId: '${sessionId}_${item.key}',
-        legacyFallbackId: _legacyBoardId(sessionId, item),
+      boards.addAll(
+        completedEduBoardFences(
+          item.text,
+          fallbackId: '${sessionId}_${item.key}',
+          legacyFallbackId: _legacyBoardId(sessionId, item),
+          acceptStreamDone: true,
+        ),
       );
-      boards.addAll(standard);
-      if (item.text.contains('dsh-board-stream')) {
-        final snap = _messageBoard(sessionId, item);
-        if (snap != null && snap.isComplete && !standard.any((d) => d.id == snap.doc.id)) {
-          boards.add(snap.doc);
-        }
-      }
     }
   }
   return boards;

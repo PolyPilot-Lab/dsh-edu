@@ -145,13 +145,27 @@ void main() {
       final example = '${outer}markdown\n$card\n$card\n$outer';
       expect(numberEduBoardCards(example), example);
       expect(parseStreamingEduBoard(example), isNull);
+      expect(extractLatestEduBoard([example]), isNull);
+      expect(extractEduBoardsFromMessage(example), isEmpty);
       expect(completedEduBoardFences(example, fallbackId: 'row'), isEmpty);
       final mixed = '$card\n$example\n$card';
       expect(numberEduBoardCards(mixed), '$card\n$example\n${card.replaceFirst('dsh-board', 'dsh-board dsh-card=1')}');
       expect(completedEduBoardFences(mixed, fallbackId: 'row').map((doc) => doc.id), ['row', 'row_2']);
       expect(parseStreamingEduBoard(mixed, fallbackId: 'row')?.doc.id, 'row_2');
+      expect(extractEduBoardsFromMessage(mixed, fallbackId: 'row').last.id, 'row_2');
+      expect(extractLatestEduBoard([mixed], fallbackId: 'active')?.id, 'active');
       expect(parseStreamingEduBoard('${outer}markdown\n$card\n$card'), isNull);
     }
+  });
+
+  test('split can follow a done stream before the Markdown closer, while the archive waits', () {
+    const stream = '```dsh-board-stream\n{"type":"step","body":"first"}\n{"type":"done"}';
+    const next = '```dsh-board\n{"steps":[{"body":"second"}]}\n```';
+    expect(completedEduBoardFences(stream, fallbackId: 'row'), isEmpty);
+    expect(completedEduBoardFences(stream, fallbackId: 'row', acceptStreamDone: true).single.id, 'row');
+    const mixed = '$stream\n```\n$next';
+    expect(completedEduBoardFences(mixed, fallbackId: 'row').map((doc) => doc.id), ['row', 'row_2']);
+    expect(extractEduBoardsFromMessage(mixed, fallbackId: 'row').single.id, 'row_2');
   });
 
   group('edu_board_stream — incremental streaming parser', () {

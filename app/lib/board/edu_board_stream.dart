@@ -4,7 +4,10 @@
 
 import 'dart:convert';
 
+import 'edu_board_fences.dart';
 import 'edu_board_model.dart';
+
+export 'edu_board_fences.dart' show numberedEduBoardId;
 
 const int _maxBoardChars = 64 * 1024;
 const int _maxColumns = 12;
@@ -31,29 +34,6 @@ final class EduBoardStreamSnapshot {
   final ({int index, String payload, String trailing})? fence;
 }
 
-final _openFenceRe = RegExp(
-  r'^[ \t]*(`{3,}|~{3,})([^\r\n]*)(?:\r?\n|$)',
-  multiLine: true,
-);
-
-final class _ExtractedFence {
-  const _ExtractedFence({
-    required this.start,
-    required this.end,
-    required this.payload,
-    required this.isClosed,
-    required this.isStreamHint,
-  });
-
-  final int start;
-  final int end;
-  final String payload;
-  final bool isClosed;
-  final bool isStreamHint;
-}
-
-String? numberedEduBoardId(String? id, int index) => id == null || index == 0 ? id : '${id}_${index + 1}';
-
 /// Markdown's code builder only receives the info string and the body.
 /// Carry the ordinal in the rendered info string, never in the message or
 /// its JSON. Even identical payloads then have distinct card/cache keys.
@@ -61,7 +41,7 @@ String numberEduBoardCards(String markdown) {
   const tag = 'dsh-board';
   final first = markdown.indexOf(tag);
   if (first < 0 || !markdown.contains(tag, first + tag.length)) return markdown;
-  final fences = _extractBoardFences(markdown);
+  final fences = extractEduBoardFences(markdown);
   if (fences.length < 2) return markdown;
   final result = StringBuffer();
   var cursor = 0;
@@ -78,22 +58,25 @@ String numberEduBoardCards(String markdown) {
 
 /// Parse each complete board separately, keeping fallback ids in message
 /// order even if the author mixes regular JSON and NDJSON fences.
+/// A live split may also accept an explicit NDJSON done event before the
+/// Markdown closer arrives. The background archive still waits for closure.
 Iterable<EduBoardDoc> completedEduBoardFences(
   String text, {
   required String fallbackId,
   String? legacyFallbackId,
+  bool acceptStreamDone = false,
 }) sync* {
-  final fences = _extractBoardFences(text);
+  final fences = extractEduBoardFences(text);
   for (var index = 0; index < fences.length; index++) {
     final fence = fences[index];
-    if (!fence.isClosed) continue;
+    if (!fence.isClosed && !(acceptStreamDone && fence.isStreamHint)) continue;
     try {
       final parsed = _parsePayload(
         fence.payload,
         fallbackId: numberedEduBoardId(fallbackId, index),
         legacyFallbackId: numberedEduBoardId(legacyFallbackId, index),
         hasFence: true,
-        isFenceClosed: true,
+        isFenceClosed: fence.isClosed,
         preferNdjson: fence.isStreamHint,
       );
       if (parsed != null && parsed.isComplete) yield parsed.doc;
@@ -120,7 +103,7 @@ EduBoardStreamSnapshot? parseStreamingEduBoard(
 }) {
   if (rawMarkdownOrJson.isEmpty) return null;
   try {
-    final fences = _extractBoardFences(rawMarkdownOrJson);
+    final fences = extractEduBoardFences(rawMarkdownOrJson);
     if (fences.isNotEmpty) {
       // Inspect from latest fence backwards so an earlier valid board isn't lost if
       // a second fence has only just opened, while a single streaming fence returns null
@@ -165,72 +148,6 @@ EduBoardStreamSnapshot? parseStreamingEduBoard(
   } catch (_) {
     return null;
   }
-}
-
-List<_ExtractedFence> _extractBoardFences(String text) {
-  if (!text.contains('dsh-board')) return const [];
-  final out = <_ExtractedFence>[];
-  var searchFrom = 0;
-
-  while (searchFrom < text.length) {
-    final match = _openFenceRe.matchAsPrefix(text, searchFrom) ??
-        _findNextMatch(_openFenceRe, text, searchFrom);
-    if (match == null) break;
-
-    final delim = match.group(1)!;
-    final tag = match.group(2)!.trim();
-    final bodyStart = match.end;
-    if (delim[0] == '`' && tag.contains('`')) {
-      // A backtick info string cannot itself contain a backtick.
-      searchFrom = bodyStart;
-      continue;
-    }
-    final closeRe = RegExp(
-      '^[ \\t]*${RegExp.escape(delim[0])}{${delim.length},}[ \\t]*(?:\\r?\\n|\$)',
-      multiLine: true,
-    );
-    final closeMatch = _findNextMatch(closeRe, text, bodyStart);
-
-    // A longer or differently delimited example can contain entire
-    // whiteboard fences. Never number, import or preview its literal code.
-    if (tag != 'dsh-board' && tag != 'dsh-board-stream') {
-      if (closeMatch == null) break;
-      searchFrom = closeMatch.end;
-      continue;
-    }
-    if (closeMatch != null) {
-      out.add(
-        _ExtractedFence(
-          start: match.start,
-          end: closeMatch.end,
-          payload: text.substring(bodyStart, closeMatch.start),
-          isClosed: true,
-          isStreamHint: tag == 'dsh-board-stream',
-        ),
-      );
-      searchFrom = closeMatch.end;
-    } else {
-      out.add(
-        _ExtractedFence(
-          start: match.start,
-          end: text.length,
-          payload: text.substring(bodyStart),
-          isClosed: false,
-          isStreamHint: tag == 'dsh-board-stream',
-        ),
-      );
-      break;
-    }
-  }
-  return out;
-}
-
-RegExpMatch? _findNextMatch(RegExp re, String input, int start) {
-  if (start >= input.length) return null;
-  for (final m in re.allMatches(input, start)) {
-    return m;
-  }
-  return null;
 }
 
 EduBoardStreamSnapshot? _parsePayload(

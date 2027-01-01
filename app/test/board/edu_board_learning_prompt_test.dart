@@ -518,6 +518,39 @@ void main() {
       expect(tester.widget<EduBoardPage>(find.byType(EduBoardPage)).study?.sessionId, 's2');
     });
 
+    testWidgets('wide auto-expand skips fenced examples and numbers only real boards', (tester) async {
+      _useTabletView(tester);
+      final harness = ChatHarness(session: 's1');
+      await _pumpShell(tester, harness: harness);
+      final container = _container(tester);
+      container.read(eduBoardExpandPolicyProvider.notifier).setPolicy(EduBoardExpandPolicy.autoConfirmed);
+      const card = '```dsh-board\n{"steps":[{"body":"示例"}]}\n```';
+      const example = '````markdown\n$card\n$card\n````';
+      const actual = '```dsh-board\n{"steps":[{"body":"真正的问题"}]}\n```';
+      void emit(String text) {
+        harness.controllers['s1']!.emit(
+          ChatState(
+            loading: false,
+            items: [
+              UserChatItem(seq: 1, time: DateTime(2027), text: '格式', images: const [], files: const []),
+              AssistantChatItem(id: 'a2', rowKey: 'm1.0', seq: 2, text: text, reasoning: ''),
+            ],
+          ),
+        );
+      }
+
+      emit(example);
+      await pumpFrames(tester);
+      expect(container.read(eduBoardSplitOpenProvider), isFalse);
+      emit('$_fourierBoardFence\n$example\n$actual');
+      await pumpFrames(tester);
+      expect(container.read(eduBoardSplitOpenProvider), isTrue);
+      final doc = tester.widget<EduBoardPage>(find.byType(EduBoardPage)).doc;
+      expect(doc.id, 's1_m1.0_2');
+      expect(doc.legacyId, 's1_a2_2');
+      expect(doc.steps.single.body, '真正的问题');
+    });
+
     test('numbered fallback IDs keep the matching historical fence through patches', () {
       const fence = '```dsh-board\n{"steps":[{"id":"step","body":"题意"}]}\n```\n';
       const text = '$fence$fence';

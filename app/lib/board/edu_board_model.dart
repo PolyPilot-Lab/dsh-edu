@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:crypto/crypto.dart';
 
 import 'edu_board_cue.dart';
+import 'edu_board_fences.dart';
 import 'edu_board_patch.dart' show EduBoardBranchLink;
 import 'edu_lab_calculus_spec.dart' hide EduMathExpr;
 import 'edu_lab_humanities_spec.dart';
@@ -964,36 +965,29 @@ List<EduBoardBranchLink> _parseBranchLinks(Object? raw, {required bool archived}
   return out;
 }
 
-final _boardFenceRe = RegExp(
-  r'^[ \t]*(`{3,}|~{3,})[ \t]*dsh-board[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\1[ \t]*$',
-  multiLine: true,
-);
-
-/// Extracts all valid closed ```` ```dsh-board ```` blocks from a single message.
+/// Extract standard JSON cards, reserving the positions of streaming
+/// fences as well so an anonymous card has the same ID in every view.
 List<EduBoardDoc> extractEduBoardsFromMessage(String text, {String? fallbackId, String? legacyFallbackId}) {
-  if (!text.contains('dsh-board')) return const [];
   final boards = <EduBoardDoc>[];
-  var count = 0;
-  for (final match in _boardFenceRe.allMatches(text)) {
-    count++;
-    String? numbered(String? id) => id == null || count == 1 ? id : '${id}_$count';
+  for (final (index, fence) in extractEduBoardFences(text).indexed) {
+    if (!fence.isClosed || fence.isStreamHint) continue;
     final parsed = parseEduBoard(
-      match.group(2) ?? '',
-      fallbackId: numbered(fallbackId),
-      legacyFallbackId: numbered(legacyFallbackId),
+      fence.payload,
+      fallbackId: numberedEduBoardId(fallbackId, index),
+      legacyFallbackId: numberedEduBoardId(legacyFallbackId, index),
     );
     if (parsed != null) boards.add(parsed);
   }
   return boards;
 }
 
-/// Extracts the latest valid ```` ```dsh-board ```` block from message texts.
+/// Voice corrections without an explicit ID keep the active document ID.
 EduBoardDoc? extractLatestEduBoard(Iterable<String> messages, {String? fallbackId}) {
   EduBoardDoc? latest;
   for (final text in messages) {
-    if (!text.contains('dsh-board')) continue;
-    for (final match in _boardFenceRe.allMatches(text)) {
-      final parsed = parseEduBoard(match.group(2) ?? '', fallbackId: fallbackId);
+    for (final fence in extractEduBoardFences(text)) {
+      if (!fence.isClosed || fence.isStreamHint) continue;
+      final parsed = parseEduBoard(fence.payload, fallbackId: fallbackId);
       if (parsed != null) latest = parsed;
     }
   }
