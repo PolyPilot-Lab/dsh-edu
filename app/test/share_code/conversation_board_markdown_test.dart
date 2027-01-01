@@ -35,6 +35,64 @@ After''';
   });
 
   for (final kind in ['dsh-board', 'dsh-board-stream', 'dsh-board-patch', 'dsh-board-cue']) {
+    test('Markdown restores the parent list for ordinary examples before $kind', () {
+      for (final (quote, items, indent) in [
+        ('', ['- Outer', '  - Inner', '    - Deep'], '    '),
+        ('', ['- Outer', '  - Inner', '    - Deep'], '\t'),
+        ('', ['- - - Deep'], '    '),
+        ('> ', ['- Outer', '  - Inner', '    - Deep'], '    '),
+        ('> > ', ['1. Outer', '   2. Inner', '      - Deep', '        + Leaf'], '      '),
+        ('', ['- Outer', '  1. Inner', '     - Deep', '       - Leaf'], '  '),
+      ]) {
+        final parent = '$quote$indent';
+        final prefix = [
+          for (final item in items) '$quote$item',
+          quote.trimRight(),
+          '${parent}Back to inner',
+          quote.trimRight(),
+        ];
+        for (final example in [
+          ['$parent  ~~~dart', '${parent}print(1);', '$parent~~~'],
+          ['$parent  ~~~~markdown', '$parent~~~$kind', '${parent}example', '$parent~~~', '$parent~~~~'],
+        ]) {
+          final ordinary = [...prefix, ...example].join('\n');
+          final reply = [
+            ordinary,
+            '$parent~~~$kind',
+            '$parent{"expectedAnswer":"private-solution"}',
+            '$parent~~~',
+            'After',
+          ].join('\n');
+          final markdown = conversationMarkdown(_export(reply));
+          expect(markdown, contains(ordinary), reason: reply);
+          expect(markdown, isNot(contains('private-solution')), reason: reply);
+          expect(markdown, isNot(contains('expectedAnswer')), reason: reply);
+          expect(markdown, contains('After'), reason: reply);
+        }
+      }
+    });
+
+    test('a wide sibling discards obsolete list levels before $kind', () {
+      final reply = '''
+- Outer
+  - Inner
+    - Deep
+  123. Sibling
+
+    Back to outer
+
+      ~~~dart
+      print(1);
+    ~~~$kind
+    {"expectedAnswer":"private-solution"}
+    ~~~
+After''';
+      final markdown = conversationMarkdown(_export(reply));
+      expect(markdown, contains('      ~~~dart\n      print(1);'));
+      expect(markdown, isNot(contains('private-solution')));
+      expect(markdown, contains('After'));
+    });
+
     for (final blank in [false, true]) {
       test('Markdown hides $kind after dedenting from code in a nested list (blank=$blank)', () {
         for (final (items, codeIndent, boardIndent, emptyLine) in [

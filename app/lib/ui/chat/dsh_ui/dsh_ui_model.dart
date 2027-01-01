@@ -1197,25 +1197,35 @@ final _quoteSeparator = RegExp(r'>\s?');
 final _quoteContinuation = RegExp(r'\s*>\s?');
 final _fenceWhitespace = RegExp(r'\s*');
 
-int _fenceWidth(String prefix) {
-  var width = 0;
+// After splitting the validated prefix at quote markers, only list markers remain.
+final _listMarkerWithPadding = RegExp(r'\S+\s*');
+
+int _fenceWidth(String prefix, {int startColumn = 0}) {
+  var width = startColumn;
   for (final ch in prefix.codeUnits) {
     width += ch == 9 ? 4 - width % 4 : 1;
   }
   return width;
 }
 
-// A list marker may be several lines above a fence. Blank lines preserve the
-// item's content column, but leaving the quote or dedenting ends its scope.
-void _trackListIndents(List<int> lists, List<String> parts) {
+// Each quote has its own stack of list content columns. Blank lines preserve
+// it. A dedent removes only the items whose content columns have been left.
+void _trackListIndents(List<List<int>> lists, List<String> parts) {
   if (lists.length > parts.length) lists.length = parts.length;
   for (final (level, part) in parts.indexed) {
-    if (lists.length == level) lists.add(0);
-    final width = _fenceWidth(part);
-    if (part.trim().isNotEmpty) {
-      lists[level] = width;
-    } else if (width < lists[level]) {
-      lists[level] = 0;
+    if (lists.length == level) lists.add([0]);
+    final stack = lists[level];
+    final leading = _fenceWhitespace.matchAsPrefix(part)![0]!;
+    var column = _fenceWidth(leading);
+    // A new item or a dedent also ends any quotes nested inside the old item.
+    if (column < stack.last || leading.length < part.length) lists.length = level + 1;
+    while (stack.last > column) {
+      stack.removeLast();
+    }
+    // Pop before adding the marker width: a wider sibling isn't a child.
+    for (final marker in _listMarkerWithPadding.allMatches(part, leading.length)) {
+      column = _fenceWidth(marker[0]!, startColumn: column);
+      stack.add(column);
     }
   }
 }
@@ -1367,7 +1377,7 @@ String dshUiPlainText(String markdown) {
   if (!repaired.contains('dsh-ui') && !repaired.contains('dsh-app') && !repaired.contains('dsh-board')) return repaired;
   final lines = repaired.split('\n');
   final out = <String>[];
-  final listIndents = <int>[];
+  final listIndents = <List<int>>[];
   var i = 0;
   while (i < lines.length) {
     final line = lines[i];
@@ -1404,7 +1414,7 @@ String dshUiPlainText(String markdown) {
     final app = _dshAppOpenFence.hasMatch(line);
     final keep = !board && !app && !_dshUiOpenFence.hasMatch(line);
     final indents = [
-      for (final (level, part) in parts.indexed) _fenceIndent(part, listIndents[level], keep: keep),
+      for (final (level, part) in parts.indexed) _fenceIndent(part, listIndents[level].last, keep: keep),
     ];
     final start = i++;
     final body = <String>[];
