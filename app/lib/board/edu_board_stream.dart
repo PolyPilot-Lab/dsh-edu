@@ -31,8 +31,8 @@ final class EduBoardStreamSnapshot {
   final ({int index, String payload, String trailing})? fence;
 }
 
-final _openBoardFenceRe = RegExp(
-  r'^[ \t]*(`{3,}|~{3,})[ \t]*(dsh-board(?:-stream)?)[ \t]*(?:\r?\n|$)',
+final _openFenceRe = RegExp(
+  r'^[ \t]*(`{3,}|~{3,})([^\r\n]*)(?:\r?\n|$)',
   multiLine: true,
 );
 
@@ -173,19 +173,31 @@ List<_ExtractedFence> _extractBoardFences(String text) {
   var searchFrom = 0;
 
   while (searchFrom < text.length) {
-    final match = _openBoardFenceRe.matchAsPrefix(text, searchFrom) ??
-        _findNextMatch(_openBoardFenceRe, text, searchFrom);
+    final match = _openFenceRe.matchAsPrefix(text, searchFrom) ??
+        _findNextMatch(_openFenceRe, text, searchFrom);
     if (match == null) break;
 
     final delim = match.group(1)!;
-    final tag = match.group(2)!;
+    final tag = match.group(2)!.trim();
     final bodyStart = match.end;
+    if (delim[0] == '`' && tag.contains('`')) {
+      // A backtick info string cannot itself contain a backtick.
+      searchFrom = bodyStart;
+      continue;
+    }
     final closeRe = RegExp(
       '^[ \\t]*${RegExp.escape(delim[0])}{${delim.length},}[ \\t]*(?:\\r?\\n|\$)',
       multiLine: true,
     );
     final closeMatch = _findNextMatch(closeRe, text, bodyStart);
 
+    // A longer or differently delimited example can contain entire
+    // whiteboard fences. Never number, import or preview its literal code.
+    if (tag != 'dsh-board' && tag != 'dsh-board-stream') {
+      if (closeMatch == null) break;
+      searchFrom = closeMatch.end;
+      continue;
+    }
     if (closeMatch != null) {
       out.add(
         _ExtractedFence(

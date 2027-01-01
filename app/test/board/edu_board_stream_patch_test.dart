@@ -139,6 +139,21 @@ void _assertBoardInvariants(EduBoardDoc doc) {
 }
 
 void main() {
+  test('numbering leaves fenced Markdown examples intact and out of the archive', () {
+    const card = '```dsh-board\n{"steps":[{"body":"example"}]}\n```';
+    for (final outer in ['````', '~~~']) {
+      final example = '${outer}markdown\n$card\n$card\n$outer';
+      expect(numberEduBoardCards(example), example);
+      expect(parseStreamingEduBoard(example), isNull);
+      expect(completedEduBoardFences(example, fallbackId: 'row'), isEmpty);
+      final mixed = '$card\n$example\n$card';
+      expect(numberEduBoardCards(mixed), '$card\n$example\n${card.replaceFirst('dsh-board', 'dsh-board dsh-card=1')}');
+      expect(completedEduBoardFences(mixed, fallbackId: 'row').map((doc) => doc.id), ['row', 'row_2']);
+      expect(parseStreamingEduBoard(mixed, fallbackId: 'row')?.doc.id, 'row_2');
+      expect(parseStreamingEduBoard('${outer}markdown\n$card\n$card'), isNull);
+    }
+  });
+
   group('edu_board_stream — incremental streaming parser', () {
     test('character-by-character markdown fence stream emits step 1 mid-stream and finishes cleanly', () {
       const fullMarkdown = '好，我们一步一步看这道分部积分题：\n\n```dsh-board\n$_streamBoardJson\n```\n\n看懂的话可以试着自己算一遍！';
