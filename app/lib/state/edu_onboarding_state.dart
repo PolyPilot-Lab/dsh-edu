@@ -454,12 +454,15 @@ class EduOnboardingController extends Notifier<EduOnboardingState> {
         } catch (error) {
           if (journal != null && journal.hasChanges) {
             await _rollbackBookshelf(shelf, shelfRepo, journal);
-          } else if (ref.mounted) {
+          } else if (ref.mounted && error is! EduBookshelfReadException) {
             try {
               await shelf.reload();
             } catch (_) {}
           }
           if (error is EduOnboardingPersistenceException) rethrow;
+          if (error is EduBookshelfReadException) {
+            throw EduOnboardingPersistenceException('书架暂时无法读取，请稍后重试', error);
+          }
           throw EduOnboardingPersistenceException('同步个人学科书架失败', error);
         }
       }

@@ -9,6 +9,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../board/edu_board_store.dart' show EduBoardWritePace;
 import '../../desktop/platform.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
@@ -63,6 +64,7 @@ class InterfacePage extends ConsumerWidget {
     final os = ref.watch(operatingSystemProvider);
     final edu = ref.watch(eduEditionProvider);
     final boardAutoExpand = edu && ref.watch(eduBoardExpandPolicyProvider.select((s) => s.autoExpands));
+    final boardWritePace = edu ? ref.watch(eduBoardWritePaceProvider) : EduBoardWritePace.normal;
     final desktop = isDesktop;
     final sounds = os != 'ohos';
     return AppPage.list(
@@ -133,6 +135,14 @@ class InterfacePage extends ConsumerWidget {
                 onChanged: (v) => ref
                     .read(eduBoardExpandPolicyProvider.notifier)
                     .setPolicy(v ? EduBoardExpandPolicy.autoConfirmed : EduBoardExpandPolicy.manualLocked),
+              ),
+              SettingsSegmentTile<EduBoardWritePace>(
+                key: const ValueKey('edu-board-write-pace-segment'),
+                title: '板书笔画速度',
+                subtitle: boardWritePace.description,
+                segments: [for (final p in EduBoardWritePace.values) PillSegment(p, p.label)],
+                selected: boardWritePace,
+                onChanged: (pace) => ref.read(eduBoardWritePaceProvider.notifier).select(pace),
               ),
             ],
           ),
