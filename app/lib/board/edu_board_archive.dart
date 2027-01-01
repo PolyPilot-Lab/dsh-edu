@@ -116,21 +116,45 @@ final class EduBoardSnapshot {
   /// Older pages did not save sessionId, so the ledger must also verify both rows.
   EduBoardRetestHistory? retestHistoryFor(EduBoardDoc current, {required String? sessionId}) {
     if (current.id != id || (this.sessionId != null && this.sessionId != sessionId)) return null;
-    if (!rawBoardJson.contains('_retest')) return null;
-    final archived = parseBoardDoc();
     final original = current.effectiveLedgerKey;
     if (ledgerKey != null && ledgerKey != original) return null;
+    final archived = parseBoardDoc();
     if (archived == null || archived.id != id || archived.effectiveLedgerKey != original) return null;
     final aliases = <String, String>{};
     final seen = <String>{};
-    for (final step in archived.steps) {
+    void observe(EduBoardStep step, {bool appended = false}) {
       final spec = step.closedBook;
-      if (spec == null) continue;
-      final key = spec.variantKey;
+      if (spec == null) return;
+      final key = spec.legacyVariantKey ?? spec.variantKey;
       if (!seen.add(key)) {
         aliases.remove(key);
-      } else if (key == '${step.id}_retest' && key != original) {
+      } else if (key != original && (appended ? spec.legacyVariantKey == 'variant_1' : key == '${step.id}_retest')) {
         aliases[key] = spec.anonymousKeyFor(original);
+      }
+    }
+
+    for (final step in archived.steps) {
+      observe(step);
+    }
+    // v2.1.0 saved the chat fence before folding later patches. Only a replay
+    // of the same base with one ID-less draft can account for variant_1.
+    if (current.steps.length >= stepCount &&
+        current.steps.length > archived.steps.length &&
+        current.steps.any((s) => s.closedBook?.legacyVariantKey == 'variant_1')) {
+      final extra = {for (final step in current.steps) step.id: step};
+      final sameBase = archived.steps.every((old) {
+        final step = extra.remove(old.id);
+        return step != null &&
+            step.kind == old.kind &&
+            step.title == old.title &&
+            step.body == old.body &&
+            step.formula == old.formula &&
+            step.closedBook == old.closedBook;
+      });
+      if (sameBase) {
+        for (final step in extra.values) {
+          observe(step, appended: true);
+        }
       }
     }
     if (aliases.isEmpty) return null;

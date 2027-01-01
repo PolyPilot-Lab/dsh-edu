@@ -334,7 +334,7 @@ class StudyLedgerWriteResult {
   final StudyLedgerItem? item;
 
   /// Non-null when the anti-self-deception guardrail rejected the transition
-  /// (`'assisted_attempt'`, `'same_key_variant'`, or `'not_independent_pass'`).
+  /// (`'assisted_attempt'`, `'same_key_variant'`, `'not_independent_pass'`, or `'retest_owner_mismatch'`).
   final String? blocked;
   final String? error;
   final String? message;
@@ -640,12 +640,17 @@ class StudyLedgerLocalWriter {
             item['boardId'] == history.boardId &&
             _trimOrNull(item['sessionId']) == history.sessionId;
 
-        if (!belongsToBoard(_findItem(items, history.original))) return null;
+        // A successful no-op would let the page replace a sessionless legacy
+        // fence, destroying the evidence its actual owner needs on replay.
+        const mismatch = StudyLedgerWriteResult(ok: false, blocked: 'retest_owner_mismatch');
+        final original = _findItem(items, history.original);
+        if (original?['boardId'] == history.boardId && !belongsToBoard(original)) return mismatch;
         var changed = false;
         for (final entry in history.aliases.entries) {
           final old = _findItem(items, entry.key);
-          if (old == null || !belongsToBoard(old) || !_hasViewedOrAssisted(old)) continue;
+          if (old == null || old['boardId'] != history.boardId || !_hasViewedOrAssisted(old)) continue;
           if (old['variantOf'] != null && old['variantOf'] != history.original) continue;
+          if (!belongsToBoard(old) || !belongsToBoard(original)) return mismatch;
           final existing = _findItem(items, entry.value);
           if (existing != null && _hasViewedOrAssisted(existing)) continue;
           final item = existing ?? _findOrCreate(

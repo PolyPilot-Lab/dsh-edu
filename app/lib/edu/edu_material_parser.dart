@@ -1707,6 +1707,7 @@ EduExtractedMaterial _extractPdfUnsafe(String fileName, Uint8List bytes, int max
 
   // Resolve ordered pages via /Pages -> /Kids tree, falling back to /Type /Page objects.
   final orderedPageObjs = _resolveOrderedPdfPages(objects);
+  var pageLimitExceeded = orderedPageObjs.length > _kMaxPdfPages;
   final rawPageTexts = <({int pageNumber, String text})>[];
 
   if (orderedPageObjs.isNotEmpty) {
@@ -1734,7 +1735,6 @@ EduExtractedMaterial _extractPdfUnsafe(String fileName, Uint8List bytes, int max
     final sortedNums = objects.keys.toList()..sort();
     var pageNum = 0;
     for (final num in sortedNums) {
-      if (pageNum >= _kMaxPdfPages) break;
       final obj = objects[num]!;
       if (!obj.hasStream) continue;
       final streamBytes = decodeObjectStream(obj);
@@ -1743,6 +1743,10 @@ EduExtractedMaterial _extractPdfUnsafe(String fileName, Uint8List bytes, int max
       if (!content.contains('BT') || !content.contains('ET')) continue;
       final extracted = _extractPdfContentStreamText(content, const {});
       if (extracted.trim().isNotEmpty) {
+        if (pageNum >= _kMaxPdfPages) {
+          pageLimitExceeded = true;
+          break;
+        }
         pageNum++;
         rawPageTexts.add((pageNumber: pageNum, text: extracted));
       }
@@ -1757,38 +1761,35 @@ EduExtractedMaterial _extractPdfUnsafe(String fileName, Uint8List bytes, int max
       (hasImages && readability.readableChars < 12) ||
       (!hasImages && readability.readableChars < 4);
 
-  if (tooLittleOrGarbage) {
-    return EduExtractedMaterial(
-      fileName: fileName,
-      format: 'pdf',
-      pages: const [],
-      truncated: false,
-      warning: isEncrypted ? '该 PDF 已加密或受保护，请先解除密码或拍照框选单题' : kEduPdfScannedWarning,
-    );
-  }
-
+  final warnings = <String>[];
   final collector = _PageCollector(maxChars);
-  for (final page in rawPageTexts) {
-    if (page.text.trim().isEmpty) continue;
-    collector.addPage(page.pageNumber, '第 ${page.pageNumber} 页', page.text);
-  }
+  if (tooLittleOrGarbage) {
+    warnings.add(isEncrypted ? '该 PDF 已加密或受保护，请先解除密码或拍照框选单题' : kEduPdfScannedWarning);
+  } else {
+    final missingPages = <int>[];
+    for (final page in rawPageTexts) {
+      if (page.text.trim().isEmpty) {
+        missingPages.add(page.pageNumber);
+      } else {
+        collector.addPage(page.pageNumber, '第 ${page.pageNumber} 页', page.text);
+      }
+    }
 
-  if (collector.pages.isEmpty) {
-    return EduExtractedMaterial(
-      fileName: fileName,
-      format: 'pdf',
-      pages: const [],
-      truncated: false,
-      warning: kEduPdfScannedWarning,
-    );
+    if (collector.pages.isEmpty) {
+      warnings.add(kEduPdfScannedWarning);
+    } else if (missingPages.isNotEmpty) {
+      warnings.add('第 ${missingPages.join('、')} 页未提取到文字，请核对原件');
+    }
   }
+  if (pageLimitExceeded) warnings.add('仅处理了前 $_kMaxPdfPages 页');
+  if (collector.truncated) warnings.add('正文仅保留前 $maxChars 字，超出部分已截断');
 
   return EduExtractedMaterial(
     fileName: fileName,
     format: 'pdf',
     pages: List.unmodifiable(collector.pages),
-    truncated: collector.truncated,
-    warning: collector.truncated ? '正文仅保留前 $maxChars 字，超出部分已截断' : null,
+    truncated: pageLimitExceeded || collector.truncated,
+    warning: warnings.isEmpty ? null : warnings.join('；'),
   );
 }
 
@@ -1911,7 +1912,7 @@ List<_PdfObject> _resolveOrderedPdfPages(Map<int, _PdfObject> objects) {
   final visited = <int>{};
 
   void walkPages(int objNum) {
-    if (!visited.add(objNum) || ordered.length >= _kMaxPdfPages) return;
+    if (!visited.add(objNum)) return;
     final obj = objects[objNum];
     if (obj == null) return;
     if (_kPdfTypePage.hasMatch(obj.body)) {
@@ -1923,6 +1924,8 @@ List<_PdfObject> _resolveOrderedPdfPages(Map<int, _PdfObject> objects) {
     for (final ref in _kPdfRef.allMatches(kidsMatch.group(1)!)) {
       final childId = int.tryParse(ref.group(1)!);
       if (childId != null) walkPages(childId);
+      // One extra page reference distinguishes actual truncation from an exact fit.
+      if (ordered.length > _kMaxPdfPages) break;
     }
   }
 

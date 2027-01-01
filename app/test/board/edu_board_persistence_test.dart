@@ -10,6 +10,7 @@ import 'package:dsh_app/board/edu_board_patch.dart';
 import 'package:dsh_app/board/edu_board_stream.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/share_code/guest_fs.dart';
+import 'package:dsh_app/state/edu_board_split_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
@@ -277,6 +278,48 @@ void main() {
     });
   }
 
+  testWidgets('a colliding session cannot replace a sessionless v2.1.0 fence before its owner replays it', (
+    tester,
+  ) async {
+    final root = Directory.systemTemp.createTempSync('board-owner-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final fs = GuestFs(root);
+    final writer = StudyLedgerLocalWriter.forFs(fs);
+    const raw = '{"id":"B","ledgerKey":"math/1","steps":[{"id":"s1","closedBook":{"stem":"1+1=?"}}]}';
+    final old = EduBoardSnapshot.fromJson({
+      'id': 'B',
+      'ledgerKey': 'math/1',
+      'rawBoardJson': raw,
+      'stepCount': 1,
+      'updatedAt': '2026-01-02T03:04:05Z',
+    })!;
+    final archive = _DelayedArchive()
+      ..boards['B'] = old
+      ..loadB.complete();
+    await writer.recordAssist(key: 'math/1', boardId: old.id, sessionId: 'A');
+    await writer.recordView(key: 's1_retest', boardId: old.id, sessionId: 'A');
+    final replay = parseEduBoard(raw)!;
+    Future<void> open(String session) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [guestFsProvider.overrideWith((ref) async => fs)],
+          child: _page(replay, archive, sessionId: session),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await open('B');
+    expect(archive.boards['B'], old);
+    await open('A');
+    expect(archive.boards['B']!.sessionId, 'A');
+    expect(archive.boards['B']!.rawBoardJson, encodeEduBoard(replay));
+    final key = replay.steps.single.closedBook!.variantKey;
+    final result = await writer.recordIndependentPass(key: key, variantOf: 'math/1');
+    expect(result.blocked, 'assisted_attempt');
+    expect(result.item?.sessionId, 'A');
+  });
+
   testWidgets('a delayed restore cannot overwrite a different session with the same board ID', (tester) async {
     final first = _DelayedArchive();
     final second = _DelayedArchive();
@@ -294,6 +337,24 @@ void main() {
     await tester.pumpAndSettle();
     expect(first.boards['B'], original);
     expect(second.boards['B']!.title, 'Session two');
+  });
+
+  testWidgets('a late archive restore cannot undo a newer surface choice in settings', (tester) async {
+    SharedPreferences.setMockInitialValues({'edu_board.surface.v1': 'gridPaper'});
+    final archive = _DelayedArchive();
+    await tester.pumpWidget(_page(_board('B'), archive));
+    await tester.pump();
+    final canvas = find.byType(EduBoardCanvas);
+    final container = ProviderScope.containerOf(tester.element(canvas));
+    expect(container.read(eduBoardActiveSurfaceProvider), EduBoardSurface.gridPaper);
+    expect(tester.widget<EduBoardCanvas>(canvas).ink.inputEnabled, isFalse);
+
+    container.read(eduBoardActiveSurfaceProvider.notifier).select(EduBoardSurface.chalkboard);
+    archive.loadB.complete();
+    await tester.pumpAndSettle();
+    expect(tester.widget<EduBoardCanvas>(canvas).ink.inputEnabled, isTrue);
+    expect(tester.widget<EduBoardCanvas>(canvas).surface, EduBoardSurface.chalkboard);
+    expect(container.read(eduBoardActiveSurfaceProvider), EduBoardSurface.chalkboard);
   });
 
   testWidgets('voice board switch isolates delayed writes and restores ink before accepting edits', (tester) async {

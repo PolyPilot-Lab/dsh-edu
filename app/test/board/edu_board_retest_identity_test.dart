@@ -26,6 +26,90 @@ EduBoardDoc _board(String key, {String id = 'board', String? stepId = 's1', Map<
 String _variant(EduBoardDoc board) => board.steps.last.closedBook!.variantKey;
 
 void main() {
+  test('v2.1.0 stored the anonymous source, not the step-local ledger key', () async {
+    final root = await Directory.systemTemp.createTemp('board-retest-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(rootDir: () async => root);
+    final writer = StudyLedgerLocalWriter.forFs(GuestFs(root));
+    const raw = '{"id":"board","ledgerKey":"math/1","steps":[{"id":"s1","closedBook":{"stem":"1+1=?"}}]}';
+    final old = EduBoardSnapshot.fromJson({
+      'id': 'board',
+      'ledgerKey': 'math/1',
+      'rawBoardJson': raw,
+      'stepCount': 1,
+      'updatedAt': '2026-01-02T03:04:05Z',
+    })!;
+    await archive.saveSnapshot(old);
+    await writer.recordAssist(key: 'math/1', boardId: 'board', sessionId: 'A');
+    await writer.recordView(key: 's1_retest', boardId: 'board', sessionId: 'A');
+    final replay = _board('math/1', stepId: 'moved', task: {'stem': '1+1=?'});
+    final previous = (await archive.loadSnapshot('board'))!;
+    final denied = await writer.preserveRetestHistory(previous.retestHistoryFor(replay, sessionId: 'B')!);
+    expect(denied.ok, isFalse);
+    expect(denied.blocked, 'retest_owner_mismatch');
+    final history = previous.retestHistoryFor(replay, sessionId: 'A')!;
+    expect(history.aliases, {'s1_retest': _variant(replay)});
+    expect((await writer.preserveRetestHistory(history)).ok, isTrue);
+    expect((await writer.recordIndependentPass(key: _variant(replay))).blocked, 'assisted_attempt');
+    expect((await writer.recordIndependentPass(key: _variant(_board('math/1')))).ok, isTrue);
+    expect(EduBoardSnapshot.fromDoc(replay).retestHistoryFor(replay, sessionId: 'A'), isNull);
+  });
+
+  test('an unnamed fence step gets its own generated ID and never borrows the patch default', () {
+    const raw = '{"id":"board","ledgerKey":"math/1","steps":[{"retest":{"question":"1+1=?"}}]}';
+    final old = EduBoardSnapshot.fromJson({'id': 'board', 'rawBoardJson': raw})!;
+    final replay = parseEduBoard(raw)!;
+    expect(old.retestHistoryFor(replay, sessionId: 'A')!.aliases, {'c1_s1_retest': _variant(replay)});
+    const ambiguous =
+        '{"id":"board","ledgerKey":"math/1","steps":['
+        '{"retest":{"question":"1+1=?"}},{"retest":{"question":"2+2=?","key":"c1_s1_retest"}}]}';
+    expect(old.copyWith(rawBoardJson: ambiguous).retestHistoryFor(replay, sessionId: 'A'), isNull);
+  });
+
+  test('the v2.1.0 variant_1 default requires a unique anonymous draft on the archived base', () async {
+    final root = await Directory.systemTemp.createTemp('board-retest-');
+    addTearDown(() => root.delete(recursive: true));
+    final writer = StudyLedgerLocalWriter.forFs(GuestFs(root));
+    // The chat fence was saved before folding later append_step events.
+    const raw = '{"id":"board","ledgerKey":"math/1","steps":[{"id":"base","body":"Problem"}]}';
+    final old = EduBoardSnapshot.fromJson({
+      'id': 'board',
+      'ledgerKey': 'math/1',
+      'rawBoardJson': raw,
+      'stepCount': 2,
+      'updatedAt': '2026-01-02T03:04:05Z',
+    })!;
+    final base = parseEduBoard(raw)!;
+    EduBoardDoc append(EduBoardDoc doc, {String? key, String? stepId}) => applyEduBoardPatches(
+      doc,
+      EduBoardPatchOp.parseList({
+        'op': 'append_step',
+        'step': {
+          'id': ?stepId,
+          'closedBook': {..._task, 'variantKey': ?key},
+        },
+      }),
+    ).doc;
+    final replay = append(base);
+    final history = old.retestHistoryFor(replay, sessionId: 'A')!;
+    expect(history.aliases, {'variant_1': _variant(replay)});
+    expect(old.copyWith(stepCount: 3).retestHistoryFor(replay, sessionId: 'A'), isNull);
+    await writer.recordAssist(key: 'math/1', boardId: 'board', sessionId: 'A');
+    await writer.recordAssist(key: 'variant_1', boardId: 'board', sessionId: 'A');
+    expect((await writer.preserveRetestHistory(history)).ok, isTrue);
+    expect((await writer.recordIndependentPass(key: _variant(replay))).blocked, 'assisted_attempt');
+    for (final invalid in [
+      append(base, key: 'variant_1'),
+      append(base, stepId: 'named'),
+      append(replay),
+      append(replay, key: 'variant_1'),
+      append(parseEduBoard(raw.replaceFirst('Problem', 'Different'))!),
+      EduBoardSnapshot.fromDoc(replay).parseBoardDoc()!,
+    ]) {
+      expect(old.retestHistoryFor(invalid, sessionId: 'A')?.aliases['variant_1'], isNull);
+    }
+  });
+
   test('peeking affects only the same retest, even after changing board and step IDs', () async {
     final temp = await Directory.systemTemp.createTemp('board-retest-');
     addTearDown(() => temp.delete(recursive: true));
@@ -121,7 +205,7 @@ void main() {
     expect(first.retestHistoryFor(replay, sessionId: 'two'), isNull);
     expect(first.retestHistoryFor(_board('math/2'), sessionId: 'one'), isNull);
     expect(first.retestHistoryFor(_board('math/1', id: 'other'), sessionId: 'one'), isNull);
-    expect((await b.preserveRetestHistory(firstHistory)).ok, isTrue);
+    expect((await b.preserveRetestHistory(firstHistory)).blocked, 'retest_owner_mismatch');
     expect((await a.preserveRetestHistory(firstHistory)).ok, isTrue);
     expect((await b.preserveRetestHistory(secondHistory)).ok, isTrue);
     for (final (writer, session, seen, unseen) in [(a, 'one', replay, other), (b, 'two', other, replay)]) {
@@ -161,7 +245,7 @@ void main() {
     expect((await writer.preserveRetestHistory(history)).ok, isTrue);
     expect(writes, 2);
     await writer.recordView(key: _variant(old), boardId: old.id, sessionId: 'other');
-    expect((await writer.preserveRetestHistory(history)).ok, isTrue);
+    expect((await writer.preserveRetestHistory(history)).blocked, 'retest_owner_mismatch');
     expect(writes, 3);
     expect(
       (await writer.recordIndependentPass(
