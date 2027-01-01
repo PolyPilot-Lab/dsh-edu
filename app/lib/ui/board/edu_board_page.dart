@@ -54,6 +54,7 @@ import 'edu_board_controllers.dart';
 import 'edu_board_ink_snapshot.dart';
 import 'edu_board_minimap.dart';
 import 'edu_board_motion.dart';
+import 'edu_board_rail_hint.dart';
 import 'edu_board_voice_dock.dart';
 import 'edu_board_study.dart';
 import 'edu_closed_book_gate.dart';
@@ -83,6 +84,8 @@ class EduBoardPage extends ConsumerStatefulWidget {
     this.chatRailCollapsed = false,
     this.onToggleChatRail,
     this.hasUnreadChat = false,
+    this.showChatRailHint = false,
+    this.onDismissChatRailHint,
     this.onSubmitInkVision,
     this.onClosedBookResult,
     this.branchLinks = const [],
@@ -135,6 +138,12 @@ class EduBoardPage extends ConsumerStatefulWidget {
 
   /// Shows a subtle unread dot on the expand-chat button when an AI reply arrived while collapsed.
   final bool hasUnreadChat;
+
+  /// Plays the one-time first-entry elastic bounce & "对话在这里" hint when the rail auto-hides.
+  final bool showChatRailHint;
+
+  /// Called when the one-time rail hint finishes or is dismissed.
+  final VoidCallback? onDismissChatRailHint;
 
   /// Delivers a high-contrast cropped handwriting PNG attachment + surgical grading prompt to chat.
   final void Function(DraftAttachment snapshot, String prompt)? onSubmitInkVision;
@@ -3081,7 +3090,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               ),
                               if (hasChatRail) ...[
                                 const SizedBox(width: 6),
-                                _RailTogglePill(
+                                EduBoardRailTogglePill(
                                   collapsed: widget.chatRailCollapsed,
                                   hasUnread: widget.hasUnreadChat,
                                   compact: width < 720,
@@ -3090,8 +3099,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                   fg: chromeFg,
                                   accent: chromeAccent,
                                   chalk: chalk,
+                                  pulseHint: widget.showChatRailHint,
                                   onTap: () {
                                     Feel.tick();
+                                    widget.onDismissChatRailHint?.call();
                                     widget.onToggleChatRail!.call();
                                   },
                                 ),
@@ -3362,7 +3373,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                           ],
                           if (hasChatRail) ...[
                             const SizedBox(width: 5),
-                            _RailTogglePill(
+                            EduBoardRailTogglePill(
                               collapsed: widget.chatRailCollapsed,
                               hasUnread: widget.hasUnreadChat,
                               compact: compactTop,
@@ -3371,8 +3382,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               fg: chromeFg,
                               accent: chromeAccent,
                               chalk: chalk,
+                              pulseHint: widget.showChatRailHint,
                               onTap: () {
                                 Feel.tick();
+                                widget.onDismissChatRailHint?.call();
                                 widget.onToggleChatRail!.call();
                               },
                             ),
@@ -3543,6 +3556,26 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                     ],
                   ),
           ),
+
+          // 2.3 First-time elastic hint bubble anchored directly beneath the top-right rail toggle pill
+          if (hasChatRail)
+            Positioned(
+              top: topPad + 45,
+              right: 10,
+              child: EduBoardRailHintBubble(
+                visible: widget.showChatRailHint && widget.chatRailCollapsed,
+                bg: chromeBg,
+                fg: chromeFg,
+                accent: chromeAccent,
+                chalk: chalk,
+                onTap: () {
+                  Feel.tick();
+                  widget.onDismissChatRailHint?.call();
+                  widget.onToggleChatRail!.call();
+                },
+                onDismiss: () => widget.onDismissChatRailHint?.call(),
+              ),
+            ),
 
           // 2.4 Transient top-center notice (teacher marks cleared / undo / redo / eraser toggle)
           Positioned(
@@ -4796,91 +4829,4 @@ class _DockDivider extends StatelessWidget {
     margin: const EdgeInsets.symmetric(horizontal: 4),
     color: color,
   );
-}
-
-class _RailTogglePill extends StatelessWidget {
-  const _RailTogglePill({
-    required this.collapsed,
-    required this.hasUnread,
-    required this.compact,
-    required this.bg,
-    required this.border,
-    required this.fg,
-    required this.accent,
-    required this.chalk,
-    required this.onTap,
-  });
-
-  final bool collapsed;
-  final bool hasUnread;
-  final bool compact;
-  final Color bg;
-  final Color border;
-  final Color fg;
-  final Color accent;
-  final bool chalk;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final tooltip = collapsed ? '滑出右侧对话与讲解栏' : '收起右侧对话栏，专注白板书写';
-    final label = collapsed ? '展开讲解' : '收起对话';
-    final pillBg = collapsed ? accent.withValues(alpha: chalk ? 0.24 : 0.14) : bg;
-    final pillBorder = collapsed ? accent : border;
-    final contentColor = collapsed ? accent : fg;
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        key: const ValueKey('edu-board-toggle-rail'),
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(18),
-        child: Container(
-          height: 36,
-          padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 11),
-          decoration: BoxDecoration(
-            color: pillBg,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: pillBorder),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  Icon(AppIcons.sidebar, size: 16, color: contentColor),
-                  if (collapsed && hasUnread)
-                    Positioned(
-                      right: -3,
-                      top: -3,
-                      child: Container(
-                        key: const ValueKey('edu-board-rail-unread-dot'),
-                        width: 7,
-                        height: 7,
-                        decoration: BoxDecoration(
-                          color: accent,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: bg, width: 1.1),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              if (!compact) ...[
-                const SizedBox(width: 5),
-                Text(
-                  label,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: contentColor,
-                    fontWeight: collapsed ? FontWeight.w700 : FontWeight.w600,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 }
