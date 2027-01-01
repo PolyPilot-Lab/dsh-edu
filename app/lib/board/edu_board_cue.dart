@@ -63,6 +63,8 @@ enum EduCueLifetime {
 enum EduCueTarget {
   card,
   formula,
+  title,
+  body,
   lab;
 
   static EduCueTarget parse(Object? raw) {
@@ -70,6 +72,8 @@ enum EduCueTarget {
     return switch (raw.trim().toLowerCase()) {
       'card' || 'step' || 'all' => EduCueTarget.card,
       'lab' || 'plot' || 'graph' || 'ui' => EduCueTarget.lab,
+      'title' || 'heading' => EduCueTarget.title,
+      'body' || 'text' || 'prose' => EduCueTarget.body,
       _ => EduCueTarget.formula,
     };
   }
@@ -133,9 +137,12 @@ final class EduBoardCue {
   EduBoardStep? resolveStep(EduBoardDoc doc) {
     if (stepId case final rawId? when rawId.trim().isNotEmpty) {
       final needle = rawId.trim();
+      EduBoardStep? suffixMatch;
       for (final s in doc.steps) {
-        if (s.id == needle || s.id.endsWith('_$needle')) return s;
+        if (s.id == needle) return s;
+        if (suffixMatch == null && s.id.endsWith('_$needle')) suffixMatch = s;
       }
+      if (suffixMatch != null) return suffixMatch;
       final alias = _stepAliasRe.firstMatch(needle);
       if (alias != null) {
         final idx = int.tryParse(alias.group(1)!);
@@ -148,6 +155,24 @@ final class EduBoardCue {
       return doc.steps[n - 1];
     }
     return null;
+  }
+
+  /// Resolve against the full board before taking a visible prefix. An ID such
+  /// as s1 can otherwise turn into an ordinal when its real card is hidden.
+  /// Link destinations use exact IDs, matching the canvas layout keys.
+  int? requiredVisibleCount(EduBoardDoc doc, {EduBoardStep? owner}) {
+    final from = stepId == null && stepOrder == null ? owner : resolveStep(doc);
+    if (from == null) return null;
+    if (toStepId == null) return from.order + 1;
+    for (final to in doc.steps) {
+      if (to.id == toStepId) return (from.order > to.order ? from.order : to.order) + 1;
+    }
+    return null;
+  }
+
+  bool targetsVisible(EduBoardDoc doc, int count, {EduBoardStep? owner}) {
+    final requiredCount = requiredVisibleCount(doc, owner: owner);
+    return requiredCount != null && requiredCount <= count;
   }
 
   static List<EduBoardCue> parseList(Object? raw, {String idPrefix = 'cue'}) {

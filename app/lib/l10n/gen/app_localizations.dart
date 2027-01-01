@@ -20622,6 +20622,60 @@ abstract class L10n {
   /// **'证据只放内存、重启即清，新采集会覆盖旧的。仅在手动「让 AI 看诊断」或导出 ZIP 时附带；清除不影响已导出的文件。'**
   String get systemImeMemory;
 
+  /// No description provided for @eduSourceRevealOne.
+  ///
+  /// In zh, this message translates to:
+  /// **'查看第 {number} 题答案'**
+  String eduSourceRevealOne(String number);
+
+  /// No description provided for @eduSourceTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'第 {number} 题'**
+  String eduSourceTitle(String number);
+
+  /// No description provided for @eduSourceOneNotice.
+  ///
+  /// In zh, this message translates to:
+  /// **'查看答案只会把当前题记为已看。其余题目保持遮挡。'**
+  String get eduSourceOneNotice;
+
+  /// No description provided for @eduSourceGroupNotice.
+  ///
+  /// In zh, this message translates to:
+  /// **'无法按题号拆分这组答案。查看后，这份材料里已识别的题目会全部记为已看。'**
+  String get eduSourceGroupNotice;
+
+  /// No description provided for @eduSourceFileNotice.
+  ///
+  /// In zh, this message translates to:
+  /// **'无法按题号拆分这组答案。查看后，这份材料会记为已看。'**
+  String get eduSourceFileNotice;
+
+  /// No description provided for @eduSourceSaved.
+  ///
+  /// In zh, this message translates to:
+  /// **'已记为已看'**
+  String get eduSourceSaved;
+
+  /// No description provided for @eduSourceSaveFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'未能保存查看记录，答案仍然遮挡。请重试。'**
+  String get eduSourceSaveFailed;
+
+  /// No description provided for @eduSourceHide.
+  ///
+  /// In zh, this message translates to:
+  /// **'重新遮挡'**
+  String get eduSourceHide;
+
+  /// No description provided for @eduSourceExplanation.
+  ///
+  /// In zh, this message translates to:
+  /// **'解析：{text}'**
+  String eduSourceExplanation(String text);
+
   /// No description provided for @engineNewChatDefaultsLast.
   ///
   /// In zh, this message translates to:

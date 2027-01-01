@@ -8,10 +8,12 @@ import 'dart:ui' show Brightness;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../board/edu_board_archive.dart' show EduBoardSnapshot;
 import '../board/edu_board_cue.dart';
 import '../board/edu_board_ink.dart';
 import '../board/edu_board_model.dart';
 import '../board/edu_board_store.dart';
+import 'edu_host_scope.dart';
 
 /// Clock source for split whiteboard quick-exit detection; injectable in tests.
 @visibleForTesting
@@ -452,6 +454,7 @@ final eduBoardAutoPromptProvider =
 final class EduBoardSplitRequest {
   const EduBoardSplitRequest({
     this.doc,
+    this.archivedSnapshot,
     this.cues = const [],
     this.autoStartLecture = false,
     this.sessionId,
@@ -463,6 +466,10 @@ final class EduBoardSplitRequest {
   /// Specific board document to display; null resolves the active session's
   /// latest `dsh-board` or the built-in starter board.
   final EduBoardDoc? doc;
+
+  /// A shelf selection belongs to its original session even when [sessionId]
+  /// (the chat hosting the split) has a live document with the same board ID.
+  final EduBoardSnapshot? archivedSnapshot;
 
   /// Optional cues paired with [doc].
   final List<EduBoardCue> cues;
@@ -487,10 +494,15 @@ class EduBoardSplitRequestController extends Notifier<EduBoardSplitRequest?> {
   int _revision = 0;
 
   @override
-  EduBoardSplitRequest? build() => null;
+  EduBoardSplitRequest? build() {
+    // A pinned snapshot must not be restored into a different host's archive.
+    ref.watch(eduHostScopeProvider);
+    return null;
+  }
 
   void set({
     EduBoardDoc? doc,
+    EduBoardSnapshot? archivedSnapshot,
     List<EduBoardCue> cues = const [],
     bool autoStartLecture = false,
     String? sessionId,
@@ -500,6 +512,7 @@ class EduBoardSplitRequestController extends Notifier<EduBoardSplitRequest?> {
     _revision++;
     state = EduBoardSplitRequest(
       doc: doc,
+      archivedSnapshot: archivedSnapshot,
       cues: List.unmodifiable(cues),
       autoStartLecture: autoStartLecture,
       sessionId: sessionId,
@@ -522,14 +535,48 @@ final eduBoardSplitRequestProvider =
 /// Active whiteboard surface (whiteboard / gridPaper / chalkboard).
 /// Null means "follow app brightness" (dark -> chalkboard, light -> whiteboard).
 class EduBoardActiveSurfaceNotifier extends Notifier<EduBoardSurface?> {
+  bool _mutatedLocally = false;
+
+  static EduBoardSurface? _parseSaved(String? raw) => switch (raw) {
+    'whiteboard' => EduBoardSurface.whiteboard,
+    'gridPaper' => EduBoardSurface.gridPaper,
+    'chalkboard' => EduBoardSurface.chalkboard,
+    _ => null,
+  };
+
   @override
-  EduBoardSurface? build() => null;
+  EduBoardSurface? build() {
+    _mutatedLocally = false;
+    var disposed = false;
+    ref.onDispose(() => disposed = true);
+    unawaited(_hydrate(() => !disposed));
+    return null;
+  }
+
+  Future<void> _hydrate(bool Function() isAlive) async {
+    final parsed = _parseSaved(await EduBoardStore.loadSurface());
+    if (!isAlive() || _mutatedLocally || parsed == null) return;
+    if (state != parsed) state = parsed;
+  }
+
+  // A first-frame brightness fallback must not suppress a pending disk read
+  // or replace a newer choice from settings or another board.
+  void useFallback(EduBoardSurface surface) {
+    if (!_mutatedLocally && state == null) state = surface;
+  }
+
+  void select(EduBoardSurface surface) {
+    set(surface);
+    unawaited(EduBoardStore.saveSurface(surface.name));
+  }
 
   void set(EduBoardSurface? surface) {
+    _mutatedLocally = true;
     if (state != surface) state = surface;
   }
 
   void clear() {
+    _mutatedLocally = true;
     if (state != null) state = null;
   }
 }
@@ -587,7 +634,10 @@ final eduBoardChatRailUnreadProvider =
 /// Whether the embedded split whiteboard is open on wide screens (>= 840dp).
 class EduBoardSplitOpenController extends Notifier<bool> {
   @override
-  bool build() => false;
+  bool build() {
+    ref.watch(eduHostScopeProvider);
+    return false;
+  }
 
   void open() {
     ref.read(eduBoardQuickExitPromptProvider.notifier).dismiss();
@@ -598,6 +648,7 @@ class EduBoardSplitOpenController extends Notifier<bool> {
   /// Opens the split whiteboard for an optional explicit [doc] and/or [autoStartLecture].
   void openWith({
     EduBoardDoc? doc,
+    EduBoardSnapshot? archivedSnapshot,
     List<EduBoardCue> cues = const [],
     bool autoStartLecture = false,
     String? sessionId,
@@ -607,6 +658,7 @@ class EduBoardSplitOpenController extends Notifier<bool> {
     ref.read(eduBoardAutoPromptProvider.notifier).clear();
     ref.read(eduBoardSplitRequestProvider.notifier).set(
           doc: doc,
+          archivedSnapshot: archivedSnapshot,
           cues: cues,
           autoStartLecture: autoStartLecture,
           sessionId: sessionId,

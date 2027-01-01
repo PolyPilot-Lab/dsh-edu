@@ -5,6 +5,7 @@
 import 'dart:math' as math;
 
 import 'edu_material_parser.dart';
+import 'edu_paper_identity.dart';
 
 /// Verification state of a parsed question's reference answer key.
 enum EduAnswerStatus {
@@ -37,10 +38,19 @@ class EduParsedQuestion {
     this.correctOptionIndex,
     this.points,
     this.diagnosticNote,
+    this.ledgerKey,
+    this.ledgerTag,
   });
 
   /// Deterministic unique identifier for this parsed question.
   final String id;
+
+  /// Existing key for a retest loaded directly from the ledger.
+  final String? ledgerKey;
+
+  /// Stable paper and position for imported questions. Older, unambiguous
+  /// bookshelf entries can continue using their existing untagged ledger keys.
+  final String? ledgerTag;
 
   /// Question number label from the paper (e.g. `'1'`, `'2'`) or fallback ordinal.
   final String numberLabel;
@@ -92,14 +102,25 @@ class EduParsedQuestion {
   bool get hasVerifiedAnswer =>
       answerStatus == EduAnswerStatus.verified && maskedAnswer != null && maskedAnswer!.isNotEmpty;
 
+  // Older records may contain an answer after the stem or last option.
+  // Preserve the first line, whose original question number was removed.
+  static String _visibleField(String text) {
+    if (!text.contains('\n') && !text.contains('\r')) return text;
+    final lines = text.split(RegExp(r'\r\n?|\n'));
+    final marker = lines.indexWhere(isStandaloneAnswerLine, 1);
+    return marker < 0 ? text : lines.take(marker).join('\n');
+  }
+
+  String get studentStem => _visibleField(stem);
+
   /// Builds a student-facing prompt containing only the stem and options.
   /// Strictly NEVER includes [maskedAnswer] or [maskedExplanation].
   String buildStudentPrompt() {
-    final buf = StringBuffer(stem);
+    final buf = StringBuffer(studentStem);
     for (var i = 0; i < options.length && i < _kChoiceLetters.length; i++) {
       buf
         ..writeln()
-        ..write('${_kChoiceLetters[i]}. ${options[i]}');
+        ..write('${_kChoiceLetters[i]}. ${_visibleField(options[i])}');
     }
     return buf.toString();
   }
@@ -222,6 +243,20 @@ final RegExp _kSyllabusLine = RegExp(
   r'^(?:课程目录|目录|考纲|考试范围|考试科目|教学目标|学习目标|复习范围|考试要求|本章(?:包括|学习|目标|内容)|table of contents|syllabus)',
   caseSensitive: false,
 );
+
+// Match the complete source row before stripping any question number. Group
+// one denotes an explanation, so it cannot become an automatically graded key.
+final _kStandaloneAnswerOrExplanation = RegExp(
+  r'^(?:#{1,6}\s*)?(?:[【\[]?(?:(答案解析|参考解析|解析|详解|解题思路|explanation(?![a-z]))'
+  r'|参考答案(?:及解析)?|正确答案|标准答案|答案汇总|答案及解析|答案|参考解答|解答(?!题)'
+  r'|(?:answer\s*key|(?:the\s+)?(?:correct\s+|final\s+)?answers?|ans\.?|solution)'
+  r'(?![a-z])(?:\s*#?\d{1,4}(?=\s*[:：=]))?)[】\]]?'
+  r'|[【\[](?:答|解)[】\]]|(?:答|解)\s*[:：])\s*(?:[是为]|is\b)?\s*[:：=]?\s*',
+  caseSensitive: false,
+);
+
+/// Shared by the splitter, the original-page viewer and pre-reveal previews.
+bool isStandaloneAnswerLine(String line) => _kStandaloneAnswerOrExplanation.hasMatch(_cleanLine(line.trim()));
 
 final RegExp _kAnswerLabel = RegExp(
   r'(?:[【\[]?(?:参考答案|正确答案|标准答案|答案|答|解答|解|\banswer|\bans|\bsolution)[】\]]\s*[:：]?'
@@ -415,9 +450,18 @@ final RegExp _kChineseNumberedKey = RegExp(r'第\s*(\d{1,4})\s*题\s*[:：.．�
 
 /// Splits an extracted [EduExtractedMaterial] into structured [EduParsedQuestion] items
 /// while sharing two-pass answer-key binding across all pages/slides/sheets.
-List<EduParsedQuestion> splitExamQuestions(EduExtractedMaterial material) {
+List<EduParsedQuestion> splitExamQuestions(
+  EduExtractedMaterial material, {
+  bool legacyKeys = true,
+  Set<String>? legacyNumbers,
+}) {
   final segments = [for (final page in material.pages) (pageLabel: page.label, text: page.text)];
-  return _splitSegments(segments, sourceName: material.fileName);
+  return _splitSegments(
+    segments,
+    sourceName: material.fileName,
+    legacyKeys: legacyKeys,
+    legacyNumbers: legacyNumbers,
+  );
 }
 
 /// Splits raw pasted exam or study-note text into structured [EduParsedQuestion] items.
@@ -478,7 +522,8 @@ class _TableSpec {
   });
 
   final String delimiter;
-  final int columnCount;
+  // A damaged header can identify an answer table but cannot safely map cells.
+  final int? columnCount;
   final int promptCol;
   final List<int> answerCols;
   final List<({String label, int col})> optionCols;
@@ -486,11 +531,47 @@ class _TableSpec {
   final int whyCol;
   final int hintCol;
 
-  List<String> splitRow(String row) {
+  bool matchesRow(String row) {
+    if (delimiter == '|' || !row.contains('"')) return row.contains(delimiter);
+    // A leading quote can open a multiline field. In ordinary numbered
+    // questions a quoted expression such as "4,5" is not a column boundary.
+    return row.startsWith('"') || row.replaceAll(_quotedSpan, '').contains(delimiter);
+  }
+
+  List<String>? splitRow(String row) {
+    final count = columnCount;
+    if (count == null) return null;
+    final cells = _tableCells(row, delimiter);
+    if (cells == null || (delimiter == '|' ? cells.length > count : cells.length != count)) return null;
+    return cells;
+  }
+}
+
+// Consume the separator with each field so a malformed quote cannot shift an
+// answer into a visible column. A final comma still produces an empty field.
+final _quotedSpan = RegExp(r'"[^"]*"');
+final _csvField = RegExp(r'(?: *"((?:[^"]|"")*)" *|([^",]*))(,|$)');
+final _tsvField = RegExp(r'(?: *"((?:[^"]|"")*)" *|([^"\t]*))(\t|$)');
+
+List<String>? _tableCells(String row, String delimiter) {
+  if (delimiter == '|' || !row.contains('"')) {
     final trimmed = delimiter == '|' ? row.replaceFirst(RegExp(r'^\|'), '').replaceFirst(RegExp(r'\|$'), '') : row;
     return trimmed.split(delimiter).map((c) => c.trim()).toList();
   }
+  final pattern = delimiter == '\t' ? _tsvField : _csvField;
+  final cells = <String>[];
+  var offset = 0;
+  while (true) {
+    final field = pattern.matchAsPrefix(row, offset);
+    if (field == null) return null;
+    cells.add((field.group(1)?.replaceAll('""', '"') ?? field.group(2)!).trim());
+    if (field.group(3)!.isEmpty) return cells;
+    offset = field.end;
+  }
 }
+
+bool containsAnswerTable(String text) =>
+    text.split(RegExp(r'\r\n?|\n')).any((line) => _detectTableHeader(_cleanLine(line)) != null);
 
 _TableSpec? _detectTableHeader(String row) {
   final String delimiter;
@@ -499,17 +580,23 @@ _TableSpec? _detectTableHeader(String row) {
   } else if (row.startsWith('|')) {
     delimiter = '|';
   } else if (row.contains(',')) {
-    if (row.contains('"')) return null;
     delimiter = ',';
   } else {
     return null;
   }
 
-  final rawCols = (delimiter == '|' ? row.replaceFirst(RegExp(r'^\|'), '').replaceFirst(RegExp(r'\|$'), '') : row)
-      .split(delimiter)
-      .map((x) => x.trim().toLowerCase())
-      .toList();
+  final cells = _tableCells(row, delimiter);
+  if (cells != null) {
+    final header = _headerFromCells(delimiter, cells);
+    if (header != null || !row.contains('"')) return header;
+  }
+  // Retain the conservative raw-page guard for damaged quoted headers, but
+  // never use guessed column positions to build a student prompt.
+  return _headerFromCells(delimiter, row.replaceAll('"', '').split(delimiter), redactOnly: true);
+}
 
+_TableSpec? _headerFromCells(String delimiter, List<String> cells, {bool redactOnly = false}) {
+  final rawCols = cells.map((x) => _cleanLine(x).toLowerCase()).toList();
   final promptCol = rawCols.indexWhere(
     (x) => RegExp(r'^(?:题目|题干|问题|概念|术语|名词|question|term|q)$').hasMatch(x),
   );
@@ -531,7 +618,7 @@ _TableSpec? _detectTableHeader(String row) {
 
   return _TableSpec(
     delimiter: delimiter,
-    columnCount: rawCols.length,
+    columnCount: redactOnly ? null : cells.length,
     promptCol: promptCol,
     answerCols: answerCols,
     optionCols: optionCols,
@@ -548,7 +635,12 @@ String _cleanLine(String line) => normalizeHalfWidth(line)
 
 String _stripTerminalPunctuation(String text) => text.trim().replaceFirst(_kTerminalPunctuation, '').trim();
 
-List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> segments, {required String sourceName}) {
+List<EduParsedQuestion> _splitSegments(
+  List<({String pageLabel, String text})> segments, {
+  required String sourceName,
+  bool legacyKeys = true,
+  Set<String>? legacyNumbers,
+}) {
   final safeSource = sourceName.trim().isEmpty ? '粘贴材料' : sourceName.trim();
   final drafts = <_DraftQuestion>[];
   final owners = <String, int>{};
@@ -560,6 +652,7 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
   var inKey = false;
   _KeyEntry? keyPart;
   _TableSpec? table;
+  var skippingQuotedRecord = false;
   var activePageLabel = segments.isNotEmpty && segments.first.pageLabel.isNotEmpty ? segments.first.pageLabel : '第 1 页';
 
   void startQuestion(String stem, String explicitNum, {String? customTopic, int? explicitDifficulty}) {
@@ -744,8 +837,8 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
     if (segment.pageLabel.isNotEmpty) {
       activePageLabel = segment.pageLabel;
     }
-    // Keep cross-page answer keys and topics alive, but reset table/blank-line continuity at page boundaries.
-    table = null;
+    // Older imports may have split one quoted answer over multiple pages.
+    if (!skippingQuotedRecord) table = null;
     if (!inKey && current != null) {
       current!.hadBlankLine = true;
     }
@@ -753,6 +846,10 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
     final lines = segment.text.replaceAll('\r\n', '\n').replaceAll('\r', '\n').replaceAll('\f', '\n\f\n').split('\n');
     for (var i = 0; i < lines.length; i++) {
       final rawLine = lines[i];
+      if (skippingQuotedRecord) {
+        if ('"'.allMatches(rawLine).length.isOdd) skippingQuotedRecord = false;
+        continue;
+      }
       if (rawLine == '\f') {
         final curNum = int.tryParse(RegExp(r'\d+').firstMatch(activePageLabel)?.group(0) ?? '') ?? 1;
         activePageLabel = '第 ${curNum + 1} 页';
@@ -763,21 +860,29 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
       var row = _cleanLine(rawLine.trim());
       if (row.isEmpty) {
         if (!inKey && current != null) current!.hadBlankLine = true;
-        table = null;
+        // Blank lines can separate records. Let the next nonempty row
+        // decide whether this table has ended before parsing it as prose.
         continue;
       }
 
       // Structured table rows are sanitized cell-by-cell so a poisoned whyCol/hintCol
       // is stripped cleanly while a poisoned promptCol/optionCol drops the row.
-      if (table != null && row.contains(table.delimiter)) {
-        final nextHeader = _detectTableHeader(row);
+      // Leading and trailing tabs are empty cells, including in the header.
+      final tableRow = rawLine.contains('\t') ? normalizeHalfWidth(rawLine) : row;
+      if (table != null && table.matchesRow(tableRow)) {
+        if (table.delimiter != '|' && '"'.allMatches(tableRow).length.isOdd) {
+          skippingQuotedRecord = true;
+          continue;
+        }
+        final nextHeader = _detectTableHeader(tableRow);
         if (nextHeader != null) {
           table = nextHeader;
           current = null;
           inKey = false;
           continue;
         }
-        final cells = table.splitRow(table.delimiter == '\t' ? normalizeHalfWidth(rawLine) : row);
+        final cells = table.splitRow(tableRow);
+        if (cells == null) continue;
         final question = table.promptCol < cells.length ? cells[table.promptCol] : '';
         final hasPoisonedOption = table.optionCols.any(
           (opt) => opt.col < cells.length && isPromptInjectionLine(cells[opt.col]),
@@ -785,9 +890,7 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
         if (question.isEmpty ||
             isPromptInjectionLine(question) ||
             hasPoisonedOption ||
-            RegExp(r'^:?-+:?$').hasMatch(question) ||
-            (table.delimiter == ',' && row.contains('"')) ||
-            cells.length > table.columnCount) {
+            RegExp(r'^:?-+:?$').hasMatch(question)) {
           continue;
         }
         if (table.isDefinition) {
@@ -851,9 +954,10 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
       }
 
       // Structured tables (e.g. XLSX / Markdown / CSV with explicit headers).
-      final headerSpec = _detectTableHeader(row);
+      final headerSpec = _detectTableHeader(tableRow);
       if (headerSpec != null) {
         table = headerSpec;
+        skippingQuotedRecord = table.delimiter != '|' && '"'.allMatches(tableRow).length.isOdd;
         current = null;
         inKey = false;
         continue;
@@ -882,6 +986,15 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
           if (inlineRest.isNotEmpty) readKeyRow(inlineRest);
           continue;
         }
+      }
+
+      // A numbered question can start with 答案为 or Answer. Only a
+      // standalone row can switch its stem or last option to the hidden tail.
+      final marker = _kStandaloneAnswerOrExplanation.firstMatch(row);
+      if (!inKey && marker != null) {
+        final label = marker.group(1) == null ? '答案' : '解析';
+        appendToCurrent('$label：${row.substring(marker.end)}');
+        continue;
       }
 
       if (_kNoteLine.hasMatch(row) || _kSyllabusLine.hasMatch(row) || _kTocOrDividerLine.hasMatch(row)) {
@@ -987,7 +1100,9 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
       }
 
       final followedByOptionOrAnswer =
-          RegExp(r'^(?:A[.．、:：)）]|[（(]A[）)])').hasMatch(nextRow) || _kAnswerLabel.firstMatch(nextRow)?.start == 0;
+          RegExp(r'^(?:A[.．、:：)）]|[（(]A[）)])').hasMatch(nextRow) ||
+          isStandaloneAnswerLine(nextRow) ||
+          _kAnswerLabel.firstMatch(nextRow)?.start == 0;
       if (leadMatch != null ||
           _kQuestionLike.hasMatch(row) ||
           (numberMatch != null &&
@@ -1020,6 +1135,19 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
 
   // Pass 2: bind end-of-paper answer keys uniquely by explicit question number & finalize.
   final results = <EduParsedQuestion>[];
+  final paper = eduPaperTag(safeSource, segments.map((s) => s.text));
+  final labels = <String, int>{};
+  if (legacyKeys) {
+    // An implicit position may also coincide with a printed number.
+    var position = 0;
+    for (final draft in drafts) {
+      if (draft.stem.trim().isEmpty) continue;
+      position++;
+      final label = draft.explicitNumber.isEmpty ? '$position' : draft.explicitNumber;
+      if (legacyNumbers != null && !legacyNumbers.contains(label)) continue;
+      labels[label] = (labels[label] ?? 0) + 1;
+    }
+  }
   var ordinal = 0;
   for (final draft in drafts) {
     if (draft.stem.trim().isEmpty) continue;
@@ -1041,7 +1169,17 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
       }
     }
 
-    results.add(_finalizeQuestion(draft, ordinal: ordinal, sourceFile: safeSource));
+    final number = draft.explicitNumber.isEmpty ? '$ordinal' : draft.explicitNumber;
+    final tag = '$paper-$ordinal';
+    results.add(
+      _finalizeQuestion(
+        draft,
+        numberLabel: number,
+        sourceFile: safeSource,
+        id: 'q_${ordinal}_$paper',
+        ledgerTag: labels[number] == 1 ? null : tag,
+      ),
+    );
   }
 
   return List.unmodifiable(results);
@@ -1068,15 +1206,19 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
   return (term: term, prompt: '根据材料，$term$suffix？');
 }
 
-EduParsedQuestion _finalizeQuestion(_DraftQuestion draft, {required int ordinal, required String sourceFile}) {
+EduParsedQuestion _finalizeQuestion(
+  _DraftQuestion draft, {
+  required String numberLabel,
+  required String sourceFile,
+  required String id,
+  required String? ledgerTag,
+}) {
   final pointsMatch = _kPointsTag.firstMatch(draft.stem);
   final points = pointsMatch == null ? null : double.tryParse(pointsMatch.group(1)!);
   var stem = pointsMatch == null ? draft.stem.trim() : draft.stem.replaceFirst(pointsMatch.group(0)!, '').trim();
 
   final topic = draft.topic.isEmpty ? '资料练习' : draft.topic;
   final difficulty = (draft.explicitDifficulty ?? _estimateDifficulty('$stem $topic')).clamp(1, 3);
-  final numberLabel = draft.explicitNumber.isNotEmpty ? draft.explicitNumber : '$ordinal';
-  final id = 'q_${ordinal}_${_shortFnvHash('$sourceFile|${draft.pageLabel}|$numberLabel|$stem')}';
   final hasMissingFigure = _kMissingFigure.hasMatch(stem);
 
   // Validate choice options.
@@ -1113,6 +1255,7 @@ EduParsedQuestion _finalizeQuestion(_DraftQuestion draft, {required int ordinal,
   if (ambiguousReason != null) {
     return EduParsedQuestion(
       id: id,
+      ledgerTag: ledgerTag,
       numberLabel: numberLabel,
       stem: stem,
       options: options,
@@ -1133,6 +1276,7 @@ EduParsedQuestion _finalizeQuestion(_DraftQuestion draft, {required int ordinal,
   if (hasMissingFigure) {
     return EduParsedQuestion(
       id: id,
+      ledgerTag: ledgerTag,
       numberLabel: numberLabel,
       stem: stem,
       options: options,
@@ -1165,6 +1309,7 @@ EduParsedQuestion _finalizeQuestion(_DraftQuestion draft, {required int ordinal,
     if (_kAmbiguousAnswerPattern.hasMatch(answer)) {
       return EduParsedQuestion(
         id: id,
+        ledgerTag: ledgerTag,
         numberLabel: numberLabel,
         stem: stem,
         options: options,
@@ -1195,6 +1340,7 @@ EduParsedQuestion _finalizeQuestion(_DraftQuestion draft, {required int ordinal,
             _kAnswerLabel.hasMatch(tail)) {
           return EduParsedQuestion(
             id: id,
+            ledgerTag: ledgerTag,
             numberLabel: numberLabel,
             stem: stem,
             options: options,
@@ -1227,6 +1373,7 @@ EduParsedQuestion _finalizeQuestion(_DraftQuestion draft, {required int ordinal,
       if (idx < 0 || idx >= options.length || (exactIdx >= 0 && exactIdx != idx)) {
         return EduParsedQuestion(
           id: id,
+          ledgerTag: ledgerTag,
           numberLabel: numberLabel,
           stem: stem,
           options: options,
@@ -1255,6 +1402,7 @@ EduParsedQuestion _finalizeQuestion(_DraftQuestion draft, {required int ordinal,
         !_answersAgree(resolvedAnswer, answer, isChoice: options.isNotEmpty)) {
       return EduParsedQuestion(
         id: id,
+        ledgerTag: ledgerTag,
         numberLabel: numberLabel,
         stem: stem,
         options: options,
@@ -1279,6 +1427,7 @@ EduParsedQuestion _finalizeQuestion(_DraftQuestion draft, {required int ordinal,
   if (resolvedAnswer == null || resolvedAnswer.isEmpty) {
     return EduParsedQuestion(
       id: id,
+      ledgerTag: ledgerTag,
       numberLabel: numberLabel,
       stem: stem,
       options: options,
@@ -1298,6 +1447,7 @@ EduParsedQuestion _finalizeQuestion(_DraftQuestion draft, {required int ordinal,
 
   return EduParsedQuestion(
     id: id,
+    ledgerTag: ledgerTag,
     numberLabel: numberLabel,
     stem: stem,
     options: options,
@@ -1403,15 +1553,6 @@ bool isObjectiveShortAnswer(String? answer) {
   if (answer == null || answer.trim().isEmpty) return false;
   final stopped = _stripTerminalPunctuation(answer);
   return _parseExactRational(stopped) != null || _parseTruthValue(stopped) != null;
-}
-
-String _shortFnvHash(String input) {
-  var hash = 0x811C9DC5;
-  for (final unit in input.codeUnits) {
-    hash ^= unit;
-    hash = (hash * 0x01000193) & 0xFFFFFFFF;
-  }
-  return hash.toRadixString(16).padLeft(8, '0');
 }
 
 // ---------------------------------------------------------------------------

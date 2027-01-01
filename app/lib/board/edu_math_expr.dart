@@ -927,12 +927,13 @@ abstract final class EduMathVerifier {
       return const EduMathCheckResult(equivalent: null, reason: 'insufficient valid sample points for equation');
     }
 
-    // Per-point identity check (avoids huge values at one seed masking non-zero residuals at others).
+    // Measure cancellation relative to the two sides at each point. An
+    // absolute floor would turn a scaled nonzero f(x) = 0 into an identity.
     var fIsZero = true;
     var gIsZero = true;
     for (var i = 0; i < fVals.length; i++) {
-      if (fVals[i].abs() > math.max(1e-15, 1e-9 * expPointScales[i])) fIsZero = false;
-      if (gVals[i].abs() > math.max(1e-15, 1e-9 * actPointScales[i])) gIsZero = false;
+      if (fVals[i].abs() > 1e-9 * expPointScales[i]) fIsZero = false;
+      if (gVals[i].abs() > 1e-9 * actPointScales[i]) gIsZero = false;
     }
 
     if ((fIsZero && expOverflowOrUnderflow) || (gIsZero && actOverflowOrUnderflow)) {
@@ -945,8 +946,8 @@ abstract final class EduMathVerifier {
     if (oneValidOnly > 0) {
       return const EduMathCheckResult(equivalent: null, reason: 'equation domain mismatch');
     }
-    final boundary = _checkBoundaries(expected, actual, vars, tolerance, equation: true);
     if (fIsZero && gIsZero) {
+      final boundary = _checkBoundaries(expected, actual, vars, tolerance, equation: true);
       if (boundary != null) return boundary;
       return const EduMathCheckResult(equivalent: true, reason: 'both equations are algebraic identities');
     }
@@ -959,8 +960,8 @@ abstract final class EduMathVerifier {
     // and zero-set sign agreement at EVERY sample point without global maxF/maxG wipeout.
     final ratios = <double>[];
     for (var i = 0; i < fVals.length; i++) {
-      final fPtZero = fVals[i].abs() <= math.max(1e-15, 1e-9 * expPointScales[i]);
-      final gPtZero = gVals[i].abs() <= math.max(1e-15, 1e-9 * actPointScales[i]);
+      final fPtZero = fVals[i].abs() <= 1e-9 * expPointScales[i];
+      final gPtZero = gVals[i].abs() <= 1e-9 * actPointScales[i];
       if (fPtZero && gPtZero) continue;
       if (fPtZero != gPtZero) {
         return const EduMathCheckResult(equivalent: false, reason: 'equation zero-sets disagree at sample point');
@@ -991,20 +992,21 @@ abstract final class EduMathVerifier {
       if (!scaledG.isFinite) {
         return const EduMathCheckResult(equivalent: false, reason: 'equation ratio overflow');
       }
-      final fPtZero = f.abs() <= math.max(1e-15, 1e-9 * expPointScales[i]);
-      final gPtZero = g.abs() <= math.max(1e-15, 1e-9 * actPointScales[i]);
+      final fPtZero = f.abs() <= 1e-9 * expPointScales[i];
+      final gPtZero = g.abs() <= 1e-9 * actPointScales[i];
       if (fPtZero != gPtZero) {
         return const EduMathCheckResult(equivalent: false, reason: 'equation zero-sets disagree at sample point');
       }
       if (!fPtZero && !gPtZero && (f > 0) != ((g * ratioSign) > 0)) {
         return const EduMathCheckResult(equivalent: false, reason: 'equation zero-set signs disagree');
       }
-      final localBound = tolerance * (1.0 + f.abs() + scaledG.abs());
+      final localBound = tolerance * math.max(f.abs(), scaledG.abs());
       if ((f - scaledG).abs() > localBound) {
         return const EduMathCheckResult(equivalent: false, reason: 'equation zero-sets are not proportional');
       }
     }
 
+    final boundary = _checkBoundaries(expected, actual, vars, tolerance, equation: true, refRatio: medianRatio);
     if (boundary != null) return boundary;
     return EduMathCheckResult(
       equivalent: true,

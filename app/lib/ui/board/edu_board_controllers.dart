@@ -16,7 +16,9 @@ import 'package:flutter/widgets.dart';
 import '../../board/edu_board_cue.dart';
 import '../../board/edu_board_layout.dart';
 import '../../board/edu_board_model.dart';
+import '../theme/motion.dart';
 import 'edu_board_canvas.dart' show EduTeacherCueState;
+import 'edu_board_motion.dart';
 
 /// Live 2D whiteboard camera controller.
 ///
@@ -30,7 +32,8 @@ final class EduBoardCameraNotifier extends ValueNotifier<EduBoardCamera> {
   TickerProvider? _glideVsync;
   EduBoardCamera _glideFrom = const EduBoardCamera();
   EduBoardCamera _glideTo = const EduBoardCamera();
-  Curve _glideCurve = Curves.easeOutCubic;
+  Curve _glideCurve = EduBoardMotion.cameraGlideCurve;
+  bool _glideUseSpring = false;
   bool _disposed = false;
 
   /// Returns whether two camera snapshots have identical coordinates and zoom.
@@ -67,8 +70,8 @@ final class EduBoardCameraNotifier extends ValueNotifier<EduBoardCamera> {
     EduBoardCamera target,
     TickerProvider vsync, {
     bool reducedMotion = false,
-    Duration duration = const Duration(milliseconds: 340),
-    Curve curve = Curves.easeOutCubic,
+    Duration duration = EduBoardMotion.cameraGlideMin,
+    Curve curve = EduBoardMotion.cameraGlideCurve,
   }) {
     if (_disposed) return;
     if (reducedMotion || duration <= Duration.zero || sameCamera(value, target)) {
@@ -88,15 +91,52 @@ final class EduBoardCameraNotifier extends ValueNotifier<EduBoardCamera> {
     _glideFrom = value;
     _glideTo = target;
     _glideCurve = curve;
+    _glideUseSpring = false;
     _glideController!
       ..value = 0.0
       ..forward();
   }
 
+  /// Settles an overscaled pinch camera smoothly back to clamped [target]
+  /// along a critically damped spring (`AppMotion.layoutSpring`, zero bounce).
+  void settleTo(
+    EduBoardCamera target,
+    TickerProvider vsync, {
+    bool reducedMotion = false,
+    double velocity = 0.0,
+  }) {
+    if (_disposed) return;
+    if (reducedMotion || sameCamera(value, target)) {
+      jumpTo(target);
+      return;
+    }
+    if (_glideController == null || !identical(_glideVsync, vsync)) {
+      _glideController?.dispose();
+      _glideVsync = vsync;
+      _glideController = AnimationController(vsync: vsync, duration: EduBoardMotion.cameraGlideMin)
+        ..addListener(_onGlideTick);
+    } else {
+      _glideController!.stop();
+    }
+    _glideFrom = value;
+    _glideTo = target;
+    _glideUseSpring = true;
+    final sim = AppMotion.settle(
+      AppMotion.layoutSpring,
+      0.0,
+      1.0,
+      velocity,
+      landing: true,
+      extent: 1.0,
+    );
+    _glideController!.animateWith(sim);
+  }
+
   void _onGlideTick() {
     final controller = _glideController;
     if (_disposed || controller == null) return;
-    final t = _glideCurve.transform(controller.value);
+    final raw = controller.value.clamp(0.0, 1.0);
+    final t = _glideUseSpring ? raw : _glideCurve.transform(raw);
     value = EduBoardCamera.lerp(_glideFrom, _glideTo, t);
   }
 
@@ -137,6 +177,12 @@ final class EduBoardWritingNotifier extends ChangeNotifier {
   /// Whether a writing reveal animation is currently in progress.
   bool get isWriting => _activeStepId != null && _progress < 0.999;
 
+  /// Board-writing speed: about 14 characters per second, bounded so tiny and
+  /// long steps both stay readable.
+  static const int writingCharsPerSecond = 14;
+  static const int minWritingMs = 700;
+  static const int maxWritingMs = 2600;
+
   /// Scales progressive writing duration proportionally to visible step text length.
   static int durationMsForStep(EduBoardStep step) {
     final chars =
@@ -144,7 +190,7 @@ final class EduBoardWritingNotifier extends ChangeNotifier {
         (step.formula?.trim().length ?? 0) +
         step.body.trim().length +
         (step.why?.trim().length ?? 0);
-    return (chars * 24).clamp(700, 2400);
+    return (chars * 1000 / writingCharsPerSecond).round().clamp(minWritingMs, maxWritingMs);
   }
 
   /// Returns a dedicated [ValueListenable] for [stepId] (`0.0..1.0`).
@@ -216,6 +262,56 @@ final class EduBoardWritingNotifier extends ChangeNotifier {
       durationMs: durationMs ?? durationMsForStep(step),
       reducedMotion: reducedMotion,
     );
+  }
+
+  /// Pauses an in-progress writing reveal in place (preserving current progress
+  /// and nib position when a student interrupts mid-lecture).
+  void pauseWriting() {
+    if (_disposed) return;
+    if (_controller?.isAnimating ?? false) {
+      _controller!.stop();
+      notifyListeners();
+    }
+  }
+
+  /// Resumes writing for [stepId] from [fromProgress] to `1.0` over [remainingMs]
+  /// (used when popping a LIFO interrupt checkpoint from [EduBoardPlayer]).
+  void resumeWriting(
+    String stepId, {
+    required double fromProgress,
+    required int remainingMs,
+    TickerProvider? vsync,
+    bool reducedMotion = false,
+  }) {
+    if (_disposed) return;
+    final previousId = _activeStepId;
+    if (previousId != null && previousId != stepId) {
+      _stepNotifiers[previousId]?.value = 1.0;
+    }
+    _activeStepId = stepId;
+    final clampedStart = fromProgress.isFinite ? fromProgress.clamp(0.0, 1.0) : 0.0;
+    if (reducedMotion || remainingMs <= 0 || clampedStart >= 0.999) {
+      _controller?.stop();
+      _progress = 1.0;
+      if (_controller != null) {
+        _controller!.value = 1.0;
+      }
+      _stepNotifiers[stepId]?.value = 1.0;
+      notifyListeners();
+      return;
+    }
+
+    final remainingFraction = math.max(0.001, 1.0 - clampedStart);
+    final totalDurationMs = (remainingMs / remainingFraction).round().clamp(remainingMs, 30000);
+    final controller = _ensureController(vsync);
+    controller
+      ..stop()
+      ..duration = Duration(milliseconds: totalDurationMs);
+    _progress = clampedStart;
+    controller.value = clampedStart;
+    _stepNotifiers[stepId]?.value = clampedStart;
+    controller.forward(from: clampedStart);
+    notifyListeners();
   }
 
   /// Immediately completes an in-progress writing animation (e.g. tap-to-skip).
@@ -333,9 +429,12 @@ final class _ActiveCueEntry {
   final int drawMs;
   final int holdMs;
   final int fadeMs;
+  AnimationController? fadeOutAnim;
   bool _disposed = false;
 
   bool get isDisposed => _disposed;
+
+  bool get isFadingOut => fadeOutAnim != null;
 
   int get totalMs => delayMs + drawMs + holdMs + fadeMs;
 
@@ -359,6 +458,9 @@ final class _ActiveCueEntry {
         opacity = (1.0 - (activeElapsed - fadeStart) / fadeMs).clamp(0.0, 1.0);
       }
     }
+    if (fadeOutAnim case final fade?) {
+      opacity *= (1.0 - fade.value).clamp(0.0, 1.0);
+    }
     return EduTeacherCueState(
       cue: cue,
       resolvedStepId: resolvedStepId,
@@ -371,6 +473,8 @@ final class _ActiveCueEntry {
     if (_disposed) return;
     _disposed = true;
     anim?.dispose();
+    fadeOutAnim?.dispose();
+    fadeOutAnim = null;
   }
 }
 
@@ -391,9 +495,14 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
   final TickerProvider? _defaultVsync;
   final int _maxConcurrentCues;
   final List<_ActiveCueEntry> _entries = [];
+
+  /// Cues that were replaced or cleared and are softly fading out. They are
+  /// painted but no longer counted as active marks.
+  final List<_ActiveCueEntry> _fading = [];
   final List<Timer> _scheduledTimers = [];
 
   List<EduTeacherCueState> _cachedStates = const [];
+  List<EduTeacherCueState> _visibleStates = const [];
   int _version = 0;
   bool _showCues = true;
   bool _disposed = false;
@@ -402,7 +511,7 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
   List<EduTeacherCueState> get cues => _cachedStates;
 
   /// Active cues when [showCues] is enabled, or an empty list when hidden.
-  List<EduTeacherCueState> get visibleCues => _showCues ? _cachedStates : const [];
+  List<EduTeacherCueState> get visibleCues => _showCues ? _visibleStates : const [];
 
   /// Monotonically increasing revision bumped on every visual state change.
   int get version => _version;
@@ -458,7 +567,7 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
 
     for (final cue in cues) {
       if (cue.kind == EduCueKind.clear) {
-        if (_clearInternal(cancelScheduled: true)) {
+        if (_clearInternal(cancelScheduled: true, fadeMs: reducedMotion ? 0 : 300)) {
           mutated = true;
         }
         visualStagger = 0;
@@ -486,24 +595,39 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
       focusStepId = resolvedStepId;
       if (cue.kind == EduCueKind.focus) continue;
 
-      // Replace duplicate cue with same id cleanly, or replace prior transient
-      // sentence cue on the same step so marks stay uncluttered.
+      // Replace duplicate cue with same id, a prior transient sentence cue on the
+      // same step, or an older mark of the same kind on the same step. The old mark
+      // fades out (400ms) instead of vanishing so the board never piles up loops.
       for (var i = _entries.length - 1; i >= 0; i--) {
         final existing = _entries[i];
+        // Generated cue IDs can repeat across replies and omit the target.
+        // A mark on a different region must not retire a sticky annotation.
+        if (existing.cue.until == EduCueLifetime.sticky &&
+            (existing.resolvedStepId != resolvedStepId ||
+                existing.cue.target != cue.target ||
+                existing.cue.toStepId != cue.toStepId ||
+                existing.cue.toTarget != cue.toTarget)) {
+          continue;
+        }
         final sameId = existing.cue.id == cue.id;
         final replaceTransient =
             cue.until == EduCueLifetime.sentence &&
             existing.cue.until == EduCueLifetime.sentence &&
             existing.resolvedStepId == resolvedStepId;
-        if (sameId || replaceTransient) {
-          _entries.removeAt(i).dispose();
+        final sameKindOnStep =
+            existing.resolvedStepId == resolvedStepId &&
+            existing.cue.kind == cue.kind &&
+            (cue.kind == EduCueKind.circle || cue.kind == EduCueKind.underline);
+        if (sameId || replaceTransient || sameKindOnStep) {
+          _entries.removeAt(i);
+          _retireEntry(existing, fadeMs: reducedMotion ? 0 : 400, vsync: vsync);
           mutated = true;
         }
       }
 
       // Enforce concurrent mark cap to keep the teacher layer tidy.
       while (_entries.length >= _maxConcurrentCues) {
-        _entries.removeAt(0).dispose();
+        _retireEntry(_entries.removeAt(0), fadeMs: 0, vsync: vsync);
         mutated = true;
       }
 
@@ -513,9 +637,9 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
       if (reducedMotion && isLaser) continue;
 
       final delayMs = reducedMotion ? 0 : math.max(0, initialDelayMs + visualStagger * staggerMs);
-      final drawMs = isLaser ? 880 : 780;
+      final drawMs = EduBoardMotion.cueDurationFor(cue.kind, reducedMotion: false).inMilliseconds;
       final holdMs = isLaser ? 300 : (isSentenceTransient ? 1800 : 0);
-      final fadeMs = isLaser ? 620 : (isSentenceTransient ? 400 : 0);
+      final fadeMs = isLaser ? 620 : (isSentenceTransient ? EduBoardMotion.cueRetireFade.inMilliseconds : 0);
       final totalMs = delayMs + drawMs + holdMs + fadeMs;
       visualStagger++;
 
@@ -634,46 +758,88 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
     _scheduledTimers.clear();
   }
 
-  /// Cancels all pending scheduled cues and removes & disposes all active cues.
-  void clear({bool notify = true}) {
-    final hadEntries = _clearInternal(cancelScheduled: true);
-    if (hadEntries) {
-      _cachedStates = const [];
-      _version++;
-      if (notify && !_disposed) {
-        notifyListeners();
-      }
-    }
+  /// Cancels all pending scheduled cues and retires all active cues.
+  ///
+  /// With [fadeMs] > 0 (and a usable vsync) the marks fade out softly while the
+  /// active count drops to zero synchronously; [immediate] skips the fade.
+  void clear({bool notify = true, int fadeMs = 300, bool immediate = false}) {
+    final hadEntries = _clearInternal(cancelScheduled: true, fadeMs: immediate ? 0 : fadeMs);
+    if (hadEntries) _rebuildCacheAndNotify(notify: notify);
   }
 
-  bool _clearInternal({required bool cancelScheduled}) {
+  bool _clearInternal({required bool cancelScheduled, int fadeMs = 0}) {
     if (cancelScheduled) {
       this.cancelScheduled();
     }
-    if (_entries.isEmpty) return false;
-    for (final entry in _entries) {
-      entry.dispose();
+    final purgeFading = fadeMs <= 0 && _fading.isNotEmpty;
+    if (purgeFading) {
+      for (final entry in _fading) {
+        entry.dispose();
+      }
+      _fading.clear();
     }
+    if (_entries.isEmpty) return purgeFading;
+    final pending = List.of(_entries);
     _entries.clear();
+    for (final entry in pending) {
+      _retireEntry(entry, fadeMs: fadeMs, vsync: _defaultVsync);
+    }
     return true;
+  }
+
+  /// Moves an active [entry] out of the active list; fades it over [fadeMs]
+  /// when possible, otherwise disposes it at once.
+  void _retireEntry(_ActiveCueEntry entry, {required int fadeMs, TickerProvider? vsync}) {
+    if (entry.isDisposed) return;
+    final resolvedVsync = vsync ?? _defaultVsync;
+    if (fadeMs <= 0 || resolvedVsync == null) {
+      entry.dispose();
+      return;
+    }
+    entry.anim?.stop();
+    final fade = AnimationController(
+      vsync: resolvedVsync,
+      duration: Duration(milliseconds: fadeMs),
+    )..addListener(_onCueTick);
+    entry.fadeOutAnim = fade;
+    _fading.add(entry);
+    unawaited(
+      fade.forward().whenComplete(() {
+        if (_disposed || entry.isDisposed) return;
+        if (_fading.remove(entry)) {
+          entry.dispose();
+          _rebuildCacheAndNotify();
+        }
+      }),
+    );
   }
 
   void _onCueTick() {
     if (_disposed) return;
     final next = [for (final entry in _entries) entry.toState()];
-    if (_sameCueStates(_cachedStates, next)) return;
+    final visible = [for (final entry in _entries) entry.toState(), for (final entry in _fading) entry.toState()];
+    final activeUnchanged = _sameCueStates(_cachedStates, next);
+    final visibleUnchanged = _sameCueStates(_visibleStates, visible);
+    if (activeUnchanged && visibleUnchanged) return;
     _cachedStates = List<EduTeacherCueState>.unmodifiable(next);
+    _visibleStates = List<EduTeacherCueState>.unmodifiable(visible);
     _version++;
     notifyListeners();
   }
 
-  void _rebuildCacheAndNotify() {
+  void _rebuildCacheAndNotify({bool notify = true}) {
     if (_disposed) return;
     _cachedStates = _entries.isEmpty
         ? const []
         : List<EduTeacherCueState>.unmodifiable([for (final entry in _entries) entry.toState()]);
+    _visibleStates = (_entries.isEmpty && _fading.isEmpty)
+        ? const []
+        : List<EduTeacherCueState>.unmodifiable([
+            for (final entry in _entries) entry.toState(),
+            for (final entry in _fading) entry.toState(),
+          ]);
     _version++;
-    notifyListeners();
+    if (notify) notifyListeners();
   }
 
   static bool _sameCueStates(List<EduTeacherCueState> a, List<EduTeacherCueState> b) {
@@ -695,8 +861,9 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    _clearInternal(cancelScheduled: true);
+    _clearInternal(cancelScheduled: true, fadeMs: 0);
     _cachedStates = const [];
+    _visibleStates = const [];
     super.dispose();
   }
 }

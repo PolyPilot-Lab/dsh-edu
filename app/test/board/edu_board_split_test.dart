@@ -1,10 +1,15 @@
+import 'package:dsh_app/board/edu_board_archive.dart';
 import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/board/edu_board_store.dart';
+import 'package:dsh_app/edu/edu_workspace_bridge.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/composer_quote.dart';
+import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/edu_board_split_state.dart';
 import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/adaptive_layout_state.dart';
+import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
 import 'package:dsh_app/ui/board/edu_board_hero_tile.dart';
@@ -21,6 +26,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../chat/support/harness.dart';
+import '../chat/support/pending_notice_harness.dart' show PendingNoticeClient;
 
 const _boardFence = r'''
 ```dsh-board
@@ -138,6 +144,45 @@ Future<void> _pumpShell(
 ProviderContainer _container(WidgetTester tester) =>
     ProviderScope.containerOf(tester.element(find.byType(ChatScreen, skipOffstage: false)));
 
+class _RecordingArchive extends EduBoardArchive {
+  final writes = <EduBoardSnapshot>[];
+
+  @override
+  Future<EduBoardSnapshot?> loadSnapshot(String id, {String? sessionId}) async => null;
+
+  @override
+  Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot document, {bool liveUpdate = false}) async {
+    writes.add(document);
+    return null;
+  }
+}
+
+SessionSnapshotEvent _boardSnapshot(String title) => SessionSnapshotEvent.fromJson('s1', {
+  'header': {'id': 's1'},
+  'cursor': 0,
+  'records': [
+    {
+      'type': 'event',
+      'event': {
+        'seq': 0,
+        'time': 1792700000000,
+        'type': 'assistant/message',
+        'data': {
+          'turn': 1,
+          'step': 1,
+          'message': {
+            'id': 'reply',
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': _olderBoardFence.replaceFirst('二次函数顶点精讲', title)},
+            ],
+          },
+        },
+      },
+    },
+  ],
+});
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -152,6 +197,60 @@ void main() {
 
   tearDown(() {
     eduBoardSplitClock = DateTime.now;
+  });
+
+  testWidgets('a board opened before the next host snapshot cannot auto-save the old chat', (tester) async {
+    _useTabletView(tester);
+    final a = PendingNoticeClient();
+    final b = PendingNoticeClient();
+    addTearDown(a.events.close);
+    addTearDown(b.events.close);
+    final first = _RecordingArchive();
+    final second = _RecordingArchive();
+    final harness = ChatHarness(session: 's1');
+    await tester.pumpWidget(
+      testApp(
+        const ChatScreen(),
+        overrides: [
+          for (final override in harness.overrides)
+            if (override.origin != activeConnectionProvider && override.origin != chatProvider) override,
+          hostLinkProvider.overrideWith((ref, host) => null),
+          activeConnectionProvider.overrideWith((ref) {
+            final host = ref.watch(activeHostProvider);
+            return AsyncData(
+              HostConnection(client: host.isLocal ? a : b, isLocal: host.isLocal, kind: host.kind, hostId: host.id),
+            );
+          }),
+          eduBoardArchiveProvider.overrideWith((ref) => ref.watch(activeHostProvider).isLocal ? first : second),
+        ],
+      ),
+    );
+    final container = _container(tester);
+    a.events.add(_boardSnapshot('Private A'));
+    await pumpFrames(tester);
+    final header = find.byKey(const ValueKey('chat-edu-board'));
+    await tester.tap(header);
+    await pumpFrames(tester);
+    expect(first.writes.single.title, 'Private A');
+    await tester.tap(find.byKey(const ValueKey('edu-board-close')));
+    await pumpFrames(tester);
+
+    container.read(activeHostProvider.notifier).select(const HostRef.relay('B'));
+    container.read(currentSessionProvider.notifier).select('s1');
+    await pumpFrames(tester);
+    b.events.add(const SessionStatusEvent('s1', true));
+    await pumpFrames(tester);
+    expect(container.read(chatProvider('s1')).controlReady, isFalse);
+    await tester.tap(header);
+    await pumpFrames(tester);
+    expect(second.writes, isEmpty);
+    expect(find.text('Private A'), findsNothing);
+    expect(container.read(chatProvider('s1')).items, isEmpty);
+    b.events.add(_boardSnapshot('Current B'));
+    await pumpFrames(tester);
+    expect(second.writes.single.title, 'Current B');
+    expect(second.writes.single.sessionId, 's1');
+    expect(tester.takeException(), isNull);
   });
 
   for (final brightness in [Brightness.light, Brightness.dark]) {
@@ -350,6 +449,39 @@ void main() {
     expect(_container(tester).read(composerQuoteProvider)['s1'], contains('白板第 1 步'));
   });
 
+  testWidgets('standalone surface follows the next session into split mode and survives restart', (tester) async {
+    _useTabletView(tester, size: const Size(390, 844));
+    await EduBoardStore.saveSurface(EduBoardSurface.whiteboard.name);
+    await _pumpShell(tester, harness: ChatHarness(session: 's1'));
+    final container = _container(tester);
+    expect(container.read(eduBoardActiveSurfaceProvider), EduBoardSurface.whiteboard);
+
+    final open = find.byKey(const ValueKey('chat-edu-board'));
+    await tester.tap(open);
+    await pumpFrames(tester);
+    expect(tester.widget<EduBoardPage>(find.byType(EduBoardPage)).embedded, isFalse);
+    await tester.tap(find.byKey(const ValueKey('edu-board-surface')));
+    await pumpFrames(tester);
+    expect(await EduBoardStore.loadSurface(), EduBoardSurface.gridPaper.name);
+    await tester.tap(find.byKey(const ValueKey('edu-board-close')));
+    await pumpFrames(tester);
+
+    container.read(currentSessionProvider.notifier).select('s2');
+    tester.view.physicalSize = const Size(1280, 818);
+    await pumpFrames(tester);
+    await tester.tap(open);
+    await pumpFrames(tester);
+    final board = tester.widget<EduBoardPage>(find.byType(EduBoardPage));
+    expect(board.embedded, isTrue);
+    expect(board.initialSurface, EduBoardSurface.gridPaper);
+    expect(find.text('方格纸'), findsOneWidget);
+    expect(container.read(eduBoardActiveSurfaceProvider), EduBoardSurface.gridPaper);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _pumpShell(tester, harness: ChatHarness(session: 's2'));
+    expect(_container(tester).read(eduBoardActiveSurfaceProvider), EduBoardSurface.gridPaper);
+  });
+
   testWidgets('840x600 exact boundary activates split with 520dp whiteboard, 320dp clamped chat rail, and zero overflow', (
     tester,
   ) async {
@@ -520,6 +652,36 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(_container(tester).read(eduBoardSplitOpenProvider), isFalse);
     expect(_container(tester).read(eduBoardSplitRequestProvider), isNull);
+  });
+
+  testWidgets('sprint summary opened from the chalkboard rail keeps dark glass and light text', (tester) async {
+    _useTabletView(tester);
+    await _pumpShell(tester, harness: ChatHarness(session: 's1'));
+    final container = _container(tester);
+    container.read(eduBoardActiveSurfaceProvider.notifier).set(EduBoardSurface.chalkboard);
+    await tester.tap(find.byKey(const ValueKey('chat-edu-board')));
+    await pumpFrames(tester);
+    final intake = EduMaterialIntakePipeline.analyze(fileName: 'exam.txt', rawText: '1. 求 2 + 3 的值。');
+    container.read(eduSprintControllerProvider.notifier).start(
+      subject: '数学',
+      allQuestions: intake.questions,
+      minutes: 15,
+    );
+    await pumpFrames(tester);
+    final summary = find.text('看复习单');
+    expect(Theme.of(tester.element(find.byType(ChatScreen))).brightness, Brightness.light);
+    expect(Theme.of(tester.element(summary)).brightness, Brightness.dark);
+    await tester.tap(summary);
+    await pumpFrames(tester);
+
+    final title = find.text('数学 · 冲刺复习单');
+    final glass = find.ancestor(of: title, matching: find.byType(GlassSurface)).first;
+    final fill = tester.widget<GlassSurface>(glass).resolveFinish(tester.element(glass)).fill;
+    expect(fill.computeLuminance(), lessThan(0.15));
+    expect(tester.widget<Text>(title).style!.color!.computeLuminance(), greaterThan(0.65));
+    final body = find.descendant(of: glass, matching: find.byType(SelectableText));
+    expect(tester.widget<SelectableText>(body).style!.color!.computeLuminance(), greaterThan(0.65));
+    expect(container.read(eduSprintControllerProvider), isNull);
   });
 
   testWidgets('1280x818 split right chat rail theme & inline EduBoardBlock synchronize live across all 3 surfaces', (
