@@ -38,7 +38,15 @@ enum CompanionVoiceEventType {
 }
 
 class CompanionVoiceEvent {
-  const CompanionVoiceEvent(this.type, this.id, {this.start, this.end, this.loudness, this.boundaries});
+  const CompanionVoiceEvent(
+    this.type,
+    this.id, {
+    this.start,
+    this.end,
+    this.loudness,
+    this.boundaries,
+    this.durationMs,
+  });
 
   final CompanionVoiceEventType type;
   final String id;
@@ -54,6 +62,11 @@ class CompanionVoiceEvent {
   /// For [CompanionVoiceEventType.start] of Edge TTS audio: millisecond word
   /// boundaries for live speech-to-whiteboard alignment.
   final List<EdgeWordBoundary>? boundaries;
+
+  /// For [CompanionVoiceEventType.start] of fetched audio: total clip duration
+  /// in milliseconds when known (e.g. parsed MP3 frames even without word
+  /// boundaries).
+  final int? durationMs;
 }
 
 /// The native side, as it is.
@@ -258,6 +271,7 @@ class CompanionSpeaker {
   final _ends = <String, Completer<void>>{};
   final _loudness = <String, List<double>>{};
   final _boundaries = <String, List<EdgeWordBoundary>>{};
+  final _durations = <String, int>{};
   final _files = <String, File>{};
   final _prewrittenFiles = <String, ({int generation, File file, CompanionVoiceAudio audio})>{};
   final _prewriting = <String, Future<File?>>{};
@@ -425,10 +439,12 @@ class CompanionSpeaker {
           cancel: cancelled.future,
           bypassCircuitBreaker: bypassEdgeCircuitBreaker,
         );
+        final inferredDuration = result.inferredDurationMs;
         return CompanionVoiceAudio(
           result.audio.bytes,
           result.audio.ext,
           boundaries: result.boundaries.isEmpty ? null : result.boundaries,
+          durationMs: inferredDuration > 0 ? inferredDuration : null,
         );
       } finally {
         await stopSub.cancel();
@@ -587,6 +603,9 @@ class CompanionSpeaker {
               if (fetched.boundaries case final bounds? when bounds.isNotEmpty) {
                 _boundaries[line.id] = bounds;
               }
+              if (fetched.durationMs case final dur? when dur > 0) {
+                _durations[line.id] = dur;
+              }
               started = await _voice.play(line.id, file.path);
             } on FileSystemException {
               started = false;
@@ -716,6 +735,7 @@ class CompanionSpeaker {
             event.id,
             loudness: _loudness[event.id],
             boundaries: _boundaries[event.id],
+            durationMs: _durations[event.id],
           ),
         );
         return;
@@ -732,6 +752,7 @@ class CompanionSpeaker {
     _ends.remove(id);
     _loudness.remove(id);
     _boundaries.remove(id);
+    _durations.remove(id);
     final file = _files.remove(id);
     if (file != null) _deleteFile(file);
     final prewritten = _prewrittenFiles.remove(id);

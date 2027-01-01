@@ -425,20 +425,32 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     final merged = <EdgeWordBoundary>[];
     final playback = <EdgeWordBoundary>[];
     var hasFinalBoundary = false;
+    var inferredTotalMs = 0;
+    var allChunksHaveDuration = _activeChunks.isNotEmpty;
     // Unstarted chunks have their own event. Only a cache miss needs a ticker retry.
     _waitingForBoundaryCache = false;
     for (var i = 0; i < _activeChunks.length; i++) {
       // A prefetch cannot predict the handoff gap. Once a cue fires it cannot be retimed.
       final chunkShiftMs = _chunkStartMs[i];
-      if (chunkShiftMs == null || _fallbackChunkIndices.contains(i)) continue;
+      if (chunkShiftMs == null || _fallbackChunkIndices.contains(i)) {
+        allChunksHaveDuration = false;
+        continue;
+      }
       final chunk = _activeChunks[i];
       final key = EdgeTtsCache.keyFor(voice: voice, rate: rate, text: chunk);
       final hit = edgeTtsCache.peek(key);
       if (hit == null) {
         _waitingForBoundaryCache = true;
+        allChunksHaveDuration = false;
         continue;
       }
-      if (i == _activeChunks.length - 1) hasFinalBoundary = hit.inferredDurationMs > 0;
+      final chunkDur = hit.inferredDurationMs;
+      if (chunkDur > 0) {
+        inferredTotalMs += chunkDur;
+      } else {
+        allChunksHaveDuration = false;
+      }
+      if (i == _activeChunks.length - 1) hasFinalBoundary = chunkDur > 0;
       for (final b in hit.boundaries) {
         EdgeWordBoundary shifted(int start) =>
             EdgeWordBoundary(offsetMs: b.offsetMs + start, durationMs: b.durationMs, text: b.text);
@@ -448,8 +460,14 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     }
     final resolvedChunks = _chunkStartMs.length + _settledWithoutStartChunks.length;
     final complete = !_waitingForBoundaryCache && resolvedChunks == _activeChunks.length;
+    // When Edge TTS returned MP3 audio without WordBoundary frames, still
+    // expose the parsed MP3 total duration once every chunk is resolved so
+    // whiteboard writing calibrates to the real utterance length.
+    final fallbackDurationMs =
+        complete && merged.isEmpty && allChunksHaveDuration && inferredTotalMs > 0 ? inferredTotalMs : null;
     if (complete != state.boundariesComplete ||
         hasFinalBoundary != state.hasFinalBoundary ||
+        (fallbackDurationMs != null && fallbackDurationMs != state.audioDurationMs) ||
         !_sameBoundaries(merged, state.activeBoundaries) ||
         !_sameBoundaries(playback, state.playbackBoundaries)) {
       state = state.copyWith(
@@ -457,6 +475,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
         playbackBoundaries: List.unmodifiable(playback),
         hasFinalBoundary: hasFinalBoundary,
         boundariesComplete: complete,
+        audioDurationMs: fallbackDurationMs,
       );
     }
   }

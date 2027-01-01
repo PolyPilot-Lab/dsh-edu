@@ -1573,4 +1573,55 @@ void main() {
       expect(zoneErrors, isEmpty);
     });
   });
+
+  group('estimateMp3DurationMs & boundary-less Edge TTS duration fallback', () {
+    Uint8List buildMpeg2L3Frames({required int count, bool withId3 = false}) {
+      // MPEG-2 (version=2) Layer III (layer=1), no CRC (1): 0xFF, 0xF3
+      // 48 kbps (idx=6 -> 0x60), 24 kHz (idx=1 -> 0x04), padding=0: 0x64
+      // Frame size = (576 / 8) * 48000 / 24000 = 144 bytes; duration = 24 ms/frame.
+      final builder = BytesBuilder(copy: false);
+      if (withId3) {
+        // 10-byte ID3v2.3 header with 6-byte payload.
+        builder.add([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x06]);
+        builder.add(List<int>.filled(6, 0));
+      }
+      final frame = Uint8List(144);
+      frame[0] = 0xFF;
+      frame[1] = 0xF3;
+      frame[2] = 0x64;
+      frame[3] = 0xC0;
+      for (var i = 0; i < count; i++) {
+        builder.add(frame);
+      }
+      return builder.takeBytes();
+    }
+
+    test('parses MPEG-2 Layer III 24kHz 48kbps frames with and without ID3v2 header', () {
+      expect(estimateMp3DurationMs(buildMpeg2L3Frames(count: 10)), 240);
+      expect(estimateMp3DurationMs(buildMpeg2L3Frames(count: 50, withId3: true)), 1200);
+      // Truncated/synthetic stub bytes return 0 rather than guessing bogus durations.
+      expect(estimateMp3DurationMs(Uint8List.fromList([0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB])), 0);
+      expect(estimateMp3DurationMs(Uint8List(0)), 0);
+    });
+
+    test('fetchEdgeTtsWithTimings falls back to MP3 frame duration when WordBoundary frames are absent', () async {
+      final mp3 = buildMpeg2L3Frames(count: 25, withId3: true); // 600 ms
+      final fake = _FakeEdgeSocket([
+        _audioFrame('X-RequestId:1\r\nContent-Type:audio/mpeg\r\nPath:audio\r\n', mp3),
+        'X-RequestId:1\r\nPath:turn.end\r\n\r\n',
+      ]);
+      final cache = EdgeTtsCache(maxEntries: 8);
+      final res = await fetchEdgeTtsWithTimings(
+        '没有词级时间戳的音频',
+        cache: cache,
+        clock: () => DateTime.utc(2026, 12, 31, 10, 0, 0),
+        idGenerator: () => '11112222333344445555666677778888',
+        connect: (_, _) async => fake,
+      );
+
+      expect(res.boundaries, isEmpty);
+      expect(res.audio.durationMs, 600);
+      expect(res.inferredDurationMs, 600);
+    });
+  });
 }

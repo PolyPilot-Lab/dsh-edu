@@ -902,6 +902,9 @@ class SpeakerOut implements SpeechOut, SpeechOutProgressSource {
       }
       if (maxEnd > 0) return maxEnd;
     }
+    if (event.durationMs case final dur? when dur > 0) {
+      return dur;
+    }
     if (event.loudness case final levels? when levels.isNotEmpty) {
       return levels.length * 40;
     }
