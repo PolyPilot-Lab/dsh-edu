@@ -1781,6 +1781,15 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
               },
               onAssistReveal: handleAssistReveal,
               onClosedBookResult: handleClosedBookResult,
+              onSubmitInkVision: (snapshot, prompt) {
+                container.read(composerInsertProvider.notifier).request(
+                  ComposerInsert(
+                    token: prompt,
+                    sessionId: container.read(currentSessionProvider),
+                    attachment: snapshot,
+                  ),
+                );
+              },
               callConversationFactory: callFactory,
             ),
           )
