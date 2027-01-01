@@ -96,14 +96,25 @@ class EduParsedQuestion {
   bool get hasVerifiedAnswer =>
       answerStatus == EduAnswerStatus.verified && maskedAnswer != null && maskedAnswer!.isNotEmpty;
 
+  // Older records may contain an answer after the stem or last option.
+  // Preserve the first line, whose original question number was removed.
+  static String _visibleField(String text) {
+    if (!text.contains('\n') && !text.contains('\r')) return text;
+    final lines = text.split(RegExp(r'\r\n?|\n'));
+    final marker = lines.indexWhere(isStandaloneAnswerLine, 1);
+    return marker < 0 ? text : lines.take(marker).join('\n');
+  }
+
+  String get studentStem => _visibleField(stem);
+
   /// Builds a student-facing prompt containing only the stem and options.
   /// Strictly NEVER includes [maskedAnswer] or [maskedExplanation].
   String buildStudentPrompt() {
-    final buf = StringBuffer(stem);
+    final buf = StringBuffer(studentStem);
     for (var i = 0; i < options.length && i < _kChoiceLetters.length; i++) {
       buf
         ..writeln()
-        ..write('${_kChoiceLetters[i]}. ${options[i]}');
+        ..write('${_kChoiceLetters[i]}. ${_visibleField(options[i])}');
     }
     return buf.toString();
   }
@@ -226,6 +237,20 @@ final RegExp _kSyllabusLine = RegExp(
   r'^(?:课程目录|目录|考纲|考试范围|考试科目|教学目标|学习目标|复习范围|考试要求|本章(?:包括|学习|目标|内容)|table of contents|syllabus)',
   caseSensitive: false,
 );
+
+// Match the complete source row before stripping any question number. Group
+// one denotes an explanation, so it cannot become an automatically graded key.
+final _kStandaloneAnswerOrExplanation = RegExp(
+  r'^(?:#{1,6}\s*)?(?:[【\[]?(?:(答案解析|参考解析|解析|详解|解题思路|explanation(?![a-z]))'
+  r'|参考答案(?:及解析)?|正确答案|标准答案|答案汇总|答案及解析|答案|参考解答|解答(?!题)'
+  r'|(?:answer\s*key|(?:the\s+)?(?:correct\s+|final\s+)?answers?|ans\.?|solution)'
+  r'(?![a-z])(?:\s*#?\d{1,4}(?=\s*[:：=]))?)[】\]]?'
+  r'|[【\[](?:答|解)[】\]]|(?:答|解)\s*[:：])\s*(?:[是为]|is\b)?\s*[:：=]?\s*',
+  caseSensitive: false,
+);
+
+/// Shared by the splitter, the original-page viewer and pre-reveal previews.
+bool isStandaloneAnswerLine(String line) => _kStandaloneAnswerOrExplanation.hasMatch(_cleanLine(line.trim()));
 
 final RegExp _kAnswerLabel = RegExp(
   r'(?:[【\[]?(?:参考答案|正确答案|标准答案|答案|答|解答|解|\banswer|\bans|\bsolution)[】\]]\s*[:：]?'
@@ -892,6 +917,15 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
         }
       }
 
+      // A numbered question can start with 答案为 or Answer. Only a
+      // standalone row can switch its stem or last option to the hidden tail.
+      final marker = _kStandaloneAnswerOrExplanation.firstMatch(row);
+      if (!inKey && marker != null) {
+        final label = marker.group(1) == null ? '答案' : '解析';
+        appendToCurrent('$label：${row.substring(marker.end)}');
+        continue;
+      }
+
       if (_kNoteLine.hasMatch(row) || _kSyllabusLine.hasMatch(row) || _kTocOrDividerLine.hasMatch(row)) {
         current = null;
         keyPart = null;
@@ -995,7 +1029,9 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
       }
 
       final followedByOptionOrAnswer =
-          RegExp(r'^(?:A[.．、:：)）]|[（(]A[）)])').hasMatch(nextRow) || _kAnswerLabel.firstMatch(nextRow)?.start == 0;
+          RegExp(r'^(?:A[.．、:：)）]|[（(]A[）)])').hasMatch(nextRow) ||
+          isStandaloneAnswerLine(nextRow) ||
+          _kAnswerLabel.firstMatch(nextRow)?.start == 0;
       if (leadMatch != null ||
           _kQuestionLike.hasMatch(row) ||
           (numberMatch != null &&
