@@ -81,7 +81,7 @@ test('inline app codes display their contents and retain their exact kind and by
     assert.equal(page.title.textContent, title);
     assert.equal(page.open.hidden, false);
     assert.equal(page.open.href, 'dshgo://share/' + kind + '?p=' + code);
-    assert.equal(page.download.href, 'https://github.com/PolyPilot-Lab/dsh-edu/releases/latest');
+    assert.equal(page.download.href, 'https://github.com/PolyPilot-Lab/dsh-edu/releases');
     assert.deepEqual(page.requests, []);
   }
 });

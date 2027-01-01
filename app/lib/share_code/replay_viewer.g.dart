@@ -11,7 +11,7 @@ const replayViewerPage = r'''<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-QZRspJJE80svtHripdG9DIWlg3sxeHbcAbMCVgDbhSk='; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-rKPcQAJAfg/eRq/WGjr3T2vd3/7wBF/yNS9pGnqSCWg='; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="color-scheme" content="light dark">
 <title>__DSHGO_TITLE__</title>
 <style>/* DSH-EDU conversation viewer (viewer.js). Shared by the landing page and the
@@ -1280,7 +1280,7 @@ const replayViewerPage = r'''<!doctype html>
     }
     if (opts.download !== false) {
       var dl = el('a', 'dv-btn ' + (opts.appLink ? 'dv-secondary' : 'dv-primary'), tr('download'));
-      dl.href = opts.download || 'https://github.com/PolyPilot-Lab/dsh-edu/releases/latest';
+      dl.href = opts.download || 'https://github.com/PolyPilot-Lab/dsh-edu/releases';
       dl.rel = 'noopener';
       dl.target = '_blank';
       actions.appendChild(dl);
@@ -1955,7 +1955,7 @@ const replayViewerPage = r'''<!doctype html>
       opener(host);
     } catch (e) {
       var dl = el('a', 'dv-btn dv-secondary', tr('download'));
-      dl.href = 'https://github.com/PolyPilot-Lab/dsh-edu/releases/latest';
+      dl.href = 'https://github.com/PolyPilot-Lab/dsh-edu/releases';
       dl.rel = 'noopener';
       card(host, errorText(e), null, dl);
     }
@@ -1998,4 +1998,4 @@ DshgoViewer.boot();
 ''';
 
 /// What the page was built from (test/share_code/replay_viewer_sync_test.dart).
-const replayViewerSourceHash = 'e30e8e77ae29aec941b16a1be1e05222dedf5de7719b526e01a816a982928227';
+const replayViewerSourceHash = '8a7d43602c20f3218a14e22097a3efe8db33f445f699a4013ad018a7283d3432';
