@@ -190,6 +190,39 @@ void main() {
         await tester.pump();
       });
 
+      testWidgets('paused voice gate explains the gap until resumed, reduced motion = $reduced', (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final doc = parseEduBoard(_v22TwoColumnJson.replaceFirst('"reveal": "step"', '"reveal": "all"'))!;
+        await tester.pumpWidget(
+          _wrap(EduBoardPage(doc: doc, autoStartLecture: true), disableAnimations: reduced),
+        );
+        final first = find.byWidgetPredicate((w) => w is EduBoardCard && w.step.id == 's1');
+        final paused = find.text('第 1 步已暂停');
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(paused, findsNothing);
+        await tester.dragFrom(const Offset(780, 430), const Offset(-120, 40));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+        expect(find.textContaining('主线已暂停'), findsOneWidget);
+        expect(find.descendant(of: first, matching: paused), findsOneWidget);
+        expect(tester.widget<EduBoardCard>(first).writeProgress, 0);
+        final visibility = find.descendant(of: first, matching: find.byType(Visibility)).first;
+        expect(tester.widget<Visibility>(visibility).visible, isFalse);
+        expect(tester.widget<Visibility>(visibility).maintainSemantics, isFalse);
+        expect(find.byWidgetPredicate((w) => w is EduBoardCard && w.step.id == 's2'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('edu-board-resume-checkpoint')));
+        await tester.pump();
+        expect(paused, findsNothing);
+        await tester.pump(const Duration(milliseconds: 1510));
+        await tester.pump(const Duration(milliseconds: 140));
+        expect(tester.widget<EduBoardCard>(first).writeProgress, greaterThan(0));
+        expect(tester.widget<Visibility>(visibility).visible, isTrue);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+
       testWidgets('future hint is revealed and recorded only on delayed focus, reduced motion = $reduced', (
         tester,
       ) async {
