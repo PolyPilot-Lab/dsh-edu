@@ -333,6 +333,25 @@ void main() {
       expect(controller.history.single.subject, '线性代数');
     });
 
+    test('manual completion counts elapsed focus only, including after a pause', () {
+      var now = DateTime(2026, 5, 10, 14);
+      final controller = EduFocusTimerController(clock: () => now, autoStartTicker: false, autoStartBreak: false);
+      addTearDown(controller.dispose);
+      controller.start();
+      controller.complete();
+      expect(controller.history, isEmpty);
+      expect(controller.phase, EduFocusPhase.completed);
+
+      controller.reset();
+      controller.start();
+      now = now.add(const Duration(seconds: 1));
+      controller.tick();
+      controller.pause();
+      now = now.add(const Duration(minutes: 3));
+      controller.complete();
+      expect(controller.history.single.durationSeconds, 1);
+    });
+
     test('computes daily focused minutes, subject breakdown, and multi-day streaks accurately', () {
       final today = DateTime(2026, 5, 12, 18, 0);
       final records = [

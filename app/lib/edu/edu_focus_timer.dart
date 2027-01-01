@@ -521,9 +521,8 @@ class EduFocusTimerController extends ChangeNotifier {
   /// Manually completes the current focus or break session and persists analytics.
   void complete({bool recordCurrentFocus = true}) {
     final wasFocusing = _phase == EduFocusPhase.focusing;
-    if (wasFocusing && recordCurrentFocus) {
-      final elapsed = _elapsedFocusSeconds > 0 ? _elapsedFocusSeconds : (_totalPhaseSeconds - _remainingSeconds);
-      final recordedSeconds = elapsed > 0 ? elapsed : _totalPhaseSeconds;
+    final recordedSeconds = _elapsedFocusSeconds > 0 ? _elapsedFocusSeconds : (_totalPhaseSeconds - _remainingSeconds);
+    if (wasFocusing && recordCurrentFocus && recordedSeconds > 0) {
       final now = _clock();
       _appendHistory(
         EduFocusSessionRecord(
