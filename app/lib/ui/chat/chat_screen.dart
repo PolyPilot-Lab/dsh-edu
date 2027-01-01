@@ -32,6 +32,7 @@ import '../board/edu_board_page.dart';
 import '../board/edu_board_study.dart';
 import '../common/app_sheet.dart';
 import '../edu/edu_chat_selection_actions.dart';
+import '../edu/edu_image_crop_sheet.dart';
 import '../edu/edu_mastery_tier_selector.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_media_source_picker.dart';
@@ -2439,6 +2440,34 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _saveDraft();
   }
 
+  Future<void> _cropDraft(DraftAttachment draft) async {
+    if (!mounted || !draft.isImage) return;
+    final originDraftKey = _draftKey;
+    final originScope = _draftScope;
+    if (_drafts.every((d) => d.id != draft.id)) return;
+    final cropped = await showEduImageCropSheet(context, name: draft.name, bytes: draft.bytes);
+    if (cropped == null || !mounted || _draftKey != originDraftKey || !identical(_draftScope, originScope)) {
+      return;
+    }
+    final idx = _drafts.indexWhere((d) => d.id == draft.id);
+    if (idx < 0) return;
+    final replacement = DraftAttachment.sniff(cropped.name, cropped.bytes);
+    final heldWithoutOld = totalAttachmentBytes(_drafts) - _drafts[idx].size;
+    final problem = attachmentProblem(replacement) ?? attachmentBudgetProblem(heldWithoutOld, replacement);
+    if (problem != null) {
+      _toast(problem);
+      return;
+    }
+    setState(() {
+      _drafts = [
+        for (var i = 0; i < _drafts.length; i++)
+          if (i == idx) replacement else _drafts[i],
+      ];
+      _sendToolbar = null;
+    });
+    _saveDraft();
+  }
+
   void _toast(String message) {
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
   }
@@ -4118,6 +4147,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                         : ComposerTray(
                                             items: _drafts,
                                             onRemove: _removeDraft,
+                                            onCropDraft: (draft) => unawaited(_cropDraft(draft)),
                                             labels: frameLabels(generate, generateModel, _drafts.length),
                                           ),
                                   ),

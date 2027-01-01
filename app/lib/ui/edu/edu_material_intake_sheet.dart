@@ -20,6 +20,7 @@ import '../../state/attachments.dart' show AttachmentPicker, DraftAttachment, in
 import '../../state/compose_inbox.dart' show ComposeOrigin, ComposeRequest;
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'edu_image_crop_sheet.dart';
 import 'edu_mastery_tier_selector.dart';
 
 /// Concrete managed skills invoked via space-delimited `/<skill> ` badges on
@@ -603,6 +604,33 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
         _picking = false;
         _pickerNotice = error is EduIntakePickFailure ? error.reason : '未能读取所选图片，请重试或改用「粘贴题目」。';
       });
+    }
+  }
+
+  Future<void> _triggerCropPhoto() async {
+    final name = _photoName;
+    final bytes = _photoBytes;
+    if (name == null || bytes == null || _picking) return;
+    setState(() {
+      _picking = true;
+      _pickerNotice = null;
+    });
+    try {
+      final cropped = await showEduImageCropSheet(context, name: name, bytes: bytes);
+      if (!mounted) return;
+      if (cropped != null) {
+        setState(() {
+          _photoName = cropped.name;
+          _photoBytes = cropped.bytes;
+          _picking = false;
+        });
+        await _analyzeCurrentInput();
+      } else {
+        setState(() => _picking = false);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _picking = false);
     }
   }
 
@@ -1477,63 +1505,100 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
         color: palette.cardBg,
         shape: AppShape.outlined(palette.accentBorder, radius: AppShape.lg),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ClipRRect(
-            borderRadius: AppShape.radiusSm,
-            child: SizedBox(
-              width: 48,
-              height: 48,
-              child: showThumb
-                  ? Image.memory(
-                      _photoBytes!,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => Container(
-                        color: palette.accentSoft,
-                        alignment: Alignment.center,
-                        child: Icon(AppIcons.image, size: 20, color: palette.accent),
-                      ),
-                    )
-                  : Container(
-                      color: palette.accentSoft,
-                      alignment: Alignment.center,
-                      child: Icon(AppIcons.image, size: 20, color: palette.accent),
+          Row(
+            children: [
+              ClipRRect(
+                borderRadius: AppShape.radiusSm,
+                child: SizedBox(
+                  width: 48,
+                  height: 48,
+                  child: showThumb
+                      ? Image(
+                          image: ResizeImage(
+                            MemoryImage(_photoBytes!),
+                            width: 144,
+                            height: 144,
+                            policy: ResizeImagePolicy.fit,
+                          ),
+                          fit: BoxFit.cover,
+                          gaplessPlayback: true,
+                          errorBuilder: (_, _, _) => Container(
+                            color: palette.accentSoft,
+                            alignment: Alignment.center,
+                            child: Icon(AppIcons.image, size: 20, color: palette.accent),
+                          ),
+                        )
+                      : Container(
+                          color: palette.accentSoft,
+                          alignment: Alignment.center,
+                          child: Icon(AppIcons.image, size: 20, color: palette.accent),
+                        ),
+                ),
+              ),
+              const SizedBox(width: AppSpace.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _photoName!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
                     ),
-            ),
-          ),
-          const SizedBox(width: AppSpace.md),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  _photoName!,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleSmall?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
+                    const SizedBox(height: 2),
+                    Text(
+                      '图片已就绪 · ${_formatBytes(_photoBytes!.length)}',
+                      style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk),
+                    ),
+                    if (_pickerNotice != null) ...[
+                      const SizedBox(height: 2),
+                      Text(_pickerNotice!, style: theme.textTheme.bodySmall?.copyWith(color: palette.warningInk)),
+                    ],
+                  ],
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  '图片已就绪 · ${_formatBytes(_photoBytes!.length)}',
-                  style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpace.sm),
+          Wrap(
+            spacing: AppSpace.sm,
+            runSpacing: 6,
+            alignment: WrapAlignment.end,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              FilledButton.tonalIcon(
+                key: const ValueKey('edu_intake_crop_photo'),
+                onPressed: _picking ? null : _triggerCropPhoto,
+                icon: const Icon(AppIcons.fullscreen, size: 15),
+                label: const Text('裁剪题目'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: palette.accentSoft,
+                  foregroundColor: palette.accent,
+                  shape: AppShape.outlined(palette.accentBorder, radius: AppShape.sm),
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 ),
-                if (_pickerNotice != null) ...[
-                  const SizedBox(height: 2),
-                  Text(_pickerNotice!, style: theme.textTheme.bodySmall?.copyWith(color: palette.warningInk)),
-                ],
-              ],
-            ),
+              ),
+              TextButton(
+                onPressed: _picking ? null : _triggerPickPhoto,
+                style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                child: const Text('重选'),
+              ),
+              if (_isCreateSubject)
+                TextButton(
+                  onPressed: _picking ? null : _clearPhoto,
+                  style: TextButton.styleFrom(
+                    foregroundColor: palette.mutedInk,
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  child: const Text('移除'),
+                ),
+            ],
           ),
-          TextButton(
-            onPressed: _triggerPickPhoto,
-            child: const Text('重选'),
-          ),
-          if (_isCreateSubject)
-            TextButton(
-              onPressed: _clearPhoto,
-              style: TextButton.styleFrom(foregroundColor: palette.mutedInk),
-              child: const Text('移除'),
-            ),
         ],
       ),
     );

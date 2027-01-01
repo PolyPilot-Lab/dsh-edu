@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'dart:ui' show Offset, Rect;
 
 import 'edu_board_cue.dart' show EduCueTarget;
+import 'edu_board_ink.dart' show EduInkStroke, strokeIntersectsSegment;
 import 'edu_board_layout.dart' show EduBoardLayout, EduPlacedStep;
 
 /// Duration (ms) for tightening a freehand lasso stroke into a clean superellipse.
@@ -46,6 +47,29 @@ final class EduLassoRegionHit {
   @override
   String toString() =>
       'EduLassoRegionHit(stepId: $stepId, stepOrder: $stepOrder, target: ${target.name}, worldRect: $worldRect)';
+}
+
+/// Complete world-space result emitted when a student finishes a lasso stroke.
+final class EduLassoSelection {
+  const EduLassoSelection({
+    required this.lassoPolygon,
+    required this.gesture,
+    required this.stepIds,
+    required this.inkStrokes,
+    this.regionHit,
+    this.zoom = 1.0,
+  });
+
+  final List<Offset> lassoPolygon;
+  final EduLassoGesture gesture;
+  final List<String> stepIds;
+  final List<EduInkStroke> inkStrokes;
+  final EduLassoRegionHit? regionHit;
+  final double zoom;
+
+  bool get hasSteps => stepIds.isNotEmpty;
+  bool get hasInk => inkStrokes.isNotEmpty;
+  bool get isEmpty => !hasSteps && !hasInk;
 }
 
 /// Classifies a world-space lasso stroke as [EduLassoGesture.tap],
@@ -236,6 +260,80 @@ EduLassoRegionHit? hitTestLassoRegion({
     EduLassoGesture.line => _hitTestLine(points, layout, stepAnchors),
     EduLassoGesture.loop => _hitTestLoop(points, layout, stepAnchors),
   };
+}
+
+/// Selects student handwriting strokes actually enclosed or touched by a
+/// world-space lasso stroke, preserving stroke order and never falling back to
+/// an unrelated ink cluster.
+///
+/// - For [EduLassoGesture.loop]: matches strokes with any sample point inside
+///   the closed polygon (ray casting) or any segment crossing/touching a
+///   polygon edge.
+/// - For [EduLassoGesture.line] / [EduLassoGesture.tap]: matches strokes within
+///   a zoom-normalized hit tolerance of the stroke polyline or tap point.
+List<EduInkStroke> selectInkStrokesInLasso(
+  List<Offset> lassoPoints,
+  List<EduInkStroke> strokes, {
+  double zoom = 1.0,
+}) {
+  if (lassoPoints.isEmpty || strokes.isEmpty) return const [];
+  final poly = <Offset>[
+    for (final p in lassoPoints)
+      if (p.dx.isFinite && p.dy.isFinite) p,
+  ];
+  if (poly.isEmpty) return const [];
+
+  final k = zoom.isFinite && zoom > 0 ? zoom : 1.0;
+  final gesture = classifyLassoGesture(poly, zoom: k);
+  final selected = <EduInkStroke>[];
+
+  final isExplicitClosedPoly =
+      poly.length >= 4 &&
+      (poly.first - poly.last).distance <= 1e-3 &&
+      _boundsOf(poly).width > 1e-3 &&
+      _boundsOf(poly).height > 1e-3;
+  if ((gesture == EduLassoGesture.loop && poly.length >= 3) || isExplicitClosedPoly) {
+    final polyBounds = _boundsOf(poly);
+    for (final stroke in strokes) {
+      if (stroke.points.isEmpty) continue;
+      if (!_strokeBoundsOverlap(stroke, polyBounds.inflate(stroke.width * 0.5 + 1.0))) {
+        continue;
+      }
+      if (_strokeHitsClosedPolygon(stroke, poly)) {
+        selected.add(stroke);
+      }
+    }
+    return List.unmodifiable(selected);
+  }
+
+  if (gesture == EduLassoGesture.line && poly.length >= 2) {
+    final radius = 20.0 / k;
+    final lineBounds = _boundsOf(poly).inflate(radius);
+    for (final stroke in strokes) {
+      if (stroke.points.isEmpty) continue;
+      if (!_strokeBoundsOverlap(stroke, lineBounds.inflate(stroke.width * 0.5 + 1.0))) {
+        continue;
+      }
+      if (_strokeHitsPolyline(stroke, poly, radius)) {
+        selected.add(stroke);
+      }
+    }
+    return List.unmodifiable(selected);
+  }
+
+  final tapCenter = _boundsOf(poly).center;
+  final tapRadius = 22.0 / k;
+  final tapBounds = Rect.fromCircle(center: tapCenter, radius: tapRadius);
+  for (final stroke in strokes) {
+    if (stroke.points.isEmpty) continue;
+    if (!_strokeBoundsOverlap(stroke, tapBounds.inflate(stroke.width * 0.5 + 1.0))) {
+      continue;
+    }
+    if (_strokeHitsSegmentWithExtras(stroke, tapCenter, tapCenter, tapRadius)) {
+      selected.add(stroke);
+    }
+  }
+  return List.unmodifiable(selected);
 }
 
 /// Resolves the world-space rectangle for drawing a cue or tightened lasso ring
@@ -585,4 +683,92 @@ Rect _clampedBand(Rect card, double left, double right, double top, double botto
   final t = top.clamp(card.top, math.max(card.top, card.bottom - 1.0)).toDouble();
   final b = bottom.clamp(math.min(card.bottom, t + 1.0), card.bottom).toDouble();
   return Rect.fromLTRB(left, t, right, b);
+}
+
+bool _strokeBoundsOverlap(EduInkStroke stroke, Rect target) {
+  final b = stroke.bounds;
+  if (!b.left.isFinite || !b.top.isFinite || !b.right.isFinite || !b.bottom.isFinite) {
+    return false;
+  }
+  return b.overlaps(target);
+}
+
+bool _pointInPolygon(Offset p, List<Offset> poly) {
+  if (poly.length < 3) return false;
+  var inside = false;
+  for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    final pi = poly[i];
+    final pj = poly[j];
+    final intersects =
+        ((pi.dy > p.dy) != (pj.dy > p.dy)) &&
+        (p.dx < (pj.dx - pi.dx) * (p.dy - pi.dy) / (pj.dy - pi.dy) + pi.dx);
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+
+bool _strokeHitsClosedPolygon(EduInkStroke stroke, List<Offset> poly) {
+  for (final p in stroke.points) {
+    if (_pointInPolygon(p, poly)) return true;
+  }
+  for (final wing in stroke.extras) {
+    for (final p in wing) {
+      if (_pointInPolygon(p, poly)) return true;
+    }
+  }
+  for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    if (_strokeHitsSegmentWithExtras(stroke, poly[j], poly[i], 0.0)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool _strokeHitsPolyline(EduInkStroke stroke, List<Offset> poly, double radius) {
+  for (var i = 1; i < poly.length; i++) {
+    if (_strokeHitsSegmentWithExtras(stroke, poly[i - 1], poly[i], radius)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool _strokeHitsSegmentWithExtras(EduInkStroke stroke, Offset a, Offset b, double radius) {
+  if (strokeIntersectsSegment(stroke, a, b, radius)) return true;
+  if (stroke.extras.isEmpty) return false;
+  final hitR = radius + stroke.width * 0.5;
+  final hitRSq = hitR * hitR;
+  for (final wing in stroke.extras) {
+    if (wing.isEmpty) continue;
+    if (_pointToSegmentDistSq(wing.first, a, b) <= hitRSq) return true;
+    for (var i = 1; i < wing.length; i++) {
+      final p0 = wing[i - 1];
+      final p1 = wing[i];
+      if (_segmentsIntersect(p0, p1, a, b)) return true;
+      if (_pointToSegmentDistSq(p1, a, b) <= hitRSq ||
+          _pointToSegmentDistSq(a, p0, p1) <= hitRSq ||
+          _pointToSegmentDistSq(b, p0, p1) <= hitRSq) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+double _pointToSegmentDistSq(Offset p, Offset a, Offset b) {
+  final dx = b.dx - a.dx;
+  final dy = b.dy - a.dy;
+  final norm = dx * dx + dy * dy;
+  final t = norm > 0 ? (((p.dx - a.dx) * dx + (p.dy - a.dy) * dy) / norm).clamp(0.0, 1.0) : 0.0;
+  final ex = p.dx - (a.dx + dx * t);
+  final ey = p.dy - (a.dy + dy * t);
+  return ex * ex + ey * ey;
+}
+
+bool _segmentsIntersect(Offset p0, Offset p1, Offset a, Offset b) {
+  final cross = (b.dx - a.dx) * (p1.dy - p0.dy) - (b.dy - a.dy) * (p1.dx - p0.dx);
+  if (cross.abs() < 1e-9) return false;
+  final t = ((p0.dx - a.dx) * (p1.dy - p0.dy) - (p0.dy - a.dy) * (p1.dx - p0.dx)) / cross;
+  final s = ((p0.dx - a.dx) * (b.dy - a.dy) - (p0.dy - a.dy) * (b.dx - a.dx)) / cross;
+  return t >= 0 && t <= 1 && s >= 0 && s <= 1;
 }
