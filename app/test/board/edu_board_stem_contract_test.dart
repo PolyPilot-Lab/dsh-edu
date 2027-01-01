@@ -174,6 +174,16 @@ void main() {
     }
   });
 
+  test('increasing resistance uses the same visible RC cursor before and after archiving', () {
+    for (final doc in _versions({'type': 'rc_circuit', 'r1': 10, 'c': 10})) {
+      final spec = _spec(doc) as EduPhysicsCircuitLabSpec;
+      expect(spec.timeMs, 0.5);
+      final adjusted = spec.copyWith(r1Ohm: 1000);
+      expect(adjusted.timeMs, 0.5);
+      expect(adjusted.solveCircuit().capacitorVoltageV, closeTo(12 * (1 - math.exp(-0.05)), 1e-10));
+    }
+  });
+
   Future<void> showLab(WidgetTester tester, Map<String, Object?> input) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(540, 1400);
@@ -186,6 +196,24 @@ void main() {
       ),
     );
   }
+
+  testWidgets('only visible weak acid half-equivalence points get a marker', (tester) async {
+    for (final ca in [0.1, 0.4, 1.0]) {
+      await showLab(tester, {'type': 'titration', 'acidStrength': 'weak', 'ca': ca, 'va': 25, 'cb': 0.1});
+      await tester.pumpAndSettle();
+      final plot = find.descendant(
+        of: find.byKey(const ValueKey('chem-titration-canvas')),
+        matching: find.byType(CustomPaint),
+      );
+      final canvas = TestRecordingCanvas();
+      tester.widget<CustomPaint>(plot).painter!.paint(canvas, tester.getSize(plot));
+      final markers = canvas.invocations
+          .map((e) => e.invocation)
+          .where((call) => call.memberName == #drawCircle && call.positionalArguments[1] == 4.0);
+      // 12.5 and 50 mL are in range. The 125 mL marker must not be clamped to 50 mL.
+      expect(markers, hasLength(ca == 1.0 ? 0 : 1), reason: 'acid concentration $ca');
+    }
+  });
 
   testWidgets('RC time and voltage survive a round trip through series mode', (tester) async {
     await showLab(tester, {'type': 'rc_circuit', 'r1': 1000, 'c': 2000, 't': 10000});

@@ -1183,8 +1183,9 @@ final class EduPhysicsCircuitLabSpec extends EduStemV3LabSpec {
     r1Ohm: r1Ohm ?? this.r1Ohm,
     r2Ohm: r2Ohm ?? this.r2Ohm,
     capacitanceUf: capacitanceUf ?? this.capacitanceUf,
-    // DC topologies do not use the RC cursor. Do not copy their shorter display window back into it.
-    timeMs: timeMs ?? _requestedTimeMs,
+    // Only a DC detour needs the hidden RC cursor. While in RC mode the
+    // visible, archived value is the starting point for the next adjustment.
+    timeMs: timeMs ?? (this.topology == EduCircuitTopology.rcCharging ? this.timeMs : _requestedTimeMs),
     label: label ?? this.label,
   );
 

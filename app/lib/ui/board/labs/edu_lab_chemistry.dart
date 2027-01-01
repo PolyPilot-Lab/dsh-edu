@@ -602,17 +602,19 @@ class _TitrationCurvePainter extends CustomPainter {
         Rect.fromLTRB(bufLeft, padT, bufRight, padT + plotH),
         Paint()..color = palette.amber.withValues(alpha: palette.isDark ? 0.14 : 0.10),
       );
-      final halfX = xOf(vHalf);
-      final halfY = yOf(state.pKa!);
-      canvas.drawCircle(Offset(halfX, halfY), 4.0, Paint()..color = palette.amber);
-      _paintText(
-        canvas,
-        'pH=pKa (${_fmt(state.pKa!, digits: 2)})',
-        Offset((halfX - 24).clamp(padL + 2, padL + plotW - 84), (halfY - 17).clamp(padT, padT + plotH - 14)),
-        palette.amber,
-        textStyle,
-        bold: true,
-      );
+      if (vHalf <= spec.maxTitrantMl) {
+        final halfX = xOf(vHalf);
+        final halfY = yOf(state.pKa!);
+        canvas.drawCircle(Offset(halfX, halfY), 4.0, Paint()..color = palette.amber);
+        _paintText(
+          canvas,
+          'pH=pKa (${_fmt(state.pKa!, digits: 2)})',
+          Offset((halfX - 24).clamp(padL + 2, padL + plotW - 84), (halfY - 17).clamp(padT, padT + plotH - 14)),
+          palette.amber,
+          textStyle,
+          bold: true,
+        );
+      }
     }
 
     // Axes
