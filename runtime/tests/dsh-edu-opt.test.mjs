@@ -37,8 +37,9 @@ test("verifyMathEquivalence handles fractions, percents, algebra, equations, rat
   assert.equal(verifyMathEquivalence("y - 1 = 2(x - 1)", "y = 2x - 1").equivalent, true);
   assert.equal(verifyMathEquivalence("y = 2x - 1", "y = 2x + 1").equivalent, false);
   assert.equal(verifyMathEquivalence("\\frac{1}{2}x^2", "0.5*x^2").equivalent, true);
-  // Rational denominator clearing & equation identities (Reviewer P1 #5)
-  assert.equal(verifyMathEquivalence("y/x = 2", "y = 2*x").equivalent, true);
+  // (0, 0) is a solution of only the second equation.
+  assert.equal(verifyMathEquivalence("y/x = 2", "y = 2*x").equivalent, false);
+  assert.equal(verifyMathEquivalence("y/x = 2", "2*y/x = 4").equivalent, true);
   assert.equal(verifyMathEquivalence("x = x", "2*x = 2*x").equivalent, true);
 });
 
@@ -544,4 +545,23 @@ test("Hardened 5-Wall Anti-Benchmaxxing blocks vault tampering, policy shadowing
   const grpo = computeGrpoAdvantages([Number.NEGATIVE_INFINITY, 0.6, 0.8, 1.0]);
   assert.equal(grpo.advantages[0], Number.NEGATIVE_INFINITY);
   assert.equal(grpo.mean, 0.8);
+});
+
+test("the shipped skill and lecture auditor agree on the whiteboard's real-number cases", async () => {
+  const { verifyMath } = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
+  const cases = JSON.parse(readFileSync(join(HERE, "../../app/test/board/fixtures/real_equivalence.json"), "utf8"));
+  for (const [reference, answer, expected] of cases) {
+    for (const check of [verifyMath, verifyMathEquivalence]) {
+      const result = check(reference, answer);
+      const detail = check.name + " " + reference + " vs " + answer;
+      if (expected === "no-credit") assert.notEqual(result.equivalent, true, detail);
+      else assert.equal(result.equivalent, expected, detail);
+    }
+    if (!reference.includes("=") && !answer.includes("=")) {
+      assert.equal(auditWorkedChain(reference + "=" + answer, answer).ok, expected === true, reference + " vs " + answer);
+    }
+  }
+  assert.equal(auditWorkedChain("1==1").ok, false);
+  assert.equal(verifyMathEquivalence("x=", "x").equivalent, null);
+  assert.equal(verifyMathEquivalence("x=0", "x*(1-1e-9*x)=0").equivalent, false);
 });

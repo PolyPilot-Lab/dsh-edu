@@ -779,6 +779,10 @@ function evalFloat(node, env, flags) {
         case "cos":
           return Math.cos(a);
         case "tan": {
+          if (Math.abs(Math.cos(a)) < 1e-14) {
+            if (flags) flags.domainError = true;
+            return Number.NaN;
+          }
           const out = Math.tan(a);
           if (!Number.isFinite(out) && flags) flags.overflowed = true;
           return out;
@@ -900,88 +904,7 @@ function buildSampleEnv(varList, sampleIndex) {
   return env;
 }
 
-// Mirrors edu_math_boundaries.dart. Ordinary sample points deliberately avoid
-// singularities and cannot on their own confirm a cancellation or branch change.
-function domainGuards(root) {
-  const guards = new Map();
-  const constants = Object.create(null);
-  function guard(kind, operand) {
-    if (Number.isFinite(evalFloat(operand, constants))) return;
-    if (operand.type === "bin") {
-      const { left, right, op } = operand;
-      const r = evalFloat(right, constants);
-      if (op === "^") {
-        if (kind === "pole" && r > 0) return guard("pole", left);
-        if (kind === "sqrt" && r === 2) return guard("abs", left);
-      }
-      if (op === "*" && (kind === "positive" || kind === "pole")) {
-        if (r > 0) return guard(kind, left);
-        if (evalFloat(left, constants) > 0) return guard(kind, right);
-      }
-    }
-    const key = JSON.stringify(operand, (key, value) => key === "raw" ? undefined : value);
-    guards.set(kind + ":" + key, operand);
-  }
-  function visit(node) {
-    if (node.type === "bin") {
-      visit(node.left);
-      visit(node.right);
-      if (node.op === "/") guard("pole", node.right);
-      if (node.op === "^") {
-        const exponent = evalFloat(node.right, constants);
-        if (exponent < 0) guard("pole", node.left);
-        if (!Number.isInteger(exponent)) guard("sqrt", node.left);
-      }
-    } else if (node.arg) {
-      visit(node.arg);
-      if (node.type === "call") {
-        const name = node.name.replace(/^arc/, "a");
-        if (["ln", "lg", "log10"].includes(name)) guard("positive", node.arg);
-        if (["abs", "sqrt", "asin", "acos"].includes(name)) guard(name, node.arg);
-      }
-    }
-  }
-  visit(root);
-  return guards;
-}
-
-function checkBoundaries(expected, actual, vars, equation) {
-  const reference = domainGuards(expected);
-  const answer = domainGuards(actual);
-  const env = (x) => Object.fromEntries(vars.map((v) => [v, x]));
-  const zero = env(0);
-  const one = env(1);
-  let uncertain = false;
-  for (const [key, operand] of new Map([...reference, ...answer])) {
-    const pole = key.startsWith("pole:");
-    // Expressions may be simplified over the original domain. Equations must
-    // preserve solutions in both directions, even at excluded points.
-    if (pole && !equation && !answer.has(key)) continue;
-    const shared = reference.has(key) && answer.has(key);
-    if (!shared) uncertain = true;
-    if (shared && pole) continue;
-    // Affine operands give an exact candidate. For nonlinear operands these
-    // probes may disprove equivalence but cannot discharge a missing guard.
-    const offset = evalFloat(operand, zero);
-    const center = -offset / (evalFloat(operand, one) - offset);
-    const delta = Math.max(1, Math.abs(center));
-    for (const x of [center, center - delta, center + delta]) {
-      if (!Number.isFinite(x)) continue;
-      const point = env(x);
-      const a = evalFloat(expected, point);
-      const b = evalFloat(actual, point);
-      const both = Number.isFinite(a) && Number.isFinite(b);
-      if (equation) {
-        if ((a === 0) !== (b === 0) && (!both || Math.abs(a - b) > 1e-7)) {
-          return { ok: true, equivalent: false, reason: "equation_solution_lost" };
-        }
-      } else if (both && Math.abs(a - b) > 1e-7 * Math.max(1, Math.abs(a), Math.abs(b))) {
-        return { ok: true, equivalent: false, reason: "branch_mismatch" };
-      }
-    }
-  }
-  return uncertain ? { ok: true, equivalent: null, reason: "unresolved_domain_or_branch" } : null;
-}
+import { checkBoundaries, comparePolynomials } from "./real-equivalence.mjs";
 
 function parseMaybeEquation(raw) {
   const norm = normalizeMathSource(raw);
@@ -1044,6 +967,10 @@ function compareEquations(expEq, actEq) {
     return { ok: true, equivalent: false, reason: "equation_false_constants" };
   }
 
+  if (allVars.length === 1) {
+    const exact = comparePolynomials(diff1, diff2, true);
+    if (exact) return exact;
+  }
   let validCount = 0;
   let zeroBothCount = 0;
   let oneValidDomain = 0;
@@ -1118,7 +1045,7 @@ function compareEquations(expEq, actEq) {
     if (anyOverflow || anyUnderflow) {
       return { ok: true, equivalent: null, reason: "numeric_overflow_or_underflow" };
     }
-    return checkBoundaries(diff1, diff2, allVars, true)
+    return checkBoundaries(diff1, diff2, allVars, true, evalFloat)
       ?? { ok: true, equivalent: true, reason: "equation_identity_equal" };
   }
   if (oneValidOverflow > 0) {
@@ -1132,7 +1059,7 @@ function compareEquations(expEq, actEq) {
   if (f1Const && f2Const) {
     return { ok: true, equivalent: false, reason: "equation_false_constants" };
   }
-  return checkBoundaries(diff1, diff2, allVars, true)
+  return checkBoundaries(diff1, diff2, allVars, true, evalFloat)
     ?? { ok: true, equivalent: true, reason: "equation_equivalent" };
 }
 
@@ -1199,7 +1126,12 @@ export function verifyMath(expectedRaw, actualRaw) {
     };
   }
 
-  // 2. Algebraic 15-point sampling path.
+  if (allVars.length === 1) {
+    const exact = comparePolynomials(exp.ast, act.ast, false);
+    if (exact) return exact;
+  }
+
+  // Non-polynomial and multivariate expressions still require sampling.
   let validCount = 0;
   let zeroBothCount = 0;
   let oneValidDomain = 0;
@@ -1252,7 +1184,7 @@ export function verifyMath(expectedRaw, actualRaw) {
   if (oneValidOverflow > 0) {
     return { ok: true, equivalent: null, reason: "numeric_overflow" };
   }
-  return checkBoundaries(exp.ast, act.ast, allVars, false)
+  return checkBoundaries(exp.ast, act.ast, allVars, false, evalFloat)
     ?? { ok: true, equivalent: true, reason: "algebraic_sampling_equal" };
 }
 

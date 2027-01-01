@@ -5,10 +5,12 @@
 // - Safe recursive-descent math AST parser (ZERO eval / Function), handling scientific notation,
 //   subscripted identifiers (a_1, x_{12}), space-separated functions (\sin x), and trig powers (\sin^2 x)
 // - Stratified 48-point independent PRNG sampling (zero multi-variable aliasing) + domain mismatch detection
-// - Rational denominator clearing for equation equivalence (y/x = 2 <=> y = 2*x) + identity support
+// - Exact real roots for bounded univariate polynomials and domain checks before denominator clearing
 // - Strict multi-step chain auditor (`auditWorkedChain`) that rejects unparseable steps/claimed answers
 // - Order-independent, associative-flattened, sign-normalized AST structural distance (`computeVariantStructuralDistance`)
 // - Hardened Tier 0 (Hard Fuse -> -Infinity) + Tier 1 + Tier 2 verifier covering full student-facing text surfaces
+
+import { checkBoundaries, comparePolynomials } from "../../sdk/edu-skill/real-equivalence.mjs";
 
 const LATEX_LEAK_PATTERNS = [
   /\$[^$]+\$/,
@@ -172,7 +174,7 @@ export function tokenizeMath(input) {
       if (!Number.isFinite(val)) return null;
       // Reject malformed multi-dot like 1.2.3
       if (s[i + m[0].length] === ".") return null;
-      tokens.push({ type: "num", value: val, start: i, end: i + m[0].length });
+      tokens.push({ type: "num", value: val, raw: m[0], start: i, end: i + m[0].length });
       i += m[0].length;
       continue;
     }
@@ -355,7 +357,7 @@ export function parseMathAst(raw) {
     if (!t) return null;
     if (t.type === "num") {
       consume();
-      return { kind: "num", value: t.value };
+      return { kind: "num", value: t.value, raw: t.raw };
     }
     if (t.type === "func") {
       consume();
@@ -434,7 +436,7 @@ export function evalMathAst(node, env) {
         case "cos":
           return Math.cos(x);
         case "tan":
-          return Math.tan(x);
+          return Math.abs(Math.cos(x)) < 1e-14 ? Number.NaN : Math.tan(x);
         case "asin":
           return x >= -1 && x <= 1 ? Math.asin(x) : Number.NaN;
         case "acos":
@@ -518,6 +520,10 @@ export function verifyExpressionsEquivalent(exprA, exprB) {
   const b = parseMathAst(exprB);
   if (!a || !b) return null;
   const vars = Array.from(new Set([...collectVars(a), ...collectVars(b)])).sort();
+  if (vars.length <= 1) {
+    const exact = comparePolynomials(a, b, false);
+    if (exact) return exact.equivalent;
+  }
   if (vars.length === 0) {
     const va = evalMathAst(a, {});
     const vb = evalMathAst(b, {});
@@ -544,8 +550,9 @@ export function verifyExpressionsEquivalent(exprA, exprB) {
     const scale = Math.max(1, Math.abs(va), Math.abs(vb));
     if (Math.abs(va - vb) > 1e-6 * scale) return false;
   }
-  if (domainMismatches >= 3) return false;
-  return valid >= 5 ? true : null;
+  if (domainMismatches || valid < 5) return null;
+  const boundary = checkBoundaries(a, b, vars, false, evalMathAst);
+  return boundary ? boundary.equivalent : true;
 }
 
 // Clear simple rational denominators (e.g., y/x - 2 -> num: y - 2*x, den: x) for equation comparison
@@ -600,8 +607,9 @@ export function verifyMathEquivalence(expected, actual) {
   const normE = normalizeMathText(expected);
   const normA = normalizeMathText(actual);
   if (!normE || !normA) return { equivalent: null, reason: "empty" };
-  const partsE = normE.split("=").map((s) => s.trim()).filter(Boolean);
-  const partsA = normA.split("=").map((s) => s.trim()).filter(Boolean);
+  const partsE = normE.split("=").map((s) => s.trim());
+  const partsA = normA.split("=").map((s) => s.trim());
+  if (partsE.includes("") || partsA.includes("")) return { equivalent: null, reason: "missing_side" };
   if (partsE.length === 1 && partsA.length === 1) {
     const eq = verifyExpressionsEquivalent(partsE[0], partsA[0]);
     return { equivalent: eq, mode: "expression" };
@@ -610,6 +618,14 @@ export function verifyMathEquivalence(expected, actual) {
     const rawE = parseMathAst(`(${partsE[0]})-(${partsE[1]})`);
     const rawA = parseMathAst(`(${partsA[0]})-(${partsA[1]})`);
     if (!rawE || !rawA) return { equivalent: null, mode: "equation" };
+    const variables = Array.from(new Set([...collectVars(rawE), ...collectVars(rawA)])).sort();
+    if (variables.length === 1) {
+      const exact = comparePolynomials(rawE, rawA, true);
+      if (exact) return { equivalent: exact.equivalent, mode: "equation" };
+    }
+    // Clearing denominators can introduce solutions at forbidden values.
+    const boundary = checkBoundaries(rawE, rawA, variables, true, evalMathAst);
+    if (boundary) return { equivalent: boundary.equivalent, mode: "equation" };
     const astE = clearRational(rawE).num;
     const astA = clearRational(rawA).num;
     const vars = Array.from(new Set([...collectVars(astE), ...collectVars(astA)])).sort();
@@ -646,11 +662,8 @@ export function verifyMathEquivalence(expected, actual) {
 // ---------------------------------------------------------------------------
 export function auditWorkedChain(chainExpr, claimedAnswer = null) {
   const cleaned = normalizeMathText(chainExpr);
-  const parts = cleaned
-    .split("=")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (parts.length < 2) {
+  const parts = cleaned.split("=").map((s) => s.trim());
+  if (parts.length < 2 || parts.includes("")) {
     return { ok: false, stepsChecked: 0, totalTransitions: 0, errors: [{ kind: "too_few_parts" }] };
   }
   const errors = [];

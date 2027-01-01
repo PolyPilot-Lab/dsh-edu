@@ -1,12 +1,18 @@
-// The tutoring skill runs standalone in the on-device Node engine.
-import { copyFileSync, readFileSync } from "node:fs";
+// The tutoring skill must remain one self-contained script on the device.
+// Inline the same pure math checks the offline lecture auditor imports.
+import { readFileSync, writeFileSync } from "node:fs";
 
-const source = new URL("./ledger.mjs", import.meta.url);
+const read = name => readFileSync(new URL(name, import.meta.url), "utf8");
+const ledger = read("./ledger.mjs");
+const checks = read("./real-equivalence.mjs").trimEnd();
+const marker = 'import { checkBoundaries, comparePolynomials } from "./real-equivalence.mjs";';
+if (!ledger.includes(marker)) throw new Error("Missing real-equivalence import in ledger.mjs");
+const bundled = ledger.replace(marker, () => checks);
 const asset = new URL("../../app/assets/skills/dsh-edu/ledger.mjs", import.meta.url);
 if (process.argv.includes("--check")) {
-  if (!readFileSync(source).equals(readFileSync(asset))) {
+  if (readFileSync(asset, "utf8") !== bundled) {
     throw new Error("Run node sdk/edu-skill/sync.mjs to regenerate the bundled study ledger.");
   }
 } else {
-  copyFileSync(source, asset);
+  writeFileSync(asset, bundled);
 }

@@ -1,0 +1,237 @@
+// Shared by the skill and the lecture auditor. The skill ships as a single
+// script, so this module must stay self-contained (see sync.mjs).
+const polynomialLimit = Symbol("polynomial limit");
+const maxDegree = 12;
+const coefficientLimit = 1n << 512n;
+
+// A polynomial is an ascending array of integer coefficients divided by one
+// positive denominator. The empty numerator denotes the zero polynomial.
+function magnitude(n) {
+  return n < 0n ? -n : n;
+}
+
+function commonFactor(a, b) {
+  a = magnitude(a);
+  b = magnitude(b);
+  while (b) [a, b] = [b, a % b];
+  return a;
+}
+
+function polynomial(nums, den = 1n) {
+  while (nums.length && nums.at(-1) === 0n) nums.pop();
+  if (nums.length > maxDegree + 1) throw polynomialLimit;
+  const divisor = nums.reduce(commonFactor, magnitude(den)) * (den < 0n ? -1n : 1n);
+  const coefficients = nums.map(n => n / divisor);
+  den /= divisor;
+  if (den >= coefficientLimit || coefficients.some(n => magnitude(n) >= coefficientLimit)) throw polynomialLimit;
+  return { nums: coefficients, den };
+}
+
+function product(a, b) {
+  if (!a.nums.length || !b.nums.length) return polynomial([]);
+  const out = Array(a.nums.length + b.nums.length - 1).fill(0n);
+  for (const [i, x] of a.nums.entries()) {
+    for (const [j, y] of b.nums.entries()) out[i + j] += x * y;
+  }
+  return polynomial(out, a.den * b.den);
+}
+
+function asPolynomial(node) {
+  const type = node.type ?? node.kind;
+  if (type === "num") {
+    // Keep the input digits. Number() alone can erase the only differing term.
+    const [mantissa, power = "0"] = node.raw.split(/[eE]/);
+    const exp = Number(power) - (mantissa.split(".")[1]?.length ?? 0);
+    if (Math.abs(exp) > 200 || mantissa.length > 512) throw polynomialLimit;
+    const n = BigInt(mantissa.replace(".", ""));
+    return exp < 0 ? polynomial([n], 10n ** BigInt(-exp)) : polynomial([n * 10n ** BigInt(exp)]);
+  }
+  if (type === "var") return polynomial([0n, 1n]);
+  if (type === "neg" || type === "pct") {
+    const a = asPolynomial(node.arg);
+    if (!a) return null;
+    return polynomial(a.nums, a.den * (type === "neg" ? -1n : 100n));
+  }
+  if (type !== "bin") return null;
+  const a = asPolynomial(node.left);
+  const b = asPolynomial(node.right);
+  if (!a || !b) return null;
+  switch (node.op) {
+    case "-":
+    case "+": {
+      const sign = node.op === "+" ? 1n : -1n;
+      const out = Array.from({ length: Math.max(a.nums.length, b.nums.length) }, (_, i) =>
+        (a.nums[i] ?? 0n) * b.den + sign * (b.nums[i] ?? 0n) * a.den);
+      return polynomial(out, a.den * b.den);
+    }
+    case "*": return product(a, b);
+    case "/":
+      if (b.nums.length !== 1) return null; // Keep variable poles in the original tree.
+      return polynomial(a.nums.map(n => n * b.den), a.den * b.nums[0]);
+    case "^": {
+      if (b.nums.length > 1 || b.den !== 1n || b.nums[0] < 0n) return null;
+      const exp = b.nums[0] ?? 0n;
+      if (exp > 64n) throw polynomialLimit;
+      let result = polynomial([1n]);
+      for (let i = 0; i < exp; i++) result = product(result, a);
+      return result;
+    }
+    default: return null;
+  }
+}
+
+// Pseudo-division by a positive multiple of the leading coefficient keeps
+// Sturm signs intact even for negative divisors. Remove content at each step.
+function remainder(a, b) {
+  const leading = b.at(-1);
+  while (a.length >= b.length) {
+    const shift = a.length - b.length;
+    const factor = leading < 0n ? -a.at(-1) : a.at(-1);
+    const next = a.map((n, i) => magnitude(leading) * n - factor * (b[i - shift] ?? 0n));
+    next.pop();
+    while (next.length && next.at(-1) === 0n) next.pop();
+    const content = next.reduce(commonFactor, 0n);
+    a = next.map(n => n / content);
+    if (a.some(n => magnitude(n) >= coefficientLimit)) throw polynomialLimit;
+  }
+  return a;
+}
+
+function realRootCount(p) {
+  let q = p.slice(1).map((n, i) => n * BigInt(i + 1));
+  let count = 0;
+  while (q.length) {
+    // V(-∞) - V(+∞): even degree gaps give equal sign changes at both ends.
+    if ((p.length - q.length) % 2 !== 0) count += (p.at(-1) > 0n) === (q.at(-1) > 0n) ? 1 : -1;
+    [p, q] = [q, remainder(p, q).map(n => -n)];
+  }
+  return count;
+}
+
+function sameRealRoots(a, b) {
+  if (!a.length || !b.length) return a.length === b.length;
+  let x = a, y = b;
+  while (y.length) [x, y] = [y, remainder(x, y)];
+  // The GCD contains exactly the shared roots. Count distinct real roots
+  // instead of comparing multiplicity or discarding complex factors by guess.
+  const common = realRootCount(x);
+  return common === realRootCount(a) && common === realRootCount(b);
+}
+
+// undefined means outside the polynomial grammar. A budget exhaustion instead
+// returns an explicit undecided result and cannot fall back to a numeric pass.
+export function comparePolynomials(left, right, equation) {
+  try {
+    const a = asPolynomial(left);
+    const b = asPolynomial(right);
+    if (!a || !b) return undefined;
+    if (equation && a.nums.length === 1 && b.nums.length === 1) {
+      return { ok: true, equivalent: false, reason: "equation_false_constants" };
+    }
+    const same = a.den === b.den && a.nums.length === b.nums.length && a.nums.every((n, i) => n === b.nums[i]);
+    const equivalent = same || (equation && sameRealRoots(a.nums, b.nums));
+    return { ok: true, equivalent, reason: equation ? "real_root_sets" : "polynomial_coefficients" };
+  } catch (err) {
+    if (err !== polynomialLimit) throw err;
+    return { ok: true, equivalent: null, reason: "polynomial_limit" };
+  }
+}
+
+// Mirrors edu_math_boundaries.dart. Ordinary sample points deliberately avoid
+// singularities and cannot on their own confirm a cancellation or branch change.
+function domainGuards(root, evaluate) {
+  const guards = new Map();
+  const constants = Object.create(null);
+  function guard(kind, operand) {
+    if (Number.isFinite(evaluate(operand, constants))) return;
+    if (kind === "pole" && (operand.name === "cos" || operand.name === "sin") && operand.arg) {
+      return guard(operand.name, operand.arg);
+    }
+    if ((operand.type ?? operand.kind) === "bin") {
+      const { left, right, op } = operand;
+      const r = evaluate(right, constants);
+      if (op === "^") {
+        if (kind === "pole" && r > 0) return guard("pole", left);
+        if (kind === "sqrt" && r === 2) return guard("abs", left);
+      }
+      if (op === "*" && (kind === "positive" || kind === "pole")) {
+        if (r > 0) return guard(kind, left);
+        if (evaluate(left, constants) > 0) return guard(kind, right);
+      }
+    }
+    const key = JSON.stringify(operand, (key, value) => key === "raw" ? undefined : value);
+    guards.set(kind + ":" + key, operand);
+  }
+  function visit(node) {
+    const type = node.type ?? node.kind;
+    if (type === "bin") {
+      visit(node.left);
+      visit(node.right);
+      if (node.op === "/") guard("pole", node.right);
+      if (node.op === "^") {
+        const exponent = evaluate(node.right, constants);
+        if (exponent < 0) guard("pole", node.left);
+        if (!Number.isInteger(exponent)) guard("sqrt", node.left);
+      }
+    } else if (node.arg) {
+      visit(node.arg);
+      if (type === "call" || type === "fn") {
+        const name = node.name.replace(/^arc/, "a");
+        if (name === "tan") guard("cos", node.arg);
+        if (["ln", "log", "lg", "log10"].includes(name)) guard("positive", node.arg);
+        if (["abs", "sqrt", "asin", "acos"].includes(name)) guard(name, node.arg);
+      }
+    }
+  }
+  visit(root);
+  return guards;
+}
+
+export function checkBoundaries(expected, actual, vars, equation, evaluate) {
+  const reference = domainGuards(expected, evaluate);
+  const answer = domainGuards(actual, evaluate);
+  const env = (x) => Object.fromEntries(vars.map((v) => [v, x]));
+  const zero = env(0);
+  const one = env(1);
+  let uncertain = false;
+  for (const [key, operand] of new Map([...reference, ...answer])) {
+    const cosine = key.startsWith("cos:");
+    const trig = cosine || key.startsWith("sin:");
+    const pole = trig || key.startsWith("pole:");
+    // Expressions may be simplified over the original domain. Equations must
+    // preserve solutions in both directions, even at excluded points.
+    if (pole && !equation && !answer.has(key)) continue;
+    const shared = reference.has(key) && answer.has(key);
+    if (!shared) uncertain = true;
+    if (shared && pole) continue;
+    // Affine operands give an exact candidate. For nonlinear operands these
+    // probes may disprove equivalence but cannot discharge a missing guard.
+    const offset = evaluate(operand, zero);
+    const slope = evaluate(operand, one) - offset;
+    if (!Number.isFinite(slope) || slope === 0) continue;
+    const center = -offset / slope;
+    const delta = Math.max(1, Math.abs(center));
+    const candidates = trig
+      ? (cosine ? [-0.5, 0.5] : [-1, 0, 1]).map(k => (k * Math.PI - offset) / slope)
+      : [center, center - delta, center + delta];
+    for (const x of candidates) {
+      if (!Number.isFinite(x)) continue;
+      const point = env(x);
+      const angle = trig ? evaluate(operand, point) : 0;
+      const atPole = trig && Math.abs(cosine ? Math.cos(angle) : Math.sin(angle)) < 1e-14;
+      const a = atPole && reference.has(key) ? Number.NaN : evaluate(expected, point);
+      const b = atPole && answer.has(key) ? Number.NaN : evaluate(actual, point);
+      const both = Number.isFinite(a) && Number.isFinite(b);
+      if (equation) {
+        if ((a === 0) !== (b === 0) && (!both || Math.abs(a - b) > 1e-7)) {
+          return { ok: true, equivalent: false, reason: "equation_solution_lost" };
+        }
+      } else if (pole && Number.isFinite(a) && !Number.isFinite(b)) {
+        return { ok: true, equivalent: false, reason: "expression_domain_lost" };
+      } else if (both && Math.abs(a - b) > 1e-7 * Math.max(1, Math.abs(a), Math.abs(b))) {
+        return { ok: true, equivalent: false, reason: "branch_mismatch" };
+      }
+    }
+  }
+  return uncertain ? { ok: true, equivalent: null, reason: "unresolved_domain_or_branch" } : null;
+}
