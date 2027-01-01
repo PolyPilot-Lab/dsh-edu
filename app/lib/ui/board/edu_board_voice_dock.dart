@@ -444,7 +444,7 @@ class _EduBoardVoiceDockState extends ConsumerState<EduBoardVoiceDock> {
         Container(
           key: const ValueKey('edu-board-voice-live'),
           constraints: BoxConstraints(maxWidth: widget.compact ? 360 : 390),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          padding: EdgeInsets.symmetric(horizontal: widget.compact ? 8 : 10, vertical: 4),
           decoration: BoxDecoration(
             color: bg,
             borderRadius: BorderRadius.circular(18),
@@ -457,81 +457,132 @@ class _EduBoardVoiceDockState extends ConsumerState<EduBoardVoiceDock> {
               ),
             ],
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final innerWidth = constraints.maxWidth;
+              final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+              final showSkip = c.phase == CallPhase.speaking || c.phase == CallPhase.thinking;
+              final actionCount = showSkip ? 4 : 3;
+              final hasSpeed = widget.onPlaybackSpeedChanged != null;
+              final ultraTight = innerWidth < 168;
+              final buttonWidth = innerWidth < actionCount * 44
+                  ? math.max(40.0, (innerWidth / actionCount).floorToDouble())
+                  : 44.0;
+              // Keep status + speed + full >=44dp action targets on one row only when
+              // there is enough room at the active text scale; otherwise move the action
+              // buttons to their own row so 320px + 1.3x font scale never overflows.
+              final singleRowNeed =
+                  (ultraTight ? 12.0 : 29.5) +
+                  82.0 * textScale +
+                  (hasSpeed ? 48.0 * textScale + 18.0 : 0.0) +
+                  actionCount * buttonWidth +
+                  8.0;
+              final stackedActions = widget.compact || innerWidth < singleRowNeed;
+              final actions = <Widget>[
+                if (showSkip)
+                  _VoicePillIcon(
+                    key: const ValueKey('voice-skip'),
+                    icon: AppIcons.stop,
+                    tooltip: '打断当前讲解',
+                    fg: accent,
+                    minWidth: buttonWidth,
+                    onTap: () {
+                      Feel.tick();
+                      c.skip();
+                    },
+                  ),
+                _VoicePillIcon(
+                  key: const ValueKey('voice-bargein'),
+                  icon: AppIcons.readAloud,
+                  tooltip: _bargeIn ? '插话打断：已开' : '插话打断：已关',
+                  fg: _bargeIn ? liveGreen : subFg,
+                  minWidth: buttonWidth,
+                  onTap: _toggleBargeIn,
+                ),
+                _VoicePillIcon(
+                  key: const ValueKey('voice-mute'),
+                  icon: c.muted ? AppIcons.micMuted : AppIcons.voice,
+                  tooltip: c.muted ? '取消静音' : '静音',
+                  fg: c.muted ? dangerFg : fg,
+                  minWidth: buttonWidth,
+                  onTap: _toggleMute,
+                ),
+                _VoicePillIcon(
+                  key: const ValueKey('voice-hangup'),
+                  icon: AppIcons.close,
+                  tooltip: '结束语音讲解',
+                  fg: dangerFg,
+                  minWidth: buttonWidth,
+                  onTap: _hangUp,
+                ),
+              ];
+
+              return Column(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _MiniWaveBars(level: level, color: c.phase == CallPhase.speaking ? accent : liveGreen),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Text(
-                      _phaseLabel(c.phase),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: fg,
-                        fontWeight: FontWeight.w700,
+                  Row(
+                    children: [
+                      if (ultraTight)
+                        Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: c.phase == CallPhase.speaking ? accent : liveGreen,
+                            shape: BoxShape.circle,
+                          ),
+                        )
+                      else
+                        _MiniWaveBars(level: level, color: c.phase == CallPhase.speaking ? accent : liveGreen),
+                      SizedBox(width: ultraTight ? 5 : 7),
+                      Expanded(
+                        child: Text(
+                          _phaseLabel(c.phase),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: fg,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      if (widget.onPlaybackSpeedChanged case final onSpeed?) ...[
+                        const SizedBox(width: 4),
+                        EduPlaybackSpeedPill(
+                          key: const ValueKey('edu-board-playback-speed'),
+                          speed: widget.playbackSpeed,
+                          onChanged: onSpeed,
+                          chalk: widget.chalk,
+                          compact: true,
+                        ),
+                      ],
+                      if (!stackedActions) ...[
+                        const SizedBox(width: 2),
+                        ...actions,
+                      ],
+                    ],
+                  ),
+                  if (stackedActions)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: Wrap(
+                        alignment: WrapAlignment.end,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: actions,
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 4),
-                  if (widget.onPlaybackSpeedChanged case final onSpeed?) ...[
-                    EduPlaybackSpeedPill(
-                      key: const ValueKey('edu-board-playback-speed'),
-                      speed: widget.playbackSpeed,
-                      onChanged: onSpeed,
-                      chalk: widget.chalk,
-                      compact: true,
+                  if (liveLine.trim().isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      liveLine.trim(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(color: subFg),
                     ),
-                    const SizedBox(width: 3),
                   ],
-                  if (c.phase == CallPhase.speaking || c.phase == CallPhase.thinking)
-                    _VoicePillIcon(
-                      key: const ValueKey('voice-skip'),
-                      icon: AppIcons.stop,
-                      tooltip: '打断当前讲解',
-                      fg: accent,
-                      onTap: () {
-                        Feel.tick();
-                        c.skip();
-                      },
-                    ),
-                  _VoicePillIcon(
-                    key: const ValueKey('voice-bargein'),
-                    icon: AppIcons.readAloud,
-                    tooltip: _bargeIn ? '插话打断：已开' : '插话打断：已关',
-                    fg: _bargeIn ? liveGreen : subFg,
-                    onTap: _toggleBargeIn,
-                  ),
-                  _VoicePillIcon(
-                    key: const ValueKey('voice-mute'),
-                    icon: c.muted ? AppIcons.micMuted : AppIcons.voice,
-                    tooltip: c.muted ? '取消静音' : '静音',
-                    fg: c.muted ? dangerFg : fg,
-                    onTap: _toggleMute,
-                  ),
-                  _VoicePillIcon(
-                    key: const ValueKey('voice-hangup'),
-                    icon: AppIcons.close,
-                    tooltip: '结束语音讲解',
-                    fg: dangerFg,
-                    onTap: _hangUp,
-                  ),
                 ],
-              ),
-              if (liveLine.trim().isNotEmpty) ...[
-                const SizedBox(height: 3),
-                Text(
-                  liveLine.trim(),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelSmall?.copyWith(color: subFg),
-                ),
-              ],
-            ],
+              );
+            },
           ),
         ),
       );
@@ -675,23 +726,35 @@ class _VoicePillIcon extends StatelessWidget {
     required this.tooltip,
     required this.fg,
     required this.onTap,
+    this.minWidth = 44,
   });
 
   final IconData icon;
   final String tooltip;
   final Color fg;
   final VoidCallback onTap;
+  final double minWidth;
 
   @override
-  Widget build(BuildContext context) => Tooltip(
-    message: tooltip,
-    child: InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: SizedBox(
-        width: 26,
-        height: 26,
-        child: Icon(icon, size: 15, color: fg),
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    label: tooltip,
+    child: Tooltip(
+      message: tooltip,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: minWidth, minHeight: 44),
+            child: Center(
+              widthFactor: 1,
+              heightFactor: 1,
+              child: Icon(icon, size: 17, color: fg),
+            ),
+          ),
+        ),
       ),
     ),
   );

@@ -835,7 +835,7 @@ class _EduDesktopVoiceCapsuleState extends State<EduDesktopVoiceCapsule> {
 
           return Container(
             constraints: BoxConstraints(maxWidth: widget.compact ? 360 : 420),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            padding: EdgeInsets.symmetric(horizontal: widget.compact ? 8 : 10, vertical: 4),
             decoration: BoxDecoration(
               color: bg,
               borderRadius: BorderRadius.circular(18),
@@ -851,10 +851,126 @@ class _EduDesktopVoiceCapsuleState extends State<EduDesktopVoiceCapsule> {
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final innerWidth = constraints.maxWidth;
+                final textScale = MediaQuery.textScalerOf(context).scale(1.0);
                 final tight = widget.compact || innerWidth < 290;
-                final ultraTight = innerWidth < 215;
+                final ultraTight = innerWidth < 168;
+                final moveSpeedBelow = innerWidth < 130;
                 final showPttLabel = !tight && innerWidth >= 320;
+                final showKeyboard = s.hasMicrophone && !ultraTight;
                 final isListening = s.phase == EduDesktopVoicePhase.listening;
+                final actionCount = 2 + (showKeyboard ? 1 : 0) + (s.canInterrupt ? 1 : 0);
+                final buttonWidth = innerWidth < actionCount * 44
+                    ? math.max(40.0, (innerWidth / actionCount).floorToDouble())
+                    : 44.0;
+                final pttEstimate = showPttLabel ? 72.0 * textScale : buttonWidth;
+                final singleRowNeed =
+                    (ultraTight ? 12.0 : 29.5) +
+                    84.0 * textScale +
+                    (widget.onPlaybackSpeedChanged != null && !moveSpeedBelow ? 48.0 * textScale + 18.0 : 0.0) +
+                    pttEstimate +
+                    (actionCount - 1) * buttonWidth +
+                    8.0;
+                final stackedActions = tight || innerWidth < singleRowNeed;
+
+                final actionButtons = <Widget>[
+                  Tooltip(
+                    message: s.hasMicrophone
+                        ? (s.isRecording ? '松开或点击发送语音' : '按住或点击语音提问')
+                        : (s.composerOpen ? '收起快问输入框' : '向老师快速提问'),
+                    child: GestureDetector(
+                      onLongPressStart: s.hasMicrophone
+                          ? (_) {
+                              Feel.tick();
+                              unawaited(s.startPushToTalk(hold: true));
+                            }
+                          : null,
+                      onLongPressEnd: s.hasMicrophone ? (_) => unawaited(s.stopPushToTalk()) : null,
+                      onLongPressCancel: s.hasMicrophone ? () => unawaited(s.cancelListening()) : null,
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: InkWell(
+                          key: const ValueKey('desktop-voice-ptt'),
+                          onTap: _handlePttTap,
+                          borderRadius: BorderRadius.circular(12),
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(minWidth: buttonWidth, minHeight: 44),
+                            child: Center(
+                              widthFactor: 1,
+                              heightFactor: 1,
+                              child: Container(
+                                constraints: const BoxConstraints(minHeight: 28),
+                                padding: EdgeInsets.symmetric(horizontal: showPttLabel ? 8 : 6, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: isListening
+                                      ? liveGreen.withValues(alpha: widget.chalk ? 0.24 : 0.16)
+                                      : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: isListening
+                                        ? liveGreen.withValues(alpha: 0.72)
+                                        : border.withValues(alpha: 0.65),
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      s.hasMicrophone ? AppIcons.voice : AppIcons.chat,
+                                      size: 15,
+                                      color: isListening ? liveGreen : fg,
+                                    ),
+                                    if (showPttLabel) ...[
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        s.hasMicrophone ? (s.isRecording ? '松开发送' : '按住说') : '提问',
+                                        maxLines: 1,
+                                        softWrap: false,
+                                        style: theme.textTheme.labelSmall?.copyWith(
+                                          color: isListening ? liveGreen : fg,
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: 11,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (showKeyboard)
+                    _DesktopCapsuleIcon(
+                      key: const ValueKey('desktop-voice-keyboard'),
+                      icon: AppIcons.chat,
+                      tooltip: s.composerOpen ? '收起文字提问' : '打字快问',
+                      fg: s.composerOpen ? accent : subFg,
+                      minWidth: buttonWidth,
+                      onTap: () {
+                        Feel.tick();
+                        s.toggleComposer();
+                      },
+                    ),
+                  if (s.canInterrupt)
+                    _DesktopCapsuleIcon(
+                      key: const ValueKey('desktop-voice-interrupt'),
+                      icon: AppIcons.stop,
+                      tooltip: '打断当前讲解',
+                      fg: accent,
+                      minWidth: buttonWidth,
+                      onTap: _handleInterrupt,
+                    ),
+                  _DesktopCapsuleIcon(
+                    key: const ValueKey('desktop-voice-hangup'),
+                    icon: AppIcons.close,
+                    tooltip: '结束桌面语音',
+                    fg: dangerFg,
+                    minWidth: buttonWidth,
+                    onTap: _handleHangUp,
+                  ),
+                ];
 
                 return Column(
                   mainAxisSize: MainAxisSize.min,
@@ -885,8 +1001,8 @@ class _EduDesktopVoiceCapsuleState extends State<EduDesktopVoiceCapsule> {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 4),
-                        if (widget.onPlaybackSpeedChanged case final onSpeed? when !ultraTight) ...[
+                        if (widget.onPlaybackSpeedChanged case final onSpeed? when !moveSpeedBelow) ...[
+                          const SizedBox(width: 4),
                           EduPlaybackSpeedPill(
                             key: const ValueKey('edu-board-playback-speed'),
                             speed: widget.playbackSpeed,
@@ -894,95 +1010,23 @@ class _EduDesktopVoiceCapsuleState extends State<EduDesktopVoiceCapsule> {
                             chalk: widget.chalk,
                             compact: true,
                           ),
-                          const SizedBox(width: 3),
                         ],
-                        Tooltip(
-                          message: s.hasMicrophone
-                              ? (s.isRecording ? '松开或点击发送语音' : '按住或点击语音提问')
-                              : (s.composerOpen ? '收起快问输入框' : '向老师快速提问'),
-                          child: GestureDetector(
-                            onLongPressStart: s.hasMicrophone
-                                ? (_) {
-                                    Feel.tick();
-                                    unawaited(s.startPushToTalk(hold: true));
-                                  }
-                                : null,
-                            onLongPressEnd: s.hasMicrophone ? (_) => unawaited(s.stopPushToTalk()) : null,
-                            onLongPressCancel: s.hasMicrophone ? () => unawaited(s.cancelListening()) : null,
-                            child: InkWell(
-                              key: const ValueKey('desktop-voice-ptt'),
-                              onTap: _handlePttTap,
-                              borderRadius: BorderRadius.circular(10),
-                              child: Container(
-                                height: 26,
-                                padding: EdgeInsets.symmetric(horizontal: showPttLabel ? 7 : 5),
-                                decoration: BoxDecoration(
-                                  color: isListening
-                                      ? liveGreen.withValues(alpha: widget.chalk ? 0.24 : 0.16)
-                                      : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(10),
-                                  border: Border.all(
-                                    color: isListening
-                                        ? liveGreen.withValues(alpha: 0.72)
-                                        : border.withValues(alpha: 0.65),
-                                  ),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      s.hasMicrophone ? AppIcons.voice : AppIcons.chat,
-                                      size: 14,
-                                      color: isListening ? liveGreen : fg,
-                                    ),
-                                    if (showPttLabel) ...[
-                                      const SizedBox(width: 4),
-                                      Text(
-                                        s.hasMicrophone ? (s.isRecording ? '松开发送' : '按住说') : '提问',
-                                        maxLines: 1,
-                                        softWrap: false,
-                                        style: theme.textTheme.labelSmall?.copyWith(
-                                          color: isListening ? liveGreen : fg,
-                                          fontWeight: FontWeight.w600,
-                                          fontSize: 11,
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                        if (s.hasMicrophone && !ultraTight)
-                          _DesktopCapsuleIcon(
-                            key: const ValueKey('desktop-voice-keyboard'),
-                            icon: AppIcons.chat,
-                            tooltip: s.composerOpen ? '收起文字提问' : '打字快问',
-                            fg: s.composerOpen ? accent : subFg,
-                            onTap: () {
-                              Feel.tick();
-                              s.toggleComposer();
-                            },
-                          ),
-                        if (s.canInterrupt)
-                          _DesktopCapsuleIcon(
-                            key: const ValueKey('desktop-voice-interrupt'),
-                            icon: AppIcons.stop,
-                            tooltip: '打断当前讲解',
-                            fg: accent,
-                            onTap: _handleInterrupt,
-                          ),
-                        _DesktopCapsuleIcon(
-                          key: const ValueKey('desktop-voice-hangup'),
-                          icon: AppIcons.close,
-                          tooltip: '结束桌面语音',
-                          fg: dangerFg,
-                          onTap: _handleHangUp,
-                        ),
+                        if (!stackedActions) ...[
+                          const SizedBox(width: 2),
+                          ...actionButtons,
+                        ],
                       ],
                     ),
-                    if (ultraTight && widget.onPlaybackSpeedChanged != null) ...[
+                    if (stackedActions)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: Wrap(
+                          alignment: WrapAlignment.end,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: actionButtons,
+                        ),
+                      ),
+                    if (moveSpeedBelow && widget.onPlaybackSpeedChanged != null) ...[
                       const SizedBox(height: 4),
                       Align(
                         alignment: Alignment.centerRight,
@@ -996,7 +1040,7 @@ class _EduDesktopVoiceCapsuleState extends State<EduDesktopVoiceCapsule> {
                       ),
                     ],
                     if (caption.trim().isNotEmpty) ...[
-                      const SizedBox(height: 3),
+                      const SizedBox(height: 2),
                       Text(
                         caption.trim(),
                         maxLines: 1,
@@ -1041,6 +1085,8 @@ class _EduDesktopVoiceCapsuleState extends State<EduDesktopVoiceCapsule> {
                               icon: AppIcons.send,
                               tooltip: '发送提问',
                               fg: accent,
+                              minWidth: widget.compact ? 44 : 36,
+                              minHeight: widget.compact ? 44 : 36,
                               onTap: _submitAsk,
                             ),
                           ],
@@ -1096,23 +1142,37 @@ class _DesktopCapsuleIcon extends StatelessWidget {
     required this.tooltip,
     required this.fg,
     required this.onTap,
+    this.minWidth = 44,
+    this.minHeight = 44,
   });
 
   final IconData icon;
   final String tooltip;
   final Color fg;
   final VoidCallback onTap;
+  final double minWidth;
+  final double minHeight;
 
   @override
-  Widget build(BuildContext context) => Tooltip(
-    message: tooltip,
-    child: InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: SizedBox(
-        width: 26,
-        height: 26,
-        child: Icon(icon, size: 15, color: fg),
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    label: tooltip,
+    child: Tooltip(
+      message: tooltip,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: minWidth, minHeight: minHeight),
+            child: Center(
+              widthFactor: 1,
+              heightFactor: 1,
+              child: Icon(icon, size: 16, color: fg),
+            ),
+          ),
+        ),
       ),
     ),
   );

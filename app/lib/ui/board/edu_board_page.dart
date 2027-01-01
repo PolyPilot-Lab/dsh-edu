@@ -2785,87 +2785,97 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                     children: [
                                       Padding(
                                         padding: EdgeInsets.symmetric(
-                                          horizontal: compactTop ? 10 : 14,
+                                          horizontal: width < 360 ? 6 : (compactTop ? 10 : 14),
                                           vertical: compactTop ? 4 : 5,
                                         ),
-                                        child: Row(
-                                          children: [
-                                            Expanded(
-                                              child: compactTop
-                                                  ? Row(
-                                                      children: [
-                                                        Expanded(
-                                                          child: Text(
-                                                            _doc.title,
-                                                            maxLines: 1,
-                                                            overflow: TextOverflow.ellipsis,
-                                                            style: theme.textTheme.labelMedium?.copyWith(
-                                                              color: chromeFg,
-                                                              fontWeight: FontWeight.w700,
+                                        child: LayoutBuilder(
+                                          builder: (context, titleBox) {
+                                            final scale = MediaQuery.textScalerOf(context).scale(1.0);
+                                            final showCompactCounter = !compactTop || titleBox.maxWidth >= 72 * scale;
+                                            final showInlineReveal =
+                                                canRevealMore && (!compactTop || titleBox.maxWidth >= 50 * scale);
+                                            return Row(
+                                              children: [
+                                                Expanded(
+                                                  child: compactTop
+                                                      ? Row(
+                                                          children: [
+                                                            Expanded(
+                                                              child: Text(
+                                                                _doc.title,
+                                                                maxLines: 1,
+                                                                overflow: TextOverflow.ellipsis,
+                                                                style: theme.textTheme.labelMedium?.copyWith(
+                                                                  color: chromeFg,
+                                                                  fontWeight: FontWeight.w700,
+                                                                ),
+                                                              ),
                                                             ),
-                                                          ),
-                                                        ),
-                                                        const SizedBox(width: 4),
-                                                        Text(
-                                                          '${_activeIndex + 1}/${_doc.steps.length}',
-                                                          style: AppType.tabular(
-                                                            theme.textTheme.labelSmall!.copyWith(
-                                                              color: chromeSubFg,
-                                                              fontSize: 10.5,
+                                                            if (showCompactCounter) ...[
+                                                              const SizedBox(width: 4),
+                                                              Text(
+                                                                '${_activeIndex + 1}/${_doc.steps.length}',
+                                                                style: AppType.tabular(
+                                                                  theme.textTheme.labelSmall!.copyWith(
+                                                                    color: chromeSubFg,
+                                                                    fontSize: 10.5,
+                                                                  ),
+                                                                ),
+                                                              ),
+                                                            ],
+                                                          ],
+                                                        )
+                                                      : Column(
+                                                          mainAxisSize: MainAxisSize.min,
+                                                          mainAxisAlignment: MainAxisAlignment.center,
+                                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                                          children: [
+                                                            Text(
+                                                              _doc.title,
+                                                              maxLines: 1,
+                                                              overflow: TextOverflow.ellipsis,
+                                                              style: theme.textTheme.titleSmall?.copyWith(
+                                                                color: chromeFg,
+                                                                fontWeight: FontWeight.w600,
+                                                              ),
                                                             ),
-                                                          ),
+                                                            Text(
+                                                              '${_isTutorial ? '教程示例 · ' : ''}第 ${_activeIndex + 1} / ${_doc.steps.length} 步'
+                                                              '${canRevealMore ? '（已展示 $_revealedCount 步）' : ''}',
+                                                              maxLines: 1,
+                                                              overflow: TextOverflow.ellipsis,
+                                                              style: AppType.tabular(
+                                                                theme.textTheme.labelSmall!.copyWith(color: chromeSubFg),
+                                                              ),
+                                                            ),
+                                                          ],
                                                         ),
-                                                      ],
-                                                    )
-                                                  : Column(
-                                                      mainAxisSize: MainAxisSize.min,
-                                                      mainAxisAlignment: MainAxisAlignment.center,
-                                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                                      children: [
-                                                        Text(
-                                                          _doc.title,
-                                                          maxLines: 1,
-                                                          overflow: TextOverflow.ellipsis,
-                                                          style: theme.textTheme.titleSmall?.copyWith(
-                                                            color: chromeFg,
-                                                            fontWeight: FontWeight.w600,
-                                                          ),
-                                                        ),
-                                                        Text(
-                                                          '${_isTutorial ? '教程示例 · ' : ''}第 ${_activeIndex + 1} / ${_doc.steps.length} 步'
-                                                          '${canRevealMore ? '（已展示 $_revealedCount 步）' : ''}',
-                                                          maxLines: 1,
-                                                          overflow: TextOverflow.ellipsis,
-                                                          style: AppType.tabular(
-                                                            theme.textTheme.labelSmall!.copyWith(color: chromeSubFg),
-                                                          ),
-                                                        ),
-                                                      ],
-                                                    ),
-                                            ),
-                                            if (canRevealMore) ...[
-                                              const SizedBox(width: 4),
-                                              InkWell(
-                                                key: const ValueKey('edu-board-reveal-all'),
-                                                onTap: _revealAll,
-                                                borderRadius: BorderRadius.circular(10),
-                                                child: Padding(
-                                                  padding: EdgeInsets.symmetric(
-                                                    horizontal: compactTop ? 4 : 8,
-                                                    vertical: 3,
-                                                  ),
-                                                  child: Text(
-                                                    compactTop ? '全展' : '全部展开',
-                                                    style: theme.textTheme.labelSmall?.copyWith(
-                                                      color: chromeAccent,
-                                                      fontWeight: FontWeight.w700,
-                                                      fontSize: compactTop ? 11 : null,
-                                                    ),
-                                                  ),
                                                 ),
-                                              ),
-                                            ],
-                                          ],
+                                                if (showInlineReveal) ...[
+                                                  const SizedBox(width: 4),
+                                                  InkWell(
+                                                    key: const ValueKey('edu-board-reveal-all'),
+                                                    onTap: _revealAll,
+                                                    borderRadius: BorderRadius.circular(10),
+                                                    child: Padding(
+                                                      padding: EdgeInsets.symmetric(
+                                                        horizontal: compactTop ? 4 : 8,
+                                                        vertical: 3,
+                                                      ),
+                                                      child: Text(
+                                                        compactTop ? '全展' : '全部展开',
+                                                        style: theme.textTheme.labelSmall?.copyWith(
+                                                          color: chromeAccent,
+                                                          fontWeight: FontWeight.w700,
+                                                          fontSize: compactTop ? 11 : null,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
+                                            );
+                                          },
                                         ),
                                       ),
                                       Positioned(
@@ -3628,7 +3638,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                       ),
                     ),
                   ),
-                if (_player != null && _player!.hasCheckpoint)
+                // Hide checkpoint resume while voice call owns narration so users do not tap a dead button.
+                if (!_voiceCallActive && _player != null && _player!.hasCheckpoint)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
                     child: FilledButton.tonalIcon(
@@ -3644,7 +3655,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                         padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
                         shape: const StadiumBorder(),
                       ),
-                      onPressed: _voiceCallActive ? null : _resumeLectureFromCheckpoint,
+                      onPressed: _resumeLectureFromCheckpoint,
                       icon: const Icon(AppIcons.play, size: 14),
                       label: Text(
                         '主线已暂停 · 继续第 ${_player!.breakStack.last.stepOrder + 1} 步'
@@ -3827,7 +3838,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                     )
                   else
                     Container(
-                      padding: EdgeInsets.symmetric(horizontal: narrow ? 8 : 10, vertical: 6),
+                      padding: EdgeInsets.symmetric(horizontal: narrow ? 6 : 10, vertical: 4),
                       decoration: BoxDecoration(
                         color: chromeBg,
                         borderRadius: BorderRadius.circular(18),
@@ -3868,79 +3879,101 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               _speakStep(activeStep);
                             },
                           ),
-                          const SizedBox(width: 4),
-                          // Clear teacher lecture walkthrough CTA: write -> laser -> circle -> read -> advance
-                          ListenableBuilder(
-                            listenable: _autoPlayNotifier,
-                            builder: (context, _) {
-                              final autoPlay = _autoPlayNotifier.active;
-                              final autoProgress = _autoPlayNotifier.progress.clamp(0.0, 1.0);
-                              return Tooltip(
-                                message: autoPlay ? '暂停逐步板书讲解' : '开始逐步讲解（逐笔板书 + 激光红圈 + 朗读）',
-                                child: InkWell(
-                                  key: const ValueKey('edu-board-autoplay'),
-                                  onTap: _voiceCallActive ? null : _toggleAutoPlay,
-                                  borderRadius: BorderRadius.circular(14),
-                                  child: ClipRRect(
-                                    borderRadius: BorderRadius.circular(14),
-                                    child: Container(
-                                      height: 30,
-                                      decoration: BoxDecoration(
-                                        color: autoPlay
-                                            ? chromeAccent.withValues(alpha: chalk ? 0.28 : 0.16)
-                                            : primaryPillBg,
-                                        borderRadius: BorderRadius.circular(14),
-                                        border: Border.all(
-                                          color: autoPlay ? chromeAccent : primaryPillBg,
-                                        ),
-                                      ),
-                                      child: Stack(
-                                        alignment: Alignment.center,
-                                        children: [
-                                          Padding(
-                                            padding: EdgeInsets.symmetric(horizontal: narrow ? 8 : 10),
-                                            child: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                Icon(
-                                                  autoPlay ? AppIcons.stop : AppIcons.play,
-                                                  size: 13,
-                                                  color: autoPlay ? chromeAccent : primaryPillFg,
-                                                ),
-                                                const SizedBox(width: 4),
-                                                Text(
-                                                  autoPlay
-                                                      ? (narrow ? '暂停' : '暂停讲解')
-                                                      : (narrow ? '讲解' : '开始讲解'),
-                                                  style: theme.textTheme.labelSmall?.copyWith(
-                                                    color: autoPlay ? chromeAccent : primaryPillFg,
-                                                    fontWeight: FontWeight.w700,
+                          // Voice call owns interruption via its live capsule skip button; avoid showing a dead pause pill here.
+                          if (!_voiceCallActive) ...[
+                            SizedBox(width: narrow ? 2 : 4),
+                            // Clear teacher lecture walkthrough CTA: write -> laser -> circle -> read -> advance
+                            ListenableBuilder(
+                              listenable: _autoPlayNotifier,
+                              builder: (context, _) {
+                                final autoPlay = _autoPlayNotifier.active;
+                                final autoProgress = _autoPlayNotifier.progress.clamp(0.0, 1.0);
+                                return Semantics(
+                                  button: true,
+                                  label: autoPlay ? '暂停逐步板书讲解' : '开始逐步讲解',
+                                  child: Tooltip(
+                                    message: autoPlay ? '暂停逐步板书讲解' : '开始逐步讲解（逐笔板书 + 激光红圈 + 朗读）',
+                                    child: Material(
+                                      type: MaterialType.transparency,
+                                      child: InkWell(
+                                        key: const ValueKey('edu-board-autoplay'),
+                                        onTap: _toggleAutoPlay,
+                                        borderRadius: BorderRadius.circular(16),
+                                        child: ConstrainedBox(
+                                          constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                                          child: Center(
+                                            widthFactor: 1,
+                                            heightFactor: 1,
+                                            child: ClipRRect(
+                                              borderRadius: BorderRadius.circular(15),
+                                              child: Container(
+                                                constraints: const BoxConstraints(minHeight: 34),
+                                                decoration: BoxDecoration(
+                                                  color: autoPlay
+                                                      ? chromeAccent.withValues(alpha: chalk ? 0.28 : 0.16)
+                                                      : primaryPillBg,
+                                                  borderRadius: BorderRadius.circular(15),
+                                                  border: Border.all(
+                                                    color: autoPlay ? chromeAccent : primaryPillBg,
                                                   ),
                                                 ),
-                                              ],
-                                            ),
-                                          ),
-                                          if (autoPlay)
-                                            Positioned(
-                                              left: 0,
-                                              right: 0,
-                                              bottom: 0,
-                                              height: 2,
-                                              child: FractionallySizedBox(
-                                                alignment: Alignment.centerLeft,
-                                                widthFactor: autoProgress,
-                                                child: ColoredBox(color: chromeAccent),
+                                                child: Stack(
+                                                  alignment: Alignment.center,
+                                                  children: [
+                                                    Padding(
+                                                      padding: EdgeInsets.symmetric(
+                                                        horizontal: narrow ? 8 : 10,
+                                                        vertical: 6,
+                                                      ),
+                                                      child: Row(
+                                                        mainAxisSize: MainAxisSize.min,
+                                                        children: [
+                                                          Icon(
+                                                            autoPlay ? AppIcons.stop : AppIcons.play,
+                                                            size: 13,
+                                                            color: autoPlay ? chromeAccent : primaryPillFg,
+                                                          ),
+                                                          const SizedBox(width: 4),
+                                                          Text(
+                                                            autoPlay
+                                                                ? (narrow ? '暂停' : '暂停讲解')
+                                                                : (narrow ? '讲解' : '开始讲解'),
+                                                            maxLines: 1,
+                                                            softWrap: false,
+                                                            style: theme.textTheme.labelSmall?.copyWith(
+                                                              color: autoPlay ? chromeAccent : primaryPillFg,
+                                                              fontWeight: FontWeight.w700,
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                    if (autoPlay)
+                                                      Positioned(
+                                                        left: 0,
+                                                        right: 0,
+                                                        bottom: 0,
+                                                        height: 2,
+                                                        child: FractionallySizedBox(
+                                                          alignment: Alignment.centerLeft,
+                                                          widthFactor: autoProgress,
+                                                          child: ColoredBox(color: chromeAccent),
+                                                        ),
+                                                      ),
+                                                  ],
+                                                ),
                                               ),
                                             ),
-                                        ],
+                                          ),
+                                        ),
                                       ),
                                     ),
                                   ),
-                                ),
-                              );
-                            },
-                          ),
-                          const SizedBox(width: 4),
+                                );
+                              },
+                            ),
+                          ],
+                          SizedBox(width: narrow ? 2 : 4),
                           if (width >= 680)
                             Tooltip(
                               message: '重播当前步板书、激光与红圈批注',
@@ -3982,7 +4015,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               accent: chromeAccent,
                               onTap: _replayCurrentStep,
                             ),
-                          const SizedBox(width: 6),
+                          SizedBox(width: narrow ? 4 : 6),
                           Expanded(
                             child: Text(
                               activeStep.spokenText,
@@ -3991,7 +4024,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               style: theme.textTheme.bodySmall?.copyWith(color: chromeSubFg, height: 1.3),
                             ),
                           ),
-                          const SizedBox(width: 6),
+                          SizedBox(width: narrow ? 4 : 6),
                           FilledButton.tonal(
                             key: const ValueKey('edu-board-next'),
                             style: FilledButton.styleFrom(
@@ -3999,7 +4032,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               foregroundColor: tonalBtnFg,
                               side: chalk ? BorderSide(color: chromeBorder) : null,
                               visualDensity: VisualDensity.compact,
-                              padding: EdgeInsets.symmetric(horizontal: narrow ? 10 : 12, vertical: 7),
+                              padding: EdgeInsets.symmetric(horizontal: narrow ? 8 : 12, vertical: 7),
                             ),
                             onPressed: _activeIndex + 1 < _doc.steps.length
                                 ? () {
@@ -4013,6 +4046,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                   : canRevealMore
                                   ? (narrow ? '下一步' : '展开下一步')
                                   : '已是末步',
+                              maxLines: 1,
+                              softWrap: false,
                             ),
                           ),
                         ],
