@@ -18,7 +18,7 @@
 
 ## 2. 图表
 
-代码：`dsh_ui_chart.dart`（入口与共用的动效、缓存）+ part 文件 `dsh_ui_chart_xy.dart`（柱 / 横柱 / 折线 / 面积 / 堆叠 / 柱线组合）、`dsh_ui_chart_scatter.dart`、`dsh_ui_chart_radar.dart`、`dsh_ui_chart_gauge.dart`、`dsh_ui_chart_heatmap.dart`，第四批的 `dsh_ui_chart_gantt.dart` / `_funnel` / `_waterfall` / `_boxplot` / `_candle` 和共用的表头与坐标轴留白 `dsh_ui_chart_frame.dart`；模型在 `dsh_ui_chart_model.dart`。只给模型卡用：插件视图的 schema 不变，插件写了新字段一律忽略。
+代码：`dsh_ui_chart.dart`（入口与共用的动效、缓存）+ part 文件 `dsh_ui_chart_xy.dart`（柱 / 横柱 / 折线 / 面积 / 堆叠 / 柱线组合）、`dsh_ui_chart_scatter.dart`、`dsh_ui_chart_radar.dart`、`dsh_ui_chart_gauge.dart`、`dsh_ui_chart_heatmap.dart`，第四批的 `dsh_ui_chart_gantt.dart` / `_funnel` / `_waterfall` / `_boxplot` / `_candle` 和共用的表头与坐标轴留白 `dsh_ui_chart_frame.dart`；模型在 `app/lib/dsh_ui/dsh_ui_chart_model.dart`。只给模型卡用：插件视图的 schema 不变，插件写了新字段一律忽略。
 
 | kind | 写法 | 上限 |
 |---|---|---|

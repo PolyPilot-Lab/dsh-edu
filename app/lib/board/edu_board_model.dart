@@ -6,6 +6,7 @@ import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
 
+import '../dsh_ui/dsh_ui_model.dart' show DshUiParsed, parseDshUiUncached;
 import 'edu_board_cue.dart';
 import 'edu_board_fences.dart';
 import 'edu_board_patch.dart' show EduBoardBranchLink;
@@ -595,7 +596,7 @@ final class EduBoardStep {
     this.tag,
     this.say,
     this.lab,
-    this.uiJson,
+    this._uiJson,
     this.cues = const [],
     this.cuePhrases = const {},
     this.blockPhrases = const {},
@@ -626,7 +627,8 @@ final class EduBoardStep {
   final EduLabSpec? lab;
 
   /// Optional embedded `dsh-ui` v1/v2 JSON string (reuses DshUiCard: sliders, plots, charts, tables).
-  final String? uiJson;
+  String? get uiJson => parseEduBoardUiJson(_uiJson);
+  final String? _uiJson;
 
   /// Optional dynamic teacher annotations triggered when this step is focused/spoken.
   final List<EduBoardCue> cues;
@@ -751,7 +753,7 @@ final class EduBoardDoc {
     inkCardHeights: inkCardHeights ?? this.inkCardHeights,
   );
 
-  int get labCount => steps.where((s) => s.lab != null || parseEduBoardUiJson(s.uiJson) != null).length;
+  int get labCount => steps.where((s) => s.lab != null || s.uiJson != null).length;
 
   String get summaryLine =>
       '【无限白板】$title（${columns.length} 列 · ${steps.length} 步${labCount > 0 ? ' · $labCount 个可动组件' : ''}）';
@@ -1216,74 +1218,28 @@ String _stableId(String title, int count) {
   return 'board_${hash.toRadixString(36)}_$count';
 }
 
-/// Union of recognized root component types across `dsh-ui` v1, live v2,
-/// plugin views, and the `genui` dialect (kept pure-Dart outside `lib/ui/`).
-const _knownDshUiRootTypes = <String>{
-  // v1 core
-  'stack', 'row', 'text', 'metric', 'chart', 'compare', 'steps', 'callout', 'options', 'confirm',
-  // plugin + live v2 chat catalog
-  'list', 'keyValue', 'progress', 'table', 'actions', 'image',
-  'textField', 'number', 'stepper', 'toggle', 'slider', 'select', 'segmented', 'chips', 'date', 'time', 'rating',
-  'form', 'tabs', 'collapsible', 'accordion', 'carousel', 'timeline', 'grid', 'badge', 'tag',
-  'avatar', 'codeBlock', 'divider', 'spacer', 'emptyState', 'gallery',
-  'plot', 'quiz', 'timer', 'countdown', 'checklist',
-  // genui dialect root types
-  'col', 'card', 'arrow', 'hero', 'stat', 'keyvalue', 'image-group', 'audio', 'video',
-  'file-tree', 'breadcrumb', 'diff', 'json', 'code', 'icon', 'blocks', 'echart', 'button',
-  'input', 'checkbox', 'radio', 'switch', 'textarea', 'copy', 'link', 'submit', 'svg',
-  'mermaid', 'diagram', 'scene3d', 'map',
-};
+// The same completed step is parsed repeatedly while the next step streams.
+// Keep only the verdict, not a second copy of the sampled view.
+final _boardUiValidity = <String, bool>{};
 
-bool _hasNonEmptyListOrItemWrapper(Object? raw) {
-  if (raw is List) return raw.isNotEmpty;
-  if (raw is Map && raw.length == 1 && raw.containsKey('item')) {
-    return _hasNonEmptyListOrItemWrapper(raw['item']);
-  }
-  return false;
-}
-
-/// Validates and normalizes an embedded `dsh-ui` payload (`step.ui` / `step.uiJson`)
-/// from either a decoded JSON [Map] or a JSON object [String].
-///
-/// Returns canonical JSON text when the root shape is structurally recognizable
-/// by `dsh-ui` (v1, v2 live, or `genui` dialect), or `null` when invalid so
-/// unrenderable payloads never inflate `labCount` or phantom beat slots.
+/// Preserve the original template and bindings. Only a view that parses with
+/// its initial data can take the place of the body behind a prediction gate.
 String? parseEduBoardUiJson(Object? raw) {
-  Map<Object?, Object?>? decoded;
-  if (raw is Map) {
-    decoded = raw;
-  } else if (raw is String) {
-    final trimmed = raw.trim();
-    if (!trimmed.startsWith('{')) return null;
-    try {
-      final parsed = jsonDecode(trimmed);
-      if (parsed is Map) decoded = parsed;
-    } on FormatException {
-      return null;
-    }
+  if (raw is! Map && raw is! String) return null;
+  if (raw is String) {
+    final known = _boardUiValidity[raw];
+    if (known != null) return known ? raw : null;
   }
-  if (decoded == null || decoded.isEmpty) return null;
-
-  if (decoded['v'] == 2 && decoded.containsKey('data') && decoded['data'] != null && decoded['data'] is! Map) {
-    return null;
-  }
-
-  final type = decoded['type'];
-  if (type == null) {
-    final isRootlessGenui = _hasNonEmptyListOrItemWrapper(decoded['items']);
-    final isXmlListWrapper = decoded.length == 1 && _hasNonEmptyListOrItemWrapper(decoded['item']);
-    if (!isRootlessGenui && !isXmlListWrapper) return null;
-  } else if (type is! String || !_knownDshUiRootTypes.contains(type)) {
-    return null;
-  } else if (type == 'stack' || type == 'row') {
-    final hasGenuiItems = type == 'row' && _hasNonEmptyListOrItemWrapper(decoded['items']);
-    final hasChildren = _hasNonEmptyListOrItemWrapper(decoded['children']);
-    if (!hasChildren && !hasGenuiItems) return null;
-  }
-
   try {
-    return jsonEncode(decoded);
-  } catch (_) {
+    final value = raw is String ? jsonDecode(raw) : raw;
+    if (value is! Map) return null;
+    final source = jsonEncode(value);
+    final valid = _boardUiValidity.putIfAbsent(source, () => parseDshUiUncached(source) is DshUiParsed);
+    if (_boardUiValidity.length > 48) _boardUiValidity.remove(_boardUiValidity.keys.first);
+    return valid ? source : null;
+  } on FormatException {
+    return null;
+  } on JsonUnsupportedObjectError {
     return null;
   }
 }

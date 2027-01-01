@@ -3,8 +3,10 @@
 // left marker accent bar, crisp chalk/marker active outline, and smooth
 // chalkboard surface adaptation) rather than a heavy nested SaaS box.
 
+import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:val_latex_flutter/val_latex_flutter.dart';
@@ -31,36 +33,26 @@ import 'edu_board_stroke_font.dart';
 import 'edu_board_title_brush.dart';
 import 'labs/edu_lab_humanities.dart' show EduPredictGateCard;
 
-/// Computes an isolated, content-addressed `DshUiLiveHost` memory key for an
-/// embedded `dsh-ui` block inside a whiteboard step card.
-///
-/// Scoping by [boardId], [stepId], and a deterministic digest of [uiJson]
-/// prevents live slider/input/quiz drafts from leaking across distinct boards
-/// that share default step IDs (`s1`, `s2`) or across in-place `ui` patches,
-/// while preserving drafts across rebuilds of the same unchanged card.
+/// Live drafts survive remounts, but belong to one archive, session and
+/// card revision. IDs may themselves contain colons.
 @visibleForTesting
 String eduBoardUiMemoryKey({
+  String? hostScope,
+  String? sessionId,
   String? boardId,
   required String stepId,
   required String uiJson,
 }) {
-  var h1 = 0x811c9dc5;
-  var h2 = 0x01000193;
-  for (final unit in uiJson.codeUnits) {
-    h1 ^= unit;
-    h1 = (h1 * 0x01000193) & 0xFFFFFFFF;
-    h2 ^= unit ^ (h1 & 0xFF);
-    h2 = (h2 * 0x85ebca6b) & 0xFFFFFFFF;
-  }
-  final digest = '${h1.toRadixString(16).padLeft(8, '0')}${h2.toRadixString(16).padLeft(8, '0')}';
-  final scope = boardId?.trim() ?? '';
-  return 'board:$scope:$stepId:$digest';
+  final identity = jsonEncode([hostScope, sessionId, boardId, stepId, uiJson]);
+  return 'board:${sha256.convert(utf8.encode(identity))}';
 }
 
 class EduBoardCard extends StatefulWidget {
   const EduBoardCard({
     super.key,
     required this.step,
+    this.hostScope,
+    this.sessionId,
     this.boardId,
     required this.active,
     required this.readingPhase,
@@ -89,7 +81,8 @@ class EduBoardCard extends StatefulWidget {
 
   final EduBoardStep step;
 
-  /// Owning board ID used to isolate embedded `dsh-ui` live state across boards.
+  final String? hostScope;
+  final String? sessionId;
   final String? boardId;
   final bool active;
   final bool lecturePaused;
@@ -154,6 +147,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
   final GlobalKey _labKey = GlobalKey();
   Map<EduCueTarget, Rect> _lastAnchors = const {};
   bool _anchorMeasureScheduled = false;
+  String? _uiMemoryKey;
 
   @override
   void initState() {
@@ -164,15 +158,19 @@ class _EduBoardCardState extends State<EduBoardCard> {
   @override
   void didUpdateWidget(covariant EduBoardCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.step.id != widget.step.id ||
+    final uiChanged = oldWidget.step.id != widget.step.id ||
+        oldWidget.hostScope != widget.hostScope ||
+        oldWidget.sessionId != widget.sessionId ||
         oldWidget.boardId != widget.boardId ||
+        oldWidget.step.uiJson != widget.step.uiJson;
+    if (uiChanged) _uiMemoryKey = null;
+    if (uiChanged ||
         oldWidget.step.formula != widget.step.formula ||
         oldWidget.step.title != widget.step.title ||
         oldWidget.step.body != widget.step.body ||
         oldWidget.step.tag != widget.step.tag ||
         oldWidget.step.why != widget.step.why ||
         oldWidget.step.lab != widget.step.lab ||
-        oldWidget.step.uiJson != widget.step.uiJson ||
         oldWidget.active != widget.active ||
         (oldWidget.onAnchorsMeasured == null) != (widget.onAnchorsMeasured == null)) {
       if (oldWidget.step.id != widget.step.id) {
@@ -315,7 +313,8 @@ class _EduBoardCardState extends State<EduBoardCard> {
     final badgeColor = _kindColor(context, chalk);
     final reading = readingPhase != ReadAloudPhase.idle;
 
-    final parsedUi = step.uiJson == null ? null : parseDshUi(step.uiJson!);
+    final uiJson = step.uiJson;
+    final parsedUi = uiJson == null ? null : parseDshUi(uiJson);
     final embeddedView = parsedUi is DshUiParsed ? parsedUi.view : null;
 
     // Pre-lay out every section so lines never jump, then progressively sweep
@@ -497,10 +496,12 @@ class _EduBoardCardState extends State<EduBoardCard> {
 
     Widget? embeddedUiWidget;
     if (embeddedView != null) {
-      final uiMemoryKey = eduBoardUiMemoryKey(
+      final uiMemoryKey = _uiMemoryKey ??= eduBoardUiMemoryKey(
+        hostScope: widget.hostScope,
+        sessionId: widget.sessionId,
         boardId: widget.boardId,
         stepId: step.id,
-        uiJson: step.uiJson!,
+        uiJson: uiJson!,
       );
       final uiChild = EduBoardInteractiveZone(
         child: DshUiCard(

@@ -1,8 +1,11 @@
 import 'dart:convert';
 
 import 'package:dsh_app/board/edu_board_beats.dart';
+import 'package:dsh_app/board/edu_board_encoding.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_board_patch.dart';
+import 'package:dsh_app/board/edu_board_stream.dart';
+import 'package:dsh_app/board/edu_board_vision_payload.dart';
 import 'package:dsh_app/board/edu_lab_humanities_spec.dart';
 import 'package:dsh_app/speech/read_aloud.dart';
 import 'package:dsh_app/ui/board/edu_board_card.dart';
@@ -134,10 +137,10 @@ void main() {
       expect(find.text('4'), findsNothing);
     });
 
-    testWidgets('two boards sharing step id s1 do not leak live quiz picks across boards', (tester) async {
+    testWidgets('colon-containing board and step IDs keep distinct quiz picks', (tester) async {
       final ui = _liveQuizUi();
-      EduBoardStep makeStep(String title) => EduBoardStep(
-        id: 's1',
+      EduBoardStep makeStep(String title, String id) => EduBoardStep(
+        id: id,
         columnIndex: 0,
         order: 0,
         kind: EduStepKind.check,
@@ -157,18 +160,15 @@ void main() {
         ),
       );
 
-      await tester.pumpWidget(buildCard('board_quiz_a', makeStep('测验 A')));
+      await tester.pumpWidget(buildCard('board:quiz', makeStep('测验 A', 's1')));
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('选项A'));
       await tester.pumpAndSettle();
 
-      // Capture state on board A via quiz widget check button availability / selection,
-      // then switch to board B and verify board B has an untouched quiz state.
       final boardAState = tester.state<State>(find.byType(DshUiLiveHost));
-      expect(boardAState, isNotNull);
 
-      await tester.pumpWidget(buildCard('board_quiz_b', makeStep('测验 B')));
+      await tester.pumpWidget(buildCard('board', makeStep('测验 B', 'quiz:s1')));
       await tester.pumpAndSettle();
 
       final boardBState = tester.state<State>(find.byType(DshUiLiveHost));
@@ -177,6 +177,10 @@ void main() {
       final quizStateB = DshUiQuizState.maybeOf(tester.element(find.text('选项A')));
       expect(quizStateB, isNotNull);
       expect(quizStateB!.picks, isEmpty);
+
+      await tester.pumpWidget(buildCard('board:quiz', makeStep('测验 A', 's1')));
+      await tester.pumpAndSettle();
+      expect(DshUiQuizState.maybeOf(tester.element(find.text('选项A')))!.of('view').picked, {0});
     });
   });
 
@@ -281,7 +285,7 @@ void main() {
       expect(timeline.windows.containsKey(EduBoardBeatSlot.lab), isFalse);
     });
 
-    test('parseEduBoardUiJson covers every known dsh-ui chat, plugin, and genui root type', () {
+    test('root acceptance matches the card parser even when a known type lacks required fields', () {
       for (final type in {...dshUiChatComponents, ...dshUiPluginComponents, ...genuiOnlyTypes}) {
         final Map<String, Object?> sample = (type == 'stack' || type == 'row')
             ? {
@@ -291,7 +295,11 @@ void main() {
                 ],
               }
             : {'type': type};
-        expect(parseEduBoardUiJson(sample), isNotNull, reason: 'Root type "$type" must be accepted');
+        expect(
+          parseEduBoardUiJson(sample) != null,
+          parseDshUiUncached(jsonEncode(sample)) is DshUiParsed,
+          reason: 'Root type "$type"',
+        );
       }
       // Rootless genui `{title, items}` is also accepted.
       expect(
@@ -303,6 +311,144 @@ void main() {
         }),
         isNotNull,
       );
+    });
+  });
+
+  group('embedded UI through the board wire formats', () {
+    const badPlot = {
+      'v': 2,
+      'type': 'plot',
+      'x': [-10, -1],
+      'fn': 'sqrt(x)',
+    };
+    const validPlot = {'type': 'plot', 'fn': 'x'};
+    const bound = {
+      'v': 2,
+      'type': 'stack',
+      'data': {
+        'rows': [validPlot],
+      },
+      'children': {r'$': 'data.rows'},
+    };
+    const predict = {
+      'question': '猜一猜',
+      'options': ['有解', '无解'],
+    };
+
+    test('only rendered media gets lab beats or leaves a prediction body visible', () {
+      const invalidStack = {
+        'v': 2,
+        'type': 'stack',
+        'children': [
+          badPlot,
+          {'type': 'bogus'},
+        ],
+      };
+      const mixed = {
+        'v': 2,
+        'type': 'stack',
+        'children': [badPlot, validPlot],
+      };
+      final steps = [
+        {'id': 'bad', 'body': '隐藏答案', 'predict': predict, 'ui': badPlot},
+        {'id': 'empty', 'body': '仍须隐藏', 'predict': predict, 'uiJson': jsonEncode(invalidStack)},
+        {'id': 'mixed', 'body': '看图回答', 'predict': predict, 'ui': mixed},
+        {'id': 'bound', 'ui': bound},
+        {'id': 'noContent', 'ui': badPlot},
+        {
+          'id': 'nested',
+          'ui': {
+            'v': 2,
+            'type': 'row',
+            'children': [invalidStack],
+          },
+        },
+        {
+          'id': 'missingRows',
+          'ui': {...bound, 'data': {}},
+        },
+      ];
+      final source = jsonEncode({'steps': steps});
+      final ndjson = steps.map((step) => jsonEncode({'type': 'step', ...step})).join('\n');
+      final patch = jsonEncode({'op': 'append_step', 'steps': steps.skip(1).toList()});
+      final base = parseEduBoard(
+        jsonEncode({
+          'steps': [steps.first],
+        }),
+      )!;
+      final open = '```dsh-board-patch\n$patch';
+      final complete = parseEduBoard(source)!;
+      final docs = [
+        complete,
+        parseStreamingEduBoard('```dsh-board\n${source.substring(0, source.length - 2)},{"title":"写入中"')!.doc,
+        parseStreamingEduBoard('```dsh-board-stream\n$ndjson\n')!.doc,
+        applyEduBoardPatches(base, extractEduBoardPatches('$open\n```')).doc,
+        applyEduBoardPatches(base, extractStreamingEduBoardPatches(open).ops).doc,
+        parseEduBoard(encodeEduBoard(complete))!,
+      ];
+      for (final doc in docs) {
+        expect(doc.steps.map((s) => s.id), ['bad', 'empty', 'mixed', 'bound']);
+        expect(doc.labCount, 2);
+        for (final step in doc.steps) {
+          final hasUi = step.id == 'mixed' || step.id == 'bound';
+          expect(step.uiJson != null, hasUi);
+          final beats = resolveStepBeatTimeline(step, boundaries: const []);
+          expect(beats.windows.containsKey(EduBoardBeatSlot.lab), hasUi);
+        }
+        final locked = visibleBoardForVision(doc, revealedCount: doc.steps.length);
+        expect(locked.steps.map((s) => s.body), ['', '', '看图回答', '']);
+        final unlocked = visibleBoardForVision(doc, revealedCount: doc.steps.length, unlockedPredictStepIds: {'bad'});
+        expect(unlocked.steps.first.body, '隐藏答案');
+        expect(jsonDecode(doc.steps.last.uiJson!), bound);
+        final parsed = parseDshUi(doc.steps.last.uiJson!) as DshUiParsed;
+        expect(parsed.view.nodes.whereType<DshUiPlot>(), hasLength(1));
+        final mixedView = parseDshUi(doc.steps[2].uiJson!) as DshUiParsed;
+        expect(mixedView.view.nodes.whereType<DshUiPlot>(), hasLength(1));
+      }
+    });
+
+    test('update_step clears explicit invalid replacements but preserves omitted UI', () {
+      final doc = parseEduBoard(
+        jsonEncode({
+          'steps': [
+            {'id': 's', 'body': '旧正文', 'predict': predict, 'ui': bound},
+          ],
+        }),
+      )!;
+      EduBoardDoc update(Map<String, Object?> fields) {
+        final op = jsonEncode({
+          'op': 'update_step',
+          'stepId': 's',
+          'patch': {'body': '新正文', ...fields},
+        });
+        return applyEduBoardPatches(doc, extractEduBoardPatches('```dsh-board-patch\n$op\n```')).doc;
+      }
+
+      expect(update({}).steps.single.uiJson, doc.steps.single.uiJson);
+      expect(update({'uiJson': _liveStepperUi()}).steps.single.uiJson, _liveStepperUi());
+      for (final fields in [
+        {'ui': badPlot},
+        {
+          'ui': {
+            ...bound,
+            'data': {
+              'rows': [badPlot],
+            },
+          },
+        },
+        {'uiJson': jsonEncode(badPlot)},
+        {
+          'ui': {'type': 'unknown'},
+        },
+        {'uiJson': '{bad'},
+        {'ui': null},
+      ]) {
+        final patched = update(fields);
+        expect(patched.steps.single.body, '新正文');
+        expect(patched.steps.single.uiJson, isNull);
+        expect(patched.labCount, 0);
+        expect(visibleBoardForVision(patched, revealedCount: 1).steps.single.body, isEmpty);
+      }
     });
   });
 

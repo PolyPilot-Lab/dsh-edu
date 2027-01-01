@@ -12,6 +12,7 @@ import 'package:dsh_app/ui/board/edu_board_card.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/board/edu_board_scratchpad.dart';
 import 'package:dsh_app/ui/board/edu_board_study.dart';
+import 'package:dsh_app/ui/chat/dsh_ui/dsh_ui_live.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -74,7 +75,7 @@ const _fourStepJson = r'''
 ''';
 
 class _MemoryArchive extends EduBoardArchive {
-  _MemoryArchive() : super(rootDir: () async => throw StateError('in-memory test archive'));
+  _MemoryArchive({super.hostScope}) : super(rootDir: () async => throw StateError('in-memory test archive'));
 
   final Map<String, EduBoardSnapshot> boards = {};
   Completer<void>? loadGate;
@@ -139,6 +140,40 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+  });
+
+  testWidgets('live edits belong to the bound archive and session across rebuilds and remounts', (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    resetDshUiLiveMemory();
+    addTearDown(resetDshUiLiveMemory);
+    final owner = ProviderContainer();
+    addTearDown(owner.dispose);
+    final first = _MemoryArchive(hostScope: 'remote:a');
+    final second = _MemoryArchive(hostScope: 'remote');
+    const raw =
+        '{"id":"same","steps":[{"id":"s1","title":"演示","ui":'
+        '{"v":2,"type":"stepper","label":"系数","bind":"k","min":0,"max":10,"data":{"k":2}}}]}';
+
+    Future<void> open(_MemoryArchive archive, String session, int expected) async {
+      await tester.pumpWidget(
+        _wrap(EduBoardPage(doc: parseEduBoard(raw)!, archive: archive, study: EduBoardStudy(owner, session))),
+      );
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: find.byType(DshUiLiveHost), matching: find.text('$expected')), findsOneWidget);
+    }
+
+    await open(first, 'b', 2);
+    await tester.tap(find.byKey(const ValueKey('stepper-up:view')));
+    await tester.pumpAndSettle();
+    await open(first, 'b', 3);
+    await open(second, 'b', 2);
+    await open(first, 'c', 2);
+    await open(second, 'a:b', 2); // Same colon-joined scope as remote:a + b.
+    await open(first, 'b', 3);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await open(_MemoryArchive(hostScope: 'remote:a'), 'b', 3);
   });
 
   group('EduBoardPage strict progressive step-by-step reveal', () {

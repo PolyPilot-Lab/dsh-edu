@@ -384,7 +384,7 @@ List<String> _selected(Object? raw) => switch (raw) {
 
 String? _icon(Object? raw, String path, _Ctx ctx) {
   if (raw == null || raw is DshUiMissing) return null;
-  if (raw is String && nativeIcon(raw) != null) return raw;
+  if (raw is String && (ctx.hasIcon?.call(raw) ?? true)) return raw;
   ctx.note(path, appL10n.plugViewUnknownIcon(_show(raw)));
   return '';
 }
@@ -800,7 +800,12 @@ DshUiDataImage? _dataSource(String src, String path, _Ctx ctx) {
 /// 不走缓存（缓存在 `dsh_ui_plugin.dart` 的 `parsePluginView`）。
 ///
 /// [view] 是已解码的 JSON，或一段 JSON 文本（严格 JSON，不容忍注释）。
-DshUiParse parseDshUiPluginUncached(Object? view, {Object? data, DshUiProfile profile = DshUiProfile.panel}) {
+DshUiParse parseDshUiPluginUncached(
+  Object? view, {
+  Object? data,
+  DshUiProfile profile = DshUiProfile.panel,
+  bool Function(String)? hasIcon,
+}) {
   assert(profile.plugin);
   Object? json = view;
   if (view is String) {
@@ -833,5 +838,5 @@ DshUiParse parseDshUiPluginUncached(Object? view, {Object? data, DshUiProfile pr
         )
       : json;
   final resolved = resolveDshUiBindings(template, data, view: true);
-  return dshUiFromJson(resolved, bytes: size.bytes, profile: profile, issues: issues);
+  return dshUiFromJson(resolved, bytes: size.bytes, profile: profile, issues: issues, hasIcon: hasIcon);
 }

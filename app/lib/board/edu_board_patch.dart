@@ -108,7 +108,7 @@ final class EduBoardStepDraft {
     final body = _str(m['body'] ?? m['text']) ?? '';
     final formula = _str(m['formula'] ?? m['latex']);
     final lab = EduLabSpec.tryParse(m['lab']);
-    final uiJson = _parseUiJson(m['ui'] ?? m['uiJson']);
+    final uiJson = parseEduBoardUiJson(m['ui'] ?? m['uiJson']);
     final predict = EduPredictChallenge.tryParse(m['predict'] ?? m['predictChallenge']);
     final sourceRef = EduStepSourceRef.tryParse(m['sourceRef'] ?? m['source_ref'] ?? m['source']);
     final closedBook = EduStepClosedBookSpec.tryParse(
@@ -262,6 +262,7 @@ sealed class EduBoardPatchOp {
     final rawScratchpad = fields['scratchpad'] ?? fields['allowScratchpad'] ?? fields['allow_scratchpad'];
     final allowScratchpad = rawScratchpad is bool ? rawScratchpad : null;
 
+    final uiJson = parseEduBoardUiJson(fields['ui'] ?? fields['uiJson']);
     final patch = EduBoardUpdateStepPatch(
       stepId: stepId,
       stepKind: hasKind ? EduStepKind.parse(fields['kind']) : null,
@@ -272,7 +273,8 @@ sealed class EduBoardPatchOp {
       tag: _str(fields['tag']),
       say: _str(fields['say'] ?? fields['narration']),
       lab: EduLabSpec.tryParse(fields['lab']),
-      uiJson: _parseUiJson(fields['ui'] ?? fields['uiJson']),
+      uiJson: uiJson,
+      clearUi: uiJson == null && (fields.containsKey('ui') || fields.containsKey('uiJson')),
       cues: parsedCues,
       cuePhrases: parsedCuePhrases,
       blockPhrases: parsedBlockPhrases,
@@ -352,6 +354,7 @@ final class EduBoardUpdateStepPatch extends EduBoardPatchOp {
     this.say,
     this.lab,
     this.uiJson,
+    this.clearUi = false,
     this.cues,
     this.cuePhrases,
     this.blockPhrases,
@@ -371,6 +374,10 @@ final class EduBoardUpdateStepPatch extends EduBoardPatchOp {
   final String? say;
   final EduLabSpec? lab;
   final String? uiJson;
+
+  /// Only an omitted field inherits the old card. An invalid replacement
+  /// must not leave an unrelated illustration next to the new body.
+  final bool clearUi;
   final List<EduBoardCue>? cues;
   final Map<String, String>? cuePhrases;
   final Map<String, String>? blockPhrases;
@@ -389,6 +396,7 @@ final class EduBoardUpdateStepPatch extends EduBoardPatchOp {
       say != null ||
       lab != null ||
       uiJson != null ||
+      clearUi ||
       cues != null ||
       cuePhrases != null ||
       blockPhrases != null ||
@@ -746,7 +754,7 @@ EduBoardPatchedResult applyEduBoardPatches(
           tag: op.tag ?? existing.tag,
           say: op.say ?? existing.say,
           lab: op.lab ?? existing.lab,
-          uiJson: op.uiJson ?? existing.uiJson,
+          uiJson: op.clearUi ? null : op.uiJson ?? existing.uiJson,
           cues: nextCues,
           cuePhrases: nextCuePhrases,
           blockPhrases: op.blockPhrases ?? existing.blockPhrases,
@@ -990,8 +998,6 @@ List<EduBoardStepDraft> _parseDraftSteps(Map<String, Object?> map, {required boo
   }
   return const [];
 }
-
-String? _parseUiJson(Object? raw) => parseEduBoardUiJson(raw);
 
 String? _stepRefString(Object? raw) {
   if (raw is String) return _str(raw);
