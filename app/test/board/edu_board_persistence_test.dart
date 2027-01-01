@@ -369,6 +369,19 @@ void main() {
     });
   }
 
+  test('a passive title correction keeps zero progress and an empty preview', () async {
+    final root = await Directory.systemTemp.createTemp('dsh-board-title-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(rootDir: () async => root);
+    final raw = _source('A');
+    final corrected = raw.replaceFirst('Board A', 'Corrected title');
+    await archive.saveSnapshot(EduBoardSnapshot.fromDoc(_board('A'), rawBoardJson: raw, revealedCount: 0));
+    final result = await archive.saveDocument(EduBoardSnapshot.fromDoc(parseEduBoard(corrected)!, rawBoardJson: corrected));
+    expect(result!.title, 'Corrected title');
+    expect(result.revealedCount, 0);
+    expect((await archive.listSnapshots()).single.summary, isNull);
+  });
+
   test('raw chat replays preserve same-length updates and still allow subsequent replacements', () async {
     final root = await Directory.systemTemp.createTemp('dsh-board-revisions-');
     addTearDown(() => root.delete(recursive: true));
