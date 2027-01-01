@@ -1099,10 +1099,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 600));
       expect(find.byKey(const ValueKey('edu-stroke-formula-s1')), findsOneWidget);
 
-      // Tapping the card skips the rest of the writing animation immediately.
+      // Tapping the card skips the rest of the writing animation immediately
+      // while preserving the completed handwritten stroke formula (no Math.tex swap).
       await tester.tap(find.text('求切线斜率'));
       await tester.pump();
-      expect(find.byKey(const ValueKey('edu-stroke-formula-s1')), findsNothing);
+      final skippedStroke = tester.widget<EduStrokeFormulaView>(find.byKey(const ValueKey('edu-stroke-formula-s1')));
+      expect(skippedStroke.progress, 1.0);
+      expect(skippedStroke.showNib, isFalse);
       // The formula can settle before the timer-driven teacher cues. Advance
       // through their original writing window even when no frame is pending.
       await tester.pump(Duration(milliseconds: EduBoardWritingNotifier.durationMsForStep(doc.steps.first)));

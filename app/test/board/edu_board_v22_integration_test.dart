@@ -411,9 +411,11 @@ void main() {
       await tester.pump(const Duration(milliseconds: 650));
       expect(find.byType(EduStrokeFormulaView), findsOneWidget);
 
-      // Let step 1 finish writing cleanly.
+      // Let step 1 finish writing cleanly -> stroke formula stays handwritten at progress=1.0.
       await tester.pumpAndSettle();
-      expect(find.byType(EduStrokeFormulaView), findsNothing);
+      final settledStroke = tester.widget<EduStrokeFormulaView>(find.byType(EduStrokeFormulaView));
+      expect(settledStroke.progress, 1.0);
+      expect(settledStroke.showNib, isFalse);
       final settledCard = tester.widget<EduBoardCard>(find.byType(EduBoardCard).first);
       expect(settledCard.writingActive, isFalse);
       expect(settledCard.writeProgress, closeTo(1.0, 1e-6));
@@ -888,10 +890,13 @@ void main() {
       await tester.pump();
       await tester.pump();
 
-      // Under reduced motion, step 1 resolves immediately with zero active clipping or stroke formula.
+      // Under reduced motion, step 1 resolves immediately with zero active animation
+      // while keeping the stroke-capable formula in its completed handwritten form.
       final card = tester.widget<EduBoardCard>(find.byType(EduBoardCard).first);
       expect(card.writeProgress, closeTo(1.0, 1e-6));
-      expect(find.byType(EduStrokeFormulaView), findsNothing);
+      final reducedStroke = tester.widget<EduStrokeFormulaView>(find.byType(EduStrokeFormulaView));
+      expect(reducedStroke.progress, 1.0);
+      expect(reducedStroke.showNib, isFalse);
 
       // Cycle board surface and toggle tablet handwriting mode cleanly in 1 frame.
       await tester.tap(find.byKey(const ValueKey('edu-board-surface')));
