@@ -151,6 +151,66 @@ void main() {
     }
   });
 
+  test('inch marks in unquoted fields never swallow the separator or the next record', () {
+    for (final delimiter in [',', '\t']) {
+      for (final answer in ['1"=2.54厘米', '2.54厘米']) {
+        final table = '题目,答案\n1" 等于多少厘米？,$answer'.replaceAll(',', delimiter);
+        for (final source in [table, '$table\n最大行星？$delimiter木星\n\n3. 计算1+1？\n答案：2']) {
+          final analysis = EduMaterialIntakePipeline.analyze(fileName: '试卷.txt', rawText: source);
+          final view = redactMaterialPages([EduSourcePageRecord(pageNumber: 1, text: source)], analysis.questions);
+          expect(analysis.firstQuestionStem, '1" 等于多少厘米？', reason: source);
+          expect(analysis.questions.map((q) => q.maskedAnswer), [
+            answer,
+            if (source != table) ...['木星', '2'],
+          ]);
+          for (final preview in [
+            view.safePageText,
+            for (final q in analysis.questions) q.buildStudentPrompt(),
+            for (final mode in ['practiceMasked', 'whiteboardLecture', 'quickReference'])
+              EduMaterialIntakePipeline.buildIntakePrompt(subject: '数学', analyzed: analysis, modeName: mode),
+          ]) {
+            expect(preview, isNot(matches(RegExp(r'2\.54|木星'))), reason: source);
+          }
+        }
+      }
+    }
+  });
+
+  test('one-column gaps do not end a table or turn damaged records into questions', () {
+    for (final delimiter in [',', '\t']) {
+      for (final gap in ['未填', '1. SECRET？\n\n未填', '尚未录入\n\nSECRET？']) {
+        final table = '题目,答案\n$gap\n最大行星？,木星'.replaceAll(',', delimiter);
+        for (final source in [table, '$table\n\n2. 计算1+1？\n答案：2']) {
+          final analysis = EduMaterialIntakePipeline.analyze(fileName: '试卷.txt', rawText: source);
+          expect(analysis.firstQuestionStem, '最大行星？', reason: source);
+          expect(analysis.questions.map((q) => q.maskedAnswer), ['木星', if (source != table) '2']);
+          final view = redactMaterialPages([EduSourcePageRecord(pageNumber: 1, text: source)], analysis.questions);
+          expect(view.safePageText, isNot(matches(RegExp('木星|SECRET|未填'))));
+        }
+      }
+    }
+  });
+
+  test('a numbered question after the table can have its own comma-separated answer', () {
+    const source = '题目,答案\n1. 未填？\n答案是什么？,木星\n\n2. 最小的两个素数是？\n答案：2,3';
+    final analysis = EduMaterialIntakePipeline.analyze(fileName: '试卷.csv', rawText: source);
+    expect(analysis.questions.map((q) => q.stem), ['答案是什么？', '最小的两个素数是？']);
+    expect(analysis.questions.map((q) => q.maskedAnswer), ['木星', '2,3']);
+  });
+
+  test('an inch mark before a multiline field cannot cancel its opening quote', () {
+    for (final delimiter in [',', '\t']) {
+      final source = '题目,答案\n1" 等于多少？,"第一行\n---\n2. SECRET？\n末行"\n地球卫星？,月球\n\n3. 计算1+1？\n答案：2'.replaceAll(
+        ',',
+        delimiter,
+      );
+      final analysis = EduMaterialIntakePipeline.analyze(fileName: '试卷.txt', rawText: source);
+      expect(analysis.extracted.pages, hasLength(1));
+      expect(analysis.questions.map((q) => q.maskedAnswer), ['月球', '2']);
+      expect(analysis.questions.map((q) => q.buildStudentPrompt()).join(), isNot(matches(RegExp('月球|SECRET|末行'))));
+    }
+  });
+
   test('page markers inside quoted table answers cannot start a new question', () {
     for (final delimiter in [',', '\t']) {
       for (final marker in ['---', '\f']) {
