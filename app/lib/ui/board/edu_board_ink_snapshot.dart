@@ -12,6 +12,8 @@ import '../../board/edu_board_ink.dart';
 import '../../board/edu_board_model.dart';
 import '../../board/edu_board_vision_payload.dart';
 import '../../state/attachments.dart';
+import '../theme/typography.dart';
+import 'edu_board_ink_renderer.dart';
 
 /// High-contrast light ivory paper palette engineered for maximum VLM math/OCR
 /// accuracy, even when the student originally wrote on dark chalkboard.
@@ -34,11 +36,6 @@ abstract final class _SnapshotPalette {
   static const formulaBg = Color(0xFFFFFFFF);
   static const formulaBorder = Color(0xFFD5DFEC);
   static const formulaText = Color(0xFF1E293B);
-
-  // Ultra-high-contrast ink tones on ivory paper.
-  static const inkBlue = Color(0xFF0B3D91);
-  static const inkRed = Color(0xFFC81E1E);
-  static const inkHighlighter = Color(0x96F5B700);
 }
 
 const _sansFamily = 'Roboto';
@@ -103,18 +100,16 @@ Future<Uint8List> renderEduInkSnapshotPng({
     _paintStepHeaderBox(canvas, header.step, header.rect, visibleWorld: effectiveRect);
   }
 
-  // 4. Student ink strokes: highlighters first (multiply blend), then crisp tapered pen strokes.
+  // 4. Student ink strokes: shared corner-preserving renderer on high-contrast ivory paper.
   final minPenWorldWidth = 1.65 / uniformScale;
-  for (final stroke in strokes) {
-    if (stroke.kind == EduInkKind.highlighter) {
-      _paintHighlighterStroke(canvas, stroke);
-    }
-  }
-  for (final stroke in strokes) {
-    if (stroke.kind != EduInkKind.highlighter) {
-      _paintPenStroke(canvas, stroke, minWorldWidth: minPenWorldWidth);
-    }
-  }
+  EduInkStrokeRenderer.paintStrokes(
+    canvas,
+    strokes,
+    style: EduInkRenderStyle.forVlmSnapshot(
+      minPenWidth: minPenWorldWidth,
+      minHighlighterWidth: 6.0,
+    ),
+  );
 
   canvas.restore();
 
@@ -280,8 +275,8 @@ void _paintStepHeaderBox(
     text: TextSpan(
       text: titleText,
       style: const TextStyle(
-        fontFamily: _sansFamily,
-        fontFamilyFallback: _sansFallback,
+        fontFamily: AppType.boardHandCnFamily,
+        fontFamilyFallback: AppType.boardHandCnFallback,
         fontSize: 12.5,
         fontWeight: FontWeight.w600,
         color: _SnapshotPalette.titleText,
@@ -388,99 +383,6 @@ void _paintStepHeaderBox(
   }
 
   canvas.restore();
-}
-
-void _paintHighlighterStroke(Canvas canvas, EduInkStroke stroke) {
-  final pts = stroke.points;
-  if (pts.isEmpty) return;
-
-  final paint = Paint()
-    ..color = _SnapshotPalette.inkHighlighter
-    ..strokeWidth = math.max(stroke.width, 6.0)
-    ..strokeCap = StrokeCap.square
-    ..strokeJoin = StrokeJoin.round
-    ..style = PaintingStyle.stroke
-    ..blendMode = BlendMode.multiply
-    ..isAntiAlias = true;
-
-  if (pts.length == 1) {
-    canvas.drawCircle(
-      pts.first,
-      paint.strokeWidth * 0.5,
-      Paint()
-        ..color = _SnapshotPalette.inkHighlighter
-        ..blendMode = BlendMode.multiply,
-    );
-    return;
-  }
-
-  final path = Path()..moveTo(pts.first.dx, pts.first.dy);
-  for (var i = 1; i < pts.length - 1; i++) {
-    final mid = (pts[i] + pts[i + 1]) * 0.5;
-    path.quadraticBezierTo(pts[i].dx, pts[i].dy, mid.dx, mid.dy);
-  }
-  path.lineTo(pts.last.dx, pts.last.dy);
-  canvas.drawPath(path, paint);
-}
-
-void _paintPenStroke(Canvas canvas, EduInkStroke stroke, {required double minWorldWidth}) {
-  final pts = stroke.points;
-  if (pts.isEmpty) return;
-
-  final color = switch (stroke.kind) {
-    EduInkKind.blue => _SnapshotPalette.inkBlue,
-    EduInkKind.red => _SnapshotPalette.inkRed,
-    EduInkKind.highlighter => _SnapshotPalette.inkHighlighter,
-  };
-  final width = math.max(stroke.width, minWorldWidth);
-
-  if (pts.length == 1) {
-    canvas.drawCircle(
-      pts.first,
-      width * 0.52,
-      Paint()
-        ..color = color
-        ..isAntiAlias = true,
-    );
-    return;
-  }
-
-  void fillTapered(List<Offset> segPts, List<double> segPrs, double w) {
-    final outline = buildTaperedStrokeOutline(segPts, segPrs, w);
-    if (outline.length < 3) {
-      final fallback = Paint()
-        ..color = color
-        ..strokeWidth = w
-        ..strokeCap = StrokeCap.round
-        ..strokeJoin = StrokeJoin.round
-        ..style = PaintingStyle.stroke
-        ..isAntiAlias = true;
-      canvas.drawLine(segPts.first, segPts.last, fallback);
-      return;
-    }
-    final path = Path()..moveTo(outline.first.dx, outline.first.dy);
-    for (var i = 1; i < outline.length; i++) {
-      final prev = outline[i - 1];
-      final curr = outline[i];
-      final mid = Offset((prev.dx + curr.dx) * 0.5, (prev.dy + curr.dy) * 0.5);
-      path.quadraticBezierTo(prev.dx, prev.dy, mid.dx, mid.dy);
-    }
-    path.close();
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = color
-        ..style = PaintingStyle.fill
-        ..isAntiAlias = true,
-    );
-  }
-
-  fillTapered(pts, stroke.pressures, width);
-  for (final wing in stroke.extras) {
-    if (wing.length >= 2) {
-      fillTapered(wing, List<double>.filled(wing.length, 0.92), width * 0.92);
-    }
-  }
 }
 
 String _formatFormulaReference(String raw) {
