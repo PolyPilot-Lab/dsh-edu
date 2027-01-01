@@ -174,16 +174,6 @@ abstract final class EduMaterialIntakePipeline {
   static int _materialIdSeq = 0;
 
   static final RegExp _kControlCharsRe = RegExp(r'[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]');
-  static final RegExp _kAnswerLineGuardRe = RegExp(
-    r'^\s*(?:#{1,6}\s*)?(?:'
-    r'[【\[]?(?:参考答案(?:及解析)?|正确答案|标准答案|答案汇总|答案及解析|答案解析|参考解析|参考解答|answer\s*key|answers)[】\]]?(?:\s*[:：]?|\s|$)'
-    r'|[【\[](?:答案|解析|详解|解题思路|解答|答|解|answer|solution|explanation)[】\]]'
-    r'|(?:答案|解析|详解|解题思路|解答|answer|solution|explanation)(?:\s*[:：]|\s*$)'
-    r'|答案\s+\S'
-    r'|(?:答|解)\s*[:：]'
-    r')',
-    caseSensitive: false,
-  );
   static final RegExp _kSectionHeadingRe = RegExp(
     r'^\s*(?:'
     r'#{1,6}\s+\S'
@@ -260,7 +250,7 @@ abstract final class EduMaterialIntakePipeline {
     }
 
     final questions = splitExamQuestions(extracted);
-    final rawFirstStem = questions.isEmpty ? null : questions.first.stem.trim();
+    final rawFirstStem = questions.isEmpty ? null : questions.first.studentStem.trim();
 
     return EduAnalyzedIntake(
       extracted: extracted,
@@ -419,7 +409,7 @@ abstract final class EduMaterialIntakePipeline {
 
     if (analyzed.hasText) {
       for (final page in analyzed.extracted.pages) {
-        final excerpt = _safeExcerpt(page.text, stripAnswerLines: true, maxChars: 600);
+        final excerpt = _safeExcerpt(page.text, maxChars: 600);
         if (excerpt.isNotEmpty) {
           buf
             ..writeln('来源页：${page.label}')
@@ -471,7 +461,7 @@ abstract final class EduMaterialIntakePipeline {
 
     if (analyzed.hasText) {
       final firstPage = analyzed.extracted.pages.first;
-      final excerpt = _safeExcerpt(firstPage.text, stripAnswerLines: false, maxChars: 800);
+      final excerpt = _safeExcerpt(firstPage.text, maxChars: 800);
       buf
         ..writeln('精讲节选（${firstPage.label}）：')
         ..writeln()
@@ -510,7 +500,7 @@ abstract final class EduMaterialIntakePipeline {
       buf.writeln('已收录页签：$pageLabels$suffix');
 
       final firstPage = analyzed.extracted.pages.first;
-      final preview = _safeExcerpt(firstPage.text, stripAnswerLines: false, maxChars: 700);
+      final preview = _safeExcerpt(firstPage.text, maxChars: 700);
       buf
         ..writeln()
         ..writeln('首页摘录（${firstPage.label}）：')
@@ -550,37 +540,33 @@ abstract final class EduMaterialIntakePipeline {
     return 'mat_${timestampUtc.microsecondsSinceEpoch.toRadixString(36)}_$digest';
   }
 
-  static String _safeExcerpt(String raw, {required bool stripAnswerLines, required int maxChars}) {
+  static String _safeExcerpt(String raw, {required int maxChars}) {
     final sanitized = stripPromptInjectionLines(raw);
-    if (stripAnswerLines && containsAnswerTable(sanitized)) return '';
+    if (containsAnswerTable(sanitized)) return '';
     final lines = sanitized.split('\n');
     final kept = <String>[];
     var inAnswerBlock = false;
     for (final line in lines) {
       final trimmed = line.trim();
       if (trimmed.isEmpty) continue;
-      if (stripAnswerLines) {
-        final norm = normalizeHalfWidth(trimmed);
-        if (_kAnswerLineGuardRe.hasMatch(norm)) {
-          inAnswerBlock = true;
+      final norm = normalizeHalfWidth(trimmed);
+      if (isStandaloneAnswerLine(norm)) {
+        inAnswerBlock = true;
+        continue;
+      }
+      if (inAnswerBlock) {
+        if (_kSectionHeadingRe.hasMatch(norm) || _kNewQuestionStemRe.hasMatch(norm)) {
+          inAnswerBlock = false;
+        } else {
           continue;
         }
-        if (inAnswerBlock) {
-          if (_kSectionHeadingRe.hasMatch(norm) || _kNewQuestionStemRe.hasMatch(norm)) {
-            inAnswerBlock = false;
-          } else {
-            continue;
-          }
-        }
-        final stripped = _stripInlineAnswers(trimmed);
-        if (stripped.enteredAnswerTail) {
-          inAnswerBlock = true;
-        }
-        if (stripped.text.isEmpty) continue;
-        kept.add(stripped.text);
-      } else {
-        kept.add(trimmed);
       }
+      final stripped = _stripInlineAnswers(trimmed);
+      if (stripped.enteredAnswerTail) {
+        inAnswerBlock = true;
+      }
+      if (stripped.text.isEmpty) continue;
+      kept.add(stripped.text);
     }
     final joined = kept.join('\n');
     if (joined.length <= maxChars) return joined;
@@ -721,7 +707,7 @@ final class EduActiveSprint {
     final nextIdx = currentIndex + 1;
     if (nextIdx < 0 || nextIdx >= queue.length) return null;
     final next = queue[nextIdx];
-    final singleLine = _clipSingleLine(next.stem, 56);
+    final singleLine = _clipSingleLine(next.studentStem, 56);
     if (singleLine.isEmpty) return '第 ${next.numberLabel} 题';
     return '第 ${next.numberLabel} 题 · $singleLine';
   }
@@ -877,7 +863,7 @@ final class EduActiveSprint {
       'remainingSeconds: $remainingSeconds, index: $currentIndex/${queue.length}, paused: $paused)';
 
   static String _formatSummaryQuestionLine(EduParsedQuestion q) {
-    final stemPreview = _clipSingleLine(q.stem, 72);
+    final stemPreview = _clipSingleLine(q.studentStem, 72);
     return '- 第 ${q.numberLabel} 题（${q.sourceFile} · ${q.pageLabel}）：$stemPreview';
   }
 
@@ -1068,7 +1054,7 @@ final eduSprintControllerProvider = NotifierProvider<EduSprintController, EduAct
   EduSprintController.new,
 );
 
-/// Builds the canonical study-ledger key (`<科目>/<来源·第N题>`) for a parsed question.
+/// Builds the canonical study-ledger key for a parsed question.
 String eduLedgerKeyForQuestion({
   required String subject,
   required EduParsedQuestion question,
@@ -1077,7 +1063,8 @@ String eduLedgerKeyForQuestion({
   final effectiveSubject = cleanSubject.isEmpty ? '未分科' : cleanSubject;
   if (question.ledgerKey case final key?) return key;
   final source = question.sourceFile.trim().isEmpty ? '练习' : question.sourceFile.trim();
-  return '$effectiveSubject/$source·第${question.numberLabel}题';
+  final suffix = question.ledgerTag == null ? '' : '·${question.ledgerTag}';
+  return '$effectiveSubject/$source·第${question.numberLabel}题$suffix';
 }
 
 /// Atomically records a sprint question outcome in [StudyLedgerLocalWriter]
