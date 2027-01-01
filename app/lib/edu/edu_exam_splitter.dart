@@ -425,9 +425,18 @@ final RegExp _kChineseNumberedKey = RegExp(r'第\s*(\d{1,4})\s*题\s*[:：.．�
 
 /// Splits an extracted [EduExtractedMaterial] into structured [EduParsedQuestion] items
 /// while sharing two-pass answer-key binding across all pages/slides/sheets.
-List<EduParsedQuestion> splitExamQuestions(EduExtractedMaterial material, {bool legacyKeys = false}) {
+List<EduParsedQuestion> splitExamQuestions(
+  EduExtractedMaterial material, {
+  bool legacyKeys = false,
+  Set<String>? legacyNumbers,
+}) {
   final segments = [for (final page in material.pages) (pageLabel: page.label, text: page.text)];
-  return _splitSegments(segments, sourceName: material.fileName, legacyKeys: legacyKeys);
+  return _splitSegments(
+    segments,
+    sourceName: material.fileName,
+    legacyKeys: legacyKeys,
+    legacyNumbers: legacyNumbers,
+  );
 }
 
 /// Splits raw pasted exam or study-note text into structured [EduParsedQuestion] items.
@@ -566,6 +575,7 @@ List<EduParsedQuestion> _splitSegments(
   List<({String pageLabel, String text})> segments, {
   required String sourceName,
   bool legacyKeys = false,
+  Set<String>? legacyNumbers,
 }) {
   final safeSource = sourceName.trim().isEmpty ? '粘贴材料' : sourceName.trim();
   final drafts = <_DraftQuestion>[];
@@ -1047,6 +1057,7 @@ List<EduParsedQuestion> _splitSegments(
       if (draft.stem.trim().isEmpty) continue;
       position++;
       final label = draft.explicitNumber.isEmpty ? '$position' : draft.explicitNumber;
+      if (legacyNumbers != null && !legacyNumbers.contains(label)) continue;
       labels[label] = (labels[label] ?? 0) + 1;
     }
   }

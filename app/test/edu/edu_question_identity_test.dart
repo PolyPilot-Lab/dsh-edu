@@ -124,6 +124,40 @@ void main() {
       expect(prompt, contains('「$oldKey」'));
     });
 
+    test('different numbers on legacy namesakes retain their original view history', () async {
+      await seed([legacy('a', '1. 计算 1+2 的结果是多少？\n答案：3'), legacy('b', '2. 计算 4+5 的结果是多少？\n答案：9')]);
+      const secondKey = '数学/试卷.csv·第2题';
+      expect((await writer.recordView(key: secondKey)).ok, isTrue);
+      final book = (await repo.load()).bookByName('数学')!;
+      final keys = eduSprintQuestionsForBook(book).map(_key).toList();
+      expect(keys, [oldKey, secondKey]);
+      expect((await writer.recordIndependentPass(key: keys.last)).blocked, 'assisted_attempt');
+      expect((await writer.recordIndependentPass(key: keys.first)).ok, isTrue);
+    });
+
+    test('only colliding numbers are scoped across legacy papers, copies and reimports', () async {
+      const text = '2. 求 4+5 的结果是多少？\n1. 求 3+4 的结果是多少？';
+      await seed([legacy('a', '1. 求 1+2 的结果是多少？'), legacy('b', text), legacy('copy', text)]);
+      const secondKey = '数学/试卷.csv·第2题';
+      final book = (await repo.load()).bookByName('数学')!;
+      final keys = eduSprintQuestionsForBook(book).map(_key).toList();
+      expect(keys.toSet(), hasLength(3));
+      expect(keys, isNot(contains(oldKey)));
+      expect(keys[1], secondKey);
+      final shelf = await openShelf();
+      await shelf.removeMaterial('math', 'a');
+      final intake = EduMaterialIntakePipeline.analyze(fileName: '试卷.csv', rawText: text);
+      final repeated = await save(await openShelf(), intake);
+      expect(eduQuestionsFromRecord(repeated).map(_key), keys.skip(1));
+      final prompt = EduMaterialIntakePipeline.buildIntakePrompt(
+        subject: '数学',
+        analyzed: intake,
+        modeName: 'practiceMasked',
+        savedMaterial: repeated,
+      );
+      expect(prompt, contains('「$secondKey」'));
+    });
+
     test('a collision in a legacy shelf stays disambiguated after deleting either sibling', () async {
       await seed([
         legacy('a', paper('求 2+2 的值').extracted.pages.single.text),
