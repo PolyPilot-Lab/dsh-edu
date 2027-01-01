@@ -91,18 +91,14 @@ final class EduFsrsCardState {
     DateTime? fallbackNow,
     EduFsrsScheduler scheduler = const EduFsrsScheduler(),
   }) {
-    final parsedUpdatedAt = DateTime.tryParse(item.updatedAt)?.toUtc();
-    final reviewedAt = parsedUpdatedAt ?? fallbackNow?.toUtc();
+    final updatedAt = DateTime.tryParse(item.updatedAt)?.toUtc() ?? fallbackNow?.toUtc();
     final stage = item.reviewStage.clamp(0, studyRetestIntervalDays.length - 1);
+    final intervalDays = studyRetestIntervalDays[stage];
 
-    double? scheduledDaysFromLedger() {
-      final rawNext = item.nextReviewAt;
-      if (rawNext == null || rawNext.isEmpty || reviewedAt == null) return null;
-      final nextAt = DateTime.tryParse(rawNext)?.toUtc();
-      if (nextAt == null || !nextAt.isAfter(reviewedAt)) return null;
-      final days = nextAt.difference(reviewedAt).inMicroseconds / Duration.microsecondsPerDay;
-      return days.clamp(0.25, EduFsrsScheduler.maxStabilityDays);
-    }
+    // Linking a board or editing metadata also changes updatedAt. The ledger
+    // sets a due date from the last actual review and its fixed stage interval.
+    final dueAt = DateTime.tryParse(item.nextReviewAt ?? '')?.toUtc();
+    final scheduledReview = dueAt?.subtract(Duration(days: intervalDays)) ?? updatedAt;
 
     switch (item.status) {
       case StudyItemStatus.unattempted:
@@ -117,8 +113,6 @@ final class EduFsrsCardState {
 
       case StudyItemStatus.independentPass:
         final rating = stage >= 2 ? EduFsrsRating.easy : EduFsrsRating.good;
-        final stageFallback = studyRetestIntervalDays[stage].toDouble();
-        final stability = scheduledDaysFromLedger() ?? stageFallback;
         final baseDifficulty = scheduler.initialDifficulty(rating);
         final difficulty = (baseDifficulty + (item.mistake != null ? 0.6 : 0.0) - stage * 0.35).clamp(
           EduFsrsScheduler.minDifficulty,
@@ -128,17 +122,15 @@ final class EduFsrsCardState {
           key: item.key,
           subject: item.subject,
           title: item.title,
-          stabilityDays: stability,
+          stabilityDays: intervalDays.toDouble(),
           difficulty: difficulty,
           reps: stage + 1,
           lapses: item.mistake != null ? 1 : 0,
-          lastReviewedAt: reviewedAt,
+          lastReviewedAt: scheduledReview,
           lastRating: rating,
         );
 
       case StudyItemStatus.selfChecked:
-        final stageFallback = studyRetestIntervalDays[stage].toDouble();
-        final stability = scheduledDaysFromLedger() ?? stageFallback;
         final difficulty = (scheduler.initialDifficulty(EduFsrsRating.good) + 0.3 - stage * 0.25).clamp(
           EduFsrsScheduler.minDifficulty,
           EduFsrsScheduler.maxDifficulty,
@@ -147,11 +139,11 @@ final class EduFsrsCardState {
           key: item.key,
           subject: item.subject,
           title: item.title,
-          stabilityDays: stability,
+          stabilityDays: intervalDays.toDouble(),
           difficulty: difficulty,
           reps: stage + 1,
           lapses: item.mistake != null ? 1 : 0,
-          lastReviewedAt: reviewedAt,
+          lastReviewedAt: scheduledReview,
           lastRating: EduFsrsRating.good,
         );
 
@@ -166,7 +158,7 @@ final class EduFsrsCardState {
           difficulty: scheduler.initialDifficulty(rating),
           reps: 1,
           lapses: 1,
-          lastReviewedAt: reviewedAt,
+          lastReviewedAt: updatedAt,
           lastRating: rating,
         );
 
@@ -182,7 +174,7 @@ final class EduFsrsCardState {
           ),
           reps: math.max(1, stage + 1),
           lapses: math.max(1, item.mistake != null ? 2 : 1),
-          lastReviewedAt: reviewedAt,
+          lastReviewedAt: updatedAt,
           lastRating: EduFsrsRating.again,
         );
 
@@ -195,7 +187,7 @@ final class EduFsrsCardState {
           difficulty: scheduler.initialDifficulty(EduFsrsRating.hard),
           reps: 1,
           lapses: item.seenAnswer ? 1 : 0,
-          lastReviewedAt: reviewedAt,
+          lastReviewedAt: updatedAt,
           lastRating: EduFsrsRating.again,
         );
     }

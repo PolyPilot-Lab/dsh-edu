@@ -245,6 +245,52 @@ void main() {
       expect(() => EduFsrsCardState.fromJson({'key': 'bad'}), throwsFormatException);
     });
 
+    test('metadata edits before or after a due date do not move the review or change stability', () {
+      final due = DateTime.utc(2026, 12, 31);
+      for (final status in [StudyItemStatus.independentPass, StudyItemStatus.selfChecked]) {
+        for (final updatedAt in ['2026-12-30T23:59:00Z', '2026-12-31T00:00:00Z', '2027-01-01T00:00:00Z', '']) {
+          final item = StudyLedgerItem(
+            key: '高数/第1题',
+            subject: '高数',
+            title: '第1题',
+            sessionId: 's1',
+            status: status,
+            assisted: false,
+            updatedAt: updatedAt,
+            nextReviewAt: '2026-12-31T08:00:00+08:00',
+            reviewStage: 3,
+          );
+          final now = DateTime.utc(2027, 1, 1);
+          final card = EduFsrsCardState.fromLedgerEntry(item, fallbackNow: now);
+          expect(card.stabilityDays, 14);
+          expect(card.lastReviewedAt, DateTime.utc(2026, 12, 17));
+          expect(card.nextDueAt(), due);
+          expect(card.retrievabilityAt(now), lessThan(0.9));
+          expect(card.hoursUntilRetentionBelow(0.9, now), 0);
+        }
+      }
+    });
+
+    test('missing or invalid due dates use the existing review timestamp and stage interval', () {
+      for (final nextReviewAt in [null, 'invalid']) {
+        final card = EduFsrsCardState.fromLedgerEntry(
+          StudyLedgerItem(
+            key: '高数/第2题',
+            subject: '高数',
+            title: '第2题',
+            sessionId: 's2',
+            status: StudyItemStatus.independentPass,
+            assisted: false,
+            updatedAt: baseTime.toIso8601String(),
+            nextReviewAt: nextReviewAt,
+            reviewStage: 1,
+          ),
+        );
+        expect(card.lastReviewedAt, baseTime);
+        expect(card.nextDueAt(), baseTime.add(const Duration(days: 3)));
+      }
+    });
+
     test('StudyLedgerItem adapter honors anti-self-deception status and reviewStage progression', () {
       final ledger = StudyLedger(
         items: [
