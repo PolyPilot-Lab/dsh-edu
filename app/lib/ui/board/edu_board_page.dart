@@ -57,6 +57,13 @@ import 'edu_board_voice_dock.dart';
 import 'edu_board_study.dart';
 import 'edu_closed_book_gate.dart';
 
+/// Pushes a nested lecture interrupt checkpoint onto [EduBoardPage]'s active
+/// [EduBoardPlayer] for regression testing multi-level resume behavior.
+@visibleForTesting
+void debugPushNestedLectureInterrupt(State<EduBoardPage> state) {
+  (state as _EduBoardPageState)._interruptLectureForQuestion();
+}
+
 class EduBoardPage extends ConsumerStatefulWidget {
   const EduBoardPage({
     super.key,
@@ -1721,11 +1728,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final advance = _pendingAdvance;
     if (advance != null) _playerEpochMs += _playerNowMs() - advance.$2;
     final effects = player.onInterruptAnswered(nowMs: _playerNowMs(), voiceStopped: true);
-    if (advance != null && !player.hasCheckpoint) {
-      // The checkpoint points at an as-yet invisible step. Retry the same
-      // transition using its shared write, never the ungated resume effect.
-      _autoPlayNotifier.startStep(_doc.steps[_activeIndex].id, vsync: this, startProgress: false);
-      _handlePlayerEffects([advance.$1]);
+    if (advance != null) {
+      if (!player.hasCheckpoint) {
+        // The checkpoint points at an as-yet invisible step. Retry the same
+        // transition using its shared write, never the ungated resume effect.
+        _autoPlayNotifier.startStep(_doc.steps[_activeIndex].id, vsync: this, startProgress: false);
+        _handlePlayerEffects([advance.$1]);
+      }
     } else {
       _handlePlayerEffects(effects);
     }
