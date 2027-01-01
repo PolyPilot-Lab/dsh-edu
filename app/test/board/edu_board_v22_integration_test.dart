@@ -381,8 +381,8 @@ void main() {
       final col1Rect = tester.getRect(col1Card);
       final col2Rect = tester.getRect(col2Card);
 
-      // Wide viewport (>= 820dp) tightens column gap to 36dp (380 + 36 = 416dp pitch at 1.0x zoom).
-      expect(col2Rect.left - col1Rect.right, closeTo(EduBoardMetrics.wideColumnGap, 3.0));
+      // Preserve the original 428dp pitch so archived ink stays with the same step.
+      expect(col2Rect.left - col1Rect.right, closeTo(EduBoardMetrics.columnGap, 3.0));
 
       // followRect keeps BOTH column 1 and column 2 visible inside the 1280px viewport!
       expect(col1Rect.left, greaterThanOrEqualTo(0.0));

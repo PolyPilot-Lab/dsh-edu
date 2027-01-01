@@ -224,6 +224,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   final Set<String> _peekedVariantKeys = {};
   final Set<String> _missedChoiceKeys = {};
   int _inkVersion = 0;
+  (EduBoardDoc, int)? _inkPlacement;
   int _restoreGeneration = 0;
   late Future<void> _restoration;
   late HostRef _restoreHost;
@@ -282,7 +283,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   EduLassoRegionHit? _activeLassoRegion;
 
   Size _viewport = Size.zero;
-  bool _initialFramed = false;
   bool _detached = false;
   bool _overview = false;
   bool _autoPlayHeardSpeech = false;
@@ -351,8 +351,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   EduBoardLayout get _layout => EduBoardLayout.compute(
     _doc,
     measuredHeights: _measuredHeights,
-    viewportBoardHeight: _viewport.height > 0 ? (_viewport.height - 170) / EduBoardCamera.baseZoomFor(_viewport) : 700,
-    viewportWidth: _viewport.width,
     visibleStepCount: _revealedCount,
   );
 
@@ -639,6 +637,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _activeLassoRegion = null;
     _lastFocusedIndex = null;
     _ink.loadJson('[]');
+    _inkPlacement = null;
     _inkVersion++;
     _doc = doc;
     _revealedCount = _authorizedPrefix(_openingCount);
@@ -649,8 +648,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _focusStep(0, instant: true);
       });
-    } else {
-      _initialFramed = false;
     }
     _restoration = _restoreState(liveUpdate: liveUpdate);
   }
@@ -807,7 +804,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     int? restoreCount;
     if (effectiveInk != null && effectiveInk.isNotEmpty) {
       _ink.loadJson(effectiveInk);
-      _inkVersion++;
+      _inkPlacement = null;
+      // Only seed off-screen heights. Mounted cards may already have been
+      // measured with a collapsed scratchpad while the archive was loading.
+      if (archiveSnap != null) {
+        for (final entry in archiveSnap.inkCardHeights.entries) {
+          _measuredHeights.putIfAbsent(entry.key, () => entry.value);
+        }
+      }
     }
     if (effectiveReveal != null && _doc.revealStepByStep && !_revealChangedWhileRestoring) {
       final limit = archiveSnap == null
@@ -825,7 +829,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   Future<void> _persistInk() async {
     if (_restoring) return;
-    final doc = _archiveDoc;
+    final doc = _archiveDoc.copyWith(
+      inkCardHeights: _ink.strokes.isEmpty ? const {} : Map.unmodifiable(_measuredHeights),
+    );
     final source = identical(_doc, widget.doc) ? widget.rawBoardJson : null;
     final reveal = _revealedCount;
     final surface = _surface;
@@ -834,7 +840,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final strokeCount = _ink.strokes.length;
     final sessionId = widget.study?.sessionId;
     try {
-      var saved = await archive.updateInk(doc.id, encoded, strokeCount, sessionId: sessionId);
+      var saved = await archive.updateInk(
+        doc.id,
+        encoded,
+        strokeCount,
+        sessionId: sessionId,
+        inkCardHeights: doc.inkCardHeights,
+      );
       saved ??= await archive.saveSnapshot(
         EduBoardSnapshot.fromDoc(
           doc,
@@ -2047,8 +2059,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   Future<void> _showExportSheet(BuildContext context) async {
     Feel.tick();
     final theme = Theme.of(context);
-    final strokes = List<EduInkStroke>.unmodifiable(_ink.strokes);
-    final visibleDoc = visibleBoardForExport(_doc, _revealedCount);
+    final doc = _doc.copyWith(inkCardHeights: Map.unmodifiable(_measuredHeights));
+    final visibleDoc = visibleBoardForExport(doc, _revealedCount);
+    final visibleCards = {for (final step in visibleDoc.steps) step.id};
+    // Freeze geometry and ink at the same reveal boundary as the exported text.
+    final strokes = List<EduInkStroke>.unmodifiable(
+      _ink.strokes.where((stroke) => stroke.cardId == null || visibleCards.contains(stroke.cardId)),
+    );
     final surface = _surface;
     final safeBase = _safeExportTempStem(visibleDoc.id);
 
@@ -2374,6 +2391,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         }
 
     final layout = _layout;
+    // Batch all measurements from the last frame into the same placement
+    // the canvas will paint. Pen moves and camera changes reuse it.
+    if (_inkPlacement != (_doc, _revealedCount)) {
+      _ink.placeCards({for (final entry in layout.steps.entries) entry.key: entry.value.rect});
+      _inkPlacement = (_doc, _revealedCount);
+      _inkVersion++;
+    }
     final activeStep = _doc.steps[_activeIndex.clamp(0, _doc.steps.length - 1)];
     final activeColIndex = activeStep.columnIndex;
     final activeReadingPhase = readState.phaseOf(_readIdFor(activeStep));
@@ -2461,7 +2485,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             onCardMeasured: (id, h) {
               final prev = _measuredHeights[id];
               if (prev == null || (prev - h).abs() >= 2) {
-                setState(() => _measuredHeights[id] = h);
+                setState(() {
+                  _measuredHeights[id] = h;
+                  _inkPlacement = null;
+                });
                 if (id == activeStep.id && !_detached && !_overview) {
                   WidgetsBinding.instance.addPostFrameCallback((_) {
                     if (mounted && !_detached && !_overview) _focusStep(_activeIndex);
@@ -2471,11 +2498,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             },
             onLassoHits: _handleLassoHits,
             onViewportChanged: (size) {
-              _viewport = size;
-              if (!_initialFramed) {
-                _initialFramed = true;
-                _focusStep(_activeIndex, instant: true);
-              }
+              setState(() => _viewport = size);
+              if (!_detached) _focusStep(_activeIndex, instant: true);
             },
             cardBuilder: (context, step, active) {
               return EduBoardCard(

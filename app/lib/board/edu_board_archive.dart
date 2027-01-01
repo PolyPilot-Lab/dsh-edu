@@ -47,6 +47,7 @@ final class EduBoardSnapshot {
     required this.rawBoardJson,
     this.sourceDigest,
     this.inkJson = '[]',
+    this.inkCardHeights = const {},
     this.revealedCount = 0,
     this.surface = EduBoardSurface.whiteboard,
     this.stepCount = 0,
@@ -84,6 +85,7 @@ final class EduBoardSnapshot {
       rawBoardJson: encodeEduBoard(doc),
       sourceDigest: source != null && source.id == doc.id ? _boardDigest(encodeEduBoard(source)) : null,
       inkJson: inkJson,
+      inkCardHeights: doc.inkCardHeights,
       revealedCount: resolvedReveal,
       surface: surface,
       stepCount: doc.steps.length,
@@ -115,6 +117,7 @@ final class EduBoardSnapshot {
   /// Older snapshots and boards without a source fence may lack this value.
   final String? sourceDigest;
   final String inkJson;
+  final Map<String, double> inkCardHeights;
   final int revealedCount;
   final EduBoardSurface surface;
   final int stepCount;
@@ -149,18 +152,23 @@ final class EduBoardSnapshot {
   bool get hasInk => inkStrokeCount > 0;
 
   /// Parses [rawBoardJson] back into an [EduBoardDoc], or null if absent/invalid.
-  EduBoardDoc? parseBoardDoc() => _parseArchive(rawBoardJson, id);
+  EduBoardDoc? parseBoardDoc() {
+    final doc = _parseArchive(rawBoardJson, id);
+    return inkCardHeights.isEmpty ? doc : doc?.copyWith(inkCardHeights: inkCardHeights);
+  }
 
   static EduBoardDoc? _parseArchive(String rawBoardJson, String id) {
     if (rawBoardJson.isEmpty || rawBoardJson.length > EduBoardArchive.maxRawBoardBytes) return null;
+    EduBoardDoc? doc;
     try {
       final map = jsonDecode(rawBoardJson);
       if (map is! Map<String, Object?>) return null;
-      return parseEduBoardMap(map, fallbackId: id, archived: true);
+      doc = parseEduBoardMap(map, fallbackId: id, archived: true);
     } on FormatException {
       // Older snapshots can contain a stream of NDJSON events or a fenced board.
-      return parseStreamingEduBoard(rawBoardJson, fallbackId: id)?.doc;
+      doc = parseStreamingEduBoard(rawBoardJson, fallbackId: id)?.doc;
     }
+    return doc;
   }
 
   /// A different original cannot establish ownership of a sessionless fence.
@@ -241,6 +249,7 @@ final class EduBoardSnapshot {
     String? rawBoardJson,
     String? sourceDigest,
     String? inkJson,
+    Map<String, double>? inkCardHeights,
     int? revealedCount,
     EduBoardSurface? surface,
     int? stepCount,
@@ -265,6 +274,7 @@ final class EduBoardSnapshot {
       rawBoardJson: payload,
       sourceDigest: sourceDigest ?? this.sourceDigest,
       inkJson: inkJson ?? this.inkJson,
+      inkCardHeights: inkCardHeights ?? this.inkCardHeights,
       revealedCount: count,
       surface: surface ?? this.surface,
       stepCount: stepCount ?? this.stepCount,
@@ -299,6 +309,7 @@ final class EduBoardSnapshot {
     'rawBoardJson': rawBoardJson,
     if (sourceDigest != null) 'sourceDigest': sourceDigest,
     'inkJson': inkJson,
+    if (inkCardHeights.isNotEmpty) 'inkCardHeights': inkCardHeights,
     'revealedCount': revealedCount,
     'surface': surface.name,
     'stepCount': stepCount,
@@ -332,6 +343,7 @@ final class EduBoardSnapshot {
     final title = _nonEmptyStr(map['title']) ?? '互动白板';
     final rawBoardJson = map['rawBoardJson'] is String ? map['rawBoardJson']! as String : '';
     final inkJson = map['inkJson'] is String ? map['inkJson']! as String : '[]';
+    final heights = map['inkCardHeights'];
     final revealedCount = _nonNegInt(map['revealedCount']);
     final stepCount = _nonNegInt(map['stepCount']);
     final inkStrokeCount = _nonNegInt(map['inkStrokeCount']);
@@ -361,6 +373,12 @@ final class EduBoardSnapshot {
       rawBoardJson: rawBoardJson,
       sourceDigest: _nonEmptyStr(map['sourceDigest']),
       inkJson: inkJson,
+      inkCardHeights: heights is Map
+          ? Map.unmodifiable({
+              for (final MapEntry(:key, :value) in heights.entries)
+                if (key is String && value is num && value.isFinite && value > 0) key: value.toDouble(),
+            })
+          : const {},
       revealedCount: revealedCount,
       surface: EduBoardSurface.parse(map['surface']),
       stepCount: stepCount,
@@ -389,6 +407,8 @@ final class EduBoardSnapshot {
           rawBoardJson == other.rawBoardJson &&
           sourceDigest == other.sourceDigest &&
           inkJson == other.inkJson &&
+          inkCardHeights.length == other.inkCardHeights.length &&
+          inkCardHeights.entries.every((e) => other.inkCardHeights[e.key] == e.value) &&
           revealedCount == other.revealedCount &&
           surface == other.surface &&
           stepCount == other.stepCount &&
@@ -410,6 +430,7 @@ final class EduBoardSnapshot {
     rawBoardJson,
     sourceDigest,
     inkJson,
+    Object.hashAllUnordered(inkCardHeights.entries.map((e) => Object.hash(e.key, e.value))),
     revealedCount,
     surface,
     stepCount,
@@ -547,6 +568,7 @@ class EduBoardArchive {
           ? List<String>.unmodifiable({...previous.supersededDigests, _boardDigest(previous.rawBoardJson)})
           : previous.supersededDigests,
       inkJson: previous.inkJson,
+      inkCardHeights: previous.inkCardHeights,
       inkStrokeCount: previous.inkStrokeCount,
       surface: previous.surface,
       revealedCount: limit == null ? document.revealedCount : previous.revealedCount.clamp(0, limit),
@@ -647,13 +669,14 @@ class EduBoardArchive {
     return removed;
   });
 
-  /// Atomically updates only the handwritten ink JSON and stroke count for an existing board.
+  /// Saves ink and its measured world geometry in the same write.
   /// Returns the updated [EduBoardSnapshot], or null if [id] does not exist.
   Future<EduBoardSnapshot?> updateInk(
     String id,
     String inkJson,
     int strokeCount, {
     String? sessionId,
+    Map<String, double> inkCardHeights = const {},
   }) => _serialized((root) async {
     final trimmed = id.trim();
     if (trimmed.isEmpty) return null;
@@ -664,6 +687,7 @@ class EduBoardArchive {
 
     final updated = existing.copyWith(
       inkJson: inkJson,
+      inkCardHeights: inkCardHeights,
       inkStrokeCount: strokeCount < 0 ? 0 : strokeCount,
       updatedAt: _nowIso(),
     );

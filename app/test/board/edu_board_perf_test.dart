@@ -619,11 +619,7 @@ void main() {
   group('EduBoardMinimap repaint discipline & tap-to-jump', () {
     EduBoardLayout makeLayout() {
       final doc = _makeDoc(stepCount: 6);
-      return EduBoardLayout.compute(
-        doc,
-        measuredHeights: const {},
-        viewportBoardHeight: 600,
-      );
+      return EduBoardLayout.compute(doc);
     }
 
     CustomPainter minimapPainter(WidgetTester tester) {
