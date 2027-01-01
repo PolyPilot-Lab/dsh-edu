@@ -7,13 +7,16 @@
 // test/arch/import_direction_test.dart.
 
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../board/edu_board_archive.dart';
 import '../board/edu_math_expr.dart';
+import '../state/edu_host_scope.dart';
 import '../state/study_ledger_state.dart';
 import 'edu_bookshelf_model.dart';
 import 'edu_bookshelf_store.dart';
@@ -33,10 +36,20 @@ class EduBoardArchiveRevision extends Notifier<int> {
   void bump() => state++;
 }
 
-/// Shared file-backed whiteboard archive; overridable in tests with a temp dir.
-final eduBoardArchiveProvider = Provider<EduBoardArchive>(
-  (ref) => EduBoardArchive(),
+final eduBoardSupportDirectoryProvider = Provider<Future<Directory> Function()>(
+  (ref) => getApplicationSupportDirectory,
 );
+
+/// Legacy archives may belong to any host. Even the default host needs its
+/// own namespace; a display name is neither stable nor an owner identifier.
+final eduBoardArchiveProvider = Provider<EduBoardArchive>((ref) {
+  final scope = ref.watch(eduHostScopeProvider);
+  final support = ref.watch(eduBoardSupportDirectoryProvider);
+  return EduBoardArchive(
+    hostScope: scope,
+    rootDir: () async => Directory.fromUri((await support()).uri.resolve('edu_boards_by_host/$scope/')),
+  );
+});
 
 /// Revision counter bumped whenever snapshots in [eduBoardArchiveProvider] change.
 final eduBoardArchiveRevisionProvider = NotifierProvider<EduBoardArchiveRevision, int>(
@@ -111,12 +124,12 @@ Future<EduBoardSnapshot> saveEduBoardSnapshot(
       throw ArgumentError.value(ref, 'ref', 'Expected WidgetRef, Ref, or ProviderContainer');
   }
 
-  final saved = await archive.saveSnapshot(snapshot);
+  final saved = await archive.saveSnapshot(snapshot.copyWith(sessionId: snapshot.sessionId ?? sessionId));
   bumpEduBoardArchive(ref);
 
   if (bookshelf != null && effectiveSubject != null) {
     final book = await bookshelf.ensureSubject(effectiveSubject);
-    await bookshelf.linkBoard(book.id, saved.id);
+    await bookshelf.linkBoard(book.id, saved.shelfKey);
   }
 
   if (ledgerWriter != null && effectiveLedgerKey != null) {
@@ -124,7 +137,7 @@ Future<EduBoardSnapshot> saveEduBoardSnapshot(
       await ledgerWriter.linkBoard(
         key: effectiveLedgerKey,
         boardId: saved.id,
-        sessionId: sessionId ?? saved.sessionId,
+        sessionId: saved.sessionId,
       );
     } on Object {
       // Best-effort ledger linking when guest filesystem is unavailable.
@@ -452,8 +465,10 @@ abstract final class EduMaterialIntakePipeline {
         ..writeln(first.buildStudentPrompt())
         ..writeln()
         ..write(
-          '要求：请为这道题打开一块分步互动白板（dsh-board，开启 revealStepByStep），每步提供简洁的语音讲解 say、'
-          '与步骤同步的视觉高亮线索 cues，并在合适时嵌入互动实验区（interactive lab）供我动手调节验证，'
+          '要求：请直接在回复里输出单个 dsh-board 围栏 JSON 生成原生分步互动白板（开启 revealStepByStep / "reveal":"step"），'
+          '先闭合简短有用的第 1 步 steps[0]（含 body 与简洁的语音讲解 say），供客户端解析并预览，是否展开白板遵循客户端设置。继续在同一 steps 数组续写后续步骤；'
+          '无需调用工具绘图，严禁创建 HTML、网页或文件附件，也不要先报计划。'
+          '每步配合与步骤同步的视觉高亮线索 cues，并在合适时嵌入互动实验区（interactive lab）供我动手调节验证，'
           '同时标注来源原页（${first.pageLabel}）。',
         );
       return buf.toString();
@@ -468,8 +483,10 @@ abstract final class EduMaterialIntakePipeline {
         ..writeln(excerpt)
         ..writeln()
         ..write(
-          '要求：请围绕上方节选打开一块分步互动白板（dsh-board，开启 revealStepByStep），每步配备 say 讲解与 cues 高亮引导，'
-          '并在合适时嵌入互动实验区（interactive lab）直观演示核心概念，注明来源页 ${firstPage.label}。',
+          '要求：请围绕上方节选直接在回复里输出单个 dsh-board 围栏 JSON 生成原生分步互动白板（开启 revealStepByStep / "reveal":"step"），'
+          '先闭合简短有用的第 1 步 steps[0]（含 body 与简洁 say 讲解），供客户端解析并预览，是否展开白板遵循客户端设置。继续在同一 steps 数组续写后续步骤；'
+          '无需调用工具绘图，严禁创建 HTML、网页或文件附件，也不要先报计划。'
+          '每步配备 cues 高亮引导，并在合适时嵌入互动实验区（interactive lab）直观演示核心概念，注明来源页 ${firstPage.label}。',
         );
       return buf.toString();
     }
@@ -929,6 +946,14 @@ class EduSprintController extends Notifier<EduActiveSprint?> {
   }) {
     _sessionId = sessionId;
     final byKey = {for (final item in ledger.items) item.key: item};
+    // A first pass can write only the variant. An actual original record
+    // always wins, especially after the student has opened its answer.
+    for (final item in ledger.items) {
+      final original = item.variantOf;
+      if (original != null && item.status == StudyItemStatus.independentPass && !item.assisted && !item.seenAnswer) {
+        byKey.putIfAbsent(original, () => item);
+      }
+    }
     final weak = {...assistedOrWrongIds};
     final passed = {...passedIds};
     for (final q in allQuestions) {
@@ -1054,7 +1079,7 @@ final eduSprintControllerProvider = NotifierProvider<EduSprintController, EduAct
   EduSprintController.new,
 );
 
-/// Builds the canonical study-ledger key (`<科目>/<来源·第N题>`) for a parsed question.
+/// Builds the canonical study-ledger key for a parsed question.
 String eduLedgerKeyForQuestion({
   required String subject,
   required EduParsedQuestion question,
@@ -1063,7 +1088,8 @@ String eduLedgerKeyForQuestion({
   final effectiveSubject = cleanSubject.isEmpty ? '未分科' : cleanSubject;
   if (question.ledgerKey case final key?) return key;
   final source = question.sourceFile.trim().isEmpty ? '练习' : question.sourceFile.trim();
-  return '$effectiveSubject/$source·第${question.numberLabel}题';
+  final suffix = question.ledgerTag == null ? '' : '·${question.ledgerTag}';
+  return '$effectiveSubject/$source·第${question.numberLabel}题$suffix';
 }
 
 /// Atomically records a sprint question outcome in [StudyLedgerLocalWriter]

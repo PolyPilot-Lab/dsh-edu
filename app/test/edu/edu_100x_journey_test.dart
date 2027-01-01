@@ -448,7 +448,7 @@ void main() {
           expect(saved.inkStrokeCount, 3);
           expect(saved.stepCount, 3);
 
-          final loaded = await archive.loadSnapshot(branchedDoc.id);
+          final loaded = await archive.loadSnapshot(branchedDoc.id, sessionId: snapshot.sessionId);
           expect(loaded, equals(saved));
           expect(loaded!.parseBoardDoc()!.title, branchedDoc.title);
           expect(loaded.decodeInkStrokes(), hasLength(3));
@@ -1095,7 +1095,10 @@ void main() {
                           maskedAnswer: txtAnalyzed.questions.first.maskedAnswer,
                           subject: '高等数学',
                         ),
-                        onRevealMaskedAnswer: () => answerRevealedCount++,
+                        onRevealMaskedAnswer: () async {
+                          answerRevealedCount++;
+                          return true;
+                        },
                         onSendToBoard: (s) => sentToBoardSnippet = s,
                       );
                     },

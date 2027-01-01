@@ -5,12 +5,15 @@ import 'package:flutter/services.dart' show MissingPluginException, PlatformExce
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../l10n/l10n.dart';
+import '../state/edu_edition.dart';
 import '../state/settings_state.dart';
 import '../state/read_list_epoch.dart';
 import 'background_protection.dart';
 import 'runtime_bridge.dart';
 
-final runtimeBridgeProvider = Provider<RuntimeBridge>((ref) => RuntimeBridge());
+final runtimeBridgeProvider = Provider<RuntimeBridge>(
+  (ref) => RuntimeBridge(eduEdition: ref.watch(eduEditionProvider)),
+);
 
 /// [RuntimeBridge.batteryExempt]; invalidate to read it again.
 final batteryExemptProvider = FutureProvider<bool?>((ref) => ref.watch(runtimeBridgeProvider).batteryExempt());

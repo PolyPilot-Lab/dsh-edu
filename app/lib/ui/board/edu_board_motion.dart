@@ -111,6 +111,10 @@ abstract final class EduBoardMotion {
   /// Ephemeral crimson laser pointer sweep (`880ms`).
   static const cueLaser = Duration(milliseconds: 880);
 
+  /// Optical persistence spans 180/880 ≈ 0.205 of [cueLaser]. Under reduced
+  /// motion [of] resolves both to zero and the overlay skips the laser.
+  static const cueLaserAfterglow = Duration(milliseconds: 180);
+
   /// Graceful retire fade-out when a sentence ends or a mark is replaced (`400ms`).
   static const cueRetireFade = Duration(milliseconds: 400);
 

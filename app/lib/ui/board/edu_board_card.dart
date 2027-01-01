@@ -22,8 +22,10 @@ import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'edu_board_handwrite_reveal.dart';
 import 'edu_board_labs.dart';
+import 'edu_board_motion.dart';
 import 'edu_board_scratchpad.dart';
 import 'edu_board_stroke_font.dart';
+import 'edu_board_title_brush.dart';
 import 'labs/edu_lab_humanities.dart' show EduPredictGateCard;
 
 class EduBoardCard extends StatefulWidget {
@@ -44,8 +46,7 @@ class EduBoardCard extends StatefulWidget {
     this.onScratchpadSubmit,
     this.onLabInteraction,
     this.onOpenClosedBook,
-    this.onSourceAnswerReveal,
-    this.onSendSourceToBoard,
+    this.onOpenSource,
     // Public named params back private fallbacks so getters reflect writeProgressListenable live.
     // ignore: prefer_initializing_formals
   }) : _writeProgress = writeProgress,
@@ -88,11 +89,8 @@ class EduBoardCard extends StatefulWidget {
   /// Opens the closed-book variant check sheet for this step.
   final VoidCallback? onOpenClosedBook;
 
-  /// Guardrail callback invoked when a student reveals a masked reference answer in the source viewer.
-  final VoidCallback? onSourceAnswerReveal;
-
-  /// Invoked when a student sends an original textbook/slide page snippet to the board.
-  final ValueChanged<EduSourceSnippet>? onSendSourceToBoard;
+  /// The page binds source actions to the board and selection at tap time.
+  final ValueChanged<EduSourceSnippet>? onOpenSource;
 
   @override
   State<EduBoardCard> createState() => _EduBoardCardState();
@@ -100,7 +98,9 @@ class EduBoardCard extends StatefulWidget {
 
 class _EduBoardCardState extends State<EduBoardCard> {
   final GlobalKey _cardKey = GlobalKey();
+  final GlobalKey _titleKey = GlobalKey();
   final GlobalKey _formulaKey = GlobalKey();
+  final GlobalKey _bodyKey = GlobalKey();
   final GlobalKey _labKey = GlobalKey();
   Map<EduCueTarget, Rect> _lastAnchors = const {};
   bool _anchorMeasureScheduled = false;
@@ -117,6 +117,9 @@ class _EduBoardCardState extends State<EduBoardCard> {
     if (oldWidget.step.id != widget.step.id ||
         oldWidget.step.formula != widget.step.formula ||
         oldWidget.step.title != widget.step.title ||
+        oldWidget.step.body != widget.step.body ||
+        oldWidget.step.tag != widget.step.tag ||
+        oldWidget.step.why != widget.step.why ||
         oldWidget.active != widget.active ||
         (oldWidget.onAnchorsMeasured == null) != (widget.onAnchorsMeasured == null)) {
       if (oldWidget.step.id != widget.step.id) {
@@ -166,7 +169,9 @@ class _EduBoardCardState extends State<EduBoardCard> {
     }
 
     final next = <EduCueTarget, Rect>{};
+    if (localRectOf(_titleKey) case final t?) next[EduCueTarget.title] = t;
     if (localRectOf(_formulaKey) case final f?) next[EduCueTarget.formula] = f;
+    if (localRectOf(_bodyKey) case final b?) next[EduCueTarget.body] = b;
     if (localRectOf(_labKey) case final l?) next[EduCueTarget.lab] = l;
     if (_anchorsClose(_lastAnchors, next)) return;
     _lastAnchors = next;
@@ -202,9 +207,10 @@ class _EduBoardCardState extends State<EduBoardCard> {
   Widget build(BuildContext context) {
     final chalk = widget.surface == EduBoardSurface.chalkboard;
     final baseTheme = Theme.of(context);
-    final effectiveTheme = chalk
+    final surfaceTheme = chalk
         ? _chalkThemeFrom(baseTheme.brightness == Brightness.dark ? baseTheme : _darkBaseTheme())
         : (baseTheme.brightness == Brightness.dark ? _lightPaperTheme() : baseTheme);
+    final effectiveTheme = _withBoardHandTextTheme(surfaceTheme);
 
     final listenable = widget.writeProgressListenable;
     if (listenable != null) {
@@ -255,10 +261,10 @@ class _EduBoardCardState extends State<EduBoardCard> {
 
     // Pre-lay out every section so lines never jump, then progressively sweep
     // left-to-right / line-by-line with a live chalk/pen nib while writing.
-    final disableAnim = AppMotion.reduced(context);
+    final disableAnim = EduBoardMotion.reduced(context);
     final wp = disableAnim ? 1.0 : rawProgress.clamp(0.0, 1.0);
     final revealRunning = !disableAnim && wp < 0.999;
-    final resting = active && widget.restingNib && !disableAnim && !revealRunning;
+    final resting = widget.restingNib && active && !disableAnim && !revealRunning;
     final showPenFrontier = revealRunning && (isWritingActive || wp > 0.001);
 
     final hasFormula = step.formula != null && step.formula!.trim().isNotEmpty;
@@ -269,14 +275,18 @@ class _EduBoardCardState extends State<EduBoardCard> {
         widget.onScratchpadSubmit != null &&
         (step.allowScratchpad || step.kind == EduStepKind.problem || step.kind == EduStepKind.check);
 
+    // A reason attached to a formula reads directly under that formula, so its
+    // writing slice follows the formula instead of waiting until after the body.
+    final whyUnderFormula = hasWhy && hasFormula;
     // Allocate contiguous timeline slices across present sections so exactly
     // one section holds the moving pen/chalk nib at every instant in (0, 1).
     const titleWeight = 0.18;
     final formulaWeight = hasFormula ? 0.34 : 0.0;
+    final whyFormulaWeight = whyUnderFormula ? 0.12 : 0.0;
     final bodyWeight = hasBody ? 0.36 : 0.0;
-    final whyWeight = hasWhy ? 0.14 : 0.0;
+    final whyWeight = hasWhy && !whyUnderFormula ? 0.14 : 0.0;
     final interactiveWeight = step.lab != null ? 0.26 : (hasInteractive ? 0.16 : 0.0);
-    final totalWeight = titleWeight + formulaWeight + bodyWeight + whyWeight + interactiveWeight;
+    final totalWeight = titleWeight + formulaWeight + whyFormulaWeight + bodyWeight + whyWeight + interactiveWeight;
 
     var cursor = 0.0;
     double takeSlice(double weight) {
@@ -290,6 +300,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
 
     final titleProgress = takeSlice(titleWeight);
     final formulaProgress = takeSlice(formulaWeight);
+    final whyFormulaProgress = takeSlice(whyFormulaWeight);
     final bodyProgress = takeSlice(bodyWeight);
     final whyProgress = takeSlice(whyWeight);
     final interactiveProgress = takeSlice(interactiveWeight);
@@ -297,10 +308,18 @@ class _EduBoardCardState extends State<EduBoardCard> {
     // Build reusable formula & interactive subtrees so step.predict can wrap them cleanly.
     Widget? formulaWidget;
     if (step.formula case final formula? when formula.trim().isNotEmpty) {
+      final baseFont = theme.textTheme.bodyMedium?.fontSize ?? 15.0;
+      final formulaStyle = theme.textTheme.bodyMedium!.copyWith(
+        color: scheme.onSurface,
+        fontSize: baseFont * 1.32,
+        fontWeight: FontWeight.w600,
+        fontFamilyFallback: AppType.boardHandCnFallback,
+      );
+      final tag = step.tag?.trim();
       Widget ink = _BoardFormulaView(
         formulaKey: _formulaKey,
         tex: formula.trim(),
-        style: theme.textTheme.bodyMedium!.copyWith(color: scheme.onSurface),
+        style: formulaStyle,
       );
       if (normalizeTexForStrokeFont(formula.trim()) case final strokeFormula?
           when revealRunning && formulaProgress < 0.999) {
@@ -321,7 +340,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
                     text: strokeFormula,
                     progress: (formulaProgress / tail).clamp(0.0, 1.0),
                     color: scheme.onSurface,
-                    fontSize: (theme.textTheme.bodyMedium?.fontSize ?? 15.0) * 1.48,
+                    fontSize: baseFont * 1.9,
                     strokeWidth: chalk ? 2.15 : 2.0,
                     chalk: chalk,
                     nibColor: badgeColor,
@@ -342,9 +361,34 @@ class _EduBoardCardState extends State<EduBoardCard> {
           child: ink,
         );
       }
-      formulaWidget = Padding(
+      final core = Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
         child: Center(child: ink),
+      );
+      formulaWidget = Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Expanded(child: core),
+          if (tag != null && tag.isNotEmpty)
+            Opacity(
+              opacity: formulaProgress,
+              child: Padding(
+                padding: const EdgeInsets.only(left: 4),
+                child: Text(
+                  tag,
+                  style: AppType.tabular(
+                    AppType.boardHandStyle(
+                      size: 13.5,
+                      weight: FontWeight.w600,
+                      height: 1.2,
+                      latinLead: true,
+                      color: colors.textTertiary,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       );
     }
 
@@ -380,16 +424,19 @@ class _EduBoardCardState extends State<EduBoardCard> {
 
     Widget? bodyWidget;
     if (hasBody) {
-      bodyWidget = EduBoardHandwriteReveal(
-        progress: bodyProgress,
-        restingNib: resting && !hasWhy,
-        lineHeight: 22.0,
-        showNib: showPenFrontier,
-        nibColor: badgeColor,
-        chalk: chalk,
-        child: MarkdownBody(
-          text: step.body,
-          selectable: false,
+      bodyWidget = KeyedSubtree(
+        key: _bodyKey,
+        child: EduBoardHandwriteReveal(
+          progress: bodyProgress,
+          restingNib: resting && (!hasWhy || whyUnderFormula),
+          lineHeight: 22.0,
+          showNib: showPenFrontier,
+          nibColor: badgeColor,
+          chalk: chalk,
+          child: MarkdownBody(
+            text: step.body,
+            selectable: false,
+          ),
         ),
       );
     }
@@ -416,288 +463,347 @@ class _EduBoardCardState extends State<EduBoardCard> {
       );
     }
 
-    // Continuous board-writing rhythm: resting steps sit directly on the board
-    // surface (transparent fill, no outer box border, clean 3dp left marker bar),
-    // while the active step carries a soft focus highlight halo.
-    final zoneFill = active
-        ? (chalk ? const Color(0xFF21372F).withValues(alpha: 0.78) : Colors.white.withValues(alpha: 0.88))
+    // Board-writing rhythm: regular steps are written straight onto the board
+    // paper (transparent, no box or card shadow) with only the active step's
+    // left accent bar lit; sticky hint/note steps keep a soft paper sheet.
+    final isSticky = step.kind == EduStepKind.hint || step.kind == EduStepKind.note;
+    final zoneFill = isSticky
+        ? (chalk
+              ? const Color(0xFF21372F).withValues(alpha: 0.72)
+              : const Color(0xFFFFFDF5).withValues(alpha: 0.86))
         : Colors.transparent;
+    final sheetBorder = badgeColor.withValues(alpha: chalk ? 0.34 : 0.26);
+    final accentAlpha = active ? 0.96 : (chalk ? 0.52 : 0.44);
 
-    final borderColor = active ? badgeColor.withValues(alpha: chalk ? 0.72 : 0.58) : Colors.transparent;
-
-    return GestureDetector(
-      onTap: widget.onSelect,
-      child: TweenAnimationBuilder<double>(
-        tween: Tween(begin: 0.0, end: 1.0),
-        duration: AppMotion.of(context, const Duration(milliseconds: 240)),
-        curve: Curves.easeOutCubic,
-        builder: (context, t, child) => Opacity(
-          opacity: t,
-          child: Transform.translate(offset: Offset(0, (1 - t) * 10), child: child),
-        ),
-        child: NotificationListener<SizeChangedLayoutNotification>(
-          onNotification: (_) {
-            _scheduleAnchorMeasure();
-            return false;
-          },
-          child: SizeChangedLayoutNotifier(
-            child: AnimatedContainer(
-              key: _cardKey,
-              duration: AppMotion.of(context, AppMotion.quick),
-              decoration: BoxDecoration(
-                color: zoneFill,
-                borderRadius: BorderRadius.circular(14),
-                border: active ? Border.all(color: borderColor, width: 1.4) : null,
-                boxShadow: active
-                    ? [
-                        BoxShadow(
-                          color: badgeColor.withValues(alpha: chalk ? 0.12 : 0.07),
-                          blurRadius: 12,
-                          offset: const Offset(0, 3),
-                        ),
-                      ]
-                    : const [],
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(active ? 13 : 4),
-                child: Container(
-                  // Tactile left marker/chalk accent margin
-                  decoration: BoxDecoration(
-                    border: Border(
-                      left: BorderSide(
-                        color: badgeColor.withValues(alpha: active ? 0.92 : (chalk ? 0.54 : 0.46)),
-                        width: active ? 3.5 : 3.0,
-                      ),
+    final cardContent = NotificationListener<SizeChangedLayoutNotification>(
+      onNotification: (_) {
+        _scheduleAnchorMeasure();
+        return false;
+      },
+      child: SizeChangedLayoutNotifier(
+        child: AnimatedContainer(
+          key: _cardKey,
+          duration: EduBoardMotion.of(context, EduBoardMotion.cardAccentShift),
+          decoration: BoxDecoration(
+            color: zoneFill,
+            borderRadius: BorderRadius.circular(isSticky ? 12 : 6),
+            border: isSticky ? Border.all(color: sheetBorder, width: 1.0) : null,
+            boxShadow: isSticky
+                ? [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: chalk ? 0.18 : 0.06),
+                      blurRadius: 10,
+                      offset: const Offset(0, 2),
                     ),
+                  ]
+                : const [],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(isSticky ? 11 : 4),
+            child: Container(
+              // Tactile left marker/chalk accent margin
+              decoration: BoxDecoration(
+                border: Border(
+                  left: BorderSide(
+                    color: badgeColor.withValues(alpha: accentAlpha),
+                    width: active ? 3.2 : 2.2,
                   ),
-                  padding: const EdgeInsets.fromLTRB(12, 9, 12, 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    mainAxisSize: MainAxisSize.min,
+                ),
+              ),
+              padding: const EdgeInsets.fromLTRB(12, 9, 12, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // Header: step number + kind pill + title
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      // Header: step number + kind pill + title
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          Container(
-                            width: 22,
-                            height: 22,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: active ? badgeColor : badgeColor.withValues(alpha: 0.16),
-                              shape: BoxShape.circle,
-                            ),
-                            child: Text(
-                              '${step.order + 1}',
-                              style: AppType.tabular(
-                                theme.textTheme.labelSmall!.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                  color: active ? (chalk ? const Color(0xFF14221C) : Colors.white) : badgeColor,
-                                ),
-                              ),
+                      Container(
+                        width: 22,
+                        height: 22,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: active ? badgeColor : badgeColor.withValues(alpha: 0.16),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Text(
+                          '${step.order + 1}',
+                          style: AppType.tabular(
+                            theme.textTheme.labelSmall!.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: active ? (chalk ? const Color(0xFF14221C) : Colors.white) : badgeColor,
                             ),
                           ),
-                          const SizedBox(width: 7),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: badgeColor.withValues(alpha: chalk ? 0.16 : 0.11),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              step.kind.label,
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                color: badgeColor,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
+                        ),
+                      ),
+                      const SizedBox(width: 7),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: badgeColor.withValues(alpha: chalk ? 0.16 : 0.11),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          step.kind.label,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: badgeColor,
+                            fontWeight: FontWeight.w700,
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: EduBoardHandwriteReveal(
-                              progress: titleProgress,
-                              restingNib: resting && !hasFormula && !hasBody && !hasWhy,
-                              lineHeight: 22.0,
-                              showNib: showPenFrontier,
-                              nibColor: badgeColor,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: KeyedSubtree(
+                          key: _titleKey,
+                          child: EduBoardHandwriteReveal(
+                            progress: titleProgress,
+                            restingNib: resting && !hasFormula && !hasBody && !hasWhy,
+                            lineHeight: 22.0,
+                            showNib: showPenFrontier,
+                            nibColor: badgeColor,
+                            chalk: chalk,
+                            child: EduBoardTitleBrush(
+                              progress: revealRunning ? (titleProgress * 1.35).clamp(0.0, 1.0) : 1.0,
+                              color: chalk ? const Color(0xFFFCD34D) : const Color(0xFFFFD95A),
                               chalk: chalk,
                               child: Text(
                                 step.title,
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.titleSmall?.copyWith(
+                                style: AppType.boardHandStyle(
+                                  size: 16.5,
+                                  weight: FontWeight.w700,
+                                  height: 1.38,
                                   color: scheme.onSurface,
-                                  fontWeight: FontWeight.w700,
                                 ),
                               ),
                             ),
                           ),
+                        ),
+                      ),
+                    ],
+                  ),
+
+                  // Source provenance badge (clickable -> 原页溯源层 sheet/drawer)
+                  if (sourceSnippet case final snippet?) ...[
+                    const SizedBox(height: 6),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: EduSourceBadgeChip.fromSnippet(
+                        key: ValueKey('edu-card-source-${step.id}'),
+                        snippet: snippet,
+                        compact: true,
+                        onTap: widget.onOpenSource == null ? null : () => widget.onOpenSource?.call(snippet),
+                      ),
+                    ),
+                  ],
+
+                  if (predictWrapsMedia) ...[
+                    if (bodyWidget != null) ...[
+                      const SizedBox(height: 8),
+                      bodyWidget,
+                    ],
+                    const SizedBox(height: 9),
+                    EduPredictGateCard(
+                      key: ValueKey('edu-card-predict-${step.id}'),
+                      challenge: predict,
+                      onPicked: (idx) => widget.onLabInteraction?.call(
+                        '先猜后看：选择了「${predict.options[idx]}」',
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ?formulaWidget,
+                          if (labWidget != null) ...[
+                            if (formulaWidget != null) const SizedBox(height: 9),
+                            labWidget,
+                          ],
+                          if (embeddedUiWidget != null) ...[
+                            if (formulaWidget != null || labWidget != null) const SizedBox(height: 9),
+                            embeddedUiWidget,
+                          ],
                         ],
                       ),
+                    ),
+                  ] else ...[
+                    // Display formula directly on the board surface (frameless lecture writing,
+                    // auto-scaling native LaTeX, measured via [_formulaKey] for tight red circles!).
+                    if (formulaWidget != null) ...[
+                      const SizedBox(height: 8),
+                      formulaWidget,
+                    ],
 
-                      // Source provenance badge (clickable -> 原页溯源层 sheet/drawer)
-                      if (sourceSnippet != null) ...[
-                        const SizedBox(height: 6),
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: EduSourceBadgeChip.fromSnippet(
-                            key: ValueKey('edu-card-source-${step.id}'),
-                            snippet: sourceSnippet,
-                            compact: true,
-                            onRevealMaskedAnswer: widget.onSourceAnswerReveal,
-                            onSendToBoard: widget.onSendSourceToBoard,
-                          ),
-                        ),
-                      ],
-
-                      if (predictWrapsMedia) ...[
-                        if (bodyWidget != null) ...[
-                          const SizedBox(height: 8),
-                          bodyWidget,
-                        ],
-                        const SizedBox(height: 9),
+                    // Step body (native Markdown + inline LaTeX)
+                    if (bodyWidget != null) ...[
+                      const SizedBox(height: 8),
+                      if (predictWrapsBodyOnly)
                         EduPredictGateCard(
                           key: ValueKey('edu-card-predict-${step.id}'),
                           challenge: predict,
                           onPicked: (idx) => widget.onLabInteraction?.call(
                             '先猜后看：选择了「${predict.options[idx]}」',
                           ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              ?formulaWidget,
-                              if (labWidget != null) ...[
-                                if (formulaWidget != null) const SizedBox(height: 9),
-                                labWidget,
-                              ],
-                              if (embeddedUiWidget != null) ...[
-                                if (formulaWidget != null || labWidget != null) const SizedBox(height: 9),
-                                embeddedUiWidget,
-                              ],
-                            ],
+                          child: bodyWidget,
+                        )
+                      else
+                        bodyWidget,
+                    ],
+                  ],
+
+                  // Derivation reason: handwritten note right under the formula, or a tip row after the body.
+                  if (step.why case final why? when why.trim().isNotEmpty && whyUnderFormula) ...[
+                    const SizedBox(height: 3),
+                    EduBoardHandwriteReveal(
+                      progress: whyFormulaProgress,
+                      restingNib: resting && !hasBody,
+                      lineHeight: 18.0,
+                      showNib: showPenFrontier,
+                      nibColor: badgeColor,
+                      chalk: chalk,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        child: Text(
+                          why,
+                          textAlign: TextAlign.center,
+                          style: AppType.boardHandStyle(
+                            size: 13.5,
+                            weight: FontWeight.w500,
+                            height: 1.42,
+                            fontStyle: chalk ? FontStyle.normal : FontStyle.italic,
+                            color: scheme.onSurfaceVariant,
                           ),
-                        ),
-                      ] else ...[
-                        // Display formula directly on the board surface (frameless lecture writing,
-                        // auto-scaling native LaTeX, measured via [_formulaKey] for tight red circles!).
-                        if (formulaWidget != null) ...[
-                          const SizedBox(height: 8),
-                          formulaWidget,
-                        ],
-
-                        // Step body (native Markdown + inline LaTeX)
-                        if (bodyWidget != null) ...[
-                          const SizedBox(height: 8),
-                          if (predictWrapsBodyOnly)
-                            EduPredictGateCard(
-                              key: ValueKey('edu-card-predict-${step.id}'),
-                              challenge: predict,
-                              onPicked: (idx) => widget.onLabInteraction?.call(
-                                '先猜后看：选择了「${predict.options[idx]}」',
-                              ),
-                              child: bodyWidget,
-                            )
-                          else
-                            bodyWidget,
-                        ],
-                      ],
-
-                      // Derivation reason note
-                      if (step.why case final why? when why.trim().isNotEmpty) ...[
-                        const SizedBox(height: 7),
-                        EduBoardHandwriteReveal(
-                          progress: whyProgress,
-                          restingNib: resting,
-                          lineHeight: 18.0,
-                          showNib: showPenFrontier,
-                          nibColor: badgeColor,
-                          chalk: chalk,
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Icon(AppIcons.tip, size: 14, color: colors.textTertiary),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  why,
-                                  style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-
-                      if (!predictWrapsMedia) ...[
-                        // Native movable math/physics/humanities lab
-                        if (labWidget != null) ...[
-                          const SizedBox(height: 9),
-                          labWidget,
-                        ],
-
-                        // Embedded native dsh-ui v1/v2 card (reuses live sliders, plots, charts, tables!)
-                        if (embeddedUiWidget != null) ...[
-                          const SizedBox(height: 9),
-                          embeddedUiWidget,
-                        ],
-                      ],
-
-                      // Collapsible inline student scratchpad ("我的演算纸")
-                      if (showScratchpad) ...[
-                        const SizedBox(height: 8),
-                        EduBoardScratchpad(
-                          stepId: step.id,
-                          surface: widget.surface,
-                          initiallyExpanded: false,
-                          onSubmitForCheck: widget.onScratchpadSubmit,
-                        ),
-                      ],
-
-                      // Card footer: Read Aloud (Edge TTS) + Closed-Book Retest + Ask Here
-                      const SizedBox(height: 7),
-                      Opacity(
-                        opacity: active ? 1.0 : 0.72,
-                        child: Row(
-                          children: [
-                            _CardChipButton(
-                              icon: reading ? AppIcons.stop : AppIcons.readAloud,
-                              label: readingPhase == ReadAloudPhase.loading
-                                  ? '准备朗读…'
-                                  : reading
-                                  ? '停止朗读'
-                                  : '朗读',
-                              highlighted: reading,
-                              onTap: widget.onReadStep,
-                            ),
-                            if (step.closedBook != null && widget.onOpenClosedBook != null) ...[
-                              const SizedBox(width: 6),
-                              _CardChipButton(
-                                key: ValueKey('edu-card-closed-book-${step.id}'),
-                                icon: AppIcons.verified,
-                                label: '闭卷复测',
-                                highlighted: true,
-                                onTap: widget.onOpenClosedBook!,
-                              ),
-                            ],
-                            const Spacer(),
-                            if (widget.onAskStep != null)
-                              _CardChipButton(
-                                icon: AppIcons.quote,
-                                label: '问这一步',
-                                onTap: widget.onAskStep!,
-                              ),
-                          ],
                         ),
                       ),
+                    ),
+                  ],
+                  if (step.why case final why? when why.trim().isNotEmpty && !whyUnderFormula) ...[
+                    const SizedBox(height: 7),
+                    EduBoardHandwriteReveal(
+                      progress: whyProgress,
+                      restingNib: resting,
+                      lineHeight: 18.0,
+                      showNib: showPenFrontier,
+                      nibColor: badgeColor,
+                      chalk: chalk,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(AppIcons.tip, size: 14, color: colors.textTertiary),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              why,
+                              style: AppType.boardHandStyle(
+                                size: 13.5,
+                                weight: FontWeight.w500,
+                                height: 1.42,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+
+                  if (!predictWrapsMedia) ...[
+                    // Native movable math/physics/humanities lab
+                    if (labWidget != null) ...[
+                      const SizedBox(height: 9),
+                      labWidget,
                     ],
+
+                    // Embedded native dsh-ui v1/v2 card (reuses live sliders, plots, charts, tables!)
+                    if (embeddedUiWidget != null) ...[
+                      const SizedBox(height: 9),
+                      embeddedUiWidget,
+                    ],
+                  ],
+
+                  // Collapsible inline student scratchpad ("我的演算纸")
+                  if (showScratchpad) ...[
+                    const SizedBox(height: 8),
+                    EduBoardScratchpad(
+                      stepId: step.id,
+                      surface: widget.surface,
+                      initiallyExpanded: false,
+                      onSubmitForCheck: widget.onScratchpadSubmit,
+                    ),
+                  ],
+
+                  // Card footer: Read Aloud (Edge TTS) + Closed-Book Retest + Ask Here
+                  const SizedBox(height: 7),
+                  Opacity(
+                    opacity: active ? 1.0 : 0.72,
+                    child: Row(
+                      children: [
+                        _CardChipButton(
+                          icon: reading ? AppIcons.stop : AppIcons.readAloud,
+                          label: readingPhase == ReadAloudPhase.loading
+                              ? '准备朗读…'
+                              : reading
+                              ? '停止朗读'
+                              : '朗读',
+                          highlighted: reading,
+                          onTap: widget.onReadStep,
+                        ),
+                        if (step.closedBook != null && widget.onOpenClosedBook != null) ...[
+                          const SizedBox(width: 6),
+                          _CardChipButton(
+                            key: ValueKey('edu-card-closed-book-${step.id}'),
+                            icon: AppIcons.verified,
+                            label: '闭卷复测',
+                            highlighted: true,
+                            onTap: widget.onOpenClosedBook!,
+                          ),
+                        ],
+                        const Spacer(),
+                        if (widget.onAskStep != null)
+                          _CardChipButton(
+                            icon: AppIcons.quote,
+                            label: '问这一步',
+                            onTap: widget.onAskStep!,
+                          ),
+                      ],
+                    ),
                   ),
-                ),
+                ],
               ),
             ),
           ),
         ),
       ),
+    );
+
+    // Waiting for speech is a visibility gate, independent of motion preferences.
+    // Retain geometry for camera targeting without exposing controls or semantics.
+    final gatedCard = Visibility(
+      visible: rawProgress > 0,
+      maintainState: true,
+      maintainAnimation: true,
+      maintainSize: true,
+      child: cardContent,
+    );
+    final enterDuration = EduBoardMotion.of(context, EduBoardMotion.cardEnter);
+    return GestureDetector(
+      onTap: widget.onSelect,
+      child: enterDuration == Duration.zero
+          ? gatedCard
+          : TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0.0, end: 1.0),
+              duration: enterDuration,
+              curve: EduBoardMotion.cardEnterCurve,
+              builder: (context, t, child) => Opacity(
+                opacity: t.clamp(0.0, 1.0),
+                child: Transform.translate(
+                  offset: Offset(0, (1 - t) * EduBoardMotion.cardEnterRise),
+                  child: child,
+                ),
+              ),
+              child: gatedCard,
+            ),
     );
   }
 }
@@ -708,12 +814,12 @@ class _BoardFormulaView extends StatelessWidget {
   const _BoardFormulaView({
     required this.tex,
     required this.style,
-    this.formulaKey,
+    required this.formulaKey,
   });
 
   final String tex;
   final TextStyle style;
-  final GlobalKey? formulaKey;
+  final GlobalKey formulaKey;
 
   static final _asciiTextRe = RegExp(r'\\text\{([A-Za-z0-9 \-\.,;:]+)\}');
 
@@ -740,7 +846,7 @@ class _BoardFormulaView extends StatelessWidget {
             fontSize: fontSize * mathScale,
             color: color,
             fontFamily: style.fontFamily,
-            fontFamilyFallback: style.fontFamilyFallback,
+            fontFamilyFallback: style.fontFamilyFallback ?? AppType.boardHandCnFallback,
           ),
           parseOptions: const ParseOptions(strict: Strict.ignore, streaming: false),
           onError: (context, _) => MathSource(source: tex, style: style, display: true),
@@ -748,6 +854,28 @@ class _BoardFormulaView extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Applies the bundled handwriting typeface (`EduHandCn`) to board prose styles
+/// (`bodyLarge`, `bodyMedium`, `bodySmall`) while keeping UI label chips in sans
+/// and code blocks in `JetBrainsMono`.
+ThemeData _withBoardHandTextTheme(ThemeData base) {
+  final t = base.textTheme;
+  TextStyle? handBody(TextStyle? s, double fallbackSize, double fallbackHeight) {
+    return (s ?? TextStyle(fontSize: fallbackSize, height: fallbackHeight)).copyWith(
+      fontFamily: AppType.boardHandCnFamily,
+      fontFamilyFallback: AppType.boardHandCnFallback,
+      fontWeight: FontWeight.w500,
+    );
+  }
+
+  return base.copyWith(
+    textTheme: t.copyWith(
+      bodyLarge: handBody(t.bodyLarge, 15.0, 1.58),
+      bodyMedium: handBody(t.bodyMedium, 15.0, 1.58),
+      bodySmall: handBody(t.bodySmall, 13.5, 1.42),
+    ),
+  );
 }
 
 ThemeData? _cachedLightPaperTheme;

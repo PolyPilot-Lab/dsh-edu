@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -60,7 +61,12 @@ Future<Map<String, Object?>> _engineJson(String baseUrl, String cookie, String e
 
 Future<void> _start(String label) => _answer(
   label,
-  _runtime.invokeMethod<void>('start', {'env': <String, String>{}, 'phoneStorage': false, 'visualReplies': true}),
+  _runtime.invokeMethod<void>('start', {
+    'env': <String, String>{},
+    'phoneStorage': false,
+    'visualReplies': true,
+    'eduEdition': eduEdition,
+  }),
 );
 
 Future<int> _foreground(String token, {int afterRevision = 0, Duration timeout = const Duration(seconds: 15)}) async {

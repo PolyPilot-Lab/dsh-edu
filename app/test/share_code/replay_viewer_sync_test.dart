@@ -35,7 +35,9 @@ void main() {
     final pinned = base64.encode(sha256.convert(utf8.encode(script)).bytes);
     expect(replayViewerPage, contains("script-src 'sha256-$pinned'"));
     expect(replayViewerPage, contains("connect-src 'none'"));
-    expect(replayViewerPage, contains('https://github.com/PolyPilot-Lab/dsh-edu/releases/latest'));
+    const releases = 'https://github.com/PolyPilot-Lab/dsh-edu/releases';
+    expect(replayViewerPage, contains("'$releases'"));
+    expect(replayViewerPage, isNot(contains('$releases/latest')));
     expect(replayViewerPage, isNot(contains('ccch1mneyyy/dsh-go/releases')));
     expect(replayViewerPage, isNot(contains('src="http')));
     expect(replayViewerPage, isNot(contains('href="http')));
