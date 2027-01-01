@@ -81,7 +81,7 @@ EduBoardStep _visibleExportStep(EduBoardDoc doc, EduBoardStep step, int count) {
     lab: step.lab,
     uiJson: step.uiJson,
     cues: cues,
-    cuePhrases: {for (final cue in cues) if (step.cuePhrases[cue.id] case final phrase?) cue.id: phrase},
+    cuePhrases: {for (final cue in cues) cue.id: ?step.cuePhrases[cue.id]},
     predict: step.predict,
     sourceRef: step.sourceRef,
     closedBook: step.closedBook,
