@@ -196,7 +196,7 @@ Future<bool> deleteEduMaterialsWithUndo(
   required Map<String, Set<String>> materialIdsBySubject,
   required List<String> fileNames,
   bool skipConfirmation = false,
-  ValueChanged<String>? onError,
+  bool Function(String message)? onError,
   Future<void> Function()? onDeleted,
 }) async {
   final normalized = <String, Set<String>>{
@@ -227,9 +227,9 @@ Future<bool> deleteEduMaterialsWithUndo(
     final message = error is EduBookshelfReadException
         ? '删除失败：书架暂时无法读取，资料未移除，请稍后重试'
         : '删除失败：未能保存到本地书架，资料未移除';
-    if (onError != null) {
-      onError(message);
-    } else if (scaffold?.mounted == true && messenger != null && messenger.mounted) {
+    // If the viewer closed during the write, the shell still owns the error.
+    if (onError?.call(message) == true) return false;
+    if (scaffold?.mounted == true && messenger != null && messenger.mounted) {
       messenger
         ..clearSnackBars()
         ..removeCurrentSnackBar()

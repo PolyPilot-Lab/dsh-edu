@@ -422,7 +422,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
       final tag = material.paperTag;
       if (legacy.containsKey(tag)) continue;
       final numbers = material.untaggedNumbers;
-      if (numbers.isNotEmpty) legacy[tag] = numbers;
+      if (numbers != null) legacy[tag] = numbers;
     }
     // A surviving copy, reimport or undo already carries the legacy keys.
     final candidates = removed.isEmpty ? added : materials;

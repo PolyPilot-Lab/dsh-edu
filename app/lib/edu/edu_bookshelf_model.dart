@@ -132,13 +132,15 @@ final class EduMaterialRecord {
   String get paperTag => eduPaperTag(fileName, pages.map((page) => page.text));
   final String? warning;
 
-  /// Repeated labels already used distinct tagged keys on the old shelf.
-  List<String> get untaggedNumbers => scopedKeys
-      ? legacyNumbers
-      : List.unmodifiable([
-          for (final q in eduQuestionsFromRecord(this))
-            if (q.ledgerTag == null) q.numberLabel,
-        ]);
+  /// An empty list owns the file-level key. A paper with only repeated
+  /// labels already used tagged keys, so it has no ownership to remember.
+  List<String>? get untaggedNumbers {
+    if (scopedKeys) return legacyNumbers.isEmpty ? null : legacyNumbers;
+    final questions = eduQuestionsFromRecord(this);
+    if (questions.isEmpty) return const [];
+    final numbers = [for (final q in questions) if (q.ledgerTag == null) q.numberLabel];
+    return numbers.isEmpty ? null : List.unmodifiable(numbers);
+  }
 
   int get pageCount => pages.length;
 
@@ -299,7 +301,8 @@ final class EduSubjectBook {
   final String? examDateIso;
   final List<EduMaterialRecord> materials;
 
-  /// Only the paper fingerprint and untagged numbers survive the last copy's deletion.
+  /// Only the fingerprint and untagged numbers survive the last copy's
+  /// deletion. An empty list means the old ledger used the filename alone.
   final Map<String, List<String>> removedLegacyNumbers;
   final List<String> boardIds;
   final String updatedAt;
@@ -412,7 +415,9 @@ final class EduSubjectBook {
       }
       if (papers.length < 2) continue;
       final counts = <String, int>{};
-      final numbers = {for (final copies in papers.values) copies: materials[copies.first].untaggedNumbers};
+      final numbers = {
+        for (final copies in papers.values) copies: materials[copies.first].untaggedNumbers ?? const <String>[],
+      };
       for (final number in numbers.values.expand((labels) => labels)) {
         counts[number] = (counts[number] ?? 0) + 1;
       }
@@ -429,7 +434,7 @@ final class EduSubjectBook {
       for (final MapEntry(:key, :value) in saved.entries) {
         if (key is! String || value is! List) continue;
         final numbers = List<String>.unmodifiable(value.whereType<String>());
-        if (numbers.isNotEmpty) removedLegacyNumbers[key] = numbers;
+        if (value.isEmpty || numbers.isNotEmpty) removedLegacyNumbers[key] = numbers;
       }
     }
 
