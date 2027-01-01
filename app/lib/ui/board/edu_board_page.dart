@@ -214,6 +214,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   int _restoreGeneration = 0;
   bool get _restoring => !_ink.inputEnabled;
   bool _revealChangedWhileRestoring = false;
+  bool _liveUpdateWhileRestoring = false;
 
   late final EduBoardArchive _initialArchive = ref.read(eduBoardArchiveProvider);
   EduBoardArchive get _archive => widget.archive ?? _initialArchive;
@@ -429,7 +430,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         _revealedCount = _revealedCount.clamp(1, _doc.steps.length);
       }
       _activeIndex = _activeIndex.clamp(0, math.max(0, _doc.steps.length - 1));
-      _saveDocument();
+      // A complete replacement can arrive in one frame. Rebuilding the
+      // embedded view for the same fence does not confer write authority.
+      final newFence = widget.embedded && widget.rawBoardJson != null && oldWidget.rawBoardJson != widget.rawBoardJson;
+      _saveDocument(liveUpdate: oldWidget.isStreaming || newFence);
       if (widget.isStreaming && _doc.steps.length > prevLen) {
         final newest = _doc.steps.last;
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -522,20 +526,26 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     return identical(links, _doc.branchLinks) ? _doc : _doc.copyWith(branchLinks: links);
   }
 
-  void _saveDocument() {
-    if (_restoring || _isTutorial || (identical(_doc, widget.doc) && widget.isStreaming)) return;
+  void _saveDocument({bool liveUpdate = false}) {
+    if (_isTutorial || (identical(_doc, widget.doc) && widget.isStreaming)) return;
+    if (_restoring) {
+      // If the stream closes before the disk read returns, the final write is still a live update.
+      _liveUpdateWhileRestoring = liveUpdate;
+      return;
+    }
     final snapshot = EduBoardSnapshot.fromDoc(
       _archiveDoc,
+      rawBoardJson: identical(_doc, widget.doc) ? widget.rawBoardJson : null,
       sessionId: widget.study?.sessionId,
       revealedCount: _revealedCount,
       surface: _surface,
     );
-    unawaited(_writeDocument(snapshot));
+    unawaited(_writeDocument(snapshot, liveUpdate: liveUpdate || !identical(_doc, widget.doc)));
   }
 
-  Future<void> _writeDocument(EduBoardSnapshot snapshot) async {
+  Future<void> _writeDocument(EduBoardSnapshot snapshot, {required bool liveUpdate}) async {
     try {
-      final saved = await _archive.saveDocument(snapshot);
+      final saved = await _archive.saveDocument(snapshot, liveUpdate: liveUpdate);
       if (saved != null) await _notifyArchiveSaved(saved);
     } catch (_) {
       // Ink and progress can still use the legacy store if the archive is unavailable.
@@ -546,6 +556,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final gen = ++_restoreGeneration;
     _ink.inputEnabled = false;
     _revealChangedWhileRestoring = false;
+    _liveUpdateWhileRestoring = false;
     final doc = _archiveDoc;
     final docId = doc.id;
     final revealStepByStep = doc.revealStepByStep;
@@ -621,7 +632,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       }
     }
     setState(() => _ink.inputEnabled = true);
-    _saveDocument();
+    _saveDocument(liveUpdate: _liveUpdateWhileRestoring);
     if (_revealChangedWhileRestoring) unawaited(_persistRevealedCount(_revealedCount));
     if (revealIncreased) _reportVisibleAssistedSteps();
     if (surfaceUpdated) {
@@ -633,6 +644,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   Future<void> _persistInk() async {
     if (_restoring) return;
     final doc = _archiveDoc;
+    final source = identical(_doc, widget.doc) ? widget.rawBoardJson : null;
     final reveal = _revealedCount;
     final surface = _surface;
     final archive = _archive;
@@ -644,6 +656,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       saved ??= await archive.saveSnapshot(
         EduBoardSnapshot.fromDoc(
           doc,
+          rawBoardJson: source,
           sessionId: sessionId,
           inkJson: encoded,
           inkStrokeCount: strokeCount,

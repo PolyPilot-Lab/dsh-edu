@@ -48,6 +48,7 @@ class _DelayedArchive extends EduBoardArchive {
     'A': EduBoardSnapshot.fromDoc(_board('A'), inkJson: _stroke(10)),
     'B': EduBoardSnapshot.fromDoc(_board('B'), inkJson: _stroke(200)),
   };
+  final documentWrites = <bool>[];
   final loadB = Completer<void>();
   final saveA = Completer<void>();
 
@@ -58,7 +59,8 @@ class _DelayedArchive extends EduBoardArchive {
   }
 
   @override
-  Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot doc) async {
+  Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot doc, {bool liveUpdate = false}) async {
+    documentWrites.add(liveUpdate);
     final old = boards[doc.id];
     if (old?.rawBoardJson == doc.rawBoardJson) return null;
     return boards[doc.id] = doc.copyWith(inkJson: old?.inkJson, inkStrokeCount: old?.inkStrokeCount);
@@ -83,7 +85,7 @@ class _SessionArchive extends EduBoardArchive {
       EduBoardSnapshot.fromDoc(_board(id), sessionId: sessionId, inkJson: _stroke(sessionId == 'left' ? 10 : 20));
 
   @override
-  Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot doc) async => null;
+  Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot doc, {bool liveUpdate = false}) async => null;
 }
 
 Widget _page(
@@ -169,6 +171,91 @@ void main() {
     expect(reopened.parseBoardDoc()!.steps.last.body, 'Second step');
     expect(reopened.parseBoardDoc()!.branchLinks, expanded.branchLinks);
     expect((await archive.listSnapshots()).single.stepCount, 2);
+  });
+
+  test('raw chat replays preserve same-length updates and still allow subsequent replacements', () async {
+    final root = await Directory.systemTemp.createTemp('dsh-board-revisions-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(rootDir: () async => root);
+    final original = _board('A');
+    final updated = applyEduBoardPatches(original, const [
+      EduBoardUpdateStepPatch(stepId: 's1', body: 'Updated A'),
+    ]).doc;
+    final replaced = applyEduBoardPatches(updated, const [
+      EduBoardReplaceStepPatch(stepId: 's1', step: EduBoardStepDraft(body: 'Revised A')),
+    ]).doc;
+    EduBoardSnapshot snapshot(EduBoardDoc doc) =>
+        EduBoardSnapshot.fromDoc(doc, sessionId: 'session', rawBoardJson: _source('A'));
+
+    expect(await archive.saveDocument(snapshot(original)), isNotNull);
+    expect(await archive.saveDocument(snapshot(updated)), isNotNull);
+    await archive.updateInk('A', _stroke(20), 1, sessionId: 'session');
+    // An explicit split request can carry only the decoded document, without a fence.
+    final replay = EduBoardSnapshot.fromDoc(original, sessionId: 'session');
+    expect(await archive.saveDocument(replay), isNull);
+    expect((await archive.loadSnapshot('A', sessionId: 'session'))!.parseBoardDoc()!.steps.single.body, 'Updated A');
+
+    expect(await archive.saveDocument(snapshot(replaced)), isNotNull);
+    final reopened = EduBoardArchive(rootDir: () async => root);
+    expect(await reopened.saveDocument(snapshot(original)), isNull);
+    final saved = (await reopened.loadSnapshot('A', sessionId: 'session'))!;
+    expect(saved.parseBoardDoc()!.steps.single.body, 'Revised A');
+    expect(saved.inkJson, _stroke(20));
+  });
+
+  test('an older full-screen card cannot undo edits from a different fence with the same ID', () async {
+    final root = await Directory.systemTemp.createTemp('dsh-board-multiple-sources-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(rootDir: () async => root);
+    EduBoardSnapshot card(String body) {
+      final raw = _source('shared').replaceFirst('Problem shared', body);
+      return EduBoardSnapshot.fromDoc(parseEduBoard(raw)!, rawBoardJson: raw, sessionId: 'session');
+    }
+
+    final a = card('A');
+    final b = card('B');
+    final edited = applyEduBoardPatches(b.parseBoardDoc()!, const [
+      EduBoardUpdateStepPatch(stepId: 's1', body: 'B revised'),
+    ]).doc;
+    final revised = EduBoardSnapshot.fromDoc(edited, rawBoardJson: b.rawBoardJson, sessionId: 'session');
+    expect(a.sourceDigest, isNotNull);
+    expect(b.sourceDigest, isNotNull);
+    expect(b.sourceDigest, isNot(a.sourceDigest));
+    expect(revised.sourceDigest, b.sourceDigest);
+    expect(await archive.saveDocument(a), isNotNull);
+    expect(await archive.saveDocument(b), isNotNull);
+    expect(await archive.saveDocument(revised), isNotNull);
+    await archive.updateInk('shared', _stroke(20), 1, sessionId: 'session');
+
+    final reopened = EduBoardArchive(rootDir: () async => root);
+    expect(await reopened.saveDocument(card('A')), isNull);
+    final splitReplay = EduBoardSnapshot.fromDoc(a.parseBoardDoc()!, sessionId: 'session');
+    expect(splitReplay.sourceDigest, isNull);
+    expect(await reopened.saveDocument(splitReplay), isNull);
+    final saved = (await reopened.loadSnapshot('shared', sessionId: 'session'))!;
+    expect(saved.parseBoardDoc()!.steps.single.body, 'B revised');
+    expect(saved.sourceDigest, b.sourceDigest);
+    expect(saved.inkJson, _stroke(20));
+
+    // A completed live stream may intentionally replace a revision with another one-step board.
+    final c = card('C');
+    final next = (await reopened.saveDocument(c, liveUpdate: true))!;
+    expect(next.rawBoardJson, c.rawBoardJson);
+    expect(next.sourceDigest, c.sourceDigest);
+    expect(next.inkJson, _stroke(20));
+  });
+
+  test('an original fence cannot overwrite a same-size legacy edit without stored provenance', () async {
+    final root = await Directory.systemTemp.createTemp('dsh-board-legacy-revision-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(rootDir: () async => root);
+    final original = _board('A');
+    final updated = applyEduBoardPatches(original, const [
+      EduBoardUpdateStepPatch(stepId: 's1', body: 'Updated A'),
+    ]).doc;
+    await archive.saveSnapshot(EduBoardSnapshot.fromDoc(updated));
+    expect(await archive.saveDocument(EduBoardSnapshot.fromDoc(original, rawBoardJson: _source('A'))), isNull);
+    expect((await archive.loadSnapshot('A'))!.parseBoardDoc()!.steps.single.body, 'Updated A');
   });
 
   test('identical board IDs retain separate payloads, owner-only legacy access and index entries', () async {
@@ -462,6 +549,35 @@ void main() {
     expect(archive.boards['B']!.parseBoardDoc()!.title, 'Board B');
   });
 
+  testWidgets('only the completed stream is authoritative when opening and updating the same card', (tester) async {
+    final archive = _DelayedArchive();
+    final doc = _board('B');
+    await tester.pumpWidget(_page(doc, archive));
+    await tester.pumpAndSettle();
+    archive.loadB.complete();
+    await tester.pumpAndSettle();
+    expect(archive.documentWrites, [false]);
+    await tester.pumpWidget(_page(doc, archive, streaming: true));
+    await tester.pumpAndSettle();
+    expect(archive.documentWrites, [false]);
+    await tester.pumpWidget(_page(doc, archive));
+    await tester.pumpAndSettle();
+    expect(archive.documentWrites, [false, true]);
+  });
+
+  testWidgets('a stream completing during restore retains its live write', (tester) async {
+    final archive = _DelayedArchive();
+    final doc = _board('B');
+    await tester.pumpWidget(_page(doc, archive, streaming: true));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(_page(doc, archive));
+    await tester.pumpAndSettle();
+    expect(archive.documentWrites, isEmpty);
+    archive.loadB.complete();
+    await tester.pumpAndSettle();
+    expect(archive.documentWrites, [true]);
+  });
+
   testWidgets('an embedded stream commits its final document without losing previous ink', (tester) async {
     final archive = _DelayedArchive();
     final expanded = _branch(_board('A'));
@@ -471,6 +587,9 @@ void main() {
     await tester.pumpWidget(_page(expanded, archive));
     await tester.pumpAndSettle();
     expect(archive.boards['A']!.parseBoardDoc()!.branchLinks, expanded.branchLinks);
+    final original = EduBoardSnapshot.fromDoc(_board('A'), rawBoardJson: _source('A'));
+    expect(archive.boards['A']!.sourceDigest, isNotNull);
+    expect(archive.boards['A']!.sourceDigest, original.sourceDigest);
     expect(archive.boards['A']!.inkJson, _stroke(10));
   });
 }

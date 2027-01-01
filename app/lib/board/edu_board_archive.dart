@@ -25,6 +25,7 @@ final class EduBoardSnapshot {
     this.ledgerKey,
     this.sessionId,
     required this.rawBoardJson,
+    this.sourceDigest,
     this.inkJson = '[]',
     this.revealedCount = 0,
     this.surface = EduBoardSurface.whiteboard,
@@ -45,6 +46,8 @@ final class EduBoardSnapshot {
     String? updatedAt,
   }) {
     final resolvedStrokeCount = inkStrokeCount ?? _countValidInkStrokes(inkJson);
+    // Normalize raw JSON, NDJSON and fenced messages exactly as the chat resolver does.
+    final source = rawBoardJson == null ? null : parseStreamingEduBoard(rawBoardJson, fallbackId: doc.id)?.doc;
     final resolvedReveal = revealedCount ?? (doc.revealStepByStep ? (doc.steps.isEmpty ? 0 : 1) : doc.steps.length);
     return EduBoardSnapshot(
       id: doc.id,
@@ -53,6 +56,7 @@ final class EduBoardSnapshot {
       ledgerKey: doc.ledgerKey,
       sessionId: sessionId,
       rawBoardJson: encodeEduBoard(doc),
+      sourceDigest: source != null && source.id == doc.id ? _boardDigest(encodeEduBoard(source)) : null,
       inkJson: inkJson,
       revealedCount: resolvedReveal < 0 ? 0 : resolvedReveal,
       surface: surface,
@@ -76,6 +80,10 @@ final class EduBoardSnapshot {
 
   String get shelfKey => _nonEmptyStr(sessionId) == null ? id : _storageKey(id, sessionId);
   final String rawBoardJson;
+
+  /// Digest of the canonical chat fence before any update_step or replace_step edits.
+  /// Older snapshots and boards without a source fence may lack this value.
+  final String? sourceDigest;
   final String inkJson;
   final int revealedCount;
   final EduBoardSurface surface;
@@ -121,6 +129,7 @@ final class EduBoardSnapshot {
     String? ledgerKey,
     String? sessionId,
     String? rawBoardJson,
+    String? sourceDigest,
     String? inkJson,
     int? revealedCount,
     EduBoardSurface? surface,
@@ -134,6 +143,7 @@ final class EduBoardSnapshot {
     ledgerKey: ledgerKey ?? this.ledgerKey,
     sessionId: sessionId ?? this.sessionId,
     rawBoardJson: rawBoardJson ?? this.rawBoardJson,
+    sourceDigest: sourceDigest ?? this.sourceDigest,
     inkJson: inkJson ?? this.inkJson,
     revealedCount: revealedCount ?? this.revealedCount,
     surface: surface ?? this.surface,
@@ -150,6 +160,7 @@ final class EduBoardSnapshot {
     if (ledgerKey != null) 'ledgerKey': ledgerKey,
     if (sessionId != null) 'sessionId': sessionId,
     'rawBoardJson': rawBoardJson,
+    if (sourceDigest != null) 'sourceDigest': sourceDigest,
     'inkJson': inkJson,
     'revealedCount': revealedCount,
     'surface': surface.name,
@@ -192,6 +203,7 @@ final class EduBoardSnapshot {
       ledgerKey: _nonEmptyStr(map['ledgerKey']),
       sessionId: _nonEmptyStr(map['sessionId']),
       rawBoardJson: rawBoardJson,
+      sourceDigest: _nonEmptyStr(map['sourceDigest']),
       inkJson: inkJson,
       revealedCount: revealedCount,
       surface: EduBoardSurface.parse(map['surface']),
@@ -211,6 +223,7 @@ final class EduBoardSnapshot {
           ledgerKey == other.ledgerKey &&
           sessionId == other.sessionId &&
           rawBoardJson == other.rawBoardJson &&
+          sourceDigest == other.sourceDigest &&
           inkJson == other.inkJson &&
           revealedCount == other.revealedCount &&
           surface == other.surface &&
@@ -226,6 +239,7 @@ final class EduBoardSnapshot {
     ledgerKey,
     sessionId,
     rawBoardJson,
+    sourceDigest,
     inkJson,
     revealedCount,
     surface,
@@ -304,15 +318,32 @@ class EduBoardArchive {
       _serialized((root) => _saveSnapshot(root, snapshot));
 
   /// Merge the resolved content under the same lock as ink and progress writes.
-  /// Opening an earlier chat card must not roll an expanded board back to its base.
-  Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot document) => _serialized((root) async {
+  /// Only an observed [liveUpdate] can intentionally replace an edit with a raw card.
+  Future<EduBoardSnapshot?> saveDocument(
+    EduBoardSnapshot document, {
+    bool liveUpdate = false,
+  }) => _serialized((root) async {
     final previous = await _readSnapshot(root, document.id, document.sessionId);
     if (previous == null) return _saveSnapshot(root, document);
     if (previous.rawBoardJson == document.rawBoardJson ||
         (previous.hasBoardPayload && previous.stepCount > document.stepCount)) {
       return null;
     }
+    if (!liveUpdate && previous.hasBoardPayload && previous.stepCount == document.stepCount) {
+      final incoming = _boardDigest(document.rawBoardJson);
+      // A decoded replay may lack a fence. A full-screen card may instead carry a
+      // different, older fence for the same ID. Neither can supersede an edit.
+      // An explicitly reopened split card has no raw fence. Its age cannot be
+      // established, so only an observed live update may replace the stored body.
+      if (document.sourceDigest == null || incoming == previous.sourceDigest) return null;
+      if (incoming == document.sourceDigest && previous.sourceDigest != _boardDigest(previous.rawBoardJson)) {
+        // This includes legacy payloads without provenance. An unedited,
+        // identified source can still be superseded by a new complete board.
+        return null;
+      }
+    }
     return _saveSnapshot(root, document.copyWith(
+      sourceDigest: document.sourceDigest ?? previous.sourceDigest,
       inkJson: previous.inkJson,
       inkStrokeCount: previous.inkStrokeCount,
       surface: previous.surface,
@@ -765,6 +796,8 @@ final class _IndexRecord {
   final EduBoardSnapshot snapshot;
   final String fileName;
 }
+
+String _boardDigest(String canonicalJson) => sha256.convert(utf8.encode(canonicalJson)).toString();
 
 String _storageKey(String id, String? sessionId) {
   final identity = jsonEncode([_nonEmptyStr(sessionId), id.trim()]);
