@@ -14,7 +14,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../remote/agent_engine_bar.dart';
 import '../../board/edu_board_archive.dart';
 import '../../board/edu_board_model.dart';
-import '../../desktop/platform.dart';
 import '../../edu/edu_bookshelf_batch_import.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
@@ -28,7 +27,7 @@ import '../../runtime/local_footprint.dart';
 import '../../speech/call/chat_call.dart';
 import '../../speech/call/voice_call.dart' show CallConversation;
 import '../../state/agent_backend_state.dart';
-import '../../state/attachments.dart' show DraftAttachment, attachmentPickerProvider, inlineImageType;
+import '../../state/attachments.dart' show attachmentPickerProvider, inlineImageType;
 import '../../state/bots_state.dart';
 import '../../state/compose_inbox.dart';
 import '../../state/composer_insert.dart';
@@ -65,6 +64,7 @@ import '../edu/edu_bookshelf_drawer.dart';
 import '../edu/edu_bookshelf_material_actions.dart';
 import '../edu/edu_bookshelf_views.dart';
 import '../edu/edu_material_intake_sheet.dart';
+import '../edu/edu_media_source_picker.dart';
 import '../edu/edu_source_viewer_sheet.dart';
 import '../engine/file_sharing_actions.dart';
 import '../engine/root_maintenance_banner.dart';
@@ -1614,20 +1614,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       existingSubjects: subjects,
       onAnalyzePreview: _analyzeIntakePreview,
       onPickFile: () => pickEduIntakeFile(picker),
-      onPickPhoto: () async {
-        DraftAttachment? picked;
-        if (!isDesktop) {
-          try {
-            picked = await picker.takePhoto();
-          } catch (_) {
-            picked = (await picker.pickImages(limit: 1)).firstOrNull;
-          }
-        } else {
-          picked = (await picker.pickImages(limit: 1)).firstOrNull;
-        }
-        if (picked == null) return null;
-        return (name: picked.name, bytes: picked.bytes);
-      },
+      onPickPhoto: () => pickEduIntakePhoto(context, picker),
     );
     if (result == null || !current()) return;
 
