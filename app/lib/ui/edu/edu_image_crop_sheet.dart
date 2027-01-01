@@ -24,8 +24,12 @@ import '../theme/theme.dart';
 EduCropHandle? hitTestEduCropHandle(Offset pos, Rect rect) {
   final minSide = math.min(rect.width, rect.height);
   if (minSide <= 0) return null;
-  final cornerHitRadius = math.min(28.0, minSide * 0.32).clamp(2.0, 28.0);
-  final edgeHitRadius = math.min(24.0, minSide * 0.24).clamp(2.0, 24.0);
+  // A fixed minimum radius can consume the whole selection on a panorama.
+  // Keep outside grabs generous without covering the interior move target.
+  final inside = pos.dx >= rect.left && pos.dx <= rect.right && pos.dy >= rect.top && pos.dy <= rect.bottom;
+  final minimum = inside ? 0.0 : 2.0;
+  final cornerHitRadius = (minSide * 0.32).clamp(minimum, 28.0);
+  final edgeHitRadius = (minSide * 0.24).clamp(minimum, 24.0);
 
   final corners = <(EduCropHandle, Offset)>[
     (EduCropHandle.topLeft, rect.topLeft),

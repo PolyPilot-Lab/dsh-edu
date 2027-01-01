@@ -760,6 +760,10 @@ void main() {
         Rect.fromLTWH(100, 100, 16, 16),
         Rect.fromLTWH(100, 100, 12, 40),
         Rect.fromLTWH(100, 100, 10, 10),
+        // A 5% selection on the short side of a 300 x 60 preview.
+        Rect.fromLTWH(100, 10, 150, 3),
+        Rect.fromLTWH(10, 100, 3, 150),
+        Rect.fromLTWH(10, 10, 2, 2),
       ]) {
         final centerHandle = hitTestEduCropHandle(rect.center, rect);
         expect(centerHandle, EduCropHandle.move);
