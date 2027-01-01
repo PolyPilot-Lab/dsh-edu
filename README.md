@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="app/assets/brand/emblem.svg" alt="DSH-EDU" width="96" height="96">
+  <img src="docs/assets/hero-dsh-edu.jpg" alt="DSH-EDU — 课件导入，题库自生：互动白板与试卷讲义导入" width="100%">
 </p>
 
 <h1 align="center">把课件变成期末分数</h1>
@@ -14,22 +14,33 @@
 </p>
 
 <p align="center">
+  <b><a href="https://polypilot-lab.github.io/dsh-edu-site/#practice">在线试做一道题</a></b> ·
   <a href="https://github.com/PolyPilot-Lab/dsh-edu/releases"><b>下载 macOS / Android 客户端</b></a> ·
   <a href="docs/guide/zh/02-models.md">配置模型</a> ·
-  <a href="https://github.com/PolyPilot-Lab/dsh-edu-site">官网源码</a>
+  <a href="https://polypilot-lab.github.io/dsh-edu-site/">官网</a>（<a href="https://github.com/PolyPilot-Lab/dsh-edu-site">源码</a>）
 </p>
 
 <p align="center">
+  <a href="https://github.com/PolyPilot-Lab/dsh-edu/releases"><img alt="Release" src="https://img.shields.io/github/v/release/PolyPilot-Lab/dsh-edu?include_prereleases&label=Release&color=1F5E7A&style=flat-square"></a>
+  <a href="https://github.com/PolyPilot-Lab/dsh-edu/actions/workflows/ci.yml"><img alt="DSH-EDU CI" src="https://img.shields.io/github/actions/workflow/status/PolyPilot-Lab/dsh-edu/ci.yml?branch=main&label=CI&style=flat-square"></a>
   <a href="LICENSE"><img alt="License AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-1F5E7A?style=flat-square"></a>
   <a href="ASSETS.md"><img alt="Brand Assets" src="https://img.shields.io/badge/Brand-Original%20DSH--EDU-2F8F83?style=flat-square"></a>
 </p>
 
 ## 从课件里挑一道题
 
+- 导入 PPTX、带文字层的 PDF 或直接粘贴题目，默认遮挡参考答案开始试做。
+- 卡住了就看提示；看过提示或答案的题目会自动记入书架的「待独立过」复习清单。
+- 打开「闭卷复测」，独立答对一道同考点变式题后，原题才会标为「独立过」（论述题对照原页要点单独记录自核）。
 
-- 导入 PPTX 、带文字层的 PDF或直接粘贴题目，开始刷题。
-- 卡住了就看提示。看过提示或答案的题目会被标记为待过，列入复习清单之中。
-- 打开「闭卷复测」，再做一道同考点变式题。独立答对后才会标为「已过」。
+### 为什么不直接用普通聊天框刷题？
+
+| 期末复习卡点 | 普通 AI 对话 | DSH-EDU |
+| --- | --- | --- |
+| 看完解析以为自己会了 | 对话翻过即忘，容易假懂 | 看过提示或答案即落盘「待独立过」，闭卷换题独立答对才消账 |
+| 追问某一步把推导冲走 | 长文本来回翻页，思路断裂 | 原生 2D 无限白板旁侧拉出支线栏，不覆写原有板书与手写笔迹 |
+| 课件原答案直接露出来 | 粘贴整页易剧透，失去试做机会 | 离线拆题逐题遮挡参考答案，需要时可点出处徽章回看原页 |
+| 算错步骤靠 AI 凭感觉批 | 容易误判代数等价或口胡纠正 | 本机精确数学等价核验（`verify-math`）+ 手写演算纸圈选首诊 |
 
 
 ## 功能与实现
@@ -75,7 +86,8 @@
 | `app/lib/ui/board/`、`app/lib/ui/board/labs/` | 120fps 原生 2D 无限白板画布、步骤卡、独立控制器、离屏手写 PNG 快照、步骤演算纸、闭卷复测面板、全双工语音讲读 Dock 与全学科可动实验组件 |
 | `app/lib/ui/edu/` | 书桌视觉令牌 `edu_studio_tokens.dart`、首页书桌 `edu_study_desk.dart`、科目书架抽屉 `edu_bookshelf_drawer.dart`、离线进卷弹窗 `edu_material_intake_sheet.dart`、原页溯源层 `edu_source_viewer_sheet.dart`、考前冲刺条 `edu_sprint_bar.dart` 与学习事件胶囊 `edu_study_event_pill.dart` |
 | `app/lib/speech/edge_tts.dart`、`app/lib/speech/call/edu_board_call.dart` | 纯 Dart Edge TTS 客户端（含 `WordBoundary` 时间戳与自动降级）及白板全双工语音讲读控制器 |
-| `app/assets/skills/dsh-edu/` | 内置托管教学技能：`SKILL.md`、零依赖本机防自欺账本与数学校验脚本 `ledger.mjs`（安装至 `scripts/ledger.mjs`）、`ui-preset.json` |
+| `app/assets/skills/dsh-edu/`、`edu-board/`、`edu-practice/`、`edu-source/` | 内置托管教学技能：`dsh-edu`（主教学技能、打包账本脚本 `ledger.mjs` 与 `ui-preset.json`）及场景入口技能 `edu-board`（直接上白板讲）、`edu-practice`（遮答案先试做）、`edu-source`（只查原页） |
+| `sdk/edu-skill/` | 本机防自欺账本与实数等价核验真源（`ledger.mjs`、`real-equivalence.mjs`），由 `node sdk/edu-skill/sync.mjs` 打包同步至 `app/assets/skills/dsh-edu/ledger.mjs` |
 | `packages/` | DSH 客户端与核心 Dart 包（保留底层兼容，仅在教育外壳层收起非学习入口） |
 | `runtime/edu-opt/` | 纯 JS 后端教学优化引擎：数学/推导链/口播净化硬校验 `verify.mjs`、零剧透拆卷 `split-exam.mjs`、LinUCB 上下文赌博机路由 `edu-director.mjs`、五重防刷分评估门禁 `eval-opt.mjs` 与 CLI `edu-opt-cli.mjs` |
 | `runtime/` | 上游 DSH 本机运行时装配、补丁链与测试（含 `runtime/tests/dsh-edu-ledger.test.mjs`、`runtime/tests/dsh-edu-opt.test.mjs`） |
@@ -84,38 +96,52 @@
 
 ## 本地开发与验证
 
-需准备 Flutter `3.47.7`、Node `>= 20`（测试验证环境为 Node `22.24.0`）与 Python 3。运行 Flutter 组件测试前请确保 `DSH_TEST_FONT_DIR` 指向包含 Noto Sans CJK 字体文件的目录。
+需准备 Flutter `3.47.7`、Node `>= 20`（CI 与本机验证环境为 Node `22.24.0`）与 Python 3。运行 Flutter 组件测试前请确保 `DSH_TEST_FONT_DIR` 指向包含 `NotoSansCJK-{Light,Regular,Bold}.ttc` 的目录（Linux 默认 `/usr/share/fonts/noto-cjk`；macOS 可参考打包脚本设置 `export DSH_TEST_FONT_DIR="$HOME/Developer/dsh-test-fonts"`，未配置会因缺测试字体直接失败）。
 
 ```bash
-# 1. 运行本机防自欺学习账本、后端教学优化引擎 & 五重防刷分门禁、ui-preset 校验与多语言一致性检查
+# 1. 托管技能同步、本机防自欺账本、后端教学优化 & 五重防刷分门禁、ui-preset、l10n、离线回放页与文档卫生检查
+node sdk/edu-skill/sync.mjs --check
 node --test runtime/tests/dsh-edu-ledger.test.mjs runtime/tests/dsh-edu-opt.test.mjs
 node runtime/edu-opt/edu-opt-cli.mjs --verify-anti-benchmax
 node app/assets/skills/dsh-go-ui/check.mjs app/assets/skills/dsh-edu/ui-preset.json
 python3 app/tool/l10n_merge.py --check
+python3 app/tool/make_replay_viewer.py --check
+node --test tooling/tests/share-landing.test.mjs
 python3 tooling/check_docs_hygiene.py
+python3 -m unittest tooling/test_check_docs_hygiene.py
 
 # 2. 运行 Flutter 静态分析与跨模块 5 大支柱端到端集成测试
+# macOS 示例：export DSH_TEST_FONT_DIR="$HOME/Developer/dsh-test-fonts"
 cd app
-flutter pub get
-flutter analyze
-flutter test test/edu/edu_100x_journey_test.dart
+flutter pub get --enforce-lockfile
+flutter analyze --no-pub
+flutter test --no-pub test/edu/edu_100x_journey_test.dart
 
-# 3. 运行全部 DSH-EDU 专项与核心外壳/语音/架构测试
-flutter test \
+# 3. 运行全部 DSH-EDU 核心测试套件（与 .github/workflows/ci.yml 对齐）
+flutter test --no-pub --concurrency=4 \
   test/edu \
   test/board \
   test/state/study_ledger_state_test.dart \
+  test/state/composer_insert_test.dart \
   test/chat/edu_study_empty_state_test.dart \
+  test/chat/composer_insert_flow_test.dart \
+  test/chat/draft_store_test.dart \
   test/chat/edu_chat_cleanup_test.dart \
   test/drawer/edu_ledger_drawer_test.dart \
   test/settings/edge_tts_settings_test.dart \
+  test/settings/privacy_edu_test.dart \
   test/shell/quick_panel_test.dart \
   test/shell/edu_shell_smoke_test.dart \
   test/shell/shell_logic_test.dart \
   test/shell/root_gate_autostart_test.dart \
+  test/desktop/desktop_render_perf_test.dart \
+  test/desktop/quit_agents_test.dart \
   test/speech/edge_tts_test.dart \
+  test/companion/companion_voice_test.dart \
   test/companion/companion_voice_source_test.dart \
+  test/companion/companion_voice_boundaries_test.dart \
   test/ui_config/schema_sync_test.dart \
+  test/ui_config/edu_skill_install_test.dart \
   test/ui_config/skill_install_test.dart \
   test/arch/import_direction_test.dart \
   test/arch/social_boundary_test.dart
@@ -123,14 +149,14 @@ flutter test \
 
 ### Android 与 macOS 安装包构建说明
 
-构建包含本机引擎的 Android `arm64` 侧载 APK 需先准备 `runtime/out/arm64-v8a` 引擎产物，再通过 `--no-companion --no-star` 跳过上游脚本对外部非 AGPL 伙伴包及求 Star 配置的校验；macOS 桌面端可通过 `tooling/desktop/macos/build-client.sh` 一键打包并本地签名：
+构建包含本机引擎的 Android `arm64` 侧载 APK 需先准备 `runtime/out/arm64-v8a` 引擎产物，再通过 `--no-companion --no-star` 跳过上游脚本对外部非 AGPL 伙伴包及求 Star 配置的校验；注意 `runtime/build-runtime.sh` 面向 `x86_64 Linux` 主机且使用 Bash 4+ 关联数组（`declare -A`），在 macOS 自带 Bash 3.2 下会直接中断。macOS Apple Silicon 桌面端可通过 `tooling/desktop/macos/build-client.sh` 一键打包并本地 ad-hoc 签名：
 
 ```bash
-# Android arm64 Release APK（AGPL-3.0 纯净构建）
+# Android arm64 Release APK（AGPL-3.0 纯净构建；runtime/build-runtime.sh 需在 x86_64 Linux / Bash 4+ 运行）
 bash runtime/build-runtime.sh arm64-v8a
 bash tooling/build-apk.sh -f arm64 --no-companion --no-star
 
-# macOS arm64 Release 客户端（输出 dist/DSH-EDU.zip）
+# macOS arm64 Release 客户端（输出 dist/DSH-EDU.zip，本地 ad-hoc 签名）
 bash tooling/desktop/macos/build-client.sh
 ```
 
@@ -138,6 +164,7 @@ bash tooling/desktop/macos/build-client.sh
 
 ## 已知边界与风险提示
 
+- **预发布与签名说明**：当前公开版本（`v0.5.0-alpha`）为早期预发布版，升级前建议备份重要学习记录并按 `SHA256SUMS.txt` 校验安装包；Android `arm64-v8a` 包使用 **Android Debug** 签名（仅供侧载测试，不同签名的已有安装无法直接覆盖），macOS Apple Silicon 包使用本地 **ad-hoc** 签名且未经 Apple 公证（首次打开可能触发 Gatekeeper 提示）。
 - **分发渠道限制**：Android 端沿用 `targetSdk = 28` 以便在本机私有目录运行内置运行时，因此仅支持侧载 APK 安装，无法直接上架 Google Play；iOS 需自签 IPA，鸿蒙需旁加载 HAP。
 - DSH 引擎、资料提取、数学等价校验与学习账本在本机运行。**AI 讲解、手写批改与变式出题需要联网**，所选模型服务会收到你发送的内容，并可能按用量计费。
 - **Edge TTS 依赖外部接口**：Edge TTS 依赖微软非公开 Read Aloud WebSocket 接口，需联网且可能受限流或协议调整影响；异常时会自动降级至系统内置 TTS（词级同步自动退化为比例平滑节奏）。

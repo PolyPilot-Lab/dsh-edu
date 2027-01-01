@@ -45,6 +45,22 @@ EduBoardStep _makeStep({
 }
 
 void main() {
+  test('a lecture can follow an append but cannot inherit a changed or truncated stream', () {
+    final first = _makeStep(id: 'one');
+    final second = _makeStep(id: 'two', order: 1);
+    final initial = _makeDoc([first]);
+    final player = EduBoardPlayer(doc: initial)..start(nowMs: 0);
+    final full = _makeDoc([first, second]);
+    expect(player.followStream(full), isTrue);
+    expect(player.followStream(initial), isFalse);
+    expect(player.followStream(full.copyWith(ledgerKey: 'another paper')), isFalse);
+    expect(player.followStream(full.copyWith(id: 'another board')), isFalse);
+    expect(player.followStream(_makeDoc([_makeStep(id: 'one', body: 'changed'), second])), isFalse);
+    expect(player.doc, same(full));
+    player.dispose();
+    expect(player.followStream(full), isFalse);
+  });
+
   group('Voice gating & write duration', () {
     test('waits in awaitingVoice and starts writing immediately on onVoiceStarted', () {
       final doc = _makeDoc([_makeStep(id: 's1')]);

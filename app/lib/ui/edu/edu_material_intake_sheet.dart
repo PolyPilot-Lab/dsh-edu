@@ -93,12 +93,12 @@ ComposeRequest? buildEduIntakeRequest(
 Future<({String name, Uint8List bytes})?> pickEduIntakeFile(AttachmentPicker picker, {int heldBytes = 0}) async {
   final picked = await picker.pickFiles(limit: 1, heldBytes: heldBytes);
   if (picked.attachments.firstOrNull case final file?) return (name: file.name, bytes: file.bytes);
-  if (picked.problem case final reason?) throw _IntakePickFailure(reason);
+  if (picked.problem case final reason?) throw EduIntakePickFailure(reason);
   return null;
 }
 
-class _IntakePickFailure implements Exception {
-  const _IntakePickFailure(this.reason);
+class EduIntakePickFailure implements Exception {
+  const EduIntakePickFailure(this.reason);
   final String reason;
 }
 
@@ -548,7 +548,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
       if (!mounted) return;
       setState(() {
         _picking = false;
-        _pickerNotice = error is _IntakePickFailure ? error.reason : '未能读取所选文件，请重试或改用「粘贴题目」。';
+        _pickerNotice = error is EduIntakePickFailure ? error.reason : '未能读取所选文件，请重试或改用「粘贴题目」。';
       });
     }
   }
@@ -578,11 +578,11 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
       } else {
         setState(() => _picking = false);
       }
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
       setState(() {
         _picking = false;
-        _pickerNotice = '未能读取所选图片，请重试或改用「粘贴题目」。';
+        _pickerNotice = error is EduIntakePickFailure ? error.reason : '未能读取所选图片，请重试或改用「粘贴题目」。';
       });
     }
   }
@@ -1371,6 +1371,10 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                   _formatBytes(_fileBytes!.length),
                   style: AppType.monoLabel(color: palette.mutedInk),
                 ),
+                if (_pickerNotice != null) ...[
+                  const SizedBox(height: 2),
+                  Text(_pickerNotice!, style: theme.textTheme.bodySmall?.copyWith(color: palette.warningInk)),
+                ],
               ],
             ),
           ),
@@ -1485,6 +1489,10 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                   '图片已就绪 · ${_formatBytes(_photoBytes!.length)}',
                   style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk),
                 ),
+                if (_pickerNotice != null) ...[
+                  const SizedBox(height: 2),
+                  Text(_pickerNotice!, style: theme.textTheme.bodySmall?.copyWith(color: palette.warningInk)),
+                ],
               ],
             ),
           ),

@@ -6,6 +6,7 @@ import 'dart:math' as math;
 
 import '../speech/edge_tts.dart' show EdgeWordBoundary;
 import 'edu_board_cue.dart';
+import 'edu_board_encoding.dart' show sameEduBoardStepPrefix;
 import 'edu_board_model.dart';
 import 'edu_board_store.dart' show EduBoardWritePace;
 import 'edu_board_timeref.dart';
@@ -277,7 +278,7 @@ final class _InternalCheckpoint {
 /// so interruptions freeze timeline progress without needing real timers.
 final class EduBoardPlayer {
   EduBoardPlayer({
-    required this.doc,
+    required this._doc,
     int gateMs = 1500,
     int gapMs = 450,
     int breathMs = 2500,
@@ -294,7 +295,21 @@ final class EduBoardPlayer {
        minWriteMs = math.max(0, minWriteMs),
        maxWriteMs = math.max(math.max(0, minWriteMs), maxWriteMs);
 
-  final EduBoardDoc doc;
+  EduBoardDoc _doc;
+  EduBoardDoc get doc => _doc;
+
+  /// A growing stream may keep the timeline and checkpoints only for an unchanged prefix.
+  bool followStream(EduBoardDoc next) {
+    if (_disposed ||
+        next.steps.length < _doc.steps.length ||
+        next.effectiveLedgerKey != _doc.effectiveLedgerKey ||
+        !sameEduBoardStepPrefix(_doc, next)) {
+      return false;
+    }
+    _doc = next;
+    return true;
+  }
+
   final int gateMs;
   final int gapMs;
   final int breathMs;
