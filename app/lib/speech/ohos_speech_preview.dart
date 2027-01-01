@@ -29,6 +29,10 @@ class OhosSpeechSpeaker implements CompanionSpeaker {
   @override
   String? lastError;
   @override
+  double get speechRate => _phone.speechRate;
+  @override
+  set speechRate(double next) => _phone.speechRate = next;
+  @override
   Stream<CompanionVoiceEvent> get events => _events.stream;
   @override
   Stream<void> get stops => _phone.stops;
@@ -54,6 +58,18 @@ class OhosSpeechSpeaker implements CompanionSpeaker {
   void speak(String id, String text, {bool flush = false}) {
     if (flush) stop();
     if (!_disposed && !_settings.usesDeepSeekSpeech && _settings.source == CompanionVoiceSource.system) {
+      _phone.speak(id, text, flush: flush);
+      return;
+    }
+    lastError = 'unsupported voice format';
+    if (!_events.isClosed) _events.add(CompanionVoiceEvent(CompanionVoiceEventType.error, id));
+  }
+
+  // Forward pieces from the already-attached _OhosSystemOut without calling
+  // this.stop() on flush=true (which would retire the active _systemOut).
+  void _speakSystemOut(_OhosSystemOut out, String id, String text, {required bool flush}) {
+    if (_disposed || !identical(_systemOut, out)) return;
+    if (!_settings.usesDeepSeekSpeech && _settings.source == CompanionVoiceSource.system) {
       _phone.speak(id, text, flush: flush);
       return;
     }
@@ -122,7 +138,7 @@ class OhosSpeechSpeaker implements CompanionSpeaker {
     final ready = await _phone.ready(next);
     if (!identical(_result, result)) return result.future;
     if (ready) {
-      _phone.speak(id, text);
+      _phone.speak(id, text, flush: true);
     } else {
       _heardPhone(CompanionVoiceEvent(CompanionVoiceEventType.error, id));
     }
@@ -180,6 +196,16 @@ class OhosSpeechSpeaker implements CompanionSpeaker {
 // its held sentences after PCM or a new preview has taken playback.
 class _OhosSystemOut extends SpeakerOut {
   _OhosSystemOut(super.speaker, {super.onPlaying});
+
+  @override
+  void _speakPiece(String id, String text, {required bool flush}) {
+    final speaker = _speaker;
+    if (speaker is OhosSpeechSpeaker) {
+      speaker._speakSystemOut(this, id, text, flush: flush);
+      return;
+    }
+    super._speakPiece(id, text, flush: flush);
+  }
 
   void _retire() {
     if (_ended) return;

@@ -13,6 +13,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
+import 'package:shared_preferences_platform_interface/types.dart';
 
 class _FakeEdgeSocket implements EdgeTtsSocket {
   _FakeEdgeSocket(this.frames, {this.autoClose = true});
@@ -84,17 +86,57 @@ class _FixedSpeechVoiceSettings extends SpeechVoiceSettingsController {
   Future<CompanionVoiceSettings> ready() async => _settings;
 }
 
+class _DelayedPrefsStore extends InMemorySharedPreferencesStore {
+  _DelayedPrefsStore(super.data, this.loadGate) : super.withData();
+
+  final Completer<void> loadGate;
+  final Map<String, Object> written = {};
+
+  @override
+  Future<Map<String, Object>> getAllWithParameters(GetAllParameters parameters) async {
+    await loadGate.future;
+    return super.getAllWithParameters(parameters);
+  }
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) {
+    written[key] = value;
+    return super.setValue(valueType, key, value);
+  }
+}
+
+class _ThrowingPrefsStore extends SharedPreferencesStorePlatform {
+  @override
+  Future<bool> clear() => throw PlatformException(code: 'unavailable', message: 'no prefs');
+
+  @override
+  Future<Map<String, Object>> getAll() => throw PlatformException(code: 'unavailable', message: 'no prefs');
+
+  @override
+  Future<Map<String, Object>> getAllWithParameters(GetAllParameters parameters) =>
+      throw PlatformException(code: 'unavailable', message: 'no prefs');
+
+  @override
+  Future<bool> remove(String key) => throw PlatformException(code: 'unavailable', message: 'no prefs');
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) =>
+      throw PlatformException(code: 'unavailable', message: 'no prefs');
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
     edgeTtsCache.clear();
     setEdgeTtsDefaultSpeed(1.0);
+    resetEdgeTtsCircuitBreaker();
   });
 
   tearDown(() {
     edgeTtsCache.clear();
     setEdgeTtsDefaultSpeed(1.0);
+    resetEdgeTtsCircuitBreaker();
   });
 
   test('computeEdgeSecMsGec buckets to 5-minute windows deterministically', () {
@@ -870,6 +912,570 @@ void main() {
           );
           pendingCancel.complete();
           await Future<void>.delayed(Duration.zero);
+        },
+        (err, _) => zoneErrors.add(err),
+      );
+      expect(zoneErrors, isEmpty);
+    });
+  });
+
+  group('Edge TTS 403 circuit breaker, system TTS rate/flush, and playbackRate persistence', () {
+    test('structured HTTP 403 trips 5-minute breaker, fails fast without socket, and auto-recovers after 5 minutes', () async {
+      var now = DateTime.utc(2027, 1, 1, 14, 0, 0);
+      setEdgeTtsCircuitBreakerClock(() => now);
+      var connectCalls = 0;
+
+      Future<EdgeTtsSocket> rejectingConnector(Uri uri, Map<String, Object> headers) async {
+        connectCalls++;
+        throw const WebSocketException(
+          "Connection to 'https://speech.platform.bing.com' was not upgraded to websocket",
+          HttpStatus.forbidden,
+        );
+      }
+
+      // First call receives structured HTTP 403 and opens the 5-minute cooldown.
+      await expectLater(
+        fetchEdgeTtsWithTimings('第一句测试', useCache: false, connect: rejectingConnector),
+        throwsA(isA<CompanionVoiceError>()),
+      );
+      expect(connectCalls, 1);
+      expect(isEdgeTtsCircuitOpen(now), isTrue);
+      expect(isEdgeTtsNetworkFailure('edge-tts 403 cooldown'), isTrue);
+
+      // Subsequent fetch & prefetch fail fast in 0ms without opening another socket.
+      now = now.add(const Duration(seconds: 5));
+      await expectLater(
+        fetchEdgeTtsWithTimings('第二句测试', useCache: false, connect: rejectingConnector),
+        throwsA(
+          isA<CompanionVoiceError>().having((e) => e.reason, 'reason', 'edge-tts 403 cooldown'),
+        ),
+      );
+      expect(await prefetchEdgeTts('预热测试', connect: rejectingConnector), isNull);
+      expect(connectCalls, 1);
+
+      // Still blocked 1 second before the 5-minute cooldown expires.
+      now = DateTime.utc(2027, 1, 1, 14, 4, 59);
+      expect(isEdgeTtsCircuitOpen(now), isTrue);
+      await expectLater(
+        fetchEdgeTtsWithTimings('临近恢复测试', useCache: false, connect: rejectingConnector),
+        throwsA(
+          isA<CompanionVoiceError>().having((e) => e.reason, 'reason', 'edge-tts 403 cooldown'),
+        ),
+      );
+      expect(connectCalls, 1);
+
+      // At exactly +5 minutes, breaker closes automatically and probes live again.
+      final mp3 = [0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB];
+      now = DateTime.utc(2027, 1, 1, 14, 5, 0);
+      expect(isEdgeTtsCircuitOpen(now), isFalse);
+      final autoRecovered = await fetchEdgeTtsWithTimings(
+        '五分钟后恢复',
+        useCache: false,
+        connect: (_, _) async {
+          connectCalls++;
+          return _FakeEdgeSocket([
+            _audioFrame('X-RequestId:1\r\nPath:audio\r\n', mp3),
+            'X-RequestId:1\r\nPath:turn.end\r\n\r\n',
+          ]);
+        },
+      );
+      expect(connectCalls, 2);
+      expect(autoRecovered.audio.bytes, Uint8List.fromList(mp3));
+      expect(isEdgeTtsCircuitOpen(now), isFalse);
+
+      // Structured EdgeTtsHttpException(403), legacy WebSocketException message, and HttpException HTTP 403 all trip;
+      // bypassCircuitBreaker: true (settings preview) probes live and resets on success.
+      for (final err in <Object>[
+        const EdgeTtsHttpException(403, 'Forbidden'),
+        const WebSocketException(
+          "Connection to 'https://speech.platform.bing.com' was not upgraded to websocket, HTTP status code: 403",
+        ),
+        const HttpException('Handshake rejected: HTTP status code: 403'),
+      ]) {
+        resetEdgeTtsCircuitBreaker();
+        setEdgeTtsCircuitBreakerClock(() => now);
+        await expectLater(
+          fetchEdgeTtsWithTimings('触发403', useCache: false, connect: (_, _) async => throw err),
+          throwsA(isA<CompanionVoiceError>()),
+        );
+        expect(isEdgeTtsCircuitOpen(now), isTrue, reason: 'expected breaker open for $err');
+
+        final preview = await fetchEdgeTtsWithTimings(
+          '试听恢复',
+          useCache: false,
+          bypassCircuitBreaker: true,
+          connect: (_, _) async => _FakeEdgeSocket([
+            _audioFrame('X-RequestId:2\r\nPath:audio\r\n', mp3),
+            'X-RequestId:2\r\nPath:turn.end\r\n\r\n',
+          ]),
+        );
+        expect(preview.audio.bytes, Uint8List.fromList(mp3));
+        expect(isEdgeTtsCircuitOpen(now), isFalse);
+      }
+    });
+
+    test('real loopback HTTP 403 response through _ioConnector trips structured circuit breaker', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        var hits = 0;
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final sub = server.listen((req) async {
+          hits++;
+          req.response
+            ..statusCode = HttpStatus.forbidden
+            ..write('Forbidden');
+          await req.response.close();
+        });
+        addTearDown(() async {
+          await sub.cancel();
+          await server.close(force: true);
+        });
+
+        final now = DateTime.utc(2027, 1, 1, 14, 10, 0);
+        final ioConnector = debugEdgeTtsIoConnector(const Duration(seconds: 5));
+        Future<EdgeTtsSocket> loopbackConnector(Uri _, Map<String, Object> headers) =>
+            ioConnector(Uri.parse('ws://127.0.0.1:${server.port}/edge'), headers);
+
+        await expectLater(
+          fetchEdgeTtsWithTimings(
+            '本地403握手',
+            useCache: false,
+            clock: () => now,
+            connect: loopbackConnector,
+          ),
+          throwsA(isA<CompanionVoiceError>()),
+        );
+        expect(hits, 1);
+        expect(isEdgeTtsCircuitOpen(now), isTrue);
+
+        await expectLater(
+          fetchEdgeTtsWithTimings(
+            '本地熔断快速失败',
+            useCache: false,
+            clock: () => now.add(const Duration(seconds: 10)),
+            connect: loopbackConnector,
+          ),
+          throwsA(
+            isA<CompanionVoiceError>().having((e) => e.reason, 'reason', 'edge-tts 403 cooldown'),
+          ),
+        );
+        expect(hits, 1);
+      }, _LoopbackHttpOverrides());
+    });
+
+    test('non-403 errors (timeout, DNS/socket, non-403 HTTP status, incidental "403" text) never trip breaker', () async {
+      final now = DateTime.utc(2027, 1, 1, 14, 20, 0);
+      setEdgeTtsCircuitBreakerClock(() => now);
+
+      // Timeout must not trip breaker.
+      await expectLater(
+        fetchEdgeTtsWithTimings(
+          '超时测试',
+          useCache: false,
+          timeout: const Duration(milliseconds: 15),
+          connect: (_, _) => Completer<EdgeTtsSocket>().future,
+        ),
+        throwsA(isA<CompanionVoiceError>().having((e) => e.reason, 'reason', 'edge-tts timeout')),
+      );
+      expect(isEdgeTtsCircuitOpen(now), isFalse);
+
+      // Non-403 errors (including incidental "403" / "Forbidden" strings) must not trip breaker.
+      final non403Errors = <Object>[
+        const SocketException("Failed host lookup: '403.speech.bing.com' (OS Error: errno = 403)"),
+        const HandshakeException('TLS handshake error 403 Forbidden'),
+        StateError('text mentions 403 Forbidden'),
+        const WebSocketException(
+          "Connection to 'https://proxy:403/ws' was not upgraded to websocket",
+          HttpStatus.badGateway,
+        ),
+        const WebSocketException(
+          "Connection to 'https://speech.platform.bing.com' was not upgraded to websocket",
+          HttpStatus.tooManyRequests,
+        ),
+        const WebSocketException("Connection to 'https://example.com/403' failed"),
+        const WebSocketException('Forbidden control frame'),
+        const HttpException('Connection closed before full header for https://host:403/path'),
+        const HttpException('Unexpected 403 bytes in payload'),
+        const EdgeTtsHttpException(503, 'upstream 403 mention'),
+      ];
+
+      for (final err in non403Errors) {
+        await expectLater(
+          fetchEdgeTtsWithTimings('非403测试', useCache: false, connect: (_, _) async => throw err),
+          throwsA(isA<CompanionVoiceError>()),
+        );
+        expect(isEdgeTtsCircuitOpen(now), isFalse, reason: 'unexpected breaker trip for $err');
+      }
+
+      // Premature close & empty reply also never trip breaker.
+      await expectLater(
+        fetchEdgeTtsWithTimings(
+          '空音频',
+          useCache: false,
+          connect: (_, _) async => _FakeEdgeSocket(['Path:turn.end\r\n\r\n']),
+        ),
+        throwsA(isA<CompanionVoiceError>()),
+      );
+      expect(isEdgeTtsCircuitOpen(now), isFalse);
+    });
+
+    test('concurrent request started before a 403 trip completing late does not clear the new cooldown window', () async {
+      final mp3 = [0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB];
+      var now = DateTime.utc(2027, 1, 1, 14, 30, 0);
+      setEdgeTtsCircuitBreakerClock(() => now);
+
+      // Request A starts BEFORE the 403 trip and waits on a gate.
+      final gateA = Completer<EdgeTtsSocket>();
+      var connectCalls = 0;
+      final reqA = fetchEdgeTtsWithTimings(
+        '并发早发句子A',
+        useCache: false,
+        connect: (_, _) {
+          connectCalls++;
+          return gateA.future;
+        },
+      );
+
+      // Request B starts at +1s and hits HTTP 403, tripping a 5-minute breaker.
+      now = now.add(const Duration(seconds: 1));
+      await expectLater(
+        fetchEdgeTtsWithTimings(
+          '并发失败句子B',
+          useCache: false,
+          connect: (_, _) async {
+            connectCalls++;
+            throw const WebSocketException('not upgraded', HttpStatus.forbidden);
+          },
+        ),
+        throwsA(isA<CompanionVoiceError>()),
+      );
+      expect(isEdgeTtsCircuitOpen(now), isTrue);
+
+      // Request A now resolves late and succeeds at +2s; it MUST NOT clear the open breaker.
+      now = now.add(const Duration(seconds: 1));
+      gateA.complete(
+        _FakeEdgeSocket([
+          _audioFrame('X-RequestId:a\r\nPath:audio\r\n', mp3),
+          'X-RequestId:a\r\nPath:turn.end\r\n\r\n',
+        ]),
+      );
+      final resultA = await reqA;
+      expect(resultA.audio.bytes, Uint8List.fromList(mp3));
+      expect(isEdgeTtsCircuitOpen(now), isTrue);
+
+      // Follow-up request C still fails fast without touching the network.
+      final callsBeforeC = connectCalls;
+      await expectLater(
+        fetchEdgeTtsWithTimings(
+          '熔断期间句子C',
+          useCache: false,
+          connect: (_, _) async {
+            connectCalls++;
+            throw StateError('should fail fast');
+          },
+        ),
+        throwsA(
+          isA<CompanionVoiceError>().having((e) => e.reason, 'reason', 'edge-tts 403 cooldown'),
+        ),
+      );
+      expect(connectCalls, callsBeforeC);
+
+      // Even under a frozen clock (same timestamp), a pre-trip concurrent success cannot clear the breaker.
+      resetEdgeTtsCircuitBreaker();
+      final frozen = DateTime.utc(2027, 1, 1, 15, 0, 0);
+      setEdgeTtsCircuitBreakerClock(() => frozen);
+      final frozenGate = Completer<EdgeTtsSocket>();
+      final preTrip = fetchEdgeTtsWithTimings('同刻早发', useCache: false, connect: (_, _) => frozenGate.future);
+      await expectLater(
+        fetchEdgeTtsWithTimings(
+          '同刻403',
+          useCache: false,
+          connect: (_, _) async => throw const EdgeTtsHttpException(403),
+        ),
+        throwsA(isA<CompanionVoiceError>()),
+      );
+      frozenGate.complete(
+        _FakeEdgeSocket([
+          _audioFrame('X-RequestId:f\r\nPath:audio\r\n', mp3),
+          'X-RequestId:f\r\nPath:turn.end\r\n\r\n',
+        ]),
+      );
+      await preTrip;
+      expect(isEdgeTtsCircuitOpen(frozen), isTrue);
+
+      // Only a request initiated AFTER the trip (bypass probe) clears the breaker on success.
+      await fetchEdgeTtsWithTimings(
+        '熔断后探测成功',
+        useCache: false,
+        bypassCircuitBreaker: true,
+        connect: (_, _) async => _FakeEdgeSocket([
+          _audioFrame('X-RequestId:p\r\nPath:audio\r\n', mp3),
+          'X-RequestId:p\r\nPath:turn.end\r\n\r\n',
+        ]),
+      );
+      expect(isEdgeTtsCircuitOpen(frozen), isFalse);
+    });
+
+    test('ReadAloudController forwards playbackRate to system TTS and flushes only the first chunk of each utterance', () async {
+      SharedPreferences.setMockInitialValues({});
+      const channel = MethodChannel('dsh/companion_voice');
+      final speakCalls = <Map<Object?, Object?>>[];
+      final tempDir = await Directory.systemTemp.createTemp('dsh-sys-rate-');
+      addTearDown(() async {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'speak') {
+          speakCalls.add(Map<Object?, Object?>.from(call.arguments as Map));
+        }
+        return switch (call.method) {
+          'ready' || 'speak' || 'play' => true,
+          _ => null,
+        };
+      });
+
+      Future<void> emitNative(String type, String id) =>
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.handlePlatformMessage(
+            channel.name,
+            const StandardMethodCodec().encodeMethodCall(MethodCall('event', {'type': type, 'id': id})),
+            (_) {},
+          );
+
+      final container = ProviderContainer(
+        overrides: [
+          companionVoiceFolderProvider.overrideWithValue(() async => tempDir),
+          speechVoiceSettingsProvider.overrideWith(
+            () => _FixedSpeechVoiceSettings(const CompanionVoiceSettings(source: CompanionVoiceSource.system)),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ctrl = container.read(readAloudProvider.notifier);
+      ctrl.setPlaybackRate(1.5);
+      await ctrl.toggle('step-1', '第一句先讲切线斜率的几何意义，第二句再看导数的定义与单调性判定。');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(speakCalls.length, greaterThanOrEqualTo(2));
+      expect(speakCalls[0]['rate'], closeTo(1.5, 1e-6));
+      expect(speakCalls[0]['flush'], isTrue);
+      expect(speakCalls[1]['rate'], closeTo(1.5, 1e-6));
+      expect(speakCalls[1]['flush'], isFalse);
+
+      // Complete step-1 naturally so ReadAloudController returns to idle without calling stop().
+      for (final call in List<Map<Object?, Object?>>.of(speakCalls)) {
+        await emitNative('done', call['id'] as String);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(container.read(readAloudProvider).phase, ReadAloudPhase.idle);
+
+      // Starting a fresh utterance after natural completion still flushes only its first chunk.
+      final beforeSecond = speakCalls.length;
+      await ctrl.toggle('step-2', '第二步骤先列方程找临界点，再代入端点比较最大值与最小值。');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(speakCalls.length, greaterThanOrEqualTo(beforeSecond + 2));
+      expect(speakCalls[beforeSecond]['flush'], isTrue);
+      expect(speakCalls[beforeSecond]['rate'], closeTo(1.5, 1e-6));
+      expect(speakCalls[beforeSecond + 1]['flush'], isFalse);
+      expect(speakCalls[beforeSecond + 1]['rate'], closeTo(1.5, 1e-6));
+
+      // Interrupting mid-utterance also sends flush=true on the replacement's first chunk only.
+      final beforeThird = speakCalls.length;
+      await ctrl.toggle('step-3', '切回上一步重新检查符号，确认区间端点取值没有遗漏。');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(speakCalls.length, greaterThanOrEqualTo(beforeThird + 2));
+      expect(speakCalls[beforeThird]['flush'], isTrue);
+      expect(speakCalls[beforeThird]['rate'], closeTo(1.5, 1e-6));
+      expect(speakCalls[beforeThird + 1]['flush'], isFalse);
+      expect(speakCalls[beforeThird + 1]['rate'], closeTo(1.5, 1e-6));
+    });
+
+    test('open Edge TTS 403 breaker triggers instant system TTS fallback with rate and first-chunk flush', () async {
+      SharedPreferences.setMockInitialValues({});
+      const channel = MethodChannel('dsh/companion_voice');
+      final speakCalls = <Map<Object?, Object?>>[];
+      final tempDir = await Directory.systemTemp.createTemp('dsh-edge-fallback-');
+      addTearDown(() async {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'speak') {
+          final args = Map<Object?, Object?>.from(call.arguments as Map);
+          speakCalls.add(args);
+          scheduleMicrotask(() async {
+            await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.handlePlatformMessage(
+              channel.name,
+              const StandardMethodCodec().encodeMethodCall(MethodCall('event', {'type': 'start', 'id': args['id']})),
+              (_) {},
+            );
+            await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.handlePlatformMessage(
+              channel.name,
+              const StandardMethodCodec().encodeMethodCall(MethodCall('event', {'type': 'done', 'id': args['id']})),
+              (_) {},
+            );
+          });
+        }
+        return switch (call.method) {
+          'ready' || 'speak' || 'play' => true,
+          _ => null,
+        };
+      });
+
+      // Trip the 403 breaker before starting an Edge TTS read-aloud session.
+      final now = DateTime.utc(2027, 1, 1, 16, 0, 0);
+      setEdgeTtsCircuitBreakerClock(() => now);
+      await expectLater(
+        fetchEdgeTtsWithTimings(
+          '触发熔断',
+          useCache: false,
+          connect: (_, _) async => throw const WebSocketException('not upgraded', HttpStatus.forbidden),
+        ),
+        throwsA(isA<CompanionVoiceError>()),
+      );
+      expect(isEdgeTtsCircuitOpen(now), isTrue);
+
+      final container = ProviderContainer(
+        overrides: [
+          companionVoiceFolderProvider.overrideWithValue(() async => tempDir),
+          speechVoiceSettingsProvider.overrideWith(
+            () => _FixedSpeechVoiceSettings(const CompanionVoiceSettings(source: CompanionVoiceSource.edge)),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ctrl = container.read(readAloudProvider.notifier);
+      ctrl.setPlaybackRate(1.25);
+      await ctrl.toggle('edge-403-step', '第一句先讲切线斜率的几何意义，第二句再看导数的定义与单调性判定。');
+
+      final wait = Stopwatch()..start();
+      while (speakCalls.length < 2 && wait.elapsed < const Duration(seconds: 2)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+
+      expect(container.read(speechSpeakerProvider).lastError, 'edge-tts 403 cooldown');
+      expect(speakCalls.length, greaterThanOrEqualTo(2));
+      expect(speakCalls[0]['flush'], isTrue);
+      expect(speakCalls[0]['rate'], closeTo(1.25, 1e-6));
+      expect(speakCalls[1]['flush'], isFalse);
+      expect(speakCalls[1]['rate'], closeTo(1.25, 1e-6));
+    });
+
+    test('ReadAloudController persists playbackRate under speech_read_aloud_rate_v1 and restores on restart', () async {
+      SharedPreferences.setMockInitialValues({});
+      const channel = MethodChannel('dsh/companion_voice');
+      final speakCalls = <Map<Object?, Object?>>[];
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+      });
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'speak') {
+          speakCalls.add(Map<Object?, Object?>.from(call.arguments as Map));
+        }
+        return switch (call.method) {
+          'ready' || 'speak' || 'play' => true,
+          _ => null,
+        };
+      });
+
+      // Session 1: change rate rapidly and ensure the final value is persisted under the sole key.
+      final c1 = ProviderContainer();
+      final ctrl1 = c1.read(readAloudProvider.notifier);
+      ctrl1.setPlaybackRate(0.75);
+      ctrl1.setPlaybackRate(1.25);
+      await ctrl1.flushPlaybackRatePersistence();
+      c1.dispose();
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getDouble(ReadAloudController.playbackRatePrefKey), closeTo(1.25, 1e-6));
+
+      // Session 2 (simulated app restart): fresh container automatically restores 1.25x and forwards to TTS.
+      final c2 = ProviderContainer(
+        overrides: [
+          speechVoiceSettingsProvider.overrideWith(
+            () => _FixedSpeechVoiceSettings(const CompanionVoiceSettings(source: CompanionVoiceSource.system)),
+          ),
+        ],
+      );
+      addTearDown(c2.dispose);
+
+      final restored = await c2.read(readAloudProvider.notifier).readyPlaybackRate();
+      expect(restored, closeTo(1.25, 1e-6));
+      expect(c2.read(readAloudProvider).playbackRate, closeTo(1.25, 1e-6));
+      expect(edgeTtsDefaultRate, '+25%');
+      expect(c2.read(speechSpeakerProvider).speechRate, closeTo(1.25, 1e-6));
+
+      await c2.read(readAloudProvider.notifier).toggle('restart-step', '重启后按上次保存的倍速朗读。');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(speakCalls, isNotEmpty);
+      expect(speakCalls.first['rate'], closeTo(1.25, 1e-6));
+    });
+
+    test('ReadAloudController async rate hydration does not overwrite a speed set before load completes', () async {
+      // Case 1: user picks a non-default rate (1.5x) while disk load (0.75x) is still pending.
+      SharedPreferences.setMockInitialValues({});
+      final gate1 = Completer<void>();
+      final store1 = _DelayedPrefsStore(
+        {'flutter.${ReadAloudController.playbackRatePrefKey}': 0.75},
+        gate1,
+      );
+      SharedPreferencesStorePlatform.instance = store1;
+      addTearDown(() => SharedPreferences.setMockInitialValues({}));
+
+      final c1 = ProviderContainer();
+      addTearDown(c1.dispose);
+      final ctrl1 = c1.read(readAloudProvider.notifier);
+      ctrl1.setPlaybackRate(1.5);
+      expect(c1.read(readAloudProvider).playbackRate, closeTo(1.5, 1e-6));
+
+      gate1.complete();
+      expect(await ctrl1.readyPlaybackRate(), closeTo(1.5, 1e-6));
+      await ctrl1.flushPlaybackRatePersistence();
+      expect(c1.read(readAloudProvider).playbackRate, closeTo(1.5, 1e-6));
+      expect(store1.written['flutter.${ReadAloudController.playbackRatePrefKey}'], closeTo(1.5, 1e-6));
+
+      // Case 2: user explicitly sets 1.0x (matching initial default) before disk load (1.5x) finishes.
+      SharedPreferences.setMockInitialValues({});
+      final gate2 = Completer<void>();
+      final store2 = _DelayedPrefsStore(
+        {'flutter.${ReadAloudController.playbackRatePrefKey}': 1.5},
+        gate2,
+      );
+      SharedPreferencesStorePlatform.instance = store2;
+
+      final c2 = ProviderContainer();
+      addTearDown(c2.dispose);
+      final ctrl2 = c2.read(readAloudProvider.notifier);
+      ctrl2.setPlaybackRate(1.0);
+
+      gate2.complete();
+      expect(await ctrl2.readyPlaybackRate(), closeTo(1.0, 1e-6));
+      await ctrl2.flushPlaybackRatePersistence();
+      expect(c2.read(readAloudProvider).playbackRate, closeTo(1.0, 1e-6));
+      expect(store2.written['flutter.${ReadAloudController.playbackRatePrefKey}'], closeTo(1.0, 1e-6));
+    });
+
+    test('ReadAloudController tolerates unavailable SharedPreferences without uncaught errors', () async {
+      final zoneErrors = <Object>[];
+      await runZonedGuarded(
+        () async {
+          SharedPreferences.setMockInitialValues({});
+          SharedPreferencesStorePlatform.instance = _ThrowingPrefsStore();
+          addTearDown(() => SharedPreferences.setMockInitialValues({}));
+
+          final container = ProviderContainer();
+          addTearDown(container.dispose);
+
+          final ctrl = container.read(readAloudProvider.notifier);
+          expect(await ctrl.readyPlaybackRate(), closeTo(1.0, 1e-6));
+          ctrl.setPlaybackRate(1.25);
+          await ctrl.flushPlaybackRatePersistence();
+          expect(container.read(readAloudProvider).playbackRate, closeTo(1.25, 1e-6));
         },
         (err, _) => zoneErrors.add(err),
       );

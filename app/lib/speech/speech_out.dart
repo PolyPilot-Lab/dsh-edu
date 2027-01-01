@@ -581,8 +581,12 @@ class SpeakerOut implements SpeechOut {
       _lineText[id] = text;
       _said++;
       if (_said == 1) unawaited(const DiagnosticsChannel().recordVoiceStage('synthesis_requested'));
-      _speaker.speak(id, text);
+      _speakPiece(id, text, flush: _said == 1);
     }
+  }
+
+  void _speakPiece(String id, String text, {required bool flush}) {
+    _speaker.speak(id, text, flush: flush);
   }
 
   void _heard(CompanionVoiceEvent event) {
