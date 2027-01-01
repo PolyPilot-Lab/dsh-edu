@@ -353,17 +353,17 @@ Libraries.dev metal-fx, translated to Flutter GLSL.
 
 - 本地改动：同一脚本取 `@fontsource/cormorant-garamond` 的 latin 500 italic（Version 4.001），只保留可打印 ASCII 与少量标点。
 
-### LXGW WenKai（SIL OFL 1.1）
+### Edu Hand CN（SIL OFL 1.1）
 
 | 项 | 内容 |
 |---|---|
 | 项目 | LXGW WenKai（霞鹜文楷，Medium v1.530），https://github.com/lxgw/LxgwWenKai |
-| 版权人 | Copyright 2021-2026 LXGW (https://github.com/lxgw/LxgwWenKai)；Copyright 2020 The Klee Project Authors (https://github.com/fontworks-fonts/Klee) |
+| 版权人 | Copyright 2021-2026 LXGW (https://github.com/lxgw/LxgwWenKai), with Reserved Font Name '霞鹜', '霞鶩', '落霞孤鹜', '落霞孤鶩' and 'LXGW'.<br>Copyright 2020 The Klee Project Authors (https://github.com/fontworks-fonts/Klee) |
 | 许可 | SIL Open Font License 1.1，全文见 `app/assets/fonts/OFL.txt`（App 内「开源许可」页内嵌同一文本） |
 | 用途 | 教学白板手写区主中文字体（`EduHandCn`）：栏标题、步骤标题/正文、便签、推导批注、老师标注及公式内中文回退 |
-| 文件 | `app/assets/fonts/LxgwWenKai-Medium-Subset.ttf`（3,845,528 B，SHA256 `28350a7541902c2fc74eff3b9db4a502bfc9b3c666c9ffb5156f5c2c92980f54`） |
+| 文件 | `app/assets/fonts/LxgwWenKai-Medium-Subset.ttf`（3,845,616 B，SHA256 `c23f0bfb1a018550c6b938792c346307820f23a9f2416dafd2d4ccdf3dcc43bd`） |
 
-- 本地改动：由 `app/tool/sync_pp_hand_fonts.py` 将上游 WOFF2 子集（8,877 字形 / 8,806 码位，覆盖常用汉字、拉丁与数学符号）无损解压为 Flutter 可直接加载的静态 TrueType（`.ttf`），保留字体内部版权与许可元数据；Flutter 逻辑族名为 `EduHandCn`。
+- 本地改动：由 `app/tool/sync_pp_hand_fonts.py` 将上游 WOFF2 子集（8,877 字形 / 8,806 码位，覆盖常用汉字、拉丁与数学符号）转换为静态 TrueType。修改版的字体族名为 `Edu Hand CN`，PostScript 名为 `EduHandCN-Medium`。原始版权与保留名称声明保留在字体内部。Flutter 沿用 `EduHandCn` 和原资源路径。
 
 ### Caveat（SIL OFL 1.1）
 
@@ -373,9 +373,9 @@ Libraries.dev metal-fx, translated to Flutter GLSL.
 | 版权人 | Copyright 2014 The Caveat Project Authors (https://github.com/googlefonts/caveat) |
 | 许可 | SIL Open Font License 1.1，全文见 `app/assets/fonts/OFL.txt`（App 内「开源许可」页内嵌同一文本） |
 | 用途 | 教学白板手写区拉丁手写体（`EduHandLatin`）：公式编号、英文板书标题与坐标标签 |
-| 文件 | `app/assets/fonts/Caveat-Medium.ttf`（121,756 B，SHA256 `73bf254fad34c6f76c8fc7a656d7ddb7c24948d27ec28a18571bf71218cdf9c5`）、`app/assets/fonts/Caveat-Bold.ttf`（121,588 B，SHA256 `e48268338b6462f91b8f4cc157b1f89da1ae29eec888ed286f3f23018c7dcd78`） |
+| 文件 | `app/assets/fonts/Caveat-Medium.ttf`（121,792 B，SHA256 `c505c9a25bd14b898814f5c78a00649c365a562f430a3fd58d0bad93f32e665a`）、`app/assets/fonts/Caveat-Bold.ttf`（121,584 B，SHA256 `a89306d2100686139190e5ccadd7175cc81dadc0e6625576972bbb1d6cc6bc4b`） |
 
-- 本地改动：由 `app/tool/sync_pp_hand_fonts.py` 从 Caveat 拉丁子集可变 WOFF2（350 字形 / 203 码位）实例化为 `wght=500`（Medium）与 `wght=700`（Bold）两个静态 TrueType 文件，以保证跨 Android/macOS/Linux Skia 的稳定字重解析；Flutter 逻辑族名为 `EduHandLatin`。
+- 本地改动：由 `app/tool/sync_pp_hand_fonts.py` 从 Caveat 拉丁子集可变 WOFF2（350 字形 / 203 码位）实例化为 `wght=500`（Medium）与 `wght=700`（Bold）两个静态 TrueType 文件，分别使用 `Caveat-Medium` 和 `Caveat-Bold` 作为 PostScript 名。Flutter 逻辑族名为 `EduHandLatin`。
 
 ### KayKit: Furniture Bits (1.0)（CC0 1.0 Public Domain）
 
