@@ -157,7 +157,9 @@ final class EduFsrsCardState {
           key: item.key,
           subject: item.subject,
           title: item.title,
-          stabilityDays: scheduler.initialStability(rating),
+          stabilityDays: assistedPass
+              ? math.min(intervalDays.toDouble(), scheduler.initialStability(rating))
+              : scheduler.initialStability(rating),
           difficulty: scheduler.initialDifficulty(rating),
           reps: 1,
           lapses: 1,

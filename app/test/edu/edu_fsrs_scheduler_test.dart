@@ -297,6 +297,29 @@ void main() {
       }
     });
 
+    test('help never extends an existing scheduled review at any stage', () {
+      const intervals = [1, 3, 7, 14];
+      for (var stage = 0; stage < intervals.length; stage++) {
+        final due = baseTime.add(Duration(days: intervals[stage]));
+        final card = EduFsrsCardState.fromLedgerEntry(
+          StudyLedgerItem(
+            key: '数学/第1题',
+            subject: '数学',
+            title: '复测',
+            sessionId: 's1',
+            status: StudyItemStatus.independentPass,
+            assisted: true,
+            updatedAt: due.toIso8601String(),
+            nextReviewAt: due.toIso8601String(),
+            reviewStage: stage,
+          ),
+        );
+        expect(card.lastRating, EduFsrsRating.hard);
+        expect(card.lastReviewedAt, baseTime);
+        expect(card.nextDueAt()!.isAfter(due), isFalse);
+      }
+    });
+
     test('missing or invalid due dates use the existing review timestamp and stage interval', () {
       for (final nextReviewAt in [null, 'invalid']) {
         final card = EduFsrsCardState.fromLedgerEntry(
