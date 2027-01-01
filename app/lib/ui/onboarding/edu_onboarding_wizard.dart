@@ -97,6 +97,21 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
 
   bool get _busy => _finishing || _addingSubject || _retryingHydrate;
 
+  bool get _canEditNow {
+    if (_busy) return false;
+    final onboarding = ref.read(eduOnboardingProvider);
+    return onboarding.loaded && !onboarding.hydrateFailed;
+  }
+
+  /// Synchronously guards every interactive edit callback (including pointer-up
+  /// events from gestures that started before `_busy` transitioned to `true`,
+  /// which bypass `AbsorbPointer` in Flutter's gesture arena).
+  void _runEdit(void Function() action) {
+    if (!_canEditNow) return;
+    _clearErrorOnEdit();
+    action();
+  }
+
   void _tryCaptureReplayBaseline(EduOnboardingState onboarding) {
     if (!widget.isReplay) return;
     if (_replayInitialProfile == null && onboarding.loaded && !onboarding.hydrateFailed) {
@@ -542,8 +557,8 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
           compact: compact,
           english: english,
           initialPaperStyle: EduPaperStyle.parse(profile.paperStyle.wireName),
-          onInteracted: (toyId) => unawaited(
-            ref.read(eduOnboardingProvider.notifier).recordSandboxInteraction(toyId),
+          onInteracted: (toyId) => _runEdit(
+            () => unawaited(ref.read(eduOnboardingProvider.notifier).recordSandboxInteraction(toyId)),
           ),
         ),
       ],
@@ -608,10 +623,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
                 subtitle: stage.tagline(english: english),
                 selected: profile.stage == stage,
                 palette: palette,
-                onTap: () {
-                  _clearErrorOnEdit();
-                  unawaited(ctrl.setStage(stage));
-                },
+                onTap: () => _runEdit(() => unawaited(ctrl.setStage(stage))),
               ),
           ],
         ),
@@ -644,10 +656,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
                 subject: subject,
                 selected: selectedKeys.contains(normalizeEduSubjectName(subject)),
                 palette: palette,
-                onTap: () {
-                  _clearErrorOnEdit();
-                  unawaited(ctrl.toggleSubject(subject));
-                },
+                onTap: () => _runEdit(() => unawaited(ctrl.toggleSubject(subject))),
               ),
           ],
         ),
@@ -658,7 +667,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
               child: TextField(
                 key: const ValueKey('edu-wizard-custom-subject-field'),
                 controller: _customSubjectController,
-                enabled: !_finishing && !_addingSubject,
+                enabled: !_busy,
                 textInputAction: TextInputAction.done,
                 onChanged: (_) {
                   if (_subjectEditError != null) setState(() => _subjectEditError = null);
@@ -674,7 +683,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
             const SizedBox(width: 8),
             FilledButton.tonal(
               key: const ValueKey('edu-wizard-add-subject-btn'),
-              onPressed: _finishing || _addingSubject ? null : () => unawaited(_submitCustomSubject()),
+              onPressed: _busy ? null : () => unawaited(_submitCustomSubject()),
               child: Text(english ? 'Add' : '添加'),
             ),
           ],
@@ -696,7 +705,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
               ),
               TextButton(
                 key: const ValueKey('edu-wizard-subject-retry'),
-                onPressed: _finishing || _addingSubject ? null : () => unawaited(_submitCustomSubject()),
+                onPressed: _busy ? null : () => unawaited(_submitCustomSubject()),
                 style: TextButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
@@ -721,24 +730,20 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
                 key: ValueKey('edu-wizard-exam-$days'),
                 label: Text(label),
                 selected: profile.examDateIso == eduSuggestedExamDateIso(now, days),
-                onSelected: (_) {
-                  _clearErrorOnEdit();
-                  unawaited(
+                onSelected: (_) => _runEdit(
+                  () => unawaited(
                     ctrl.setExamGoal(
                       label: profile.stage.recommendedExamLabel(english: english),
                       examDateIso: eduSuggestedExamDateIso(now, days),
                     ),
-                  );
-                },
+                  ),
+                ),
               ),
             ChoiceChip(
               key: const ValueKey('edu-wizard-exam-none'),
               label: Text(english ? 'No deadline yet' : '暂不设截止'),
               selected: profile.examDateIso == null,
-              onSelected: (_) {
-                _clearErrorOnEdit();
-                unawaited(ctrl.setExamGoal(clear: true));
-              },
+              onSelected: (_) => _runEdit(() => unawaited(ctrl.setExamGoal(clear: true))),
             ),
           ],
         ),
@@ -799,10 +804,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
             selected: profile.tutorStyle == style,
             english: english,
             palette: palette,
-            onTap: () {
-              _clearErrorOnEdit();
-              unawaited(ctrl.setTutorStyle(style));
-            },
+            onTap: () => _runEdit(() => unawaited(ctrl.setTutorStyle(style))),
           ),
           const SizedBox(height: 8),
         ],
@@ -825,20 +827,16 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
                 key: ValueKey('edu-wizard-theme-${mode.name}'),
                 label: Text(english ? en : zh),
                 selected: themeMode == mode,
-                onSelected: (_) {
-                  _clearErrorOnEdit();
-                  unawaited(_queueThemeMode(mode));
-                },
+                onSelected: (_) => _runEdit(() => unawaited(_queueThemeMode(mode))),
               ),
           ],
         ),
         const SizedBox(height: 10),
         EduPaperStylePicker(
           selected: paperStyle,
-          onChanged: (next) {
-            _clearErrorOnEdit();
-            unawaited(ctrl.setPaperStyle(EduPaperPreference.parse(next.wireName)));
-          },
+          onChanged: (next) => _runEdit(
+            () => unawaited(ctrl.setPaperStyle(EduPaperPreference.parse(next.wireName))),
+          ),
         ),
         const SizedBox(height: 6),
         Text(
@@ -893,10 +891,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
                 key: ValueKey('edu-wizard-pace-${pace.name}'),
                 label: Text('${pace.label(english: english)} · ${pace.detail(english: english)}'),
                 selected: profile.writingPace == pace,
-                onSelected: (_) {
-                  _clearErrorOnEdit();
-                  unawaited(ctrl.setWritingPace(pace));
-                },
+                onSelected: (_) => _runEdit(() => unawaited(ctrl.setWritingPace(pace))),
               ),
           ],
         ),
@@ -917,10 +912,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
                       : '打开首节互动白板课时自动开始边写边讲（零密钥语音）',
                 ),
                 value: profile.voiceLecturingEnabled,
-                onChanged: (v) {
-                  _clearErrorOnEdit();
-                  unawaited(ctrl.setVoiceLecturing(v));
-                },
+                onChanged: (v) => _runEdit(() => unawaited(ctrl.setVoiceLecturing(v))),
               ),
               Divider(height: 1, thickness: 0.5, color: palette.hairline),
               SwitchListTile.adaptive(
@@ -933,10 +925,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
                       : '先记入学习档案供专注声景预设，引导阶段暂不播放音频',
                 ),
                 value: profile.ambientAudioEnabled,
-                onChanged: (v) {
-                  _clearErrorOnEdit();
-                  unawaited(ctrl.setAmbientAudio(v));
-                },
+                onChanged: (v) => _runEdit(() => unawaited(ctrl.setAmbientAudio(v))),
               ),
             ],
           ),
