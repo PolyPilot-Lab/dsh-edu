@@ -10,7 +10,7 @@
 // - Order-independent, associative-flattened, sign-normalized AST structural distance (`computeVariantStructuralDistance`)
 // - Hardened Tier 0 (Hard Fuse -> -Infinity) + Tier 1 + Tier 2 verifier covering full student-facing text surfaces
 
-import { collectBoardStructure, normalizeCueList, resolveCueSource } from "./board-contract.mjs";
+import { collectBoardStructure, normalizeCueList, resolveCueSource, resolveUiTemplate } from "./board-contract.mjs";
 import { checkBoundaries, comparePolynomials, confirmEquation, isZeroResidual } from "../../sdk/edu-skill/real-equivalence.mjs";
 
 const LATEX_LEAK_PATTERNS = [
@@ -967,7 +967,7 @@ function inspectDshUiBlock(ui, textSurfaces, violations) {
       visit(value, folded || type === "collapsible", key);
     }
   }
-  visit(ui, false);
+  visit(resolveUiTemplate(ui), false);
 }
 
 export function verifyLectureTurn(turn, context = {}, policy = {}) {

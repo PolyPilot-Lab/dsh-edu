@@ -306,6 +306,8 @@ test("root cards supply the streaming fallback without extending a regular docum
   const link = { kind: "link", stepId: "c1_s1", to: "c1_s2" };
   assertSynced(checkBoard({ cards }, [link]));
   assertSynced(checkBoard({ steps: [], cards }, [link]));
+  assertSynced(checkBoard({ columns: [{ title: "方法" }], cards }, [link]));
+  assert.equal(checkBoard({ columns: [{ steps: [] }], cards }, [link]).ok, false);
   assert.equal(checkBoard({ cards, steps: [] }, [link]).ok, false);
   for (const board of [
     { steps: [{ body: "正文" }], cards },
@@ -398,6 +400,29 @@ test("a collapsible only trips on its own label or subtree, in object and JSON U
   assert.deepEqual(verifyLectureTurn({ dshUiBlocks: [relaxed] }).tier0Violations, ["H3_dsh_ui_hidden_hint_collapsible"]);
 });
 
+test("fold checks follow the displayed value, not a path name or unused data", () => {
+  const bound = (path, data) => ({
+    v: 2, type: "collapsible", label: "展开", data, children: [{ type: "text", text: { $: path } }],
+  });
+  for (const verify of [
+    (ui) => verifyLectureTurn({ dshUiBlocks: [ui] }),
+    (ui) => checkBoard({ steps: [{ body: "题目", ui }] }),
+    (ui) => checkBoard({ steps: [{ body: "题目", uiJson: JSON.stringify(ui) }] }),
+  ]) {
+    const data = { answer: "单位换算", rows: [{ msg: "答案是 42" }] };
+    for (const path of ["data.rows[0].msg", "data.rows.0.msg"]) {
+      assert.deepEqual(verify(bound(path, data)).tier0Violations, ["H3_dsh_ui_hidden_hint_collapsible"]);
+    }
+    for (const path of ["data.answer", "data.missing", "data.rows[0]oops.msg", "data.__proto__.answer"]) {
+      assert.equal(verify(bound(path, data)).ok, true);
+    }
+    const quiz = { type: "quiz", question: "Q", options: ["A", "B"], answer: 0 };
+    const stack = { v: 2, type: "stack", data: { rows: [quiz] }, children: { $: "data.rows" } };
+    assert.deepEqual(verify(stack).tier0Violations, ["H3_dsh_ui_local_quiz_forbidden"]);
+    assert.equal(verify({ ...stack, children: [{ type: "text", text: "说明" }] }).ok, true);
+  }
+});
+
 test("raw UI fuses catch local quizzes and long inputs, independent of board retention", () => {
   // dsh_ui_live_test.dart uses a zero-based answer. No answer word is needed.
   const quiz = { type: "quiz", question: "Q", options: ["A", "B", "C"], answer: 0 };
@@ -429,6 +454,20 @@ test("board, column, step and UI titles are student-facing text, including filte
     ["H2_graded_without_source"]);
 });
 
+test("retained lab steps match math cloze delimiters, coefficients and clamped integral bounds", () => {
+  const link = { kind: "link", stepId: "a", toStepId: "b" };
+  const result = (lab) => checkBoard({ steps: [{ id: "a", body: "题干" }, { id: "b", lab }] }, [link]);
+  assertSynced(result({ type: "cloze", text: "{{ }} then {{x^{2}+1}}" }));
+  assertSynced(result({ type: "integral", c: -2, a: 5, b: 1 }));
+  for (const lab of [
+    { type: "cloze", text: "{{ }} then {{no closing" },
+    { type: "tangent", coefficient: 0 }, { type: "tangent", c: 100 },
+    { type: "integral", lower: 1, upper: 1 }, { type: "integral", a: 9, b: 11 },
+  ]) {
+    assert.deepEqual(result(lab).tier0Violations, ["H3_dangling_link_target_b"]);
+  }
+});
+
 test("only recognized labs or wire UI maps can back visual cue sources and destinations", () => {
   // From edu_board_test.dart and edu_board_stream_patch_test.dart.
   const tangent = { type: "tangent", coefficient: 1, power: 2, at: 1 };
@@ -450,9 +489,14 @@ test("only recognized labs or wire UI maps can back visual cue sources and desti
       assertSynced(visual({ lab }, link));
     }
     assertSynced(visual({ ui }, link));
+    for (const valid of [
+      { v: 2, type: "plot", points: [[0, 1]] }, { v: 2, type: "plot", marks: [{ x: 1, y: 0 }] },
+      { v: 2, type: "stack", children: { $: "data.rows" }, data: { rows: [{ type: "text", text: "图" }] } },
+    ]) assertSynced(visual({ ui: valid }, link));
     for (const content of [
       {}, { lab: {} }, { lab: [] }, { lab: { type: 123 } }, { lab: { type: " " } }, { lab: { type: "unknown" } },
       { lab: { type: "matrix", rows: [] } }, { lab: { type: "concept_map" } }, { lab: { type: "expr_calculus" } },
+      { ui: { type: "text" } }, { ui: { type: "plot", points: [{ x: 1 }] } }, { ui: { type: "plot", marks: [[0, 1]] } },
       { ui: {} }, { ui: { type: "plot" } }, { ui: { type: "unknown" } }, { ui: JSON.stringify(ui) }, { uiJson: ui }, { uiJson: JSON.stringify(ui) },
     ]) {
       const result = visual(content, link);

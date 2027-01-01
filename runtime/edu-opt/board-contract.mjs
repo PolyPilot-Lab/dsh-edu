@@ -3,6 +3,54 @@
 const isMap = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const text = (value) => typeof value === "string" ? value.trim() : "";
 const list = (value) => Array.isArray(value) ? value : [];
+const finite = (value, fallback) => Number.isFinite(value) ? value : fallback;
+
+// dsh_ui_bind.dart resolves the template once. Data inserted by a binding
+// is a value, not a second template, and an unused data field is not visible.
+export function resolveUiTemplate(ui) {
+  if (!isMap(ui)) return ui;
+  function lookup(path) {
+    if (!path.startsWith("data")) return null;
+    const segment = /\.([^.\[\]]+)|\[(\d+)\]/y;
+    let value = ui.data;
+    for (let pos = 4, count = 0; pos < path.length; count++) {
+      if (count >= 16) return null;
+      segment.lastIndex = pos;
+      const match = segment.exec(path);
+      if (!match) return null;
+      pos = segment.lastIndex;
+      let key = match[1] ?? String(Number(match[2]));
+      if (Array.isArray(value)) {
+        if (!/^\d+$/.test(key)) return null;
+        key = Number(key);
+      } else if (!isMap(value)) return null;
+      if (!Object.hasOwn(value, key)) return null;
+      value = value[key];
+    }
+    return value;
+  }
+  function visit(value, depth = 0) {
+    if (depth > 64) return null;
+    if (Array.isArray(value)) return value.map((v) => visit(v, depth + 1));
+    if (!isMap(value)) return value;
+    if (typeof value.$ === "string" && Object.keys(value).length === 1) return lookup(value.$);
+    return Object.fromEntries(Object.entries(value)
+      .filter(([key]) => key !== "data" && key !== "calc")
+      .map(([key, v]) => [key, key === "type" ? v : visit(v, depth + 1)]));
+  }
+  return visit(ui);
+}
+
+function hasClozeBlank(template) {
+  let start = 0;
+  while ((start = template.indexOf("{{", start)) !== -1) {
+    const end = template.indexOf("}}", start + 2);
+    if (end < 0) return false;
+    if (template.slice(start + 2, end).trim()) return true;
+    start = end + 2;
+  }
+  return false;
+}
 
 // EduLabSpec.tryParse dispatches only these families. Some have defaults,
 // while others need a payload even to create a card.
@@ -10,7 +58,13 @@ function hasLab(lab) {
   if (!isMap(lab)) return false;
   const type = text(lab.type).toLowerCase();
   switch (type) {
-    case "tangent": case "integral":
+    case "tangent": case "integral": {
+      const coefficient = finite(lab.coefficient ?? lab.c, 1);
+      if (coefficient === 0 || Math.abs(coefficient) > 99) return false;
+      if (type === "tangent") return true;
+      const clamp = (v) => Math.min(9, Math.max(-9, v));
+      return Math.abs(clamp(finite(lab.upper ?? lab.b, 2)) - clamp(finite(lab.lower ?? lab.a, 0))) >= 1e-6;
+    }
     case "signal_wave": case "fourier": case "sampling": case "convolution":
     case "probability_area": case "bayes": case "distribution": case "probability":
     case "conditional_probability": case "normal": case "binomial": case "poisson":
@@ -34,7 +88,7 @@ function hasLab(lab) {
       );
     case "cloze_recall": case "cloze": case "recall": {
       const template = text(lab.text ?? lab.body ?? lab.template ?? lab.content ?? lab.passage);
-      if (template) return /\{\{\s*[^\s}][^}]*\}\}/.test(template);
+      if (template) return hasClozeBlank(template);
       return list(lab.segments).some((s) => isMap(s) &&
         (text(s.blank ?? s.cloze) || ((s.isBlank === true || s.is_blank === true) && text(s.text))));
     }
@@ -55,9 +109,12 @@ const UI_TYPES = new Set([
 
 function hasUiRoot(ui) {
   if (!isMap(ui) || !UI_TYPES.has(ui.type)) return false;
+  if (ui.type === "text") return typeof ui.text === "string" || Number.isFinite(ui.text) || typeof ui.text === "boolean";
   if (ui.type === "stack" || ui.type === "row") return list(ui.children).some(hasUiRoot);
   if (ui.type === "plot") {
-    if (list(ui.points).length || list(ui.marks).length) return true;
+    const xy = (p) => isMap(p) && Number.isFinite(p.x) && Number.isFinite(p.y);
+    if (list(ui.points).some((p) => xy(p) || (Array.isArray(p) && p.length === 2 && p.every(Number.isFinite))) ||
+        list(ui.marks).slice(0, 8).some(xy)) return true;
     const curves = ui.fn ?? ui.fns ?? ui.functions ?? text(ui.y);
     return (Array.isArray(curves) ? curves : [curves]).some(
       (curve) => text(curve) || (isMap(curve) && text(curve.fn ?? curve.y ?? curve.expr)),
@@ -99,7 +156,7 @@ export function collectBoardStructure(board) {
       seen.add(id);
       if (!hasStepContent(step, entry.validLab)) continue;
       entry.stepId = id;
-      visualsById.set(id, entry.validLab || hasUiRoot(step.ui));
+      visualsById.set(id, entry.validLab || hasUiRoot(resolveUiTemplate(step.ui)));
       columnIds.add(columnId);
     }
   }
@@ -115,7 +172,8 @@ export function collectBoardStructure(board) {
   scan(board?.steps, columns.length ? null : "c1");
   // The incremental scanner takes the last root steps/cards array, counting
   // only complete maps. It runs only when the regular document did not parse.
-  const streamCards = !columns.length && !visualsById.size && Array.isArray(board?.cards) &&
+  const hasStreamColumns = columns.some((column) => isMap(column) && Array.isArray(column.steps ?? column.cards));
+  const streamCards = !hasStreamColumns && !visualsById.size && Array.isArray(board?.cards) &&
     Object.keys(board).findLast((key) => key === "cards" || (key === "steps" && Array.isArray(board.steps))) === "cards";
   if (streamCards) seen.clear();
   scan(board?.cards, streamCards ? "c1" : null, true);
