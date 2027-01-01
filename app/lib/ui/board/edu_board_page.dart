@@ -627,11 +627,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       }
       final prevLen = _doc.steps.length;
       final replacing = widget.doc.steps.length < prevLen || !sameEduBoardStepPrefix(_doc, widget.doc);
+      final previous = _doc;
       _doc = widget.doc;
       if (replacing) {
         // A delayed focus on the previous answer can still resolve to the same step ID.
         _clearActiveCues(notify: false, immediate: true);
-        _resetAssistAuthorization();
+        _resetAssistAuthorization(previous: previous);
       }
       final doc = _doc;
       final resolveAlias = receivedAlias && !_ink.hasActive && !_ink.hasPendingTap &&
@@ -685,9 +686,21 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   // Step IDs and kinds can survive a replacement even when the answer changes.
-  void _resetAssistAuthorization() {
+  void _resetAssistAuthorization({EduBoardDoc? previous}) {
     _contentRevision++;
-    _scratchpads.clear();
+    // A revision can update one hint without changing the student's problem.
+    // A new document or session never receives the previous page's work.
+    if (previous == null) {
+      _scratchpads.clear();
+    } else if (_scratchpads.isNotEmpty) {
+      final before = {for (final step in previous.steps) step.id: step};
+      final after = {for (final step in _doc.steps) step.id: step};
+      _scratchpads.removeWhere((id, _) {
+        final oldStep = before[id];
+        final newStep = after[id];
+        return oldStep == null || newStep == null || !sameEduBoardStepContent(oldStep, newStep);
+      });
+    }
     _circledStepIds = const {};
     _activeLassoRegion = null;
     _furthestReveal = 0;
@@ -1182,8 +1195,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         _stopAutoPlay();
         _clearActiveCues(notify: false, immediate: true);
         final continuing = updated.steps.length >= _doc.steps.length && sameEduBoardStepPrefix(_doc, updated);
+        final previous = _doc;
         _doc = updated;
-        if (!continuing) _resetAssistAuthorization();
+        if (!continuing) _resetAssistAuthorization(previous: previous);
         final target = continuing && updated.revealStepByStep
             ? _revealedCount.clamp(1, updated.steps.length)
             : _openingCount;

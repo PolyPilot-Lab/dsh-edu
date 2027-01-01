@@ -186,6 +186,36 @@ void main() {
       expect(find.text('1 笔'), findsOneWidget);
     });
 
+    testWidgets('editing a hidden hint preserves ink and undo on the unchanged problem', (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final archive = _MemoryArchive();
+      Future<void> open(String hint) async {
+        final doc = parseEduBoard(
+          '{"id":"quiz","steps":[{"id":"q","kind":"problem","body":"Solve"},'
+          '{"id":"h","kind":"hint","body":"$hint"}]}',
+        )!;
+        await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive, onSubmitInkVision: (_, _) {})));
+        await tester.pumpAndSettle();
+      }
+
+      await open('original');
+      await tester.tap(find.byKey(EduBoardScratchpad.toggleKey('q')));
+      await tester.pumpAndSettle();
+      await tester.drag(find.byKey(EduBoardScratchpad.canvasKey('q')), const Offset(60, 20));
+      await tester.pumpAndSettle();
+      final original = scratchInk(tester);
+      expect(original.strokes, hasLength(1));
+      await open('corrected');
+      expect(_card('h'), findsNothing);
+      expect(scratchInk(tester), same(original));
+      expect(scratchInk(tester).strokes, hasLength(1));
+      await tester.tap(find.byKey(EduBoardScratchpad.undoKey('q')));
+      await tester.pumpAndSettle();
+      expect(scratchInk(tester).strokes, isEmpty);
+    });
+
     for (final change in ['document', 'content', 'session']) {
       testWidgets('scratch work never follows a reused step ID across a $change change', (tester) async {
         tester.view.physicalSize = const Size(1280, 900);
