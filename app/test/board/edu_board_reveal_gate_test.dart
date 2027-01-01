@@ -162,6 +162,53 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('nested interrupt resume during a pending ledger advance keeps active step on the revealed card', (
+    tester,
+  ) async {
+    await startLectureUntilRequest(tester, doc);
+    expect(study.requests, ['h']);
+    expect(canvas(tester).activeStepId, 'q');
+    expect(canvas(tester).layout.steps.keys, ['q']);
+
+    // Interrupt once via canvas movement to push an outer checkpoint while step 'h' is still unrevealed,
+    // then push a nested interrupt checkpoint on top of it.
+    canvas(tester).onUserMoved();
+    await tester.pump();
+    final resume = find.byKey(const ValueKey('edu-board-resume-checkpoint'));
+    expect(resume, findsOneWidget);
+
+    debugPushNestedLectureInterrupt(tester.state<State<EduBoardPage>>(find.byType(EduBoardPage)));
+    await tester.pump();
+    expect(find.textContaining('(2)'), findsOneWidget);
+
+    // Popping the inner checkpoint must NOT execute the ungated resume effect targeting hidden 'h'.
+    await tester.tap(resume);
+    await tester.pump();
+    expect(canvas(tester).activeStepId, 'q');
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    expect(study.credited, isEmpty);
+    expect(resume, findsOneWidget);
+    expect(find.textContaining('(2)'), findsNothing);
+
+    // Even if the ledger write resolves while the outer checkpoint is still paused, 'h' stays hidden.
+    study.writes.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(canvas(tester).activeStepId, 'q');
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    expect(study.credited, isEmpty);
+
+    // Popping the final checkpoint retries the gated advance through the shared write cleanly.
+    await tester.tap(resume);
+    await tester.pump();
+    await tester.pump();
+    expect(canvas(tester).activeStepId, 'h');
+    expect(canvas(tester).layout.steps.keys, ['q', 'h']);
+    expect(study.requests, ['h']);
+    expect(study.credited, ['h']);
+    expect(resume, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final (approved, append) in [(false, false), (true, false), (true, true)]) {
     testWidgets(
       'autoplay waits beyond the voice timeout for a ledger decision (approved: $approved, append: $append)',

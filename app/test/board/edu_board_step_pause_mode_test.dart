@@ -44,6 +44,9 @@ class _FakeSpeaker extends Fake implements CompanionSpeaker {
   set settings(CompanionVoiceSettings value) {}
 
   @override
+  set speechRate(double value) {}
+
+  @override
   Future<bool> ready(CompanionVoiceSettings next) async => true;
 
   @override
