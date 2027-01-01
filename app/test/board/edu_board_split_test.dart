@@ -294,13 +294,18 @@ void main() {
       await tester.enterText(composerField, '草稿保留测试');
       await pumpFrames(tester, 2);
 
-      // Open split whiteboard from header pill.
+      // Open split whiteboard from header pill -> right chat rail auto-hides to full board width.
       await tester.tap(find.byKey(const ValueKey('chat-edu-board')));
       await pumpFrames(tester, 10);
 
       expect(tester.takeException(), isNull);
       expect(_container(tester).read(eduBoardSplitOpenProvider), isTrue);
+      expect(_container(tester).read(eduBoardChatRailCollapsedProvider), isTrue);
       expect(find.byType(EduBoardPage), findsOneWidget);
+
+      // Expand the right chat rail explicitly to verify 70/30 split geometry and live composer.
+      await tester.tap(find.byKey(const ValueKey('edu-board-toggle-rail')));
+      await pumpFrames(tester, 8);
 
       final boardRect = tester.getRect(find.byKey(const ValueKey('edu-board-split-slot')));
       final chatRect = tester.getRect(find.byKey(const ValueKey('edu-chat-split-slot')));
@@ -369,10 +374,14 @@ void main() {
       expect(sawIntermediateWidth, isTrue);
 
       expect(_container(tester).read(eduBoardSplitOpenProvider), isTrue);
+      expect(_container(tester).read(eduBoardChatRailCollapsedProvider), isTrue);
       expect(find.byType(EduBoardPage), findsOneWidget);
       expect(find.textContaining('教程示例'), findsOneWidget);
       expect(find.text('交互白板教程'), findsOneWidget);
 
+      // Expand right chat rail to verify 70/30 layout without overflow.
+      await tester.tap(find.byKey(const ValueKey('edu-board-toggle-rail')));
+      await pumpFrames(tester, 8);
       final boardRect = tester.getRect(find.byKey(const ValueKey('edu-board-split-slot')));
       final chatRect = tester.getRect(find.byKey(const ValueKey('edu-chat-split-slot')));
       expect(boardRect.left, 0.0);
@@ -389,18 +398,19 @@ void main() {
       expect(_container(tester).read(eduBoardSplitOpenProvider), isFalse);
       expect(find.byKey(const ValueKey('edu-board-hero-tile')), findsOneWidget);
 
-      // 2. Tap 开始讲解 CTA -> opens 70/30 split with autoStartLecture enabled.
+      // 2. Tap 开始讲解 CTA -> opens full-width board (rail auto-hidden) with autoStartLecture enabled.
       await tester.tap(find.byKey(const ValueKey('edu-board-hero-start-lecture')));
       for (var i = 0; i < 12; i++) {
         await tester.pump(const Duration(milliseconds: 50));
         expect(tester.takeException(), isNull);
       }
       expect(_container(tester).read(eduBoardSplitOpenProvider), isTrue);
+      expect(_container(tester).read(eduBoardChatRailCollapsedProvider), isTrue);
       expect(_container(tester).read(eduBoardSplitRequestProvider)?.autoStartLecture, isTrue);
       expect(find.byType(EduBoardPage), findsOneWidget);
       expect(find.text('暂停讲解'), findsOneWidget);
-      expect(tester.getRect(find.byKey(const ValueKey('edu-board-split-slot'))).width, closeTo(896.0, 1.0));
-      expect(tester.getRect(find.byKey(const ValueKey('edu-chat-split-slot'))).width, closeTo(384.0, 1.0));
+      expect(tester.getRect(find.byKey(const ValueKey('edu-board-split-slot'))).width, closeTo(1280.0, 1.0));
+      expect(tester.getRect(find.byKey(const ValueKey('edu-chat-split-slot'))).width, closeTo(0.0, 1.0));
 
       // Cleanly close so lecture auto-advance timer is cancelled before teardown.
       await tester.tap(find.byKey(const ValueKey('edu-board-close')));
@@ -520,7 +530,11 @@ void main() {
 
     expect(tester.takeException(), isNull);
     expect(_container(tester).read(eduBoardSplitOpenProvider), isTrue);
+    expect(_container(tester).read(eduBoardChatRailCollapsedProvider), isTrue);
     expect(find.byType(EduBoardPage), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('edu-board-toggle-rail')));
+    await pumpFrames(tester, 8);
 
     final boardRect = tester.getRect(find.byKey(const ValueKey('edu-board-split-slot')));
     final chatRect = tester.getRect(find.byKey(const ValueKey('edu-chat-split-slot')));
@@ -647,8 +661,9 @@ void main() {
       expect(tester.takeException(), isNull);
     }
 
-    // Opened THAT specific older doc inside the 80/20 split pane, NOT the newer doc and NOT full-screen.
+    // Opened THAT specific older doc inside the split pane (auto-hiding the chat rail on entry).
     expect(_container(tester).read(eduBoardSplitOpenProvider), isTrue);
+    expect(_container(tester).read(eduBoardChatRailCollapsedProvider), isTrue);
     expect(_container(tester).read(eduBoardSplitRequestProvider)?.doc?.id, 'board-quadratic');
     expect(_container(tester).read(eduBoardSplitRequestProvider)?.autoStartLecture, isTrue);
     expect(find.byType(EduBoardPage), findsOneWidget);
@@ -661,6 +676,8 @@ void main() {
       findsOneWidget,
     );
 
+    await tester.tap(find.byKey(const ValueKey('edu-board-toggle-rail')));
+    await pumpFrames(tester, 8);
     final boardRect = tester.getRect(find.byKey(const ValueKey('edu-board-split-slot')));
     final pageRect = tester.getRect(find.byType(EduBoardPage));
     final chatRect = tester.getRect(find.byKey(const ValueKey('edu-chat-split-slot')));
@@ -683,6 +700,8 @@ void main() {
     container.read(eduBoardActiveSurfaceProvider.notifier).set(EduBoardSurface.chalkboard);
     await tester.tap(find.byKey(const ValueKey('chat-edu-board')));
     await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('edu-board-toggle-rail')));
+    await pumpFrames(tester, 8);
     final intake = EduMaterialIntakePipeline.analyze(fileName: 'exam.txt', rawText: '1. 求 2 + 3 的值。');
     container.read(eduSprintControllerProvider.notifier).start(
       subject: '数学',
@@ -733,6 +752,9 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('chat-edu-board')));
     await pumpFrames(tester, 12);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byKey(const ValueKey('edu-board-toggle-rail')));
+    await pumpFrames(tester, 8);
     expect(tester.takeException(), isNull);
 
     ThemeData railTheme() {
@@ -829,24 +851,18 @@ void main() {
     await pumpFrames(tester, 2);
 
     await tester.tap(find.byKey(const ValueKey('chat-edu-board')));
-    await pumpFrames(tester, 12);
-    expect(tester.getRect(find.byKey(const ValueKey('edu-board-split-slot'))).width, closeTo(896.0, 1.0));
-    expect(tester.getRect(find.byKey(const ValueKey('edu-chat-split-slot'))).width, closeTo(384.0, 1.0));
-    expect(find.byKey(const ValueKey('edu-board-toggle-rail')), findsOneWidget);
-    expect(find.text('收起对话'), findsOneWidget);
-
-    // Collapse right chat rail -> board smoothly fills 100% (1280dp).
-    await tester.tap(find.byKey(const ValueKey('edu-board-toggle-rail')));
-    await pumpFrames(tester, 6);
+    // Wait past the first-time elastic peek (300ms delay + 980ms peek) so the rail settles fully hidden.
+    await pumpFrames(tester, 30);
     expect(tester.takeException(), isNull);
     expect(_container(tester).read(eduBoardChatRailCollapsedProvider), isTrue);
     expect(tester.getRect(find.byKey(const ValueKey('edu-board-split-slot'))).width, closeTo(1280.0, 1.0));
     expect(tester.getRect(find.byType(EduBoardPage)).width, closeTo(1280.0, 1.0));
     expect(tester.getRect(find.byKey(const ValueKey('edu-chat-split-slot'))).width, closeTo(0.0, 1.0));
+    expect(find.byKey(const ValueKey('edu-board-toggle-rail')), findsOneWidget);
     expect(find.text('展开讲解'), findsOneWidget);
     expect(find.byKey(const ValueKey('edu-board-rail-unread-dot')), findsNothing);
 
-    // New AI reply arrives while collapsed -> lights unread accent dot on 展开讲解.
+    // New AI reply arrives while auto-collapsed -> lights unread accent dot on 展开讲解.
     harness.controllers['s1']!.emit(
       ChatState(
         loading: false,
@@ -877,14 +893,16 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(_container(tester).read(eduBoardChatRailCollapsedProvider), isFalse);
     expect(find.byKey(const ValueKey('edu-board-rail-unread-dot')), findsNothing);
+    expect(find.text('收起对话'), findsOneWidget);
     expect(tester.getRect(find.byKey(const ValueKey('edu-board-split-slot'))).width, closeTo(896.0, 1.0));
     expect(tester.getRect(find.byKey(const ValueKey('edu-chat-split-slot'))).width, closeTo(384.0, 1.0));
     expect(tester.widget<TextField>(find.byType(TextField).first).controller!.text, '收折保留草稿');
 
-    // Collapsing then closing split resets collapsed state cleanly.
+    // Collapsing again -> returns to 100% board width; closing split resets collapsed state cleanly.
     await tester.tap(find.byKey(const ValueKey('edu-board-toggle-rail')));
     await pumpFrames(tester, 6);
     expect(_container(tester).read(eduBoardChatRailCollapsedProvider), isTrue);
+    expect(tester.getRect(find.byKey(const ValueKey('edu-board-split-slot'))).width, closeTo(1280.0, 1.0));
     await tester.tap(find.byKey(const ValueKey('edu-board-close')));
     await pumpFrames(tester, 8);
     expect(_container(tester).read(eduBoardSplitOpenProvider), isFalse);
