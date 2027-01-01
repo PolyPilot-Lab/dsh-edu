@@ -11,8 +11,10 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'edu_board_encoding.dart';
 import 'edu_board_ink.dart';
 import 'edu_board_model.dart';
+import 'edu_board_stream.dart';
 
 /// Immutable persisted snapshot of a single DSH-EDU whiteboard session.
 final class EduBoardSnapshot {
@@ -35,10 +37,10 @@ final class EduBoardSnapshot {
     required this.updatedAt,
   });
 
-  /// Builds a snapshot directly from a parsed [EduBoardDoc] and its raw JSON source.
+  /// The effective document takes precedence over a caller's original chat fence.
   factory EduBoardSnapshot.fromDoc(
     EduBoardDoc doc, {
-    required String rawBoardJson,
+    String? rawBoardJson,
     String? sessionId,
     String inkJson = '[]',
     int? inkStrokeCount,
@@ -55,7 +57,7 @@ final class EduBoardSnapshot {
       subject: doc.subject,
       ledgerKey: doc.ledgerKey,
       sessionId: sessionId,
-      rawBoardJson: rawBoardJson,
+      rawBoardJson: encodeEduBoard(doc),
       inkJson: inkJson,
       revealedCount: resolvedReveal < 0 ? 0 : resolvedReveal,
       surface: surface,
@@ -108,9 +110,25 @@ final class EduBoardSnapshot {
   bool get hasInk => inkStrokeCount > 0;
 
   /// Parses [rawBoardJson] back into an [EduBoardDoc], or null if absent/invalid.
-  EduBoardDoc? parseBoardDoc() {
-    if (rawBoardJson.trim().isEmpty) return null;
-    return parseEduBoard(rawBoardJson, fallbackId: id);
+  EduBoardDoc? parseBoardDoc() => _parseArchive(rawBoardJson, id);
+
+  static EduBoardDoc? _parseArchive(String rawBoardJson, String id) {
+    if (rawBoardJson.isEmpty || rawBoardJson.length > EduBoardArchive.maxRawBoardBytes) return null;
+    try {
+      final map = jsonDecode(rawBoardJson);
+      if (map is! Map<String, Object?>) return null;
+      return parseEduBoardMap(map, fallbackId: id, archived: true);
+    } on FormatException {
+      // Older snapshots can contain a stream of NDJSON events or a fenced board.
+      return parseStreamingEduBoard(rawBoardJson, fallbackId: id)?.doc;
+    }
+  }
+
+  /// A replacement can reuse the board and step IDs while changing the answers.
+  bool canResumeOn(EduBoardDoc? next) {
+    if (!hasBoardPayload) return true; // Ink-only legacy records.
+    final previous = parseBoardDoc();
+    return previous != null && next != null && sameEduBoardStepPrefix(previous, next);
   }
 
   /// Decodes [inkJson] into sanitized world-space [EduInkStroke] instances.
@@ -140,7 +158,7 @@ final class EduBoardSnapshot {
     // or change of progress must rebuild *all* visible fields together.
     final refresh = count != this.revealedCount || (rawBoardJson != null && rawBoardJson.isNotEmpty);
     final preview = refresh
-        ? _visiblePreview(payload.isEmpty ? null : parseEduBoard(payload, fallbackId: id ?? this.id), count)
+        ? _visiblePreview(_parseArchive(payload, id ?? this.id), count)
         : (summary: summary, labs: labLabels, source: sourceFileName);
     return EduBoardSnapshot(
       id: id ?? this.id,
@@ -162,7 +180,11 @@ final class EduBoardSnapshot {
     );
   }
 
+  // Earlier previews could count a later column too soon after clipping the first.
+  static const _previewVersion = 2;
+
   Map<String, Object?> get _previewJson => {
+    'version': _previewVersion,
     'revealedCount': revealedCount,
     'summary': ?summary,
     if (labLabels.isNotEmpty) 'labs': labLabels,
@@ -217,7 +239,10 @@ final class EduBoardSnapshot {
     // Legacy metadata came from the whole board. Only a preview bound to
     // this exact progress is reusable; otherwise derive it from the payload.
     final cache = map['visiblePreview'];
-    final preview = cache is Map && cache['revealedCount'] == revealedCount && revealedCount > 0
+    final preview = cache is Map &&
+        cache['version'] == _previewVersion &&
+        cache['revealedCount'] == revealedCount &&
+        revealedCount > 0
         ? (
             summary: _nonEmptyStr(cache['summary']),
             labs: List<String>.unmodifiable([
@@ -226,7 +251,7 @@ final class EduBoardSnapshot {
             ]),
             source: _nonEmptyStr(cache['source']),
           )
-        : _visiblePreview(rawBoardJson.isEmpty ? null : parseEduBoard(rawBoardJson, fallbackId: id), revealedCount);
+        : _visiblePreview(_parseArchive(rawBoardJson, id), revealedCount);
     return EduBoardSnapshot(
       id: id,
       title: title,
@@ -350,7 +375,27 @@ class EduBoardArchive {
 
   /// Atomically persists [snapshot] to `boards/<safeId>.json` and updates `index.json`.
   /// Evicts oldest snapshots beyond [maxSnapshots] and cleans up their payload files.
-  Future<EduBoardSnapshot> saveSnapshot(EduBoardSnapshot snapshot) => _serialized((root) async {
+  Future<EduBoardSnapshot> saveSnapshot(EduBoardSnapshot snapshot) =>
+      _serialized((root) => _saveSnapshot(root, snapshot));
+
+  /// Merge the resolved content under the same lock as ink and progress writes.
+  /// Opening an earlier chat card must not roll an expanded board back to its base.
+  Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot document) => _serialized((root) async {
+    final previous = await _readBoardPayloadFile(_boardFileForId(root, document.id));
+    if (previous == null) return _saveSnapshot(root, document);
+    if (previous.rawBoardJson == document.rawBoardJson) return null;
+    final continuing = previous.canResumeOn(document.parseBoardDoc());
+    if (continuing && previous.hasBoardPayload && previous.stepCount > document.stepCount) return null;
+    return _saveSnapshot(root, document.copyWith(
+      inkJson: previous.inkJson,
+      inkStrokeCount: previous.inkStrokeCount,
+      sessionId: previous.sessionId,
+      surface: previous.surface,
+      revealedCount: continuing ? previous.revealedCount : document.revealedCount,
+    ));
+  });
+
+  Future<EduBoardSnapshot> _saveSnapshot(Directory root, EduBoardSnapshot snapshot) async {
     final id = snapshot.id.trim();
     if (id.isEmpty) {
       throw ArgumentError.value(snapshot.id, 'snapshot.id', 'Board id must not be empty.');
@@ -375,64 +420,7 @@ class EduBoardArchive {
 
     await _upsertIndexWithEviction(root, normalized);
     return normalized;
-  });
-
-  /// Atomically upserts [snapshot] while preserving any existing handwritten ink,
-  /// higher revealed step progress, and non-empty metadata already stored on disk.
-  /// Ideal for automatic background archiving when a board arrives or updates.
-  Future<EduBoardSnapshot> upsertSnapshotPreservingInk(EduBoardSnapshot snapshot) => _serialized((root) async {
-    final id = snapshot.id.trim();
-    if (id.isEmpty) {
-      throw ArgumentError.value(snapshot.id, 'snapshot.id', 'Board id must not be empty.');
-    }
-    await _ensureRoot(root);
-    final file = _boardFileForId(root, id);
-    final existing = await _readBoardPayloadFile(file);
-
-    final EduBoardSnapshot merged;
-    if (existing != null && existing.id == id) {
-      final existingHasInk = existing.inkStrokeCount > 0 ||
-          (existing.inkJson.trim().isNotEmpty && existing.inkJson.trim() != '[]');
-      final incomingHasInk = snapshot.inkStrokeCount > 0 ||
-          (snapshot.inkJson.trim().isNotEmpty && snapshot.inkJson.trim() != '[]');
-      final keepExistingInk = existingHasInk && !incomingHasInk;
-      final nextRaw = snapshot.rawBoardJson.trim().isNotEmpty ? snapshot.rawBoardJson : existing.rawBoardJson;
-      final nextStepCount = snapshot.stepCount > 0 ? snapshot.stepCount : existing.stepCount;
-      final nextReveal = existing.revealedCount > snapshot.revealedCount
-          ? existing.revealedCount
-          : snapshot.revealedCount;
-      merged = existing.copyWith(
-        title: snapshot.title.trim().isNotEmpty ? snapshot.title.trim() : existing.title,
-        subject: _nonEmptyStr(snapshot.subject) ?? existing.subject,
-        ledgerKey: _nonEmptyStr(snapshot.ledgerKey) ?? existing.ledgerKey,
-        sessionId: _nonEmptyStr(snapshot.sessionId) ?? existing.sessionId,
-        rawBoardJson: nextRaw,
-        inkJson: keepExistingInk ? existing.inkJson : snapshot.inkJson,
-        inkStrokeCount: keepExistingInk ? existing.inkStrokeCount : snapshot.inkStrokeCount,
-        revealedCount: nextReveal < 0 ? 0 : nextReveal,
-        surface: snapshot.surface,
-        stepCount: nextStepCount < 0 ? 0 : nextStepCount,
-        updatedAt: snapshot.updatedAt.trim().isEmpty ? _nowIso() : snapshot.updatedAt.trim(),
-      );
-    } else {
-      merged = snapshot.copyWith(
-        id: id,
-        title: snapshot.title.trim().isEmpty ? '互动白板' : snapshot.title.trim(),
-        revealedCount: snapshot.revealedCount < 0 ? 0 : snapshot.revealedCount,
-        stepCount: snapshot.stepCount < 0 ? 0 : snapshot.stepCount,
-        inkStrokeCount: snapshot.inkStrokeCount < 0 ? 0 : snapshot.inkStrokeCount,
-        updatedAt: snapshot.updatedAt.trim().isEmpty ? _nowIso() : snapshot.updatedAt.trim(),
-      );
-    }
-
-    _validatePayloadCaps(rawBoardJson: merged.rawBoardJson, inkJson: merged.inkJson);
-    await _atomicWriteJson(file, {
-      'version': schemaVersion,
-      'snapshot': merged.toJson(),
-    });
-    await _upsertIndexWithEviction(root, merged);
-    return merged;
-  });
+  }
 
   /// Loads the full [EduBoardSnapshot] payload for [id], or null if missing/corrupt.
   Future<EduBoardSnapshot?> loadSnapshot(String id) => _serialized((root) async {
@@ -628,7 +616,7 @@ class EduBoardArchive {
     if (effectiveRawBoard.isNotEmpty) {
       _validatePayloadCaps(rawBoardJson: effectiveRawBoard);
     }
-    final parsedDoc = effectiveRawBoard.trim().isEmpty ? null : parseEduBoard(effectiveRawBoard, fallbackId: trimmed);
+    final parsedDoc = EduBoardSnapshot._parseArchive(effectiveRawBoard, trimmed);
     final created = EduBoardSnapshot(
       id: trimmed,
       title: (title != null && title.trim().isNotEmpty) ? title.trim() : (parsedDoc?.title ?? '已迁移白板'),
@@ -785,7 +773,9 @@ class EduBoardArchive {
             final rawName = _nonEmptyStr(item['fileName']) ?? '${sanitizeBoardId(snap.id)}.json';
             var meta = snap;
             final cached = item['visiblePreview'];
-            if (cached is! Map || cached['revealedCount'] != snap.revealedCount) {
+            if (cached is! Map ||
+                cached['version'] != EduBoardSnapshot._previewVersion ||
+                cached['revealedCount'] != snap.revealedCount) {
               // Migrate once, keeping a metadata-only entry if its board file is gone.
               upgraded = true;
               final file = _boardFileFromFileName(_boardsDir(root), rawName);

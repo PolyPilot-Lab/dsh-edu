@@ -736,7 +736,7 @@ List<double> _alignedPressures(int count, List<double> source) {
   return List<double>.filled(count, 0.9);
 }
 
-double _safeStrokeWidth(double w) => (w.isFinite && w > 0) ? w.clamp(0.6, 64.0) : 3.0;
+double _safeStrokeWidth(double w) => (w.isFinite && w > 0) ? w.clamp(0.6, EduInkController.maxStrokeWidth) : 3.0;
 
 Rect? _finiteStrokeBounds(EduInkStroke stroke) {
   final pts = _finitePoints(stroke.points);

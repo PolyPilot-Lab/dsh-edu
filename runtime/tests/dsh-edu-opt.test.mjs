@@ -37,8 +37,9 @@ test("verifyMathEquivalence handles fractions, percents, algebra, equations, rat
   assert.equal(verifyMathEquivalence("y - 1 = 2(x - 1)", "y = 2x - 1").equivalent, true);
   assert.equal(verifyMathEquivalence("y = 2x - 1", "y = 2x + 1").equivalent, false);
   assert.equal(verifyMathEquivalence("\\frac{1}{2}x^2", "0.5*x^2").equivalent, true);
-  // Rational denominator clearing & equation identities (Reviewer P1 #5)
-  assert.equal(verifyMathEquivalence("y/x = 2", "y = 2*x").equivalent, true);
+  // (0, 0) is a solution of only the second equation.
+  assert.equal(verifyMathEquivalence("y/x = 2", "y = 2*x").equivalent, false);
+  assert.equal(verifyMathEquivalence("y/x = 2", "2*y/x = 4").equivalent, true);
   assert.equal(verifyMathEquivalence("x = x", "2*x = 2*x").equivalent, true);
 });
 
@@ -544,4 +545,70 @@ test("Hardened 5-Wall Anti-Benchmaxxing blocks vault tampering, policy shadowing
   const grpo = computeGrpoAdvantages([Number.NEGATIVE_INFINITY, 0.6, 0.8, 1.0]);
   assert.equal(grpo.advantages[0], Number.NEGATIVE_INFINITY);
   assert.equal(grpo.mean, 0.8);
+});
+
+test("a distant absolute-value branch cannot masquerade as an equation identity", () => {
+  const first = "abs(x+100)=x+100";
+  const extraRoot = "(abs(x+100)-(x+100))*(x+101)=0";
+  assert.equal(verifyMathEquivalence(first, extraRoot).equivalent, null);
+  assert.equal(verifyMathEquivalence(extraRoot, first).equivalent, null);
+  assert.equal(verifyMathEquivalence(first, "2*abs(x+100)=2*(x+100)").equivalent, true);
+});
+
+test("roundoff after constant cancellation cannot supply an equation scale", async () => {
+  const { verifyMath } = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
+  for (const check of [verifyMath, verifyMathEquivalence]) {
+    const equation = "abs(x+10)-1=0";
+    for (const factor of ["0.1+0.2-0.3", "0.3+(-0.1-0.2)"]) {
+      const rounded = "(" + factor + ")*(abs(x+10)-1)=0";
+      assert.equal(check(rounded, equation).equivalent, null, check.name);
+      assert.equal(check(equation, rounded).equivalent, null, check.name);
+    }
+    const lost = "(0.1+0.2-0.30000000000000004)*(abs(x+10)-1)=0";
+    const identity = "(1-1)*(abs(x+10)-1)=0";
+    assert.equal(check(lost, identity).equivalent, null, check.name);
+    assert.equal(check(identity, lost).equivalent, null, check.name);
+    assert.equal(check(identity, identity).equivalent, true, check.name);
+  }
+});
+
+test("small equation scales preserve branch checks and proportionality in both directions", async () => {
+  const { verifyMath } = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
+  for (const check of [verifyMath, verifyMathEquivalence]) {
+    for (const scale of ["0.00000000001", "0.000000000000000000001"]) {
+      assert.equal(check(scale + "=0", "1=0").equivalent, false, check.name);
+      assert.equal(check("1=0", scale + "=0").equivalent, false, check.name);
+      const a = scale + "*(abs(x+10)-1)=0";
+      const lostRoot = scale + "*(2*abs(x+10)-x-11)=0";
+      assert.equal(check(a, lostRoot).equivalent, null, check.name);
+      assert.equal(check(lostRoot, a).equivalent, null, check.name);
+      for (const same of [scale + "*(2*abs(x+10)-2)=0", "3*abs(x+10)=3"]) {
+        assert.equal(check(a, same).equivalent, true, check.name);
+        assert.equal(check(same, a).equivalent, true, check.name);
+      }
+      const first = scale + "*(sin(x)-1)=0";
+      const second = scale + "*(sin(x)-2)=0";
+      assert.notEqual(check(first, second).equivalent, true, check.name);
+      assert.notEqual(check(second, first).equivalent, true, check.name);
+    }
+  }
+});
+
+test("the shipped skill and lecture auditor agree on the whiteboard's real-number cases", async () => {
+  const { verifyMath } = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
+  const cases = JSON.parse(readFileSync(join(HERE, "../../app/test/board/fixtures/real_equivalence.json"), "utf8"));
+  for (const [reference, answer, expected] of cases) {
+    for (const check of [verifyMath, verifyMathEquivalence]) {
+      const result = check(reference, answer);
+      const detail = check.name + " " + reference + " vs " + answer;
+      if (expected === "no-credit") assert.notEqual(result.equivalent, true, detail);
+      else assert.equal(result.equivalent, expected, detail);
+    }
+    if (!reference.includes("=") && !answer.includes("=")) {
+      assert.equal(auditWorkedChain(reference + "=" + answer, answer).ok, expected === true, reference + " vs " + answer);
+    }
+  }
+  assert.equal(auditWorkedChain("1==1").ok, false);
+  assert.equal(verifyMathEquivalence("x=", "x").equivalent, null);
+  assert.equal(verifyMathEquivalence("x=0", "x*(1-1e-9*x)=0").equivalent, false);
 });

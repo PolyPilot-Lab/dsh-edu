@@ -154,6 +154,73 @@ void main() {
       expect(result.labLabels, isEmpty);
     });
 
+    test('archive progress counts all 25 steps before the next column', () async {
+      final data = jsonDecode(_boardWithLockedExtras()) as Map<String, Object?>;
+      final columns = data['columns']! as List;
+      final steps = (columns.first['steps'] as List).cast<Map>();
+      columns.add({'id': 'answers', 'steps': [steps[1]]});
+      columns.first['steps'] = [
+        for (var i = 0; i < 25; i++) {'id': 'q$i', 'body': '第 $i 道练习'},
+      ];
+      final doc = parseEduBoardMap(data, archived: true)!;
+      expect(doc.steps, hasLength(26));
+      final archive = EduBoardArchive(rootDir: () async => tempDir);
+      final snapshot = EduBoardSnapshot.fromDoc(doc);
+      await archive.saveSnapshot(snapshot);
+      final locked = (await archive.updateRevealedCount(doc.id, 25))!;
+      final legacy = locked.toJson()..remove('visiblePreview');
+      for (final record in [locked, EduBoardSnapshot.fromJson(legacy)!, (await archive.listSnapshots()).single]) {
+        expect(record.sourceFileName, isNull);
+        expect(record.labLabels, isEmpty);
+      }
+      final index = File('${tempDir.path}/index.json');
+      expect(await index.readAsString(), isNot(contains('答案 x=4')));
+      // A preview cached before the archive parser fix may already contain step 26.
+      final payload = Directory('${tempDir.path}/boards').listSync().whereType<File>().single;
+      for (final file in [index, payload]) {
+        final stored = jsonDecode(await file.readAsString()) as Map;
+        final entry = file == index ? stored['entries'][0] : stored['snapshot'];
+        entry['visiblePreview'] = {'revealedCount': 25, 'source': '答案 x=4.pdf'};
+        await file.writeAsString(jsonEncode(stored));
+      }
+      expect((await archive.listSnapshots()).single.sourceFileName, isNull);
+      expect((await archive.loadSnapshot(doc.id))!.sourceFileName, isNull);
+      expect(await index.readAsString(), isNot(contains('答案 x=4')));
+      await archive.updateRevealedCount(doc.id, 26);
+      final next = (await archive.listSnapshots()).single;
+      expect(next.sourceFileName, '答案 x=4.pdf');
+      expect(next.labLabels, ['切线可动实验']);
+      await archive.updateRevealedCount(doc.id, 25);
+      expect((await archive.loadSnapshot(doc.id))!.sourceFileName, isNull);
+    });
+
+    test('same-ID replacements use the new reveal boundary, while appends and reopens preserve progress', () async {
+      final archive = EduBoardArchive(rootDir: () async => tempDir);
+      final original = parseEduBoard(_sampleBoardJson)!;
+      final ink = (EduInkController()..begin(Offset.zero, EduBoardTool.bluePen, 1)..end()).encodeJson();
+      await archive.saveSnapshot(EduBoardSnapshot.fromDoc(original, inkJson: ink, revealedCount: 2));
+      final replacement = EduBoardSnapshot.fromDoc(parseEduBoard(_boardWithLockedExtras())!);
+      await archive.saveDocument(replacement);
+      final restored = (await archive.loadSnapshot(original.id))!;
+      expect(restored.revealedCount, 1);
+      expect(restored.inkJson, ink);
+      expect(restored.sourceFileName, isNull);
+      expect((await archive.listSnapshots()).single.labLabels, isEmpty);
+      expect(await File('${tempDir.path}/index.json').readAsString(), isNot(contains('答案 x=4')));
+
+      await archive.updateRevealedCount(original.id, 2);
+      final data = jsonDecode(_boardWithLockedExtras()) as Map;
+      data['columns'][0]['steps'].add({'id': 's4', 'body': '补充练习'});
+      final extended = EduBoardSnapshot.fromDoc(parseEduBoard(jsonEncode(data))!);
+      await archive.saveDocument(extended);
+      await archive.saveDocument(replacement);
+      final reopened = (await archive.loadSnapshot(original.id))!;
+      expect(reopened.stepCount, 4);
+      expect(reopened.revealedCount, 2);
+      expect(reopened.inkJson, ink);
+      expect(reopened.sourceFileName, '答案 x=4.pdf');
+    });
+
     test('upgrade rebuilds metadata from visible steps without trusting a legacy index or payload', () async {
       final archive = EduBoardArchive(rootDir: () async => tempDir);
       final snap = EduBoardSnapshot.fromDoc(parseEduBoard(_sampleBoardJson)!, rawBoardJson: _sampleBoardJson);
@@ -180,7 +247,7 @@ void main() {
       expect(await index.readAsString(), isNot(contains('答案 x=4')));
     });
 
-    test('upsertSnapshotPreservingInk enriches record metadata without clobbering existing handwritten ink', () async {
+    test('saveDocument enriches record metadata without clobbering existing handwritten ink', () async {
       final doc = parseEduBoard(_sampleBoardJson)!;
       final archive = EduBoardArchive(rootDir: () async => tempDir);
       final ink = EduInkController([
@@ -198,6 +265,7 @@ void main() {
           title: doc.title,
           subject: doc.subject,
           rawBoardJson: _sampleBoardJson,
+          sessionId: 'sess-9',
           inkJson: encodedInk,
           inkStrokeCount: 1,
           revealedCount: 3,
@@ -214,7 +282,7 @@ void main() {
         revealedCount: 1,
         updatedAt: '2027-01-01T06:10:00Z',
       );
-      final merged = await archive.upsertSnapshotPreservingInk(fresh);
+      final merged = (await archive.saveDocument(fresh))!;
       expect(merged.inkStrokeCount, 1);
       expect(merged.inkJson, encodedInk);
       expect(merged.revealedCount, 3);

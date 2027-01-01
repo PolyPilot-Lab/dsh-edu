@@ -4,7 +4,6 @@
 
 import 'dart:convert';
 
-import 'edu_board_cue.dart';
 import 'edu_board_model.dart';
 
 const int _maxBoardChars = 64 * 1024;
@@ -728,7 +727,8 @@ bool _looksLikeStepMap(Map<String, Object?> m) {
   return _str(m['body'] ?? m['text']) != null ||
       _str(m['formula'] ?? m['latex']) != null ||
       m['lab'] is Map ||
-      m['ui'] is Map;
+      m['ui'] is Map ||
+      (m['closedBook'] ?? m['closed_book'] ?? m['retest']) is Map;
 }
 
 /// Constructs an [EduBoardDoc] using the exact same rules and defaults as [parseEduBoard].
@@ -740,90 +740,16 @@ EduBoardDoc? _buildDoc({
   required String? ledgerKey,
   required bool revealStepByStep,
   required List<_RawColumn> rawColumns,
-}) {
-  final columns = <EduBoardColumn>[];
-  final allSteps = <EduBoardStep>[];
-  final seenStepIds = <String>{};
-
-  String uniqueStepId(String? rawId, String colId, int indexInCol) {
-    var candidate = rawId ?? '${colId}_s${indexInCol + 1}';
-    if (!seenStepIds.add(candidate)) {
-      candidate = '${colId}_$candidate';
-      while (!seenStepIds.add(candidate)) {
-        candidate = '${colId}_s${allSteps.length + 1}_${seenStepIds.length}';
-      }
-    }
-    return candidate;
-  }
-
-  for (final rawCol in rawColumns.take(_maxColumns)) {
-    final colIdx = columns.length;
-    final colSteps = <EduBoardStep>[];
-    for (final (i, m) in rawCol.steps.take(_maxStepsPerColumn).indexed) {
-      final stepTitle = _str(m['title']) ?? '第 ${allSteps.length + 1} 步';
-      final body = _str(m['body'] ?? m['text']) ?? '';
-      final formula = _str(m['formula'] ?? m['latex']);
-      final why = _str(m['why']);
-      final say = _str(m['say'] ?? m['narration']);
-      final lab = EduLabSpec.tryParse(m['lab']);
-      String? uiJson;
-      if (m['ui'] is Map) {
-        try {
-          uiJson = jsonEncode(m['ui']);
-        } catch (_) {}
-      }
-      if (body.isEmpty && formula == null && lab == null && uiJson == null) continue;
-      final stepId = uniqueStepId(_str(m['id']), rawCol.id, i);
-      final rawCues = m['cues'];
-      final stepCues = rawCues == null
-          ? const <EduBoardCue>[]
-          : [
-              for (final c in EduBoardCue.parseList(rawCues, idPrefix: 'step_$stepId'))
-                EduBoardCue(
-                  id: c.id,
-                  kind: c.kind,
-                  stepId: c.stepId ?? stepId,
-                  stepOrder: c.stepOrder,
-                  target: c.target,
-                  note: c.note,
-                  color: c.color,
-                  reveal: c.reveal,
-                ),
-            ];
-      final step = EduBoardStep(
-        id: stepId,
-        columnIndex: colIdx,
-        order: allSteps.length,
-        kind: EduStepKind.parse(m['kind']),
-        title: stepTitle,
-        body: body,
-        formula: formula,
-        why: why,
-        say: say,
-        lab: lab,
-        uiJson: uiJson,
-        cues: List.unmodifiable(stepCues),
-      );
-      colSteps.add(step);
-      allSteps.add(step);
-    }
-    if (colSteps.isNotEmpty) {
-      columns.add(EduBoardColumn(id: rawCol.id, title: rawCol.title, steps: List.unmodifiable(colSteps)));
-    }
-  }
-
-  if (allSteps.isEmpty) return null;
-  final id = docId ?? fallbackId ?? _stableId(title, allSteps.length);
-  return EduBoardDoc(
-    id: id,
-    title: title,
-    subject: subject,
-    ledgerKey: ledgerKey,
-    revealStepByStep: revealStepByStep,
-    columns: List.unmodifiable(columns),
-    steps: List.unmodifiable(allSteps),
-  );
-}
+}) => parseEduBoardMap({
+  'id': ?docId,
+  'title': title,
+  'subject': ?subject,
+  'ledgerKey': ?ledgerKey,
+  'reveal': revealStepByStep ? 'step' : 'all',
+  'columns': [
+    for (final col in rawColumns) {'id': col.id, 'title': col.title, 'steps': col.steps},
+  ],
+}, fallbackId: fallbackId);
 
 /// String-aware, escape-safe balanced-brace cursor for partial JSON streams.
 final class _JsonCursor {
@@ -970,13 +896,4 @@ String? _str(Object? v) {
   if (v is! String) return null;
   final s = v.trim();
   return s.isEmpty ? null : s;
-}
-
-String _stableId(String title, int count) {
-  var hash = 2166136261;
-  for (final code in title.codeUnits) {
-    hash ^= code;
-    hash = (hash * 16777619) & 0x7FFFFFFF;
-  }
-  return 'board_${hash.toRadixString(36)}_$count';
 }
