@@ -21,6 +21,8 @@ const _kTextStream = 'BT /F1 12 Tf (1. Find the limit of sin(x)/x as x approache
 const _kImageStream = 'q /Im0 Do Q';
 const _kBlankStream = 'q Q';
 
+String _textStream(String text) => 'BT /F1 12 Tf (${text.replaceAll('(', r'\(').replaceAll(')', r'\)')}) Tj ET';
+
 /// Builds a minimal valid uncompressed multi-page PDF with controlled per-page
 /// streams and an embedded 1x1 image XObject.
 Uint8List _buildTestPdf(List<String> streams, {bool includeImageXObject = true}) {
@@ -899,7 +901,7 @@ void main() {
       tester,
     ) async {
       await _setViewport(tester, const Size(390, 844));
-      final pngBytes = _solidPngBytes(120, 90);
+      final pngBytes = _pagePng(pageIndex: 0, width: 120, height: 90);
       final jpgBytes = img.encodeJpg(img.Image(width: 120, height: 90));
 
       final pngPreview = previewEduIntakeMaterial('试卷-P2.png', pngBytes, null);
@@ -920,7 +922,6 @@ void main() {
       });
       final channel = _FakePdfFilesChannel(
         pages: const [(width: 595, height: 842), (width: 595, height: 842)],
-        renderedPngs: {0: pngBytes, 1: pngBytes},
       );
 
       await tester.pumpWidget(

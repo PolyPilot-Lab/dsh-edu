@@ -17,6 +17,14 @@ import '../state/attachments.dart' show inlineImageType, maxImageBytes;
 /// Default maximum long-edge pixels for cropped output.
 const int kEduImageCropDefaultMaxDimension = 2048;
 
+/// Maximum decoded pixel budget (`width * height`) allowed before allocating a
+/// full RGBA buffer in Dart (~100 MiB RGBA ceiling, preventing OOM on huge
+/// decompression-bomb images while comfortably covering mobile/tablet photos).
+const int kEduImageCropMaxSourcePixels = 25 * 1000 * 1000;
+
+/// Maximum single-axis dimension allowed for source images before decoding.
+const int kEduImageCropMaxSourceDimension = 12000;
+
 /// Default JPEG output quality for cropped study photos.
 const int kEduImageCropDefaultJpegQuality = 88;
 
@@ -199,6 +207,7 @@ enum EduCropFailureReason {
   emptyInput,
   unsupportedFormat,
   animatedImage,
+  imageTooLarge,
   decodeFailed,
   outputTooLarge,
 }
@@ -317,6 +326,7 @@ final class EduCropResult {
 const String _msgEmptyInput = '图片内容为空，无法裁剪，可保留原图或重新选择。';
 const String _msgUnsupportedFormat = '当前仅支持裁剪静态 JPG、PNG、WebP 或单帧 GIF 图片，可保留原图直接使用。';
 const String _msgAnimatedImage = '暂不支持裁剪动图（多帧 GIF / 动图 WebP / APNG），可保留原图直接使用。';
+const String _msgImageTooLarge = '图片分辨率过高（超过裁剪内存上限），可保留原图直接使用或先截图缩小后再裁剪。';
 const String _msgDecodeFailed = '无法识别或解析该图片内容，可保留原图直接使用。';
 const String _msgOutputTooLarge = '裁剪后的图片超过大小限制，请缩小裁剪范围后重试。';
 
@@ -325,7 +335,11 @@ const String _msgOutputTooLarge = '裁剪后的图片超过大小限制，请缩
 /// Rejects unsupported formats and animated containers (multi-frame GIF,
 /// animated WebP, APNG) upfront so callers never silently drop frames or
 /// allocate large RGBA buffers for unsupported inputs.
-EduCropImageInfo inspectEduCropImage(Uint8List bytes) {
+EduCropImageInfo inspectEduCropImage(
+  Uint8List bytes, {
+  int maxSourcePixels = kEduImageCropMaxSourcePixels,
+  int maxSourceDimension = kEduImageCropMaxSourceDimension,
+}) {
   if (bytes.isEmpty) {
     return const EduCropImageInfo.unsupported(
       failureReason: EduCropFailureReason.emptyInput,
@@ -338,6 +352,25 @@ EduCropImageInfo inspectEduCropImage(Uint8List bytes) {
       failureReason: EduCropFailureReason.unsupportedFormat,
       errorMessage: _msgUnsupportedFormat,
     );
+  }
+
+  EduCropImageInfo validateBudget(int width, int height) {
+    if (width <= 0 || height <= 0) {
+      return EduCropImageInfo.unsupported(
+        mediaType: mediaType,
+        failureReason: EduCropFailureReason.decodeFailed,
+        errorMessage: _msgDecodeFailed,
+      );
+    }
+    if ((maxSourceDimension > 0 && (width > maxSourceDimension || height > maxSourceDimension)) ||
+        (maxSourcePixels > 0 && width > maxSourcePixels ~/ height)) {
+      return EduCropImageInfo.unsupported(
+        mediaType: mediaType,
+        failureReason: EduCropFailureReason.imageTooLarge,
+        errorMessage: _msgImageTooLarge,
+      );
+    }
+    return EduCropImageInfo.supported(mediaType: mediaType, width: width, height: height);
   }
 
   try {
@@ -359,7 +392,7 @@ EduCropImageInfo inspectEduCropImage(Uint8List bytes) {
             errorMessage: _msgAnimatedImage,
           );
         }
-        return EduCropImageInfo.supported(mediaType: mediaType, width: info.width, height: info.height);
+        return validateBudget(info.width, info.height);
 
       case 'image/webp':
         if (_hasAnimatedWebpChunks(bytes)) {
@@ -386,7 +419,7 @@ EduCropImageInfo inspectEduCropImage(Uint8List bytes) {
             errorMessage: _msgAnimatedImage,
           );
         }
-        return EduCropImageInfo.supported(mediaType: mediaType, width: info.width, height: info.height);
+        return validateBudget(info.width, info.height);
 
       case 'image/png':
         if (_hasAnimatedPngChunk(bytes)) {
@@ -413,7 +446,7 @@ EduCropImageInfo inspectEduCropImage(Uint8List bytes) {
             errorMessage: _msgAnimatedImage,
           );
         }
-        return EduCropImageInfo.supported(mediaType: mediaType, width: info.width, height: info.height);
+        return validateBudget(info.width, info.height);
 
       case 'image/jpeg':
         final info = img.JpegDecoder().startDecode(bytes);
@@ -426,11 +459,7 @@ EduCropImageInfo inspectEduCropImage(Uint8List bytes) {
         }
         final orientation = img.decodeJpgExif(bytes)?.imageIfd.orientation;
         final swap = orientation != null && orientation >= 5 && orientation <= 8;
-        return EduCropImageInfo.supported(
-          mediaType: mediaType,
-          width: swap ? info.height : info.width,
-          height: swap ? info.width : info.height,
-        );
+        return validateBudget(swap ? info.height : info.width, swap ? info.width : info.height);
 
       default:
         return EduCropImageInfo.unsupported(
@@ -479,8 +508,14 @@ EduCropResult cropEduImageSync({
   int maxDimension = kEduImageCropDefaultMaxDimension,
   int jpegQuality = kEduImageCropDefaultJpegQuality,
   int maxBytes = maxImageBytes,
+  int maxSourcePixels = kEduImageCropMaxSourcePixels,
+  int maxSourceDimension = kEduImageCropMaxSourceDimension,
 }) {
-  final info = inspectEduCropImage(bytes);
+  final info = inspectEduCropImage(
+    bytes,
+    maxSourcePixels: maxSourcePixels,
+    maxSourceDimension: maxSourceDimension,
+  );
   if (!info.supported) {
     return EduCropResult.failure(
       failureReason: info.failureReason ?? EduCropFailureReason.decodeFailed,

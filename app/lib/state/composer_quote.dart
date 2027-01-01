@@ -5,6 +5,8 @@
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'edu_host_scope.dart';
+
 /// Longest passage sent, in characters; a longer one is cut with 「…」.
 const maxQuoteLength = 1200;
 
@@ -65,23 +67,34 @@ String quoteLine(String quote) => quote
     .replaceAll(RegExp(r'\s+'), ' ')
     .trim();
 
-/// The passage waiting above each conversation's composer, by draft key (the
-/// session id; `new` for the new-chat screen). Kept for the app run, like
-/// draft attachments.
+/// Draft keys (session IDs and `new`) are local to one host. Keep each
+/// host's quotes in memory, exposing only the current destination's map.
 class ComposerQuotes extends Notifier<Map<String, String>> {
+  final _byHost = <String, Map<String, String>>{};
+  late String _hostScope;
+
   @override
-  Map<String, String> build() => const {};
+  Map<String, String> build() {
+    _hostScope = ref.watch(eduHostScopeProvider);
+    return _byHost[_hostScope] ?? const {};
+  }
+
+  void _publish(Map<String, String> next) {
+    final quotes = Map<String, String>.unmodifiable(next);
+    _byHost[_hostScope] = quotes;
+    state = quotes;
+  }
 
   /// Quotes [passage] in conversation [key]; a blank one changes nothing.
   void set(String key, String passage) {
     final quote = normalizeQuote(passage);
     if (quote.isEmpty) return;
-    state = Map.unmodifiable({...state, key: quote});
+    _publish({...state, key: quote});
   }
 
   void clear(String key) {
     if (!state.containsKey(key)) return;
-    state = Map.unmodifiable({...state}..remove(key));
+    _publish({...state}..remove(key));
   }
 
   /// Moves a new-chat quote with its draft in one notification. Keep any
@@ -90,7 +103,7 @@ class ComposerQuotes extends Notifier<Map<String, String>> {
     if (from == to) return;
     final quote = state[from];
     if (quote == null) return;
-    state = Map.unmodifiable(
+    _publish(
       {...state}
         ..remove(from)
         ..putIfAbsent(to, () => quote),

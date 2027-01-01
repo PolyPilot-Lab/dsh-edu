@@ -463,6 +463,15 @@ void main() {
       expect(picker.pickImagesLimits, [1]);
       expect(picker.takePhotoCalls, 1);
 
+      picker.galleryResults[0] = DraftAttachment.sniff('empty.png', Uint8List(0));
+      await tester.tap(find.text('重选'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('从相册选择'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('empty.png'), findsOneWidget);
+      expect(find.text('worksheet_p3.png'), findsOneWidget);
+      expect(picker.pickImagesLimits, [1, 1]);
+
       await tester.tap(find.text('遮答案先试做'));
       await tester.pumpAndSettle();
 

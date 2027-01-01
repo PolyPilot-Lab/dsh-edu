@@ -101,37 +101,134 @@ void main() {
 
   EduBoardCanvas canvas(WidgetTester tester) => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
 
-  for (final approved in [false, true]) {
-    testWidgets('autoplay waits beyond the voice timeout for a ledger decision (approved: $approved)', (tester) async {
-      tester.view.physicalSize = const Size(1280, 800);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      await tester.pumpWidget(
-        _wrap(EduBoardPage(
-          doc: doc,
-          study: study,
-          archive: archive,
-          autoStartLecture: true,
-          onAssistReveal: (step) => study.credited.add(step.id),
-        )),
-      );
-      for (var i = 0; i < 100 && study.requests.isEmpty; i++) {
-        await tester.pump(const Duration(milliseconds: 150));
-      }
-      expect(study.requests, ['h']);
-      await tester.pump(const Duration(seconds: 6));
-      expect(study.credited, isEmpty);
-      expect(canvas(tester).activeStepId, 'q');
-      expect(canvas(tester).layout.steps.containsKey('h'), isFalse);
-      study.writes.single.complete(approved);
-      await tester.pump();
-      await tester.pump();
-      expect(study.credited, approved ? ['h'] : isEmpty);
-      expect(canvas(tester).activeStepId, approved ? 'h' : 'q');
-      expect(canvas(tester).layout.steps.containsKey('h'), approved);
-      expect(study.requests, ['h']);
-      await tester.pumpWidget(const SizedBox.shrink());
-    });
+  Widget lecturePage(EduBoardDoc board, {bool streaming = false}) => _wrap(
+    EduBoardPage(
+      doc: board,
+      isStreaming: streaming,
+      study: study,
+      archive: archive,
+      autoStartLecture: true,
+      onAssistReveal: (step) => study.credited.add(step.id),
+    ),
+  );
+
+  Future<void> startLectureUntilRequest(WidgetTester tester, EduBoardDoc board, {bool streaming = false}) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(lecturePage(board, streaming: streaming));
+    for (var i = 0; i < 100 && study.requests.isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+  }
+
+  testWidgets('pausing a lecture cancels a pending link to a later result', (tester) async {
+    final board = parseEduBoard(
+      '{"id":"linked","steps":[{"id":"q","kind":"problem","body":"Question",'
+      '"cues":[{"kind":"link","stepId":"q","toStepId":"a"}]},'
+      '{"id":"middle","kind":"concept","body":"Intermediate step"},'
+      '{"id":"a","kind":"result","body":"Result"}]}',
+    )!;
+    await startLectureUntilRequest(tester, board);
+    expect(study.requests, ['a']);
+    expect(canvas(tester).activeStepId, 'q');
+    await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('edu-board-resume-checkpoint')), findsOneWidget);
+    study.writes.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    expect(study.credited, isEmpty);
+    expect(canvas(tester).teacherCuesGetter!(), isEmpty);
+  });
+
+  testWidgets('resuming a paused ledger advance goes directly to the approved hint', (tester) async {
+    await startLectureUntilRequest(tester, doc);
+    expect(study.requests, ['h']);
+    final autoplay = find.byKey(const ValueKey('edu-board-autoplay'));
+    await tester.tap(autoplay);
+    await tester.pump();
+    study.writes.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    expect(study.credited, isEmpty);
+    await tester.tap(autoplay);
+    await tester.pump();
+    await tester.pump();
+    expect(canvas(tester).activeStepId, 'h');
+    expect(canvas(tester).layout.steps.keys, ['q', 'h']);
+    expect(study.requests, ['h']);
+    expect(study.credited, ['h']);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('nested interrupt resume during a pending ledger advance keeps active step on the revealed card', (
+    tester,
+  ) async {
+    await startLectureUntilRequest(tester, doc);
+    expect(study.requests, ['h']);
+    expect(canvas(tester).activeStepId, 'q');
+    expect(canvas(tester).layout.steps.keys, ['q']);
+
+    // Pause once, then push a nested interrupt checkpoint while step 'h' is still unrevealed.
+    await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+    await tester.pump();
+    final resume = find.byKey(const ValueKey('edu-board-resume-checkpoint'));
+    expect(resume, findsOneWidget);
+
+    debugPushNestedLectureInterrupt(tester.state<State<EduBoardPage>>(find.byType(EduBoardPage)));
+    await tester.pump();
+    expect(find.textContaining('(2)'), findsOneWidget);
+
+    // Popping the inner checkpoint must NOT execute the ungated resume effect targeting hidden 'h'.
+    await tester.tap(resume);
+    await tester.pump();
+    expect(canvas(tester).activeStepId, 'q');
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    expect(study.credited, isEmpty);
+    expect(resume, findsOneWidget);
+    expect(find.textContaining('(2)'), findsNothing);
+
+    // Even if the ledger write resolves while the outer checkpoint is still paused, 'h' stays hidden.
+    study.writes.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(canvas(tester).activeStepId, 'q');
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    expect(study.credited, isEmpty);
+
+    // Popping the final checkpoint retries the gated advance through the shared write cleanly.
+    await tester.tap(resume);
+    await tester.pump();
+    await tester.pump();
+    expect(canvas(tester).activeStepId, 'h');
+    expect(canvas(tester).layout.steps.keys, ['q', 'h']);
+    expect(study.requests, ['h']);
+    expect(study.credited, ['h']);
+    expect(resume, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final (approved, append) in [(false, false), (true, false), (true, true)]) {
+    testWidgets(
+      'autoplay waits beyond the voice timeout for a ledger decision (approved: $approved, append: $append)',
+      (tester) async {
+        await startLectureUntilRequest(tester, append ? visibleBoardForExport(doc, 2) : doc, streaming: append);
+        expect(study.requests, ['h']);
+        if (append) await tester.pumpWidget(lecturePage(doc, streaming: true));
+        await tester.pump(const Duration(seconds: 6));
+        expect(study.credited, isEmpty);
+        expect(canvas(tester).activeStepId, 'q');
+        expect(canvas(tester).layout.steps.containsKey('h'), isFalse);
+        study.writes.single.complete(approved);
+        await tester.pump();
+        await tester.pump();
+        expect(study.credited, approved ? ['h'] : isEmpty);
+        expect(canvas(tester).activeStepId, approved ? 'h' : 'q');
+        expect(canvas(tester).layout.steps.containsKey('h'), approved);
+        expect(study.requests, ['h']);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
   }
 
   testWidgets('first result stays hidden on a failed write and can be retried', (tester) async {
@@ -229,6 +326,23 @@ void main() {
     expect(study.credited, isEmpty);
   });
 
+  testWidgets('a pending restore stops requesting future steps when a manual lecture takes over', (tester) async {
+    await EduBoardStore.saveRevealedCount(doc.id, 4);
+    await open(tester, doc);
+    expect(study.requests, ['h']);
+    await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.dragFrom(const Offset(780, 430), const Offset(-120, 40));
+    await tester.pump();
+    expect(find.text('第 1 步已暂停'), findsOneWidget);
+    study.writes.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(study.requests, ['h']);
+    expect(study.credited, isEmpty);
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    expect(find.text('第 1 步已暂停'), findsOneWidget);
+  });
+
   testWidgets('a teacher cue cannot focus a hidden later card after its write was rejected', (tester) async {
     await open(
       tester,
@@ -298,8 +412,9 @@ void main() {
   });
 
   testWidgets('a stale stream approval cannot reveal or credit steps on the next board', (tester) async {
-    await open(tester, visibleBoardForExport(doc, 1), streaming: true);
-    await open(tester, doc, streaming: true);
+    final streamAllDoc = doc.copyWith(revealStepByStep: false);
+    await open(tester, visibleBoardForExport(streamAllDoc, 1), streaming: true);
+    await open(tester, streamAllDoc, streaming: true);
     expect(study.requests, ['h']);
     expect(canvas(tester).layout.steps.keys, ['q']);
     await open(tester, doc.copyWith(id: 'elsewhere'));
@@ -308,6 +423,82 @@ void main() {
     expect(canvas(tester).layout.steps.keys, ['q']);
     expect(study.credited, isEmpty);
     expect(study.requests, ['h']);
+  });
+
+  for (final approved in [false, true]) {
+    testWidgets('a changed streaming hint needs its own approval (already approved: $approved)', (tester) async {
+      final updated = parseEduBoard(_source.replaceFirst('Hidden hint', 'Different hint'))!;
+      final next = find.byKey(const ValueKey('edu-board-next'));
+      await open(tester, visibleBoardForExport(doc, 2), streaming: true);
+      await tester.tap(next);
+      await tester.pump();
+      expect(study.requests, ['h']);
+      if (approved) {
+        study.writes.single.complete(true);
+        await tester.pumpAndSettle();
+        expect(canvas(tester).layout.steps.keys, ['q', 'h']);
+      }
+
+      await open(tester, visibleBoardForExport(updated, 2), streaming: true);
+      expect(canvas(tester).layout.steps.keys, ['q']);
+      await tester.tap(next);
+      await tester.pump();
+      expect(study.requests, ['h', 'h']);
+      if (!approved) {
+        study.writes.first.complete(true);
+        await tester.pumpAndSettle();
+      }
+      expect(canvas(tester).layout.steps.keys, ['q']);
+      expect(study.credited, approved ? ['h'] : isEmpty);
+      study.writes.last.complete(true);
+      await tester.pumpAndSettle();
+      expect(canvas(tester).layout.steps.keys, ['q', 'h']);
+      expect(study.credited, approved ? ['h', 'h'] : ['h']);
+    });
+  }
+
+  for (final finalAlias in [false, true]) {
+    testWidgets('appending a step preserves a pending manual hint once (final alias: $finalAlias)', (tester) async {
+      final raw = _source.replaceFirst('"id":"board",', '');
+      final draft = parseEduBoard(raw, fallbackId: 'row')!;
+      final appended = finalAlias ? parseEduBoard(raw, fallbackId: 'row', legacyFallbackId: 'message')! : draft;
+      await open(tester, visibleBoardForExport(draft, 2), streaming: true);
+      await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+      await tester.pump();
+      expect(study.requests, ['h']);
+      await open(tester, visibleBoardForExport(appended, 3), streaming: !finalAlias);
+      expect(canvas(tester).layout.steps.keys, ['q']);
+      study.writes.single.complete(true);
+      await tester.pumpAndSettle();
+      expect(canvas(tester).layout.steps.keys, ['q', 'h']);
+      expect(canvas(tester).activeStepId, 'h');
+      expect(study.requests, ['h']);
+      expect(study.credited, ['h']);
+    });
+  }
+
+  testWidgets('ending a reveal-all stream during authorization follows the last appended card', (tester) async {
+    final board = visibleBoardForExport(doc.copyWith(revealStepByStep: false), 2);
+    await open(tester, visibleBoardForExport(board, 1), streaming: true);
+    await open(tester, board, streaming: true);
+    expect(study.requests, ['h']);
+    await open(tester, board.copyWith());
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    study.writes.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(canvas(tester).layout.steps.keys, ['q', 'h']);
+    expect(canvas(tester).activeStepId, 'h');
+    expect(study.credited, ['h']);
+  });
+
+  testWidgets('a step-by-step streaming board never requests or exposes later steps during stream', (tester) async {
+    await open(tester, visibleBoardForExport(doc, 1), streaming: true);
+    await open(tester, doc, streaming: true);
+    expect(study.requests, isEmpty);
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    await open(tester, doc, streaming: false);
+    expect(study.requests, isEmpty);
+    expect(canvas(tester).layout.steps.keys, ['q']);
   });
 
   final sourceBoard = parseEduBoard(
@@ -357,7 +548,9 @@ void main() {
     expect(quotes.single, isNot(contains('Answer A')));
   });
 
-  testWidgets('a source write finishing after the session changes cannot reveal or credit another board', (tester) async {
+  testWidgets('a source write finishing after the session changes cannot reveal or credit another board', (
+    tester,
+  ) async {
     await openSource(tester);
     final original = study;
     await tester.ensureVisible(revealSource);
