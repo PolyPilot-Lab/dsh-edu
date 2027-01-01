@@ -2,7 +2,7 @@
 
 模型在回复里写的 ```` ```dsh-ui ```` 卡原本只读（v1 十种组件，点 `options` / `confirm` 才发消息）。交互卡让模型交出一张**能自己算的小工具**：计算器、函数图、物理演示、练习题、表单。用户在手机上拖动、点选，卡片当场重算，不经过模型、不花 token。会发消息的只有表单的「提交」，以及卡里照样能放的 v1 `options` / `confirm`（点按即回复，规则同 v1）。
 
-渲染器与插件视图共用（[`native-plugins-views.md`](native-plugins-views.md)），交互卡是其中一个「档案」`DshUiProfile.liveCard`。代码在 `app/lib/ui/chat/dsh_ui/`：`dsh_ui_live_model.dart`（读源码）、`dsh_ui_live.dart`（宿主与记忆）、`dsh_ui_live_controls.dart`（卡内控件）、`dsh_ui_plot*.dart`、`dsh_ui_quiz.dart`、`dsh_ui_rolling.dart`、`dsh_ui_plugin_formula.dart`（公式）。模型的写法：三端系统提示（`GuestSetup.kt`、`EngineChannel.swift`、`RuntimeController.ets`，三处同文）只留每条回复都要的，交互卡、题目、表单、函数图、计时器和清单的细则在按需加载的 `dsh-go-visual` 技能里（见 [`dsh-ui-rich-replies.md`](dsh-ui-rich-replies.md) §5）。
+渲染器与插件视图共用（[`native-plugins-views.md`](native-plugins-views.md)），交互卡是其中一个「档案」`DshUiProfile.liveCard`。聊天和白板共用 `app/lib/dsh_ui/` 下的 `dsh_ui_live_model.dart`（读取模板）、`dsh_ui_plugin_formula.dart`（公式）和 `dsh_ui_plot_model.dart`（曲线采样）。`app/lib/ui/chat/dsh_ui/` 下的 `dsh_ui_live.dart` 管理宿主与记忆，`dsh_ui_live_controls.dart`、`dsh_ui_plot.dart`、`dsh_ui_quiz.dart`、`dsh_ui_rolling.dart` 负责呈现。模型的写法：三端系统提示（`GuestSetup.kt`、`EngineChannel.swift`、`RuntimeController.ets`，三处同文）只留每条回复都要的，交互卡、题目、表单、函数图、计时器和清单的细则在按需加载的 `dsh-go-visual` 技能里（见 [`dsh-ui-rich-replies.md`](dsh-ui-rich-replies.md) §5）。
 
 ## 1. 什么算交互卡
 
@@ -68,7 +68,7 @@ v1 十种之外开放插件 v2 的大部分组件：`list`、`keyValue`、`progr
 
 - 一张卡同一时间只发一个表单；发送期间它的表单字段不能改，锁定后显示的就是发出去的值。
 - 提交的文字是 `[dsh-ui reply] 标题\n提交：名称=值；名称=值`，值按卡上显示的样子写（带单位、选项写标签、开关写是/否）。
-- 编辑记在内存里，按「会话/消息/源码」记最近 64 张卡：滚出屏幕、翻回历史都还在；重启 App 回到初值。
+- 最近 64 张卡的编辑保存在内存里。聊天卡按会话、消息和源码区分，白板卡按归档主机、学习会话、白板、步骤和组件源码区分。滚出屏幕再返回时保留编辑，重启 App 后回到初值。
 - 交互卡的编辑不发 invoke、不写盘、不碰插件权限。
 
 ## 6. 上限

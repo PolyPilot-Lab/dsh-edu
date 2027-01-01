@@ -35,6 +35,9 @@ class EduBoardCard extends StatefulWidget {
   const EduBoardCard({
     super.key,
     required this.step,
+    this.hostScope,
+    this.sessionId,
+    this.boardId,
     required this.active,
     required this.readingPhase,
     required this.onSelect,
@@ -61,6 +64,10 @@ class EduBoardCard extends StatefulWidget {
        _writingActive = writingActive;
 
   final EduBoardStep step;
+
+  final String? hostScope;
+  final String? sessionId;
+  final String? boardId;
   final bool active;
   final bool lecturePaused;
   final ReadAloudPhase readingPhase;
@@ -124,6 +131,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
   final GlobalKey _labKey = GlobalKey();
   Map<EduCueTarget, Rect> _lastAnchors = const {};
   bool _anchorMeasureScheduled = false;
+  String? _uiMemoryKey;
 
   @override
   void initState() {
@@ -134,12 +142,19 @@ class _EduBoardCardState extends State<EduBoardCard> {
   @override
   void didUpdateWidget(covariant EduBoardCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.step.id != widget.step.id ||
+    final uiChanged = oldWidget.step.id != widget.step.id ||
+        oldWidget.hostScope != widget.hostScope ||
+        oldWidget.sessionId != widget.sessionId ||
+        oldWidget.boardId != widget.boardId ||
+        oldWidget.step.uiJson != widget.step.uiJson;
+    if (uiChanged) _uiMemoryKey = null;
+    if (uiChanged ||
         oldWidget.step.formula != widget.step.formula ||
         oldWidget.step.title != widget.step.title ||
         oldWidget.step.body != widget.step.body ||
         oldWidget.step.tag != widget.step.tag ||
         oldWidget.step.why != widget.step.why ||
+        oldWidget.step.lab != widget.step.lab ||
         oldWidget.active != widget.active ||
         (oldWidget.onAnchorsMeasured == null) != (widget.onAnchorsMeasured == null)) {
       if (oldWidget.step.id != widget.step.id) {
@@ -282,7 +297,8 @@ class _EduBoardCardState extends State<EduBoardCard> {
     final badgeColor = _kindColor(context, chalk);
     final reading = readingPhase != ReadAloudPhase.idle;
 
-    final parsedUi = step.uiJson == null ? null : parseDshUi(step.uiJson!);
+    final uiJson = step.uiJson;
+    final parsedUi = uiJson == null ? null : parseDshUi(uiJson);
     final embeddedView = parsedUi is DshUiParsed ? parsedUi.view : null;
 
     // Pre-lay out every section so lines never jump, then progressively sweep
@@ -464,10 +480,18 @@ class _EduBoardCardState extends State<EduBoardCard> {
 
     Widget? embeddedUiWidget;
     if (embeddedView != null) {
+      final uiMemoryKey = _uiMemoryKey ??= eduBoardUiMemoryKey(
+        hostScope: widget.hostScope,
+        sessionId: widget.sessionId,
+        boardId: widget.boardId,
+        stepId: step.id,
+        uiJson: uiJson!,
+      );
       final uiChild = EduBoardInteractiveZone(
         child: DshUiCard(
+          key: ValueKey(uiMemoryKey),
           view: embeddedView,
-          memoryKey: 'board:${step.id}',
+          memoryKey: uiMemoryKey,
         ),
       );
       embeddedUiWidget = KeyedSubtree(

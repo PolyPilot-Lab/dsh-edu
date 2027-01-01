@@ -6,6 +6,7 @@ import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
 
+import '../dsh_ui/dsh_ui_model.dart' show DshUiParsed, parseDshUiUncached;
 import 'edu_board_cue.dart';
 import 'edu_board_fences.dart';
 import 'edu_board_patch.dart' show EduBoardBranchLink;
@@ -595,7 +596,7 @@ final class EduBoardStep {
     this.tag,
     this.say,
     this.lab,
-    this.uiJson,
+    this._uiJson,
     this.cues = const [],
     this.cuePhrases = const {},
     this.blockPhrases = const {},
@@ -626,7 +627,8 @@ final class EduBoardStep {
   final EduLabSpec? lab;
 
   /// Optional embedded `dsh-ui` v1/v2 JSON string (reuses DshUiCard: sliders, plots, charts, tables).
-  final String? uiJson;
+  String? get uiJson => parseEduBoardUiJson(_uiJson);
+  final String? _uiJson;
 
   /// Optional dynamic teacher annotations triggered when this step is focused/spoken.
   final List<EduBoardCue> cues;
@@ -823,12 +825,7 @@ EduBoardDoc? parseEduBoardMap(
       final lab = EduLabSpec.tryParse(m['lab']);
       final predict = EduPredictChallenge.tryParse(m['predict'] ?? m['predictChallenge']);
       final sourceRef = EduStepSourceRef.tryParse(m['sourceRef'] ?? m['source_ref'] ?? m['source']);
-      String? uiJson;
-      if (m['ui'] is Map) {
-        try {
-          uiJson = jsonEncode(m['ui']);
-        } catch (_) {}
-      }
+      final uiJson = parseEduBoardUiJson(m['ui'] ?? m['uiJson']);
       final stepId = uniqueStepId(_str(m['id']), colId, i);
       final closedBook = EduStepClosedBookSpec.tryParse(
         m['closedBook'] ?? m['closed_book'] ?? m['retest'],
@@ -1219,4 +1216,43 @@ String _stableId(String title, int count) {
     hash = (hash * 16777619) & 0x7FFFFFFF;
   }
   return 'board_${hash.toRadixString(36)}_$count';
+}
+
+/// Live drafts survive remounts, but belong to one archive, session and
+/// card revision. IDs may themselves contain colons.
+String eduBoardUiMemoryKey({
+  String? hostScope,
+  String? sessionId,
+  String? boardId,
+  required String stepId,
+  required String uiJson,
+}) {
+  final identity = jsonEncode([hostScope, sessionId, boardId, stepId, uiJson]);
+  return 'board:${sha256.convert(utf8.encode(identity))}';
+}
+
+// The same completed step is parsed repeatedly while the next step streams.
+// Keep only the verdict, not a second copy of the sampled view.
+final _boardUiValidity = <String, bool>{};
+
+/// Preserve the original template and bindings. Only a view that parses with
+/// its initial data can take the place of the body behind a prediction gate.
+String? parseEduBoardUiJson(Object? raw) {
+  if (raw is! Map && raw is! String) return null;
+  if (raw is String) {
+    final known = _boardUiValidity[raw];
+    if (known != null) return known ? raw : null;
+  }
+  try {
+    final value = raw is String ? jsonDecode(raw) : raw;
+    if (value is! Map) return null;
+    final source = jsonEncode(value);
+    final valid = _boardUiValidity.putIfAbsent(source, () => parseDshUiUncached(source) is DshUiParsed);
+    if (_boardUiValidity.length > 48) _boardUiValidity.remove(_boardUiValidity.keys.first);
+    return valid ? source : null;
+  } on FormatException {
+    return null;
+  } on JsonUnsupportedObjectError {
+    return null;
+  }
 }

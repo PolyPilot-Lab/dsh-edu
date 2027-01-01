@@ -8,7 +8,9 @@ part of 'dsh_ui_model.dart';
 /// bound), the data the model wrote (seeded with the inputs' own values) and
 /// its derived values ([calc], in order).
 final class DshUiLive {
-  const DshUiLive._(this.template, this.data, this.calc, this.bytes, this.issues);
+  const DshUiLive._(this.template, this.data, this.calc, this.bytes, this.issues, this._hasIcon);
+
+  final bool Function(String)? _hasIcon;
 
   final Map<String, Object?> template;
 
@@ -54,7 +56,12 @@ bool dshUiWantsLive(Map<String, Object?> json) {
 
 /// Reads a live card's source once: template, starting data and `calc`.
 /// Then draws it with the starting data.
-DshUiParse parseDshUiLiveSource(Map<String, Object?> json, {int bytes = 0, List<DshUiIssue> issues = const []}) {
+DshUiParse parseDshUiLiveSource(
+  Map<String, Object?> json, {
+  int bytes = 0,
+  List<DshUiIssue> issues = const [],
+  bool Function(String)? hasIcon,
+}) {
   final notes = [...issues];
   final rawData = json['data'];
   final data = <String, Object?>{
@@ -169,6 +176,7 @@ DshUiParse parseDshUiLiveSource(Map<String, Object?> json, {int bytes = 0, List<
     List.unmodifiable(calc),
     bytes,
     List.unmodifiable(notes),
+    hasIcon,
   );
   return parseDshUiLive(live, live.data);
 }
@@ -240,6 +248,7 @@ DshUiParse parseDshUiLive(DshUiLive live, Object? data) {
     issues: issues,
     profile: DshUiProfile.liveCard,
     data: full,
+    hasIcon: live._hasIcon,
   )) {
     DshUiParsed(:final view) => DshUiParsed(
       DshUiView(
