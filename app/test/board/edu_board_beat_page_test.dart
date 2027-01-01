@@ -27,11 +27,13 @@ class _Pace extends EduBoardWritePaceController {
 }
 
 class _Speech extends ReadAloudController {
+  final spoken = <String>[];
   @override
   ReadAloudState build() => const ReadAloudState();
 
   @override
   Future<void> toggle(String messageId, String markdown, {void Function(Object error)? onError}) async {
+    spoken.add(markdown);
     state = ReadAloudState(id: messageId, phase: ReadAloudPhase.loading);
   }
 
@@ -288,20 +290,29 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('prediction stays locked across late beats and re-locks on re-guess', (tester) async {
+  testWidgets('the prompt owns no answer beats and skip starts an independent explanation clock', (tester) async {
     await open(tester, predict: true);
+    expect(speech.spoken, ['先判断符号']);
     speech.position(2000, chapters);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
+    expect(card(tester).beatTimeline, isNull);
+    expect(find.byType(EduStrokeFormulaView), findsNothing);
+    speech.finish();
+    await tester.pump(const Duration(seconds: 60));
+    expect(find.byType(EduStrokeFormulaView), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('predict-skip')));
+    await tester.pump();
+    expect(speech.spoken, ['先判断符号', '我们先观察，再代入，解释原因，最后总结。']);
+    expect(card(tester).writeProgress, 0);
+    speech.position(2000, chapters);
+    await tester.pump();
     expect(card(tester).beatTimeline?.orderedSlots, [
       EduBoardBeatSlot.title,
       EduBoardBeatSlot.body,
       EduBoardBeatSlot.formula,
       EduBoardBeatSlot.why,
     ]);
-    expect(find.byType(EduStrokeFormulaView), findsNothing);
-    await tester.tap(find.byKey(const ValueKey('predict-skip')));
-    await tester.pump();
     expect(card(tester).writeProgress, closeTo(0.2, 1e-6));
     expect(ink(tester), 0.0);
     speech.position(4000, chapters);
@@ -309,10 +320,8 @@ void main() {
     expect(ink(tester), closeTo(0.5, 1e-6));
     await tester.tap(find.byKey(const ValueKey('predict-reset')));
     await tester.pump();
-    expect(card(tester).writeProgress, closeTo(0.4, 1e-6));
-    expect(find.byType(EduStrokeFormulaView), findsNothing);
-    speech.position(8000, chapters);
-    await tester.pump();
+    expect(card(tester).beatTimeline, isNull);
+    expect(card(tester).readingPhase, ReadAloudPhase.idle);
     expect(find.byType(EduStrokeFormulaView), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });

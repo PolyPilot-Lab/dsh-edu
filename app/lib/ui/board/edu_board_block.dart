@@ -10,6 +10,7 @@ import 'package:dsh_client/dsh_client.dart' show AssistantChatItem;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../board/edu_board_choreography.dart';
 import '../../board/edu_board_cue.dart';
 import '../../board/edu_board_fences.dart' show extractEduBoardFences;
 import '../../board/edu_board_model.dart';
@@ -518,7 +519,9 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
     };
     final firstStep = doc.steps.first;
     final previewLine = _previewSnippet(firstStep);
-    final formulaLine = firstStep.kind.isAssistedReveal ? null : _cleanFormula(firstStep.formula);
+    final formulaLine = firstStep.kind.isAssistedReveal || firstStep.predict != null
+        ? null
+        : _cleanFormula(firstStep.formula);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -749,7 +752,8 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
 
 String _previewSnippet(EduBoardStep step) {
   if (step.kind.isAssistedReveal) return '展开白板后查看提示或结论';
-  final raw = step.title + (step.body.isNotEmpty ? '：${step.body}' : '');
+  final body = step.predict == null ? step.body : step.captionFor(EduStepNarrationSegment.prompt);
+  final raw = step.title + (body.isNotEmpty ? '：$body' : '');
   return raw
       .replaceAll(r'$$', '')
       .replaceAll(r'$', '')

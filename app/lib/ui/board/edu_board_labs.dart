@@ -166,7 +166,8 @@ class EduLabView extends StatelessWidget {
           response: predictResponse,
           onRevealedChanged: onPredictUnlockedChanged,
           onPicked: (idx) => onInteractionReport?.call('先猜后看：选择了「${predict.options[idx]}」'),
-          child: inner,
+          // The lab fades in below the gate so its reset button stays visible.
+          child: p < 1 ? Opacity(opacity: (p * 4).clamp(0.0, 1.0), child: inner) : inner,
         );
       }
     }

@@ -8,6 +8,7 @@ import 'dart:math' as math;
 import 'dart:ui' show Offset, Rect;
 
 import 'edu_board_beats.dart';
+import 'edu_board_choreography.dart';
 import 'edu_board_cue.dart';
 import 'edu_board_ink.dart';
 import 'edu_board_lasso.dart';
@@ -80,6 +81,11 @@ EduBoardDoc visibleBoardSnapshot(
     visibleIdSet.add(step.id);
   }
 
+  final cueTargets = {
+    for (final step in doc.steps)
+      if (visibleIdSet.contains(step.id) && !step.predictionLocked(unlockedPredictStepIds?.contains(step.id) ?? true))
+        step.id,
+  };
   final visibleById = <String, EduBoardStep>{};
   final visibleSteps = <EduBoardStep>[];
   for (final step in doc.steps) {
@@ -88,7 +94,7 @@ EduBoardDoc visibleBoardSnapshot(
     final sanitized = _sanitizeVisibleStep(
       doc,
       step,
-      visibleIdSet: visibleIdSet,
+      visibleIdSet: cueTargets,
       writeProgress: progress,
       predictUnlocked: unlockedPredictStepIds?.contains(step.id) ?? true,
       hasUi: step.uiJson != null && (unlockedPredictStepIds == null || canRenderUi?.call(step.uiJson!) == true),
@@ -448,10 +454,10 @@ EduBoardStep _sanitizeVisibleStep(
 }) {
   final fullyRevealed = writeProgress >= 0.999;
   final predictLocked = step.predict != null && !predictUnlocked;
-  final labLocked = !predictUnlocked && step.lab?.predict != null;
+  final locked = step.predictionLocked(predictUnlocked);
   final complete = fullyRevealed && !predictLocked;
   final hasFormula = step.formula != null && step.formula!.trim().isNotEmpty;
-  final predictHasMedia = step.predict != null && (hasFormula || step.lab != null || hasUi);
+  final predictHasMedia = step.predictionWrapsMedia(hasUi: hasUi);
   final windows = fullyRevealed
       ? const <EduBoardBeatSlot, EduBoardBeatWindow>{}
       : resolveStepBeatTimeline(step, boundaries: const [], followCardOrder: true, includeEmbeddedUi: hasUi).windows;
@@ -467,11 +473,11 @@ EduBoardStep _sanitizeVisibleStep(
           (predictHasMedia && started(EduBoardBeatSlot.body)) ||
           (forStudySheet && finished(EduBoardBeatSlot.body)));
   final whyVisible = !predictLocked && (fullyRevealed || (forStudySheet && finished(EduBoardBeatSlot.why)));
-  final lab = complete && !labLocked ? step.lab : null;
+  final lab = complete && !locked ? step.lab : null;
   final uiJson = complete && hasUi ? step.uiJson : null;
   final visibleCues = <EduBoardCue>[];
   var cuesChanged = false;
-  for (final cue in step.cues) {
+  for (final cue in locked ? const <EduBoardCue>[] : step.cues) {
     final resolved = _visibleCue(fullDoc, cue, step, visibleIdSet, forStudySheet: forStudySheet);
     if (resolved != null) visibleCues.add(resolved);
     if (!identical(resolved, cue)) cuesChanged = true;
@@ -485,6 +491,7 @@ EduBoardStep _sanitizeVisibleStep(
       ? formatPredictionBody(step.body, feedback)
       : (bodyVisible ? step.body : '');
   if (complete &&
+      !locked &&
       lab == step.lab &&
       uiJson == step.uiJson &&
       body == step.body &&
@@ -502,12 +509,12 @@ EduBoardStep _sanitizeVisibleStep(
     formula: formulaVisible ? step.formula : null,
     why: whyVisible ? step.why : null,
     tag: formulaVisible ? step.tag : null,
-    say: complete ? step.say : null,
+    say: complete && !locked ? step.say : null,
     lab: lab,
     uiJson: uiJson,
     cues: List.unmodifiable(visibleCues),
     cuePhrases: Map.unmodifiable(visiblePhrases),
-    blockPhrases: complete ? step.blockPhrases : const {},
+    blockPhrases: complete && !locked ? step.blockPhrases : const {},
     predict: predict,
     sourceRef: step.sourceRef,
     closedBook: step.closedBook,
