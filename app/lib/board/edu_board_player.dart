@@ -6,6 +6,7 @@ import 'dart:math' as math;
 
 import '../speech/edge_tts.dart' show EdgeWordBoundary;
 import 'edu_board_cue.dart';
+import 'edu_board_encoding.dart' show sameEduBoardStepPrefix;
 import 'edu_board_model.dart';
 import 'edu_board_store.dart' show EduBoardWritePace;
 import 'edu_board_timeref.dart';
@@ -327,7 +328,7 @@ final class _InternalCheckpoint {
 /// so interruptions freeze timeline progress without needing real timers.
 final class EduBoardPlayer {
   EduBoardPlayer({
-    required this.doc,
+    required this._doc,
     int gateMs = 1500,
     int gapMs = 450,
     int breathMs = 2500,
@@ -345,7 +346,21 @@ final class EduBoardPlayer {
        minWriteMs = math.max(0, minWriteMs),
        maxWriteMs = math.max(math.max(0, minWriteMs), maxWriteMs);
 
-  final EduBoardDoc doc;
+  EduBoardDoc _doc;
+  EduBoardDoc get doc => _doc;
+
+  /// A growing stream may keep the timeline and checkpoints only for an unchanged prefix.
+  bool followStream(EduBoardDoc next) {
+    if (_disposed ||
+        next.steps.length < _doc.steps.length ||
+        next.effectiveLedgerKey != _doc.effectiveLedgerKey ||
+        !sameEduBoardStepPrefix(_doc, next)) {
+      return false;
+    }
+    _doc = next;
+    return true;
+  }
+
   final int gateMs;
   final int gapMs;
   final int breathMs;
@@ -819,6 +834,27 @@ final class EduBoardPlayer {
     _disarmAdvance();
     _phase = EduPlayerPhase.awaitingVoice;
     return true;
+  }
+
+  /// Advances from [EduPlayerPhase.stepPaused] into the next step and emits the
+  /// standard [EduPlayerAdvanceEffect] so the host reuses its authorization and
+  /// voice-gate transition pipeline.
+  EduBoardPlayerEffect? continueFromStepPause({required int nowMs}) {
+    if (_disposed || _phase != EduPlayerPhase.stepPaused) return null;
+    final finishedStep = currentStep;
+    final nextIdx = pausedNextIndex;
+    if (finishedStep == null || nextIdx == null) return null;
+    _lastNowMs = _clampNow(nowMs);
+    final nextStep = doc.steps[nextIdx];
+    final pauseMs = _pauseMsAfter(finishedStep);
+    _enterStep(nextIdx);
+    return EduPlayerAdvanceEffect(
+      fromStepId: finishedStep.id,
+      toStepId: nextStep.id,
+      toStepOrder: nextStep.order,
+      toIndex: nextIdx,
+      pauseMs: pauseMs,
+    );
   }
 
   /// Pushes the active playback point onto the LIFO [breakStack] and freezes

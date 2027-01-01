@@ -705,7 +705,274 @@ void main() {
       expect(find.byKey(const ValueKey('edu-board-advance-mode')), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('pausing during delayed ledger auth holds reveal and resumes with a single ledger charge', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final study = _DelayedStudy();
+      addTearDown(study.container.dispose);
+      final archive = EduBoardArchive(rootDir: () async => throw StateError('memory'));
+
+      final doc = _makeDoc(
+        [
+          _makeStep(id: 'd1', order: 0, kind: EduStepKind.problem, title: '例题', body: '简短题干'),
+          _makeStep(id: 'd2', order: 1, kind: EduStepKind.hint, title: '提示', body: '需要账本授权'),
+        ],
+        id: 'delayed-auth-pause-board',
+      );
+
+      await tester.pumpWidget(
+        _boardApp(
+          EduBoardPage(
+            doc: doc,
+            archive: archive,
+            study: study,
+            onAssistReveal: (s) => study.credited.add(s.id),
+          ),
+          overrides: [
+            eduBoardWritePaceProvider.overrideWith(_InstantPaceController.new),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('edu-board-advance-mode')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump(const Duration(milliseconds: 1600));
+      await tester.pump(const Duration(milliseconds: 3500));
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+      expect(find.text('继续下一段'), findsOneWidget);
+
+      // Request advance to d2; ledger authorization is still pending.
+      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump();
+      expect(study.requests, ['d2']);
+      expect(find.byKey(const ValueKey('board-card-d2')), findsNothing);
+      expect(find.text('暂停讲解'), findsOneWidget);
+
+      // Pause while ledger write is still in flight — must NOT be swallowed.
+      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump();
+      expect(find.text('继续讲解'), findsOneWidget);
+
+      // Late ledger completion while paused MUST NOT reveal d2 or credit assist yet.
+      study.writes.single.complete(true);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(const ValueKey('board-card-d2')), findsNothing);
+      expect(study.credited, isEmpty);
+
+      // Resuming reuses the already-completed ledger write (charged once) and reveals d2.
+      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(study.requests, ['d2']);
+      expect(study.credited, ['d2']);
+      expect(find.byKey(const ValueKey('board-card-d2')), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+
+    testWidgets('manual pause shows awaiting-voice placeholder and blocks late archive reveal while keeping progress', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final speaker = _FakeSpeaker();
+      addTearDown(speaker.output.close);
+      final restoreGate = Completer<EduBoardSnapshot?>();
+      final doc = _makeDoc(
+        [
+          _makeStep(id: 'a1', order: 0, title: '第一步', body: '开场白板内容', say: '第一步朗读'),
+          _makeStep(id: 'a2', order: 1, title: '第二步', body: '不能在暂停时提前展开', say: '第二步朗读'),
+        ],
+        id: 'late-archive-pause-board',
+      );
+      final archive = _DelayedArchive(restoreGate.future);
+
+      await tester.pumpWidget(
+        _boardApp(
+          EduBoardPage(doc: doc, archive: archive),
+          overrides: [
+            speechVoiceSettingsProvider.overrideWith(_SystemVoice.new),
+            speechSpeakerProvider.overrideWithValue(speaker),
+          ],
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // Start lecture and immediately pause while still awaiting voice (progress == 0).
+      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump();
+
+      expect(find.text('第 1 步已暂停'), findsOneWidget);
+      expect(find.text('继续讲解'), findsOneWidget);
+
+      // Late archive snapshot with revealedCount == 2 finishes during manual pause:
+      // must NOT reveal step 2 while paused, and must keep furthest reveal intact.
+      restoreGate.complete(EduBoardSnapshot.fromDoc(doc, revealedCount: 2));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(const ValueKey('board-card-a2')), findsNothing);
+      expect(find.text('第 1 步已暂停'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+
+    testWidgets('tap-to-skip handwriting never rewinds after manual pause and resume', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final speaker = _FakeSpeaker();
+      addTearDown(speaker.output.close);
+      final archive = EduBoardArchive(rootDir: () async => throw StateError('memory'));
+      final doc = _makeDoc(
+        [
+          _makeStep(
+            id: 'skip1',
+            order: 0,
+            title: '跳过板书测试',
+            body: '这是一段很长的推导内容，用来确保点击跳过后板书已完整显示且手动暂停再续讲时不会倒退回半截。',
+            say: '这是一段用来测试点击跳过后暂停续讲不回退的朗读文本。',
+          ),
+          _makeStep(id: 'skip2', order: 1, title: '第二步', body: '下一步内容', say: '第二步'),
+        ],
+        id: 'skip-no-rewind-board',
+      );
+
+      await tester.pumpWidget(
+        _boardApp(
+          EduBoardPage(doc: doc, archive: archive),
+          overrides: [
+            speechVoiceSettingsProvider.overrideWith(_SystemVoice.new),
+            speechSpeakerProvider.overrideWithValue(speaker),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump();
+      speaker.emitLatest(CompanionVoiceEventType.start);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 800));
+
+      final cardFinder = find.byWidgetPredicate((w) => w is EduBoardCard && w.step.id == 'skip1');
+      expect(tester.widget<EduBoardCard>(cardFinder).writeProgress, lessThan(0.7));
+
+      // Student taps the active card to finish writing immediately.
+      await tester.tap(cardFinder);
+      await tester.pump();
+      expect(tester.widget<EduBoardCard>(cardFinder).writeProgress, closeTo(1.0, 1e-6));
+
+      // Pause and resume: displayed progress MUST stay at 1.0 (never rewind to player's ~0.15).
+      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump();
+      expect(find.text('继续讲解'), findsOneWidget);
+      expect(tester.widget<EduBoardCard>(cardFinder).writeProgress, closeTo(1.0, 1e-6));
+
+      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump();
+      speaker.emitLatest(CompanionVoiceEventType.start);
+      await tester.pump();
+      expect(tester.widget<EduBoardCard>(cardFinder).writeProgress, closeTo(1.0, 1e-6));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+
+    testWidgets('320dp narrow viewport renders bottom bar without overflow across advance modes and pause states', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final singleStepDoc = _makeDoc([
+        _makeStep(id: 'n1', order: 0, title: '第一步', body: '简短内容'),
+      ]);
+      final archive = EduBoardArchive(rootDir: () async => throw StateError('memory'));
+      await tester.pumpWidget(
+        _boardApp(
+          EduBoardPage(doc: singleStepDoc, archive: archive),
+          overrides: [
+            eduBoardWritePaceProvider.overrideWith(_InstantPaceController.new),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-board-advance-mode')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byKey(const ValueKey('edu-board-advance-mode')));
+      await tester.pump();
+      expect(find.text('一步一停'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // Multi-step stepByStep walkthrough on compact phone width (360dp) transitions cleanly to 下一段.
+      tester.view.physicalSize = const Size(360, 640);
+      final twoStepDoc = _makeDoc([
+        _makeStep(id: 'm1', order: 0, title: '第一步', body: '简短内容'),
+        _makeStep(id: 'm2', order: 1, title: '第二步', body: '下一段内容'),
+      ]);
+      await tester.pumpWidget(
+        _boardApp(
+          EduBoardPage(doc: twoStepDoc, archive: archive),
+          overrides: [
+            eduBoardWritePaceProvider.overrideWith(_InstantPaceController.new),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Advance mode persisted as 一步一停 from Part 1 above.
+      expect(find.text('一步一停'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump(const Duration(milliseconds: 1600));
+      await tester.pump(const Duration(milliseconds: 3500));
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+      expect(find.text('下一段'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
   });
+}
+
+class _DelayedArchive extends EduBoardArchive {
+  _DelayedArchive(this._loadFuture) : super(rootDir: () async => throw StateError('memory'));
+
+  final Future<EduBoardSnapshot?> _loadFuture;
+
+  @override
+  Future<EduBoardSnapshot?> loadSnapshot(String id, {String? sessionId}) => _loadFuture;
+
+  @override
+  Future<EduBoardSnapshot> saveSnapshot(EduBoardSnapshot snapshot) async => snapshot;
+
+  @override
+  Future<EduBoardSnapshot?> updateRevealedCount(
+    String id,
+    int revealedCount, {
+    String? sessionId,
+    EduBoardDoc? source,
+  }) async => null;
 }
 
 class _InstantPaceController extends EduBoardWritePaceController {

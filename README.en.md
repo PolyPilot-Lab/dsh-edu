@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="app/assets/brand/emblem.svg" alt="DSH-EDU" width="96" height="96">
+  <img src="docs/assets/hero-dsh-edu.jpg" alt="DSH-EDU — Import course slides to generate practice problems, with an interactive whiteboard" width="100%">
 </p>
 
 <h1 align="center">Turn lecture slides into points on your final</h1>

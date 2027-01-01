@@ -217,6 +217,8 @@ class EduBoardPage extends ConsumerStatefulWidget {
 
 class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProviderStateMixin {
   final EduInkController _ink = EduInkController();
+  // A later check can leave the visible prefix during replay, then remount.
+  final _scratchpads = <String, EduInkController>{};
   final Map<String, double> _measuredHeights = {};
   final Map<String, Map<EduCueTarget, Rect>> _measuredAnchors = {};
   int _anchorVersion = 0;
@@ -224,6 +226,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   final _assistWrites = <(int, String, EduStepKind), Future<bool>>{};
   bool _assistFailed = false;
   int _selectionRevision = 0;
+  // Only an unchanged prefix can keep an outstanding ledger request. A new
+  // walkthrough takes over visibility without discarding that request.
+  int _contentRevision = 0;
+  int _lectureRevision = 0;
+  int _furthestReveal = 0;
   int _cueRevision = 0;
   final Set<String> _peekedVariantKeys = {};
   final Set<String> _missedChoiceKeys = {};
@@ -274,7 +281,16 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   final ValueNotifier<int> _cueCountNotifier = ValueNotifier<int>(0);
 
   late EduBoardDoc _doc = widget.doc;
-  int get _openingCount => _doc.revealStepByStep ? 1 : _doc.steps.length;
+  bool get _isPlayerPaused =>
+      _player?.phase == EduPlayerPhase.paused || _player?.phase == EduPlayerPhase.stepPaused;
+  // A paused walkthrough still owns the visible prefix when a late archive read completes.
+  bool get _lectureControlsReveal =>
+      widget.autoStartLecture ||
+      _pendingAutoLectureStart ||
+      _isPlayerRunning ||
+      _isPlayerPaused ||
+      (_player?.hasCheckpoint ?? false);
+  int get _openingCount => _doc.revealStepByStep || _lectureControlsReveal ? 1 : _doc.steps.length;
   late int _revealedCount = _authorizedPrefix(_openingCount);
   int _activeIndex = 0;
   EduBoardTool _tool = EduBoardTool.pan;
@@ -305,7 +321,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   // Voice-gated lecture timeline & LIFO interrupt checkpoint engine.
   EduBoardPlayer? _player;
-  bool _awaitingLedger = false;
+  // The player advances before the ledger responds. Keep the transition
+  // separately so resume can re-enter the gate without showing its target.
+  (EduPlayerAdvanceEffect, int)? _pendingAdvance;
+  bool get _awaitingLedger => _pendingAdvance != null;
   Ticker? _playerTicker;
   int _playerEpochMs = 0;
 
@@ -411,8 +430,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     try {
       if (doc.legacyId != null && _restoring) {
         final gen = _restoreGeneration;
+        final revision = _contentRevision;
         await _restoration;
-        if (!mounted || !_ownsRestore(gen) || !identical(doc, _doc)) return false;
+        if (!mounted || !_ownsRestore(gen) || revision != _contentRevision) return false;
       }
       return await widget.study!.reveal(_legacyStorageId == null ? doc : _archiveDoc, step);
     } on Object {
@@ -466,9 +486,15 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     bool persist = true,
   }) async {
     final doc = _doc;
-    final generation = _restoreGeneration;
+    final content = _contentRevision;
+    final lecture = _lectureRevision;
+    // Resolving a draft's storage alias starts another archive read, but
+    // does not replace this owner's board or invalidate its approved prefix.
     bool current() =>
-        mounted && generation == _restoreGeneration && identical(doc, _doc) && (stillWanted?.call() ?? true);
+        mounted &&
+        content == _contentRevision &&
+        lecture == _lectureRevision &&
+        (stillWanted?.call() ?? true);
     if (!current()) return;
     final target = count.clamp(0, doc.steps.length);
     for (final step in doc.steps.take(target)) {
@@ -476,8 +502,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       final key = (step.order, step.id, step.kind);
       if (_reportedAssistIds.contains(key)) continue;
       if (widget.study != null) {
-        final write = _assistWrites.putIfAbsent(key, () => _recordAssist(doc, step));
+        final write = _assistWrites.putIfAbsent(key, () => _recordAssist(_doc, step));
         final ok = await write;
+        if (current() && _restoring && _doc.legacyId != null) await _restoration;
         if (!ok && identical(_assistWrites[key], write)) _assistWrites.remove(key);
         if (!mounted || !current()) return;
         if (!ok) {
@@ -623,53 +650,69 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       // The committed message can arrive after an in-place voice correction.
       // Its newly available storage alias does not supersede that correction.
       if (receivedAlias && !identical(_doc, oldWidget.doc)) return;
+      final lectureControlsReveal = _lectureControlsReveal;
       final hadPendingLecture = _pendingAutoLectureStart;
-      if ((_player != null || hadPendingLecture) && !identical(_doc, widget.doc)) _stopAutoPlay();
+      if (hadPendingLecture && !identical(_doc, widget.doc)) _stopAutoPlay();
+      final player = _player;
+      if (player != null && !identical(_doc, widget.doc)) {
+        // The chat may reparse a closed fence as more prose arrives.
+        if (!player.followStream(widget.doc)) {
+          _stopAutoPlay();
+        }
+      }
       final prevLen = _doc.steps.length;
-      final replacing = (receivedAlias || (!widget.isStreaming && !oldWidget.isStreaming)) &&
-          !sameEduBoardStepPrefix(_doc, widget.doc);
+      final replacing = widget.doc.steps.length < prevLen || !sameEduBoardStepPrefix(_doc, widget.doc);
+      final previous = _doc;
       _doc = widget.doc;
       if (replacing) {
         // A delayed focus on the previous answer can still resolve to the same step ID.
         _clearActiveCues(notify: false, immediate: true);
-        _resetAssistAuthorization();
+        _resetAssistAuthorization(previous: previous);
       }
       final doc = _doc;
-      if (receivedAlias && !_ink.hasActive && !_ink.hasPendingTap &&
-          !_ink.canUndo && !_ink.canRedo && _ink.strokes.isEmpty) {
-        // A draft knows its row, but not the final message key. Resolve the
-        // latter before creating an empty row snapshot that would mask it.
-        _assistWrites.clear();
-        _revealedCount = _authorizedPrefix(replacing ? _openingCount : _revealedCount.clamp(0, doc.steps.length));
-        _activeIndex = _activeIndex.clamp(0, math.max(0, _revealedCount - 1));
-        _restoration = _restoreState(liveUpdate: oldWidget.isStreaming, receivedAlias: true);
-        if (hadPendingLecture && widget.autoStartLecture && !widget.isStreaming && doc.steps.isNotEmpty) {
-          _scheduleInitialPresentation();
-        }
-        return;
-      }
-      final target = widget.isStreaming || oldWidget.isStreaming || !doc.revealStepByStep
+      final resolveAlias = receivedAlias && !_ink.hasActive && !_ink.hasPendingTap &&
+          !_ink.canUndo && !_ink.canRedo && _ink.strokes.isEmpty;
+      final lecture = _lectureRevision;
+      final streamUpdate = oldWidget.isStreaming || widget.isStreaming;
+      final revealAllOnUpdate = !doc.revealStepByStep && !lectureControlsReveal;
+      final target = revealAllOnUpdate
           ? doc.steps.length
-          : replacing ? 1 : _revealedCount.clamp(1, doc.steps.length);
+          : replacing
+          ? 1
+          : _revealedCount.clamp(1, doc.steps.length);
       _revealedCount = _authorizedPrefix(target);
       _activeIndex = _activeIndex.clamp(0, math.max(0, _revealedCount - 1));
       // A complete replacement can arrive in one frame. Rebuilding the
       // embedded view for the same fence does not confer write authority.
       final newFence = widget.embedded && widget.rawBoardJson != null && oldWidget.rawBoardJson != widget.rawBoardJson;
-      _saveDocument(liveUpdate: oldWidget.isStreaming || newFence);
-      if (hadPendingLecture && widget.autoStartLecture && !widget.isStreaming && doc.steps.isNotEmpty) {
-        _scheduleInitialPresentation();
+      if (resolveAlias) {
+        // Resolve the final key before an empty draft snapshot masks the archive.
+        _restoration = _restoreState(liveUpdate: oldWidget.isStreaming, receivedAlias: true);
       } else {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted || !identical(doc, _doc)) return;
-          unawaited(_revealThrough(target, onReady: () {
-            if (widget.isStreaming && doc.steps.length > prevLen) {
-              _startWritingForStep(doc.steps.last);
-              if (!_detached && !_overview) _focusStep(doc.steps.last.order);
-            }
-          }));
-        });
+        _saveDocument(liveUpdate: oldWidget.isStreaming || newFence);
       }
+      if (hadPendingLecture && widget.autoStartLecture && doc.steps.isNotEmpty) {
+        _scheduleInitialPresentation();
+        return;
+      }
+      final content = _contentRevision;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (resolveAlias) await _restoration;
+        if (!mounted || content != _contentRevision || lecture != _lectureRevision) return;
+        unawaited(_revealThrough(target, onReady: () {
+          if (streamUpdate && revealAllOnUpdate && doc.steps.length == _doc.steps.length && doc.steps.length > prevLen) {
+            final nextIdx = doc.steps.last.order;
+            _startWritingForStep(doc.steps.last);
+            if (!_detached && !_overview) {
+              final prevIndex = _activeIndex;
+              if (_activeIndex != nextIdx) {
+                setState(() => _activeIndex = nextIdx);
+              }
+              _focusStep(nextIdx, fromIndex: prevIndex);
+            }
+          }
+        }));
+      });
     } else if (!oldWidget.autoStartLecture && widget.autoStartLecture && _doc.steps.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _startLectureWalkthrough(glideCamera: true);
@@ -682,7 +725,24 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   // Step IDs and kinds can survive a replacement even when the answer changes.
-  void _resetAssistAuthorization() {
+  void _resetAssistAuthorization({EduBoardDoc? previous}) {
+    _contentRevision++;
+    // A revision can update one hint without changing the student's problem.
+    // A new document or session never receives the previous page's work.
+    if (previous == null) {
+      _scratchpads.clear();
+    } else if (_scratchpads.isNotEmpty) {
+      final before = {for (final step in previous.steps) step.id: step};
+      final after = {for (final step in _doc.steps) step.id: step};
+      _scratchpads.removeWhere((id, _) {
+        final oldStep = before[id];
+        final newStep = after[id];
+        return oldStep == null || newStep == null || !sameEduBoardStepContent(oldStep, newStep);
+      });
+    }
+    _circledStepIds = const {};
+    _activeLassoRegion = null;
+    _furthestReveal = 0;
     _reportedAssistIds.clear();
     _assistWrites.clear();
     _assistFailed = false;
@@ -770,7 +830,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _archiveDoc,
       rawBoardJson: identical(_doc, widget.doc) ? widget.rawBoardJson : null,
       sessionId: widget.study?.sessionId,
-      revealedCount: _revealedCount,
+      revealedCount: math.max(_revealedCount, _furthestReveal),
       surface: _surface,
     );
     unawaited(_writeDocument(snapshot, liveUpdate: liveUpdate || !identical(_doc, widget.doc)));
@@ -801,6 +861,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   Future<void> _restoreState({bool liveUpdate = false, bool receivedAlias = false}) async {
     final gen = ++_restoreGeneration;
+    final content = _contentRevision;
     _restoreHost = _owner.read(activeHostProvider);
     _archive = widget.archive ?? _owner.read(eduBoardArchiveProvider);
     _retestSource = null;
@@ -837,7 +898,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       }
       final hasLegacyData = (legacyInk != null && legacyInk.isNotEmpty && legacyInk != '[]') ||
           (legacyReveal != null && legacyReveal > 0);
-      if (hasLegacyData) {
+      // Tutorial progress must never allocate an archive slot or evict a lesson.
+      if (hasLegacyData && !_isTutorial) {
         final migrated = await archive.migrateLegacyInk(
           docId,
           legacyInkJson: legacyInk,
@@ -885,11 +947,15 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         }
       }
     }
-    if (effectiveReveal != null && _doc.revealStepByStep && !_revealChangedWhileRestoring) {
+    if (effectiveReveal != null && _doc.revealStepByStep && content == _contentRevision) {
       final limit = archiveSnap == null
           ? _doc.steps.length
           : sharedEduBoardStepCount(archiveSnap.parseBoardDoc(), _archiveDoc);
-      if (limit != null && limit > 0) restoreCount = effectiveReveal.clamp(1, limit);
+      if (limit != null && limit > 0) {
+        final progress = effectiveReveal.clamp(1, limit);
+        _furthestReveal = math.max(_furthestReveal, progress);
+        if (!_revealChangedWhileRestoring) restoreCount = progress;
+      }
     }
     setState(() => _ink.inputEnabled = true);
     final resolvedAlias = receivedAlias && identical(pageDoc, _doc);
@@ -897,11 +963,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     // the original fence. A subsequent live change still has write authority.
     _saveDocument(liveUpdate: _liveUpdateWhileRestoring && !(resolvedAlias && archiveSnap != null));
     if (_revealChangedWhileRestoring) unawaited(_persistRevealedCount(_revealedCount));
-    if (resolvedAlias) {
-      final target = liveUpdate && archiveSnap == null ? _doc.steps.length : _openingCount;
-      unawaited(_revealThrough(target));
-    }
-    if (restoreCount != null && restoreCount > _revealedCount) {
+    if (restoreCount != null && restoreCount > _revealedCount && !_lectureControlsReveal) {
       unawaited(_revealThrough(restoreCount, persist: false));
     }
   }
@@ -912,12 +974,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       inkCardHeights: _ink.strokes.isEmpty ? const {} : Map.unmodifiable(_measuredHeights),
     );
     final source = identical(_doc, widget.doc) ? widget.rawBoardJson : null;
-    final reveal = _revealedCount;
+    final reveal = math.max(_revealedCount, _furthestReveal);
     final surface = _surface;
     final archive = _archive;
     final encoded = _ink.encodeJson();
     final strokeCount = _ink.strokes.length;
     final sessionId = widget.study?.sessionId;
+    final tutorial = _isTutorial;
     try {
       var saved = await archive.updateInk(
         doc.id,
@@ -926,6 +989,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         sessionId: sessionId,
         inkCardHeights: doc.inkCardHeights,
       );
+      // Older builds may already have a saved tutorial. Update it in place,
+      // but keep new examples out of the archive's capacity limit.
+      if (saved == null && tutorial) {
+        await EduBoardStore.saveInk(doc.id, encoded, sessionId: sessionId, hostScope: archive.hostScope);
+        return;
+      }
       saved ??= await archive.saveSnapshot(
         EduBoardSnapshot.fromDoc(
           doc,
@@ -945,6 +1014,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   Future<void> _persistRevealedCount(int count) async {
+    _furthestReveal = math.max(_furthestReveal, count);
     if (_restoring) {
       _revealChangedWhileRestoring = true;
       return;
@@ -953,14 +1023,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final docId = doc.id;
     final sessionId = widget.study?.sessionId;
     final archive = _archive;
+    final content = _contentRevision;
+    final generation = _restoreGeneration;
     try {
-      final saved = await archive.updateRevealedCount(docId, count, sessionId: sessionId, source: doc);
+      final saved = await archive.updateRevealedCount(docId, _furthestReveal, sessionId: sessionId, source: doc);
       if (saved != null) {
         await _notifyArchiveSaved(saved);
         return;
       }
     } catch (_) {}
-    await EduBoardStore.saveRevealedCount(docId, count, sessionId: sessionId, hostScope: archive.hostScope);
+    // Replaying a lecture must not roll back progress in preferences either.
+    if (content != _contentRevision || generation != _restoreGeneration) return;
+    await EduBoardStore.saveRevealedCount(docId, _furthestReveal, sessionId: sessionId, hostScope: archive.hostScope);
   }
 
   @override
@@ -1013,7 +1087,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   /// Immediately completes an in-progress writing animation without disturbing
   /// scheduled laser/red-circle teacher cues (tap-to-skip for impatient students).
   void _finishWritingNow() {
-    if (_player?.phase == EduPlayerPhase.awaitingVoice ||
+    if (_pendingAutoLectureStart ||
+        _player?.phase == EduPlayerPhase.awaitingVoice ||
         _player?.phase == EduPlayerPhase.interrupted ||
         _player?.phase == EduPlayerPhase.paused) {
       return;
@@ -1170,9 +1245,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       } else {
         _stopAutoPlay();
         _clearActiveCues(notify: false, immediate: true);
-        final continuing = sameEduBoardStepPrefix(_doc, updated);
+        final continuing = updated.steps.length >= _doc.steps.length && sameEduBoardStepPrefix(_doc, updated);
+        final previous = _doc;
         _doc = updated;
-        if (!continuing) _resetAssistAuthorization();
+        if (!continuing) _resetAssistAuthorization(previous: previous);
         final target = continuing && updated.revealStepByStep
             ? _revealedCount.clamp(1, updated.steps.length)
             : _openingCount;
@@ -1453,7 +1529,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   void _stopPlayer() {
     final hadPendingLecture = _pendingAutoLectureStart;
     _pendingAutoLectureStart = false;
-    _awaitingLedger = false;
+    _pendingAdvance = null;
     _playerTicker?.stop();
     // Discarding a paused checkpoint, manual pause, or pre-player lecture hold
     // (awaiting preference hydration or initial study-ledger authorization)
@@ -1524,9 +1600,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           }
           if (targetStep == null) continue;
           if (isResume) {
+            final fromProgress = math.max(
+              _writingNotifier.progressOf(stepId),
+              _player?.currentProgress ?? 0.0,
+            );
             _writingNotifier.resumeWriting(
               stepId,
-              fromProgress: _player?.currentProgress ?? _writingNotifier.progressOf(stepId),
+              fromProgress: fromProgress,
               remainingMs: durationMs,
               vsync: this,
               reducedMotion: AppMotion.reduced(context),
@@ -1560,10 +1640,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             if (player == null) continue;
             // Freeze the voice timeout until the new card is authorized.
             final pausedAt = _playerNowMs();
-            _awaitingLedger = true;
+            _pendingAdvance = (effect, pausedAt);
             _playerTicker?.stop();
             unawaited(_revealThrough(toIndex + 1, stillWanted: () => identical(_player, player), onReady: () {
-              _awaitingLedger = false;
+              _pendingAdvance = null;
               _playerEpochMs += _playerNowMs() - pausedAt;
               _writingNotifier.holdForVoice(nextStep.id);
               setState(() {
@@ -1574,6 +1654,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                 _detached = false;
               });
               _autoPlayHeardSpeech = false;
+              _resetTimeRefState();
               _autoPlayNotifier.startStep(nextStep.id, vsync: this, startProgress: false);
               _autoPlayNotifier.setProgress(_playerBarProgress());
               _ensurePlayerTickerRunning();
@@ -1616,9 +1697,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             if (mounted && !_overview) _focusStep(clampedIndex, fromIndex: prevIndex);
           });
           if (restoredPhase == EduPlayerPhase.writing && remainingWriteMs > 0) {
+            final fromProgress = math.max(_writingNotifier.progressOf(stepId), writeProgress);
             _writingNotifier.resumeWriting(
               stepId,
-              fromProgress: writeProgress,
+              fromProgress: fromProgress,
               remainingMs: remainingWriteMs,
               vsync: this,
               reducedMotion: EduBoardMotion.reduced(context),
@@ -1630,7 +1712,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             _ensurePlayerTickerRunning();
           }
         case EduPlayerStepPausedEffect():
+          _lectureRevision++;
           _playerTicker?.stop();
+          _cueOverlay.cancelScheduled();
           _autoPlayHeardSpeech = false;
           _autoPlayNotifier.stop();
           if (mounted) setState(() {});
@@ -1647,12 +1731,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final player = _player;
     if (player == null || player.isDisposed) return;
     if (player.phase == EduPlayerPhase.idle || player.phase == EduPlayerPhase.done) return;
-    // A checkpoint before authorization must not resume on a hidden step.
-    if (_awaitingLedger) {
-      _stopAutoPlay();
-      return;
-    }
-    player.onInterrupt(nowMs: _playerNowMs());
+    // Do not let a late cue or hint approval reveal cards while paused.
+    _lectureRevision++;
+    player.onInterrupt(nowMs: _pendingAdvance?.$2 ?? _playerNowMs());
     _playerTicker?.stop();
     _writingNotifier.pauseWriting();
     _autoPlayHeardSpeech = false;
@@ -1666,8 +1747,17 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final player = _player;
     if (player == null || player.isDisposed || !player.hasCheckpoint) return;
     Feel.tick();
+    final advance = _pendingAdvance;
+    if (advance != null) _playerEpochMs += _playerNowMs() - advance.$2;
     final effects = player.onInterruptAnswered(nowMs: _playerNowMs(), voiceStopped: true);
-    _handlePlayerEffects(effects);
+    if (advance != null && !player.hasCheckpoint) {
+      // The checkpoint points at an as-yet invisible step. Retry the same
+      // transition using its shared write, never the ungated resume effect.
+      _autoPlayNotifier.startStep(_doc.steps[_activeIndex].id, vsync: this, startProgress: false);
+      _handlePlayerEffects([advance.$1]);
+    } else {
+      _handlePlayerEffects(effects);
+    }
     if (mounted) setState(() {});
   }
 
@@ -1870,6 +1960,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       }
       return;
     }
+    _lectureRevision++;
     final paceCtrl = ref.read(eduBoardWritePaceProvider.notifier);
     final advanceCtrl = ref.read(eduBoardAdvanceModeProvider.notifier);
     if (!paceCtrl.isLoaded || !advanceCtrl.isLoaded) {
@@ -1902,6 +1993,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final prevIndex = _activeIndex;
     final startIdx = _activeIndex >= _doc.steps.length - 1 && _doc.steps.length > 1 ? 0 : _activeIndex;
     final step = _doc.steps[startIdx];
+    final lectureReveal = (startIdx + 1).clamp(1, _doc.steps.length);
 
     _stopPlayer();
     _playerEpochMs = clock.now().millisecondsSinceEpoch;
@@ -1916,6 +2008,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
     setState(() {
       _activeIndex = startIdx;
+      // Keep unreached future cards hidden during a walkthrough so each card
+      // appears and writes only when the teacher reaches it.
+      if (_revealedCount > lectureReveal) {
+        _revealedCount = lectureReveal;
+      }
       _overview = false;
       _detached = false;
       _circledStepIds = const {};
@@ -1947,9 +2044,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   void _pauseAutoPlayManually() {
     final player = _player;
     if (player == null || !player.isActive) return;
+    // Do not let a late cue or hint approval reveal cards while paused.
+    _lectureRevision++;
     // Freeze the player before stopping ReadAloud so the synchronous idle
     // transition does not register as an unexpected speech interruption.
-    player.pause(nowMs: _playerNowMs());
+    player.pause(nowMs: _pendingAdvance?.$2 ?? _playerNowMs());
     _playerTicker?.stop();
     _writingNotifier.pauseWriting();
     _cueOverlay.cancelScheduled();
@@ -1967,8 +2066,19 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _stopAutoPlay();
       return;
     }
+    final advance = _pendingAdvance;
+    if (advance != null) _playerEpochMs += _playerNowMs() - advance.$2;
     player.setAdvanceMode(_currentAdvanceMode());
     if (!player.resumeFromPause(nowMs: _playerNowMs())) return;
+
+    if (advance != null) {
+      // The paused advance targets an unauthorized step. Retry the same
+      // transition using its shared write instead of speaking ungated.
+      _autoPlayNotifier.startStep(_doc.steps[_activeIndex].id, vsync: this, startProgress: false);
+      _handlePlayerEffects([advance.$1]);
+      if (mounted) setState(() {});
+      return;
+    }
 
     setState(() {
       _activeIndex = player.currentIndex.clamp(0, _doc.steps.length - 1);
@@ -1995,66 +2105,26 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
   }
 
-  void _advanceFromStepPause(int nextIndex) {
+  void _advanceFromStepPause() {
     final player = _player;
     if (_awaitingLedger ||
         player == null ||
         player.isDisposed ||
-        nextIndex < 0 ||
-        nextIndex >= _doc.steps.length) {
+        player.phase != EduPlayerPhase.stepPaused) {
       return;
     }
-    final prevIndex = _activeIndex;
-    final nextStep = _doc.steps[nextIndex];
-    _awaitingLedger = true;
-    _playerTicker?.stop();
-    unawaited(_revealThrough(
-      nextIndex + 1,
-      stillWanted: () => identical(_player, player),
-      onReady: () {
-        _awaitingLedger = false;
-        player.dispose();
-        _playerEpochMs = clock.now().millisecondsSinceEpoch;
-        final nextPlayer = EduBoardPlayer(
-          doc: _doc,
-          pace: _currentWritePace(),
-          advanceMode: _currentAdvanceMode(),
-        )..start(fromIndex: nextIndex, nowMs: 0);
-        _player = nextPlayer;
-        _writingNotifier.holdForVoice(nextStep.id);
-        setState(() {
-          _activeIndex = nextIndex;
-          _circledStepIds = const {};
-          _activeLassoRegion = null;
-          _overview = false;
-          _detached = false;
-        });
-        _autoPlayHeardSpeech = false;
-        _resetTimeRefState();
-        _autoPlayNotifier.startStep(nextStep.id, vsync: this, startProgress: false);
-        _autoPlayNotifier.setProgress(_playerBarProgress());
-        _ensurePlayerTickerRunning();
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && identical(_player, nextPlayer) && _activeIndex == nextIndex && !_overview) {
-            _focusStep(nextIndex, fromIndex: prevIndex);
-          }
-        });
-        _speakStep(nextStep, forceStart: true, silentIfUnconfigured: true);
-        final readState = ref.read(readAloudProvider);
-        final nextPhase = readState.phaseOf(_readIdFor(nextStep));
-        if (nextPhase == ReadAloudPhase.loading) {
-          _handlePlayerEffects(nextPlayer.onVoiceLoadingChanged(nextStep.id, loading: true, nowMs: _playerNowMs()));
-        } else if (nextPhase == ReadAloudPhase.playing) {
-          _autoPlayHeardSpeech = true;
-          _handlePlayerEffects(nextPlayer.onVoiceStarted(nextStep.id, nowMs: _playerNowMs()));
-          _syncPlayerReadAloudBoundaries(nextPlayer, nextStep, null, readState, justStartedPlaying: true);
-        }
-      },
-    ));
+    player.setAdvanceMode(_currentAdvanceMode());
+    final effect = player.continueFromStepPause(nowMs: _playerNowMs());
+    if (effect == null) {
+      _stopAutoPlay();
+      return;
+    }
+    _autoPlayNotifier.startStep(_doc.steps[_activeIndex].id, vsync: this, startProgress: false);
+    _handlePlayerEffects([effect]);
+    if (mounted) setState(() {});
   }
 
   void _toggleAutoPlay() {
-    if (_awaitingLedger) return;
     Feel.tick();
     if (_autoPlayNotifier.active) {
       if (_player != null && _player!.isActive) {
@@ -2072,10 +2142,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         return;
       }
       if (player.phase == EduPlayerPhase.stepPaused) {
-        if (player.pausedNextIndex case final nextIndex?) {
-          _advanceFromStepPause(nextIndex);
-          return;
-        }
+        _advanceFromStepPause();
+        return;
       }
       if (player.hasCheckpoint) {
         _resumeLectureFromCheckpoint();
@@ -2673,7 +2741,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         // Use the allocated pane width so embedded split mode adapts to its real column width.
         final width = constraints.maxWidth.isFinite ? constraints.maxWidth : screenWidth;
         final narrow = width < 520;
-        final compactTop = width < 600;
+        // During a rail animation the pane can be much narrower than the window.
+        // Leave room for both the title and the reveal button at intermediate widths.
+        final hasChatRail = widget.embedded && widget.onToggleChatRail != null;
+        final compactTop = width < (hasChatRail ? 760 : 600);
         final tabletOrWide = width >= 640;
         final chalk = _surface == EduBoardSurface.chalkboard;
 
@@ -2725,7 +2796,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final hasClosedBook = _hasClosedBookFor(activeStep);
     final canSubmitVision = widget.onSubmitInkVision != null;
     final circledSteps = [
-      for (final step in _doc.steps)
+      for (final step in _doc.steps.take(_revealedCount))
         if (_circledStepIds.contains(step.id)) step,
     ];
 
@@ -2824,8 +2895,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             cardBuilder: (context, step, active) {
               return EduBoardCard(
                 step: step,
+                scratchpadController: () => _scratchpads.putIfAbsent(step.id, EduInkController.new),
                 active: active,
                 surface: _surface,
+                lecturePaused: (_player?.hasCheckpoint ?? false) || _player?.phase == EduPlayerPhase.paused,
                 writeProgressListenable: _writingNotifier.progressFor(step.id),
                 readingPhase: readState.phaseOf(_readIdFor(step)),
                 onAnchorsMeasured: (anchors) {
@@ -2997,7 +3070,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               Flexible(
                                 child: voiceDock(compact: width < 760),
                               ),
-                              if (widget.embedded && widget.onToggleChatRail != null) ...[
+                              if (hasChatRail) ...[
                                 const SizedBox(width: 6),
                                 _RailTogglePill(
                                   collapsed: widget.chatRailCollapsed,
@@ -3278,12 +3351,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               onTap: _toggleOverview,
                             ),
                           ],
-                          if (widget.embedded && widget.onToggleChatRail != null) ...[
+                          if (hasChatRail) ...[
                             const SizedBox(width: 5),
                             _RailTogglePill(
                               collapsed: widget.chatRailCollapsed,
                               hasUnread: widget.hasUnreadChat,
-                              compact: width < 680,
+                              compact: compactTop,
                               bg: chromeBg,
                               border: chromeBorder,
                               fg: chromeFg,
@@ -4113,253 +4186,273 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                           ),
                         ],
                       ),
-                      child: Row(
-                        children: [
-                          _SmallIconKey(
-                            key: const ValueKey('edu-board-prev'),
-                            icon: AppIcons.back,
-                            tooltip: '上一步',
-                            fg: chromeFg,
-                            accent: chromeAccent,
-                            onTap: _activeIndex > 0
-                                ? () {
-                                    _stopAutoPlay();
-                                    _selectStep(_activeIndex - 1);
-                                  }
-                                : null,
-                          ),
-                          const SizedBox(width: 2),
-                          _SmallIconKey(
-                            key: const ValueKey('edu-board-speak'),
-                            icon: activeReadingPhase == ReadAloudPhase.idle ? AppIcons.readAloud : AppIcons.stop,
-                            tooltip: activeReadingPhase == ReadAloudPhase.idle ? '语音朗读当前步（Edge TTS）' : '停止朗读',
-                            active: activeReadingPhase != ReadAloudPhase.idle,
-                            fg: chromeFg,
-                            accent: chromeAccent,
-                            onTap: () {
-                              _stopAutoPlay();
-                              _speakStep(activeStep);
-                            },
-                          ),
-                          const SizedBox(width: 4),
-                          // Clear teacher lecture walkthrough CTA: write -> laser -> circle -> read -> advance
-                          ListenableBuilder(
-                            listenable: _autoPlayNotifier,
-                            builder: (context, _) {
-                              final autoPlay = _autoPlayNotifier.active;
-                              final autoProgress = _autoPlayNotifier.progress.clamp(0.0, 1.0);
-                              final playerPhase = _player?.phase;
-                              final isStepPaused = !autoPlay && playerPhase == EduPlayerPhase.stepPaused;
-                              final isManualPaused = !autoPlay && playerPhase == EduPlayerPhase.paused;
-                              final ctaLabel = autoPlay
-                                  ? (narrow ? '暂停' : '暂停讲解')
-                                  : isStepPaused
-                                  ? (narrow ? '下一段' : '继续下一段')
-                                  : isManualPaused
-                                  ? (narrow ? '继续' : '继续讲解')
-                                  : (narrow ? '讲解' : '开始讲解');
-                              final ctaIcon = autoPlay
-                                  ? AppIcons.pause
-                                  : isStepPaused
-                                  ? AppIcons.forward
-                                  : AppIcons.play;
-                              final ctaTooltip = autoPlay
-                                  ? '暂停当前讲解（保留板书进度）'
-                                  : isStepPaused
-                                  ? '进入下一步讲解'
-                                  : isManualPaused
-                                  ? '从当前步继续讲解（保留已有板书进度）'
-                                  : '开始逐步讲解（逐笔板书 + 激光红圈 + 朗读）';
-                              return Tooltip(
-                                message: ctaTooltip,
-                                child: InkWell(
-                                  key: const ValueKey('edu-board-autoplay'),
-                                  onTap: _voiceCallActive ? null : _toggleAutoPlay,
-                                  borderRadius: BorderRadius.circular(14),
-                                  child: ClipRRect(
+                      child: LayoutBuilder(
+                        builder: (context, barConstraints) {
+                          final barChildren = <Widget>[
+                            _SmallIconKey(
+                              key: const ValueKey('edu-board-prev'),
+                              icon: AppIcons.back,
+                              tooltip: '上一步',
+                              fg: chromeFg,
+                              accent: chromeAccent,
+                              onTap: _activeIndex > 0
+                                  ? () {
+                                      _stopAutoPlay();
+                                      _selectStep(_activeIndex - 1);
+                                    }
+                                  : null,
+                            ),
+                            const SizedBox(width: 2),
+                            _SmallIconKey(
+                              key: const ValueKey('edu-board-speak'),
+                              icon: activeReadingPhase == ReadAloudPhase.idle ? AppIcons.readAloud : AppIcons.stop,
+                              tooltip: activeReadingPhase == ReadAloudPhase.idle ? '语音朗读当前步（Edge TTS）' : '停止朗读',
+                              active: activeReadingPhase != ReadAloudPhase.idle,
+                              fg: chromeFg,
+                              accent: chromeAccent,
+                              onTap: () {
+                                _stopAutoPlay();
+                                _speakStep(activeStep);
+                              },
+                            ),
+                            const SizedBox(width: 4),
+                            // Clear teacher lecture walkthrough CTA: write -> laser -> circle -> read -> advance
+                            ListenableBuilder(
+                              listenable: _autoPlayNotifier,
+                              builder: (context, _) {
+                                final autoPlay = _autoPlayNotifier.active;
+                                final autoProgress = _autoPlayNotifier.progress.clamp(0.0, 1.0);
+                                final playerPhase = _player?.phase;
+                                final isStepPaused = !autoPlay && playerPhase == EduPlayerPhase.stepPaused;
+                                final isManualPaused = !autoPlay && playerPhase == EduPlayerPhase.paused;
+                                final ctaLabel = autoPlay
+                                    ? (narrow ? '暂停' : '暂停讲解')
+                                    : isStepPaused
+                                    ? (narrow ? '下一段' : '继续下一段')
+                                    : isManualPaused
+                                    ? (narrow ? '继续' : '继续讲解')
+                                    : (narrow ? '讲解' : '开始讲解');
+                                final ctaIcon = autoPlay
+                                    ? AppIcons.pause
+                                    : isStepPaused
+                                    ? AppIcons.forward
+                                    : AppIcons.play;
+                                final ctaTooltip = autoPlay
+                                    ? '暂停当前讲解（保留板书进度）'
+                                    : isStepPaused
+                                    ? '进入下一步讲解'
+                                    : isManualPaused
+                                    ? '从当前步继续讲解（保留已有板书进度）'
+                                    : '开始逐步讲解（逐笔板书 + 激光红圈 + 朗读）';
+                                return Tooltip(
+                                  message: ctaTooltip,
+                                  child: InkWell(
+                                    key: const ValueKey('edu-board-autoplay'),
+                                    onTap: _voiceCallActive ? null : _toggleAutoPlay,
                                     borderRadius: BorderRadius.circular(14),
-                                    child: Container(
-                                      height: 30,
-                                      decoration: BoxDecoration(
-                                        color: autoPlay
-                                            ? chromeAccent.withValues(alpha: chalk ? 0.28 : 0.16)
-                                            : primaryPillBg,
-                                        borderRadius: BorderRadius.circular(14),
-                                        border: Border.all(
-                                          color: autoPlay ? chromeAccent : primaryPillBg,
-                                        ),
-                                      ),
-                                      child: Stack(
-                                        alignment: Alignment.center,
-                                        children: [
-                                          Padding(
-                                            padding: EdgeInsets.symmetric(horizontal: narrow ? 8 : 10),
-                                            child: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                Icon(
-                                                  ctaIcon,
-                                                  size: 13,
-                                                  color: autoPlay ? chromeAccent : primaryPillFg,
-                                                ),
-                                                const SizedBox(width: 4),
-                                                Text(
-                                                  ctaLabel,
-                                                  style: theme.textTheme.labelSmall?.copyWith(
-                                                    color: autoPlay ? chromeAccent : primaryPillFg,
-                                                    fontWeight: FontWeight.w700,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(14),
+                                      child: Container(
+                                        height: 30,
+                                        decoration: BoxDecoration(
+                                          color: autoPlay
+                                              ? chromeAccent.withValues(alpha: chalk ? 0.28 : 0.16)
+                                              : primaryPillBg,
+                                          borderRadius: BorderRadius.circular(14),
+                                          border: Border.all(
+                                            color: autoPlay ? chromeAccent : primaryPillBg,
                                           ),
-                                          if (autoPlay)
-                                            Positioned(
-                                              left: 0,
-                                              right: 0,
-                                              bottom: 0,
-                                              height: 2,
-                                              child: FractionallySizedBox(
-                                                alignment: Alignment.centerLeft,
-                                                widthFactor: autoProgress,
-                                                child: ColoredBox(color: chromeAccent),
+                                        ),
+                                        child: Stack(
+                                          alignment: Alignment.center,
+                                          children: [
+                                            Padding(
+                                              padding: EdgeInsets.symmetric(horizontal: narrow ? 8 : 10),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    ctaIcon,
+                                                    size: 13,
+                                                    color: autoPlay ? chromeAccent : primaryPillFg,
+                                                  ),
+                                                  const SizedBox(width: 4),
+                                                  Text(
+                                                    ctaLabel,
+                                                    style: theme.textTheme.labelSmall?.copyWith(
+                                                      color: autoPlay ? chromeAccent : primaryPillFg,
+                                                      fontWeight: FontWeight.w700,
+                                                    ),
+                                                  ),
+                                                ],
                                               ),
                                             ),
-                                        ],
+                                            if (autoPlay)
+                                              Positioned(
+                                                left: 0,
+                                                right: 0,
+                                                bottom: 0,
+                                                height: 2,
+                                                child: FractionallySizedBox(
+                                                  alignment: Alignment.centerLeft,
+                                                  widthFactor: autoProgress,
+                                                  child: ColoredBox(color: chromeAccent),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
                                       ),
                                     ),
                                   ),
-                                ),
-                              );
-                            },
-                          ),
-                          const SizedBox(width: 4),
-                          Tooltip(
-                            message: stepByStep
-                                ? '一步一停：每讲完一步自动停下（点此切为连着讲）'
-                                : '连着讲：讲完当前步后自动继续（点此切为一步一停）',
-                            child: InkWell(
-                              key: const ValueKey('edu-board-advance-mode'),
-                              onTap: () {
-                                Feel.tick();
-                                ref.read(eduBoardAdvanceModeProvider.notifier).toggle();
+                                );
                               },
-                              borderRadius: BorderRadius.circular(14),
-                              child: Container(
-                                height: 30,
-                                padding: EdgeInsets.symmetric(horizontal: narrow ? 7 : 9),
-                                decoration: BoxDecoration(
-                                  color: stepByStep
-                                      ? chromeAccent.withValues(alpha: chalk ? 0.24 : 0.14)
-                                      : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(14),
-                                  border: Border.all(
-                                    color: stepByStep ? chromeAccent : chromeBorder,
-                                  ),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    if (!narrow) ...[
-                                      Icon(
-                                        stepByStep ? AppIcons.paused : AppIcons.play,
-                                        size: 12,
-                                        color: stepByStep ? chromeAccent : chromeSubFg,
-                                      ),
-                                      const SizedBox(width: 4),
-                                    ],
-                                    Text(
-                                      advanceMode.label,
-                                      style: theme.textTheme.labelSmall?.copyWith(
-                                        fontSize: narrow ? 11 : null,
-                                        color: stepByStep ? chromeAccent : chromeFg,
-                                        fontWeight: stepByStep ? FontWeight.w700 : FontWeight.w600,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
                             ),
-                          ),
-                          const SizedBox(width: 4),
-                          if (width >= 680)
+                            const SizedBox(width: 4),
                             Tooltip(
-                              message: '重播当前步板书、激光与红圈批注',
+                              message: stepByStep
+                                  ? '一步一停：每讲完一步自动停下（点此切为连着讲）'
+                                  : '连着讲：讲完当前步后自动继续（点此切为一步一停）',
                               child: InkWell(
-                                key: const ValueKey('edu-board-replay'),
-                                onTap: _replayCurrentStep,
+                                key: const ValueKey('edu-board-advance-mode'),
+                                onTap: () {
+                                  Feel.tick();
+                                  ref.read(eduBoardAdvanceModeProvider.notifier).toggle();
+                                },
                                 borderRadius: BorderRadius.circular(14),
                                 child: Container(
                                   height: 30,
-                                  padding: const EdgeInsets.symmetric(horizontal: 9),
+                                  padding: EdgeInsets.symmetric(horizontal: narrow ? 7 : 9),
                                   decoration: BoxDecoration(
-                                    color: Colors.transparent,
+                                    color: stepByStep
+                                        ? chromeAccent.withValues(alpha: chalk ? 0.24 : 0.14)
+                                        : Colors.transparent,
                                     borderRadius: BorderRadius.circular(14),
-                                    border: Border.all(color: chromeBorder),
+                                    border: Border.all(
+                                      color: stepByStep ? chromeAccent : chromeBorder,
+                                    ),
                                   ),
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Icon(AppIcons.replay, size: 13, color: chromeFg),
-                                      const SizedBox(width: 4),
+                                      if (!narrow) ...[
+                                        Icon(
+                                          stepByStep ? AppIcons.paused : AppIcons.play,
+                                          size: 12,
+                                          color: stepByStep ? chromeAccent : chromeSubFg,
+                                        ),
+                                        const SizedBox(width: 4),
+                                      ],
                                       Text(
-                                        '重播板书',
+                                        advanceMode.label,
                                         style: theme.textTheme.labelSmall?.copyWith(
-                                          color: chromeFg,
-                                          fontWeight: FontWeight.w600,
+                                          fontSize: narrow ? 11 : null,
+                                          color: stepByStep ? chromeAccent : chromeFg,
+                                          fontWeight: stepByStep ? FontWeight.w700 : FontWeight.w600,
                                         ),
                                       ),
                                     ],
                                   ),
                                 ),
                               ),
-                            )
-                          else
-                            _SmallIconKey(
-                              key: const ValueKey('edu-board-replay'),
-                              icon: AppIcons.replay,
-                              tooltip: '重播板书',
-                              fg: chromeFg,
-                              accent: chromeAccent,
-                              onTap: _replayCurrentStep,
                             ),
-                          const SizedBox(width: 6),
-                          if (width >= 430)
-                            Expanded(
-                              child: Text(
-                                activeStep.spokenText,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodySmall?.copyWith(color: chromeSubFg, height: 1.3),
+                            const SizedBox(width: 4),
+                            if (width >= 680)
+                              Tooltip(
+                                message: '重播当前步板书、激光与红圈批注',
+                                child: InkWell(
+                                  key: const ValueKey('edu-board-replay'),
+                                  onTap: _replayCurrentStep,
+                                  borderRadius: BorderRadius.circular(14),
+                                  child: Container(
+                                    height: 30,
+                                    padding: const EdgeInsets.symmetric(horizontal: 9),
+                                    decoration: BoxDecoration(
+                                      color: Colors.transparent,
+                                      borderRadius: BorderRadius.circular(14),
+                                      border: Border.all(color: chromeBorder),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(AppIcons.replay, size: 13, color: chromeFg),
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          '重播板书',
+                                          style: theme.textTheme.labelSmall?.copyWith(
+                                            color: chromeFg,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              )
+                            else
+                              _SmallIconKey(
+                                key: const ValueKey('edu-board-replay'),
+                                icon: AppIcons.replay,
+                                tooltip: '重播板书',
+                                fg: chromeFg,
+                                accent: chromeAccent,
+                                onTap: _replayCurrentStep,
                               ),
-                            )
-                          else
-                            const Spacer(),
-                          const SizedBox(width: 6),
-                          FilledButton.tonal(
-                            key: const ValueKey('edu-board-next'),
-                            style: FilledButton.styleFrom(
-                              backgroundColor: tonalBtnBg,
-                              foregroundColor: tonalBtnFg,
-                              side: chalk ? BorderSide(color: chromeBorder) : null,
-                              visualDensity: VisualDensity.compact,
-                              padding: EdgeInsets.symmetric(horizontal: narrow ? 10 : 12, vertical: 7),
+                            const SizedBox(width: 6),
+                            if (width >= 430)
+                              Expanded(
+                                child: Text(
+                                  activeStep.spokenText,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.bodySmall?.copyWith(color: chromeSubFg, height: 1.3),
+                                ),
+                              ),
+                            const SizedBox(width: 6),
+                            FilledButton.tonal(
+                              key: const ValueKey('edu-board-next'),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: tonalBtnBg,
+                                foregroundColor: tonalBtnFg,
+                                side: chalk ? BorderSide(color: chromeBorder) : null,
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.symmetric(horizontal: narrow ? 10 : 12, vertical: 7),
+                              ),
+                              onPressed: _activeIndex + 1 < _doc.steps.length
+                                  ? () {
+                                      _stopAutoPlay();
+                                      _selectStep(_activeIndex + 1);
+                                    }
+                                  : null,
+                              child: Text(
+                                _activeIndex + 1 < _revealedCount
+                                    ? '下一步'
+                                    : canRevealMore
+                                    ? (narrow ? '下一步' : '展开下一步')
+                                    : '已是末步',
+                              ),
                             ),
-                            onPressed: _activeIndex + 1 < _doc.steps.length
-                                ? () {
-                                    _stopAutoPlay();
-                                    _selectStep(_activeIndex + 1);
-                                  }
-                                : null,
-                            child: Text(
-                              _activeIndex + 1 < _revealedCount
-                                  ? '下一步'
-                                  : canRevealMore
-                                  ? (narrow ? '下一步' : '展开下一步')
-                                  : '已是末步',
+                          ];
+                          if (width >= 430) {
+                            return Row(children: barChildren);
+                          }
+                          return SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(minWidth: barConstraints.maxWidth),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: barChildren.sublist(0, barChildren.length - 2),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  barChildren.last,
+                                ],
+                              ),
                             ),
-                          ),
-                        ],
+                          );
+                        },
                       ),
                     ),
                   const SizedBox(height: 6),

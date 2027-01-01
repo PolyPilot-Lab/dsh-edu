@@ -753,6 +753,9 @@ class EduBoardArchive {
     final limit = source == null ? stored?.steps.length : sharedEduBoardStepCount(stored, source);
     // A late reveal from before a truncation must not authorize a future append.
     if (limit == null || (source != null && count > limit)) return existing;
+    // Replaying a step advances the current walkthrough, never rewinds saved progress.
+    // Explicit resets without a source and document revisions keep their own limits.
+    if (source != null && count < existing.revealedCount) return existing;
     final updated = existing.copyWith(
       revealedCount: count.clamp(0, limit),
       updatedAt: _nowIso(),

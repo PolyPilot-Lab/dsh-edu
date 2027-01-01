@@ -150,6 +150,37 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
+  testWidgets('split header fits while the chat rail changes the available pane width', (tester) async {
+    tester.view.physicalSize = const Size(1280, 820);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final doc = parseEduBoard(_v22TwoColumnJson)!;
+    var toggles = 0;
+    final page = EduBoardPage(doc: doc, embedded: true, onQuote: (_) {}, onToggleChatRail: () => toggles++);
+    final reveal = find.byKey(const ValueKey('edu-board-reveal-all'));
+    final rail = find.byKey(const ValueKey('edu-board-toggle-rail'));
+
+    // Keep the window wide while the board itself crosses each toolbar breakpoint.
+    for (final width in [960, 800, 760, 759, 714, 711, 704, 680, 679, 657, 640, 600, 599, 520]) {
+      await tester.pumpWidget(_wrap(Align(
+        alignment: Alignment.centerLeft,
+        child: SizedBox(width: width.toDouble(), child: page),
+      )));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.takeException(), isNull, reason: 'pane width $width');
+      expect(reveal.hitTestable(), findsOneWidget, reason: 'pane width $width');
+      expect(rail.hitTestable(), findsOneWidget, reason: 'pane width $width');
+      expect(tester.getRect(reveal).right, lessThan(tester.getRect(rail).left));
+    }
+    await tester.tap(rail);
+    expect(toggles, 1);
+    await tester.tap(reveal);
+    await tester.pumpAndSettle();
+    expect(reveal, findsNothing);
+    expect(find.byKey(const ValueKey('board-card-s3')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   group('DSH-EDU v2.2.0 Whiteboard Integration', () {
     for (final reduced in [false, true]) {
       testWidgets('voice gate holds the first frame and the next formula before speech, reduced motion = $reduced', (
@@ -189,6 +220,46 @@ void main() {
         expectWaiting('s2');
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();
+      });
+
+      testWidgets('paused voice gate explains the gap until resumed, reduced motion = $reduced', (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final doc = parseEduBoard(_v22TwoColumnJson.replaceFirst('"reveal": "step"', '"reveal": "all"'))!;
+        await tester.pumpWidget(
+          _wrap(EduBoardPage(doc: doc, autoStartLecture: true), disableAnimations: reduced),
+        );
+        final first = find.byWidgetPredicate((w) => w is EduBoardCard && w.step.id == 's1');
+        final paused = find.text('第 1 步已暂停');
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(paused, findsNothing);
+        await tester.dragFrom(const Offset(780, 430), const Offset(-120, 40));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+        expect(find.textContaining('主线已暂停'), findsOneWidget);
+        expect(find.descendant(of: first, matching: paused), findsOneWidget);
+        expect(tester.widget<EduBoardCard>(first).writeProgress, 0);
+        final visibility = find.descendant(of: first, matching: find.byType(Visibility)).first;
+        expect(tester.widget<Visibility>(visibility).visible, isFalse);
+        expect(tester.widget<Visibility>(visibility).maintainSemantics, isFalse);
+        final second = find.byWidgetPredicate((w) => w is EduBoardCard && w.step.id == 's2');
+        expect(second, findsNothing);
+
+        await tester.tap(find.byKey(const ValueKey('edu-board-resume-checkpoint')));
+        await tester.pump();
+        expect(paused, findsNothing);
+        await tester.pump(const Duration(milliseconds: 1510));
+        await tester.pump(const Duration(milliseconds: 140));
+        expect(tester.widget<EduBoardCard>(first).writeProgress, greaterThan(0));
+        expect(tester.widget<Visibility>(visibility).visible, isTrue);
+        expect(second, findsNothing);
+        for (var i = 0; i < 120 && second.evaluate().isEmpty; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(tester.canvas.activeStepId, 's2');
+        expect(tester.widget<EduBoardCard>(second).writeProgress, 0);
+        await tester.pumpWidget(const SizedBox.shrink());
       });
 
       testWidgets('future hint is revealed and recorded only on delayed focus, reduced motion = $reduced', (

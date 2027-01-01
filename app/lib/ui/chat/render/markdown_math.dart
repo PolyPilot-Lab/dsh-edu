@@ -67,19 +67,26 @@ class MathFormula extends StatelessWidget {
       onError: (context, _) => MathSource(source: tex, style: style, display: display),
     );
     if (display) {
+      // Mark the tight display formula box as an atomic reveal band so
+      // EduBoardHandwriteReveal sweeps fractions/integrals intact left-to-right
+      // instead of slicing internal numerator/denominator paragraphs as text lines.
+      math = MetaData(
+        metaData: #dshRevealAtomic,
+        child: SingleChildScrollView(scrollDirection: Axis.horizontal, child: math),
+      );
       // Centred when it fits; wider than the column, the scroll view takes
       // the column's width and the formula starts at its left edge.
-      math = _BottomBaseline(
-        child: Center(
-          child: SingleChildScrollView(scrollDirection: Axis.horizontal, child: math),
-        ),
-      );
+      math = _BottomBaseline(child: Center(child: math));
       // Same breathing room above and below as a paragraph line gives its
       // text, so a block formula sits in the rhythm of the prose.
       math = Padding(
         padding: EdgeInsets.symmetric(vertical: fontSize * 0.25),
         child: math,
       );
+    } else {
+      // Tag inline formulas atomic too so EduBoardHandwriteReveal never decomposes
+      // inline fractions/scripts while still decomposing multi-line block WidgetSpans.
+      math = MetaData(metaData: #dshRevealAtomic, child: math);
     }
     return math;
   }
