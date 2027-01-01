@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dsh_app/board/edu_board_archive.dart';
 import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
+import 'package:dsh_app/board/edu_board_store.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
 import 'package:dsh_app/ui/board/edu_board_card.dart';
@@ -207,7 +208,9 @@ void main() {
       addTearDown(tester.view.reset);
       final full = parseEduBoard(_fourStepJson)!;
       final first = full.copyWith(
-        columns: [EduBoardColumn(id: 'c1', title: '一、引入', steps: [full.steps.first])],
+        columns: [
+          EduBoardColumn(id: 'c1', title: '一、引入', steps: [full.steps.first]),
+        ],
         steps: [full.steps.first],
       );
       final archive = _MemoryArchive();
@@ -234,7 +237,7 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
-    testWidgets('reveal=all streaming append syncs active step, bottom bar, and camera together', (tester) async {
+    Future<void> checkStreamAppend(WidgetTester tester, {required bool streaming}) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -257,9 +260,7 @@ void main() {
       expect(_canvas(tester).activeStepId, 's1');
       final camAtStep1 = _canvas(tester).cameraListenable!.value;
 
-      // Appending steps 2..4 while streaming in reveal=all mode follows the latest step
-      // AND updates _activeIndex + header/bottom bar in lockstep with the camera.
-      await tester.pumpWidget(_wrap(EduBoardPage(doc: full, archive: archive, isStreaming: true)));
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: full, archive: archive, isStreaming: streaming)));
       await tester.pumpAndSettle();
       expect(_canvas(tester).layout.steps.keys, ['s1', 's2', 's3', 's4']);
       expect(_canvas(tester).activeStepId, 's4');
@@ -267,6 +268,14 @@ void main() {
       expect(find.text('第四步写出最终切线方程。'), findsOneWidget);
       final camAtStep4 = _canvas(tester).cameraListenable!.value;
       expect((camAtStep4.x - camAtStep1.x).abs() + (camAtStep4.y - camAtStep1.y).abs(), greaterThan(20.0));
+    }
+
+    testWidgets('reveal=all streaming append syncs active step, bottom bar, and camera together', (tester) {
+      return checkStreamAppend(tester, streaming: true);
+    });
+
+    testWidgets('reveal=all follows a batch appended in the final stream frame', (tester) {
+      return checkStreamAppend(tester, streaming: false);
     });
 
     testWidgets('manual drag during streaming preserves user viewport and active step across appends', (tester) async {
@@ -316,9 +325,7 @@ void main() {
       final revealAllDoc = parseEduBoard(_fourStepJson)!.copyWith(revealStepByStep: false);
       final archive = _MemoryArchive();
 
-      await tester.pumpWidget(
-        _wrap(EduBoardPage(doc: revealAllDoc, archive: archive, autoStartLecture: true)),
-      );
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: revealAllDoc, archive: archive, autoStartLecture: true)));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
 
@@ -352,16 +359,12 @@ void main() {
 
       final doc = parseEduBoard(_fourStepJson)!;
       final archive = _MemoryArchive();
-      final ink = (EduInkController()
-            ..begin(const Offset(50, 50), EduBoardTool.bluePen, 1)
-            ..end())
-          .encodeJson();
-      archive.boards[doc.id] = EduBoardSnapshot.fromDoc(
-        doc,
-        revealedCount: 4,
-        inkJson: ink,
-        inkStrokeCount: 1,
-      );
+      final ink =
+          (EduInkController()
+                ..begin(const Offset(50, 50), EduBoardTool.bluePen, 1)
+                ..end())
+              .encodeJson();
+      archive.boards[doc.id] = EduBoardSnapshot.fromDoc(doc, revealedCount: 4, inkJson: ink, inkStrokeCount: 1);
 
       await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive, autoStartLecture: true)));
       await tester.pump(const Duration(milliseconds: 200));
@@ -390,7 +393,7 @@ void main() {
       expect((await reopened.loadSnapshot(doc.id))!.revealedCount, 1);
     });
 
-    testWidgets('a delayed restore cannot expand future steps during a paused manual lecture', (tester) async {
+    Future<void> checkDelayedRestore(WidgetTester tester, {required bool toolbarPause}) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -401,7 +404,11 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
       await tester.pump(const Duration(milliseconds: 100));
-      await tester.dragFrom(const Offset(780, 430), const Offset(-120, 40));
+      if (toolbarPause) {
+        await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      } else {
+        await tester.dragFrom(const Offset(780, 430), const Offset(-120, 40));
+      }
       await tester.pump();
       expect(find.text('第 1 步已暂停'), findsOneWidget);
       archive.loadGate!.complete();
@@ -409,6 +416,37 @@ void main() {
       expect(_canvas(tester).layout.steps.keys, ['s1']);
       expect(find.text('第 1 步已暂停'), findsOneWidget);
       expect(archive.boards[doc.id]!.revealedCount, 4);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+
+    testWidgets('a delayed restore cannot expand future steps during a paused manual lecture', (tester) {
+      return checkDelayedRestore(tester, toolbarPause: false);
+    });
+
+    testWidgets('toolbar pause keeps the checkpoint and hides future steps after delayed restore', (tester) {
+      return checkDelayedRestore(tester, toolbarPause: true);
+    });
+
+    testWidgets('replaying to step two preserves preferences-only progress at step four', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final doc = parseEduBoard(_fourStepJson)!;
+      final archive = EduBoardArchive(rootDir: () async => throw StateError('No disk'));
+      await EduBoardStore.saveRevealedCount(doc.id, 4);
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive)));
+      await tester.pumpAndSettle();
+      expect(_canvas(tester).layout.steps.keys, ['s1', 's2', 's3', 's4']);
+
+      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(_canvas(tester).layout.steps.keys, ['s1']);
+      for (var i = 0; i < 120 && !_canvas(tester).layout.steps.containsKey('s2'); i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await tester.pump();
+      expect(_canvas(tester).layout.steps.keys, ['s1', 's2']);
+      expect(await EduBoardStore.loadRevealedCount(doc.id), 4);
       await tester.pumpWidget(const SizedBox.shrink());
     });
 

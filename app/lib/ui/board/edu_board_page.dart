@@ -224,6 +224,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   final _assistWrites = <(int, String, EduStepKind), Future<bool>>{};
   bool _assistFailed = false;
   int _selectionRevision = 0;
+  // Only an unchanged prefix can keep an outstanding ledger request. A new
+  // walkthrough takes over visibility without discarding that request.
+  int _contentRevision = 0;
+  int _lectureRevision = 0;
+  int _furthestReveal = 0;
   int _cueRevision = 0;
   final Set<String> _peekedVariantKeys = {};
   final Set<String> _missedChoiceKeys = {};
@@ -413,8 +418,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     try {
       if (doc.legacyId != null && _restoring) {
         final gen = _restoreGeneration;
+        final revision = _contentRevision;
         await _restoration;
-        if (!mounted || !_ownsRestore(gen) || !identical(doc, _doc)) return false;
+        if (!mounted || !_ownsRestore(gen) || revision != _contentRevision) return false;
       }
       return await widget.study!.reveal(_legacyStorageId == null ? doc : _archiveDoc, step);
     } on Object {
@@ -469,8 +475,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }) async {
     final doc = _doc;
     final generation = _restoreGeneration;
+    final content = _contentRevision;
+    final lecture = _lectureRevision;
     bool current() =>
-        mounted && generation == _restoreGeneration && identical(doc, _doc) && (stillWanted?.call() ?? true);
+        mounted &&
+        generation == _restoreGeneration &&
+        content == _contentRevision &&
+        lecture == _lectureRevision &&
+        (stillWanted?.call() ?? true);
     if (!current()) return;
     final target = count.clamp(0, doc.steps.length);
     for (final step in doc.steps.take(target)) {
@@ -602,14 +614,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       final lectureControlsReveal = _lectureControlsReveal;
       final player = _player;
       if (player != null && !identical(_doc, widget.doc)) {
-        // An in-flight ledger decision belongs to the exact document that requested it.
-        if (!oldWidget.isStreaming || _awaitingLedger || !player.followStream(widget.doc)) {
+        // A pure append keeps the pending step and its ledger decision.
+        if (!oldWidget.isStreaming || (receivedAlias && _awaitingLedger) || !player.followStream(widget.doc)) {
           _stopAutoPlay();
         }
       }
       final prevLen = _doc.steps.length;
-      final replacing = (receivedAlias || (!widget.isStreaming && !oldWidget.isStreaming)) &&
-          !sameEduBoardStepPrefix(_doc, widget.doc);
+      final replacing = widget.doc.steps.length < prevLen || !sameEduBoardStepPrefix(_doc, widget.doc);
       _doc = widget.doc;
       if (replacing) {
         // A delayed focus on the previous answer can still resolve to the same step ID.
@@ -627,6 +638,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         _restoration = _restoreState(liveUpdate: oldWidget.isStreaming, receivedAlias: true);
         return;
       }
+      final lecture = _lectureRevision;
+      final streamUpdate = oldWidget.isStreaming || widget.isStreaming;
       final revealAllOnUpdate = !doc.revealStepByStep && !lectureControlsReveal;
       final target = revealAllOnUpdate
           ? doc.steps.length
@@ -640,9 +653,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       final newFence = widget.embedded && widget.rawBoardJson != null && oldWidget.rawBoardJson != widget.rawBoardJson;
       _saveDocument(liveUpdate: oldWidget.isStreaming || newFence);
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !identical(doc, _doc)) return;
+        if (!mounted || !identical(doc, _doc) || lecture != _lectureRevision) return;
         unawaited(_revealThrough(target, onReady: () {
-          if (widget.isStreaming && revealAllOnUpdate && doc.steps.length > prevLen) {
+          if (streamUpdate && revealAllOnUpdate && identical(doc, _doc) && doc.steps.length > prevLen) {
             final nextIdx = doc.steps.last.order;
             _startWritingForStep(doc.steps.last);
             if (!_detached && !_overview) {
@@ -668,6 +681,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   // Step IDs and kinds can survive a replacement even when the answer changes.
   void _resetAssistAuthorization() {
+    _contentRevision++;
+    _furthestReveal = 0;
     _reportedAssistIds.clear();
     _assistWrites.clear();
     _assistFailed = false;
@@ -786,6 +801,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   Future<void> _restoreState({bool liveUpdate = false, bool receivedAlias = false}) async {
     final gen = ++_restoreGeneration;
+    final content = _contentRevision;
     _restoreHost = _owner.read(activeHostProvider);
     _archive = widget.archive ?? _owner.read(eduBoardArchiveProvider);
     _retestSource = null;
@@ -870,11 +886,15 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         }
       }
     }
-    if (effectiveReveal != null && _doc.revealStepByStep && !_revealChangedWhileRestoring) {
+    if (effectiveReveal != null && _doc.revealStepByStep && content == _contentRevision) {
       final limit = archiveSnap == null
           ? _doc.steps.length
           : sharedEduBoardStepCount(archiveSnap.parseBoardDoc(), _archiveDoc);
-      if (limit != null && limit > 0) restoreCount = effectiveReveal.clamp(1, limit);
+      if (limit != null && limit > 0) {
+        final progress = effectiveReveal.clamp(1, limit);
+        _furthestReveal = math.max(_furthestReveal, progress);
+        if (!_revealChangedWhileRestoring) restoreCount = progress;
+      }
     }
     setState(() => _ink.inputEnabled = true);
     final resolvedAlias = receivedAlias && identical(pageDoc, _doc);
@@ -935,6 +955,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final docId = doc.id;
     final sessionId = widget.study?.sessionId;
     final archive = _archive;
+    final content = _contentRevision;
+    final generation = _restoreGeneration;
+    _furthestReveal = math.max(_furthestReveal, count);
     try {
       final saved = await archive.updateRevealedCount(docId, count, sessionId: sessionId, source: doc);
       if (saved != null) {
@@ -942,7 +965,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         return;
       }
     } catch (_) {}
-    await EduBoardStore.saveRevealedCount(docId, count, sessionId: sessionId, hostScope: archive.hostScope);
+    // Replaying a lecture must not roll back progress in preferences either.
+    if (content != _contentRevision || generation != _restoreGeneration) return;
+    await EduBoardStore.saveRevealedCount(docId, _furthestReveal, sessionId: sessionId, hostScope: archive.hostScope);
   }
 
   @override
@@ -1141,7 +1166,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       } else {
         _stopAutoPlay();
         _clearActiveCues(notify: false, immediate: true);
-        final continuing = sameEduBoardStepPrefix(_doc, updated);
+        final continuing = updated.steps.length >= _doc.steps.length && sameEduBoardStepPrefix(_doc, updated);
         _doc = updated;
         if (!continuing) _resetAssistAuthorization();
         final target = continuing && updated.revealStepByStep
@@ -1780,6 +1805,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   void _startLectureWalkthrough({bool glideCamera = true}) {
     if (_revealedCount == 0 || !mounted) return;
+    _lectureRevision++;
     // If already at the final step of a multi-step board, restart cleanly from step 1.
     final prevIndex = _activeIndex;
     final startIdx = _activeIndex >= _doc.steps.length - 1 && _doc.steps.length > 1 ? 0 : _activeIndex;
@@ -1827,6 +1853,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   void _toggleAutoPlay() {
     Feel.tick();
     if (_autoPlayNotifier.active) {
+      if (_isPlayerRunning) {
+        _interruptLectureForQuestion();
+        return;
+      }
       _stopAutoPlay();
       _readAloud.stopWhere((id) => id.startsWith(_readPrefix));
       return;
