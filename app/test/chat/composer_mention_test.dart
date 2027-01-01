@@ -245,11 +245,16 @@ void main() {
 
     testWidgets('whitespace-bounded /skill renders as inline skill badge in composer and sent bubble', (tester) async {
       SkillBadgeLabels.add('swarm');
-      // Parsing ignores non-skill paths and mid-word slashes.
-      final parsed = parseMessageMentions('/dsh-edu 看 /usr/bin 和 https://a.com/dsh-edu 与 /swarm');
+      // Parsing ignores non-skill paths and mid-word slashes, recognizing concrete skills.
+      final parsed = parseMessageMentions('/edu-practice 看 /usr/bin 和 https://a.com/dsh-edu 与 /edu-board /edu-source /swarm');
       expect(
         [for (final t in parsed) (t.kind, t.label)],
-        [(MentionKind.skill, 'dsh-edu'), (MentionKind.skill, 'swarm')],
+        [
+          (MentionKind.skill, 'edu-practice'),
+          (MentionKind.skill, 'edu-board'),
+          (MentionKind.skill, 'edu-source'),
+          (MentionKind.skill, 'swarm'),
+        ],
       );
 
       // Typing /dsh-edu stays plain text until a trailing space promotes it to a badge.

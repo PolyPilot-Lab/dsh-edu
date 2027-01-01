@@ -1740,7 +1740,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
 
     ref.read(composeInboxProvider.notifier).push(
       ComposeRequest(
-        skill: kEduIntakeSkillName,
+        skill: eduIntakeSkillForMode(result.mode),
         attachments: [?attachment],
         note: eduIntakeLoadedToast(result),
       ),

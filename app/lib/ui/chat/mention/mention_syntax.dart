@@ -96,7 +96,19 @@ abstract final class MentionLabels {
 /// Skill names recognized as inline `/skill` badges (space-delimited skill
 /// grammar matching DSH Harness's `dsh-tool-skill`).
 abstract final class SkillBadgeLabels {
-  static final Set<String> _names = {'dsh-edu'};
+  static final Set<String> _names = {
+    'dsh-edu',
+    'edu-practice',
+    'edu-board',
+    'edu-source',
+    'dsh-go-ui',
+    'dsh-go-plugin',
+    'dsh-go-guide',
+    'dsh-go-support',
+    'dsh-go-visual',
+    'companion-adapt',
+    'pet-theme',
+  };
 
   static Iterable<String> get all => _names;
 

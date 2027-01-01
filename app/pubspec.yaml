@@ -234,6 +234,9 @@ flutter:
     - assets/skills/pet-theme/
     - assets/skills/dsh-go-visual/
     - assets/skills/dsh-edu/
+    - assets/skills/edu-practice/
+    - assets/skills/edu-board/
+    - assets/skills/edu-source/
 
 
   # To add assets to your application, add an assets section, like this:

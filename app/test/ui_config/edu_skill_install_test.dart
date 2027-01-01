@@ -38,7 +38,7 @@ void main() {
             pluginSkillName,
             guideSkillName,
             supportSkillName,
-            if (edu) eduSkillName,
+            if (edu) ...[eduSkillName, eduPracticeSkillName, eduBoardSkillName, eduSourceSkillName],
             visualSkillName,
             if (!edu && os == 'android') ...[companionAdaptSkillName, petThemeSkillName],
           ]),
@@ -47,6 +47,11 @@ void main() {
           final bundle = await loadUiSkillBundle(null, eduSkillName);
           for (final path in ['SKILL.md', 'scripts/ledger.mjs', 'ui-preset.json']) {
             expect(File('${dir.path}/$eduSkillName/$path').readAsStringSync(), bundle.files[path]);
+          }
+          for (final modeSkill in [eduPracticeSkillName, eduBoardSkillName, eduSourceSkillName]) {
+            final modeBundle = await loadUiSkillBundle(null, modeSkill);
+            expect(isManagedUiSkill(modeBundle.skillMd), isTrue);
+            expect(File('${dir.path}/$modeSkill/SKILL.md').readAsStringSync(), modeBundle.files['SKILL.md']);
           }
         }
       });

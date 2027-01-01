@@ -16,13 +16,25 @@ import '../../edu/edu_workspace_bridge.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 
-/// Managed skill invoked via space-delimited `/dsh-edu ` badge on material intake.
-const String kEduIntakeSkillName = 'dsh-edu';
+/// Concrete managed skills invoked via space-delimited `/<skill> ` badges on
+/// material intake so both the composer badge and DSH Host's `dsh-tool-skill`
+/// loader reflect the exact study workflow chosen by the learner.
+const String kEduPracticeSkillName = 'edu-practice';
+const String kEduBoardSkillName = 'edu-board';
+const String kEduSourceSkillName = 'edu-source';
+
+/// Resolves the concrete managed skill name for a material-intake launch [mode].
+String eduIntakeSkillForMode(EduIntakeMode mode) => switch (mode) {
+  EduIntakeMode.practiceMasked => kEduPracticeSkillName,
+  EduIntakeMode.whiteboardLecture => kEduBoardSkillName,
+  EduIntakeMode.quickReference => kEduSourceSkillName,
+  EduIntakeMode.createSubjectOnly => kEduPracticeSkillName,
+};
 
 /// Converts a completed [EduIntakeResult] into an uploadable file payload
 /// (`name` + `bytes`) so uploaded files/photos or answer-masked pasted text
-/// travel cleanly as a composer attachment alongside `/dsh-edu ` instead of
-/// dumping a visible multi-line prompt wall into the input box.
+/// travel cleanly as a composer attachment alongside the concrete `/edu-* `
+/// skill badge instead of dumping a visible multi-line prompt wall.
 ({String name, Uint8List bytes})? buildEduIntakeUploadPayload({
   required EduIntakeResult result,
   required EduAnalyzedIntake analyzed,

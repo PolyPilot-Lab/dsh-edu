@@ -46,8 +46,85 @@ class MentionChip extends StatelessWidget {
     MentionKind.file => AppIcons.document,
     MentionKind.folder => AppIcons.folder,
     MentionKind.session => AppIcons.chat,
-    MentionKind.skill => label == 'dsh-edu' ? AppIcons.school : AppIcons.skill,
+    MentionKind.skill => _skillIconFor(label),
   };
+
+  static IconData _skillIconFor(String? label) => switch (label) {
+    'edu-practice' => AppIcons.lock,
+    'edu-board' => AppIcons.write,
+    'edu-source' => AppIcons.document,
+    'dsh-edu' => AppIcons.school,
+    'dsh-go-visual' => AppIcons.theme,
+    'dsh-go-ui' => AppIcons.configure,
+    'dsh-go-plugin' => AppIcons.plugin,
+    'dsh-go-guide' => AppIcons.skill,
+    'dsh-go-support' => AppIcons.diagnostics,
+    'companion-adapt' => AppIcons.companionRoom,
+    'pet-theme' => AppIcons.pet,
+    'swarm' => AppIcons.hive,
+    _ => AppIcons.skill,
+  };
+
+  static ({Color icon, Color label}) _skillColorsFor(
+    String label, {
+    required bool dark,
+    required ColorScheme colors,
+  }) {
+    final defaultLabel = dark
+        ? Color.lerp(colors.primary, const Color(0xFF6FAEE6), 0.55) ?? colors.primary
+        : Color.lerp(colors.primary, const Color(0xFF1F5D99), 0.35) ?? colors.primary;
+    return switch (label) {
+      'edu-practice' => (
+        icon: dark ? const Color(0xFF58D1A3) : const Color(0xFF187957),
+        label: dark ? const Color(0xFF74D6B4) : const Color(0xFF187957),
+      ),
+      'edu-board' => (
+        icon: dark ? const Color(0xFFF0B454) : const Color(0xFFB4690E),
+        label: defaultLabel,
+      ),
+      'edu-source' => (
+        icon: dark ? const Color(0xFFA9A4F8) : const Color(0xFF4E4AB8),
+        label: dark ? const Color(0xFFA5B4FC) : const Color(0xFF4246A6),
+      ),
+      'dsh-edu' => (
+        icon: dark ? const Color(0xFFE8B45A) : defaultLabel,
+        label: defaultLabel,
+      ),
+      'dsh-go-visual' => (
+        icon: dark ? const Color(0xFFE08CF5) : const Color(0xFF7A3EB1),
+        label: defaultLabel,
+      ),
+      'dsh-go-ui' => (
+        icon: dark ? const Color(0xFF5CCCE0) : const Color(0xFF14728A),
+        label: defaultLabel,
+      ),
+      'dsh-go-plugin' => (
+        icon: dark ? const Color(0xFF8EA8FF) : const Color(0xFF3D55B8),
+        label: defaultLabel,
+      ),
+      'dsh-go-guide' => (
+        icon: dark ? const Color(0xFFE8B45A) : const Color(0xFF9B6116),
+        label: defaultLabel,
+      ),
+      'dsh-go-support' => (
+        icon: dark ? const Color(0xFF63D2B6) : const Color(0xFF177867),
+        label: defaultLabel,
+      ),
+      'companion-adapt' => (
+        icon: dark ? const Color(0xFFF28FA8) : const Color(0xFFB03F62),
+        label: defaultLabel,
+      ),
+      'pet-theme' => (
+        icon: dark ? const Color(0xFFF4A96B) : const Color(0xFFB55C1A),
+        label: defaultLabel,
+      ),
+      'swarm' => (
+        icon: dark ? const Color(0xFFF0BE4F) : const Color(0xFF9E690C),
+        label: defaultLabel,
+      ),
+      _ => (icon: defaultLabel, label: defaultLabel),
+    };
+  }
 
   static String semanticKind(MentionKind kind) => switch (kind) {
     MentionKind.file => appL10n.chatFile,
@@ -66,17 +143,12 @@ class MentionChip extends StatelessWidget {
     final dark = theme.brightness == Brightness.dark;
 
     if (kind == MentionKind.skill) {
-      // Inline skill badge (`[icon] dsh-edu `) matching compact slash-skill style:
-      // crisp accent icon + tinted semibold label with no bulky pill box.
+      // Inline skill badge (`[icon] edu-practice `) matching compact slash-skill style:
+      // per-skill accent icon + tinted semibold label with no bulky pill box.
       final onAccentSurface = !dark && (base.color?.computeLuminance() ?? 0) > 0.7;
-      final skillColor = onAccentSurface
-          ? base.color!
-          : (dark
-                ? Color.lerp(colors.primary, const Color(0xFF6FAEE6), 0.55) ?? colors.primary
-                : Color.lerp(colors.primary, const Color(0xFF1F5D99), 0.35) ?? colors.primary);
-      final iconColor = onAccentSurface
-          ? base.color!
-          : (label == 'dsh-edu' ? (dark ? const Color(0xFFE8B45A) : skillColor) : skillColor);
+      final palette = _skillColorsFor(label, dark: dark, colors: colors);
+      final skillColor = onAccentSurface ? base.color! : palette.label;
+      final iconColor = onAccentSurface ? base.color! : palette.icon;
       final skillStyle = base.copyWith(
         fontSize: size * 0.96,
         height: 1.2,

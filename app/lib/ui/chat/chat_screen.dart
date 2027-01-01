@@ -1489,9 +1489,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _addDrafts([DraftAttachment.sniff(upload.name, upload.bytes)]);
     }
 
-    SkillBadgeLabels.add(kEduIntakeSkillName);
-    _handedSkills.add(kEduIntakeSkillName);
-    _input.value = insertComposerToken(_input.value, '/$kEduIntakeSkillName');
+    final skillName = eduIntakeSkillForMode(result.mode);
+    SkillBadgeLabels.add(skillName);
+    _handedSkills.add(skillName);
+    const intakeSkills = {
+      '/$kEduPracticeSkillName',
+      '/$kEduBoardSkillName',
+      '/$kEduSourceSkillName',
+    };
+    if (intakeSkills.contains(_input.text.trim())) {
+      _input.clear();
+    }
+    _input.value = insertComposerToken(_input.value, '/$skillName');
     _focus.requestFocus();
     _saveDraft();
     _composerToast(eduIntakeLoadedToast(result));
@@ -1928,7 +1937,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           final cleanSkill = skillName.trim();
           SkillBadgeLabels.add(cleanSkill);
           _handedSkills.add(cleanSkill);
-          if (merged.text.isNotEmpty) {
+          const intakeSkills = {
+            '/$kEduPracticeSkillName',
+            '/$kEduBoardSkillName',
+            '/$kEduSourceSkillName',
+          };
+          if (request.text.trim().isEmpty && intakeSkills.contains(merged.text.trim())) {
+            _input.clear();
+          } else if (merged.text.isNotEmpty) {
             _compose(merged.text, quoteChip: false, focus: false);
           }
           _input.value = insertComposerToken(_input.value, '/$cleanSkill');

@@ -17,6 +17,7 @@ import 'package:dsh_app/ui/chat/mention/mention_chip.dart';
 import 'package:dsh_app/ui/chat/mention/mention_syntax.dart';
 import 'package:dsh_app/ui/edu/edu_material_intake_sheet.dart';
 import 'package:dsh_app/ui/shell/sessions_drawer.dart';
+import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -181,17 +182,17 @@ void main() {
     expect(book!.materials, hasLength(1));
     expect(book.materials.single.fileName, '高数真题.txt');
 
-    // Compose inbox carries clean space-delimited skill badge + uploaded attachment (ZERO raw prompt wall).
+    // Compose inbox carries clean space-delimited concrete skill badge + uploaded attachment (ZERO raw prompt wall).
     final queued = container.read(composeInboxProvider);
     expect(queued, hasLength(1));
-    expect(queued.single.skill, kEduIntakeSkillName);
+    expect(queued.single.skill, kEduPracticeSkillName);
     expect(queued.single.text, isEmpty);
     expect(queued.single.attachments, hasLength(1));
     expect(queued.single.attachments.single.name, '高数真题.txt');
     expect(closed, isTrue);
   });
 
-  testWidgets('ChatScreen consumes ComposeRequest(skill: dsh-edu) as inline skill badge + attached file', (
+  testWidgets('ChatScreen consumes concrete ComposeRequest(skill: edu-practice/edu-board/edu-source) badges cleanly', (
     tester,
   ) async {
     usePhoneView(tester);
@@ -214,7 +215,7 @@ void main() {
     final file = DraftAttachment.sniff('线性代数真题.txt', Uint8List.fromList(utf8.encode('1. 求矩阵特征值')));
     container.read(composeInboxProvider.notifier).push(
       ComposeRequest(
-        skill: kEduIntakeSkillName,
+        skill: kEduPracticeSkillName,
         attachments: [file],
         note: '已载入「线性代数真题.txt」',
       ),
@@ -222,15 +223,35 @@ void main() {
     await pumpFrames(tester, 10);
 
     final field = tester.widget<TextField>(find.byType(TextField));
-    expect(field.controller!.text, '/dsh-edu ');
-    expect(field.controller!.selection, const TextSelection.collapsed(offset: '/dsh-edu '.length));
+    expect(field.controller!.text, '/edu-practice ');
+    expect(field.controller!.selection, const TextSelection.collapsed(offset: '/edu-practice '.length));
 
-    // Inline skill badge renders in the composer, with attachment card present and zero raw prompt dump.
-    final chipFinder = find.byWidgetPredicate(
-      (w) => w is MentionChip && w.kind == MentionKind.skill && w.label == 'dsh-edu',
+    // Inline concrete skill badge renders in the composer, with attachment card present and zero raw prompt dump.
+    expect(
+      find.byWidgetPredicate((w) => w is MentionChip && w.kind == MentionKind.skill && w.label == kEduPracticeSkillName),
+      findsOneWidget,
     );
-    expect(chipFinder, findsOneWidget);
     expect(find.text('线性代数真题.txt'), findsOneWidget);
+
+    // Switching mode via another intake push replaces the empty mode badge cleanly instead of stacking two badges.
+    container.read(composeInboxProvider.notifier).push(
+      const ComposeRequest(skill: kEduBoardSkillName),
+    );
+    await pumpFrames(tester, 10);
+    expect(field.controller!.text, '/edu-board ');
+    expect(
+      find.byWidgetPredicate((w) => w is MentionChip && w.kind == MentionKind.skill && w.label == kEduBoardSkillName),
+      findsOneWidget,
+    );
+  });
+
+  test('eduIntakeSkillForMode maps each study mode to its concrete managed skill and distinct icon', () {
+    expect(eduIntakeSkillForMode(EduIntakeMode.practiceMasked), 'edu-practice');
+    expect(eduIntakeSkillForMode(EduIntakeMode.whiteboardLecture), 'edu-board');
+    expect(eduIntakeSkillForMode(EduIntakeMode.quickReference), 'edu-source');
+    expect(MentionChip.iconFor(MentionKind.skill, label: 'edu-practice'), AppIcons.lock);
+    expect(MentionChip.iconFor(MentionKind.skill, label: 'edu-board'), AppIcons.write);
+    expect(MentionChip.iconFor(MentionKind.skill, label: 'edu-source'), AppIcons.document);
   });
 
   test('buildEduIntakeUploadPayload masks pasted answers into a clean UTF-8 .txt attachment', () {
