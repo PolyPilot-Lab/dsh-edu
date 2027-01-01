@@ -2,6 +2,16 @@ import 'package:dsh_app/dsh_ui/dsh_ui_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('implicit domains between samples remain available to fullscreen', () {
+    final parsed = parseDshUiUncached(
+      '{"v":2,"type":"plot","x":[0,160],"fn":"sqrt(0.16-(x-0.5)^2)"}',
+    );
+    expect(parsed, isA<DshUiParsed>());
+    final plot = (parsed as DshUiParsed).view.root as DshUiPlot;
+    expect(plot.yOf(0, 0.5), closeTo(0.4, 1e-9));
+    expect(plot.yMax, greaterThan(0.4));
+  });
+
   test('fullscreen can resample a curve between adjacent card samples', () {
     final parsed = parseDshUiUncached(
       '{"v":2,"type":"plot","x":[0,160],"y":[-1,2],"fn":["0",{"fn":"1","x":[0.1,0.9]}]}',

@@ -335,6 +335,26 @@ void main() {
       'options': ['有解', '无解'],
     };
 
+    test('a layout truncated at its node limit cannot count as visible media', () {
+      for (final count in [16, 17, 18]) {
+        final grid = {
+          'type': 'grid',
+          'children': [
+            for (var i = 0; i < count; i++) badPlot,
+            {'type': 'stack', 'children': [badPlot]},
+          ],
+        };
+        final ui = {'v': 2, 'type': 'stack', 'children': List.filled(4, grid)};
+        final doc = parseEduBoardMap({
+          'steps': [
+            {'body': '不能提前显示', 'predict': predict, 'ui': ui},
+          ],
+        })!;
+        expect(doc.labCount, 0, reason: 'grid with $count plots');
+        expect(visibleBoardForVision(doc, revealedCount: 1).steps.single.body, isEmpty);
+      }
+    });
+
     testWidgets('a nested grid needs a usable child to present the body above a prediction', (tester) async {
       expect(
         parseEduBoardUiJson({

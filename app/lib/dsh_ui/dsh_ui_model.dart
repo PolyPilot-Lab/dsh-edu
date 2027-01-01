@@ -630,6 +630,9 @@ DshUiNode _layout(Map<String, Object?> raw, String path, int depth, _Ctx ctx, {r
   }
   String? truncation;
   if (dropped > 0) {
+    if (ctx.p.chat && built.isEmpty) {
+      return ctx.broken('$path.children', appL10n.viewUiNodeLimit(ctx.p.nodes, dropped), type: row ? 'row' : 'stack');
+    }
     truncation = appL10n.viewUiHiddenItems(dropped);
     ctx.note(
       '$path.children',

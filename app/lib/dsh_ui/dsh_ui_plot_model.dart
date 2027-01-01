@@ -137,14 +137,18 @@ DshUiNode _plot(Map<String, Object?> raw, String path, _Ctx ctx) {
         if (dshUiPlotX(xMin, xMax, s) case final x when x >= lo && x <= hi) formula.evaluate(ctx.data, x: x) else null,
     ];
     if (ys.every((y) => y == null)) {
-      // A short domain can fall between card samples. Probe its visible
-      // part for zoom and auto-fit without shifting the card's x grid.
+      // A short domain can fall between card samples. Probe the clipped
+      // domain, or the midpoints of the original grid if the formula alone
+      // limits its domain. Keep this extra pass bounded like the first.
       final from = math.max(lo, xMin);
       final to = math.min(hi, xMax);
       final domainYs = [
         if (from < to && (from > xMin || to < xMax))
           for (var s = 0; s < dshUiPlotSamples; s++)
-            ?formula.evaluate(ctx.data, x: dshUiPlotX(from, to, s)),
+            ?formula.evaluate(ctx.data, x: dshUiPlotX(from, to, s))
+        else if (from < to)
+          for (var s = 0; s < dshUiPlotSamples - 1; s++)
+            ?formula.evaluate(ctx.data, x: from + (to - from) * ((s + 0.5) / (dshUiPlotSamples - 1))),
       ];
       if (domainYs.isEmpty) {
         ctx.note('$path.fn[$i]', appL10n.viewUiPlotEmpty);
