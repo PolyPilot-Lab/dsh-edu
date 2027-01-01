@@ -23,21 +23,31 @@ Future<Directory> defaultEduBookshelfRootDir() async {
 
 typedef EduBookshelfTransform = EduBookshelfState Function(EduBookshelfState current);
 
-final class _ShelfQueue {
-  Future<void> _tail = Future.value();
+/// FIFO for a shared persistence target. Retain only pending work: a completed
+/// future would schedule the next idle operation in a previous caller's zone.
+final class EduPersistenceQueue {
+  Future<void>? _tail;
 
   Future<T> run<T>(Future<T> Function() action) {
-    final run = _tail.then((_) => action());
-    _tail = run.then<void>((_) {}, onError: (_) {});
-    return run;
+    final previous = _tail ?? Future<void>.value();
+    final turn = Completer<void>();
+    _tail = turn.future;
+    return previous.then((_) async {
+      try {
+        return await action();
+      } finally {
+        if (identical(_tail, turn.future)) _tail = null;
+        turn.complete();
+      }
+    });
   }
 }
 
 /// Provider containers can overlap while an earlier onboarding write unwinds.
 /// Serialize disk transactions per file and notifier edits from lookup to save.
 final class _ShelfFile {
-  final io = _ShelfQueue();
-  final edits = _ShelfQueue();
+  final io = EduPersistenceQueue();
+  final edits = EduPersistenceQueue();
   final pending = <({EduBookshelfTransform undo, bool clearIfEmpty})>[];
   int revision = 0;
 }
@@ -55,7 +65,7 @@ class EduBookshelfRepository {
   final String fileName;
 
   static final _files = <String, _ShelfFile>{};
-  final _requests = _ShelfQueue();
+  final _requests = EduPersistenceQueue();
   _ShelfFile _file = _ShelfFile();
   bool _bound = false;
   int? _revision;
@@ -240,7 +250,7 @@ final class _RemovedMaterials extends UnmodifiableListView<EduMaterialRecord> {
 /// Riverpod notifier managing offline personal subject books, imported
 /// materials, whiteboard links, exam countdowns, and provenance lookup.
 class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
-  final _operations = _ShelfQueue();
+  final _operations = EduPersistenceQueue();
   int? _revision;
   bool _needsReload = false;
   int _idCounter = 0;
