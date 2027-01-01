@@ -330,6 +330,55 @@ class EduStudyDesk extends StatelessWidget {
 
         final banner = _buildConnectionSection(context, palette, isRail: isRail);
 
+        final showChecklist =
+            !compactRail && onboardingProfile != null && onboardingProfile!.shouldShowFirstDayChecklist;
+        final showStandaloneReplayEntry = !compactRail && !showChecklist && onReplayOnboarding != null;
+        final english = Localizations.localeOf(context).languageCode == 'en';
+
+        Widget buildOnboardingFooter(double topGap) {
+          if (showChecklist) {
+            return Padding(
+              padding: EdgeInsets.only(top: topGap),
+              child: enter(
+                EduFirstDayChecklist(
+                  profile: onboardingProfile!,
+                  english: english,
+                  onTriggerMilestone: onTriggerMilestone ?? (_) {},
+                  onDismiss: onDismissFirstDayChecklist ?? () {},
+                  onReplayOnboarding: onReplayOnboarding,
+                ),
+              ),
+            );
+          }
+          if (showStandaloneReplayEntry) {
+            return Padding(
+              padding: EdgeInsets.only(top: topGap * 0.75),
+              child: enter(
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    key: const ValueKey('edu-desk-replay-onboarding'),
+                    onPressed: onReplayOnboarding,
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      minimumSize: const Size(0, 28),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: Text(
+                      english ? 'Revisit studio setup' : '重新定制书桌偏好',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: palette.inkMuted,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }
+          return const SizedBox.shrink();
+        }
+
         final deskBody = AnimatedOpacity(
           opacity: connected ? 1.0 : 0.54,
           duration: reducedMotion ? Duration.zero : AppMotion.quick,
@@ -370,18 +419,7 @@ class EduStudyDesk extends StatelessWidget {
                     onStartSprint: onStartSprint,
                   ),
                 ),
-                if (!compactRail && onboardingProfile != null && onboardingProfile!.shouldShowFirstDayChecklist) ...[
-                  const SizedBox(height: 12),
-                  enter(
-                    EduFirstDayChecklist(
-                      profile: onboardingProfile!,
-                      english: Localizations.localeOf(context).languageCode == 'en',
-                      onTriggerMilestone: onTriggerMilestone ?? (_) {},
-                      onDismiss: onDismissFirstDayChecklist ?? () {},
-                      onReplayOnboarding: onReplayOnboarding,
-                    ),
-                  ),
-                ],
+                buildOnboardingFooter(12),
               ] else if (isPhone) ...[
                 enter(
                   _PhoneImportPrimaryAction(
@@ -421,18 +459,7 @@ class EduStudyDesk extends StatelessWidget {
                     onStartSprint: onStartSprint,
                   ),
                 ),
-                if (onboardingProfile != null && onboardingProfile!.shouldShowFirstDayChecklist) ...[
-                  const SizedBox(height: 14),
-                  enter(
-                    EduFirstDayChecklist(
-                      profile: onboardingProfile!,
-                      english: Localizations.localeOf(context).languageCode == 'en',
-                      onTriggerMilestone: onTriggerMilestone ?? (_) {},
-                      onDismiss: onDismissFirstDayChecklist ?? () {},
-                      onReplayOnboarding: onReplayOnboarding,
-                    ),
-                  ),
-                ],
+                buildOnboardingFooter(14),
               ] else ...[
                 enter(
                   _buildWideCenterpiece(
@@ -460,18 +487,7 @@ class EduStudyDesk extends StatelessWidget {
                     onStartSprint: onStartSprint,
                   ),
                 ),
-                if (onboardingProfile != null && onboardingProfile!.shouldShowFirstDayChecklist) ...[
-                  const SizedBox(height: 16),
-                  enter(
-                    EduFirstDayChecklist(
-                      profile: onboardingProfile!,
-                      english: Localizations.localeOf(context).languageCode == 'en',
-                      onTriggerMilestone: onTriggerMilestone ?? (_) {},
-                      onDismiss: onDismissFirstDayChecklist ?? () {},
-                      onReplayOnboarding: onReplayOnboarding,
-                    ),
-                  ),
-                ],
+                buildOnboardingFooter(16),
               ],
             ],
           ),

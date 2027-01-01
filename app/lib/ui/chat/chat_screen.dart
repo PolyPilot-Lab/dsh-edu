@@ -1276,8 +1276,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       countsAsStudyQuestion =
           edu &&
           generate == null &&
-          (detected.isLearning ||
-              handedSkills.any((s) => s.name.startsWith('dsh-edu') || s.name.startsWith('edu-')));
+          eduCountsAsStudySubmission(
+            typed,
+            hasAttachments: drafts.isNotEmpty,
+            handedSkillNames: handedSkills.map((s) => s.name),
+          );
       // A quote or @file usually asks about existing work, not a new lesson.
       final intent =
           detected.isLearning &&
@@ -3316,6 +3319,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final deskBookshelf = showEduDesk ? ref.watch(eduBookshelfProvider) : EduBookshelfState.empty;
     final deskOnboarding = showEduDesk ? ref.watch(eduOnboardingProvider) : const EduOnboardingState();
     final showFirstDayChecklist = showEduDesk && eduShouldShowDeskFirstDayChecklist(deskOnboarding);
+    final showReplayOnboardingEntry = showEduDesk && eduShouldShowDeskReplayOnboarding(deskOnboarding);
 
     final railChild = AnimatedTheme(
       data: railTheme,
@@ -3491,7 +3495,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                       onDismissFirstDayChecklist: showFirstDayChecklist
                                           ? () => unawaited(ref.read(eduOnboardingProvider.notifier).dismissChecklist())
                                           : null,
-                                      onReplayOnboarding: showFirstDayChecklist ? () => unawaited(_replayEduOnboarding()) : null,
+                                      onReplayOnboarding: showReplayOnboardingEntry
+                                          ? () => unawaited(_replayEduOnboarding())
+                                          : null,
                                     ),
                                   )
                                 : Padding(

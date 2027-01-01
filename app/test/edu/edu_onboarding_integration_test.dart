@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dsh_app/board/edu_board_intent.dart';
 import 'package:dsh_app/desktop/this_computer.dart';
 import 'package:dsh_app/desktop/ui/first_run.dart';
 import 'package:dsh_app/edu/edu_bookshelf_model.dart';
@@ -405,6 +406,8 @@ void main() {
       );
       expect(container.read(eduOnboardingProvider).profile.isChecklistAllDone, isTrue);
       expect(find.byKey(const ValueKey('edu-first-day-checklist')), findsNothing);
+      // After checklist finishes 3/3, standalone replay entry MUST remain available on Study Desk!
+      expect(find.byKey(const ValueKey('edu-desk-replay-onboarding')), findsOneWidget);
     });
 
     testWidgets('R2: excludes ordinary chat, host questions, media generation & unaccepted drafts from importOrAskQuestion', (
@@ -459,9 +462,15 @@ void main() {
       final sessionId = container.read(currentSessionProvider)!;
       final chatCtrl = harness.controllers[sessionId]!;
 
-      // 1. Ordinary chitchat ("你好") -> sent, MUST NOT mark importOrAskQuestion.
+      // 1. Ordinary chitchat ("你好") and identity question ("你的名字是什么？") -> sent, MUST NOT mark importOrAskQuestion.
       await sendMessage('你好');
       expect(chatCtrl.sent.length, 1);
+      expect(
+        container.read(eduOnboardingProvider).profile.completedMilestones,
+        isNot(contains(EduFirstDayMilestone.importOrAskQuestion)),
+      );
+      await sendMessage('你的名字是什么？');
+      expect(chatCtrl.sent.length, 2);
       expect(
         container.read(eduOnboardingProvider).profile.completedMilestones,
         isNot(contains(EduFirstDayMilestone.importOrAskQuestion)),
@@ -502,7 +511,7 @@ void main() {
           .set(sessionId, GenerateParams(kind: GenerateKind.image, model: imageEntry.ref));
       await pumpFrames(tester, 2);
       await sendMessage('帮我讲解微积分并画一张示意图');
-      expect(chatCtrl.sent.length, 2);
+      expect(chatCtrl.sent.length, 3);
       expect(
         container.read(eduOnboardingProvider).profile.completedMilestones,
         isNot(contains(EduFirstDayMilestone.importOrAskQuestion)),
@@ -511,18 +520,22 @@ void main() {
       await pumpFrames(tester, 2);
 
       // 4. Unaccepted draft left in composer (not sent) -> MUST NOT mark importOrAskQuestion.
-      await tester.enterText(find.byType(TextField).first, '帮我讲解一道高数微分方程题');
+      const hintDerivativePrompt =
+          '我有一道卡住的题，先帮我只给一步提示，不要直接给完整答案：求 f(x) = x^2 * sin(x) 的导数';
+      // Confirm whiteboard recommendation skips this hint-only prompt, while study scoring still counts it!
+      expect(detectEduLearningIntent(hintDerivativePrompt).isLearning, isFalse);
+      await tester.enterText(find.byType(TextField).first, hintDerivativePrompt);
       await pumpFrames(tester, 4);
-      expect(chatCtrl.sent.length, 2);
+      expect(chatCtrl.sent.length, 3);
       expect(
         container.read(eduOnboardingProvider).profile.completedMilestones,
         isNot(contains(EduFirstDayMilestone.importOrAskQuestion)),
       );
 
-      // 5. Actually sending a genuine study question -> marks importOrAskQuestion!
+      // 5. Sending Study Desk "只给一步提示" + real derivative problem -> marks importOrAskQuestion!
       await tester.tap(find.byIcon(AppIcons.send).last);
       await pumpFrames(tester, 6);
-      expect(chatCtrl.sent.length, 3);
+      expect(chatCtrl.sent.length, 4);
       expect(
         container.read(eduOnboardingProvider).profile.completedMilestones,
         contains(EduFirstDayMilestone.importOrAskQuestion),
@@ -740,6 +753,18 @@ void main() {
 
       expect(container.read(eduOnboardingProvider).profile.checklistDismissed, isTrue);
       expect(find.byKey(const ValueKey('edu-first-day-checklist')), findsNothing);
+
+      // After dismissing checklist, standalone replay entry stays reachable and reopens replay cleanly!
+      final standaloneReplay = find.byKey(const ValueKey('edu-desk-replay-onboarding'));
+      expect(standaloneReplay, findsOneWidget);
+      await tester.ensureVisible(standaloneReplay);
+      await pumpFrames(tester, 2);
+      await tester.tap(standaloneReplay);
+      await pumpFrames(tester, 8);
+      expect(find.byType(EduOnboardingWizard), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('edu-wizard-skip')));
+      await pumpFrames(tester, 8);
+      expect(find.byType(EduOnboardingWizard), findsNothing);
     });
 
     testWidgets('ChatScreen automatically opens pending starter lesson queued from onboarding wizard', (tester) async {
