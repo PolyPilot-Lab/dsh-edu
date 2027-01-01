@@ -19,6 +19,18 @@ void main() {
   final baseDoc = parseEduBoard(baseJson)!;
 
   group('extractStreamingEduBoardPatches', () {
+    test('retains inline steps through every fragment of the closing fence', () {
+      for (final fence in ['```', '~~~~']) {
+        final start = '${fence}dsh-board-patch\r\n{"op":"append_step","body":"补充"}\r\n  ';
+        for (var n = 0; n <= fence.length; n++) {
+          final snap = extractStreamingEduBoardPatches(start + fence.substring(0, n));
+          expect(snap.isStreaming, n < fence.length);
+          expect(snap.ops, hasLength(1), reason: 'fence $fence fragment $n');
+          expect(applyEduBoardPatches(baseDoc, snap.ops).doc.steps.last.body, '补充');
+        }
+      }
+    });
+
     test('emits step 1 immediately while branch_from fence is still streaming step 2', () {
       const streaming = '''
 ```dsh-board-patch
