@@ -29,7 +29,11 @@ sealed class SpeechOutEvent {
 
 /// The first sound is playing.
 final class SpeechOutStarted extends SpeechOutEvent {
-  const SpeechOutStarted();
+  const SpeechOutStarted({this.fallbackToSystem = false});
+
+  /// True when an external engine (e.g. Edge TTS) fell back to system TTS
+  /// before playback began, so no Edge word boundaries will be produced.
+  final bool fallbackToSystem;
 }
 
 /// How loud the voice is now (0–1).
@@ -537,6 +541,7 @@ class SpeakerOut implements SpeechOut {
   bool _finished = false;
   bool _ended = false;
   bool _started = false;
+  bool _fellBackToSystem = false;
   int _failed = 0;
   int _said = 0;
   Timer? _levels;
@@ -606,7 +611,7 @@ class SpeakerOut implements SpeechOut {
         if (!_started) {
           unawaited(const DiagnosticsChannel().recordVoiceStage('playback_started'));
           _started = true;
-          if (!_events.isClosed) _events.add(const SpeechOutStarted());
+          if (!_events.isClosed) _events.add(SpeechOutStarted(fallbackToSystem: _fellBackToSystem));
         }
         onPlaying?.call(true);
         _animate(event.loudness);
@@ -626,6 +631,7 @@ class SpeakerOut implements SpeechOut {
         // The phone's voice: a rough level while it speaks.
         if (!_events.isClosed) _events.add(SpeechOutLevel(0.4 + Random().nextDouble() * 0.4));
       case CompanionVoiceEventType.fallback:
+        _fellBackToSystem = true;
         break;
     }
   }

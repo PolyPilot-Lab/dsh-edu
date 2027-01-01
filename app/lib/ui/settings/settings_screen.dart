@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../board/edu_board_archive.dart' show EduBoardArchive, EduBoardSnapshot;
 import '../../board/edu_board_exporter.dart';
 import '../../board/edu_board_ink.dart' show EduBoardSurface;
+import '../../board/edu_board_store.dart' show EduBoardWritePace;
 import '../../desktop/platform.dart';
 import '../../desktop/ui/desktop_bits.dart';
 import '../../desktop/window.dart';
@@ -699,6 +700,7 @@ class _EduBoardAndStudySectionState extends ConsumerState<_EduBoardAndStudySecti
   @override
   Widget build(BuildContext context) {
     final boardAutoExpand = ref.watch(eduBoardExpandPolicyProvider.select((s) => s.autoExpands));
+    final boardWritePace = ref.watch(eduBoardWritePaceProvider);
     final activeSurface = ref.watch(eduBoardActiveSurfaceProvider);
     final resolvedSurface = resolveEduBoardSurface(activeSurface, Theme.of(context).brightness);
     final snapshots = ref.watch(eduBoardSnapshotsProvider).asData?.value ?? const <EduBoardSnapshot>[];
@@ -734,6 +736,16 @@ class _EduBoardAndStudySectionState extends ConsumerState<_EduBoardAndStudySecti
           segments: [for (final s in EduBoardSurface.values) PillSegment(s, s.label)],
           selected: resolvedSurface,
           onChanged: (surface) => ref.read(eduBoardActiveSurfaceProvider.notifier).select(surface),
+        ),
+        SettingsSegmentTile<EduBoardWritePace>(
+          key: const ValueKey('edu-settings-board-write-pace'),
+          icon: AppIcons.write,
+          tint: SettingsHues.appearance,
+          title: '板书笔画速度',
+          subtitle: boardWritePace.description,
+          segments: [for (final p in EduBoardWritePace.values) PillSegment(p, p.label)],
+          selected: boardWritePace,
+          onChanged: (pace) => ref.read(eduBoardWritePaceProvider.notifier).select(pace),
         ),
         SettingsTile(
           key: const ValueKey('edu-settings-board-archive'),
