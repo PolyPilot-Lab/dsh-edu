@@ -28,9 +28,11 @@ import '../../speech/voice_cloud.dart';
 import '../../state/voice_state.dart';
 import '../chat/voice/voice_bridge.dart';
 import '../chat/voice/voice_controller.dart';
+import '../common/smooth_size.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'edu_board_desktop_voice.dart';
+import 'edu_board_motion.dart';
 
 /// Optional factory for injecting a custom [VoiceCallController] in tests.
 typedef EduBoardVoiceControllerFactory = VoiceCallController Function(EduBoardCallConversation conversation);
@@ -377,7 +379,30 @@ class _EduBoardVoiceDockState extends ConsumerState<EduBoardVoiceDock> {
     final liveGreen = widget.chalk ? const Color(0xFF6EE7B7) : const Color(0xFF16A34A);
     final dangerFg = widget.chalk ? const Color(0xFFFF9080) : const Color(0xFFDB4B37);
 
-    Widget wrapTheme(Widget child) => identical(theme, baseTheme) ? child : Theme(data: theme, child: child);
+    Widget wrapTheme(Widget child) {
+      final fadeDuration = EduBoardMotion.of(context, AppMotion.quick);
+      final faded = fadeDuration == Duration.zero
+          ? child
+          : TweenAnimationBuilder<double>(
+              key: ValueKey('voice-fade-${_active ? 'live' : 'idle'}'),
+              tween: Tween(begin: 0.0, end: 1.0),
+              duration: fadeDuration,
+              curve: AppMotion.enter,
+              builder: (_, opacity, inner) => Opacity(opacity: opacity.clamp(0.0, 1.0), child: inner),
+              child: child,
+            );
+      // On compact phone bars the dock reparents between Expanded and a tight
+      // Row slot on hangup, so SmoothSize width animation runs on non-compact layouts only.
+      final sized = widget.compact
+          ? faded
+          : SmoothSize(
+              duration: EduBoardMotion.of(context, AppMotion.standard),
+              curve: AppMotion.collapseCurve,
+              alignment: Alignment.centerRight,
+              child: faded,
+            );
+      return identical(theme, baseTheme) ? sized : Theme(data: theme, child: sized);
+    }
 
     final desktop = _desktopSession;
     if (desktop != null && desktop.phase != EduDesktopVoicePhase.ended) {
@@ -576,6 +601,7 @@ class _EduBoardVoiceDockState extends ConsumerState<EduBoardVoiceDock> {
 
     return wrapTheme(
       Column(
+        key: const ValueKey('edu-board-voice-idle-slot'),
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
@@ -614,13 +640,17 @@ class _MiniWaveBars extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final amp = level.clamp(0.08, 1.0);
+    final reduced = EduBoardMotion.reduced(context);
+    final amp = reduced ? 0.55 : level.clamp(0.08, 1.0);
+    final smoothDuration = EduBoardMotion.of(context, EduBoardMotion.waveBarSmooth);
     const weights = [0.55, 0.92, 1.0, 0.80, 0.50];
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         for (var i = 0; i < weights.length; i++)
-          Container(
+          AnimatedContainer(
+            duration: smoothDuration,
+            curve: Curves.easeOut,
             width: 2.5,
             height: 4.0 + math.max(2.0, 12.0 * amp * weights[i]),
             margin: const EdgeInsets.symmetric(horizontal: 1),

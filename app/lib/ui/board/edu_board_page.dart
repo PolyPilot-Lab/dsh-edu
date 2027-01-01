@@ -439,7 +439,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _cameraNotifier.stopGlide();
     _writingNotifier.clear();
     _stopReadAloudDeferred(oldPrefix);
-    _clearActiveCues(notify: false);
+    _clearActiveCues(notify: false, immediate: true);
     _measuredHeights.clear();
     _measuredAnchors.clear();
     _anchorVersion++;
@@ -662,8 +662,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _cueOverlay.cancelScheduled();
   }
 
-  void _clearActiveCues({bool notify = true}) {
-    _cueOverlay.clear(notify: notify);
+  void _clearActiveCues({bool notify = true, bool immediate = false}) {
+    _cueOverlay.clear(notify: notify, immediate: immediate);
     if (_cueCountNotifier.value != 0) {
       _cueCountNotifier.value = 0;
     }
@@ -785,7 +785,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         _switchDocument(updated);
       } else {
         _stopAutoPlay();
-        _clearActiveCues(notify: false);
+        _clearActiveCues(notify: false, immediate: true);
         _doc = updated;
         _revealedCount = updated.revealStepByStep ? 1 : updated.steps.length;
         _activeIndex = 0;
