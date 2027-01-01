@@ -16,6 +16,7 @@ import 'package:flutter/widgets.dart';
 import '../../board/edu_board_cue.dart';
 import '../../board/edu_board_layout.dart';
 import '../../board/edu_board_model.dart';
+import '../../board/edu_board_store.dart';
 import '../theme/motion.dart';
 import 'edu_board_canvas.dart' show EduTeacherCueState;
 import 'edu_board_motion.dart';
@@ -177,20 +178,24 @@ final class EduBoardWritingNotifier extends ChangeNotifier {
   /// Whether a writing reveal animation is currently in progress.
   bool get isWriting => _activeStepId != null && _progress < 0.999;
 
-  /// Board-writing speed: about 14 characters per second, bounded so tiny and
-  /// long steps both stay readable.
-  static const int writingCharsPerSecond = 14;
-  static const int minWritingMs = 700;
-  static const int maxWritingMs = 2600;
+  /// Default board-writing pace: ~8 characters per second (calmer than legacy 14),
+  /// bounded so tiny and long steps both stay genuinely readable line-by-line.
+  static const int writingCharsPerSecond = 8;
+  static const int minWritingMs = 1200;
+  static const int maxWritingMs = 16000;
 
-  /// Scales progressive writing duration proportionally to visible step text length.
-  static int durationMsForStep(EduBoardStep step) {
+  /// Scales progressive writing duration proportionally to visible step text length
+  /// using [pace] (default: [EduBoardWritePace.normal]).
+  static int durationMsForStep(
+    EduBoardStep step, {
+    EduBoardWritePace pace = EduBoardWritePace.normal,
+  }) {
     final chars =
-        step.title.trim().length +
-        (step.formula?.trim().length ?? 0) +
-        step.body.trim().length +
-        (step.why?.trim().length ?? 0);
-    return (chars * 1000 / writingCharsPerSecond).round().clamp(minWritingMs, maxWritingMs);
+        step.title.trim().runes.length +
+        (step.formula?.trim().runes.length ?? 0) +
+        step.body.trim().runes.length +
+        (step.why?.trim().runes.length ?? 0);
+    return pace.durationMsForChars(chars);
   }
 
   /// Returns a dedicated [ValueListenable] for [stepId] (`0.0..1.0`).
@@ -269,12 +274,13 @@ final class EduBoardWritingNotifier extends ChangeNotifier {
     EduBoardStep step, {
     TickerProvider? vsync,
     int? durationMs,
+    EduBoardWritePace pace = EduBoardWritePace.normal,
     bool reducedMotion = false,
   }) {
     startWriting(
       step.id,
       vsync: vsync,
-      durationMs: durationMs ?? durationMsForStep(step),
+      durationMs: durationMs ?? durationMsForStep(step, pace: pace),
       reducedMotion: reducedMotion,
     );
   }
