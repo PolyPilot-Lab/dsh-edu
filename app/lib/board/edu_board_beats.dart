@@ -468,12 +468,15 @@ Map<EduBoardBeatSlot, EduBoardBeatWindow> _buildProportionalWindows(
 /// With [followCardOrder], a formula's reason stays next to it and a prediction
 /// prompt precedes its gated media. A conflicting spoken anchor may delay a
 /// later section, but can never move a section ahead of its spoken phrase.
+/// Until [boundariesComplete], only explicit matches establish a timeline.
+/// An unresolved anchor and subsequent card sections wait at the end.
 EduBoardBeatTimeline resolveStepBeatTimeline(
   EduBoardStep step, {
   required List<EdgeWordBoundary> boundaries,
   int? totalAudioMs,
   int leadMs = 0,
   bool followCardOrder = false,
+  bool boundariesComplete = true,
 }) {
   final weights = _slotWeights(step);
   final hasFormula = weights.containsKey(EduBoardBeatSlot.formula);
@@ -546,7 +549,9 @@ EduBoardBeatTimeline resolveStepBeatTimeline(
   final matchedHits = <EduBoardBeatSlot, _MatchHit>{...explicitHits};
   var heuristicCursor = explicitHits[EduBoardBeatSlot.title]?.endIndex ?? 0;
 
-  for (var i = 1; i < orderedSlots.length; i++) {
+  // An earlier chunk may mention a future answer incidentally. Do not
+  // replace the author's pending phrase with that heuristic match.
+  for (var i = 1; boundariesComplete && i < orderedSlots.length; i++) {
     final slot = orderedSlots[i];
     if (matchedHits[slot] case final existing?) {
       heuristicCursor = math.max(heuristicCursor, existing.endIndex);
@@ -610,10 +615,15 @@ EduBoardBeatTimeline resolveStepBeatTimeline(
 
   double ratioForMs(int ms) => ((ms + leadMs).clamp(0, resolvedTotalMs)) / resolvedTotalMs;
 
+  final pending = boundariesComplete
+      ? -1
+      : orderedSlots.indexWhere((slot) => explicitPhrases.containsKey(slot) && !explicitHits.containsKey(slot));
+  final limit = pending < 0 ? k : pending;
   final titleHit = matchedHits[orderedSlots.first];
   starts[0] = titleHit == null ? 0.0 : ratioForMs(titleHit.triggerMs);
+  starts.fillRange(limit, k, 1.0);
   var last = 0;
-  for (var i = 1; i < k; i++) {
+  for (var i = 1; i < limit; i++) {
     final hit = matchedHits[orderedSlots[i]];
     if (hit == null) continue;
     final previous = starts[last]!;

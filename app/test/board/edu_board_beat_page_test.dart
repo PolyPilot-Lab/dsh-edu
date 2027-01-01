@@ -67,8 +67,8 @@ void main() {
   late _Speech speech;
   late List<EduBoardStep> submitted;
 
-  Future<void> open(WidgetTester tester, {bool predict = false, bool prose = false}) async {
-    SharedPreferences.setMockInitialValues({});
+  Future<void> open(WidgetTester tester, {bool predict = false, bool prose = false, bool stepByStep = false}) async {
+    SharedPreferences.setMockInitialValues({if (stepByStep) 'edu_board.advance_mode.v1': 'stepByStep'});
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -97,6 +97,7 @@ void main() {
             if (prose || predict) 'body': predict ? '先观察' : '最后总结',
           },
         },
+        if (stepByStep) {'id': 's2', 'title': '下一步', 'body': '稍后揭晓'},
       ],
     }))!;
     await tester.pumpWidget(
@@ -164,6 +165,66 @@ void main() {
     speech.finish();
     await tester.pump();
     expect(ink(tester), 1.0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('partial boundaries reveal spoken beats without disclosing future slots at the chunk end', (tester) async {
+    await open(tester, prose: true);
+    final prefix = chapters.take(2).toList();
+    speech.position(3250, prefix, complete: false);
+    await tester.pump();
+    expect(ink(tester), greaterThan(0.0));
+    speech.position(3500, prefix, complete: false);
+    await tester.pump();
+    final sections = tester.widgetList<EduBoardHandwriteReveal>(find.byType(EduBoardHandwriteReveal)).toList();
+    expect(sections[2].progress, 0.0);
+    expect(sections[3].progress, 0.0);
+    final written = ink(tester);
+    speech.position(3500, chapters);
+    await tester.pump();
+    expect(ink(tester), greaterThanOrEqualTo(written));
+    speech.position(6000, chapters);
+    await tester.pump();
+    expect(tester.widgetList<EduBoardHandwriteReveal>(find.byType(EduBoardHandwriteReveal)).elementAt(2).progress,
+        closeTo(0.5, 1e-6));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('manual restart preserves ink without applying the old ratio to a new schedule', (tester) async {
+    await open(tester);
+    speech.position(6000, lateFormula);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(card(tester).writeProgress, closeTo(0.6, 1e-6));
+    final autoplay = find.byKey(const ValueKey('edu-board-autoplay'));
+    await tester.tap(autoplay);
+    await tester.pump();
+    await tester.tap(autoplay);
+    await tester.pump();
+    expect(card(tester).readingPhase, ReadAloudPhase.loading);
+    speech.position(0, lateFormula);
+    await tester.pump();
+    expect(card(tester).writeProgress, closeTo(0.6, 1e-6));
+    expect(ink(tester), 0.0);
+    // In the resynthesized audio 60% would be past the answer.
+    speech.position(100, chapters);
+    await tester.pump();
+    expect(ink(tester), 0.0);
+    speech.position(4000, chapters);
+    await tester.pump();
+    expect(ink(tester), greaterThan(0.0));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('step pause releases finished ink after an anchored speech load times out', (tester) async {
+    await open(tester, stepByStep: true);
+    await tester.pump(const Duration(milliseconds: 1600));
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('继续下一段'), findsOneWidget);
+    expect(card(tester).readingPhase, ReadAloudPhase.idle);
+    expect(card(tester).writeProgress, 1.0);
+    expect(ink(tester), 1.0);
+    expect(find.text('稍后揭晓'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

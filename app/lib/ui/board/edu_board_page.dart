@@ -310,6 +310,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   // drift across dual clocks or detach on mode transitions.
   final Map<String, ValueNotifier<double>> _cardWriteProgress = {};
   String? _playerWriteStepId;
+  // The latest schedule can lag the visible ink after a chunk arrives or
+  // a manual resume starts a fresh utterance. Keep its clock separate.
+  EduBoardBeatTimeline? _audioBeatTimeline;
   EduBoardBeatTimeline? _beatTimeline;
   double? _beatProgress;
   late final EduBoardCueOverlayNotifier _cueOverlay = EduBoardCueOverlayNotifier(vsync: this)
@@ -1296,6 +1299,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   void _clearBeats() {
+    _audioBeatTimeline = null;
     _beatTimeline = null;
     _beatProgress = null;
   }
@@ -1414,12 +1418,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     EduBoardStep step, {
     bool glideCamera = false,
     bool replayWriting = true,
+    bool scheduleCues = true,
   }) {
     if (!mounted) return;
     final writeMs = _writingDurationMsFor(step);
     if (replayWriting) {
       _startWritingForStep(step, durationMs: writeMs);
     }
+    if (!scheduleCues) return;
     _applyCues(
       _cuesForStep(step),
       glideCamera: glideCamera,
@@ -1793,14 +1799,33 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       });
       _resetTimeRefState();
       if (!replayWriting) _finishWritingNow();
-      _playStepChoreography(step, glideCamera: false, replayWriting: replayWriting);
+      final readStep = speak || playback == _ManualSwitchPlayback.speak;
+      final voiceOwnsCues = readStep && silentIfUnconfigured;
+      _playStepChoreography(step, replayWriting: replayWriting, scheduleCues: !voiceOwnsCues);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         // The shared ledger write can finish before the append rebuilds in this frame.
         if (_pendingManualSelection == selection) _pendingManualSelection = null;
         if (mounted && _activeIndex == target && !_overview) _focusStep(target, fromIndex: prevIndex);
       });
-      if (speak || playback == _ManualSwitchPlayback.speak) {
-        _speakStep(step, forceStart: true, silentIfUnconfigured: silentIfUnconfigured);
+      if (readStep) {
+        final revision = _cueRevision;
+        _speakStep(
+          step,
+          forceStart: true,
+          silentIfUnconfigured: silentIfUnconfigured,
+          onUnavailable: () {
+            // Loading never became playback. Restore only this selection's
+            // silent marks, without restarting the handwriting or a stopped read.
+            if (!mounted || selection != _selectionRevision || revision != _cueRevision) return;
+            if (_activeIndex != target || _doc.steps.elementAtOrNull(target)?.id != step.id) return;
+            _applyCues(
+              _cuesForStep(step),
+              glideCamera: false,
+              initialDelayMs: replayWriting ? (_writingDurationMsFor(step) * 0.45).round() : 0,
+              staggerMs: 450,
+            );
+          },
+        );
       }
       onSelected?.call();
     }));
@@ -2019,6 +2044,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           }
         case EduPlayerStepPausedEffect(:final stepId):
           _cancelExpiredLectureLoad(stepId);
+          // The last tick may have hidden finished ink behind a pending
+          // voice load. There is no next tick while waiting for the student.
+          _beatProgress = 1.0;
+          _syncPlayerWriteProgress();
           _lectureRevision++;
           _playerTicker?.stop();
           _cueOverlay.cancelScheduled();
@@ -2132,23 +2161,36 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (player.currentWriteDurationMs > 0 && _beatProgress != 1.0) {
       if (boundariesChanged || prev.audioDurationMs != next.audioDurationMs) {
         final duration = next.audioDurationMs;
-        _clearBeats();
-        if (next.boundariesComplete && duration != null && next.playbackBoundaries.isNotEmpty) {
+        final prefix = !next.boundariesComplete && step.blockPhrases.isNotEmpty;
+        _audioBeatTimeline = null;
+        if ((prefix || (next.boundariesComplete && duration != null)) && next.playbackBoundaries.isNotEmpty) {
           final timeline = resolveStepBeatTimeline(
             step,
             boundaries: next.playbackBoundaries,
             totalAudioMs: duration,
             followCardOrder: true,
+            boundariesComplete: next.boundariesComplete,
           );
-          if (timeline.hasMatchedBeats) _beatTimeline = timeline;
-        } else if (!next.boundariesComplete && step.blockPhrases.isNotEmpty) {
-          // A prefix cannot tell us when a later, explicitly anchored answer
-          // is spoken. Keep it gated until the last chunk or fallback.
-          _beatProgress = 0.0;
+          if (timeline.hasMatchedBeats) _audioBeatTimeline = timeline;
         }
+        if (_beatTimeline == null) _beatProgress = prefix ? 0.0 : null;
       }
-      if (_beatTimeline case final timeline?) {
-        _beatProgress = (next.elapsedMs / timeline.totalAudioMs).clamp(0.0, 1.0);
+      if (_audioBeatTimeline case final timeline?) {
+        // Exhausting a known prefix is not utterance completion. In particular
+        // progress == 1 releases every slot, including pending anchors.
+        final ceiling = next.boundariesComplete ? 1.0 : 1.0 - 1e-9;
+        final ratio = (next.elapsedMs / timeline.totalAudioMs).clamp(0.0, ceiling);
+        // Compare in card coordinates, not fractions of different recordings.
+        // Keep the displayed timeline until the new speech catches up.
+        final visible = _beatTimeline;
+        final previous = _beatProgress ?? 0.0;
+        if (visible == null ||
+            (identical(visible, timeline)
+                ? ratio >= previous
+                : resolveBeatRevealProgress(ratio, timeline) >= resolveBeatRevealProgress(previous, visible))) {
+          _beatTimeline = timeline;
+          _beatProgress = ratio;
+        }
       }
     }
 
@@ -2593,6 +2635,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     EduBoardStep step, {
     bool forceStart = false,
     bool silentIfUnconfigured = false,
+    VoidCallback? onUnavailable,
   }) {
     final id = _readIdFor(step);
     final current = ref.read(readAloudProvider).phaseOf(id);
@@ -2600,7 +2643,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final starting = current == ReadAloudPhase.idle;
     final spoken = _spokenTextForStep(step);
     if (silentIfUnconfigured) {
-      unawaited(_readAloud.toggle(id, spoken));
+      unawaited(_readAloud.toggle(id, spoken, onError: (error) {
+        if (error is ReadAloudNotSetUp || spoken.trim().isEmpty) onUnavailable?.call();
+      }));
     } else {
       readAloudReply(context, id, spoken);
     }

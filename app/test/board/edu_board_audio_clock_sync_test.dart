@@ -59,6 +59,7 @@ class _HydratedPace extends EduBoardWritePaceController {
 
 class _ControlledReadAloud extends ReadAloudController {
   String? lastToggledId;
+  void Function(Object)? reportError;
   int stopCalls = 0;
 
   @override
@@ -74,6 +75,7 @@ class _ControlledReadAloud extends ReadAloudController {
   @override
   Future<void> toggle(String messageId, String markdown, {void Function(Object error)? onError}) async {
     lastToggledId = messageId;
+    reportError = onError;
     state = ReadAloudState(id: messageId, phase: ReadAloudPhase.loading);
   }
 
@@ -489,6 +491,63 @@ void main() {
       await tester.pump(const Duration(milliseconds: 3000));
       expect(tester.widget<EduBoardCard>(card('s1')).writeProgress, 1.0);
 
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+
+    testWidgets('failed standalone speech keeps silent annotations at the next problem', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      const problem = EduBoardStep(
+        id: 'final',
+        columnIndex: 0,
+        order: 1,
+        kind: EduStepKind.problem,
+        title: '想一想',
+        body: '请独立作答',
+      );
+      const doc = EduBoardDoc(
+        id: 'problem-cues',
+        title: '结束讲解',
+        columns: [EduBoardColumn(id: 'c1', title: '推导', steps: [step1, problem])],
+        steps: [step1, problem],
+      );
+      final controlled = _ControlledReadAloud();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            eduBoardWritePaceProvider.overrideWith(() => _HydratedPace(EduBoardWritePace.upstream)),
+            readAloudProvider.overrideWith(() => controlled),
+          ],
+          child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('zh'),
+            theme: buildLightTheme(),
+            home: EduBoardPage(
+              doc: doc,
+              archive: EduBoardArchive(rootDir: () async => throw StateError('memory')),
+              autoStartLecture: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      List<String> visible() => [
+        for (final mark in tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas)).teacherCuesGetter!()) mark.cue.id,
+      ];
+      final id = controlled.lastToggledId!;
+      controlled.emitState(ReadAloudState(id: id, phase: ReadAloudPhase.playing));
+      await tester.pump();
+      controlled.emitState(ReadAloudState(completedId: id));
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+      expect(controlled.lastToggledId, endsWith('final'));
+      controlled.emitState(const ReadAloudState());
+      controlled.reportError?.call(const ReadAloudNotSetUp());
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(visible(), contains('auto_final_underline'));
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
     });
