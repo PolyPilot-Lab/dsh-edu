@@ -132,6 +132,16 @@ final class EduMaterialRecord {
   String get paperTag => eduPaperTag(fileName, pages.map((page) => page.text));
   final String? warning;
 
+  /// An empty list owns the file-level key. A paper with only repeated
+  /// labels already used tagged keys, so it has no ownership to remember.
+  List<String>? get untaggedNumbers {
+    if (scopedKeys) return legacyNumbers.isEmpty ? null : legacyNumbers;
+    final questions = eduQuestionsFromRecord(this);
+    if (questions.isEmpty) return const [];
+    final numbers = [for (final q in questions) if (q.ledgerTag == null) q.numberLabel];
+    return numbers.isEmpty ? null : List.unmodifiable(numbers);
+  }
+
   int get pageCount => pages.length;
 
   /// Returns the cached page with exact [pageNumber], or `null` if absent.
@@ -276,9 +286,11 @@ final class EduSubjectBook {
   const EduSubjectBook({
     required this.id,
     required this.name,
+    this.ledgerSubject,
     this.accentIndex = 0,
     this.examDateIso,
     this.materials = const [],
+    this.removedLegacyNumbers = const {},
     this.boardIds = const [],
     required this.updatedAt,
     this.archived = false,
@@ -286,15 +298,30 @@ final class EduSubjectBook {
 
   final String id;
   final String name;
+
+  /// Stable subject name pinned on first rename so study-ledger keys survive
+  /// renames, delete+undo, and re-imports without losing viewed/assisted state.
+  final String? ledgerSubject;
   final int accentIndex;
   final String? examDateIso;
   final List<EduMaterialRecord> materials;
+
+  /// Only the fingerprint and untagged numbers survive the last copy's
+  /// deletion. An empty list means the old ledger used the filename alone.
+  final Map<String, List<String>> removedLegacyNumbers;
   final List<String> boardIds;
   final String updatedAt;
   final bool archived;
 
   /// Case- and whitespace-normalized subject name for deduplication and lookup.
   String get normalizedName => normalizeEduSubjectName(name);
+
+  /// Stable subject identity used when constructing study-ledger keys.
+  String get effectiveLedgerSubject {
+    final pinned = ledgerSubject?.trim();
+    if (pinned != null && pinned.isNotEmpty) return pinned;
+    return name;
+  }
 
   /// Total cached source pages across all imported materials in this subject.
   int get totalPages {
@@ -329,19 +356,25 @@ final class EduSubjectBook {
   EduSubjectBook copyWith({
     String? id,
     String? name,
+    String? ledgerSubject,
     int? accentIndex,
     String? examDateIso,
     bool clearExamDate = false,
     List<EduMaterialRecord>? materials,
+    Map<String, List<String>>? removedLegacyNumbers,
     List<String>? boardIds,
     String? updatedAt,
     bool? archived,
   }) => EduSubjectBook(
     id: id ?? this.id,
     name: name ?? this.name,
+    ledgerSubject: ledgerSubject ?? this.ledgerSubject,
     accentIndex: accentIndex ?? this.accentIndex,
     examDateIso: clearExamDate ? null : (examDateIso ?? this.examDateIso),
     materials: materials == null ? this.materials : List.unmodifiable(materials),
+    removedLegacyNumbers: removedLegacyNumbers == null
+        ? this.removedLegacyNumbers
+        : Map.unmodifiable(removedLegacyNumbers),
     boardIds: boardIds == null ? this.boardIds : List.unmodifiable(boardIds),
     updatedAt: updatedAt ?? this.updatedAt,
     archived: archived ?? this.archived,
@@ -350,9 +383,11 @@ final class EduSubjectBook {
   Map<String, Object?> toJson() => {
     'id': id,
     'name': name,
+    if (ledgerSubject != null && ledgerSubject!.trim().isNotEmpty) 'ledgerSubject': ledgerSubject,
     'accentIndex': accentIndex,
     if (examDateIso != null) 'examDateIso': examDateIso,
     'materials': [for (final material in materials) material.toJson()],
+    if (removedLegacyNumbers.isNotEmpty) 'removedLegacyNumbers': removedLegacyNumbers,
     'boardIds': boardIds,
     'updatedAt': updatedAt,
     'archived': archived,
@@ -366,6 +401,9 @@ final class EduSubjectBook {
     if (id == null || rawName == null) return null;
     final name = normalizeEduSubjectDisplayName(rawName);
     if (name.isEmpty) return null;
+    final rawLedgerSubject = _nonEmptyString(raw['ledgerSubject']);
+    final normalizedLedger = rawLedgerSubject == null ? null : normalizeEduSubjectDisplayName(rawLedgerSubject);
+    final ledgerSubject = (normalizedLedger != null && normalizedLedger.isNotEmpty) ? normalizedLedger : null;
     final accentIndex = _parseNonNegativeInt(raw['accentIndex']) ?? 0;
     final examDateIso = _nonEmptyString(raw['examDateIso']);
 
@@ -396,12 +434,7 @@ final class EduSubjectBook {
       if (papers.length < 2) continue;
       final counts = <String, int>{};
       final numbers = {
-        for (final copies in papers.values)
-          // Repeated labels already used distinct tagged keys on the old shelf.
-          copies: [
-            for (final q in eduQuestionsFromRecord(materials[copies.first]))
-              if (q.ledgerTag == null) q.numberLabel,
-          ],
+        for (final copies in papers.values) copies: materials[copies.first].untaggedNumbers ?? const <String>[],
       };
       for (final number in numbers.values.expand((labels) => labels)) {
         counts[number] = (counts[number] ?? 0) + 1;
@@ -411,6 +444,15 @@ final class EduSubjectBook {
         for (final i in entry.key) {
           materials[i] = materials[i].copyWith(scopedKeys: true, legacyNumbers: unique);
         }
+      }
+    }
+
+    final removedLegacyNumbers = <String, List<String>>{};
+    if (raw['removedLegacyNumbers'] case final Map saved) {
+      for (final MapEntry(:key, :value) in saved.entries) {
+        if (key is! String || value is! List) continue;
+        final numbers = List<String>.unmodifiable(value.whereType<String>());
+        if (value.isEmpty || numbers.isNotEmpty) removedLegacyNumbers[key] = numbers;
       }
     }
 
@@ -432,9 +474,11 @@ final class EduSubjectBook {
     return EduSubjectBook(
       id: id,
       name: name,
+      ledgerSubject: ledgerSubject,
       accentIndex: accentIndex,
       examDateIso: examDateIso,
       materials: List.unmodifiable(materials),
+      removedLegacyNumbers: Map.unmodifiable(removedLegacyNumbers),
       boardIds: List.unmodifiable(boardIds),
       updatedAt: updatedAt,
       archived: archived,
@@ -455,22 +499,31 @@ final class EduSubjectBook {
       other is EduSubjectBook &&
           id == other.id &&
           name == other.name &&
+          ledgerSubject == other.ledgerSubject &&
           accentIndex == other.accentIndex &&
           examDateIso == other.examDateIso &&
           updatedAt == other.updatedAt &&
           archived == other.archived &&
           _listEquals(materials, other.materials) &&
+          removedLegacyNumbers.length == other.removedLegacyNumbers.length &&
+          removedLegacyNumbers.entries.every(
+            (e) =>
+                other.removedLegacyNumbers.containsKey(e.key) &&
+                _listEquals(e.value, other.removedLegacyNumbers[e.key]!),
+          ) &&
           _listEquals(boardIds, other.boardIds);
 
   @override
   int get hashCode => Object.hash(
     id,
     name,
+    ledgerSubject,
     accentIndex,
     examDateIso,
     updatedAt,
     archived,
     Object.hashAll(materials),
+    Object.hashAllUnordered(removedLegacyNumbers.entries.map((e) => Object.hash(e.key, Object.hashAll(e.value)))),
     Object.hashAll(boardIds),
   );
 
@@ -547,6 +600,57 @@ final class EduBookshelfState {
       if (book.normalizedName == key) return book;
     }
     return null;
+  }
+
+  /// Finds a subject book matching [name] by current display name first, then
+  /// by its pre-rename [EduSubjectBook.effectiveLedgerSubject] alias.
+  EduSubjectBook? bookByNameOrLedgerSubject(String name) {
+    final exact = bookByName(name);
+    if (exact != null) return exact;
+    final key = normalizeEduSubjectName(name);
+    if (key.isEmpty) return null;
+    for (final book in books) {
+      if (book.ledgerSubject != null && normalizeEduSubjectName(book.effectiveLedgerSubject) == key) {
+        return book;
+      }
+    }
+    return null;
+  }
+
+  /// Returns selectable active subject display names for material intake and
+  /// batch import pickers, including unmatched historical [ledgerSubjects]
+  /// while never resurrecting archived subjects or pre-rename ledger aliases.
+  List<String> selectableSubjectNames(Iterable<String> ledgerSubjects) {
+    final result = <String>[];
+    final seen = <String>{};
+    for (final book in activeBooks) {
+      if (seen.add(book.normalizedName)) result.add(book.name);
+      if (book.ledgerSubject != null) {
+        final ledgerNorm = normalizeEduSubjectName(book.effectiveLedgerSubject);
+        if (ledgerNorm.isNotEmpty) seen.add(ledgerNorm);
+      }
+    }
+    final archivedNames = {
+      for (final book in archivedBooks) ...[
+        book.normalizedName,
+        if (book.ledgerSubject != null) normalizeEduSubjectName(book.effectiveLedgerSubject),
+      ],
+    };
+    for (final raw in ledgerSubjects) {
+      final trimmed = raw.trim();
+      final norm = normalizeEduSubjectName(trimmed);
+      if (norm.isNotEmpty && !archivedNames.contains(norm) && seen.add(norm)) {
+        result.add(trimmed);
+      }
+    }
+    return result;
+  }
+
+  /// Resolves the stable study-ledger subject key for [subjectName], preserving
+  /// the owning book's pre-rename [EduSubjectBook.effectiveLedgerSubject].
+  String ledgerSubjectForName(String subjectName) {
+    final book = bookByNameOrLedgerSubject(subjectName);
+    return book?.effectiveLedgerSubject ?? subjectName;
   }
 
   /// Locates the exact [EduSourcePageRecord] matching the supplied provenance
@@ -649,7 +753,9 @@ final class EduBookshelfState {
     if (subjectFilter.isNotEmpty) {
       final exact = <EduSubjectBook>[
         for (final book in books)
-          if (book.normalizedName == subjectFilter) book,
+          if (book.normalizedName == subjectFilter ||
+              (book.ledgerSubject != null && normalizeEduSubjectName(book.effectiveLedgerSubject) == subjectFilter))
+            book,
       ];
       if (exact.isNotEmpty) return exact;
       return [

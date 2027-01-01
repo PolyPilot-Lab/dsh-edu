@@ -386,6 +386,52 @@ void main() {
       }
     });
 
+    test('late anchors remain lower bounds, even in the last millisecond or before a collision', () {
+      final step = _makeStep(
+        blockPhrases: const {'formula': '关键公式', 'why': '推导原因', 'body': '结尾答案'},
+      );
+      final timeline = resolveStepBeatTimeline(
+        step,
+        boundaries: [
+          _b(0, 100, '开头'),
+          _b(9800, 100, '关键公式'),
+          _b(9950, 20, '推导原因'),
+          _b(9999, 1, '结尾答案'),
+        ],
+        totalAudioMs: 10000,
+        followCardOrder: true,
+      );
+      expect(timeline.orderedSlots, [
+        EduBoardBeatSlot.title,
+        EduBoardBeatSlot.formula,
+        EduBoardBeatSlot.why,
+        EduBoardBeatSlot.body,
+      ]);
+      for (final slot in timeline.orderedSlots.skip(1)) {
+        final window = timeline.windows[slot]!;
+        final start = window.anchorMs! / 10000;
+        expect(window.startRatio, start);
+        expect(window.progressAt(start - 0.0001), 0.0);
+        expect(window.progressAt(start), 0.0);
+        expect(window.progressAt(1.0), 1.0);
+      }
+      expect(timeline.progressFor(EduBoardBeatSlot.formula, 0.97), 0.0);
+      expect(timeline.progressFor(EduBoardBeatSlot.formula, 0.99), closeTo(2 / 3, 1e-6));
+    });
+
+    test('card order delays an out-of-order beat instead of exposing a future formula', () {
+      final timeline = resolveStepBeatTimeline(
+        _makeStep(blockPhrases: const {'formula': '后讲公式', 'why': '先讲原因', 'body': '先讲正文'}),
+        boundaries: [_b(100, 100, '先讲正文'), _b(200, 100, '先讲原因'), _b(9800, 200, '后讲公式')],
+        followCardOrder: true,
+      );
+      for (final slot in timeline.orderedSlots.skip(1)) {
+        final window = timeline.windows[slot]!;
+        expect(window.startRatio, greaterThanOrEqualTo(window.anchorMs! / 10000));
+        expect(window.progressAt(0.97), 0.0);
+      }
+    });
+
     test('handles leadMs, delayed title beat, and colliding anchors gracefully', () {
       final step = _makeStep(
         blockPhrases: const {
@@ -497,7 +543,7 @@ void main() {
       List<EduBoardHandwriteReveal> reveals() =>
           tester.widgetList<EduBoardHandwriteReveal>(find.byType(EduBoardHandwriteReveal)).toList();
 
-      // Order in widget tree: [0]=title, [1]=formula(singleLine), [2]=body, [3]=why.
+      // The formula reason sits under the formula, before the prose in the widget tree.
       // At p=0.30 (before formula beat at 0.50): title is writing (0.60), formula/body/why stay 0.0!
       var current = reveals();
       expect(current, hasLength(4));
@@ -523,8 +569,8 @@ void main() {
       current = reveals();
       expect(current[0].progress, 1.0);
       expect(current[1].progress, 1.0);
-      expect(current[2].progress, closeTo(0.50, 1e-4));
-      expect(current[3].progress, 0.0);
+      expect(current[2].progress, 0.0);
+      expect(current[3].progress, closeTo(0.50, 1e-4));
 
       final bodyClippers = tester
           .widgetList<ClipPath>(find.descendant(of: find.byType(EduBoardHandwriteReveal), matching: find.byType(ClipPath)))
@@ -540,12 +586,13 @@ void main() {
       current = reveals();
       expect(current[0].progress, 1.0);
       expect(current[1].progress, 1.0);
-      expect(current[2].progress, 1.0);
-      expect(current[3].progress, closeTo(0.50, 1e-4));
+      expect(current[2].progress, closeTo(0.50, 1e-4));
+      expect(current[3].progress, 1.0);
     });
 
     testWidgets('preserves #87 paused-step placeholder when writeProgress is 0 even with beatTimeline', (tester) async {
       final step = _makeStep(
+        formula: 'x=2',
         blockPhrases: const {'formula': 'f撇1'},
       );
       final timeline = resolveStepBeatTimeline(
@@ -567,8 +614,10 @@ void main() {
       expect(find.text('第 1 步已暂停'), findsOneWidget);
       final visibility = tester.widget<Visibility>(find.byType(Visibility).first);
       expect(visibility.visible, isFalse);
-      // Stroke formula must not appear while paused at 0.
-      expect(find.byType(EduStrokeFormulaView), findsNothing);
+      // Stroke-capable formulas stay mounted to measure geometry, with no
+      // ink drawn under the hidden card while paused.
+      final strokes = tester.widgetList<EduStrokeFormulaView>(find.byType(EduStrokeFormulaView, skipOffstage: false));
+      expect(strokes.single.progress, 0.0);
     });
 
     testWidgets('falls back identically to default slicing when beatTimeline is null or unmatched', (tester) async {

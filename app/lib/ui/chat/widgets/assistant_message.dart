@@ -59,6 +59,8 @@ class AssistantMessage extends StatefulWidget {
     this.onRegenerate,
     this.regenerating = false,
     this.onQuote,
+    this.onEduAskSelection,
+    this.onEduBoardSelection,
     this.onSecondLook,
     this.footnote,
     this.onTap,
@@ -84,6 +86,12 @@ class AssistantMessage extends StatefulWidget {
 
   /// 「引用」:整条回复,或「选择文字」里选中的一段,放到输入框上方。
   final ValueChanged<String>? onQuote;
+
+  /// EDU 模式下选区快捷「追问此处」;非 EDU 或只读场景传 null。
+  final ValueChanged<String>? onEduAskSelection;
+
+  /// EDU 模式下选区快捷「白板精讲」;非 EDU 或只读场景传 null。
+  final ValueChanged<String>? onEduBoardSelection;
 
   /// 「叫别的 Agent 看看」;null = 没有别的 Agent,或这不是对话的最后一条回复。
   final VoidCallback? onSecondLook;
@@ -238,6 +246,8 @@ class _AssistantMessageState extends State<AssistantMessage> {
             MessageSelection(
               text: text,
               onQuote: widget.onQuote,
+              onEduAskSelection: widget.onEduAskSelection,
+              onEduBoardSelection: widget.onEduBoardSelection,
               onMore: () => _menu(text),
               onTap: widget.onTap,
               live: streaming,
@@ -392,7 +402,14 @@ class _AssistantMessageState extends State<AssistantMessage> {
       case MessageAction.copy:
         await copyMessage(context, text);
       case MessageAction.selectText:
-        await showSelectTextSheet(context, text, markdown: true, onQuote: onQuote);
+        await showSelectTextSheet(
+          context,
+          text,
+          markdown: true,
+          onQuote: onQuote,
+          onEduAskSelection: widget.onEduAskSelection,
+          onEduBoardSelection: widget.onEduBoardSelection,
+        );
       case MessageAction.quote:
         onQuote?.call(text);
       case MessageAction.share:

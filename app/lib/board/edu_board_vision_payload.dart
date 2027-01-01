@@ -5,9 +5,11 @@
 // Kept outside lib/ui/ to obey test/arch/import_direction_test.dart.
 
 import 'dart:math' as math;
-import 'dart:ui' show Rect;
+import 'dart:ui' show Offset, Rect;
 
+import 'edu_board_cue.dart';
 import 'edu_board_ink.dart';
+import 'edu_board_lasso.dart';
 import 'edu_board_model.dart';
 
 /// Cropped world-space handwriting region + step context ready for VLM grading.
@@ -16,12 +18,14 @@ final class EduInkRegionCapture {
     required this.worldBounds,
     required this.strokes,
     required this.steps,
+    this.lassoPolygon = const [],
     this.studentIntent,
   });
 
   final Rect worldBounds;
   final List<EduInkStroke> strokes;
   final List<EduBoardStep> steps;
+  final List<Offset> lassoPolygon;
   final String? studentIntent;
 
   bool get hasStrokes => strokes.isNotEmpty;
@@ -29,17 +33,103 @@ final class EduInkRegionCapture {
   String? get primaryStepId => steps.isEmpty ? null : steps.first.id;
 }
 
+/// Returns a copy of [doc] strictly trimmed to the steps currently visible to
+/// the student, preventing unrevealed steps or 0-progress voice-gated
+/// placeholders from leaking into VLM prompts, snapshot headers, or cue IDs.
+///
+/// A step is included iff `step.order < revealedCount` and its write progress
+/// in [stepWriteProgress] (defaulting to `1.0` when omitted) is `> 0.0`.
+/// For a step still mid-writing (`0 < progress < 0.999`), unrevealed `body`,
+/// `why`, and `say` are omitted (and `formula` is kept only once its writing
+/// slice has begun), so only publicly visible content is exposed.
+EduBoardDoc visibleBoardForVision(
+  EduBoardDoc doc, {
+  required int revealedCount,
+  Map<String, double> stepWriteProgress = const {},
+  Set<String> unlockedPredictStepIds = const {},
+}) {
+  final limit = revealedCount.clamp(0, doc.steps.length);
+  final visibleIdSet = <String>{};
+  for (final step in doc.steps) {
+    if (step.order >= limit) continue;
+    final progress = stepWriteProgress[step.id] ?? 1.0;
+    if (!progress.isFinite || progress <= 0.0) continue;
+    visibleIdSet.add(step.id);
+  }
+
+  final visibleById = <String, EduBoardStep>{};
+  final visibleSteps = <EduBoardStep>[];
+  for (final step in doc.steps) {
+    if (!visibleIdSet.contains(step.id)) continue;
+    final progress = stepWriteProgress[step.id] ?? 1.0;
+    final sanitized = _sanitizeVisibleStep(
+      doc,
+      step,
+      visibleIdSet: visibleIdSet,
+      writeProgress: progress,
+      predictUnlocked: unlockedPredictStepIds.contains(step.id),
+    );
+    visibleSteps.add(sanitized);
+    visibleById[step.id] = sanitized;
+  }
+
+  final visibleColumns = <EduBoardColumn>[];
+  final visibleColumnIds = <String>{};
+  for (final col in doc.columns) {
+    final colSteps = <EduBoardStep>[
+      for (final step in col.steps) ?visibleById[step.id],
+    ];
+    if (colSteps.isEmpty) continue;
+    visibleColumns.add(EduBoardColumn(id: col.id, title: col.title, steps: List.unmodifiable(colSteps)));
+    visibleColumnIds.add(col.id);
+  }
+
+  final visibleLinks = [
+    for (final link in doc.branchLinks)
+      if (visibleIdSet.contains(link.fromStepId) && visibleColumnIds.contains(link.toColumnId)) link,
+  ];
+
+  return doc.copyWith(
+    steps: List.unmodifiable(visibleSteps),
+    columns: List.unmodifiable(visibleColumns),
+    branchLinks: List.unmodifiable(visibleLinks),
+  );
+}
+
+/// Filters [stepRects] to only rectangles belonging to steps in [visibleDoc].
+Map<String, Rect> visibleStepRectsForDoc(Map<String, Rect> stepRects, EduBoardDoc visibleDoc) {
+  if (stepRects.isEmpty || visibleDoc.steps.isEmpty) return const {};
+  final visibleIds = {for (final step in visibleDoc.steps) step.id};
+  return {
+    for (final entry in stepRects.entries)
+      if (visibleIds.contains(entry.key)) entry.key: entry.value,
+  };
+}
+
+/// Filters [allStrokes] to free-canvas strokes and strokes anchored to steps in
+/// [visibleDoc], excluding strokes attached to unrevealed or hidden steps.
+List<EduInkStroke> visibleInkStrokesForDoc(List<EduInkStroke> allStrokes, EduBoardDoc visibleDoc) {
+  if (allStrokes.isEmpty) return const [];
+  final visibleIds = {for (final step in visibleDoc.steps) step.id};
+  return List.unmodifiable([
+    for (final stroke in allStrokes)
+      if (stroke.cardId == null || visibleIds.contains(stroke.cardId)) stroke,
+  ]);
+}
+
 /// Filters [allStrokes] overlapping or adjacent (within [margin] world units)
 /// to any step card in [targetStepIds].
 ///
-/// When [targetStepIds] yields no nearby strokes (for example, when the student
-/// writes a scratch derivation in open canvas space), falls back to the latest
-/// connected ink cluster seeded from `allStrokes.last`.
+/// When [allowLatestClusterFallback] is true and [targetStepIds] yields no
+/// nearby strokes (for example, quick capture without an explicit lasso), falls
+/// back to the latest connected ink cluster seeded from `allStrokes.last`.
+/// Explicit lasso selections must set [allowLatestClusterFallback] to false.
 List<EduInkStroke> selectStrokesNearSteps({
   required List<EduInkStroke> allStrokes,
   required Map<String, Rect> stepRects,
   required Set<String> targetStepIds,
   double margin = 64.0,
+  bool allowLatestClusterFallback = true,
 }) {
   if (allStrokes.isEmpty) return const [];
   final effectiveMargin = margin.isFinite && margin > 0 ? margin : 0.0;
@@ -64,22 +154,24 @@ List<EduInkStroke> selectStrokesNearSteps({
       }
       if (matched) nearby.add(stroke);
     }
-    if (nearby.isNotEmpty) {
+    if (nearby.isNotEmpty || !allowLatestClusterFallback) {
       return List.unmodifiable(nearby);
     }
   }
 
+  if (!allowLatestClusterFallback) return const [];
   return _selectLatestInkCluster(allStrokes, gap: effectiveMargin);
 }
 
-/// Computes a tight world-space bounding rectangle enclosing [strokes] and
-/// [stepRects], expanded by [padding] on all sides.
+/// Computes a tight world-space bounding rectangle enclosing [strokes],
+/// [stepRects], and optional [lassoPolygon], expanded by [padding] on all sides.
 ///
-/// Returns [Rect.zero] if neither [strokes] (with points) nor finite non-empty
-/// [stepRects] are supplied.
+/// Returns [Rect.zero] if neither [strokes] (with points), finite non-empty
+/// [stepRects], nor finite [lassoPolygon] points are supplied.
 Rect computeCaptureWorldRect({
   required List<EduInkStroke> strokes,
   required List<Rect> stepRects,
+  List<Offset> lassoPolygon = const [],
   double padding = 28.0,
 }) {
   final pad = padding.isFinite && padding > 0 ? padding : 0.0;
@@ -100,38 +192,85 @@ Rect computeCaptureWorldRect({
       include(rect);
     }
   }
+  Rect? polyRect;
+  for (final p in lassoPolygon) {
+    if (!p.dx.isFinite || !p.dy.isFinite) continue;
+    final ptRect = Rect.fromLTRB(p.dx, p.dy, p.dx, p.dy);
+    polyRect = polyRect == null ? ptRect : polyRect.expandToInclude(ptRect);
+  }
+  if (polyRect != null) {
+    include(polyRect);
+  }
 
   if (union == null) return Rect.zero;
   return union!.inflate(pad);
 }
 
-/// Convenience helper that assembles an [EduInkRegionCapture] from board state,
-/// selected step ids, and all canvas ink strokes.
+/// Convenience helper that assembles an [EduInkRegionCapture] from visible board
+/// state, selected step ids, optional world-space [lassoPolygon], and canvas
+/// ink strokes.
+///
+/// When [lassoPolygon] is supplied (non-empty), stroke selection uses exact
+/// polygon/polyline hit-testing ([selectInkStrokesInLasso]) and never falls
+/// back to `_selectLatestInkCluster`.
 EduInkRegionCapture captureEduInkRegion({
   required EduBoardDoc doc,
   required List<EduInkStroke> allStrokes,
   required Map<String, Rect> stepRects,
   required Set<String> targetStepIds,
+  List<Offset>? lassoPolygon,
+  EduLassoGesture? lassoGesture,
+  double lassoZoom = 1.0,
+  bool allowLatestClusterFallback = true,
   double margin = 64.0,
   double padding = 28.0,
   String? studentIntent,
 }) {
-  final selectedStrokes = selectStrokesNearSteps(
-    allStrokes: allStrokes,
-    stepRects: stepRects,
-    targetStepIds: targetStepIds,
-    margin: margin,
-  );
+  final scopedRects = visibleStepRectsForDoc(stepRects, doc);
+  final scopedStrokes = visibleInkStrokesForDoc(allStrokes, doc);
+  final finiteLasso = <Offset>[
+    if (lassoPolygon != null)
+      for (final p in lassoPolygon)
+        if (p.dx.isFinite && p.dy.isFinite) p,
+  ];
+  final hasExplicitLasso = finiteLasso.isNotEmpty;
 
-  // Include explicitly targeted steps; if open-space fallback triggered with no
-  // targets, pull in any step card that overlaps the selected ink cluster.
+  final List<EduInkStroke> selectedStrokes;
+  if (hasExplicitLasso) {
+    final directHits = selectInkStrokesInLasso(finiteLasso, scopedStrokes, zoom: lassoZoom);
+    if (directHits.isNotEmpty || targetStepIds.isEmpty) {
+      selectedStrokes = directHits;
+    } else {
+      final gesture = lassoGesture ?? classifyLassoGesture(finiteLasso, zoom: lassoZoom);
+      selectedStrokes = gesture == EduLassoGesture.loop
+          ? const []
+          : selectStrokesNearSteps(
+              allStrokes: scopedStrokes,
+              stepRects: scopedRects,
+              targetStepIds: targetStepIds,
+              margin: margin,
+              allowLatestClusterFallback: false,
+            );
+    }
+  } else {
+    selectedStrokes = selectStrokesNearSteps(
+      allStrokes: scopedStrokes,
+      stepRects: scopedRects,
+      targetStepIds: targetStepIds,
+      margin: margin,
+      allowLatestClusterFallback: allowLatestClusterFallback,
+    );
+  }
+
+  // Include explicitly targeted visible steps. Only pull in overlapping step
+  // cards automatically when no explicit blank-canvas lasso was drawn.
   final matchedStepIds = <String>{
     for (final id in targetStepIds)
-      if (stepRects.containsKey(id)) id,
+      if (scopedRects.containsKey(id)) id,
   };
-  if (matchedStepIds.isEmpty && selectedStrokes.isNotEmpty) {
+  if (!hasExplicitLasso && matchedStepIds.isEmpty && selectedStrokes.isNotEmpty) {
     final strokeUnion = computeCaptureWorldRect(strokes: selectedStrokes, stepRects: const [], padding: margin);
-    for (final MapEntry(:key, :value) in stepRects.entries) {
+    for (final MapEntry(:key, :value) in scopedRects.entries) {
       if (_isUsableRect(value) && _rectsWithinMargin(strokeUnion, value, 0)) {
         matchedStepIds.add(key);
       }
@@ -144,7 +283,7 @@ EduInkRegionCapture captureEduInkRegion({
   ];
   final includedRects = <Rect>[
     for (final step in steps)
-      if (stepRects[step.id] case final rect? when _isUsableRect(rect)) rect,
+      if (scopedRects[step.id] case final rect? when _isUsableRect(rect)) rect,
   ];
 
   // If the student wrote far away in open space (even though a step was active),
@@ -156,7 +295,8 @@ EduInkRegionCapture captureEduInkRegion({
       );
   final worldBounds = computeCaptureWorldRect(
     strokes: selectedStrokes,
-    stepRects: strokesTouchSteps || selectedStrokes.isEmpty ? includedRects : const [],
+    stepRects: hasExplicitLasso || strokesTouchSteps || selectedStrokes.isEmpty ? includedRects : const [],
+    lassoPolygon: finiteLasso,
     padding: padding,
   );
 
@@ -164,24 +304,44 @@ EduInkRegionCapture captureEduInkRegion({
     worldBounds: worldBounds,
     strokes: selectedStrokes,
     steps: List.unmodifiable(steps),
+    lassoPolygon: List.unmodifiable(finiteLasso),
     studentIntent: studentIntent,
   );
 }
 
 /// Builds a concise, surgical multimodal grading prompt accompanying the
 /// cropped whiteboard ink PNG attachment.
+///
+/// All referenced steps, excerpts, and example `stepId`s are strictly bounded
+/// to [doc]'s visible steps (optionally further clipped by [revealedCount] and
+/// [stepWriteProgress] via [visibleBoardForVision]).
 String buildInkVisionPrompt({
   required EduBoardDoc doc,
   required List<EduBoardStep> steps,
   required int strokeCount,
   EduBoardSurface surface = EduBoardSurface.whiteboard,
   String? customQuestion,
+  bool hasLassoOverlay = false,
+  int? revealedCount,
+  Map<String, double> stepWriteProgress = const {},
 }) {
+  final effectiveDoc = (revealedCount != null || stepWriteProgress.isNotEmpty)
+      ? visibleBoardForVision(
+          doc,
+          revealedCount: revealedCount ?? doc.steps.length,
+          stepWriteProgress: stepWriteProgress,
+        )
+      : doc;
+  final visibleById = {for (final step in effectiveDoc.steps) step.id: step};
+  final effectiveSteps = <EduBoardStep>[
+    for (final step in steps) ?visibleById[step.id],
+  ];
+
   final buf = StringBuffer()
     ..writeln('【白板手写截图 · 批改请求】')
-    ..write('课题：「${doc.title}」');
-  if (doc.subject != null && doc.subject!.trim().isNotEmpty) {
-    buf.write('（${doc.subject!.trim()}）');
+    ..write('课题：「${effectiveDoc.title}」');
+  if (effectiveDoc.subject != null && effectiveDoc.subject!.trim().isNotEmpty) {
+    buf.write('（${effectiveDoc.subject!.trim()}）');
   }
   buf.writeln();
 
@@ -193,24 +353,29 @@ String buildInkVisionPrompt({
   } else {
     buf.writeln('当前截图区域未检测到新增手写笔迹（$surfaceNote），请结合截图中的步骤卡回应。');
   }
+  if (hasLassoOverlay) {
+    buf.writeln('图中紫色虚线轮廓为学生在白板世界坐标系中画出的真实套索选区，请重点聚焦框内笔迹与对应步骤。');
+  }
 
-  if (steps.isNotEmpty) {
-    buf.writeln('截图对应白板步骤（图中标签 #序号 与下方 stepId 一一对应）：');
-    for (final step in steps) {
+  if (effectiveSteps.isNotEmpty) {
+    buf.writeln('截图对应白板可见步骤（图中标签 #序号 与下方 stepId 一一对应）：');
+    for (final step in effectiveSteps) {
       buf.write('- #${step.order + 1} (stepId: "${step.id}", ${step.kind.label}) ${step.title}');
       if (step.formula != null && step.formula!.trim().isNotEmpty) {
         buf.write(' | 公式：${_compactInline(step.formula!, maxLen: 96)}');
       }
       if (step.body.trim().isNotEmpty) {
-        buf.write(' | 要点：${_compactInline(step.body, maxLen: 72)}');
+        buf.write(' | 要点：${_compactInline(step.body, maxLen: 140)}');
       }
       buf.writeln();
     }
-  } else if (doc.steps.isNotEmpty) {
-    buf.writeln('学生在白板空白区自由手写演算（未圈定特定卡片）。课题可引用步骤：');
-    for (final step in doc.steps.take(4)) {
+  } else if (effectiveDoc.steps.isNotEmpty) {
+    buf.writeln('学生在白板空白区自由手写演算（未圈定特定卡片）。当前白板已可见步骤（仅可引用下方已展开步骤）：');
+    for (final step in effectiveDoc.steps.take(4)) {
       buf.writeln('- #${step.order + 1} (stepId: "${step.id}", ${step.kind.label}) ${step.title}');
     }
+  } else {
+    buf.writeln('学生在白板空白区自由手写演算（当前暂无已展开的步骤卡片）。');
   }
 
   final question = customQuestion?.trim();
@@ -218,20 +383,137 @@ String buildInkVisionPrompt({
     buf.writeln('学生补充提问：「$question」');
   }
 
+  final exampleStepId = effectiveSteps.isNotEmpty
+      ? effectiveSteps.first.id
+      : (effectiveDoc.steps.isNotEmpty ? effectiveDoc.steps.first.id : null);
+
   buf
     ..writeln()
     ..writeln('批改要求（严格遵守）：')
     ..writeln('1. 仔细查看附带的「白板手写截图」，逐行读取学生真实写出的式子、符号、画圈或箭头，切勿臆测未写内容。')
     ..writeln('2. 先明确肯定并保留写对的部分，说明哪一步思路或推导已经正确，不要全盘重写。')
-    ..writeln('3. 只精准指出**第一处**出现错误、漏条件或卡壳的行/步骤，点明原因并给出一步修正提示，绝不直接甩整套标准答案。')
-    ..writeln(
-      '4. 回复末尾附 1–2 条精准 ```dsh-board-cue JSON（引用上方 stepId，例如 '
-      '{"kind":"circle","stepId":"${steps.isNotEmpty ? steps.first.id : (doc.steps.isNotEmpty ? doc.steps.first.id : 's1')}",'
+    ..writeln('3. 只精准指出**第一处**出现错误、漏条件或卡壳的行/步骤，点明原因并给出一步修正提示，绝不直接甩整套标准答案。');
+  if (exampleStepId != null) {
+    buf.writeln(
+      '4. 回复末尾附 1–2 条精准 ```dsh-board-cue JSON（仅引用上方已可见 stepId，例如 '
+      '{"kind":"circle","stepId":"$exampleStepId",'
       '"target":"formula","color":"red","note":"检查这步符号"}）标出关键出错位置；'
       '若补充一条过渡支线能帮学生跨过卡点，可附一段简短 ```dsh-board-patch JSON 分支。',
     );
+  } else {
+    buf.writeln(
+      '4. 当前白板尚无已展开的步骤卡片，请直接针对截图中的手写推导给出逐行反馈，切勿引用未展开步骤；'
+      '若补充一条过渡支线能帮学生跨过卡点，可附一段简短 ```dsh-board-patch JSON 分支。',
+    );
+  }
 
   return buf.toString().trimRight();
+}
+
+EduBoardStep _sanitizeVisibleStep(
+  EduBoardDoc fullDoc,
+  EduBoardStep step, {
+  required Set<String> visibleIdSet,
+  required double writeProgress,
+  required bool predictUnlocked,
+}) {
+  final fullyRevealed = writeProgress >= 0.999;
+  final predictLocked = step.predict != null && !predictUnlocked;
+  final hasFormula = step.formula != null && step.formula!.trim().isNotEmpty;
+  final hasBody = step.body.trim().isNotEmpty;
+  final hasInteractive = step.lab != null || step.uiJson != null;
+  final predictHasMedia = step.predict != null && (hasFormula || hasInteractive);
+  final predictWrapsMedia = predictLocked && (hasFormula || hasInteractive);
+  final predictWrapsBodyOnly = predictLocked && !predictWrapsMedia && hasBody;
+  final slices = _writingSliceStarts(step, predictHasMedia: predictHasMedia);
+  final formulaVisible =
+      !predictWrapsMedia && hasFormula && (fullyRevealed || writeProgress > slices.formulaStart + 0.001);
+  // When predict wraps the formula/lab, EduBoardCard renders and writes the
+  // prompt body above the gate before the formula slice begins.
+  final bodyVisible =
+      !predictWrapsBodyOnly &&
+      hasBody &&
+      (fullyRevealed || (predictHasMedia && writeProgress > slices.bodyStart + 0.001));
+  final visibleCues = <EduBoardCue>[
+    for (final cue in step.cues)
+      if (_cueTargetsVisibleIds(fullDoc, cue, owner: step, visibleIdSet: visibleIdSet)) cue,
+  ];
+  final visiblePhrases = {
+    for (final cue in visibleCues) cue.id: ?step.cuePhrases[cue.id],
+  };
+  if (fullyRevealed &&
+      !predictLocked &&
+      visibleCues.length == step.cues.length &&
+      visiblePhrases.length == step.cuePhrases.length) {
+    return step;
+  }
+  return EduBoardStep(
+    id: step.id,
+    columnIndex: step.columnIndex,
+    order: step.order,
+    kind: step.kind,
+    title: step.title,
+    body: bodyVisible ? step.body : '',
+    formula: formulaVisible ? step.formula : null,
+    why: fullyRevealed && !predictLocked ? step.why : null,
+    tag: formulaVisible ? step.tag : null,
+    say: fullyRevealed && !predictLocked ? step.say : null,
+    lab: fullyRevealed && !predictWrapsMedia ? step.lab : null,
+    uiJson: fullyRevealed && !predictWrapsMedia ? step.uiJson : null,
+    cues: List.unmodifiable(visibleCues),
+    cuePhrases: Map.unmodifiable(visiblePhrases),
+    predict: step.predict,
+    sourceRef: step.sourceRef,
+    closedBook: step.closedBook,
+    allowScratchpad: step.allowScratchpad,
+  );
+}
+
+/// Mirrors `EduBoardCard`'s visual top-to-bottom section timeline weights so
+/// mid-write vision/quote trimming never reveals a formula before its writing
+/// slice begins (including body-first ordering when `predict` wraps media).
+({double bodyStart, double formulaStart}) _writingSliceStarts(
+  EduBoardStep step, {
+  required bool predictHasMedia,
+}) {
+  final hasFormula = step.formula != null && step.formula!.trim().isNotEmpty;
+  final hasBody = step.body.trim().isNotEmpty;
+  final hasWhy = step.why != null && step.why!.trim().isNotEmpty;
+  final hasInteractive = step.lab != null || step.uiJson != null;
+  final whyUnderFormula = hasWhy && hasFormula;
+  const titleWeight = 0.18;
+  final formulaWeight = hasFormula ? 0.34 : 0.0;
+  final whyFormulaWeight = whyUnderFormula ? (step.why!.trim().runes.length / 32.0).clamp(0.12, 0.85) : 0.0;
+  final bodyWeight = hasBody ? (step.body.trim().runes.length / 22.0).clamp(0.36, 3.20) : 0.0;
+  final whyWeight = hasWhy && !whyUnderFormula ? (step.why!.trim().runes.length / 32.0).clamp(0.14, 1.10) : 0.0;
+  final interactiveWeight = step.lab != null ? 0.26 : (hasInteractive ? 0.16 : 0.0);
+  final totalWeight = titleWeight + formulaWeight + whyFormulaWeight + bodyWeight + whyWeight + interactiveWeight;
+  if (predictHasMedia) {
+    return (
+      bodyStart: titleWeight / totalWeight,
+      formulaStart: (titleWeight + bodyWeight) / totalWeight,
+    );
+  }
+  return (
+    bodyStart: (titleWeight + formulaWeight + whyFormulaWeight) / totalWeight,
+    formulaStart: titleWeight / totalWeight,
+  );
+}
+
+bool _cueTargetsVisibleIds(
+  EduBoardDoc doc,
+  EduBoardCue cue, {
+  required EduBoardStep owner,
+  required Set<String> visibleIdSet,
+}) {
+  if (cue.kind == EduCueKind.clear) return true;
+  final target = (cue.stepId == null && cue.stepOrder == null) ? owner : cue.resolveStep(doc);
+  if (target == null || !visibleIdSet.contains(target.id)) return false;
+  if (cue.toStepId case final destId?) {
+    final dest = EduBoardCue(id: cue.id, kind: EduCueKind.focus, stepId: destId).resolveStep(doc);
+    if (dest == null || !visibleIdSet.contains(dest.id)) return false;
+  }
+  return true;
 }
 
 List<EduInkStroke> _selectLatestInkCluster(List<EduInkStroke> allStrokes, {required double gap}) {

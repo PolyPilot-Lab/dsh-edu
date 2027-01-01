@@ -54,8 +54,8 @@ final class EduBoardBeatWindow {
 
   /// Local `0.0..1.0` reveal progress of this slot at linear step progress [ratio].
   double progressAt(double ratio) {
-    if (ratio <= 0.001) return 0.0;
-    if (ratio >= 0.999) return 1.0;
+    if (ratio >= 1.0) return 1.0;
+    if (ratio <= startRatio) return 0.0;
     final span = endRatio - startRatio;
     if (span <= 1e-6) return ratio >= startRatio ? 1.0 : 0.0;
     return ((ratio - startRatio) / span).clamp(0.0, 1.0);
@@ -465,17 +465,31 @@ Map<EduBoardBeatSlot, EduBoardBeatWindow> _buildProportionalWindows(
 /// back to monotonic heuristic matching on the step's formula/prose. When
 /// [boundaries] is empty or no slot matches, returns baseline weight-proportional
 /// windows with `hasMatchedBeats == false` so offline/visual replay is unchanged.
+/// With [followCardOrder], a formula's reason stays next to it and a prediction
+/// prompt precedes its gated media. A conflicting spoken anchor may delay a
+/// later section, but can never move a section ahead of its spoken phrase.
 EduBoardBeatTimeline resolveStepBeatTimeline(
   EduBoardStep step, {
   required List<EdgeWordBoundary> boundaries,
   int? totalAudioMs,
   int leadMs = 0,
+  bool followCardOrder = false,
 }) {
   final weights = _slotWeights(step);
-  final canonicalSlots = [
-    for (final s in EduBoardBeatSlot.values)
-      if (weights.containsKey(s)) s,
-  ];
+  final hasFormula = weights.containsKey(EduBoardBeatSlot.formula);
+  final promptFirst = step.predict != null && (hasFormula || weights.containsKey(EduBoardBeatSlot.lab));
+  final order = followCardOrder
+      ? [
+          EduBoardBeatSlot.title,
+          if (promptFirst) EduBoardBeatSlot.body,
+          EduBoardBeatSlot.formula,
+          if (hasFormula) EduBoardBeatSlot.why,
+          if (!promptFirst) EduBoardBeatSlot.body,
+          if (!hasFormula) EduBoardBeatSlot.why,
+          EduBoardBeatSlot.lab,
+        ]
+      : EduBoardBeatSlot.values;
+  final canonicalSlots = order.where(weights.containsKey).toList();
 
   final index = _BoundaryIndex.from(boundaries);
   final resolvedTotalMs = math.max(totalAudioMs ?? 0, index.totalDurationMs);
@@ -520,7 +534,7 @@ EduBoardBeatTimeline resolveStepBeatTimeline(
     for (var i = 1; i < orderedSlots.length; i++)
       if (explicitHits.containsKey(orderedSlots[i])) i,
   ];
-  if (explicitNonTitleIndices.length >= 2) {
+  if (!followCardOrder && explicitNonTitleIndices.length >= 2) {
     final sortedSlots = [for (final i in explicitNonTitleIndices) orderedSlots[i]]
       ..sort((a, b) => explicitHits[a]!.triggerMs.compareTo(explicitHits[b]!.triggerMs));
     for (var k = 0; k < explicitNonTitleIndices.length; k++) {
@@ -587,35 +601,26 @@ EduBoardBeatTimeline resolveStepBeatTimeline(
     );
   }
 
-  // 3. Convert matched timestamps into contiguous, strictly monotonic [start, end] windows.
+  // The spoken start is a lower bound. Never reserve a fixed tail by
+  // moving late answers earlier. Collisions consume only the time left and
+  // a boundary at the very end is released at completion.
   final k = orderedSlots.length;
-  final minSpan = math.min(0.04, 0.5 / k);
   final starts = List<double?>.filled(k + 1, null);
   starts[k] = 1.0;
 
   double ratioForMs(int ms) => ((ms + leadMs).clamp(0, resolvedTotalMs)) / resolvedTotalMs;
 
-  if (matchedHits[orderedSlots[0]] case final titleHit?) {
-    starts[0] = ratioForMs(titleHit.triggerMs).clamp(0.0, 1.0 - k * minSpan);
-  } else {
-    starts[0] = 0.0;
-  }
-
-  var prevAnchoredIdx = 0;
-  var prevAnchoredRatio = starts[0]!;
+  final titleHit = matchedHits[orderedSlots.first];
+  starts[0] = titleHit == null ? 0.0 : ratioForMs(titleHit.triggerMs);
+  var last = 0;
   for (var i = 1; i < k; i++) {
     final hit = matchedHits[orderedSlots[i]];
     if (hit == null) continue;
-    final minAllowed = math.max(
-      starts[0]! + i * minSpan,
-      prevAnchoredRatio + (i - prevAnchoredIdx) * minSpan,
-    );
-    final maxAllowed = 1.0 - (k - i) * minSpan;
-    final lower = math.min(minAllowed, maxAllowed);
-    final r = ratioForMs(hit.triggerMs).clamp(lower, maxAllowed);
-    starts[i] = r;
-    prevAnchoredIdx = i;
-    prevAnchoredRatio = r;
+    final previous = starts[last]!;
+    final spoken = ratioForMs(hit.triggerMs);
+    final gap = math.min(1.0 / resolvedTotalMs, (1.0 - previous) / (k - last));
+    starts[i] = spoken > previous ? spoken : previous + gap * (i - last);
+    last = i;
   }
 
   // Interpolate unanchored spans proportionally using slot weights.

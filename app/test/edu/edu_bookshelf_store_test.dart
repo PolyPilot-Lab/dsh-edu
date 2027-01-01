@@ -6,6 +6,22 @@ import 'package:dsh_app/edu/edu_bookshelf_store.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+class _SpyBookshelfRepository extends EduBookshelfRepository {
+  _SpyBookshelfRepository({required super.rootDir});
+
+  bool failNextSave = false;
+  int saveCount = 0;
+
+  @override
+  Future<void> save(EduBookshelfState state) async {
+    saveCount++;
+    if (failNextSave) {
+      throw const FileSystemException('simulated disk write failure');
+    }
+    await super.save(state);
+  }
+}
+
 void main() {
   group('EduBookshelfModel', () {
     test('JSON roundtrip preserves versioned v:1 state and all fields', () {
@@ -293,6 +309,45 @@ void main() {
       expect(reopened.books.last.name, '物理');
     });
 
+    test('batch deletion and undo retry failed reads without overwriting unseen imports', () async {
+      final original = await seedShelf();
+      final repo = EduBookshelfRepository(rootDir: () async => tempDir);
+      var unavailable = true;
+      final container = createContainer(rootDir: () async {
+        if (unavailable) throw const FileSystemException('storage unavailable');
+        return tempDir;
+      });
+      addTearDown(container.dispose);
+      final shelf = container.read(eduBookshelfProvider.notifier);
+      final selection = {original.id: {'old'}};
+      await expectLater(shelf.removeMaterialsBySubject(selection), throwsA(isA<EduBookshelfReadException>()));
+      expect((await repo.load()).books, [original]);
+
+      unavailable = false;
+      final deleting = shelf.removeMaterialsBySubject(selection);
+      final reload = shelf.reload();
+      final removed = await deleting;
+      expect(removed[original.id], [oldMaterial]);
+      final deleted = await reload;
+      expect(deleted.bookById(original.id)!.materials, isEmpty);
+
+      unavailable = true;
+      await expectLater(shelf.reload(), throwsA(isA<EduBookshelfReadException>()));
+      final added = oldMaterial.copyWith(id: 'other');
+      final updated = deleted.copyWith(books: [original.copyWith(materials: [added])]);
+      await repo.save(updated);
+      await expectLater(shelf.restoreMaterialsBySubject(removed), throwsA(isA<EduBookshelfReadException>()));
+      expect(container.read(eduBookshelfProvider), deleted);
+      expect(await repo.load(), updated);
+
+      unavailable = false;
+      final restoring = shelf.restoreMaterialsBySubject(removed);
+      await shelf.ready;
+      expect(container.read(eduBookshelfProvider).bookById(original.id)!.materials, [oldMaterial, added]);
+      expect(await restoring, isTrue);
+      expect(await repo.load(), container.read(eduBookshelfProvider));
+    });
+
     test('corrupt on-disk files recover cleanly to empty and allow fresh atomic saves', () async {
       final repo = EduBookshelfRepository(rootDir: () async => tempDir);
       final storageFile = await repo.storageFile();
@@ -543,6 +598,211 @@ void main() {
       });
       expect(parsed.books.map((b) => b.id), ['orig_id']);
       expect(parsed.activeSubjectId, isNull);
+    });
+
+    test('single and batch delete persist atomically and never resurrect after reload', () async {
+      final spyRepo = _SpyBookshelfRepository(rootDir: () async => tempDir);
+      final container1 = ProviderContainer(
+        overrides: [
+          eduBookshelfRepoProvider.overrideWithValue(spyRepo),
+          eduBookshelfClockProvider.overrideWithValue(() => fakeNow),
+        ],
+      );
+      addTearDown(container1.dispose);
+      final notifier1 = container1.read(eduBookshelfProvider.notifier);
+
+      final math = await notifier1.ensureSubject('高等数学');
+      const m1 = EduMaterialRecord(id: 'm1', fileName: '卷1.pdf', format: 'pdf', importedAt: '2026-05-10T01:00:00Z');
+      const m2 = EduMaterialRecord(id: 'm2', fileName: '卷2.pdf', format: 'pdf', importedAt: '2026-05-10T02:00:00Z');
+      const m3 = EduMaterialRecord(id: 'm3', fileName: '卷3.pdf', format: 'pdf', importedAt: '2026-05-10T03:00:00Z');
+      const m4 = EduMaterialRecord(id: 'm4', fileName: '卷4.pdf', format: 'pdf', importedAt: '2026-05-10T04:00:00Z');
+      await notifier1.addMaterial(math.id, m1);
+      await notifier1.addMaterial(math.id, m2);
+      await notifier1.addMaterial(math.id, m3);
+      await notifier1.addMaterial(math.id, m4);
+
+      // Single delete persists and returns true; deleting missing ID returns false without saving.
+      final savesBeforeSingle = spyRepo.saveCount;
+      expect(await notifier1.removeMaterial(math.id, 'm1'), isTrue);
+      expect(spyRepo.saveCount - savesBeforeSingle, 1);
+      expect(await notifier1.removeMaterial(math.id, 'missing'), isFalse);
+      expect(spyRepo.saveCount - savesBeforeSingle, 1);
+
+      // Batch delete persists in a single repository write and returns removed records in order.
+      final savesBeforeBatch = spyRepo.saveCount;
+      final removed = await notifier1.removeMaterials(math.id, {'m2', 'm4', 'nonexistent'});
+      expect(spyRepo.saveCount - savesBeforeBatch, 1);
+      expect(removed, [m2, m4]);
+      expect(container1.read(eduBookshelfProvider).bookById(math.id)!.materials, [m3]);
+
+      // Cold-restart container loads persisted state: deleted items do NOT resurrect.
+      final container2 = createContainer();
+      addTearDown(container2.dispose);
+      await container2.read(eduBookshelfProvider.notifier).ready;
+      expect(container2.read(eduBookshelfProvider).bookById(math.id)!.materials, [m3]);
+    });
+
+    test('save failure on removeMaterial / removeMaterials / restoreMaterials leaves state untouched and throws', () async {
+      final spyRepo = _SpyBookshelfRepository(rootDir: () async => tempDir);
+      final container = ProviderContainer(
+        overrides: [
+          eduBookshelfRepoProvider.overrideWithValue(spyRepo),
+          eduBookshelfClockProvider.overrideWithValue(() => fakeNow),
+        ],
+      );
+      addTearDown(container.dispose);
+      final notifier = container.read(eduBookshelfProvider.notifier);
+
+      final math = await notifier.ensureSubject('高等数学');
+      const m1 = EduMaterialRecord(id: 'm1', fileName: '卷1.pdf', format: 'pdf', importedAt: '2026-05-10T01:00:00Z');
+      const m2 = EduMaterialRecord(id: 'm2', fileName: '卷2.pdf', format: 'pdf', importedAt: '2026-05-10T02:00:00Z');
+      await notifier.addMaterial(math.id, m1);
+      await notifier.addMaterial(math.id, m2);
+      final stateBeforeFailure = container.read(eduBookshelfProvider);
+
+      // Simulate disk write failure on removeMaterial & removeMaterials.
+      spyRepo.failNextSave = true;
+      await expectLater(notifier.removeMaterial(math.id, 'm1'), throwsA(isA<FileSystemException>()));
+      expect(container.read(eduBookshelfProvider), stateBeforeFailure);
+      expect((await spyRepo.load()).bookById(math.id)!.materials, [m1, m2]);
+
+      await expectLater(notifier.removeMaterials(math.id, {'m1', 'm2'}), throwsA(isA<FileSystemException>()));
+      expect(container.read(eduBookshelfProvider), stateBeforeFailure);
+      expect((await spyRepo.load()).bookById(math.id)!.materials, [m1, m2]);
+
+      // Queue remains healthy after failures: once disk recovers, deletion persists cleanly.
+      spyRepo.failNextSave = false;
+      final removed = await notifier.removeMaterials(math.id, {'m1'});
+      expect(removed, [m1]);
+      expect(container.read(eduBookshelfProvider).bookById(math.id)!.materials, [m2]);
+
+      // Simulate disk write failure during restoreMaterials: memory remains unchanged and error propagates.
+      spyRepo.failNextSave = true;
+      await expectLater(notifier.restoreMaterials(math.id, removed), throwsA(isA<FileSystemException>()));
+      expect(container.read(eduBookshelfProvider).bookById(math.id)!.materials, [m2]);
+      expect((await spyRepo.load()).bookById(math.id)!.materials, [m2]);
+    });
+
+    test('undo restores original shelf order and leaves the latest import last', () async {
+      final container = createContainer();
+      addTearDown(container.dispose);
+      final notifier = container.read(eduBookshelfProvider.notifier);
+      final math = await notifier.ensureSubject('数学');
+      EduMaterialRecord material(String id) =>
+          EduMaterialRecord(id: id, fileName: '$id.pdf', format: 'pdf', importedAt: fakeNow.toIso8601String());
+      final a = material('A');
+      final b = material('B');
+      final c = material('C');
+      List<EduMaterialRecord> materials() => container.read(eduBookshelfProvider).bookById(math.id)!.materials;
+
+      await notifier.addMaterial(math.id, a);
+      await notifier.addMaterial(math.id, b);
+      expect(materials(), [a, b]);
+      final removed = await notifier.removeMaterials(math.id, {'A'});
+      expect(materials(), [b]);
+      await notifier.addMaterial(math.id, c);
+      expect(materials(), [b, c]);
+      expect(await notifier.restoreMaterials(math.id, removed), isTrue);
+      expect(materials(), [a, b, c]);
+      expect((await notifier.reload()).bookById(math.id)!.materials, [a, b, c]);
+    });
+
+    test('batch undo preserves each subject order and skips other deletions', () async {
+      final container = createContainer();
+      addTearDown(container.dispose);
+      final notifier = container.read(eduBookshelfProvider.notifier);
+      final math = await notifier.ensureSubject('数学');
+      final physics = await notifier.ensureSubject('物理');
+      for (final id in ['A', 'B', 'C', 'D']) {
+        final material = EduMaterialRecord(id: id, fileName: '$id.pdf', format: 'pdf', importedAt: '');
+        await notifier.addMaterial(math.id, material);
+        await notifier.addMaterial(physics.id, material);
+      }
+      final removed = await notifier.removeMaterialsBySubject({
+        math.id: {'D', 'B'},
+        physics.id: {'C', 'A'},
+      });
+      await notifier.removeMaterial(math.id, 'A');
+      await notifier.addMaterial(
+        math.id,
+        const EduMaterialRecord(id: 'E', fileName: 'E.pdf', format: 'pdf', importedAt: ''),
+      );
+      expect(await notifier.restoreMaterialsBySubject(removed), isTrue);
+      final restored = await notifier.reload();
+      expect(restored.bookById(math.id)!.materials.map((m) => m.id), ['B', 'C', 'D', 'E']);
+      expect(restored.bookById(physics.id)!.materials.map((m) => m.id), ['A', 'B', 'C', 'D']);
+    });
+
+    test('restoreMaterials surgically re-inserts missing IDs without clobbering materials added during undo window', () async {
+      final spyRepo = _SpyBookshelfRepository(rootDir: () async => tempDir);
+      final container = ProviderContainer(
+        overrides: [
+          eduBookshelfRepoProvider.overrideWithValue(spyRepo),
+          eduBookshelfClockProvider.overrideWithValue(() => fakeNow),
+        ],
+      );
+      addTearDown(container.dispose);
+      final notifier = container.read(eduBookshelfProvider.notifier);
+
+      final math = await notifier.ensureSubject('高等数学');
+      const m1 = EduMaterialRecord(id: 'm1', fileName: '旧卷1.pdf', format: 'pdf', importedAt: '2026-05-10T01:00:00Z');
+      const m2 = EduMaterialRecord(id: 'm2', fileName: '旧卷2.pdf', format: 'pdf', importedAt: '2026-05-10T02:00:00Z');
+      const m3 = EduMaterialRecord(id: 'm3', fileName: '保留卷3.pdf', format: 'pdf', importedAt: '2026-05-10T03:00:00Z');
+      await notifier.addMaterial(math.id, m1);
+      await notifier.addMaterial(math.id, m2);
+      await notifier.addMaterial(math.id, m3);
+
+      // Delete m1 and m2.
+      final removed = await notifier.removeMaterials(math.id, {'m1', 'm2'});
+      expect(removed, [m1, m2]);
+
+      // Before undo, user imports m4 and a fresh replacement with id 'm2'.
+      const m4 = EduMaterialRecord(id: 'm4', fileName: '期间新增卷4.pdf', format: 'pdf', importedAt: '2026-05-10T05:00:00Z');
+      const m2New = EduMaterialRecord(id: 'm2', fileName: '新版卷2.pdf', format: 'pdf', importedAt: '2026-05-10T06:00:00Z');
+      await notifier.addMaterial(math.id, m4);
+      await notifier.addMaterial(math.id, m2New);
+
+      // Surgical undo inserts m1 (missing), preserves m4, and does NOT overwrite m2New with stale m2.
+      final savesBeforeRestore = spyRepo.saveCount;
+      expect(await notifier.restoreMaterials(math.id, removed), isTrue);
+      expect(spyRepo.saveCount - savesBeforeRestore, 1);
+
+      final afterUndo = container.read(eduBookshelfProvider).bookById(math.id)!.materials;
+      expect(afterUndo, [m1, m3, m4, m2New]);
+      expect((await spyRepo.load()).bookById(math.id)!.materials, [m1, m3, m4, m2New]);
+
+      // Calling restoreMaterials again when all IDs already exist is a no-op with zero writes.
+      final savesBeforeNoop = spyRepo.saveCount;
+      expect(await notifier.restoreMaterials(math.id, removed), isFalse);
+      expect(spyRepo.saveCount, savesBeforeNoop);
+    });
+
+    test('deleting bookshelf records never deletes external files or subject boards', () async {
+      final externalUserFile = File('${tempDir.path}${Platform.pathSeparator}user_original_exam.pdf');
+      await externalUserFile.writeAsString('original pdf bytes');
+
+      final container = createContainer();
+      addTearDown(container.dispose);
+      final notifier = container.read(eduBookshelfProvider.notifier);
+
+      final math = await notifier.ensureSubject('高等数学');
+      await notifier.linkBoard(math.id, 'board_keep');
+      await notifier.addMaterial(
+        math.id,
+        EduMaterialRecord(
+          id: 'mat_ref',
+          fileName: externalUserFile.path,
+          format: 'pdf',
+          importedAt: '2026-05-10T01:00:00Z',
+        ),
+      );
+
+      expect(await notifier.removeMaterial(math.id, 'mat_ref'), isTrue);
+      expect(await externalUserFile.exists(), isTrue);
+      expect(await externalUserFile.readAsString(), 'original pdf bytes');
+      final book = container.read(eduBookshelfProvider).bookById(math.id)!;
+      expect(book.materials, isEmpty);
+      expect(book.boardIds, ['board_keep']);
     });
   });
 }

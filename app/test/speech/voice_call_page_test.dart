@@ -30,7 +30,8 @@ import '../chat/support/harness.dart';
 import 'speech_fakes.dart';
 
 void main() {
-  setUp(() => SharedPreferences.setMockInitialValues({}));
+  // Use the fake speech resolver below instead of opening an Edge WebSocket in widget tests.
+  setUp(() => SharedPreferences.setMockInitialValues({speechVoiceKeys.plain: '{"source":"deepseek"}'}));
 
   /// [still]: the system asks for less motion. [opened] runs on the page's first frame.
   Future<(FakeAudio, FakeConversation)> pumpCall(

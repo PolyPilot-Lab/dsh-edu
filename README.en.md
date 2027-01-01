@@ -3,38 +3,73 @@
 </p>
 
 <p align="center">
-  <img src="app/assets/brand/emblem.svg" alt="DSH-EDU" width="96" height="96">
+  <img src="docs/assets/hero-dsh-edu.jpg" alt="DSH-EDU — Import course slides to generate practice problems, with an interactive whiteboard" width="100%">
 </p>
 
 <h1 align="center">Turn lecture slides into points on your final</h1>
 
 <p align="center">
   <b>DSH-EDU · An open-source AI workbook for university students</b><br>
-  Import your slides and ask AI for new problems based on the examples. Practice until you can solve them without hints.
+  Drop in slides. Build your own question bank.
 </p>
 
 <p align="center">
+  <b><a href="https://polypilot-lab.github.io/dsh-edu-site/#practice">Try a Live Problem Online</a></b> ·
   <a href="https://github.com/PolyPilot-Lab/dsh-edu/releases"><b>Download for macOS / Android</b></a> ·
   <a href="docs/guide/en/02-models.md">Set up a model</a> ·
-  <a href="https://github.com/PolyPilot-Lab/dsh-edu-site">Website source</a>
+  <a href="https://polypilot-lab.github.io/dsh-edu-site/">Website</a> (<a href="https://github.com/PolyPilot-Lab/dsh-edu-site">source</a>)
 </p>
 
 <p align="center">
+  <a href="https://github.com/PolyPilot-Lab/dsh-edu/releases"><img alt="Release" src="https://img.shields.io/github/v/release/PolyPilot-Lab/dsh-edu?include_prereleases&label=Release&color=1F5E7A&style=flat-square"></a>
+  <a href="https://github.com/PolyPilot-Lab/dsh-edu/actions/workflows/ci.yml"><img alt="DSH-EDU CI" src="https://img.shields.io/github/actions/workflow/status/PolyPilot-Lab/dsh-edu/ci.yml?branch=main&label=CI&style=flat-square"></a>
   <a href="LICENSE"><img alt="License AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-1F5E7A?style=flat-square"></a>
   <a href="ASSETS.md"><img alt="Brand Assets" src="https://img.shields.io/badge/Brand-Original%20DSH--EDU-2F8F83?style=flat-square"></a>
 </p>
 
 ## Start with one problem from class
 
-1. **Try it on your own.** Import a PPTX file or a PDF with selectable text, or paste a problem. Choose “遮答案先试做” to hide the answer, check the question, and send it.
-2. **Ask for a hint if you get stuck.** Problems where you used a hint or viewed the answer stay in the pending list (“待独立过”) on your bookshelf. Pick up there next time.
-3. **Try a fresh problem.** In a closed-book retest (“闭卷复测”), solve a new problem on the same concept without hints to mark the original as independently solved. For essay questions, check your work against the source material. The app records self-checks separately.
+- Import a PPTX deck, a PDF with selectable text, or paste a problem directly — reference answers stay masked while you try first.
+- Check a hint whenever you get stuck; any item where you view a hint or answer is logged under **Pending** on your bookshelf.
+- Open **Closed-Book Retest** and solve a fresh variant on the same concept unassisted to mark the original **Independently Solved** (essay items record self-checks against source pages separately).
 
-Try this prompt with a problem from your slides.
+### Why not just use a plain chat box?
 
-> Write a new problem that tests the same concept in a different way. Go beyond changing the numbers. Give me just the question and wait for my attempt before explaining it.
+| Final-exam study bottleneck | Plain AI chat | DSH-EDU |
+| --- | --- | --- |
+| Reading a solution feels like knowing it | Scrolls past and fosters false confidence | Viewing any hint or answer logs **Pending** until a fresh closed-book variant passes unassisted |
+| Asking about one step buries the proof | Linear chat scatters derivations | Native 2D infinite whiteboard opens a side branch without overwriting existing steps or ink |
+| Slide answers spoil the problem | Pasting a full slide reveals the solution | Offline exam splitter masks answers per question with one-tap original-page provenance |
+| AI guesses whether your algebra matches | Hallucinates equivalence or misses the first error | Local exact math equivalence verifier (`verify-math`) + handwritten scratchpad mistake-first grading |
 
-The app parses course materials and stores practice records locally. Generating problems requires an internet connection and a configured model. Your provider may charge for usage.
+### Interface preview
+
+The preview below automatically adapts to GitHub's light and dark themes:
+
+<table>
+  <tr>
+    <td width="74%" align="center" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/edu-board-showcase-dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/edu-board-showcase-light.png">
+        <img src="docs/assets/edu-board-showcase-light.png" alt="DSH-EDU interactive whiteboard showing two-column calculus labs (tangent slope and Riemann sum) with a red callout cue and voice narration bar" width="100%">
+      </picture>
+      <br>
+      <b>Interactive Whiteboard &amp; Live Labs</b><br>
+      <sub>Two-column calculus board (tangent slope &amp; Riemann sum) with dynamic callout cues, ink lasso, and voice narration</sub>
+    </td>
+    <td width="26%" align="center" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/edu-source-reveal-dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/edu-source-reveal-light.png">
+        <img src="docs/assets/edu-source-reveal-light.png" alt="DSH-EDU verbatim source viewer sheet for university calculus with per-question masked answers, viewed status logging, and a draft request for a whiteboard explanation" width="100%">
+      </picture>
+      <br>
+      <b>Verbatim Source &amp; Masked Answers</b><br>
+      <sub>Highlights original slide pages, keeps each answer masked until revealed (logged as viewed), and prepares a whiteboard request for you to review and send</sub>
+    </td>
+  </tr>
+</table>
 
 ## Features and implementation
 
@@ -79,7 +114,8 @@ The app parses course materials and stores practice records locally. Generating 
 | `app/lib/ui/board/`, `app/lib/ui/board/labs/` | 120fps native 2D infinite whiteboard canvas, step cards, isolated controllers, offscreen ink PNG snapshot renderer, inline student scratchpad, closed-book verification panel, full-duplex voice dock, and universal interactive lab widgets |
 | `app/lib/ui/edu/` | Academic Studio visual tokens `edu_studio_tokens.dart`, Study Desk home `edu_study_desk.dart`, Bookshelf Drawer `edu_bookshelf_drawer.dart`, Material Intake sheet `edu_material_intake_sheet.dart`, Source Viewer sheet `edu_source_viewer_sheet.dart`, Exam Sprint bar `edu_sprint_bar.dart`, and Study Event Pill `edu_study_event_pill.dart` |
 | `app/lib/speech/edge_tts.dart`, `app/lib/speech/call/edu_board_call.dart` | Pure-Dart Edge TTS client (with `WordBoundary` timings & fallback) and full-duplex whiteboard voice lecturing |
-| `app/assets/skills/dsh-edu/` | Managed tutoring skill: `SKILL.md`, zero-dependency local anti-self-deception ledger & `verify-math` script `ledger.mjs` (installed as `scripts/ledger.mjs`), and `ui-preset.json` |
+| `app/assets/skills/dsh-edu/`, `edu-board/`, `edu-practice/`, `edu-source/` | Managed tutoring skills: `dsh-edu` (core tutoring guide, bundled `ledger.mjs`, and `ui-preset.json`) plus entry skills `edu-board` (direct whiteboard lecture), `edu-practice` (masked-answer practice), and `edu-source` (original-page lookup) |
+| `sdk/edu-skill/` | Single source of truth for the local anti-self-deception ledger and real-number equivalence verifier (`ledger.mjs`, `real-equivalence.mjs`), bundled into `app/assets/skills/dsh-edu/ledger.mjs` via `node sdk/edu-skill/sync.mjs` |
 | `packages/` | DSH client and core Dart packages (underlying compatibility preserved; non-study entries hidden at the education shell layer) |
 | `runtime/edu-opt/` | Pure-JS backend pedagogical optimization engine: exact math/worked-chain/speech verification `verify.mjs`, spoiler-free exam splitter `split-exam.mjs`, LinUCB contextual-bandit director `edu-director.mjs`, 5-wall anti-benchmaxxing harness `eval-opt.mjs`, and CLI `edu-opt-cli.mjs` |
 | `runtime/` | Upstream DSH local runtime assembly, patch chain, and tests (including `runtime/tests/dsh-edu-ledger.test.mjs` and `runtime/tests/dsh-edu-opt.test.mjs`) |
@@ -88,38 +124,52 @@ The app parses course materials and stores practice records locally. Generating 
 
 ## Verification
 
-Requires Flutter `3.47.7`, Node `>= 20` (verified on Node `22.24.0`), and Python 3. Set `DSH_TEST_FONT_DIR` to a directory containing the Noto Sans CJK font files when running Flutter widget tests.
+Requires Flutter `3.47.7`, Node `>= 20` (CI and local verified on Node `22.24.0`), and Python 3. Before running Flutter widget tests, ensure `DSH_TEST_FONT_DIR` points to a directory containing `NotoSansCJK-{Light,Regular,Bold}.ttc` (defaults to `/usr/share/fonts/noto-cjk` on Linux; on macOS, export `DSH_TEST_FONT_DIR="$HOME/Developer/dsh-test-fonts"` matching the macOS build script, otherwise widget tests fail immediately with `Test font missing`).
 
 ```bash
-# 1. Local anti-self-deception ledger, backend pedagogical optimizer & 5-wall anti-benchmaxxing gate, ui-preset, l10n & docs hygiene
+# 1. Managed skill sync, local anti-self-deception ledger, backend pedagogical optimizer & 5-wall anti-benchmaxxing gate, ui-preset, l10n, offline replay viewer & docs hygiene
+node sdk/edu-skill/sync.mjs --check
 node --test runtime/tests/dsh-edu-ledger.test.mjs runtime/tests/dsh-edu-opt.test.mjs
 node runtime/edu-opt/edu-opt-cli.mjs --verify-anti-benchmax
 node app/assets/skills/dsh-go-ui/check.mjs app/assets/skills/dsh-edu/ui-preset.json
 python3 app/tool/l10n_merge.py --check
+python3 app/tool/make_replay_viewer.py --check
+node --test tooling/tests/share-landing.test.mjs
 python3 tooling/check_docs_hygiene.py
+python3 -m unittest tooling/test_check_docs_hygiene.py
 
 # 2. Flutter static analysis & 5-pillar cross-module end-to-end journey test
+# macOS example: export DSH_TEST_FONT_DIR="$HOME/Developer/dsh-test-fonts"
 cd app
-flutter pub get
-flutter analyze
-flutter test test/edu/edu_100x_journey_test.dart
+flutter pub get --enforce-lockfile
+flutter analyze --no-pub
+flutter test --no-pub test/edu/edu_100x_journey_test.dart
 
-# 3. Full DSH-EDU, whiteboard, shell, speech & architecture test suite
-flutter test \
+# 3. Full DSH-EDU core test suite (aligned with .github/workflows/ci.yml)
+flutter test --no-pub --concurrency=4 \
   test/edu \
   test/board \
   test/state/study_ledger_state_test.dart \
+  test/state/composer_insert_test.dart \
   test/chat/edu_study_empty_state_test.dart \
+  test/chat/composer_insert_flow_test.dart \
+  test/chat/draft_store_test.dart \
   test/chat/edu_chat_cleanup_test.dart \
   test/drawer/edu_ledger_drawer_test.dart \
   test/settings/edge_tts_settings_test.dart \
+  test/settings/privacy_edu_test.dart \
   test/shell/quick_panel_test.dart \
   test/shell/edu_shell_smoke_test.dart \
   test/shell/shell_logic_test.dart \
   test/shell/root_gate_autostart_test.dart \
+  test/desktop/desktop_render_perf_test.dart \
+  test/desktop/quit_agents_test.dart \
   test/speech/edge_tts_test.dart \
+  test/companion/companion_voice_test.dart \
   test/companion/companion_voice_source_test.dart \
+  test/companion/companion_voice_boundaries_test.dart \
   test/ui_config/schema_sync_test.dart \
+  test/ui_config/edu_skill_install_test.dart \
   test/ui_config/skill_install_test.dart \
   test/arch/import_direction_test.dart \
   test/arch/social_boundary_test.dart
@@ -127,14 +177,14 @@ flutter test \
 
 ### Android & macOS Release Build Notes
 
-To build a sideloadable AGPL-3.0 Android `arm64` APK with the bundled local runtime, prepare `runtime/out/arm64-v8a` and pass `--no-companion --no-star` to omit external non-AGPL companion packs and star prompts; on macOS, build and ad-hoc sign the desktop release bundle via `tooling/desktop/macos/build-client.sh`:
+To build a sideloadable AGPL-3.0 Android `arm64` APK with the bundled local runtime, prepare `runtime/out/arm64-v8a` and pass `--no-companion --no-star` to omit external non-AGPL companion packs and star prompts. Note that `runtime/build-runtime.sh` targets an `x86_64 Linux` host and uses Bash 4+ associative arrays (`declare -A`), so it fails under macOS's stock Bash 3.2. On Apple Silicon macOS, build and locally ad-hoc sign the desktop release bundle via `tooling/desktop/macos/build-client.sh`:
 
 ```bash
-# Android arm64 Release APK (AGPL-3.0 clean)
+# Android arm64 Release APK (AGPL-3.0 clean; run runtime/build-runtime.sh on x86_64 Linux / Bash 4+)
 bash runtime/build-runtime.sh arm64-v8a
 bash tooling/build-apk.sh -f arm64 --no-companion --no-star
 
-# macOS arm64 Release desktop bundle (outputs dist/DSH-EDU.zip)
+# macOS arm64 Release desktop bundle (outputs dist/DSH-EDU.zip, locally ad-hoc signed)
 bash tooling/desktop/macos/build-client.sh
 ```
 
@@ -142,6 +192,7 @@ bash tooling/desktop/macos/build-client.sh
 
 ## Known Boundaries
 
+- **Prerelease & signing**: The current public release (`v0.5.0-alpha`) is an early prerelease; back up important study records before upgrading and verify downloads against `SHA256SUMS.txt`. The Android `arm64-v8a` APK uses an **Android Debug** signature for sideload testing (an existing install signed with a different key cannot be upgraded in place), and the Apple Silicon macOS ZIP uses a local **ad-hoc** signature without Apple notarization (Gatekeeper may warn on first launch).
 - **Distribution**: Android inherits `targetSdk = 28` for local rootfs execution (sideload APK only; not eligible for Google Play). iOS requires self-signed IPA; HarmonyOS requires sideloaded HAP.
 - The DSH runtime, document parser, math verifier, and study ledger run locally. **AI explanations, handwriting feedback, and new practice problems require an internet connection.** Your model provider receives the content you send and may charge for usage.
 - **Edge TTS**: Relies on Microsoft's unofficial Read Aloud WebSocket endpoint (internet required; falls back to system TTS with staggered cue timing on error).

@@ -298,6 +298,8 @@ Future<void> showSelectTextSheet(
   String text, {
   bool markdown = false,
   ValueChanged<String>? onQuote,
+  ValueChanged<String>? onEduAskSelection,
+  ValueChanged<String>? onEduBoardSelection,
 }) {
   return showAppSheet<void>(
     context,
@@ -315,17 +317,38 @@ Future<void> showSelectTextSheet(
               Navigator.pop(sheet);
               onQuote(selected);
             },
+      onEduAskSelection: onEduAskSelection == null
+          ? null
+          : (selected) {
+              Navigator.pop(sheet);
+              onEduAskSelection(selected);
+            },
+      onEduBoardSelection: onEduBoardSelection == null
+          ? null
+          : (selected) {
+              Navigator.pop(sheet);
+              onEduBoardSelection(selected);
+            },
     ),
   );
 }
 
 class _SelectTextSheet extends StatefulWidget {
-  const _SelectTextSheet({required this.text, required this.markdown, required this.onCopyAll, this.onQuote});
+  const _SelectTextSheet({
+    required this.text,
+    required this.markdown,
+    required this.onCopyAll,
+    this.onQuote,
+    this.onEduAskSelection,
+    this.onEduBoardSelection,
+  });
 
   final String text;
   final bool markdown;
   final VoidCallback onCopyAll;
   final ValueChanged<String>? onQuote;
+  final ValueChanged<String>? onEduAskSelection;
+  final ValueChanged<String>? onEduBoardSelection;
 
   @override
   State<_SelectTextSheet> createState() => _SelectTextSheetState();
@@ -337,20 +360,28 @@ class _SelectTextSheetState extends State<_SelectTextSheet> {
 
   Widget _toolbar(BuildContext context, SelectableRegionState region) {
     final items = [...region.contextMenuButtonItems];
-    final onQuote = widget.onQuote;
     final selected = _selected;
-    if (onQuote != null && selected.trim().isNotEmpty) {
+    if (selected.trim().isNotEmpty) {
       final copy = items.indexWhere((item) => item.type == ContextMenuButtonType.copy);
-      items.insert(
-        copy + 1,
-        ContextMenuButtonItem(
-          label: MessageAction.quote.label,
-          onPressed: () {
-            region.hideToolbar();
-            onQuote(selected);
-          },
-        ),
-      );
+      var at = copy + 1;
+      void add(String label, ValueChanged<String>? callback, {bool clear = false}) {
+        if (callback == null) return;
+        items.insert(
+          at++,
+          ContextMenuButtonItem(
+            label: label,
+            onPressed: () {
+              region.hideToolbar();
+              if (clear) region.clearSelection();
+              callback(selected);
+            },
+          ),
+        );
+      }
+
+      add(MessageAction.quote.label, widget.onQuote);
+      add('追问此处', widget.onEduAskSelection, clear: true);
+      add('白板精讲', widget.onEduBoardSelection, clear: true);
     }
     return glassSelectionToolbar(context, region.contextMenuAnchors, items);
   }
