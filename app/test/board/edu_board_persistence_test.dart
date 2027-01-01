@@ -302,6 +302,56 @@ void main() {
     expect((await archive.listSnapshots()).single.sourceFileName, 'hidden-answer.pdf');
   });
 
+  test('repairing a legacy count cannot invent patch history for a new anonymous retest', () async {
+    final root = await Directory.systemTemp.createTemp('board-retest-count-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(rootDir: () async => root);
+    final (old, _, replay) = _legacyAppend();
+    final original = old.copyWith(stepCount: 0, sessionId: 'A', inkJson: _stroke(10), inkStrokeCount: 1);
+    await archive.saveSnapshot(original);
+    final migrated = await archive.migrateLegacyInk(
+      original.id,
+      sessionId: 'A',
+      legacyReveal: 1,
+      stepCount: replay.steps.length,
+      rawBoardJson: EduBoardSnapshot.fromDoc(replay).rawBoardJson,
+    );
+    expect(migrated!.retestHistoryFor(replay, sessionId: 'A'), isNull);
+    expect(migrated.stepCount, 1);
+    expect(migrated.inkJson, original.inkJson);
+    expect(migrated.revealedCount, 1);
+    expect((await archive.listSnapshots()).single.stepCount, 1);
+  });
+
+  test('reopening the same board repairs the shelf after legacy preferences have been cleared', () async {
+    final root = await Directory.systemTemp.createTemp('board-reopen-count-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(rootDir: () async => root);
+    final board = _branch(_board('A'));
+    final original = EduBoardSnapshot.fromDoc(board, inkJson: _stroke(10), revealedCount: 2);
+    await archive.saveSnapshot(original.copyWith(stepCount: 0));
+    final reopened = EduBoardSnapshot.fromDoc(board);
+    await archive.saveDocument(reopened);
+    expect(await archive.loadSnapshot('A'), original);
+    expect((await archive.listSnapshots()).single.stepCount, 2);
+    expect(await archive.saveDocument(reopened), isNull);
+  });
+
+  test('a shorter legacy card cannot reduce the stored board count during migration', () async {
+    final root = await Directory.systemTemp.createTemp('board-migrate-count-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(rootDir: () async => root);
+    final board = _branch(_board('A'));
+    final original = EduBoardSnapshot.fromDoc(board, inkJson: _stroke(10), revealedCount: 2);
+    await archive.saveSnapshot(original.copyWith(stepCount: 0));
+    await archive.migrateLegacyInk('A', legacyReveal: 1, stepCount: 1);
+    final saved = (await archive.loadSnapshot('A'))!;
+    expect(saved.stepCount, 2);
+    expect(saved.revealedCount, 2);
+    expect(saved.inkJson, original.inkJson);
+    expect((await archive.listSnapshots()).single.stepCount, 2);
+  });
+
   test('legacy excess progress is bounded by the actual saved steps on append', () async {
     final root = await Directory.systemTemp.createTemp('dsh-board-legacy-progress-');
     addTearDown(() => root.delete(recursive: true));

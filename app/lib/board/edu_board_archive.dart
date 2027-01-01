@@ -531,7 +531,13 @@ class EduBoardArchive {
   }) => _serialized((root) async {
     final previous = await _readSnapshot(root, document.id, document.sessionId);
     if (previous == null) return _saveSnapshot(root, document);
-    if (previous.rawBoardJson == document.rawBoardJson) return null;
+    if (previous.rawBoardJson == document.rawBoardJson) {
+      // A completed ink migration may have already removed the legacy preferences.
+      if (previous.stepCount != 0) return null;
+      final count = previous.parseBoardDoc()?.steps.length;
+      if (count == null) return null;
+      return _saveSnapshot(root, previous.copyWith(stepCount: count));
+    }
     final prior = previous.parseBoardDoc();
     final next = document.parseBoardDoc();
     final oldLength = prior?.steps.length ?? previous.stepCount;
@@ -804,6 +810,7 @@ class EduBoardArchive {
       return null;
     }
 
+    final fallbackCount = stepCount != null && stepCount > 0 ? stepCount : 0;
     final existing = await _readSnapshot(root, trimmed, sessionId);
     if (existing != null) {
       final existingHasInk =
@@ -816,9 +823,11 @@ class EduBoardArchive {
       final nextReveal = (validReveal != null && existing.revealedCount == 0)
           ? validReveal
           : existing.revealedCount;
-      final nextStepCount = (existing.stepCount == 0 && stepCount != null && stepCount > 0)
-          ? stepCount
-          : existing.stepCount;
+      // A larger count than the stored board is evidence of historical retest patches.
+      // The open card may contain newer steps or predate the stored document.
+      final nextStepCount = existing.stepCount != 0
+          ? existing.stepCount
+          : existing.parseBoardDoc()?.steps.length ?? fallbackCount;
 
       if (nextInkJson == existing.inkJson &&
           nextStrokeCount == existing.inkStrokeCount &&
@@ -852,7 +861,7 @@ class EduBoardArchive {
       inkJson: sanitizedInk ?? '[]',
       revealedCount: validReveal ?? 0,
       surface: surface,
-      stepCount: (stepCount != null && stepCount > 0) ? stepCount : (parsedDoc?.steps.length ?? 0),
+      stepCount: parsedDoc?.steps.length ?? fallbackCount,
       inkStrokeCount: migratedStrokeCount,
       updatedAt: _nowIso(),
     );

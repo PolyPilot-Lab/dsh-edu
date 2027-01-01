@@ -449,6 +449,14 @@ void main() {
       expect(freshWithStepCount, isNotNull);
       expect(freshWithStepCount!.stepCount, 5);
 
+      final withPayload = await archive.migrateLegacyInk(
+        'calc-tangent-01',
+        legacyReveal: 1,
+        rawBoardJson: _sampleBoardJson,
+        stepCount: 4,
+      );
+      expect(withPayload!.stepCount, 3);
+
       // Existing non-zero stepCount is preserved even when a different stepCount is supplied.
       final preservedSteps = await archive.migrateLegacyInk(
         'existing-no-ink',
