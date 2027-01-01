@@ -31,7 +31,7 @@ const BASE_POLICY = JSON.parse(readFileSync(join(HERE, "../edu-opt/policy-bundle
 // ---------------------------------------------------------------------------
 // 1. verify.mjs tests (+ ALL adversarial P0/P1/P2 regressions)
 // ---------------------------------------------------------------------------
-test("verifyMathEquivalence handles fractions, percents, algebra, equations, rational clearing, and identities", () => {
+test("verifyMathEquivalence handles fractions, percents, algebra, rational equations and identities", () => {
   assert.equal(verifyMathEquivalence("1/2", "50%").equivalent, true);
   assert.equal(verifyMathEquivalence("(x+1)^2", "x^2 + 2x + 1").equivalent, true);
   assert.equal(verifyMathEquivalence("y - 1 = 2(x - 1)", "y = 2x - 1").equivalent, true);
@@ -613,6 +613,50 @@ test("zero sets survive exact radical boundaries, trig poles and shared branch r
       assert.equal(check(b, a).equivalent, expected, check.name + " " + b + " vs " + a);
     }
     assert.equal(check("1+tan(x)^2", "sin(x)/(sin(x)*cos(x)*cos(x))").equivalent, false);
+  }
+});
+
+test("sampled equation ratios and cleared denominators cannot certify equal solution sets", async () => {
+  const { verifyMath } = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
+  // Both branch probes are common roots. Only the left equation also has -21.
+  const p = "0.00000000001*(x+40)*(x+30)";
+  for (const check of [verifyMath, verifyMathEquivalence]) {
+    for (const [a, b] of [
+      ["1/(x*x)=-1", "(10^12-x)/x^2=x-10^12"],
+      ["1/x^2=-1", "(10^12-x)/x^2=x-10^12"],
+      [p + "*(abs(x+20)-1)=0", p + "*(abs(x+20)+x+18)=0"],
+      ["sqrt(x-0.3)=0", "2*sqrt(x-0.30000000000000001)=0"],
+      ["-2*sqrt(x-0.3)=2", "x=1.3"],
+      ["0*sqrt(x-0.3)=0", "x=0.3"],
+      ["(x-1)/(0*x)=0", "(x-1)/x=0"],
+      ["(x-1)/((x-x)*x)=0", "(x-1)/x=0"],
+      ["1/(x-0.3)=1/(x-0.3)", "1/(x-0.30000000000000001)=1/(x-0.30000000000000001)"],
+      ["sin(x)=1", "sin(x)=1.00000000000000001"],
+      ["1=1", "1+0.0000000001=1"],
+      ["sqrt(0.3)=sqrt(0.30000000000000001)", "1=1"],
+      ["x+y=0", "x+y+0.00000000000001*x*y=0"],
+    ]) {
+      assert.notEqual(check(a, b).equivalent, true, check.name + " " + a + " vs " + b);
+      assert.notEqual(check(b, a).equivalent, true, check.name + " " + b + " vs " + a);
+    }
+    for (const [a, b] of [
+      ["1/(x*x)=-1", "-3/x^2=3"],
+      ["1/x=1", "1/(2*x)=0.5"],
+      ["sqrt(x^2)=1", "abs(x)=1"],
+      ["10^12*abs(x+20.0)=10^12", "abs(x+20)=1"],
+      ["10^-21*(abs(x+20)-1)=0", "abs(x+20)=1"],
+      ["x^-1=1", "1/x=1"],
+      [p + "*(abs(x+20)-1)=0", "3*(x+40)*(x+30)*abs(x+20)=3*(x+40)*(x+30)"],
+      ["sqrt(x-0.3)=0", "0=-2*sqrt(x-(0.1+0.2))"],
+      ["-2*sqrt(x-0.3)=-2", "x=1.3"],
+      ["x=4", "1=sqrt(x)/2"],
+      ["sin(x)=1", "2=2*sin(x)"],
+      ["0.1+0.2=0.3", "sqrt(4)=2"],
+      ["y/x=2", "2*y/x=4"],
+    ]) {
+      assert.equal(check(a, b).equivalent, true, check.name + " " + a + " vs " + b);
+      assert.equal(check(b, a).equivalent, true, check.name + " " + b + " vs " + a);
+    }
   }
 });
 

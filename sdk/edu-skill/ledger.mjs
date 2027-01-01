@@ -904,7 +904,7 @@ function buildSampleEnv(varList, sampleIndex) {
   return env;
 }
 
-import { checkBoundaries, comparePolynomials, isZeroResidual } from "./real-equivalence.mjs";
+import { checkBoundaries, comparePolynomials, confirmEquation, isZeroResidual } from "./real-equivalence.mjs";
 
 function parseMaybeEquation(raw) {
   const norm = normalizeMathSource(raw);
@@ -945,6 +945,8 @@ function compareEquations(expEq, actEq) {
       if (id1 !== id2) return { ok: true, equivalent: false, reason: "equation_not_equivalent" };
       return { ok: true, equivalent: false, reason: "equation_false_constants" };
     }
+    const exact = comparePolynomials(diff1, diff2, true);
+    if (exact) return exact;
     const flags1 = { overflowed: false, underflowed: false, domainError: false };
     const flags2 = { overflowed: false, underflowed: false, domainError: false };
     const v1 = evalFloat(diff1, Object.create(null), flags1);
@@ -962,7 +964,10 @@ function compareEquations(expEq, actEq) {
     }
     const id1 = Math.abs(v1) <= 1e-9;
     const id2 = Math.abs(v2) <= 1e-9;
-    if (id1 && id2) return { ok: true, equivalent: true, reason: "equation_identity_equal" };
+    if (id1 && id2) {
+      const equivalent = confirmEquation(diff1, diff2, true);
+      return { ok: true, equivalent, reason: equivalent ? "equation_identity_equal" : "unresolved_equation" };
+    }
     if (id1 !== id2) return { ok: true, equivalent: false, reason: "equation_not_equivalent" };
     return { ok: true, equivalent: false, reason: "equation_false_constants" };
   }
@@ -1040,26 +1045,27 @@ function compareEquations(expEq, actEq) {
   if (validCount < 3) {
     return { ok: true, equivalent: null, reason: "insufficient_valid_samples" };
   }
-  if (zeroBothCount === validCount) {
-    if (anyOverflow || anyUnderflow) {
-      return { ok: true, equivalent: null, reason: "numeric_overflow_or_underflow" };
-    }
-    return checkBoundaries(diff1, diff2, allVars, true, evalFloat, refRatio)
-      ?? { ok: true, equivalent: true, reason: "equation_identity_equal" };
+  const identity = zeroBothCount === validCount;
+  if (identity && (anyOverflow || anyUnderflow)) {
+    return { ok: true, equivalent: null, reason: "numeric_overflow_or_underflow" };
   }
   if (oneValidOverflow > 0) {
     return { ok: true, equivalent: null, reason: "numeric_overflow" };
   }
-  if (validCount - zeroBothCount < 3) {
+  if (!identity && validCount - zeroBothCount < 3) {
     return { ok: true, equivalent: null, reason: "insufficient_valid_samples" };
   }
   const f1Const = Math.abs(f1Max - f1Min) <= 1e-9 * Math.max(Math.abs(f1Min), Math.abs(f1Max));
   const f2Const = Math.abs(f2Max - f2Min) <= 1e-9 * Math.max(Math.abs(f2Min), Math.abs(f2Max));
-  if (f1Const && f2Const) {
+  if (!identity && f1Const && f2Const) {
     return { ok: true, equivalent: false, reason: "equation_false_constants" };
   }
-  return checkBoundaries(diff1, diff2, allVars, true, evalFloat, refRatio)
-    ?? { ok: true, equivalent: true, reason: "equation_equivalent" };
+  const boundary = checkBoundaries(diff1, diff2, allVars, true, evalFloat, refRatio);
+  if (boundary) return boundary;
+  if (!confirmEquation(diff1, diff2)) {
+    return { ok: true, equivalent: null, reason: "unresolved_equation" };
+  }
+  return { ok: true, equivalent: true, reason: identity ? "equation_identity_equal" : "equation_equivalent" };
 }
 
 /**
