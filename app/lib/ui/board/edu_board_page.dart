@@ -54,6 +54,7 @@ import 'edu_board_controllers.dart';
 import 'edu_board_ink_snapshot.dart';
 import 'edu_board_minimap.dart';
 import 'edu_board_motion.dart';
+import 'edu_board_rail_hint.dart';
 import 'edu_board_voice_dock.dart';
 import 'edu_board_study.dart';
 import 'edu_closed_book_gate.dart';
@@ -83,6 +84,8 @@ class EduBoardPage extends ConsumerStatefulWidget {
     this.chatRailCollapsed = false,
     this.onToggleChatRail,
     this.hasUnreadChat = false,
+    this.showChatRailHint = false,
+    this.onDismissChatRailHint,
     this.onSubmitInkVision,
     this.onClosedBookResult,
     this.branchLinks = const [],
@@ -135,6 +138,12 @@ class EduBoardPage extends ConsumerStatefulWidget {
 
   /// Shows a subtle unread dot on the expand-chat button when an AI reply arrived while collapsed.
   final bool hasUnreadChat;
+
+  /// Plays the one-time first-entry elastic bounce & "对话在这里" hint when the rail auto-hides.
+  final bool showChatRailHint;
+
+  /// Called when the one-time rail hint finishes or is dismissed.
+  final VoidCallback? onDismissChatRailHint;
 
   /// Delivers a high-contrast cropped handwriting PNG attachment + surgical grading prompt to chat.
   final void Function(DraftAttachment snapshot, String prompt)? onSubmitInkVision;
@@ -1833,8 +1842,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   /// without losing progress or repeating cues on resume.
   void _interruptLectureForQuestion() {
     final player = _player;
-    if (player == null || player.isDisposed) return;
-    if (player.phase == EduPlayerPhase.idle || player.phase == EduPlayerPhase.done) return;
+    if (player == null || player.isDisposed || player.phase == EduPlayerPhase.idle || player.phase == EduPlayerPhase.done) {
+      // Before pace or ledger approval there is no checkpoint. Invalidate the pending start instead.
+      if (_pendingAutoLectureStart || _autoPlayNotifier.active) _stopAutoPlay(stopSpeech: true);
+      return;
+    }
+    // An explicit nested interrupt still needs a checkpoint while paused.
     // Do not let a late cue or hint approval reveal cards while paused.
     _lectureRevision++;
     player.onInterrupt(nowMs: _pendingAdvance?.$2 ?? _playerNowMs());
@@ -1869,21 +1882,35 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (mounted) setState(() {});
   }
 
-  String _spokenStepText(EduBoardStep step) {
-    // Mask before math cleanup can remove token underscores, then check the
-    // normalized text too, just as readAloudReply does for direct speech.
-    final cleaned = cleanSpokenMathForTts(maskSecrets(step.spokenText, mark: ''));
-    return maskSecrets(cleaned, mark: '');
+  static const _boardPrefetchMaxChunks = 2;
+
+  /// Masks secrets BEFORE math subscript stripping so underscored tokens
+  /// (`ghp_...`, `sk_live_...`, etc.) cannot evade redaction.
+  String _spokenTextForStep(EduBoardStep step) =>
+      maskSecrets(cleanSpokenMathForTts(maskSecrets(step.spokenText, mark: '')), mark: '');
+
+  bool get _hasPlaybackIntent {
+    final read = ref.read(readAloudProvider);
+    final readingThisBoard =
+        _ownsSpeech && read.phase != ReadAloudPhase.idle;
+    return _pendingAutoLectureStart || _isPlayerRunning || _autoPlayNotifier.active || readingThisBoard;
   }
 
-  void _prefetchNextStepFor(int stepIndex) {
+  void _prefetchNextStepFor(int stepIndex, {bool hasIntent = false}) {
+    if (!hasIntent && !_hasPlaybackIntent) return;
     final nextIndex = stepIndex + 1;
     if (nextIndex < 0 || nextIndex >= _doc.steps.length) return;
-    if (widget.study != null && _authorizedPrefix(nextIndex + 1) <= nextIndex) return;
+    if (_authorizedPrefix(nextIndex + 1) <= nextIndex) return;
     final nextStep = _doc.steps[nextIndex];
-    final spoken = _spokenStepText(nextStep);
+    final spoken = _spokenTextForStep(nextStep);
     if (spoken.isEmpty) return;
-    unawaited(_readAloud.prefetch(_readIdFor(nextStep), spoken));
+    unawaited(
+      _readAloud.prefetch(
+        _readIdFor(nextStep),
+        spoken,
+        maxChunks: _boardPrefetchMaxChunks,
+      ),
+    );
   }
 
   void _syncPlayerReadAloudBoundaries(
@@ -1946,7 +1973,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           final justStartedPlaying = prevPhase != ReadAloudPhase.playing;
           if (justStartedPlaying) {
             _autoPlayHeardSpeech = true;
-            _prefetchNextStepFor(currentStep.order);
+            _prefetchNextStepFor(currentStep.order, hasIntent: true);
             _handlePlayerEffects(player.onVoiceStarted(currentStep.id, nowMs: _playerNowMs()));
           }
           _syncPlayerReadAloudBoundaries(
@@ -1986,10 +2013,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       if (playingStep != null) {
         final prevPhase = prev?.phaseOf(next.id!) ?? ReadAloudPhase.idle;
         if (prevPhase != ReadAloudPhase.playing) {
-          _prefetchNextStepFor(playingStep.order);
+          _prefetchNextStepFor(playingStep.order, hasIntent: true);
         }
         if (next.activeBoundaries.isNotEmpty &&
-            (_timeRefStepId != playingStep.id || next.activeBoundaries.length > _timeRefBoundaryCount)) {
+            (_timeRefStepId != playingStep.id ||
+                next.activeBoundaries.length > _timeRefBoundaryCount ||
+                prev?.boundariesComplete != next.boundariesComplete ||
+                !identical(prev?.activeBoundaries, next.activeBoundaries))) {
           if (_timeRefStepId != playingStep.id) {
             _timeRefFiredCueIds.clear();
           }
@@ -1997,14 +2027,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           _timeRefBoundaryCount = next.activeBoundaries.length;
           final timings = resolveCueTimings(
             cues: _cuesForStep(playingStep),
-            spokenText: cleanSpokenMathForTts(playingStep.spokenText),
+            spokenText: _spokenTextForStep(playingStep),
             boundaries: next.activeBoundaries,
             cuePhrases: playingStep.cuePhrases,
           );
-          final hasPhraseMatch = timings.any((t) => t.matchedPhrase);
-          if (hasPhraseMatch) {
+          final hasTimedCue =
+              playingStep.cuePhrases.isNotEmpty ||
+              timings.any((t) => t.matchedPhrase || (t.cue.word?.isNotEmpty ?? false));
+          if (hasTimedCue) {
             _cueOverlay.cancelScheduled();
             for (final timing in timings) {
+              // A partial transcript cannot predict the timing of a later phrase.
+              if (!timing.matchedPhrase && !next.boundariesComplete) continue;
               if (_timeRefFiredCueIds.contains(timing.cue.id)) continue;
               // Word-boundary callbacks bypass _applyCues and must never bypass the ledger.
               if (timing.cue.kind != EduCueKind.clear && !timing.cue.targetsVisible(_doc, _revealedCount)) continue;
@@ -2077,7 +2111,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   void _startLectureWalkthrough({bool glideCamera = true, int? startIndex, int? fromIndex}) {
-    if (_revealedCount == 0 || !mounted) {
+    if (_revealedCount == 0 || !mounted || _voiceCallActive) {
       if (_pendingAutoLectureStart) {
         _pendingAutoLectureStart = false;
         _writingNotifier.finishNow();
@@ -2204,8 +2238,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final id = _readIdFor(step);
     final current = ref.read(readAloudProvider).phaseOf(id);
     if (forceStart && current != ReadAloudPhase.idle) return;
-    final spoken = _spokenStepText(step);
-    _prefetchNextStepFor(step.order);
+    final starting = current == ReadAloudPhase.idle;
+    final spoken = _spokenTextForStep(step);
     if (silentIfUnconfigured) {
       unawaited(_readAloud.toggle(id, spoken));
     } else {
@@ -2214,6 +2248,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     // A lecture can adopt this page's in-flight single-step read without
     // issuing another toggle. Never claim a pre-existing read by its ID alone.
     _ownedSpeechRun = _readAloud.activeRun;
+    if (starting && spoken.isNotEmpty) {
+      _prefetchNextStepFor(step.order, hasIntent: true);
+    }
   }
 
   Map<String, double> _visionWriteProgressMap() {
@@ -2699,13 +2736,15 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           ])
         : const <EduInkStroke>[];
 
+    // An unrevealed first card is intentionally absent from the vision
+    // payload. Its lasso gesture must still cancel a pending lecture.
+    if (_pendingAutoLectureStart && !selection.isEmpty) _interruptLectureForQuestion();
     if (visibleHits.isEmpty && selectedInk.isEmpty) {
       setState(_clearLassoSelection);
       _showNotice('未圈中卡片或手写笔迹，请重新圈选');
       return;
     }
-
-    if (_isPlayerRunning) {
+    if (_isPlayerRunning || _pendingAutoLectureStart || _autoPlayNotifier.active) {
       _interruptLectureForQuestion();
     }
     Feel.tick();
@@ -2897,14 +2936,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             onActiveChanged: (on) {
               if (!isCurrent()) return;
               if (on) _pendingSwitchPlayback = _ManualSwitchPlayback.none;
-              if (on && _isPlayerRunning) _interruptLectureForQuestion();
+              if (on && (_isPlayerRunning || _pendingAutoLectureStart || _autoPlayNotifier.active)) {
+                _interruptLectureForQuestion();
+              }
               if (_voiceCallActive != on) setState(() => _voiceCallActive = on);
             },
             playbackSpeed: readState.playbackRate,
             onPlaybackSpeedChanged: (next) {
               if (!isCurrent()) return;
               _readAloud.setPlaybackRate(next);
-              _prefetchNextStepFor(_activeIndex);
+              if (_hasPlaybackIntent) {
+                _prefetchNextStepFor(_activeIndex);
+              }
             },
             conversationFactory: factory == null ? null : () => isCurrent() ? factory() : null,
             controllerFactory: widget.voiceControllerFactory,
@@ -3001,12 +3044,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             onEditShortcut: _handleEditShortcut,
             onLassoCompleted: _handleLassoCompleted,
             onUserMoved: () {
-              if (_tool != EduBoardTool.lasso && _autoPlayNotifier.active) {
-                if (_isPlayerRunning) {
-                  _interruptLectureForQuestion();
-                } else {
-                  _stopAutoPlay(stopSpeech: true);
-                }
+              if (_tool != EduBoardTool.lasso && (_pendingAutoLectureStart || _autoPlayNotifier.active)) {
+                _interruptLectureForQuestion();
               }
               if (!_detached || _overview) {
                 setState(() {
@@ -3228,7 +3267,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               ),
                               if (hasChatRail) ...[
                                 const SizedBox(width: 6),
-                                _RailTogglePill(
+                                EduBoardRailTogglePill(
                                   collapsed: widget.chatRailCollapsed,
                                   hasUnread: widget.hasUnreadChat,
                                   compact: width < 720,
@@ -3237,8 +3276,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                   fg: chromeFg,
                                   accent: chromeAccent,
                                   chalk: chalk,
+                                  pulseHint: widget.showChatRailHint,
                                   onTap: () {
                                     Feel.tick();
+                                    widget.onDismissChatRailHint?.call();
                                     widget.onToggleChatRail!.call();
                                   },
                                 ),
@@ -3509,7 +3550,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                           ],
                           if (hasChatRail) ...[
                             const SizedBox(width: 5),
-                            _RailTogglePill(
+                            EduBoardRailTogglePill(
                               collapsed: widget.chatRailCollapsed,
                               hasUnread: widget.hasUnreadChat,
                               compact: compactTop,
@@ -3518,8 +3559,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               fg: chromeFg,
                               accent: chromeAccent,
                               chalk: chalk,
+                              pulseHint: widget.showChatRailHint,
                               onTap: () {
                                 Feel.tick();
+                                widget.onDismissChatRailHint?.call();
                                 widget.onToggleChatRail!.call();
                               },
                             ),
@@ -3690,6 +3733,26 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                     ],
                   ),
           ),
+
+          // 2.3 First-time elastic hint bubble anchored directly beneath the top-right rail toggle pill
+          if (hasChatRail)
+            Positioned(
+              top: topPad + 45,
+              right: 10,
+              child: EduBoardRailHintBubble(
+                visible: widget.showChatRailHint && widget.chatRailCollapsed,
+                bg: chromeBg,
+                fg: chromeFg,
+                accent: chromeAccent,
+                chalk: chalk,
+                onTap: () {
+                  Feel.tick();
+                  widget.onDismissChatRailHint?.call();
+                  widget.onToggleChatRail!.call();
+                },
+                onDismiss: () => widget.onDismissChatRailHint?.call(),
+              ),
+            ),
 
           // 2.4 Transient top-center notice (teacher marks cleared / undo / redo / eraser toggle)
           Positioned(
@@ -4969,91 +5032,4 @@ class _DockDivider extends StatelessWidget {
     margin: const EdgeInsets.symmetric(horizontal: 4),
     color: color,
   );
-}
-
-class _RailTogglePill extends StatelessWidget {
-  const _RailTogglePill({
-    required this.collapsed,
-    required this.hasUnread,
-    required this.compact,
-    required this.bg,
-    required this.border,
-    required this.fg,
-    required this.accent,
-    required this.chalk,
-    required this.onTap,
-  });
-
-  final bool collapsed;
-  final bool hasUnread;
-  final bool compact;
-  final Color bg;
-  final Color border;
-  final Color fg;
-  final Color accent;
-  final bool chalk;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final tooltip = collapsed ? '滑出右侧对话与讲解栏' : '收起右侧对话栏，专注白板书写';
-    final label = collapsed ? '展开讲解' : '收起对话';
-    final pillBg = collapsed ? accent.withValues(alpha: chalk ? 0.24 : 0.14) : bg;
-    final pillBorder = collapsed ? accent : border;
-    final contentColor = collapsed ? accent : fg;
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        key: const ValueKey('edu-board-toggle-rail'),
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(18),
-        child: Container(
-          height: 36,
-          padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 11),
-          decoration: BoxDecoration(
-            color: pillBg,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: pillBorder),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  Icon(AppIcons.sidebar, size: 16, color: contentColor),
-                  if (collapsed && hasUnread)
-                    Positioned(
-                      right: -3,
-                      top: -3,
-                      child: Container(
-                        key: const ValueKey('edu-board-rail-unread-dot'),
-                        width: 7,
-                        height: 7,
-                        decoration: BoxDecoration(
-                          color: accent,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: bg, width: 1.1),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              if (!compact) ...[
-                const SizedBox(width: 5),
-                Text(
-                  label,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: contentColor,
-                    fontWeight: collapsed ? FontWeight.w700 : FontWeight.w600,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 }

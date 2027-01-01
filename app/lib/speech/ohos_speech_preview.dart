@@ -104,7 +104,7 @@ class OhosSpeechSpeaker implements CompanionSpeaker {
           // visible through the existing preview Future<String?> contract.
           _complete(out, out._completed ? null : 'cancelled',
             CompanionVoiceEvent(out._completed ? CompanionVoiceEventType.done : CompanionVoiceEventType.stopped, id));
-        case SpeechOutLevel():
+        case SpeechOutLevel() || SpeechOutChunkStarted() || SpeechOutChunkFallback():
           break;
       }
     });
@@ -195,7 +195,7 @@ class OhosSpeechSpeaker implements CompanionSpeaker {
 // SpeakerOut advances on each stopped line, which would otherwise resubmit
 // its held sentences after PCM or a new preview has taken playback.
 class _OhosSystemOut extends SpeakerOut {
-  _OhosSystemOut(super.speaker, {super.onPlaying});
+  _OhosSystemOut(super.speaker, {super.onPlaying, super.streaming});
 
   @override
   void _speakPiece(String id, String text, {required bool flush}) {
