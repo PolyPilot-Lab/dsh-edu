@@ -29,6 +29,7 @@ Map<String, Object?> _step(EduBoardStep step) => {
   if (step.body.isNotEmpty) 'body': step.body,
   'formula': ?step.formula,
   'why': ?step.why,
+  'tag': ?step.tag,
   'say': ?step.say,
   if (step.lab case final lab?) 'lab': _lab(lab),
   if (step.uiJson case final ui?) 'ui': jsonDecode(ui),
@@ -36,6 +37,7 @@ Map<String, Object?> _step(EduBoardStep step) => {
     'cues': [
       for (final cue in step.cues)
         {
+          'cueId': cue.id,
           'kind': cue.kind.name,
           'stepId': ?cue.stepId,
           'stepOrder': ?cue.stepOrder,
