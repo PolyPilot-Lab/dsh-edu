@@ -104,7 +104,10 @@ class EduExtractedMaterial {
   int get resolvedInspectedPageCount {
     final recorded = inspectedPageCount;
     if (recorded == null || recorded < 0) return totalSourcePageCount;
-    return recorded.clamp(0, totalSourcePageCount);
+    final cap = sourcePageCount != null && sourcePageCount! >= 0
+        ? math.max(sourcePageCount!, pages.length)
+        : math.max(recorded, pages.length);
+    return recorded.clamp(0, cap);
   }
 
   /// Number of pages retained in [pages] after character-budget truncation.
@@ -1839,6 +1842,8 @@ EduExtractedMaterial _extractPdfUnsafe(String fileName, Uint8List bytes, int max
     }
   } else {
     // Fallback for minimal stream-only PDFs without an explicit /Pages tree.
+    // Stop scanning as soon as we confirm there are streams past _kMaxPdfPages,
+    // and never fabricate an exact total page count from raw text-stream counts.
     final sortedNums = objects.keys.toList()..sort();
     var pageNum = 0;
     for (final num in sortedNums) {
@@ -1848,13 +1853,12 @@ EduExtractedMaterial _extractPdfUnsafe(String fileName, Uint8List bytes, int max
       if (streamBytes == null) continue;
       final content = latin1.decode(streamBytes);
       if (!content.contains('BT') || !content.contains('ET')) continue;
+      if (pageNum >= _kMaxPdfPages) {
+        pageLimitExceeded = true;
+        break;
+      }
       final extracted = _extractPdfContentStreamText(content, const {});
       if (extracted.trim().isNotEmpty) {
-        totalPdfPages++;
-        if (pageNum >= _kMaxPdfPages) {
-          pageLimitExceeded = true;
-          continue;
-        }
         pageNum++;
         rawPageTexts.add((pageNumber: pageNum, text: extracted));
       }
@@ -1869,16 +1873,14 @@ EduExtractedMaterial _extractPdfUnsafe(String fileName, Uint8List bytes, int max
       (hasImages && readability.readableChars < 12) ||
       (!hasImages && readability.readableChars < 4);
 
-  final int? sourcePageCount = totalPdfPages > 0
-      ? totalPdfPages
-      : (rawPageTexts.isNotEmpty ? rawPageTexts.length : null);
-  final int? inspectedPageCount = sourcePageCount != null ? rawPageTexts.length : null;
+  final int? sourcePageCount = orderedPageObjs.isNotEmpty && totalPdfPages > 0 ? totalPdfPages : null;
+  final int? inspectedPageCount = rawPageTexts.isNotEmpty ? rawPageTexts.length : null;
   int? extractableTextPageCount;
 
   final warnings = <String>[];
   final collector = _PageCollector(maxChars);
   if (tooLittleOrGarbage) {
-    if (sourcePageCount != null) extractableTextPageCount = 0;
+    if (inspectedPageCount != null) extractableTextPageCount = 0;
     warnings.add(isEncrypted ? '该 PDF 已加密或受保护，请先解除密码或拍照框选单题' : kEduPdfScannedWarning);
   } else {
     final missingPages = <int>[];
@@ -1891,17 +1893,18 @@ EduExtractedMaterial _extractPdfUnsafe(String fileName, Uint8List bytes, int max
     }
 
     if (collector.pages.isEmpty) {
-      if (sourcePageCount != null) extractableTextPageCount = 0;
+      if (inspectedPageCount != null) extractableTextPageCount = 0;
       warnings.add(kEduPdfScannedWarning);
     } else {
       final inspectedCount = rawPageTexts.length;
       final extractedCount = inspectedCount - missingPages.length;
-      if (sourcePageCount != null) extractableTextPageCount = extractedCount;
+      if (inspectedPageCount != null) extractableTextPageCount = extractedCount;
       if (missingPages.isNotEmpty) {
+        final totalPrefix = sourcePageCount != null ? '共 $sourcePageCount 页，前 $inspectedCount 页中提取到' : '前 $inspectedCount 页中提取到';
         if (missingPages.length <= 5) {
           if (pageLimitExceeded) {
             warnings.add(
-              '共 $sourcePageCount 页，前 $inspectedCount 页中提取到 $extractedCount 页文字，'
+              '$totalPrefix $extractedCount 页文字，'
               '第 ${missingPages.join('、')} 页未提取到文字，建议按页截图框选单题',
             );
           } else {
@@ -1910,9 +1913,7 @@ EduExtractedMaterial _extractPdfUnsafe(String fileName, Uint8List bytes, int max
             );
           }
         } else {
-          final prefix = pageLimitExceeded
-              ? '共 $sourcePageCount 页，前 $inspectedCount 页中提取到'
-              : '共 $inspectedCount 页，提取到';
+          final prefix = pageLimitExceeded ? totalPrefix : '共 $inspectedCount 页，提取到';
           final reason = hasImages ? '疑似扫描/图片页' : '未提取到文字';
           warnings.add('$prefix $extractedCount 页文字，另有 ${missingPages.length} 页$reason，建议按页截图框选单题');
         }

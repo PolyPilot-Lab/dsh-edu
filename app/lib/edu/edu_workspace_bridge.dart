@@ -540,9 +540,14 @@ abstract final class EduMaterialIntakePipeline {
     required EduAnalyzedIntake analyzed,
   }) {
     final fileName = analyzed.extracted.fileName;
+    final collectedPages = analyzed.extracted.pages.length;
+    final knownSourceTotal = analyzed.extracted.sourcePageCount;
+    final summaryPages = knownSourceTotal != null
+        ? '共 ${analyzed.pageCount} 页'
+        : (analyzed.extracted.truncated ? '已收录 $collectedPages 页，超出上限未完全扫描' : '共 ${analyzed.pageCount} 页');
     final buf = StringBuffer()
       ..writeln('【原页速查】科目：$subject')
-      ..writeln('资料：《$fileName》（共 ${analyzed.pageCount} 页）');
+      ..writeln('资料：《$fileName》（$summaryPages）');
     if (analyzed.hasMissingTextPages && analyzed.hasText) {
       buf.writeln(
         '说明：共 ${analyzed.pageCount} 页，提取到 ${analyzed.extractedTextPageCount} 页文字，'
@@ -554,8 +559,11 @@ abstract final class EduMaterialIntakePipeline {
       final pageLabels = [
         for (final page in analyzed.extracted.pages.take(8)) page.label,
       ].join(' / ');
-      final suffix = analyzed.pageCount > 8 ? ' 等共 ${analyzed.pageCount} 页' : '';
-      buf.writeln('已收录页签：$pageLabels$suffix');
+      final suffix = collectedPages > 8 ? ' 等共 $collectedPages 页' : '';
+      final totalNote = knownSourceTotal != null && analyzed.pageCount > collectedPages
+          ? '（原文共 ${analyzed.pageCount} 页）'
+          : '';
+      buf.writeln('已收录页签：$pageLabels$suffix$totalNote');
 
       final firstPage = analyzed.extracted.pages.first;
       final preview = _safeExcerpt(firstPage.text, maxChars: 700);

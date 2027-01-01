@@ -872,6 +872,44 @@ void main() {
       expect(extracted.truncated, isTrue);
       expect(extracted.warning, contains('仅处理了前 200 页'));
       expect(extracted.warning, isNot(contains('未提取到文字')));
+
+      // Quick-reference prompt distinguishes 200 collected pages from 300 total source pages.
+      final analyzed300 = EduMaterialIntakePipeline.analyze(fileName: 'large_300.pdf', bytes: pdfBytes);
+      final quickPrompt = EduMaterialIntakePipeline.buildIntakePrompt(
+        subject: '高等数学',
+        analyzed: analyzed300,
+        modeName: 'quickReference',
+      );
+      expect(quickPrompt, contains('资料：《large_300.pdf》（共 300 页）'));
+      expect(quickPrompt, contains('等共 ${analyzed300.extracted.pages.length} 页（原文共 300 页）'));
+      expect(quickPrompt, isNot(contains('等共 300 页')));
+    });
+
+    test('stream-only PDF without /Pages tree stops at 200 and leaves sourcePageCount unknown (null)', () {
+      final pdf = StringBuffer()..writeln('%PDF-1.4');
+      for (var i = 1; i <= 250; i++) {
+        final stream = _textStream('Stream $i question body solve x = $i');
+        pdf.writeln('$i 0 obj << /Length ${stream.length} >>\nstream\n$stream\nendstream\nendobj');
+      }
+      pdf.writeln('%%EOF');
+      final bytes = Uint8List.fromList(latin1.encode(pdf.toString()));
+
+      final extracted = extractMaterialBytes('stream_only_250.pdf', bytes);
+      expect(extracted.sourcePageCount, isNull);
+      expect(extracted.resolvedInspectedPageCount, 200);
+      expect(extracted.extractedTextPageCount, 200);
+      expect(extracted.missingTextPageCount, 0);
+      expect(extracted.truncated, isTrue);
+      expect(extracted.warning, contains('仅处理了前 200 页'));
+
+      final analyzed = EduMaterialIntakePipeline.analyze(fileName: 'stream_only_250.pdf', bytes: bytes);
+      final quickPrompt = EduMaterialIntakePipeline.buildIntakePrompt(
+        subject: '高等数学',
+        analyzed: analyzed,
+        modeName: 'quickReference',
+      );
+      expect(quickPrompt, contains('已收录 ${analyzed.extracted.pages.length} 页，超出上限未完全扫描'));
+      expect(quickPrompt, isNot(contains('共 250 页')));
     });
 
     test('char-truncated all-text PDF separates retained pages from missingTextPageCount', () {
