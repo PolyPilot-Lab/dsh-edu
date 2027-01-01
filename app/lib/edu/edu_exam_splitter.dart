@@ -5,6 +5,7 @@
 import 'dart:math' as math;
 
 import 'edu_material_parser.dart';
+import 'edu_paper_identity.dart';
 
 /// Verification state of a parsed question's reference answer key.
 enum EduAnswerStatus {
@@ -38,6 +39,7 @@ class EduParsedQuestion {
     this.points,
     this.diagnosticNote,
     this.ledgerKey,
+    this.ledgerTag,
   });
 
   /// Deterministic unique identifier for this parsed question.
@@ -45,6 +47,10 @@ class EduParsedQuestion {
 
   /// Existing key for a retest loaded directly from the ledger.
   final String? ledgerKey;
+
+  /// Stable paper and position for imported questions. Older, unambiguous
+  /// bookshelf entries can continue using their existing untagged ledger keys.
+  final String? ledgerTag;
 
   /// Question number label from the paper (e.g. `'1'`, `'2'`) or fallback ordinal.
   final String numberLabel;
@@ -419,9 +425,9 @@ final RegExp _kChineseNumberedKey = RegExp(r'第\s*(\d{1,4})\s*题\s*[:：.．�
 
 /// Splits an extracted [EduExtractedMaterial] into structured [EduParsedQuestion] items
 /// while sharing two-pass answer-key binding across all pages/slides/sheets.
-List<EduParsedQuestion> splitExamQuestions(EduExtractedMaterial material) {
+List<EduParsedQuestion> splitExamQuestions(EduExtractedMaterial material, {bool legacyKeys = false}) {
   final segments = [for (final page in material.pages) (pageLabel: page.label, text: page.text)];
-  return _splitSegments(segments, sourceName: material.fileName);
+  return _splitSegments(segments, sourceName: material.fileName, legacyKeys: legacyKeys);
 }
 
 /// Splits raw pasted exam or study-note text into structured [EduParsedQuestion] items.
@@ -556,7 +562,11 @@ String _cleanLine(String line) => normalizeHalfWidth(line)
 
 String _stripTerminalPunctuation(String text) => text.trim().replaceFirst(_kTerminalPunctuation, '').trim();
 
-List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> segments, {required String sourceName}) {
+List<EduParsedQuestion> _splitSegments(
+  List<({String pageLabel, String text})> segments, {
+  required String sourceName,
+  bool legacyKeys = false,
+}) {
   final safeSource = sourceName.trim().isEmpty ? '粘贴材料' : sourceName.trim();
   final drafts = <_DraftQuestion>[];
   final owners = <String, int>{};
@@ -1028,6 +1038,18 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
 
   // Pass 2: bind end-of-paper answer keys uniquely by explicit question number & finalize.
   final results = <EduParsedQuestion>[];
+  final paper = eduPaperTag(safeSource, segments.map((s) => s.text));
+  final labels = <String, int>{};
+  if (legacyKeys) {
+    // An implicit position may also coincide with a printed number.
+    var position = 0;
+    for (final draft in drafts) {
+      if (draft.stem.trim().isEmpty) continue;
+      position++;
+      final label = draft.explicitNumber.isEmpty ? '$position' : draft.explicitNumber;
+      labels[label] = (labels[label] ?? 0) + 1;
+    }
+  }
   var ordinal = 0;
   for (final draft in drafts) {
     if (draft.stem.trim().isEmpty) continue;
@@ -1049,7 +1071,17 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
       }
     }
 
-    results.add(_finalizeQuestion(draft, ordinal: ordinal, sourceFile: safeSource));
+    final number = draft.explicitNumber.isEmpty ? '$ordinal' : draft.explicitNumber;
+    final tag = '$paper-$ordinal';
+    results.add(
+      _finalizeQuestion(
+        draft,
+        numberLabel: number,
+        sourceFile: safeSource,
+        id: 'q_${ordinal}_$paper',
+        ledgerTag: labels[number] == 1 ? null : tag,
+      ),
+    );
   }
 
   return List.unmodifiable(results);
@@ -1076,15 +1108,19 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
   return (term: term, prompt: '根据材料，$term$suffix？');
 }
 
-EduParsedQuestion _finalizeQuestion(_DraftQuestion draft, {required int ordinal, required String sourceFile}) {
+EduParsedQuestion _finalizeQuestion(
+  _DraftQuestion draft, {
+  required String numberLabel,
+  required String sourceFile,
+  required String id,
+  required String? ledgerTag,
+}) {
   final pointsMatch = _kPointsTag.firstMatch(draft.stem);
   final points = pointsMatch == null ? null : double.tryParse(pointsMatch.group(1)!);
   var stem = pointsMatch == null ? draft.stem.trim() : draft.stem.replaceFirst(pointsMatch.group(0)!, '').trim();
 
   final topic = draft.topic.isEmpty ? '资料练习' : draft.topic;
   final difficulty = (draft.explicitDifficulty ?? _estimateDifficulty('$stem $topic')).clamp(1, 3);
-  final numberLabel = draft.explicitNumber.isNotEmpty ? draft.explicitNumber : '$ordinal';
-  final id = 'q_${ordinal}_${_shortFnvHash('$sourceFile|${draft.pageLabel}|$numberLabel|$stem')}';
   final hasMissingFigure = _kMissingFigure.hasMatch(stem);
 
   // Validate choice options.
@@ -1121,6 +1157,7 @@ EduParsedQuestion _finalizeQuestion(_DraftQuestion draft, {required int ordinal,
   if (ambiguousReason != null) {
     return EduParsedQuestion(
       id: id,
+      ledgerTag: ledgerTag,
       numberLabel: numberLabel,
       stem: stem,
       options: options,
@@ -1141,6 +1178,7 @@ EduParsedQuestion _finalizeQuestion(_DraftQuestion draft, {required int ordinal,
   if (hasMissingFigure) {
     return EduParsedQuestion(
       id: id,
+      ledgerTag: ledgerTag,
       numberLabel: numberLabel,
       stem: stem,
       options: options,
@@ -1173,6 +1211,7 @@ EduParsedQuestion _finalizeQuestion(_DraftQuestion draft, {required int ordinal,
     if (_kAmbiguousAnswerPattern.hasMatch(answer)) {
       return EduParsedQuestion(
         id: id,
+        ledgerTag: ledgerTag,
         numberLabel: numberLabel,
         stem: stem,
         options: options,
@@ -1203,6 +1242,7 @@ EduParsedQuestion _finalizeQuestion(_DraftQuestion draft, {required int ordinal,
             _kAnswerLabel.hasMatch(tail)) {
           return EduParsedQuestion(
             id: id,
+            ledgerTag: ledgerTag,
             numberLabel: numberLabel,
             stem: stem,
             options: options,
@@ -1235,6 +1275,7 @@ EduParsedQuestion _finalizeQuestion(_DraftQuestion draft, {required int ordinal,
       if (idx < 0 || idx >= options.length || (exactIdx >= 0 && exactIdx != idx)) {
         return EduParsedQuestion(
           id: id,
+          ledgerTag: ledgerTag,
           numberLabel: numberLabel,
           stem: stem,
           options: options,
@@ -1263,6 +1304,7 @@ EduParsedQuestion _finalizeQuestion(_DraftQuestion draft, {required int ordinal,
         !_answersAgree(resolvedAnswer, answer, isChoice: options.isNotEmpty)) {
       return EduParsedQuestion(
         id: id,
+        ledgerTag: ledgerTag,
         numberLabel: numberLabel,
         stem: stem,
         options: options,
@@ -1287,6 +1329,7 @@ EduParsedQuestion _finalizeQuestion(_DraftQuestion draft, {required int ordinal,
   if (resolvedAnswer == null || resolvedAnswer.isEmpty) {
     return EduParsedQuestion(
       id: id,
+      ledgerTag: ledgerTag,
       numberLabel: numberLabel,
       stem: stem,
       options: options,
@@ -1306,6 +1349,7 @@ EduParsedQuestion _finalizeQuestion(_DraftQuestion draft, {required int ordinal,
 
   return EduParsedQuestion(
     id: id,
+    ledgerTag: ledgerTag,
     numberLabel: numberLabel,
     stem: stem,
     options: options,
@@ -1411,15 +1455,6 @@ bool isObjectiveShortAnswer(String? answer) {
   if (answer == null || answer.trim().isEmpty) return false;
   final stopped = _stripTerminalPunctuation(answer);
   return _parseExactRational(stopped) != null || _parseTruthValue(stopped) != null;
-}
-
-String _shortFnvHash(String input) {
-  var hash = 0x811C9DC5;
-  for (final unit in input.codeUnits) {
-    hash ^= unit;
-    hash = (hash * 0x01000193) & 0xFFFFFFFF;
-  }
-  return hash.toRadixString(16).padLeft(8, '0');
 }
 
 // ---------------------------------------------------------------------------

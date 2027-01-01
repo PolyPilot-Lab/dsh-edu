@@ -4,6 +4,8 @@
 
 import 'dart:convert';
 
+import 'edu_paper_identity.dart';
+
 /// Current persisted schema version for [EduBookshelfState].
 const int eduBookshelfSchemaVersion = 1;
 
@@ -107,6 +109,7 @@ final class EduMaterialRecord {
     required this.importedAt,
     this.pages = const [],
     this.questionCount = 0,
+    this.scopedKeys = false,
     this.warning,
   });
 
@@ -116,6 +119,10 @@ final class EduMaterialRecord {
   final String importedAt;
   final List<EduSourcePageRecord> pages;
   final int questionCount;
+
+  /// Absent on older shelves whose unambiguous history uses filename and number.
+  final bool scopedKeys;
+  String get paperTag => eduPaperTag(fileName, pages.map((page) => page.text));
   final String? warning;
 
   int get pageCount => pages.length;
@@ -135,6 +142,7 @@ final class EduMaterialRecord {
     String? importedAt,
     List<EduSourcePageRecord>? pages,
     int? questionCount,
+    bool? scopedKeys,
     String? warning,
     bool clearWarning = false,
   }) => EduMaterialRecord(
@@ -144,6 +152,7 @@ final class EduMaterialRecord {
     importedAt: importedAt ?? this.importedAt,
     pages: pages == null ? this.pages : List.unmodifiable(pages),
     questionCount: questionCount ?? this.questionCount,
+    scopedKeys: scopedKeys ?? this.scopedKeys,
     warning: clearWarning ? null : (warning ?? this.warning),
   );
 
@@ -154,6 +163,7 @@ final class EduMaterialRecord {
     'importedAt': importedAt,
     'pages': [for (final page in pages) page.toJson()],
     'questionCount': questionCount,
+    if (scopedKeys) 'scopedKeys': true,
     if (warning != null) 'warning': warning,
   };
 
@@ -183,6 +193,7 @@ final class EduMaterialRecord {
       importedAt: importedAt,
       pages: List.unmodifiable(pages),
       questionCount: questionCount,
+      scopedKeys: raw['scopedKeys'] == true,
       warning: warning,
     );
   }
@@ -204,6 +215,7 @@ final class EduMaterialRecord {
           format == other.format &&
           importedAt == other.importedAt &&
           questionCount == other.questionCount &&
+          scopedKeys == other.scopedKeys &&
           warning == other.warning &&
           _listEquals(pages, other.pages);
 
@@ -214,6 +226,7 @@ final class EduMaterialRecord {
     format,
     importedAt,
     questionCount,
+    scopedKeys,
     warning,
     Object.hashAll(pages),
   );
@@ -331,6 +344,20 @@ final class EduSubjectBook {
         if (parsed != null && seenMaterialIds.add(parsed.id)) {
           materials.add(parsed);
         }
+      }
+    }
+
+    // A single old ledger entry cannot be assigned to two different papers.
+    // Keep it intact, but give all ambiguous papers their own stable keys.
+    // Persist the decision on the next save so deleting one cannot reassign it.
+    final legacy = <String, List<int>>{};
+    for (final (index, material) in materials.indexed) {
+      if (!material.scopedKeys) (legacy[material.fileName.trim()] ??= []).add(index);
+    }
+    for (final group in legacy.values) {
+      if (group.length < 2 || group.map((i) => materials[i].paperTag).toSet().length == 1) continue;
+      for (final i in group) {
+        materials[i] = materials[i].copyWith(scopedKeys: true);
       }
     }
 

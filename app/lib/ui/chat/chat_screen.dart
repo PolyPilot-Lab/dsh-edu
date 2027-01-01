@@ -22,7 +22,6 @@ import '../../board/edu_board_stream.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
 import '../../edu/edu_exam_splitter.dart';
-import '../../edu/edu_material_parser.dart';
 import '../../edu/edu_workspace_bridge.dart';
 import '../../speech/call/chat_call.dart';
 import '../../speech/call/voice_call.dart' show CallConversation;
@@ -1180,8 +1179,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       rawText: result.rawText,
     );
 
+    EduMaterialRecord? savedMaterial;
     try {
-      await EduMaterialIntakePipeline.persistToBookshelf(
+      savedMaterial = await EduMaterialIntakePipeline.persistToBookshelf(
         bookshelf: ref.read(eduBookshelfProvider.notifier),
         subjectName: result.subject,
         analyzed: analyzed,
@@ -1201,9 +1201,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
 
     final prompt = EduMaterialIntakePipeline.buildIntakePrompt(
-      subject: result.subject,
+      subject: ref.read(eduBookshelfProvider).bookByName(result.subject)?.name ?? result.subject,
       analyzed: analyzed,
       modeName: result.mode.name,
+      savedMaterial: savedMaterial,
     );
     _compose(prompt, quoteChip: false);
     _composerToast('已载入《${result.sourceName}》到输入框，核对后点击发送');
@@ -1357,19 +1358,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     var sprintSubject = chosenBook?.name ?? '';
 
     if (chosenBook != null && chosenBook.materials.isNotEmpty) {
-      for (final mat in chosenBook.materials) {
-        if (mat.pages.isEmpty) continue;
-        final extracted = EduExtractedMaterial(
-          fileName: mat.fileName,
-          format: mat.format,
-          pages: [
-            for (final p in mat.pages) EduMaterialPage(pageNumber: p.pageNumber, label: p.displayLabel, text: p.text),
-          ],
-          truncated: false,
-          warning: mat.warning,
-        );
-        parsedQuestions.addAll(splitExamQuestions(extracted));
-      }
+      parsedQuestions.addAll(eduSprintQuestionsForBook(chosenBook));
     }
 
     if (parsedQuestions.isEmpty) {

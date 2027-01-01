@@ -19,6 +19,7 @@ import 'edu_bookshelf_model.dart';
 import 'edu_bookshelf_store.dart';
 import 'edu_exam_splitter.dart';
 import 'edu_material_parser.dart';
+import 'edu_paper_identity.dart';
 
 // ---------------------------------------------------------------------------
 // 1. Whiteboard Archive Providers
@@ -295,7 +296,13 @@ abstract final class EduMaterialIntakePipeline {
         ),
     ]);
 
+    // Reimporting the very same legacy paper must not clear an earlier view.
+    late final tag = eduPaperTag(analyzed.extracted.fileName, pages.map((p) => p.text));
+    final keepLegacy = book.materials.any(
+      (m) => !m.scopedKeys && m.fileName.trim() == analyzed.extracted.fileName.trim() && m.paperTag == tag,
+    );
     final record = EduMaterialRecord(
+      scopedKeys: !keepLegacy,
       id: _nextMaterialId(analyzed.extracted, timestamp),
       fileName: analyzed.extracted.fileName,
       format: analyzed.extracted.format,
@@ -322,6 +329,7 @@ abstract final class EduMaterialIntakePipeline {
     required String subject,
     required EduAnalyzedIntake analyzed,
     required String modeName,
+    EduMaterialRecord? savedMaterial,
     int? sprintMinutes,
   }) {
     final cleanSubject = normalizeEduSubjectDisplayName(subject);
@@ -329,24 +337,19 @@ abstract final class EduMaterialIntakePipeline {
     final normalizedMode = modeName.trim().toLowerCase();
     final validSprintMinutes = (sprintMinutes != null && sprintMinutes > 0) ? sprintMinutes : null;
 
-    if (normalizedMode == 'whiteboardlecture' || normalizedMode == 'whiteboard_lecture') {
-      return _buildWhiteboardLecturePrompt(
-        subject: effectiveSubject,
-        analyzed: analyzed,
-        sprintMinutes: validSprintMinutes,
-      );
-    }
     if (normalizedMode == 'quickreference' || normalizedMode == 'quick_reference') {
-      return _buildQuickReferencePrompt(
-        subject: effectiveSubject,
-        analyzed: analyzed,
-      );
+      return _buildQuickReferencePrompt(subject: effectiveSubject, analyzed: analyzed);
     }
-    return _buildPracticeMaskedPrompt(
-      subject: effectiveSubject,
-      analyzed: analyzed,
-      sprintMinutes: validSprintMinutes,
-    );
+    final build = normalizedMode == 'whiteboardlecture' || normalizedMode == 'whiteboard_lecture'
+        ? _buildWhiteboardLecturePrompt
+        : _buildPracticeMaskedPrompt;
+    final prompt = build(subject: effectiveSubject, analyzed: analyzed, sprintMinutes: validSprintMinutes);
+    final first = savedMaterial != null && !savedMaterial.scopedKeys
+        ? eduQuestionsFromRecord(savedMaterial).firstOrNull
+        : analyzed.firstQuestion;
+    if (first == null) return prompt;
+    final key = eduLedgerKeyForQuestion(subject: effectiveSubject, question: first);
+    return '$prompt\n本题白板的 ledgerKey 请原样填写「$key」。';
   }
 
   /// Builds a zero-answer-leak practice prompt for a specific [question] inside
@@ -1068,7 +1071,34 @@ final eduSprintControllerProvider = NotifierProvider<EduSprintController, EduAct
   EduSprintController.new,
 );
 
-/// Builds the canonical study-ledger key (`<科目>/<来源·第N题>`) for a parsed question.
+/// Reopening and sprint planning must agree on the same paper and position.
+List<EduParsedQuestion> eduQuestionsFromRecord(EduMaterialRecord record) {
+  if (record.pages.isEmpty) return const [];
+  return splitExamQuestions(
+    EduExtractedMaterial(
+      fileName: record.fileName,
+      format: record.format,
+      pages: [
+        for (final p in record.pages) EduMaterialPage(pageNumber: p.pageNumber, label: p.displayLabel, text: p.text),
+      ],
+      truncated: false,
+      warning: record.warning,
+    ),
+    legacyKeys: !record.scopedKeys,
+  );
+}
+
+/// Repeated imports share the same ledger entry and consume one sprint slot.
+List<EduParsedQuestion> eduSprintQuestionsForBook(EduSubjectBook book) {
+  final seen = <String>{};
+  return [
+    for (final material in book.materials)
+      for (final question in eduQuestionsFromRecord(material))
+        if (seen.add(question.id)) question,
+  ];
+}
+
+/// Builds the canonical study-ledger key for a parsed question.
 String eduLedgerKeyForQuestion({
   required String subject,
   required EduParsedQuestion question,
@@ -1077,7 +1107,8 @@ String eduLedgerKeyForQuestion({
   final effectiveSubject = cleanSubject.isEmpty ? '未分科' : cleanSubject;
   if (question.ledgerKey case final key?) return key;
   final source = question.sourceFile.trim().isEmpty ? '练习' : question.sourceFile.trim();
-  return '$effectiveSubject/$source·第${question.numberLabel}题';
+  final suffix = question.ledgerTag == null ? '' : '·${question.ledgerTag}';
+  return '$effectiveSubject/$source·第${question.numberLabel}题$suffix';
 }
 
 /// Atomically records a sprint question outcome in [StudyLedgerLocalWriter]
