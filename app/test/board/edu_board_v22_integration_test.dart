@@ -149,6 +149,37 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
+  testWidgets('split header fits while the chat rail changes the available pane width', (tester) async {
+    tester.view.physicalSize = const Size(1280, 820);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final doc = parseEduBoard(_v22TwoColumnJson)!;
+    var toggles = 0;
+    final page = EduBoardPage(doc: doc, embedded: true, onQuote: (_) {}, onToggleChatRail: () => toggles++);
+    final reveal = find.byKey(const ValueKey('edu-board-reveal-all'));
+    final rail = find.byKey(const ValueKey('edu-board-toggle-rail'));
+
+    // Keep the window wide while the board itself crosses each toolbar breakpoint.
+    for (final width in [960, 800, 760, 759, 714, 711, 704, 680, 679, 657, 640, 600, 599, 520]) {
+      await tester.pumpWidget(_wrap(Align(
+        alignment: Alignment.centerLeft,
+        child: SizedBox(width: width.toDouble(), child: page),
+      )));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.takeException(), isNull, reason: 'pane width $width');
+      expect(reveal.hitTestable(), findsOneWidget, reason: 'pane width $width');
+      expect(rail.hitTestable(), findsOneWidget, reason: 'pane width $width');
+      expect(tester.getRect(reveal).right, lessThan(tester.getRect(rail).left));
+    }
+    await tester.tap(rail);
+    expect(toggles, 1);
+    await tester.tap(reveal);
+    await tester.pumpAndSettle();
+    expect(reveal, findsNothing);
+    expect(find.byKey(const ValueKey('board-card-s3')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   group('DSH-EDU v2.2.0 Whiteboard Integration', () {
     for (final reduced in [false, true]) {
       testWidgets('voice gate holds the first frame and the next formula before speech, reduced motion = $reduced', (
