@@ -215,6 +215,9 @@ void main() {
   testWidgets('successful Skip keeps the outgoing wizard locked through a late pointer up', (tester) async {
     var writes = 0;
     var completions = 0;
+    // The switcher keys its transitions by child key. Keep the outgoing
+    // wizard mounted until the fade completes so stale callbacks are exercised.
+    const destination = ValueKey('after-skip');
     final container = ProviderContainer(
       overrides: [
         eduOnboardingPrefsWriterProvider.overrideWithValue((_, _) async {
@@ -234,7 +237,7 @@ void main() {
               duration: const Duration(milliseconds: 300),
               child: completions == 0
                   ? EduOnboardingWizard(includeWelcomeSandbox: false, onComplete: () => update(() => completions++))
-                  : const SizedBox.shrink(),
+                  : const SizedBox.shrink(key: destination),
             ),
           ),
         ),
@@ -253,6 +256,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
     expect(completions, 1);
+    expect(find.byKey(destination), findsOneWidget);
     expect(tester.widget<TextButton>(skip).onPressed, isNull);
     final saved = container.read(eduOnboardingProvider).profile;
     expect(saved.skipped, isTrue);
@@ -262,6 +266,7 @@ void main() {
     skipAgain();
     await tester.pumpAndSettle();
     expect(completions, 1);
+    expect(find.byType(EduOnboardingWizard), findsNothing);
     expect(writes, 1);
     expect(container.read(eduOnboardingProvider).profile, saved);
   });
