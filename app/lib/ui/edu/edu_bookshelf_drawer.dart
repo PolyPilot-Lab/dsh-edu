@@ -66,6 +66,8 @@ class EduDrawerBoardItem {
   });
 
   final String id;
+  final String? sessionId;
+  String get rowKey => sessionId == null ? id : '${sessionId!.length}:$sessionId:$id';
   final String title;
   final int stepCount;
   final int inkCount;
@@ -85,9 +87,6 @@ class EduDrawerBoardItem {
   /// Optional relative timestamp string (e.g. `刚刚`, `12分钟前`, `昨天`).
   final String? updatedAtLabel;
 
-  /// Optional originating chat session id.
-  final String? sessionId;
-
   bool get hasPartialProgress => revealedCount > 0 && stepCount > 0 && revealedCount < stepCount;
 
   @override
@@ -95,6 +94,7 @@ class EduDrawerBoardItem {
       identical(this, other) ||
       other is EduDrawerBoardItem &&
           other.id == id &&
+          other.sessionId == sessionId &&
           other.title == title &&
           other.stepCount == stepCount &&
           other.inkCount == inkCount &&
@@ -102,8 +102,7 @@ class EduDrawerBoardItem {
           other.summary == summary &&
           listEquals(other.labLabels, labLabels) &&
           other.sourceFileName == sourceFileName &&
-          other.updatedAtLabel == updatedAtLabel &&
-          other.sessionId == sessionId;
+          other.updatedAtLabel == updatedAtLabel;
 
   @override
   int get hashCode => Object.hash(
@@ -1585,7 +1584,7 @@ class _BoardSnapshotRow extends StatelessWidget {
           child: Material(
             type: MaterialType.transparency,
             child: InkWell(
-              key: ValueKey('edu-board-${board.id}'),
+              key: ValueKey('edu-board-${board.rowKey}'),
               onTap: tap,
               customBorder: Squircle.border(AppShape.sm),
               child: ConstrainedBox(
@@ -1635,7 +1634,7 @@ class _BoardSnapshotRow extends StatelessWidget {
                                         const SizedBox(width: 6),
                                         Text(
                                           timeLabel,
-                                          key: ValueKey('edu-board-time-${board.id}'),
+                                          key: ValueKey('edu-board-time-${board.rowKey}'),
                                           maxLines: 1,
                                           softWrap: false,
                                           style: AppType.tabular(
@@ -1652,7 +1651,7 @@ class _BoardSnapshotRow extends StatelessWidget {
                                     const SizedBox(height: 2.5),
                                     Text(
                                       summary,
-                                      key: ValueKey('edu-board-summary-${board.id}'),
+                                      key: ValueKey('edu-board-summary-${board.rowKey}'),
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
                                       style: theme.textTheme.bodySmall?.copyWith(
@@ -1669,7 +1668,7 @@ class _BoardSnapshotRow extends StatelessWidget {
                                     crossAxisAlignment: WrapCrossAlignment.center,
                                     children: [
                                       _BoardMetaPill(
-                                        key: ValueKey('edu-board-progress-${board.id}'),
+                                        key: ValueKey('edu-board-progress-${board.rowKey}'),
                                         label: stepLabel,
                                         bg: dark
                                             ? Colors.white.withValues(alpha: 0.08)
@@ -1678,7 +1677,7 @@ class _BoardSnapshotRow extends StatelessWidget {
                                       ),
                                       if (board.inkCount > 0)
                                         _BoardMetaPill(
-                                          key: ValueKey('edu-board-ink-${board.id}'),
+                                          key: ValueKey('edu-board-ink-${board.rowKey}'),
                                           icon: AppIcons.edit,
                                           label: '${board.inkCount}笔',
                                           bg: spineColor.withValues(alpha: dark ? 0.20 : 0.12),
@@ -1687,7 +1686,7 @@ class _BoardSnapshotRow extends StatelessWidget {
                                         ),
                                       if (board.labLabels.isNotEmpty)
                                         _BoardMetaPill(
-                                          key: ValueKey('edu-board-lab-${board.id}'),
+                                          key: ValueKey('edu-board-lab-${board.rowKey}'),
                                           icon: AppIcons.featured,
                                           label: board.labLabels.first,
                                           bg: colors.infoContainer.withValues(alpha: dark ? 0.55 : 0.85),
@@ -1695,7 +1694,7 @@ class _BoardSnapshotRow extends StatelessWidget {
                                         ),
                                       if (hasSource)
                                         _BoardSourceBadge(
-                                          key: ValueKey('edu-board-source-${board.id}'),
+                                          key: ValueKey('edu-board-source-${board.rowKey}'),
                                           fileName: sourceFile,
                                           ext: _sourceExt(sourceFile),
                                           spineColor: spineColor,
@@ -1742,7 +1741,7 @@ class _BoardSnapshotRow extends StatelessWidget {
                                         if (board.inkCount > 0) ...[
                                           const SizedBox(width: 5),
                                           _BoardMetaPill(
-                                            key: ValueKey('edu-board-ink-${board.id}'),
+                                            key: ValueKey('edu-board-ink-${board.rowKey}'),
                                             icon: AppIcons.edit,
                                             label: '${board.inkCount}笔',
                                             bg: spineColor.withValues(alpha: dark ? 0.20 : 0.12),

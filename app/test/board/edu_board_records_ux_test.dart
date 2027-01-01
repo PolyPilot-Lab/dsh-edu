@@ -200,7 +200,9 @@ void main() {
       final ink = (EduInkController()..begin(Offset.zero, EduBoardTool.bluePen, 1)..end()).encodeJson();
       await archive.saveSnapshot(EduBoardSnapshot.fromDoc(original, inkJson: ink, revealedCount: 2));
       final replacement = EduBoardSnapshot.fromDoc(parseEduBoard(_boardWithLockedExtras())!);
-      await archive.saveDocument(replacement);
+      // An unverified chat replay cannot replace the archived body. A live replacement can.
+      expect(await archive.saveDocument(replacement), isNull);
+      expect(await archive.saveDocument(replacement, liveUpdate: true), isNotNull);
       final restored = (await archive.loadSnapshot(original.id))!;
       expect(restored.revealedCount, 1);
       expect(restored.inkJson, ink);
@@ -438,19 +440,19 @@ void main() {
           );
           await tester.pump();
           expect(tester.takeException(), isNull, reason: 'overflow at $width ($brightness)');
-          expect(find.byKey(const ValueKey('edu-board-summary-b-rich')), findsOneWidget);
+          expect(find.byKey(const ValueKey('edu-board-summary-2:s1:b-rich')), findsOneWidget);
           expect(find.textContaining('答案 x=4'), findsNothing);
           expect(find.bySemanticsLabel(RegExp('答案 x=4')), findsNothing);
-          expect(find.byKey(const ValueKey('edu-board-progress-b-rich')), findsOneWidget);
+          expect(find.byKey(const ValueKey('edu-board-progress-2:s1:b-rich')), findsOneWidget);
           expect(find.text('已讲 2/5步'), findsOneWidget);
-          expect(find.byKey(const ValueKey('edu-board-ink-b-rich')), findsOneWidget);
+          expect(find.byKey(const ValueKey('edu-board-ink-2:s1:b-rich')), findsOneWidget);
           expect(find.text('8笔'), findsOneWidget);
-          expect(find.byKey(const ValueKey('edu-board-lab-b-rich')), findsOneWidget);
+          expect(find.byKey(const ValueKey('edu-board-lab-2:s1:b-rich')), findsOneWidget);
           expect(find.text('切线可动实验'), findsOneWidget);
-          expect(find.byKey(const ValueKey('edu-board-source-b-rich')), findsOneWidget);
+          expect(find.byKey(const ValueKey('edu-board-source-2:s1:b-rich')), findsOneWidget);
           expect(find.text('PDF'), findsOneWidget);
           expect(find.text('高数期末模拟卷A.pdf'), findsOneWidget);
-          expect(find.byKey(const ValueKey('edu-board-time-b-rich')), findsOneWidget);
+          expect(find.byKey(const ValueKey('edu-board-time-2:s1:b-rich')), findsOneWidget);
           expect(find.text('5分钟前'), findsOneWidget);
         }
       }
