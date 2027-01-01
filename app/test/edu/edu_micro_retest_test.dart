@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import '../chat/support/harness.dart';
 
 final _fixedNow = DateTime.utc(2026, 5, 10, 9, 0);
+final _aliasOnly = EduMicroRetestItem(id: 'alias', subject: '数学', prompt: '计算 6 × 7', acceptedAliases: const ['42']);
 
 EduMicroRetestItem _makeItem({
   required String id,
@@ -268,6 +269,14 @@ void main() {
       expect(mismatch.method, EduAnswerMatchMethod.mathEquivalence);
     });
 
+    test('text fallback preserves factorials while allowing a trailing Chinese full stop', () {
+      expect(verifyMicroRetestAnswer('5!', '5').isCorrect, isFalse);
+      expect(verifyMicroRetestAnswer('5', '5!').isCorrect, isFalse);
+      expect(verifyMicroRetestAnswer('5', '５！。').isCorrect, isFalse);
+      expect(verifyMicroRetestAnswer('5!', '５！。').isCorrect, isTrue);
+      expect(verifyMicroRetestAnswer('5', '5。').isCorrect, isTrue);
+    });
+
     test('falls back to normalized text match for conceptual non-math answers', () {
       final textMatch = verifyMicroRetestAnswer('拉格朗日中值定理', '  拉格朗日中值定理。 ');
       expect(textMatch.isCorrect, isTrue);
@@ -333,6 +342,23 @@ void main() {
       expect(attempt.masteryDelta, lessThanOrEqualTo(0));
       expect(session.currentAnswerRevealed, isFalse);
       expect(session.submitAnswer('4').independentPass, isTrue);
+    });
+
+    test('alias-only feedback hides the key and blocks independent credit on retry', () {
+      final session = EduMicroRetestSession(queue: [_aliasOnly]);
+      final miss = session.submitAnswer('41');
+      expect(miss.outcome, EduRetestOutcome.incorrectAttempt);
+      expect(miss.verification.detail, isNot(contains('42')));
+      expect(session.currentAnswerRevealed, isTrue);
+      final retry = session.submitAnswer('42');
+      expect(retry.verification.isCorrect, isTrue);
+      expect(retry.blockedByReveal, isTrue);
+      expect(retry.independentPass, isFalse);
+      expect(session.canCommitCurrent, isFalse);
+
+      final firstTry = EduMicroRetestSession(queue: [_aliasOnly]).submitAnswer('6*7');
+      expect(firstTry.independentPass, isTrue);
+      expect(firstTry.verification.detail, isNot(contains('42')));
     });
 
     test('EduMicroRetestAttempt constructor and JSON parser enforce anti-self-deception invariant', () {
@@ -532,6 +558,13 @@ void main() {
   });
 
   group('EduMicroRetestSheet widget flows', () {
+    Future<void> submit(WidgetTester tester, String text) async {
+      await tester.enterText(find.byKey(EduMicroRetestSheet.answerFieldKey), text);
+      await tester.pump();
+      await tester.tap(find.byKey(EduMicroRetestSheet.submitButtonKey));
+      await tester.pumpAndSettle();
+    }
+
     final flowItems = <EduMicroRetestItem>[
       _makeItem(
         id: 'w-1',
@@ -696,6 +729,66 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('alias-only feedback never prints the hidden answer or awards a pass on retry', (tester) async {
+      _setViewport(tester, const Size(768, 1024));
+      await tester.pumpWidget(_wrapStudio(EduMicroRetestSheet(items: [_aliasOnly], enableCountdownTimer: false)));
+      await submit(tester, '41');
+      expect(find.text('数学表达式不等价'), findsOneWidget);
+      expect(find.textContaining('42'), findsNothing);
+      await submit(tester, '42');
+      expect(find.text('独立过关 · 记忆已巩固'), findsNothing);
+      expect(find.text('标出本次错因标签（必选）'), findsOneWidget);
+      expect(tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.nextButtonKey)).onPressed, isNull);
+    });
+
+    testWidgets('a reveal survives changes to queue options that leave the same cards in the same session', (
+      tester,
+    ) async {
+      _setViewport(tester, const Size(768, 1024));
+      Future<void> show({int maxItems = 6, String? focusSubject, bool auto = false, int minutes = 3}) async {
+        await tester.pumpWidget(
+          _wrapStudio(
+            EduMicroRetestSheet(
+              sessionId: 'same',
+              items: [flowItems.last],
+              autoBuildQueue: auto,
+              maxItems: maxItems,
+              focusSubject: focusSubject,
+              timeBudget: Duration(minutes: minutes),
+              enableCountdownTimer: false,
+              now: _fixedNow,
+            ),
+          ),
+        );
+      }
+
+      await show();
+      await tester.tap(find.byKey(EduMicroRetestSheet.revealButtonKey));
+      await tester.pumpAndSettle();
+      await show(maxItems: 1);
+      expect(find.text('参考答案：2'), findsOneWidget);
+      await show(maxItems: 1, focusSubject: '线性代数');
+      expect(find.text('参考答案：2'), findsOneWidget);
+      await show(auto: true);
+      await show(auto: true, maxItems: 1, minutes: 2);
+      expect(find.text('02:00'), findsOneWidget);
+      await submit(tester, '2');
+      expect(find.text('已查看解析 · 本题不计入独立过关'), findsOneWidget);
+      expect(tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.nextButtonKey)).onPressed, isNull);
+      await show(auto: true, maxItems: 0);
+      expect(find.text('今日暂无到期微复测题目'), findsOneWidget);
+    });
+
+    testWidgets('omitting the factorial cannot earn an independent pass', (tester) async {
+      _setViewport(tester, const Size(768, 1024));
+      final item = _makeItem(id: 'factorial', subject: '数学', prompt: '用阶乘表示 120', expectedAnswer: '5!');
+      await tester.pumpWidget(_wrapStudio(EduMicroRetestSheet(items: [item], enableCountdownTimer: false)));
+      await submit(tester, '5');
+      expect(find.text('独立过关 · 记忆已巩固'), findsNothing);
+      expect(find.text('参考答案：5!'), findsOneWidget);
+      expect(tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.nextButtonKey)).onPressed, isNull);
+    });
+
     testWidgets('a correct retry after wrong-answer feedback still requires a mistake tag', (tester) async {
       _setViewport(tester, const Size(768, 1024));
       EduMicroRetestSummary? summary;
@@ -709,10 +802,7 @@ void main() {
         ),
       );
       for (final answer in ['9', '(x-1)(x+1)']) {
-        await tester.enterText(find.byKey(EduMicroRetestSheet.answerFieldKey), answer);
-        await tester.pump();
-        await tester.tap(find.byKey(EduMicroRetestSheet.submitButtonKey));
-        await tester.pumpAndSettle();
+        await submit(tester, answer);
         expect(find.text('参考答案：x^2 - 1'), findsOneWidget);
         expect(find.text('独立过关 · 记忆已巩固'), findsNothing);
         expect(tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.nextButtonKey)).onPressed, isNull);
@@ -748,16 +838,9 @@ void main() {
         await tester.pump();
       }
 
-      Future<void> submit(String text) async {
-        await tester.enterText(find.byKey(EduMicroRetestSheet.answerFieldKey), text);
-        await tester.pump();
-        await tester.tap(find.byKey(EduMicroRetestSheet.submitButtonKey));
-        await tester.pumpAndSettle();
-      }
-
       final next = find.byKey(EduMicroRetestSheet.nextButtonKey);
       await show([flowItems.first], 'A');
-      await submit('x^2 - 1');
+      await submit(tester, 'x^2 - 1');
       await tester.pump(const Duration(seconds: 2));
       await show([flowItems.first], 'A');
       expect(find.text('02:58'), findsOneWidget);
@@ -768,7 +851,7 @@ void main() {
       expect(find.text(flowItems.last.prompt), findsOneWidget);
       expect(tester.widget<TextField>(find.byKey(EduMicroRetestSheet.answerFieldKey)).controller!.text, isEmpty);
       expect(next, findsNothing);
-      await submit('2');
+      await submit(tester, '2');
       oldNext();
       expect(reports, isEmpty);
       await tester.tap(next);

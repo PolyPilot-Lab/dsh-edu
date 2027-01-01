@@ -1198,7 +1198,6 @@ EduAnswerVerification verifyMicroRetestAnswer(
   }
 
   var sawMathMismatch = false;
-  var lastMathReason = '';
 
   for (final candidate in candidates) {
     final normMathExp = _preprocessMathInput(candidate);
@@ -1217,13 +1216,12 @@ EduAnswerVerification verifyMicroRetestAnswer(
       return EduAnswerVerification(
         isCorrect: true,
         method: EduAnswerMatchMethod.mathEquivalence,
-        detail: mathCheck.exactRational ? '精确数值等价匹配（${mathCheck.reason}）' : '数学代数等价验证通过（${mathCheck.reason}）',
+        detail: mathCheck.exactRational ? '精确数值等价匹配' : '数学代数等价验证通过',
         exactRational: mathCheck.exactRational,
       );
     }
     if (mathCheck.equivalent == false) {
       sawMathMismatch = true;
-      lastMathReason = mathCheck.reason;
       continue;
     }
 
@@ -1238,10 +1236,11 @@ EduAnswerVerification verifyMicroRetestAnswer(
   }
 
   if (sawMathMismatch) {
-    return EduAnswerVerification(
+    // The verifier's diagnostic can contain the expected value, including a private alias.
+    return const EduAnswerVerification(
       isCorrect: false,
       method: EduAnswerMatchMethod.mathEquivalence,
-      detail: '数学表达式不等价（$lastMathReason）',
+      detail: '数学表达式不等价',
     );
   }
 
@@ -1386,9 +1385,9 @@ final class EduMicroRetestSession {
       );
     }
 
-    // The feedback card shows the reference immediately, even without a
-    // separate reveal tap. A subsequent correct retry is guided practice.
-    _currentRevealed = item.hasReference;
+    // Feedback ends the independent attempt even when the only answer key
+    // is a hidden alias. A correct retry is guided practice.
+    _currentRevealed = item.hasReference || item.acceptedAliases.any((alias) => alias.trim().isNotEmpty);
     if (verification.isCorrect == false) {
       _currentPendingOutcome = EduRetestOutcome.incorrectAttempt;
       _selectedRecallRating ??= EduRecallRating.again;
@@ -1657,7 +1656,8 @@ String _normalizePlainAnswer(String input) {
       .replaceAll('–', '-')
       .replaceAll('—', '-')
       .replaceAll(RegExp(r'[\s\u3000]+'), '')
-      .replaceAll(RegExp(r'[。．\.，,；;！!？?：:]+$'), '');
+      // A trailing ! can be a factorial when the math parser abstains.
+      .replaceAll(RegExp(r'[。．\.，,；;？?：:]+$'), '');
   return s;
 }
 

@@ -180,9 +180,9 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
   late FocusNode _answerFocusNode;
 
   Timer? _timer;
-  late int _remainingSeconds;
   int _totalElapsedSeconds = 0;
   int _cardElapsedSeconds = 0;
+  int get _remainingSeconds => math.max(0, widget.timeBudget.inSeconds - _totalElapsedSeconds);
   EduMicroRetestSummary? _summary;
   bool _completedNotified = false;
   bool _blockedByRevealBanner = false;
@@ -192,37 +192,48 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
     super.initState();
     _answerController = TextEditingController();
     _answerFocusNode = FocusNode();
-    _initSession();
+    _initSession(_resolveQueue());
   }
 
   @override
   void didUpdateWidget(EduMicroRetestSheet oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.sessionId != oldWidget.sessionId ||
+    final ownerChanged = widget.sessionId != oldWidget.sessionId;
+    final buildSettingsChanged =
+        widget.autoBuildQueue &&
+        (widget.timeBudget != oldWidget.timeBudget ||
+            widget.maxItems != oldWidget.maxItems ||
+            widget.focusSubject != oldWidget.focusSubject);
+    if (ownerChanged ||
         widget.autoBuildQueue != oldWidget.autoBuildQueue ||
-        widget.timeBudget != oldWidget.timeBudget ||
-        widget.maxItems != oldWidget.maxItems ||
-        widget.focusSubject != oldWidget.focusSubject ||
+        buildSettingsChanged ||
         !listEquals(widget.items, _sourceItems)) {
-      _initSession();
-    } else if (widget.enableCountdownTimer != oldWidget.enableCountdownTimer) {
+      final queue = _resolveQueue();
+      // Rebuilding the same cards must not undo a reveal in this conversation.
+      if (ownerChanged || !listEquals(queue, _session.queue)) {
+        _initSession(queue);
+        return;
+      }
+    }
+    if (widget.enableCountdownTimer != oldWidget.enableCountdownTimer) {
       _startTickerIfNeeded();
     }
   }
 
-  void _initSession() {
-    final queue = widget.autoBuildQueue
-        ? EduMicroRetestQueue.buildQueue(
-            widget.items,
-            maxItems: widget.maxItems,
-            timeBudget: widget.timeBudget,
-            focusSubject: widget.focusSubject,
-            now: widget.now,
-          )
-        : widget.items;
+  List<EduMicroRetestItem> _resolveQueue() {
+    _sourceItems = List.unmodifiable(widget.items);
+    if (!widget.autoBuildQueue) return _sourceItems;
+    return EduMicroRetestQueue.buildQueue(
+      _sourceItems,
+      maxItems: widget.maxItems,
+      timeBudget: widget.timeBudget,
+      focusSubject: widget.focusSubject,
+      now: widget.now,
+    );
+  }
+
+  void _initSession(List<EduMicroRetestItem> queue) {
     _session = EduMicroRetestSession(queue: queue, timeBudget: widget.timeBudget, startedAt: widget.now);
-    _sourceItems = widget.autoBuildQueue ? List.unmodifiable(widget.items) : _session.queue;
-    _remainingSeconds = math.max(0, widget.timeBudget.inSeconds);
     _totalElapsedSeconds = 0;
     _cardElapsedSeconds = 0;
     _summary = null;
@@ -243,9 +254,6 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
       setState(() {
         _totalElapsedSeconds += 1;
         _cardElapsedSeconds += 1;
-        if (_remainingSeconds > 0) {
-          _remainingSeconds -= 1;
-        }
       });
     });
   }
