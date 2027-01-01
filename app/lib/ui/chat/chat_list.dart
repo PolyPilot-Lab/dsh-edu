@@ -1267,7 +1267,9 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
         return;
       }
       // Emptied: as before, nothing to send (the notes alone are not a message).
-      final retry = edited.trim().isEmpty ? edited : withEduAppNotesOf(prompt.text, edited);
+      final retry = edited.trim().isEmpty
+          ? edited
+          : withEduAppNotesOf(prompt.text, edited, hasAttachments: prompt.attachments.isNotEmpty);
       await ref.read(chatProvider(sessionId).notifier).retryFailed(prompt, retry);
     } finally {
       connection.close();

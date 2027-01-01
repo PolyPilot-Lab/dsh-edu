@@ -325,6 +325,11 @@ void main() {
       // Plain user prose outside <dsh-note> must never trigger extraction.
       expect(extractEduMasteryTierFromPrompt(buildEduMasteryTierNote(EduMasteryTier.zeroBase)), isNull);
 
+      // Retaining the material keeps its tier, except for quick reference.
+      final withFile = withEduAppNotesOf(practicePrompt, '看附件', hasAttachments: true);
+      expect(extractEduMasteryTierFromPrompt(withFile), EduMasteryTier.zeroBase);
+      expect(withEduAppNotesOf(practicePrompt, '/edu-source', hasAttachments: true), '/edu-source');
+
       // Normal edit keeps mastery tier note.
       final normalRetry = withEduAppNotesOf(practicePrompt, '/edu-practice 换一题');
       expect(normalRetry, contains(buildEduMasteryTierNote(EduMasteryTier.zeroBase)));
@@ -916,9 +921,8 @@ void main() {
       },
     );
 
-    testWidgets(
-      'editing a failed mastery-tier submission into /edu-source filters out the old mastery tier before retry',
-      (tester) async {
+    for (final edit in ['/edu-source 第3页', '帮我推荐一家餐厅', '> /edu-board\n\n你好']) {
+      testWidgets('failed lesson edited into $edit discards the old tier', (tester) async {
         _useTabletView(tester);
         final failedPrompt = PendingPrompt(
           requestId: 'req-failed-1',
@@ -939,7 +943,6 @@ void main() {
         await _pumpShell(tester, harness: harness);
         final chat = harness.controllers['s1']!;
 
-        // Tap the failed submission's 「编辑后重发」 action and change text into /edu-source.
         await tester.tap(find.text('编辑后重发'));
         await pumpFrames(tester, 6);
 
@@ -947,17 +950,17 @@ void main() {
         expect(dialog, findsOneWidget);
         await tester.enterText(
           find.descendant(of: dialog, matching: find.byType(TextFormField)),
-          '/edu-source 第3页',
+          edit,
         );
         await tester.tap(find.descendant(of: dialog, matching: find.text('发送')));
         await pumpFrames(tester, 6);
 
         expect(chat.sent, hasLength(1));
-        expect(chat.sent.single, '/edu-source 第3页');
+        expect(chat.sent.single, edit);
         expect(chat.sent.single, isNot(contains('<dsh-note>')));
         expect(chat.sent.single, isNot(contains('本课节奏偏好')));
-      },
-    );
+      });
+    }
 
     for (final (removeFileFirst, replacement) in [
       (true, ''),

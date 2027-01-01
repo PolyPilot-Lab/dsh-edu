@@ -136,11 +136,19 @@ String stripEduMasteryTierNotes(String text) {
   });
 }
 
-/// Preserves model notes from [original] around [edited] while stripping
-/// single-lesson mastery-tier instructions when [edited] switches to
-/// quick-reference mode (`/edu-source` / `【原页速查】`).
-String withEduAppNotesOf(String original, String edited) {
+/// A quoted skill belongs to the old message, not this lesson. After removing
+/// the last attachment, only an explicit lesson skill retains the pacing choice.
+bool keepsEduMasteryTier(String text, {required bool hasAttachments}) {
+  final body = splitQuote(text).body.trimLeft();
+  if (_kQuickReferencePromptRe.hasMatch(body)) return false;
+  if (hasAttachments) return true;
+  final words = body.split(RegExp(r'\s+'));
+  return words.contains('/edu-practice') || words.contains('/edu-board');
+}
+
+/// Keep unrelated app notes when an edit leaves the original lesson.
+String withEduAppNotesOf(String original, String edited, {bool hasAttachments = false}) {
   final combined = withAppNotesOf(original, edited);
-  if (!isEduQuickReferencePrompt(edited)) return combined;
+  if (keepsEduMasteryTier(edited, hasAttachments: hasAttachments)) return combined;
   return stripEduMasteryTierNotes(combined);
 }

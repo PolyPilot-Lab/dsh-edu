@@ -688,15 +688,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
-  // Removing the last material and its skill ends this lesson. A skill can
-  // also stand alone (e.g. a quoted exercise restored from the queue).
   EduMasteryTier? _tierForDraft(EduMasteryTier? tier, String text, List<DraftAttachment> attachments) {
-    if (tier == null || isEduQuickReferencePrompt(text)) return null;
-    if (attachments.isNotEmpty) return tier;
-    final words = text.split(RegExp(r'\s+'));
-    // The first-day milestone uses a broad study-intent heuristic. It cannot
-    // establish that ordinary text still belongs to this material.
-    return words.contains('/$kEduPracticeSkillName') || words.contains('/$kEduBoardSkillName') ? tier : null;
+    if (tier == null || !keepsEduMasteryTier(text, hasAttachments: attachments.isNotEmpty)) return null;
+    return tier;
   }
 
   void _saveDraft() {
