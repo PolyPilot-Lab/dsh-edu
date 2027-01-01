@@ -299,6 +299,24 @@ class DocsHygieneTest(_TempRepoMixin, unittest.TestCase):
         self.assertEqual(len(parity), 1, parity)
         self.assertIn("local image set mismatch", parity[0].message)
 
+    def test_readme_multiline_html_preserves_image_paths_and_links(self):
+        root = self.make_repo()
+        self.write(root, "docs/assets/hero.jpg", "")
+        self.write(root, "README.md", (
+            '<a\n  href="README.en.md">English</a>\n'
+            '<img src="docs/assets/missing.jpg"\n  alt="sample">\n'
+        ))
+        self.write(root, "README.en.md", (
+            '[中文](README.md)\n'
+            '<source\n  srcset="docs/assets/hero.jpg 1x, ">\n'
+        ))
+        errors = hygiene.check_entry_links(root)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("missing.jpg", errors[0].message)
+        parity = hygiene.check_readme_parity(root)
+        self.assertEqual(len(parity), 1, parity)
+        self.assertIn("local image set mismatch", parity[0].message)
+
     def test_readme_cross_links_require_links_to_the_local_peer(self):
         root = self.make_repo()
         self.write(root, "README.md", (

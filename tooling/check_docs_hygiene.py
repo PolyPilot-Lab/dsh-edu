@@ -242,13 +242,13 @@ class _HtmlPaths(HTMLParser):
                         self.paths.append((f"HTML {attr}", candidate.strip(), True))
 
 
-def _markup_paths(line: str) -> Iterator[tuple[str, str, bool]]:
+def _markup_paths(line: str, parser: _HtmlPaths) -> Iterator[tuple[str, str, bool]]:
     for match in MD_LINK_RE.finditer(line):
         yield "markdown link", match.group(1), match.group(0).startswith("!")
-    if "<" in line:
-        parser = _HtmlPaths()
-        parser.feed(line)
-        yield from parser.paths
+    # Preserve incomplete tags between lines of the same document.
+    parser.paths.clear()
+    parser.feed(line + "\n")
+    yield from parser.paths
 
 
 def _local_path(raw_target: str) -> str:
@@ -322,10 +322,11 @@ def _check_entry_file(repo_root: Path, md_file: Path) -> list[Violation]:
     root_resolved = repo_root.resolve()
     text = _read_text(md_file)
 
+    parser = _HtmlPaths()
     for lineno, line in _iter_non_fenced_lines(text):
         # 1a. Markdown links and HTML href/src/srcset paths outside inline code spans.
         no_code = INLINE_CODE_RE.sub("", line)
-        for kind, target, _ in _markup_paths(no_code):
+        for kind, target, _ in _markup_paths(no_code, parser):
             v = _check_local_target(repo_root, root_resolved, md_file, rel, lineno, target, kind)
             if v is not None:
                 violations.append(v)
@@ -797,6 +798,7 @@ def _readme_structure(text: str) -> tuple[list[str], int, list[str], set[str]]:
     headings: list[str] = []
     details_count = 0
     local_images: set[str] = set()
+    parser = _HtmlPaths()
     for _, line in _iter_non_fenced_lines(text):
         no_code = INLINE_CODE_RE.sub("", line)
         if HTML_H1_RE.search(no_code):
@@ -806,7 +808,7 @@ def _readme_structure(text: str) -> tuple[list[str], int, list[str], set[str]]:
             if hm:
                 headings.append(f"h{len(hm.group(1))}")
         details_count += len(DETAILS_OPEN_RE.findall(no_code))
-        for _, target, image in _markup_paths(no_code):
+        for _, target, image in _markup_paths(no_code, parser):
             if image and (path := _local_path(target)):
                 local_images.add(path)
     fence_langs = [lang for lang, _ in _iter_fenced_blocks(text)]
@@ -854,8 +856,9 @@ def _check_readme_bash_paths(repo_root: Path, md_file: Path) -> list[Violation]:
 
 
 def _has_readme_link(text: str, peer: str) -> bool:
+    parser = _HtmlPaths()
     for _, line in _iter_non_fenced_lines(text):
-        for _, target, image in _markup_paths(INLINE_CODE_RE.sub("", line)):
+        for _, target, image in _markup_paths(INLINE_CODE_RE.sub("", line), parser):
             if not image and _local_path(target) in (peer, f"./{peer}"):
                 return True
     return False
