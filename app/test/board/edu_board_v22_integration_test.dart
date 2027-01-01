@@ -407,9 +407,11 @@ void main() {
       );
       expect(tagText.style?.fontFamily, AppType.boardHandLatinFamily);
 
-      // Advance into stroke formula phase -> EduStrokeFormulaView mounts mid-write.
+      // Verify a partially drawn formula before it settles.
       await tester.pump(const Duration(milliseconds: 650));
-      expect(find.byType(EduStrokeFormulaView), findsOneWidget);
+      final midStroke = tester.widget<EduStrokeFormulaView>(find.byType(EduStrokeFormulaView));
+      expect(midStroke.progress, allOf(greaterThan(0), lessThan(1)));
+      expect(midStroke.showNib, isTrue);
 
       // Let step 1 finish writing cleanly -> stroke formula stays handwritten at progress=1.0.
       await tester.pumpAndSettle();

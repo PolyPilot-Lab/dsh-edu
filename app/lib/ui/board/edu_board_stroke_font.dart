@@ -28,27 +28,8 @@ class _StrokeGlyph {
 /// CJK labels, or long multi-term expressions).
 String? normalizeTexForStrokeFont(String raw) {
   final trimmed = raw.trim();
-  if (trimmed.isEmpty) return null;
-  if (trimmed.contains('\n') ||
-      trimmed.contains(r'\frac') ||
-      trimmed.contains(r'\dfrac') ||
-      trimmed.contains(r'\tfrac') ||
-      trimmed.contains(r'\begin') ||
-      trimmed.contains(r'\end') ||
-      trimmed.contains(r'\sum') ||
-      trimmed.contains(r'\lim') ||
-      trimmed.contains(r'\int_') ||
-      trimmed.contains(r'\sqrt{') ||
-      trimmed.contains(r'\left') ||
-      trimmed.contains(r'\right') ||
-      trimmed.contains(r'\overline') ||
-      trimmed.contains(r'\vec') ||
-      trimmed.contains(r'\hat') ||
-      trimmed.contains('_')) {
-    return null;
-  }
+  if (trimmed.isEmpty || trimmed.contains('\n') || trimmed.contains('_')) return null;
 
-  var s = trimmed;
   const replacements = <String, String>{
     r'\quad': '  ',
     r'\qquad': '  ',
@@ -81,13 +62,14 @@ String? normalizeTexForStrokeFont(String raw) {
     '^3': '³',
     '^{3}': '³',
   };
-  for (final entry in replacements.entries) {
-    s = s.replaceAll(entry.key, entry.value);
-  }
-  // Reject any remaining backslash commands or grouping braces.
-  if (s.contains(r'\') || s.contains('{') || s.contains('}')) {
-    return null;
-  }
+  // Tokenize entire control words. Replacing prefixes (e.g. \le inside
+  // \leq) would leave stray letters in the permanent handwritten result.
+  var s = trimmed.replaceAllMapped(
+    RegExp(r'\\(?:[a-zA-Z]+|.)|\^(?:\{[23]\}|[23](?![0-9]))'),
+    (match) => replacements[match[0]] ?? match[0]!,
+  );
+  // Unsupported commands, grouping and scripts need full TeX layout.
+  if (RegExp(r'[\\{}^]|[²³]\s*[²³]').hasMatch(s)) return null;
   s = s.replaceAll(RegExp(r' {3,}'), '  ').trim();
   if (s.isEmpty || s.length > 34) return null;
   return canRenderEduStrokeFormula(s) ? s : null;
@@ -337,7 +319,7 @@ class EduStrokeFormulaView extends StatelessWidget {
     final layout = EduStrokeFormulaLayout.build(text, fontSize: fontSize);
     return Semantics(
       container: true,
-      label: semanticsLabel ?? text,
+      label: effectiveProgress > 0.001 ? (semanticsLabel ?? text) : null,
       readOnly: true,
       child: FittedBox(
         key: formulaKey,

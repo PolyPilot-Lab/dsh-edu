@@ -91,6 +91,19 @@ void main() {
     });
   }
 
+  testWidgets('screen readers cannot announce a stroke formula before it starts', (tester) async {
+    await tester.pumpWidget(_host(_card(0.2)));
+    expect(tester.widget<EduStrokeFormulaView>(find.byKey(_stroke)).progress, 0);
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel(RegExp(r'x\+1=2')), findsNothing);
+    await tester.pumpWidget(_host(_card(1)));
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel(RegExp(r'x\+1=2')), findsOneWidget);
+    await tester.pumpWidget(_host(_card(0.2)));
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel(RegExp(r'x\+1=2')), findsNothing);
+  });
+
   testWidgets('endpoints and reduced motion never allocate a reveal layer', (tester) async {
     for (final p in [0.0, 0.001, 0.999, 1.0, 0.5]) {
       await tester.pumpWidget(_host(_ink(p), reduced: p == 0.5));
