@@ -186,7 +186,10 @@ final class EduDerivationReport {
   /// broken transition (plus optional problem/target context) so the AI tutor
   /// can deliver focused Socratic guidance without scanning the whole chain.
   String buildCoachSummaryPrompt({int? focusStepIndex}) {
-    final targetIdx = focusStepIndex ?? firstErrorIndex;
+    final targetIdx =
+        focusStepIndex ??
+        firstErrorIndex ??
+        steps.where((s) => s.status == EduDerivationStatus.undecided).firstOrNull?.lineIndex;
     final buf = StringBuffer();
 
     if (initialExpression != null && initialExpression!.trim().isNotEmpty) {
@@ -340,7 +343,8 @@ abstract final class EduDerivationChecker {
     int? anchorIndex;
 
     final trimmedInit = initialExpression?.trim();
-    if (trimmedInit != null && trimmedInit.isNotEmpty) {
+    final hasProblem = trimmedInit != null && trimmedInit.isNotEmpty;
+    if (hasProblem) {
       final parsedInit = _parseLine(trimmedInit, previousIsExpression: false);
       if (parsedInit != null && parsedInit.isParseable) {
         anchor = parsedInit;
@@ -413,16 +417,18 @@ abstract final class EduDerivationChecker {
         continue;
       }
 
-      // First parseable step with no external initialExpression serves as baseline.
+      // An unreadable problem still needs verification, even if later steps agree.
       if (anchor == null) {
+        if (hasProblem) allNonEmptyValid = false;
         final label = parsed.isEquation ? '初始方程（基准步）' : '初始表达式（基准步）';
         results.add(
           EduDerivationStepResult(
             lineIndex: i,
             expression: raw,
-            status: EduDerivationStatus.equivalent,
-            isBaseline: true,
-            message: '第 ${i + 1} 步：$label',
+            status: hasProblem ? EduDerivationStatus.undecided : EduDerivationStatus.equivalent,
+            isBaseline: !hasProblem,
+            comparedToIndex: hasProblem ? -1 : null,
+            message: hasProblem ? '本地无法解析题目原式，暂无法验证第 ${i + 1} 步的等价性' : '第 ${i + 1} 步：$label',
           ),
         );
         anchor = parsed;

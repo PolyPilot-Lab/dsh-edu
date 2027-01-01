@@ -73,6 +73,39 @@ void main() {
       expect(report.steps[1].comparedToIndex, 0);
     });
 
+    test('an unsupported problem cannot be replaced by an answer that matches the target', () {
+      final report = EduDerivationChecker.check(const ['x=2'], initialExpression: 'x≥3', targetAnswer: 'x=2');
+
+      expect(report.allValid, isFalse);
+      expect(report.reachedTarget, isFalse);
+      expect(report.lastStepMatchesTarget, isTrue);
+      expect(report.firstErrorIndex, isNull);
+      expect(report.steps.single.status, EduDerivationStatus.undecided);
+      expect(report.steps.single.isBaseline, isFalse);
+      expect(report.steps.single.comparedToIndex, -1);
+      expect(report.buildCoachSummaryPrompt(), contains('待确认'));
+    });
+
+    test('unverifiable problems keep later transitions checkable without granting completion', () {
+      for (final problem in ['x +', 'x=2=2', 'x≥3']) {
+        final report = EduDerivationChecker.check(
+          const ['  ', '2x=4', 'x=2'],
+          initialExpression: problem,
+          targetAnswer: 'x=2',
+        );
+        expect(report.steps.first.status, EduDerivationStatus.empty);
+        expect(report.steps[1].status, EduDerivationStatus.undecided);
+        expect(report.steps[2].status, EduDerivationStatus.equivalent);
+        expect(report.steps[2].comparedToIndex, 1);
+        expect(report.allValid, isFalse);
+        expect(report.reachedTarget, isFalse);
+      }
+
+      final blank = EduDerivationChecker.check(const ['x=2'], initialExpression: '  ', targetAnswer: 'x=2');
+      expect(blank.steps.single.isBaseline, isTrue);
+      expect(blank.reachedTarget, isTrue);
+    });
+
     test('supports scalar targetAnswer matched by isolated equation final step', () {
       final report = EduDerivationChecker.check(const ['2x + 4 = 10', '2x = 6', 'x = 3'], targetAnswer: '3');
 
