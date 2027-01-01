@@ -25,11 +25,13 @@ import '../../edu/edu_exam_splitter.dart';
 import '../../edu/edu_workspace_bridge.dart';
 import '../../speech/call/chat_call.dart';
 import '../../speech/call/voice_call.dart' show CallConversation;
+import '../board/edu_board_followup_box.dart';
 import '../board/edu_board_hero_tile.dart';
 import '../board/edu_board_page.dart';
 import '../board/edu_board_study.dart';
 import '../common/app_sheet.dart';
 import '../edu/edu_chat_selection_actions.dart';
+import '../edu/edu_image_crop_sheet.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_media_source_picker.dart';
 import '../edu/edu_sprint_bar.dart';
@@ -193,9 +195,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     vsync: this,
     duration: const Duration(milliseconds: 220),
   );
+  late final AnimationController _railPeekAnim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 980),
+  );
+  Timer? _railPeekDelayTimer;
   bool _lastSplitActive = false;
   bool _splitMounted = false;
   bool _lastRailCollapsed = false;
+  bool _lastRailHintActive = false;
   double _stableBoardLayoutW = 0.0;
 
   String? _boardTrackedSessionId;
@@ -342,9 +350,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
-  void _syncRailCollapseAnimation(BuildContext context, bool railCollapsed) {
+  void _syncRailCollapseAnimation(BuildContext context, bool railCollapsed, {required bool openingFreshSplit}) {
     final reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    if (reduced) {
+    if (reduced || (openingFreshSplit && railCollapsed)) {
       _lastRailCollapsed = railCollapsed;
       final target = railCollapsed ? 1.0 : 0.0;
       if (_railCollapseAnim.isAnimating || _railCollapseAnim.value != target) {
@@ -365,6 +373,42 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         _railCollapseAnim.reverse();
       }
     });
+  }
+
+  void _syncRailPeekAnimation(BuildContext context, bool hintActive) {
+    final reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (reduced || !hintActive) {
+      _lastRailHintActive = false;
+      _railPeekDelayTimer?.cancel();
+      _railPeekDelayTimer = null;
+      if (_railPeekAnim.isAnimating || _railPeekAnim.value != 0.0) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _lastRailHintActive) return;
+          _railPeekAnim.stop();
+          _railPeekAnim.value = 0.0;
+        });
+      }
+      return;
+    }
+    if (_lastRailHintActive) return;
+    _lastRailHintActive = true;
+    _railPeekDelayTimer?.cancel();
+    _railPeekDelayTimer = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted || !_lastRailHintActive || !_lastSplitActive || !_lastRailCollapsed) return;
+      _railPeekAnim.forward(from: 0.0);
+    });
+  }
+
+  /// Elastic peek width (in logical pixels) for the first-time right-rail bounce.
+  static double _railPeekWidth(double v) {
+    if (v <= 0.0 || v >= 1.0) return 0.0;
+    const maxPeek = 56.0;
+    if (v < 0.42) {
+      return (Curves.elasticOut.transform(v / 0.42) * maxPeek).clamp(0.0, maxPeek * 1.18);
+    }
+    if (v < 0.72) return maxPeek;
+    final back = Curves.easeInCubic.transform((v - 0.72) / 0.28);
+    return (maxPeek * (1.0 - back)).clamp(0.0, maxPeek);
   }
 
   void _syncSplitAnimation(BuildContext context, bool splitActive) {
@@ -868,6 +912,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _sprintTimer = null;
     _splitAnim.dispose();
     _railCollapseAnim.dispose();
+    _railPeekDelayTimer?.cancel();
+    _railPeekDelayTimer = null;
+    _railPeekAnim.dispose();
     _dropPreparedPhoneSkill();
     WidgetsBinding.instance.removeObserver(this);
     _endInteraction?.call();
@@ -1411,9 +1458,62 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     });
   }
 
+  EduBoardFollowUpHandler _followUpFor(String? sessionId) {
+    final origin = ComposeOrigin.capture(ref);
+    final host = ref.read(eduHostScopeProvider);
+    return (request) async {
+      if (!mounted || !origin.isCurrent(ref) || sessionId != origin.sessionId || ref.read(eduHostScopeProvider) != host) {
+        return false;
+      }
+      return _sendEduBoardFollowUp(request, sessionId, host);
+    };
+  }
+
+  Future<bool> _sendEduBoardFollowUp(EduBoardFollowUpRequest request, String? sessionId, String host) async {
+    final client = ref.read(activeConnectionProvider).value?.client;
+    if (client == null) return false;
+    final generation = client.mux.generation;
+    final scope = _draftScope;
+    bool ownsDraft() => mounted && identical(_draftScope, scope) && _sameConnection(client, generation);
+
+    final targetSessionId = sessionId ?? await _ensureSession(isCurrent: ownsDraft);
+    bool current() => ownsDraft() && ref.read(currentSessionProvider) == targetSessionId && ref.read(eduHostScopeProvider) == host;
+    if (targetSessionId == null || !current()) return false;
+
+    final chat = ref.read(chatProvider(targetSessionId).notifier);
+    if (!ref.read(chatProvider(targetSessionId)).controlReady) {
+      final ready = await chat.waitForSync(isCurrent: current);
+      if (!ready || !current()) return false;
+    }
+
+    ref.read(readAloudProvider.notifier).stop();
+    final payload = buildEduBoardFollowUpPayload(
+      steps: request.steps,
+      regionLabel: request.regionLabel,
+      question: request.question,
+    );
+    final wireMessage = '${payload.visibleMessage}\n${appNote(payload.modelNote)}';
+    final ok = await _sendVersionPrompt(
+      chat,
+      targetSessionId,
+      wireMessage,
+      client,
+      attachments: const [],
+    );
+    if (ok) Feel.cue(Cue.send);
+    return ok;
+  }
+
+  void _revealBoardComposer() {
+    if (_currentSplitCapable && ref.read(eduBoardSplitOpenProvider)) {
+      ref.read(eduBoardChatRailCollapsedProvider.notifier).set(false);
+    }
+  }
+
   void _injectInkVision(DraftAttachment snapshot, String prompt) {
     if (!mounted) return;
     if (!_addDrafts([snapshot])) return;
+    _revealBoardComposer();
     _compose(prompt, quoteChip: false);
     _composerToast('已截取手写板书附到输入框，核对后点击发送');
   }
@@ -1838,7 +1938,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final archive = ref.read(eduBoardArchiveProvider);
     final study = EduBoardStudy(ProviderScope.containerOf(context, listen: false), sessionId);
     final boardHost = ref.read(eduHostScopeProvider);
-    EduBoardPage page(_ResolvedEduBoard board) => EduBoardPage(
+    final routeFollowUp = _followUpFor(sessionId);
+    EduBoardPage page(_ResolvedEduBoard board, {required bool followUpRunning}) => EduBoardPage(
       doc: board.doc,
       initialCues: board.cues,
       branchLinks: board.branchLinks,
@@ -1848,40 +1949,40 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       archive: archive,
       autoStartLecture: autoStartLecture,
       onQuote: (passage) => _quote(boardHost, sessionId, passage),
+      onFollowUp: routeFollowUp,
+      followUpRunning: followUpRunning,
       study: study,
       onSubmitInkVision: _injectInkVision,
       callConversationFactory: _eduBoardCallFactory,
     );
 
-    // A phone route lives outside ChatScreen's rebuilds. Follow just the board
-    // that opened it, then stop listening once its fence closes.
+    // A phone route lives outside ChatScreen's rebuilds. Follow live board updates
+    // and streaming `dsh-board-patch` replies so follow-up lecturing starts in-place.
     final source = resolved.source;
     var current = resolved;
-    final content = sessionId != null && source != null && resolved.isStreaming
+    final content = sessionId != null
         ? Consumer(
             builder: (_, ref, _) {
-              if (current.isStreaming &&
+              final running = ref.watch(chatProvider(sessionId).select((s) => s.running));
+              final sig = ref.watch(chatProvider(sessionId).select((s) => _eduBoardSignature(s.items)));
+              if (sig.isNotEmpty &&
                   ref.watch(eduHostScopeProvider) == boardHost &&
                   ref.watch(currentSessionProvider) == sessionId) {
-                // The final ID can follow steps in the JSON. Only the row and
-                // fence that opened this route may replace its live preview.
-                final row = ref.watch(
-                  chatProvider(sessionId).select(
-                    (s) => s.items.reversed
-                        .whereType<AssistantChatItem>()
-                        .where((item) => item.key == source.rowKey)
-                        .firstOrNull,
-                  ),
+                final items = ref.read(chatProvider(sessionId)).items;
+                final latest = _resolveEduBoard(
+                  sessionId,
+                  items,
+                  fenceIndex: source?.fenceIndex,
+                  sourceRowKey: source?.rowKey,
                 );
-                if (row != null) {
-                  final latest = _resolveEduBoard(sessionId, [row], fenceIndex: source.fenceIndex);
-                  if (latest.source == source) current = latest;
+                if (source == null ? latest.source != null : latest.source == source) {
+                  current = latest;
                 }
               }
-              return page(current);
+              return page(current, followUpRunning: running);
             },
           )
-        : page(resolved);
+        : page(resolved, followUpRunning: false);
     unawaited(Navigator.of(context).push(EduBoardPage.routeFor(content)));
   }
 
@@ -2242,6 +2343,34 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _drafts = [
         for (final d in _drafts)
           if (d.id != a.id) d,
+      ];
+      _sendToolbar = null;
+    });
+    _saveDraft();
+  }
+
+  Future<void> _cropDraft(DraftAttachment draft) async {
+    if (!mounted || !draft.isImage) return;
+    final originDraftKey = _draftKey;
+    final originScope = _draftScope;
+    if (_drafts.every((d) => d.id != draft.id)) return;
+    final cropped = await showEduImageCropSheet(context, name: draft.name, bytes: draft.bytes);
+    if (cropped == null || !mounted || _draftKey != originDraftKey || !identical(_draftScope, originScope)) {
+      return;
+    }
+    final idx = _drafts.indexWhere((d) => d.id == draft.id);
+    if (idx < 0) return;
+    final replacement = DraftAttachment.sniff(cropped.name, cropped.bytes);
+    final heldWithoutOld = totalAttachmentBytes(_drafts) - _drafts[idx].size;
+    final problem = attachmentProblem(replacement) ?? attachmentBudgetProblem(heldWithoutOld, replacement);
+    if (problem != null) {
+      _toast(problem);
+      return;
+    }
+    setState(() {
+      _drafts = [
+        for (var i = 0; i < _drafts.length; i++)
+          if (i == idx) replacement else _drafts[i],
       ];
       _sendToolbar = null;
     });
@@ -3066,7 +3195,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // Match HomeShell's window class so tablet insets at the 840dp edge cannot
     // disagree on whether the split whiteboard is active.
     final shellWindow = edu ? (AdaptiveChrome.maybeOf(context)?.layout.window ?? MediaQuery.sizeOf(context)) : Size.zero;
-    final splitCapable = edu && widget.back == null && WindowClass.ofSize(shellWindow) == WindowClass.expanded;
+    final splitHost = edu && widget.back == null;
+    final splitCapable = splitHost && WindowClass.ofSize(shellWindow) == WindowClass.expanded;
     _currentSplitCapable = splitCapable;
     final hostScope = ref.watch(eduHostScopeProvider);
     if (sessionId != _boardTrackedSessionId || hostScope != _boardTrackedHost) {
@@ -3084,10 +3214,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         }
       }
     }
-    final splitActive = splitCapable && ref.watch(eduBoardSplitOpenProvider);
+    final splitOpen = splitHost && ref.watch(eduBoardSplitOpenProvider);
+    final splitActive = splitCapable && splitOpen;
+    final openingFreshSplit = splitActive && !_lastSplitActive;
     _syncSplitAnimation(context, splitActive);
     final railCollapsed = splitActive && ref.watch(eduBoardChatRailCollapsedProvider);
-    _syncRailCollapseAnimation(context, railCollapsed);
+    _syncRailCollapseAnimation(context, railCollapsed, openingFreshSplit: openingFreshSplit);
+    // Resizing below 840dp unmounts the bubble and cancels its timer, but keeps
+    // the split request alive. Retire the hint even if it loads after resize.
+    final railHint = splitOpen && ref.watch(eduBoardChatRailHintProvider);
+    if (railHint && !splitCapable) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_currentSplitCapable) ref.read(eduBoardChatRailHintProvider.notifier).dismiss();
+      });
+    }
+    _syncRailPeekAnimation(context, railCollapsed && railHint);
     final splitVisual = splitActive || _splitMounted;
     final baseTheme = Theme.of(context);
     final activeSurface = edu
@@ -3198,6 +3339,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       child: EduBoardSplitHostScope(
         canSplit: splitCapable,
         onSubmitInkVision: _injectInkVision,
+        onFollowUp: edu && !readOnly ? _followUpFor(sessionId) : null,
         child: Builder(
           builder: (railContext) {
             final railEffectiveTheme = Theme.of(railContext);
@@ -3899,6 +4041,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                         : ComposerTray(
                                             items: _drafts,
                                             onRemove: _removeDraft,
+                                            onCropDraft: (draft) => unawaited(_cropDraft(draft)),
                                             labels: frameLabels(generate, generateModel, _drafts.length),
                                           ),
                                   ),
@@ -3921,7 +4064,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             key: ValueKey(hostScope),
             sessionId: sessionId,
             onClose: () => ref.read(eduBoardSplitOpenProvider.notifier).close(),
-            onQuote: (passage) => _quote(hostScope, sessionId, passage),
+            onQuote: (passage) {
+              if (!_ownsComposer(hostScope, sessionId)) return;
+              _revealBoardComposer();
+              _quote(hostScope, sessionId, passage);
+            },
+            onFollowUp: _followUpFor(sessionId),
             onSubmitInkVision: _injectInkVision,
             callConversationFactory: _eduBoardCallFactory,
           )
@@ -3946,14 +4094,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           final outerOrigin = outerFrame?.origin ?? Offset.zero;
           final outerArea = outerFrame?.area ?? media.size;
           return AnimatedBuilder(
-            animation: Listenable.merge([_splitAnim, _railCollapseAnim]),
+            animation: Listenable.merge([_splitAnim, _railCollapseAnim, _railPeekAnim]),
             child: SkillBadgeScope(labels: _catalogSkills, child: railChild),
             builder: (context, child) {
               final t = reducedMotion ? (splitActive ? 1.0 : 0.0) : _splitAnim.value;
               final collapseT = reducedMotion
                   ? (railCollapsed ? 1.0 : 0.0)
                   : Curves.easeOutCubic.transform(_railCollapseAnim.value);
-              final effectiveChatW = targetChatW * (1.0 - collapseT);
+              final peekPx = (splitActive && railCollapsed && !reducedMotion)
+                  ? _railPeekWidth(_railPeekAnim.value)
+                  : 0.0;
+              final effectiveChatW = math.max(targetChatW * (1.0 - collapseT), peekPx);
               final effectiveBoardTargetW = math.max(0.0, totalW - effectiveChatW);
               final reversing = !splitActive && _splitAnim.status == AnimationStatus.reverse;
               final double slotBoardW;
@@ -3982,7 +4133,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     ? (1.0 - const Interval(0.10, 0.42, curve: Curves.easeOut).transform(t) * 0.42)
                     : (0.58 + 0.42 * railT);
               }
-              final effectiveRailOpacity = (railOpacity * (1.0 - collapseT)).clamp(0.0, 1.0);
+              final effectiveRailOpacity = math.max(
+                (railOpacity * (1.0 - collapseT)).clamp(0.0, 1.0),
+                (peekPx / 56.0).clamp(0.0, 0.96),
+              );
               final railHidden = splitVisual && collapseT > 0.95;
               final slotChatW = math.max(0.0, totalW - slotBoardW);
               final layoutChatW = math.max(slotChatW, math.min(totalW, targetChatW));
@@ -4643,7 +4797,12 @@ final class _ResolvedEduBoard {
   final String? rawBoardJson;
 }
 
-_ResolvedEduBoard _resolveEduBoard(String? sessionId, List<ChatItem> items, {int? fenceIndex}) {
+_ResolvedEduBoard _resolveEduBoard(
+  String? sessionId,
+  List<ChatItem> items, {
+  int? fenceIndex,
+  String? sourceRowKey,
+}) {
   EduBoardStreamSnapshot? latestSnap;
   var boardMsgIdx = -1;
   String? rawBoardJson;
@@ -4659,6 +4818,7 @@ _ResolvedEduBoard _resolveEduBoard(String? sessionId, List<ChatItem> items, {int
     // 1. Locate the latest parseable closed or streaming board (as soon as step 1 closes).
     for (var i = assistantItems.length - 1; i >= 0; i--) {
       final item = assistantItems[i];
+      if (sourceRowKey != null && item.key != sourceRowKey) continue;
       if (!item.text.contains('dsh-board')) continue;
       final snap = _messageBoard(sessionId, item, fenceIndex: fenceIndex);
       if (snap != null && snap.completedStepCount > 0) {
@@ -4680,19 +4840,33 @@ _ResolvedEduBoard _resolveEduBoard(String? sessionId, List<ChatItem> items, {int
         }
       }
 
-      // Fold all dsh-board-patch fences emitted after the latest board.
+      // Fold all closed and still-streaming dsh-board-patch fences emitted after the latest board.
       final patches = <EduBoardPatchOp>[];
+      var patchStreaming = false;
+      String? patchPendingTitle;
       if (sameMsgTrailing.contains('dsh-board-patch')) {
-        patches.addAll(extractEduBoardPatches(sameMsgTrailing));
+        final snap = extractStreamingEduBoardPatches(sameMsgTrailing);
+        patches.addAll(snap.ops);
+        if (snap.isStreaming) {
+          patchStreaming = true;
+          patchPendingTitle = snap.pendingStepTitle ?? patchPendingTitle;
+        }
       }
       for (var i = boardMsgIdx + 1; i < assistantItems.length; i++) {
         final text = assistantItems[i].text;
         if (text.contains('dsh-board-patch')) {
-          patches.addAll(extractEduBoardPatches(text));
+          final snap = extractStreamingEduBoardPatches(text);
+          patches.addAll(snap.ops);
+          if (snap.isStreaming) {
+            patchStreaming = true;
+            patchPendingTitle = snap.pendingStepTitle ?? patchPendingTitle;
+          }
         }
       }
       final source = (rowKey: assistantItems[boardMsgIdx].key, fenceIndex: latestSnap.fence?.index);
       final baseDoc = latestSnap.doc;
+      final isStreaming = !latestSnap.isComplete || patchStreaming;
+      final pendingTitle = (!latestSnap.isComplete ? latestSnap.pendingStepTitle : null) ?? patchPendingTitle;
       if (patches.isNotEmpty) {
         final patched = applyEduBoardPatches(
           baseDoc,
@@ -4704,8 +4878,8 @@ _ResolvedEduBoard _resolveEduBoard(String? sessionId, List<ChatItem> items, {int
           doc: patched.doc.copyWith(branchLinks: patched.branchLinks),
           cues: initialCues,
           branchLinks: patched.branchLinks,
-          isStreaming: !latestSnap.isComplete,
-          pendingStepTitle: latestSnap.isComplete ? null : latestSnap.pendingStepTitle,
+          isStreaming: isStreaming,
+          pendingStepTitle: pendingTitle,
           rawBoardJson: rawBoardJson,
         );
       }
@@ -4714,8 +4888,8 @@ _ResolvedEduBoard _resolveEduBoard(String? sessionId, List<ChatItem> items, {int
         doc: baseDoc,
         cues: initialCues,
         branchLinks: baseDoc.branchLinks,
-        isStreaming: !latestSnap.isComplete,
-        pendingStepTitle: latestSnap.isComplete ? null : latestSnap.pendingStepTitle,
+        isStreaming: isStreaming,
+        pendingStepTitle: pendingTitle,
         rawBoardJson: rawBoardJson,
       );
     }
@@ -4748,6 +4922,7 @@ class _EduBoardSplitPane extends ConsumerStatefulWidget {
     required this.sessionId,
     required this.onClose,
     required this.onQuote,
+    required this.onFollowUp,
     required this.onSubmitInkVision,
     required this.callConversationFactory,
   });
@@ -4755,6 +4930,7 @@ class _EduBoardSplitPane extends ConsumerStatefulWidget {
   final String? sessionId;
   final VoidCallback onClose;
   final ValueChanged<String> onQuote;
+  final EduBoardFollowUpHandler onFollowUp;
   final void Function(DraftAttachment snapshot, String prompt) onSubmitInkVision;
   final CallConversation Function({String? sessionId}) callConversationFactory;
 
@@ -4809,6 +4985,9 @@ class _EduBoardSplitPaneState extends ConsumerState<_EduBoardSplitPane> {
     final initialSurface = ref.watch(eduBoardActiveSurfaceProvider);
     final railCollapsed = ref.watch(eduBoardChatRailCollapsedProvider);
     final hasUnreadChat = ref.watch(eduBoardChatRailUnreadProvider);
+    final followUpRunning =
+        sessionId != null && ref.watch(chatProvider(sessionId).select((s) => s.running));
+    final showChatRailHint = ref.watch(eduBoardChatRailHintProvider);
 
     return EduBoardPage(
       key: ValueKey(pageKey),
@@ -4822,6 +5001,8 @@ class _EduBoardSplitPaneState extends ConsumerState<_EduBoardSplitPane> {
       embedded: true,
       onClose: widget.onClose,
       onQuote: widget.onQuote,
+      onFollowUp: widget.onFollowUp,
+      followUpRunning: followUpRunning,
       study: EduBoardStudy(ProviderScope.containerOf(context, listen: false), ownerSessionId),
       onSubmitInkVision: widget.onSubmitInkVision,
       callConversationFactory: () => widget.callConversationFactory(sessionId: ownerSessionId),
@@ -4830,6 +5011,8 @@ class _EduBoardSplitPaneState extends ConsumerState<_EduBoardSplitPane> {
       autoStartLecture: autoStartLecture,
       chatRailCollapsed: railCollapsed,
       hasUnreadChat: hasUnreadChat,
+      showChatRailHint: showChatRailHint,
+      onDismissChatRailHint: () => ref.read(eduBoardChatRailHintProvider.notifier).dismiss(),
       onToggleChatRail: () => ref.read(eduBoardChatRailCollapsedProvider.notifier).toggle(),
     );
   }

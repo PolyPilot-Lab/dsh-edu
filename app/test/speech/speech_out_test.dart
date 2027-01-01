@@ -114,14 +114,14 @@ void main() {
       addTearDown(speaker.output.close);
       addTearDown(other.output.close);
       final playing = <bool>[];
-      final first = SpeakerOut(speaker, onPlaying: playing.add)..add('第一段已经在播放了。');
+      final first = SpeakerOut(speaker, onPlaying: playing.add, streaming: true)..add('第一段已经在播放了。');
       speaker.emit(CompanionVoiceEventType.start, speaker.ids.single);
       await Future<void>.delayed(Duration.zero);
-      final separate = SpeakerOut(other)..add('另一台设备也在播放。');
-      SpeakerOut(speaker).finish();
+      final separate = SpeakerOut(other, streaming: true)..add('另一台设备也在播放。');
+      SpeakerOut(speaker, streaming: true).finish();
       expect(first.ended, isFalse);
 
-      final next = SpeakerOut(speaker)..add('新的通话开始播放了。');
+      final next = SpeakerOut(speaker, streaming: true)..add('新的通话开始播放了。');
       expect(playing, [true, false]);
       expect(first.ended, isTrue);
       expect(separate.ended, isFalse);

@@ -10,10 +10,12 @@ from __future__ import annotations
 import argparse
 import ast
 from dataclasses import dataclass
+from html.parser import HTMLParser
 import io
 import os
 from pathlib import Path
 import re
+import shlex
 import sys
 import tokenize
 from typing import Iterator
@@ -142,15 +144,6 @@ XML_COMMENT_EXTS = frozenset({".xml", ".html"})
 FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 INLINE_CODE_RE = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
 MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\n]+)\)")
-MD_IMG_RE = re.compile(r"!\[[^\]]*\]\(([^)\n]+)\)")
-HTML_ATTR_PATH_RE = re.compile(
-    r"""<(?:a|img|source)\b[^>]*?\b(href|src|srcset)=["']([^"']+)["']""",
-    re.IGNORECASE,
-)
-HTML_IMG_SRC_RE = re.compile(
-    r"""<(?:img|source)\b[^>]*?\b(?:src|srcset)=["']([^"']+)["']""",
-    re.IGNORECASE,
-)
 MD_HEADING_RE = re.compile(r"^(#{1,6})\s+\S")
 HTML_H1_RE = re.compile(r"<h1\b", re.IGNORECASE)
 DETAILS_OPEN_RE = re.compile(r"<details\b", re.IGNORECASE)
@@ -231,6 +224,52 @@ def _iter_fenced_blocks(text: str) -> Iterator[tuple[str, list[tuple[int, str]]]
             block.append((lineno, line))
 
 
+class _HtmlPaths(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.paths: list[tuple[int, str, str, bool]] = []
+
+    def handle_starttag(self, tag, attrs):
+        for attr, value in attrs:
+            if not value:
+                continue
+            if tag == "a" and attr == "href":
+                self.paths.append((self.getpos()[0], "HTML href", value, False))
+            elif tag in ("img", "source") and attr in ("src", "srcset"):
+                candidates = value.split(",") if attr == "srcset" else [value]
+                for candidate in candidates:
+                    if candidate.strip():
+                        self.paths.append((self.getpos()[0], f"HTML {attr}", candidate.strip(), True))
+
+
+def _markup_paths(text: str) -> Iterator[tuple[int, str, str, bool]]:
+    # HTMLParser may defer a split tag until close(). Keep the original line
+    # numbers for diagnostics, including lines removed as fenced code.
+    lines = [""] * len(text.splitlines())
+    for lineno, line in _iter_non_fenced_lines(text):
+        no_code = INLINE_CODE_RE.sub("", line)
+        lines[lineno - 1] = no_code
+        for match in MD_LINK_RE.finditer(no_code):
+            yield lineno, "markdown link", match.group(1), match.group(0).startswith("!")
+    parser = _HtmlPaths()
+    parser.feed("\n".join(lines))
+    parser.close()
+    yield from parser.paths
+
+
+def _local_path(raw_target: str) -> str:
+    target = raw_target.strip()
+    if not target:
+        return ""
+    if target.startswith("<") and ">" in target:
+        target = target[1:target.index(">")].strip()
+    else:
+        target = target.split()[0]
+    if URL_SCHEME_RE.match(target) or target.startswith("//"):
+        return ""
+    return target.split("#", 1)[0].split("?", 1)[0]
+
+
 def _check_local_target(
     repo_root: Path,
     root_resolved: Path,
@@ -240,16 +279,7 @@ def _check_local_target(
     raw_target: str,
     kind: str,
 ) -> Violation | None:
-    target = raw_target.strip()
-    if not target or target.startswith("#"):
-        return None
-    if target.startswith("<") and ">" in target:
-        target = target[1:target.index(">")].strip()
-    else:
-        target = target.split()[0]
-    if URL_SCHEME_RE.match(target):
-        return None
-    target = target.split("#", 1)[0].split("?", 1)[0]
+    target = _local_path(raw_target)
     if not target or "..." in target or any(ch in PLACEHOLDER_CHARS for ch in target):
         return None
     resolved = (md_file.parent / target).resolve()
@@ -298,28 +328,12 @@ def _check_entry_file(repo_root: Path, md_file: Path) -> list[Violation]:
     root_resolved = repo_root.resolve()
     text = _read_text(md_file)
 
+    for lineno, kind, target, _ in _markup_paths(text):
+        v = _check_local_target(repo_root, root_resolved, md_file, rel, lineno, target, kind)
+        if v is not None:
+            violations.append(v)
+
     for lineno, line in _iter_non_fenced_lines(text):
-        # 1a. Markdown links and HTML href/src/srcset paths outside inline code spans.
-        no_code = INLINE_CODE_RE.sub("", line)
-        for m in MD_LINK_RE.finditer(no_code):
-            v = _check_local_target(
-                repo_root, root_resolved, md_file, rel, lineno, m.group(1), "markdown link",
-            )
-            if v is not None:
-                violations.append(v)
-
-        for m in HTML_ATTR_PATH_RE.finditer(no_code):
-            attr = m.group(1).lower()
-            raw_val = m.group(2)
-            # srcset may carry comma-separated candidates like "a.png 1x, b.png 2x".
-            candidates = [c.strip() for c in raw_val.split(",")] if attr == "srcset" else [raw_val]
-            for cand in candidates:
-                v = _check_local_target(
-                    repo_root, root_resolved, md_file, rel, lineno, cand, f"HTML {attr}",
-                )
-                if v is not None:
-                    violations.append(v)
-
         # 1b. Repo-root backticked paths (both standalone and inside inline commands).
         for m in INLINE_CODE_RE.finditer(line):
             span = m.group(1).strip()
@@ -796,15 +810,9 @@ def _readme_structure(text: str) -> tuple[list[str], int, list[str], set[str]]:
             if hm:
                 headings.append(f"h{len(hm.group(1))}")
         details_count += len(DETAILS_OPEN_RE.findall(no_code))
-        for m in MD_IMG_RE.finditer(no_code):
-            tgt = m.group(1).strip().split()[0].split("#", 1)[0].split("?", 1)[0]
-            if tgt and not URL_SCHEME_RE.match(tgt):
-                local_images.add(tgt)
-        for m in HTML_IMG_SRC_RE.finditer(no_code):
-            for cand in m.group(1).split(","):
-                tgt = cand.strip().split()[0].split("#", 1)[0].split("?", 1)[0]
-                if tgt and not URL_SCHEME_RE.match(tgt):
-                    local_images.add(tgt)
+    for _, _, target, image in _markup_paths(text):
+        if image and (path := _local_path(target)):
+            local_images.add(path)
     fence_langs = [lang for lang, _ in _iter_fenced_blocks(text)]
     return headings, details_count, fence_langs, local_images
 
@@ -816,40 +824,44 @@ def _check_readme_bash_paths(repo_root: Path, md_file: Path) -> list[Violation]:
     for lang, lines in _iter_fenced_blocks(text):
         if lang not in ("bash", "sh", "shell"):
             continue
-        in_app_dir = False
+        cwd = Path()
         for lineno, line in lines:
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
+            # Keep physical line numbers for continued commands. A trailing
+            # backslash escapes the newline rather than ending the token stream.
+            lexer = shlex.shlex(line + "\n", posix=True, punctuation_chars=";&|")
+            lexer.whitespace_split = True
+            try:
+                words = list(lexer)
+            except ValueError as error:
+                violations.append(Violation(rel, lineno, "readme-parity", f"invalid {lang} command: {error}"))
                 continue
-            if re.match(r"^cd\s+app(?:\s|$)", stripped):
-                in_app_dir = True
-                continue
-            if re.match(r"^cd\s+", stripped):
-                in_app_dir = False
-                continue
-            for raw_tok in stripped.split():
-                tok = raw_tok.strip("\"'()[]{}.,:;")
-                if not tok or URL_SCHEME_RE.match(tok):
+            for i, word in enumerate(words):
+                tok = word.strip()
+                if not tok or URL_SCHEME_RE.match(tok) or "=" in tok or any(ch in PLACEHOLDER_CHARS for ch in tok):
                     continue
-                if any(ch in PLACEHOLDER_CHARS for ch in tok) or "=" in tok:
+                is_cd = i > 0 and words[i - 1] == "cd" and (i == 1 or words[i - 2] in {";", "&&", "||"})
+                if not is_cd and not tok.removeprefix("./").startswith((*BASH_PATH_PREFIXES, "../")):
                     continue
-                if not tok.startswith(BASH_PATH_PREFIXES):
+                path = Path(os.path.normpath(cwd / tok))
+                clean = path.as_posix()
+                if is_cd:
+                    cwd = path
+                if _is_untracked_or_rule_path(clean):
                     continue
-                clean = tok.rstrip("/")
-                if not clean or _is_untracked_or_rule_path(clean):
-                    continue
-                if clean.startswith("test/"):
-                    if not in_app_dir:
-                        continue
-                    candidate = repo_root / "app" / clean
-                else:
-                    candidate = repo_root / clean
-                if not candidate.exists():
+                candidate = repo_root / path
+                if path.is_absolute() or ".." in path.parts or not (candidate.is_dir() if is_cd else candidate.exists()):
                     violations.append(Violation(
                         rel, lineno, "readme-parity",
                         f"missing path `{clean}` in {lang} verification block",
                     ))
     return violations
+
+
+def _has_readme_link(text: str, peer: str) -> bool:
+    for _, _, target, image in _markup_paths(text):
+        if not image and _local_path(target) in (peer, f"./{peer}"):
+            return True
+    return False
 
 
 def check_readme_parity(repo_root: Path) -> list[Violation]:
@@ -863,12 +875,12 @@ def check_readme_parity(repo_root: Path) -> list[Violation]:
     zh_text = _read_text(zh)
     en_text = _read_text(en)
 
-    if "README.en.md" not in zh_text:
+    if not _has_readme_link(zh_text, "README.en.md"):
         violations.append(Violation(
             "README.md", 1, "readme-parity",
             "missing cross-link to `README.en.md`",
         ))
-    if "README.md" not in en_text:
+    if not _has_readme_link(en_text, "README.md"):
         violations.append(Violation(
             "README.en.md", 1, "readme-parity",
             "missing cross-link to `README.md`",

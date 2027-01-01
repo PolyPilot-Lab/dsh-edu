@@ -62,8 +62,9 @@ class _FakeSpeaker extends Fake implements CompanionSpeaker {
 }
 
 class _DelayedStudy extends EduBoardStudy {
-  _DelayedStudy() : super(ProviderContainer(), 'step-pause-session');
+  _DelayedStudy({this.autoApprove = false}) : super(ProviderContainer(), 'step-pause-session');
 
+  final bool autoApprove;
   final requests = <String>[];
   final writes = <Completer<bool>>[];
   final credited = <String>[];
@@ -71,6 +72,7 @@ class _DelayedStudy extends EduBoardStudy {
   @override
   Future<bool> reveal(EduBoardDoc doc, EduBoardStep step) {
     requests.add(step.id);
+    if (autoApprove) return Future<bool>.value(true);
     final write = Completer<bool>();
     writes.add(write);
     return write.future;
@@ -955,7 +957,145 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
     });
+
+    testWidgets(
+      'stepByStep suppresses cross-step link cue reveal even when ledger approves before step 1 finishes',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final board = parseEduBoard(
+          '{"id":"linked-step-pause","steps":[{"id":"q","kind":"problem","body":"Question",'
+          '"cues":[{"kind":"link","stepId":"q","toStepId":"a"}]},'
+          '{"id":"middle","kind":"concept","body":"Intermediate step"},'
+          '{"id":"a","kind":"result","body":"Result"}]}',
+        )!;
+        final study = _DelayedStudy(autoApprove: true);
+        final archive = EduBoardArchive(rootDir: () async => throw StateError('memory'));
+
+        await tester.pumpWidget(
+          _boardApp(
+            EduBoardPage(
+              doc: board,
+              study: study,
+              archive: archive,
+              autoStartLecture: true,
+              onAssistReveal: (step) => study.credited.add(step.id),
+            ),
+            overrides: [
+              eduBoardWritePaceProvider.overrideWith(_InstantPaceController.new),
+              eduBoardAdvanceModeProvider.overrideWith(_StepByStepAdvanceModeController.new),
+            ],
+          ),
+        );
+        // Pump through step 1 writing, cross-step link cue fire window, and step-pause breath.
+        await tester.pump();
+        for (var i = 0; i < 60; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+
+        EduBoardCanvas canvas() => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+        // Before clicking 继续/下一段, neither middle nor answer step 'a' may appear or be credited.
+        expect(canvas().layout.steps.keys, ['q']);
+        expect(study.requests, isEmpty);
+        expect(study.credited, isEmpty);
+        expect(canvas().teacherCuesGetter!(), isEmpty);
+        expect(find.text('下一段'), findsOneWidget);
+
+        // First click advances only to 'middle'; 'a' stays hidden.
+        await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+        for (var i = 0; i < 60; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(canvas().layout.steps.keys, ['q', 'middle']);
+        expect(study.requests, isEmpty);
+        expect(study.credited, isEmpty);
+        expect(find.text('下一段'), findsOneWidget);
+
+        // Second click advances to 'a', authorizing and revealing the result step.
+        await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+        for (var i = 0; i < 30; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(canvas().layout.steps.keys, ['q', 'middle', 'a']);
+        expect(study.requests, ['a']);
+        expect(study.credited, ['a']);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'switching to stepByStep while a cross-step link ledger request is pending blocks early reveal on approval',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final board = parseEduBoard(
+          '{"id":"linked-step-pause-inflight","steps":[{"id":"q","kind":"problem","body":"Question",'
+          '"cues":[{"kind":"link","stepId":"q","toStepId":"a"}]},'
+          '{"id":"middle","kind":"concept","body":"Intermediate step"},'
+          '{"id":"a","kind":"result","body":"Result"}]}',
+        )!;
+        final study = _DelayedStudy();
+        final archive = EduBoardArchive(rootDir: () async => throw StateError('memory'));
+
+        await tester.pumpWidget(
+          _boardApp(
+            EduBoardPage(
+              doc: board,
+              study: study,
+              archive: archive,
+              autoStartLecture: true,
+              onAssistReveal: (step) => study.credited.add(step.id),
+            ),
+            overrides: [
+              eduBoardWritePaceProvider.overrideWith(_InstantPaceController.new),
+            ],
+          ),
+        );
+        // Wait until the cross-step link cue requests ledger approval for 'a' while step 1 is still active.
+        for (var i = 0; i < 100 && study.requests.isEmpty; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(study.requests, ['a']);
+        EduBoardCanvas canvas() => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+        expect(canvas().layout.steps.keys, ['q']);
+
+        // Switch to 一步一停 BEFORE the ledger completes, then approve before step 1 finishes.
+        await tester.tap(find.byKey(const ValueKey('edu-board-advance-mode')));
+        await tester.pump();
+        expect(find.text('一步一停'), findsOneWidget);
+        study.writes.single.complete(true);
+        for (var i = 0; i < 60; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+
+        // Answer 'a' must NOT appear early before the user clicks 下一段.
+        expect(canvas().layout.steps.keys, ['q']);
+        expect(study.credited, isEmpty);
+        expect(canvas().teacherCuesGetter!(), isEmpty);
+        expect(find.text('下一段'), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
   });
+}
+
+class _StepByStepAdvanceModeController extends EduBoardAdvanceModeController {
+  @override
+  bool get isLoaded => true;
+
+  @override
+  EduLectureAdvanceMode build() => EduLectureAdvanceMode.stepByStep;
+
+  @override
+  Future<EduLectureAdvanceMode> ensureLoaded() async => EduLectureAdvanceMode.stepByStep;
 }
 
 class _DelayedArchive extends EduBoardArchive {

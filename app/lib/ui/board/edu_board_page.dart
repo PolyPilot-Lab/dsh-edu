@@ -24,6 +24,7 @@ import '../../board/edu_board_encoding.dart';
 import '../../board/edu_board_exporter.dart';
 import '../../board/edu_board_gestures.dart';
 import '../../board/edu_board_ink.dart';
+import '../../board/edu_board_intent.dart' show buildEduBoardFollowUpPayload;
 import '../../board/edu_board_lasso.dart';
 import '../../board/edu_board_layout.dart';
 import '../../board/edu_board_model.dart';
@@ -51,9 +52,11 @@ import '../theme/theme.dart';
 import 'edu_board_canvas.dart';
 import 'edu_board_card.dart';
 import 'edu_board_controllers.dart';
+import 'edu_board_followup_box.dart';
 import 'edu_board_ink_snapshot.dart';
 import 'edu_board_minimap.dart';
 import 'edu_board_motion.dart';
+import 'edu_board_rail_hint.dart';
 import 'edu_board_voice_dock.dart';
 import 'edu_board_study.dart';
 import 'edu_closed_book_gate.dart';
@@ -70,6 +73,8 @@ class EduBoardPage extends ConsumerStatefulWidget {
     super.key,
     required this.doc,
     this.onQuote,
+    this.onFollowUp,
+    this.followUpRunning = false,
     this.onAssistReveal,
     this.study,
     this.callConversationFactory,
@@ -83,6 +88,8 @@ class EduBoardPage extends ConsumerStatefulWidget {
     this.chatRailCollapsed = false,
     this.onToggleChatRail,
     this.hasUnreadChat = false,
+    this.showChatRailHint = false,
+    this.onDismissChatRailHint,
     this.onSubmitInkVision,
     this.onClosedBookResult,
     this.branchLinks = const [],
@@ -97,6 +104,13 @@ class EduBoardPage extends ConsumerStatefulWidget {
 
   /// Sends a quoted step excerpt back into the chat composer draft without auto-sending.
   final ValueChanged<String>? onQuote;
+
+  /// Dispatches a direct in-board follow-up from the quick-ask box so the teacher
+  /// streams a branch patch and starts lecturing immediately without leaving the board.
+  final EduBoardFollowUpHandler? onFollowUp;
+
+  /// Whether the hosting conversation currently has an assistant reply in flight.
+  final bool followUpRunning;
 
   /// Optional guardrail hook invoked when a hint/result step is revealed for the first time.
   final ValueChanged<EduBoardStep>? onAssistReveal;
@@ -135,6 +149,12 @@ class EduBoardPage extends ConsumerStatefulWidget {
 
   /// Shows a subtle unread dot on the expand-chat button when an AI reply arrived while collapsed.
   final bool hasUnreadChat;
+
+  /// Plays the one-time first-entry elastic bounce & "对话在这里" hint when the rail auto-hides.
+  final bool showChatRailHint;
+
+  /// Called when the one-time rail hint finishes or is dismissed.
+  final VoidCallback? onDismissChatRailHint;
 
   /// Delivers a high-contrast cropped handwriting PNG attachment + surgical grading prompt to chat.
   final void Function(DraftAttachment snapshot, String prompt)? onSubmitInkVision;
@@ -325,6 +345,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   bool _voiceCallActive = false;
   Set<String> _circledStepIds = const {};
   EduLassoRegionHit? _activeLassoRegion;
+  List<EduBoardStep>? _followUpTargetSteps;
+  String? _followUpRegionLabel;
+  bool _awaitingFollowUpLecture = false;
+  bool _submittingFollowUp = false;
+  int? _continueAt;
+  Set<String> _followUpBaselineStepIds = const {};
 
   Size _viewport = Size.zero;
   bool _detached = false;
@@ -554,9 +580,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     onReady?.call();
   }
 
-  void _scheduleInitialPresentation() {
+  void _scheduleInitialPresentation({bool forceAutoStart = false}) {
     final doc = _doc;
-    if (widget.autoStartLecture && doc.steps.isNotEmpty) {
+    final startNow = (widget.autoStartLecture || forceAutoStart) && doc.steps.isNotEmpty;
+    if (startNow) {
       _pendingAutoLectureStart = true;
       _writingNotifier.holdForVoice(doc.steps.first.id);
     }
@@ -568,7 +595,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       if (!stillCurrent()) return;
       void revealAndPresent() {
         if (!stillCurrent()) return;
-        unawaited(_revealThrough(_openingCount, stillWanted: stillCurrent, onReady: _presentInitial));
+        unawaited(
+          _revealThrough(
+            _openingCount,
+            stillWanted: stillCurrent,
+            onReady: () => _presentInitial(forceAutoStart: forceAutoStart),
+          ),
+        );
       }
 
       final paceCtrl = ref.read(eduBoardWritePaceProvider.notifier);
@@ -586,8 +619,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     });
   }
 
-  void _presentInitial() {
-    if (widget.autoStartLecture && _doc.steps.isNotEmpty) {
+  void _presentInitial({bool forceAutoStart = false}) {
+    if ((widget.autoStartLecture || forceAutoStart) && _doc.steps.isNotEmpty) {
       _startLectureWalkthrough(glideCamera: false);
     } else {
       if (_pendingAutoLectureStart) {
@@ -657,10 +690,16 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (ownerChanged ||
         (!identical(oldWidget.doc, widget.doc) &&
             (_doc.id != widget.doc.id || _doc.effectiveLedgerKey != widget.doc.effectiveLedgerKey))) {
+      final startFreshFollowUp = !ownerChanged && _awaitingFollowUpLecture && widget.doc.steps.isNotEmpty;
+      _awaitingFollowUpLecture = false;
+      _followUpBaselineStepIds = const {};
+      _submittingFollowUp = false;
+      _followUpTargetSteps = null;
+      _followUpRegionLabel = null;
       // A stream can receive its final board ID after its first complete step.
       // Only a completion from the same owner can supersede a longer archive.
       _switchDocument(widget.doc, liveUpdate: !ownerChanged && oldWidget.isStreaming && !widget.isStreaming);
-      _scheduleInitialPresentation();
+      _scheduleInitialPresentation(forceAutoStart: startFreshFollowUp);
     } else if (!identical(oldWidget.doc, widget.doc) || (oldWidget.isStreaming && !widget.isStreaming)) {
       final receivedAlias = oldWidget.doc.legacyId == null && widget.doc.legacyId != null;
       // The committed message can arrive after an in-place voice correction.
@@ -679,8 +718,25 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       final prevLen = _doc.steps.length;
       final replacing = widget.doc.steps.length < prevLen || !sameEduBoardStepPrefix(_doc, widget.doc);
       final previous = _doc;
+      final firstNewFollowUpIdx = !replacing && _awaitingFollowUpLecture
+          ? widget.doc.steps.indexWhere((step) => !_followUpBaselineStepIds.contains(step.id))
+          : -1;
+      final resumeAt = _continueAt;
+      final startIdx = firstNewFollowUpIdx >= 0
+          ? firstNewFollowUpIdx
+          : !replacing && resumeAt != null && resumeAt < widget.doc.steps.length
+          ? resumeAt
+          : null;
+      if (replacing || !widget.isStreaming || startIdx != null) _continueAt = null;
       _doc = widget.doc;
+      if (firstNewFollowUpIdx >= 0 || replacing) {
+        _awaitingFollowUpLecture = false;
+        _followUpBaselineStepIds = const {};
+      }
       if (replacing) {
+        _followUpTargetSteps = null;
+        _followUpRegionLabel = null;
+        _submittingFollowUp = false;
         // Riverpod may only be updated after this widget rebuild completes.
         _stopReadAloudDeferred();
         _resetTimeRefState();
@@ -694,7 +750,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       final lecture = _lectureRevision;
       final streamUpdate = oldWidget.isStreaming || widget.isStreaming;
       final revealAllOnUpdate = !doc.revealStepByStep && !lectureControlsReveal;
-      final target = revealAllOnUpdate
+      final target = startIdx != null
+          ? startIdx + 1
+          : revealAllOnUpdate
           ? doc.steps.length
           : replacing
           ? 1
@@ -710,7 +768,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       } else {
         _saveDocument(liveUpdate: oldWidget.isStreaming || newFence);
       }
-      if (hadPendingLecture && widget.autoStartLecture && doc.steps.isNotEmpty) {
+      if (startIdx == null && hadPendingLecture && widget.autoStartLecture && doc.steps.isNotEmpty) {
         _scheduleInitialPresentation();
         return;
       }
@@ -728,6 +786,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         if (resolveAlias) await _restoration;
         if (!mounted || content != _contentRevision || lecture != _lectureRevision) return;
         unawaited(_revealThrough(target, onReady: () {
+          if (startIdx != null) {
+            if (selection == _selectionRevision) _startLectureWalkthrough(startIndex: startIdx);
+            return;
+          }
           if (followAppend && selection == _selectionRevision && doc.steps.length == _doc.steps.length) {
             final nextIdx = doc.steps.last.order;
             _startWritingForStep(doc.steps.last);
@@ -749,6 +811,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _applyCues(widget.initialCues);
       });
+    }
+    if (oldWidget.followUpRunning && !widget.followUpRunning && _awaitingFollowUpLecture) {
+      _awaitingFollowUpLecture = false;
+      _followUpBaselineStepIds = const {};
     }
   }
 
@@ -1231,12 +1297,15 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final target = cue.requiredVisibleCount(_doc);
     if (target == null) return;
     if (target > _revealedCount) {
-      if (!cue.reveal) return;
+      if (!cue.reveal || _currentAdvanceMode() == EduLectureAdvanceMode.stepByStep) return;
       final selection = _selectionRevision;
       final revision = _cueRevision;
       unawaited(_revealThrough(
         target,
-        stillWanted: () => selection == _selectionRevision && revision == _cueRevision,
+        stillWanted: () =>
+            selection == _selectionRevision &&
+            revision == _cueRevision &&
+            _currentAdvanceMode() != EduLectureAdvanceMode.stepByStep,
         onReady: () {
           _startWritingForStep(_doc.steps[target - 1]);
           _presentCue(cue, glideCamera: glideCamera);
@@ -1616,6 +1685,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   void _stopAutoPlay({bool stopSpeech = false}) {
+    _continueAt = null;
     _selectionRevision++;
     _pendingManualSelection = null;
     _pendingSwitchPlayback = _ManualSwitchPlayback.none;
@@ -1812,6 +1882,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         case EduPlayerCompleteEffect(:final lastStepId):
           _cancelExpiredLectureLoad(lastStepId);
           _stopAutoPlay();
+          if (widget.isStreaming && _activeIndex == _doc.steps.length - 1) {
+            _continueAt = _doc.steps.length;
+          }
       }
     }
   }
@@ -1821,8 +1894,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   /// without losing progress or repeating cues on resume.
   void _interruptLectureForQuestion() {
     final player = _player;
-    if (player == null || player.isDisposed) return;
-    if (player.phase == EduPlayerPhase.idle || player.phase == EduPlayerPhase.done) return;
+    if (player == null || player.isDisposed || player.phase == EduPlayerPhase.idle || player.phase == EduPlayerPhase.done) {
+      // Before pace or ledger approval there is no checkpoint. Invalidate the pending start instead.
+      if (_pendingAutoLectureStart || _autoPlayNotifier.active) _stopAutoPlay(stopSpeech: true);
+      return;
+    }
+    // An explicit nested interrupt still needs a checkpoint while paused.
     // Do not let a late cue or hint approval reveal cards while paused.
     _lectureRevision++;
     player.onInterrupt(nowMs: _pendingAdvance?.$2 ?? _playerNowMs());
@@ -1857,21 +1934,35 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (mounted) setState(() {});
   }
 
-  String _spokenStepText(EduBoardStep step) {
-    // Mask before math cleanup can remove token underscores, then check the
-    // normalized text too, just as readAloudReply does for direct speech.
-    final cleaned = cleanSpokenMathForTts(maskSecrets(step.spokenText, mark: ''));
-    return maskSecrets(cleaned, mark: '');
+  static const _boardPrefetchMaxChunks = 2;
+
+  /// Masks secrets BEFORE math subscript stripping so underscored tokens
+  /// (`ghp_...`, `sk_live_...`, etc.) cannot evade redaction.
+  String _spokenTextForStep(EduBoardStep step) =>
+      maskSecrets(cleanSpokenMathForTts(maskSecrets(step.spokenText, mark: '')), mark: '');
+
+  bool get _hasPlaybackIntent {
+    final read = ref.read(readAloudProvider);
+    final readingThisBoard =
+        _ownsSpeech && read.phase != ReadAloudPhase.idle;
+    return _pendingAutoLectureStart || _isPlayerRunning || _autoPlayNotifier.active || readingThisBoard;
   }
 
-  void _prefetchNextStepFor(int stepIndex) {
+  void _prefetchNextStepFor(int stepIndex, {bool hasIntent = false}) {
+    if (!hasIntent && !_hasPlaybackIntent) return;
     final nextIndex = stepIndex + 1;
     if (nextIndex < 0 || nextIndex >= _doc.steps.length) return;
-    if (widget.study != null && _authorizedPrefix(nextIndex + 1) <= nextIndex) return;
+    if (_authorizedPrefix(nextIndex + 1) <= nextIndex) return;
     final nextStep = _doc.steps[nextIndex];
-    final spoken = _spokenStepText(nextStep);
+    final spoken = _spokenTextForStep(nextStep);
     if (spoken.isEmpty) return;
-    unawaited(_readAloud.prefetch(_readIdFor(nextStep), spoken));
+    unawaited(
+      _readAloud.prefetch(
+        _readIdFor(nextStep),
+        spoken,
+        maxChunks: _boardPrefetchMaxChunks,
+      ),
+    );
   }
 
   void _syncPlayerReadAloudBoundaries(
@@ -1930,7 +2021,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           final justStartedPlaying = prevPhase != ReadAloudPhase.playing;
           if (justStartedPlaying) {
             _autoPlayHeardSpeech = true;
-            _prefetchNextStepFor(currentStep.order);
+            _prefetchNextStepFor(currentStep.order, hasIntent: true);
             _handlePlayerEffects(player.onVoiceStarted(currentStep.id, nowMs: _playerNowMs()));
           }
           _syncPlayerReadAloudBoundaries(
@@ -1970,10 +2061,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       if (playingStep != null) {
         final prevPhase = prev?.phaseOf(next.id!) ?? ReadAloudPhase.idle;
         if (prevPhase != ReadAloudPhase.playing) {
-          _prefetchNextStepFor(playingStep.order);
+          _prefetchNextStepFor(playingStep.order, hasIntent: true);
         }
         if (next.activeBoundaries.isNotEmpty &&
-            (_timeRefStepId != playingStep.id || next.activeBoundaries.length > _timeRefBoundaryCount)) {
+            (_timeRefStepId != playingStep.id ||
+                next.activeBoundaries.length > _timeRefBoundaryCount ||
+                prev?.boundariesComplete != next.boundariesComplete ||
+                !identical(prev?.activeBoundaries, next.activeBoundaries))) {
           if (_timeRefStepId != playingStep.id) {
             _timeRefFiredCueIds.clear();
           }
@@ -1981,14 +2075,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           _timeRefBoundaryCount = next.activeBoundaries.length;
           final timings = resolveCueTimings(
             cues: _cuesForStep(playingStep),
-            spokenText: cleanSpokenMathForTts(playingStep.spokenText),
+            spokenText: _spokenTextForStep(playingStep),
             boundaries: next.activeBoundaries,
             cuePhrases: playingStep.cuePhrases,
           );
-          final hasPhraseMatch = timings.any((t) => t.matchedPhrase);
-          if (hasPhraseMatch) {
+          final hasTimedCue =
+              playingStep.cuePhrases.isNotEmpty ||
+              timings.any((t) => t.matchedPhrase || (t.cue.word?.isNotEmpty ?? false));
+          if (hasTimedCue) {
             _cueOverlay.cancelScheduled();
             for (final timing in timings) {
+              // A partial transcript cannot predict the timing of a later phrase.
+              if (!timing.matchedPhrase && !next.boundariesComplete) continue;
               if (_timeRefFiredCueIds.contains(timing.cue.id)) continue;
               // Word-boundary callbacks bypass _applyCues and must never bypass the ledger.
               if (timing.cue.kind != EduCueKind.clear && !timing.cue.targetsVisible(_doc, _revealedCount)) continue;
@@ -2061,7 +2159,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   void _startLectureWalkthrough({bool glideCamera = true, int? startIndex, int? fromIndex}) {
-    if (_revealedCount == 0 || !mounted) {
+    _continueAt = null;
+    if (_revealedCount == 0 || !mounted || _voiceCallActive) {
       if (_pendingAutoLectureStart) {
         _pendingAutoLectureStart = false;
         _writingNotifier.finishNow();
@@ -2293,8 +2392,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final id = _readIdFor(step);
     final current = ref.read(readAloudProvider).phaseOf(id);
     if (forceStart && current != ReadAloudPhase.idle) return;
-    final spoken = _spokenStepText(step);
-    _prefetchNextStepFor(step.order);
+    final starting = current == ReadAloudPhase.idle;
+    final spoken = _spokenTextForStep(step);
     if (silentIfUnconfigured) {
       unawaited(_readAloud.toggle(id, spoken));
     } else {
@@ -2303,6 +2402,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     // A lecture can adopt this page's in-flight single-step read without
     // issuing another toggle. Never claim a pre-existing read by its ID alone.
     _ownedSpeechRun = _readAloud.activeRun;
+    if (starting && spoken.isNotEmpty) {
+      _prefetchNextStepFor(step.order, hasIntent: true);
+    }
   }
 
   Future<void> _submitInkVision({
@@ -2718,9 +2820,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       });
       return;
     }
-    if (_isPlayerRunning) {
-      _interruptLectureForQuestion();
-    }
+    if (_isPlayerRunning || _pendingAutoLectureStart || _autoPlayNotifier.active) _interruptLectureForQuestion();
     Feel.tick();
     setState(() {
       _circledStepIds = hits.toSet();
@@ -2739,13 +2839,81 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
   }
 
-  void _quoteSteps(List<EduBoardStep> steps, {String? prefix}) {
-    final onQuote = widget.onQuote;
-    if (onQuote == null || steps.isEmpty) return;
+  void _openFollowUpBox(List<EduBoardStep> steps, {String? regionLabel}) {
+    if (steps.isEmpty) return;
+    if (_submittingFollowUp || (widget.onFollowUp == null && widget.onQuote == null)) return;
     Feel.tick();
-    final body = steps.map((s) => s.quoteExcerpt()).join('\n\n');
-    final quote = prefix == null ? body : '$prefix\n$body';
-    onQuote(quote);
+    if (_isPlayerRunning) {
+      _interruptLectureForQuestion();
+    }
+    setState(() {
+      _followUpTargetSteps = List.unmodifiable(steps);
+      _followUpRegionLabel = regionLabel;
+    });
+  }
+
+  void _closeFollowUpBox() {
+    if (_followUpTargetSteps == null || _submittingFollowUp) return;
+    setState(() {
+      _followUpTargetSteps = null;
+      _followUpRegionLabel = null;
+    });
+  }
+
+  Future<void> _submitFollowUp(String typed) async {
+    final steps = _followUpTargetSteps;
+    final region = _followUpRegionLabel;
+    if (steps == null || steps.isEmpty || _submittingFollowUp) return;
+    Feel.tick();
+    final onFollowUp = widget.onFollowUp;
+    if (onFollowUp != null) {
+      setState(() {
+        _submittingFollowUp = true;
+        _awaitingFollowUpLecture = true;
+        _followUpBaselineStepIds = {for (final s in _doc.steps) s.id};
+      });
+      var ok = false;
+      try {
+        ok = await onFollowUp(
+          EduBoardFollowUpRequest(steps: steps, regionLabel: region, question: typed),
+        );
+      } on Exception {
+        // A disconnected transport can throw instead of returning false.
+        ok = false;
+      } finally {
+        if (mounted && identical(steps, _followUpTargetSteps)) {
+          setState(() {
+            _submittingFollowUp = false;
+            if (ok) {
+              _followUpTargetSteps = null;
+              _followUpRegionLabel = null;
+              _circledStepIds = const {};
+              _activeLassoRegion = null;
+            } else {
+              _awaitingFollowUpLecture = false;
+              _followUpBaselineStepIds = const {};
+            }
+          });
+          if (!ok) _showNotice('追问发送失败，请重试');
+        }
+      }
+      return;
+    }
+
+    setState(() {
+      _followUpTargetSteps = null;
+      _followUpRegionLabel = null;
+      _circledStepIds = const {};
+      _activeLassoRegion = null;
+    });
+    final onQuote = widget.onQuote;
+    if (onQuote == null) return;
+    final payload = buildEduBoardFollowUpPayload(
+      steps: steps,
+      regionLabel: region,
+      question: typed,
+    );
+    onQuote(payload.visibleMessage);
     if (!widget.embedded) {
       Navigator.of(context).pop();
     }
@@ -2775,7 +2943,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     EduBoardTool.highlighter => narrow ? '荧光高亮公式' : '透底荧光高亮公式 · 双指缩放',
     EduBoardTool.laser => narrow ? '激光指点（自动淡出）' : '拖出红色激光指示尾迹 · 1秒自动淡出不留痕',
     EduBoardTool.eraser => narrow ? '划过笔迹擦除' : '划过笔迹即擦除 · 支持撤销',
-    EduBoardTool.lasso => narrow ? '圈选步骤追问' : '用手指圈出任意步骤卡片即可带入草稿追问',
+    EduBoardTool.lasso => narrow ? '圈选步骤追问' : '用手指圈出任意步骤卡片即可追问开讲',
     EduBoardTool.pan => '',
   };
 
@@ -2878,14 +3046,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             onActiveChanged: (on) {
               if (!isCurrent()) return;
               if (on) _pendingSwitchPlayback = _ManualSwitchPlayback.none;
-              if (on && _isPlayerRunning) _interruptLectureForQuestion();
+              if (on && (_isPlayerRunning || _pendingAutoLectureStart || _autoPlayNotifier.active)) {
+                _interruptLectureForQuestion();
+              }
               if (_voiceCallActive != on) setState(() => _voiceCallActive = on);
             },
             playbackSpeed: readState.playbackRate,
             onPlaybackSpeedChanged: (next) {
               if (!isCurrent()) return;
               _readAloud.setPlaybackRate(next);
-              _prefetchNextStepFor(_activeIndex);
+              if (_hasPlaybackIntent) {
+                _prefetchNextStepFor(_activeIndex);
+              }
             },
             conversationFactory: factory == null ? null : () => isCurrent() ? factory() : null,
             controllerFactory: widget.voiceControllerFactory,
@@ -2970,12 +3142,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             onEditShortcut: _handleEditShortcut,
             onLassoRegionHit: _handleLassoRegionHit,
             onUserMoved: () {
-              if (_tool != EduBoardTool.lasso && _autoPlayNotifier.active) {
-                if (_isPlayerRunning) {
-                  _interruptLectureForQuestion();
-                } else {
-                  _stopAutoPlay(stopSpeech: true);
-                }
+              if (_tool != EduBoardTool.lasso && (_pendingAutoLectureStart || _autoPlayNotifier.active)) {
+                _interruptLectureForQuestion();
               }
               if (!_detached || _overview) {
                 setState(() {
@@ -3039,7 +3207,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                   setState(() => _activeIndex = step.order);
                   _speakStep(step);
                 },
-                onAskStep: widget.onQuote == null ? null : () => _quoteSteps([step]),
+                onAskStep: (widget.onFollowUp == null && widget.onQuote == null)
+                    ? null
+                    : () => _openFollowUpBox([step]),
                 onScratchpadSubmit: canSubmitVision
                     ? (strokes, size) => unawaited(
                           _submitInkVision(
@@ -3187,7 +3357,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               ),
                               if (hasChatRail) ...[
                                 const SizedBox(width: 6),
-                                _RailTogglePill(
+                                EduBoardRailTogglePill(
                                   collapsed: widget.chatRailCollapsed,
                                   hasUnread: widget.hasUnreadChat,
                                   compact: width < 720,
@@ -3196,8 +3366,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                   fg: chromeFg,
                                   accent: chromeAccent,
                                   chalk: chalk,
+                                  pulseHint: widget.showChatRailHint,
                                   onTap: () {
                                     Feel.tick();
+                                    widget.onDismissChatRailHint?.call();
                                     widget.onToggleChatRail!.call();
                                   },
                                 ),
@@ -3468,7 +3640,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                           ],
                           if (hasChatRail) ...[
                             const SizedBox(width: 5),
-                            _RailTogglePill(
+                            EduBoardRailTogglePill(
                               collapsed: widget.chatRailCollapsed,
                               hasUnread: widget.hasUnreadChat,
                               compact: compactTop,
@@ -3477,8 +3649,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               fg: chromeFg,
                               accent: chromeAccent,
                               chalk: chalk,
+                              pulseHint: widget.showChatRailHint,
                               onTap: () {
                                 Feel.tick();
+                                widget.onDismissChatRailHint?.call();
                                 widget.onToggleChatRail!.call();
                               },
                             ),
@@ -3649,6 +3823,26 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                     ],
                   ),
           ),
+
+          // 2.3 First-time elastic hint bubble anchored directly beneath the top-right rail toggle pill
+          if (hasChatRail)
+            Positioned(
+              top: topPad + 45,
+              right: 10,
+              child: EduBoardRailHintBubble(
+                visible: widget.showChatRailHint && widget.chatRailCollapsed,
+                bg: chromeBg,
+                fg: chromeFg,
+                accent: chromeAccent,
+                chalk: chalk,
+                onTap: () {
+                  Feel.tick();
+                  widget.onDismissChatRailHint?.call();
+                  widget.onToggleChatRail!.call();
+                },
+                onDismiss: () => widget.onDismissChatRailHint?.call(),
+              ),
+            ),
 
           // 2.4 Transient top-center notice (teacher marks cleared / undo / redo / eraser toggle)
           Positioned(
@@ -4055,8 +4249,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               icon: const Icon(AppIcons.camera, size: 15),
                               label: const Text('截图批改'),
                             ),
-                          if (widget.onQuote != null)
+                          if (widget.onFollowUp != null || widget.onQuote != null)
                             FilledButton.tonalIcon(
+                              key: const ValueKey('edu-board-lasso-followup'),
                               style: FilledButton.styleFrom(
                                 backgroundColor: tonalBtnBg,
                                 foregroundColor: tonalBtnFg,
@@ -4064,17 +4259,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                               ),
                               onPressed: () {
-                                final regionNote = _activeLassoRegion != null &&
+                                final region = _activeLassoRegion != null &&
                                         _activeLassoRegion!.target != EduCueTarget.card
-                                    ? '（重点在${_lassoTargetLabel(_activeLassoRegion!.target)}）'
-                                    : '';
-                                _quoteSteps(
-                                  circledSteps,
-                                  prefix: '我对白板上圈出来的这处$regionNote有疑问，请结合这一步讲细一点：',
-                                );
+                                    ? _lassoTargetLabel(_activeLassoRegion!.target)
+                                    : null;
+                                _openFollowUpBox(circledSteps, regionLabel: region);
                               },
                               icon: const Icon(AppIcons.quote, size: 15),
-                              label: const Text('带入草稿追问'),
+                              label: const Text('追问'),
                             ),
                           TextButton(
                             style: TextButton.styleFrom(
@@ -4086,6 +4278,56 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               _activeLassoRegion = null;
                             }),
                             child: const Text('取消'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                if (_awaitingFollowUpLecture)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Container(
+                      key: const ValueKey('edu-board-followup-waiting'),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: chromeBg,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: chromeAccent.withValues(alpha: 0.45)),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.12),
+                            blurRadius: 12,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SizedBox(
+                            width: 13,
+                            height: 13,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: chromeAccent),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '正在准备追问讲解…',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: chromeFg,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          InkWell(
+                            onTap: () => setState(() {
+                              _awaitingFollowUpLecture = false;
+                              _followUpBaselineStepIds = const {};
+                            }),
+                            borderRadius: BorderRadius.circular(10),
+                            child: Padding(
+                              padding: const EdgeInsets.all(2),
+                              child: Icon(AppIcons.close, size: 13, color: chromeSubFg),
+                            ),
                           ),
                         ],
                       ),
@@ -4737,6 +4979,34 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                 ],
               ),
             ),
+
+          // 5. Compact quick-follow-up popover (topmost layer above Bottom Dock so its
+          // right-side "开讲" button is never obscured on tablet or phone viewports).
+          if (_followUpTargetSteps != null)
+            Positioned(
+              left: 12,
+              right: 12,
+              bottom: math.max(
+                bottomPad + (_tabletHandwriteMode ? 18 : 118),
+                MediaQuery.viewInsetsOf(context).bottom + 12,
+              ),
+              child: Center(
+                child: EduBoardFollowUpBox(
+                  steps: _followUpTargetSteps!,
+                  regionLabel: _followUpRegionLabel,
+                  bg: chromeBg,
+                  border: chromeBorder,
+                  fg: chromeFg,
+                  subFg: chromeSubFg,
+                  accent: primaryPillBg,
+                  accentFg: primaryPillFg,
+                  chalk: chalk,
+                  onSubmit: (q) => unawaited(_submitFollowUp(q)),
+                  onCancel: _closeFollowUpBox,
+                  submitting: _submittingFollowUp,
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -4993,91 +5263,4 @@ class _DockDivider extends StatelessWidget {
     margin: const EdgeInsets.symmetric(horizontal: 4),
     color: color,
   );
-}
-
-class _RailTogglePill extends StatelessWidget {
-  const _RailTogglePill({
-    required this.collapsed,
-    required this.hasUnread,
-    required this.compact,
-    required this.bg,
-    required this.border,
-    required this.fg,
-    required this.accent,
-    required this.chalk,
-    required this.onTap,
-  });
-
-  final bool collapsed;
-  final bool hasUnread;
-  final bool compact;
-  final Color bg;
-  final Color border;
-  final Color fg;
-  final Color accent;
-  final bool chalk;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final tooltip = collapsed ? '滑出右侧对话与讲解栏' : '收起右侧对话栏，专注白板书写';
-    final label = collapsed ? '展开讲解' : '收起对话';
-    final pillBg = collapsed ? accent.withValues(alpha: chalk ? 0.24 : 0.14) : bg;
-    final pillBorder = collapsed ? accent : border;
-    final contentColor = collapsed ? accent : fg;
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        key: const ValueKey('edu-board-toggle-rail'),
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(18),
-        child: Container(
-          height: 36,
-          padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 11),
-          decoration: BoxDecoration(
-            color: pillBg,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: pillBorder),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  Icon(AppIcons.sidebar, size: 16, color: contentColor),
-                  if (collapsed && hasUnread)
-                    Positioned(
-                      right: -3,
-                      top: -3,
-                      child: Container(
-                        key: const ValueKey('edu-board-rail-unread-dot'),
-                        width: 7,
-                        height: 7,
-                        decoration: BoxDecoration(
-                          color: accent,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: bg, width: 1.1),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              if (!compact) ...[
-                const SizedBox(width: 5),
-                Text(
-                  label,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: contentColor,
-                    fontWeight: collapsed ? FontWeight.w700 : FontWeight.w600,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 }
