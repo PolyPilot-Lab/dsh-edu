@@ -363,7 +363,7 @@ void main() {
       expect(find.byType(EduBoardHeroTile), findsOneWidget);
       expect(find.byKey(const ValueKey('edu-board-hero-open')), findsOneWidget);
       expect(find.byKey(const ValueKey('edu-board-hero-start-lecture')), findsOneWidget);
-      expect(find.text('交互白板教程'), findsOneWidget);
+      expect(find.text('交互白板教程'), brightness == Brightness.dark ? findsNothing : findsOneWidget);
 
       // 1. Tap 展开白板 and verify smooth intermediate animation frames have zero overflow.
       await tester.tap(find.byKey(const ValueKey('edu-board-hero-open')));

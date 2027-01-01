@@ -16,6 +16,8 @@ import '../../../l10n/l10n.dart';
 import '../../../state/android_features.dart';
 import '../../../state/appearance_state.dart';
 import '../../../state/edu_edition.dart';
+import '../../../state/edu_desk_theme.dart';
+import '../../edu/edu_studio_tokens.dart';
 import '../../../state/settings_state.dart';
 import '../../../ui_config/ui_config.dart';
 import '../../../wallpaper/wallpaper_import.dart';
@@ -45,6 +47,11 @@ class AppearanceEntryTile extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
+    final desk = !ref.watch(eduEditionProvider)
+        ? null
+        : Theme.of(context).brightness == Brightness.light
+        ? ref.watch(eduPaperProvider).label
+        : ref.watch(eduDeskThemeProvider).label;
     final accent = ref.watch(accentProvider);
     final seed = accent.seedFor(Theme.of(context).brightness);
     final mode = switch (ref.watch(uiThemeModeProvider.select((s) => s.value))) {
@@ -56,14 +63,16 @@ class AppearanceEntryTile extends ConsumerWidget {
       icon: AppIcons.theme,
       tint: tint,
       spot: SettingsIndex.entry(SettingsPageId.appearance),
-      value: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          AccentDot(color: seed, size: 10),
-          const SizedBox(width: 6),
-          Text('${accent.label} · $mode'),
-        ],
-      ),
+      value: desk != null
+          ? Text('$desk  $mode')
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AccentDot(color: seed, size: 10),
+                const SizedBox(width: 6),
+                Text('${accent.label} · $mode'),
+              ],
+            ),
       onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const AppearancePage())),
     );
   }
@@ -97,14 +106,21 @@ class AppearancePage extends ConsumerWidget {
           title: l10n.hubThemeLightDark,
           children: [SpotAnchor(spot: Spots.darkMode, child: const ThemeModePicker())],
         ),
-        SettingsSection(
-          title: l10n.pluginsColors,
-          children: [
-            SpotAnchor(spot: Spots.accent, child: const PalettePicker()),
-            ExpandReveal(open: appearance.source == AccentSource.custom, child: const CustomAccentPanel()),
-            if (wallpaper != null) _WallpaperRow(wallpaper: wallpaper, on: appearance.source == AccentSource.wallpaper),
-          ],
-        ),
+        if (edu && Theme.of(context).extension<EduStudioPalette>() != null)
+          SettingsSection(
+            title: Theme.of(context).brightness == Brightness.light ? '浅色配色' : '深色配色',
+            children: [SpotAnchor(spot: Spots.accent, child: const EduDeskThemePicker())],
+          )
+        else
+          SettingsSection(
+            title: l10n.pluginsColors,
+            children: [
+              SpotAnchor(spot: Spots.accent, child: const PalettePicker()),
+              ExpandReveal(open: appearance.source == AccentSource.custom, child: const CustomAccentPanel()),
+              if (wallpaper != null)
+                _WallpaperRow(wallpaper: wallpaper, on: appearance.source == AccentSource.wallpaper),
+            ],
+          ),
         if (!edu) ...[
           SettingsSection(
             title: l10n.pluginsFeatureIcons,
@@ -138,6 +154,118 @@ class AppearancePage extends ConsumerWidget {
   }
 }
 
+class EduDeskThemePicker extends ConsumerWidget {
+  const EduDeskThemePicker({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final light = Theme.of(context).brightness == Brightness.light;
+    final paper = light ? ref.watch(eduPaperProvider) : null;
+    final desk = light ? null : ref.watch(eduDeskThemeProvider);
+    final options = [
+      if (light)
+        for (final choice in EduPaper.values)
+          _option(
+            context,
+            choice.name,
+            choice.label,
+            choice == paper,
+            EduStudioPalette.forPaper(choice),
+            () => ref.read(eduPaperProvider.notifier).select(choice),
+          )
+      else
+        for (final choice in EduDeskTheme.values)
+          _option(
+            context,
+            choice.name,
+            choice.label,
+            choice == desk,
+            EduStudioPalette.resolve(Brightness.dark, choice),
+            () => ref.read(eduDeskThemeProvider.notifier).select(choice),
+          ),
+    ];
+    return Padding(
+      padding: const EdgeInsets.all(PickerGrid.inset),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final minCell = MediaQuery.textScalerOf(context).scale(42) + 30;
+          final count = constraints.maxWidth >= options.length * (minCell + PickerGrid.gap)
+              ? options.length
+              : light && constraints.maxWidth >= minCell * 2 + PickerGrid.gap
+              ? 2
+              : 1;
+          final width = (constraints.maxWidth - PickerGrid.gap * (count - 1)) / count;
+          return Wrap(
+            spacing: PickerGrid.gap,
+            runSpacing: PickerGrid.gap,
+            children: [for (final option in options) SizedBox(width: width, child: option)],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _option(
+    BuildContext context,
+    String name,
+    String label,
+    bool selected,
+    EduStudioPalette colors,
+    VoidCallback onTap,
+  ) {
+    final theme = Theme.of(context);
+    final light = theme.brightness == Brightness.light;
+    return Semantics(
+      button: true,
+      selected: selected,
+      inMutuallyExclusiveGroup: true,
+      child: Material(
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: AppShape.radiusMd,
+          side: BorderSide(
+            color: selected ? theme.colorScheme.primary : theme.colorScheme.outlineVariant,
+            width: selected ? 2 : 1,
+          ),
+        ),
+        child: Ink(
+          decoration: BoxDecoration(
+            color: light ? colors.canvas : null,
+            gradient: light
+                ? null
+                : LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [colors.canvas, colors.card, Color.lerp(colors.card, colors.accent, 0.28)!],
+                  ),
+          ),
+          child: InkWell(
+            key: ValueKey('edu-theme-$name'),
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 42,
+                    height: 20,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(color: colors.accent, borderRadius: AppShape.radiusSm),
+                    child: selected ? Icon(AppIcons.selected, size: 15, color: colors.onAccent) : null,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(label, style: theme.textTheme.labelLarge?.copyWith(color: colors.ink)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// The grid every picker on this page shares, with [TileStylePicker] and
 /// [AppIconPicker]: content 16 from the card's edges, columns 12 apart, the
 /// name 8 under its preview (or under its ring).
@@ -150,7 +278,9 @@ abstract final class PickerGrid {
   static TextStyle labelStyle(BuildContext context, {required bool selected}) {
     final theme = Theme.of(context);
     return theme.textTheme.labelMedium!.copyWith(
-      color: selected ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant,
+      color: selected
+          ? (theme.extension<EduStudioPalette>()?.mastery ?? theme.colorScheme.primary)
+          : theme.colorScheme.onSurfaceVariant,
       fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
     );
   }
@@ -172,7 +302,9 @@ class ThemeModePicker extends ConsumerWidget {
       (ThemeMode.system, l10n.commonFollowSystem),
     ];
     final mode = ref.watch(uiThemeModeProvider);
-    final (light, dark) = _themesFor(ref.watch(accentProvider), ref.watch(activeThemePackProvider));
+    final desk = ref.watch(eduEditionProvider) ? ref.watch(eduDeskThemeProvider) : null;
+    final paper = desk == null ? null : ref.watch(eduPaperProvider);
+    final (light, dark) = _themesFor(ref.watch(accentProvider), ref.watch(activeThemePackProvider), desk, paper);
     // The ring sits outside each preview, in [_ModeTile.room]: the padding
     // and gap leave room for it, so previews land 16 from the card and 12
     // apart, column for column with the tile styles below.
@@ -219,18 +351,20 @@ class ThemeModePicker extends ConsumerWidget {
 }
 
 /// Light and dark themes of [accent] and optional [pack], built once per pair.
-(ThemeData, ThemeData) _themesFor(AppAccent accent, [ThemePack? pack]) {
-  final key = (accent, pack);
+(ThemeData, ThemeData) _themesFor(AppAccent accent, ThemePack? pack, EduDeskTheme? desk, EduPaper? paper) {
+  final key = (accent, pack, desk, paper);
   final hit = _themeCache[key];
   if (hit != null) return hit;
   if (_themeCache.length > 6) _themeCache.clear();
+  ThemeData preview(ThemeData theme) =>
+      desk == null ? theme : applyEduStudioTheme(theme, variant: desk, paper: paper ?? EduPaper.amber);
   return _themeCache[key] = (
-    buildLightTheme(accent: accent, themePack: pack),
-    buildDarkTheme(accent: accent, themePack: pack),
+    preview(buildLightTheme(accent: accent, themePack: pack)),
+    preview(buildDarkTheme(accent: accent, themePack: pack)),
   );
 }
 
-final _themeCache = <(AppAccent, ThemePack?), (ThemeData, ThemeData)>{};
+final _themeCache = <(AppAccent, ThemePack?, EduDeskTheme?, EduPaper?), (ThemeData, ThemeData)>{};
 
 class _ModeTile extends StatelessWidget {
   const _ModeTile({

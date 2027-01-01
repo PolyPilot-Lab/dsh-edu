@@ -27,6 +27,7 @@ import '../common/side_insets.dart';
 import '../common/status_dot.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import '../edu/edu_studio_tokens.dart';
 import 'drawer/session_deletion.dart';
 import 'page_frame.dart';
 import 'sessions_drawer.dart' show sessionSelectionColor, sessionTitle;
@@ -71,7 +72,8 @@ class SessionSearchBar extends ConsumerWidget {
       excludeSemantics: true,
       child: GlassSurface(
         tier: GlassTier.pill,
-        stadium: true,
+        stadium: !edu,
+        borderRadius: edu ? AppShape.radiusMd : null,
         onTap: () => _open(context, ref),
         padding: const EdgeInsets.symmetric(horizontal: 12),
         child: ConstrainedBox(
@@ -381,7 +383,8 @@ class _SearchField extends StatelessWidget {
     const none = InputBorder.none;
     return GlassSurface(
       tier: GlassTier.chrome,
-      stadium: true,
+      stadium: theme.extension<EduStudioPalette>() == null,
+      borderRadius: theme.extension<EduStudioPalette>() == null ? null : AppShape.radiusMd,
       grouped: true,
       // As tall as the 44 dp back button (a bare TextField takes 48); large
       // text grows it.
@@ -483,21 +486,14 @@ class _SearchBody extends ConsumerWidget {
         action: (l10n.commonRetry, () => ref.read(sessionsProvider.notifier).refresh()),
       );
     }
-    if (view.query.isEmpty && !archivedOnly) {
+    final recent = edu && view.query.isEmpty && !archivedOnly;
+    if (view.query.isEmpty && !archivedOnly && !edu) {
       onResults(const []);
       final titlesOnly = ref.watch(sessionContentSearchProvider)?.knownUnsupported ?? false;
       return _Notice(
         icon: AppIcons.search,
-        title: edu
-            ? (english ? 'Search subjects, topics & study history' : '搜索科目、课题与历史记录')
-            : l10n.shellSearchHostChats(hostName),
-        body: edu
-            ? (titlesOnly
-                  ? (english ? 'Find by topic title, including archived sessions' : '按课题标题查找，含已归档的学习记录')
-                  : (english
-                        ? 'Find by topic title and study notes, including archived sessions'
-                        : '按课题标题和讲解内容查找，含已归档的学习记录'))
-            : (titlesOnly ? l10n.shellSearchTitlesHint : l10n.shellSearchContentHint),
+        title: l10n.shellSearchHostChats(hostName),
+        body: titlesOnly ? l10n.shellSearchTitlesHint : l10n.shellSearchContentHint,
       );
     }
     if (sessions.value == null) {
@@ -506,7 +502,14 @@ class _SearchBody extends ConsumerWidget {
     }
 
     late final archived = ref.read(sessionsProvider.notifier).archivedSessions;
-    final results = !archivedOnly
+    final results = recent
+        ? SessionSearchResults(
+            active: [
+              for (final session in sessions.value!.take(6))
+                SessionSearchResult(session: session, archived: false, byTitle: true),
+            ],
+          )
+        : !archivedOnly
         ? view.results
         : SessionSearchResults(
             terms: view.results.terms,
@@ -518,6 +521,10 @@ class _SearchBody extends ConsumerWidget {
     if (archivedOnly && view.query.isEmpty && archived.isEmpty) {
       onResults(const []);
       return _Notice(icon: AppIcons.archive, title: l10n.shellArchived, body: l10n.shellNoChatsYet);
+    }
+    if (recent && results.isEmpty) {
+      onResults(const []);
+      return const SizedBox.shrink();
     }
     if (results.isEmpty) {
       onResults(const []);
@@ -546,10 +553,7 @@ class _SearchBody extends ConsumerWidget {
     Widget tile(SessionSearchResult r, int flatIndex) {
       final highlighted = flatIndex == activeHighlight;
       final eduRecord = edu
-          ? resolveEduSessionPreview(
-              summary: r.session,
-              stored: eduRecords[r.session.sessionId],
-            )
+          ? resolveEduSessionPreview(summary: r.session, stored: eduRecords[r.session.sessionId])
           : null;
       return SearchResultTile(
         key: highlighted ? highlightedKey : null,
@@ -573,7 +577,7 @@ class _SearchBody extends ConsumerWidget {
       padding: EdgeInsets.fromLTRB(side, 4, side, MediaQuery.paddingOf(context).bottom + 24),
       itemCount: footerIndex + 1,
       itemBuilder: (context, i) {
-        if (i == footerIndex) return _ContentFooter(view: view);
+        if (i == footerIndex) return recent ? const SizedBox.shrink() : _ContentFooter(view: view);
         final row = i < activeCount
             ? tile(results.active[i], i)
             : i == activeCount
@@ -593,76 +597,76 @@ Future<void> _openArchived(
   SessionSummary session,
   ValueChanged<String> onPick,
 ) async {
-    final container = ProviderScope.containerOf(context, listen: false);
-    final owner = container.read(activeHostProvider);
-    final connection = container.read(activeConnectionProvider).value;
-    final generation = connection?.client.mux.generation;
-    final deletionOwner = captureSessionDeletionOwner(ref);
-    var retired = false;
-    final hosts = container.listen(activeHostProvider, (_, next) {
-      if (next != owner) retired = true;
-    });
-    final connections = container.listen(activeConnectionProvider, (_, next) {
-      if (next.isLoading || next.hasError || !identical(next.value, connection)) retired = true;
-    }, fireImmediately: true);
-    bool owned() =>
-        !retired && !hosts.closed && !connections.closed && identical(connection?.client.mux.generation, generation);
-    try {
-      final action = await showAppSheet<_ArchivedAction>(
-        context,
-        builder: (sheet) => SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SheetHeader(sessionTitle(session)),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(kSheetGutter, 0, kSheetGutter, 8),
-                child: Text(
-                  context.l10n.shellRestoreBeforeOpening,
-                  style: Theme.of(sheet).textTheme.bodyMedium
-                      ?.copyWith(color: Theme.of(sheet).colorScheme.onSurfaceVariant),
+  final container = ProviderScope.containerOf(context, listen: false);
+  final owner = container.read(activeHostProvider);
+  final connection = container.read(activeConnectionProvider).value;
+  final generation = connection?.client.mux.generation;
+  final deletionOwner = captureSessionDeletionOwner(ref);
+  var retired = false;
+  final hosts = container.listen(activeHostProvider, (_, next) {
+    if (next != owner) retired = true;
+  });
+  final connections = container.listen(activeConnectionProvider, (_, next) {
+    if (next.isLoading || next.hasError || !identical(next.value, connection)) retired = true;
+  }, fireImmediately: true);
+  bool owned() =>
+      !retired && !hosts.closed && !connections.closed && identical(connection?.client.mux.generation, generation);
+  try {
+    final action = await showAppSheet<_ArchivedAction>(
+      context,
+      builder: (sheet) => SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SheetHeader(sessionTitle(session)),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(kSheetGutter, 0, kSheetGutter, 8),
+              child: Text(
+                context.l10n.shellRestoreBeforeOpening,
+                style: Theme.of(sheet).textTheme.bodyMedium
+                    ?.copyWith(color: Theme.of(sheet).colorScheme.onSurfaceVariant),
+              ),
+            ),
+            SheetGroup(
+              children: [
+                ListTile(
+                  leading: const Icon(AppIcons.unarchive),
+                  title: Text(context.l10n.shellRestoreAndOpen),
+                  onTap: () => Navigator.pop(sheet, _ArchivedAction.restore),
                 ),
-              ),
-              SheetGroup(
-                children: [
-                  ListTile(
-                    leading: const Icon(AppIcons.unarchive),
-                    title: Text(context.l10n.shellRestoreAndOpen),
-                    onTap: () => Navigator.pop(sheet, _ArchivedAction.restore),
-                  ),
-                  SessionDeleteTile(
-                    ids: [session.sessionId],
-                    owner: deletionOwner,
-                    archived: true,
-                    onTap: () => Navigator.pop(sheet, _ArchivedAction.delete),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-            ],
-          ),
+                SessionDeleteTile(
+                  ids: [session.sessionId],
+                  owner: deletionOwner,
+                  archived: true,
+                  onTap: () => Navigator.pop(sheet, _ArchivedAction.delete),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+          ],
         ),
-      );
-      if (!context.mounted) return;
-      if (action == _ArchivedAction.delete && deletionOwner != null) {
-        await deleteSessionsFlow(context, ref, [session.sessionId], owner: deletionOwner, archived: true);
-        return;
-      }
-      if (action != _ArchivedAction.restore || !owned()) return;
-      final messenger = ScaffoldMessenger.maybeOf(context);
-      try {
-        await unarchiveSession(ref, session.sessionId);
-        if (context.mounted && owned()) onPick(session.sessionId);
-      } catch (_) {
-        if (context.mounted && owned()) messenger?.showSnackBar(SnackBar(content: Text(appL10n.shellRestoreFailed)));
-      }
-    } finally {
-      deletionOwner?.close();
-      hosts.close();
-      connections.close();
+      ),
+    );
+    if (!context.mounted) return;
+    if (action == _ArchivedAction.delete && deletionOwner != null) {
+      await deleteSessionsFlow(context, ref, [session.sessionId], owner: deletionOwner, archived: true);
+      return;
     }
+    if (action != _ArchivedAction.restore || !owned()) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    try {
+      await unarchiveSession(ref, session.sessionId);
+      if (context.mounted && owned()) onPick(session.sessionId);
+    } catch (_) {
+      if (context.mounted && owned()) messenger?.showSnackBar(SnackBar(content: Text(appL10n.shellRestoreFailed)));
+    }
+  } finally {
+    deletionOwner?.close();
+    hosts.close();
+    connections.close();
+  }
 }
 
 /// One search hit: highlighted title with its date, the folder when the host's
@@ -714,7 +718,10 @@ class SearchResultTile extends StatelessWidget {
     final excerpt = effectiveSnippet == null || effectiveSnippet.isEmpty
         ? null
         : excerptAround(effectiveSnippet, matchRanges(effectiveSnippet, terms));
-    final hit = TextStyle(color: scheme.primary, fontWeight: FontWeight.w600);
+    final hit = TextStyle(
+      color: edu && theme.brightness == Brightness.light ? scheme.onPrimaryContainer : scheme.primary,
+      fontWeight: FontWeight.w600,
+    );
     final date = searchDateLabel(session.updatedAt, now);
 
     return Semantics(
@@ -746,9 +753,7 @@ class SearchResultTile extends StatelessWidget {
               builder: (context, t, child) {
                 final base = sessionSelectionColor(context);
                 final currentFill = base.withValues(alpha: base.a * t);
-                final fill = highlighted
-                    ? Color.alphaBlend(desktopHoverFill(context), currentFill)
-                    : currentFill;
+                final fill = highlighted ? Color.alphaBlend(desktopHoverFill(context), currentFill) : currentFill;
                 return Ink(
                   decoration: ShapeDecoration(color: fill, shape: shape),
                   padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
@@ -776,7 +781,10 @@ class SearchResultTile extends StatelessWidget {
                       ),
                       if (session.running) ...[
                         const SizedBox(width: 8),
-                        const StatusDot(tone: StatusTone.busy, size: 7),
+                        if (edu)
+                          Icon(AppIcons.history, size: 14, color: scheme.onSurfaceVariant)
+                        else
+                          const StatusDot(tone: StatusTone.busy, size: 7),
                       ],
                       const SizedBox(width: 10),
                       Text(

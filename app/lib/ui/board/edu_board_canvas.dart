@@ -28,6 +28,7 @@ import '../../feel/feel.dart';
 import '../common/stylus_slider.dart';
 import '../theme/typography.dart';
 import 'edu_board_card.dart' show EduBoardCardAnchors;
+import '../edu/edu_studio_tokens.dart';
 import 'edu_board_ink_renderer.dart';
 import 'edu_board_labs.dart';
 import 'edu_board_motion.dart';
@@ -927,7 +928,9 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     final chalk = widget.surface == EduBoardSurface.chalkboard;
     final darkBoard = chalk;
 
-    final paperColor = switch (widget.surface) {
+    final studio = Theme.of(context).extension<EduStudioPalette>();
+    final paperColor = studio != null && !studio.isDark && widget.surface == EduBoardSurface.whiteboard
+        ? studio.card : switch (widget.surface) {
       EduBoardSurface.chalkboard => const Color(0xFF182822),
       EduBoardSurface.gridPaper => const Color(0xFFF6F9FC),
       EduBoardSurface.whiteboard => const Color(0xFFFAF9F5),

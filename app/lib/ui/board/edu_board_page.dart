@@ -51,6 +51,7 @@ import '../edu/edu_source_viewer_sheet.dart';
 import '../speech/speech_ui.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import '../edu/edu_studio_tokens.dart';
 import 'edu_board_canvas.dart';
 import 'edu_board_card.dart';
 import 'edu_board_controllers.dart';
@@ -3373,7 +3374,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         ),
       );
     }
-    final boardTheme = _surface.isDarkBoard ? _boardDarkTheme : _boardLightTheme;
+    final appTheme = Theme.of(context);
+    final boardTheme = appTheme.extension<EduStudioPalette>() != null &&
+        _surface.isDarkBoard == (appTheme.brightness == Brightness.dark)
+        ? appTheme
+        : _surface.isDarkBoard ? _boardDarkTheme : _boardLightTheme;
     final overlayStyle = (_surface.isDarkBoard ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark).copyWith(
       statusBarColor: Colors.transparent,
       systemNavigationBarColor: Colors.transparent,

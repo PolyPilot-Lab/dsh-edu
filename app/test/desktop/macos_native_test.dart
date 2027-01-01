@@ -6,6 +6,8 @@ import 'package:dsh_app/desktop/platform.dart';
 import 'package:dsh_app/desktop/ui/window_controls.dart';
 import 'package:dsh_app/desktop/window.dart';
 import 'package:dsh_app/ui/shell/page_frame.dart';
+import 'package:dsh_app/ui/chat/model_sheet.dart' show ModelChip;
+import 'package:dsh_app/ui/shell/session_search_page.dart' show SessionSearchPage;
 import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -19,6 +21,44 @@ import 'support.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('desk search fills the space before model and board and opens search', (tester) async {
+    useDesktop(tester, DesktopWindow.minimumSize);
+    freezeClocks();
+    addTearDown(thawClocks);
+    mockClipboard(tester);
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(desktopApp(overrides: desktopOverrides(session: null)));
+    Future<void> settleFrames() async {
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 48));
+      }
+    }
+
+    await settleFrames();
+    final search = find.byKey(const ValueKey('desktop-title-search'));
+    double checkRow() {
+      expect(search, findsOneWidget);
+      final field = tester.getRect(search);
+      final model = tester.getRect(find.byType(ModelChip).first);
+      final board = tester.getRect(find.byKey(const ValueKey('chat-edu-board')));
+      expect(field.height, 44);
+      expect(field.top, board.top);
+      expect(field.bottom, board.bottom);
+      expect(field.top, model.top);
+      expect(field.bottom, model.bottom);
+      expect(model.left - field.right, closeTo(board.left - model.right, 0.1));
+      return field.width;
+    }
+
+    final initialWidth = checkRow();
+    await tester.tap(find.byTooltip('收起侧栏').first);
+    await settleFrames();
+    expect(checkRow(), greaterThan(initialWidth));
+    await tester.tap(search);
+    await settleFrames();
+    expect(find.byType(SessionSearchPage), findsOneWidget);
+  });
 
   testWidgets('macOS uses one transparent toolbar with traffic lights clear of root navigation', (tester) async {
     useDesktop(tester, DesktopWindow.minimumSize);
@@ -64,7 +104,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.byKey(const ValueKey('desktop-window-close')), findsNothing);
     final fold = find.byTooltip('收起侧栏');
-    expect(tester.getTopLeft(fold).dx, greaterThanOrEqualTo(macControlsWidth));
+    final toggle = tester.getRect(fold);
+    expect(toggle.left >= macControlsWidth || toggle.top >= macControlsHeight, isTrue);
     await tester.dragFrom(const Offset(160, 20), const Offset(50, 0));
     await tester.pump();
     expect(calls.map((c) => c.method), contains('startDragging'));

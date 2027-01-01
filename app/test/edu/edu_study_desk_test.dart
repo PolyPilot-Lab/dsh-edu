@@ -31,14 +31,7 @@ const _sampleLedger = StudyLedger(
 );
 
 const _sampleSubjects = <EduDeskSubjectChip>[
-  EduDeskSubjectChip(
-    id: 'calc',
-    name: '高等数学',
-    pendingCount: 4,
-    dueRetestCount: 1,
-    daysUntilExam: 3,
-    materialCount: 6,
-  ),
+  EduDeskSubjectChip(id: 'calc', name: '高等数学', pendingCount: 4, dueRetestCount: 1, daysUntilExam: 3, materialCount: 6),
   EduDeskSubjectChip(
     id: 'linear',
     name: '线性代数',
@@ -47,14 +40,7 @@ const _sampleSubjects = <EduDeskSubjectChip>[
     daysUntilExam: 12,
     materialCount: 4,
   ),
-  EduDeskSubjectChip(
-    id: 'prob',
-    name: '概率统计',
-    pendingCount: 0,
-    dueRetestCount: 0,
-    daysUntilExam: 0,
-    materialCount: 5,
-  ),
+  EduDeskSubjectChip(id: 'prob', name: '概率统计', pendingCount: 0, dueRetestCount: 0, daysUntilExam: 0, materialCount: 5),
 ];
 
 void _setViewport(WidgetTester tester, Size size) {
@@ -75,18 +61,13 @@ Widget _wrapDesk(
 }) {
   Widget body = Builder(
     builder: (context) => MediaQuery(
-      data: MediaQuery.of(context).copyWith(
-        disableAnimations: disableAnimations,
-        textScaler: TextScaler.linear(textScale),
-      ),
+      data: MediaQuery.of(context)
+          .copyWith(disableAnimations: disableAnimations, textScaler: TextScaler.linear(textScale)),
       child: unboundedScrollHost
           ? Align(
               alignment: const Alignment(0, -0.25),
               child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [desk],
-                ),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [desk]),
               ),
             )
           : desk,
@@ -108,13 +89,13 @@ void main() {
   group('eduStudyDeskGreeting', () {
     test('returns deterministic calm study headings across all times of day without generic chatbot copy', () {
       final samples = <DateTime, String>{
-        DateTime(2026, 4, 12, 7, 30): '早安，趁清醒先啃一道硬骨头',
-        DateTime(2026, 4, 12, 10, 15): '上午好，挑一道卡住的题开始',
-        DateTime(2026, 4, 12, 12, 30): '午安，用一刻钟过一道错题',
+        DateTime(2026, 4, 12, 7, 30): '早安，先练一道题吧',
+        DateTime(2026, 4, 12, 10, 15): '上午好，今天想练哪道题？',
+        DateTime(2026, 4, 12, 12, 30): '午安，来复习一道错题吧',
         DateTime(2026, 4, 12, 15, 0): '下午好，书桌已准备好',
-        DateTime(2026, 4, 12, 19, 45): '晚上好，挑一道卡住的题开始',
-        DateTime(2026, 4, 12, 23, 15): '晚安，挑一道卡住的题开始',
-        DateTime(2026, 4, 13, 1, 10): '晚安，挑一道卡住的题开始',
+        DateTime(2026, 4, 12, 19, 45): '晚上好，想先学哪一道题？',
+        DateTime(2026, 4, 12, 23, 15): '夜深了，再看一道题吧',
+        DateTime(2026, 4, 13, 1, 10): '夜深了，再看一道题吧',
       };
 
       for (final entry in samples.entries) {
@@ -166,13 +147,13 @@ void main() {
 
           expect(tester.takeException(), isNull);
           expect(find.text('今天想做点什么？'), findsNothing);
-          expect(find.text('下午好，书桌已准备好'), findsOneWidget);
+          expect(find.text(!vp.compactRail ? '下午好，\n书桌已准备好' : '下午好，书桌已准备好'), findsOneWidget);
           expect(find.text('继续上次：高数·第3题'), findsOneWidget);
           expect(find.text('今日到期复测 (2)'), findsOneWidget);
           expect(find.text('高等数学'), findsOneWidget);
           expect(find.text('只给一步提示'), findsOneWidget);
           expect(find.text('查讲义原页'), findsOneWidget);
-          expect(find.text('考前时间盒冲刺'), findsOneWidget);
+          expect(find.text('限时练习'), findsOneWidget);
 
           if (vp.compactRail) {
             expect(find.byType(EduBoardHeroTile), findsNothing);
@@ -216,7 +197,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
-      expect(find.text('晚安，把这一步彻底弄懂'), findsOneWidget);
+      expect(find.text('夜深了，再看一道题吧'), findsOneWidget);
       expect(find.byKey(EduStudyDesk.importCardKey), findsOneWidget);
     });
 
@@ -351,7 +332,7 @@ void main() {
       // Subject shelf chips + countdown/pending metadata
       expect(find.text('3天后考'), findsOneWidget);
       expect(find.text('今日考'), findsOneWidget);
-      expect(find.text('待过 4 · 复测 1'), findsOneWidget);
+      expect(find.text('待练 4 · 复测 1'), findsOneWidget);
       expect(find.text('5 份资料'), findsOneWidget);
       await tester.tap(find.byKey(EduStudyDesk.subjectChipKey('linear')));
       await tester.pump();
@@ -401,7 +382,7 @@ void main() {
 
       // Empty subject shelf displays the subtle 1-line guidance copy.
       expect(find.byKey(EduStudyDesk.subjectShelfEmptyKey), findsOneWidget);
-      expect(find.text('导入课件或粘贴一道题，自动按科目整理'), findsOneWidget);
+      expect(find.text('导入的资料会按科目收在书架里。'), findsOneWidget);
 
       await tester.tap(find.byKey(EduStudyDesk.importPrimaryKey));
       await tester.pump();
@@ -468,13 +449,7 @@ void main() {
     testWidgets('shows calm built-in disconnected notice when disconnected with no custom banner', (tester) async {
       _setViewport(tester, const Size(390, 844));
       await tester.pumpWidget(
-        _wrapDesk(
-          EduStudyDesk(
-            connected: false,
-            now: DateTime(2026, 4, 12, 15, 0),
-          ),
-          disableAnimations: true,
-        ),
+        _wrapDesk(EduStudyDesk(connected: false, now: DateTime(2026, 4, 12, 15, 0)), disableAnimations: true),
       );
       await tester.pumpAndSettle();
 

@@ -1,6 +1,6 @@
 // DSH-EDU personal study-studio bookshelf drawer body (「我的书桌 · 科目书架」).
 // Organizes study work by Subject -> Materials + Whiteboard Snapshots + Study
-// Ledger items, with a focused 「待独立过」 tab and raw chat sessions cleanly
+// Ledger items, with a focused 「待练习」 tab and raw chat sessions cleanly
 // tucked behind the 「对话」 tab via [chatsFallback].
 
 import 'dart:async';
@@ -199,7 +199,7 @@ class EduDrawerSubjectGroup {
 
   int get pendingCount => pendingLedgerItems.length;
 
-  /// Whether this subject has anything waiting in the 「待独立过」 tab.
+  /// Whether this subject has anything waiting in the 「待练习」 tab.
   bool get hasPendingWork => pendingCount > 0 || dueRetestCount > 0;
 
   /// Whether this notebook has no imported materials, boards, or ledger items yet.
@@ -241,9 +241,9 @@ class EduDrawerSubjectGroup {
 
 /// The DSH-EDU 「我的书桌 · 科目书架」 drawer body.
 ///
-/// Renders a 3-pill studio switch (「书架」 | 「待独立过 (N)」 | 「对话」),
+/// Renders a 3-pill studio switch (「书架」 | 「待练习 (N)」 | 「对话」),
 /// a compact import/add-subject bar on 「书架」, expandable subject notebooks
-/// with subtle cloth-spine color bars, a clutter-free 「待独立过」 view, and
+/// with subtle cloth-spine color bars, a clutter-free 「待练习」 view, and
 /// cleanly passes through [chatsFallback] when 「对话」 is selected.
 class EduBookshelfDrawerBody extends StatefulWidget {
   const EduBookshelfDrawerBody({
@@ -621,7 +621,7 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
     return count;
   }
 
-  /// Tab badge count for 「待独立过 (N)」: pending ledger items, falling back to
+  /// Tab badge count for 「待练习 (N)」: pending ledger items, falling back to
   /// due retests when all ledger items are passed so overdue reviews stay visible.
   int get _pendingTabBadgeCount {
     final pending = _totalPendingCount;
@@ -634,15 +634,10 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (widget.showStudioHeader)
-          _StudioHeader(subjectCount: widget.subjects.length, onGoDesk: widget.onGoDesk),
+        if (widget.showStudioHeader) _StudioHeader(subjectCount: widget.subjects.length, onGoDesk: widget.onGoDesk),
         Padding(
           padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
-          child: _StudioTabSwitch(
-            selected: tab,
-            pendingCount: _pendingTabBadgeCount,
-            onSelect: _selectTab,
-          ),
+          child: _StudioTabSwitch(selected: tab, pendingCount: _pendingTabBadgeCount, onSelect: _selectTab),
         ),
         if (tab == EduDrawerTab.bookshelf)
           Padding(
@@ -898,9 +893,7 @@ class _StudioHeader extends StatelessWidget {
               '$subjectCount 科',
               maxLines: 1,
               softWrap: false,
-              style: AppType.tabular(
-                theme.textTheme.labelSmall!.copyWith(color: colors.textTertiary),
-              ),
+              style: AppType.tabular(theme.textTheme.labelSmall!.copyWith(color: colors.textTertiary)),
             ),
           ],
           if (goDeskTap != null) ...[
@@ -918,10 +911,7 @@ class _StudioHeader extends StatelessWidget {
                   child: Material(
                     color: scheme.primary.withValues(alpha: dark ? 0.17 : 0.10),
                     shape: StadiumBorder(
-                      side: BorderSide(
-                        color: scheme.primary.withValues(alpha: dark ? 0.30 : 0.22),
-                        width: 0.5,
-                      ),
+                      side: BorderSide(color: scheme.primary.withValues(alpha: dark ? 0.30 : 0.22), width: 0.5),
                     ),
                     clipBehavior: Clip.antiAlias,
                     child: InkWell(
@@ -941,7 +931,7 @@ class _StudioHeader extends StatelessWidget {
                                 maxLines: 1,
                                 softWrap: false,
                                 style: theme.textTheme.labelSmall?.copyWith(
-                                  fontSize: 11,
+                                  fontSize: 12,
                                   height: 1.2,
                                   fontWeight: FontWeight.w600,
                                   color: scheme.primary,
@@ -963,15 +953,11 @@ class _StudioHeader extends StatelessWidget {
   }
 }
 
-/// Clean 3-pill studio switch: 「书架」 | 「待独立过 (N)」 | 「对话」.
-/// Gives 「待独立过 (N)」 extra flex width and uses scaleDown fitting so narrow
+/// Clean 3-pill studio switch: 「书架」 | 「待练习 (N)」 | 「对话」.
+/// Gives 「待练习 (N)」 extra flex width and uses scaleDown fitting so narrow
 /// 260dp drawers and large system font sizes never wrap or overflow.
 class _StudioTabSwitch extends StatelessWidget {
-  const _StudioTabSwitch({
-    required this.selected,
-    required this.pendingCount,
-    required this.onSelect,
-  });
+  const _StudioTabSwitch({required this.selected, required this.pendingCount, required this.onSelect});
 
   final EduDrawerTab selected;
   final int pendingCount;
@@ -985,7 +971,7 @@ class _StudioTabSwitch extends StatelessWidget {
     final surfaces = DshSurfaces.maybeOf(context);
     final trackColor = dark ? Colors.white.withValues(alpha: 0.07) : scheme.onSurface.withValues(alpha: 0.055);
     final hairline = surfaces?.pill.hairline ?? scheme.onSurface.withValues(alpha: dark ? 0.08 : 0.06);
-    final pendingLabel = pendingCount > 0 ? '待独立过 ($pendingCount)' : '待独立过';
+    final pendingLabel = pendingCount > 0 ? '待练习 ($pendingCount)' : '待练习';
 
     final items = <(EduDrawerTab, String, int)>[
       (EduDrawerTab.bookshelf, '书架', 2),
@@ -997,7 +983,10 @@ class _StudioTabSwitch extends StatelessWidget {
       padding: const EdgeInsets.all(3),
       decoration: ShapeDecoration(
         color: trackColor,
-        shape: StadiumBorder(side: BorderSide(color: hairline, width: 0.5)),
+        shape: RoundedRectangleBorder(
+          borderRadius: AppShape.radiusMd,
+          side: BorderSide(color: hairline, width: 0.5),
+        ),
       ),
       child: Row(
         children: [
@@ -1008,7 +997,7 @@ class _StudioTabSwitch extends StatelessWidget {
                 key: ValueKey('edu-drawer-tab-${tab.name}'),
                 label: label,
                 selected: tab == selected,
-                accentDot: tab == EduDrawerTab.pending && pendingCount > 0 && tab != selected,
+                accentDot: !dark && tab == EduDrawerTab.pending && pendingCount > 0 && tab != selected,
                 onTap: () => onSelect(tab),
               ),
             ),
@@ -1041,64 +1030,59 @@ class _StudioTabPill extends StatelessWidget {
     final duration = AppMotion.of(context, AppMotion.quick);
     final activeBg = dark ? Colors.white.withValues(alpha: 0.16) : Colors.white;
 
+    final touch = theme.platform == TargetPlatform.android || theme.platform == TargetPlatform.iOS;
     return Semantics(
       button: true,
       selected: selected,
       inMutuallyExclusiveGroup: true,
-      label: label,
-      onTap: onTap,
-      excludeSemantics: true,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: MouseRegion(
-          cursor: SystemMouseCursors.click,
-          child: AnimatedContainer(
-            duration: duration,
-            curve: AppMotion.std,
-            constraints: const BoxConstraints(minHeight: 30),
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-            decoration: ShapeDecoration(
-              color: selected ? activeBg : Colors.transparent,
-              shape: const StadiumBorder(),
-              shadows: selected && !dark
-                  ? [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.07),
-                        blurRadius: 5,
-                        offset: const Offset(0, 1),
-                      ),
-                    ]
-                  : null,
-            ),
-            child: Center(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (accentDot) ...[
-                      Container(
-                        width: 5,
-                        height: 5,
-                        decoration: BoxDecoration(color: colors.warning, shape: BoxShape.circle),
-                      ),
-                      const SizedBox(width: 4),
-                    ],
-                    Text(
-                      label,
-                      maxLines: 1,
-                      softWrap: false,
-                      style: AppType.tabular(
-                        theme.textTheme.labelMedium!.copyWith(
-                          fontSize: 12.5,
-                          height: 1.2,
-                          fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                          color: selected ? scheme.onSurface : scheme.onSurfaceVariant,
+      child: AnimatedContainer(
+        duration: duration,
+        curve: AppMotion.std,
+        decoration: ShapeDecoration(
+          color: selected ? activeBg : Colors.transparent,
+          shape: const RoundedRectangleBorder(borderRadius: AppShape.radiusMd),
+          shadows: selected && !dark
+              ? [BoxShadow(color: Colors.black.withValues(alpha: 0.07), blurRadius: 5, offset: const Offset(0, 1))]
+              : null,
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: onTap,
+            customBorder: const RoundedRectangleBorder(borderRadius: AppShape.radiusMd),
+            focusColor: scheme.primary.withValues(alpha: 0.20),
+            child: Container(
+              constraints: BoxConstraints(minHeight: touch ? 44 : 34),
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+              child: Center(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (accentDot) ...[
+                        Container(
+                          width: 5,
+                          height: 5,
+                          decoration: BoxDecoration(color: colors.warning, shape: BoxShape.circle),
+                        ),
+                        const SizedBox(width: 4),
+                      ],
+                      Text(
+                        label,
+                        maxLines: 1,
+                        softWrap: false,
+                        style: AppType.tabular(
+                          theme.textTheme.labelMedium!.copyWith(
+                            fontSize: 13,
+                            height: 1.4,
+                            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                            color: selected ? scheme.onSurface : scheme.onSurfaceVariant,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -1134,7 +1118,8 @@ class _TopActionBar extends StatelessWidget {
     final surfaces = DshSurfaces.maybeOf(context);
     final importFill = scheme.primary.withValues(alpha: dark ? 0.17 : 0.10);
     final importBorder = scheme.primary.withValues(alpha: dark ? 0.30 : 0.22);
-    final secondaryFill = surfaces?.pill.fill ?? (dark ? Colors.white.withValues(alpha: 0.06) : Colors.white.withValues(alpha: 0.65));
+    final secondaryFill =
+        surfaces?.pill.fill ?? (dark ? Colors.white.withValues(alpha: 0.06) : Colors.white.withValues(alpha: 0.65));
     final secondaryBorder = surfaces?.pill.hairline ?? scheme.onSurface.withValues(alpha: dark ? 0.09 : 0.08);
     final importTap = feelTap(onImportMaterial);
     final addSubjectTap = feelTap(onAddSubject);
@@ -1144,7 +1129,7 @@ class _TopActionBar extends StatelessWidget {
         Expanded(
           child: Semantics(
             button: true,
-            label: '导入卷子/课件',
+            label: '导入资料',
             onTap: importTap,
             excludeSemantics: true,
             child: Pressable(
@@ -1169,7 +1154,7 @@ class _TopActionBar extends StatelessWidget {
                           const SizedBox(width: 4),
                           Flexible(
                             child: Text(
-                              '导入卷子/课件',
+                              '导入资料',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.labelMedium?.copyWith(
@@ -1214,9 +1199,7 @@ class _TopActionBar extends StatelessWidget {
                   child: SizedBox(
                     width: 34,
                     height: 34,
-                    child: Center(
-                      child: Icon(AppIcons.newFolder, size: 17, color: scheme.onSurfaceVariant),
-                    ),
+                    child: Center(child: Icon(AppIcons.newFolder, size: 17, color: scheme.onSurfaceVariant)),
                   ),
                 ),
               ),
@@ -1408,7 +1391,7 @@ class _SubjectCardHeader extends StatelessWidget {
       subject.name,
       if (examDays != null) _examPillStyle(context, examDays).$1,
       if (retest > 0) '$retest 题待复测',
-      if (pending > 0) '$pending 题待独立过',
+      if (pending > 0) '$pending 题待练习',
     ];
 
     return EduSubjectHeaderShell(
@@ -1511,12 +1494,7 @@ class _ExamCountdownPill extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: AppType.tabular(
-                theme.textTheme.labelSmall!.copyWith(
-                  fontSize: 11,
-                  height: 1.2,
-                  fontWeight: FontWeight.w600,
-                  color: fg,
-                ),
+                theme.textTheme.labelSmall!.copyWith(fontSize: 12, height: 1.2, fontWeight: FontWeight.w600, color: fg),
               ),
             ),
           ),
@@ -1554,7 +1532,7 @@ class _DueRetestPill extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: AppType.tabular(
                 theme.textTheme.labelSmall!.copyWith(
-                  fontSize: 11,
+                  fontSize: 12,
                   height: 1.2,
                   fontWeight: FontWeight.w600,
                   color: colors.onWarningContainer,
@@ -1590,10 +1568,10 @@ class _SubjectSummaryLabel extends StatelessWidget {
     final String text;
     final Color color;
     if (pending > 0) {
-      text = '$pending 题待独立过';
+      text = '$pending 题待练习';
       color = colors.textTertiary;
     } else if (subject.ledgerItems.isNotEmpty) {
-      text = '✓ 已全部独立过';
+      text = '✓ 已全部独立完成';
       color = colors.success;
     } else if (subject.materials.isNotEmpty || subject.boards.isNotEmpty) {
       final parts = <String>[
@@ -1612,9 +1590,7 @@ class _SubjectSummaryLabel extends StatelessWidget {
       key: ValueKey('edu-subject-pending-${subject.id}'),
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
-      style: AppType.tabular(
-        theme.textTheme.bodySmall!.copyWith(fontSize: 11.5, height: 1.25, color: color),
-      ),
+      style: AppType.tabular(theme.textTheme.bodySmall!.copyWith(fontSize: 12, height: 1.25, color: color)),
     );
   }
 }
@@ -1682,10 +1658,7 @@ class _SubjectCardBody extends StatelessWidget {
                     onTap: feelTap(onImportMaterial),
                     child: Text(
                       '去导入',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: scheme.primary,
-                        fontWeight: FontWeight.w600,
-                      ),
+                      style: theme.textTheme.labelSmall?.copyWith(color: scheme.primary, fontWeight: FontWeight.w600),
                     ),
                   ),
                 ],
@@ -1817,7 +1790,7 @@ class _SectionEyebrow extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.labelSmall?.copyWith(
-                fontSize: 11,
+                fontSize: 12,
                 fontWeight: FontWeight.w600,
                 color: colors.textTertiary,
                 letterSpacing: 0.2,
@@ -1826,9 +1799,7 @@ class _SectionEyebrow extends StatelessWidget {
           ),
           Text(
             '$count',
-            style: AppType.tabular(
-              theme.textTheme.labelSmall!.copyWith(fontSize: 11, color: colors.textTertiary),
-            ),
+            style: AppType.tabular(theme.textTheme.labelSmall!.copyWith(fontSize: 12, color: colors.textTertiary)),
           ),
         ],
       ),
@@ -1871,11 +1842,7 @@ class _MaterialChip extends StatelessWidget {
 }
 
 class _BoardSnapshotRow extends StatelessWidget {
-  const _BoardSnapshotRow({
-    required this.board,
-    required this.spineColor,
-    required this.onTap,
-  });
+  const _BoardSnapshotRow({required this.board, required this.spineColor, required this.onTap});
 
   final EduDrawerBoardItem board;
   final Color spineColor;
@@ -1904,8 +1871,7 @@ class _BoardSnapshotRow extends StatelessWidget {
     final hasSource = sourceFile != null && sourceFile.isNotEmpty;
     final timeLabel = board.updatedAtLabel?.trim();
     final hasTime = timeLabel != null && timeLabel.isNotEmpty;
-    final hasRichMeta =
-        hasSummary || hasSource || board.labLabels.isNotEmpty || board.hasPartialProgress || hasTime;
+    final hasRichMeta = hasSummary || hasSource || board.labLabels.isNotEmpty || board.hasPartialProgress || hasTime;
     final stepLabel = board.hasPartialProgress
         ? '已讲 ${board.revealedCount}/${board.stepCount}步'
         : '${board.stepCount}步';
@@ -1952,9 +1918,7 @@ class _BoardSnapshotRow extends StatelessWidget {
                             color: spineColor.withValues(alpha: dark ? 0.20 : 0.12),
                             shape: Squircle.border(AppShape.xs),
                           ),
-                          child: Center(
-                            child: Icon(AppIcons.write, size: 13, color: spineColor),
-                          ),
+                          child: Center(child: Icon(AppIcons.write, size: 13, color: spineColor)),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -2004,7 +1968,7 @@ class _BoardSnapshotRow extends StatelessWidget {
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
                                       style: theme.textTheme.bodySmall?.copyWith(
-                                        fontSize: 11.5,
+                                        fontSize: 12,
                                         height: 1.32,
                                         color: scheme.onSurfaceVariant,
                                       ),
@@ -2081,7 +2045,7 @@ class _BoardSnapshotRow extends StatelessWidget {
                                             overflow: TextOverflow.ellipsis,
                                             style: AppType.tabular(
                                               theme.textTheme.labelSmall!.copyWith(
-                                                fontSize: 11,
+                                                fontSize: 12,
                                                 color: colors.textTertiary,
                                               ),
                                             ),
@@ -2141,10 +2105,7 @@ class _BoardMetaPill extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (icon != null) ...[
-            Icon(icon, size: 10, color: fg),
-            const SizedBox(width: 2.5),
-          ],
+          if (icon != null) ...[Icon(icon, size: 10, color: fg), const SizedBox(width: 2.5)],
           Flexible(
             child: Text(
               label,
@@ -2167,12 +2128,7 @@ class _BoardMetaPill extends StatelessWidget {
 }
 
 class _BoardSourceBadge extends StatelessWidget {
-  const _BoardSourceBadge({
-    super.key,
-    required this.fileName,
-    required this.ext,
-    required this.spineColor,
-  });
+  const _BoardSourceBadge({super.key, required this.fileName, required this.ext, required this.spineColor});
 
   final String fileName;
   final String? ext;
@@ -2264,9 +2220,7 @@ class _LedgerItemRow extends StatelessWidget {
       style: theme.textTheme.bodySmall?.copyWith(
         fontSize: 12,
         color: badgeColor,
-        fontWeight: item.status == StudyItemStatus.independentPass
-            ? FontWeight.w600
-            : FontWeight.w400,
+        fontWeight: item.status == StudyItemStatus.independentPass ? FontWeight.w600 : FontWeight.w400,
       ),
     );
     if (compatBadgeKey != null) {
@@ -2289,18 +2243,11 @@ class _LedgerItemRow extends StatelessWidget {
                   item.title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    fontSize: 13.5,
-                    height: 1.35,
-                    color: scheme.onSurface,
-                  ),
+                  style: theme.textTheme.bodyMedium?.copyWith(fontSize: 13.5, height: 1.35, color: scheme.onSurface),
                 ),
               ),
               const SizedBox(width: 8),
-              Flexible(
-                flex: 2,
-                child: badgeWidget,
-              ),
+              Flexible(flex: 2, child: badgeWidget),
             ],
           ),
         ),
@@ -2321,24 +2268,17 @@ class _LedgerItemRow extends StatelessWidget {
           scale: 0.985,
           enabled: tap != null,
           behavior: HitTestBehavior.translucent,
-          child: Material(
-            type: MaterialType.transparency,
-            child: inkWell,
-          ),
+          child: Material(type: MaterialType.transparency, child: inkWell),
         ),
       ),
     );
   }
 }
 
-// ── 「待独立过」 Tab: zero-clutter pending / due-retest view ───────────────────
+// ── 「待练习」 Tab: zero-clutter pending / due-retest view ───────────────────
 
 class _PendingSubjectSection extends StatelessWidget {
-  const _PendingSubjectSection({
-    required this.subject,
-    required this.onOpenLedgerItem,
-    required this.onStartRetest,
-  });
+  const _PendingSubjectSection({required this.subject, required this.onOpenLedgerItem, required this.onStartRetest});
 
   final EduDrawerSubjectGroup subject;
   final ValueChanged<StudyLedgerItem>? onOpenLedgerItem;
@@ -2399,12 +2339,10 @@ class _PendingSubjectSection extends StatelessWidget {
                     Flexible(
                       flex: 0,
                       child: Text(
-                        '${pendingItems.length} 题待独立过',
+                        '${pendingItems.length} 题待练习',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: AppType.tabular(
-                          theme.textTheme.labelSmall!.copyWith(color: colors.textTertiary),
-                        ),
+                        style: AppType.tabular(theme.textTheme.labelSmall!.copyWith(color: colors.textTertiary)),
                       ),
                     ),
                 ],
@@ -2701,13 +2639,11 @@ class _PendingAllClearView extends StatelessWidget {
                     color: colors.success.withValues(alpha: dark ? 0.18 : 0.12),
                     shape: const CircleBorder(),
                   ),
-                  child: Center(
-                    child: Icon(AppIcons.success, size: 22, color: colors.success),
-                  ),
+                  child: Center(child: Icon(AppIcons.success, size: 22, color: colors.success)),
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  '没有待独立过的题',
+                  '暂无待练习的题目',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
                 ),

@@ -33,6 +33,7 @@ import 'ui/chat/dsh_ui/dsh_ui_model.dart' show DshUiAppAccent;
 import 'ui/chat/run_info.dart' show runActivityProvider;
 import 'ui/common/keyboard_motion.dart';
 import 'ui/common/side_insets.dart';
+import 'state/edu_desk_theme.dart';
 import 'ui/edu/edu_studio_tokens.dart' show applyEduStudioTheme;
 import 'ui/fx/bot_avatar/bot_avatar.dart' show BotAvatar;
 import 'ui/launch/launch_overlay.dart';
@@ -60,6 +61,8 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
   bool? _instantPages;
   bool? _fluid;
   bool? _edu;
+  EduDeskTheme? _deskTheme;
+  EduPaper? _paper;
   ThemePack? _themePack;
   Map<String, String> _loadedFonts = const {};
   ThemeData? _light;
@@ -150,7 +153,11 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
     Map<String, String> loadedFonts, {
     required bool needDark,
   }) {
+    final deskTheme = edu ? ref.watch(eduDeskThemeProvider) : EduDeskTheme.soft;
+    final paper = edu ? ref.watch(eduPaperProvider) : EduPaper.amber;
     final changed =
+        paper != _paper ||
+        deskTheme != _deskTheme ||
         accent != _accent ||
         english != _english ||
         glassBlur != _glassBlur ||
@@ -166,6 +173,8 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
       _instantPages = instantPages;
       _fluid = fluid;
       _edu = edu;
+      _deskTheme = deskTheme;
+      _paper = paper;
       _themePack = themePack;
       _loadedFonts = loadedFonts;
       _light = null;
@@ -186,7 +195,7 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
           themePack: themePack,
           loadedFonts: loadedFonts,
         );
-        _dark = edu && themePack == null ? applyEduStudioTheme(rawDark) : rawDark;
+        _dark = edu && themePack == null ? applyEduStudioTheme(rawDark, variant: deskTheme) : rawDark;
       }
     } else {
       if (_light == null) {
@@ -199,7 +208,7 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
           themePack: themePack,
           loadedFonts: loadedFonts,
         );
-        _light = edu && themePack == null ? applyEduStudioTheme(rawLight) : rawLight;
+        _light = edu && themePack == null ? applyEduStudioTheme(rawLight, paper: paper) : rawLight;
       }
     }
   }

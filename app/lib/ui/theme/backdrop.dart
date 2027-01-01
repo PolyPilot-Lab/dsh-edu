@@ -452,7 +452,18 @@ class _PackLook {
   static _PackLook? of(BuildContext context) {
     final style = DshThemeStyle.of(context);
     final pack = style.pack;
-    if (pack == null) return null;
+    if (pack == null) {
+      final grain = style.backdropGrain;
+      if (grain == null) return null;
+      return _PackLook(
+        glow: ThemeGlowLayout.center,
+        gradient: ThemeBackdropGradient.radial,
+        pattern: ThemeBackdropPattern.grain,
+        ink: grain,
+        pitch: 0.75,
+        pixelRatio: MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0,
+      );
+    }
     final s = pack.surfaces;
     final file = s.backdropImage;
     final folder = pack.folderPath;
@@ -796,6 +807,16 @@ class _PackShown extends ChangeNotifier {
     _release();
     super.dispose();
   }
+}
+
+/// Shares the backdrop's cached noise tile with translucent panels.
+void paintSurfaceGrain(Canvas canvas, Rect rect, double density, Color tint) {
+  canvas.drawRect(
+    rect,
+    Paint()
+      ..shader = _PatternTiles.shader(ThemeBackdropPattern.grain, math.max(1, (density * 0.75).round()), density)
+      ..colorFilter = ColorFilter.mode(tint, BlendMode.srcIn),
+  );
 }
 
 /// The tiles the textures are filled with: white on clear, a period (or a patch of grain)

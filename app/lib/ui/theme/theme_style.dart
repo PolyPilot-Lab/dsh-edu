@@ -38,6 +38,7 @@ class DshThemeStyle extends ThemeExtension<DshThemeStyle> {
     this.rule,
     this.userBubbleBorder,
     this.assistantBorder,
+    this.backdropGrain,
     this.composerFill,
     this.composerBorder,
     this.sendButton,
@@ -58,6 +59,7 @@ class DshThemeStyle extends ThemeExtension<DshThemeStyle> {
   final Color? rule;
   final Color? userBubbleBorder;
   final Color? assistantBorder;
+  final Color? backdropGrain;
   final Color? composerFill;
   final Color? composerBorder;
   final Color? sendButton;
@@ -280,6 +282,7 @@ class DshThemeStyle extends ThemeExtension<DshThemeStyle> {
     Color? rule,
     Color? userBubbleBorder,
     Color? assistantBorder,
+    Color? backdropGrain,
     Color? composerFill,
     Color? composerBorder,
     Color? sendButton,
@@ -297,6 +300,7 @@ class DshThemeStyle extends ThemeExtension<DshThemeStyle> {
     rule: rule ?? this.rule,
     userBubbleBorder: userBubbleBorder ?? this.userBubbleBorder,
     assistantBorder: assistantBorder ?? this.assistantBorder,
+    backdropGrain: backdropGrain ?? this.backdropGrain,
     composerFill: composerFill ?? this.composerFill,
     composerBorder: composerBorder ?? this.composerBorder,
     sendButton: sendButton ?? this.sendButton,
@@ -322,6 +326,7 @@ class DshThemeStyle extends ThemeExtension<DshThemeStyle> {
       rule: blend(rule, other.rule),
       userBubbleBorder: blend(userBubbleBorder, other.userBubbleBorder),
       assistantBorder: blend(assistantBorder, other.assistantBorder),
+      backdropGrain: blend(backdropGrain, other.backdropGrain),
       composerFill: blend(composerFill, other.composerFill),
       composerBorder: blend(composerBorder, other.composerBorder),
       sendButton: blend(sendButton, other.sendButton),

@@ -2,11 +2,12 @@
 //
 // Shifts the shell from a developer chat aesthetic into a calm, warm,
 // high-contrast personal study studio (ivory paper / ink slate in light mode,
-// deep chalk-slate / sage in dark mode) while preserving all upstream
+// midnight blue / vivid green in dark mode) while preserving all upstream
 // DshColors, DshSurfaces, and DshThemeStyle extensions.
 
 import 'package:flutter/material.dart';
 
+import '../../state/edu_desk_theme.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 
@@ -53,6 +54,7 @@ Color eduSubjectSpineColorFor(String subject, {bool dark = false}) =>
 class EduStudioPalette extends ThemeExtension<EduStudioPalette> {
   const EduStudioPalette({
     required this.brightness,
+    this.variant = EduDeskTheme.neon,
     required this.canvas,
     required this.canvasBottom,
     required this.card,
@@ -90,6 +92,7 @@ class EduStudioPalette extends ThemeExtension<EduStudioPalette> {
   });
 
   final Brightness brightness;
+  final EduDeskTheme variant;
 
   /// Primary paper / chalk-slate canvas.
   final Color canvas;
@@ -197,28 +200,28 @@ class EduStudioPalette extends ThemeExtension<EduStudioPalette> {
     onUserBubble: Color(0xFF1D242B),
   );
 
-  /// Deep chalk-slate & sage studio palette for late-night study.
+  /// Midnight blue and green studio palette for late-night study.
   static const dark = EduStudioPalette(
     brightness: Brightness.dark,
-    canvas: Color(0xFF141D1A),
-    canvasBottom: Color(0xFF101815),
-    card: Color(0xFF1B2823),
-    surfaceLow: Color(0xFF18241F),
-    surfaceContainer: Color(0xFF202F29),
-    surfaceHigh: Color(0xFF273932),
-    surfaceHighest: Color(0xFF2F443C),
-    ink: Color(0xFFECF3EE),
-    inkSecondary: Color(0xFFB7C7BE),
-    inkTertiary: Color(0xFF92A89C),
-    inkDisabled: Color(0xFF5B7166),
-    accent: Color(0xFF78CFA3),
-    onAccent: Color(0xFF0E291D),
-    accentContainer: Color(0xFF1F4033),
-    onAccentContainer: Color(0xFFCBEFD9),
-    mastery: Color(0xFF78CFA3),
-    onMastery: Color(0xFF0E291D),
-    masteryContainer: Color(0xFF1E3E30),
-    onMasteryContainer: Color(0xFFC9F0DB),
+    canvas: Color(0xFF071820),
+    canvasBottom: Color(0xFF020A12),
+    card: Color(0xFF112833),
+    surfaceLow: Color(0xFF0B1E28),
+    surfaceContainer: Color(0xFF112833),
+    surfaceHigh: Color(0xFF1A3540),
+    surfaceHighest: Color(0xFF25434D),
+    ink: Color(0xFFF0F6F7),
+    inkSecondary: Color(0xFFCCDADE),
+    inkTertiary: Color(0xFFA6B9C1),
+    inkDisabled: Color(0xFF697D87),
+    accent: Color(0xFF30FF91),
+    onAccent: Color(0xFF031A19),
+    accentContainer: Color(0xFF143C3A),
+    onAccentContainer: Color(0xFFD8FFF2),
+    mastery: Color(0xFF52F6B5),
+    onMastery: Color(0xFF031A19),
+    masteryContainer: Color(0xFF114036),
+    onMasteryContainer: Color(0xFFCDFFEA),
     teacherRed: Color(0xFFFF7A6B),
     onTeacherRed: Color(0xFF3A0E0A),
     teacherRedContainer: Color(0xFF4E2421),
@@ -227,14 +230,109 @@ class EduStudioPalette extends ThemeExtension<EduStudioPalette> {
     onAmber: Color(0xFF2D1B04),
     amberContainer: Color(0xFF46351A),
     onAmberContainer: Color(0xFFFBE3B8),
-    hairline: Color(0xFF2D4038),
-    outline: Color(0xFF6A8076),
-    codeWellBg: Color(0xFF0F1714),
-    codeWellHeader: Color(0xFF15201C),
-    codeWellBorder: Color(0xFF2A3B34),
-    userBubble: Color(0xFF1F3930),
-    onUserBubble: Color(0xFFECF3EE),
+    hairline: Color(0xFF29404A),
+    outline: Color(0xFF688692),
+    codeWellBg: Color(0xFF06131D),
+    codeWellHeader: Color(0xFF0B202B),
+    codeWellBorder: Color(0xFF203C46),
+    userBubble: Color(0xFF103639),
+    onUserBubble: Color(0xFFF0F6F7),
   );
+
+  // The only two inputs are the page and the active control. Use tonal
+  // variations for paper layers, ink, disabled controls and separators.
+  static EduStudioPalette forPaper(EduPaper paper) {
+    final bg = paper.background;
+    final accent = paper.accent;
+    Color shade(Color color, double amount) => Color.lerp(color, Colors.black, amount)!;
+    final card = Color.lerp(bg, Colors.white, 0.39)!;
+    final ink = shade(Color.lerp(bg, accent, 0.56)!, 0.79);
+    final strong = contrastRatio(accent, bg) >= 4.5 ? accent : shade(accent, 0.48);
+    final onAccent = contrastRatio(bg, accent) >= 4.5 ? bg : shade(accent, 0.91);
+    final container = Color.lerp(card, accent, 0.17)!;
+    final foreground = shade(accent, 0.62);
+    final edge = Color.lerp(bg, ink, 0.13)!;
+    return light.copyWith(
+      canvas: bg,
+      canvasBottom: bg,
+      card: card,
+      surfaceLow: Color.lerp(bg, card, 0.64),
+      surfaceContainer: shade(bg, 0.035),
+      surfaceHigh: shade(bg, 0.065),
+      surfaceHighest: shade(bg, 0.11),
+      ink: ink,
+      inkSecondary: Color.lerp(ink, bg, 0.19),
+      inkTertiary: Color.lerp(ink, bg, 0.29),
+      inkDisabled: Color.lerp(ink, bg, 0.55),
+      accent: accent,
+      onAccent: onAccent,
+      accentContainer: container,
+      onAccentContainer: foreground,
+      mastery: strong,
+      onMastery: card,
+      masteryContainer: container,
+      onMasteryContainer: foreground,
+      teacherRed: strong,
+      onTeacherRed: card,
+      teacherRedContainer: container,
+      onTeacherRedContainer: foreground,
+      amber: strong,
+      onAmber: card,
+      amberContainer: container,
+      onAmberContainer: foreground,
+      hairline: edge,
+      outline: Color.lerp(ink, bg, 0.45),
+      codeWellBg: shade(bg, 0.03),
+      codeWellHeader: shade(bg, 0.07),
+      codeWellBorder: edge,
+      userBubble: container,
+      onUserBubble: ink,
+    );
+  }
+
+  static EduStudioPalette resolve(Brightness brightness, EduDeskTheme variant, {EduPaper paper = EduPaper.amber}) {
+    if (brightness == Brightness.light) return forPaper(paper);
+    return switch (variant) {
+      EduDeskTheme.neon => dark,
+      EduDeskTheme.soft => dark.copyWith(
+        variant: variant,
+        canvas: const Color(0xFF132433),
+        canvasBottom: const Color(0xFF0C1521),
+        card: const Color(0xFF1C3040),
+        surfaceLow: const Color(0xFF152431),
+        surfaceContainer: const Color(0xFF1C3040),
+        surfaceHigh: const Color(0xFF283F50),
+        surfaceHighest: const Color(0xFF364E62),
+        hairline: const Color(0xFF354C5C),
+        accent: const Color(0xFF93D8DF),
+        onAccent: const Color(0xFF092733),
+        accentContainer: const Color(0xFF204254),
+        onAccentContainer: const Color(0xFFD6F3FA),
+        mastery: const Color(0xFF94D4BD),
+        userBubble: const Color(0xFF213E50),
+      ),
+      EduDeskTheme.classic => dark.copyWith(
+        variant: variant,
+        canvas: const Color(0xFF141D1A),
+        canvasBottom: const Color(0xFF101815),
+        card: const Color(0xFF1B2823),
+        surfaceLow: const Color(0xFF18241F),
+        surfaceContainer: const Color(0xFF202F29),
+        surfaceHigh: const Color(0xFF273932),
+        surfaceHighest: const Color(0xFF2F443C),
+        hairline: const Color(0xFF2D4038),
+        ink: const Color(0xFFECF3EE),
+        inkSecondary: const Color(0xFFB7C7BE),
+        inkTertiary: const Color(0xFF92A89C),
+        accent: const Color(0xFF78CFA3),
+        onAccent: const Color(0xFF0E291D),
+        accentContainer: const Color(0xFF1F4033),
+        onAccentContainer: const Color(0xFFCBEFD9),
+        mastery: const Color(0xFF78CFA3),
+        userBubble: const Color(0xFF1F3930),
+      ),
+    };
+  }
 
   static EduStudioPalette forBrightness(Brightness brightness) => brightness == Brightness.dark ? dark : light;
 
@@ -248,6 +346,7 @@ class EduStudioPalette extends ThemeExtension<EduStudioPalette> {
   @override
   EduStudioPalette copyWith({
     Brightness? brightness,
+    EduDeskTheme? variant,
     Color? canvas,
     Color? canvasBottom,
     Color? card,
@@ -284,6 +383,7 @@ class EduStudioPalette extends ThemeExtension<EduStudioPalette> {
     Color? onUserBubble,
   }) => EduStudioPalette(
     brightness: brightness ?? this.brightness,
+    variant: variant ?? this.variant,
     canvas: canvas ?? this.canvas,
     canvasBottom: canvasBottom ?? this.canvasBottom,
     card: card ?? this.card,
@@ -326,6 +426,7 @@ class EduStudioPalette extends ThemeExtension<EduStudioPalette> {
     Color mix(Color a, Color b) => Color.lerp(a, b, t)!;
     return EduStudioPalette(
       brightness: t < 0.5 ? brightness : other.brightness,
+      variant: t < 0.5 ? variant : other.variant,
       canvas: mix(canvas, other.canvas),
       canvasBottom: mix(canvasBottom, other.canvasBottom),
       card: mix(card, other.card),
@@ -371,9 +472,15 @@ class EduStudioPalette extends ThemeExtension<EduStudioPalette> {
 /// widget continues working without modification while gaining warm ivory paper
 /// / deep chalk-slate surfaces, scholarly accents, crisp hairlines, and calm
 /// editorial typography.
-ThemeData applyEduStudioTheme(ThemeData base) {
+ThemeData applyEduStudioTheme(
+  ThemeData base, {
+  EduDeskTheme variant = EduDeskTheme.neon,
+  EduPaper paper = EduPaper.amber,
+}) {
   final isDark = base.brightness == Brightness.dark;
-  final palette = EduStudioPalette.forBrightness(base.brightness);
+  final palette = EduStudioPalette.resolve(base.brightness, variant, paper: paper);
+  final classic = variant == EduDeskTheme.classic;
+  final soft = variant == EduDeskTheme.soft;
 
   final scheme = base.colorScheme.copyWith(
     brightness: palette.brightness,
@@ -381,9 +488,9 @@ ThemeData applyEduStudioTheme(ThemeData base) {
     onPrimary: palette.onAccent,
     primaryContainer: palette.accentContainer,
     onPrimaryContainer: palette.onAccentContainer,
-    secondary: isDark ? const Color(0xFFA9BFB3) : const Color(0xFF4F606D),
-    onSecondary: isDark ? const Color(0xFF14211C) : const Color(0xFFFFFFFF),
-    secondaryContainer: isDark ? const Color(0xFF23352E) : const Color(0xFFE7E2D6),
+    secondary: isDark ? const Color(0xFFC0C7C3) : palette.mastery,
+    onSecondary: isDark ? const Color(0xFF14211C) : palette.card,
+    secondaryContainer: isDark ? palette.surfaceHigh : palette.accentContainer,
     onSecondaryContainer: palette.ink,
     tertiary: palette.mastery,
     onTertiary: palette.onMastery,
@@ -404,12 +511,12 @@ ThemeData applyEduStudioTheme(ThemeData base) {
     surfaceContainerHigh: palette.surfaceHigh,
     surfaceContainerHighest: palette.surfaceHighest,
     surfaceTint: Colors.transparent,
-    inverseSurface: isDark ? const Color(0xFFEBF2ED) : const Color(0xFF212930),
-    onInverseSurface: isDark ? const Color(0xFF141D1A) : const Color(0xFFFAF8F3),
-    inversePrimary: isDark ? EduStudioPalette.light.accent : EduStudioPalette.dark.accent,
+    inverseSurface: isDark ? const Color(0xFFEBF2ED) : palette.ink,
+    onInverseSurface: isDark ? const Color(0xFF071820) : palette.card,
+    inversePrimary: isDark ? EduStudioPalette.light.accent : palette.accentContainer,
     outline: palette.outline,
     outlineVariant: palette.hairline,
-    shadow: isDark ? const Color(0xFF040A08) : const Color(0xFF1C2329),
+    shadow: isDark ? const Color(0xFF010813) : const Color(0xFF1C2329),
     scrim: isDark ? const Color(0xFF000000) : const Color(0xFF141B21),
   );
 
@@ -421,8 +528,7 @@ ThemeData applyEduStudioTheme(ThemeData base) {
     onSuccess: palette.onMastery,
     successContainer: palette.masteryContainer,
     onSuccessContainer: palette.onMasteryContainer,
-    // Keep light warning ink readable on warm ivory while exposing exact #C77D1A in EduStudioPalette.amber.
-    warning: isDark ? palette.amber : const Color(0xFF9E610E),
+    warning: palette.amber,
     onWarning: palette.onAmber,
     warningContainer: palette.amberContainer,
     onWarningContainer: palette.onAmberContainer,
@@ -430,7 +536,7 @@ ThemeData applyEduStudioTheme(ThemeData base) {
     onDanger: palette.onTeacherRed,
     dangerContainer: palette.teacherRedContainer,
     onDangerContainer: palette.onTeacherRedContainer,
-    info: palette.accent,
+    info: isDark ? palette.accent : palette.mastery,
     infoContainer: palette.accentContainer,
     onInfoContainer: palette.onAccentContainer,
     diffHunkFg: palette.inkSecondary,
@@ -449,18 +555,30 @@ ThemeData applyEduStudioTheme(ThemeData base) {
       (isDark
           ? DshSurfaces.dark(accentPreset, blurEnabled: blurEnabled)
           : DshSurfaces.light(accentPreset, blurEnabled: blurEnabled));
-  final shadowInk = isDark ? const Color(0xFF040A08) : const Color(0xFF1B232A);
-  final rim = isDark ? palette.accent.withValues(alpha: 0.12) : Colors.white.withValues(alpha: 0.88);
+  final shadowInk = isDark ? const Color(0xFF010813) : const Color(0xFF1B232A);
+  final rim = isDark ? palette.ink.withValues(alpha: 0.05) : Colors.white.withValues(alpha: 0.88);
   final studioSurfaces = baseSurfaces.copyWith(
     backdropTop: palette.canvas,
     backdropBottom: palette.canvasBottom,
-    glowPrimary: palette.accent.withValues(alpha: isDark ? 0.10 : 0.08),
-    glowSecondary: palette.amber.withValues(alpha: isDark ? 0.07 : 0.07),
+    glowPrimary: !isDark
+        ? Colors.transparent
+        : classic
+        ? palette.accent.withValues(alpha: 0.10)
+        : soft
+        ? const Color(0x244281AA)
+        : const Color(0x241B697B),
+    glowSecondary: !isDark
+        ? Colors.transparent
+        : classic
+        ? palette.amber.withValues(alpha: 0.07)
+        : soft
+        ? const Color(0x203B858A)
+        : const Color(0x29149472),
     userBubble: palette.userBubble,
     onUserBubble: palette.onUserBubble,
     scrim: shadowInk.withValues(alpha: isDark ? 0.50 : 0.28),
     chrome: GlassStyle(
-      fill: (isDark ? palette.surfaceContainer : palette.card).withValues(alpha: isDark ? 0.86 : 0.88),
+      fill: (isDark ? palette.surfaceContainer : palette.card).withValues(alpha: isDark ? 0.66 : 0.88),
       fallbackFill: isDark ? palette.surfaceContainer : palette.card,
       hairline: palette.hairline,
       hairlineWidth: 0.75,
@@ -469,12 +587,7 @@ ThemeData applyEduStudioTheme(ThemeData base) {
       saturation: 1.08,
       shadows: [
         BoxShadow(
-          color: shadowInk.withValues(alpha: isDark ? 0.30 : 0.06),
-          blurRadius: 18,
-          offset: const Offset(0, 6),
-        ),
-        BoxShadow(
-          color: shadowInk.withValues(alpha: isDark ? 0.18 : 0.03),
+          color: shadowInk.withValues(alpha: isDark ? 0.025 : 0.03),
           blurRadius: 3,
           offset: const Offset(0, 1),
         ),
@@ -501,23 +614,24 @@ ThemeData applyEduStudioTheme(ThemeData base) {
       fallbackFill: palette.card,
       hairline: palette.hairline,
       hairlineWidth: 0.75,
-      rim: rim.withValues(alpha: isDark ? 0.08 : 0.75),
+      rim: rim.withValues(alpha: isDark ? 0.04 : 0.75),
     ),
     pill: GlassStyle(
       fill: isDark ? palette.surfaceContainer : palette.surfaceLow,
       fallbackFill: isDark ? palette.surfaceContainer : palette.surfaceLow,
       hairline: palette.hairline,
       hairlineWidth: 0.75,
-      rim: rim.withValues(alpha: isDark ? 0.08 : 0.70),
+      rim: rim.withValues(alpha: isDark ? 0.04 : 0.70),
     ),
   );
 
   final existingStyle = base.extension<DshThemeStyle>() ?? const DshThemeStyle();
   final studioStyle = existingStyle.copyWith(
-    link: palette.accent,
+    backdropGrain: isDark && !classic ? const Color(0x07C4E9FF) : null,
+    link: isDark ? palette.accent : palette.mastery,
     heading: palette.ink,
     rule: palette.hairline,
-    composerFill: palette.card,
+    composerFill: isDark ? palette.card.withValues(alpha: 0.76) : palette.card,
     composerBorder: palette.hairline,
     sendButton: palette.accent,
     onSendButton: palette.onAccent,
@@ -540,15 +654,70 @@ ThemeData applyEduStudioTheme(ThemeData base) {
       )
       .apply(bodyColor: palette.ink, displayColor: palette.ink);
 
-  final lightKnob = isDark ? scheme.onSurface : Colors.white;
+  final lightKnob = isDark ? scheme.onSurface : palette.inkSecondary;
   final knobBlends = contrastRatio(lightKnob, scheme.primary) < 2.2;
-  final onKnob = knobBlends ? scheme.onPrimary : lightKnob;
-  final checkOn = knobBlends ? scheme.primary : (isDark ? scheme.inversePrimary : scheme.primary);
+  final onKnob = !isDark
+      ? (paper == EduPaper.amber || paper == EduPaper.lilac ? palette.canvas : palette.ink)
+      : knobBlends
+      ? scheme.onPrimary
+      : lightKnob;
+  final checkOn = !isDark
+      ? (onKnob == palette.canvas ? palette.mastery : palette.canvas)
+      : knobBlends
+      ? scheme.primary
+      : scheme.inversePrimary;
   final popupFill = isDark ? palette.surfaceHigh : palette.card;
 
   return base.copyWith(
     brightness: palette.brightness,
     colorScheme: scheme,
+    primaryColor: isDark ? base.primaryColor : palette.accent,
+    // Leave FilledButton's colors to Material so tonal and disabled variants
+    // use their own roles instead of inheriting a solid primary fill.
+    elevatedButtonTheme: ElevatedButtonThemeData(
+      style: ElevatedButton.styleFrom(
+        elevation: 0,
+        backgroundColor: palette.card,
+        foregroundColor: palette.ink,
+        shape: const RoundedRectangleBorder(borderRadius: AppShape.radiusMd),
+      ).merge(base.elevatedButtonTheme.style),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: palette.ink,
+        side: BorderSide(color: palette.hairline),
+        shape: const RoundedRectangleBorder(borderRadius: AppShape.radiusMd),
+      ).merge(base.outlinedButtonTheme.style),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(
+        foregroundColor: isDark ? palette.accent : palette.mastery,
+        shape: const RoundedRectangleBorder(borderRadius: AppShape.radiusMd),
+      ).merge(base.textButtonTheme.style),
+    ),
+    iconButtonTheme: IconButtonThemeData(
+      style: IconButton.styleFrom(foregroundColor: palette.inkSecondary).merge(base.iconButtonTheme.style),
+    ),
+    segmentedButtonTheme: SegmentedButtonThemeData(
+      style: SegmentedButton.styleFrom(
+        backgroundColor: palette.surfaceLow,
+        foregroundColor: palette.inkSecondary,
+        selectedBackgroundColor: palette.accentContainer,
+        selectedForegroundColor: palette.onAccentContainer,
+        side: BorderSide.none,
+        shape: const RoundedRectangleBorder(borderRadius: AppShape.radiusMd),
+      ).merge(base.segmentedButtonTheme.style),
+    ),
+    searchBarTheme: base.searchBarTheme.copyWith(
+      backgroundColor: WidgetStatePropertyAll(palette.card),
+      shape: const WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: AppShape.radiusMd)),
+      hintStyle: WidgetStatePropertyAll(studioText.bodyMedium?.copyWith(color: palette.inkTertiary)),
+    ),
+    badgeTheme: base.badgeTheme.copyWith(backgroundColor: palette.accent, textColor: palette.onAccent),
+    expansionTileTheme: base.expansionTileTheme.copyWith(
+      iconColor: palette.inkSecondary,
+      collapsedIconColor: palette.inkSecondary,
+    ),
     scaffoldBackgroundColor: palette.canvas,
     canvasColor: palette.canvas,
     dividerColor: palette.hairline,
@@ -557,7 +726,7 @@ ThemeData applyEduStudioTheme(ThemeData base) {
     splashColor: palette.accent.withValues(alpha: 0.08),
     highlightColor: palette.accent.withValues(alpha: 0.04),
     hoverColor: palette.ink.withValues(alpha: 0.04),
-    focusColor: palette.accent.withValues(alpha: 0.12),
+    focusColor: palette.accent.withValues(alpha: isDark ? 0.20 : 0.12),
     appBarTheme: base.appBarTheme.copyWith(
       backgroundColor: Colors.transparent,
       foregroundColor: palette.ink,
@@ -601,7 +770,7 @@ ThemeData applyEduStudioTheme(ThemeData base) {
       ),
       hintStyle: TextStyle(color: palette.inkTertiary),
       labelStyle: TextStyle(color: palette.inkSecondary),
-      floatingLabelStyle: TextStyle(color: palette.accent),
+      floatingLabelStyle: TextStyle(color: isDark ? palette.accent : palette.mastery),
       helperStyle: TextStyle(color: palette.inkTertiary),
       prefixIconColor: palette.inkSecondary,
       suffixIconColor: palette.inkSecondary,
@@ -610,7 +779,8 @@ ThemeData applyEduStudioTheme(ThemeData base) {
       backgroundColor: studioSurfaces.pill.fill,
       selectedColor: palette.accentContainer,
       checkmarkColor: palette.onAccentContainer,
-      side: BorderSide(color: palette.hairline, width: 0.75),
+      side: BorderSide.none,
+      shape: const RoundedRectangleBorder(borderRadius: AppShape.radiusMd),
       labelStyle: studioText.labelMedium?.copyWith(color: palette.ink),
       secondaryLabelStyle: studioText.labelMedium?.copyWith(color: palette.onAccentContainer),
     ),

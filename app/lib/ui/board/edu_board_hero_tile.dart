@@ -1,6 +1,6 @@
 // Tactile whiteboard hero tile & shared surface-matched rail skin for DSH-EDU:
 // - Home empty-state large interactive whiteboard desk tile with live CustomPainter
-//   teacher demonstration loop (progressive math handwriting -> crimson laser sweep
+//   teacher demonstration (progressive math handwriting -> crimson laser sweep
 //   -> hand-drawn red circle with moving pen tip), respecting disableAnimations.
 // - Shared chalkboard / warm ivory whiteboard / engineering grid paper tile palette
 //   reused by inline chat EduBoardBlock cards.
@@ -16,6 +16,8 @@ import '../../feel/feel.dart';
 import '../../state/attachments.dart' show DraftAttachment;
 import '../../state/edu_board_split_state.dart';
 import '../common/pressable.dart';
+import '../edu/edu_desk_glass.dart';
+import '../edu/edu_studio_tokens.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'edu_board_followup_box.dart' show EduBoardFollowUpHandler;
@@ -167,8 +169,35 @@ class EduBoardTilePalette {
     ),
   };
 
-  static EduBoardTilePalette forContext(BuildContext context, [EduBoardSurface? explicit]) =>
-      of(resolveEduBoardSurface(explicit, Theme.of(context).brightness));
+  static EduBoardTilePalette forContext(BuildContext context, [EduBoardSurface? explicit]) {
+    final theme = Theme.of(context);
+    final studio = theme.extension<EduStudioPalette>();
+    final base = of(resolveEduBoardSurface(explicit, theme.brightness));
+    return theme.brightness == Brightness.light && studio != null && !base.isDark
+        ? EduBoardTilePalette(
+            surface: base.surface,
+            boardBg: studio.card,
+            stageBg: Color.lerp(studio.card, Colors.white, 0.24)!,
+            gridColor: studio.hairline,
+            frameBorder: studio.hairline,
+            trayBase: studio.surfaceHigh,
+            trayHighlight: studio.canvas,
+            trayBorder: studio.hairline,
+            inkPrimary: studio.ink,
+            inkSecondary: studio.inkSecondary,
+            inkMuted: studio.inkTertiary,
+            accent: studio.accent,
+            onAccent: studio.onAccent,
+            accentSoft: studio.accentContainer,
+            redCue: studio.accent,
+            laserCore: studio.accent,
+            pillBg: studio.surfaceLow,
+            pillBorder: studio.hairline,
+            secondaryBtnBg: studio.accentContainer,
+            secondaryBtnBorder: studio.hairline,
+          )
+        : base;
+  }
 }
 
 /// Canvas background color matching [EduBoardPage] for smooth split expansion.
@@ -189,6 +218,9 @@ Color eduBoardSurfaceHairline(EduBoardSurface surface) => switch (surface) {
 /// dividerColor, textTheme, iconTheme, [DshColors], [DshSurfaces], [DshThemeStyle])
 /// for the right-hand 30% live chat rail in split whiteboard mode.
 ThemeData eduBoardRailTheme(ThemeData base, EduBoardSurface surface) {
+  if (base.extension<EduStudioPalette>() != null && surface.isDarkBoard == (base.brightness == Brightness.dark)) {
+    return base;
+  }
   final isChalk = surface == EduBoardSurface.chalkboard;
   final isWhite = surface == EduBoardSurface.whiteboard;
 
@@ -317,9 +349,7 @@ ThemeData eduBoardRailTheme(ThemeData base, EduBoardSurface surface) {
   final baseSurfaces = isChalk
       ? DshSurfaces.dark(existingSurfaces?.accent ?? AppAccent.mist, blurEnabled: blurEnabled)
       : DshSurfaces.light(existingSurfaces?.accent ?? AppAccent.mist, blurEnabled: blurEnabled);
-  final rimColor = isChalk
-      ? const Color(0xFF7CD9A6).withValues(alpha: 0.14)
-      : Colors.white.withValues(alpha: 0.85);
+  final rimColor = isChalk ? const Color(0xFF7CD9A6).withValues(alpha: 0.14) : Colors.white.withValues(alpha: 0.85);
   final shadowColor = isChalk ? const Color(0xFF050B09) : const Color(0xFF1E232A);
   final railSurfaces = baseSurfaces.copyWith(
     backdropTop: bg,
@@ -477,7 +507,7 @@ ThemeData eduBoardRailTheme(ThemeData base, EduBoardSurface surface) {
 
 /// Large tactile whiteboard desk hero tile displayed in the tablet home empty state.
 ///
-/// Features a live [CustomPainter] animated teacher demonstration loop that
+/// Features a live [CustomPainter] animated teacher demonstration that
 /// progressively handwrites `f(x) = x²` → `f'(x) = 2x` → `f'(1) = 2`, sweeps a
 /// glowing crimson laser pointer across the derivation, and draws a hand-drawn
 /// red circle around `f'(1) = 2` with a moving marker tip.
@@ -512,29 +542,16 @@ class EduBoardHeroTile extends StatefulWidget {
 }
 
 class _EduBoardHeroTileState extends State<EduBoardHeroTile> with SingleTickerProviderStateMixin {
-  static const _cycleDuration = Duration(milliseconds: 5200);
-  static const _staticFrameT = 0.94;
-
-  late final AnimationController _demo = AnimationController(vsync: this, duration: _cycleDuration);
-  bool _animate = false;
+  // Play the example once, leaving the result available to read.
+  late final AnimationController _demo = AnimationController(vsync: this, duration: const Duration(milliseconds: 3200));
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final disableAnimations = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    final tickerEnabled = TickerMode.valuesOf(context).enabled;
-    final nextAnimate = !disableAnimations && tickerEnabled;
-    if (nextAnimate != _animate) {
-      _animate = nextAnimate;
-      if (_animate) {
-        _demo.repeat();
-      } else {
-        _demo
-          ..stop()
-          ..value = _staticFrameT;
-      }
-    } else if (!_animate && _demo.value != _staticFrameT) {
-      _demo.value = _staticFrameT;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _demo.value = 1;
+    } else if (_demo.isDismissed && !_demo.isAnimating) {
+      _demo.forward();
     }
   }
 
@@ -548,6 +565,7 @@ class _EduBoardHeroTileState extends State<EduBoardHeroTile> with SingleTickerPr
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final palette = EduBoardTilePalette.forContext(context, widget.surface);
+    final dark = theme.brightness == Brightness.dark;
     final tapOpen = widget.enabled
         ? () {
             Feel.tick();
@@ -561,112 +579,125 @@ class _EduBoardHeroTileState extends State<EduBoardHeroTile> with SingleTickerPr
           }
         : null;
 
+    final content = Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        onTap: tapOpen,
+        // Keyboard and assistive technology use the two named actions below.
+        canRequestFocus: false,
+        excludeFromSemantics: true,
+        borderRadius: AppShape.radiusMd,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final horizontal = constraints.maxWidth >= 500 && MediaQuery.textScalerOf(context).scale(14) <= 18;
+                if (!horizontal) {
+                  return Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        SizedBox(height: 176, child: _buildDemoStage(palette, dark)),
+                        const SizedBox(height: 14),
+                        _buildCopyAndActions(theme, palette, tapOpen, tapLecture),
+                      ],
+                    ),
+                  );
+                }
+                return IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        flex: 11,
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 16, 10, 14),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 196),
+                            child: _buildDemoStage(palette, dark),
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        flex: 12,
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 16, 18, 14),
+                          child: _buildCopyAndActions(theme, palette, tapOpen, tapLecture),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+            EduBoardDeskTrayRail(palette: palette),
+          ],
+        ),
+      ),
+    );
+
     return Semantics(
       container: true,
-      label: '互动白板桌 · 边写边讲，点击展开白板桌或开始讲解',
+      explicitChildNodes: true,
       child: Pressable(
         enabled: widget.enabled,
-        child: Container(
-          decoration: BoxDecoration(
-            color: palette.boardBg,
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: palette.frameBorder, width: 1.25),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: palette.isDark ? 0.28 : 0.08),
-                blurRadius: 24,
-                offset: const Offset(0, 10),
+        child: dark && palette.isDark && !EduDeskGlass.classic(theme)
+            ? EduDeskGlass(board: true, child: content)
+            : Container(
+                decoration: BoxDecoration(
+                  color: palette.boardBg,
+                  borderRadius: AppShape.radiusMd,
+                  border: dark ? Border.all(color: palette.frameBorder) : null,
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: content,
               ),
-              BoxShadow(
-                color: Colors.black.withValues(alpha: palette.isDark ? 0.16 : 0.04),
-                blurRadius: 4,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Material(
-            type: MaterialType.transparency,
-            child: InkWell(
-              onTap: tapOpen,
-              borderRadius: BorderRadius.circular(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  LayoutBuilder(
-                    builder: (context, constraints) {
-                      final horizontal = constraints.maxWidth >= 460;
-                      if (!horizontal) {
-                        return Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              SizedBox(
-                                height: 128,
-                                child: _buildDemoStage(palette),
-                              ),
-                              const SizedBox(height: 14),
-                              _buildCopyAndActions(theme, palette, tapOpen, tapLecture),
-                            ],
-                          ),
-                        );
-                      }
-                      return IntrinsicHeight(
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Expanded(
-                              flex: 11,
-                              child: Padding(
-                                padding: const EdgeInsets.fromLTRB(16, 16, 10, 14),
-                                child: ConstrainedBox(
-                                  constraints: const BoxConstraints(minHeight: 196),
-                                  child: _buildDemoStage(palette),
-                                ),
-                              ),
-                            ),
-                            Expanded(
-                              flex: 12,
-                              child: Padding(
-                                padding: const EdgeInsets.fromLTRB(8, 16, 18, 14),
-                                child: _buildCopyAndActions(theme, palette, tapOpen, tapLecture),
-                              ),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-                  EduBoardDeskTrayRail(palette: palette),
-                ],
-              ),
-            ),
-          ),
-        ),
       ),
     );
   }
 
-  Widget _buildDemoStage(EduBoardTilePalette palette) => RepaintBoundary(
+  Widget _buildDemoStage(EduBoardTilePalette palette, bool dark) => RepaintBoundary(
     child: Container(
       decoration: BoxDecoration(
-        color: palette.stageBg,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: palette.frameBorder.withValues(alpha: 0.85)),
+        color: dark && palette.isDark && !EduDeskGlass.classic(Theme.of(context))
+            ? const Color(0xAD04131F)
+            : palette.stageBg,
+        borderRadius: AppShape.radiusMd,
+        border: Border.all(
+          color: dark && palette.isDark ? const Color(0x3C9BDCE9) : palette.frameBorder.withValues(alpha: 0.85),
+        ),
       ),
       clipBehavior: Clip.antiAlias,
-      child: AnimatedBuilder(
-        animation: _demo,
-        builder: (context, _) => CustomPaint(
-          painter: _HeroBoardDemoPainter(
-            progress: _animate ? _demo.value : _staticFrameT,
-            palette: palette,
-            textDirection: Directionality.of(context),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          AnimatedBuilder(
+            animation: _demo,
+            builder: (context, _) => CustomPaint(
+              painter: _HeroBoardDemoPainter(
+                progress: _demo.value,
+                palette: palette,
+                dark: EduDeskGlass.simplified(Theme.of(context)),
+              ),
+            ),
           ),
-          child: const SizedBox.expand(),
-        ),
+          if (!EduDeskGlass.simplified(Theme.of(context)))
+            PositionedDirectional(
+              start: 14,
+              end: 14,
+              top: 10,
+              child: Text(
+                '示例 · 求切线斜率',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelMedium
+                    ?.copyWith(color: palette.inkSecondary, fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+            ),
+        ],
       ),
     ),
   );
@@ -678,74 +709,77 @@ class _EduBoardHeroTileState extends State<EduBoardHeroTile> with SingleTickerPr
     VoidCallback? tapLecture,
   ) => Column(
     mainAxisSize: MainAxisSize.min,
-    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    mainAxisAlignment: EduDeskGlass.simplified(theme) ? MainAxisAlignment.center : MainAxisAlignment.spaceBetween,
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                decoration: BoxDecoration(
-                  color: palette.pillBg,
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: palette.pillBorder),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(color: palette.accent, shape: BoxShape.circle),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      widget.badgeLabel,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: palette.inkSecondary,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: 0.1,
+          if (!EduDeskGlass.simplified(theme)) ...[
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: palette.pillBg,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: palette.pillBorder),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(color: palette.accent, shape: BoxShape.circle),
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 6),
+                      Text(
+                        widget.badgeLabel,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: palette.inkSecondary,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.1,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  palette.isDark ? '黑板护眼模式' : '暖白板纸面',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelSmall?.copyWith(color: palette.inkMuted),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    palette.isDark ? '深色黑板' : '暖白纸面',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelMedium?.copyWith(color: palette.inkMuted),
+                  ),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
+              ],
+            ),
+            const SizedBox(height: 12),
+          ],
           Text(
-            '互动白板桌 · 边写边讲',
+            '互动白板',
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.titleLarge?.copyWith(
               color: palette.inkPrimary,
               fontWeight: FontWeight.w700,
-              height: 1.25,
+              fontSize: 20,
+              height: 1.3,
+              letterSpacing: 0,
             ),
           ),
-          const SizedBox(height: 6),
-          Text(
-            '点击展开白板桌，支持老师逐笔板书、红圈激光批注、手写验算与实时追问',
-            maxLines: 3,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: palette.inkSecondary,
-              height: 1.48,
+          if (!EduDeskGlass.simplified(theme)) ...[
+            const SizedBox(height: 6),
+            Text(
+              '跟着板书一步步推导，也可以自己动笔验算，随时提问。',
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodyMedium?.copyWith(color: palette.inkSecondary, height: 1.55),
             ),
-          ),
+          ],
         ],
       ),
       const SizedBox(height: 14),
@@ -758,30 +792,39 @@ class _EduBoardHeroTileState extends State<EduBoardHeroTile> with SingleTickerPr
             key: const ValueKey('edu-board-hero-start-lecture'),
             onPressed: tapLecture,
             style: FilledButton.styleFrom(
-              backgroundColor: palette.accent,
-              foregroundColor: palette.onAccent,
-              minimumSize: const Size(0, 38),
+              backgroundColor: theme.colorScheme.primary,
+              backgroundBuilder: theme.brightness == Brightness.dark && !EduDeskGlass.classic(theme)
+                  ? EduDeskGlass.action
+                  : null,
+              foregroundColor: theme.colorScheme.onPrimary,
+              minimumSize: const Size(0, 44),
               padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
-              shape: const StadiumBorder(),
-              textStyle: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700, fontSize: 13.5),
+              shape: const RoundedRectangleBorder(borderRadius: AppShape.radiusMd),
+              textStyle: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700, fontSize: 14),
             ),
             icon: const Icon(AppIcons.play, size: 15),
-            label: const Text('开始讲解'),
+            label: const Text('播放讲解'),
           ),
           OutlinedButton.icon(
             key: const ValueKey('edu-board-hero-open'),
             onPressed: tapOpen,
             style: OutlinedButton.styleFrom(
-              backgroundColor: palette.secondaryBtnBg,
-              foregroundColor: palette.inkPrimary,
-              side: BorderSide(color: palette.secondaryBtnBorder),
-              minimumSize: const Size(0, 38),
+              backgroundColor: theme.brightness == Brightness.dark && palette.isDark
+                  ? theme.colorScheme.surface.withValues(alpha: 0.86)
+                  : !palette.isDark
+                  ? theme.colorScheme.primaryContainer
+                  : palette.secondaryBtnBg,
+              foregroundColor: theme.brightness == Brightness.light && !palette.isDark
+                  ? theme.colorScheme.onPrimaryContainer
+                  : palette.inkPrimary,
+              side: BorderSide(color: theme.colorScheme.primary.withValues(alpha: 0.32)),
+              minimumSize: const Size(0, 44),
               padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
-              shape: const StadiumBorder(),
-              textStyle: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600, fontSize: 13),
+              shape: const RoundedRectangleBorder(borderRadius: AppShape.radiusMd),
+              textStyle: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600, fontSize: 14),
             ),
             icon: Icon(AppIcons.fullscreen, size: 14, color: palette.inkSecondary),
-            label: const Text('展开白板'),
+            label: const Text('打开白板'),
           ),
         ],
       ),
@@ -803,9 +846,21 @@ class EduBoardDeskTrayRail extends StatelessWidget {
       gradient: LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
-        colors: [palette.trayHighlight, palette.trayBase],
+        colors:
+            Theme.of(context).brightness == Brightness.dark &&
+                palette.isDark &&
+                !EduDeskGlass.classic(Theme.of(context))
+            ? [Theme.of(context).colorScheme.primary.withValues(alpha: 0.09), const Color(0x49021520)]
+            : [palette.trayHighlight, palette.trayBase],
       ),
-      border: Border(top: BorderSide(color: palette.trayBorder, width: 0.9)),
+      border: Border(
+        top: BorderSide(
+          color: Theme.of(context).brightness == Brightness.dark && palette.isDark
+              ? const Color(0x337DDACC)
+              : palette.trayBorder,
+          width: 0.9,
+        ),
+      ),
     ),
     padding: EdgeInsets.symmetric(horizontal: compact ? 14 : 20),
     child: Row(
@@ -815,27 +870,19 @@ class EduBoardDeskTrayRail extends StatelessWidget {
         _TrayStick(
           width: compact ? 18 : 24,
           height: compact ? 3.2 : 4.2,
-          color: palette.isDark ? const Color(0xFFF3F6F4) : const Color(0xFF2563EB),
+          color: palette.isDark ? const Color(0xFFF3F6F4) : palette.accent.withValues(alpha: 0.55),
         ),
         const SizedBox(width: 6),
-        _TrayStick(
-          width: compact ? 15 : 20,
-          height: compact ? 3.2 : 4.2,
-          color: palette.redCue,
-        ),
+        _TrayStick(width: compact ? 15 : 20, height: compact ? 3.2 : 4.2, color: palette.redCue),
         if (!compact) ...[
           const SizedBox(width: 6),
-          _TrayStick(
-            width: 18,
-            height: 4.2,
-            color: palette.isDark ? const Color(0xFFF5D06F) : const Color(0xFF16A34A),
-          ),
+          _TrayStick(width: 18, height: 4.2, color: palette.isDark ? const Color(0xFFF5D06F) : palette.accentSoft),
           const SizedBox(width: 12),
           Container(
             width: 22,
             height: 5.5,
             decoration: BoxDecoration(
-              color: palette.isDark ? const Color(0xFF273933) : const Color(0xFF39424E),
+              color: palette.isDark ? const Color(0xFF273933) : palette.inkPrimary,
               borderRadius: BorderRadius.circular(2),
             ),
           ),
@@ -856,10 +903,7 @@ class _TrayStick extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     width: width,
     height: height,
-    decoration: BoxDecoration(
-      color: color.withValues(alpha: 0.92),
-      borderRadius: BorderRadius.circular(999),
-    ),
+    decoration: BoxDecoration(color: color.withValues(alpha: 0.92), borderRadius: BorderRadius.circular(999)),
   );
 }
 
@@ -869,15 +913,12 @@ class _TrayStick extends StatelessWidget {
 /// 3. Glowing crimson laser pointer sweeping across the derivation
 /// 4. Hand-drawn red circle tracing around `f'(1) = 2` with a moving pen tip
 class _HeroBoardDemoPainter extends CustomPainter {
-  _HeroBoardDemoPainter({
-    required this.progress,
-    required this.palette,
-    required this.textDirection,
-  });
+  _HeroBoardDemoPainter({required this.progress, required this.palette, required this.dark});
+
+  final bool dark;
 
   final double progress;
   final EduBoardTilePalette palette;
-  final TextDirection textDirection;
 
   double _seg(double start, double end) {
     if (progress <= start) return 0.0;
@@ -888,38 +929,14 @@ class _HeroBoardDemoPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
-    final t = progress.clamp(0.0, 1.0);
-    // Gentle fade-out at the very end of a cycle for a seamless loop.
-    final loopAlpha = t > 0.96 ? (1.0 - (t - 0.96) / 0.04).clamp(0.0, 1.0) : 1.0;
-
-    // 1. Subtle dot-grid / engineering grid surface.
     _paintSurfaceGrid(canvas, size);
-
-    // 2. Miniature tangent curve illustration on the right side of the preview stage.
-    if (size.width >= 190 && size.height >= 105) {
-      _paintMiniParabola(canvas, size, loopAlpha);
+    // Leave room for the circled result on compact boards.
+    if (size.width >= 232 && size.height >= 160) {
+      _paintMiniParabola(canvas, size);
     }
 
-    canvas.saveLayer(Offset.zero & size, Paint()..color = Color.fromRGBO(255, 255, 255, loopAlpha));
-
-    // Top-left chalk label.
-    final tagPainter = TextPainter(
-      text: TextSpan(
-        text: '导数切线 · 逐笔板书',
-        style: TextStyle(
-          fontSize: 10.5,
-          fontWeight: FontWeight.w600,
-          color: palette.inkMuted,
-          letterSpacing: 0.2,
-        ),
-      ),
-      textDirection: textDirection,
-      maxLines: 1,
-    )..layout(maxWidth: size.width - 24);
-    tagPainter.paint(canvas, const Offset(14, 10));
-
     final padLeft = 16.0;
-    final baseY = math.max(36.0, size.height * 0.24);
+    final baseY = dark ? size.height * 0.19 : math.max(36.0, size.height * 0.24);
     final lineGap = math.min(44.0, (size.height - baseY - 22) / 2.25);
 
     final p1 = _seg(0.02, 0.24);
@@ -944,12 +961,7 @@ class _HeroBoardDemoPainter extends CustomPainter {
 
     final eq2Origin = Offset(padLeft + 8, baseY + lineGap);
     if (p2 > 0.01) {
-      _paintStepArrow(
-        canvas,
-        Offset(padLeft + 2, eq1Rect.bottom + 2),
-        Offset(eq2Origin.dx - 4, eq2Origin.dy + 10),
-        p2,
-      );
+      _paintStepArrow(canvas, Offset(padLeft + 2, eq1Rect.bottom + 2), Offset(eq2Origin.dx - 4, eq2Origin.dy + 10), p2);
     }
     final eq2Rect = _paintHandwrittenLine(
       canvas,
@@ -997,14 +1009,12 @@ class _HeroBoardDemoPainter extends CustomPainter {
     if (laserT > 0.0 && laserT < 1.0 && !eq2Rect.isEmpty && !eq3Rect.isEmpty) {
       _paintLaserSweep(canvas, eq2Rect, eq3Rect, laserT);
     }
-
-    canvas.restore();
   }
 
   void _paintSurfaceGrid(Canvas canvas, Size size) {
-    if (palette.surface == EduBoardSurface.gridPaper) {
+    if (dark || palette.surface == EduBoardSurface.gridPaper) {
       final paint = Paint()
-        ..color = palette.gridColor.withValues(alpha: 0.72)
+        ..color = palette.gridColor.withValues(alpha: dark ? 0.30 : 0.72)
         ..strokeWidth = 0.8;
       const step = 18.0;
       for (var x = step; x < size.width; x += step) {
@@ -1024,24 +1034,16 @@ class _HeroBoardDemoPainter extends CustomPainter {
     }
   }
 
-  void _paintMiniParabola(Canvas canvas, Size size, double alpha) {
+  void _paintMiniParabola(Canvas canvas, Size size) {
     final graphRect = Rect.fromLTWH(size.width - 104, size.height - 96, 90, 82);
     final origin = Offset(graphRect.left + 32, graphRect.bottom - 18);
     final axisPaint = Paint()
-      ..color = palette.inkMuted.withValues(alpha: 0.42 * alpha)
+      ..color = palette.inkMuted.withValues(alpha: 0.42)
       ..strokeWidth = 1.0;
 
     // X and Y axes.
-    canvas.drawLine(
-      Offset(graphRect.left + 4, origin.dy),
-      Offset(graphRect.right - 4, origin.dy),
-      axisPaint,
-    );
-    canvas.drawLine(
-      Offset(origin.dx, graphRect.top + 6),
-      Offset(origin.dx, graphRect.bottom - 4),
-      axisPaint,
-    );
+    canvas.drawLine(Offset(graphRect.left + 4, origin.dy), Offset(graphRect.right - 4, origin.dy), axisPaint);
+    canvas.drawLine(Offset(origin.dx, graphRect.top + 6), Offset(origin.dx, graphRect.bottom - 4), axisPaint);
 
     // Parabola y = x^2.
     final curve = Path();
@@ -1062,7 +1064,7 @@ class _HeroBoardDemoPainter extends CustomPainter {
     canvas.drawPath(
       curve,
       Paint()
-        ..color = palette.accent.withValues(alpha: 0.62 * alpha)
+        ..color = palette.accent.withValues(alpha: 0.62)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.7
         ..strokeCap = StrokeCap.round,
@@ -1075,15 +1077,15 @@ class _HeroBoardDemoPainter extends CustomPainter {
       pA,
       pB,
       Paint()
-        ..color = palette.redCue.withValues(alpha: 0.72 * alpha)
+        ..color = palette.redCue.withValues(alpha: 0.72)
         ..strokeWidth = 1.35
         ..strokeCap = StrokeCap.round,
     );
 
     // Tangent point dot at (1, 1).
     final pt = Offset(origin.dx + 1.0 * scaleX, origin.dy - 1.0 * scaleY);
-    canvas.drawCircle(pt, 3.6, Paint()..color = palette.redCue.withValues(alpha: 0.9 * alpha));
-    canvas.drawCircle(pt, 1.5, Paint()..color = Colors.white.withValues(alpha: 0.92 * alpha));
+    canvas.drawCircle(pt, 3.6, Paint()..color = palette.redCue.withValues(alpha: 0.9));
+    canvas.drawCircle(pt, 1.5, Paint()..color = Colors.white.withValues(alpha: 0.92));
   }
 
   Rect _paintHandwrittenLine(
@@ -1097,9 +1099,7 @@ class _HeroBoardDemoPainter extends CustomPainter {
     final fontSize = (style.fontSize ?? 16.5) * 1.18;
     final rawLayout = EduStrokeFormulaLayout.build(text, fontSize: fontSize);
     final availW = math.max(10.0, maxWidth);
-    final scale = rawLayout.size.width > availW && rawLayout.size.width > 0
-        ? availW / rawLayout.size.width
-        : 1.0;
+    final scale = rawLayout.size.width > availW && rawLayout.size.width > 0 ? availW / rawLayout.size.width : 1.0;
     final layout = scale < 0.999 ? EduStrokeFormulaLayout.build(text, fontSize: fontSize * scale) : rawLayout;
     final strokeW = (style.fontWeight == FontWeight.w800 ? 2.25 : 1.9) * scale;
     return layout.paint(
@@ -1230,17 +1230,14 @@ class _HeroBoardDemoPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_HeroBoardDemoPainter old) =>
-      old.progress != progress || old.palette != palette || old.textDirection != textDirection;
+      old.progress != progress || old.palette != palette || old.dark != dark;
 }
 
 /// Subtle tactile dot-grid + hand-drawn red accent underline used inside inline
 /// [EduBoardBlock] preview cards (driven by a finite one-shot reveal so widget
 /// tests using `pumpAndSettle()` always settle immediately).
 class EduBoardMiniPreviewPainter extends CustomPainter {
-  const EduBoardMiniPreviewPainter({
-    required this.palette,
-    required this.reveal,
-  });
+  const EduBoardMiniPreviewPainter({required this.palette, required this.reveal});
 
   final EduBoardTilePalette palette;
   final double reveal;

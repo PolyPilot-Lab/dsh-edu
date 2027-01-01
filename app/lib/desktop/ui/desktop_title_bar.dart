@@ -23,6 +23,7 @@ class DesktopTitleBar extends ConsumerWidget {
     super.key,
     required this.folded,
     this.bare = false,
+    this.searchInHeader = false,
     required this.onFold,
     required this.onSearch,
     required this.searchKeys,
@@ -37,6 +38,7 @@ class DesktopTitleBar extends ConsumerWidget {
 
   /// Only the window's keys (the first run has nothing to fold or search).
   final bool bare;
+  final bool searchInHeader;
   final VoidCallback onFold;
   final VoidCallback onSearch;
 
@@ -61,18 +63,20 @@ class DesktopTitleBar extends ConsumerWidget {
             ),
           ),
           if (!bare) ...[
-            Positioned(
-              left: window.drawsKeys ? foldKeyCentre - DesktopKey.defaultSize / 2 : macControlsWidth,
-              top: (height - DesktopKey.defaultSize) / 2,
-              child: DesktopKey(
-                icon: AppIcons.sidebar,
-                tooltip: folded ? l10n.desktopUnfoldSidebar : l10n.desktopFoldSidebar,
-                onPressed: onFold,
+            if (!edu)
+              Positioned(
+                left: window.drawsKeys ? foldKeyCentre - DesktopKey.defaultSize / 2 : macControlsWidth,
+                top: (height - DesktopKey.defaultSize) / 2,
+                child: DesktopKey(
+                  icon: AppIcons.sidebar,
+                  tooltip: folded ? l10n.desktopUnfoldSidebar : l10n.desktopFoldSidebar,
+                  onPressed: onFold,
+                ),
               ),
-            ),
-            Align(
-              child: _SearchField(label: searchLabel, keys: searchKeys, onTap: onSearch),
-            ),
+            if (!searchInHeader)
+              Align(
+                child: _SearchField(label: searchLabel, keys: searchKeys, onTap: onSearch),
+              ),
           ],
           if (window.drawsKeys) Positioned(right: 0, top: 0, bottom: 0, child: _WindowKeys(window: window)),
         ],
@@ -81,55 +85,81 @@ class DesktopTitleBar extends ConsumerWidget {
   }
 }
 
+/// Shares the same action as the title bar without replacing the chat subtree
+/// when switching between the study desk and a session.
+class DeskSearchSlot extends InheritedWidget {
+  const DeskSearchSlot({super.key, required this.onSearch, required super.child});
+  final VoidCallback? onSearch;
+
+  static Widget? fieldOf(BuildContext context) {
+    final action = context.dependOnInheritedWidgetOfExactType<DeskSearchSlot>()?.onSearch;
+    return action == null ? null : _SearchField(label: '搜索科目与课题', keys: commandKeys('K'), onTap: action, inline: true);
+  }
+
+  @override
+  bool updateShouldNotify(DeskSearchSlot oldWidget) => oldWidget.onSearch != onSearch;
+}
+
 /// A quiet field that opens the search: says what it does and how to get there by keys.
-class _SearchField extends StatelessWidget {
-  const _SearchField({required this.label, required this.keys, required this.onTap});
+class _SearchField extends ConsumerWidget {
+  const _SearchField({required this.label, required this.keys, required this.onTap, this.inline = false});
+
+  final bool inline;
 
   final String label;
   final String keys;
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context), scheme = theme.colorScheme, colors = DshColors.of(context);
     final dark = theme.brightness == Brightness.dark;
     final hairline =
         DshSurfaces.maybeOf(context)?.card.hairline ?? scheme.outlineVariant.withValues(alpha: dark ? 0.30 : 0.45);
     final restFill = dark ? Colors.white.withValues(alpha: 0.055) : Colors.white.withValues(alpha: 0.56);
     final hoverBorderColor = Color.alphaBlend(scheme.primary.withValues(alpha: dark ? 0.28 : 0.22), hairline);
-    final width = (MediaQuery.sizeOf(context).width * 0.32).clamp(220.0, 380.0);
+    final width = inline ? null : (MediaQuery.sizeOf(context).width * 0.32).clamp(220.0, 380.0);
+    final compact = inline && MediaQuery.sizeOf(context).width < 540;
     return Tooltip(
       message: '$label  $keys',
       waitDuration: const Duration(milliseconds: 600),
-      child: DesktopHover(
-        key: const ValueKey('desktop-title-search'),
-        onTap: onTap,
-        semanticLabel: label,
-        borderRadius: AppShape.radiusSm,
-        rest: restFill,
-        border: BorderSide(color: hairline, width: 0.5),
-        hoverBorder: BorderSide(color: hoverBorderColor, width: 0.5),
-        duration: const Duration(milliseconds: 120),
-        cursor: SystemMouseCursors.click,
-        child: SizedBox(
-          width: width,
-          height: 28,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: Row(
-              children: [
-                Icon(AppIcons.search, size: 15, color: colors.textTertiary),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
+      child: SizedBox(
+        height: inline ? 44 : null,
+        child: DesktopHover(
+          key: const ValueKey('desktop-title-search'),
+          onTap: onTap,
+          semanticLabel: label,
+          borderRadius: ref.watch(eduEditionProvider) ? AppShape.radiusMd : AppShape.radiusSm,
+          rest: inline ? (dark ? scheme.surfaceContainer : scheme.surfaceContainerLowest) : restFill,
+          border: BorderSide(color: hairline, width: 0.5),
+          hoverBorder: BorderSide(color: hoverBorderColor, width: 0.5),
+          duration: const Duration(milliseconds: 120),
+          cursor: SystemMouseCursors.click,
+          child: SizedBox(
+            width: width,
+            height: inline ? 44 : 28,
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: inline && !compact ? 14 : 10),
+              child: Row(
+                children: [
+                  Icon(AppIcons.search, size: inline ? 18 : 15, color: colors.textTertiary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: (inline ? theme.textTheme.bodyMedium : theme.textTheme.bodySmall)?.copyWith(
+                        color: colors.textTertiary,
+                      ),
+                    ),
                   ),
-                ),
-                KeyCaps(keys),
-              ],
+                  if (!inline)
+                    KeyCaps(keys)
+                  else if (!compact)
+                    Text(keys, style: theme.textTheme.labelMedium?.copyWith(color: colors.textTertiary)),
+                ],
+              ),
             ),
           ),
         ),
