@@ -121,7 +121,9 @@ if ((want_beta)) && [[ $mode == release && -n $beta_file && -s $beta_file ]]; th
   # Same rule as beta-keys.sh: Git Bash (MSYS) makes the mode up, so it is only checked elsewhere.
   case "$(uname -s)" in
     MINGW*|MSYS*) ;;
-    *) bits=$(stat -c %a "$beta_file")
+    # Python is already required for the build number. Read POSIX mode bits
+    # consistently on both BSD (macOS) and GNU systems, including special bits.
+    *) bits=$(python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.stat(sys.argv[1]).st_mode), "o"))' "$beta_file")
        [[ $bits == 600 || $bits == 400 ]] || die "$beta_file is mode $bits; chmod 600 it" ;;
   esac
   beta=1
