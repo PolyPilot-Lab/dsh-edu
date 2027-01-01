@@ -5,6 +5,7 @@ import 'package:dsh_app/board/edu_board_cue.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_board_player.dart';
 import 'package:dsh_app/board/edu_board_store.dart';
+import 'package:dsh_app/board/edu_lab_humanities_spec.dart';
 import 'package:dsh_app/companion/companion_voice.dart';
 import 'package:dsh_app/companion/companion_voice_source.dart';
 import 'package:dsh_app/l10n/l10n.dart';
@@ -311,6 +312,150 @@ void main() {
           .toList();
       // Last non-singleLine reveal is the body; it should still be early (< 25%) at wp=0.30.
       expect(bodyReveals.last.progress, inExclusiveRange(0.0, 0.25));
+    });
+
+    testWidgets('EduBoardCard renders whyUnderFormula directly under formula above body and sweeps top-to-bottom', (
+      tester,
+    ) async {
+      const step = EduBoardStep(
+        id: 's-why-order',
+        columnIndex: 0,
+        order: 0,
+        kind: EduStepKind.derivation,
+        title: '移项整理',
+        formula: r'x^2 - 4 = 0',
+        why: '利用平方差公式便于直接因式分解',
+        body: '把常数项移到等号左侧后即可写出标准二次方程形式，再继续因式分解求根。',
+      );
+
+      Widget buildCard(double progress, {EduBoardStep? overrideStep}) => MaterialApp(
+        theme: buildLightTheme(),
+        home: Scaffold(
+          body: SizedBox(
+            width: 440,
+            child: EduBoardCard(
+              step: overrideStep ?? step,
+              active: true,
+              readingPhase: ReadAloudPhase.idle,
+              writeProgress: progress,
+              writingActive: progress < 1.0,
+              restingNib: true,
+              onSelect: () {},
+              onReadStep: () {},
+            ),
+          ),
+        ),
+      );
+
+      // 1. Visual Y order: formula sits above why, and why sits directly above body.
+      await tester.pumpWidget(buildCard(1.0));
+      await tester.pump();
+      final formulaFinder = find.byWidgetPredicate((w) => w is EduBoardHandwriteReveal && w.singleLine);
+      final formulaRect = tester.getRect(formulaFinder);
+      final whyRect = tester.getRect(find.text(step.why!));
+      final bodyRect = tester.getRect(find.textContaining('把常数项移到等号左侧'));
+      expect(formulaRect.bottom, lessThanOrEqualTo(whyRect.top + 0.5));
+      expect(whyRect.bottom, lessThanOrEqualTo(bodyRect.top + 0.5));
+
+      // Resting nib belongs solely to the bottom-most section (body when hasBody, why when !hasBody).
+      final doneReveals = tester.widgetList<EduBoardHandwriteReveal>(find.byType(EduBoardHandwriteReveal)).toList();
+      final restingReveals = doneReveals.where((r) => r.restingNib).toList();
+      expect(restingReveals, hasLength(1));
+      expect(restingReveals.single, same(doneReveals.last));
+
+      const formulaWhyOnly = EduBoardStep(
+        id: 's-why-only',
+        columnIndex: 0,
+        order: 0,
+        kind: EduStepKind.derivation,
+        title: '移项整理',
+        formula: r'x^2 - 4 = 0',
+        why: '利用平方差公式便于直接因式分解',
+        body: '',
+      );
+      await tester.pumpWidget(buildCard(1.0, overrideStep: formulaWhyOnly));
+      await tester.pump();
+      final whyOnlyReveals = tester.widgetList<EduBoardHandwriteReveal>(find.byType(EduBoardHandwriteReveal)).toList();
+      final whyOnlyResting = whyOnlyReveals.where((r) => r.restingNib).toList();
+      expect(whyOnlyResting, hasLength(1));
+      expect(whyOnlyResting.single, same(whyOnlyReveals.last));
+
+      // 2. Writing timeline matches top-to-bottom visual order: when why is mid-write,
+      // title + formula are complete and body has not started yet (no pen teleport).
+      // Weights: title=0.18, formula=0.34, why=15/32=0.46875, body=34/22=1.54545 -> total≈2.5342.
+      // Formula ends at (0.18+0.34)/2.5342 ≈ 0.205; why spans [0.205, 0.390]; body starts at 0.390.
+      await tester.pumpWidget(buildCard(0.30));
+      await tester.pump();
+      final midReveals = tester.widgetList<EduBoardHandwriteReveal>(find.byType(EduBoardHandwriteReveal)).toList();
+      // Non-singleLine reveals in tree order: [title, whyUnderFormula, body].
+      final proseReveals = midReveals.where((r) => !r.singleLine).toList();
+      expect(proseReveals, hasLength(3));
+      expect(proseReveals[0].progress, 1.0); // title finished
+      expect(proseReveals[1].progress, inExclusiveRange(0.0, 1.0)); // whyUnderFormula actively writing
+      expect(proseReveals[2].progress, 0.0); // body waiting below why
+    });
+
+    testWidgets('EduBoardCard masks whyUnderFormula inside EduPredictGateCard under formula and writes body first', (
+      tester,
+    ) async {
+      const step = EduBoardStep(
+        id: 's-predict-why',
+        columnIndex: 0,
+        order: 0,
+        kind: EduStepKind.derivation,
+        title: '先猜一猜导数结果',
+        formula: r'f^\prime(x) = 3x^2',
+        why: '幂函数求导把指数 3 提到前面并减 1',
+        body: '根据幂函数求导规律，预测三次函数的导数形式。',
+        predict: EduPredictChallenge(
+          question: 'x³ 的导数系数是几？',
+          options: ['2', '3'],
+          correctIndex: 1,
+        ),
+      );
+
+      Widget buildCard(double progress) => MaterialApp(
+        theme: buildLightTheme(),
+        home: Scaffold(
+          body: SizedBox(
+            width: 440,
+            child: EduBoardCard(
+              step: step,
+              active: true,
+              readingPhase: ReadAloudPhase.idle,
+              writeProgress: progress,
+              writingActive: progress < 1.0,
+              onSelect: () {},
+              onReadStep: () {},
+            ),
+          ),
+        ),
+      );
+
+      // Before skipping/picking prediction: whyUnderFormula stays hidden inside EduPredictGateCard,
+      // and the visible prompt body writes right after title (before the gated formula).
+      await tester.pumpWidget(buildCard(0.25));
+      await tester.pump();
+      expect(find.text(step.why!), findsNothing);
+      final maskedReveals = tester
+          .widgetList<EduBoardHandwriteReveal>(find.byType(EduBoardHandwriteReveal))
+          .where((r) => !r.singleLine)
+          .toList();
+      // Only [title, body] are mounted while the predict gate is locked; body is already writing.
+      expect(maskedReveals, hasLength(2));
+      expect(maskedReveals[0].progress, 1.0);
+      expect(maskedReveals[1].progress, greaterThan(0.0));
+
+      // After revealing the prediction gate, whyUnderFormula appears directly under formula.
+      await tester.pumpWidget(buildCard(1.0));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('predict-skip')));
+      await tester.pumpAndSettle();
+      expect(find.text(step.why!), findsOneWidget);
+      final formulaFinder = find.byWidgetPredicate((w) => w is EduBoardHandwriteReveal && w.singleLine);
+      final formulaRect = tester.getRect(formulaFinder);
+      final whyRect = tester.getRect(find.text(step.why!));
+      expect(formulaRect.bottom, lessThanOrEqualTo(whyRect.top + 0.5));
     });
 
     testWidgets('InterfacePage renders 4-tier 板书笔画速度 setting in EDU mode and hides it in non-EDU', (tester) async {

@@ -218,6 +218,13 @@ class EduSourceBadgeChip extends StatelessWidget {
   }
 }
 
+/// Cancellation invokes neither callback. Wait for the viewer to leave the
+/// overlay before presenting the undo action on the underlying scaffold.
+typedef EduSourceDelete = Future<void> Function({
+  required bool Function(String message) onError,
+  required Future<void> Function() onDeleted,
+});
+
 /// Opens the 原页溯源层 overlay: a right-edge slide-over drawer on tablet/desktop
 /// widths (`>= 760`) and a warm-paper modal sheet on phone widths.
 Future<void> showEduSourceViewerSheet(
@@ -228,6 +235,7 @@ Future<void> showEduSourceViewerSheet(
   EduSourceMaterial? material,
   Future<bool> Function()? onRevealMaskedAnswer,
   ValueChanged<EduSourceSnippet>? onSendToBoard,
+  EduSourceDelete? onDeleteMaterial,
 }) {
   final size = MediaQuery.sizeOf(context);
   final reduced = AppMotion.reduced(context);
@@ -254,6 +262,7 @@ Future<void> showEduSourceViewerSheet(
             isCurrent: isCurrent,
             onRevealMaskedAnswer: onRevealMaskedAnswer,
             onSendToBoard: onSendToBoard,
+            onDeleteMaterial: onDeleteMaterial,
           ),
         ),
       ),
@@ -291,6 +300,7 @@ Future<void> showEduSourceViewerSheet(
         isCurrent: isCurrent,
         onRevealMaskedAnswer: onRevealMaskedAnswer,
         onSendToBoard: onSendToBoard,
+        onDeleteMaterial: onDeleteMaterial,
       ),
     ),
   );
@@ -308,6 +318,7 @@ class EduSourceViewerSheet extends StatefulWidget {
     this.isCurrent,
     this.onRevealMaskedAnswer,
     this.onSendToBoard,
+    this.onDeleteMaterial,
   });
 
   final EduSourceSnippet snippet;
@@ -318,6 +329,7 @@ class EduSourceViewerSheet extends StatefulWidget {
   final bool Function()? isCurrent;
   final Future<bool> Function()? onRevealMaskedAnswer;
   final ValueChanged<EduSourceSnippet>? onSendToBoard;
+  final EduSourceDelete? onDeleteMaterial;
 
   @override
   State<EduSourceViewerSheet> createState() => _EduSourceViewerSheetState();
@@ -331,6 +343,8 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
   String? _visible;
   String? _saving;
   String? _failed;
+  bool _deleting = false;
+  String? _deleteError;
 
   bool get _isCurrent => widget.isCurrent?.call() ?? true;
 
@@ -379,6 +393,32 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
 
   void _handleClose() {
     Navigator.of(context).maybePop();
+  }
+
+  Future<void> _handleDeleteMaterial() async {
+    final onDelete = widget.onDeleteMaterial;
+    if (onDelete == null || _deleting) return;
+    final route = ModalRoute.of(context);
+    setState(() {
+      _deleting = true;
+      _deleteError = null;
+    });
+    try {
+      await onDelete(
+        onError: (message) {
+          if (!mounted || route?.isActive == false) return false;
+          setState(() => _deleteError = message);
+          return true;
+        },
+        onDeleted: () async {
+          if (route == null || route.isFirst) return;
+          if (mounted && route.isCurrent) await Navigator.of(context).maybePop();
+          await route.completed;
+        },
+      );
+    } finally {
+      if (mounted) setState(() => _deleting = false);
+    }
   }
 
   void _handleSendToBoard() {
@@ -451,6 +491,15 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
                 ),
               ),
             _buildHeader(context, palette, hasSubject),
+            if (_deleteError case final message?)
+              Semantics(
+                key: const ValueKey('edu-material-delete-error'),
+                liveRegion: true,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(AppSpace.lg, 0, AppSpace.lg, AppSpace.md),
+                  child: Text(message, style: theme.textTheme.bodyMedium?.copyWith(color: scheme.error)),
+                ),
+              ),
             Divider(height: 1, thickness: 1, color: palette.hairline),
             Expanded(
               child: structured
@@ -633,6 +682,13 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
                   ),
                 ),
               ),
+              if (widget.onDeleteMaterial != null)
+                IconButton(
+                  key: const ValueKey('edu-source-viewer-delete'),
+                  tooltip: '从书架移除',
+                  onPressed: _deleting ? null : _handleDeleteMaterial,
+                  icon: Icon(AppIcons.delete, size: 18, color: theme.colorScheme.error),
+                ),
               IconButton(
                 tooltip: '关闭',
                 onPressed: _handleClose,

@@ -31,6 +31,7 @@ import '../board/edu_board_page.dart';
 import '../board/edu_board_study.dart';
 import '../common/app_sheet.dart';
 import '../edu/edu_material_intake_sheet.dart';
+import '../edu/edu_media_source_picker.dart';
 import '../edu/edu_sprint_bar.dart';
 import '../edu/edu_study_desk.dart';
 import '../onboarding/edu_onboarding_launch.dart';
@@ -1534,11 +1535,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         );
       },
       onPickFile: () => pickEduIntakeFile(picker, heldBytes: totalAttachmentBytes(_drafts)),
-      onPickPhoto: () async {
-        final picked = !isDesktop ? await picker.takePhoto() : (await picker.pickImages(limit: 1)).firstOrNull;
-        if (picked == null) return null;
-        return (name: picked.name, bytes: picked.bytes);
-      },
+      onPickPhoto: () => pickEduIntakePhoto(context, picker),
     );
     if (result == null || !current()) return;
 

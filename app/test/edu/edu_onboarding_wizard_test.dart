@@ -208,6 +208,130 @@ void main() {
     await tester.pumpAndSettle();
     expect(completed, isTrue);
     expect(container.read(eduOnboardingProvider).profile.completed, isTrue);
+    expect(tester.widget<FilledButton>(find.byKey(const ValueKey('edu-wizard-finish'))).onPressed, isNull);
+    expect(tester.widget<IconButton>(find.byKey(const ValueKey('edu-wizard-back'))).onPressed, isNull);
+  });
+
+  testWidgets('successful Skip keeps the outgoing wizard locked through a late pointer up', (tester) async {
+    var writes = 0;
+    var completions = 0;
+    // The switcher keys its transitions by child key. Keep the outgoing
+    // wizard mounted until the fade completes so stale callbacks are exercised.
+    const destination = ValueKey('after-skip');
+    final container = ProviderContainer(
+      overrides: [
+        eduOnboardingPrefsWriterProvider.overrideWithValue((_, _) async {
+          writes++;
+          return true;
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: withTestFonts(applyEduStudioTheme(buildLightTheme())),
+          home: StatefulBuilder(
+            builder: (context, update) => AnimatedSwitcher(
+              duration: const Duration(milliseconds: 300),
+              child: completions == 0
+                  ? EduOnboardingWizard(includeWelcomeSandbox: false, onComplete: () => update(() => completions++))
+                  : const SizedBox.shrink(key: destination),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final chip = find.byKey(const ValueKey('edu-wizard-subject-线性代数'));
+    await tester.ensureVisible(chip);
+    await tester.pumpAndSettle();
+    final tap = tester.widget<InkWell>(find.descendant(of: chip, matching: find.byType(InkWell))).onTap!;
+    final skip = find.byKey(const ValueKey('edu-wizard-skip'));
+    final skipAgain = tester.widget<TextButton>(skip).onPressed!;
+    final held = await tester.startGesture(tester.getCenter(chip));
+    await tester.tap(skip);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(completions, 1);
+    expect(find.byKey(destination), findsOneWidget);
+    expect(tester.widget<TextButton>(skip).onPressed, isNull);
+    final saved = container.read(eduOnboardingProvider).profile;
+    expect(saved.skipped, isTrue);
+
+    await held.up();
+    tap();
+    skipAgain();
+    await tester.pumpAndSettle();
+    expect(completions, 1);
+    expect(find.byType(EduOnboardingWizard), findsNothing);
+    expect(writes, 1);
+    expect(container.read(eduOnboardingProvider).profile, saved);
+  });
+
+  testWidgets('failed voice opt-out blocks a queued starter launch and Retry saves the requested value first', (
+    tester,
+  ) async {
+    final firstWrite = Completer<bool>();
+    final writes = <EduOnboardingProfile>[];
+    final container = ProviderContainer(
+      overrides: [
+        eduOnboardingPrefsWriterProvider.overrideWithValue((_, value) async {
+          writes.add(EduOnboardingProfile.tryFromJson(value)!);
+          if (writes.length == 1) return firstWrite.future;
+          return true;
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    var completions = 0;
+    final voiceAtLaunch = <bool>[];
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: withTestFonts(applyEduStudioTheme(buildLightTheme())),
+          home: EduOnboardingWizard(
+            includeWelcomeSandbox: false,
+            syncBookshelfOnComplete: false,
+            onComplete: () => completions++,
+            onLaunchStarterLesson: (_) {
+              voiceAtLaunch.add(container.read(eduOnboardingProvider).profile.voiceLecturingEnabled);
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final next = find.byKey(const ValueKey('edu-wizard-next'));
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+    final voice = find.byKey(const ValueKey('edu-wizard-voice-switch'));
+    await tester.ensureVisible(voice);
+    await tester.pumpAndSettle();
+    await tester.tap(voice);
+    await tester.pumpAndSettle();
+    expect(writes.single.voiceLecturingEnabled, isFalse);
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-launch-starter')));
+    await tester.pump();
+    firstWrite.complete(false);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('edu-wizard-save-error')), findsOneWidget);
+    expect(completions, 0);
+    expect(voiceAtLaunch, isEmpty);
+    expect(writes, hasLength(1));
+    expect(container.read(eduOnboardingProvider).profile.completed, isFalse);
+
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-retry')));
+    await tester.pumpAndSettle();
+    expect(writes.map((p) => p.completed), [false, false, true]);
+    expect(writes.every((p) => !p.voiceLecturingEnabled), isTrue);
+    expect(voiceAtLaunch, [false]);
+    expect(completions, 1);
   });
 
   testWidgets('R1: blocked subject toggle + immediate launch uses committed queued profile for starter & surface', (
@@ -335,8 +459,13 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('edu-wizard-next')));
     await tester.pumpAndSettle();
 
+    final footer = find.byKey(const ValueKey('wizard-footer-action'));
+    final held = await tester.startGesture(tester.getCenter(footer));
     await tester.tap(find.byKey(const ValueKey('edu-wizard-finish')));
     await tester.pump();
+    await held.up();
+    await tester.pump();
+    expect(footerTapped, 0);
 
     // PopScope must block popping the replayed wizard route mid-save (both maybePop & system back).
     await navKey.currentState!.maybePop();

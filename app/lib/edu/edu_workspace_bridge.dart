@@ -310,9 +310,11 @@ abstract final class EduMaterialIntakePipeline {
         final previous = existingBook?.materials
             .where((m) => m.hasLegacyKeys && m.fileName.trim() == analyzed.extracted.fileName.trim() && m.paperTag == tag)
             .firstOrNull;
+        final removed = existingBook?.removedLegacyNumbers;
+        final removedNumbers = removed == null || removed.isEmpty ? null : removed[tag];
         return EduMaterialRecord(
-          scopedKeys: previous?.scopedKeys ?? true,
-          legacyNumbers: previous?.legacyNumbers ?? const [],
+          scopedKeys: previous?.scopedKeys ?? (removedNumbers?.isNotEmpty ?? true),
+          legacyNumbers: previous?.legacyNumbers ?? removedNumbers ?? const [],
           id: _nextMaterialId(analyzed.extracted, timestamp),
           fileName: analyzed.extracted.fileName,
           format: analyzed.extracted.format,

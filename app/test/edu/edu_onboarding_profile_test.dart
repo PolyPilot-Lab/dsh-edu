@@ -43,6 +43,7 @@ class _FaultyPlatformPrefsStore extends SharedPreferencesStorePlatform {
   bool throwOnSetValue = false;
   bool throwOnRemove = false;
   int setValueCalls = 0;
+  Future<bool> Function()? beforeSetValue;
 
   Object? rawValue(String unprefixedKey) => _backing['flutter.$unprefixedKey'];
 
@@ -72,6 +73,8 @@ class _FaultyPlatformPrefsStore extends SharedPreferencesStorePlatform {
   @override
   Future<bool> setValue(String valueType, String key, Object value) async {
     setValueCalls++;
+    final gate = beforeSetValue;
+    if (gate != null && !await gate()) return false;
     if (throwOnSetValue) {
       throw StateError('Simulated platform setValue exception');
     }
@@ -162,6 +165,19 @@ void main() {
       expect(EduOnboardingProfile.tryFromJson(42), isNull);
     });
 
+    test('starter ink is per subject while identical retests keep one exposure history', () {
+      EduBoardDoc lesson(String subject) => parseEduBoard(eduStarterLessonFor(subject: subject).boardJson)!;
+      for (final (a, b) in [('高等数学', '数学'), ('线性代数', '矩阵'), ('算法', '数据结构'), ('英语', '历史')]) {
+        final left = lesson(a);
+        final right = lesson(b);
+        expect(left.id, isNot(right.id));
+        expect(left.effectiveLedgerKey, right.effectiveLedgerKey);
+        expect(left.steps.firstWhere((s) => s.closedBook != null).closedBook!.variantKey,
+            right.steps.firstWhere((s) => s.closedBook != null).closedBook!.variantKey);
+      }
+      expect(lesson('  Math   I ').id, lesson('math i').id);
+    });
+
     test('every curated starter lesson parses strictly with real labs and expectedAnswer', () {
       // 1. Calculus branch -> expr_calculus lab + expectedAnswer='2'
       for (final style in EduTutorStyle.values) {
@@ -196,6 +212,16 @@ void main() {
       expect(plane.vectors.length, 2);
       expect(plane.matrix, [2.0, 1.0, 0.0, 1.5]);
       expect(plane.determinant, closeTo(3.0, 1e-6));
+      expect(plane.showUnitSquare, isTrue);
+      expect(linalg.tagline, contains('滑杆'));
+      expect(plane.label, contains('滑杆'));
+      final instructions = linalgDoc.steps.first.body;
+      expect(instructions, contains('矩阵变换'));
+      expect(instructions, contains('拉到 0%'));
+      expect(instructions, contains('面积为 1'));
+      expect(instructions, contains('100%'));
+      expect(instructions, contains('增至 3'));
+      expect(instructions, isNot(contains('拖动向量')));
       expect(linalgDoc.steps.last.closedBook?.expectedAnswer, '10');
 
       // 3. Algorithms / CS branch -> closedBook expectedAnswer='10'
@@ -457,6 +483,141 @@ void main() {
       expect(saved.examDateIso, '2027-11-11');
       expect(saved.paperStyle, EduPaperPreference.plain);
       expect(saved.sandboxInteractions, contains('equation'));
+    });
+
+    // Each testWidgets call uses a different FakeAsync zone. An idle queue
+    // retaining the previous zone's completed future stalls the next pass.
+    for (final pass in [1, 2]) {
+      testWidgets('onboarding resumes from an idle queue in a fresh widget test zone (pass $pass)', (tester) async {
+        String? stored;
+        final container = ProviderContainer(
+          overrides: [
+            eduOnboardingPrefsReaderProvider.overrideWithValue((_) async => stored),
+            eduOnboardingPrefsWriterProvider.overrideWithValue((_, value) async {
+              stored = value;
+              return true;
+            }),
+          ],
+        );
+        addTearDown(container.dispose);
+        final controller = container.read(eduOnboardingProvider.notifier);
+        final edit = controller.dismissChecklist();
+        await tester.pump();
+        expect(container.read(eduOnboardingProvider).loaded, isTrue);
+        expect(EduOnboardingProfile.tryFromJson(stored)?.checklistDismissed, isTrue);
+        expect(await edit, isTrue);
+      });
+    }
+
+    test('a container opened during a failed platform write never publishes or saves provisional completion', () async {
+      const key = EduOnboardingController.prefsKey;
+      const old = EduOnboardingProfile(subjects: ['数学']);
+      final store = _FaultyPlatformPrefsStore({key: jsonEncode(old.toJson())});
+      _installPlatformStore(store);
+      final started = Completer<void>();
+      final release = Completer<bool>();
+      store.beforeSetValue = () {
+        started.complete();
+        return release.future;
+      };
+
+      final first = ProviderContainer();
+      addTearDown(first.dispose);
+      final a = first.read(eduOnboardingProvider.notifier);
+      await a.ready;
+      final failure = expectLater(
+        a.completeOnboarding(syncBookshelf: false),
+        throwsA(isA<EduOnboardingPersistenceException>()),
+      );
+      await started.future;
+      final prefs = await SharedPreferences.getInstance();
+      final cached = EduOnboardingProfile.tryFromJson(prefs.getString(key));
+      final durable = EduOnboardingProfile.tryFromJson(store.rawValue(key));
+
+      final second = ProviderContainer();
+      addTearDown(second.dispose);
+      final b = second.read(eduOnboardingProvider.notifier);
+      const milestone = EduFirstDayMilestone.tryInteractiveBoard;
+      final edit = b.completeMilestone(milestone);
+      // Let an unguarded reader observe the actual optimistic singleton cache.
+      // Do not wait for b.ready while the platform is deliberately suspended.
+      await Future<void>.delayed(Duration.zero);
+      final during = second.read(eduOnboardingProvider).profile;
+      store.beforeSetValue = null;
+      release.complete(false);
+
+      await failure;
+      expect(await edit, isTrue);
+      expect(cached?.completed, isTrue);
+      expect(durable, old);
+      expect(during.completed, isFalse);
+      final saved = EduOnboardingProfile.tryFromJson(store.rawValue(key))!;
+      expect(saved.completed, isFalse);
+      expect(saved.subjects, old.subjects);
+      expect(saved.completedMilestones, contains(milestone));
+      expect(second.read(eduOnboardingProvider).profile, saved);
+    });
+
+    test('a previously loaded controller merges a milestone into the completion committed by a peer', () async {
+      const key = EduOnboardingController.prefsKey;
+      final store = _FaultyPlatformPrefsStore();
+      _installPlatformStore(store);
+      final first = ProviderContainer();
+      final second = ProviderContainer();
+      addTearDown(first.dispose);
+      addTearDown(second.dispose);
+      final a = first.read(eduOnboardingProvider.notifier);
+      final b = second.read(eduOnboardingProvider.notifier);
+      await Future.wait([a.ready, b.ready]);
+      expect(second.read(eduOnboardingProvider).profile.completed, isFalse);
+      final committed = await a.completeOnboarding(syncBookshelf: false);
+      expect(committed.completed, isTrue);
+
+      const milestone = EduFirstDayMilestone.importOrAskQuestion;
+      expect(await b.completeMilestone(milestone), isTrue);
+      final saved = EduOnboardingProfile.tryFromJson(store.rawValue(key))!;
+      expect(saved.completed, isTrue);
+      expect(saved.subjects, committed.subjects);
+      expect(saved.completedMilestones, contains(milestone));
+      expect(second.read(eduOnboardingProvider).profile, saved);
+      expect(await a.retryHydrate(), isTrue);
+      expect(first.read(eduOnboardingProvider).profile, saved);
+    });
+
+    test('a failed refresh of a stale profile blocks edits until storage recovers', () async {
+      String? stored;
+      var offline = false;
+      ProviderContainer open() {
+        final container = ProviderContainer(
+          overrides: [
+            eduOnboardingPrefsReaderProvider.overrideWithValue((_) async {
+              if (offline) throw StateError('read failed');
+              return stored;
+            }),
+            eduOnboardingPrefsWriterProvider.overrideWithValue((_, value) async {
+              stored = value;
+              return true;
+            }),
+          ],
+        );
+        addTearDown(container.dispose);
+        return container;
+      }
+
+      final a = open().read(eduOnboardingProvider.notifier);
+      final second = open();
+      final b = second.read(eduOnboardingProvider.notifier);
+      await Future.wait([a.ready, b.ready]);
+      final committed = await a.completeOnboarding(syncBookshelf: false);
+      offline = true;
+      expect(await b.dismissChecklist(), isFalse);
+      expect(second.read(eduOnboardingProvider).hydrateFailed, isTrue);
+      expect(EduOnboardingProfile.tryFromJson(stored), committed);
+      offline = false;
+      expect(await b.dismissChecklist(), isTrue);
+      final saved = EduOnboardingProfile.tryFromJson(stored)!;
+      expect(saved.completed, isTrue);
+      expect(saved.checklistDismissed, isTrue);
     });
 
     test('R5 (platform layer): setValue=false on absent key rolls back SharedPreferences 2.5.6 legacy cache', () async {

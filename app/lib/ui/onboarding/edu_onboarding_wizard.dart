@@ -86,7 +86,10 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
   bool _finishing = false;
   bool _addingSubject = false;
   bool _retryingHydrate = false;
-  bool _allowReplayPop = false;
+  bool _finished = false;
+  final _pressedPointers = <int>{};
+  bool? _requestedVoice;
+  Future<bool>? _voiceWrite;
   bool _themeTouched = false;
   Future<void> _themeOp = Future<void>.value();
   String? _submitError;
@@ -95,10 +98,19 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
   EduOnboardingProfile? _replayInitialProfile;
   ThemeMode? _replayInitialThemeMode;
 
-  bool get _busy => _finishing || _addingSubject || _retryingHydrate;
+  bool get _busy => _finishing || _finished || _addingSubject || _retryingHydrate;
+
+  // Absorbing new downs cannot retire a gesture already tracking the footer
+  // or an outgoing step. Cancel only pointers that started in this wizard.
+  void _cancelGestures() {
+    for (final pointer in _pressedPointers) {
+      WidgetsBinding.instance.cancelPointer(pointer);
+    }
+    _pressedPointers.clear();
+  }
 
   bool get _canEditNow {
-    if (_busy) return false;
+    if (!mounted || _busy) return false;
     final onboarding = ref.read(eduOnboardingProvider);
     return onboarding.loaded && !onboarding.hydrateFailed;
   }
@@ -135,6 +147,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
 
   Future<void> _retryHydrate() async {
     if (_busy) return;
+    _cancelGestures();
     setState(() {
       _retryingHydrate = true;
       _submitError = null;
@@ -202,6 +215,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
     final onboarding = ref.read(eduOnboardingProvider);
     if (!onboarding.loaded || onboarding.hydrateFailed) return;
     if (_index + 1 < _steps.length) {
+      _cancelGestures();
       setState(() {
         _submitError = null;
         _failedAction = null;
@@ -213,6 +227,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
   void _back() {
     if (_busy) return;
     if (_index > 0) {
+      _cancelGestures();
       setState(() {
         _submitError = null;
         _failedAction = null;
@@ -240,6 +255,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
     if (hydrateBlocked && !(skipped && widget.isReplay && onboarding.hydrateFailed)) {
       return;
     }
+    _cancelGestures();
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _finishing = true;
@@ -265,9 +281,19 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
           await ref.read(settingsProvider.notifier).setThemeMode(priorTheme);
         }
         if (!mounted) return;
-        setState(() => _allowReplayPop = true);
+        setState(() => _finished = true);
         widget.onComplete();
         return;
+      }
+
+      // A failed edit leaves the controller's old value in place. In particular,
+      // do not launch a talking board after the student opted out of voice.
+      if (_requestedVoice case final enabled?) {
+        final saved = await (_voiceWrite ?? ctrl.setVoiceLecturing(enabled));
+        if (!mounted) return;
+        _voiceWrite = null;
+        if (!saved) throw const EduOnboardingPersistenceException('保存开课语音偏好失败');
+        _requestedVoice = null;
       }
 
       // Compute and commit strictly inside the controller's FIFO operation queue
@@ -287,14 +313,14 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
       if (launchStarter) {
         widget.onLaunchStarterLesson?.call(committed.recommendedStarterLesson);
       }
-      if (widget.isReplay) {
-        setState(() => _allowReplayPop = true);
-      }
+      // The parent may keep this page mounted while it fades out.
+      setState(() => _finished = true);
       widget.onComplete();
     } catch (error) {
       if (!mounted) return;
       final english = Localizations.localeOf(context).languageCode == 'en';
       setState(() {
+        _finished = false;
         _failedAction = (skipped: skipped, launchStarter: launchStarter);
         _submitError = error is EduOnboardingPersistenceException
             ? (english ? 'Could not save your study profile. Please retry.' : '${error.message}，请重试')
@@ -312,6 +338,7 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
     final text = _customSubjectController.text.trim();
     if (text.isEmpty) return;
     _clearErrorOnEdit();
+    _cancelGestures();
     setState(() {
       _addingSubject = true;
       _subjectEditError = null;
@@ -348,8 +375,8 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
     final hydrateBlocked = !onboarding.loaded || onboarding.hydrateFailed;
     final editingLocked = _busy || hydrateBlocked;
 
-    return PopScope(
-      canPop: !_busy && (!widget.isReplay || _allowReplayPop),
+    final wizard = PopScope(
+      canPop: widget.isReplay ? _finished : !_busy,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         if (widget.isReplay && !_busy) {
@@ -420,6 +447,12 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
           );
         },
       ),
+    );
+    return Listener(
+      onPointerDown: (event) => _pressedPointers.add(event.pointer),
+      onPointerUp: (event) => _pressedPointers.remove(event.pointer),
+      onPointerCancel: (event) => _pressedPointers.remove(event.pointer),
+      child: wizard,
     );
   }
 
@@ -911,8 +944,13 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
                       ? 'Applies when opening your starter lesson whiteboard'
                       : '打开首节互动白板课时自动开始边写边讲（零密钥语音）',
                 ),
-                value: profile.voiceLecturingEnabled,
-                onChanged: (v) => _runEdit(() => unawaited(ctrl.setVoiceLecturing(v))),
+                value: _requestedVoice ?? profile.voiceLecturingEnabled,
+                onChanged: (enabled) => _runEdit(() {
+                  setState(() {
+                    _requestedVoice = enabled;
+                    _voiceWrite = ctrl.setVoiceLecturing(enabled);
+                  });
+                }),
               ),
               Divider(height: 1, thickness: 0.5, color: palette.hairline),
               SwitchListTile.adaptive(
