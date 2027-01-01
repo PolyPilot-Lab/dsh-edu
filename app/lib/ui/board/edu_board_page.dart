@@ -34,6 +34,7 @@ import '../../feel/feel.dart';
 import '../../speech/call/voice_call.dart';
 import '../../speech/read_aloud.dart';
 import '../../state/attachments.dart' show DraftAttachment;
+import '../../state/edu_board_split_state.dart';
 import '../../state/study_ledger_state.dart' show StudyItemStatus, studyLedgerProvider;
 import '../edu/edu_source_viewer_sheet.dart';
 import '../speech/speech_ui.dart';
@@ -229,7 +230,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   EduInkWeight _inkWeight = EduInkWeight.medium;
   EduBoardSurface _surface = EduBoardSurface.whiteboard;
   bool _surfaceInitialized = false;
-  bool _userChangedSurface = false;
   EduBoardSurface? _lastNotifiedSurface;
   late final ThemeData _boardLightTheme = buildLightTheme();
   late final ThemeData _boardDarkTheme = buildDarkTheme();
@@ -321,7 +321,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (_lastNotifiedSurface == surface) return;
     _lastNotifiedSurface = surface;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) widget.onSurfaceChanged?.call(surface);
+      if (mounted && _surface == surface) widget.onSurfaceChanged?.call(surface);
     });
   }
 
@@ -380,7 +380,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           ca.target != cb.target ||
           ca.note != cb.note ||
           ca.color != cb.color ||
-          ca.reveal != cb.reveal) {
+          ca.reveal != cb.reveal ||
+          ca.until != cb.until ||
+          ca.leadMs != cb.leadMs ||
+          ca.word != cb.word ||
+          ca.toStepId != cb.toStepId ||
+          ca.toTarget != cb.toTarget) {
         return false;
       }
     }
@@ -475,11 +480,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     super.didChangeDependencies();
     if (!_surfaceInitialized) {
       _surfaceInitialized = true;
-      // Priority: explicit initialSurface -> saved pref (loaded in _restoreState) -> system brightness.
       _surface = widget.initialSurface ??
-          (Theme.of(context).brightness == Brightness.dark
-              ? EduBoardSurface.chalkboard
-              : EduBoardSurface.whiteboard);
+          resolveEduBoardSurface(ref.read(eduBoardActiveSurfaceProvider), Theme.of(context).brightness);
       _notifySurfaceChangedPostFrame(_surface);
     }
   }
@@ -537,11 +539,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final doc = _archiveDoc;
     final docId = doc.id;
     final revealStepByStep = doc.revealStepByStep;
-    final loadSurface = widget.initialSurface == null;
     final archive = _archive;
     final legacyInk = await EduBoardStore.loadInk(docId);
     final legacyReveal = revealStepByStep ? await EduBoardStore.loadRevealedCount(docId) : null;
-    final savedSurface = loadSurface ? await EduBoardStore.loadSurface() : null;
     if (!mounted || gen != _restoreGeneration) return;
 
     // File-backed EduBoardArchive restore with automatic legacy SharedPreferences migration.
@@ -585,7 +585,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         : legacyReveal;
 
     var revealIncreased = false;
-    var surfaceUpdated = false;
     if (effectiveInk != null && effectiveInk.isNotEmpty) {
       _ink.loadJson(effectiveInk);
       _inkVersion++;
@@ -600,21 +599,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         _revealedCount = clamped;
       }
     }
-    if (widget.initialSurface == null && savedSurface != null && !_userChangedSurface) {
-      final parsed = EduBoardSurface.parse(savedSurface);
-      if (parsed != _surface) {
-        _surface = parsed;
-        surfaceUpdated = true;
-      }
-    }
     setState(() => _ink.inputEnabled = true);
     _saveDocument(liveUpdate: _liveUpdateWhileRestoring);
     if (_revealChangedWhileRestoring) unawaited(_persistRevealedCount(_revealedCount));
     if (revealIncreased) _reportVisibleAssistedSteps();
-    if (surfaceUpdated) {
-      _lastNotifiedSurface = _surface;
-      widget.onSurfaceChanged?.call(_surface);
-    }
   }
 
   Future<void> _persistInk() async {
@@ -910,11 +898,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   void _cycleSurface() {
     Feel.tick();
     final next = _surface.next();
-    _userChangedSurface = true;
     _lastNotifiedSurface = next;
     setState(() => _surface = next);
+    ref.read(eduBoardActiveSurfaceProvider.notifier).select(next);
     widget.onSurfaceChanged?.call(next);
-    unawaited(EduBoardStore.saveSurface(next.name));
   }
 
   void _toggleTabletHandwriteMode() {
@@ -1198,8 +1185,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     String? customQuestion,
   }) async {
     final onVision = widget.onSubmitInkVision;
-    final onQuote = widget.onQuote;
-    if (onVision == null && onQuote == null) return;
+    if (onVision == null) return;
     Feel.tick();
 
     final List<EduInkStroke> strokes;
@@ -1256,19 +1242,15 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       customQuestion: customQuestion,
     );
 
-    if (onVision != null) {
-      final attachment = await buildInkDraftAttachment(
-        worldRect: worldRect,
-        strokes: strokes,
-        stepHeaders: stepHeaders,
-        surface: _surface,
-        stepId: steps.isNotEmpty ? steps.first.id : null,
-      );
-      if (!mounted) return;
-      onVision(attachment, prompt);
-    } else if (onQuote != null) {
-      onQuote(prompt);
-    }
+    final attachment = await buildInkDraftAttachment(
+      worldRect: worldRect,
+      strokes: strokes,
+      stepHeaders: stepHeaders,
+      surface: _surface,
+      stepId: steps.isNotEmpty ? steps.first.id : null,
+    );
+    if (!mounted) return;
+    onVision(attachment, prompt);
 
     if (!mounted) return;
     if (_circledStepIds.isNotEmpty) {
@@ -1603,6 +1585,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   @override
   Widget build(BuildContext context) {
     ref.listen<ReadAloudState>(readAloudProvider, _onReadAloudChanged);
+    if (widget.initialSurface == null) {
+      ref.listen(eduBoardActiveSurfaceProvider, (_, surface) {
+        final next = resolveEduBoardSurface(surface, Theme.of(context).brightness);
+        if (next == _surface) return;
+        setState(() => _surface = next);
+        _notifySurfaceChangedPostFrame(next);
+      });
+    }
     // Whiteboard/grid paper always pair with light theme & dark status-bar icons;
     // chalkboard pairs with dark theme & light status-bar icons.
     final boardTheme = _surface.isDarkBoard ? _boardDarkTheme : _boardLightTheme;
@@ -1647,7 +1637,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final activeReadingPhase = readState.phaseOf(_readIdFor(activeStep));
     final canRevealMore = _revealedCount < _doc.steps.length;
     final hasClosedBook = _hasClosedBookFor(activeStep);
-    final canSubmitVision = widget.onSubmitInkVision != null || widget.onQuote != null;
+    final canSubmitVision = widget.onSubmitInkVision != null;
     final circledSteps = [
       for (final step in _doc.steps)
         if (_circledStepIds.contains(step.id)) step,

@@ -9,6 +9,7 @@ import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_board_patch.dart';
 import 'package:dsh_app/board/edu_board_stream.dart';
 import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/state/edu_board_split_state.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/board/edu_board_voice_dock.dart';
@@ -310,6 +311,24 @@ void main() {
     expect(doc.labCount, labs.length);
     final snap = EduBoardSnapshot.fromDoc(doc);
     expect(encodeEduBoard(snap.parseBoardDoc()!), snap.rawBoardJson);
+  });
+
+  testWidgets('a late archive restore cannot undo a newer surface choice in settings', (tester) async {
+    SharedPreferences.setMockInitialValues({'edu_board.surface.v1': 'gridPaper'});
+    final archive = _DelayedArchive();
+    await tester.pumpWidget(_page(_board('B'), archive));
+    await tester.pump();
+    final canvas = find.byType(EduBoardCanvas);
+    final container = ProviderScope.containerOf(tester.element(canvas));
+    expect(container.read(eduBoardActiveSurfaceProvider), EduBoardSurface.gridPaper);
+    expect(tester.widget<EduBoardCanvas>(canvas).ink.inputEnabled, isFalse);
+
+    container.read(eduBoardActiveSurfaceProvider.notifier).select(EduBoardSurface.chalkboard);
+    archive.loadB.complete();
+    await tester.pumpAndSettle();
+    expect(tester.widget<EduBoardCanvas>(canvas).ink.inputEnabled, isTrue);
+    expect(tester.widget<EduBoardCanvas>(canvas).surface, EduBoardSurface.chalkboard);
+    expect(container.read(eduBoardActiveSurfaceProvider), EduBoardSurface.chalkboard);
   });
 
   testWidgets('voice board switch isolates delayed writes and restores ink before accepting edits', (tester) async {
