@@ -82,6 +82,20 @@ void main() {
     expect(_verify('abs(x+10)=abs(x+10)', '2*abs(x+10)=2*abs(x+10)'), isTrue);
   });
 
+  test('roundoff after constant cancellation cannot supply an equation scale', () {
+    const equation = 'abs(x+10)-1=0';
+    for (final factor in ['0.1+0.2-0.3', '0.3+(-0.1-0.2)']) {
+      final rounded = '($factor)*(abs(x+10)-1)=0';
+      expect(_verify(rounded, equation), isNull);
+      expect(_verify(equation, rounded), isNull);
+    }
+    const lost = '(0.1+0.2-0.30000000000000004)*(abs(x+10)-1)=0';
+    const identity = '(1-1)*(abs(x+10)-1)=0';
+    expect(_verify(lost, identity), isNull);
+    expect(_verify(identity, lost), isNull);
+    expect(_verify(identity, identity), isTrue);
+  });
+
   test('small equation scales preserve branch checks and proportionality in both directions', () {
     for (final scale in ['0.00000000001', '0.000000000000000000001']) {
       final a = '$scale*(abs(x+10)-1)=0';
