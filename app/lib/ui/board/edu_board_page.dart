@@ -312,7 +312,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   // Voice-gated lecture timeline & LIFO interrupt checkpoint engine.
   EduBoardPlayer? _player;
-  bool _awaitingLedger = false;
+  // The player advances before the ledger responds. Keep the transition
+  // separately so resume can re-enter the gate without showing its target.
+  (EduPlayerAdvanceEffect, int)? _pendingAdvance;
+  bool get _awaitingLedger => _pendingAdvance != null;
   Ticker? _playerTicker;
   int _playerEpochMs = 0;
 
@@ -474,12 +477,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     bool persist = true,
   }) async {
     final doc = _doc;
-    final generation = _restoreGeneration;
     final content = _contentRevision;
     final lecture = _lectureRevision;
+    // Resolving a draft's storage alias starts another archive read, but
+    // does not replace this owner's board or invalidate its approved prefix.
     bool current() =>
         mounted &&
-        generation == _restoreGeneration &&
         content == _contentRevision &&
         lecture == _lectureRevision &&
         (stillWanted?.call() ?? true);
@@ -490,8 +493,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       final key = (step.order, step.id, step.kind);
       if (_reportedAssistIds.contains(key)) continue;
       if (widget.study != null) {
-        final write = _assistWrites.putIfAbsent(key, () => _recordAssist(doc, step));
+        final write = _assistWrites.putIfAbsent(key, () => _recordAssist(_doc, step));
         final ok = await write;
+        if (current() && _restoring && _doc.legacyId != null) await _restoration;
         if (!ok && identical(_assistWrites[key], write)) _assistWrites.remove(key);
         if (!mounted || !current()) return;
         if (!ok) {
@@ -614,8 +618,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       final lectureControlsReveal = _lectureControlsReveal;
       final player = _player;
       if (player != null && !identical(_doc, widget.doc)) {
-        // A pure append keeps the pending step and its ledger decision.
-        if (!oldWidget.isStreaming || (receivedAlias && _awaitingLedger) || !player.followStream(widget.doc)) {
+        // The chat may reparse a closed fence as more prose arrives.
+        if (!player.followStream(widget.doc)) {
           _stopAutoPlay();
         }
       }
@@ -628,16 +632,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         _resetAssistAuthorization();
       }
       final doc = _doc;
-      if (receivedAlias && !_ink.hasActive && !_ink.hasPendingTap &&
-          !_ink.canUndo && !_ink.canRedo && _ink.strokes.isEmpty) {
-        // A draft knows its row, but not the final message key. Resolve the
-        // latter before creating an empty row snapshot that would mask it.
-        _assistWrites.clear();
-        _revealedCount = _authorizedPrefix(replacing ? _openingCount : _revealedCount.clamp(0, doc.steps.length));
-        _activeIndex = _activeIndex.clamp(0, math.max(0, _revealedCount - 1));
-        _restoration = _restoreState(liveUpdate: oldWidget.isStreaming, receivedAlias: true);
-        return;
-      }
+      final resolveAlias = receivedAlias && !_ink.hasActive && !_ink.hasPendingTap &&
+          !_ink.canUndo && !_ink.canRedo && _ink.strokes.isEmpty;
       final lecture = _lectureRevision;
       final streamUpdate = oldWidget.isStreaming || widget.isStreaming;
       final revealAllOnUpdate = !doc.revealStepByStep && !lectureControlsReveal;
@@ -651,11 +647,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       // A complete replacement can arrive in one frame. Rebuilding the
       // embedded view for the same fence does not confer write authority.
       final newFence = widget.embedded && widget.rawBoardJson != null && oldWidget.rawBoardJson != widget.rawBoardJson;
-      _saveDocument(liveUpdate: oldWidget.isStreaming || newFence);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !identical(doc, _doc) || lecture != _lectureRevision) return;
+      if (resolveAlias) {
+        // Resolve the final key before an empty draft snapshot masks the archive.
+        _restoration = _restoreState(liveUpdate: oldWidget.isStreaming, receivedAlias: true);
+      } else {
+        _saveDocument(liveUpdate: oldWidget.isStreaming || newFence);
+      }
+      final content = _contentRevision;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (resolveAlias) await _restoration;
+        if (!mounted || content != _contentRevision || lecture != _lectureRevision) return;
         unawaited(_revealThrough(target, onReady: () {
-          if (streamUpdate && revealAllOnUpdate && identical(doc, _doc) && doc.steps.length > prevLen) {
+          if (streamUpdate && revealAllOnUpdate && doc.steps.length == _doc.steps.length && doc.steps.length > prevLen) {
             final nextIdx = doc.steps.last.order;
             _startWritingForStep(doc.steps.last);
             if (!_detached && !_overview) {
@@ -682,6 +685,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   // Step IDs and kinds can survive a replacement even when the answer changes.
   void _resetAssistAuthorization() {
     _contentRevision++;
+    _circledStepIds = const {};
+    _activeLassoRegion = null;
     _furthestReveal = 0;
     _reportedAssistIds.clear();
     _assistWrites.clear();
@@ -770,7 +775,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _archiveDoc,
       rawBoardJson: identical(_doc, widget.doc) ? widget.rawBoardJson : null,
       sessionId: widget.study?.sessionId,
-      revealedCount: _revealedCount,
+      revealedCount: math.max(_revealedCount, _furthestReveal),
       surface: _surface,
     );
     unawaited(_writeDocument(snapshot, liveUpdate: liveUpdate || !identical(_doc, widget.doc)));
@@ -902,7 +907,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     // the original fence. A subsequent live change still has write authority.
     _saveDocument(liveUpdate: _liveUpdateWhileRestoring && !(resolvedAlias && archiveSnap != null));
     if (_revealChangedWhileRestoring) unawaited(_persistRevealedCount(_revealedCount));
-    if (resolvedAlias) unawaited(_revealThrough(_openingCount));
     if (restoreCount != null && restoreCount > _revealedCount && !_lectureControlsReveal) {
       unawaited(_revealThrough(restoreCount, persist: false));
     }
@@ -914,7 +918,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       inkCardHeights: _ink.strokes.isEmpty ? const {} : Map.unmodifiable(_measuredHeights),
     );
     final source = identical(_doc, widget.doc) ? widget.rawBoardJson : null;
-    final reveal = _revealedCount;
+    final reveal = math.max(_revealedCount, _furthestReveal);
     final surface = _surface;
     final archive = _archive;
     final encoded = _ink.encodeJson();
@@ -947,6 +951,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   Future<void> _persistRevealedCount(int count) async {
+    _furthestReveal = math.max(_furthestReveal, count);
     if (_restoring) {
       _revealChangedWhileRestoring = true;
       return;
@@ -957,9 +962,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final archive = _archive;
     final content = _contentRevision;
     final generation = _restoreGeneration;
-    _furthestReveal = math.max(_furthestReveal, count);
     try {
-      final saved = await archive.updateRevealedCount(docId, count, sessionId: sessionId, source: doc);
+      final saved = await archive.updateRevealedCount(docId, _furthestReveal, sessionId: sessionId, source: doc);
       if (saved != null) {
         await _notifyArchiveSaved(saved);
         return;
@@ -1450,7 +1454,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _player!.phase != EduPlayerPhase.interrupted;
 
   void _stopPlayer() {
-    _awaitingLedger = false;
+    _pendingAdvance = null;
     _playerTicker?.stop();
     // Discarding a paused checkpoint also discards the only way to restart a held card.
     if (_player?.phase == EduPlayerPhase.awaitingVoice || _player?.phase == EduPlayerPhase.interrupted) {
@@ -1548,10 +1552,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             if (player == null) continue;
             // Freeze the voice timeout until the new card is authorized.
             final pausedAt = _playerNowMs();
-            _awaitingLedger = true;
+            _pendingAdvance = (effect, pausedAt);
             _playerTicker?.stop();
             unawaited(_revealThrough(toIndex + 1, stillWanted: () => identical(_player, player), onReady: () {
-              _awaitingLedger = false;
+              _pendingAdvance = null;
               _playerEpochMs += _playerNowMs() - pausedAt;
               _writingNotifier.holdForVoice(nextStep.id);
               setState(() {
@@ -1622,12 +1626,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final player = _player;
     if (player == null || player.isDisposed) return;
     if (player.phase == EduPlayerPhase.idle || player.phase == EduPlayerPhase.done) return;
-    // A checkpoint before authorization must not resume on a hidden step.
-    if (_awaitingLedger) {
-      _stopAutoPlay();
-      return;
-    }
-    player.onInterrupt(nowMs: _playerNowMs());
+    // Do not let a late cue or hint approval reveal cards while paused.
+    _lectureRevision++;
+    player.onInterrupt(nowMs: _pendingAdvance?.$2 ?? _playerNowMs());
     _playerTicker?.stop();
     _writingNotifier.pauseWriting();
     _autoPlayHeardSpeech = false;
@@ -1641,8 +1642,17 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final player = _player;
     if (player == null || player.isDisposed || !player.hasCheckpoint) return;
     Feel.tick();
+    final advance = _pendingAdvance;
+    if (advance != null) _playerEpochMs += _playerNowMs() - advance.$2;
     final effects = player.onInterruptAnswered(nowMs: _playerNowMs(), voiceStopped: true);
-    _handlePlayerEffects(effects);
+    if (advance != null && !player.hasCheckpoint) {
+      // The checkpoint points at an as-yet invisible step. Retry the same
+      // transition using its shared write, never the ungated resume effect.
+      _autoPlayNotifier.startStep(_doc.steps[_activeIndex].id, vsync: this, startProgress: false);
+      _handlePlayerEffects([advance.$1]);
+    } else {
+      _handlePlayerEffects(effects);
+    }
     if (mounted) setState(() {});
   }
 
@@ -2503,7 +2513,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final hasClosedBook = _hasClosedBookFor(activeStep);
     final canSubmitVision = widget.onSubmitInkVision != null;
     final circledSteps = [
-      for (final step in _doc.steps)
+      for (final step in _doc.steps.take(_revealedCount))
         if (_circledStepIds.contains(step.id)) step,
     ];
 

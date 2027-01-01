@@ -101,29 +101,74 @@ void main() {
 
   EduBoardCanvas canvas(WidgetTester tester) => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
 
+  Widget lecturePage(EduBoardDoc board, {bool streaming = false}) => _wrap(
+    EduBoardPage(
+      doc: board,
+      isStreaming: streaming,
+      study: study,
+      archive: archive,
+      autoStartLecture: true,
+      onAssistReveal: (step) => study.credited.add(step.id),
+    ),
+  );
+
+  Future<void> startLectureUntilRequest(WidgetTester tester, EduBoardDoc board, {bool streaming = false}) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(lecturePage(board, streaming: streaming));
+    for (var i = 0; i < 100 && study.requests.isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+  }
+
+  testWidgets('pausing a lecture cancels a pending link to a later result', (tester) async {
+    final board = parseEduBoard(
+      '{"id":"linked","steps":[{"id":"q","kind":"problem","body":"Question",'
+      '"cues":[{"kind":"link","stepId":"q","toStepId":"a"}]},'
+      '{"id":"middle","kind":"concept","body":"Intermediate step"},'
+      '{"id":"a","kind":"result","body":"Result"}]}',
+    )!;
+    await startLectureUntilRequest(tester, board);
+    expect(study.requests, ['a']);
+    expect(canvas(tester).activeStepId, 'q');
+    await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('edu-board-resume-checkpoint')), findsOneWidget);
+    study.writes.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    expect(study.credited, isEmpty);
+    expect(canvas(tester).teacherCuesGetter!(), isEmpty);
+  });
+
+  testWidgets('resuming a paused ledger advance goes directly to the approved hint', (tester) async {
+    await startLectureUntilRequest(tester, doc);
+    expect(study.requests, ['h']);
+    final autoplay = find.byKey(const ValueKey('edu-board-autoplay'));
+    await tester.tap(autoplay);
+    await tester.pump();
+    study.writes.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    expect(study.credited, isEmpty);
+    await tester.tap(autoplay);
+    await tester.pump();
+    await tester.pump();
+    expect(canvas(tester).activeStepId, 'h');
+    expect(canvas(tester).layout.steps.keys, ['q', 'h']);
+    expect(study.requests, ['h']);
+    expect(study.credited, ['h']);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final (approved, append) in [(false, false), (true, false), (true, true)]) {
     testWidgets(
       'autoplay waits beyond the voice timeout for a ledger decision (approved: $approved, append: $append)',
       (tester) async {
-        tester.view.physicalSize = const Size(1280, 800);
-        tester.view.devicePixelRatio = 1;
-        addTearDown(tester.view.reset);
-        Widget page(EduBoardDoc board) => _wrap(
-          EduBoardPage(
-            doc: board,
-            isStreaming: append,
-            study: study,
-            archive: archive,
-            autoStartLecture: true,
-            onAssistReveal: (step) => study.credited.add(step.id),
-          ),
-        );
-        await tester.pumpWidget(page(append ? visibleBoardForExport(doc, 2) : doc));
-        for (var i = 0; i < 100 && study.requests.isEmpty; i++) {
-          await tester.pump(const Duration(milliseconds: 150));
-        }
+        await startLectureUntilRequest(tester, append ? visibleBoardForExport(doc, 2) : doc, streaming: append);
         expect(study.requests, ['h']);
-        if (append) await tester.pumpWidget(page(doc));
+        if (append) await tester.pumpWidget(lecturePage(doc, streaming: true));
         await tester.pump(const Duration(seconds: 6));
         expect(study.credited, isEmpty);
         expect(canvas(tester).activeStepId, 'q');
@@ -366,18 +411,37 @@ void main() {
     });
   }
 
-  testWidgets('appending a step preserves a pending manual hint request exactly once', (tester) async {
-    await open(tester, visibleBoardForExport(doc, 2), streaming: true);
-    await tester.tap(find.byKey(const ValueKey('edu-board-next')));
-    await tester.pump();
+  for (final finalAlias in [false, true]) {
+    testWidgets('appending a step preserves a pending manual hint once (final alias: $finalAlias)', (tester) async {
+      final raw = _source.replaceFirst('"id":"board",', '');
+      final draft = parseEduBoard(raw, fallbackId: 'row')!;
+      final appended = finalAlias ? parseEduBoard(raw, fallbackId: 'row', legacyFallbackId: 'message')! : draft;
+      await open(tester, visibleBoardForExport(draft, 2), streaming: true);
+      await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+      await tester.pump();
+      expect(study.requests, ['h']);
+      await open(tester, visibleBoardForExport(appended, 3), streaming: !finalAlias);
+      expect(canvas(tester).layout.steps.keys, ['q']);
+      study.writes.single.complete(true);
+      await tester.pumpAndSettle();
+      expect(canvas(tester).layout.steps.keys, ['q', 'h']);
+      expect(canvas(tester).activeStepId, 'h');
+      expect(study.requests, ['h']);
+      expect(study.credited, ['h']);
+    });
+  }
+
+  testWidgets('ending a reveal-all stream during authorization follows the last appended card', (tester) async {
+    final board = visibleBoardForExport(doc.copyWith(revealStepByStep: false), 2);
+    await open(tester, visibleBoardForExport(board, 1), streaming: true);
+    await open(tester, board, streaming: true);
     expect(study.requests, ['h']);
-    await open(tester, visibleBoardForExport(doc, 3), streaming: true);
+    await open(tester, board.copyWith());
     expect(canvas(tester).layout.steps.keys, ['q']);
     study.writes.single.complete(true);
     await tester.pumpAndSettle();
     expect(canvas(tester).layout.steps.keys, ['q', 'h']);
     expect(canvas(tester).activeStepId, 'h');
-    expect(study.requests, ['h']);
     expect(study.credited, ['h']);
   });
 

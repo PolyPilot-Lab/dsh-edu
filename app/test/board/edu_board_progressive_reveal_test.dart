@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:dsh_app/board/edu_board_archive.dart';
 import 'package:dsh_app/board/edu_board_ink.dart';
@@ -448,6 +449,105 @@ void main() {
       expect(_canvas(tester).layout.steps.keys, ['s1', 's2']);
       expect(await EduBoardStore.loadRevealedCount(doc.id), 4);
       await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    Future<void> pauseFirstStep(WidgetTester tester) async {
+      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.dragFrom(const Offset(780, 430), const Offset(-120, 40));
+      await tester.pump();
+      expect(find.text('第 1 步已暂停'), findsOneWidget);
+      expect(_canvas(tester).layout.steps.keys, ['s1']);
+    }
+
+    testWidgets('the first archive after a streaming replay preserves all previously revealed steps', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final doc = parseEduBoard(_fourStepJson)!;
+      final archive = _MemoryArchive();
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive, isStreaming: true)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-board-reveal-all')));
+      await tester.pumpAndSettle();
+      expect(_canvas(tester).layout.steps.keys, ['s1', 's2', 's3', 's4']);
+      expect(await EduBoardStore.loadRevealedCount(doc.id), 4);
+      expect(archive.boards, isEmpty);
+
+      await pauseFirstStep(tester);
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive)));
+      await tester.pumpAndSettle();
+      expect(_canvas(tester).layout.steps.keys, ['s1']);
+      expect(archive.boards[doc.id]!.revealedCount, 4);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive)));
+      await tester.pumpAndSettle();
+      expect(_canvas(tester).layout.steps.keys, ['s1', 's2', 's3', 's4']);
+    });
+
+    testWidgets('equivalent refreshes after streaming preserve a paused reveal=all lecture', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final doc = parseEduBoard(_fourStepJson)!.copyWith(revealStepByStep: false);
+      final archive = _MemoryArchive();
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive, isStreaming: true)));
+      await tester.pumpAndSettle();
+      expect(_canvas(tester).layout.steps.keys, ['s1', 's2', 's3', 's4']);
+      await pauseFirstStep(tester);
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive)));
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 2; i++) {
+        await tester.pumpWidget(_wrap(EduBoardPage(doc: doc.copyWith(), archive: archive)));
+        await tester.pumpAndSettle();
+      }
+      expect(_canvas(tester).layout.steps.keys, ['s1']);
+      expect(find.text('第 1 步已暂停'), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-board-resume-checkpoint')), findsOneWidget);
+    });
+
+    testWidgets('a lasso selection cannot quote a hidden replacement hint with the same ID', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final archive = _MemoryArchive();
+      String? quote;
+      Widget page(String hint) {
+        final doc = parseEduBoard('''
+          {"id":"lasso","title":"Example","reveal":"step","steps":[
+            {"id":"s1","kind":"problem","body":"Question"},
+            {"id":"s2","kind":"hint","body":"$hint"}
+          ]}
+        ''')!;
+        return _wrap(EduBoardPage(doc: doc, archive: archive, embedded: true, onQuote: (text) => quote = text));
+      }
+
+      await tester.pumpWidget(page('Original hint'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('tool-lasso')));
+      await tester.pump();
+      final center = tester.getRect(find.byKey(const ValueKey('board-card-s2'))).center;
+      final gesture = await tester.startGesture(center + const Offset(60, 0));
+      for (var i = 1; i <= 14; i++) {
+        final angle = i * math.pi / 7;
+        await gesture.moveTo(center + Offset(60 * math.cos(angle), 24 * math.sin(angle)));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('已圈选：第2步'), findsOneWidget);
+      final ask = find.text('带入草稿追问');
+      expect(ask, findsOneWidget);
+
+      await tester.pumpWidget(page('Unrevealed replacement hint'));
+      await tester.pumpAndSettle();
+      expect(_canvas(tester).layout.steps.keys, ['s1']);
+      if (ask.evaluate().isNotEmpty) await tester.tap(ask);
+      expect(quote, isNull);
+      expect(find.byKey(const ValueKey('edu-board-lasso-bar')), findsNothing);
+      expect(_canvas(tester).circledStepIds, isEmpty);
     });
 
     testWidgets('starting lecture after reveal-all collapses unreached cards back out of view', (tester) async {
