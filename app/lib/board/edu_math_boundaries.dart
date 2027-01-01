@@ -112,7 +112,6 @@ EduMathCheckResult? _checkBoundaries(
   List<String> vars,
   double tolerance, {
   bool equation = false,
-  double? refRatio,
 }) {
   if (equation && (_unstableConstant(expected) || _unstableConstant(actual))) {
     return const EduMathCheckResult(equivalent: null, reason: 'equation constant cancellation');
@@ -143,8 +142,6 @@ EduMathCheckResult? _checkBoundaries(
     final candidates = trig
         ? [for (final phase in phases) (phase - b) / (atOne - b)]
         : [center, center - delta, center + delta];
-    // A shared root at the first probe supplies no ratio for that branch.
-    if (equation && !trig) candidates.addAll([center - delta / 2, center + delta / 2]);
     for (final x in candidates) {
       if (!x.isFinite) continue;
       final point = {for (final v in vars) v: x};
@@ -157,17 +154,6 @@ EduMathCheckResult? _checkBoundaries(
       if (equation) {
         if ((a == 0) != (b == 0) && (a == null || b == null || (a - b).abs() > tolerance)) {
           return const EduMathCheckResult(equivalent: false, reason: 'equation solution lost at domain boundary');
-        }
-        // A changed ratio or a nonzero residual for a presumed identity is
-        // enough to withhold credit, but does not prove that a root was lost.
-        if (a != null && b != null && (a != 0 || b != 0)) {
-          final ratio = a / b;
-          if (refRatio == null ||
-              !ratio.isFinite ||
-              ratio == 0 ||
-              (ratio - refRatio).abs() > tolerance * math.max(ratio.abs(), refRatio.abs())) {
-            uncertain = true;
-          }
         }
       } else if (pole && a != null && b == null) {
         return const EduMathCheckResult(equivalent: false, reason: 'answer excludes a point in the original domain');

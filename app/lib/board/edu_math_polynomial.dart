@@ -1,23 +1,28 @@
 part of 'edu_math_expr.dart';
 
-// Only an exact zero on the opposite side lets us replace sqrt(P) by P
-// without squaring an equation or admitting extraneous solutions.
-_AstNode? _zeroOperand(_AstNode difference) {
-  if (difference case _BinNode(op: _BinOp.sub, :final left, :final right)) {
-    if (right is _NumNode && right.value == 0 && _Polynomial.parse(right)?.isZero == true) return left;
-    if (left is _NumNode && left.value == 0 && _Polynomial.parse(left)?.isZero == true) return right;
+// c*sqrt(P) = 0 has exactly the roots of P only when c is a nonzero
+// constant. Never cancel a variable factor or an undefined denominator.
+_Polynomial? _equationPolynomial(_AstNode difference) {
+  final p = _Polynomial.parse(difference);
+  if (p != null || difference is! _BinNode || difference.op != _BinOp.sub) return p;
+
+  bool nonzeroConstant(_AstNode node) {
+    final value = _Polynomial.parse(node);
+    return value != null && value.degree == 0 && !value.isZero;
   }
+
+  _Polynomial? radical(_AstNode node) => switch (node) {
+    _FuncNode(name: 'sqrt', :final arg) => _Polynomial.parse(arg),
+    _NegNode(:final operand) => radical(operand),
+    _BinNode(op: _BinOp.mul, :final left, :final right) when nonzeroConstant(left) => radical(right),
+    _BinNode(op: _BinOp.mul || _BinOp.div, :final left, :final right) when nonzeroConstant(right) => radical(left),
+    _ => null,
+  };
+
+  if (_Polynomial.parse(difference.right)?.isZero == true) return radical(difference.left);
+  if (_Polynomial.parse(difference.left)?.isZero == true) return radical(difference.right);
   return null;
 }
-
-// Polynomial numerator factors can introduce roots arbitrarily far outside
-// the samples. Agreement alone proves nothing about the remaining factors.
-_Polynomial _polynomialFactors(_AstNode node) => switch (node) {
-  _BinNode(op: _BinOp.mul, :final left, :final right) => _polynomialFactors(left) * _polynomialFactors(right),
-  _BinNode(op: _BinOp.div, :final left) => _polynomialFactors(left),
-  _NegNode(:final operand) => _polynomialFactors(operand),
-  _ => _Polynomial.parse(node) ?? _Polynomial([ExactRational.one]),
-};
 
 // A small leading term can hide an arbitrarily distant root from sampling.
 // Compare low-degree polynomials exactly, preserving the parser's bit budget.
@@ -25,20 +30,10 @@ _Polynomial _polynomialFactors(_AstNode node) => switch (node) {
 // instead require self-check, since rounding could erase that same term.
 EduMathCheckResult? _checkPolynomials(_AstNode expected, _AstNode actual, {bool equation = false}) {
   try {
-    final lhs = equation ? _zeroOperand(expected) : null;
-    final rhs = equation ? _zeroOperand(actual) : null;
-    final a = _Polynomial.parse(lhs is _FuncNode && lhs.name == 'sqrt' ? lhs.arg : expected);
-    final b = _Polynomial.parse(rhs is _FuncNode && rhs.name == 'sqrt' ? rhs.arg : actual);
-    if (a == null || b == null) {
-      if (a == null && b == null && lhs != null && rhs != null) {
-        final f = _polynomialFactors(lhs);
-        final g = _polynomialFactors(rhs);
-        if ((f.degree > 0 || g.degree > 0) && !f.sameRealRoots(g)) {
-          return const EduMathCheckResult(equivalent: null, reason: 'unresolved equation factors');
-        }
-      }
-      return null;
-    }
+    final parse = equation ? _equationPolynomial : _Polynomial.parse;
+    final a = parse(expected);
+    final b = parse(actual);
+    if (a == null || b == null) return null;
     final equal = equation ? a.sameRealRoots(b) : a.sameCoefficients(b);
     return EduMathCheckResult(
       equivalent: equal,

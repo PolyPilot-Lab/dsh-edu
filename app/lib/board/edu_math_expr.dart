@@ -8,6 +8,7 @@
 import 'dart:math' as math;
 
 part 'edu_math_boundaries.dart';
+part 'edu_math_equation.dart';
 part 'edu_math_polynomial.dart';
 
 // ---------------------------------------------------------------------------
@@ -688,7 +689,8 @@ abstract final class EduMathVerifier {
   /// 2. Compares univariate rational-coefficient polynomials exactly. For
   ///    equations, compares the real roots of each `lhs - rhs`, ignoring multiplicity.
   /// 3. For other inputs, uses domain guards and numerical probes with
-  ///    combined relative+absolute tolerance [tolerance].
+  ///    combined relative+absolute tolerance [tolerance]. Variable equations
+  ///    also require a proof before matching samples can earn credit.
   ///
   /// Never throws; returns `equivalent: null` whenever an input is unparseable,
   /// ambiguous, or undecidable.
@@ -833,6 +835,9 @@ abstract final class EduMathVerifier {
     final vars = <String>{...expLhs.variables, ...expRhs.variables, ...actLhs.variables, ...actRhs.variables}.toList()
       ..sort();
 
+    final expected = _BinNode(_BinOp.sub, expLhs._root, expRhs._root);
+    final actual = _BinNode(_BinOp.sub, actLhs._root, actRhs._root);
+
     // Variable-free equations (e.g. `2 + 2 = 4` vs `1 + 3 = 4`).
     if (vars.isEmpty) {
       final overflow = _ExactOverflowFlag();
@@ -860,15 +865,14 @@ abstract final class EduMathVerifier {
       if (overflow.overflowed) {
         return const EduMathCheckResult(equivalent: null, reason: 'exact rational precision cap exceeded');
       }
-      final el = expLhs.eval();
-      final er = expRhs.eval();
-      final al = actLhs.eval();
-      final ar = actRhs.eval();
-      if (el == null || er == null || al == null || ar == null) {
+      final tracker = _EvalTracker();
+      final f = _equationResidual(expected, const {}, tracker, absoluteTolerance: tolerance);
+      final g = _equationResidual(actual, const {}, tracker, absoluteTolerance: tolerance);
+      if (f == null || g == null || tracker.overflowed || tracker.underflowed) {
         return const EduMathCheckResult(equivalent: null, reason: 'undefined constant equation');
       }
-      final expTrue = _nearlyEqual(el, er, tolerance);
-      final actTrue = _nearlyEqual(al, ar, tolerance);
+      final expTrue = f == 0;
+      final actTrue = g == 0;
       if (!expTrue && !actTrue) {
         return const EduMathCheckResult(equivalent: false, reason: 'both constant equations are false');
       }
@@ -879,139 +883,142 @@ abstract final class EduMathVerifier {
       );
     }
 
-    final expected = _BinNode(_BinOp.sub, expLhs._root, expRhs._root);
-    final actual = _BinNode(_BinOp.sub, actLhs._root, actRhs._root);
     if (vars.length == 1) {
-      final exact = _checkPolynomials(expected, actual, equation: true);
+      final exact = _checkPolynomials(_polynomialForm(expected), _polynomialForm(actual), equation: true);
       if (exact != null) return exact;
     }
-    final fVals = <double>[];
-    final gVals = <double>[];
-    final expPointScales = <double>[];
-    final actPointScales = <double>[];
-    var oneValidOnly = 0;
-    var expOverflowOrUnderflow = false;
-    var actOverflowOrUnderflow = false;
 
+    final ratios = <double>[];
+    var valid = 0;
+    var domainMismatch = false;
+    var differentRoots = false;
+    final tracker = _EvalTracker();
     for (var i = 0; i < _sampleSeeds.length; i++) {
       final point = _samplePoint(vars, i);
-      final expTracker = _EvalTracker();
-      final actTracker = _EvalTracker();
-      final el = _evalNodeTracked(expLhs._root, point, expTracker);
-      final er = _evalNodeTracked(expRhs._root, point, expTracker);
-      final al = _evalNodeTracked(actLhs._root, point, actTracker);
-      final ar = _evalNodeTracked(actRhs._root, point, actTracker);
-      if (expTracker.overflowed || expTracker.underflowed) expOverflowOrUnderflow = true;
-      if (actTracker.overflowed || actTracker.underflowed) actOverflowOrUnderflow = true;
-
-      final expOk = el != null && er != null;
-      final actOk = al != null && ar != null;
-      if (expOk && actOk) {
-        final f = el - er;
-        final g = al - ar;
-        if (f.isFinite && g.isFinite) {
-          fVals.add(f);
-          gVals.add(g);
-          expPointScales.add(math.max(el.abs(), er.abs()));
-          actPointScales.add(math.max(al.abs(), ar.abs()));
-        } else {
-          if (!f.isFinite) expOverflowOrUnderflow = true;
-          if (!g.isFinite) actOverflowOrUnderflow = true;
-        }
-      } else if (expOk != actOk) {
-        oneValidOnly++;
+      final f = _equationResidual(expected, point, tracker);
+      final g = _equationResidual(actual, point, tracker);
+      if (f == null || g == null) {
+        if (f != g) domainMismatch = true;
+        continue;
+      }
+      valid++;
+      if (f == 0 || g == 0) {
+        if (f != g) differentRoots = true;
+      } else {
+        ratios.add(f / g);
       }
     }
 
-    if (fVals.length < _minValidSamples) {
+    if (valid < _minValidSamples) {
       return const EduMathCheckResult(equivalent: null, reason: 'insufficient valid sample points for equation');
     }
-
-    // Measure cancellation relative to the two sides at each point. An
-    // absolute floor would turn a scaled nonzero f(x) = 0 into an identity.
-    var fIsZero = true;
-    var gIsZero = true;
-    for (var i = 0; i < fVals.length; i++) {
-      if (fVals[i].abs() > 1e-9 * expPointScales[i]) fIsZero = false;
-      if (gVals[i].abs() > 1e-9 * actPointScales[i]) gIsZero = false;
+    if (tracker.overflowed || tracker.underflowed) {
+      return const EduMathCheckResult(equivalent: null, reason: 'equation overflow or underflow');
     }
-
-    if ((fIsZero && expOverflowOrUnderflow) || (gIsZero && actOverflowOrUnderflow)) {
-      return const EduMathCheckResult(
-        equivalent: null,
-        reason: 'equation overflow or underflow makes identity check undecidable',
-      );
-    }
-
-    if (oneValidOnly > 0) {
+    if (domainMismatch) {
       return const EduMathCheckResult(equivalent: null, reason: 'equation domain mismatch');
     }
-    if (fIsZero && gIsZero) {
-      final boundary = _checkBoundaries(expected, actual, vars, tolerance, equation: true);
-      if (boundary != null) return boundary;
-      return const EduMathCheckResult(equivalent: true, reason: 'both equations are algebraic identities');
+    if (differentRoots) {
+      return const EduMathCheckResult(equivalent: false, reason: 'equation zero-sets disagree at sample point');
     }
-    if (fIsZero != gIsZero) {
-      return const EduMathCheckResult(equivalent: false, reason: 'only one equation is an identity');
-    }
+    EduMathCheckResult confirm() =>
+        _checkBoundaries(expected, actual, vars, tolerance, equation: true) ??
+        _EquationProof().compare(expected, actual);
 
-    // Per-point scale-ratio proportionality test: collect r_i = f_i / g_i at
-    // non-zero points, take medianRatio, and verify consistent proportionality
-    // and zero-set sign agreement at EVERY sample point without global maxF/maxG wipeout.
-    final ratios = <double>[];
-    for (var i = 0; i < fVals.length; i++) {
-      final fPtZero = fVals[i].abs() <= 1e-9 * expPointScales[i];
-      final gPtZero = gVals[i].abs() <= 1e-9 * actPointScales[i];
-      if (fPtZero && gPtZero) continue;
-      if (fPtZero != gPtZero) {
-        return const EduMathCheckResult(equivalent: false, reason: 'equation zero-sets disagree at sample point');
-      }
-      final r = fVals[i] / gVals[i];
-      if (!r.isFinite || r == 0.0) {
-        return const EduMathCheckResult(equivalent: false, reason: 'equation ratio is non-finite or zero');
-      }
-      ratios.add(r);
-    }
+    if (ratios.isEmpty) return confirm();
 
-    if (ratios.isEmpty) {
-      return const EduMathCheckResult(equivalent: null, reason: 'insufficient non-zero equation ratios');
-    }
     ratios.sort();
-    final medianRatio = ratios.length.isOdd
-        ? ratios[ratios.length ~/ 2]
-        : 0.5 * (ratios[ratios.length ~/ 2 - 1] + ratios[ratios.length ~/ 2]);
-    if (!medianRatio.isFinite || medianRatio == 0.0) {
-      return const EduMathCheckResult(equivalent: false, reason: 'equation proportionality ratio invalid');
-    }
-
-    final ratioSign = medianRatio > 0 ? 1.0 : -1.0;
-    for (var i = 0; i < fVals.length; i++) {
-      final f = fVals[i];
-      final g = gVals[i];
-      final scaledG = medianRatio * g;
-      if (!scaledG.isFinite) {
-        return const EduMathCheckResult(equivalent: false, reason: 'equation ratio overflow');
-      }
-      final fPtZero = f.abs() <= 1e-9 * expPointScales[i];
-      final gPtZero = g.abs() <= 1e-9 * actPointScales[i];
-      if (fPtZero != gPtZero) {
-        return const EduMathCheckResult(equivalent: false, reason: 'equation zero-sets disagree at sample point');
-      }
-      if (!fPtZero && !gPtZero && (f > 0) != ((g * ratioSign) > 0)) {
-        return const EduMathCheckResult(equivalent: false, reason: 'equation zero-set signs disagree');
-      }
-      final localBound = tolerance * math.max(f.abs(), scaledG.abs());
-      if ((f - scaledG).abs() > localBound) {
-        return const EduMathCheckResult(equivalent: false, reason: 'equation zero-sets are not proportional');
-      }
-    }
-
-    final boundary = _checkBoundaries(expected, actual, vars, tolerance, equation: true, refRatio: medianRatio);
-    if (boundary != null) return boundary;
-    return EduMathCheckResult(
-      equivalent: true,
-      reason: 'equations proportional across ${fVals.length}/${_sampleSeeds.length} sample points',
+    final medianRatio = ratios[ratios.length ~/ 2];
+    final proportional = ratios.every(
+      (r) => r.isFinite && r != 0 && (r - medianRatio).abs() <= tolerance * math.max(r.abs(), medianRatio.abs()),
     );
+    if (!proportional) {
+      // A nonconstant factor (even a change of sign) can preserve every root.
+      // Look for a solution on the integer axes and diagonal avoided by the seeds.
+      for (final point in _solutionProbes(vars)) {
+        final probe = _EvalTracker();
+        final f = _equationResidual(expected, point, probe);
+        final g = _equationResidual(actual, point, probe);
+        if (f == null || g == null || probe.overflowed || probe.underflowed) continue;
+        if ((f == 0) != (g == 0) && (f - g).abs() > tolerance) {
+          return const EduMathCheckResult(equivalent: false, reason: 'only one equation holds at a solution probe');
+        }
+      }
+    }
+    return confirm();
+  }
+
+  // Use these real equivalences only for the exact polynomial path. If it
+  // cannot prove the result, the original equations retain all domain checks.
+  static _AstNode _polynomialForm(_BinNode equation) {
+    for (final (lhs, rhs) in [(equation.left, equation.right), (equation.right, equation.left)]) {
+      if (lhs is! _FuncNode || (lhs.name != 'abs' && lhs.name != 'exp')) continue;
+      final c = _evalExactNode(rhs);
+      if (c == null) continue;
+      if (lhs.name == 'exp' && c == ExactRational.one) return lhs.arg;
+      if (lhs.name == 'abs' && !c.isNegative) {
+        _AstNode square(_AstNode x) => _BinNode(_BinOp.mul, x, x);
+        return _BinNode(_BinOp.sub, square(lhs.arg), square(rhs));
+      }
+    }
+    return equation;
+  }
+
+  // Cancel matching additive terms before measuring roundoff. A shared
+  // 10^20 can erase sin(x) before the two sides are even subtracted, and a
+  // shared tiny term should not set the precision of a trig identity.
+  static double? _equationResidual(
+    _BinNode equation,
+    Map<String, double> point,
+    _EvalTracker tracker, {
+    double? absoluteTolerance,
+  }) {
+    final terms = <double, int>{};
+    bool collect(_AstNode node, int sign) {
+      if (node is _NegNode) return collect(node.operand, -sign);
+      if (node is _BinNode && (node.op == _BinOp.add || node.op == _BinOp.sub)) {
+        return collect(node.left, sign) && collect(node.right, node.op == _BinOp.add ? sign : -sign);
+      }
+      final value = _evalNodeTracked(node, point, tracker);
+      if (value == null) return false;
+      final magnitude = value.abs();
+      terms[magnitude] = (terms[magnitude] ?? 0) + (value < 0 ? -sign : sign);
+      return true;
+    }
+
+    if (!collect(equation, 1)) return null;
+    // Neumaier summation retains small terms between unlike large offsets.
+    var sum = 0.0;
+    var correction = 0.0;
+    var scale = 0.0;
+    for (final entry in terms.entries) {
+      if (entry.value == 0) continue;
+      final term = entry.key * entry.value;
+      final next = sum + term;
+      correction += sum.abs() >= term.abs() ? (sum - next) + term : (term - next) + sum;
+      sum = next;
+      scale = math.max(scale, term.abs());
+    }
+    final residual = sum + correction;
+    if (!residual.isFinite) {
+      tracker.overflowed = true;
+      return null;
+    }
+    // Require both absolute and relative agreement, including for tiny scales.
+    return residual.abs() <= (absoluteTolerance ?? 1e-9 * math.min(1.0, scale)) ? 0 : residual;
+  }
+
+  static Iterable<Map<String, double>> _solutionProbes(List<String> vars) sync* {
+    final origin = {for (final v in vars) v: 0.0};
+    yield origin;
+    for (final x in [-2.0, -1.0, 1.0, 2.0]) {
+      yield {for (final v in vars) v: x};
+      if (vars.length > 1) {
+        for (final v in vars) {
+          yield {...origin, v: x};
+        }
+      }
+    }
   }
 
   static Map<String, double> _samplePoint(List<String> vars, int sampleIndex) {
@@ -2166,9 +2173,9 @@ double? _evalNodeTracked(_AstNode node, Map<String, double> vars, _EvalTracker? 
           res = l / r;
         case _BinOp.pow:
           res = math.pow(l, r).toDouble();
-          if (res == 0.0 && l != 0.0) {
-            tracker?.underflowed = true;
-          }
+      }
+      if (res == 0 && l != 0 && r != 0 && (op == _BinOp.mul || op == _BinOp.div || op == _BinOp.pow)) {
+        tracker?.underflowed = true;
       }
       if (res.isInfinite) {
         tracker?.overflowed = true;
@@ -2205,6 +2212,7 @@ double? _evalNodeTracked(_AstNode node, Map<String, double> vars, _EvalTracker? 
       if (x == null) return null;
       final res = _evalFunc(name, x);
       if (res == null) return null;
+      if (name == 'exp' && res == 0) tracker?.underflowed = true;
       if (res.isInfinite) {
         tracker?.overflowed = true;
         return null;

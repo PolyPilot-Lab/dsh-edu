@@ -132,6 +132,58 @@ void main() {
     expect(_verify('1+tan(x)^2', 'sin(x)/(sin(x)*cos(x)*cos(x))'), isFalse);
   });
 
+  test('a shared denominator cannot hide an extra root in the equation residual', () {
+    for (final scale in ['10^12', '1E+14']) {
+      const a = '1/(x*x)=-1';
+      final b = '($scale-x)/x^2=x-$scale';
+      expect(_verify(a, b), isNot(isTrue));
+      expect(_verify(b, a), isNot(isTrue));
+    }
+    expect(_verify('1/(x*x)=-1', '2/x^2=-2'), isTrue);
+    expect(_verify('y/x=2', '2*y/x=4'), isTrue);
+  });
+
+  test('shared zeros can mask every probe on the other absolute-value branch', () {
+    const p = '0.00000000001*(x+40)*(x+30)';
+    const a = '$p*(abs(x+20)-1)=0';
+    const b = '$p*(abs(x+20)+x+18)=0';
+    // At -21 only a vanishes. The probes at -40 and -30 are zeros of p.
+    expect(_verify(a, b), isNull);
+    expect(_verify(b, a), isNull);
+    expect(_verify(a, '3*$p*abs(x+20)=3*$p'), isTrue);
+  });
+
+  test('scaled radical zeros retain the exact decimal boundary', () {
+    const a = 'sqrt(x-0.3)=0';
+    const b = '2*sqrt(x-0.30000000000000001)=0';
+    expect(_verify(a, b), isFalse);
+    expect(_verify(b, a), isFalse);
+    expect(_verify(a, '0=-sqrt(x-(0.1+0.2))/3'), isTrue);
+    expect(_verify(a, 'sqrt(x-0.30)*(1/3)=0'), isTrue);
+    expect(_verify(a, '0*sqrt(x-0.3)=0'), isNot(isTrue));
+  });
+
+  test('zero denominators cannot be dropped as constant factors', () {
+    const valid = '(x-1)/x=0';
+    for (final d in ['0*x', 'x*(1-1)', '(x+1)^2-x^2-2*x-1']) {
+      final invalid = '(x-1)/($d)=0';
+      expect(_verify(invalid, valid), isNot(isTrue));
+      expect(_verify(valid, invalid), isNot(isTrue));
+      expect(_verify(invalid, invalid), isNot(isTrue));
+    }
+  });
+
+  test('apparent identities need an exact residual and the same domain', () {
+    // Cancelling identical terms leaves 0 = 0 versus 1E-13 = 0.
+    expect(_verify('sin(x)=sin(x)', 'sin(x)+1E-13=sin(x)'), isFalse);
+    expect(_verify('sin(x)+1E-13=sin(x)', 'sin(x)=sin(x)'), isFalse);
+    expect(_verify('0*sqrt(x-0.3)=0', '0*sqrt(x-0.30000000000000001)=0'), isNull);
+    expect(_verify('0*sin(x)=1', '0*sin(x)=2'), isFalse);
+    expect(_verify('sin(x)^2+cos(x)^2=1', 'x=x'), isTrue);
+    expect(_verify('sqrt((x+23)^2)=1', 'abs(x+23)=1'), isTrue);
+    expect(_verify('exp(x)=exp(x)', 'x=x'), isTrue);
+  });
+
   test('a small leading coefficient cannot hide a distant root or change an expression', () {
     for (final scale in ['100000000', '1000000000000', '1E+14']) {
       expect(_verify('t=2', '(t-2)*(1-t/$scale)=0'), isFalse);
