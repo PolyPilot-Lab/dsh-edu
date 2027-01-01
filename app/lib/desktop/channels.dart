@@ -1,11 +1,10 @@
-// The phone's native channels (`dsh/…`) on a computer. Their native sides are Android, iOS and
-// HarmonyOS code; the desktop runner has none, so every call would fail with
-// MissingPluginException. One messenger answers them here instead:
+// Desktop implementations of phone channels (`dsh/…`). Native desktop channels
+// such as dsh/companion_voice on macOS pass through to the engine:
 //
 //  - a channel with a handler below gets a real Dart implementation;
 //  - an event channel is silent: it listens and nothing ever comes (no phone events here);
-//  - any other call is left to the engine, which answers "not implemented", the answer every
-//    caller already treats as "this platform has no such thing".
+//  - other calls go to the engine, which answers "not implemented" only when no native
+//    handler is registered.
 
 import 'dart:async';
 

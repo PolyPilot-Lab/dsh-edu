@@ -1,7 +1,8 @@
 import 'package:flutter/foundation.dart';
 
 /// Registers the SIL Open Font License for the bundled fonts: JetBrains Mono,
-/// and the Whale Island card's Noto Serif SC and Cormorant Garamond subsets.
+/// the Whale Island card's Noto Serif SC and Cormorant Garamond subsets, and
+/// the whiteboard handwriting fonts Edu Hand CN and Caveat.
 ///
 /// OFL 1.1 requires the licence to travel with the font; the APK bundles the fonts
 /// (pubspec `fonts:`) but not `assets/fonts/OFL.txt`, so the text is embedded here
@@ -18,6 +19,14 @@ void registerFontLicenses() {
       '© 2017-2023 Adobe (http://www.adobe.com/), for Noto Serif SC (https://github.com/notofonts/noto-cjk)',
     ),
     ('Cormorant Garamond', 'Copyright 2015 The Cormorant Project Authors (github.com/CatharsisFonts/Cormorant)'),
+    (
+      'Edu Hand CN',
+      'Based on LXGW WenKai Medium.\n'
+          'Copyright 2021-2026 LXGW (https://github.com/lxgw/LxgwWenKai), '
+          "with Reserved Font Name '霞鹜', '霞鶩', '落霞孤鹜', '落霞孤鶩' and 'LXGW'.\n"
+          'Copyright 2020 The Klee Project Authors (https://github.com/fontworks-fonts/Klee)',
+    ),
+    ('Caveat', 'Copyright 2014 The Caveat Project Authors (https://github.com/googlefonts/caveat)'),
   ]) {
     LicenseRegistry.addLicense(
       () => Stream<LicenseEntry>.value(LicenseEntryWithLineBreaks(<String>[font], '$copyright\n\n$_ofl')),
