@@ -2623,9 +2623,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         // During a rail animation the pane can be much narrower than the window.
         // Leave room for both the title and the reveal button at intermediate widths.
         final hasChatRail = widget.embedded && widget.onToggleChatRail != null;
-        final compactTop = width < (hasChatRail ? 760 : 600);
-        final tabletOrWide = width >= 640;
         final textScale = math.max(1.0, MediaQuery.textScalerOf(context).scale(1));
+        final compactTop = width < (hasChatRail ? 760 * textScale : 600);
+        final tabletOrWide = width >= 640;
         // A live capsule can occupy 390dp before the title and rail get a turn.
         final callInTitle = _voiceCallActive && width < 1024 * textScale;
         // Leave the chapter strip in place whenever the title can hold the reveal button.
@@ -2866,7 +2866,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               Icon(AppIcons.rename, size: 15, color: chromeAccent),
                               const SizedBox(width: 6),
                               Text(
-                                width < 960
+                                !tabletOrWide
+                                    ? '退出手写'
+                                    : width < 960
                                     ? '手写中（退出）'
                                     : '平板手写中${_stylusOnly ? ' · 防掌触' : ''}（点此退出）',
                                 style: theme.textTheme.labelSmall?.copyWith(
@@ -2953,12 +2955,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                           alignment: Alignment.topRight,
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Flexible(
                                 child: voiceDock(compact: width < 760),
                               ),
-                              // Leave the right pen case its own column even if captions wrap.
-                              if (_penCaseOnRight && _voiceCallActive) const SizedBox(width: 62),
+                              // The compact rail toggle and its gap already reserve 42dp of the pen case column.
+                              if (_penCaseOnRight && _voiceCallActive) SizedBox(width: hasChatRail ? 20 : 62),
                               if (hasChatRail) ...[
                                 const SizedBox(width: 6),
                                 _RailTogglePill(

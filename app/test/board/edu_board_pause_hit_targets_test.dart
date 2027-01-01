@@ -167,10 +167,17 @@ class _VoiceBoard {
   final conversation = FakeConversation();
   final audio = FakeAudio();
   final out = FakeOut();
+  final doc = parseEduBoard(_twoStepBoardJson)!;
   late final VoiceCallController call;
 
-  Widget page({EduBoardStudy? study, Future<FakeCloud>? recognizer, VoidCallback? toggleRail}) => EduBoardPage(
-    doc: parseEduBoard(_twoStepBoardJson)!,
+  Widget page({
+    EduBoardStudy? study,
+    Future<FakeCloud>? recognizer,
+    VoidCallback? toggleRail,
+    bool railCollapsed = false,
+  }) => EduBoardPage(
+    doc: doc,
+    chatRailCollapsed: railCollapsed,
     onQuote: (_) {},
     embedded: toggleRail != null,
     onToggleChatRail: toggleRail,
@@ -358,6 +365,73 @@ void main() {
     await tester.tap(hangup);
     await tester.pumpAndSettle();
     expect(board.audio.calls, contains('callStop'));
+  });
+
+  testWidgets('tablet call keeps its controls when the chat rail leaves 520dp at 1.5x text', (tester) async {
+    tester.view.physicalSize = const Size(840, 680);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final board = _VoiceBoard();
+    var collapsed = false;
+    final rail = find.byKey(const ValueKey('edu-board-toggle-rail'));
+    final hangup = find.byKey(const ValueKey('voice-hangup'));
+    final pen = find.byKey(const ValueKey('edu-board-side-pencase'));
+    await tester.pumpWidget(
+      _wrapApp(
+        StatefulBuilder(
+          builder: (context, setState) => Align(
+            alignment: Alignment.centerLeft,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 240),
+              width: collapsed ? 840 : 520,
+              child: board.page(
+                railCollapsed: collapsed,
+                toggleRail: () => setState(() => collapsed = !collapsed),
+              ),
+            ),
+          ),
+        ),
+        textScale: 1.5,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(rail);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byType(EduBoardPage)).width, 840);
+    await tester.tap(find.byKey(const ValueKey('edu-board-tablet-handwrite')));
+    await tester.pumpAndSettle();
+    expect(find.text('清批注(1)'), findsOneWidget);
+    final flip = find.byKey(const ValueKey('side-dock-flip'));
+    await tester.ensureVisible(flip);
+    await tester.tap(flip);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const ValueKey('side-tool-blue')));
+    await board.start(tester);
+    expect(board.call.phase, CallPhase.listening);
+    expect(tester.takeException(), isNull, reason: 'full-width tablet');
+    await tester.tap(rail);
+    await tester.pumpAndSettle(const Duration(milliseconds: 16));
+    expect(tester.takeException(), isNull, reason: 'rail opening and 520dp pane');
+    expect(tester.getSize(find.byType(EduBoardPage)).width, 520);
+    expect(find.text('清批注(1)'), findsOneWidget);
+    expect(tester.getRect(pen).left, greaterThan(440));
+    final bargeIn = find.byKey(const ValueKey('voice-bargein'));
+    final mute = find.byKey(const ValueKey('voice-mute'));
+    for (final control in [rail, bargeIn, mute, hangup]) {
+      expect(control.hitTestable(), findsOneWidget);
+      expect(tester.getRect(control).right, lessThanOrEqualTo(520));
+      expect(tester.getRect(control).overlaps(tester.getRect(pen)), isFalse);
+    }
+    await tester.tap(rail);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byType(EduBoardPage)).width, 840);
+    await tester.tap(rail);
+    await tester.pumpAndSettle();
+    expect(board.call.phase, CallPhase.listening);
+    await tester.tapAt(tester.getRect(hangup).bottomCenter - const Offset(0, 2));
+    await tester.pumpAndSettle();
+    expect(board.audio.calls, contains('callStop'));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('right-hand pen case leaves the full hangup target reachable on a small tablet', (tester) async {
