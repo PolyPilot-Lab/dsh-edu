@@ -159,8 +159,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   final EduBoardGestureTracker _gestureTracker = EduBoardGestureTracker();
   int? _activeStylusPointer;
   Timer? _tapTimer;
-  VoidCallback? _pendingTap;
-  ({Offset origin, VoidCallback begin})? _deferredInk;
+  ({VoidCallback replay, List<PointerMoveEvent> moves})? _deferredInk;
   final List<_LaserSample> _laserTrail = [];
   final List<EduErasedStrokeGhost> _erasedGhosts = [];
   final ValueNotifier<int> _inkFxTick = ValueNotifier<int>(0);
@@ -207,21 +206,26 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   void didUpdateWidget(covariant EduBoardCanvas oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.doc.id != widget.doc.id || oldWidget.ink != widget.ink) {
-      _tapTimer?.cancel();
-      if (_pendingTap != null) oldWidget.ink.cancel();
-      _pendingTap = null;
-      _deferredInk = null;
-      _gestureTracker.reset();
+      _resetInput(oldWidget.ink);
     }
     if (widget.circledStepIds.isEmpty && _lassoMorphTarget.isNotEmpty) {
       _clearLassoMorph();
     }
   }
 
+  void _resetInput(EduInkController ink) {
+    if (_tapTimer != null || _drawing) ink.cancel();
+    _deferredInk = null;
+    _activeStylusPointer = null;
+    _activeTipWorld = null;
+    _drawing = false;
+    _pointers.clear();
+    _gestureTracker.reset();
+  }
+
   @override
   void dispose() {
-    _tapTimer?.cancel();
-    if (_pendingTap != null) widget.ink.cancel();
+    _resetInput(widget.ink);
     _fxTicker.dispose();
     _lassoMorphController.dispose();
     _inkFxTick.dispose();
@@ -375,11 +379,11 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     });
   }
 
-  void _commitPendingTap() {
-    _tapTimer?.cancel();
-    final commit = _pendingTap;
-    _pendingTap = null;
-    commit?.call();
+  void _cancelTouchInk() {
+    if (!_drawing) return;
+    _drawing = false;
+    _activeTipWorld = null;
+    if (widget.ink.cancel()) widget.onInkChanged();
   }
 
   void _endInk() {
@@ -391,30 +395,24 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
 
   void _handlePointerDown(PointerDownEvent e) {
     if (e.buttons != 0 && (e.buttons & kPrimaryButton) == 0) return;
-    if (_pendingTap != null && _activeStylusPointer == null) {
-      // The second down may be in time even if its up falls outside the window.
-      if (e.kind == PointerDeviceKind.stylus) {
-        _tapTimer?.cancel();
-      } else {
-        _gestureTracker.reset();
-        _commitPendingTap();
-      }
-    }
+    if (_activeStylusPointer != null) return;
     widget.onPointerInteractionStart?.call();
     _gestureTracker.down(e.pointer, e.localPosition, kind: e.kind, timeMs: e.timeStamp.inMilliseconds);
 
     final isStylus = e.kind == PointerDeviceKind.stylus || e.kind == PointerDeviceKind.invertedStylus;
-
-    // Hardware-grade palm rejection: a stray touch/palm landing while Apple Pencil /
-    // stylus is actively writing or lasering is silently ignored (never cancels stroke
-    // and never combines with stylus into a 2-finger pinch!).
-    if (_activeStylusPointer != null && !isStylus) {
-      return;
+    if (widget.ink.hasPendingTap && e.kind != PointerDeviceKind.touch) {
+      if (e.kind == PointerDeviceKind.stylus && _gestureTracker.hasPendingStylusTap) {
+        // The second down may be in time even if its up falls outside the window.
+        _tapTimer?.cancel();
+      } else {
+        widget.ink.commitPendingTap();
+      }
     }
 
-    // Conversely, if a wrist/palm was already resting on the glass before the stylus
-    // touched down, preempt any tentative touch pan/pinch so the stylus writes immediately.
+    // Preempt a resting palm, including any tentative touch stroke or pinch.
     if (isStylus) {
+      _pointers.clear();
+      _cancelTouchInk();
       _panning = false;
       _panStartLocal = null;
       _panStartCam = null;
@@ -429,15 +427,15 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
       _pointers[e.pointer] = e.localPosition;
       _hoverWorld = null;
 
+      // A resting palm between taps must not resolve the first tap. Keep
+      // tracking fingers so intentional pinch and undo/redo still work.
+      if (_pointers.length == 1 && widget.ink.hasPendingTap) return;
+
       // Second finger (touch-only) arms focal pinch-zoom (or a 2-finger undo tap)
       // and cleanly cancels any tentative single-finger stroke so pinch/tap never
       // leaves stray dots.
       if (_pointers.length == 2) {
-        if (_drawing) {
-          _drawing = false;
-          _activeTipWorld = null;
-          if (widget.ink.cancel()) widget.onInkChanged();
-        }
+        _cancelTouchInk();
         _lasering = false;
         if (_lassoing) {
           setState(() {
@@ -525,8 +523,17 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
       if (!widget.ink.inputEnabled) return;
       if (e.kind == PointerDeviceKind.stylus &&
           widget.onEditShortcut != null &&
-          (effectiveInkTool == EduBoardTool.eraser || _pendingTap != null)) {
-        _deferredInk = (origin: e.localPosition, begin: begin);
+          (effectiveInkTool == EduBoardTool.eraser || widget.ink.hasPendingTap)) {
+        final moves = <PointerMoveEvent>[];
+        void replay() {
+          begin();
+          if (!_drawing) return;
+          for (final move in moves) {
+            _moveInk(move, cam);
+          }
+        }
+
+        _deferredInk = (replay: replay, moves: moves);
       } else {
         begin();
       }
@@ -545,10 +552,13 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     if (_activeStylusPointer != null) {
       if (e.pointer != _activeStylusPointer) return;
       if (_deferredInk case final ink?) {
-        if ((e.localPosition - ink.origin).distance <= _gestureTracker.tapSlop) return;
+        if (_gestureTracker.isStylusTapCandidate(e.pointer, timeMs: e.timeStamp.inMilliseconds)) {
+          ink.moves.add(e);
+          return;
+        }
         _deferredInk = null;
-        _commitPendingTap();
-        ink.begin();
+        widget.ink.commitPendingTap();
+        ink.replay();
       }
     } else {
       if (!_pointers.containsKey(e.pointer)) return;
@@ -593,17 +603,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
       return;
     }
     if (_drawing) {
-      final world = _liveCamera.screenToWorld(e.localPosition);
-      final changed = widget.ink.move(
-        world,
-        pressure: _stylusPressure(e),
-        timestampMicros: e.timeStamp.inMicroseconds,
-      );
-      if (widget.ink.lastErasedStrokes.isNotEmpty) {
-        _spawnErasedGhosts(widget.ink.lastErasedStrokes);
-      }
-      setState(() => _activeTipWorld = world);
-      if (changed) widget.onInkChanged();
+      _moveInk(e, _liveCamera);
       return;
     }
     if (_panning && !_childLocked && _panStartLocal != null && _panStartCam != null) {
@@ -615,7 +615,19 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     }
   }
 
+  void _moveInk(PointerMoveEvent e, EduBoardCamera camera) {
+    final world = camera.screenToWorld(e.localPosition);
+    final changed = widget.ink.move(world, pressure: _stylusPressure(e), timestampMicros: e.timeStamp.inMicroseconds);
+    if (widget.ink.lastErasedStrokes.isNotEmpty) {
+      _spawnErasedGhosts(widget.ink.lastErasedStrokes);
+    }
+    setState(() => _activeTipWorld = world);
+    if (changed) widget.onInkChanged();
+  }
+
   void _handlePointerUpOrCancel(PointerEvent e, {required bool cancelled}) {
+    final isActiveStylus = _activeStylusPointer == e.pointer;
+    if (!isActiveStylus && !_pointers.containsKey(e.pointer)) return;
     final EduBoardEditShortcut? shortcut;
     if (cancelled) {
       _gestureTracker.cancel(e.pointer);
@@ -624,7 +636,6 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
       shortcut = _gestureTracker.up(e.pointer, timeMs: e.timeStamp.inMilliseconds);
     }
 
-    final isActiveStylus = _activeStylusPointer == e.pointer;
     if (isActiveStylus) {
       _activeStylusPointer = null;
     } else {
@@ -649,8 +660,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
         _pinchStartCam = null;
         _pinchMovedNotified = false;
       }
-      // If stylus is still writing, lifting a resting palm does not disturb it.
-      if (_activeStylusPointer != null || _pointers.isNotEmpty) return;
+      if (_pointers.isNotEmpty) return;
     }
 
     _panning = false;
@@ -667,29 +677,30 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
       final deferred = _deferredInk;
       _deferredInk = null;
       if (shortcut == EduBoardEditShortcut.toggleEraser) {
-        _pendingTap = null;
         _drawing = false;
         if (widget.ink.cancel()) widget.onInkChanged();
         widget.onEditShortcut!(EduBoardEditShortcut.toggleEraser);
         return;
       }
-      _commitPendingTap();
+      widget.ink.commitPendingTap();
       if (!cancelled && _gestureTracker.hasPendingStylusTap && (_drawing || deferred != null)) {
         _drawing = false;
         setState(() => _activeTipWorld = null);
-        _pendingTap = () {
-          deferred?.begin();
+        widget.ink.deferTap((commit) {
+          _tapTimer?.cancel();
+          _tapTimer = null;
+          _gestureTracker.clearPendingStylusTap();
+          if (!commit) return;
+          deferred?.replay();
           _drawing = false;
           _activeTipWorld = null;
           _endInk();
-        };
-        _tapTimer = Timer(Duration(milliseconds: _gestureTracker.doubleTapWindowMs + 1), () {
-          _gestureTracker.reset();
-          _commitPendingTap();
         });
+        _tapTimer = Timer(Duration(milliseconds: _gestureTracker.doubleTapWindowMs + 1), widget.ink.commitPendingTap);
+        widget.onInkChanged();
         return;
       }
-      if (!cancelled) deferred?.begin();
+      if (!cancelled) deferred?.replay();
     }
 
     if (_lasering) {

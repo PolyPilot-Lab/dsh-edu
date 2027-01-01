@@ -60,6 +60,14 @@ final class EduBoardGestureTracker {
   /// The most recent stylus up can still become a double-tap.
   bool get hasPendingStylusTap => _pendingStylusTap != null;
 
+  /// Resolving a single tap must not reset a concurrent multi-finger gesture.
+  void clearPendingStylusTap() => _pendingStylusTap = null;
+
+  bool isStylusTapCandidate(int pointer, {required int timeMs}) {
+    final stylus = _activeStyluses[pointer];
+    return stylus != null && _isTap(stylus, timeMs);
+  }
+
   /// True once 2+ touch pointers participated in the current touch cycle and
   /// any touch pointer moved beyond [tapSlop]; resets only when all active
   /// touch pointers lift or cancel.
@@ -80,8 +88,18 @@ final class EduBoardGestureTracker {
         _resetTouchCycle();
       }
       _activeStyluses[pointer] = _PointerTrack(downPosition: position, downMs: timeMs);
-      if (_activeStyluses.length > 1) {
-        _pendingStylusTap = null;
+      // Decide at down so a distant stroke can start immediately, even if
+      // its first few samples stay inside tapSlop.
+      if (_pendingStylusTap case final pending?) {
+        final interval = timeMs - pending.upMs;
+        final dist = (position - pending.position).distance;
+        if (_activeStyluses.length > 1 ||
+            interval < 0 ||
+            interval > doubleTapWindowMs ||
+            !dist.isFinite ||
+            dist > doubleTapSlop) {
+          _pendingStylusTap = null;
+        }
       }
       return;
     }
@@ -223,30 +241,23 @@ final class EduBoardGestureTracker {
     _resetTouchCycle();
   }
 
-  EduBoardEditShortcut? _finishStylusUp(_PointerTrack stylus, int timeMs) {
-    if (_activeStyluses.isNotEmpty) {
-      _pendingStylusTap = null;
-      return null;
-    }
-
+  bool _isTap(_PointerTrack stylus, int timeMs) {
     final duration = timeMs - stylus.downMs;
-    final isTap =
-        stylus.maxDisplacement.isFinite && stylus.maxDisplacement <= tapSlop && duration >= 0 && duration <= maxTapMs;
+    return stylus.maxDisplacement.isFinite &&
+        stylus.maxDisplacement <= tapSlop &&
+        duration >= 0 &&
+        duration <= maxTapMs;
+  }
 
-    if (!isTap) {
+  EduBoardEditShortcut? _finishStylusUp(_PointerTrack stylus, int timeMs) {
+    if (_activeStyluses.isNotEmpty || !_isTap(stylus, timeMs)) {
       _pendingStylusTap = null;
       return null;
     }
 
-    final pending = _pendingStylusTap;
-    if (pending != null) {
-      final interval = stylus.downMs - pending.upMs;
-      final dist = (stylus.downPosition - pending.position).distance;
-      if (interval >= 0 && interval <= doubleTapWindowMs && dist.isFinite && dist <= doubleTapSlop) {
-        // Clear pending state so a triple-tap fires only once on the second tap.
-        _pendingStylusTap = null;
-        return EduBoardEditShortcut.toggleEraser;
-      }
+    if (_pendingStylusTap != null) {
+      _pendingStylusTap = null;
+      return EduBoardEditShortcut.toggleEraser;
     }
 
     _pendingStylusTap = _StylusTap(position: stylus.downPosition, upMs: timeMs);

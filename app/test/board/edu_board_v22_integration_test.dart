@@ -95,6 +95,53 @@ Widget _wrap(Widget child, {bool disableAnimations = false}) {
   );
 }
 
+// pump advances timers, but TestGesture defaults every pointer event to time zero.
+extension on WidgetTester {
+  Duration get eventTime => Duration(microseconds: binding.clock.now().microsecondsSinceEpoch);
+
+  Future<TestGesture> pressAt(Offset point, {PointerDeviceKind kind = PointerDeviceKind.stylus}) async {
+    final gesture = await createGesture(kind: kind);
+    await gesture.down(point, timeStamp: eventTime);
+    return gesture;
+  }
+
+  Future<TestGesture> touchAt(Offset point) => pressAt(point, kind: PointerDeviceKind.touch);
+
+  Future<void> tapTool(String key) async {
+    await release(await touchAt(getCenter(find.byKey(ValueKey(key)))));
+  }
+
+  Future<void> release(TestGesture gesture, {int afterMs = 20}) async {
+    await pump(Duration(milliseconds: afterMs));
+    await gesture.up(timeStamp: eventTime);
+    await gesture.removePointer(timeStamp: eventTime);
+    await pump();
+  }
+
+  Future<void> penTap(Offset point, {int holdMs = 20}) async {
+    await release(await pressAt(point), afterMs: holdMs);
+  }
+
+  EduBoardCanvas get canvas => widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+
+  Future<void> openBoard({String tool = 'blue', bool side = false}) async {
+    view.physicalSize = const Size(1280, 800);
+    view.devicePixelRatio = 1;
+    addTearDown(view.reset);
+    final doc = parseEduBoard(_v22TwoColumnJson)!;
+    final archive = EduBoardArchive(rootDir: () async => throw StateError('No platform storage'));
+    await pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive, onQuote: (_) {})));
+    await pumpAndSettle();
+    if (side) {
+      await tapTool('edu-board-tablet-handwrite');
+      await pumpAndSettle();
+    }
+    final prefix = side ? 'side-' : '';
+    await tapTool('${prefix}tool-$tool');
+    await pumpAndSettle();
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -425,22 +472,141 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('stylus double-taps over ink preserve undo and redo, single erases commit once', (tester) async {
-      tester.view.physicalSize = const Size(1280, 800);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      final doc = parseEduBoard(_v22TwoColumnJson)!;
-      final archive = EduBoardArchive(rootDir: () async => throw StateError('No platform storage'));
-      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive, onQuote: (_) {})));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('tool-eraser')));
-      await tester.pumpAndSettle();
+    const hit = Offset(860, 260);
+    for (final prefix in ['', 'side-']) {
+      testWidgets('${prefix}tool-undo 100ms after a stylus erase undoes just the erase and preserves redo', (
+        tester,
+      ) async {
+        await tester.openBoard(tool: 'eraser', side: prefix.isNotEmpty);
+        final cam = tester.canvas.cameraListenable!.value;
+        final ink = tester.canvas.ink
+          ..begin(cam.screenToWorld(hit), EduBoardTool.bluePen, cam.zoom)
+          ..end()
+          ..begin(cam.screenToWorld(hit + const Offset(0, 80)), EduBoardTool.redPen, cam.zoom)
+          ..end();
+        final before = ink.strokes;
+        tester.canvas.onInkChanged();
+        await tester.pump();
 
-      EduBoardCanvas canvas() => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
-      const hit = Offset(860, 260);
-      final cam = canvas().cameraListenable!.value;
+        await tester.penTap(hit);
+        await tester.pump(const Duration(milliseconds: 80));
+        await tester.tapTool('${prefix}tool-undo');
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(ink.strokes, before);
+        expect(ink.canRedo, isTrue);
+        await tester.tapTool('${prefix}tool-redo');
+        await tester.pumpAndSettle();
+        expect(ink.strokes, [before.last]);
+        expect(ink.canRedo, isFalse);
+      });
+    }
+
+    testWidgets('a second stylus stroke 60dp away keeps its 9dp move before lifting', (tester) async {
+      await tester.openBoard();
+      final ink = tester.canvas.ink;
+      await tester.penTap(hit);
+      await tester.pump(const Duration(milliseconds: 80));
+      final second = await tester.pressAt(hit + const Offset(60, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+      await second.moveBy(const Offset(0, 9), timeStamp: tester.eventTime);
+      await tester.release(second);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(ink.strokes, hasLength(2));
+      expect(ink.strokes.last.points, hasLength(2));
+      expect(ink.strokes.last.points.last.dy, greaterThan(ink.strokes.last.points.first.dy));
+      expect(ink.undo(), isTrue);
+      expect(ink.strokes.single.points, hasLength(1));
+    });
+
+    testWidgets('a nearby second press held past 320ms replays the samples captured during the tap window', (
+      tester,
+    ) async {
+      await tester.openBoard();
+      final ink = tester.canvas.ink;
+      await tester.penTap(hit);
+      await tester.pump(const Duration(milliseconds: 50));
+      final second = await tester.pressAt(hit + const Offset(6, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+      await second.moveBy(const Offset(0, 9), timeStamp: tester.eventTime);
+      await tester.release(second, afterMs: 305);
+      expect(tester.canvas.tool, EduBoardTool.bluePen);
+      expect(ink.strokes, hasLength(2));
+      expect(ink.strokes.last.points, hasLength(2));
+    });
+
+    testWidgets('two fingers undo the pending first dot and clearing after redo includes the next dot', (tester) async {
+      await tester.openBoard();
+      final ink = tester.canvas.ink;
+      await tester.penTap(hit);
+      expect(ink.canUndo, isTrue);
+      await tester.pump(const Duration(milliseconds: 40));
+      final one = await tester.touchAt(hit);
+      await tester.pump(const Duration(milliseconds: 15));
+      final two = await tester.touchAt(hit + const Offset(60, 0));
+      await tester.release(one);
+      await tester.release(two);
+      expect(ink.strokes, isEmpty);
+      expect(ink.canRedo, isTrue);
+      await tester.tapTool('tool-redo');
+      expect(ink.strokes, hasLength(1));
+      await tester.penTap(hit);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tapTool('tool-clear-ink');
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(ink.strokes, isEmpty);
+      expect(ink.undo(), isTrue);
+      expect(ink.strokes, hasLength(2));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('restore and canvas disposal discard a pending erase on a reused ink controller', (tester) async {
+      await tester.openBoard(tool: 'eraser');
+      final cam = tester.canvas.cameraListenable!.value;
+      final ink = tester.canvas.ink
+        ..begin(cam.screenToWorld(hit), EduBoardTool.bluePen, cam.zoom)
+        ..end();
+      final saved = ink.encodeJson();
+      await tester.penTap(hit);
+      await tester.pump(const Duration(milliseconds: 100));
+      ink.loadJson(saved);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(ink.encodeJson(), saved);
+      expect(ink.canUndo, isFalse);
+      await tester.penTap(hit);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(ink.hasPendingTap, isFalse);
+      expect(ink.encodeJson(), saved);
+      expect(ink.canUndo, isFalse);
+    });
+
+    testWidgets('a palm between stylus taps cannot commit either erase', (tester) async {
+      await tester.openBoard(tool: 'eraser');
+      final cam = tester.canvas.cameraListenable!.value;
+      final ink = tester.canvas.ink
+        ..begin(cam.screenToWorld(hit), EduBoardTool.bluePen, cam.zoom)
+        ..end();
+      final original = ink.strokes.single;
+      await tester.penTap(hit);
+      await tester.pump(const Duration(milliseconds: 40));
+      final palm = await tester.touchAt(const Offset(950, 420));
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.penTap(hit);
+      await tester.release(palm);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(tester.canvas.tool, EduBoardTool.bluePen);
+      expect(ink.strokes.single, same(original));
+      expect(ink.hasActive, isFalse);
+      expect(ink.undo(), isTrue);
+      expect(ink.strokes, isEmpty);
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('stylus double-taps over ink preserve undo and redo, single erases commit once', (tester) async {
+      await tester.openBoard(tool: 'eraser');
+      final cam = tester.canvas.cameraListenable!.value;
       final world = cam.screenToWorld(hit);
-      final ink = canvas().ink
+      final ink = tester.canvas.ink
         ..begin(world, EduBoardTool.bluePen, cam.zoom)
         ..move(world + const Offset(80, 0))
         ..end()
@@ -448,25 +614,16 @@ void main() {
         ..end()
         ..undo();
       final original = ink.strokes.single;
-      canvas().onInkChanged();
+      tester.canvas.onInkChanged();
       await tester.pump();
 
-      Future<void> tap(int pointer, {int holdMs = 20}) async {
-        final pen = await tester.createGesture(kind: PointerDeviceKind.stylus, pointer: pointer);
-        await pen.down(hit);
-        await tester.pump(Duration(milliseconds: holdMs));
-        await pen.up();
-        await pen.removePointer();
-        await tester.pump();
-      }
-
       for (final nextTool in [EduBoardTool.bluePen, EduBoardTool.eraser]) {
-        await tap(71);
+        await tester.penTap(hit);
         expect(ink.strokes.single, same(original));
         await tester.pump(const Duration(milliseconds: 310));
-        await tap(72, holdMs: 60);
+        await tester.penTap(hit, holdMs: 60);
         await tester.pump(const Duration(milliseconds: 400));
-        expect(canvas().tool, nextTool);
+        expect(tester.canvas.tool, nextTool);
         expect(ink.strokes.single, same(original));
         expect(ink.redo(), isTrue);
         expect(ink.strokes.last.kind, EduInkKind.red);
@@ -474,7 +631,7 @@ void main() {
         expect(ink.strokes.single, same(original));
       }
 
-      await tap(73);
+      await tester.penTap(hit);
       await tester.pump(const Duration(milliseconds: 400));
       expect(ink.strokes, isEmpty);
       expect(ink.undo(), isTrue);
@@ -488,101 +645,74 @@ void main() {
     testWidgets('tablet gestures trigger 2-finger undo, 3-finger redo, stylus double-tap eraser, and 140ms erase dissolve without pinch conflict', (
       tester,
     ) async {
-      tester.view.physicalSize = const Size(1280, 800);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.reset);
-
-      final doc = parseEduBoard(_v22TwoColumnJson)!;
-      // Widget tests have no platform documents directory. Exercise the preferences fallback.
-      final archive = EduBoardArchive(rootDir: () async => throw StateError('No platform storage'));
-      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive, onQuote: (_) {})));
-      await tester.pumpAndSettle();
-
-      expect(tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas)).ink.inputEnabled, isTrue);
-      // Switch to blue pen and draw a sharp-cornered "7" stroke on open canvas space.
-      await tester.tap(find.byKey(const ValueKey('tool-blue')));
-      await tester.pump();
-      final draw = await tester.startGesture(const Offset(860, 260), pointer: 10);
-      await draw.moveTo(const Offset(960, 260));
+      await tester.openBoard();
+      expect(tester.canvas.ink.inputEnabled, isTrue);
+      // Draw a sharp-cornered "7" stroke on open canvas space.
+      final draw = await tester.touchAt(const Offset(860, 260));
       await tester.pump(const Duration(milliseconds: 16));
-      await draw.moveTo(const Offset(900, 380));
+      await draw.moveTo(const Offset(960, 260), timeStamp: tester.eventTime);
       await tester.pump(const Duration(milliseconds: 16));
-      await draw.up();
+      await draw.moveTo(const Offset(900, 380), timeStamp: tester.eventTime);
+      await tester.pump(const Duration(milliseconds: 16));
+      await draw.up(timeStamp: tester.eventTime);
       await tester.pump();
       expect(find.byKey(const ValueKey('tool-clear-ink')), findsOneWidget);
 
       // 1. 2-finger pinch zoom (> 30dp move) must NOT trigger undo!
-      final p1 = await tester.startGesture(const Offset(820, 420), pointer: 21);
-      final p2 = await tester.startGesture(const Offset(920, 420), pointer: 22);
+      final p1 = await tester.touchAt(const Offset(820, 420));
+      final p2 = await tester.touchAt(const Offset(920, 420));
       await tester.pump(const Duration(milliseconds: 24));
-      await p1.moveTo(const Offset(770, 420));
-      await p2.moveTo(const Offset(970, 420));
+      await p1.moveTo(const Offset(770, 420), timeStamp: tester.eventTime);
+      await p2.moveTo(const Offset(970, 420), timeStamp: tester.eventTime);
       await tester.pump(const Duration(milliseconds: 24));
-      await p1.up();
-      await p2.up();
+      await p1.up(timeStamp: tester.eventTime);
+      await p2.up(timeStamp: tester.eventTime);
       await tester.pumpAndSettle();
       // Stroke is still intact (not undone by pinch!).
       expect(find.byKey(const ValueKey('tool-clear-ink')), findsOneWidget);
 
       // 2. 2-finger tap -> Undo!
-      final u1 = await tester.startGesture(const Offset(840, 460), pointer: 31);
-      final u2 = await tester.startGesture(const Offset(900, 460), pointer: 32);
+      final u1 = await tester.touchAt(const Offset(840, 460));
+      final u2 = await tester.touchAt(const Offset(900, 460));
       await tester.pump(const Duration(milliseconds: 40));
-      await u1.up();
-      await u2.up();
+      await u1.up(timeStamp: tester.eventTime);
+      await u2.up(timeStamp: tester.eventTime);
       await tester.pump();
       expect(find.text('已撤销'), findsOneWidget);
       expect(find.byKey(const ValueKey('tool-clear-ink')), findsNothing);
 
       // 3. 3-finger tap -> Redo!
-      final r1 = await tester.startGesture(const Offset(820, 460), pointer: 41);
-      final r2 = await tester.startGesture(const Offset(870, 460), pointer: 42);
-      final r3 = await tester.startGesture(const Offset(920, 460), pointer: 43);
+      final r1 = await tester.touchAt(const Offset(820, 460));
+      final r2 = await tester.touchAt(const Offset(870, 460));
+      final r3 = await tester.touchAt(const Offset(920, 460));
       await tester.pump(const Duration(milliseconds: 40));
-      await r1.up();
-      await r2.up();
-      await r3.up();
+      await r1.up(timeStamp: tester.eventTime);
+      await r2.up(timeStamp: tester.eventTime);
+      await r3.up(timeStamp: tester.eventTime);
       await tester.pump();
       expect(find.text('已重做'), findsOneWidget);
       expect(find.byKey(const ValueKey('tool-clear-ink')), findsOneWidget);
 
       // 4. Stylus double-tap -> toggles eraser cleanly!
-      final sTap1 = await tester.createGesture(kind: PointerDeviceKind.stylus, pointer: 51);
-      await sTap1.down(const Offset(720, 500));
-      await tester.pump(const Duration(milliseconds: 30));
-      await sTap1.up();
+      await tester.penTap(const Offset(720, 500), holdMs: 30);
       await tester.pump(const Duration(milliseconds: 60));
-      final sTap2 = await tester.createGesture(kind: PointerDeviceKind.stylus, pointer: 52);
-      await sTap2.down(const Offset(724, 502));
-      await tester.pump(const Duration(milliseconds: 30));
-      await sTap2.up();
-      await tester.pump();
+      await tester.penTap(const Offset(724, 502), holdMs: 30);
       expect(find.text('已切至橡皮擦'), findsOneWidget);
-      await sTap1.removePointer();
-      await sTap2.removePointer();
 
       // 5. Sweep eraser over canvas & settle 140ms erase dissolve ghost cleanly.
-      final eraseSwipe = await tester.startGesture(const Offset(840, 300), pointer: 61);
-      await eraseSwipe.moveTo(const Offset(980, 300));
+      final eraseSwipe = await tester.touchAt(const Offset(840, 300));
+      await tester.pump(const Duration(milliseconds: 16));
+      await eraseSwipe.moveTo(const Offset(980, 300), timeStamp: tester.eventTime);
       await tester.pump(const Duration(milliseconds: 24));
-      await eraseSwipe.up();
+      await eraseSwipe.up(timeStamp: tester.eventTime);
       await tester.pump(const Duration(milliseconds: 70)); // mid-140ms dissolve
       await tester.pumpAndSettle();
 
       // 6. Second stylus double-tap toggles back to blue pen.
-      final sTap3 = await tester.createGesture(kind: PointerDeviceKind.stylus, pointer: 53);
-      await sTap3.down(const Offset(720, 500));
-      await tester.pump(const Duration(milliseconds: 30));
-      await sTap3.up();
+      await tester.penTap(const Offset(720, 500), holdMs: 30);
       await tester.pump(const Duration(milliseconds: 60));
-      final sTap4 = await tester.createGesture(kind: PointerDeviceKind.stylus, pointer: 54);
-      await sTap4.down(const Offset(722, 500));
-      await tester.pump(const Duration(milliseconds: 30));
-      await sTap4.up();
-      await tester.pump();
+      await tester.penTap(const Offset(722, 500), holdMs: 30);
       expect(find.text('已切回蓝笔'), findsOneWidget);
-      await sTap3.removePointer();
-      await sTap4.removePointer();
 
       // Allow toast timer to expire cleanly.
       await tester.pump(const Duration(milliseconds: 1100));
