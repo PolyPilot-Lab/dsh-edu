@@ -148,10 +148,11 @@ Rect _plotBounds(WidgetTester tester, Type widget, RenderRepaintBoundary card) {
       .singleWhere((paint) => paint.painter != null && paint.size.shortestSide > 60);
   final bounds = plot.localToGlobal(Offset.zero, ancestor: card) & plot.size;
   if (widget == ConceptMapLabWidget) {
-    // Ignore the pills themselves. Only the edges between the two rows should light up.
+    // The isolated record node also dims on selection. Sample only the gap
+    // between the two causes and that next row, above all labels and nodes.
     final origin = card.localToGlobal(Offset.zero);
     final top = tester.getBottomLeft(_key('concept-node-war')).dy - origin.dy;
-    final bottom = tester.getTopLeft(_key('concept-node-crisis')).dy - origin.dy;
+    final bottom = tester.getTopLeft(_key('concept-node-record')).dy - origin.dy;
     return Rect.fromLTRB(bounds.left, top, bounds.right, bottom);
   }
   return bounds;
@@ -247,6 +248,19 @@ Future<void> _checkCard(
   final after = await _ink(tester, card, bounds);
   expect(after.length, before.length);
   final changed = before.indexed.where((e) => (e.$2 - after[e.$1]).abs() > 80);
+  if (widget == ConceptMapLabWidget) {
+    final width = bounds.right.floor() - bounds.left.ceil();
+    final origin = card.localToGlobal(Offset.zero);
+    for (final cause in ['war', 'tax']) {
+      final source = tester.getRect(_key('concept-node-$cause')).shift(-origin);
+      final highlighted = changed.where((e) {
+        final x = bounds.left.ceil() + e.$1 % width;
+        return x >= source.left && x < source.right;
+      });
+      expect(highlighted.length, greaterThan(12), reason: 'Missing highlight for $cause → crisis');
+    }
+    return;
+  }
   expect(changed.length, greaterThan(40), reason: 'The plotted content must respond to the gesture');
   if (widget == ProbabilityLabWidget) {
     // Sample across the isolated B bar above the labels. Its fills should divide the width 2:1.
