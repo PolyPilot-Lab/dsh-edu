@@ -244,7 +244,7 @@ final class _InternalCheckpoint {
     required this.advanceElapsedMs,
     required this.advanceTargetMs,
     required this.hasWordBoundaries,
-    required this.boundariesExplicitlyEmpty,
+    required this.boundariesExhausted,
     required this.scheduledCues,
   });
 
@@ -266,7 +266,7 @@ final class _InternalCheckpoint {
   final int advanceElapsedMs;
   final int advanceTargetMs;
   final bool hasWordBoundaries;
-  final bool boundariesExplicitlyEmpty;
+  final bool boundariesExhausted;
   final List<EduCueTiming> scheduledCues;
 }
 
@@ -332,7 +332,7 @@ final class EduBoardPlayer {
   int _voiceLoadElapsedMs = 0;
   bool _gateTimedOut = false;
   bool _hasWordBoundaries = false;
-  bool _boundariesExplicitlyEmpty = false;
+  bool _boundariesExhausted = false;
 
   bool _advanceArmed = false;
   int _advanceElapsedMs = 0;
@@ -621,6 +621,7 @@ final class EduBoardPlayer {
     List<EdgeWordBoundary> boundaries, {
     int elapsedMs = 0,
     int nowMs = 0,
+    bool boundariesComplete = false,
   }) {
     if (_disposed ||
         _phase == EduPlayerPhase.idle ||
@@ -636,11 +637,11 @@ final class EduBoardPlayer {
 
     if (boundaries.isEmpty) {
       _hasWordBoundaries = false;
-      _boundariesExplicitlyEmpty = true;
+      _boundariesExhausted = true;
       _scheduledCues = _buildFallbackTimings(step, candidates, writeDuration);
     } else {
       _hasWordBoundaries = true;
-      _boundariesExplicitlyEmpty = false;
+      _boundariesExhausted = boundariesComplete;
       final slotMs = math.max(1, writeDuration ~/ (candidates.length + 1));
       final resolved = resolveCueTimings(
         cues: candidates,
@@ -762,7 +763,7 @@ final class EduBoardPlayer {
         advanceElapsedMs: _advanceElapsedMs,
         advanceTargetMs: _advanceTargetMs,
         hasWordBoundaries: _hasWordBoundaries,
-        boundariesExplicitlyEmpty: _boundariesExplicitlyEmpty,
+        boundariesExhausted: _boundariesExhausted,
         scheduledCues: List<EduCueTiming>.unmodifiable(_scheduledCues),
       ),
     );
@@ -805,7 +806,7 @@ final class EduBoardPlayer {
     _advanceElapsedMs = frame.advanceElapsedMs;
     _advanceTargetMs = frame.advanceTargetMs;
     _hasWordBoundaries = frame.hasWordBoundaries;
-    _boundariesExplicitlyEmpty = frame.boundariesExplicitlyEmpty;
+    _boundariesExhausted = frame.boundariesExhausted;
     _scheduledCues = frame.scheduledCues;
     _emittedCueIds
       ..clear()
@@ -864,7 +865,7 @@ final class EduBoardPlayer {
   /// phrase cues wait for subsequent streaming chunks instead of being consumed
   /// early by writing-progress estimates, degrading cleanly on end or failure.
   bool get _awaitingWordBoundaries =>
-      !_boundariesExplicitlyEmpty && (_voiceLoadHoldActive || (_voiceStarted && !_voiceEnded));
+      !_boundariesExhausted && (_voiceLoadHoldActive || (_voiceStarted && !_voiceEnded));
 
   bool _shouldDeferTiming(EduBoardStep step, EduCueTiming timing) =>
       _awaitingWordBoundaries && !timing.matchedPhrase && _isVoiceAlignedCue(step, timing.cue);
@@ -893,7 +894,7 @@ final class EduBoardPlayer {
     _voiceLoadElapsedMs = 0;
     _gateTimedOut = false;
     _hasWordBoundaries = false;
-    _boundariesExplicitlyEmpty = false;
+    _boundariesExhausted = false;
     _disarmAdvance();
     _scheduledCues = const [];
     _emittedCueIds.clear();

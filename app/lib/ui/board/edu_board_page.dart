@@ -1571,7 +1571,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                 }
               });
               _speakStep(nextStep, forceStart: true, silentIfUnconfigured: true);
-              final nextPhase = ref.read(readAloudProvider).phaseOf(_readIdFor(nextStep));
+              final readState = ref.read(readAloudProvider);
+              final nextPhase = readState.phaseOf(_readIdFor(nextStep));
               if (nextPhase == ReadAloudPhase.loading) {
                 _handlePlayerEffects(
                   player.onVoiceLoadingChanged(nextStep.id, loading: true, nowMs: _playerNowMs()),
@@ -1579,6 +1580,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
               } else if (nextPhase == ReadAloudPhase.playing) {
                 _autoPlayHeardSpeech = true;
                 _handlePlayerEffects(player.onVoiceStarted(nextStep.id, nowMs: _playerNowMs()));
+                _syncPlayerReadAloudBoundaries(player, nextStep, null, readState, justStartedPlaying: true);
               }
             }));
           }
@@ -1665,6 +1667,36 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     unawaited(_readAloud.prefetch(_readIdFor(nextStep), spoken));
   }
 
+  void _syncPlayerReadAloudBoundaries(
+    EduBoardPlayer player,
+    EduBoardStep step,
+    ReadAloudState? prev,
+    ReadAloudState next, {
+    required bool justStartedPlaying,
+  }) {
+    if (next.activeBoundaries.isNotEmpty) {
+      _handlePlayerEffects(
+        player.onWordBoundaries(
+          step.id,
+          next.activeBoundaries,
+          elapsedMs: next.elapsedMs,
+          nowMs: _playerNowMs(),
+          boundariesComplete: next.boundariesComplete,
+        ),
+      );
+    } else if (next.boundariesComplete && (justStartedPlaying || prev?.boundariesComplete != true)) {
+      _handlePlayerEffects(
+        player.onWordBoundaries(
+          step.id,
+          const [],
+          elapsedMs: next.elapsedMs,
+          nowMs: _playerNowMs(),
+          boundariesComplete: true,
+        ),
+      );
+    }
+  }
+
   void _onReadAloudChanged(ReadAloudState? prev, ReadAloudState next) {
     if (!mounted || _doc.steps.isEmpty || _awaitingLedger) return;
 
@@ -1687,21 +1719,19 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             );
           }
         } else if (nextPhase == ReadAloudPhase.playing) {
-          if (prevPhase != ReadAloudPhase.playing) {
+          final justStartedPlaying = prevPhase != ReadAloudPhase.playing;
+          if (justStartedPlaying) {
             _autoPlayHeardSpeech = true;
             _prefetchNextStepFor(currentStep.order);
             _handlePlayerEffects(player.onVoiceStarted(currentStep.id, nowMs: _playerNowMs()));
           }
-          if (next.activeBoundaries.isNotEmpty) {
-            _handlePlayerEffects(
-              player.onWordBoundaries(
-                currentStep.id,
-                next.activeBoundaries,
-                elapsedMs: next.elapsedMs,
-                nowMs: _playerNowMs(),
-              ),
-            );
-          }
+          _syncPlayerReadAloudBoundaries(
+            player,
+            currentStep,
+            prev,
+            next,
+            justStartedPlaying: justStartedPlaying,
+          );
         } else if (prevPhase == ReadAloudPhase.loading && nextPhase == ReadAloudPhase.idle) {
           _handlePlayerEffects(
             player.onVoiceLoadingChanged(currentStep.id, loading: false, nowMs: _playerNowMs()),
@@ -1885,12 +1915,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       });
     }
     _speakStep(step, forceStart: true, silentIfUnconfigured: true);
-    final phase = ref.read(readAloudProvider).phaseOf(_readIdFor(step));
+    final readState = ref.read(readAloudProvider);
+    final phase = readState.phaseOf(_readIdFor(step));
     if (phase == ReadAloudPhase.loading) {
       _handlePlayerEffects(player.onVoiceLoadingChanged(step.id, loading: true, nowMs: _playerNowMs()));
     } else if (phase == ReadAloudPhase.playing) {
       _autoPlayHeardSpeech = true;
       _handlePlayerEffects(player.onVoiceStarted(step.id, nowMs: _playerNowMs()));
+      _syncPlayerReadAloudBoundaries(player, step, null, readState, justStartedPlaying: true);
     }
   }
 

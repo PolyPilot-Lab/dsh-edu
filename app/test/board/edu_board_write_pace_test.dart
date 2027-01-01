@@ -5,11 +5,15 @@ import 'package:dsh_app/board/edu_board_cue.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_board_player.dart';
 import 'package:dsh_app/board/edu_board_store.dart';
+import 'package:dsh_app/companion/companion_voice.dart';
+import 'package:dsh_app/companion/companion_voice_source.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/speech/edge_tts.dart';
 import 'package:dsh_app/speech/read_aloud.dart';
+import 'package:dsh_app/speech/speech_settings.dart';
 import 'package:dsh_app/state/edu_board_split_state.dart';
 import 'package:dsh_app/state/edu_edition.dart';
+import 'package:dsh_app/ui/board/edu_board_canvas.dart';
 import 'package:dsh_app/ui/board/edu_board_card.dart';
 import 'package:dsh_app/ui/board/edu_board_controllers.dart';
 import 'package:dsh_app/ui/board/edu_board_handwrite_reveal.dart';
@@ -58,6 +62,115 @@ class _DelayedStudy extends EduBoardStudy {
     final write = Completer<bool>();
     writes.add(write);
     return write.future;
+  }
+}
+
+class _HydratedPaceController extends EduBoardWritePaceController {
+  _HydratedPaceController(this._pace);
+
+  final EduBoardWritePace _pace;
+
+  @override
+  bool get isLoaded => true;
+
+  @override
+  EduBoardWritePace build() => _pace;
+
+  @override
+  Future<EduBoardWritePace> ensureLoaded() async => _pace;
+}
+
+class _FixedVoiceSettingsController extends SpeechVoiceSettingsController {
+  _FixedVoiceSettingsController(this._settings);
+
+  final CompanionVoiceSettings _settings;
+
+  @override
+  CompanionVoiceSettings? build() => _settings;
+
+  @override
+  Future<CompanionVoiceSettings> ready() async => _settings;
+}
+
+class _FakeSystemCompanionVoice extends CompanionVoice {
+  _FakeSystemCompanionVoice({this.speechDuration = const Duration(milliseconds: 3000)});
+
+  final Duration speechDuration;
+  final _fakeEvents = StreamController<CompanionVoiceEvent>.broadcast();
+  final _timers = <Timer>[];
+
+  @override
+  Stream<CompanionVoiceEvent> get events => _fakeEvents.stream;
+
+  @override
+  Future<bool> ready({String language = 'zh-CN'}) async => true;
+
+  @override
+  Future<bool> speak(String id, String text, {bool flush = false, bool ohosCall = false}) async {
+    scheduleMicrotask(() {
+      if (!_fakeEvents.isClosed) {
+        _fakeEvents.add(CompanionVoiceEvent(CompanionVoiceEventType.start, id));
+      }
+    });
+    _timers.add(
+      Timer(speechDuration, () {
+        if (!_fakeEvents.isClosed) {
+          _fakeEvents.add(CompanionVoiceEvent(CompanionVoiceEventType.done, id));
+        }
+      }),
+    );
+    return true;
+  }
+
+  @override
+  Future<void> stop() async {
+    for (final t in _timers) {
+      t.cancel();
+    }
+    _timers.clear();
+  }
+
+  @override
+  void dispose() {
+    for (final t in _timers) {
+      t.cancel();
+    }
+    _timers.clear();
+    unawaited(_fakeEvents.close());
+    super.dispose();
+  }
+}
+
+class _ControlledReadAloudController extends ReadAloudController {
+  String? lastToggledId;
+
+  @override
+  ReadAloudState build() => const ReadAloudState();
+
+  @override
+  Future<void> prefetch(String messageId, String markdown) async {}
+
+  @override
+  Future<void> toggle(String messageId, String markdown, {void Function(Object error)? onError}) async {
+    lastToggledId = messageId;
+    state = ReadAloudState(id: messageId, phase: ReadAloudPhase.loading);
+  }
+
+  void emitState(ReadAloudState next) {
+    state = next;
+  }
+
+  @override
+  void stop() {
+    if (!ref.mounted) return;
+    state = const ReadAloudState();
+  }
+
+  @override
+  void stopWhere(bool Function(String id) reading) {
+    if (!ref.mounted) return;
+    final id = state.id;
+    if (id != null && reading(id)) stop();
   }
 }
 
@@ -814,5 +927,168 @@ void main() {
       expect(failFallback.tick(3000), isEmpty);
       expect(failFallback.currentStepId, 's1');
     });
+
+    testWidgets(
+      'EduBoardPage reports empty boundaries on system TTS so dual word circles stagger along fast writing, while Edge keeps waiting (R2c)',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const c1 = EduBoardCue(
+          id: 'c1',
+          kind: EduCueKind.circle,
+          stepId: 's1',
+          target: EduCueTarget.formula,
+          word: '斜率',
+          note: '圈出斜率',
+        );
+        const c2 = EduBoardCue(
+          id: 'c2',
+          kind: EduCueKind.circle,
+          stepId: 's1',
+          target: EduCueTarget.formula,
+          word: '切线',
+          note: '圈出切线',
+        );
+        // 21 visible runes: 2 (title) + 12 (body) + 7 (formula) = 21 chars.
+        // At fast pace (12 chars/s): 21 * 1000 / 12 = 1750ms -> 2 cues stagger at ~583ms & ~1166ms.
+        const s1 = EduBoardStep(
+          id: 's1',
+          columnIndex: 0,
+          order: 0,
+          kind: EduStepKind.derivation,
+          title: '求导',
+          body: '先求导数斜率再写切线方程',
+          formula: 'y=2x-10',
+          say: '先求导数斜率再写切线方程',
+          cues: [c1, c2],
+        );
+        const doc = EduBoardDoc(
+          id: 'page-r2c-board',
+          title: 'R2c Page Dual Circle',
+          columns: [EduBoardColumn(id: 'c1', title: 'Col', steps: [s1])],
+          steps: [s1],
+        );
+        final archive = EduBoardArchive(rootDir: () async => throw StateError('memory'));
+
+        // 1. Production ReadAloudController + CompanionVoiceSource.system (3000ms utterance, no word boundaries):
+        // boundariesComplete == true triggers explicit empty-boundaries fallback so c1 and c2 fire separately
+        // around ~583ms and ~1166ms during writing rather than colliding in a single end-of-speech frame at 3000ms.
+        final fakeVoice = _FakeSystemCompanionVoice(speechDuration: const Duration(milliseconds: 3000));
+        addTearDown(fakeVoice.dispose);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              eduBoardWritePaceProvider.overrideWith(() => _HydratedPaceController(EduBoardWritePace.fast)),
+              speechVoiceSettingsProvider.overrideWith(
+                () => _FixedVoiceSettingsController(const CompanionVoiceSettings(source: CompanionVoiceSource.system)),
+              ),
+              companionVoiceProvider.overrideWithValue(fakeVoice),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: L10n.localizationsDelegates,
+              supportedLocales: L10n.supportedLocales,
+              locale: const Locale('zh'),
+              theme: buildLightTheme(),
+              home: EduBoardPage(doc: doc, archive: archive, autoStartLecture: true),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        final container = ProviderScope.containerOf(tester.element(find.byType(EduBoardPage)));
+        final readState = container.read(readAloudProvider);
+        expect(readState.phase, ReadAloudPhase.playing);
+        expect(readState.activeBoundaries, isEmpty);
+        expect(readState.boundariesComplete, isTrue);
+
+        List<String> activeCueIds() {
+          final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+          return [for (final c in canvas.teacherCuesGetter!()) c.cue.id];
+        }
+
+        // Before first fallback slot (~583ms): neither circle cue active yet.
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(activeCueIds(), isEmpty);
+
+        // Past first slot (~583ms) and before second (~1166ms): c1 is shown on screen ALONE.
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(activeCueIds(), ['c1']);
+
+        // Past second slot (~1166ms) and still well before 3000ms speech end: c2 appears separately after c1 (not collided at 3000ms!).
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(activeCueIds().first, 'c2');
+
+        // Let 3000ms system utterance finish cleanly.
+        await tester.pump(const Duration(milliseconds: 1800));
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+
+        // 2. Edge TTS with incomplete chunks (boundariesComplete == false): page MUST NOT report empty
+        // boundaries early, waiting until chunked boundaries arrive to fire c1 and c2 on the voice clock.
+        final controlled = _ControlledReadAloudController();
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              eduBoardWritePaceProvider.overrideWith(() => _HydratedPaceController(EduBoardWritePace.fast)),
+              readAloudProvider.overrideWith(() => controlled),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: L10n.localizationsDelegates,
+              supportedLocales: L10n.supportedLocales,
+              locale: const Locale('zh'),
+              theme: buildLightTheme(),
+              home: EduBoardPage(doc: doc, archive: archive, autoStartLecture: true),
+            ),
+          ),
+        );
+        await tester.pump();
+        final readId = controlled.lastToggledId!;
+
+        // Edge starts playing while chunk 1 boundaries haven't landed yet (boundariesComplete == false).
+        controlled.emitState(
+          ReadAloudState(
+            id: readId,
+            phase: ReadAloudPhase.playing,
+            elapsedMs: 0,
+            activeBoundaries: const [],
+            boundariesComplete: false,
+          ),
+        );
+        await tester.pump();
+        // Past both writing fallback slots (~583ms and ~1166ms): neither explicit word cue fired early!
+        await tester.pump(const Duration(milliseconds: 1200));
+        expect(activeCueIds(), isEmpty);
+
+        // Chunked boundaries arrive at 1200ms placing '斜率' at 1500ms (-120 -> 1380ms) and '切线' at 2100ms (-120 -> 1980ms).
+        controlled.emitState(
+          ReadAloudState(
+            id: readId,
+            phase: ReadAloudPhase.playing,
+            elapsedMs: 1200,
+            activeBoundaries: const [
+              EdgeWordBoundary(offsetMs: 0, durationMs: 600, text: '先求导数'),
+              EdgeWordBoundary(offsetMs: 1500, durationMs: 300, text: '斜率'),
+              EdgeWordBoundary(offsetMs: 2100, durationMs: 300, text: '切线'),
+            ],
+            boundariesComplete: true,
+          ),
+        );
+        await tester.pump();
+        expect(activeCueIds(), isEmpty);
+
+        await tester.pump(const Duration(milliseconds: 250)); // t=1450ms > 1380ms
+        expect(activeCueIds(), ['c1']);
+
+        await tester.pump(const Duration(milliseconds: 600)); // t=2050ms > 1980ms
+        expect(activeCueIds().first, 'c2');
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
   });
 }
