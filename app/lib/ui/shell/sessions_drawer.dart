@@ -1427,6 +1427,11 @@ List<EduDrawerSubjectGroup> _buildEduSubjectGroups({
       title: snap.title,
       stepCount: snap.stepCount,
       inkCount: snap.inkStrokeCount,
+      revealedCount: snap.revealedCount,
+      summary: snap.summary,
+      labLabels: snap.labLabels,
+      sourceFileName: snap.sourceFileName,
+      updatedAtLabel: formatEduRecordTimeLabel(snap.updatedAtDateTime, now),
     );
     _EduSubjectBucket? target;
     final linkedBookId = boardIdToBookId[snap.shelfKey];

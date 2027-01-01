@@ -7,6 +7,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
 import 'package:path_provider/path_provider.dart';
@@ -15,6 +16,14 @@ import 'edu_board_encoding.dart';
 import 'edu_board_ink.dart';
 import 'edu_board_model.dart';
 import 'edu_board_stream.dart';
+
+/// Only steps present in both documents can carry progress. Matching IDs
+/// alone cannot establish that a replacement still teaches the same content.
+int? sharedEduBoardStepCount(EduBoardDoc? previous, EduBoardDoc? next) {
+  if (previous == null || next == null || previous.effectiveLedgerKey != next.effectiveLedgerKey) return null;
+  if (!sameEduBoardStepPrefix(previous, next)) return null;
+  return math.min(previous.steps.length, next.steps.length);
+}
 
 /// A step-local key alone cannot identify a prompt. Keep the correspondence
 /// with the snapshot's owner and pass it only to the ledger being restored.
@@ -42,7 +51,12 @@ final class EduBoardSnapshot {
     this.surface = EduBoardSurface.whiteboard,
     this.stepCount = 0,
     this.inkStrokeCount = 0,
+    this.summary,
+    this.labLabels = const [],
+    this.sourceFileName,
+    this.sourceFileExt,
     required this.updatedAt,
+    this.supersededDigests = const [],
   });
 
   /// The effective document takes precedence over a caller's original chat fence.
@@ -59,7 +73,8 @@ final class EduBoardSnapshot {
     final resolvedStrokeCount = inkStrokeCount ?? _countValidInkStrokes(inkJson);
     // Normalize raw JSON, NDJSON and fenced messages exactly as the chat resolver does.
     final source = rawBoardJson == null ? null : parseStreamingEduBoard(rawBoardJson, fallbackId: doc.id)?.doc;
-    final resolvedReveal = revealedCount ?? (doc.revealStepByStep ? (doc.steps.isEmpty ? 0 : 1) : doc.steps.length);
+    final resolvedReveal = (revealedCount ?? (doc.revealStepByStep ? 1 : doc.steps.length)).clamp(0, doc.steps.length);
+    final preview = _visiblePreview(doc, resolvedReveal);
     return EduBoardSnapshot(
       id: doc.id,
       title: doc.title,
@@ -69,10 +84,14 @@ final class EduBoardSnapshot {
       rawBoardJson: encodeEduBoard(doc),
       sourceDigest: source != null && source.id == doc.id ? _boardDigest(encodeEduBoard(source)) : null,
       inkJson: inkJson,
-      revealedCount: resolvedReveal < 0 ? 0 : resolvedReveal,
+      revealedCount: resolvedReveal,
       surface: surface,
       stepCount: doc.steps.length,
       inkStrokeCount: resolvedStrokeCount < 0 ? 0 : resolvedStrokeCount,
+      summary: preview.summary,
+      labLabels: preview.labs,
+      sourceFileName: preview.source,
+      sourceFileExt: preview.source == null ? null : _extractFileExt(preview.source!),
       updatedAt: (updatedAt != null && updatedAt.trim().isNotEmpty)
           ? updatedAt.trim()
           : DateTime.now().toUtc().toIso8601String(),
@@ -101,8 +120,24 @@ final class EduBoardSnapshot {
   final int stepCount;
   final int inkStrokeCount;
 
+  /// Concise, plain-text explanation summary for drawer/bookshelf cards.
+  final String? summary;
+
+  /// Distinct interactive lab labels embedded in this board (e.g. `切线可动实验`).
+  final List<String> labLabels;
+
+  /// Optional linked source file or photo name (e.g. `高数期末模拟卷A.pdf`).
+  final String? sourceFileName;
+
+  /// Optional uppercase extension badge for [sourceFileName] (e.g. `PDF`, `PNG`).
+  final String? sourceFileExt;
+
   /// ISO-8601 timestamp string (UTC recommended).
   final String updatedAt;
+
+  /// Resolved documents may differ from their source fence after patches.
+  /// Consecutive corrections must retire each of those payloads independently.
+  final List<String> supersededDigests;
 
   /// Parsed UTC [DateTime] for [updatedAt], or null if malformed.
   DateTime? get updatedAtDateTime => DateTime.tryParse(updatedAt)?.toUtc();
@@ -114,7 +149,9 @@ final class EduBoardSnapshot {
   bool get hasInk => inkStrokeCount > 0;
 
   /// Parses [rawBoardJson] back into an [EduBoardDoc], or null if absent/invalid.
-  EduBoardDoc? parseBoardDoc() {
+  EduBoardDoc? parseBoardDoc() => _parseArchive(rawBoardJson, id);
+
+  static EduBoardDoc? _parseArchive(String rawBoardJson, String id) {
     if (rawBoardJson.isEmpty || rawBoardJson.length > EduBoardArchive.maxRawBoardBytes) return null;
     try {
       final map = jsonDecode(rawBoardJson);
@@ -209,21 +246,48 @@ final class EduBoardSnapshot {
     int? stepCount,
     int? inkStrokeCount,
     String? updatedAt,
-  }) => EduBoardSnapshot(
-    id: id ?? this.id,
-    title: title ?? this.title,
-    subject: subject ?? this.subject,
-    ledgerKey: ledgerKey ?? this.ledgerKey,
-    sessionId: sessionId ?? this.sessionId,
-    rawBoardJson: rawBoardJson ?? this.rawBoardJson,
-    sourceDigest: sourceDigest ?? this.sourceDigest,
-    inkJson: inkJson ?? this.inkJson,
-    revealedCount: revealedCount ?? this.revealedCount,
-    surface: surface ?? this.surface,
-    stepCount: stepCount ?? this.stepCount,
-    inkStrokeCount: inkStrokeCount ?? this.inkStrokeCount,
-    updatedAt: updatedAt ?? this.updatedAt,
-  );
+    List<String>? supersededDigests,
+  }) {
+    final count = revealedCount ?? this.revealedCount;
+    final payload = rawBoardJson ?? this.rawBoardJson;
+    // Stripping the payload for an index preserves its preview. Any new board
+    // or change of progress must rebuild *all* visible fields together.
+    final refresh = count != this.revealedCount || (rawBoardJson != null && rawBoardJson.isNotEmpty);
+    final preview = refresh
+        ? _visiblePreview(_parseArchive(payload, id ?? this.id), count)
+        : (summary: summary, labs: labLabels, source: sourceFileName);
+    return EduBoardSnapshot(
+      id: id ?? this.id,
+      title: title ?? this.title,
+      subject: subject ?? this.subject,
+      ledgerKey: ledgerKey ?? this.ledgerKey,
+      sessionId: sessionId ?? this.sessionId,
+      rawBoardJson: payload,
+      sourceDigest: sourceDigest ?? this.sourceDigest,
+      inkJson: inkJson ?? this.inkJson,
+      revealedCount: count,
+      surface: surface ?? this.surface,
+      stepCount: stepCount ?? this.stepCount,
+      inkStrokeCount: inkStrokeCount ?? this.inkStrokeCount,
+      summary: preview.summary,
+      labLabels: preview.labs,
+      sourceFileName: preview.source,
+      sourceFileExt: preview.source == null ? null : _extractFileExt(preview.source!),
+      updatedAt: updatedAt ?? this.updatedAt,
+      supersededDigests: supersededDigests ?? this.supersededDigests,
+    );
+  }
+
+  // Earlier previews could count a later column too soon after clipping the first.
+  static const _previewVersion = 3;
+
+  Map<String, Object?> get _previewJson => {
+    'version': _previewVersion,
+    'revealedCount': revealedCount,
+    'summary': ?summary,
+    if (labLabels.isNotEmpty) 'labs': labLabels,
+    'source': ?sourceFileName,
+  };
 
   /// Full serialization for `boards/<safeId>.json`.
   Map<String, Object?> toJson() => {
@@ -239,7 +303,9 @@ final class EduBoardSnapshot {
     'surface': surface.name,
     'stepCount': stepCount,
     'inkStrokeCount': inkStrokeCount,
+    'visiblePreview': _previewJson,
     'updatedAt': updatedAt,
+    if (supersededDigests.isNotEmpty) 'supersededDigests': supersededDigests,
   };
 
   /// Lightweight serialization for `index.json` (omits large board/ink payloads).
@@ -254,6 +320,7 @@ final class EduBoardSnapshot {
     'surface': surface.name,
     'stepCount': stepCount,
     'inkStrokeCount': inkStrokeCount,
+    'visiblePreview': _previewJson,
     'updatedAt': updatedAt,
   };
 
@@ -269,6 +336,22 @@ final class EduBoardSnapshot {
     final stepCount = _nonNegInt(map['stepCount']);
     final inkStrokeCount = _nonNegInt(map['inkStrokeCount']);
     final updatedAt = _nonEmptyStr(map['updatedAt']) ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true).toIso8601String();
+    // Legacy metadata came from the whole board. Only a preview bound to
+    // this exact progress is reusable; otherwise derive it from the payload.
+    final cache = map['visiblePreview'];
+    final preview = cache is Map &&
+        cache['version'] == _previewVersion &&
+        cache['revealedCount'] == revealedCount &&
+        revealedCount > 0
+        ? (
+            summary: _nonEmptyStr(cache['summary']),
+            labs: List<String>.unmodifiable([
+              if (cache['labs'] case final List labs)
+                for (final entry in labs.take(3)) ?_nonEmptyStr(entry),
+            ]),
+            source: _nonEmptyStr(cache['source']),
+          )
+        : _visiblePreview(_parseArchive(rawBoardJson, id), revealedCount);
     return EduBoardSnapshot(
       id: id,
       title: title,
@@ -282,7 +365,15 @@ final class EduBoardSnapshot {
       surface: EduBoardSurface.parse(map['surface']),
       stepCount: stepCount,
       inkStrokeCount: inkStrokeCount,
+      summary: preview.summary,
+      labLabels: preview.labs,
+      sourceFileName: preview.source,
+      sourceFileExt: preview.source == null ? null : _extractFileExt(preview.source!),
       updatedAt: updatedAt,
+      supersededDigests: switch (map['supersededDigests']) {
+        final List digests => List<String>.unmodifiable(digests.whereType<String>().toSet()),
+        _ => const [],
+      },
     );
   }
 
@@ -302,7 +393,12 @@ final class EduBoardSnapshot {
           surface == other.surface &&
           stepCount == other.stepCount &&
           inkStrokeCount == other.inkStrokeCount &&
-          updatedAt == other.updatedAt;
+          summary == other.summary &&
+          _stringListEquals(labLabels, other.labLabels) &&
+          sourceFileName == other.sourceFileName &&
+          sourceFileExt == other.sourceFileExt &&
+          updatedAt == other.updatedAt &&
+          _stringListEquals(supersededDigests, other.supersededDigests);
 
   @override
   int get hashCode => Object.hash(
@@ -318,7 +414,12 @@ final class EduBoardSnapshot {
     surface,
     stepCount,
     inkStrokeCount,
+    summary,
+    Object.hashAll(labLabels),
+    sourceFileName,
+    sourceFileExt,
     updatedAt,
+    Object.hashAll(supersededDigests),
   );
 
   @override
@@ -400,36 +501,55 @@ class EduBoardArchive {
   });
 
   /// Merge the resolved content under the same lock as ink and progress writes.
-  /// Only an observed [liveUpdate] can intentionally replace an edit with a raw card.
+  /// Opening an earlier chat card must not roll an expanded board back to its base.
+  /// Only an observed [liveUpdate] may intentionally replace a longer document.
   Future<EduBoardSnapshot?> saveDocument(
     EduBoardSnapshot document, {
     bool liveUpdate = false,
   }) => _serialized((root) async {
     final previous = await _readSnapshot(root, document.id, document.sessionId);
     if (previous == null) return _saveSnapshot(root, document);
-    if (previous.rawBoardJson == document.rawBoardJson ||
-        (previous.hasBoardPayload && previous.stepCount > document.stepCount)) {
-      return null;
-    }
-    if (!liveUpdate && previous.hasBoardPayload && previous.stepCount == document.stepCount) {
+    if (previous.rawBoardJson == document.rawBoardJson) return null;
+    final prior = previous.parseBoardDoc();
+    final next = document.parseBoardDoc();
+    final oldLength = prior?.steps.length ?? previous.stepCount;
+    final newLength = next?.steps.length ?? document.stepCount;
+    final shorter = previous.hasBoardPayload && oldLength > newLength;
+    if (shorter && !liveUpdate) return null;
+    if (!liveUpdate && previous.hasBoardPayload) {
       final incoming = _boardDigest(document.rawBoardJson);
-      // A decoded replay may lack a fence. A full-screen card may instead carry a
-      // different, older fence for the same ID. Neither can supersede an edit.
-      // An explicitly reopened split card has no raw fence. Its age cannot be
-      // established, so only an observed live update may replace the stored body.
-      if (document.sourceDigest == null || incoming == previous.sourceDigest) return null;
-      if (incoming == document.sourceDigest && previous.sourceDigest != _boardDigest(previous.rawBoardJson)) {
-        // This includes legacy payloads without provenance. An unedited,
-        // identified source can still be superseded by a new complete board.
-        return null;
+      // A decoded replay may lack a fence. A full-screen card may instead carry
+      // a different, older fence for the same ID. Neither can supersede an edit.
+      // The original fence can be longer after a voice correction. Compare the
+      // payload, not just its length or origin: a real append has a new digest.
+      if (incoming == previous.sourceDigest || previous.supersededDigests.contains(incoming)) return null;
+      if (oldLength == newLength && document.sourceDigest == null) return null;
+      if (oldLength == newLength &&
+          incoming == document.sourceDigest &&
+          previous.sourceDigest != _boardDigest(previous.rawBoardJson)) {
+        // Only enrich a legacy snapshot if its complete canonical content is unchanged.
+        if (previous.sourceDigest != null || prior == null || encodeEduBoard(prior) != document.rawBoardJson) {
+          return null;
+        }
       }
     }
+    // A non-final column insertion changes the flattened prefix even when the board grows.
+    // A background title correction changes the derived ledger key. It is
+    // not a learner action and must not reopen a fully concealed snapshot.
+    final limit = !liveUpdate && previous.revealedCount == 0
+        ? 0
+        : shorter
+        ? null
+        : sharedEduBoardStepCount(prior, next);
     return _saveSnapshot(root, document.copyWith(
       sourceDigest: document.sourceDigest ?? previous.sourceDigest,
+      supersededDigests: shorter
+          ? List<String>.unmodifiable({...previous.supersededDigests, _boardDigest(previous.rawBoardJson)})
+          : previous.supersededDigests,
       inkJson: previous.inkJson,
       inkStrokeCount: previous.inkStrokeCount,
       surface: previous.surface,
-      revealedCount: previous.revealedCount,
+      revealedCount: limit == null ? document.revealedCount : previous.revealedCount.clamp(0, limit),
     ));
   });
 
@@ -551,11 +671,13 @@ class EduBoardArchive {
   });
 
   /// Atomically updates the revealed step progress for an existing board.
-  /// Returns the updated [EduBoardSnapshot], or null if [id] does not exist.
+  /// Reject a stale [source] even when its ID and step IDs match the stored board.
+  /// Return the current snapshot unchanged in that case, or null if the board is absent.
   Future<EduBoardSnapshot?> updateRevealedCount(
     String id,
     int count, {
     String? sessionId,
+    EduBoardDoc? source,
   }) => _serialized((root) async {
     final trimmed = id.trim();
     if (trimmed.isEmpty) return null;
@@ -563,8 +685,12 @@ class EduBoardArchive {
     final existing = await _readSnapshot(root, trimmed, sessionId);
     if (existing == null) return null;
 
+    final stored = existing.parseBoardDoc();
+    final limit = source == null ? stored?.steps.length : sharedEduBoardStepCount(stored, source);
+    // A late reveal from before a truncation must not authorize a future append.
+    if (limit == null || (source != null && count > limit)) return existing;
     final updated = existing.copyWith(
-      revealedCount: count < 0 ? 0 : count,
+      revealedCount: count.clamp(0, limit),
       updatedAt: _nowIso(),
     );
     return _saveSnapshot(root, updated);
@@ -642,7 +768,7 @@ class EduBoardArchive {
     if (effectiveRawBoard.isNotEmpty) {
       _validatePayloadCaps(rawBoardJson: effectiveRawBoard);
     }
-    final parsedDoc = effectiveRawBoard.trim().isEmpty ? null : parseEduBoard(effectiveRawBoard, fallbackId: trimmed);
+    final parsedDoc = EduBoardSnapshot._parseArchive(effectiveRawBoard, trimmed);
     final created = EduBoardSnapshot(
       id: trimmed,
       title: (title != null && title.trim().isNotEmpty) ? title.trim() : (parsedDoc?.title ?? '已迁移白板'),
@@ -786,14 +912,32 @@ class EduBoardArchive {
         if (decoded is Map && decoded['entries'] is List) {
           final records = <_IndexRecord>[];
           final seenIds = <(String?, String)>{};
+          var upgraded = false;
           for (final item in decoded['entries'] as List) {
             if (item is! Map) continue;
             final snap = EduBoardSnapshot.fromJson(item);
             if (snap == null || !seenIds.add(snap._identity)) continue;
             final rawName = _nonEmptyStr(item['fileName']) ?? '${sanitizeBoardId(snap.id)}.json';
-            records.add(_IndexRecord(snapshot: snap, fileName: rawName));
+            var meta = snap;
+            final cached = item['visiblePreview'];
+            if (cached is! Map ||
+                cached['version'] != EduBoardSnapshot._previewVersion ||
+                cached['revealedCount'] != snap.revealedCount) {
+              // Migrate once, keeping a metadata-only entry if its board file is gone.
+              upgraded = true;
+              final file = _boardFileFromFileName(_boardsDir(root), rawName);
+              final full = file == null ? null : await _readBoardPayloadFile(file);
+              if (full != null && full._identity == snap._identity) {
+                final visible = full.revealedCount > snap.revealedCount
+                    ? full.copyWith(revealedCount: snap.revealedCount)
+                    : full;
+                meta = visible.copyWith(rawBoardJson: '', inkJson: '[]');
+              }
+            }
+            records.add(_IndexRecord(snapshot: meta, fileName: rawName));
           }
           _sortRecordsNewestFirst(records);
+          if (upgraded) await _writeIndex(root, records);
           return records;
         }
       } catch (_) {
@@ -905,4 +1049,110 @@ int _countValidInkStrokes(String inkJson) {
   if (inkJson.trim().isEmpty || inkJson.trim() == '[]') return 0;
   final controller = EduInkController()..loadJson(inkJson);
   return controller.strokes.length;
+}
+
+bool _stringListEquals(List<String> a, List<String> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+String? _extractFileExt(String fileName) {
+  final base = fileName.trim().split(RegExp(r'[/\\]')).last;
+  final dot = base.lastIndexOf('.');
+  if (dot <= 0 || dot >= base.length - 1) return null;
+  final ext = base.substring(dot + 1).trim();
+  if (ext.isEmpty || ext.length > 6 || !RegExp(r'^[A-Za-z0-9]+$').hasMatch(ext)) return null;
+  return ext.toUpperCase();
+}
+
+String _cleanBoardText(String raw) => raw
+    .replaceAll(r'$$', ' ')
+    .replaceAll(r'$', '')
+    .replaceAll(RegExp(r'\\[a-zA-Z]+'), ' ')
+    .replaceAll(RegExp(r'[{}*`#]+'), '')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();
+
+// Apply the reveal boundary before filtering, including when the first card is a hint.
+Iterable<EduBoardStep> _visibleSteps(EduBoardDoc doc, int count) =>
+    doc.steps.take(count < 0 ? 0 : count).where((step) => !step.kind.isAssistedReveal && step.predict == null);
+
+({String? summary, List<String> labs, String? source}) _visiblePreview(EduBoardDoc? doc, int count) {
+  if (doc == null || count <= 0) return (summary: null, labs: const [], source: null);
+  return (
+    summary: summarizeEduBoardDoc(doc, revealedCount: count),
+    labs: extractEduBoardLabLabels(doc, revealedCount: count),
+    source: extractEduBoardSourceFile(doc, revealedCount: count),
+  );
+}
+
+/// Builds a concise, human-readable 1-line summary of what [doc] explains
+/// (used in whiteboard explanation records & bookshelf cards).
+String? summarizeEduBoardDoc(EduBoardDoc doc, {required int revealedCount, int maxChars = 64}) {
+  if (revealedCount <= 0) return null;
+  final visible = _visibleSteps(doc, revealedCount);
+  if (visible.isEmpty) return null;
+
+  final stepTitles = <String>[];
+  final seenTitles = <String>{};
+  for (final step in visible) {
+    final cleaned = _cleanBoardText(step.title);
+    if (cleaned.isEmpty || cleaned == doc.title.trim()) continue;
+    if (seenTitles.add(cleaned)) stepTitles.add(cleaned);
+    if (stepTitles.length >= 3) break;
+  }
+
+  String candidate;
+  if (stepTitles.length >= 2) {
+    candidate = stepTitles.join(' → ');
+  } else {
+    final first = visible.first;
+    final body = _cleanBoardText(first.body);
+    final say = _cleanBoardText(first.say ?? '');
+    final title = stepTitles.isNotEmpty ? stepTitles.first : '';
+    if (title.isNotEmpty && body.isNotEmpty && !body.startsWith(title)) {
+      candidate = '$title：$body';
+    } else if (body.isNotEmpty) {
+      candidate = body;
+    } else if (say.isNotEmpty) {
+      candidate = say;
+    } else {
+      candidate = title;
+    }
+  }
+
+  candidate = candidate.trim();
+  if (candidate.isEmpty) return null;
+  if (candidate.length <= maxChars) return candidate;
+  return '${candidate.substring(0, maxChars).trimRight()}…';
+}
+
+/// Extracts up to 3 distinct interactive lab labels embedded in [doc].
+List<String> extractEduBoardLabLabels(EduBoardDoc doc, {required int revealedCount}) {
+  final labels = <String>[];
+  final seen = <String>{};
+  for (final step in _visibleSteps(doc, revealedCount)) {
+    if (step.lab case final lab?) {
+      if (seen.add(lab.typeLabel)) labels.add(lab.typeLabel);
+    } else if (step.uiJson != null) {
+      if (seen.add('交互图表')) labels.add('交互图表');
+    }
+    if (labels.length >= 3) break;
+  }
+  return List.unmodifiable(labels);
+}
+
+/// Extracts the first linked source file name declared on a visible step of [doc].
+String? extractEduBoardSourceFile(EduBoardDoc doc, {required int revealedCount}) {
+  for (final step in _visibleSteps(doc, revealedCount)) {
+    final file = step.sourceRef?.file.trim();
+    if (file != null && file.isNotEmpty && file != '课程资料') {
+      return file;
+    }
+  }
+  return null;
 }

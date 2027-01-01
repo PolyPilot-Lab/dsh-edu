@@ -570,17 +570,24 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (ownerChanged ||
         (!identical(oldWidget.doc, widget.doc) &&
             (_doc.id != widget.doc.id || _doc.effectiveLedgerKey != widget.doc.effectiveLedgerKey))) {
-      _switchDocument(widget.doc);
+      // A stream can receive its final board ID after its first complete step.
+      // Only a completion from the same owner can supersede a longer archive.
+      _switchDocument(widget.doc, liveUpdate: !ownerChanged && oldWidget.isStreaming && !widget.isStreaming);
       _scheduleInitialPresentation();
     } else if (!identical(oldWidget.doc, widget.doc) || (oldWidget.isStreaming && !widget.isStreaming)) {
       if (_player != null && !identical(_doc, widget.doc)) _stopAutoPlay();
       final prevLen = _doc.steps.length;
-      final wasAllRevealed = _revealedCount >= prevLen;
+      final replacing = !widget.isStreaming && !oldWidget.isStreaming && !sameEduBoardStepPrefix(_doc, widget.doc);
       _doc = widget.doc;
+      if (replacing) {
+        // A delayed focus on the previous answer can still resolve to the same step ID.
+        _clearActiveCues(notify: false, immediate: true);
+        _resetAssistAuthorization();
+      }
       final doc = _doc;
-      final target = widget.isStreaming || oldWidget.isStreaming || !doc.revealStepByStep || wasAllRevealed
+      final target = widget.isStreaming || oldWidget.isStreaming || !doc.revealStepByStep
           ? doc.steps.length
-          : _revealedCount.clamp(1, doc.steps.length);
+          : replacing ? 1 : _revealedCount.clamp(1, doc.steps.length);
       _revealedCount = _authorizedPrefix(target);
       _activeIndex = _activeIndex.clamp(0, math.max(0, _revealedCount - 1));
       // A complete replacement can arrive in one frame. Rebuilding the
@@ -607,7 +614,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
   }
 
-  void _switchDocument(EduBoardDoc doc) {
+  // Step IDs and kinds can survive a replacement even when the answer changes.
+  void _resetAssistAuthorization() {
+    _reportedAssistIds.clear();
+    _assistWrites.clear();
+    _assistFailed = false;
+  }
+
+  void _switchDocument(EduBoardDoc doc, {bool liveUpdate = false}) {
     final oldPrefix = _readPrefix;
     _stopAutoPlay();
     _resetTimeRefState();
@@ -618,11 +632,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _measuredHeights.clear();
     _measuredAnchors.clear();
     _anchorVersion++;
-    _reportedAssistIds.clear();
+    _resetAssistAuthorization();
     _peekedVariantKeys.clear();
     _missedChoiceKeys.clear();
-    _assistWrites.clear();
-    _assistFailed = false;
     _circledStepIds = const {};
     _activeLassoRegion = null;
     _lastFocusedIndex = null;
@@ -640,7 +652,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     } else {
       _initialFramed = false;
     }
-    _restoration = _restoreState();
+    _restoration = _restoreState(liveUpdate: liveUpdate);
   }
 
   bool get _isTutorial => _doc.id.startsWith('edu-sample');
@@ -720,7 +732,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
   }
 
-  Future<void> _restoreState() async {
+  Future<void> _restoreState({bool liveUpdate = false}) async {
     final gen = ++_restoreGeneration;
     _restoreHost = _owner.read(activeHostProvider);
     _archive = widget.archive ?? _owner.read(eduBoardArchiveProvider);
@@ -728,7 +740,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _legacyRetestSource = null;
     _ink.inputEnabled = false;
     _revealChangedWhileRestoring = false;
-    _liveUpdateWhileRestoring = false;
+    _liveUpdateWhileRestoring = liveUpdate;
     final doc = _archiveDoc;
     final docId = doc.id;
     final revealStepByStep = doc.revealStepByStep;
@@ -798,7 +810,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _inkVersion++;
     }
     if (effectiveReveal != null && _doc.revealStepByStep && !_revealChangedWhileRestoring) {
-      restoreCount = effectiveReveal.clamp(1, _doc.steps.length);
+      final limit = archiveSnap == null
+          ? _doc.steps.length
+          : sharedEduBoardStepCount(archiveSnap.parseBoardDoc(), _doc);
+      if (limit != null && limit > 0) restoreCount = effectiveReveal.clamp(1, limit);
     }
     setState(() => _ink.inputEnabled = true);
     _saveDocument(liveUpdate: _liveUpdateWhileRestoring);
@@ -847,7 +862,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final sessionId = widget.study?.sessionId;
     final archive = _archive;
     try {
-      final saved = await archive.updateRevealedCount(docId, count, sessionId: sessionId);
+      final saved = await archive.updateRevealedCount(docId, count, sessionId: sessionId, source: _doc);
       if (saved != null) {
         await _notifyArchiveSaved(saved);
         return;
@@ -1048,14 +1063,19 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (updated == null || !mounted) return;
     setState(() {
       if (updated.id != _doc.id || updated.effectiveLedgerKey != _doc.effectiveLedgerKey) {
-        _switchDocument(updated);
+        _switchDocument(updated, liveUpdate: true);
       } else {
         _stopAutoPlay();
         _clearActiveCues(notify: false, immediate: true);
+        final continuing = sameEduBoardStepPrefix(_doc, updated);
         _doc = updated;
-        _revealedCount = _authorizedPrefix(_openingCount);
+        if (!continuing) _resetAssistAuthorization();
+        final target = continuing && updated.revealStepByStep
+            ? _revealedCount.clamp(1, updated.steps.length)
+            : _openingCount;
+        _revealedCount = _authorizedPrefix(target);
         _activeIndex = 0;
-        _saveDocument();
+        _saveDocument(liveUpdate: true);
       }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {

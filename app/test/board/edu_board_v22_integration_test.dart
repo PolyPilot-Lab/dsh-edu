@@ -270,6 +270,34 @@ void main() {
       expect(tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas)).activeStepId, 's1');
     });
 
+    testWidgets('a delayed focus cannot reveal a replacement hint with the same board and step IDs', (tester) async {
+      final assisted = <String>[];
+      Widget board(String hint) => _wrap(
+        EduBoardPage(
+          doc: parseEduBoardMap({
+            'id': 'reused',
+            'title': '练习',
+            'reveal': 'step',
+            'steps': [
+              {'id': 's1', 'kind': 'problem', 'body': '题干'},
+              {'id': 's2', 'kind': 'hint', 'body': hint},
+            ],
+          })!,
+          initialCues: const [EduBoardCue(id: 'focus', kind: EduCueKind.focus, stepId: 's2')],
+          onAssistReveal: (step) => assisted.add(step.id),
+        ),
+      );
+      await tester.pumpWidget(board('旧提示'));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpWidget(board('新提示'));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(assisted, isEmpty);
+      final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+      expect(canvas.activeStepId, 's1');
+      expect(canvas.layout.steps.keys, ['s1']);
+    });
+
     testWidgets('wires PP handwriting fonts, EduBoardTitleBrush, EduBoardHandwriteReveal, and formula crossfade', (
       tester,
     ) async {

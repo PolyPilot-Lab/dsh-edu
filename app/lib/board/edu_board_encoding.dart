@@ -22,6 +22,18 @@ String encodeEduBoard(EduBoardDoc doc) => jsonEncode({
     ],
 });
 
+/// Appending steps, or reopening a shorter version, preserves the shared
+/// teaching sequence. Matching step IDs alone says nothing about its contents.
+bool sameEduBoardStepPrefix(EduBoardDoc a, EduBoardDoc b) {
+  if (a.id != b.id) return false;
+  for (var i = 0; i < a.steps.length && i < b.steps.length; i++) {
+    final left = a.steps[i];
+    final right = b.steps[i];
+    if (!identical(left, right) && jsonEncode(_step(left)) != jsonEncode(_step(right))) return false;
+  }
+  return true;
+}
+
 Map<String, Object?> _step(EduBoardStep step) => {
   'id': step.id,
   'kind': step.kind.name,
