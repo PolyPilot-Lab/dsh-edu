@@ -13,6 +13,7 @@ import '../board/edu_board_cue.dart';
 import '../board/edu_board_ink.dart';
 import '../board/edu_board_model.dart';
 import '../board/edu_board_store.dart';
+import 'hosts_state.dart' show activeHostProvider;
 
 /// Clock source for split whiteboard quick-exit detection; injectable in tests.
 @visibleForTesting
@@ -254,7 +255,11 @@ class EduBoardSplitRequestController extends Notifier<EduBoardSplitRequest?> {
   int _revision = 0;
 
   @override
-  EduBoardSplitRequest? build() => null;
+  EduBoardSplitRequest? build() {
+    // A pinned snapshot must not be restored into a different host's archive.
+    ref.watch(activeHostProvider);
+    return null;
+  }
 
   void set({
     EduBoardDoc? doc,
@@ -356,7 +361,10 @@ final eduBoardChatRailUnreadProvider =
 /// Whether the embedded split whiteboard is open on wide screens (>= 840dp).
 class EduBoardSplitOpenController extends Notifier<bool> {
   @override
-  bool build() => false;
+  bool build() {
+    ref.watch(activeHostProvider);
+    return false;
+  }
 
   void open() {
     ref.read(eduBoardQuickExitPromptProvider.notifier).dismiss();

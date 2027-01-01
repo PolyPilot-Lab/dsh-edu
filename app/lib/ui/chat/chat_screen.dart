@@ -4257,7 +4257,7 @@ class _EduBoardSplitPaneState extends ConsumerState<_EduBoardSplitPane> {
       isStreaming: isStreaming,
       pendingStepTitle: pendingStepTitle,
       rawBoardJson: rawBoardJson,
-      archive: ref.read(eduBoardArchiveProvider),
+      archive: ref.watch(eduBoardArchiveProvider),
       embedded: true,
       onClose: widget.onClose,
       onQuote: widget.onQuote,

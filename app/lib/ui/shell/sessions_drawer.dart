@@ -1803,7 +1803,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     final effectiveNow = widget.now ?? ref.watch(drawerClockProvider)();
     final bookshelf = ref.watch(eduBookshelfProvider);
     final ledger = ref.watch(studyLedgerProvider).value ?? StudyLedger.empty;
-    final archivedBoards = ref.watch(eduBoardSnapshotsProvider).value ?? const <EduBoardSnapshot>[];
+    final archivedBoards = ref.watch(eduBoardSnapshotsProvider).asData?.value ?? const <EduBoardSnapshot>[];
     final scope = ref.watch(drawerScopeProvider);
     final hasExistingChats = scope != null && scope.sessions.isNotEmpty;
 

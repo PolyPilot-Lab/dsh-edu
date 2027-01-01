@@ -248,6 +248,7 @@ final class EduBoardSnapshot {
 class EduBoardArchive {
   EduBoardArchive({
     Future<Directory> Function()? rootDir,
+    this.hostScope,
     int maxSnapshots = defaultMaxSnapshots,
     DateTime Function()? clock,
   }) : _rootDir = rootDir ?? _defaultRootDir,
@@ -266,6 +267,9 @@ class EduBoardArchive {
   static int _writeNonce = 0;
 
   final Future<Directory> Function() _rootDir;
+
+  /// Opaque owner shared with preference fallbacks, including delayed writes.
+  final String? hostScope;
   final int maxSnapshots;
   final DateTime Function() _clock;
 

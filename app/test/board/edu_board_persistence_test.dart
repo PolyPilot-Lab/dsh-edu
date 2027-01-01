@@ -10,7 +10,10 @@ import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_board_patch.dart';
 import 'package:dsh_app/board/edu_board_store.dart';
 import 'package:dsh_app/board/edu_board_stream.dart';
+import 'package:dsh_app/edu/edu_workspace_bridge.dart';
 import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/state/edu_board_split_state.dart';
+import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/board/edu_board_study.dart';
@@ -205,6 +208,56 @@ void main() {
     expect((await archive.listSnapshots()).single.sessionId, 'right');
   });
 
+  test('same board and session on different hosts never claim each other or the unowned archive', () async {
+    final support = await Directory.systemTemp.createTemp('edu-host-board-');
+    addTearDown(() => support.delete(recursive: true));
+    final container = ProviderContainer(
+      overrides: [eduBoardSupportDirectoryProvider.overrideWithValue(() async => support)],
+    );
+    addTearDown(container.dispose);
+    final host = container.read(activeHostProvider.notifier);
+    await host.ready;
+    final doc = _branch(_board('same'));
+    final first = EduBoardSnapshot.fromDoc(doc, sessionId: 'chat', inkJson: _stroke(10), revealedCount: 1);
+    final legacy = EduBoardArchive(rootDir: () async => Directory('${support.path}/edu_boards'));
+    await legacy.saveSnapshot(first);
+    await EduBoardStore.saveInk(doc.id, _stroke(5), sessionId: 'chat');
+    await EduBoardStore.saveRevealedCount(doc.id, 5, sessionId: 'chat');
+    EduBoardArchive archive() => container.read(eduBoardArchiveProvider);
+    expect(await archive().listSnapshots(), isEmpty);
+    expect(await EduBoardStore.loadInk(doc.id, sessionId: 'chat', hostScope: archive().hostScope), isNull);
+    const address = 'private.example/teacher';
+    host.select(const HostRef.ssh(address));
+    final ssh = archive();
+    await ssh.saveSnapshot(first);
+    await EduBoardStore.saveInk(doc.id, _stroke(10), sessionId: 'chat', hostScope: ssh.hostScope);
+    await EduBoardStore.saveRevealedCount(doc.id, 1, sessionId: 'chat', hostScope: ssh.hostScope);
+    container.read(eduBoardSplitOpenProvider.notifier).openWith(doc: doc, archivedSnapshot: first, sessionId: 'chat');
+    host.select(const HostRef.relay(address));
+    expect(container.read(eduBoardSplitOpenProvider), isFalse);
+    expect(container.read(eduBoardSplitRequestProvider), isNull);
+    final relay = archive();
+    expect(await relay.loadSnapshot(doc.id, sessionId: 'chat'), isNull);
+    expect(await EduBoardStore.loadInk(doc.id, sessionId: 'chat', hostScope: relay.hostScope), isNull);
+    expect(await EduBoardStore.loadRevealedCount(doc.id, sessionId: 'chat', hostScope: relay.hostScope), isNull);
+    final second = first.copyWith(inkJson: _stroke(20), revealedCount: 2);
+    await relay.saveSnapshot(second);
+    await EduBoardStore.saveInk(doc.id, '[]', sessionId: 'chat', hostScope: relay.hostScope);
+    await EduBoardStore.saveRevealedCount(doc.id, 2, sessionId: 'chat', hostScope: relay.hostScope);
+    host.select(const HostRef.ssh(address));
+    expect(await archive().loadSnapshot(doc.id, sessionId: 'chat'), first);
+    expect(await EduBoardStore.loadInk(doc.id, sessionId: 'chat', hostScope: archive().hostScope), _stroke(10));
+    expect(await EduBoardStore.loadRevealedCount(doc.id, sessionId: 'chat', hostScope: archive().hostScope), 1);
+    expect(await relay.loadSnapshot(doc.id, sessionId: 'chat'), second);
+    expect(await EduBoardStore.loadInk(doc.id, sessionId: 'chat'), _stroke(5));
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getKeys().where((k) => k.startsWith('edu_board.')).join(), isNot(contains('private.example')));
+    await for (final entry in support.list(recursive: true)) {
+      expect(entry.path, isNot(contains('private.example')));
+      if (entry is File) expect(await entry.readAsString(), isNot(contains('private.example')));
+    }
+  });
+
   test('legacy and scoped preference fallbacks cannot overwrite another conversation', () async {
     await EduBoardStore.saveInk('shared', _stroke(10));
     await EduBoardStore.saveRevealedCount('shared', 1);
@@ -218,6 +271,23 @@ void main() {
     expect(await EduBoardStore.loadRevealedCount('shared', sessionId: 'left'), 2);
     expect(await EduBoardStore.loadInk('shared'), _stroke(10));
     expect(await EduBoardStore.loadRevealedCount('shared'), 1);
+  });
+
+  testWidgets('host change reloads fallback ink and reveal even with identical session and document', (tester) async {
+    final doc = _branch(_board('shared')).copyWith(revealStepByStep: true);
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final study = EduBoardStudy(container, 'chat');
+    for (final (scope, dx, count) in [('one', 10.0, 2), ('two', 20.0, 1)]) {
+      final archive = EduBoardArchive(hostScope: scope, rootDir: () async => throw const FileSystemException());
+      await EduBoardStore.saveInk(doc.id, _stroke(dx), sessionId: 'chat', hostScope: scope);
+      await EduBoardStore.saveRevealedCount(doc.id, count, sessionId: 'chat', hostScope: scope);
+      await tester.pumpWidget(_page(doc, archive, embedded: true, study: study));
+      await tester.pumpAndSettle();
+      final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+      expect(canvas.ink.strokes.single.points.first.dx, dx);
+      expect(canvas.layout.steps, hasLength(count));
+    }
   });
 
   testWidgets('switching session with the same embedded document reloads only that session’s ink', (tester) async {

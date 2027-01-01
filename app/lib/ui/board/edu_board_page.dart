@@ -215,7 +215,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   bool get _restoring => !_ink.inputEnabled;
   bool _revealChangedWhileRestoring = false;
 
-  late final EduBoardArchive _archive = widget.archive ?? ref.read(eduBoardArchiveProvider);
+  late final EduBoardArchive _initialArchive = ref.read(eduBoardArchiveProvider);
+  EduBoardArchive get _archive => widget.archive ?? _initialArchive;
   late final EduBoardCameraNotifier _cameraNotifier = EduBoardCameraNotifier();
   late final EduBoardWritingNotifier _writingNotifier = EduBoardWritingNotifier(vsync: this);
   late final EduBoardCueOverlayNotifier _cueOverlay = EduBoardCueOverlayNotifier(vsync: this)
@@ -407,7 +408,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _notifySurfaceChangedPostFrame(_surface);
     }
     final ownerChanged =
-        oldWidget.study?.sessionId != widget.study?.sessionId || oldWidget.study?.container != widget.study?.container;
+        oldWidget.archive != widget.archive ||
+        oldWidget.study?.sessionId != widget.study?.sessionId ||
+        oldWidget.study?.container != widget.study?.container;
     if (ownerChanged) {
       // Unmount the previous call and invalidate its callbacks, even on a later return to the same session.
       _voiceDockKey = GlobalKey();
@@ -549,8 +552,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final loadSurface = widget.initialSurface == null;
     final archive = _archive;
     final sessionId = widget.study?.sessionId;
-    final legacyInk = await EduBoardStore.loadInk(docId, sessionId: sessionId);
-    final legacyReveal = revealStepByStep ? await EduBoardStore.loadRevealedCount(docId, sessionId: sessionId) : null;
+    final legacyInk = await EduBoardStore.loadInk(docId, sessionId: sessionId, hostScope: archive.hostScope);
+    final legacyReveal = revealStepByStep
+        ? await EduBoardStore.loadRevealedCount(docId, sessionId: sessionId, hostScope: archive.hostScope)
+        : null;
     final savedSurface = loadSurface ? await EduBoardStore.loadSurface() : null;
     if (!mounted || gen != _restoreGeneration) return;
 
@@ -578,7 +583,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           unawaited(_notifyArchiveSaved(migrated));
           if (legacyInk != null && legacyInk == migrated.inkJson) {
             // A legacy merge may retain the existing archive instead of our fallback.
-            unawaited(EduBoardStore.saveInk(docId, '[]', sessionId: sessionId));
+            unawaited(EduBoardStore.saveInk(docId, '[]', sessionId: sessionId, hostScope: archive.hostScope));
           }
         }
       }
@@ -630,12 +635,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final doc = _archiveDoc;
     final reveal = _revealedCount;
     final surface = _surface;
+    final archive = _archive;
     final encoded = _ink.encodeJson();
     final strokeCount = _ink.strokes.length;
     final sessionId = widget.study?.sessionId;
     try {
-      var saved = await _archive.updateInk(doc.id, encoded, strokeCount, sessionId: sessionId);
-      saved ??= await _archive.saveSnapshot(
+      var saved = await archive.updateInk(doc.id, encoded, strokeCount, sessionId: sessionId);
+      saved ??= await archive.saveSnapshot(
         EduBoardSnapshot.fromDoc(
           doc,
           sessionId: sessionId,
@@ -645,10 +651,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           surface: surface,
         ),
       );
-      unawaited(EduBoardStore.saveInk(doc.id, '[]', sessionId: sessionId));
+      unawaited(EduBoardStore.saveInk(doc.id, '[]', sessionId: sessionId, hostScope: archive.hostScope));
       await _notifyArchiveSaved(saved);
     } catch (_) {
-      await EduBoardStore.saveInk(doc.id, encoded, sessionId: sessionId);
+      await EduBoardStore.saveInk(doc.id, encoded, sessionId: sessionId, hostScope: archive.hostScope);
     }
   }
 
@@ -659,14 +665,15 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
     final docId = _doc.id;
     final sessionId = widget.study?.sessionId;
+    final archive = _archive;
     try {
-      final saved = await _archive.updateRevealedCount(docId, count, sessionId: sessionId);
+      final saved = await archive.updateRevealedCount(docId, count, sessionId: sessionId);
       if (saved != null) {
         await _notifyArchiveSaved(saved);
         return;
       }
     } catch (_) {}
-    await EduBoardStore.saveRevealedCount(docId, count, sessionId: sessionId);
+    await EduBoardStore.saveRevealedCount(docId, count, sessionId: sessionId, hostScope: archive.hostScope);
   }
 
   @override
