@@ -546,6 +546,17 @@ class EduBoardActiveSurfaceNotifier extends Notifier<EduBoardSurface?> {
     if (state != parsed) state = parsed;
   }
 
+  // A first-frame brightness fallback must not suppress a pending disk read
+  // or replace a newer choice from settings or another board.
+  void useFallback(EduBoardSurface surface) {
+    if (!_mutatedLocally && state == null) state = surface;
+  }
+
+  void select(EduBoardSurface surface) {
+    set(surface);
+    unawaited(EduBoardStore.saveSurface(surface.name));
+  }
+
   void set(EduBoardSurface? surface) {
     _mutatedLocally = true;
     if (state != surface) state = surface;

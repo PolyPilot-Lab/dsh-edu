@@ -5,6 +5,7 @@ import 'package:dsh_app/state/composer_quote.dart';
 import 'package:dsh_app/state/edu_board_split_state.dart';
 import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/adaptive_layout_state.dart';
+import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
 import 'package:dsh_app/ui/board/edu_board_hero_tile.dart';
@@ -348,6 +349,39 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byType(EduBoardPage), findsNothing);
     expect(_container(tester).read(composerQuoteProvider)['s1'], contains('白板第 1 步'));
+  });
+
+  testWidgets('standalone surface follows the next session into split mode and survives restart', (tester) async {
+    _useTabletView(tester, size: const Size(390, 844));
+    await EduBoardStore.saveSurface(EduBoardSurface.whiteboard.name);
+    await _pumpShell(tester, harness: ChatHarness(session: 's1'));
+    final container = _container(tester);
+    expect(container.read(eduBoardActiveSurfaceProvider), EduBoardSurface.whiteboard);
+
+    final open = find.byKey(const ValueKey('chat-edu-board'));
+    await tester.tap(open);
+    await pumpFrames(tester);
+    expect(tester.widget<EduBoardPage>(find.byType(EduBoardPage)).embedded, isFalse);
+    await tester.tap(find.byKey(const ValueKey('edu-board-surface')));
+    await pumpFrames(tester);
+    expect(await EduBoardStore.loadSurface(), EduBoardSurface.gridPaper.name);
+    await tester.tap(find.byKey(const ValueKey('edu-board-close')));
+    await pumpFrames(tester);
+
+    container.read(currentSessionProvider.notifier).select('s2');
+    tester.view.physicalSize = const Size(1280, 818);
+    await pumpFrames(tester);
+    await tester.tap(open);
+    await pumpFrames(tester);
+    final board = tester.widget<EduBoardPage>(find.byType(EduBoardPage));
+    expect(board.embedded, isTrue);
+    expect(board.initialSurface, EduBoardSurface.gridPaper);
+    expect(find.text('方格纸'), findsOneWidget);
+    expect(container.read(eduBoardActiveSurfaceProvider), EduBoardSurface.gridPaper);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _pumpShell(tester, harness: ChatHarness(session: 's2'));
+    expect(_container(tester).read(eduBoardActiveSurfaceProvider), EduBoardSurface.gridPaper);
   });
 
   testWidgets('840x600 exact boundary activates split with 520dp whiteboard, 320dp clamped chat rail, and zero overflow', (

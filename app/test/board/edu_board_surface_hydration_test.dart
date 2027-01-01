@@ -36,6 +36,22 @@ void main() {
       expect(invalidContainer.read(eduBoardActiveSurfaceProvider), isNull);
     });
 
+    test('a first-frame split fallback yields to hydration and cannot undo a later clear', () async {
+      SharedPreferences.setMockInitialValues({'edu_board.surface.v1': 'chalkboard'});
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final notifier = container.read(eduBoardActiveSurfaceProvider.notifier);
+
+      notifier.useFallback(EduBoardSurface.whiteboard);
+      expect(container.read(eduBoardActiveSurfaceProvider), EduBoardSurface.whiteboard);
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(eduBoardActiveSurfaceProvider), EduBoardSurface.chalkboard);
+
+      notifier.clear();
+      notifier.useFallback(EduBoardSurface.whiteboard);
+      expect(container.read(eduBoardActiveSurfaceProvider), isNull);
+    });
+
     test('explicit set or clear before hydration completes is not overwritten by stale disk value', () async {
       SharedPreferences.setMockInitialValues({'edu_board.surface.v1': 'chalkboard'});
 
