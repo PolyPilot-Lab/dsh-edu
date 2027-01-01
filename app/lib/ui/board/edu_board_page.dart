@@ -379,7 +379,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           ca.target != cb.target ||
           ca.note != cb.note ||
           ca.color != cb.color ||
-          ca.reveal != cb.reveal) {
+          ca.reveal != cb.reveal ||
+          ca.until != cb.until ||
+          ca.leadMs != cb.leadMs ||
+          ca.word != cb.word ||
+          ca.toStepId != cb.toStepId ||
+          ca.toTarget != cb.toTarget) {
         return false;
       }
     }
