@@ -568,6 +568,10 @@ class SpeakerOut implements SpeechOut {
   // without a stopped event, so hand off their owner before flushing.
   static final _owners = Expando<SpeakerOut>();
 
+  /// A settings preview flushes the same queue without creating a new SpeakerOut.
+  /// A line still downloading has no native ID to receive a stopped event.
+  static void retireForPreview(CompanionSpeaker speaker) => _owners[speaker]?._retire();
+
   /// Told when a line starts and when the last one ends (a call listens
   /// more strictly while the voice plays).
   final void Function(bool playing)? onPlaying;

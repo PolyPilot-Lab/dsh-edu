@@ -353,6 +353,9 @@ class CompanionSpeaker {
     settings = next;
     stop();
     final generation = _generation;
+    SpeakerOut.retireForPreview(this);
+    // The retired call's onPlaying callback can synchronously start a newer output.
+    if (generation != _generation) return 'cancelled';
     final id = 'preview-${++_previews}';
     if (next.source == CompanionVoiceSource.system) {
       final ready = await _voice.ready();
