@@ -4,8 +4,11 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dsh_app/board/edu_board_archive.dart';
+import 'package:dsh_app/board/edu_board_ink.dart';
+import 'package:dsh_app/board/edu_board_patch.dart';
+import 'package:dsh_app/board/edu_board_stream.dart';
 import 'package:dsh_app/edu/edu_session_record.dart';
-import 'package:dsh_app/edu/edu_workspace_bridge.dart' show eduBoardArchiveProvider, eduBoardSnapshotsProvider, eduBoardSupportDirectoryProvider;
+import 'package:dsh_app/edu/edu_workspace_bridge.dart' show eduBoardArchiveProvider, eduBoardArchiveRevisionProvider, eduBoardSnapshotsProvider, eduBoardSupportDirectoryProvider;
 import 'package:dsh_app/state/attachments.dart';
 import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/edu_session_records_state.dart';
@@ -233,6 +236,159 @@ void main() {
       expect(archived.inkStrokeCount, 0);
       expect(archived.parseBoardDoc()!.steps.last.title, '答案 x=4');
       expect((await archive.listSnapshots()).map((s) => s.sessionId), unorderedEquals(['A', 'B']));
+    });
+
+    test('replaying a full archive and ordinary messages leaves all ink and progress intact', () async {
+      SharedPreferences.setMockInitialValues({});
+      final archive = EduBoardArchive(rootDir: () async => tempDir, maxSnapshots: 2);
+      final store = EduSessionRecordStore(rootDir: () async => tempDir);
+      ProviderContainer open() {
+        final container = ProviderContainer(overrides: [
+          eduBoardArchiveProvider.overrideWithValue(archive),
+          eduSessionRecordStoreProvider.overrideWithValue(store),
+        ]);
+        addTearDown(container.dispose);
+        return container;
+      }
+
+      AssistantChatItem board(int seq, String id) => AssistantChatItem(
+        seq: seq, id: 'a$seq', reasoning: '', text: _kBoardReply.replaceFirst('board-int-1', id),
+      );
+      final history = <ChatItem>[board(1, 'X'), board(2, 'A'), board(3, 'B')];
+      for (final item in history.whereType<AssistantChatItem>()) {
+        final doc = completedEduBoardFences(item.text, fallbackId: item.id).single;
+        final ink = EduInkController()
+          ..begin(Offset(item.seq!.toDouble(), 0), EduBoardTool.bluePen, 1)
+          ..end();
+        await archive.saveSnapshot(EduBoardSnapshot.fromDoc(
+          doc, sessionId: 's', rawBoardJson: item.text, inkJson: ink.encodeJson(),
+          revealedCount: item.seq! - 1, updatedAt: '2025-01-0${item.seq}T00:00:00Z',
+        ));
+      }
+      Future<List<EduBoardSnapshot>> saved() => archive.listSnapshots(includePayload: true);
+      final original = await saved();
+      expect(original.map((s) => s.id), ['B', 'A']);
+      expect(original.every((s) => s.decodeInkStrokes().isNotEmpty), isTrue);
+
+      var container = open();
+      Future<void> sync() => container.read(eduSessionRecordsProvider.notifier).syncFromChat(
+        sessionId: 's', items: [...history],
+      );
+      history.add(UserChatItem(seq: 4, time: DateTime(2026), text: '继续', images: const [], files: const []));
+      await sync();
+      expect(await saved(), original);
+      history.add(const AssistantChatItem(seq: 5, id: 'a5', text: '好的', reasoning: ''));
+      await sync();
+      await sync();
+      expect(await saved(), original);
+      expect(container.read(eduBoardArchiveRevisionProvider), 0);
+
+      container = open();
+      await sync();
+      expect(await saved(), original);
+      history.add(board(6, 'C'));
+      await sync();
+      await sync();
+      final after = await saved();
+      expect(after.map((s) => s.id), ['C', 'B']);
+      expect(after.last, original.first);
+      expect(container.read(eduBoardArchiveRevisionProvider), 1);
+
+      expect(await archive.deleteSnapshot('C', sessionId: 's'), isTrue);
+      await sync();
+      expect(await saved(), [original.first]);
+      await store.loadAll(container.read(eduSessionPreviewKeyProvider));
+      container = open();
+      await sync();
+      expect(await saved(), [original.first]);
+
+      final host = container.read(eduSessionPreviewKeyProvider);
+      await store.removeSession(host, 's');
+      container.read(eduSessionRecordsProvider.notifier).forget(host, 's');
+      history.add(board(7, 'D'));
+      await sync();
+      expect(await saved(), [original.first]);
+      expect(container.read(eduSessionRecordsProvider), isEmpty);
+    });
+
+    test('an older window during cold start cannot rewind past a deleted board', () async {
+      SharedPreferences.setMockInitialValues({});
+      final store = EduSessionRecordStore(rootDir: () async => tempDir);
+      final archive = EduBoardArchive(rootDir: () async => tempDir);
+      final container = ProviderContainer(overrides: [
+        eduBoardArchiveProvider.overrideWithValue(archive),
+        eduSessionRecordStoreProvider.overrideWithValue(store),
+      ]);
+      addTearDown(container.dispose);
+      const earlier = AssistantChatItem(seq: 1, id: 'a1', text: '之前的消息', reasoning: '');
+      const board = AssistantChatItem(seq: 2, id: 'a2', text: _kBoardReply, reasoning: '');
+      final host = container.read(eduSessionPreviewKeyProvider);
+      await store.upsert(host, EduSessionRecordExtractor.fromChatItems(sessionId: 's', items: const [earlier, board])!);
+      final controller = container.read(eduSessionRecordsProvider.notifier);
+      await controller.syncFromChat(sessionId: 's', items: const [earlier]);
+      await controller.syncFromChat(sessionId: 's', items: const [earlier, board]);
+      expect(await archive.listSnapshots(), isEmpty);
+      expect((await store.loadAll(host))['s']!.lastMessageSeq, 2);
+
+      final replacement = AssistantChatItem(
+        seq: 2, id: board.id, reasoning: '', text: board.text.replaceFirst('分部积分与定积分技巧', '同一条消息的订正'),
+      );
+      await controller.syncFromChat(sessionId: 's', items: [earlier, replacement]);
+      expect((await archive.listSnapshots()).single.title, '同一条消息的订正');
+    });
+
+    test('a first live reply after an empty follow can replace the oldest board', () async {
+      SharedPreferences.setMockInitialValues({});
+      final archive = EduBoardArchive(rootDir: () async => tempDir, maxSnapshots: 1);
+      final container = ProviderContainer(overrides: [
+        eduBoardArchiveProvider.overrideWithValue(archive),
+        eduSessionRecordStoreProvider.overrideWithValue(EduSessionRecordStore(rootDir: () async => tempDir)),
+      ]);
+      addTearDown(container.dispose);
+      final controller = container.read(eduSessionRecordsProvider.notifier);
+      const reply = AssistantChatItem(seq: 1, id: 'a1', text: _kBoardReply, reasoning: '');
+      await controller.syncFromChat(sessionId: 'old', items: const [reply]);
+      await controller.syncFromChat(sessionId: 'new', items: const [reply], followCursor: -1);
+      expect((await archive.listSnapshots()).single.sessionId, 'new');
+      await controller.syncFromChat(sessionId: 'old', items: const [reply]);
+      expect((await archive.listSnapshots()).single.sessionId, 'new');
+    });
+
+    test('a changed fence preserves an edited board and never revives its deleted sibling', () async {
+      SharedPreferences.setMockInitialValues({});
+      final archive = EduBoardArchive(rootDir: () async => tempDir, maxSnapshots: 2);
+      final container = ProviderContainer(overrides: [
+        eduBoardArchiveProvider.overrideWithValue(archive),
+        eduSessionRecordStoreProvider.overrideWithValue(EduSessionRecordStore(rootDir: () async => tempDir)),
+      ]);
+      addTearDown(container.dispose);
+      final controller = container.read(eduSessionRecordsProvider.notifier);
+      final sibling = _kBoardReply.replaceFirst('board-int-1', 'sibling');
+      Future<void> sync(String title, {bool interrupted = false}) {
+        final board = _kBoardReply.replaceFirst('分部积分与定积分技巧', title);
+        return controller.syncFromChat(sessionId: 's', items: [
+          AssistantChatItem(seq: 1, id: 'a1', reasoning: '', text: '$sibling\n$board', interrupted: interrupted),
+        ]);
+      }
+      Future<EduBoardSnapshot> read() async => (await archive.loadSnapshot('board-int-1', sessionId: 's'))!;
+
+      await sync('未完成', interrupted: true);
+      expect(await archive.listSnapshots(), isEmpty);
+      await sync('初稿');
+      expect(await archive.deleteSnapshot('sibling', sessionId: 's'), isTrue);
+      await sync('订正');
+      final revised = await read();
+      expect(revised.title, '订正');
+      expect(await archive.listSnapshots(), hasLength(1));
+      final edited = applyEduBoardPatches(revised.parseBoardDoc()!, const [
+        EduBoardUpdateStepPatch(stepId: 's1', body: '手动修订'),
+      ]).doc;
+      final saved = await archive.saveDocument(
+        EduBoardSnapshot.fromDoc(edited, rawBoardJson: revised.rawBoardJson, sessionId: 's'),
+      );
+      expect(saved, isNotNull);
+      await sync('另一版本');
+      expect(await read(), saved);
     });
 
     test('closed boards keep their own payloads, ink and progress per host and session', () async {

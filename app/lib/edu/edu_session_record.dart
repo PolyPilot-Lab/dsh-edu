@@ -12,6 +12,7 @@ import 'package:dsh_client/dsh_client.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../board/edu_board_archive.dart';
+import '../board/edu_board_encoding.dart';
 import '../board/edu_board_model.dart';
 import '../board/edu_board_stream.dart';
 
@@ -315,6 +316,8 @@ final class EduSessionRecord {
     this.image,
     this.imageCount = 0,
     this.board,
+    this.lastMessageSeq,
+    this.lastBoardSources = const [],
     required this.updatedAt,
   });
 
@@ -326,6 +329,12 @@ final class EduSessionRecord {
   final EduSessionImagePreview? image;
   final int imageCount;
   final EduSessionBoardBadge? board;
+
+  /// Durable conversation position, independent of which boards still fit on disk.
+  final int? lastMessageSeq;
+
+  /// Only fingerprints of the last delivery, never raw fences in the sidebar.
+  final List<String> lastBoardSources;
   final String updatedAt;
 
   bool get hasRichPreview =>
@@ -360,6 +369,7 @@ final class EduSessionRecord {
       mergedImage = incoming.image ?? image;
     }
 
+    final advances = incoming.lastMessageSeq != null && incoming.lastMessageSeq! >= (lastMessageSeq ?? -1);
     final mergedImageCount = incoming.imageCount > imageCount ? incoming.imageCount : imageCount;
 
     return EduSessionRecord(
@@ -371,6 +381,8 @@ final class EduSessionRecord {
       image: mergedImage,
       imageCount: mergedImageCount,
       board: incoming.board ?? board,
+      lastMessageSeq: advances ? incoming.lastMessageSeq : lastMessageSeq,
+      lastBoardSources: advances ? incoming.lastBoardSources : lastBoardSources,
       updatedAt: _nonEmptyStr(incoming.updatedAt) ?? updatedAt,
     );
   }
@@ -384,6 +396,8 @@ final class EduSessionRecord {
     if (image != null) 'image': image!.toJson(),
     if (imageCount > 0) 'imageCount': imageCount,
     if (board != null) 'board': board!.toJson(),
+    'lastMessageSeq': ?lastMessageSeq,
+    if (lastBoardSources.isNotEmpty) 'lastBoardSources': lastBoardSources,
     'updatedAt': updatedAt,
   };
 
@@ -408,6 +422,10 @@ final class EduSessionRecord {
       image: image,
       imageCount: imageCount > 0 ? imageCount : (image != null ? 1 : 0),
       board: EduSessionBoardBadge.fromJson(map['board']),
+      lastMessageSeq: map['lastMessageSeq'] is int ? map['lastMessageSeq'] as int : null,
+      lastBoardSources: map['lastBoardSources'] is List
+          ? List.unmodifiable((map['lastBoardSources'] as List).whereType<String>())
+          : const [],
       updatedAt: _nonEmptyStr(map['updatedAt']) ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true).toIso8601String(),
     );
   }
@@ -424,6 +442,8 @@ final class EduSessionRecord {
           other.image == image &&
           other.imageCount == imageCount &&
           other.board == board &&
+          other.lastMessageSeq == lastMessageSeq &&
+          _listEq(other.lastBoardSources, lastBoardSources) &&
           other.updatedAt == updatedAt;
 
   @override
@@ -436,6 +456,8 @@ final class EduSessionRecord {
     image,
     imageCount,
     board,
+    lastMessageSeq,
+    Object.hashAll(lastBoardSources),
     updatedAt,
   );
 }
@@ -620,8 +642,13 @@ abstract final class EduSessionRecordExtractor {
     String? subject;
     String? intakeMode;
 
+    int? lastMessageSeq;
     for (final item in items) {
+      if (item is AssistantChatItem && !item.streaming && !item.interrupted) {
+        lastMessageSeq = item.seq ?? lastMessageSeq;
+      }
       if (item is! UserChatItem) continue;
+      lastMessageSeq = item.seq;
       if (item.sourceKind != 'user') continue;
       final trimmed = _stripAppNotes(item.text).trim();
       if (trimmed.startsWith('[白板实时上下文]') || trimmed.startsWith('[dsh-ui reply]')) continue;
@@ -656,16 +683,19 @@ abstract final class EduSessionRecordExtractor {
 
     // Locate latest whiteboard & concise assistant explanation text.
     EduBoardDoc? latestBoard;
+    List<String> lastBoardSources = const [];
     String? assistantLead;
     for (var i = items.length - 1; i >= 0; i--) {
       final item = items[i];
       if (item is! AssistantChatItem) continue;
-      if (latestBoard == null && item.text.contains('dsh-board')) {
+      final atCursor = !item.streaming && !item.interrupted && item.seq == lastMessageSeq;
+      if ((latestBoard == null || atCursor) && item.text.contains('dsh-board')) {
         final fallbackId = '${sessionId}_${item.id}';
         final closed = completedEduBoardFences(item.text, fallbackId: fallbackId).toList();
         if (closed.isNotEmpty) {
-          latestBoard = closed.last;
-        } else {
+          latestBoard ??= closed.last;
+          if (atCursor) lastBoardSources = List.unmodifiable(closed.map(boardSourceDigest));
+        } else if (latestBoard == null) {
           final snap = parseStreamingEduBoard(item.text, fallbackId: fallbackId);
           if (snap != null && snap.completedStepCount > 0) {
             latestBoard = snap.doc;
@@ -740,11 +770,15 @@ abstract final class EduSessionRecordExtractor {
       image: imagePreview,
       imageCount: imageCount,
       board: boardBadge,
+      lastMessageSeq: lastMessageSeq,
+      lastBoardSources: lastBoardSources,
       updatedAt: timestamp,
     );
 
     return existing == null ? fresh : existing.mergeWith(fresh);
   }
+
+  static String boardSourceDigest(EduBoardDoc doc) => sha256.convert(utf8.encode(encodeEduBoard(doc))).toString();
 
   /// Cold fallback enrichment from [SessionSummary] and optional linked [EduBoardSnapshot]
   /// when a conversation has not been opened yet on this device.
