@@ -667,19 +667,21 @@ void main() {
       final ctrl = container.read(readAloudProvider.notifier);
       await ctrl.toggle('r2-403-fallback', fullText);
 
-      // Chunk 1 plays via Edge TTS -> activeBoundaries contains chunk 1's boundary.
+      // Chunk 1 plays via Edge TTS -> activeBoundaries contains chunk 1's boundary; chunk 2 still unresolved.
       final id1 = await playedChunk1.future.timeout(const Duration(seconds: 2));
       await emitNative('start', id1);
       await Future<void>.delayed(Duration.zero);
       expect(container.read(readAloudProvider).activeBoundaries, const [
         EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句'),
       ]);
+      expect(container.read(readAloudProvider).boundariesComplete, isFalse);
 
       // Chunk 1 finishes; chunk 2 hits 403 cooldown -> CompanionSpeaker emits fallback and speaks via system TTS.
       await emitNative('done', id1);
       final id2 = await spokenChunk2.future.timeout(const Duration(seconds: 2));
       await emitNative('start', id2);
       await Future<void>.delayed(Duration.zero);
+      expect(container.read(readAloudProvider).boundariesComplete, isTrue);
 
       // Late-arriving prefetch for chunk 2 now writes Edge boundaries into edgeTtsCache.
       edgeTtsCache.put(
@@ -696,6 +698,7 @@ void main() {
       // Advance across several 50ms ticker cycles: chunk 2's Edge boundaries MUST NEVER be merged.
       await Future<void>.delayed(const Duration(milliseconds: 140));
       expect(container.read(readAloudProvider).phase, ReadAloudPhase.playing);
+      expect(container.read(readAloudProvider).boundariesComplete, isTrue);
       expect(container.read(readAloudProvider).activeBoundaries, const [
         EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句'),
       ]);
@@ -800,6 +803,7 @@ void main() {
         expect(container.read(readAloudProvider).activeBoundaries, const [
           EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句'),
         ]);
+        expect(container.read(readAloudProvider).boundariesComplete, isFalse);
 
         // System TTS plays chunk 2; boundaries remain strictly chunk 1 only.
         now = now.add(const Duration(milliseconds: 100));
@@ -821,6 +825,7 @@ void main() {
           EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第一句'),
           EdgeWordBoundary(offsetMs: 1800, durationMs: 200, text: '第三句'),
         ]);
+        expect(container.read(readAloudProvider).boundariesComplete, isTrue);
 
         ctrl.stop();
       });

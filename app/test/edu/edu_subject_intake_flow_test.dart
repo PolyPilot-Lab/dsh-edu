@@ -58,6 +58,11 @@ class _InMemoryBookshelfRepo extends EduBookshelfRepository {
   }
 }
 
+class _UnreadableBookshelfRepo extends _InMemoryBookshelfRepo {
+  @override
+  Future<EduBookshelfState> load() async => throw StateError('read failed');
+}
+
 class _FakeAttachmentPicker implements AttachmentPicker {
   _FakeAttachmentPicker({this.fileAttachment});
 
@@ -105,10 +110,10 @@ void main() {
   setUpAll(loadTestFonts);
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  testWidgets('tapping 新科目 in EduBookshelfDrawerHost opens unified intake sheet and creates empty subject', (
-    tester,
+  Future<({ProviderContainer container, bool Function() closed})> tapNewSubject(
+    WidgetTester tester,
+    EduBookshelfRepository repo,
   ) async {
-    final repo = _InMemoryBookshelfRepo();
     final container = ProviderContainer(
       overrides: [
         eduEditionProvider.overrideWithValue(true),
@@ -140,6 +145,24 @@ void main() {
     // Tap the "新科目" button on the bookshelf drawer action bar.
     await tester.tap(find.byKey(const ValueKey('edu-drawer-add-subject')));
     await tester.pumpAndSettle();
+    return (container: container, closed: () => closed);
+  }
+
+  testWidgets('新科目 reports a persistent bookshelf read failure without opening intake', (tester) async {
+    final repo = _UnreadableBookshelfRepo();
+    final (:container, :closed) = await tapNewSubject(tester, repo);
+
+    expect(find.text('书架暂时无法读取，请稍后重试'), findsOneWidget);
+    expect(find.byType(EduMaterialIntakeSheet), findsNothing);
+    expect(repo.saving, isFalse);
+    expect(container.read(composeInboxProvider), isEmpty);
+    expect(closed(), isFalse);
+  });
+
+  testWidgets('tapping 新科目 in EduBookshelfDrawerHost opens unified intake sheet and creates empty subject', (
+    tester,
+  ) async {
+    final (:container, :closed) = await tapNewSubject(tester, _InMemoryBookshelfRepo());
 
     // Opens the unified EduMaterialIntakeSheet with upload entry (NOT plain text alert dialog).
     expect(find.byType(EduMaterialIntakeSheet), findsOneWidget);
@@ -154,7 +177,7 @@ void main() {
     // Subject is persisted on the bookshelf; composer inbox stays empty (no raw prompt sent).
     expect(container.read(eduBookshelfProvider).bookByName('离散数学'), isNotNull);
     expect(container.read(composeInboxProvider), isEmpty);
-    expect(closed, isFalse);
+    expect(closed(), isFalse);
   });
 
   Future<({ProviderContainer container, bool Function() closed, VoidCallback showChat})> uploadSubject(
@@ -405,6 +428,19 @@ void main() {
     await tester.tap(find.text('遮答案先试做'));
     await pumpFrames(tester, 8);
   }
+
+  testWidgets('desk refuses to open intake or send when the bookshelf is unreadable', (tester) async {
+    final repo = _UnreadableBookshelfRepo();
+    final harness = ChatHarness();
+    final container = await mountChat(tester, harness, repo: repo);
+    tester.widget<EduStudyDesk>(find.byType(EduStudyDesk)).onImportMaterial!();
+    await pumpFrames(tester, 8);
+    expect(find.text('书架暂时无法读取，请稍后重试'), findsOneWidget);
+    expect(find.byType(EduMaterialIntakeSheet), findsNothing);
+    expect(repo.saving, isFalse);
+    expect(container.read(composeInboxProvider), isEmpty);
+    expect(harness.sessions.creates, 0);
+  });
 
   testWidgets('desk intake cannot revive after a host round trip on the same connection', (tester) async {
     final hold = Completer<void>();

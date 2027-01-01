@@ -32,6 +32,7 @@ class ReadAloudState {
     this.playbackRate = 1.0,
     this.elapsedMs = 0,
     this.activeBoundaries = const [],
+    this.boundariesComplete = false,
   });
 
   /// The reply being read (its message id), or null.
@@ -51,6 +52,11 @@ class ReadAloudState {
   /// Word-level timing boundaries captured from Edge TTS for the active utterance.
   final List<EdgeWordBoundary> activeBoundaries;
 
+  /// True once all word boundaries for the active utterance are known (including
+  /// non-Edge engines such as system/DeepSeek TTS that never emit word timings,
+  /// or Edge TTS after every chunk has resolved).
+  final bool boundariesComplete;
+
   ReadAloudPhase phaseOf(String messageId) => messageId == id ? phase : ReadAloudPhase.idle;
 
   ReadAloudState copyWith({
@@ -60,12 +66,14 @@ class ReadAloudState {
     double? playbackRate,
     int? elapsedMs,
     List<EdgeWordBoundary>? activeBoundaries,
+    bool? boundariesComplete,
   }) => ReadAloudState(
     id: clearId ? null : (id ?? this.id),
     phase: phase ?? this.phase,
     playbackRate: playbackRate ?? this.playbackRate,
     elapsedMs: elapsedMs ?? this.elapsedMs,
     activeBoundaries: activeBoundaries ?? this.activeBoundaries,
+    boundariesComplete: boundariesComplete ?? this.boundariesComplete,
   );
 }
 
@@ -290,7 +298,9 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     final utteranceRate = state.playbackRate;
     final settings = await ref.read(speechVoiceSettingsProvider.notifier).ready();
     if (run != _run || !ref.mounted) return;
-    final speaker = ref.read(speechSpeakerProvider)..speechRate = utteranceRate;
+    // Keep Edge cache keys pinned, but honor speed changes during settings
+    // loading for the system voice, including fallback from Edge.
+    final speaker = ref.read(speechSpeakerProvider)..speechRate = state.playbackRate;
     if (settings.source != CompanionVoiceSource.deepseek && !await speaker.ready(settings)) {
       if (run != _run || !ref.mounted) return;
       state = _idleState();
@@ -324,7 +334,12 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     _sub = out.events.listen((event) {
       if (!identical(_out, out)) return;
       switch (event) {
-        case SpeechOutStarted():
+        case SpeechOutStarted(:final fallbackToSystem):
+          if (fallbackToSystem) {
+            _activeChunks = const [];
+            _activeEdgeVoice = null;
+            _activeEdgeRate = null;
+          }
           _startTicker(messageId);
         case SpeechOutChunkStarted(:final chunkIndex, :final fallback):
           _onChunkStarted(messageId, chunkIndex, fallback: fallback);
@@ -374,7 +389,10 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       // Anchor to the real native start clock once observed; fall back to
       // cumulative inferred durations for upcoming chunks or legacy SpeechOut.
       final chunkShiftMs = _chunkStartMs[i] ?? estimatedShiftMs;
-      if (chunkShiftMs == null) continue;
+      if (chunkShiftMs == null) {
+        allFound = false;
+        continue;
+      }
       final chunk = _activeChunks[i];
       final key = EdgeTtsCache.keyFor(voice: voice, rate: rate, text: chunk);
       final hit = edgeTtsCache.peek(key);
@@ -404,10 +422,11 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     if (!ref.mounted || state.phase != ReadAloudPhase.playing || state.id != messageId) return;
     final (updated, done) = _collectActiveBoundaries();
     _boundariesComplete = done;
-    if (!_sameBoundaries(updated, state.activeBoundaries)) {
+    if (!_sameBoundaries(updated, state.activeBoundaries) || done != state.boundariesComplete) {
       state = state.copyWith(
         elapsedMs: _playClock?.elapsedMilliseconds ?? state.elapsedMs,
         activeBoundaries: updated,
+        boundariesComplete: done,
       );
     }
   }
@@ -424,10 +443,11 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     if (!ref.mounted || state.phase != ReadAloudPhase.playing || state.id != messageId) return;
     final (updated, done) = _collectActiveBoundaries();
     _boundariesComplete = done;
-    if (!_sameBoundaries(updated, state.activeBoundaries)) {
+    if (!_sameBoundaries(updated, state.activeBoundaries) || done != state.boundariesComplete) {
       state = state.copyWith(
         elapsedMs: nowMs,
         activeBoundaries: updated,
+        boundariesComplete: done,
       );
     }
   }
@@ -446,6 +466,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       playbackRate: state.playbackRate,
       elapsedMs: 0,
       activeBoundaries: initialBoundaries,
+      boundariesComplete: complete,
     );
     _ticker = Timer.periodic(const Duration(milliseconds: 50), (_) {
       if (!ref.mounted || state.phase != ReadAloudPhase.playing || state.id != messageId) {
@@ -463,6 +484,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       state = state.copyWith(
         elapsedMs: clockHandle.elapsedMilliseconds,
         activeBoundaries: boundaries,
+        boundariesComplete: _boundariesComplete,
       );
     });
   }
@@ -510,7 +532,8 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     if (state.id != null ||
         state.phase != ReadAloudPhase.idle ||
         state.elapsedMs != 0 ||
-        state.activeBoundaries.isNotEmpty) {
+        state.activeBoundaries.isNotEmpty ||
+        state.boundariesComplete) {
       state = _idleState();
     }
     if (_modifiedEdgeDefaultSpeed) setEdgeTtsDefaultSpeed(state.playbackRate);
