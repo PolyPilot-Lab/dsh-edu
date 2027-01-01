@@ -72,6 +72,23 @@ test('wire grammar, names, limits and safe generations reject before IO',async()
   assert.equal(managedSkillIo.calls.length,0);
 });
 
+test('the shipped teaching skill and the following visual skill both install', async () => {
+  const { root, storage } = await fixture();
+  for (const name of ['dsh-edu', 'dsh-go-visual']) {
+    const dir = path.join(repo, 'app/assets/skills', name);
+    const { files } = JSON.parse(await fs.readFile(path.join(dir, 'manifest.json'), 'utf8'));
+    const bundle = new Map();
+    for (const [asset, target] of Object.entries(files)) {
+      bundle.set(target, await fs.readFile(path.join(dir, asset), 'utf8'));
+    }
+    const request = parsed(root, name, bundle, 1, name);
+    assert.equal((await core.installManagedSkill(storage, request, () => true)).result, 'installed');
+    for (const [target, text] of bundle) {
+      assert.equal(await fs.readFile(path.join(root, 'root/.dsh/skills', name, target), 'utf8'), text);
+    }
+  }
+});
+
 test('actual Unicode short reads/writes, last SKILL publication and unchanged/BOM preservation',async()=>{
   const c=await fixture();managedSkillIo.maxRead=2;managedSkillIo.maxWrite=3;
   const req=parsed(c.root,'one',payload('中文 🐳'));
