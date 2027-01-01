@@ -207,6 +207,19 @@ class DeviceAttachmentPicker implements AttachmentPicker {
 
   @override
   Future<List<DraftAttachment>> pickImages({required int limit}) async {
+    if (limit <= 0) return const [];
+    // image_picker 1.2.1 (OHOS override) rejects pickMultiImage(limit: 1);
+    // single-image selection delegates directly to pickImage on all platforms.
+    if (limit == 1) {
+      final x = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: _maxSide,
+        maxHeight: _maxSide,
+        imageQuality: _quality,
+        requestFullMetadata: false,
+      );
+      return x == null ? const [] : [DraftAttachment.sniff(x.name, await x.readAsBytes())];
+    }
     final picked = await ImagePicker().pickMultiImage(
       maxWidth: _maxSide,
       maxHeight: _maxSide,
