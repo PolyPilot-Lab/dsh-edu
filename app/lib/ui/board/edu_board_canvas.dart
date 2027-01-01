@@ -306,10 +306,11 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   }
 
   void _startLassoMorph(List<Offset> rawPoints, EduLassoRegionHit hit) {
-    final targetLoop = superellipseLoop(hit.worldRect, pad: 8.0);
+    final target =
+        resolveCueTargetWorldRect(hit.stepId, hit.target, widget.layout, widget.stepAnchors) ?? hit.worldRect;
     _lassoMorphFrom = List<Offset>.of(rawPoints);
-    _lassoMorphTarget = targetLoop;
-    _lassoMorphRect = hit.worldRect;
+    _lassoMorphTarget = superellipseLoop(target, pad: 8.0);
+    _lassoMorphRect = target;
     _lassoMorphStepId = hit.stepId;
 
     final duration = EduBoardMotion.of(context, EduBoardMotion.lassoMorph);
@@ -2000,17 +2001,6 @@ class _TeacherCueOverlayPainter extends CustomPainter {
     tp.paint(canvas, Offset(left + padX, anchor.dy + padY));
   }
 
-  static final _tallFormulaRe = RegExp(r'\\(?:int|sum|prod|d?frac|begin|cases|lim)|\\\\');
-
-  Rect _formulaRectFor(Rect cardRect, EduBoardStep? step) {
-    final formula = step?.formula?.trim();
-    if (formula == null || formula.isEmpty) {
-      return Rect.fromLTWH(cardRect.left + 16, cardRect.top + 12, cardRect.width - 32, 34);
-    }
-    final tall = _tallFormulaRe.hasMatch(formula);
-    return Rect.fromLTWH(cardRect.left + 16, cardRect.top + 42, cardRect.width - 32, tall ? 58 : 38);
-  }
-
   double _measureTeacherNoteWidth(String note) {
     final tp = TextPainter(
       text: TextSpan(
@@ -2030,7 +2020,6 @@ class _TeacherCueOverlayPainter extends CustomPainter {
   ) {
     final cardRect = stepRects[state.resolvedStepId];
     if (cardRect == null || state.opacity <= 0.01) return;
-    final stepModel = stepModels[state.resolvedStepId];
     final cue = state.cue;
     // A delayed mark may outlive its destination in the visible layout.
     // Never paint the callout on the source card alone.
@@ -2041,37 +2030,15 @@ class _TeacherCueOverlayPainter extends CustomPainter {
     final progress = state.progress.clamp(0.0, 1.0);
     final t = cue.kind == EduCueKind.laser ? progress : EduBoardMotion.cueDrawCurve.transform(progress);
 
-    final measuredLocal = stepAnchors[state.resolvedStepId]?[cue.target];
-    final targetRect = switch (cue.target) {
-      EduCueTarget.formula => measuredLocal != null
-          ? Rect.fromLTRB(
-              math.max(cardRect.left + 8, cardRect.left + measuredLocal.left - 10),
-              cardRect.top + measuredLocal.top - 3,
-              math.min(cardRect.right - 8, cardRect.left + measuredLocal.right + 10),
-              cardRect.top + measuredLocal.bottom + 3,
-            )
-          : _formulaRectFor(cardRect, stepModel),
-      EduCueTarget.lab => measuredLocal != null
-          ? measuredLocal.shift(cardRect.topLeft)
-          : Rect.fromLTWH(
-              cardRect.left + 14,
-              cardRect.top + 124,
-              cardRect.width - 28,
-              math.max(110, cardRect.height - 168),
-            ),
-      EduCueTarget.title => measuredLocal != null
-          ? measuredLocal.shift(cardRect.topLeft)
-          : Rect.fromLTWH(cardRect.left + 12, cardRect.top + 6, cardRect.width - 24, 30),
-      EduCueTarget.body => measuredLocal != null
-          ? measuredLocal.shift(cardRect.topLeft)
-          : Rect.fromLTWH(
-              cardRect.left + 14,
-              cardRect.top + 86,
-              cardRect.width - 28,
-              math.max(36, cardRect.height - 150),
-            ),
-      EduCueTarget.card => cardRect.inflate(5),
-    };
+    final targetRect = resolveEduCueTargetRect(
+      cardRect: cardRect,
+      step: stepModels[state.resolvedStepId]!,
+      target: cue.target,
+      measuredAnchors: stepAnchors[state.resolvedStepId],
+      formulaPadX: 10,
+      formulaPadY: 3,
+      cardInflate: 5,
+    );
 
     void drawStackedTopNote(String note, double noteAlpha) {
       if (noteAlpha <= 0.02) return;
@@ -2398,38 +2365,16 @@ class _TeacherCueOverlayPainter extends CustomPainter {
         }
 
       case EduCueKind.link:
-        Rect? destRect;
         final destId = cue.toStepId ?? state.resolvedStepId;
         final destCard = stepRects[destId];
         if (destCard != null) {
-          final destAnchor = stepAnchors[destId]?[cue.toTarget];
-          destRect = switch (cue.toTarget) {
-            EduCueTarget.formula => destAnchor != null
-                ? destAnchor.shift(destCard.topLeft)
-                : _formulaRectFor(destCard, stepModels[destId]),
-            EduCueTarget.lab => destAnchor != null
-                ? destAnchor.shift(destCard.topLeft)
-                : Rect.fromLTWH(
-                    destCard.left + 14,
-                    destCard.top + 124,
-                    destCard.width - 28,
-                    math.max(96, destCard.height - 160),
-                  ),
-            EduCueTarget.title => destAnchor != null
-                ? destAnchor.shift(destCard.topLeft)
-                : Rect.fromLTWH(destCard.left + 12, destCard.top + 6, destCard.width - 24, 30),
-            EduCueTarget.body => destAnchor != null
-                ? destAnchor.shift(destCard.topLeft)
-                : Rect.fromLTWH(
-                    destCard.left + 14,
-                    destCard.top + 86,
-                    destCard.width - 28,
-                    math.max(36, destCard.height - 150),
-                  ),
-            EduCueTarget.card => destCard.inflate(4),
-          };
-        }
-        if (destRect != null) {
+          final destRect = resolveEduCueTargetRect(
+            cardRect: destCard,
+            step: stepModels[destId]!,
+            target: cue.toTarget,
+            measuredAnchors: stepAnchors[destId],
+            cardInflate: 4,
+          );
           final startPt = Offset(targetRect.right, targetRect.center.dy);
           final endPt = destId == state.resolvedStepId
               ? Offset(destRect.center.dx, destRect.top)
@@ -2505,7 +2450,9 @@ class _TeacherCueOverlayPainter extends CustomPainter {
       old.anchorVersion != anchorVersion ||
       old.teacherCues != teacherCues ||
       old.teacherCuesGetter != teacherCuesGetter ||
-      old.stepRects.length != stepRects.length;
+      !mapEquals(old.stepAnchors, stepAnchors) ||
+      !mapEquals(old.stepRects, stepRects) ||
+      !mapEquals(old.stepModels, stepModels);
 }
 
 class _MeasureHeight extends StatefulWidget {

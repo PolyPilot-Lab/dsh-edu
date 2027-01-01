@@ -8,6 +8,7 @@ import 'dart:ui' show Offset, Rect;
 import 'edu_board_cue.dart' show EduCueTarget;
 import 'edu_board_ink.dart' show EduInkStroke, strokeIntersectsSegment;
 import 'edu_board_layout.dart' show EduBoardLayout, EduPlacedStep;
+import 'edu_board_model.dart' show EduBoardStep;
 
 /// Duration (ms) for tightening a freehand lasso stroke into a clean superellipse.
 const double lassoMorphDurationMs = 320.0;
@@ -350,50 +351,64 @@ Rect? resolveCueTargetWorldRect(
 ) {
   final placed = layout.steps[stepId];
   if (placed == null) return null;
-  final card = placed.rect;
-  if (target == EduCueTarget.card) return card;
+  return resolveEduCueTargetRect(
+    cardRect: placed.rect,
+    step: placed.step,
+    target: target,
+    measuredAnchors: stepAnchors[stepId],
+  );
+}
 
-  final local = stepAnchors[stepId]?[target];
-  if (local != null && local.width > 0 && local.height > 0) {
-    return local.shift(card.topLeft);
+Rect? _measuredTargetRect(Rect card, EduCueTarget target, Rect? local) {
+  if (target == EduCueTarget.card || local == null || !local.isFinite || local.isEmpty) return null;
+  return local.shift(card.topLeft);
+}
+
+final _tallFormulaRe = RegExp(r'\\(?:int|sum|prod|[dt]?frac|begin|cases|lim)|\\\\');
+
+/// Resolves a card-local anchor into world space. Only visual highlights opt
+/// into extra space around a measured formula or the entire card.
+Rect resolveEduCueTargetRect({
+  required Rect cardRect,
+  required EduBoardStep step,
+  required EduCueTarget target,
+  Map<EduCueTarget, Rect>? measuredAnchors,
+  double formulaPadX = 0,
+  double formulaPadY = 0,
+  double cardInflate = 0,
+}) {
+  final measured = _measuredTargetRect(cardRect, target, measuredAnchors?[target]);
+  if (measured != null) {
+    if (target != EduCueTarget.formula || (formulaPadX == 0 && formulaPadY == 0)) return measured;
+    // Keep the usual 8-unit gutter without trimming an edge-aligned formula.
+    return Rect.fromLTRB(
+      measured.left - math.min(formulaPadX, math.max(0.0, measured.left - cardRect.left - 8)),
+      measured.top - formulaPadY,
+      measured.right + math.min(formulaPadX, math.max(0.0, cardRect.right - 8 - measured.right)),
+      measured.bottom + formulaPadY,
+    );
   }
 
-  final padX = math.min(14.0, card.width * 0.08);
-  final left = card.left + padX;
-  final right = math.max(left + 1.0, card.right - padX);
-  final h = card.height;
-  final hasLab = placed.step.lab != null || placed.step.uiJson != null;
+  final h = cardRect.height;
+  final labTop = h * 0.55;
+  final hasLab = step.lab != null || step.uiJson != null;
+  final bodyBottom = hasLab ? labTop : h - math.min(14.0, h * 0.08);
+  // Scale the title/formula stack together on short cards, leaving room
+  // for the body even below a tall formula.
+  final scale = math.min(1.0, bodyBottom / 120.0);
+  Rect band(double inset, double top, double bottom) {
+    final dx = math.min(inset, cardRect.width * 0.08);
+    return Rect.fromLTRB(cardRect.left + dx, cardRect.top + top, cardRect.right - dx, cardRect.top + bottom);
+  }
 
+  late final formula = step.formula?.trim() ?? '';
+  late final formulaBottom = formula.isEmpty ? 46.0 : (_tallFormulaRe.hasMatch(formula) ? 100.0 : 80.0);
   return switch (target) {
-    EduCueTarget.card => card,
-    EduCueTarget.title => _clampedBand(
-      card,
-      left,
-      right,
-      card.top + math.min(10.0, h * 0.08),
-      card.top + math.min(54.0, h * 0.30),
-    ),
-    EduCueTarget.formula => _clampedBand(
-      card,
-      left,
-      right,
-      card.top + math.min(56.0, h * 0.25),
-      card.top + math.min(112.0, h * 0.56),
-    ),
-    EduCueTarget.lab => _clampedBand(
-      card,
-      left,
-      right,
-      card.top + h * 0.52,
-      card.bottom - math.min(12.0, h * 0.06),
-    ),
-    EduCueTarget.body => _clampedBand(
-      card,
-      left,
-      right,
-      card.top + math.min(104.0, h * 0.40),
-      hasLab ? card.top + h * 0.56 : card.bottom - math.min(14.0, h * 0.08),
-    ),
+    EduCueTarget.card => cardRect.inflate(cardInflate),
+    EduCueTarget.title => band(12, 6 * scale, 36 * scale),
+    EduCueTarget.formula => band(16, (formula.isEmpty ? 12 : 42) * scale, formulaBottom * scale),
+    EduCueTarget.body => band(14, (formulaBottom + 6) * scale, bodyBottom),
+    EduCueTarget.lab => band(14, labTop, h - math.min(12.0, h * 0.06)),
   };
 }
 
@@ -432,8 +447,8 @@ EduLassoRegionHit? _hitTestTap(
     Rect? bestWorld;
     var bestArea = double.infinity;
     for (final MapEntry(key: target, value: local) in anchors.entries) {
-      if (target == EduCueTarget.card || local.width <= 0 || local.height <= 0) continue;
-      final world = local.shift(matched.rect.topLeft);
+      final world = _measuredTargetRect(matched.rect, target, local);
+      if (world == null) continue;
       if (!world.contains(point)) continue;
       final area = world.width * world.height;
       if (area < bestArea) {
@@ -491,8 +506,8 @@ EduLassoRegionHit? _hitTestLine(
     final anchors = stepAnchors[placed.step.id];
     if (anchors == null || anchors.isEmpty) continue;
     for (final MapEntry(key: target, value: local) in anchors.entries) {
-      if (target == EduCueTarget.card || local.width <= 0 || local.height <= 0) continue;
-      final world = local.shift(placed.rect.topLeft);
+      final world = _measuredTargetRect(placed.rect, target, local);
+      if (world == null) continue;
       final overlap = _overlapArea(aboveBand, world);
       if (overlap > bestAnchorOverlap) {
         bestAnchorOverlap = overlap;
@@ -548,8 +563,8 @@ EduLassoRegionHit? _hitTestLoop(
     Rect? bestWorld;
     var bestOverlap = 0.0;
     for (final MapEntry(key: target, value: local) in anchors.entries) {
-      if (target == EduCueTarget.card || local.width <= 0 || local.height <= 0) continue;
-      final world = local.shift(bestCard.rect.topLeft);
+      final world = _measuredTargetRect(bestCard.rect, target, local);
+      if (world == null) continue;
       final overlap = _overlapArea(box, world);
       if (overlap > bestOverlap) {
         bestOverlap = overlap;
@@ -567,22 +582,25 @@ EduLassoRegionHit? _hitTestLoop(
     }
   }
 
-  final relY = box.center.dy - bestCard.rect.top;
-  final estimated = _estimateTargetByRelY(bestCard, relY);
-  return EduLassoRegionHit(
-    stepId: bestCard.step.id,
-    stepOrder: bestCard.step.order,
-    target: estimated,
-    worldRect: bestCard.rect,
-  );
-}
-
-EduCueTarget _estimateTargetByRelY(EduPlacedStep placed, double relY) {
-  final hasLab = placed.step.lab != null || placed.step.uiJson != null;
-  if (relY < 60.0) return EduCueTarget.title;
-  if (relY < 110.0) return EduCueTarget.formula;
-  if (hasLab && relY > placed.rect.height * 0.55) return EduCueTarget.lab;
-  return EduCueTarget.body;
+  // Keep the full-card hit box for an unmeasured loop, but infer its
+  // label from the same bands used for painting and tightening the ring.
+  final step = bestCard.step;
+  var estimated = EduCueTarget.card;
+  var nearest = double.infinity;
+  for (final target in [
+    EduCueTarget.title,
+    if (step.formula?.trim().isNotEmpty ?? false) EduCueTarget.formula,
+    EduCueTarget.body,
+    if (step.lab != null || step.uiJson != null) EduCueTarget.lab,
+  ]) {
+    final rect = resolveEduCueTargetRect(cardRect: bestCard.rect, step: step, target: target, measuredAnchors: anchors);
+    final distance = _pointToRectDistance(box.center, rect);
+    if (distance < nearest) {
+      nearest = distance;
+      estimated = target;
+    }
+  }
+  return EduLassoRegionHit(stepId: step.id, stepOrder: step.order, target: estimated, worldRect: bestCard.rect);
 }
 
 double _cornerClearingExponent(double halfW, double halfH, double rx, double ry, double baseExp) {
@@ -677,12 +695,6 @@ double _pointToRectDistance(Offset p, Rect r) {
   final cx = p.dx.clamp(r.left, r.right);
   final cy = p.dy.clamp(r.top, r.bottom);
   return (p - Offset(cx, cy)).distance;
-}
-
-Rect _clampedBand(Rect card, double left, double right, double top, double bottom) {
-  final t = top.clamp(card.top, math.max(card.top, card.bottom - 1.0)).toDouble();
-  final b = bottom.clamp(math.min(card.bottom, t + 1.0), card.bottom).toDouble();
-  return Rect.fromLTRB(left, t, right, b);
 }
 
 bool _strokeBoundsOverlap(EduInkStroke stroke, Rect target) {
