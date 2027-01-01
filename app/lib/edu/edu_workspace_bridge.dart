@@ -7,13 +7,16 @@
 // test/arch/import_direction_test.dart.
 
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../board/edu_board_archive.dart';
 import '../board/edu_math_expr.dart';
+import '../state/hosts_state.dart';
 import '../state/study_ledger_state.dart';
 import 'edu_bookshelf_model.dart';
 import 'edu_bookshelf_store.dart';
@@ -33,10 +36,21 @@ class EduBoardArchiveRevision extends Notifier<int> {
   void bump() => state++;
 }
 
-/// Shared file-backed whiteboard archive; overridable in tests with a temp dir.
-final eduBoardArchiveProvider = Provider<EduBoardArchive>(
-  (ref) => EduBoardArchive(),
+final eduBoardSupportDirectoryProvider = Provider<Future<Directory> Function()>(
+  (ref) => getApplicationSupportDirectory,
 );
+
+/// Legacy archives may belong to any host. Even the default host needs its
+/// own namespace; a display name is neither stable nor an owner identifier.
+final eduBoardArchiveProvider = Provider<EduBoardArchive>((ref) {
+  final host = ref.watch(activeHostProvider);
+  final support = ref.watch(eduBoardSupportDirectoryProvider);
+  final scope = sha256.convert(utf8.encode(jsonEncode([host.kind.name, host.id]))).toString();
+  return EduBoardArchive(
+    hostScope: scope,
+    rootDir: () async => Directory.fromUri((await support()).uri.resolve('edu_boards_by_host/$scope/')),
+  );
+});
 
 /// Revision counter bumped whenever snapshots in [eduBoardArchiveProvider] change.
 final eduBoardArchiveRevisionProvider = NotifierProvider<EduBoardArchiveRevision, int>(
@@ -111,12 +125,12 @@ Future<EduBoardSnapshot> saveEduBoardSnapshot(
       throw ArgumentError.value(ref, 'ref', 'Expected WidgetRef, Ref, or ProviderContainer');
   }
 
-  final saved = await archive.saveSnapshot(snapshot);
+  final saved = await archive.saveSnapshot(snapshot.copyWith(sessionId: snapshot.sessionId ?? sessionId));
   bumpEduBoardArchive(ref);
 
   if (bookshelf != null && effectiveSubject != null) {
     final book = await bookshelf.ensureSubject(effectiveSubject);
-    await bookshelf.linkBoard(book.id, saved.id);
+    await bookshelf.linkBoard(book.id, saved.shelfKey);
   }
 
   if (ledgerWriter != null && effectiveLedgerKey != null) {
@@ -124,7 +138,7 @@ Future<EduBoardSnapshot> saveEduBoardSnapshot(
       await ledgerWriter.linkBoard(
         key: effectiveLedgerKey,
         boardId: saved.id,
-        sessionId: sessionId ?? saved.sessionId,
+        sessionId: saved.sessionId,
       );
     } on Object {
       // Best-effort ledger linking when guest filesystem is unavailable.

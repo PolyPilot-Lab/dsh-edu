@@ -196,10 +196,8 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
       final liveDoc = streamSnap.doc;
       final firstStep = liveDoc.steps.first;
       final previewLine = _previewSnippet(firstStep);
-      final pendingTitle = streamSnap.pendingStepTitle?.trim();
-      final statusLine = (pendingTitle != null && pendingTitle.isNotEmpty)
-          ? '老师正在边写边讲 · 已就绪 ${streamSnap.completedStepCount} 步 · 正在写「$pendingTitle」'
-          : '老师正在边写边讲 · 已就绪 ${streamSnap.completedStepCount} 步';
+      // The pending card's kind is unknown until its JSON is complete.
+      final statusLine = '老师正在边写边讲 · 已就绪 ${streamSnap.completedStepCount} 步';
 
       return Pressable(
         child: Container(
@@ -336,7 +334,7 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
     };
     final firstStep = doc.steps.first;
     final previewLine = _previewSnippet(firstStep);
-    final formulaLine = _cleanFormula(firstStep.formula);
+    final formulaLine = firstStep.kind.isAssistedReveal ? null : _cleanFormula(firstStep.formula);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -566,6 +564,7 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
 }
 
 String _previewSnippet(EduBoardStep step) {
+  if (step.kind.isAssistedReveal) return '展开白板后查看提示或结论';
   final raw = step.title + (step.body.isNotEmpty ? '：${step.body}' : '');
   return raw
       .replaceAll(r'$$', '')
@@ -619,10 +618,9 @@ class EduBoardCueChip extends StatelessWidget {
     if (cues.isEmpty) {
       return _pill(theme, scheme, '已同步白板视角');
     }
-    final parts = <String>[
-      for (final c in cues.take(3))
-        '${_cueKindLabel(c.kind)}${c.note == null ? '' : '「${c.note}」'}',
-    ];
+    // Standalone chat fences have no authorized board prefix. Only the
+    // whiteboard can decide when a target's note may be displayed.
+    final parts = [for (final cue in cues.take(3)) _cueKindLabel(cue.kind)];
     final suffix = cues.length > 3 ? ' 等${cues.length}处' : '';
     return _pill(theme, scheme, '白板批注 · ${parts.join(' · ')}$suffix');
   }
