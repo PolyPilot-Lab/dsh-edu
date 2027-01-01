@@ -158,10 +158,8 @@ class EduBoardPage extends ConsumerStatefulWidget {
     String? rawBoardJson,
     EduBoardArchive? archive,
     ValueChanged<String>? onLabInteraction,
-  }) => PageRouteBuilder<void>(
-    transitionDuration: const Duration(milliseconds: 240),
-    reverseTransitionDuration: const Duration(milliseconds: 190),
-    pageBuilder: (_, _, _) => EduBoardPage(
+  }) => routeFor(
+    EduBoardPage(
       doc: doc,
       onQuote: onQuote,
       onAssistReveal: onAssistReveal,
@@ -180,6 +178,12 @@ class EduBoardPage extends ConsumerStatefulWidget {
       archive: archive,
       onLabInteraction: onLabInteraction,
     ),
+  );
+
+  static Route<void> routeFor(Widget page) => PageRouteBuilder<void>(
+    transitionDuration: const Duration(milliseconds: 240),
+    reverseTransitionDuration: const Duration(milliseconds: 190),
+    pageBuilder: (_, _, _) => page,
     transitionsBuilder: (context, animation, _, child) {
       if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) return child;
       final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);

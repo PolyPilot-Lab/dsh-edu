@@ -264,7 +264,7 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
     final activeSurface = ref.watch(eduBoardActiveSurfaceProvider);
     final palette = EduBoardTilePalette.forContext(context, activeSurface);
     final scope = DshUiScope.maybeOf(context);
-    final fallbackId = scope == null ? null : '${scope.sessionId}_${scope.messageId}';
+    final fallbackId = scope == null ? null : '${scope.sessionId}_${scope.rowKey ?? scope.messageId}';
 
     if (!widget.closed && widget.streaming) {
       final streamSnap = parseStreamingEduBoard(widget.source, fallbackId: fallbackId);

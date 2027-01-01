@@ -1297,6 +1297,7 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
     return DshUiScope(
       sessionId: widget.sessionId,
       messageId: item.id,
+      rowKey: item.rowKey,
       state: !item.text.contains('dsh-ui') && !item.text.contains('dsh-app') && !item.text.contains('{')
           ? DshUiState.expired
           : dshUiStateFor(

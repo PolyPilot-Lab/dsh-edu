@@ -6,6 +6,9 @@ enum EduLearningKind {
   /// Ordinary chat, acknowledgement, command, or non-study input.
   none,
 
+  /// The student already asked for a board, including the material intake action.
+  whiteboard,
+
   /// Asking to learn or understand a concept, intuition, principle, or comparison.
   concept,
 
@@ -67,12 +70,37 @@ final RegExp _kNonStudyUploadActionRe = RegExp(
   caseSensitive: false,
 );
 
+// The first complete step can be rendered while the rest of the reply is still
+// streaming. Leave the board id to the host's session/message fallback.
+const eduBoardTeachingNote = r'''
+本轮在 DSH-EDU 中。讲新概念、推导或例题时，应用会直接渲染回复里的原生互动白板。无需调用工具绘图，不要创建 HTML、网页、文件或附件。
+题意清楚就从下面的 Markdown 围栏开始，填入本题内容。先写完一个简短、有用的步骤，再在同一 steps 数组续写，不要先报计划。
+```dsh-board
+{"title":"课题","reveal":"step","steps":[{"id":"s1","title":"第一步","body":"关键思路及理由","say":"一句口语讲解"}]}
+```
+每步 id 唯一。按需补 formula、cues、lab，有原页时用 sourceRef 标注 file 和 page。围栏后简述要点。
+追问已有板书用 dsh-board-patch。资料不足先问清，不猜题。只要提示、练习、查阅或不需要讲解时遵从原请求。
+''';
+
+final _boardRequest = RegExp(
+  r'秒讲|(?:用|打开|开启|开|上|在)(?:一块)?(?:互动|原生)?白板|白板(?:分步)?(?:精讲|讲解|讲讲|讲一下)|\b(?:use|open|on) (?:a |the )?whiteboard\b',
+  caseSensitive: false,
+);
+
+final _skipLesson = RegExp(
+  r'(?:不要|不用|别|无需|不需要|不想)(?:再)?(?:用|开|打开|上)?(?:互动)?白板|只(?:要|给|用)(?:我)?(?:文字|文本|答案|结论|(?:一|1)?步?提示)'
+  r'|参考答案已遮挡|闭卷复测|到期复测|待独立过|不要(?:给)?提示|只查原页'
+  r'|(?:写|生成|制作|创建|导出|做)(?:一[个份张])?\s*(?:HTML|网页|文件|PPT)'
+  r'|\b(?:no whiteboard|without (?:a |the )?whiteboard|text only|just (?:the answer|a hint))\b',
+  caseSensitive: false,
+);
+
 final RegExp _kExplicitLearnConceptRe = RegExp(
   r'(?:'
   r'(?:我)?想(?:要)?学(?:习|一下|一学)?|带我学|帮我学|教(?:会)?我|从零(?:开始)?学|入门(?:一下)?|怎么学|如何学'
   r'|给我讲|帮我讲|讲讲|讲一下|讲一讲|讲解(?:一下)?|细讲|精讲|通俗(?:地)?讲|讲透|科普(?:一下)?'
   r'|怎么理解|如何理解|帮我理解|理解不了|没太?懂|看不懂|听不懂|不太明白|弄不懂|搞不懂'
-  r'|是什么(?:意思)?|啥是|为什么(?:会|要|是)?|怎么回事|原理(?:是什么)?|本质(?:是什么)?|直觉(?:是什么)?|几何意义|物理意义'
+  r'|什么是|是什么(?:意思)?|啥是|为什么(?:会|要|是)?|怎么回事|原理(?:是什么)?|本质(?:是什么)?|直觉(?:是什么)?|几何意义|物理意义'
   r'|有什么区别|区别(?:是什么|在哪)|对比一下|比较一下'
   r'|want to learn|learn about|teach me|explain(?:\s+to\s+me)?|walk me through|help me understand|intuition (?:of|for|behind)|how does .* work|what is (?:a |an |the )?|why does '
   r')',
@@ -91,7 +119,7 @@ final RegExp _kDerivationRe = RegExp(
 final RegExp _kProblemSolveRe = RegExp(
   r'(?:'
   r'这道题|这题|下面这题|例题|拆解(?:一下)?|帮我解|怎么解|如何解|怎么做|怎么算|怎么求|解法|解题思路|解题步骤|算一下|求一下'
-  r'|【遮答案练题】|【白板分步精讲】'
+  r'|解一下|讲这题|讲题'
   r'|solve (?:this|the)|how to solve|step[- ]by[- ]step'
   r')',
   caseSensitive: false,
@@ -156,12 +184,24 @@ EduLearningIntent detectEduLearningIntent(
       .replaceAll(_kAttachedFileLineRe, '')
       .trim();
 
+  // Intake excerpts may themselves ask how to create a web page or contain
+  // practice instructions. The selected mode describes what to do with them.
+  if (sanitized.startsWith('【白板分步精讲】')) {
+    return EduLearningIntent(
+      kind: EduLearningKind.whiteboard,
+      topic: _extractTopic(sanitized, fallbackAttachments: attachmentNames),
+    );
+  }
+
   // Exclude slash commands, internal whiteboard voice/UI context messages, and
   // explicit view-and-leave quick-reference lookups.
   if (sanitized.startsWith('/')) return EduLearningIntent.none;
   if (sanitized.startsWith('[白板实时上下文]') ||
       sanitized.startsWith('[dsh-ui reply]') ||
-      sanitized.startsWith('【原页速查】')) {
+      sanitized.startsWith('【原页速查】') ||
+      sanitized.startsWith('【遮答案练题】') ||
+      sanitized.startsWith('【白板手写截图') ||
+      _skipLesson.hasMatch(sanitized)) {
     return EduLearningIntent.none;
   }
 
@@ -185,6 +225,9 @@ EduLearningIntent detectEduLearningIntent(
   // Extract the first meaningful line for topic display.
   final topic = _extractTopic(sanitized, fallbackAttachments: attachmentNames);
 
+  if (_boardRequest.hasMatch(sanitized)) {
+    return EduLearningIntent(kind: EduLearningKind.whiteboard, topic: topic);
+  }
   if (_kDerivationRe.hasMatch(sanitized)) {
     return EduLearningIntent(kind: EduLearningKind.derivation, topic: topic);
   }

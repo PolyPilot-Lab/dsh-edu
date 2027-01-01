@@ -1,7 +1,12 @@
 import 'package:dsh_app/board/edu_board_intent.dart';
+import 'package:dsh_app/board/edu_board_stream.dart';
+import 'package:dsh_app/edu/edu_workspace_bridge.dart';
+import 'package:dsh_app/media/media_format.dart';
+import 'package:dsh_app/state/app_notes.dart';
 import 'package:dsh_app/state/adaptive_layout_state.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/edu_board_split_state.dart';
+import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
@@ -168,6 +173,10 @@ void main() {
       expect(f.isLearning, isTrue);
       expect(f.kind, EduLearningKind.uploadStudy);
       expect(f.topic, '高数期末模拟卷');
+
+      final lecture = detectEduLearningIntent('【白板分步精讲】科目：计算机\n资料：《网页设计.pdf》\n例题：如何创建 HTML 文件？');
+      expect(lecture.kind, EduLearningKind.whiteboard);
+      expect(lecture.topic, '网页设计');
     });
 
     test('excludes slash commands, short acknowledgements, quick reference, and non-study file ops', () {
@@ -182,6 +191,186 @@ void main() {
         detectEduLearningIntent('帮我压缩一下这个pdf', hasAttachments: true, attachmentNames: ['a.pdf']).isLearning,
         isFalse,
       );
+    });
+  });
+
+  group('native whiteboard lessons', () {
+    for (final phone in [false, true]) {
+      testWidgets('${phone ? 'phone 秒讲' : 'tablet import'} follows the first real step through commit', (tester) async {
+        phone ? usePhoneView(tester) : _useTabletView(tester);
+        final harness = ChatHarness(session: 's1');
+        await _pumpShell(tester, harness: harness);
+        final chat = harness.controllers['s1']!;
+        final prompt = phone
+            ? '秒讲生成式模型'
+            : EduMaterialIntakePipeline.buildIntakePrompt(
+                subject: '人工智能',
+                analyzed: EduMaterialIntakePipeline.analyze(
+                  fileName: '生成式模型.txt',
+                  rawText: '1. 如何区分生成式模型和判别式模型？\n答案：不可泄露的答案',
+                ),
+                modeName: 'whiteboardLecture',
+              );
+        await _sendFromComposer(tester, prompt);
+        final sent = chat.sent.single;
+        expect(sent, startsWith('$prompt\n<dsh-note>'));
+        expect(chatTitleShown('$prompt <dsh-note>本轮在 DSH-EDU 中'), prompt);
+        expect(withAppNotesOf(sent, '换个课题'), '换个课题\n${appNote(eduBoardTeachingNote)}');
+        expect(withoutAppNotes(sent), prompt);
+        expect(sent, isNot(contains('不可泄露的答案')));
+        expect(sent, contains('HTML'));
+        final example = parseStreamingEduBoard(sent);
+        expect(example?.isComplete, isTrue);
+        expect(example!.doc.steps.first.say, isNotEmpty);
+        expect(find.byType(EduBoardPage), findsNothing);
+        expect(find.byKey(const ValueKey('edu-board-auto-prompt-asking')), findsNothing);
+
+        Future<void> stream(String text, {bool done = false}) async {
+          chat.emit(
+            ChatState(
+              loading: false,
+              running: !done,
+              items: [
+                UserChatItem(seq: 1, time: DateTime(2027), text: sent, images: const [], files: const []),
+                AssistantChatItem(
+                  id: done ? 'a2' : 'd1',
+                  rowKey: 'm1.0',
+                  text: text,
+                  reasoning: '',
+                  streaming: !done,
+                  seq: done ? 2 : null,
+                ),
+              ],
+            ),
+          );
+          await pumpFrames(tester, 5);
+        }
+
+        const start = '```dsh-board\n{"title":"生成与判别","steps":[{"title":"看输出","body":"先看模型给出什么结果"';
+        await stream(start);
+        expect(find.byType(EduBoardPage), findsNothing);
+        await stream('$start},');
+        final live = tester.widget<EduBoardPage>(find.byType(EduBoardPage));
+        expect(live.isStreaming, isTrue);
+        expect(live.doc.steps.single.title, '看输出');
+        await stream('$start},{"title":"对比","body":"生成新样本，或预测类别"}]}\n```', done: true);
+        final finished = tester.widget<EduBoardPage>(find.byType(EduBoardPage));
+        expect(finished.doc.id, live.doc.id);
+        if (!phone) expect(find.byKey(ValueKey('edu-board-card-${live.doc.id}')), findsOneWidget);
+        expect(finished.isStreaming, isFalse);
+        expect(finished.doc.steps.last.title, '对比');
+        expect(chat.sent, hasLength(1));
+      });
+    }
+
+    testWidgets('withdrawing a queued lecture restores only the editable question', (tester) async {
+      _useTabletView(tester);
+      final harness = ChatHarness(session: 's1');
+      await _pumpShell(tester, harness: harness);
+      final chat = harness.controllers['s1']!;
+      const question = '用白板讲讲惯性';
+      await _sendFromComposer(tester, question);
+      chat.emit(
+        ChatState(
+          loading: false,
+          running: true,
+          pending: [
+            PendingPrompt(
+              requestId: 'r1',
+              time: DateTime(2027),
+              text: chat.sent.single,
+              inboxId: 'q1',
+              slot: InboxSlot.nextTurn,
+              mode: SendMode.queue,
+            ),
+          ],
+        ),
+      );
+      await pumpFrames(tester);
+      expect(find.textContaining('<dsh-note>'), findsNothing);
+      await tester.tap(find.text('撤回'));
+      await pumpFrames(tester);
+      expect(tester.widget<TextField>(find.byType(TextField).first).controller!.text, question);
+    });
+
+    testWidgets('a failed lesson restores just the question and leaves no pending board', (tester) async {
+      _useTabletView(tester);
+      final harness = ChatHarness(session: 's1');
+      await _pumpShell(tester, harness: harness);
+      harness.controllers['s1']!.sendResult = Future.value(false);
+      await _sendFromComposer(tester, '用白板讲解什么是惯性');
+      expect(_container(tester).read(eduBoardAutoPromptProvider), isNull);
+      expect(tester.widget<TextField>(find.byType(TextField).first).controller!.text, '用白板讲解什么是惯性');
+    });
+
+    testWidgets('manual lock and a one-turn opt-out keep an explicit lecture in chat', (tester) async {
+      _useTabletView(tester);
+      SharedPreferences.setMockInitialValues({'edu_board.expand_policy.v1': 'manualLocked'});
+      final harness = ChatHarness(session: 's1');
+      await _pumpShell(tester, harness: harness);
+      final container = _container(tester);
+      await _sendFromComposer(tester, '用白板讲解什么是惯性');
+      await tester.pump(const Duration(seconds: 4));
+      expect(container.read(eduBoardAutoPromptProvider)?.staysInChat, isTrue);
+
+      container.read(eduBoardExpandPolicyProvider.notifier).setPolicy(EduBoardExpandPolicy.autoConfirmed);
+      await _sendFromComposer(tester, '秒讲傅里叶变换');
+      await tester.tap(find.byKey(const ValueKey('edu-board-auto-prompt-cancel-pending')));
+      await tester.pump();
+      harness.controllers['s1']!.emit(
+        const ChatState(
+          loading: false,
+          items: [AssistantChatItem(id: 'a1', text: _fourierBoardFence, reasoning: '', seq: 1)],
+        ),
+      );
+      await pumpFrames(tester);
+      expect(find.byType(EduBoardPage), findsNothing);
+      expect(find.byKey(const ValueKey('edu-board-card-board-fourier-1')), findsOneWidget);
+    });
+
+    testWidgets('an interrupted earlier lecture is not opened by a new request', (tester) async {
+      _useTabletView(tester);
+      final harness = ChatHarness(
+        session: 's1',
+        states: {
+          's1': const ChatState(
+            loading: false,
+            items: [AssistantChatItem(id: 'a1', text: _streamingStep1Prefix, reasoning: '', interrupted: true)],
+          ),
+        },
+      );
+      await _pumpShell(tester, harness: harness);
+      await _sendFromComposer(tester, '秒讲贝叶斯公式');
+      expect(find.byType(EduBoardPage), findsNothing);
+      expect(_container(tester).read(eduBoardAutoPromptProvider)?.wantsAutoOpen, isTrue);
+    });
+
+    testWidgets('no extra instruction or popup for exercise attempts, lookups and opt-outs', (tester) async {
+      _useTabletView(tester);
+      final harness = ChatHarness(session: 's1');
+      await _pumpShell(tester, harness: harness);
+      for (final text in [
+        '【遮答案练题】科目：数学\n1. 求导数',
+        '科目：高数\n求导数\n参考答案已遮挡。请先等我作答或说出第一步思路',
+        '【原页速查】科目：线性代数',
+        '不用白板，讲讲拉格朗日中值定理',
+        '这道题只给一步提示',
+        '帮我写一个 HTML 网页讲解矩阵',
+        '【白板手写截图 · 批改请求】求导',
+      ]) {
+        await _sendFromComposer(tester, text);
+        expect(harness.controllers['s1']!.sent.last, text);
+        expect(_container(tester).read(eduBoardAutoPromptProvider), isNull, reason: text);
+      }
+    });
+
+    testWidgets('upstream chat leaves even an explicit request untouched', (tester) async {
+      _useTabletView(tester);
+      final harness = ChatHarness(session: 's1', extra: [eduEditionProvider.overrideWithValue(false)]);
+      await _pumpShell(tester, harness: harness);
+      await _sendFromComposer(tester, '请用白板秒讲矩阵');
+      expect(harness.controllers['s1']!.sent, ['请用白板秒讲矩阵']);
+      expect(_container(tester).read(eduBoardAutoPromptProvider), isNull);
     });
   });
 
@@ -208,7 +397,9 @@ void main() {
 
       // Send a learning question -> LLM receives it immediately AND 3s prompt appears.
       await _sendFromComposer(tester, '我想学傅里叶变换');
-      expect(harness.controllers['s1']!.sent, ['我想学傅里叶变换']);
+      final sent = harness.controllers['s1']!.sent.single;
+      expect(withoutAppNotes(sent), '我想学傅里叶变换');
+      expect(sent, contains('```dsh-board\n'));
       expect(find.byKey(const ValueKey('edu-board-auto-prompt-asking')), findsOneWidget);
       expect(find.textContaining('傅里叶变换'), findsWidgets);
       expect(find.byKey(const ValueKey('edu-board-auto-prompt-countdown')), findsOneWidget);

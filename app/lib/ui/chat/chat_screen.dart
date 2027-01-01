@@ -49,6 +49,7 @@ import '../../runtime/runtime_state.dart' show localRuntimeProvider;
 import '../../speech/read_aloud.dart';
 import '../speech/voice_call_page.dart';
 import '../../state/agents_state.dart' show subagentParentProvider;
+import '../../state/app_notes.dart';
 import '../../state/attachments.dart';
 import '../../state/balance_state.dart';
 import '../../state/chat_error_text.dart';
@@ -136,6 +137,7 @@ import 'media/media_card.dart' show MediaCardActions, mediaItemBytes;
 import 'media/media_format.dart' show chatTitleShown;
 import 'mention/mention_controller.dart';
 import 'mention/mention_picker.dart';
+import 'mention/mention_syntax.dart' show parseMessageMentions;
 import 'mention/mention_text_controller.dart';
 import 'model_sheet.dart';
 import 'run_info.dart';
@@ -203,8 +205,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     for (var i = items.length - 1; i >= 0; i--) {
       final item = items[i];
       if (item is! AssistantChatItem || !item.text.contains('dsh-board')) continue;
-      final snap = parseStreamingEduBoard(item.text, fallbackId: '${sessionId}_${item.id}');
-      if (snap == null || snap.completedStepCount == 0) continue;
+      final snap = parseStreamingEduBoard(item.text, fallbackId: '${sessionId}_${item.key}');
+      if (snap == null || snap.completedStepCount == 0 || (!snap.isComplete && !item.streaming)) continue;
       if (EduBoardExpandPolicyController.isTutorialBoardId(snap.doc.id)) continue;
       if (_seenBoardDocIds.contains(snap.doc.id)) continue;
       return snap;
@@ -648,6 +650,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _draftStore = ref.read(draftStoreProvider.notifier);
     // Start reading what earlier sessions still owe before the first send.
     ref.read(owedSetupsProvider.notifier);
+    // Load a saved manual lock before the first lecture is requested.
+    if (ref.read(eduEditionProvider)) ref.read(eduBoardExpandPolicyProvider);
     _input.addListener(_updateSlashDraft);
     _showDraft(ref.read(draftStoreProvider).drafts[_draftKey]);
     _input.addListener(_saveDraft);
@@ -1075,42 +1079,59 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // (a steer would wait behind the question).
     final current = ref.read(chatProvider(sessionId));
     final bool ok;
-    var answeredQuestion = false;
     if (current.singleQuestion case final request?
         when drafts.isEmpty &&
             quote == null &&
             generate == null &&
             mode == SendMode.now &&
             current.openApproval == null) {
-      answeredQuestion = true;
       ok = await chat.answer(request, [QuestionAnswer(request.questions.single.id, custom: text)]);
     } else {
-      ok = await _sendVersionPrompt(chat, sessionId, text, client, attachments: drafts, mode: mode);
+      final edu =
+          ref.read(eduEditionProvider) && widget.back == null && ref.read(subagentParentProvider(sessionId)) == null;
+      final detected = edu && generate == null
+          ? detectEduLearningIntent(
+              typed,
+              hasAttachments: drafts.isNotEmpty,
+              attachmentNames: [for (final d in drafts) d.name],
+            )
+          : EduLearningIntent.none;
+      // A quote or @file usually asks about existing work, not a new lesson.
+      final intent =
+          detected.isLearning &&
+              detected.kind != EduLearningKind.whiteboard &&
+              (quote != null || parseMessageMentions(typed).isNotEmpty)
+          ? EduLearningIntent.none
+          : detected;
+      // A streamed step can beat the send receipt. Arm the listener before dispatch.
+      int? promptToken;
+      if (edu) {
+        final prompt = ref.read(eduBoardAutoPromptProvider.notifier);
+        if (intent.isLearning && !ref.read(eduBoardSplitOpenProvider)) {
+          prompt.startPrompt(sessionId: sessionId, topic: intent.topic, splitCapable: _currentSplitCapable);
+          final policy = ref.read(eduBoardExpandPolicyProvider);
+          if (intent.kind == EduLearningKind.whiteboard &&
+              policy.loaded &&
+              policy.policy != EduBoardExpandPolicy.manualLocked) {
+            prompt.chooseOpenBoard();
+          }
+          promptToken = ref.read(eduBoardAutoPromptProvider)?.token;
+        } else {
+          prompt.clear();
+        }
+      }
+      // A bare upload is not by itself a request to solve the exercise.
+      final lecture = intent.isLearning && intent.kind != EduLearningKind.uploadStudy;
+      final message = lecture ? '$text\n${appNote(eduBoardTeachingNote)}' : text;
+      ok = await _sendVersionPrompt(chat, sessionId, message, client, attachments: drafts, mode: mode);
+      if (!ok && mounted && promptToken != null && ref.read(eduBoardAutoPromptProvider)?.token == promptToken) {
+        ref.read(eduBoardAutoPromptProvider.notifier).clear();
+      }
       // A generation request, counted on top of its turn.
       if (ok && generate != null && mounted) ref.read(usageStatsProvider.notifier).count(UsageCount.gen);
     }
     // The send sound once it has really gone: not for a slash command, an @ pick, or a failed send.
     if (ok) Feel.cue(Cue.send);
-    if (ok && !answeredQuestion && mounted && ref.read(eduEditionProvider)) {
-      if (ref.read(eduBoardSplitOpenProvider)) {
-        ref.read(eduBoardAutoPromptProvider.notifier).clear();
-      } else {
-        final intent = detectEduLearningIntent(
-          typed,
-          hasAttachments: drafts.isNotEmpty,
-          attachmentNames: [for (final d in drafts) d.name],
-        );
-        if (intent.isLearning) {
-          ref.read(eduBoardAutoPromptProvider.notifier).startPrompt(
-                sessionId: sessionId,
-                topic: intent.topic,
-                splitCapable: _currentSplitCapable,
-              );
-        } else {
-          ref.read(eduBoardAutoPromptProvider.notifier).clear();
-        }
-      }
-    }
     if (!ok && _sameHost(client)) _giveBack(sessionId, typed, drafts, quote: quote);
   }
 
@@ -1210,8 +1231,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       final ok = await _sendVersionPrompt(chat, sessionId, text, client, attachments: images);
       if (ok || !_sameHost(client)) return;
     }
-    final (:quote, :body) = splitQuote(text);
-    _giveBack(sessionId, quote == null ? text : body, images, quote: quote);
+    final (:quote, :body) = splitQuote(withoutAppNotes(text));
+    _giveBack(sessionId, body, images, quote: quote);
   }
 
   /// 「引用」 on a reply of [sessionId]: the passage above its composer.
@@ -1831,31 +1852,45 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             sessionId,
             sessionId == null ? const [] : ref.read(chatProvider(sessionId)).items,
           );
-    unawaited(
-      Navigator.of(context).push(
-        EduBoardPage.route(
-          doc: resolved.doc,
-          initialCues: resolved.cues,
-          branchLinks: resolved.branchLinks,
-          isStreaming: resolved.isStreaming,
-          pendingStepTitle: resolved.pendingStepTitle,
-          rawBoardJson: resolved.rawBoardJson,
-          archive: ref.read(eduBoardArchiveProvider),
-          autoStartLecture: autoStartLecture,
-          onQuote: (passage) {
-            if (sessionId != null) {
-              _quote(sessionId, passage);
-            } else {
-              _compose(passage, quoteChip: false);
-            }
-          },
-          onAssistReveal: (step) => _handleBoardAssistReveal(sessionId, resolved.doc, step),
-          onSubmitInkVision: _injectInkVision,
-          onClosedBookResult: (result) => _handleClosedBookResult(sessionId, resolved.doc, result),
-          callConversationFactory: _eduBoardCallFactory,
-        ),
-      ),
+    final archive = ref.read(eduBoardArchiveProvider);
+    EduBoardPage page(_ResolvedEduBoard board) => EduBoardPage(
+      doc: board.doc,
+      initialCues: board.cues,
+      branchLinks: board.branchLinks,
+      isStreaming: board.isStreaming,
+      pendingStepTitle: board.pendingStepTitle,
+      rawBoardJson: board.rawBoardJson,
+      archive: archive,
+      autoStartLecture: autoStartLecture,
+      onQuote: (passage) {
+        if (sessionId != null) {
+          _quote(sessionId, passage);
+        } else {
+          _compose(passage, quoteChip: false);
+        }
+      },
+      onAssistReveal: (step) => _handleBoardAssistReveal(sessionId, board.doc, step),
+      onSubmitInkVision: _injectInkVision,
+      onClosedBookResult: (result) => _handleClosedBookResult(sessionId, board.doc, result),
+      callConversationFactory: _eduBoardCallFactory,
     );
+
+    // A phone route lives outside ChatScreen's rebuilds. Follow just the board
+    // that opened it, then stop listening once its fence closes.
+    var current = resolved;
+    final content = sessionId != null && resolved.isStreaming
+        ? Consumer(
+            builder: (_, ref, _) {
+              if (current.isStreaming) {
+                ref.watch(chatProvider(sessionId).select((s) => _eduBoardSignature(s.items)));
+                final latest = _resolveEduBoard(sessionId, ref.read(chatProvider(sessionId)).items);
+                if (latest.doc.id == current.doc.id) current = latest;
+              }
+              return page(current);
+            },
+          )
+        : page(resolved);
+    unawaited(Navigator.of(context).push(EduBoardPage.routeFor(content)));
   }
 
   /// [message] into the composer, its leading quote back above it as the
@@ -2009,8 +2044,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   void _giveBackLost(String sessionId, List<PendingPrompt> lost) {
     final prompt = lost.firstOrNull;
     if (prompt == null) return;
-    final (:quote, :body) = splitQuote(prompt.text);
-    _giveBack(sessionId, quote == null ? prompt.text : body, prompt.attachments, quote: quote);
+    final (:quote, :body) = splitQuote(withoutAppNotes(prompt.text));
+    _giveBack(sessionId, body, prompt.attachments, quote: quote);
   }
 
   /// "撤回" on a queued message: out of the inbox and back into the composer
@@ -2038,12 +2073,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       return;
     }
     var restored = false;
-    if (_input.text.trim().isEmpty && prompt.text.isNotEmpty) {
-      final (:quote, :body) = splitQuote(prompt.text);
+    final text = withoutAppNotes(prompt.text);
+    if (_input.text.trim().isEmpty && text.isNotEmpty) {
+      final (:quote, :body) = splitQuote(text);
       if (quote != null && ref.read(composerQuoteProvider)[sessionId] == null) {
         ref.read(composerQuoteProvider.notifier).set(sessionId, quote);
       }
-      _input.text = quote == null ? prompt.text : body;
+      _input.text = body;
       restored = true;
     }
     if (_drafts.isEmpty && prompt.attachments.isNotEmpty) {
@@ -4215,7 +4251,7 @@ List<EduBoardDoc> _allClosedEduBoards(String sessionId, List<ChatItem> items) {
   final boards = <EduBoardDoc>[];
   for (final item in items) {
     if (item is AssistantChatItem && item.text.contains('dsh-board')) {
-      final fallbackId = '${sessionId}_${item.id}';
+      final fallbackId = '${sessionId}_${item.key}';
       final standard = extractEduBoardsFromMessage(item.text, fallbackId: fallbackId);
       boards.addAll(standard);
       if (item.text.contains('dsh-board-stream')) {
@@ -4581,7 +4617,7 @@ _ResolvedEduBoard _resolveEduBoard(String? sessionId, List<ChatItem> items) {
     for (var i = assistantItems.length - 1; i >= 0; i--) {
       final item = assistantItems[i];
       if (!item.text.contains('dsh-board')) continue;
-      final snap = parseStreamingEduBoard(item.text, fallbackId: '${sessionId}_${item.id}');
+      final snap = parseStreamingEduBoard(item.text, fallbackId: '${sessionId}_${item.key}');
       if (snap != null && snap.completedStepCount > 0) {
         latestSnap = snap;
         boardMsgIdx = i;
