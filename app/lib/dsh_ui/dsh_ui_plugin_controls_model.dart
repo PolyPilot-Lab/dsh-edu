@@ -746,6 +746,17 @@ DshUiNode _pluginControlContainer(String kind, Map<String, Object?> raw, String 
   if (kind == 'form' && submit == null) {
     return ctx.broken('$path.submit', appL10n.plugInputSubmitMissing, type: kind);
   }
+  // As with rows and stacks, propagate a failed live subtree up through
+  // nested controls. Keep mixed containers so their valid children render.
+  if (ctx.p.chat) {
+    final nodes = sections.expand((section) => section.children);
+    if (nodes.isEmpty && sections.every((section) => section.label.isEmpty)) {
+      return ctx.broken('$path.children', appL10n.viewUiExpectedChildren(ctx.p.children), type: kind);
+    }
+    if (nodes.isNotEmpty && nodes.every((node) => node is DshUiPlaceholder)) {
+      return DshUiPlaceholder(path: path, issue: (nodes.first as DshUiPlaceholder).issue, type: kind);
+    }
+  }
   final columns = raw['columns'];
   if (columns != null && (columns is! int || columns < 1 || columns > DshUiControlLimits.columns)) {
     ctx.note('$path.columns', appL10n.plugInputInvalidValue);

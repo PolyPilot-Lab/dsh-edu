@@ -113,6 +113,7 @@ DshUiNode _plot(Map<String, Object?> raw, String path, _Ctx ctx) {
   final one = raw['fn'] ?? raw['fns'] ?? raw['functions'] ?? (rawY is String ? rawY : null);
   final rawFns = one is List ? one : (one == null ? const <Object?>[] : [one]);
   final curves = <DshUiPlotCurve>[];
+  final offGridYs = <double>[];
   final notes = <String>[];
   for (final (i, item) in rawFns.indexed) {
     if (curves.length >= DshUiPlotLimits.curves) {
@@ -135,9 +136,21 @@ DshUiNode _plot(Map<String, Object?> raw, String path, _Ctx ctx) {
       for (var s = 0; s < dshUiPlotSamples; s++)
         if (dshUiPlotX(xMin, xMax, s) case final x when x >= lo && x <= hi) formula.evaluate(ctx.data, x: x) else null,
     ];
-    if (!ys.any((y) => y != null)) {
-      ctx.note('$path.fn[$i]', appL10n.viewUiPlotEmpty);
-      continue;
+    if (ys.every((y) => y == null)) {
+      // A short domain can fall between card samples. Probe its visible
+      // part for zoom and auto-fit without shifting the card's x grid.
+      final from = math.max(lo, xMin);
+      final to = math.min(hi, xMax);
+      final domainYs = [
+        if (from < to && (from > xMin || to < xMax))
+          for (var s = 0; s < dshUiPlotSamples; s++)
+            ?formula.evaluate(ctx.data, x: dshUiPlotX(from, to, s)),
+      ];
+      if (domainYs.isEmpty) {
+        ctx.note('$path.fn[$i]', appL10n.viewUiPlotEmpty);
+        continue;
+      }
+      offGridYs.addAll(domainYs);
     }
     curves.add(
       DshUiPlotCurve(
@@ -186,6 +199,7 @@ DshUiNode _plot(Map<String, Object?> raw, String path, _Ctx ctx) {
       yRange ??
       _fitY([
         for (final c in curves) ...c.ys.whereType<double>(),
+        ...offGridYs,
         for (final (_, y) in points) y,
         for (final m in marks) m.y,
       ]);

@@ -742,7 +742,7 @@ EduBoardPatchedResult applyEduBoardPatches(
         final (nextCues, nextCuePhrases) = op.cues == null
             ? (existing.cues, op.cuePhrases ?? existing.cuePhrases)
             : _bindCuesAndPhrases(op.cues!, op.cuePhrases ?? const {}, existing.id);
-        workingColumns[loc.colIndex].steps[loc.stepIndex] = EduBoardStep(
+        final updated = EduBoardStep(
           id: existing.id,
           columnIndex: loc.colIndex,
           order: existing.order,
@@ -763,6 +763,15 @@ EduBoardPatchedResult applyEduBoardPatches(
           closedBook: op.closedBook ?? existing.closedBook,
           allowScratchpad: op.allowScratchpad ?? existing.allowScratchpad,
         );
+        // Reject the whole edit if parseEduBoard would drop this step on reload.
+        if (_str(updated.body) == null &&
+            _str(updated.formula) == null &&
+            updated.lab == null &&
+            updated.uiJson == null &&
+            updated.closedBook == null) {
+          continue;
+        }
+        workingColumns[loc.colIndex].steps[loc.stepIndex] = updated;
         focusStepId = existing.id;
 
       case EduBoardReplaceStepPatch(:final stepId, :final step):

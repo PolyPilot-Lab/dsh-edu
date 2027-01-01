@@ -335,6 +335,54 @@ void main() {
       'options': ['有解', '无解'],
     };
 
+    testWidgets('a nested grid needs a usable child to present the body above a prediction', (tester) async {
+      expect(
+        parseEduBoardUiJson({
+          'v': 2,
+          'type': 'stack',
+          'children': [
+            {'type': 'grid', 'children': []},
+          ],
+        }),
+        isNull,
+      );
+      for (final valid in [false, true]) {
+        final ui = {
+          'v': 2,
+          'type': 'stack',
+          'children': [
+            {
+              'type': 'grid',
+              'children': [badPlot, if (valid) validPlot],
+            },
+          ],
+        };
+        final doc = parseEduBoardMap({
+          'steps': [
+            {'body': '预测题正文', 'predict': predict, 'ui': ui},
+          ],
+        })!;
+        expect(parseDshUi(jsonEncode(ui)) is DshUiParsed, valid);
+        expect(doc.labCount, valid ? 1 : 0);
+        final beats = resolveStepBeatTimeline(doc.steps.single, boundaries: const []);
+        expect(beats.windows.containsKey(EduBoardBeatSlot.lab), valid);
+        if (!valid) expect(visibleBoardForVision(doc, revealedCount: 1).steps.single.body, isEmpty);
+        await tester.pumpWidget(
+          _wrapCard(
+            EduBoardCard(
+              step: doc.steps.single,
+              active: true,
+              readingPhase: ReadAloudPhase.idle,
+              onSelect: () {},
+              onReadStep: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('预测题正文', findRichText: true), valid ? findsOneWidget : findsNothing);
+      }
+    });
+
     test('only rendered media gets lab beats or leaves a prediction body visible', () {
       const invalidStack = {
         'v': 2,
@@ -396,9 +444,15 @@ void main() {
           expect(beats.windows.containsKey(EduBoardBeatSlot.lab), hasUi);
         }
         final locked = visibleBoardForVision(doc, revealedCount: doc.steps.length);
-        expect(locked.steps.map((s) => s.body), ['', '', '看图回答', '']);
-        final unlocked = visibleBoardForVision(doc, revealedCount: doc.steps.length, unlockedPredictStepIds: {'bad'});
-        expect(unlocked.steps.first.body, '隐藏答案');
+        // Without a renderer the vision helper may omit media prompts.
+        // It must never expose answers for the two invalid cards.
+        expect(locked.steps.take(2).map((s) => s.body), ['', '']);
+        final unlocked = visibleBoardForVision(
+          doc,
+          revealedCount: doc.steps.length,
+          unlockedPredictStepIds: {'bad', 'mixed'},
+        );
+        expect(unlocked.steps.map((s) => s.body), ['隐藏答案', '', '看图回答', '']);
         expect(jsonDecode(doc.steps.last.uiJson!), bound);
         final parsed = parseDshUi(doc.steps.last.uiJson!) as DshUiParsed;
         expect(parsed.view.nodes.whereType<DshUiPlot>(), hasLength(1));
