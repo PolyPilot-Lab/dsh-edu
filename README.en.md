@@ -62,11 +62,11 @@ The preview below automatically adapts to GitHub's light and dark themes:
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/assets/edu-source-reveal-dark.png">
         <source media="(prefers-color-scheme: light)" srcset="docs/assets/edu-source-reveal-light.png">
-        <img src="docs/assets/edu-source-reveal-light.png" alt="DSH-EDU verbatim source viewer sheet for university calculus with per-question masked answers, viewed status logging, and one-tap Send to Whiteboard" width="100%">
+        <img src="docs/assets/edu-source-reveal-light.png" alt="DSH-EDU verbatim source viewer sheet for university calculus with per-question masked answers, viewed status logging, and a draft request for a whiteboard explanation" width="100%">
       </picture>
       <br>
       <b>Verbatim Source &amp; Masked Answers</b><br>
-      <sub>Highlights original slide pages, keeps each answer masked until revealed (logged as viewed), and sends items straight to the board</sub>
+      <sub>Highlights original slide pages, keeps each answer masked until revealed (logged as viewed), and prepares a whiteboard request for you to review and send</sub>
     </td>
   </tr>
 </table>

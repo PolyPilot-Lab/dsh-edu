@@ -62,11 +62,11 @@
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/assets/edu-source-reveal-dark.png">
         <source media="(prefers-color-scheme: light)" srcset="docs/assets/edu-source-reveal-light.png">
-        <img src="docs/assets/edu-source-reveal-light.png" alt="DSH-EDU 原页溯源层：高等数学定积分讲义逐题遮挡参考答案，查看即记为已看并可送上白板细讲" width="100%">
+        <img src="docs/assets/edu-source-reveal-light.png" alt="DSH-EDU 原页溯源层：高等数学定积分讲义逐题遮挡参考答案，查看即记为已看并可预填白板讲解请求" width="100%">
       </picture>
       <br>
       <b>原页溯源与遮答案试做</b><br>
-      <sub>按页对照课件原文，逐题遮挡参考答案，解锁即记入「已看」并可一键送上白板</sub>
+      <sub>按页对照课件原文，逐题遮挡参考答案，解锁即记入「已看」，一键预填白板讲解请求，确认后发送</sub>
     </td>
   </tr>
 </table>
