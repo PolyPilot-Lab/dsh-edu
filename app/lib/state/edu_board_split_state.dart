@@ -13,7 +13,7 @@ import '../board/edu_board_cue.dart';
 import '../board/edu_board_ink.dart';
 import '../board/edu_board_model.dart';
 import '../board/edu_board_store.dart';
-import 'hosts_state.dart' show activeHostProvider;
+import 'edu_host_scope.dart';
 
 /// Clock source for split whiteboard quick-exit detection; injectable in tests.
 @visibleForTesting
@@ -496,7 +496,7 @@ class EduBoardSplitRequestController extends Notifier<EduBoardSplitRequest?> {
   @override
   EduBoardSplitRequest? build() {
     // A pinned snapshot must not be restored into a different host's archive.
-    ref.watch(activeHostProvider);
+    ref.watch(eduHostScopeProvider);
     return null;
   }
 
@@ -635,7 +635,7 @@ final eduBoardChatRailUnreadProvider =
 class EduBoardSplitOpenController extends Notifier<bool> {
   @override
   bool build() {
-    ref.watch(activeHostProvider);
+    ref.watch(eduHostScopeProvider);
     return false;
   }
 

@@ -12,12 +12,15 @@ import 'package:dsh_app/board/edu_board_store.dart';
 import 'package:dsh_app/board/edu_board_stream.dart';
 import 'package:dsh_app/edu/edu_workspace_bridge.dart';
 import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/share_code/guest_fs.dart';
 import 'package:dsh_app/state/edu_board_split_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/board/edu_board_study.dart';
 import 'package:dsh_app/ui/board/edu_board_voice_dock.dart';
+import 'package:dsh_app/ui/board/edu_closed_book_gate.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -107,6 +110,50 @@ Widget _page(
       isStreaming: streaming,
       embedded: embedded,
       study: study,
+    ),
+  ),
+);
+
+(EduBoardSnapshot, EduBoardDoc, EduBoardDoc) _legacyAppend() {
+  const raw = '{"id":"board","ledgerKey":"math/1","steps":[{"id":"base","body":"Problem"}]}';
+  final old = EduBoardSnapshot.fromJson({
+    'id': 'board',
+    'ledgerKey': 'math/1',
+    'rawBoardJson': raw,
+    'stepCount': 2,
+    'updatedAt': '2026-01-02T03:04:05Z',
+  })!;
+  final base = parseEduBoard(raw)!;
+  final replay = applyEduBoardPatches(
+    base,
+    EduBoardPatchOp.parseList({
+      'op': 'append_step',
+      'step': {
+        'closedBook': {'stem': '1+1=?', 'expectedAnswer': '2'},
+      },
+    }),
+  ).doc;
+  return (old, base, replay);
+}
+
+class _RetestArchive extends EduBoardArchive {
+  final rows = <(String, String?), EduBoardSnapshot>{};
+
+  @override
+  Future<EduBoardSnapshot?> loadSnapshot(String id, {String? sessionId}) async => rows[(id, sessionId)];
+
+  @override
+  Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot doc, {bool liveUpdate = false}) async =>
+      rows[(doc.id, doc.sessionId)] = doc;
+}
+
+Widget _studyPage(EduBoardDoc doc, EduBoardArchive archive, String sessionId, GuestFs? fs) => ProviderScope(
+  overrides: [guestFsProvider.overrideWith((ref) async => fs)],
+  child: Builder(
+    builder: (context) => _page(
+      doc,
+      archive,
+      study: EduBoardStudy(ProviderScope.containerOf(context, listen: false), sessionId),
     ),
   ),
 );
@@ -316,6 +363,8 @@ void main() {
     const address = 'private.example/teacher';
     host.select(const HostRef.ssh(address));
     final ssh = archive();
+    final sessionless = EduBoardSnapshot.fromDoc(doc, inkJson: _stroke(50), revealedCount: 2);
+    await ssh.saveSnapshot(sessionless);
     await ssh.saveSnapshot(first);
     await EduBoardStore.saveInk(doc.id, _stroke(10), sessionId: 'chat', hostScope: ssh.hostScope);
     await EduBoardStore.saveRevealedCount(doc.id, 1, sessionId: 'chat', hostScope: ssh.hostScope);
@@ -325,6 +374,7 @@ void main() {
     expect(container.read(eduBoardSplitRequestProvider), isNull);
     final relay = archive();
     expect(await relay.loadSnapshot(doc.id, sessionId: 'chat'), isNull);
+    expect(await relay.loadSnapshot(doc.id), isNull);
     expect(await EduBoardStore.loadInk(doc.id, sessionId: 'chat', hostScope: relay.hostScope), isNull);
     expect(await EduBoardStore.loadRevealedCount(doc.id, sessionId: 'chat', hostScope: relay.hostScope), isNull);
     final second = first.copyWith(inkJson: _stroke(20), revealedCount: 2);
@@ -333,6 +383,7 @@ void main() {
     await EduBoardStore.saveRevealedCount(doc.id, 2, sessionId: 'chat', hostScope: relay.hostScope);
     host.select(const HostRef.ssh(address));
     expect(await archive().loadSnapshot(doc.id, sessionId: 'chat'), first);
+    expect(await archive().loadSnapshot(doc.id), sessionless);
     expect(await EduBoardStore.loadInk(doc.id, sessionId: 'chat', hostScope: archive().hostScope), _stroke(10));
     expect(await EduBoardStore.loadRevealedCount(doc.id, sessionId: 'chat', hostScope: archive().hostScope), 1);
     expect(await relay.loadSnapshot(doc.id, sessionId: 'chat'), second);
@@ -342,6 +393,50 @@ void main() {
     await for (final entry in support.list(recursive: true)) {
       expect(entry.path, isNot(contains('private.example')));
       if (entry is File) expect(await entry.readAsString(), isNot(contains('private.example')));
+    }
+  });
+
+  test('editing a saved SSH destination retires pinned boards, archive data and fallback ink together', () async {
+    final support = await Directory.systemTemp.createTemp('edu-ssh-');
+    addTearDown(() => support.delete(recursive: true));
+    final container = ProviderContainer(
+      overrides: [eduBoardSupportDirectoryProvider.overrideWithValue(() async => support)],
+    );
+    addTearDown(container.dispose);
+    const ssh = SshHostConfig(id: 'school', name: 'Lab', host: 'private.example', user: 'teacher');
+    final hosts = container.read(hostsProvider.notifier);
+    await hosts.saveSsh(ssh);
+    container.read(activeHostProvider.notifier).select(const HostRef.ssh('school'));
+    EduBoardArchive archive() => container.read(eduBoardArchiveProvider);
+    final original = archive();
+    final doc = _board('same');
+    final snapshot = EduBoardSnapshot.fromDoc(doc, sessionId: 'chat', inkJson: _stroke(10));
+    await original.saveSnapshot(snapshot);
+    await EduBoardStore.saveInk(doc.id, _stroke(10), sessionId: 'chat', hostScope: original.hostScope);
+    await EduBoardStore.saveRevealedCount(doc.id, 1, sessionId: 'chat', hostScope: original.hostScope);
+    container.read(eduBoardSplitOpenProvider.notifier).openWith(doc: doc, archivedSnapshot: snapshot, sessionId: 'chat');
+    await hosts.saveSsh(ssh.copyWith(name: 'Renamed'));
+    expect(archive(), same(original));
+    expect(container.read(eduBoardSplitOpenProvider), isTrue);
+    for (final other in [ssh.copyWith(host: 'second.example'), ssh.copyWith(port: 2222), ssh.copyWith(user: 'pupil')]) {
+      await hosts.saveSsh(other);
+      expect(container.read(eduBoardSplitRequestProvider), isNull);
+      expect(container.read(eduBoardSplitOpenProvider), isFalse);
+      final current = archive();
+      expect(await current.listSnapshots(), isEmpty);
+      expect(await EduBoardStore.loadInk(doc.id, sessionId: 'chat', hostScope: current.hostScope), isNull);
+      expect(await EduBoardStore.loadRevealedCount(doc.id, sessionId: 'chat', hostScope: current.hostScope), isNull);
+      await current.saveSnapshot(snapshot.copyWith(inkJson: _stroke(20)));
+      await EduBoardStore.saveInk(doc.id, _stroke(20), sessionId: 'chat', hostScope: current.hostScope);
+    }
+    await hosts.saveSsh(ssh);
+    expect(await archive().loadSnapshot(doc.id, sessionId: 'chat'), snapshot);
+    expect(await EduBoardStore.loadInk(doc.id, sessionId: 'chat', hostScope: archive().hostScope), _stroke(10));
+    expect(await EduBoardStore.loadRevealedCount(doc.id, sessionId: 'chat', hostScope: archive().hostScope), 1);
+    expect(archive().hostScope, matches(RegExp(r'^[0-9a-f]{64}$')));
+    await for (final entry in support.list(recursive: true)) {
+      expect(entry.path, isNot(contains(ssh.host)));
+      if (entry is File) expect(await entry.readAsString(), isNot(contains(ssh.host)));
     }
   });
 
@@ -513,6 +608,193 @@ void main() {
     expect(doc.labCount, labs.length);
     final snap = EduBoardSnapshot.fromDoc(doc);
     expect(encodeEduBoard(snap.parseBoardDoc()!), snap.rawBoardJson);
+  });
+
+  for (final available in [true, false]) {
+    testWidgets('a replay waits for the ledger before replacing the old board (available: $available)', (tester) async {
+      final root = Directory.systemTemp.createTempSync('board-replay-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final fs = GuestFs(root);
+      final writer = StudyLedgerLocalWriter.forFs(fs);
+      const session = 'math-session';
+      const original = 'math/1';
+      EduBoardDoc board({String? key}) => parseEduBoardMap({
+        'id': 'B',
+        'ledgerKey': original,
+        'steps': [
+          {
+            'id': 's1',
+            'closedBook': {'variantKey': ?key, 'stem': '1+1=?', 'expectedAnswer': '2'},
+          },
+        ],
+      })!;
+      final old = EduBoardSnapshot.fromDoc(board(key: 's1_retest'), sessionId: session);
+      final archive = _DelayedArchive()..boards['B'] = old;
+      final replay = board();
+      await writer.recordAssist(key: original, boardId: old.id, sessionId: session);
+      await writer.recordView(key: 's1_retest', boardId: old.id, sessionId: session);
+
+      await tester.pumpWidget(_studyPage(replay, archive, session, available ? fs : null));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-board-closed-book')));
+      await tester.pumpAndSettle();
+      expect(find.byType(EduClosedBookGatePanel), findsNothing);
+      archive.loadB.complete();
+      await tester.pumpAndSettle();
+      if (available) {
+        final key = replay.steps.single.closedBook!.variantKey;
+        expect(archive.boards['B']!.parseBoardDoc()!.steps.single.closedBook!.variantKey, key);
+        expect(find.byKey(const ValueKey('edu-closed-book-peek-notice')), findsOneWidget);
+        expect((await writer.recordIndependentPass(key: key)).blocked, 'assisted_attempt');
+      } else {
+        expect(archive.boards['B'], old);
+        expect(find.byType(EduClosedBookGatePanel), findsNothing);
+      }
+    });
+  }
+
+  testWidgets('a colliding session cannot replace a sessionless v2.1.0 fence before its owner replays it', (
+    tester,
+  ) async {
+    final root = Directory.systemTemp.createTempSync('board-owner-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final fs = GuestFs(root);
+    final writer = StudyLedgerLocalWriter.forFs(fs);
+    const raw =
+        '{"id":"B","ledgerKey":"math/1","steps":['
+        '{"id":"s1","closedBook":{"stem":"1+1=?"}},{"id":"s2","body":"Next"}]}';
+    final old = EduBoardSnapshot.fromJson({
+      'id': 'B',
+      'ledgerKey': 'math/1',
+      'rawBoardJson': raw,
+      'stepCount': 2,
+      'revealedCount': 2,
+      'inkJson': _stroke(77),
+      'inkStrokeCount': 1,
+      'updatedAt': '2026-01-02T03:04:05Z',
+    })!;
+    final archive = _RetestArchive()..rows[(old.id, null)] = old;
+    await writer.recordAssist(key: 'math/1', boardId: old.id, sessionId: 'A');
+    await writer.recordView(key: 's1_retest', boardId: old.id, sessionId: 'A');
+    final replay = parseEduBoard(raw)!;
+    Future<void> open(String session, EduBoardDoc doc) async {
+      await tester.pumpWidget(_studyPage(doc, archive, session, fs));
+      await tester.pumpAndSettle();
+      final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+      expect(canvas.ink.strokes, isEmpty);
+      expect(canvas.layout.steps, hasLength(1));
+      expect(archive.rows[(old.id, null)], old);
+    }
+
+    final unrelated = parseEduBoard(raw.replaceFirst('math/1', 'math/2'))!;
+    await open('B', unrelated);
+    expect(archive.rows[(old.id, 'B')]!.sessionId, 'B');
+    final otherKey = unrelated.steps.first.closedBook!.variantKey;
+    expect((await writer.recordIndependentPass(key: otherKey, variantOf: 'math/2', sessionId: 'B')).ok, isTrue);
+    await open('C', replay);
+    expect(archive.rows[(old.id, null)], old);
+    await open('A', replay);
+    final scoped = archive.rows[(old.id, 'A')]!;
+    expect(scoped.sessionId, 'A');
+    expect(scoped.rawBoardJson, encodeEduBoard(replay));
+    expect(scoped.inkStrokeCount, 0);
+    expect(scoped.revealedCount, 1);
+    final key = replay.steps.first.closedBook!.variantKey;
+    final result = await writer.recordIndependentPass(key: key, variantOf: 'math/1');
+    expect(result.blocked, 'assisted_attempt');
+    expect(result.item?.sessionId, 'A');
+  });
+
+  for (final legacy in [true, false]) {
+    testWidgets('a late anonymous append uses variant_1 only with a legacy source (legacy: $legacy)', (tester) async {
+      final root = Directory.systemTemp.createTempSync('board-append-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final fs = GuestFs(root);
+      final writer = StudyLedgerLocalWriter.forFs(fs);
+      final (old, base, replay) = _legacyAppend();
+      final archive = _RetestArchive();
+      if (legacy) archive.rows[(old.id, null)] = old;
+      await writer.recordAssist(key: 'math/1', boardId: old.id, sessionId: 'A');
+      await writer.recordAssist(key: 'variant_1', boardId: old.id, sessionId: 'A');
+      Future<void> show(EduBoardDoc doc) async {
+        await tester.pumpWidget(_studyPage(doc, archive, 'A', fs));
+        await tester.pumpAndSettle();
+      }
+
+      await show(base);
+      final state = tester.state(find.byType(EduBoardPage));
+      if (legacy) expect(archive.rows[(old.id, null)], old);
+      await show(replay);
+      expect(tester.state(find.byType(EduBoardPage)), same(state));
+      if (legacy) expect(archive.rows[(old.id, null)], old);
+      final scoped = archive.rows[(old.id, 'A')]!;
+      expect(scoped.rawBoardJson, encodeEduBoard(replay));
+      final key = scoped.parseBoardDoc()!.steps.last.closedBook!.variantKey;
+      final result = await StudyLedgerLocalWriter.forFs(fs).recordIndependentPass(key: key, variantOf: 'math/1');
+      if (legacy) {
+        expect(result.blocked, 'assisted_attempt');
+        expect(result.item?.sessionId, 'A');
+      } else {
+        expect(result.ok, isTrue);
+      }
+    });
+  }
+
+  testWidgets('a two-step replay in B cannot erase A’s sessionless variant_1 evidence for the same original', (
+    tester,
+  ) async {
+    final root = Directory.systemTemp.createTempSync('board-retest-owner-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final fs = GuestFs(root);
+    final writer = StudyLedgerLocalWriter.forFs(fs);
+    final (old, base, replay) = _legacyAppend();
+    final archive = _RetestArchive()..rows[(old.id, null)] = old;
+    await writer.recordAssist(key: base.effectiveLedgerKey, boardId: old.id, sessionId: 'A');
+    await writer.recordView(key: 'variant_1', boardId: old.id, sessionId: 'A');
+
+    final ordinary = applyEduBoardPatches(base, const [
+      EduBoardAppendStepPatch(steps: [EduBoardStepDraft(id: 'plain', body: 'A different second step')]),
+    ]).doc;
+    expect(ordinary.steps, hasLength(old.stepCount));
+    expect(ordinary.effectiveLedgerKey, replay.effectiveLedgerKey);
+    await tester.pumpWidget(_studyPage(ordinary, archive, 'B', fs));
+    await tester.pumpAndSettle();
+    expect(archive.rows[(old.id, 'B')]!.rawBoardJson, encodeEduBoard(ordinary));
+    expect(archive.rows[(old.id, null)], old);
+
+    await tester.pumpWidget(_studyPage(replay, archive, 'A', fs));
+    await tester.pumpAndSettle();
+    expect(archive.rows[(old.id, null)], old);
+    expect(archive.rows[(old.id, 'B')]!.rawBoardJson, encodeEduBoard(ordinary));
+    final restored = archive.rows[(old.id, 'A')]!.parseBoardDoc()!;
+    final result = await StudyLedgerLocalWriter.forFs(fs).recordIndependentPass(
+      key: restored.steps.last.closedBook!.variantKey,
+      variantOf: restored.effectiveLedgerKey,
+      sessionId: 'A',
+      boardId: old.id,
+    );
+    expect(result.blocked, 'assisted_attempt');
+    expect(result.item?.seenAnswer, isTrue);
+    expect(result.item?.sessionId, 'A');
+  });
+
+  testWidgets('a delayed restore cannot overwrite a different session with the same board ID', (tester) async {
+    final first = _DelayedArchive();
+    final second = _DelayedArchive();
+    final original = first.boards['B'];
+    final doc = _board('B');
+    await tester.pumpWidget(_studyPage(doc, first, 'one', null));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(_studyPage(doc.copyWith(title: 'Session two'), second, 'two', null));
+    await tester.pumpAndSettle();
+    second.loadB.complete();
+    await tester.pumpAndSettle();
+    expect(second.boards['B']!.sessionId, 'two');
+    expect(second.boards['B']!.title, 'Session two');
+    first.loadB.complete();
+    await tester.pumpAndSettle();
+    expect(first.boards['B'], original);
+    expect(second.boards['B']!.title, 'Session two');
   });
 
   testWidgets('a late archive restore cannot undo a newer surface choice in settings', (tester) async {

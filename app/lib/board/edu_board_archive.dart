@@ -16,6 +16,17 @@ import 'edu_board_ink.dart';
 import 'edu_board_model.dart';
 import 'edu_board_stream.dart';
 
+/// A step-local key alone cannot identify a prompt. Keep the correspondence
+/// with the snapshot's owner and pass it only to the ledger being restored.
+final class EduBoardRetestHistory {
+  const EduBoardRetestHistory._(this.boardId, this.original, this.sessionId, this.aliases);
+
+  final String boardId;
+  final String original;
+  final String? sessionId;
+  final Map<String, String> aliases;
+}
+
 /// Immutable persisted snapshot of a single DSH-EDU whiteboard session.
 final class EduBoardSnapshot {
   const EduBoardSnapshot({
@@ -113,6 +124,68 @@ final class EduBoardSnapshot {
       // Older snapshots can contain a stream of NDJSON events or a fenced board.
       return parseStreamingEduBoard(rawBoardJson, fallbackId: id)?.doc;
     }
+  }
+
+  /// A different original cannot establish ownership of a sessionless fence.
+  /// Preserve both recoverable aliases and bases whose patches have yet to arrive.
+  bool protectsLegacyRetestsFrom(EduBoardDoc next) {
+    if (sessionId != null || !hasBoardPayload) return false;
+    if (stepCount <= next.steps.length && ledgerKey == next.effectiveLedgerKey) return false;
+    final previous = parseBoardDoc();
+    if (previous == null) return false;
+    final missingPatches = stepCount > previous.steps.length;
+    if (missingPatches && next.steps.length < stepCount) return true;
+    if (previous.effectiveLedgerKey == next.effectiveLedgerKey) return false;
+    return missingPatches || retestHistoryFor(previous, sessionId: null) != null;
+  }
+
+  /// Recover only unambiguous step defaults from this board's previous payload.
+  /// Older pages did not save sessionId, so the ledger must also verify both rows.
+  EduBoardRetestHistory? retestHistoryFor(EduBoardDoc current, {required String? sessionId}) {
+    if (current.id != id || (this.sessionId != null && this.sessionId != sessionId)) return null;
+    final original = current.effectiveLedgerKey;
+    if (ledgerKey != null && ledgerKey != original) return null;
+    final archived = parseBoardDoc();
+    if (archived == null || archived.id != id || archived.effectiveLedgerKey != original) return null;
+    final aliases = <String, String>{};
+    final seen = <String>{};
+    void observe(EduBoardStep step, {bool appended = false}) {
+      final spec = step.closedBook;
+      if (spec == null) return;
+      final key = spec.legacyVariantKey ?? spec.variantKey;
+      if (!seen.add(key)) {
+        aliases.remove(key);
+      } else if (key != original && (appended ? spec.legacyVariantKey == 'variant_1' : key == '${step.id}_retest')) {
+        aliases[key] = spec.anonymousKeyFor(original);
+      }
+    }
+
+    for (final step in archived.steps) {
+      observe(step);
+    }
+    // A v2.1.0 fence can omit patches that were counted in the snapshot.
+    // A complete base is not evidence that a new draft once used variant_1.
+    if (stepCount > archived.steps.length &&
+        current.steps.length >= stepCount &&
+        current.steps.any((s) => s.closedBook?.legacyVariantKey == 'variant_1')) {
+      final extra = {for (final step in current.steps) step.id: step};
+      final sameBase = archived.steps.every((old) {
+        final step = extra.remove(old.id);
+        return step != null &&
+            step.kind == old.kind &&
+            step.title == old.title &&
+            step.body == old.body &&
+            step.formula == old.formula &&
+            step.closedBook == old.closedBook;
+      });
+      if (sameBase) {
+        for (final step in extra.values) {
+          observe(step, appended: true);
+        }
+      }
+    }
+    if (aliases.isEmpty) return null;
+    return EduBoardRetestHistory._(id, original, sessionId, Map.unmodifiable(aliases));
   }
 
   /// Decodes [inkJson] into sanitized world-space [EduInkStroke] instances.

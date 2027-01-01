@@ -62,6 +62,7 @@ import '../../state/draft_store.dart';
 import '../../state/drawer_view_state.dart';
 import '../../state/edu_board_split_state.dart';
 import '../../state/edu_edition.dart';
+import '../../state/edu_host_scope.dart';
 import '../../state/engine_control.dart';
 import '../../state/engine_settings_state.dart' show engineSettingsProvider;
 import '../../state/exec_host_state.dart' show execHostStateProvider;
@@ -193,6 +194,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   double _stableBoardLayoutW = 0.0;
 
   String? _boardTrackedSessionId;
+  String? _boardTrackedHost;
   bool _boardBaselineReady = false;
   final Set<String> _seenBoardDocIds = {};
   bool _currentSplitCapable = false;
@@ -2819,7 +2821,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final shellWindow = edu ? (AdaptiveChrome.maybeOf(context)?.layout.window ?? MediaQuery.sizeOf(context)) : Size.zero;
     final splitCapable = edu && widget.back == null && WindowClass.ofSize(shellWindow) == WindowClass.expanded;
     _currentSplitCapable = splitCapable;
-    if (sessionId != _boardTrackedSessionId) {
+    final boardHost = edu ? ref.watch(eduHostScopeProvider) : null;
+    if (sessionId != _boardTrackedSessionId || boardHost != _boardTrackedHost) {
+      _boardTrackedHost = boardHost;
       _boardTrackedSessionId = sessionId;
       _seenBoardDocIds.clear();
       _boardBaselineReady = false;
@@ -3649,6 +3653,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     );
     final boardPane = splitVisual
         ? _EduBoardSplitPane(
+            key: ValueKey(boardHost),
             sessionId: sessionId,
             onClose: () => ref.read(eduBoardSplitOpenProvider.notifier).close(),
             onQuote: (passage) {
@@ -4508,6 +4513,7 @@ String _eduBoardSignature(List<ChatItem> items) {
 /// unrelated streaming tokens in the right-hand chat rail do not rebuild it.
 class _EduBoardSplitPane extends ConsumerStatefulWidget {
   const _EduBoardSplitPane({
+    super.key,
     required this.sessionId,
     required this.onClose,
     required this.onQuote,

@@ -1557,12 +1557,16 @@ class _WorldInkPainter extends CustomPainter {
 
   void _drawFadingLaserTrail(Canvas canvas, List<_LaserSample> laserTrail, int laserNowMs) {
     if (laserTrail.isEmpty) return;
-    const life = _EduBoardCanvasState._laserLifetimeMs;
+    double opacityAt(_LaserSample sample) {
+      const life = _EduBoardCanvasState._laserLifetimeMs;
+      final remaining = (1.0 - (laserNowMs - sample.atMs) / life).clamp(0.0, 1.0);
+      return remaining * remaining;
+    }
+
     for (var i = 1; i < laserTrail.length; i++) {
       final a = laserTrail[i - 1];
       final b = laserTrail[i];
-      final age = (laserNowMs - b.atMs).clamp(0, life);
-      final alpha = (1.0 - age / life).clamp(0.0, 1.0);
+      final alpha = opacityAt(b);
       if (alpha <= 0.02) continue;
       final width = (2.0 + 4.5 * alpha) / camera.zoom.clamp(0.35, 2.5);
       canvas.drawLine(
@@ -1583,7 +1587,7 @@ class _WorldInkPainter extends CustomPainter {
       );
     }
     final tip = laserTrail.last;
-    final tipAlpha = (1.0 - (laserNowMs - tip.atMs) / life).clamp(0.0, 1.0);
+    final tipAlpha = opacityAt(tip);
     if (tipAlpha > 0.05) {
       final r = 5.5 / camera.zoom.clamp(0.4, 2.5);
       canvas.drawCircle(tip.world, r * 2.1, Paint()..color = const Color(0xFFFF3B30).withValues(alpha: 0.24 * tipAlpha));
@@ -1923,7 +1927,9 @@ class _TeacherCueOverlayPainter extends CustomPainter {
     if (cue.toStepId != null && !stepRects.containsKey(cue.toStepId)) return;
     final color = _cueColor(cue.color);
     final alpha = state.opacity.clamp(0.0, 1.0);
-    final t = Curves.easeOutCubic.transform(state.progress.clamp(0.0, 1.0));
+    // A constant laser speed keeps the persistence window fixed in both time and distance.
+    final progress = state.progress.clamp(0.0, 1.0);
+    final t = cue.kind == EduCueKind.laser ? progress : EduBoardMotion.cueDrawCurve.transform(progress);
 
     final measuredLocal = stepAnchors[state.resolvedStepId]?[cue.target];
     final targetRect = switch (cue.target) {
@@ -2152,6 +2158,15 @@ class _TeacherCueOverlayPainter extends CustomPainter {
         }
 
       case EduCueKind.laser:
+        if (cue.note case final note? when alpha > 0.2) {
+          drawStackedTopNote(note, alpha);
+        }
+        if (t == 1.0) break;
+
+        final persistence = EduBoardMotion.cueLaserAfterglow.inMilliseconds / EduBoardMotion.cueLaser.inMilliseconds;
+        // Smoothly extinguish the beam over the last half-window, leaving the note on its own timer.
+        final remaining = ((1.0 - t) / (persistence / 2)).clamp(0.0, 1.0);
+        final beamAlpha = alpha * remaining * remaining * (3 - 2 * remaining);
         final spanX = math.max(24.0, targetRect.width - 16);
         final startX = targetRect.left + 8;
         final waveAmp = math.min(6.5, targetRect.height * 0.22);
@@ -2161,57 +2176,53 @@ class _TeacherCueOverlayPainter extends CustomPainter {
           return Offset(x, y);
         }
 
-        final tailStart = math.max(0.0, t - 0.62);
-        const segs = 22;
-        if (t > 0.005) {
-          for (var i = 0; i < segs; i++) {
-            final u0 = tailStart + (t - tailStart) * (i / segs);
-            final u1 = tailStart + (t - tailStart) * ((i + 1) / segs);
-            final frac = (i + 1) / segs;
-            final p0 = laserPoint(u0);
-            final p1 = laserPoint(u1);
-            canvas.drawLine(
-              p0,
-              p1,
-              Paint()
-                ..color = const Color(0xFFFF2D20).withValues(alpha: (chalk ? 0.30 : 0.22) * frac * alpha)
-                ..strokeWidth = 4.0 + 7.5 * frac
-                ..strokeCap = StrokeCap.round,
-            );
-            canvas.drawLine(
-              p0,
-              p1,
-              Paint()
-                ..color = const Color(0xFFFF453A).withValues(alpha: 0.92 * frac * alpha)
-                ..strokeWidth = 1.4 + 2.4 * frac
-                ..strokeCap = StrokeCap.round,
-            );
-          }
+        const segs = 12;
+        final tailStart = t - persistence;
+        for (var i = 0; i < segs; i++) {
+          final frac = (i + 1) / segs;
+          final u1 = tailStart + persistence * frac;
+          if (u1 <= 0) continue;
+          final p0 = laserPoint(math.max(0.0, tailStart + persistence * (i / segs)));
+          final p1 = laserPoint(u1);
+          final intensity = frac * frac * beamAlpha;
+          canvas.drawLine(
+            p0,
+            p1,
+            Paint()
+              ..color = const Color(0xFFFF2D20).withValues(alpha: (chalk ? 0.30 : 0.22) * intensity)
+              ..strokeWidth = 4.0 + 7.5 * frac
+              ..strokeCap = StrokeCap.round,
+          );
+          canvas.drawLine(
+            p0,
+            p1,
+            Paint()
+              ..color = const Color(0xFFFF453A).withValues(alpha: 0.92 * intensity)
+              ..strokeWidth = 1.4 + 2.4 * frac
+              ..strokeCap = StrokeCap.round,
+          );
         }
         final head = laserPoint(t);
         canvas.drawCircle(
           head,
           18.0,
-          Paint()..color = const Color(0xFFFF2D20).withValues(alpha: (chalk ? 0.26 : 0.18) * alpha),
+          Paint()..color = const Color(0xFFFF2D20).withValues(alpha: (chalk ? 0.26 : 0.18) * beamAlpha),
         );
         canvas.drawCircle(
           head,
           10.5,
-          Paint()..color = const Color(0xFFFF3B30).withValues(alpha: 0.48 * alpha),
+          Paint()..color = const Color(0xFFFF3B30).withValues(alpha: 0.48 * beamAlpha),
         );
         canvas.drawCircle(
           head,
           5.8,
-          Paint()..color = const Color(0xFFFF453A).withValues(alpha: 0.95 * alpha),
+          Paint()..color = const Color(0xFFFF453A).withValues(alpha: 0.95 * beamAlpha),
         );
         canvas.drawCircle(
           head,
           3.0,
-          Paint()..color = Colors.white.withValues(alpha: alpha),
+          Paint()..color = Colors.white.withValues(alpha: beamAlpha),
         );
-        if (cue.note case final note? when alpha > 0.2) {
-          drawStackedTopNote(note, alpha);
-        }
 
       case EduCueKind.spotlight:
         final enterScale = EduBoardMotion.spotlightEnterScale + (1.0 - EduBoardMotion.spotlightEnterScale) * t;

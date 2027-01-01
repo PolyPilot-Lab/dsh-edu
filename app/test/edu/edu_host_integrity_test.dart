@@ -35,6 +35,9 @@ class _Workspaces extends WorkspacesController {
 }
 
 class _Shelf extends EduBookshelfNotifier {
+  _Shelf([this.paper]);
+  final EduMaterialRecord? paper;
+
   @override
   EduBookshelfState build() => EduBookshelfState(
     books: [
@@ -43,7 +46,7 @@ class _Shelf extends EduBookshelfNotifier {
         name: '数学',
         updatedAt: '2026-12-31',
         materials: [
-          EduMaterialRecord(
+          paper ?? EduMaterialRecord(
             id: 'test',
             fileName: '试卷.csv',
             format: 'csv',
@@ -85,7 +88,7 @@ void main() {
   });
   tearDown(() => temp.deleteSync(recursive: true));
 
-  Future<ProviderContainer> pump(WidgetTester tester, {bool chat = false}) async {
+  Future<ProviderContainer> pump(WidgetTester tester, {bool chat = false, EduMaterialRecord? paper}) async {
     usePhoneView(tester);
     mockClipboard(tester);
     final archive = _Archive();
@@ -96,7 +99,7 @@ void main() {
         overrides: [
           ...harness.overrides,
           studyLedgerFileProvider.overrideWith((_) => file),
-          eduBookshelfProvider.overrideWith(_Shelf.new),
+          eduBookshelfProvider.overrideWith(() => _Shelf(paper)),
           workspacesProvider.overrideWith(_Workspaces.new),
           eduBoardArchiveProvider.overrideWithValue(archive),
           eduBoardSnapshotsProvider.overrideWith((_) async => [archive.snapshot]),
@@ -107,24 +110,91 @@ void main() {
     return ProviderScope.containerOf(tester.element(find.byType(chat ? ChatScreen : EduBookshelfDrawerBody)));
   }
 
-  testWidgets('drawer masks CSV before reveal and registers every revealed question', (tester) async {
-    await pump(tester);
+  testWidgets('drawer reveals only the requested CSV answer and never includes answers in a board prompt', (
+    tester,
+  ) async {
+    final container = await pump(tester);
     final body = tester.widget<EduBookshelfDrawerBody>(find.byType(EduBookshelfDrawerBody));
     body.onOpenMaterial!(body.subjects.first.materials.single);
     await pumpFrames(tester);
     final viewer = tester.widget<EduSourceViewerSheet>(find.byType(EduSourceViewerSheet));
     expect(viewer.snippet.pageText, contains('加上十'));
     expect(viewer.snippet.pageText, isNot(contains('秘密解析')));
-    expect(viewer.snippet.maskedAnswer, contains('秘密解析'));
+    expect(viewer.snippet.maskedAnswer, isNull);
+    expect(find.textContaining('秘密解析'), findsNothing);
     expect(file.existsSync(), isFalse);
-    final reveal = find.text('查看原卷参考答案（记为已看）');
-    await tester.ensureVisible(reveal);
-    await pumpFrames(tester);
-    await tester.tap(reveal);
-    await pumpFrames(tester);
+
+    Future<void> tap(String label) async {
+      final button = find.text(label);
+      await Scrollable.ensureVisible(tester.element(button), alignment: 0.5);
+      await pumpFrames(tester);
+      await tester.tap(button);
+      await pumpFrames(tester);
+    }
+
+    final revision = container.read(studyLedgerRevisionProvider);
+    await tap('查看第 2 题答案');
+    expect(find.textContaining('秘密解析2'), findsOneWidget);
+    expect(find.textContaining(RegExp('秘密解析[13456]')), findsNothing);
+    expect(find.bySemanticsLabel(RegExp('秘密解析[13456]')), findsNothing);
     final items = StudyLedger.parse(file.readAsStringSync()).items;
-    expect(items.map((e) => e.key), [for (int i = 1; i <= 6; i++) '数学/试卷.csv·第$i题']);
-    expect(items.every((e) => e.seenAnswer), isTrue);
+    expect(items.single.key, '数学/试卷.csv·第2题');
+    expect(items.single.seenAnswer, isTrue);
+    await tap('重新遮挡');
+    expect(find.textContaining('秘密解析'), findsNothing);
+    await tap('查看第 2 题答案');
+    expect(container.read(studyLedgerRevisionProvider), revision + 1);
+    await tap('查看第 1 题答案');
+    expect(find.textContaining('秘密解析2'), findsNothing);
+    expect(find.textContaining('秘密解析1'), findsOneWidget);
+    expect(
+      StudyLedger.parse(file.readAsStringSync()).items.map((item) => item.key),
+      unorderedEquals(['数学/试卷.csv·第2题', '数学/试卷.csv·第1题']),
+    );
+
+    await tap('送上白板细讲');
+    final prompt = container.read(composerInsertProvider)!.token;
+    expect(prompt, contains('加上十'));
+    expect(prompt, isNot(contains('秘密解析')));
+  });
+
+  testWidgets('viewing question 1 in one section does not mark question 1 in another section', (tester) async {
+    const paper = EduMaterialRecord(
+      id: 'sections',
+      fileName: '试卷.txt',
+      format: 'txt',
+      importedAt: '2026-12-31',
+      pages: [
+        EduSourcePageRecord(
+          pageNumber: 1,
+          text: '一、选择题\n1. 请计算 1+2 的结果？\n答案：3\n二、填空题\n1. 请计算 4+5 的结果？\n答案：9\n2. 请计算 5+6 的结果？\n答案：11',
+        ),
+      ],
+    );
+    final container = await pump(tester, paper: paper);
+    final body = tester.widget<EduBookshelfDrawerBody>(find.byType(EduBookshelfDrawerBody));
+    body.onOpenMaterial!(body.subjects.first.materials.single);
+    await pumpFrames(tester);
+    final viewer = tester.widget<EduSourceViewerSheet>(find.byType(EduSourceViewerSheet));
+    final questions = viewer.material!.questions;
+    expect(questions.map((q) => q.numberLabel), ['1', '1', '2']);
+    final keys = questions.map((q) => eduLedgerKeyForQuestion(subject: '数学', question: q)).toList();
+    expect(keys.last, '数学/试卷.txt·第2题');
+    expect(keys, isNot(contains('数学/试卷.txt·第1题')));
+    final imported = EduMaterialIntakePipeline.analyze(fileName: paper.fileName, rawText: paper.pages.single.text);
+    expect(
+      imported.questions.take(2).map((q) => eduLedgerKeyForQuestion(subject: '数学', question: q)),
+      keys.take(2),
+    );
+    final first = find.text('查看第 1 题答案').first;
+    await Scrollable.ensureVisible(tester.element(first), alignment: 0.5);
+    await pumpFrames(tester);
+    await tester.tap(first);
+    await pumpFrames(tester);
+    expect(StudyLedger.parse(file.readAsStringSync()).items.single.key, keys.first);
+    final writer = container.read(studyLedgerWriterProvider);
+    expect((await writer.recordIndependentPass(key: keys.first)).blocked, 'assisted_attempt');
+    expect((await writer.recordIndependentPass(key: keys[1])).ok, isTrue);
   });
 
   testWidgets('narrow archive route passes the actual grading attachment to the current draft', (tester) async {

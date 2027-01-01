@@ -164,6 +164,78 @@ class EduLabView extends StatelessWidget {
   }
 }
 
+/// Quantizes a lab axis drag value to [step], optionally applying gentle
+/// magnetic snapping to integer milestones within [integerMagnetRadius] when
+/// [magneticSnap] is true (used during direct canvas drags).
+double snapLabAxisValue(
+  double raw, {
+  required double min,
+  required double max,
+  double step = 0.1,
+  double integerMagnetRadius = 0.08,
+  bool magneticSnap = false,
+}) {
+  if (!raw.isFinite) return min;
+  final clamped = raw.clamp(min, max).toDouble();
+  if (magneticSnap && integerMagnetRadius > 0) {
+    final nearestInt = clamped.roundToDouble();
+    if (nearestInt >= min && nearestInt <= max && (clamped - nearestInt).abs() <= integerMagnetRadius) {
+      return nearestInt == 0 ? 0.0 : nearestInt;
+    }
+  }
+  final quantized = ((clamped / step).roundToDouble() * step).clamp(min, max).toDouble();
+  return quantized == 0 ? 0.0 : quantized;
+}
+
+/// Returns whether [value] sits on a clean integer milestone (e.g. `x = 0, ±1, ±2`).
+bool isLabIntegerMilestone(double value, {double tolerance = 1e-4}) =>
+    value.isFinite && (value - value.roundToDouble()).abs() <= tolerance;
+
+/// Returns the integer milestone landed on or crossed when moving from [from]
+/// to [to], or `null` if no integer tick was reached or crossed.
+int? crossedLabIntegerMilestone(double from, double to) {
+  if (!from.isFinite || !to.isFinite || (to - from).abs() < 1e-6) return null;
+  if (isLabIntegerMilestone(to)) return to.round();
+  if (to > from) {
+    final first = from.floor() + 1;
+    final last = to.floor();
+    if (first <= last) return last;
+  } else {
+    final first = from.ceil() - 1;
+    final last = to.ceil();
+    if (first >= last) return last;
+  }
+  return null;
+}
+
+/// Partition counts in [IntegralLabWidget] that emit a crisp tactile detent.
+const Set<int> kIntegralPartitionMilestones = {1, 2, 4, 8, 16, 32};
+
+/// Returns whether moving partition count from [from] to [to] lands on or
+/// crosses any milestone in [kIntegralPartitionMilestones].
+bool crossedIntegralPartitionMilestone(int from, int to) {
+  if (from == to) return false;
+  final lo = math.min(from, to);
+  final hi = math.max(from, to);
+  for (final m in kIntegralPartitionMilestones) {
+    if (m == to || (m > lo && m < hi)) return true;
+  }
+  return false;
+}
+
+/// Returns whether a 2D vector tip sits on an integer lattice point `(ix, iy)`.
+bool isLabVectorLatticeMilestone(double x, double y) => isLabIntegerMilestone(x) && isLabIntegerMilestone(y);
+
+/// Quantizes matrix-transform progress `0..1`, gently snapping near `0`, `0.5`,
+/// and `1` so tactile drags settle cleanly on half/full transform milestones.
+double snapLabTransformMilestone(double raw, {double magnetRadius = 0.025}) {
+  final clamped = raw.clamp(0.0, 1.0).toDouble();
+  for (final m in const [0.0, 0.5, 1.0]) {
+    if ((clamped - m).abs() <= magnetRadius) return m;
+  }
+  return clamped;
+}
+
 // ── 1. Tangent Lab ──────────────────────────────────────────────────────────
 
 class TangentLabWidget extends StatefulWidget {
@@ -179,13 +251,28 @@ class TangentLabWidget extends StatefulWidget {
 class _TangentLabWidgetState extends State<TangentLabWidget> {
   late double _x = widget.spec.at;
   bool _showSecant = false;
+  bool _manipulating = false;
+  late int? _lastDetentInteger = isLabIntegerMilestone(widget.spec.at) ? widget.spec.at.round() : null;
 
   double get _radius => widget.spec.rangeRadius;
 
-  void _setX(double raw) {
-    final snapped = (raw * 10).roundToDouble() / 10;
-    final next = snapped.clamp(-_radius, _radius);
-    if (next != _x) setState(() => _x = next);
+  void _setX(double raw, {bool magnetic = false}) {
+    final next = snapLabAxisValue(raw, min: -_radius, max: _radius, magneticSnap: magnetic);
+    if (next == _x) return;
+    final crossed = crossedLabIntegerMilestone(_x, next);
+    if (crossed != null) {
+      if (crossed != _lastDetentInteger) {
+        _lastDetentInteger = crossed;
+        Feel.detent();
+      }
+    } else if (!isLabIntegerMilestone(next)) {
+      _lastDetentInteger = null;
+    }
+    setState(() => _x = next);
+  }
+
+  void _setManipulating(bool active) {
+    if (_manipulating != active) setState(() => _manipulating = active);
   }
 
   @override
@@ -199,6 +286,7 @@ class _TangentLabWidgetState extends State<TangentLabWidget> {
     final moved = (_x - widget.spec.at).abs() > 0.01;
     const secantH = 0.7;
     final secantSlope = (widget.spec.evalY(_x + secantH) - y0) / secantH;
+    const tangentAccent = Color(0xFFDB4B37);
 
     return _LabFrame(
       title: widget.spec.label ?? '切线可动实验',
@@ -211,7 +299,12 @@ class _TangentLabWidgetState extends State<TangentLabWidget> {
           setState(() => _showSecant = !_showSecant);
         },
       ),
-      onReset: moved ? () => setState(() => _x = widget.spec.at) : null,
+      onReset: moved
+          ? () {
+              _lastDetentInteger = isLabIntegerMilestone(widget.spec.at) ? widget.spec.at.round() : null;
+              setState(() => _x = widget.spec.at);
+            }
+          : null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -222,14 +315,19 @@ class _TangentLabWidgetState extends State<TangentLabWidget> {
               void dragAt(Offset local) {
                 const padH = 26.0;
                 final frac = ((local.dx - padH) / math.max(1.0, width - padH * 2)).clamp(0.0, 1.0);
-                _setX(-_radius + frac * _radius * 2);
+                _setX(-_radius + frac * _radius * 2, magnetic: true);
               }
 
               return GestureDetector(
                 supportedDevices: StylusControlScope.surfaceDevicesOf(context),
                 behavior: HitTestBehavior.opaque,
-                onHorizontalDragStart: (d) => dragAt(d.localPosition),
+                onHorizontalDragStart: (d) {
+                  _setManipulating(true);
+                  dragAt(d.localPosition);
+                },
                 onHorizontalDragUpdate: (d) => dragAt(d.localPosition),
+                onHorizontalDragEnd: (_) => _setManipulating(false),
+                onHorizontalDragCancel: () => _setManipulating(false),
                 onTapDown: (d) => dragAt(d.localPosition),
                 child: SizedBox(
                   height: height,
@@ -241,8 +339,9 @@ class _TangentLabWidgetState extends State<TangentLabWidget> {
                       showSecant: _showSecant,
                       secantH: secantH,
                       drawProgress: widget.drawProgress,
+                      isManipulating: _manipulating,
                       curveColor: scheme.primary,
-                      tangentColor: const Color(0xFFDB4B37),
+                      tangentColor: tangentAccent,
                       secantColor: const Color(0xFFD97706),
                       axisColor: colors.textTertiary,
                       gridColor: theme.colorScheme.outlineVariant,
@@ -257,7 +356,15 @@ class _TangentLabWidgetState extends State<TangentLabWidget> {
           const SizedBox(height: 6),
           Row(
             children: [
-              Text('切点 x = ${_fmt(_x)}', style: AppType.tabular(theme.textTheme.labelMedium!)),
+              Text(
+                '切点 x = ${_fmt(_x)}',
+                style: AppType.tabular(
+                  theme.textTheme.labelMedium!.copyWith(
+                    color: _manipulating ? tangentAccent : null,
+                    fontWeight: _manipulating ? FontWeight.w600 : null,
+                  ),
+                ),
+              ),
               Expanded(
                 child: StylusSlider(
                   child: Slider(
@@ -265,13 +372,18 @@ class _TangentLabWidgetState extends State<TangentLabWidget> {
                     min: -_radius,
                     max: _radius,
                     divisions: (_radius * 20).round().clamp(10, 200),
+                    onChangeStart: (_) => _setManipulating(true),
                     onChanged: _setX,
+                    onChangeEnd: (_) => _setManipulating(false),
                   ),
                 ),
               ),
             ],
           ),
           _ReadoutBar(
+            key: const ValueKey('lab-tangent-readout'),
+            active: _manipulating,
+            accentColor: tangentAccent,
             items: [
               ('斜率 f\'(${_fmt(_x)})', _fmt(slope)),
               if (_showSecant) ('割线(h=0.7)', _fmt(secantSlope)),
@@ -292,6 +404,7 @@ class _TangentPainter extends CustomPainter {
     required this.showSecant,
     required this.secantH,
     required this.drawProgress,
+    this.isManipulating = false,
     required this.curveColor,
     required this.tangentColor,
     required this.secantColor,
@@ -307,6 +420,7 @@ class _TangentPainter extends CustomPainter {
   final bool showSecant;
   final double secantH;
   final double drawProgress;
+  final bool isManipulating;
   final Color curveColor;
   final Color tangentColor;
   final Color secantColor;
@@ -466,7 +580,21 @@ class _TangentPainter extends CustomPainter {
       }
 
       // Active draggable handle
-      canvas.drawCircle(Offset(px, py), 12.0 * tangentT, Paint()..color = tangentColor.withValues(alpha: 0.16 * tangentT));
+      if (isManipulating && isLabIntegerMilestone(x)) {
+        canvas.drawCircle(
+          Offset(px, py),
+          14.5 * tangentT,
+          Paint()
+            ..color = tangentColor.withValues(alpha: 0.34 * tangentT)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.4,
+        );
+      }
+      canvas.drawCircle(
+        Offset(px, py),
+        12.0 * tangentT,
+        Paint()..color = tangentColor.withValues(alpha: (isManipulating ? 0.24 : 0.16) * tangentT),
+      );
       canvas.drawCircle(Offset(px, py), 6.0 * tangentT, Paint()..color = surfaceColor);
       canvas.drawCircle(Offset(px, py), 4.4 * tangentT, Paint()..color = tangentColor);
     }
@@ -482,6 +610,7 @@ class _TangentPainter extends CustomPainter {
       old.x != x ||
       old.showSecant != showSecant ||
       old.drawProgress != drawProgress ||
+      old.isManipulating != isManipulating ||
       old.spec != spec ||
       old.curveColor != curveColor ||
       old.tangentColor != tangentColor;
@@ -517,6 +646,7 @@ class IntegralLabWidget extends StatefulWidget {
 class _IntegralLabWidgetState extends State<IntegralLabWidget> with SingleTickerProviderStateMixin {
   late int _n = widget.spec.initialDivisions.clamp(1, 32);
   _RiemannMode _mode = _RiemannMode.mid;
+  bool _manipulating = false;
   late final AnimationController _sweep = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 1400),
@@ -648,7 +778,15 @@ class _IntegralLabWidgetState extends State<IntegralLabWidget> with SingleTicker
           const SizedBox(height: 6),
           Row(
             children: [
-              Text('分成 $_n 段', style: AppType.tabular(theme.textTheme.labelMedium!)),
+              Text(
+                '分成 $_n 段',
+                style: AppType.tabular(
+                  theme.textTheme.labelMedium!.copyWith(
+                    color: _manipulating ? scheme.primary : null,
+                    fontWeight: _manipulating ? FontWeight.w600 : null,
+                  ),
+                ),
+              ),
               Expanded(
                 child: StylusSlider(
                   child: Slider(
@@ -656,17 +794,28 @@ class _IntegralLabWidgetState extends State<IntegralLabWidget> with SingleTicker
                     min: 1,
                     max: 32,
                     divisions: 31,
+                    onChangeStart: (_) => setState(() => _manipulating = true),
                     onChanged: (v) {
                       _sweep.stop();
                       final next = v.round().clamp(1, 32);
-                      if (next != _n) setState(() => _n = next);
+                      if (next != _n) {
+                        if (crossedIntegralPartitionMilestone(_n, next)) {
+                          Feel.detent();
+                        }
+                        setState(() => _n = next);
+                      }
                     },
+                    onChangeEnd: (_) => setState(() => _manipulating = false),
                   ),
                 ),
               ),
             ],
           ),
           _ReadoutBar(
+            key: const ValueKey('lab-integral-readout'),
+            active: _manipulating,
+            activeIndices: const {0, 2},
+            accentColor: scheme.primary,
             items: [
               ('${_mode.label}点估计', _fmt(approx, digits: 4)),
               ('精确积分', _fmt(exact, digits: 4)),
@@ -858,6 +1007,9 @@ class _VectorPlaneLabWidgetState extends State<VectorPlaneLabWidget> with Single
   // the real parallelogram & det(A) instead of a frozen 0% identity square!
   late double _transformT = widget.spec.matrix != null ? 1.0 : 0.0;
   int? _grabbed;
+  bool _matrixDragging = false;
+  int? _coeffDraggingIndex;
+  double? _lastTransformMilestone;
 
   late final AnimationController _anim = AnimationController(
     vsync: this,
@@ -1045,6 +1197,9 @@ class _VectorPlaneLabWidgetState extends State<VectorPlaneLabWidget> with Single
                 final sx = ((raw.dx * 2).roundToDouble() / 2).clamp(-4.0, 4.0);
                 final sy = ((raw.dy * 2).roundToDouble() / 2).clamp(-4.0, 4.0);
                 if (sx != _vectors[idx].x || sy != _vectors[idx].y) {
+                  if (isLabVectorLatticeMilestone(sx, sy)) {
+                    Feel.detent();
+                  }
                   setState(() {
                     _transformT = 0.0;
                     _vectors[idx] = _vectors[idx].copyWith(x: sx, y: sy);
@@ -1087,16 +1242,43 @@ class _VectorPlaneLabWidgetState extends State<VectorPlaneLabWidget> with Single
             const SizedBox(height: 6),
             Row(
               children: [
-                Text('矩阵变换 ${(_transformT * 100).round()}%', style: AppType.tabular(theme.textTheme.labelMedium!)),
+                Text(
+                  '矩阵变换 ${(_transformT * 100).round()}%',
+                  style: AppType.tabular(
+                    theme.textTheme.labelMedium!.copyWith(
+                      color: _matrixDragging ? theme.colorScheme.primary : null,
+                      fontWeight: _matrixDragging ? FontWeight.w600 : null,
+                    ),
+                  ),
+                ),
                 Expanded(
                   child: StylusSlider(
                     child: Slider(
                       value: _transformT,
                       min: 0,
                       max: 1,
+                      onChangeStart: (_) {
+                        _lastTransformMilestone = null;
+                        setState(() => _matrixDragging = true);
+                      },
                       onChanged: (v) {
                         _anim.stop();
-                        setState(() => _transformT = v);
+                        final snapped = snapLabTransformMilestone(v);
+                        if (snapped == 0.0 || snapped == 0.5 || snapped == 1.0) {
+                          if (_lastTransformMilestone != snapped) {
+                            _lastTransformMilestone = snapped;
+                            Feel.detent();
+                          }
+                        } else {
+                          _lastTransformMilestone = null;
+                        }
+                        if (snapped != _transformT) {
+                          setState(() => _transformT = snapped);
+                        }
+                      },
+                      onChangeEnd: (_) {
+                        _lastTransformMilestone = null;
+                        setState(() => _matrixDragging = false);
                       },
                     ),
                   ),
@@ -1109,7 +1291,12 @@ class _VectorPlaneLabWidgetState extends State<VectorPlaneLabWidget> with Single
               children: [
                 Text(
                   '${_fmt(_coeffs[i])} × ${widget.spec.combo[i].of}',
-                  style: AppType.tabular(theme.textTheme.labelMedium!),
+                  style: AppType.tabular(
+                    theme.textTheme.labelMedium!.copyWith(
+                      color: _coeffDraggingIndex == i ? theme.colorScheme.primary : null,
+                      fontWeight: _coeffDraggingIndex == i ? FontWeight.w600 : null,
+                    ),
+                  ),
                 ),
                 Expanded(
                   child: StylusSlider(
@@ -1118,22 +1305,60 @@ class _VectorPlaneLabWidgetState extends State<VectorPlaneLabWidget> with Single
                       min: -3,
                       max: 3,
                       divisions: 12,
-                      onChanged: (v) => setState(() => _coeffs[i] = (v * 2).roundToDouble() / 2),
+                      onChangeStart: (_) => setState(() => _coeffDraggingIndex = i),
+                      onChanged: (v) {
+                        final next = (v * 2).roundToDouble() / 2;
+                        if (next != _coeffs[i]) {
+                          if (crossedLabIntegerMilestone(_coeffs[i], next) != null) {
+                            Feel.detent();
+                          }
+                          setState(() => _coeffs[i] = next);
+                        }
+                      },
+                      onChangeEnd: (_) => setState(() => _coeffDraggingIndex = null),
                     ),
                   ),
                 ),
               ],
             ),
-          _ReadoutBar(
-            items: [
-              for (final v in _vectors.take(2))
-                (
-                  v.label ?? v.name,
-                  '(${_fmt(_applyMat(mat, Offset(v.x, v.y)).dx)}, ${_fmt(_applyMat(mat, Offset(v.x, v.y)).dy)})',
-                ),
-              if (comboTip != null) (widget.spec.comboLabel ?? 'w', '(${_fmt(comboTip.dx)}, ${_fmt(comboTip.dy)})'),
-              if (widget.spec.showUnitSquare) ('面积 |det|', _fmt(det.abs())),
-            ],
+          Builder(
+            builder: (context) {
+              final shownVectors = math.min(2, _vectors.length);
+              final comboIdx = comboTip != null ? shownVectors : null;
+              final detIdx = widget.spec.showUnitSquare ? shownVectors + (comboTip != null ? 1 : 0) : null;
+              final activeIndices = <int>{};
+              if (_grabbed case final g?) {
+                if (g < shownVectors) activeIndices.add(g);
+                if (comboIdx != null) activeIndices.add(comboIdx);
+              }
+              if (_matrixDragging) {
+                for (var idx = 0; idx < shownVectors; idx++) {
+                  activeIndices.add(idx);
+                }
+                if (detIdx != null) activeIndices.add(detIdx);
+              }
+              if (_coeffDraggingIndex != null && comboIdx != null) {
+                activeIndices.add(comboIdx);
+              }
+              final accent = _grabbed != null
+                  ? palette[_grabbed! % palette.length]
+                  : theme.colorScheme.primary;
+              return _ReadoutBar(
+                key: const ValueKey('lab-vector-readout'),
+                active: activeIndices.isNotEmpty,
+                activeIndices: activeIndices,
+                accentColor: accent,
+                items: [
+                  for (final v in _vectors.take(2))
+                    (
+                      v.label ?? v.name,
+                      '(${_fmt(_applyMat(mat, Offset(v.x, v.y)).dx)}, ${_fmt(_applyMat(mat, Offset(v.x, v.y)).dy)})',
+                    ),
+                  if (comboTip != null) (widget.spec.comboLabel ?? 'w', '(${_fmt(comboTip.dx)}, ${_fmt(comboTip.dy)})'),
+                  if (widget.spec.showUnitSquare) ('面积 |det|', _fmt(det.abs())),
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -1460,44 +1685,73 @@ class _MiniChipToggle extends StatelessWidget {
 }
 
 class _ReadoutBar extends StatelessWidget {
-  const _ReadoutBar({required this.items});
+  const _ReadoutBar({
+    super.key,
+    required this.items,
+    this.active = false,
+    this.activeIndices,
+    this.accentColor,
+  });
 
   final List<(String, String)> items;
+  final bool active;
+  final Set<int>? activeIndices;
+  final Color? accentColor;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = DshColors.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final accent = accentColor ?? theme.colorScheme.primary;
+    final duration = AppMotion.of(context, AppMotion.press);
+
     return Wrap(
       spacing: 8,
       runSpacing: 6,
       children: [
-        for (final (k, v) in items)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              color: theme.colorScheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Text.rich(
-              TextSpan(
-                children: [
-                  TextSpan(
-                    text: '$k ',
-                    style: theme.textTheme.labelSmall?.copyWith(color: colors.textTertiary),
+        for (var i = 0; i < items.length; i++)
+          Builder(
+            builder: (context) {
+              final (k, v) = items[i];
+              final highlighted = active && (activeIndices == null || activeIndices!.contains(i));
+              return AnimatedContainer(
+                duration: duration,
+                curve: AppMotion.std,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: highlighted
+                      ? accent.withValues(alpha: dark ? 0.18 : 0.10)
+                      : theme.colorScheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: highlighted ? accent.withValues(alpha: dark ? 0.45 : 0.34) : Colors.transparent,
+                    width: 1,
                   ),
+                ),
+                child: Text.rich(
                   TextSpan(
-                    text: v,
-                    style: AppType.tabular(
-                      theme.textTheme.labelSmall!.copyWith(
-                        fontWeight: FontWeight.w600,
-                        color: theme.colorScheme.onSurface,
+                    children: [
+                      TextSpan(
+                        text: '$k ',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: highlighted ? accent.withValues(alpha: 0.90) : colors.textTertiary,
+                        ),
                       ),
-                    ),
+                      TextSpan(
+                        text: v,
+                        style: AppType.tabular(
+                          theme.textTheme.labelSmall!.copyWith(
+                            fontWeight: FontWeight.w600,
+                            color: highlighted ? accent : theme.colorScheme.onSurface,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ],
-              ),
-            ),
+                ),
+              );
+            },
           ),
       ],
     );

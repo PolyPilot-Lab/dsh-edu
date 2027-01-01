@@ -10,6 +10,7 @@ import 'composer_quote.dart';
 import 'connection_state.dart';
 import 'draft_store.dart';
 import 'drawer_view_state.dart';
+import 'edu_session_records_state.dart';
 import 'hosts_state.dart';
 import 'image_snapshots.dart';
 import 'read_list_cache.dart';
@@ -64,12 +65,17 @@ final sessionDeletionAvailableProvider = FutureProvider.autoDispose<SessionDelet
 /// A real departure still retires it for good, so A -> B -> A cannot revive an
 /// old confirmation: a host switch or a replaced connection is remembered.
 class SessionDeletionOwner {
-  SessionDeletionOwner._(this.container, this.connection, this.host);
+  SessionDeletionOwner._(this.container, this.connection, this.host, this.previewKey);
 
   static SessionDeletionOwner? capture(ProviderContainer container) {
     final connection = container.read(readListLiveConnectionProvider);
     if (connection == null) return null;
-    final owner = SessionDeletionOwner._(container, connection, container.read(activeHostProvider));
+    final owner = SessionDeletionOwner._(
+      container,
+      connection,
+      container.read(activeHostProvider),
+      container.read(eduSessionPreviewKeyProvider),
+    );
     final host = container.listen(activeHostProvider, (_, next) {
       if (next != owner.host) owner._retired = true;
     });
@@ -86,6 +92,7 @@ class SessionDeletionOwner {
   final ProviderContainer container;
   final HostConnection connection;
   final HostRef host;
+  final String previewKey;
   bool _retired = false;
   bool _closed = false;
   late final void Function() _close;
@@ -97,7 +104,8 @@ class SessionDeletionOwner {
       return !active.isLoading &&
           !active.hasError &&
           identical(active.value, connection) &&
-          container.read(activeHostProvider) == host;
+          container.read(activeHostProvider) == host &&
+          container.read(eduSessionPreviewKeyProvider) == previewKey;
     } on StateError {
       return false;
     }
@@ -142,6 +150,8 @@ class SessionDeletionController extends Notifier<bool> {
     final identity = ref.read(readListIdentityProvider);
     final snapshots = ref.read(imageSnapshotsProvider);
     final snapshotHost = imageSnapshotHost(owner.connection);
+    final previews = ref.read(eduSessionRecordStoreProvider);
+    final previewHost = owner.previewKey;
     state = true;
     try {
       if (!owned()) return const SessionDeletionResult(retired: true);
@@ -166,6 +176,14 @@ class SessionDeletionController extends Notifier<bool> {
               debugPrint('Image snapshot cleanup failed: ${error.runtimeType}');
             }),
           );
+          unawaited(
+            previews.removeSession(previewHost, id).catchError((Object error) {
+              debugPrint('Session preview cleanup failed: ${error.runtimeType}');
+            }),
+          );
+          if (ref.mounted && ref.exists(eduSessionRecordsProvider)) {
+            ref.read(eduSessionRecordsProvider.notifier).forget(previewHost, id);
+          }
           // A late response belongs to its old Host, never to a new screen.
           if (!owned()) break;
           deleted.add(id);
