@@ -6,6 +6,7 @@
 // ledger recording, and never injected in quick-reference (`/edu-source`) mode.
 
 import '../state/app_notes.dart';
+import '../state/composer_quote.dart' show splitQuote;
 
 /// Optional single-lesson explanation depth and exercise pacing preference.
 enum EduMasteryTier {
@@ -43,7 +44,7 @@ final RegExp _kQuickReferencePromptRe = RegExp(r'^(?:/edu-source(?:\s|$)|【原�
 
 /// Returns true when [text] targets quick-reference original-page lookup, where
 /// lesson mastery-tier pacing notes must never be injected.
-bool isEduQuickReferencePrompt(String text) => _kQuickReferencePromptRe.hasMatch(text.trimLeft());
+bool isEduQuickReferencePrompt(String text) => _kQuickReferencePromptRe.hasMatch(splitQuote(text).body.trimLeft());
 
 const String _kMasteryTierGuardrail =
     '规则约束：以上仅调整讲解深度、例题起点与练习梯度，'

@@ -332,6 +332,13 @@ void main() {
       expect(withEduAppNotesOf(practicePrompt, '/edu-source 第3页'), '/edu-source 第3页');
       expect(withEduAppNotesOf(practicePrompt, '【原页速查】科目：高数'), '【原页速查】科目：高数');
 
+      const quotedSource = '> 原题\n> 补充\n\n/edu-source 第3页';
+      expect(withEduAppNotesOf(practicePrompt, quotedSource), quotedSource);
+      expect(composeEduOutgoingMessage(quotedSource, masteryTier: EduMasteryTier.sprint), quotedSource);
+      const quotedPractice = '> /edu-source 第3页\n\n/edu-practice';
+      expect(extractEduMasteryTierFromPrompt(withEduAppNotesOf(practicePrompt, quotedPractice)),
+          EduMasteryTier.zeroBase);
+
       // Non-mastery notes (e.g. persona or board note) survive when stripping mastery tier on /edu-source.
       final personaToSource = withEduAppNotesOf(personaPrompt, '/edu-source');
       expect(personaToSource, '${appNote('人设设定')}\n/edu-source');
