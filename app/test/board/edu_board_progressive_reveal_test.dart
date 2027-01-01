@@ -1,0 +1,388 @@
+import 'package:dsh_app/board/edu_board_archive.dart';
+import 'package:dsh_app/board/edu_board_ink.dart';
+import 'package:dsh_app/board/edu_board_model.dart';
+import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/ui/board/edu_board_canvas.dart';
+import 'package:dsh_app/ui/board/edu_board_card.dart';
+import 'package:dsh_app/ui/board/edu_board_page.dart';
+import 'package:dsh_app/ui/theme/theme.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+const _fourStepJson = r'''
+{
+  "id": "progressive-board",
+  "title": "导数分步精讲",
+  "subject": "高等数学",
+  "reveal": "step",
+  "columns": [
+    {
+      "id": "c1",
+      "title": "一、引入",
+      "steps": [
+        {
+          "id": "s1",
+          "kind": "derivation",
+          "title": "写出目标函数",
+          "body": "先观察二次函数在切点附近的局部变化趋势。",
+          "formula": "f(x) = x^2",
+          "say": "第一步先看二次函数。"
+        },
+        {
+          "id": "s2",
+          "kind": "derivation",
+          "title": "求导函数",
+          "body": "套用幂函数求导法则把指数搬到前面并减一。",
+          "formula": "f'(x) = 2x",
+          "say": "第二步求出导函数。"
+        }
+      ]
+    },
+    {
+      "id": "c2",
+      "title": "二、求切线",
+      "steps": [
+        {
+          "id": "s3",
+          "kind": "derivation",
+          "title": "代入切点斜率",
+          "body": "把切点横坐标代入导函数得到切线斜率。",
+          "formula": "f'(1) = 2",
+          "say": "第三步代入切点算出斜率。"
+        },
+        {
+          "id": "s4",
+          "kind": "result",
+          "title": "写出切线方程",
+          "body": "由点斜式整理得到最终切线方程。",
+          "formula": "y = 2x - 1",
+          "say": "第四步写出最终切线方程。"
+        }
+      ]
+    }
+  ]
+}
+''';
+
+class _MemoryArchive extends EduBoardArchive {
+  _MemoryArchive() : super(rootDir: () async => throw StateError('in-memory test archive'));
+
+  final Map<String, EduBoardSnapshot> boards = {};
+
+  @override
+  Future<EduBoardSnapshot?> loadSnapshot(String id, {String? sessionId}) async => boards[id];
+
+  @override
+  Future<({String id, EduBoardSnapshot? snapshot, String? ink, int? reveal})> loadDocumentState(
+    EduBoardDoc doc, {
+    String? sessionId,
+  }) async {
+    return (id: doc.id, snapshot: boards[doc.id], ink: null, reveal: null);
+  }
+
+  @override
+  Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot document, {bool liveUpdate = false}) async {
+    final prev = boards[document.id];
+    final next = prev == null
+        ? document
+        : document.copyWith(
+            inkJson: prev.inkJson,
+            inkStrokeCount: prev.inkStrokeCount,
+            revealedCount: liveUpdate ? document.revealedCount : prev.revealedCount,
+          );
+    boards[document.id] = next;
+    return next;
+  }
+
+  @override
+  Future<EduBoardSnapshot?> updateRevealedCount(
+    String id,
+    int revealedCount, {
+    String? sessionId,
+    EduBoardDoc? source,
+  }) async {
+    final prev = boards[id];
+    if (prev == null) return null;
+    final updated = prev.copyWith(revealedCount: revealedCount);
+    boards[id] = updated;
+    return updated;
+  }
+}
+
+Widget _wrap(Widget child) => ProviderScope(
+  child: MaterialApp(
+    localizationsDelegates: L10n.localizationsDelegates,
+    supportedLocales: L10n.supportedLocales,
+    locale: const Locale('zh'),
+    theme: buildLightTheme(),
+    home: child,
+  ),
+);
+
+EduBoardCanvas _canvas(WidgetTester tester) => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+
+Finder _card(String id) => find.byWidgetPredicate((w) => w is EduBoardCard && w.step.id == id);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  group('EduBoardPage strict progressive step-by-step reveal', () {
+    testWidgets('streaming a step-by-step board keeps future steps hidden during and after stream', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final full = parseEduBoard(_fourStepJson)!;
+      final archive = _MemoryArchive();
+
+      final step1Only = EduBoardDoc(
+        id: full.id,
+        title: full.title,
+        subject: full.subject,
+        revealStepByStep: true,
+        columns: [
+          EduBoardColumn(id: 'c1', title: '一、引入', steps: [full.steps[0]]),
+        ],
+        steps: [full.steps[0]],
+      );
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: step1Only, archive: archive, isStreaming: true)));
+      await tester.pumpAndSettle();
+      expect(_canvas(tester).layout.steps.keys, ['s1']);
+      expect(_canvas(tester).layout.columns, hasLength(1));
+
+      // Steps 2, 3, 4 arrive while still streaming -> must NOT dump onto the canvas.
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: full, archive: archive, isStreaming: true)));
+      await tester.pumpAndSettle();
+      expect(_canvas(tester).layout.steps.keys, ['s1']);
+      expect(_canvas(tester).layout.columns, hasLength(1));
+      expect(_canvas(tester).activeStepId, 's1');
+      expect(find.textContaining('第 1 / 4 步'), findsOneWidget);
+      expect(_card('s2'), findsNothing);
+      expect(_card('s3'), findsNothing);
+      expect(_card('s4'), findsNothing);
+
+      // Stream finishes -> still stays on step 1, and saved archive progress stays at 1.
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: full, archive: archive, isStreaming: false)));
+      await tester.pumpAndSettle();
+      expect(_canvas(tester).layout.steps.keys, ['s1']);
+      expect(_canvas(tester).layout.columns, hasLength(1));
+      expect(archive.boards[full.id]?.revealedCount, 1);
+
+      // Advancing manually reveals strictly one card at a time.
+      await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(_canvas(tester).layout.steps.keys, ['s1', 's2']);
+      expect(_canvas(tester).layout.columns, hasLength(1));
+      expect(_canvas(tester).activeStepId, 's2');
+      expect(_card('s3'), findsNothing);
+      expect(_card('s4'), findsNothing);
+      expect(tester.widget<EduBoardCard>(_card('s2')).writeProgress, lessThan(1.0));
+
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+      await tester.pumpAndSettle();
+      expect(_canvas(tester).layout.steps.keys, ['s1', 's2', 's3']);
+      expect(_canvas(tester).layout.columns, hasLength(2));
+      expect(_canvas(tester).activeStepId, 's3');
+      expect(_card('s4'), findsNothing);
+    });
+
+    testWidgets('reveal=all streaming append syncs active step, bottom bar, and camera together', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final full = parseEduBoard(_fourStepJson)!.copyWith(revealStepByStep: false);
+      final archive = _MemoryArchive();
+      final step1Only = EduBoardDoc(
+        id: full.id,
+        title: full.title,
+        subject: full.subject,
+        revealStepByStep: false,
+        columns: [
+          EduBoardColumn(id: 'c1', title: '一、引入', steps: [full.steps[0]]),
+        ],
+        steps: [full.steps[0]],
+      );
+
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: step1Only, archive: archive, isStreaming: true)));
+      await tester.pumpAndSettle();
+      expect(_canvas(tester).activeStepId, 's1');
+      final camAtStep1 = _canvas(tester).cameraListenable!.value;
+
+      // Appending steps 2..4 while streaming in reveal=all mode follows the latest step
+      // AND updates _activeIndex + header/bottom bar in lockstep with the camera.
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: full, archive: archive, isStreaming: true)));
+      await tester.pumpAndSettle();
+      expect(_canvas(tester).layout.steps.keys, ['s1', 's2', 's3', 's4']);
+      expect(_canvas(tester).activeStepId, 's4');
+      expect(find.textContaining('第 4 / 4 步'), findsOneWidget);
+      expect(find.text('第四步写出最终切线方程。'), findsOneWidget);
+      final camAtStep4 = _canvas(tester).cameraListenable!.value;
+      expect((camAtStep4.x - camAtStep1.x).abs() + (camAtStep4.y - camAtStep1.y).abs(), greaterThan(20.0));
+    });
+
+    testWidgets('manual drag during streaming preserves user viewport and active step across appends', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final full = parseEduBoard(_fourStepJson)!.copyWith(revealStepByStep: false);
+      final archive = _MemoryArchive();
+      final step1Only = EduBoardDoc(
+        id: full.id,
+        title: full.title,
+        subject: full.subject,
+        revealStepByStep: false,
+        columns: [
+          EduBoardColumn(id: 'c1', title: '一、引入', steps: [full.steps[0]]),
+        ],
+        steps: [full.steps[0]],
+      );
+
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: step1Only, archive: archive, isStreaming: true)));
+      await tester.pumpAndSettle();
+
+      // User manually drags the canvas to inspect their chosen region.
+      await tester.dragFrom(const Offset(640, 420), const Offset(-180, -90));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-board-return-live')), findsOneWidget);
+      final draggedCam = _canvas(tester).cameraListenable!.value;
+
+      // New steps stream in -> manual pan viewport and active step must stay preserved!
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: full, archive: archive, isStreaming: true)));
+      await tester.pumpAndSettle();
+      final afterCam = _canvas(tester).cameraListenable!.value;
+      expect(afterCam.x, closeTo(draggedCam.x, 1.0));
+      expect(afterCam.y, closeTo(draggedCam.y, 1.0));
+      expect(_canvas(tester).activeStepId, 's1');
+      expect(find.textContaining('第 1 / 4 步'), findsOneWidget);
+    });
+
+    testWidgets('autoStartLecture hides unreached cards even on reveal=all boards and reveals each on its own turn', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final revealAllDoc = parseEduBoard(_fourStepJson)!.copyWith(revealStepByStep: false);
+      final archive = _MemoryArchive();
+
+      await tester.pumpWidget(
+        _wrap(EduBoardPage(doc: revealAllDoc, archive: archive, autoStartLecture: true)),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // Frame 1 of lecture: ONLY step 1 is placed; steps 2..4 and column 2 are hidden.
+      expect(_canvas(tester).layout.steps.keys, ['s1']);
+      expect(_canvas(tester).layout.columns, hasLength(1));
+      expect(_card('s2'), findsNothing);
+      expect(_card('s3'), findsNothing);
+      expect(_card('s4'), findsNothing);
+
+      // Advance until player enters step 2 -> step 2 appears (held for voice), while steps 3..4 remain hidden.
+      for (var i = 0; i < 120 && !_canvas(tester).layout.steps.containsKey('s2'); i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(_canvas(tester).layout.steps.keys, ['s1', 's2']);
+      expect(_canvas(tester).layout.columns, hasLength(1));
+      expect(_card('s3'), findsNothing);
+      expect(_card('s4'), findsNothing);
+      expect(tester.widget<EduBoardCard>(_card('s2')).writeProgress, 0.0);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+
+    testWidgets('autoStartLecture ignores higher archived revealedCount so future cards do not pop out mid-lecture', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final doc = parseEduBoard(_fourStepJson)!;
+      final archive = _MemoryArchive();
+      final ink = (EduInkController()
+            ..begin(const Offset(50, 50), EduBoardTool.bluePen, 1)
+            ..end())
+          .encodeJson();
+      archive.boards[doc.id] = EduBoardSnapshot.fromDoc(
+        doc,
+        revealedCount: 4,
+        inkJson: ink,
+        inkStrokeCount: 1,
+      );
+
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive, autoStartLecture: true)));
+      await tester.pump(const Duration(milliseconds: 200));
+
+      // Student ink is restored, yet future steps 2..4 remain strictly hidden.
+      expect(_canvas(tester).ink.strokes, hasLength(1));
+      expect(_canvas(tester).layout.steps.keys, ['s1']);
+      expect(_card('s2'), findsNothing);
+      expect(_card('s3'), findsNothing);
+      expect(_card('s4'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+
+    testWidgets('starting lecture after reveal-all collapses unreached cards back out of view', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final doc = parseEduBoard(_fourStepJson)!;
+      final archive = _MemoryArchive();
+
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive)));
+      await tester.pumpAndSettle();
+      expect(_canvas(tester).layout.steps.keys, ['s1']);
+
+      // User reveals all 4 steps manually.
+      await tester.tap(find.byKey(const ValueKey('edu-board-reveal-all')));
+      await tester.pumpAndSettle();
+      expect(_canvas(tester).layout.steps.keys, ['s1', 's2', 's3', 's4']);
+
+      // User taps 开始讲解 while focused on step 1 -> unreached steps 2..4 hide immediately.
+      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(_canvas(tester).layout.steps.keys, ['s1']);
+      expect(_canvas(tester).layout.columns, hasLength(1));
+      expect(_card('s2'), findsNothing);
+      expect(_card('s3'), findsNothing);
+      expect(_card('s4'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+
+    testWidgets('eduSampleBoard opens progressively on step 1 and hides columns 2..4 until reached', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final sample = eduSampleBoard();
+      expect(sample.revealStepByStep, isTrue);
+
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: sample, archive: _MemoryArchive())));
+      await tester.pumpAndSettle();
+      expect(_canvas(tester).layout.steps.keys, ['s1_tangent']);
+      expect(_canvas(tester).layout.columns, hasLength(1));
+      expect(_card('s2_integral'), findsNothing);
+      expect(_card('s3_vector'), findsNothing);
+      expect(_card('s4_curve'), findsNothing);
+    });
+  });
+}

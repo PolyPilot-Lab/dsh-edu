@@ -298,8 +298,9 @@ void main() {
   });
 
   testWidgets('a stale stream approval cannot reveal or credit steps on the next board', (tester) async {
-    await open(tester, visibleBoardForExport(doc, 1), streaming: true);
-    await open(tester, doc, streaming: true);
+    final streamAllDoc = doc.copyWith(revealStepByStep: false);
+    await open(tester, visibleBoardForExport(streamAllDoc, 1), streaming: true);
+    await open(tester, streamAllDoc, streaming: true);
     expect(study.requests, ['h']);
     expect(canvas(tester).layout.steps.keys, ['q']);
     await open(tester, doc.copyWith(id: 'elsewhere'));
@@ -308,6 +309,16 @@ void main() {
     expect(canvas(tester).layout.steps.keys, ['q']);
     expect(study.credited, isEmpty);
     expect(study.requests, ['h']);
+  });
+
+  testWidgets('a step-by-step streaming board never requests or exposes later steps during stream', (tester) async {
+    await open(tester, visibleBoardForExport(doc, 1), streaming: true);
+    await open(tester, doc, streaming: true);
+    expect(study.requests, isEmpty);
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    await open(tester, doc, streaming: false);
+    expect(study.requests, isEmpty);
+    expect(canvas(tester).layout.steps.keys, ['q']);
   });
 
   final sourceBoard = parseEduBoard(

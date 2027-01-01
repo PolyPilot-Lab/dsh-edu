@@ -274,7 +274,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   final ValueNotifier<int> _cueCountNotifier = ValueNotifier<int>(0);
 
   late EduBoardDoc _doc = widget.doc;
-  int get _openingCount => _doc.revealStepByStep ? 1 : _doc.steps.length;
+  int get _openingCount => (widget.autoStartLecture || _doc.revealStepByStep) ? 1 : _doc.steps.length;
   late int _revealedCount = _authorizedPrefix(_openingCount);
   int _activeIndex = 0;
   EduBoardTool _tool = EduBoardTool.pan;
@@ -618,9 +618,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         _restoration = _restoreState(liveUpdate: oldWidget.isStreaming, receivedAlias: true);
         return;
       }
-      final target = widget.isStreaming || oldWidget.isStreaming || !doc.revealStepByStep
+      final revealAllOnUpdate = !doc.revealStepByStep && !widget.autoStartLecture && !_isPlayerRunning;
+      final target = revealAllOnUpdate
           ? doc.steps.length
-          : replacing ? 1 : _revealedCount.clamp(1, doc.steps.length);
+          : replacing
+          ? 1
+          : _revealedCount.clamp(1, doc.steps.length);
       _revealedCount = _authorizedPrefix(target);
       _activeIndex = _activeIndex.clamp(0, math.max(0, _revealedCount - 1));
       // A complete replacement can arrive in one frame. Rebuilding the
@@ -630,9 +633,16 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !identical(doc, _doc)) return;
         unawaited(_revealThrough(target, onReady: () {
-          if (widget.isStreaming && doc.steps.length > prevLen) {
+          if (widget.isStreaming && revealAllOnUpdate && doc.steps.length > prevLen) {
+            final nextIdx = doc.steps.last.order;
             _startWritingForStep(doc.steps.last);
-            if (!_detached && !_overview) _focusStep(doc.steps.last.order);
+            if (!_detached && !_overview) {
+              final prevIndex = _activeIndex;
+              if (_activeIndex != nextIdx) {
+                setState(() => _activeIndex = nextIdx);
+              }
+              _focusStep(nextIdx, fromIndex: prevIndex);
+            }
           }
         }));
       });
@@ -864,10 +874,19 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _saveDocument(liveUpdate: _liveUpdateWhileRestoring && !(resolvedAlias && archiveSnap != null));
     if (_revealChangedWhileRestoring) unawaited(_persistRevealedCount(_revealedCount));
     if (resolvedAlias) {
-      final target = liveUpdate && archiveSnap == null ? _doc.steps.length : _openingCount;
+      final target = liveUpdate &&
+              archiveSnap == null &&
+              !_doc.revealStepByStep &&
+              !widget.autoStartLecture &&
+              !_isPlayerRunning
+          ? _doc.steps.length
+          : _openingCount;
       unawaited(_revealThrough(target));
     }
-    if (restoreCount != null && restoreCount > _revealedCount) {
+    if (restoreCount != null &&
+        restoreCount > _revealedCount &&
+        !widget.autoStartLecture &&
+        !_isPlayerRunning) {
       unawaited(_revealThrough(restoreCount, persist: false));
     }
   }
@@ -1768,6 +1787,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final prevIndex = _activeIndex;
     final startIdx = _activeIndex >= _doc.steps.length - 1 && _doc.steps.length > 1 ? 0 : _activeIndex;
     final step = _doc.steps[startIdx];
+    final lectureReveal = (startIdx + 1).clamp(1, _doc.steps.length);
 
     _stopPlayer();
     _playerEpochMs = clock.now().millisecondsSinceEpoch;
@@ -1778,6 +1798,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
     setState(() {
       _activeIndex = startIdx;
+      // Keep unreached future cards hidden during a walkthrough so each card
+      // appears and writes only when the teacher reaches it.
+      if (_revealedCount > lectureReveal) {
+        _revealedCount = lectureReveal;
+      }
       _overview = false;
       _detached = false;
       _circledStepIds = const {};
