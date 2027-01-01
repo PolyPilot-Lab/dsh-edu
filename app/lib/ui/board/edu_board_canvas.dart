@@ -84,6 +84,10 @@ class EduBoardCanvas extends StatefulWidget {
     this.teacherCuesGetter,
     this.cameraListenable,
     this.onLassoRegionHit,
+    this.onLassoCompleted,
+    this.activeLassoPolygon = const [],
+    this.activeLassoHighlightRect,
+    this.isStepVisibleForLasso,
     this.onEditShortcut,
     this.onCameraSettle,
     this.onPointerInteractionStart,
@@ -135,6 +139,22 @@ class EduBoardCanvas extends StatefulWidget {
 
   /// Optional sub-region hit reported alongside legacy [onLassoHits] for circle-to-ask lasso.
   final ValueChanged<EduLassoRegionHit?>? onLassoRegionHit;
+
+  /// Optional full lasso completion callback carrying world-space polygon,
+  /// gesture kind, hit step IDs, and hit student ink strokes.
+  final ValueChanged<EduLassoSelection>? onLassoCompleted;
+
+  /// Persistent world-space lasso polygon kept highlighted on the canvas
+  /// (e.g. when selecting blank-canvas handwriting without hitting a card).
+  final List<Offset> activeLassoPolygon;
+
+  /// Optional world-space bounding rect highlighted for non-loop blank-canvas
+  /// handwriting selections (line/tap).
+  final Rect? activeLassoHighlightRect;
+
+  /// Optional visibility predicate excluding 0-progress voice-gated cards from
+  /// lasso hit-testing and morph targets.
+  final bool Function(String stepId)? isStepVisibleForLasso;
 
   /// Optional tablet gesture shortcut callback (2-finger undo, 3-finger redo, stylus double-tap eraser).
   final ValueChanged<EduBoardEditShortcut>? onEditShortcut;
@@ -813,19 +833,41 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
       });
       if (!cancelled && pts.isNotEmpty) {
         final cam = _liveCamera;
+        final isVisible = widget.isStepVisibleForLasso;
+        final lassoLayout = isVisible == null
+            ? widget.layout
+            : EduBoardLayout(
+                columns: widget.layout.columns,
+                steps: {
+                  for (final entry in widget.layout.steps.entries)
+                    if (isVisible(entry.key)) entry.key: entry.value,
+                },
+                bounds: widget.layout.bounds,
+                columnGap: widget.layout.columnGap,
+              );
+        final gesture = classifyLassoGesture(pts, zoom: cam.zoom);
         final regionHit = hitTestLassoRegion(
           points: pts,
-          layout: widget.layout,
+          layout: lassoLayout,
           stepAnchors: widget.stepAnchors,
           zoom: cam.zoom,
         );
-        final rects = {for (final entry in widget.layout.steps.entries) entry.key: entry.value.rect};
+        final rects = {for (final entry in lassoLayout.steps.entries) entry.key: entry.value.rect};
         final legacyHits = hitTestLasso(pts, rects);
         final mergedHits = <String>[
           if (regionHit != null) regionHit.stepId,
           for (final id in legacyHits)
             if (regionHit == null || id != regionHit.stepId) id,
         ];
+        final candidateStrokes = widget.showInk
+            ? (isVisible == null
+                  ? widget.ink.strokes
+                  : [
+                      for (final stroke in widget.ink.strokes)
+                        if (stroke.cardId == null || isVisible(stroke.cardId!)) stroke,
+                    ])
+            : const <EduInkStroke>[];
+        final hitInkStrokes = selectInkStrokesInLasso(pts, candidateStrokes, zoom: cam.zoom);
         if (regionHit != null) {
           _startLassoMorph(pts, regionHit);
         } else {
@@ -833,6 +875,16 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
         }
         widget.onLassoRegionHit?.call(regionHit);
         widget.onLassoHits(mergedHits);
+        widget.onLassoCompleted?.call(
+          EduLassoSelection(
+            lassoPolygon: List<Offset>.unmodifiable(pts),
+            gesture: gesture,
+            stepIds: List<String>.unmodifiable(mergedHits),
+            inkStrokes: hitInkStrokes,
+            regionHit: regionHit,
+            zoom: cam.zoom,
+          ),
+        );
       }
       return;
     }
@@ -1119,6 +1171,8 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
                     reducedMotion: EduBoardMotion.reduced(context),
                     lassoPoints: _lassoPoints,
                     lassoMorphGetter: _currentLassoMorphState,
+                    activeLassoPolygon: widget.activeLassoPolygon,
+                    activeLassoHighlightRect: widget.activeLassoHighlightRect,
                     circledRects: [
                       for (final id in widget.circledStepIds)
                         if (id != _lassoMorphStepId) ?widget.layout.steps[id]?.rect,
@@ -1517,6 +1571,8 @@ class _WorldInkPainter extends CustomPainter {
     required this.reducedMotion,
     required this.lassoPoints,
     required this.lassoMorphGetter,
+    required this.activeLassoPolygon,
+    required this.activeLassoHighlightRect,
     required this.circledRects,
     required this.erasedGhostsGetter,
     required this.laserTrailGetter,
@@ -1541,6 +1597,8 @@ class _WorldInkPainter extends CustomPainter {
   final bool reducedMotion;
   final List<Offset> lassoPoints;
   final ({List<Offset> points, Rect rect, double fillOpacity, String stepId})? Function() lassoMorphGetter;
+  final List<Offset> activeLassoPolygon;
+  final Rect? activeLassoHighlightRect;
   final List<Rect> circledRects;
   final List<EduErasedStrokeGhost> Function() erasedGhostsGetter;
   final List<_LaserSample> Function() laserTrailGetter;
@@ -1714,6 +1772,56 @@ class _WorldInkPainter extends CustomPainter {
       );
     }
 
+    // 4c. Persistent blank-canvas handwriting lasso contour / bounding frame
+    if (lassoMorphGetter() == null && circledRects.isEmpty) {
+      if (activeLassoPolygon.length >= 3) {
+        final polyPath = Path()..moveTo(activeLassoPolygon.first.dx, activeLassoPolygon.first.dy);
+        for (var i = 1; i < activeLassoPolygon.length; i++) {
+          polyPath.lineTo(activeLassoPolygon[i].dx, activeLassoPolygon[i].dy);
+        }
+        polyPath.close();
+        canvas.drawPath(
+          polyPath,
+          Paint()
+            ..color = accentColor.withValues(alpha: 0.10)
+            ..style = PaintingStyle.fill,
+        );
+        canvas.drawPath(
+          polyPath,
+          Paint()
+            ..color = accentColor.withValues(alpha: 0.22)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 5.6
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round,
+        );
+        canvas.drawPath(
+          polyPath,
+          Paint()
+            ..color = accentColor
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.4
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round,
+        );
+      } else if (activeLassoHighlightRect case final rect?) {
+        final padded = rect.inflate(10);
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(padded, const Radius.circular(14)),
+          Paint()
+            ..color = accentColor.withValues(alpha: 0.10)
+            ..style = PaintingStyle.fill,
+        );
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(padded, const Radius.circular(14)),
+          Paint()
+            ..color = accentColor
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.4,
+        );
+      }
+    }
+
     // 5. Live freehand lasso trail
     if (lassoPoints.length >= 2) {
       final path = Path()..moveTo(lassoPoints.first.dx, lassoPoints.first.dy);
@@ -1747,6 +1855,8 @@ class _WorldInkPainter extends CustomPainter {
       old.reducedMotion != reducedMotion ||
       old.hoverWorld != hoverWorld ||
       old.lassoPoints.length != lassoPoints.length ||
+      !identical(old.activeLassoPolygon, activeLassoPolygon) ||
+      old.activeLassoHighlightRect != activeLassoHighlightRect ||
       old.circledRects.length != circledRects.length;
 }
 
