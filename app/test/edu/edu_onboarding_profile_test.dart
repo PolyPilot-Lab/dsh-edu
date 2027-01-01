@@ -793,6 +793,357 @@ void main() {
       expect(containerExisting.read(eduBookshelfProvider).books.single.examDateIso, '2027-06-07');
     });
 
+    test('bookshelf rollback preserves concurrent addMaterial and other updates when prefs write fails', () async {
+      SharedPreferences.setMockInitialValues({});
+      final shelfDir = Directory.systemTemp.createTempSync('edu_onboarding_bookshelf_concurrent_');
+      addTearDown(() => shelfDir.deleteSync(recursive: true));
+      final repo = EduBookshelfRepository(rootDir: () async => shelfDir);
+
+      final prefsWriteStarted = Completer<void>();
+      final prefsWriteGate = Completer<bool>();
+      var pauseNextWrite = false;
+
+      final container = ProviderContainer(
+        overrides: [
+          eduBookshelfRepoProvider.overrideWithValue(repo),
+          eduOnboardingPrefsWriterProvider.overrideWithValue((key, value) async {
+            if (pauseNextWrite) {
+              pauseNextWrite = false;
+              prefsWriteStarted.complete();
+              final ok = await prefsWriteGate.future;
+              if (!ok) return false;
+            }
+            final prefs = await SharedPreferences.getInstance();
+            return prefs.setString(key, value);
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      // Existing Subject A on disk with no exam date and no materials.
+      final shelf = container.read(eduBookshelfProvider.notifier);
+      await shelf.ready;
+      final bookA = await shelf.ensureSubject('高等数学');
+      await shelf.setActiveSubject(bookA.id);
+
+      final ctrl = container.read(eduOnboardingProvider.notifier);
+      await ctrl.ready;
+      await ctrl.setSubjects(['高等数学', '数据结构与算法']);
+      await ctrl.setExamGoal(label: '期末', examDateIso: '2027-06-30');
+
+      // Pause prefs write during completeOnboarding so bookshelf sync has committed to disk.
+      pauseNextWrite = true;
+      final completeFuture = ctrl.completeOnboarding(syncBookshelf: true);
+      await prefsWriteStarted.future;
+
+      // While prefs write is still pending, concurrently add a material to A AND create another subject C!
+      const concurrentMaterial = EduMaterialRecord(
+        id: 'mat-concurrent-1',
+        fileName: '高数期中真题.pdf',
+        format: 'pdf',
+        importedAt: '2027-01-01T12:00:00Z',
+        questionCount: 5,
+      );
+      await shelf.addMaterial(bookA.id, concurrentMaterial);
+      final bookC = await shelf.ensureSubject('大学物理');
+
+      // Now fail the onboarding prefs write!
+      prefsWriteGate.complete(false);
+      await expectLater(completeFuture, throwsA(isA<EduOnboardingPersistenceException>()));
+
+      // Verify BOTH memory and disk kept A's concurrent material & concurrent book C,
+      // while surgically undoing A's onboarding examDate and removing onboarding-created B!
+      for (final state in [container.read(eduBookshelfProvider), await repo.load()]) {
+        final a = state.bookById(bookA.id);
+        expect(a, isNotNull);
+        expect(a!.materials.map((m) => m.id), ['mat-concurrent-1']);
+        expect(a.examDateIso, isNull);
+        expect(state.bookByName('数据结构与算法'), isNull);
+        expect(state.bookById(bookC.id), isNotNull);
+        expect(state.activeSubjectId, bookA.id);
+      }
+    });
+
+    test('bookshelf disk rollback still runs after ProviderContainer.dispose() before prefs write fails', () async {
+      SharedPreferences.setMockInitialValues({});
+      final shelfDir = Directory.systemTemp.createTempSync('edu_onboarding_bookshelf_dispose_');
+      addTearDown(() => shelfDir.deleteSync(recursive: true));
+      final repo = EduBookshelfRepository(rootDir: () async => shelfDir);
+
+      final prefsWriteStarted = Completer<void>();
+      final prefsWriteGate = Completer<bool>();
+      var pauseNextWrite = false;
+
+      final container = ProviderContainer(
+        overrides: [
+          eduBookshelfRepoProvider.overrideWithValue(repo),
+          eduOnboardingPrefsWriterProvider.overrideWithValue((key, value) async {
+            if (pauseNextWrite) {
+              pauseNextWrite = false;
+              prefsWriteStarted.complete();
+              final ok = await prefsWriteGate.future;
+              if (!ok) return false;
+            }
+            final prefs = await SharedPreferences.getInstance();
+            return prefs.setString(key, value);
+          }),
+        ],
+      );
+
+      final shelf = container.read(eduBookshelfProvider.notifier);
+      await shelf.ready;
+      final bookA = await shelf.ensureSubject('高等数学', examDateIso: '2027-05-01');
+      await shelf.setActiveSubject(bookA.id);
+
+      final ctrl = container.read(eduOnboardingProvider.notifier);
+      await ctrl.ready;
+      await ctrl.setSubjects(['高等数学', '线性代数']);
+      await ctrl.setExamGoal(label: '新考期', examDateIso: '2027-09-09');
+
+      // Pause prefs write AFTER onboarding bookshelf sync wrote to disk.
+      pauseNextWrite = true;
+      final completeFuture = ctrl.completeOnboarding(syncBookshelf: true);
+      await prefsWriteStarted.future;
+
+      // Confirm onboarding mutations landed on disk before dispose.
+      final midDisk = await repo.load();
+      expect(midDisk.bookByName('线性代数'), isNotNull);
+      expect(midDisk.bookById(bookA.id)?.examDateIso, '2027-09-09');
+
+      // Dispose the ProviderContainer BEFORE prefs write returns false!
+      container.dispose();
+      prefsWriteGate.complete(false);
+      await expectLater(completeFuture, throwsA(isA<EduOnboardingPersistenceException>()));
+
+      // Disk rollback MUST still have executed using the captured repo!
+      final afterDisk = await repo.load();
+      expect(afterDisk.books.length, 1);
+      expect(afterDisk.books.single.id, bookA.id);
+      expect(afterDisk.books.single.examDateIso, '2027-05-01');
+      expect(afterDisk.activeSubjectId, bookA.id);
+    });
+
+    test('bookshelf rollback runs atomically inside repo queue with zero TOCTOU overwrite window', () async {
+      // Subcase 1: concurrent addMaterial is already queued in repo._writeQueue when prefs write fails ->
+      // rollback update queues strictly AFTER addMaterial's save, preserving the material while undoing onboarding.
+      SharedPreferences.setMockInitialValues({});
+      final shelfDir1 = Directory.systemTemp.createTempSync('edu_onboarding_interleave_1_');
+      addTearDown(() => shelfDir1.deleteSync(recursive: true));
+
+      Completer<void>? pauseNextRootDir1;
+      Completer<void>? rootDirPaused1;
+      final repo1 = EduBookshelfRepository(
+        rootDir: () async {
+          final gate = pauseNextRootDir1;
+          if (gate != null) {
+            pauseNextRootDir1 = null;
+            rootDirPaused1?.complete();
+            await gate.future;
+          }
+          return shelfDir1;
+        },
+      );
+
+      final prefsStarted1 = Completer<void>();
+      final prefsGate1 = Completer<bool>();
+      var pausePrefs1 = false;
+      final container1 = ProviderContainer(
+        overrides: [
+          eduBookshelfRepoProvider.overrideWithValue(repo1),
+          eduOnboardingPrefsWriterProvider.overrideWithValue((key, value) async {
+            if (pausePrefs1) {
+              pausePrefs1 = false;
+              prefsStarted1.complete();
+              if (!await prefsGate1.future) return false;
+            }
+            final prefs = await SharedPreferences.getInstance();
+            return prefs.setString(key, value);
+          }),
+        ],
+      );
+      addTearDown(container1.dispose);
+
+      final shelf1 = container1.read(eduBookshelfProvider.notifier);
+      await shelf1.ready;
+      final bookA1 = await shelf1.ensureSubject('高等数学');
+      await shelf1.setActiveSubject(bookA1.id);
+
+      final ctrl1 = container1.read(eduOnboardingProvider.notifier);
+      await ctrl1.ready;
+      await ctrl1.setSubjects(['高等数学', '数据结构与算法']);
+      await ctrl1.setExamGoal(label: '期末', examDateIso: '2027-06-30');
+
+      pausePrefs1 = true;
+      final completeFuture1 = ctrl1.completeOnboarding(syncBookshelf: true);
+      await prefsStarted1.future;
+
+      // Hold addMaterial's disk write inside repo1._writeQueue, then fail prefs write so rollback queues behind it!
+      final rootDirGate1 = Completer<void>();
+      pauseNextRootDir1 = rootDirGate1;
+      rootDirPaused1 = Completer<void>();
+      const mat1 = EduMaterialRecord(
+        id: 'mat-interleave-1',
+        fileName: '高数习题集.pdf',
+        format: 'pdf',
+        importedAt: '2027-01-01T12:00:00Z',
+        questionCount: 3,
+      );
+      final addFuture1 = shelf1.addMaterial(bookA1.id, mat1);
+      await rootDirPaused1.future;
+
+      // Fail prefs while addMaterial's save is STILL paused in repo1._writeQueue.
+      prefsGate1.complete(false);
+      await Future<void>.delayed(Duration.zero);
+
+      // Release addMaterial's disk write; rollback update runs strictly next in the queue.
+      rootDirGate1.complete();
+      await addFuture1;
+      await expectLater(completeFuture1, throwsA(isA<EduOnboardingPersistenceException>()));
+
+      for (final state in [container1.read(eduBookshelfProvider), await repo1.load()]) {
+        final a = state.bookById(bookA1.id);
+        expect(a, isNotNull);
+        expect(a!.materials.map((m) => m.id), ['mat-interleave-1']);
+        expect(a.examDateIso, isNull);
+        expect(state.bookByName('数据结构与算法'), isNull);
+      }
+
+      // Subcase 2 (real notifier overlap): rollback enters repo.update and pauses mid-read
+      // on rootDir while a REAL shelf.addMaterial(bookA2.id, mat2) is submitted concurrently
+      // (with a slower write) -> BOTH memory AND freshly loaded disk MUST preserve old + new
+      // materials, restore A's original examDateIso ('2027-02-01'), and remove temporary book B!
+      SharedPreferences.setMockInitialValues({});
+      final shelfDir2 = Directory.systemTemp.createTempSync('edu_onboarding_interleave_2_');
+      addTearDown(() => shelfDir2.deleteSync(recursive: true));
+
+      final rollbackReadStarted = Completer<void>();
+      final allowRollbackRead = Completer<void>();
+      var simulateFailure = false;
+      var ioCount = 0;
+      final repo2 = EduBookshelfRepository(
+        rootDir: () async {
+          if (simulateFailure) {
+            ioCount++;
+            if (ioCount == 1) {
+              rollbackReadStarted.complete();
+              await allowRollbackRead.future;
+            } else if (ioCount == 2) {
+              await Future<void>.delayed(const Duration(milliseconds: 80));
+            }
+          }
+          return shelfDir2;
+        },
+      );
+
+      var failNextPrefs = false;
+      final container2 = ProviderContainer(
+        overrides: [
+          eduBookshelfRepoProvider.overrideWithValue(repo2),
+          eduOnboardingPrefsWriterProvider.overrideWithValue((key, value) async {
+            if (failNextPrefs) {
+              simulateFailure = true;
+              return false;
+            }
+            final prefs = await SharedPreferences.getInstance();
+            return prefs.setString(key, value);
+          }),
+        ],
+      );
+      addTearDown(container2.dispose);
+
+      final shelf2 = container2.read(eduBookshelfProvider.notifier);
+      await shelf2.ready;
+      final bookA2 = await shelf2.ensureSubject('线性代数', examDateIso: '2027-02-01');
+      const oldMat2 = EduMaterialRecord(
+        id: 'old-mat-2',
+        fileName: '线代讲义.txt',
+        format: 'txt',
+        importedAt: '2027-01-01T01:00:00Z',
+        questionCount: 1,
+      );
+      await shelf2.addMaterial(bookA2.id, oldMat2);
+
+      final ctrl2 = container2.read(eduOnboardingProvider.notifier);
+      await ctrl2.ready;
+      await ctrl2.setSubjects(['线性代数', '概率论']);
+      await ctrl2.setExamGoal(label: '期中', examDateIso: '2027-07-01');
+
+      failNextPrefs = true;
+      final failedFuture2 = expectLater(
+        ctrl2.completeOnboarding(syncBookshelf: true),
+        throwsA(isA<EduOnboardingPersistenceException>()),
+      );
+      await rollbackReadStarted.future;
+
+      // While rollback's updateAtomic is paused inside rootDir, submit real shelf.addMaterial!
+      const newMat2 = EduMaterialRecord(
+        id: 'mat-interleave-2',
+        fileName: '线代真题.pdf',
+        format: 'pdf',
+        importedAt: '2027-01-01T12:05:00Z',
+        questionCount: 4,
+      );
+      final importFuture2 = shelf2.addMaterial(bookA2.id, newMat2);
+      await Future<void>.delayed(Duration.zero);
+
+      allowRollbackRead.complete();
+      await Future.wait([importFuture2, failedFuture2]);
+
+      final freshDisk2 = await EduBookshelfRepository(rootDir: () async => shelfDir2).load();
+      for (final state in [container2.read(eduBookshelfProvider), freshDisk2]) {
+        final a = state.bookById(bookA2.id);
+        expect(a, isNotNull);
+        expect(a!.materials.map((m) => m.id), ['old-mat-2', 'mat-interleave-2']);
+        expect(a.examDateIso, '2027-02-01');
+        expect(state.bookByName('概率论'), isNull);
+      }
+    });
+
+    test('restoreProfile waits behind a queued slow edit inside _opQueue and restores exact prior snapshot', () async {
+      const prior = EduOnboardingProfile(
+        completed: true,
+        skipped: false,
+        subjects: ['线性代数'],
+        tutorStyle: EduTutorStyle.strictClosedBook,
+        updatedAtIso: '2027-01-01T00:00:00.000Z',
+      );
+      SharedPreferences.setMockInitialValues({
+        EduOnboardingController.prefsKey: jsonEncode(prior.toJson()),
+      });
+
+      final firstWriteGate = Completer<bool>();
+      var writeCalls = 0;
+      final container = ProviderContainer(
+        overrides: [
+          eduOnboardingPrefsWriterProvider.overrideWithValue((key, value) async {
+            writeCalls++;
+            if (writeCalls == 1) {
+              if (!await firstWriteGate.future) return false;
+            }
+            final prefs = await SharedPreferences.getInstance();
+            return prefs.setString(key, value);
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ctrl = container.read(eduOnboardingProvider.notifier);
+      await ctrl.ready;
+
+      // Queue slow edit and immediately queue restoreProfile(prior) while state.profile still equals prior!
+      final editFuture = ctrl.setSubjects(['高等数学']);
+      expect(container.read(eduOnboardingProvider).profile, prior);
+      final restoreFuture = ctrl.restoreProfile(prior);
+
+      firstWriteGate.complete(true);
+      expect(await editFuture, isTrue);
+      expect(await restoreFuture, isTrue);
+
+      expect(container.read(eduOnboardingProvider).profile, prior);
+      final prefs = await SharedPreferences.getInstance();
+      expect(EduOnboardingProfile.tryFromJson(prefs.getString(EduOnboardingController.prefsKey)), prior);
+    });
+
     test('completeOnboarding queued behind a slow subject edit returns the exact post-edit committed profile', () async {
       final firstWriteGate = Completer<bool>();
       var writeCalls = 0;

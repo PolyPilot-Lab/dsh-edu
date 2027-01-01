@@ -257,7 +257,9 @@ void main() {
     expect(interacted.where((id) => id == 'derivation').length, 1);
   });
 
-  testWidgets('R2: English derivation wrong options render pure English with zero Chinese text', (tester) async {
+  testWidgets('R2: English derivation wrong options render pure English with distinct root diagnostics', (
+    tester,
+  ) async {
     final cjkRe = RegExp(r'[\u4e00-\u9fff]');
     await tester.pumpWidget(
       wrap(
@@ -266,7 +268,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    for (final expr in ['x = 1', 'x^2 + x = 0', 'x*(x - 1) = 0']) {
+    Future<String> selectAndRead(String expr) async {
       await tester.tap(find.byKey(ValueKey('edu-sandbox-deriv-$expr')));
       await tester.pumpAndSettle();
       final resultBox = find.byKey(const ValueKey('edu-sandbox-deriv-result'));
@@ -277,7 +279,25 @@ void main() {
           .join(' ');
       expect(texts, isNotEmpty);
       expect(cjkRe.hasMatch(texts), isFalse, reason: 'Unexpected Chinese in English derivation result ($expr): $texts');
+      return texts;
     }
+
+    // Divide by x -> explicitly diagnoses dropping root x = 0.
+    final divideText = await selectAndRead('x = 1');
+    expect(divideText, contains('Dividing by x'));
+    expect(divideText, contains('x = 0'));
+    expect(divideText, isNot(contains('Sign flip')));
+
+    // Sign flip -> explicitly diagnoses root shifting from x = 1 to x = -1 (NOT dividing by x!).
+    final signFlipText = await selectAndRead('x^2 + x = 0');
+    expect(signFlipText, contains('Sign flip'));
+    expect(signFlipText, contains('x = 1'));
+    expect(signFlipText, contains('x = -1'));
+    expect(signFlipText, isNot(contains('Dividing by x')));
+
+    // Equivalent factoring -> passes cleanly in English.
+    final factorText = await selectAndRead('x*(x - 1) = 0');
+    expect(factorText, contains('Equivalent step'));
   });
 
   testWidgets('renders cleanly with zero overflow across 320dp 2x English/Chinese compact, tablet, and desktop dark', (

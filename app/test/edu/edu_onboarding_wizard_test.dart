@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dsh_app/board/edu_board_ink.dart';
@@ -19,6 +20,28 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../support/test_fonts.dart';
+
+class _SlowThemeSettingsController extends SettingsController {
+  _SlowThemeSettingsController({this.initialThemeMode = ThemeMode.light});
+
+  final ThemeMode initialThemeMode;
+  Completer<void>? nextSetThemeGate;
+  final recordedThemes = <ThemeMode>[];
+
+  @override
+  AppSettings build() => AppSettings(loaded: true, themeMode: initialThemeMode);
+
+  @override
+  Future<void> setThemeMode(ThemeMode mode) async {
+    recordedThemes.add(mode);
+    final gate = nextSetThemeGate;
+    if (gate != null) {
+      nextSetThemeGate = null;
+      await gate.future;
+    }
+    state = state.copyWith(themeMode: mode);
+  }
+}
 
 void main() {
   setUp(() {
@@ -432,6 +455,362 @@ void main() {
     expect(restored.subjects, ['自动控制原理']);
     expect(restored.tutorStyle, EduTutorStyle.strictClosedBook);
     expect(restored.paperStyle, EduPaperPreference.plain);
+  });
+
+  testWidgets('replay Skip waits for in-flight first edit & slow theme write, restoring both via queue', (
+    tester,
+  ) async {
+    const prior = EduOnboardingProfile(
+      completed: true,
+      skipped: false,
+      subjects: ['自动控制原理'],
+      tutorStyle: EduTutorStyle.strictClosedBook,
+      paperStyle: EduPaperPreference.plain,
+      updatedAtIso: '2027-01-01T00:00:00.000Z',
+    );
+    SharedPreferences.setMockInitialValues({
+      EduOnboardingController.prefsKey: jsonEncode(prior.toJson()),
+    });
+
+    final slowEditGate = Completer<bool>();
+    final slowThemeGate = Completer<void>();
+    var writeCalls = 0;
+    late _SlowThemeSettingsController slowSettings;
+
+    final container = ProviderContainer(
+      overrides: [
+        settingsProvider.overrideWith(() => slowSettings = _SlowThemeSettingsController(initialThemeMode: ThemeMode.light)),
+        eduOnboardingPrefsWriterProvider.overrideWithValue((key, value) async {
+          writeCalls++;
+          if (writeCalls == 1) {
+            if (!await slowEditGate.future) return false;
+          }
+          final prefs = await SharedPreferences.getInstance();
+          return prefs.setString(key, value);
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(eduOnboardingProvider.notifier).ready;
+
+    var closed = false;
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: withTestFonts(applyEduStudioTheme(buildLightTheme())),
+          home: EduOnboardingWizard(
+            includeWelcomeSandbox: false,
+            isReplay: true,
+            syncBookshelfOnComplete: false,
+            onComplete: () => closed = true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Advance to Studio Feel, trigger a slow first profile edit AND slow Dark theme write,
+    // then immediately tap Skip while state.profile STILL equals prior!
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-next')));
+    await tester.pumpAndSettle();
+
+    slowSettings.nextSetThemeGate = slowThemeGate;
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-tutor-examSprint')));
+    await tester.pump();
+    final darkChip = find.byKey(const ValueKey('edu-wizard-theme-dark'));
+    await tester.ensureVisible(darkChip);
+    await tester.tap(darkChip);
+    await tester.pump();
+
+    // Profile & theme have NOT mutated in state yet because both writes are still in flight.
+    expect(container.read(eduOnboardingProvider).profile, prior);
+    expect(container.read(settingsProvider).themeMode, ThemeMode.light);
+
+    // Tapping Skip MUST NOT exit early; it must wait for both queued writes and restore prior!
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-skip')));
+    await tester.pump();
+    expect(closed, isFalse);
+
+    slowEditGate.complete(true);
+    await tester.pump();
+    // Still waiting on slow theme write before closing!
+    expect(closed, isFalse);
+
+    slowThemeGate.complete();
+    await tester.pumpAndSettle();
+
+    expect(closed, isTrue);
+    expect(container.read(eduOnboardingProvider).profile, prior);
+    expect(container.read(settingsProvider).themeMode, ThemeMode.light);
+    expect(slowSettings.recordedThemes, [ThemeMode.dark, ThemeMode.light]);
+    final prefs = await SharedPreferences.getInstance();
+    expect(EduOnboardingProfile.tryFromJson(prefs.getString(EduOnboardingController.prefsKey)), prior);
+  });
+
+  testWidgets('replay system back runs queued restore and awaits theme write before popping route', (tester) async {
+    const prior = EduOnboardingProfile(
+      completed: true,
+      skipped: false,
+      subjects: ['线性代数'],
+      tutorStyle: EduTutorStyle.strictClosedBook,
+      updatedAtIso: '2027-01-01T00:00:00.000Z',
+    );
+    SharedPreferences.setMockInitialValues({
+      EduOnboardingController.prefsKey: jsonEncode(prior.toJson()),
+    });
+
+    final slowEditGate = Completer<bool>();
+    final slowThemeGate = Completer<void>();
+    var writeCalls = 0;
+    late _SlowThemeSettingsController slowSettings;
+
+    final container = ProviderContainer(
+      overrides: [
+        settingsProvider.overrideWith(() => slowSettings = _SlowThemeSettingsController(initialThemeMode: ThemeMode.light)),
+        eduOnboardingPrefsWriterProvider.overrideWithValue((key, value) async {
+          writeCalls++;
+          if (writeCalls == 1) {
+            if (!await slowEditGate.future) return false;
+          }
+          final prefs = await SharedPreferences.getInstance();
+          return prefs.setString(key, value);
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(eduOnboardingProvider.notifier).ready;
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: withTestFonts(applyEduStudioTheme(buildLightTheme())),
+          home: Builder(
+            builder: (ctx) => Scaffold(
+              body: ElevatedButton(
+                key: const ValueKey('open-replay-back'),
+                onPressed: () {
+                  Navigator.of(ctx).push(
+                    MaterialPageRoute<void>(
+                      builder: (routeCtx) => EduOnboardingWizard(
+                        includeWelcomeSandbox: false,
+                        isReplay: true,
+                        syncBookshelfOnComplete: false,
+                        onComplete: () => Navigator.of(routeCtx).pop(),
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('open-replay-back')));
+    await tester.pumpAndSettle();
+    expect(find.byType(EduOnboardingWizard), findsOneWidget);
+
+    // Go to Studio Feel, trigger slow profile + theme edits, then trigger system back!
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-next')));
+    await tester.pumpAndSettle();
+
+    slowSettings.nextSetThemeGate = slowThemeGate;
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-tutor-examSprint')));
+    await tester.pump();
+    final darkChip = find.byKey(const ValueKey('edu-wizard-theme-dark'));
+    await tester.ensureVisible(darkChip);
+    await tester.tap(darkChip);
+    await tester.pump();
+
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    // Route MUST stay mounted while queued profile restore & theme write are pending!
+    expect(find.byType(EduOnboardingWizard), findsOneWidget);
+
+    slowEditGate.complete(true);
+    await tester.pump();
+    expect(find.byType(EduOnboardingWizard), findsOneWidget);
+
+    slowThemeGate.complete();
+    await tester.pumpAndSettle();
+
+    expect(find.byType(EduOnboardingWizard), findsNothing);
+    expect(container.read(eduOnboardingProvider).profile, prior);
+    expect(container.read(settingsProvider).themeMode, ThemeMode.light);
+    expect(slowSettings.recordedThemes, [ThemeMode.dark, ThemeMode.light]);
+  });
+
+  testWidgets('initial read failure blocks replay editing, avoids default snapshot, and unlocks after retry', (
+    tester,
+  ) async {
+    const saved = EduOnboardingProfile(
+      completed: true,
+      skipped: false,
+      subjects: ['信号与系统'],
+      tutorStyle: EduTutorStyle.strictClosedBook,
+      updatedAtIso: '2027-01-01T00:00:00.000Z',
+    );
+    final savedJson = jsonEncode(saved.toJson());
+    var failRead = true;
+    var writeCalls = 0;
+    String? lastWritten = savedJson;
+
+    final container = ProviderContainer(
+      overrides: [
+        eduOnboardingPrefsReaderProvider.overrideWithValue((_) async {
+          if (failRead) throw StateError('transient read failure');
+          return lastWritten;
+        }),
+        eduOnboardingPrefsWriterProvider.overrideWithValue((_, value) async {
+          writeCalls++;
+          lastWritten = value;
+          return true;
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    var closed = false;
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: withTestFonts(applyEduStudioTheme(buildLightTheme())),
+          home: EduOnboardingWizard(
+            includeWelcomeSandbox: false,
+            isReplay: true,
+            syncBookshelfOnComplete: false,
+            onComplete: () => closed = true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Hydrate failed -> error banner + retry shown, Next disabled, editing absorbed, zero writes!
+    expect(find.byKey(const ValueKey('edu-wizard-hydrate-error')), findsOneWidget);
+    expect(find.byKey(const ValueKey('edu-wizard-hydrate-retry')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-stage-highSchool')), warnIfMissed: false);
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-next')), warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(writeCalls, 0);
+    expect(find.byKey(const ValueKey('edu-wizard-stage-highSchool')), findsOneWidget);
+
+    // Retry succeeds -> real saved profile loads, becomes replay baseline, and unlocks editing!
+    failRead = false;
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-hydrate-retry')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('edu-wizard-hydrate-error')), findsNothing);
+    expect(container.read(eduOnboardingProvider).profile, saved);
+
+    // Edit stage, then Skip -> restores real ['信号与系统'] profile (NEVER default profile)!
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-stage-highSchool')));
+    await tester.pumpAndSettle();
+    expect(container.read(eduOnboardingProvider).profile.stage, EduStudyStage.highSchool);
+
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-skip')));
+    await tester.pumpAndSettle();
+    expect(closed, isTrue);
+    expect(container.read(eduOnboardingProvider).profile, saved);
+    expect(EduOnboardingProfile.tryFromJson(lastWritten), saved);
+
+    // Also verify cancelling replay directly while hydrateFailed performs ZERO writes to storage!
+    failRead = true;
+    var writeCalls2 = 0;
+    final container2 = ProviderContainer(
+      overrides: [
+        eduOnboardingPrefsReaderProvider.overrideWithValue((_) async => throw StateError('still failing')),
+        eduOnboardingPrefsWriterProvider.overrideWithValue((_, _) async {
+          writeCalls2++;
+          return true;
+        }),
+      ],
+    );
+    addTearDown(container2.dispose);
+
+    var closed2 = false;
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container2,
+        child: MaterialApp(
+          theme: withTestFonts(applyEduStudioTheme(buildLightTheme())),
+          home: EduOnboardingWizard(
+            key: const ValueKey('wizard-hydrate-failed-cancel'),
+            includeWelcomeSandbox: false,
+            isReplay: true,
+            syncBookshelfOnComplete: false,
+            onComplete: () => closed2 = true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-skip')));
+    await tester.pumpAndSettle();
+    expect(closed2, isTrue);
+    expect(writeCalls2, 0);
+  });
+
+  testWidgets('_addingSubject blocks Next, Skip & system back so failed custom subject keeps draft & error visible', (
+    tester,
+  ) async {
+    final addGate = Completer<bool>();
+    final container = ProviderContainer(
+      overrides: [
+        eduOnboardingPrefsWriterProvider.overrideWithValue((_, _) => addGate.future),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    var completed = false;
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: withTestFonts(applyEduStudioTheme(buildLightTheme())),
+          home: EduOnboardingWizard(
+            includeWelcomeSandbox: false,
+            syncBookshelfOnComplete: false,
+            onComplete: () => completed = true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final fieldFinder = find.byKey(const ValueKey('edu-wizard-custom-subject-field'));
+    final addBtnFinder = find.byKey(const ValueKey('edu-wizard-add-subject-btn'));
+    await tester.ensureVisible(fieldFinder);
+    await tester.pumpAndSettle();
+    await tester.enterText(fieldFinder, '数值分析');
+    await tester.ensureVisible(addBtnFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(addBtnFinder);
+    await tester.pump();
+
+    // While custom subject write is in flight, Next, Skip, and system back MUST all be blocked!
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-next')), warnIfMissed: false);
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-skip')), warnIfMissed: false);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+
+    expect(completed, isFalse);
+    expect(find.byKey(const ValueKey('edu-wizard-custom-subject-field')), findsOneWidget);
+
+    // Save fails -> student stays on Study Goal with draft preserved and inline error + Retry shown!
+    addGate.complete(false);
+    await tester.pumpAndSettle();
+
+    expect(completed, isFalse);
+    expect(find.byKey(const ValueKey('edu-wizard-custom-subject-field')), findsOneWidget);
+    expect(tester.widget<TextField>(fieldFinder).controller?.text, '数值分析');
+    expect(find.byKey(const ValueKey('edu-wizard-subject-error')), findsOneWidget);
+    expect(find.byKey(const ValueKey('edu-wizard-subject-retry')), findsOneWidget);
   });
 
   testWidgets('surfaces honest error banner and retries cleanly when save fails', (tester) async {
