@@ -449,6 +449,39 @@ void main() {
     expect(_container(tester).read(composerQuoteProvider)['s1'], contains('白板第 1 步'));
   });
 
+  testWidgets('standalone surface follows the next session into split mode and survives restart', (tester) async {
+    _useTabletView(tester, size: const Size(390, 844));
+    await EduBoardStore.saveSurface(EduBoardSurface.whiteboard.name);
+    await _pumpShell(tester, harness: ChatHarness(session: 's1'));
+    final container = _container(tester);
+    expect(container.read(eduBoardActiveSurfaceProvider), EduBoardSurface.whiteboard);
+
+    final open = find.byKey(const ValueKey('chat-edu-board'));
+    await tester.tap(open);
+    await pumpFrames(tester);
+    expect(tester.widget<EduBoardPage>(find.byType(EduBoardPage)).embedded, isFalse);
+    await tester.tap(find.byKey(const ValueKey('edu-board-surface')));
+    await pumpFrames(tester);
+    expect(await EduBoardStore.loadSurface(), EduBoardSurface.gridPaper.name);
+    await tester.tap(find.byKey(const ValueKey('edu-board-close')));
+    await pumpFrames(tester);
+
+    container.read(currentSessionProvider.notifier).select('s2');
+    tester.view.physicalSize = const Size(1280, 818);
+    await pumpFrames(tester);
+    await tester.tap(open);
+    await pumpFrames(tester);
+    final board = tester.widget<EduBoardPage>(find.byType(EduBoardPage));
+    expect(board.embedded, isTrue);
+    expect(board.initialSurface, EduBoardSurface.gridPaper);
+    expect(find.text('方格纸'), findsOneWidget);
+    expect(container.read(eduBoardActiveSurfaceProvider), EduBoardSurface.gridPaper);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _pumpShell(tester, harness: ChatHarness(session: 's2'));
+    expect(_container(tester).read(eduBoardActiveSurfaceProvider), EduBoardSurface.gridPaper);
+  });
+
   testWidgets('840x600 exact boundary activates split with 520dp whiteboard, 320dp clamped chat rail, and zero overflow', (
     tester,
   ) async {
@@ -619,6 +652,36 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(_container(tester).read(eduBoardSplitOpenProvider), isFalse);
     expect(_container(tester).read(eduBoardSplitRequestProvider), isNull);
+  });
+
+  testWidgets('sprint summary opened from the chalkboard rail keeps dark glass and light text', (tester) async {
+    _useTabletView(tester);
+    await _pumpShell(tester, harness: ChatHarness(session: 's1'));
+    final container = _container(tester);
+    container.read(eduBoardActiveSurfaceProvider.notifier).set(EduBoardSurface.chalkboard);
+    await tester.tap(find.byKey(const ValueKey('chat-edu-board')));
+    await pumpFrames(tester);
+    final intake = EduMaterialIntakePipeline.analyze(fileName: 'exam.txt', rawText: '1. 求 2 + 3 的值。');
+    container.read(eduSprintControllerProvider.notifier).start(
+      subject: '数学',
+      allQuestions: intake.questions,
+      minutes: 15,
+    );
+    await pumpFrames(tester);
+    final summary = find.text('看复习单');
+    expect(Theme.of(tester.element(find.byType(ChatScreen))).brightness, Brightness.light);
+    expect(Theme.of(tester.element(summary)).brightness, Brightness.dark);
+    await tester.tap(summary);
+    await pumpFrames(tester);
+
+    final title = find.text('数学 · 冲刺复习单');
+    final glass = find.ancestor(of: title, matching: find.byType(GlassSurface)).first;
+    final fill = tester.widget<GlassSurface>(glass).resolveFinish(tester.element(glass)).fill;
+    expect(fill.computeLuminance(), lessThan(0.15));
+    expect(tester.widget<Text>(title).style!.color!.computeLuminance(), greaterThan(0.65));
+    final body = find.descendant(of: glass, matching: find.byType(SelectableText));
+    expect(tester.widget<SelectableText>(body).style!.color!.computeLuminance(), greaterThan(0.65));
+    expect(container.read(eduSprintControllerProvider), isNull);
   });
 
   testWidgets('1280x818 split right chat rail theme & inline EduBoardBlock synchronize live across all 3 surfaces', (

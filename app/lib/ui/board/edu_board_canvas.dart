@@ -1508,6 +1508,9 @@ class _TeacherCueOverlayPainter extends CustomPainter {
     if (cardRect == null || state.opacity <= 0.01) return;
     final stepModel = stepModels[state.resolvedStepId];
     final cue = state.cue;
+    // A delayed mark may outlive its destination in the visible layout.
+    // Never paint the callout on the source card alone.
+    if (cue.toStepId != null && !stepRects.containsKey(cue.toStepId)) return;
     final color = _cueColor(cue.color);
     final alpha = state.opacity.clamp(0.0, 1.0);
     final t = Curves.easeOutCubic.transform(state.progress.clamp(0.0, 1.0));
@@ -1529,6 +1532,17 @@ class _TeacherCueOverlayPainter extends CustomPainter {
               cardRect.top + 124,
               cardRect.width - 28,
               math.max(110, cardRect.height - 168),
+            ),
+      EduCueTarget.title => measuredLocal != null
+          ? measuredLocal.shift(cardRect.topLeft)
+          : Rect.fromLTWH(cardRect.left + 12, cardRect.top + 6, cardRect.width - 24, 30),
+      EduCueTarget.body => measuredLocal != null
+          ? measuredLocal.shift(cardRect.topLeft)
+          : Rect.fromLTWH(
+              cardRect.left + 14,
+              cardRect.top + 86,
+              cardRect.width - 28,
+              math.max(36, cardRect.height - 150),
             ),
       EduCueTarget.card => cardRect.inflate(5),
     };
@@ -1848,6 +1862,17 @@ class _TeacherCueOverlayPainter extends CustomPainter {
                     destCard.top + 124,
                     destCard.width - 28,
                     math.max(96, destCard.height - 160),
+                  ),
+            EduCueTarget.title => destAnchor != null
+                ? destAnchor.shift(destCard.topLeft)
+                : Rect.fromLTWH(destCard.left + 12, destCard.top + 6, destCard.width - 24, 30),
+            EduCueTarget.body => destAnchor != null
+                ? destAnchor.shift(destCard.topLeft)
+                : Rect.fromLTWH(
+                    destCard.left + 14,
+                    destCard.top + 86,
+                    destCard.width - 28,
+                    math.max(36, destCard.height - 150),
                   ),
             EduCueTarget.card => destCard.inflate(4),
           };

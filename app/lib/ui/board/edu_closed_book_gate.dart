@@ -11,6 +11,7 @@
 import 'package:flutter/material.dart';
 
 import '../../board/edu_board_ink.dart';
+import '../../board/edu_math_expr.dart' show EduMathExpr;
 import '../../feel/feel.dart';
 import '../theme/app_icons.dart';
 import 'edu_board_hero_tile.dart';
@@ -114,7 +115,7 @@ class EduClosedBookResult {
       'confident: $confident)';
 }
 
-/// Optional external answer verifier. Returning `null` falls back to [eduVerifyClosedBookAnswer].
+/// A null mathematical verdict permits exact constant or plain-text fallback only.
 typedef EduClosedBookVerifier = bool? Function(String expected, String actual);
 
 /// Maximum accepted input length for [eduVerifyClosedBookAnswer] to bound regex & BigInt work.
@@ -126,7 +127,10 @@ const int _maxClosedBookVerifyLength = 512;
 /// while rejecting imprecise approximations like `0.33 != 1/3`), exact rational multiples
 /// of `π` / simple radicals (`π/2 == 0.5π`, `2√3 == 2*sqrt(3)`), and canonically
 /// normalized algebraic expressions (`y = 2x − 1` == `y=2x-1`, `x²` == `x^2`).
-bool eduVerifyClosedBookAnswer(String expected, String actual) {
+bool eduVerifyClosedBookAnswer(String expected, String actual) =>
+    _localAnswer(expected, actual, mathUndecided: false) ?? false;
+
+bool? _localAnswer(String expected, String actual, {required bool mathUndecided}) {
   final rawExpected = expected.trim();
   final rawActual = actual.trim();
   if (rawExpected.isEmpty ||
@@ -161,6 +165,8 @@ bool eduVerifyClosedBookAnswer(String expected, String actual) {
     return expScaled.unit == actScaled.unit && expScaled.coeff == actScaled.coeff;
   }
 
+  // Equal text cannot make an undefined expression (e.g. 1/0) correct.
+  if (mathUndecided && (normExpected.contains('=') || EduMathExpr.parse(rawExpected) != null)) return null;
   return _canonicalImplicitMul(normExpected) == _canonicalImplicitMul(normActual);
 }
 
@@ -462,7 +468,7 @@ class EduClosedBookGatePanel extends StatefulWidget {
   final EduClosedBookTask task;
   final EduBoardSurface surface;
 
-  /// Optional external verifier; returning `null` delegates to [eduVerifyClosedBookAnswer].
+  /// Unresolved mathematics after exact fallback requires a self-check.
   final EduClosedBookVerifier? verifier;
 
   /// Invoked when the student reaches a terminal gate outcome (pass, peeked pass,
@@ -627,6 +633,11 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
           : null,
   };
 
+  bool? _matchAnswer(String expected, String actual) {
+    final verifier = widget.verifier;
+    return verifier?.call(expected, actual) ?? _localAnswer(expected, actual, mathUndecided: verifier != null);
+  }
+
   void _submitCalculation() {
     final actual = _inputController.text.trim();
     if (actual.isEmpty) return;
@@ -635,7 +646,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
     final expected = widget.task.expectedAnswer?.trim();
     bool? matched;
     if (expected != null && expected.isNotEmpty) {
-      matched = widget.verifier?.call(expected, actual) ?? eduVerifyClosedBookAnswer(expected, actual);
+      matched = _matchAnswer(expected, actual);
     } else if (widget.verifier != null) {
       matched = widget.verifier!.call('', actual);
     }
@@ -657,20 +668,17 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
     Feel.tick();
 
     final optionText = widget.task.options[idx];
-    final letter = _optionLetter(idx);
     bool? matched;
 
     if (widget.task.correctOptionIndex != null) {
       matched = idx == widget.task.correctOptionIndex;
     } else if (widget.task.expectedAnswer != null && widget.task.expectedAnswer!.trim().isNotEmpty) {
       final expected = widget.task.expectedAnswer!.trim();
-      final custom = widget.verifier?.call(expected, optionText);
-      if (custom != null) {
-        matched = custom;
-      } else {
-        matched = eduVerifyClosedBookAnswer(expected, optionText) ||
-            expected.toUpperCase() == letter;
-      }
+      final label = expected.length <= _maxClosedBookVerifyLength ? _normalizeMathExpr(expected).toUpperCase() : '';
+      final index = RegExp(r'^[A-Z]$').hasMatch(label) ? label.codeUnitAt(0) - 0x41 : null;
+      matched = index != null && index < widget.task.options.length
+          ? idx == index
+          : _matchAnswer(expected, optionText);
     }
 
     if (matched == null) {
@@ -1448,7 +1456,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
           border: Border.all(color: tokens.warnBorder),
         ),
         child: Text(
-          '本题缺少可自动判分的标准答案，系统不会自动标记「独立过」。请核对原页后诚实自评：',
+          '本题暂时无法自动判分，请核对原页后自评。自评不会计入「独立过」。',
           style: theme.textTheme.bodySmall?.copyWith(color: tokens.warnFg, height: 1.45),
         ),
       ),

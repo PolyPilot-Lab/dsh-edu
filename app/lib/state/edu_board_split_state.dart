@@ -19,6 +19,14 @@ import 'edu_host_scope.dart';
 @visibleForTesting
 DateTime Function() eduBoardSplitClock = DateTime.now;
 
+/// Countdown duration for the learning-intent auto-whiteboard prompt (default 3s).
+@visibleForTesting
+Duration eduBoardAutoPromptDuration = const Duration(milliseconds: 3000);
+
+/// Tick cadence for updating the 3s countdown indicator; injectable in tests.
+@visibleForTesting
+Duration eduBoardAutoPromptTick = const Duration(milliseconds: 100);
+
 /// Adaptive auto-expand policy for wide-screen explanation whiteboards.
 enum EduBoardExpandPolicy {
   /// Initial state: wait for user tile taps; after 3 consecutive distinct explanation
@@ -210,6 +218,237 @@ final eduBoardQuickExitPromptProvider =
       EduBoardQuickExitPromptController.new,
     );
 
+/// Phase of the per-turn 3-second "auto-popup whiteboard?" learning prompt.
+enum EduBoardAutoPromptPhase {
+  /// Active 3s countdown while the background LLM is already decomposing.
+  asking,
+
+  /// Resolved to open the whiteboard as soon as step 1 / board arrives
+  /// (either via explicit user tap or 3s timeout under an auto-expanding policy).
+  pendingBoard,
+
+  /// Resolved to explain inline in chat for this turn (either via explicit
+  /// user tap or 3s timeout under a non-auto-expanding policy).
+  stayInChat,
+}
+
+/// Immutable per-turn state for the 3-second learning-intent whiteboard prompt.
+final class EduBoardAutoPromptState {
+  const EduBoardAutoPromptState({
+    required this.token,
+    required this.sessionId,
+    required this.topic,
+    required this.phase,
+    required this.remainingMs,
+    required this.totalMs,
+    required this.defaultWillOpen,
+    required this.splitCapable,
+    required this.policySnapshot,
+    required this.streakSnapshot,
+    this.explicitUserChoice = false,
+  });
+
+  final int token;
+  final String sessionId;
+  final String topic;
+  final EduBoardAutoPromptPhase phase;
+  final int remainingMs;
+  final int totalMs;
+
+  /// Whether timing out after 3s defaults to auto-opening the whiteboard
+  /// according to the 3-open [EduBoardExpandPolicy] scheme.
+  final bool defaultWillOpen;
+
+  /// Whether this turn's host viewport supports the wide-screen split pane.
+  final bool splitCapable;
+
+  final EduBoardExpandPolicy policySnapshot;
+  final int streakSnapshot;
+
+  /// True when the user explicitly tapped a choice button; false when resolved
+  /// automatically by the 3-second countdown fallback.
+  final bool explicitUserChoice;
+
+  bool get isAsking => phase == EduBoardAutoPromptPhase.asking;
+  bool get wantsAutoOpen => phase == EduBoardAutoPromptPhase.pendingBoard;
+  bool get staysInChat => phase == EduBoardAutoPromptPhase.stayInChat;
+
+  int get remainingSecondsCeil =>
+      remainingMs <= 0 ? 0 : ((remainingMs + 999) ~/ 1000).clamp(1, 99);
+
+  double get progress =>
+      totalMs <= 0 ? 0.0 : (remainingMs / totalMs).clamp(0.0, 1.0);
+
+  int get remainingOpensToLearn =>
+      (EduBoardExpandPolicyController.learnThreshold - streakSnapshot)
+          .clamp(0, EduBoardExpandPolicyController.learnThreshold);
+
+  EduBoardAutoPromptState copyWith({
+    EduBoardAutoPromptPhase? phase,
+    int? remainingMs,
+    bool? defaultWillOpen,
+    EduBoardExpandPolicy? policySnapshot,
+    int? streakSnapshot,
+    bool? explicitUserChoice,
+  }) => EduBoardAutoPromptState(
+    token: token,
+    sessionId: sessionId,
+    topic: topic,
+    phase: phase ?? this.phase,
+    remainingMs: remainingMs ?? this.remainingMs,
+    totalMs: totalMs,
+    defaultWillOpen: defaultWillOpen ?? this.defaultWillOpen,
+    splitCapable: splitCapable,
+    policySnapshot: policySnapshot ?? this.policySnapshot,
+    streakSnapshot: streakSnapshot ?? this.streakSnapshot,
+    explicitUserChoice: explicitUserChoice ?? this.explicitUserChoice,
+  );
+}
+
+/// Manages the 3-second "auto-popup whiteboard?" prompt when the student asks
+/// a learning question while the background LLM continues decomposing.
+///
+/// If the student does not click within 3s, falls back strictly to the
+/// existing 3-open [EduBoardExpandPolicy] scheme:
+/// - `autoLearned` / `autoConfirmed` (on wide split) -> auto-open whiteboard
+/// - `learning` (< 3 opens) / `manualLocked` -> stay in conversation
+class EduBoardAutoPromptController extends Notifier<EduBoardAutoPromptState?> {
+  Timer? _timer;
+  int _token = 0;
+
+  @override
+  EduBoardAutoPromptState? build() {
+    ref.onDispose(_cancelTimer);
+    return null;
+  }
+
+  void _cancelTimer() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  /// Begins a new 3-second auto-popup prompt for [sessionId].
+  void startPrompt({
+    required String sessionId,
+    required String topic,
+    required bool splitCapable,
+  }) {
+    _cancelTimer();
+    final policyState = ref.read(eduBoardExpandPolicyProvider);
+    final totalMs = eduBoardAutoPromptDuration.inMilliseconds.clamp(100, 60000);
+    final defaultWillOpen = splitCapable && policyState.autoExpands;
+    _token++;
+    final activeToken = _token;
+
+    state = EduBoardAutoPromptState(
+      token: activeToken,
+      sessionId: sessionId,
+      topic: topic,
+      phase: EduBoardAutoPromptPhase.asking,
+      remainingMs: totalMs,
+      totalMs: totalMs,
+      defaultWillOpen: defaultWillOpen,
+      splitCapable: splitCapable,
+      policySnapshot: policyState.policy,
+      streakSnapshot: policyState.streak,
+    );
+
+    final tick = eduBoardAutoPromptTick;
+    final tickMs = tick.inMilliseconds.clamp(20, totalMs);
+    _timer = Timer.periodic(Duration(milliseconds: tickMs), (_) {
+      final current = state;
+      if (current == null || current.token != activeToken || !current.isAsking) {
+        _cancelTimer();
+        return;
+      }
+      final nextMs = current.remainingMs - tickMs;
+      if (nextMs <= 0) {
+        _resolveByTimeout();
+      } else {
+        state = current.copyWith(remainingMs: nextMs);
+      }
+    });
+  }
+
+  /// Student explicitly opted in to auto-pop the whiteboard for this turn.
+  void chooseOpenBoard() {
+    final current = state;
+    if (current == null) return;
+    _cancelTimer();
+    state = current.copyWith(
+      phase: EduBoardAutoPromptPhase.pendingBoard,
+      remainingMs: 0,
+      explicitUserChoice: true,
+    );
+  }
+
+  /// Student explicitly chose to stay in the chat conversation for this turn.
+  void chooseStayInChat() {
+    final current = state;
+    if (current == null) return;
+    _cancelTimer();
+    // Explicitly declining auto-board resets an in-progress 3-open learning streak.
+    ref.read(eduBoardExpandPolicyProvider.notifier).onPendingBoardSkipped();
+    state = current.copyWith(
+      phase: EduBoardAutoPromptPhase.stayInChat,
+      remainingMs: 0,
+      explicitUserChoice: true,
+    );
+  }
+
+  /// Dismisses the countdown banner early and applies the 3-open default policy.
+  void dismissToDefault() {
+    if (state == null) return;
+    _resolveByTimeout();
+  }
+
+  void _resolveByTimeout() {
+    final current = state;
+    _cancelTimer();
+    if (current == null || !current.isAsking) return;
+    final policyState = ref.read(eduBoardExpandPolicyProvider);
+    final shouldOpen = current.splitCapable && policyState.autoExpands;
+    state = current.copyWith(
+      phase: shouldOpen
+          ? EduBoardAutoPromptPhase.pendingBoard
+          : EduBoardAutoPromptPhase.stayInChat,
+      remainingMs: 0,
+      defaultWillOpen: shouldOpen,
+      policySnapshot: policyState.policy,
+      streakSnapshot: policyState.streak,
+      explicitUserChoice: false,
+    );
+  }
+
+  /// Marks that the target whiteboard for this turn has been opened/handled.
+  void consumeBoardHandled() {
+    _cancelTimer();
+    if (state != null) state = null;
+  }
+
+  /// Cleans up turn-scoped prompt state once the background LLM turn ends.
+  /// If a board arrived during the 3s asking window, keeps the prompt alive
+  /// until the countdown finishes or the student taps a button.
+  void onTurnEnded({required String sessionId, required bool hasUnhandledBoard}) {
+    final current = state;
+    if (current == null || current.sessionId != sessionId) return;
+    if (current.isAsking && hasUnhandledBoard) return;
+    _cancelTimer();
+    state = null;
+  }
+
+  /// Clears any active prompt (e.g. on session switch or when opening board manually).
+  void clear() {
+    _cancelTimer();
+    if (state != null) state = null;
+  }
+}
+
+final eduBoardAutoPromptProvider =
+    NotifierProvider<EduBoardAutoPromptController, EduBoardAutoPromptState?>(
+      EduBoardAutoPromptController.new,
+    );
+
 /// Explicit open request for the embedded split whiteboard (e.g. from the home
 /// hero tile, a 「开始讲解」 CTA, auto-expand, or an inline `EduBoardBlock` inside chat).
 final class EduBoardSplitRequest {
@@ -296,14 +535,48 @@ final eduBoardSplitRequestProvider =
 /// Active whiteboard surface (whiteboard / gridPaper / chalkboard).
 /// Null means "follow app brightness" (dark -> chalkboard, light -> whiteboard).
 class EduBoardActiveSurfaceNotifier extends Notifier<EduBoardSurface?> {
+  bool _mutatedLocally = false;
+
+  static EduBoardSurface? _parseSaved(String? raw) => switch (raw) {
+    'whiteboard' => EduBoardSurface.whiteboard,
+    'gridPaper' => EduBoardSurface.gridPaper,
+    'chalkboard' => EduBoardSurface.chalkboard,
+    _ => null,
+  };
+
   @override
-  EduBoardSurface? build() => null;
+  EduBoardSurface? build() {
+    _mutatedLocally = false;
+    var disposed = false;
+    ref.onDispose(() => disposed = true);
+    unawaited(_hydrate(() => !disposed));
+    return null;
+  }
+
+  Future<void> _hydrate(bool Function() isAlive) async {
+    final parsed = _parseSaved(await EduBoardStore.loadSurface());
+    if (!isAlive() || _mutatedLocally || parsed == null) return;
+    if (state != parsed) state = parsed;
+  }
+
+  // A first-frame brightness fallback must not suppress a pending disk read
+  // or replace a newer choice from settings or another board.
+  void useFallback(EduBoardSurface surface) {
+    if (!_mutatedLocally && state == null) state = surface;
+  }
+
+  void select(EduBoardSurface surface) {
+    set(surface);
+    unawaited(EduBoardStore.saveSurface(surface.name));
+  }
 
   void set(EduBoardSurface? surface) {
+    _mutatedLocally = true;
     if (state != surface) state = surface;
   }
 
   void clear() {
+    _mutatedLocally = true;
     if (state != null) state = null;
   }
 }
@@ -368,6 +641,7 @@ class EduBoardSplitOpenController extends Notifier<bool> {
 
   void open() {
     ref.read(eduBoardQuickExitPromptProvider.notifier).dismiss();
+    ref.read(eduBoardAutoPromptProvider.notifier).clear();
     state = true;
   }
 
@@ -381,6 +655,7 @@ class EduBoardSplitOpenController extends Notifier<bool> {
     bool triggeredAutomatically = false,
   }) {
     ref.read(eduBoardQuickExitPromptProvider.notifier).dismiss();
+    ref.read(eduBoardAutoPromptProvider.notifier).clear();
     ref.read(eduBoardSplitRequestProvider.notifier).set(
           doc: doc,
           archivedSnapshot: archivedSnapshot,

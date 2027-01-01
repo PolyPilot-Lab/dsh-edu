@@ -559,6 +559,24 @@ void main() {
     expect(encodeEduBoard(snap.parseBoardDoc()!), snap.rawBoardJson);
   });
 
+  testWidgets('a late archive restore cannot undo a newer surface choice in settings', (tester) async {
+    SharedPreferences.setMockInitialValues({'edu_board.surface.v1': 'gridPaper'});
+    final archive = _DelayedArchive();
+    await tester.pumpWidget(_page(_board('B'), archive));
+    await tester.pump();
+    final canvas = find.byType(EduBoardCanvas);
+    final container = ProviderScope.containerOf(tester.element(canvas));
+    expect(container.read(eduBoardActiveSurfaceProvider), EduBoardSurface.gridPaper);
+    expect(tester.widget<EduBoardCanvas>(canvas).ink.inputEnabled, isFalse);
+
+    container.read(eduBoardActiveSurfaceProvider.notifier).select(EduBoardSurface.chalkboard);
+    archive.loadB.complete();
+    await tester.pumpAndSettle();
+    expect(tester.widget<EduBoardCanvas>(canvas).ink.inputEnabled, isTrue);
+    expect(tester.widget<EduBoardCanvas>(canvas).surface, EduBoardSurface.chalkboard);
+    expect(container.read(eduBoardActiveSurfaceProvider), EduBoardSurface.chalkboard);
+  });
+
   testWidgets('voice board switch isolates delayed writes and restores ink before accepting edits', (tester) async {
     final archive = _DelayedArchive();
     await tester.pumpWidget(_page(_board('A'), archive));
