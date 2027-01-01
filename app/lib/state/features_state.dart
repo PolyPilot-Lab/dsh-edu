@@ -4,6 +4,7 @@ import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'connection_state.dart';
+import 'hosts_state.dart';
 
 /// The active host's client, or null while not connected.
 DshClient? _client(Ref ref) => ref.watch(activeConnectionProvider).value?.client;
@@ -72,9 +73,10 @@ final jobsProvider = StreamProvider.autoDispose.family<List<JobInfo>, String>((r
 /// Skills the user can call with `/name` in [sessionId]; refreshed when a
 /// plugin changes the command catalog.
 final skillsProvider = FutureProvider.autoDispose.family<List<SkillInfo>?, String>((ref, sessionId) async {
+  ref.watch(activeHostProvider);
   final client = _client(ref);
   if (client == null) return null;
-  _refreshOn(ref, client, const {'commands/change', 'plugin-manager/changed'});
+  _refreshOn(ref, client, const {'skills/change', 'commands/change', 'plugin-manager/changed'});
   final skills = await client.listSkills(sessionId);
   return skills..sort((a, b) => a.name.compareTo(b.name));
 });

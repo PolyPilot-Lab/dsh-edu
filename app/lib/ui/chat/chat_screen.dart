@@ -133,8 +133,10 @@ import 'media/generate_mode.dart';
 import 'media/generate_sheet.dart';
 import 'media/media_card.dart' show MediaCardActions, mediaItemBytes;
 import 'media/media_format.dart' show chatTitleShown;
+import 'mention/mention_chip.dart' show SkillBadgeScope;
 import 'mention/mention_controller.dart';
 import 'mention/mention_picker.dart';
+import 'mention/mention_syntax.dart' show SkillBadgeLabels;
 import 'mention/mention_text_controller.dart';
 import 'model_sheet.dart';
 import 'run_info.dart';
@@ -605,11 +607,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
-  void _saveDraft() => _draftStore.save(_draftKey, _input.text, _drafts);
+  void _saveDraft() {
+    if (_handedSkills.isNotEmpty) {
+      final words = _input.text.split(RegExp(r'\s+')).toSet();
+      final count = _handedSkills.length;
+      _handedSkills.removeWhere((entry) => !words.contains('/${entry.name}'));
+      if (count != _handedSkills.length) _updateDraftSkills();
+    }
+    _draftStore.save(_draftKey, _input.text, _drafts, handedSkills: _handedSkills);
+  }
 
   /// Attachments first: setting the text saves both.
   void _showDraft(ChatDraft? draft) {
     _drafts = draft?.attachments ?? const [];
+    _handedSkills = {...?draft?.handedSkills};
+    _updateDraftSkills();
     _input.restoreDraft(draft?.text ?? '');
   }
 
@@ -720,7 +732,27 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// Skills handed over from 技能: `/name` alone is then a message, never a
   /// command whose name merely starts the same way (a new chat has no skill
   /// list to tell them apart).
-  final _handedSkills = <String>{};
+  var _handedSkills = <DraftSkill>{};
+  Set<String> _catalogSkills = SkillBadgeLabels.all;
+
+  void _updateDraftSkills() {
+    final host = ref.read(activeHostProvider);
+    _input.updateSkillLabels(
+      _handedSkills.isEmpty
+          ? _catalogSkills
+          : {
+              ..._catalogSkills,
+              for (final skill in _handedSkills)
+                if (skill.host == host) skill.name,
+            },
+    );
+  }
+
+  void _rememberSkill(String name) {
+    if (SkillBadgeLabels.all.contains(name)) return;
+    _handedSkills.add((host: ref.read(activeHostProvider), name: name));
+    _updateDraftSkills();
+  }
 
   /// 技能 › 「在对话里用」/「新对话里用」: the word into that conversation's
   /// composer (null: a new one) at the caret, focused, confirmed above it.
@@ -745,11 +777,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     _switchDraft(insert.sessionId);
     if (insert.attachment case final attachment?) {
-      _addDrafts([attachment]);
-      if (!_drafts.contains(attachment)) return;
+      if (!_addDrafts([attachment])) return;
     }
-    if (insert.skill case final name?) _handedSkills.add(name);
+    if (insert.skill case final name?) _rememberSkill(name);
     _input.value = insertComposerToken(_input.value, insert.token);
+    _saveDraft();
     _focus.requestFocus();
     _composerToast(composerInsertedText);
   }
@@ -1069,6 +1101,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         ref.read(composerQuoteProvider)[sessionId] != quote) {
       return;
     }
+    final handedSkills = _handedSkills;
+    _handedSkills = {};
     setState(() => _drafts = const []);
     // A new message: the reply being read aloud is old news.
     ref.read(readAloudProvider.notifier).stop();
@@ -1076,6 +1110,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       ref.read(eduBoardExpandPolicyProvider.notifier).onUserSentMessage();
     }
     _input.clear();
+    _updateDraftSkills();
     // An already empty field does not notify, and the saved draft still holds the attachments.
     _saveDraft();
     ref.read(composerQuoteProvider.notifier).clear(sessionId);
@@ -1127,7 +1162,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         }
       }
     }
-    if (!ok && _sameHost(client)) _giveBack(sessionId, typed, drafts, quote: quote);
+    if (!ok && _sameHost(client)) _giveBack(sessionId, typed, drafts, quote: quote, handedSkills: handedSkills);
   }
 
   // A failed send belongs to the Host that accepted it. The controller may
@@ -1143,7 +1178,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   bool _sameHost(DshClient client) => mounted && identical(ref.read(activeConnectionProvider).value?.client, client);
 
   /// 没发出去:把字、附件和引用还给那个对话(用户还没开始打新的才还)。
-  void _giveBack(String sessionId, String text, List<DraftAttachment> attachments, {String? quote}) {
+  void _giveBack(
+    String sessionId,
+    String text,
+    List<DraftAttachment> attachments, {
+    String? quote,
+    Set<DraftSkill> handedSkills = const {},
+  }) {
     final quotes = ref.read(composerQuoteProvider.notifier);
     if (quote != null && ref.read(composerQuoteProvider)[sessionId] == null) {
       quotes.set(sessionId, quote);
@@ -1151,16 +1192,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (_draftKey != sessionId) {
       // Moved on to another conversation: back into its own draft.
       if (ref.read(draftStoreProvider).drafts[sessionId] == null) {
-        _draftStore.save(sessionId, text, attachments);
+        _draftStore.save(sessionId, text, attachments, handedSkills: handedSkills);
       }
       return;
     }
     if (_drafts.isEmpty) setState(() => _drafts = attachments);
     if (_input.text.isEmpty) {
-      _input.value = TextEditingValue(
-        text: text,
-        selection: TextSelection.collapsed(offset: text.length),
-      );
+      _handedSkills = {...handedSkills};
+      _updateDraftSkills();
+      _input.restoreDraft(text);
     }
     _saveDraft();
   }
@@ -1253,13 +1293,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   void _injectInkVision(DraftAttachment snapshot, String prompt) {
     if (!mounted) return;
-    _addDrafts([snapshot]);
-    if (!_drafts.contains(snapshot)) return;
+    if (!_addDrafts([snapshot])) return;
     _compose(prompt, quoteChip: false);
     _composerToast('已截取手写板书附到输入框，核对后点击发送');
   }
 
   Future<void> _openMaterialIntake() async {
+    final scope = _draftScope;
+    final origin = ComposeOrigin.capture(ref);
+    bool current() => mounted && identical(scope, _draftScope) && origin.isCurrent(ref);
     final bookshelfState = ref.read(eduBookshelfProvider);
     final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
     final existingSubjects = <String>[];
@@ -1289,19 +1331,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           warning: analyzed.warning,
         );
       },
-      onPickFile: () async {
-        final picked = await picker.pickFiles(limit: 1, heldBytes: totalAttachmentBytes(_drafts));
-        final first = picked.attachments.firstOrNull;
-        if (first == null) return null;
-        return (name: first.name, bytes: first.bytes);
-      },
+      onPickFile: () => pickEduIntakeFile(picker, heldBytes: totalAttachmentBytes(_drafts)),
       onPickPhoto: () async {
         final picked = !isDesktop ? await picker.takePhoto() : (await picker.pickImages(limit: 1)).firstOrNull;
         if (picked == null) return null;
         return (name: picked.name, bytes: picked.bytes);
       },
     );
-    if (result == null || !mounted) return;
+    if (result == null || !current()) return;
+
+    if (!result.hasMaterial || result.mode == EduIntakeMode.createSubjectOnly) {
+      final bookshelf = ref.read(eduBookshelfProvider.notifier);
+      final book = await bookshelf.ensureSubject(result.subject.trim());
+      if (!current()) return;
+      await bookshelf.setActiveSubject(book.id);
+      if (current()) _composerToast('已新建科目「${book.name}」');
+      return;
+    }
 
     final analyzed = EduMaterialIntakePipeline.analyze(
       fileName: result.sourceName,
@@ -1316,28 +1362,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         subjectName: result.subject,
         analyzed: analyzed,
       );
+      if (!current()) return;
+      final book = ref.read(eduBookshelfProvider).bookByName(result.subject);
+      if (book != null) {
+        await ref.read(eduBookshelfProvider.notifier).setActiveSubject(book.id);
+      }
     } on Object {
       // Best-effort offline persistence when filesystem is unavailable.
     }
-    if (!mounted) return;
-
-    final rawBytes = result.imageBytes;
-    if (rawBytes != null && rawBytes.isNotEmpty) {
-      final name = (result.imageName ?? result.sourceName).trim();
-      final draft = DraftAttachment.sniff(name.isEmpty ? '题目图片.png' : name, rawBytes);
-      if (draft.isImage || !analyzed.hasText) {
-        _addDrafts([draft]);
-      }
-    }
-
-    final prompt = EduMaterialIntakePipeline.buildIntakePrompt(
+    if (!current()) return;
+    final request = buildEduIntakeRequest(
+      result,
+      analyzed,
+      origin: origin,
       subject: ref.read(eduBookshelfProvider).bookByName(result.subject)?.name ?? result.subject,
-      analyzed: analyzed,
-      modeName: result.mode.name,
       savedMaterial: savedMaterial,
     );
-    _compose(prompt, quoteChip: false);
-    _composerToast('已载入《${result.sourceName}》到输入框，核对后点击发送');
+    if (request != null) _applyCompose(request);
   }
 
   void _openDeskSubject(String subjectId) {
@@ -1741,30 +1782,63 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       while (mounted && ref.read(draftStoreProvider).loaded) {
         final request = ref.read(composeInboxProvider.notifier).take();
         if (request == null) break;
+        // Drop a retired handoff before changing either the selection or its draft.
+        if (request.origin?.isCurrent(ref) == false) continue;
         if (ref.read(currentSessionProvider) != null) {
           ref.read(currentSessionProvider.notifier).select(null);
         }
         _switchDraft(null);
-        final merged = mergeIntoDraft(
-          text: _input.text,
-          attachments: _drafts,
-          request: request,
-          filesAllowed: canStageFiles(ref.read(activeConnectionProvider).value, ref.read(activeHostProvider)),
-        );
-        setState(() => _drafts = merged.attachments);
-        _compose(merged.text, quoteChip: false, focus: !request.voice);
-        _saveDraft();
-        if (request.voice) {
-          _fullscreenDraft = false;
-          _focus.unfocus();
-          unawaited(_voice.start());
-        }
-        if (merged.problem ?? request.note case final line?) {
-          showComposerToast(context, line, composerHeight: _edges.veilHeight.value + ChatLayout.overlap);
-        }
+        _applyCompose(request);
       }
     } finally {
       _takingCompose = false;
+    }
+  }
+
+  void _applyCompose(ComposeRequest request) {
+    if (request.origin?.isCurrent(ref) == false) return;
+    final merged = mergeIntoDraft(
+      text: _input.text,
+      attachments: _drafts,
+      request: request,
+      filesAllowed: canStageFiles(ref.read(activeConnectionProvider).value, ref.read(activeHostProvider)),
+    );
+    final skill = request.skill?.trim() ?? '';
+    // A material skill and its attachment are one operation. Never apply it
+    // to files already in the draft if the incoming material was refused.
+    if (skill.isNotEmpty && merged.problem != null) {
+      _composerToast(merged.problem!);
+      return;
+    }
+    setState(() {
+      _drafts = merged.attachments;
+      _sendToolbar = null;
+    });
+    if (skill.isNotEmpty) {
+      const intakeSkills = {
+        '/$kEduPracticeSkillName',
+        '/$kEduBoardSkillName',
+        '/$kEduSourceSkillName',
+      };
+      if (request.text.trim().isEmpty && intakeSkills.contains(merged.text.trim())) {
+        _input.clear();
+      } else if (merged.text != _input.text) {
+        _compose(merged.text, quoteChip: false, focus: false);
+      }
+      _rememberSkill(skill);
+      _input.value = insertComposerToken(_input.value, '/$skill');
+      if (!request.voice) _focus.requestFocus();
+    } else {
+      _compose(merged.text, quoteChip: false, focus: !request.voice);
+    }
+    _saveDraft();
+    if (request.voice) {
+      _fullscreenDraft = false;
+      _focus.unfocus();
+      unawaited(_voice.start());
+    }
+    if (merged.problem ?? request.note case final line?) {
+      showComposerToast(context, line, composerHeight: _edges.veilHeight.value + ChatLayout.overlap);
     }
   }
 
@@ -1995,7 +2069,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _addDrafts([picture]);
   }
 
-  void _addDrafts(List<DraftAttachment> picked, {String? problem}) {
+  bool _addDrafts(List<DraftAttachment> picked, {String? problem}) {
     final (:ok, problem: said) = admitDrafts(_drafts, picked, problem: problem);
     if (ok.isNotEmpty) {
       setState(() {
@@ -2005,6 +2079,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _saveDraft();
     }
     if (said != null) _toast(said);
+    return ok.isNotEmpty;
   }
 
   void _removeDraft(DraftAttachment a) {
@@ -2250,7 +2325,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       return (exact, '/${exact.name}${input.rest ?? ''}', false);
     }
     if (input.hasArgs) return null;
-    if (_handedSkills.contains(input.token)) return null;
+    if (_handedSkills.contains((host: ref.read(activeHostProvider), name: input.token)) ||
+        SkillBadgeLabels.all.contains(input.token)) {
+      return null;
+    }
     final matches = filterSlashCommands(commands, input.token);
     if (matches.isEmpty) return null;
     return (matches.first, '/${matches.first.name}', true);
@@ -2264,6 +2342,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final caret = atCaret && value.selection.isValid ? value.selection.end : value.text.length;
     final (:leading, :suffix) = slashCompletionContext(_commands, value.text, caret);
     if (slashPickInsertsText(command, hasSuffix: suffix.isNotEmpty)) {
+      if (command.kind == SlashCommandKind.skill) {
+        _rememberSkill(command.name);
+        _input.insertSkill(command.name, start: leading, end: value.text.length - suffix.length);
+        _focus.requestFocus();
+        return;
+      }
       final prefix = '${value.text.substring(0, leading)}/${command.name}';
       final separator = suffix.isEmpty || !RegExp(r'^\s').hasMatch(suffix) ? ' ' : '';
       final text = '$prefix$separator$suffix';
@@ -2640,6 +2724,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         : null;
     final hasFolders = sessionId == null && ref.watch(drawerViewProvider).folders.isNotEmpty;
     final commands = ref.watch(slashCommandsProvider(sessionId));
+    _catalogSkills = {
+      ...SkillBadgeLabels.all,
+      for (final c in commands)
+        if (c.kind == SlashCommandKind.skill) c.name,
+    };
+    _updateDraftSkills();
     final contextFraction = sessionId == null
         ? null
         : ref.watch(sessionUsageProvider(sessionId).select((u) => u.contextFraction));
@@ -3678,7 +3768,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           final outerArea = outerFrame?.area ?? media.size;
           return AnimatedBuilder(
             animation: Listenable.merge([_splitAnim, _railCollapseAnim]),
-            child: railChild,
+            child: SkillBadgeScope(labels: _catalogSkills, child: railChild),
             builder: (context, child) {
               final t = reducedMotion ? (splitActive ? 1.0 : 0.0) : _splitAnim.value;
               final collapseT = reducedMotion

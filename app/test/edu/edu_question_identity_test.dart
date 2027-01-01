@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dsh_app/edu/edu_bookshelf_model.dart';
@@ -6,6 +7,7 @@ import 'package:dsh_app/edu/edu_exam_splitter.dart';
 import 'package:dsh_app/edu/edu_workspace_bridge.dart';
 import 'package:dsh_app/share_code/guest_fs.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
+import 'package:dsh_app/ui/edu/edu_material_intake_sheet.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -122,6 +124,17 @@ void main() {
         savedMaterial: repeated,
       );
       expect(prompt, contains('「$oldKey」'));
+      final payload = buildEduIntakeUploadPayload(
+        result: EduIntakeResult(
+          subject: '数学',
+          sourceName: first.extracted.fileName,
+          rawText: first.extracted.pages.single.text,
+          mode: EduIntakeMode.practiceMasked,
+        ),
+        analyzed: first,
+        savedMaterial: repeated,
+      );
+      expect(utf8.decode(payload!.bytes), prompt);
     });
 
     test('repeated numbers in another paper never owned a unique legacy key', () async {

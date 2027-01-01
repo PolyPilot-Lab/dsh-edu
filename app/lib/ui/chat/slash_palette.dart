@@ -9,6 +9,8 @@ import '../common/app_sheet.dart' show groupTitleStyle;
 import '../common/smooth_size.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'mention/mention_chip.dart';
+import 'mention/mention_syntax.dart';
 
 /// The part kept when completing at [caret]. A known token is replaced as a
 /// whole, while an unknown token leaves the draft to the right untouched.
@@ -259,6 +261,13 @@ class _CommandTile extends StatelessWidget {
               : l10n.activitySlashDescriptionArgs(command.description))
         : [intent, if (command.description.isNotEmpty) command.description].join(' · ');
     final named = command.label != command.name;
+    final iconColor = command.kind == SlashCommandKind.skill
+        ? MentionChip.skillIconColorFor(
+            command.name,
+            dark: theme.brightness == Brightness.dark,
+            colors: colors,
+          )
+        : colors.onSurfaceVariant;
 
     return Semantics(
       button: onTap != null,
@@ -286,7 +295,7 @@ class _CommandTile extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(2, 8, 12, 8),
               child: Row(
                 children: [
-                  SizedBox(width: 32, child: Icon(icon, size: 20, color: colors.onSurfaceVariant)),
+                  SizedBox(width: 32, child: Icon(icon, size: 20, color: iconColor)),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
@@ -348,9 +357,11 @@ class _CommandTile extends StatelessWidget {
   }
 }
 
-/// 指令图标:内置指令各一个,其他(插件)统一用拼图。
+/// 指令图标:内置指令和具体技能各一个,其他(插件)统一用拼图。
 IconData slashIcon(SlashCommand command) =>
-    command.kind == SlashCommandKind.skill ? AppIcons.skill : slashIconFor(command.name);
+    command.kind == SlashCommandKind.skill
+        ? MentionChip.iconFor(MentionKind.skill, label: command.name)
+        : slashIconFor(command.name);
 
 IconData slashIconFor(String name) => switch (name) {
   'new' => AppIcons.newChat,
