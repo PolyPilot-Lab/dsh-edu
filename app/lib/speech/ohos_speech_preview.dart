@@ -186,7 +186,7 @@ class _OhosSystemOut extends SpeakerOut {
     _open.clear();
     _held.clear();
     onPlaying?.call(false);
-    _close(const SpeechOutDone());
+    _close(const SpeechOutDone(natural: false));
   }
 
   @override
@@ -225,7 +225,7 @@ class _OhosUnavailableOut implements SpeechOut {
   @override
   void finish() => _close(const SpeechOutFailed(DeepSeekSpeechError(DeepSeekSpeechFailure.protocol, 'unsupported voice format')));
   @override
-  void stop() => _close(const SpeechOutDone());
+  void stop() => _close(const SpeechOutDone(natural: false));
   @override
   void duck(bool on) {}
   void _close(SpeechOutEvent event) {
