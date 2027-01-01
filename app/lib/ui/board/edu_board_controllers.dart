@@ -728,6 +728,7 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
     TickerProvider? vsync,
     bool reducedMotion = false,
     VoidCallback? onFired,
+    VoidCallback? onDue,
     ValueChanged<EduCueApplyResult>? onApplied,
   }) {
     if (_disposed) return () {};
@@ -739,6 +740,11 @@ final class EduBoardCueOverlayNotifier extends ChangeNotifier {
       if (doc != null && live != null && !identical(doc, live)) {
         final target = cue.resolveStep(doc)?.id;
         if (target == null || cue.resolveStep(live)?.id != target) return;
+      }
+      if (onDue != null) {
+        onDue();
+        onFired?.call();
+        return;
       }
       final result = applyCues(
         [cue],

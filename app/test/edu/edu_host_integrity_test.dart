@@ -6,13 +6,22 @@ import 'package:dsh_app/edu/edu_bookshelf_model.dart';
 import 'package:dsh_app/edu/edu_bookshelf_store.dart';
 import 'package:dsh_app/edu/edu_workspace_bridge.dart';
 import 'package:dsh_app/state/attachments.dart';
+import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/composer_insert.dart';
+import 'package:dsh_app/state/composer_quote.dart';
 import 'package:dsh_app/state/draft_store.dart';
+import 'package:dsh_app/state/edu_board_split_state.dart';
+import 'package:dsh_app/state/sessions_state.dart';
+import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/edu/edu_bookshelf_drawer.dart';
+import 'package:dsh_app/ui/edu/edu_source_viewer_sheet.dart';
+import 'package:dsh_app/ui/edu/edu_study_desk.dart';
+import 'package:dsh_app/ui/shell/home_shell.dart';
 import 'package:dsh_app/ui/shell/sessions_drawer.dart';
+import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -33,7 +42,20 @@ class _Shelf extends EduBookshelfNotifier {
         id: 'book',
         name: '数学',
         updatedAt: '2026-12-31',
-        materials: const [],
+        materials: [
+          EduMaterialRecord(
+            id: 'test',
+            fileName: '试卷.csv',
+            format: 'csv',
+            importedAt: '2026-12-31',
+            pages: [
+              EduSourcePageRecord(
+                pageNumber: 1,
+                text: ['题目,答案,解析', for (int i = 1; i <= 6; i++) '计算 $i 加上十的结果是多少？,${10 + i},秘密解析$i'].join('\n'),
+              ),
+            ],
+          ),
+        ],
       ),
     ],
   );
@@ -46,17 +68,20 @@ class _Archive extends EduBoardArchive {
   );
 
   @override
-  Future<EduBoardSnapshot?> loadSnapshot(String id) async => snapshot;
+  Future<EduBoardSnapshot?> loadSnapshot(String id, {String? sessionId}) async =>
+      id == snapshot.id && sessionId == snapshot.sessionId ? snapshot : null;
 
   @override
-  Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot doc) async => null;
+  Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot doc, {bool liveUpdate = false}) async => null;
 }
 
 void main() {
   late Directory temp;
+  late File file;
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     temp = Directory.systemTemp.createTempSync('edu-host-');
+    file = File('${temp.path}/ledger.json');
   });
   tearDown(() => temp.deleteSync(recursive: true));
 
@@ -70,6 +95,7 @@ void main() {
         chat ? const ChatScreen() : Scaffold(body: EduBookshelfDrawerHost(onClose: () {})),
         overrides: [
           ...harness.overrides,
+          studyLedgerFileProvider.overrideWith((_) => file),
           eduBookshelfProvider.overrideWith(_Shelf.new),
           workspacesProvider.overrideWith(_Workspaces.new),
           eduBoardArchiveProvider.overrideWithValue(archive),
@@ -81,18 +107,107 @@ void main() {
     return ProviderScope.containerOf(tester.element(find.byType(chat ? ChatScreen : EduBookshelfDrawerBody)));
   }
 
+  testWidgets('drawer masks CSV before reveal and registers every revealed question', (tester) async {
+    await pump(tester);
+    final body = tester.widget<EduBookshelfDrawerBody>(find.byType(EduBookshelfDrawerBody));
+    body.onOpenMaterial!(body.subjects.first.materials.single);
+    await pumpFrames(tester);
+    final viewer = tester.widget<EduSourceViewerSheet>(find.byType(EduSourceViewerSheet));
+    expect(viewer.snippet.pageText, contains('加上十'));
+    expect(viewer.snippet.pageText, isNot(contains('秘密解析')));
+    expect(viewer.snippet.maskedAnswer, contains('秘密解析'));
+    expect(file.existsSync(), isFalse);
+    final reveal = find.text('查看原卷参考答案（记为已看）');
+    await tester.ensureVisible(reveal);
+    await pumpFrames(tester);
+    await tester.tap(reveal);
+    await pumpFrames(tester);
+    final items = StudyLedger.parse(file.readAsStringSync()).items;
+    expect(items.map((e) => e.key), [for (int i = 1; i <= 6; i++) '数学/试卷.csv·第$i题']);
+    expect(items.every((e) => e.seenAnswer), isTrue);
+  });
+
   testWidgets('narrow archive route passes the actual grading attachment to the current draft', (tester) async {
     final container = await pump(tester);
     final body = tester.widget<EduBookshelfDrawerBody>(find.byType(EduBookshelfDrawerBody));
     body.onOpenBoard!(body.subjects.first.boards.single);
     await pumpFrames(tester);
     final page = tester.widget<EduBoardPage>(find.byType(EduBoardPage));
+    expect(page.study!.sessionId, 'archived-session');
     final image = DraftAttachment.sniff('ink.png', tinyPng);
     page.onSubmitInkVision!(image, '请批改手写答案');
     final insert = container.read(composerInsertProvider)!;
     expect(insert.attachment, same(image));
     expect(insert.token, '请批改手写答案');
     expect(insert.sessionId, 'current');
+  });
+
+  testWidgets('1280x800 shelf pins the selected archive even when the active chat has the same board ID', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 800);
+    addTearDown(tester.view.reset);
+    mockClipboard(tester);
+    final archive = _Archive();
+    final harness = ChatHarness(
+      session: 'current',
+      states: {
+        'current': ChatState(
+          loading: false,
+          items: [
+            AssistantChatItem(
+              id: 'reply',
+              text: '```dsh-board\n{"id":"archived","title":"当前对话","steps":[{"id":"one","body":"另一题"}]}\n```',
+              reasoning: '',
+              streaming: false,
+              seq: 1,
+            ),
+          ],
+        ),
+      },
+    );
+    await tester.pumpWidget(
+      testApp(
+        const HomeShell(),
+        overrides: [
+          ...harness.overrides,
+          studyLedgerFileProvider.overrideWith((_) => file),
+          eduBookshelfProvider.overrideWith(_Shelf.new),
+          workspacesProvider.overrideWith(_Workspaces.new),
+          eduBoardArchiveProvider.overrideWithValue(archive),
+          eduBoardSnapshotsProvider.overrideWith((_) async => [archive.snapshot]),
+        ],
+      ),
+    );
+    await pumpFrames(tester, 8);
+    final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+    final body = tester.widget<EduBookshelfDrawerBody>(find.byType(EduBookshelfDrawerBody));
+    body.onOpenBoard!(body.subjects.first.boards.single);
+    await pumpFrames(tester, 10);
+
+    final page = tester.widget<EduBoardPage>(find.byType(EduBoardPage));
+    expect(page.embedded, isTrue);
+    expect(page.doc.title, '归档');
+    expect(page.doc.steps.single.body, '一道题');
+    expect(page.rawBoardJson, archive.snapshot.rawBoardJson);
+    expect(page.study!.sessionId, 'archived-session');
+    expect(container.read(currentSessionProvider), 'current');
+    page.onQuote!('引用归档');
+    expect(container.read(composerQuoteProvider)['current'], '引用归档');
+    final call = page.callConversationFactory!()!;
+    try {
+      expect(await call.send('继续讲解'), isTrue);
+      expect(harness.controllers['archived-session']!.sent, ['继续讲解']);
+      expect(harness.controllers['current']!.sent, isEmpty);
+    } finally {
+      call.dispose();
+    }
+
+    container.read(currentSessionProvider.notifier).select('other');
+    await pumpFrames(tester);
+    expect(container.read(eduBoardSplitRequestProvider), isNull);
+    expect(tester.widget<EduBoardPage>(find.byType(EduBoardPage)).study!.sessionId, 'other');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
   });
 
   testWidgets('chat consumes the grading image and prompt together without sending', (tester) async {
@@ -106,6 +221,22 @@ void main() {
     expect(draft.text, contains('检查手写步骤'));
     expect(draft.attachments.single, same(image));
     expect(container.read(composerInsertProvider), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
+  testWidgets('quick sprint on the desk joins the imported paper with ledger history', (tester) async {
+    file.writeAsStringSync(
+      '{"v":1,"items":[{"key":"数学/试卷.csv·第1题","status":"independent_pass"},'
+      '{"key":"数学/试卷.csv·第6题","assisted":true,"status":"assisted_or_gap"}]}',
+    );
+    final container = await pump(tester, chat: true);
+    tester.widget<EduStudyDesk>(find.byType(EduStudyDesk)).onStartSprint!();
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('edu-sprint-duration-15')));
+    await pumpFrames(tester);
+    final sprint = container.read(eduSprintControllerProvider)!;
+    expect(sprint.queue.map((q) => q.numberLabel), ['6', '2', '3', '4', '5']);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });

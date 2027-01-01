@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../board/edu_board_archive.dart' show EduBoardSnapshot;
+import '../../board/edu_board_archive.dart' show EduBoardArchive, EduBoardSnapshot;
 import '../../board/edu_board_exporter.dart';
 import '../../board/edu_board_ink.dart' show EduBoardSurface;
 import '../../desktop/platform.dart';
@@ -595,13 +595,15 @@ class _EduBoardAndStudySection extends ConsumerStatefulWidget {
 }
 
 class _EduBoardAndStudySectionState extends ConsumerState<_EduBoardAndStudySection> {
-  Future<void> _showArchiveSheet(BuildContext context, List<EduBoardSnapshot> snapshots) async {
+  Future<void> _showArchiveSheet(BuildContext context) async {
     final bookshelfCount = ref.read(eduBookshelfProvider).activeBooks.length;
     final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
     await showAppSheet<void>(
       context,
       isScrollControlled: true,
-      builder: (sheet) {
+      builder: (_) => Consumer(builder: (sheet, scope, _) {
+        final archive = scope.watch(eduBoardArchiveProvider);
+        final snapshots = scope.watch(eduBoardSnapshotsProvider).asData?.value ?? const <EduBoardSnapshot>[];
         final theme = Theme.of(sheet);
         final colors = DshColors.of(sheet);
         return SafeArea(
@@ -652,7 +654,7 @@ class _EduBoardAndStudySectionState extends ConsumerState<_EduBoardAndStudySecti
                               if (snap.inkStrokeCount > 0) '${snap.inkStrokeCount} 笔手写',
                             ].join(' · '),
                             trailing: Icon(AppIcons.copy, size: 18, color: colors.textTertiary),
-                            onTap: () => unawaited(_copyBoardMarkdown(sheet, snap.id)),
+                            onTap: () => unawaited(_copyBoardMarkdown(sheet, archive, snap)),
                           ),
                       ],
                     ),
@@ -663,26 +665,27 @@ class _EduBoardAndStudySectionState extends ConsumerState<_EduBoardAndStudySecti
             ),
           ),
         );
-      },
+      }),
     );
   }
 
-  Future<void> _copyBoardMarkdown(BuildContext sheetContext, String boardId) async {
+  Future<void> _copyBoardMarkdown(BuildContext sheetContext, EduBoardArchive archive, EduBoardSnapshot selected) async {
     EduBoardSnapshot? full;
     try {
-      full = await ref.read(eduBoardArchiveProvider).loadSnapshot(boardId);
+      full = await archive.loadSnapshot(selected.id, sessionId: selected.sessionId);
     } catch (_) {
       full = null;
     }
+    if (!mounted || !sheetContext.mounted || ref.read(eduBoardArchiveProvider) != archive) return;
     final doc = full?.parseBoardDoc();
-    if (!sheetContext.mounted) return;
     if (full == null || doc == null) {
       ScaffoldMessenger.maybeOf(sheetContext)?.showSnackBar(
         const SnackBar(content: Text('未能读取该白板内容')),
       );
       return;
     }
-    final markdown = exportBoardToMarkdown(doc, strokes: full.decodeInkStrokes());
+    final visibleDoc = visibleBoardForExport(doc, full.revealedCount);
+    final markdown = exportBoardToMarkdown(visibleDoc, strokes: full.decodeInkStrokes());
     await Clipboard.setData(ClipboardData(text: markdown));
     if (!sheetContext.mounted) return;
     Navigator.of(sheetContext).pop();
@@ -698,7 +701,7 @@ class _EduBoardAndStudySectionState extends ConsumerState<_EduBoardAndStudySecti
     final boardAutoExpand = ref.watch(eduBoardExpandPolicyProvider.select((s) => s.autoExpands));
     final activeSurface = ref.watch(eduBoardActiveSurfaceProvider);
     final resolvedSurface = resolveEduBoardSurface(activeSurface, Theme.of(context).brightness);
-    final snapshots = ref.watch(eduBoardSnapshotsProvider).value ?? const <EduBoardSnapshot>[];
+    final snapshots = ref.watch(eduBoardSnapshotsProvider).asData?.value ?? const <EduBoardSnapshot>[];
     final bookshelfCount = ref.watch(eduBookshelfProvider.select((s) => s.activeBooks.length));
     final ledgerCount = ref.watch(studyLedgerProvider).value?.items.length ?? 0;
 
@@ -742,7 +745,7 @@ class _EduBoardAndStudySectionState extends ConsumerState<_EduBoardAndStudySecti
             archiveSummary,
             style: AppType.tabular(Theme.of(context).textTheme.bodyMedium!),
           ),
-          onTap: () => unawaited(_showArchiveSheet(context, snapshots)),
+          onTap: () => unawaited(_showArchiveSheet(context)),
         ),
       ],
     );

@@ -57,9 +57,12 @@ class EduDrawerBoardItem {
     required this.title,
     required this.stepCount,
     required this.inkCount,
+    this.sessionId,
   });
 
   final String id;
+  final String? sessionId;
+  String get rowKey => sessionId == null ? id : '${sessionId!.length}:$sessionId:$id';
   final String title;
   final int stepCount;
   final int inkCount;
@@ -69,12 +72,13 @@ class EduDrawerBoardItem {
       identical(this, other) ||
       other is EduDrawerBoardItem &&
           other.id == id &&
+          other.sessionId == sessionId &&
           other.title == title &&
           other.stepCount == stepCount &&
           other.inkCount == inkCount;
 
   @override
-  int get hashCode => Object.hash(id, title, stepCount, inkCount);
+  int get hashCode => Object.hash(id, sessionId, title, stepCount, inkCount);
 
   @override
   String toString() => 'EduDrawerBoardItem(id: $id, title: $title, stepCount: $stepCount, inkCount: $inkCount)';
@@ -1488,7 +1492,7 @@ class _BoardSnapshotRow extends StatelessWidget {
           child: Material(
             type: MaterialType.transparency,
             child: InkWell(
-              key: ValueKey('edu-board-${board.id}'),
+              key: ValueKey('edu-board-${board.rowKey}'),
               onTap: tap,
               customBorder: Squircle.border(AppShape.sm),
               child: ConstrainedBox(
@@ -1545,7 +1549,7 @@ class _BoardSnapshotRow extends StatelessWidget {
                             if (board.inkCount > 0) ...[
                               const SizedBox(width: 5),
                               Container(
-                                key: ValueKey('edu-board-ink-${board.id}'),
+                                key: ValueKey('edu-board-ink-${board.rowKey}'),
                                 padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
                                 decoration: ShapeDecoration(
                                   color: spineColor.withValues(alpha: dark ? 0.20 : 0.12),
