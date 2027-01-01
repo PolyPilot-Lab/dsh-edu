@@ -38,6 +38,35 @@ String escapeBoardHtml(String input) {
   return buf.toString();
 }
 
+/// Freeze the visible prefix when opening the export sheet. Both serializers
+/// consume the columns as well as the flattened steps (including SVG labels).
+EduBoardDoc visibleBoardForExport(EduBoardDoc doc, int revealedCount) {
+  if (revealedCount >= doc.steps.length) return doc;
+  final count = math.max(0, revealedCount);
+  return doc.copyWith(
+    steps: doc.steps.take(count).toList(growable: false),
+    columns: [
+      for (final col in doc.columns)
+        if (col.steps.isNotEmpty && col.steps.first.order < count)
+          EduBoardColumn(
+            id: col.id,
+            title: col.title,
+            steps: col.steps.where((step) => step.order < count).toList(growable: false),
+          ),
+    ],
+    branchLinks: const [],
+  );
+}
+
+List<String> _visibleCueNotes(EduBoardDoc doc, EduBoardStep step) => [
+  for (final cue in step.cues)
+    if (cue.note != null &&
+        cue.note!.trim().isNotEmpty &&
+        ((cue.stepId == null && cue.stepOrder == null) || cue.resolveStep(doc) != null) &&
+        (cue.toStepId == null || doc.steps.any((step) => step.id == cue.toStepId)))
+      cue.note!.trim(),
+];
+
 /// Exports [doc] and optional student [strokes] into a clean, printable Markdown study sheet.
 String exportBoardToMarkdown(
   EduBoardDoc doc, {
@@ -98,10 +127,7 @@ String exportBoardToMarkdown(
         buf.writeln();
       }
 
-      final cueNotes = [
-        for (final cue in step.cues)
-          if (cue.note != null && cue.note!.trim().isNotEmpty) cue.note!.trim(),
-      ];
+      final cueNotes = _visibleCueNotes(doc, step);
       if (cueNotes.isNotEmpty) {
         buf.writeln('- **板书重点提示：** ${cueNotes.join('；')}');
         buf.writeln();
@@ -275,10 +301,7 @@ String exportBoardToHtml(
         );
       }
 
-      final cueNotes = [
-        for (final cue in step.cues)
-          if (cue.note != null && cue.note!.trim().isNotEmpty) cue.note!.trim(),
-      ];
+      final cueNotes = _visibleCueNotes(doc, step);
       if (cueNotes.isNotEmpty) {
         buf.writeln(
           '            <div class="step-cues"><strong>重点提示：</strong>${escapeBoardHtml(cueNotes.join('；'))}</div>',
