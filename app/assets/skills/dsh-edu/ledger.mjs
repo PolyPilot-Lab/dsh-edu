@@ -1024,13 +1024,37 @@ function sameRealRoots(a, b) {
   return common === realRootCount(a) && common === realRootCount(b);
 }
 
+// Only an exact zero on the opposite side lets us replace sqrt(P) by P
+// without squaring an equation or admitting extraneous solutions.
+function zeroOperand({ left, right }) {
+  if (right.value === 0 && asPolynomial(right)?.nums.length === 0) return left;
+  if (left.value === 0 && asPolynomial(left)?.nums.length === 0) return right;
+  return null;
+}
+
+// Polynomial numerator factors can introduce roots arbitrarily far outside
+// the samples. Agreement alone proves nothing about the remaining factors.
+function polynomialFactors(node) {
+  if (node.op === "*") return product(polynomialFactors(node.left), polynomialFactors(node.right));
+  if (node.op === "/") return polynomialFactors(node.left);
+  if ((node.type ?? node.kind) === "neg") return polynomialFactors(node.arg);
+  return asPolynomial(node) ?? polynomial([1n]);
+}
+
 // undefined means outside the polynomial grammar. A budget exhaustion instead
 // returns an explicit undecided result and cannot fall back to a numeric pass.
 export function comparePolynomials(left, right, equation) {
   try {
-    const a = asPolynomial(left);
-    const b = asPolynomial(right);
-    if (!a || !b) return undefined;
+    const lhs = equation ? zeroOperand(left) : null;
+    const rhs = equation ? zeroOperand(right) : null;
+    const a = asPolynomial(lhs?.name === "sqrt" ? lhs.arg : left);
+    const b = asPolynomial(rhs?.name === "sqrt" ? rhs.arg : right);
+    if (!a || !b) {
+      if (!a && !b && lhs && rhs && !sameRealRoots(polynomialFactors(lhs).nums, polynomialFactors(rhs).nums)) {
+        return { ok: true, equivalent: null, reason: "unresolved_equation_factors" };
+      }
+      return undefined;
+    }
     if (equation && a.nums.length === 1 && b.nums.length === 1) {
       return { ok: true, equivalent: false, reason: "equation_false_constants" };
     }
@@ -1060,7 +1084,11 @@ function domainGuards(root, evaluate) {
         if (kind === "pole" && r > 0) return guard("pole", left);
         if (kind === "sqrt" && r === 2) return guard("abs", left);
       }
-      if (op === "*" && (kind === "positive" || kind === "pole")) {
+      if (op === "*" && kind === "pole") {
+        guard(kind, left);
+        return guard(kind, right);
+      }
+      if (op === "*" && kind === "positive") {
         if (r > 0) return guard(kind, left);
         if (evaluate(left, constants) > 0) return guard(kind, right);
       }
@@ -1154,9 +1182,8 @@ export function checkBoundaries(expected, actual, vars, equation, evaluate, refR
     const candidates = trig
       ? (cosine ? [-0.5, 0.5] : [-1, 0, 1]).map(k => (k * Math.PI - offset) / slope)
       : [center, center - delta, center + delta];
-    // Before the lecture auditor has sampled a reference scale, look twice
-    // on each branch. One entire branch may have zero residuals.
-    if (equation && refRatio === undefined && !trig) candidates.push(center - delta / 2, center + delta / 2);
+    // A shared root at the first probe supplies no ratio for that branch.
+    if (equation && !trig) candidates.push(center - delta / 2, center + delta / 2);
     for (const x of candidates) {
       if (!Number.isFinite(x)) continue;
       const point = env(x);

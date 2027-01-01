@@ -626,8 +626,13 @@ export function verifyMathEquivalence(expected, actual) {
     // Clearing denominators can introduce solutions at forbidden values.
     const boundary = checkBoundaries(rawE, rawA, variables, true, evalMathAst);
     if (boundary) return { equivalent: boundary.equivalent, mode: "equation" };
-    const astE = clearRational(rawE).num;
-    const astA = clearRational(rawA).num;
+    // Clearing only the explicit denominator of sin(x)/cos(x) would
+    // destroy its proportionality to tan(x) on their shared domain.
+    const clearedE = clearRational(rawE);
+    const clearedA = clearRational(rawA);
+    const clearBoth = clearedE.den.kind !== "num" && clearedA.den.kind !== "num";
+    const astE = clearBoth ? clearedE.num : rawE;
+    const astA = clearBoth ? clearedA.num : rawA;
     const vars = Array.from(new Set([...collectVars(astE), ...collectVars(astA)])).sort();
     const envs = vars.length === 0 ? [{}] : generateSampleEnvs(vars);
     let ratio = null;

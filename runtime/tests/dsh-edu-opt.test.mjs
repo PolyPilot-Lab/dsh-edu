@@ -594,6 +594,28 @@ test("small equation scales preserve branch checks and proportionality in both d
   }
 });
 
+test("zero sets survive exact radical boundaries, trig poles and shared branch roots", async () => {
+  const { verifyMath } = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
+  for (const check of [verifyMath, verifyMathEquivalence]) {
+    for (const [a, b, expected] of [
+      ["sqrt(x-0.3)=0", "sqrt(x-(0.1+0.2))=0", true],
+      ["0=sqrt(x-0.3)", "sqrt(x-0.30000000000000001)=0", false],
+      ["sqrt(x-0.3)=1", "sqrt(x-0.3)=0", false],
+      ["1/(cos(x)*cos(x))", "1+tan(x)^2", true],
+      ["tan(x)=0", "sin(x)/cos(x)=0", true],
+      ["tan(x)=0", "sin(x)/cos(x)*(1-x/100000000)=0", null],
+      ["tan(x)=0", "(1-x/1000000000000)*tan(x)=0", null],
+      // Both residuals vanish at the first left probe (-20). Only the first equation also has -11.
+      ["(x+20)*abs(x+10)=x+20", "2*(x+20)*abs(x+10)=(x+20)*(x+11)", null],
+      ["(x+20)*abs(x+10)=x+20", "2*(x+20)*abs(x+10)=2*(x+20)", true],
+    ]) {
+      assert.equal(check(a, b).equivalent, expected, check.name + " " + a + " vs " + b);
+      assert.equal(check(b, a).equivalent, expected, check.name + " " + b + " vs " + a);
+    }
+    assert.equal(check("1+tan(x)^2", "sin(x)/(sin(x)*cos(x)*cos(x))").equivalent, false);
+  }
+});
+
 test("the shipped skill and lecture auditor agree on the whiteboard's real-number cases", async () => {
   const { verifyMath } = await import("../../app/assets/skills/dsh-edu/ledger.mjs");
   const cases = JSON.parse(readFileSync(join(HERE, "../../app/test/board/fixtures/real_equivalence.json"), "utf8"));
