@@ -203,11 +203,145 @@ class DocsHygieneTest(_TempRepoMixin, unittest.TestCase):
         self.assertTrue(any("unlisted" in v.message for v in vs))
         self.assertTrue(any(v.path == ".agents/skills/broken/SKILL.md" for v in vs))
 
+    def test_entry_links_checks_html_img_source_and_anchor_paths(self):
+        root = self.make_repo()
+        self.write(root, "docs/assets/hero.jpg", "jpg")
+        self.write(root, "README.md", (
+            '<p><a href="README.en.md">EN</a> · <a href="docs/missing-guide.md">Guide</a></p>\n'
+            '<picture>\n'
+            '  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero.jpg 1x, docs/assets/missing-dark.jpg 2x">\n'
+            '  <img src="docs/assets/hero.jpg" alt="Hero">\n'
+            '</picture>\n'
+            '<img src="docs/assets/gone.png" alt="Gone">\n'
+            '<a href="https://example.com/ok">External</a>\n'
+        ))
+        self.write(root, "README.en.md", '<a href="README.md">CN</a>\n')
+        vs = hygiene.check_entry_links(root)
+        msgs = [v.message for v in vs]
+        self.assertEqual(len(vs), 3, msgs)
+        self.assertTrue(any("docs/missing-guide.md" in m for m in msgs))
+        self.assertTrue(any("docs/assets/missing-dark.jpg" in m for m in msgs))
+        self.assertTrue(any("docs/assets/gone.png" in m for m in msgs))
+
+    def test_readme_parity_catches_drift_and_broken_bash_paths(self):
+        root = self.make_repo()
+        self.write(root, "docs/assets/hero.jpg", "jpg")
+        self.write(root, "docs/assets/extra.png", "png")
+        self.write(root, "app/test/edu/sample_test.dart", "// test\n")
+        self.write(root, "README.md", (
+            '<a href="README.en.md">EN</a>\n'
+            '<img src="docs/assets/hero.jpg">\n'
+            '<h1>Title</h1>\n'
+            '## Quickstart\n'
+            '<details><summary>More</summary></details>\n'
+            '```bash\n'
+            'node --test runtime/tests/dsh-*.mjs\n'
+            'cd app\n'
+            'flutter test test/edu/sample_test.dart\n'
+            'flutter test test/edu/missing_test.dart\n'
+            '```\n'
+        ))
+        self.write(root, "README.en.md", (
+            '<img src="docs/assets/extra.png">\n'
+            '<h1>Title</h1>\n'
+            '## Quickstart\n'
+            '### Extra Heading\n'
+            '```sh\n'
+            'python3 tooling/missing_script.py\n'
+            '```\n'
+        ))
+        vs = hygiene.check_readme_parity(root)
+        msgs = [v.message for v in vs]
+        self.assertTrue(any("README.md" in m and "cross-link" in m for m in msgs), msgs)
+        self.assertTrue(any("heading structure mismatch" in m for m in msgs), msgs)
+        self.assertTrue(any("<details> block count mismatch" in m for m in msgs), msgs)
+        self.assertTrue(any("fenced code block sequence mismatch" in m for m in msgs), msgs)
+        self.assertTrue(any("local image set mismatch" in m for m in msgs), msgs)
+        self.assertTrue(any("test/edu/missing_test.dart" in m for m in msgs), msgs)
+        self.assertTrue(any("tooling/missing_script.py" in m for m in msgs), msgs)
+
+    def test_readme_commands_resolve_from_current_directory_per_block(self):
+        root = self.make_repo()
+        self.write(root, "app/test/ok.dart", "")
+        md = self.write(root, "README.md", (
+            "~~~bash\n"
+            "flutter test test/ok.dart\n"
+            "cd app # test/ignored.dart\n"
+            "flutter test test/ok.dart # test/absent.dart\n"
+            "python3 tooling/check_docs_hygiene.py\n"
+            "cd .. && python3 tooling/check_docs_hygiene.py\n"
+            "cd ./app && flutter test 'test/ok.dart'\n"
+            "~~~\n"
+            "~~~sh\n"
+            "flutter test \\\n"
+            "  test/ok.dart\n"
+            "~~~\n"
+        ))
+        errors = hygiene._check_readme_bash_paths(root, md)
+        self.assertEqual([v.line for v in errors], [2, 5, 11], errors)
+        self.assertIn("app/tooling/check_docs_hygiene.py", errors[1].message)
+
+    def test_readme_srcset_after_src_checks_every_nonempty_candidate(self):
+        root = self.make_repo()
+        self.write(root, "docs/assets/hero.jpg", "")
+        self.write(root, "README.md", (
+            '[English](./README.en.md)\n'
+            '<img src="docs/assets/hero.jpg" srcset="docs/assets/hero.jpg 1x, docs/assets/large.jpg 2x, ">\n'
+        ))
+        self.write(root, "README.en.md", (
+            '<a href="./README.md#intro">中文</a>\n'
+            '<source srcset="docs/assets/hero.jpg 1x, ">\n'
+        ))
+        errors = hygiene.check_entry_links(root)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("docs/assets/large.jpg", errors[0].message)
+        parity = hygiene.check_readme_parity(root)
+        self.assertEqual(len(parity), 1, parity)
+        self.assertIn("local image set mismatch", parity[0].message)
+
+    def test_readme_multiline_html_preserves_image_paths_and_links(self):
+        root = self.make_repo()
+        self.write(root, "docs/assets/hero.jpg", "")
+        self.write(root, "README.md", (
+            '<a\n  href="README.en.md">English</a>\n'
+            '<img src="docs/assets/missing.jpg"\n  alt="sample">\n'
+        ))
+        self.write(root, "README.en.md", (
+            '[中文](README.md)\n'
+            '<source\n  srcset="docs/assets/hero.jpg 1x, ">\n'
+        ))
+        errors = hygiene.check_entry_links(root)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("missing.jpg", errors[0].message)
+        parity = hygiene.check_readme_parity(root)
+        self.assertEqual(len(parity), 1, parity)
+        self.assertIn("local image set mismatch", parity[0].message)
+
+    def test_readme_cross_links_require_links_to_the_local_peer(self):
+        root = self.make_repo()
+        self.write(root, "README.md", (
+            '[English](https://example.org/README.en.md)\n'
+            'README.en.md and `[English](README.en.md)`\n'
+            '![English](README.en.md)\n'
+        ))
+        self.write(root, "README.en.md", (
+            '<a href="https://example.org/README.md">中文</a>\n'
+            '![English](README.en.md)\n'
+        ))
+        errors = hygiene.check_readme_parity(root)
+        self.assertEqual([v.path for v in errors], ["README.md", "README.en.md"], errors)
+        self.assertTrue(all("missing cross-link" in v.message for v in errors))
+        self.write(root, "README.md", '<a href="README.en.md">English</a>\n')
+        self.write(root, "README.en.md", '[中文](./README.md#intro)\n')
+        self.assertEqual(hygiene.check_readme_parity(root), [])
+
     def test_live_agents_and_skills_pass_registry_and_entry_checks(self):
-        # Verify the real repository's AGENTS.md and .agents/skills/ stay healthy.
+        # Verify the real repository's AGENTS.md, READMEs, and .agents/skills/ stay healthy.
         self.assertEqual(hygiene.check_skill_registry(REPO_ROOT), [])
-        agents_vs = hygiene._check_entry_file(REPO_ROOT, REPO_ROOT / "AGENTS.md")
-        self.assertEqual(agents_vs, [], [v.format() for v in agents_vs])
+        self.assertEqual(hygiene.check_readme_parity(REPO_ROOT), [])
+        for rel in ("AGENTS.md", "README.md", "README.en.md"):
+            entry_vs = hygiene._check_entry_file(REPO_ROOT, REPO_ROOT / rel)
+            self.assertEqual(entry_vs, [], [v.format() for v in entry_vs])
         for skill_md in sorted((REPO_ROOT / ".agents" / "skills").rglob("*.md")):
             sv = hygiene._check_entry_file(REPO_ROOT, skill_md)
             self.assertEqual(sv, [], [v.format() for v in sv])

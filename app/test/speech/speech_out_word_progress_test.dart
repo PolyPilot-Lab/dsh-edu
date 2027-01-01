@@ -24,6 +24,9 @@ class _FakeSpeaker implements CompanionSpeaker {
   int stopCount = 0;
 
   @override
+  double speechRate = CompanionVoice.rate;
+
+  @override
   String? lastError;
 
   @override
@@ -149,7 +152,7 @@ void main() {
     testWidgets('emits monotonic word progress across ranges and chunked lines, clamping bad bounds', (tester) async {
       final speaker = _FakeSpeaker();
       addTearDown(speaker.dispose);
-      final out = SpeakerOut(speaker);
+      final out = SpeakerOut(speaker, streaming: true);
       final words = <SpeechWordProgress>[];
       final events = <SpeechOutEvent>[];
       var wordClosed = false;
@@ -332,7 +335,7 @@ void main() {
     testWidgets('ignores out-of-order range for an inactive queued line once another line is active', (tester) async {
       final speaker = _FakeSpeaker();
       addTearDown(speaker.dispose);
-      final out = SpeakerOut(speaker);
+      final out = SpeakerOut(speaker, streaming: true);
       final words = <SpeechWordProgress>[];
       out.wordProgress.listen(words.add);
 
@@ -359,7 +362,7 @@ void main() {
     testWidgets('tracks Edge TTS boundary duration across multi-chunk playback and snaps on done', (tester) async {
       final speaker = _FakeSpeaker();
       addTearDown(speaker.dispose);
-      final out = SpeakerOut(speaker);
+      final out = SpeakerOut(speaker, streaming: true);
       final positions = <SpeechPlaybackPosition>[];
       var closed = false;
       out.playbackPosition.listen(positions.add, onDone: () => closed = true);
@@ -419,6 +422,159 @@ void main() {
         }
       }
       expect(closed, isTrue);
+    });
+
+    testWidgets('system fallback ignores stale file timing and carries real elapsed audio to the next chunk', (
+      tester,
+    ) async {
+      final speaker = _FakeSpeaker();
+      addTearDown(speaker.dispose);
+      final out = SpeakerOut(speaker);
+      final positions = <SpeechPlaybackPosition>[];
+      final events = <SpeechOutEvent>[];
+      final words = <SpeechWordProgress>[];
+      out.playbackPosition.listen(positions.add);
+      out.events.listen(events.add);
+      out.wordProgress.listen(words.add);
+      out
+        ..add(
+          '第一句先完整写出目标函数、定义域与全部边界条件。'
+          '第二句仔细检查求导过程中的负号变化，把复合函数外层导数和内层导数逐项展开并化简分子分母的公共因子，确认各项符号都没有遗漏。'
+          '第三句最后代入切点坐标核验最终斜率结论。',
+        )
+        ..finish();
+      expect(speaker.spoken, hasLength(3));
+      final [first, second, third] = speaker.spoken.map((line) => line.$1).toList();
+      speaker.emit(
+        CompanionVoiceEvent(
+          CompanionVoiceEventType.start,
+          first,
+          boundaries: const [EdgeWordBoundary(offsetMs: 0, durationMs: 100, text: '第一句')],
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      speaker.emit(CompanionVoiceEvent(CompanionVoiceEventType.done, first));
+      speaker.emit(CompanionVoiceEvent(CompanionVoiceEventType.fallback, second));
+      speaker.emit(CompanionVoiceEvent(CompanionVoiceEventType.range, second, start: 0, end: 1));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(words, isEmpty);
+      expect(positions.last, const SpeechPlaybackPosition(positionMs: 100, durationMs: 100));
+
+      // A failed external player can leave cached metadata under the system utterance ID.
+      speaker.emit(
+        CompanionVoiceEvent(
+          CompanionVoiceEventType.start,
+          second,
+          boundaries: const [EdgeWordBoundary(offsetMs: 0, durationMs: 50, text: '第二句')],
+          loudness: const [0.3, 0.2],
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(positions.last, const SpeechPlaybackPosition(positionMs: 400));
+      expect(events.whereType<SpeechOutLevel>(), isEmpty);
+      speaker.emit(CompanionVoiceEvent(CompanionVoiceEventType.range, second, start: 0, end: 3));
+      await tester.pump(const Duration(milliseconds: 25));
+      speaker.emit(CompanionVoiceEvent(CompanionVoiceEventType.done, second));
+      await tester.pump();
+      expect(positions.last, const SpeechPlaybackPosition(positionMs: 425));
+      final count = positions.length;
+      speaker.emit(CompanionVoiceEvent(CompanionVoiceEventType.range, second, start: 3, end: 4));
+      speaker.emit(CompanionVoiceEvent(CompanionVoiceEventType.range, third, start: 0, end: 3));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(positions, hasLength(count));
+      expect(words.single.word, '第二句');
+      expect(words.single.elapsedMs, 600);
+
+      speaker.emit(
+        CompanionVoiceEvent(
+          CompanionVoiceEventType.start,
+          third,
+          boundaries: const [EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '第三句')],
+        ),
+      );
+      await tester.pump();
+      expect(positions.last, const SpeechPlaybackPosition(positionMs: 425, durationMs: 625));
+      speaker.emit(CompanionVoiceEvent(CompanionVoiceEventType.done, third));
+      await tester.pump();
+      expect(positions.last, const SpeechPlaybackPosition(positionMs: 625, durationMs: 625));
+      expect(events.whereType<SpeechOutChunkStarted>().map((e) => (e.chunkIndex, e.fallback, e.positionMs)), [
+        (0, false, 0),
+        (1, true, 100),
+        (2, false, 425),
+      ]);
+      expect(events.whereType<SpeechOutChunkFallback>().single.settled, isFalse);
+      expect(events.whereType<SpeechOutStarted>().single.fallbackToSystem, isFalse);
+      expect(events.whereType<SpeechOutDone>().single.natural, isTrue);
+    });
+
+    testWidgets('a failed player hands off after start without counting the wait or accepting late ranges', (
+      tester,
+    ) async {
+      final speaker = _FakeSpeaker();
+      addTearDown(speaker.dispose);
+      final out = SpeakerOut(speaker);
+      final positions = <SpeechPlaybackPosition>[];
+      final events = <SpeechOutEvent>[];
+      final words = <SpeechWordProgress>[];
+      out.playbackPosition.listen(positions.add);
+      out.events.listen(events.add);
+      out.wordProgress.listen(words.add);
+      out
+        ..add('检查系统接管。')
+        ..finish();
+      final id = speaker.spoken.single.$1;
+      final start = CompanionVoiceEvent(
+        CompanionVoiceEventType.start,
+        id,
+        loudness: List<double>.filled(10, 0.5),
+      );
+      speaker.emit(start);
+      await tester.pump(const Duration(milliseconds: 125));
+      speaker.emit(CompanionVoiceEvent(CompanionVoiceEventType.fallback, id));
+      final count = positions.length;
+      speaker.emit(CompanionVoiceEvent(CompanionVoiceEventType.range, id, start: 0, end: 2));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(positions, hasLength(count));
+      expect(words, isEmpty);
+
+      speaker.emit(start);
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(positions.last, const SpeechPlaybackPosition(positionMs: 575));
+      expect(events.whereType<SpeechOutChunkStarted>().last.positionMs, 125);
+      expect(events.whereType<SpeechOutChunkStarted>().last.fallback, isTrue);
+      SpeakerOut.retireForPreview(speaker);
+      speaker.emit(CompanionVoiceEvent(CompanionVoiceEventType.range, id, start: 0, end: 2));
+      speaker.emit(CompanionVoiceEvent(CompanionVoiceEventType.done, id));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(positions.last, const SpeechPlaybackPosition(positionMs: 575));
+      expect(words, isEmpty);
+      expect(events.whereType<SpeechOutDone>().single.natural, isFalse);
+    });
+
+    testWidgets('system failure before native start settles the chunk without producing progress', (tester) async {
+      final speaker = _FakeSpeaker();
+      addTearDown(speaker.dispose);
+      final out = SpeakerOut(speaker);
+      final positions = <SpeechPlaybackPosition>[];
+      final events = <SpeechOutEvent>[];
+      final words = <SpeechWordProgress>[];
+      out.playbackPosition.listen(positions.add);
+      out.events.listen(events.add);
+      out.wordProgress.listen(words.add);
+      out
+        ..add('这段没有成功起播。')
+        ..finish();
+      final id = speaker.spoken.single.$1;
+      speaker.emit(CompanionVoiceEvent(CompanionVoiceEventType.fallback, id));
+      speaker.emit(CompanionVoiceEvent(CompanionVoiceEventType.range, id, start: 0, end: 2));
+      speaker.emit(CompanionVoiceEvent(CompanionVoiceEventType.error, id));
+      speaker.emit(CompanionVoiceEvent(CompanionVoiceEventType.start, id));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(positions, isEmpty);
+      expect(words, isEmpty);
+      expect(events.whereType<SpeechOutChunkStarted>(), isEmpty);
+      expect(events.whereType<SpeechOutChunkFallback>().map((e) => (e.chunkIndex, e.settled)), [(0, false), (0, true)]);
+      expect(events.last, isA<SpeechOutFailed>());
     });
 
     testWidgets('derives WAV duration from 40 ms loudness frames and stops without snapping on error', (tester) async {
