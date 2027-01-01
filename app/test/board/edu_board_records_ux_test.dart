@@ -48,6 +48,15 @@ const _sampleBoardJson = r'''
 }
 ''';
 
+String _boardWithLockedExtras({int step = 1}) {
+  final board = jsonDecode(_sampleBoardJson) as Map;
+  final steps = (board['columns'][0]['steps'] as List).cast<Map>();
+  steps[step]['source'] = steps.first.remove('source');
+  steps[step]['source']['file'] = '答案 x=4.pdf';
+  steps[step]['lab'] = steps.first.remove('lab');
+  return jsonEncode(board);
+}
+
 void main() {
   group('EduBoardArchive rich explanation records', () {
     late Directory tempDir;
@@ -112,6 +121,65 @@ void main() {
       expect((await archive.loadSnapshot(doc.id))!.summary, isNull);
     });
 
+    test('source and lab preview follow progress in both directions and exclude assisted steps', () async {
+      final raw = _boardWithLockedExtras();
+      final snap = EduBoardSnapshot.fromDoc(parseEduBoard(raw)!, rawBoardJson: raw);
+      final archive = EduBoardArchive(rootDir: () async => tempDir);
+      final index = File('${tempDir.path}/index.json');
+      await archive.saveSnapshot(snap);
+      Future<void> checkLocked() async {
+        for (final record in [(await archive.listSnapshots()).single, (await archive.loadSnapshot(snap.id))!]) {
+          expect(record.summary, contains('观察切线斜率变化'));
+          expect(record.sourceFileName, isNull);
+          expect(record.sourceFileExt, isNull);
+          expect(record.labLabels, isEmpty);
+        }
+        expect(await index.readAsString(), isNot(contains('答案 x=4')));
+        expect(await index.readAsString(), isNot(contains('切线可动实验')));
+      }
+
+      await checkLocked();
+      await archive.updateRevealedCount(snap.id, 2);
+      final visible = (await archive.listSnapshots()).single;
+      expect(visible.sourceFileName, '答案 x=4.pdf');
+      expect(visible.sourceFileExt, 'PDF');
+      expect(visible.labLabels, ['切线可动实验']);
+      expect(visible.copyWith(revealedCount: 1).sourceFileName, isNull);
+      expect(visible.copyWith(revealedCount: 1).labLabels, isEmpty);
+      await archive.updateRevealedCount(snap.id, 1);
+      await checkLocked();
+      final assisted = _boardWithLockedExtras(step: 2);
+      final result = EduBoardSnapshot.fromDoc(parseEduBoard(assisted)!, rawBoardJson: assisted, revealedCount: 3);
+      expect(result.sourceFileName, isNull);
+      expect(result.labLabels, isEmpty);
+    });
+
+    test('upgrade rebuilds metadata from visible steps without trusting a legacy index or payload', () async {
+      final archive = EduBoardArchive(rootDir: () async => tempDir);
+      final snap = EduBoardSnapshot.fromDoc(parseEduBoard(_sampleBoardJson)!, rawBoardJson: _sampleBoardJson);
+      await archive.saveSnapshot(snap);
+      final index = File('${tempDir.path}/index.json');
+      final payload = Directory('${tempDir.path}/boards').listSync().whereType<File>().single;
+      for (final file in [index, payload]) {
+        final data = jsonDecode(await file.readAsString()) as Map;
+        final record = (file == index ? data['entries'][0] : data['snapshot']) as Map;
+        record
+          ..remove('visiblePreview')
+          ..['visibleSummary'] = '旧摘要 答案 x=4'
+          ..['sourceFileName'] = '答案 x=4.png'
+          ..['sourceFileExt'] = 'PNG'
+          ..['labLabels'] = ['旧标签 答案 x=4'];
+        await file.writeAsString(jsonEncode(data));
+      }
+      for (final restored in [(await archive.listSnapshots()).single, (await archive.loadSnapshot(snap.id))!]) {
+        expect(restored.summary, snap.summary);
+        expect(restored.sourceFileName, '高数期末模拟卷A.pdf');
+        expect(restored.sourceFileExt, 'PDF');
+        expect(restored.labLabels, ['切线可动实验']);
+      }
+      expect(await index.readAsString(), isNot(contains('答案 x=4')));
+    });
+
     test('upsertSnapshotPreservingInk enriches record metadata without clobbering existing handwritten ink', () async {
       final doc = parseEduBoard(_sampleBoardJson)!;
       final archive = EduBoardArchive(rootDir: () async => tempDir);
@@ -167,6 +235,9 @@ void main() {
               'fileName': 'legacy-1.json',
               'title': '旧版白板',
               'summary': '旧缓存 → 答案 x=4',
+              'sourceFileName': '答案 x=4.pdf',
+              'sourceFileExt': 'PDF',
+              'labLabels': ['切线可动实验'],
               'subject': '代数',
               'revealedCount': 1,
               'surface': 'chalkboard',
@@ -201,6 +272,44 @@ void main() {
   });
 
   group('EduBookshelfDrawerBody rich whiteboard record cards', () {
+    testWidgets('locked filenames and lab badges are absent from the shelf and accessibility tree', (tester) async {
+      final raw = _boardWithLockedExtras();
+      final snap = EduBoardSnapshot.fromDoc(parseEduBoard(raw)!, rawBoardJson: raw);
+      await tester.pumpWidget(MaterialApp(
+        theme: withTestFonts(buildLightTheme()),
+        home: Scaffold(
+          body: EduBookshelfDrawerBody(
+            subjects: [
+              EduDrawerSubjectGroup(
+                id: 'math',
+                name: '高等数学',
+                boards: [
+                  EduDrawerBoardItem(
+                    id: snap.id,
+                    title: snap.title,
+                    stepCount: snap.stepCount,
+                    inkCount: snap.inkStrokeCount,
+                    revealedCount: snap.revealedCount,
+                    summary: snap.summary,
+                    labLabels: snap.labLabels,
+                    sourceFileName: snap.sourceFileName,
+                  ),
+                ],
+              ),
+            ],
+            onOpenBoard: (_) {},
+            chatsFallback: const SizedBox.shrink(),
+          ),
+        ),
+      ));
+      await tester.pump();
+      expect(find.text(snap.title), findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp(snap.title)), findsWidgets);
+      expect(find.textContaining('答案 x=4'), findsNothing);
+      expect(find.text('切线可动实验'), findsNothing);
+      expect(find.bySemanticsLabel(RegExp('答案 x=4|切线可动实验')), findsNothing);
+    });
+
     testWidgets('renders summary, step progress, ink count, lab badge, source file badge, and time without overflow', (
       tester,
     ) async {
@@ -218,8 +327,8 @@ void main() {
               revealedCount: 2,
               inkCount: 8,
               summary: snap.summary,
-              labLabels: ['切线可动实验'],
-              sourceFileName: '高数期末模拟卷A.pdf',
+              labLabels: snap.labLabels,
+              sourceFileName: snap.sourceFileName,
               updatedAtLabel: '5分钟前',
               sessionId: 's1',
             ),

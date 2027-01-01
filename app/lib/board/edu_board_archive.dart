@@ -44,18 +44,11 @@ final class EduBoardSnapshot {
     int? inkStrokeCount,
     int? revealedCount,
     EduBoardSurface surface = EduBoardSurface.whiteboard,
-    List<String>? labLabels,
-    String? sourceFileName,
-    String? sourceFileExt,
     String? updatedAt,
   }) {
     final resolvedStrokeCount = inkStrokeCount ?? _countValidInkStrokes(inkJson);
     final resolvedReveal = revealedCount ?? (doc.revealStepByStep ? (doc.steps.isEmpty ? 0 : 1) : doc.steps.length);
-    final resolvedSummary = summarizeEduBoardDoc(doc, revealedCount: resolvedReveal);
-    final resolvedLabs = labLabels ?? extractEduBoardLabLabels(doc);
-    final resolvedSourceFile = _nonEmptyStr(sourceFileName) ?? extractEduBoardSourceFile(doc);
-    final resolvedSourceExt = _nonEmptyStr(sourceFileExt)?.toUpperCase() ??
-        (resolvedSourceFile == null ? null : _extractFileExt(resolvedSourceFile));
+    final preview = _visiblePreview(doc, resolvedReveal);
     return EduBoardSnapshot(
       id: doc.id,
       title: doc.title,
@@ -68,10 +61,10 @@ final class EduBoardSnapshot {
       surface: surface,
       stepCount: doc.steps.length,
       inkStrokeCount: resolvedStrokeCount < 0 ? 0 : resolvedStrokeCount,
-      summary: resolvedSummary,
-      labLabels: List.unmodifiable(resolvedLabs),
-      sourceFileName: resolvedSourceFile,
-      sourceFileExt: resolvedSourceExt,
+      summary: preview.summary,
+      labLabels: preview.labs,
+      sourceFileName: preview.source,
+      sourceFileExt: preview.source == null ? null : _extractFileExt(preview.source!),
       updatedAt: (updatedAt != null && updatedAt.trim().isNotEmpty)
           ? updatedAt.trim()
           : DateTime.now().toUtc().toIso8601String(),
@@ -139,29 +132,42 @@ final class EduBoardSnapshot {
     EduBoardSurface? surface,
     int? stepCount,
     int? inkStrokeCount,
-    String? summary,
-    List<String>? labLabels,
-    String? sourceFileName,
-    String? sourceFileExt,
     String? updatedAt,
-  }) => EduBoardSnapshot(
-    id: id ?? this.id,
-    title: title ?? this.title,
-    subject: subject ?? this.subject,
-    ledgerKey: ledgerKey ?? this.ledgerKey,
-    sessionId: sessionId ?? this.sessionId,
-    rawBoardJson: rawBoardJson ?? this.rawBoardJson,
-    inkJson: inkJson ?? this.inkJson,
-    revealedCount: revealedCount ?? this.revealedCount,
-    surface: surface ?? this.surface,
-    stepCount: stepCount ?? this.stepCount,
-    inkStrokeCount: inkStrokeCount ?? this.inkStrokeCount,
-    summary: summary ?? (revealedCount != null && revealedCount < this.revealedCount ? null : this.summary),
-    labLabels: labLabels != null ? List.unmodifiable(labLabels) : this.labLabels,
-    sourceFileName: sourceFileName ?? this.sourceFileName,
-    sourceFileExt: sourceFileExt ?? this.sourceFileExt,
-    updatedAt: updatedAt ?? this.updatedAt,
-  );
+  }) {
+    final count = revealedCount ?? this.revealedCount;
+    final payload = rawBoardJson ?? this.rawBoardJson;
+    // Stripping the payload for an index preserves its preview. Any new board
+    // or change of progress must rebuild *all* visible fields together.
+    final refresh = count != this.revealedCount || (rawBoardJson != null && rawBoardJson.isNotEmpty);
+    final preview = refresh
+        ? _visiblePreview(payload.isEmpty ? null : parseEduBoard(payload, fallbackId: id ?? this.id), count)
+        : (summary: summary, labs: labLabels, source: sourceFileName);
+    return EduBoardSnapshot(
+      id: id ?? this.id,
+      title: title ?? this.title,
+      subject: subject ?? this.subject,
+      ledgerKey: ledgerKey ?? this.ledgerKey,
+      sessionId: sessionId ?? this.sessionId,
+      rawBoardJson: payload,
+      inkJson: inkJson ?? this.inkJson,
+      revealedCount: count,
+      surface: surface ?? this.surface,
+      stepCount: stepCount ?? this.stepCount,
+      inkStrokeCount: inkStrokeCount ?? this.inkStrokeCount,
+      summary: preview.summary,
+      labLabels: preview.labs,
+      sourceFileName: preview.source,
+      sourceFileExt: preview.source == null ? null : _extractFileExt(preview.source!),
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+
+  Map<String, Object?> get _previewJson => {
+    'revealedCount': revealedCount,
+    'summary': ?summary,
+    if (labLabels.isNotEmpty) 'labs': labLabels,
+    'source': ?sourceFileName,
+  };
 
   /// Full serialization for `boards/<safeId>.json`.
   Map<String, Object?> toJson() => {
@@ -176,10 +182,7 @@ final class EduBoardSnapshot {
     'surface': surface.name,
     'stepCount': stepCount,
     'inkStrokeCount': inkStrokeCount,
-    'visibleSummary': ?summary,
-    if (labLabels.isNotEmpty) 'labLabels': labLabels,
-    'sourceFileName': ?sourceFileName,
-    'sourceFileExt': ?sourceFileExt,
+    'visiblePreview': _previewJson,
     'updatedAt': updatedAt,
   };
 
@@ -195,10 +198,7 @@ final class EduBoardSnapshot {
     'surface': surface.name,
     'stepCount': stepCount,
     'inkStrokeCount': inkStrokeCount,
-    'visibleSummary': ?summary,
-    if (labLabels.isNotEmpty) 'labLabels': labLabels,
-    'sourceFileName': ?sourceFileName,
-    'sourceFileExt': ?sourceFileExt,
+    'visiblePreview': _previewJson,
     'updatedAt': updatedAt,
   };
 
@@ -214,14 +214,19 @@ final class EduBoardSnapshot {
     final stepCount = _nonNegInt(map['stepCount']);
     final inkStrokeCount = _nonNegInt(map['inkStrokeCount']);
     final updatedAt = _nonEmptyStr(map['updatedAt']) ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true).toIso8601String();
-    final rawLabs = map['labLabels'];
-    final labs = <String>[
-      if (rawLabs is List)
-        for (final entry in rawLabs.take(4)) ?_nonEmptyStr(entry),
-    ];
-    final sourceFileName = _nonEmptyStr(map['sourceFileName']);
-    final sourceFileExt = _nonEmptyStr(map['sourceFileExt'])?.toUpperCase() ??
-        (sourceFileName == null ? null : _extractFileExt(sourceFileName));
+    // Legacy metadata came from the whole board. Only a preview bound to
+    // this exact progress is reusable; otherwise derive it from the payload.
+    final cache = map['visiblePreview'];
+    final preview = cache is Map && cache['revealedCount'] == revealedCount && revealedCount > 0
+        ? (
+            summary: _nonEmptyStr(cache['summary']),
+            labs: List<String>.unmodifiable([
+              if (cache['labs'] case final List labs)
+                for (final entry in labs.take(3)) ?_nonEmptyStr(entry),
+            ]),
+            source: _nonEmptyStr(cache['source']),
+          )
+        : _visiblePreview(rawBoardJson.isEmpty ? null : parseEduBoard(rawBoardJson, fallbackId: id), revealedCount);
     return EduBoardSnapshot(
       id: id,
       title: title,
@@ -234,11 +239,10 @@ final class EduBoardSnapshot {
       surface: EduBoardSurface.parse(map['surface']),
       stepCount: stepCount,
       inkStrokeCount: inkStrokeCount,
-      // Older summaries included locked steps. Do not restore them from either cache.
-      summary: _nonEmptyStr(map['visibleSummary']),
-      labLabels: List.unmodifiable(labs),
-      sourceFileName: sourceFileName,
-      sourceFileExt: sourceFileExt,
+      summary: preview.summary,
+      labLabels: preview.labs,
+      sourceFileName: preview.source,
+      sourceFileExt: preview.source == null ? null : _extractFileExt(preview.source!),
       updatedAt: updatedAt,
     );
   }
@@ -397,7 +401,6 @@ class EduBoardArchive {
       final nextReveal = existing.revealedCount > snapshot.revealedCount
           ? existing.revealedCount
           : snapshot.revealedCount;
-      final nextLabs = snapshot.labLabels.isNotEmpty ? snapshot.labLabels : existing.labLabels;
       merged = existing.copyWith(
         title: snapshot.title.trim().isNotEmpty ? snapshot.title.trim() : existing.title,
         subject: _nonEmptyStr(snapshot.subject) ?? existing.subject,
@@ -409,10 +412,6 @@ class EduBoardArchive {
         revealedCount: nextReveal < 0 ? 0 : nextReveal,
         surface: snapshot.surface,
         stepCount: nextStepCount < 0 ? 0 : nextStepCount,
-        summary: _nonEmptyStr(snapshot.summary) ?? existing.summary,
-        labLabels: nextLabs,
-        sourceFileName: _nonEmptyStr(snapshot.sourceFileName) ?? existing.sourceFileName,
-        sourceFileExt: _nonEmptyStr(snapshot.sourceFileExt) ?? existing.sourceFileExt,
         updatedAt: snapshot.updatedAt.trim().isEmpty ? _nowIso() : snapshot.updatedAt.trim(),
       );
     } else {
@@ -778,14 +777,30 @@ class EduBoardArchive {
         if (decoded is Map && decoded['entries'] is List) {
           final records = <_IndexRecord>[];
           final seenIds = <String>{};
+          var upgraded = false;
           for (final item in decoded['entries'] as List) {
             if (item is! Map) continue;
             final snap = EduBoardSnapshot.fromJson(item);
             if (snap == null || !seenIds.add(snap.id)) continue;
             final rawName = _nonEmptyStr(item['fileName']) ?? '${sanitizeBoardId(snap.id)}.json';
-            records.add(_IndexRecord(snapshot: snap, fileName: rawName));
+            var meta = snap;
+            final cached = item['visiblePreview'];
+            if (cached is! Map || cached['revealedCount'] != snap.revealedCount) {
+              // Migrate once, keeping a metadata-only entry if its board file is gone.
+              upgraded = true;
+              final file = _boardFileFromFileName(_boardsDir(root), rawName);
+              final full = file == null ? null : await _readBoardPayloadFile(file);
+              if (full != null && full.id == snap.id && full.sessionId == snap.sessionId) {
+                final visible = full.revealedCount > snap.revealedCount
+                    ? full.copyWith(revealedCount: snap.revealedCount)
+                    : full;
+                meta = visible.copyWith(rawBoardJson: '', inkJson: '[]');
+              }
+            }
+            records.add(_IndexRecord(snapshot: meta, fileName: rawName));
           }
           _sortRecordsNewestFirst(records);
+          if (upgraded) await _writeIndex(root, records);
           return records;
         }
       } catch (_) {
@@ -927,12 +942,24 @@ String _cleanBoardText(String raw) => raw
     .replaceAll(RegExp(r'\s+'), ' ')
     .trim();
 
+// Apply the reveal boundary before filtering, including when the first card is a hint.
+Iterable<EduBoardStep> _visibleSteps(EduBoardDoc doc, int count) =>
+    doc.steps.take(count < 0 ? 0 : count).where((step) => !step.kind.isAssistedReveal);
+
+({String? summary, List<String> labs, String? source}) _visiblePreview(EduBoardDoc? doc, int count) {
+  if (doc == null || count <= 0) return (summary: null, labs: const [], source: null);
+  return (
+    summary: summarizeEduBoardDoc(doc, revealedCount: count),
+    labs: extractEduBoardLabLabels(doc, revealedCount: count),
+    source: extractEduBoardSourceFile(doc, revealedCount: count),
+  );
+}
+
 /// Builds a concise, human-readable 1-line summary of what [doc] explains
 /// (used in whiteboard explanation records & bookshelf cards).
 String? summarizeEduBoardDoc(EduBoardDoc doc, {required int revealedCount, int maxChars = 64}) {
   if (revealedCount <= 0) return null;
-  // Apply the reveal boundary before filtering, including when the first card is a hint.
-  final visible = doc.steps.take(revealedCount).where((step) => !step.kind.isAssistedReveal);
+  final visible = _visibleSteps(doc, revealedCount);
   if (visible.isEmpty) return null;
 
   final stepTitles = <String>[];
@@ -970,10 +997,10 @@ String? summarizeEduBoardDoc(EduBoardDoc doc, {required int revealedCount, int m
 }
 
 /// Extracts up to 3 distinct interactive lab labels embedded in [doc].
-List<String> extractEduBoardLabLabels(EduBoardDoc doc) {
+List<String> extractEduBoardLabLabels(EduBoardDoc doc, {required int revealedCount}) {
   final labels = <String>[];
   final seen = <String>{};
-  for (final step in doc.steps) {
+  for (final step in _visibleSteps(doc, revealedCount)) {
     if (step.lab case final lab?) {
       if (seen.add(lab.typeLabel)) labels.add(lab.typeLabel);
     } else if (step.uiJson != null) {
@@ -984,9 +1011,9 @@ List<String> extractEduBoardLabLabels(EduBoardDoc doc) {
   return List.unmodifiable(labels);
 }
 
-/// Extracts the first linked source file name declared on any step of [doc].
-String? extractEduBoardSourceFile(EduBoardDoc doc) {
-  for (final step in doc.steps) {
+/// Extracts the first linked source file name declared on a visible step of [doc].
+String? extractEduBoardSourceFile(EduBoardDoc doc, {required int revealedCount}) {
+  for (final step in _visibleSteps(doc, revealedCount)) {
     final file = step.sourceRef?.file.trim();
     if (file != null && file.isNotEmpty && file != '课程资料') {
       return file;
