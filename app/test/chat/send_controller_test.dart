@@ -40,6 +40,8 @@ class _FakeClient extends DshClient {
   Completer<FileReceipt>? receiptResult;
   Object? uploadError;
   Object? promptError;
+  final promptErrors = <String, Object>{};
+  Completer<void>? promptWaiting;
   Object? cancelError;
   Completer<void>? cancelResult;
   Object? responseError;
@@ -83,8 +85,11 @@ class _FakeClient extends DshClient {
         {'reason': 'MODEL_DOES_NOT_SUPPORT_IMAGES'},
       );
     }
-    if (promptError case final e?) throw e;
-    if (promptResult case final result?) return result.future;
+    if (promptErrors[text] ?? promptError case final e?) throw e;
+    if (promptResult case final result?) {
+      promptWaiting?.complete();
+      return result.future;
+    }
     return requestId ?? 'r';
   }
 
@@ -1336,6 +1341,44 @@ void main() {
       expect(client.prompts.last.requestId, unsettled, reason: 'Unknown network outcomes retain normal dedup.');
     });
 
+    for (final receipt in ['user/message', 'agent/inbox/spliced']) {
+      test('a late $receipt for an edited retry settles the original card', () async {
+        final failed = await failedSubmission();
+        client.promptError = const DshCarrierLostException('unknown');
+        expect(await chat().retryFailed(failed, 'edited input'), isFalse);
+        final attempt = client.prompts.last.requestId!;
+        final card = state().pending.single;
+        expect(card.requestId, failed.requestId);
+        expect(chat().awaitingPromptOutcome(attempt), isTrue);
+        final message = msg('edited', 'edited input', attempt);
+        client.events.add(
+          SessionLogEvent.fromJson({
+            'seq': 5,
+            'time': 1792700000005,
+            'type': receipt,
+            'data': receipt == 'user/message'
+                ? message
+                : {
+                    'target': 'next-turn',
+                    'start': 0,
+                    'removedCount': 0,
+                    'inserted': [message],
+                  },
+          }),
+        );
+        await waitForChat((next) => next.pending.every((p) => !p.failed));
+        expect(await chat().retryFailed(card, 'edited input'), isFalse);
+        expect(client.prompts, hasLength(2));
+        expect(chat().awaitingPromptOutcome(attempt), isFalse);
+        if (receipt == 'user/message') {
+          expect(state().pending, isEmpty);
+        } else {
+          expect(state().pending.single.requestId, attempt);
+          expect(state().pending.single.attachments, [image, file]);
+        }
+      });
+    }
+
     test('a restored queue item retires an open failed editor without a duplicate send', () async {
       final failed = await failedSubmission();
       client.events.add(
@@ -1825,6 +1868,161 @@ void main() {
       client.promptError = null;
       await chat().send('用中文');
       expect(client.prompts.last.requestId, reissued);
+    });
+
+    test('立即发送: identical failed drafts keep independent ids even when the card retries first', () async {
+      client.events.add(const SessionStatusEvent('s1', true));
+      await waitForChat((next) => next.running);
+      for (var i = 0; i < 2; i++) {
+        await chat().send('同一句', mode: SendMode.queue);
+      }
+      splice('next-turn', inserted: [
+        msg('first', '同一句', client.prompts.first.requestId!),
+        msg('second', '同一句', client.prompts.last.requestId!),
+      ]);
+      await waitForChat((next) => next.pending.every((p) => p.inboxId != null));
+
+      client.promptError = const DshCarrierLostException('unknown');
+      final returned = await sendNowAfterStop(state().pending.first);
+      final firstId = client.prompts[2].requestId!;
+      final secondId = client.prompts[3].requestId!;
+      expect(firstId, isNot(secondId));
+      expect(returned.single.requestId, firstId);
+      expect(chat().awaitingPromptOutcome(firstId), isTrue);
+      splice('next-turn', removed: 2, canceled: true);
+      await waitForChat((next) => next.pending.length == 1);
+      final card = state().pending.single;
+      expect(card.failed, isTrue);
+      expect(card.requestId, secondId);
+      expect(chat().awaitingPromptOutcome(secondId), isTrue);
+      expect(await chat().retryFailed(card, card.text), isFalse);
+      expect(client.prompts.last.requestId, secondId);
+      expect(state().pending.single.failed, isTrue);
+      expect(chat().awaitingPromptOutcome(firstId), isTrue);
+
+      client.promptError = null;
+      expect(await chat().retryFailed(state().pending.single, card.text), isTrue);
+      expect(client.prompts.last.requestId, secondId);
+      expect(state().pending.single.failed, isFalse);
+      expect(await chat().send(returned.single.text), isTrue);
+      expect(client.prompts.last.requestId, firstId);
+      expect(state().pending.map((p) => p.requestId), [secondId, firstId]);
+    });
+
+    test('立即发送: remaining failures keep attachments, and editing sends a new request', () async {
+      client.events.add(const SessionStatusEvent('s1', true));
+      await waitForChat((next) => next.running);
+      await chat().send('第一条', mode: SendMode.queue);
+      await chat().send('第二条', mode: SendMode.queue, attachments: [image, file]);
+      await chat().send('第三条', mode: SendMode.queue);
+      splice('next-turn', inserted: [
+        msg('first', '第一条', client.prompts[0].requestId!),
+        msg('second', '第二条', client.prompts[1].requestId!),
+        msg('third', '第三条', client.prompts[2].requestId!),
+      ]);
+      await waitForChat((next) => next.pending.every((p) => p.inboxId != null));
+      client.promptError = const DshCarrierLostException('unknown');
+      client.promptErrors['第三条'] = const DshRemoteException('session/agent-busy', 'busy');
+      final returned = await sendNowAfterStop(bubble('第一条'));
+      final ids = client.prompts.skip(3).map((p) => p.requestId).toList();
+      expect(returned.single.requestId, ids.first);
+      splice('next-turn', removed: 3, canceled: true);
+      await waitForChat((next) => next.pending.length == 2);
+      expect(state().pending.map((p) => p.text), ['第二条', '第三条']);
+      expect(state().pending.every((p) => p.failed), isTrue);
+      expect(bubble('第二条').attachments, [image, file]);
+
+      client.promptError = null;
+      client.promptErrors.clear();
+      expect(await chat().send(returned.single.text), isTrue);
+      expect(client.prompts.last.requestId, ids.first);
+      expect(await chat().retryFailed(bubble('第二条'), '修改过的第二条'), isTrue);
+      expect(client.prompts.last.requestId, isNot(ids[1]));
+      expect(client.prompts.last.images, 1);
+      expect(client.prompts.last.receipts, ['receipt-notes.md']);
+      expect(await chat().retryFailed(bubble('第三条'), '第三条'), isTrue);
+      expect(client.prompts.last.requestId, isNot(ids[2]), reason: 'A definite refusal has no uncertain identity.');
+      expect(state().pending.any((p) => p.failed), isFalse);
+    });
+
+    test('立即发送: a late echo while restoring the tail promotes the next failed draft', () async {
+      await waiting([], ['已收到', '待重试']);
+      client.promptErrors['已收到'] = const DshCarrierLostException('unknown');
+      client.promptResult = Completer<String>();
+      client.promptWaiting = Completer<void>();
+      final sending = sendNowAfterStop(bubble('已收到'));
+      await client.promptWaiting!.future;
+      final first = client.prompts[2].requestId!;
+      final second = client.prompts[3].requestId!;
+      splice('next-turn', removed: 2, canceled: true);
+      log('user/message', msg('echo', '已收到', first));
+      await waitForChat((next) => next.pending.length == 1 && next.pending.single.requestId == second);
+      client.promptResult!.completeError(const DshCarrierLostException('unknown'));
+      final returned = await sending;
+      expect(returned.single.requestId, second);
+      expect(state().pending, isEmpty);
+      client.promptResult = null;
+      expect(await chat().send(returned.single.text), isTrue);
+      expect(client.prompts.last.requestId, second);
+    });
+
+    test('立即发送: a new follow on the same host keeps failed and unsent messages as cards', () async {
+      await waiting([], ['未知一', '未知二', '未投递']);
+      client.promptErrors['未知一'] = const DshCarrierLostException('unknown');
+      client.promptResult = Completer<String>();
+      client.promptWaiting = Completer<void>();
+      final sending = sendNowAfterStop(bubble('未知一'));
+      await client.promptWaiting!.future;
+      splice('next-turn', removed: 3, canceled: true);
+      client.events.add(SessionSyncEvent(SessionFollowEpoch()));
+      await waitForChat((next) => !next.controlReady);
+      client.promptResult!.completeError(const DshCarrierLostException('retired'));
+      expect(await sending, isEmpty);
+      expect(client.prompts, hasLength(5));
+      expect(state().pending.map((p) => p.text), ['未知一', '未知二', '未投递']);
+      expect(state().pending.every((p) => p.failed), isTrue);
+      expect(state().pending.map((p) => p.retryRequestId), [
+        client.prompts[3].requestId,
+        client.prompts[4].requestId,
+        null,
+      ]);
+    });
+
+    test('立即发送: a host change during restoration cannot hand any old draft to the new host', () async {
+      await waiting([], ['私人消息', '尚未确认', '尚未重发']);
+      client.promptErrors['私人消息'] = const DshCarrierLostException('unknown');
+      client.promptResult = Completer<String>();
+      client.promptWaiting = Completer<void>();
+      final sending = sendNowAfterStop(bubble('私人消息'));
+      await client.promptWaiting!.future;
+      final oldId = client.prompts[3].requestId!;
+      final other = _FakeClient();
+      addTearDown(other.events.close);
+      container.read(activeHostProvider.notifier).select(const HostRef.relay('B'));
+      container.updateOverrides([
+        operatingSystemProvider.overrideWithValue('ios'),
+        activeConnectionProvider.overrideWithValue(
+          AsyncData(HostConnection(client: other, isLocal: false, kind: HostKind.relay, hostId: 'B')),
+        ),
+      ]);
+      await container.pump();
+      other.events.add(
+        SessionSnapshotEvent.fromJson('s1', {
+          'header': {'id': 's1'},
+          'cursor': -1,
+          'records': <Object?>[],
+          'projections': {'asOfSeq': -1, 'values': <String, Object?>{}},
+        }),
+      );
+      await waitForChat((next) => next.controlReady);
+      client.promptResult!.completeError(const DshCarrierLostException('retired'));
+      expect(await sending, isEmpty);
+      expect(client.prompts, hasLength(5));
+      expect(other.prompts, isEmpty);
+      expect(state().pending, isEmpty);
+      expect(chat().awaitingPromptOutcome(oldId), isFalse);
+      expect(await chat().send('私人消息'), isTrue);
+      expect(other.prompts.single.requestId, isNot(oldId));
     });
 
     testWidgets('plain text from elsewhere can go now; attachments cannot', (tester) async {

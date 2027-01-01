@@ -106,6 +106,7 @@ class PendingPrompt {
     this.sourceKind = 'user',
     this.sourceForm,
     this.failureSeq,
+    this.retryRequestId,
   });
 
   final String requestId;
@@ -132,10 +133,14 @@ class PendingPrompt {
   final String sourceKind;
   final String? sourceForm;
 
-  /// A claimed submission ended without an echo or a restored inbox item.
-  /// Keep its local bytes editable on older Hosts instead of losing them.
+  /// A claimed input or queue restoration failed without a confirmed result.
+  /// Keep its local bytes editable until it is retried or recovered.
   final int? failureSeq;
   bool get failed => failureSeq != null;
+
+  /// The last attempt for this failed card may already have landed. Keep
+  /// its identity separate from both the card's key and the composer draft.
+  final String? retryRequestId;
 
   bool get isBackgroundTask => sourceKind == 'tool-jobs';
 
@@ -161,6 +166,7 @@ class PendingPrompt {
     sourceKind: sourceKind,
     sourceForm: sourceForm,
     failureSeq: failureSeq,
+    retryRequestId: retryRequestId,
   );
 
   /// The same input under another request id: sent again, it is a new one.
@@ -178,7 +184,7 @@ class PendingPrompt {
     failureSeq: failureSeq,
   );
 
-  PendingPrompt failedAt(int seq, {String? editedText}) => PendingPrompt(
+  PendingPrompt failedAt(int seq, {String? editedText, String? retryRequestId}) => PendingPrompt(
     requestId: requestId,
     text: editedText ?? text,
     time: time,
@@ -188,6 +194,7 @@ class PendingPrompt {
     sourceKind: sourceKind,
     sourceForm: sourceForm,
     failureSeq: seq,
+    retryRequestId: retryRequestId,
   );
 
   /// Equal prompts publish as equal lists, so the chat keeps its rows (see
@@ -205,11 +212,12 @@ class PendingPrompt {
       other.resendable == resendable &&
       other.sourceKind == sourceKind &&
       other.sourceForm == sourceForm &&
-      other.failureSeq == failureSeq;
+      other.failureSeq == failureSeq &&
+      other.retryRequestId == retryRequestId;
 
   @override
   int get hashCode =>
-      Object.hash(requestId, text, time, mode, inboxId, slot, resendable, sourceKind, sourceForm, failureSeq);
+      Object.hash(requestId, text, time, mode, inboxId, slot, resendable, sourceKind, sourceForm, failureSeq, retryRequestId);
 
   static bool _sameAttachments(List<DraftAttachment> a, List<DraftAttachment> b) {
     if (identical(a, b)) return true;
@@ -989,7 +997,9 @@ class ChatController extends Notifier<ChatState> {
                   : inbox.keys.toSet();
               _pending = List.unmodifiable([
                 for (final prompt in _pending)
-                  if (prompt.failed && restored.contains(prompt.requestId))
+                  if (prompt.failed && prompt.retryRequestId != null && restored.contains(prompt.retryRequestId))
+                    prompt.withRequestId(prompt.retryRequestId!).placed(null, null)
+                  else if (prompt.failed && restored.contains(prompt.requestId))
                     // Keep local prompts unplaced: _placePending derives the
                     // current inbox slot, or hides it while a move is in flight.
                     prompt.placed(null, null)
@@ -1471,7 +1481,7 @@ class ChatController extends Notifier<ChatState> {
         if (event.isHumanPrompt) ?event.requestId,
     };
     if (echoed.isEmpty) return;
-    final rest = _pending.where((p) => !echoed.contains(p.requestId)).toList();
+    final rest = _pending.where((p) => !echoed.contains(p.requestId) && !echoed.contains(p.retryRequestId)).toList();
     if (rest.length != _pending.length) _pending = List.unmodifiable(rest);
   }
 
@@ -1496,6 +1506,25 @@ class ChatController extends Notifier<ChatState> {
     String? originalRequestId,
     Future<bool> Function(String requestId)? beforeDeliver,
     bool Function()? deliveryAllowed,
+  }) => _send(
+    text,
+    attachments: attachments,
+    mode: mode,
+    verbatim: verbatim,
+    originalRequestId: originalRequestId,
+    beforeDeliver: beforeDeliver,
+    deliveryAllowed: deliveryAllowed,
+  );
+
+  Future<bool> _send(
+    String text, {
+    required List<DraftAttachment> attachments,
+    SendMode mode = SendMode.now,
+    bool verbatim = false,
+    String? originalRequestId,
+    Future<bool> Function(String requestId)? beforeDeliver,
+    bool Function()? deliveryAllowed,
+    PendingPrompt? failedCard,
   }) async {
     final client = _client;
     final trimmed = text.trim();
@@ -1507,22 +1536,42 @@ class ChatController extends Notifier<ChatState> {
     if (!ref.mounted || !identical(client, _client) || !_canControl) return false;
     final operation = _ChatOperation(ref, client, _syncScope);
     final content = _contentKey(body, attachments);
-    final retrying = originalRequestId != null || _unsettled?.content == content;
+    final retrying = originalRequestId != null || (failedCard == null && _unsettled?.content == content);
     final requestId = originalRequestId ?? (retrying ? _unsettled!.requestId : _requestId());
-    _unsettled = null;
-    // Retired on the same Host: the text comes back. A send that may have landed (or a retry of
-    // one) keeps its request id for the next try, so the Host takes it once.
-    bool retire({bool uncertain = false}) {
-      if ((uncertain || retrying) && ref.mounted && identical(_client, operation.client)) {
-        _unsettled = (content: content, requestId: requestId);
+    if (failedCard == null) _unsettled = null;
+    final hostScope = _approvalScope;
+
+    // A retry card owns its own uncertain attempt. It must never consume or
+    // overwrite the composer's identity, even when the two texts are equal.
+    void giveBack({required bool uncertain}) {
+      _pending = List.unmodifiable(_pending.where((p) => p.requestId != requestId));
+      if (failedCard == null) {
+        if (uncertain && identical(_client, operation.client)) {
+          _unsettled = (content: content, requestId: requestId);
+        }
+      } else if (!_inboxIds().contains(failedCard.requestId) &&
+          !_transcript.items.whereType<UserChatItem>().any((item) => item.requestId == failedCard.requestId)) {
+        _pending = List.unmodifiable([
+          ..._pending,
+          failedCard.failedAt(failedCard.failureSeq!, editedText: body, retryRequestId: uncertain ? requestId : null),
+        ]);
       }
-      return _retireSend(requestId);
+    }
+
+    bool retire({bool uncertain = false}) {
+      if (!ref.mounted || !identical(hostScope, _approvalScope)) return false;
+      giveBack(uncertain: uncertain || retrying);
+      state = state.copyWith(pending: _placePending());
+      return false;
     }
 
     final running = state.running;
     final effective = running ? (mode == SendMode.now ? SendMode.steer : mode) : SendMode.now;
     _pending = List.unmodifiable([
-      ..._pending,
+      // Replace the failed card while sending, including when its id is
+      // reused. A duplicate failed row would look like proof of acceptance.
+      for (final p in _pending)
+        if (p.requestId != failedCard?.requestId) p,
       PendingPrompt(
         requestId: requestId,
         text: body,
@@ -1636,10 +1685,7 @@ class ChatController extends Notifier<ChatState> {
       final unknown = _outcomeUnknown(e, attachments);
       if (!_currentOperation(operation)) return retire(uncertain: unknown);
       _recordSendFailure(operation, e, unknown: unknown);
-      if (unknown) {
-        _unsettled = (content: content, requestId: requestId);
-      }
-      _pending = List.unmodifiable(_pending.where((p) => p.requestId != requestId));
+      giveBack(uncertain: unknown || (failedCard != null && retrying));
       final failure = _sendFailure(e);
       state = state.copyWith(pending: _placePending(), error: failure.text, errorDetail: failure.detail);
       if (ref.exists(chatAlertsProvider)) {
@@ -1701,17 +1747,13 @@ class ChatController extends Notifier<ChatState> {
       }
       final edited = text.trim();
       if (edited.isEmpty && current.attachments.isEmpty) return false;
-      _pending = List.unmodifiable([
-        for (final p in _pending) p.requestId == current.requestId ? p.failedAt(p.failureSeq!, editedText: edited) : p,
-      ]);
-      state = state.copyWith(pending: _placePending());
-      final ok = await send(edited, attachments: current.attachments);
-      if (!_currentOperation(operation)) return false;
-      if (ok) {
-        _pending = List.unmodifiable(_pending.where((p) => p.requestId != current.requestId));
-        _publish();
-      }
-      return ok;
+      final ok = await _send(
+        edited,
+        attachments: current.attachments,
+        originalRequestId: edited == current.text ? current.retryRequestId : null,
+        failedCard: current,
+      );
+      return ok && _currentOperation(operation);
     } finally {
       _retryingFailed.remove(prompt.requestId);
     }
@@ -1731,15 +1773,29 @@ class ChatController extends Notifier<ChatState> {
     return false;
   }
 
-  /// Prompts taken out of the inbox will not be put back (this app stopped
-  /// owning that conversation first): their bubbles go, and the screen puts
-  /// their text back, instead of leaving them waiting forever.
-  List<PendingPrompt> _retireTaken(List<PendingPrompt> prompts) {
-    if (prompts.isEmpty || !ref.mounted) return const [];
-    final gone = {for (final prompt in prompts) prompt.requestId};
-    _pending = List.unmodifiable(_pending.where((p) => !gone.contains(p.requestId)));
-    state = state.copyWith(pending: _placePending());
-    return List.unmodifiable(prompts);
+  /// A replaced follow cannot safely refill the composer. On the same Host
+  /// keep every removed, unconfirmed message as an editable card instead.
+  List<PendingPrompt> _retireTaken(Object hostScope, List<PendingPrompt> prompts) {
+    if (!ref.mounted || !identical(hostScope, _approvalScope) || prompts.isEmpty) return const [];
+    final inbox = _inboxIds();
+    final echoed = {for (final item in _transcript.items.whereType<UserChatItem>()) item.requestId};
+    final cards = {
+      for (final p in prompts)
+        if (!inbox.contains(p.requestId) &&
+            !echoed.contains(p.requestId) &&
+            !_claimedAt.containsKey(p.requestId) &&
+            !_isMoving(p.requestId))
+          p.requestId: p.failed ? p : p.failedAt(_transcript.cursor),
+    };
+    if (cards.isNotEmpty) {
+      _pending = List.unmodifiable([
+        for (final p in _pending)
+          if (!cards.containsKey(p.requestId)) p,
+        ...cards.values,
+      ]);
+      state = state.copyWith(pending: _placePending());
+    }
+    return const [];
   }
 
   /// A message went out: one more turn in the usage statistics (only how
@@ -2126,7 +2182,8 @@ class ChatController extends Notifier<ChatState> {
   }
 
   /// A false send with this identity may still receive a durable echo.
-  bool awaitingPromptOutcome(String requestId) => _unsettled?.requestId == requestId;
+  bool awaitingPromptOutcome(String requestId) =>
+      _unsettled?.requestId == requestId || _pending.any((p) => p.retryRequestId == requestId);
 
   /// The stop key. What waits in the inbox then goes right away, as if the
   /// turn had ended: DSH keeps the inbox across a stop but starts no turn
@@ -2137,12 +2194,13 @@ class ChatController extends Notifier<ChatState> {
     final client = _client;
     if (client == null || !_canControl || !state.running || state.stopping) return const [];
     final operation = _ChatOperation(ref, client, _syncScope);
+    final hostScope = _approvalScope;
     if (!await _stop(operation, failure: appL10n.stateChatStopFailed) || !_currentOperation(operation)) {
       return const [];
     }
     final last = _waiting().lastOrNull;
     if (last == null || !last.resendable || !await _takeOut(operation, last)) return const [];
-    if (!_currentOperation(operation)) return _retireTaken([last]);
+    if (!_currentOperation(operation)) return _retireTaken(hostScope, [last]);
     return _putBack(operation, [last]);
   }
 
@@ -2152,8 +2210,8 @@ class ChatController extends Notifier<ChatState> {
   /// already means the agent has read it, and nothing is stopped. After the
   /// old turn ends it goes back, which starts the next turn. If the stop
   /// fails, the removed prompt stays visible for retry. Prompts queued
-  /// behind it go back after it, or they would overtake it. Resolves to what
-  /// could not be put back (the screen returns it to the composer).
+  /// behind it go back after it, or they would overtake it. The composer
+  /// takes one failed draft. Other failures stay visible as retry cards.
   Future<List<PendingPrompt>> sendNow(PendingPrompt prompt) async {
     final client = _client;
     if (client == null || !_canControl || prompt.isAutomatic || prompt.inboxId == null || !prompt.resendable) {
@@ -2166,7 +2224,7 @@ class ChatController extends Notifier<ChatState> {
         if (p.slot == InboxSlot.nextTurn && p.resendable) p,
     ];
     if (!await _takeOut(operation, prompt)) return const [];
-    if (!_currentOperation(operation)) return _retireTaken([prompt]);
+    if (!_currentOperation(operation)) return _retireTaken(hostScope, [prompt]);
     if (_transcript.running) {
       final accepted = await _stop(operation);
       final idle = accepted && await _waitForIdleAfterStop(operation);
@@ -2192,10 +2250,10 @@ class ChatController extends Notifier<ChatState> {
     }
     final moved = [prompt];
     for (final p in behind) {
-      if (!_currentOperation(operation)) return _retireTaken(moved);
+      if (!_currentOperation(operation)) return _retireTaken(hostScope, moved);
       if (await _takeOut(operation, p)) moved.add(p);
     }
-    if (!_currentOperation(operation)) return _retireTaken(moved);
+    if (!_currentOperation(operation)) return _retireTaken(hostScope, moved);
     return _putBack(operation, moved);
   }
 
@@ -2241,15 +2299,20 @@ class ChatController extends Notifier<ChatState> {
   /// its queue, and would only acknowledge the old one again), its bubble
   /// following it; files staged anew (taking a prompt out retired their
   /// receipts), an interjection as one again. The first to arrive after a
-  /// stop starts the next turn. Resolves to the ones that did not make it
-  /// back; their bubbles go and the banner says why.
+  /// stop starts the next turn. Only the first failure goes to the composer.
   Future<List<PendingPrompt>> _putBack(_ChatOperation operation, List<PendingPrompt> prompts) async {
+    final hostScope = _approvalScope;
     final lost = <PendingPrompt>[];
-    Object? failure;
-    for (final taken in prompts) {
-      if (!_currentOperation(operation)) return _retireTaken([...lost, taken]);
-      // A retry after an unclear answer keeps this id ([_unsettled]).
-      final prompt = _reissue(taken);
+    final failures = <String, Object>{};
+    PendingPrompt asCard(PendingPrompt p) => p.failedAt(
+      _transcript.cursor,
+      retryRequestId: _outcomeUnknown(failures[p.requestId]!, p.attachments) ? p.requestId : null,
+    );
+    List<PendingPrompt> retire(int next) => _retireTaken(hostScope, [...lost.map(asCard), ...prompts.skip(next)]);
+
+    for (var i = 0; i < prompts.length; i++) {
+      if (!_currentOperation(operation)) return retire(i);
+      final prompt = _reissue(prompts[i]);
       try {
         await _deliver(
           operation,
@@ -2259,31 +2322,47 @@ class ChatController extends Notifier<ChatState> {
           requestId: prompt.requestId,
           mode: prompt.slot == InboxSlot.nextStep ? PromptMode.steer : PromptMode.queue,
         );
-        if (!_currentOperation(operation)) return const [];
+        if (!_currentOperation(operation)) return retire(i + 1);
         // Back in the inbox: taking it out does not withdraw it.
         _withdrawn.remove(prompt.requestId);
       } catch (e) {
-        if (!_currentOperation(operation)) return const [];
-        // Its echo already came: it got there.
-        if (!_pending.any((p) => p.requestId == prompt.requestId)) continue;
+        if (!ref.mounted || !identical(hostScope, _approvalScope)) return const [];
         lost.add(prompt);
-        failure = e;
-        if (_outcomeUnknown(e, prompt.attachments)) {
-          _unsettled = (content: _contentKey(prompt.text, prompt.attachments), requestId: prompt.requestId);
-        }
+        failures[prompt.requestId] = e;
+        if (!_currentOperation(operation)) return retire(i + 1);
       } finally {
         if (_currentOperation(operation)) _finishMoving(operation, prompt.requestId);
       }
     }
-    // Never return a retired Host's content into the replacement composer.
-    if (!_currentOperation(operation)) return const [];
-    if (failure != null) {
-      final gone = {for (final p in lost) p.requestId};
-      _pending = List.unmodifiable(_pending.where((p) => !gone.contains(p.requestId)));
-      _showError(_sendFailure(failure));
+    if (!_currentOperation(operation)) return retire(prompts.length);
+    // A late echo, inbox entry or claim can settle an earlier failure while
+    // later messages are still being put back. Don't redeliver it.
+    final inbox = _inboxIds();
+    final pending = {for (final p in _pending) if (!p.failed) p.requestId};
+    lost.removeWhere(
+      (p) =>
+          !pending.contains(p.requestId) ||
+          inbox.contains(p.requestId) ||
+          _claimedAt.containsKey(p.requestId) ||
+          _withdrawn.contains(p.requestId),
+    );
+    if (lost.isEmpty) {
+      _publish();
+      return const [];
     }
+    final first = lost.first;
+    final failure = failures[first.requestId]!;
+    _unsettled = _outcomeUnknown(failure, first.attachments)
+        ? (content: _contentKey(first.text, first.attachments), requestId: first.requestId)
+        : null;
+    final cards = {for (final prompt in lost.skip(1)) prompt.requestId: asCard(prompt)};
+    _pending = List.unmodifiable([
+      for (final p in _pending)
+        if (p.requestId != first.requestId) cards[p.requestId] ?? p,
+    ]);
+    _showError(_sendFailure(failure));
     _publish();
-    return lost;
+    return [first];
   }
 
   /// [prompt]'s bubble and move under a new request id, for [_putBack].
