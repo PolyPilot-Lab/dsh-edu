@@ -534,7 +534,13 @@ class EduBoardArchive {
       }
     }
     // A non-final column insertion changes the flattened prefix even when the board grows.
-    final limit = shorter ? null : sharedEduBoardStepCount(prior, next);
+    // A background title correction changes the derived ledger key. It is
+    // not a learner action and must not reopen a fully concealed snapshot.
+    final limit = !liveUpdate && previous.revealedCount == 0
+        ? 0
+        : shorter
+        ? null
+        : sharedEduBoardStepCount(prior, next);
     return _saveSnapshot(root, document.copyWith(
       sourceDigest: document.sourceDigest ?? previous.sourceDigest,
       supersededDigests: shorter
