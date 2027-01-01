@@ -187,6 +187,253 @@ void main() {
     expect(container.read(eduOnboardingProvider).profile.completed, isTrue);
   });
 
+  testWidgets('R1: blocked subject toggle + immediate launch uses committed queued profile for starter & surface', (
+    tester,
+  ) async {
+    final firstEditGate = Completer<bool>();
+    var writeCalls = 0;
+    EduOnboardingStarterLesson? launchedLesson;
+    var completed = false;
+
+    final container = ProviderContainer(
+      overrides: [
+        eduOnboardingPrefsWriterProvider.overrideWithValue((key, value) async {
+          writeCalls++;
+          if (writeCalls == 1) {
+            final ok = await firstEditGate.future;
+            if (!ok) return false;
+          }
+          final prefs = await SharedPreferences.getInstance();
+          return prefs.setString(key, value);
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: withTestFonts(applyEduStudioTheme(buildLightTheme())),
+          home: EduOnboardingWizard(
+            includeWelcomeSandbox: false,
+            syncBookshelfOnComplete: false,
+            onLaunchStarterLesson: (lesson) => launchedLesson = lesson,
+            onComplete: () => completed = true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Advance to ready step while subjects are still default (['高等数学', ...]).
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-next')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-next')));
+    await tester.pumpAndSettle();
+
+    // Queue a blocked subject + paper edit in the controller, then immediately launch starter lesson!
+    final editFuture = container.read(eduOnboardingProvider.notifier).setSubjects(['线性代数']);
+    final paperFuture = container.read(eduOnboardingProvider.notifier).setPaperStyle(EduPaperPreference.chalkboard);
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-launch-starter')));
+    await tester.pump();
+
+    // Release the blocked first edit; completeOnboarding must wait for both queued edits and use committed values!
+    firstEditGate.complete(true);
+    await editFuture;
+    await paperFuture;
+    await tester.pumpAndSettle();
+
+    expect(completed, isTrue);
+    expect(launchedLesson?.id, 'starter-linalg-vectors');
+    expect(container.read(eduBoardActiveSurfaceProvider), EduBoardSurface.chalkboard);
+    expect(container.read(eduOnboardingProvider).profile.subjects, ['线性代数']);
+  });
+
+  testWidgets('R1: slow save locks PopScope, keyboard focus, and statusFooter actions', (tester) async {
+    final writeGate = Completer<bool>();
+    var footerTapped = 0;
+
+    final container = ProviderContainer(
+      overrides: [
+        eduOnboardingPrefsWriterProvider.overrideWithValue((_, _) => writeGate.future),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final navKey = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          navigatorKey: navKey,
+          theme: withTestFonts(applyEduStudioTheme(buildLightTheme())),
+          home: Builder(
+            builder: (ctx) => Scaffold(
+              body: ElevatedButton(
+                key: const ValueKey('open-replay'),
+                onPressed: () {
+                  Navigator.of(ctx).push(
+                    MaterialPageRoute<void>(
+                      builder: (routeCtx) => EduOnboardingWizard(
+                        includeWelcomeSandbox: false,
+                        isReplay: true,
+                        syncBookshelfOnComplete: false,
+                        statusFooter: TextButton(
+                          key: const ValueKey('wizard-footer-action'),
+                          onPressed: () => footerTapped++,
+                          child: const Text('Footer Action'),
+                        ),
+                        onComplete: () => Navigator.of(routeCtx).pop(),
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('open-replay')));
+    await tester.pumpAndSettle();
+
+    // Focus custom subject text field, then step to Ready and start slow save.
+    final customField = find.byKey(const ValueKey('edu-wizard-custom-subject-field'));
+    await tester.ensureVisible(customField);
+    await tester.pumpAndSettle();
+    await tester.tap(customField);
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-next')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-next')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-finish')));
+    await tester.pump();
+
+    // PopScope must block popping the replayed wizard route mid-save (both maybePop & system back).
+    await navKey.currentState!.maybePop();
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(find.byType(EduOnboardingWizard), findsOneWidget);
+
+    // Status footer button must be absorbed/locked mid-save.
+    await tester.tap(find.byKey(const ValueKey('wizard-footer-action')), warnIfMissed: false);
+    await tester.pump();
+    expect(footerTapped, 0);
+
+    // Keyboard focus must be released (no active EditableText focus).
+    expect(FocusManager.instance.primaryFocus?.context?.widget is EditableText, isFalse);
+
+    // Release save -> closes route cleanly.
+    writeGate.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.byType(EduOnboardingWizard), findsNothing);
+  });
+
+  testWidgets('R1: custom subject save failure preserves input and retries cleanly', (tester) async {
+    var allowSave = false;
+    final container = ProviderContainer(
+      overrides: [
+        eduOnboardingPrefsWriterProvider.overrideWithValue((key, value) async {
+          if (!allowSave) return false;
+          final prefs = await SharedPreferences.getInstance();
+          return prefs.setString(key, value);
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: withTestFonts(applyEduStudioTheme(buildLightTheme())),
+          home: EduOnboardingWizard(
+            includeWelcomeSandbox: false,
+            syncBookshelfOnComplete: false,
+            onComplete: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final fieldFinder = find.byKey(const ValueKey('edu-wizard-custom-subject-field'));
+    final addBtnFinder = find.byKey(const ValueKey('edu-wizard-add-subject-btn'));
+    await tester.ensureVisible(fieldFinder);
+    await tester.pumpAndSettle();
+    await tester.enterText(fieldFinder, '量子光学');
+    await tester.ensureVisible(addBtnFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(addBtnFinder);
+    await tester.pumpAndSettle();
+
+    // Save failed -> text MUST be preserved in input, error & retry button shown!
+    expect(tester.widget<TextField>(fieldFinder).controller?.text, '量子光学');
+    expect(find.byKey(const ValueKey('edu-wizard-subject-error')), findsOneWidget);
+    final retryFinder = find.byKey(const ValueKey('edu-wizard-subject-retry'));
+    expect(retryFinder, findsOneWidget);
+    expect(container.read(eduOnboardingProvider).profile.subjects, isNot(contains('量子光学')));
+
+    // Storage recovers -> tapping Retry adds the subject and clears the input & error!
+    allowSave = true;
+    await tester.ensureVisible(retryFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(retryFinder);
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<TextField>(fieldFinder).controller?.text, isEmpty);
+    expect(find.byKey(const ValueKey('edu-wizard-subject-error')), findsNothing);
+    expect(container.read(eduOnboardingProvider).profile.subjects, contains('量子光学'));
+  });
+
+  testWidgets('replay mode Skip preserves original completed=true and prior preferences', (tester) async {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final ctrl = container.read(eduOnboardingProvider.notifier);
+    await ctrl.ready;
+    await ctrl.setSubjects(['自动控制原理']);
+    await ctrl.setTutorStyle(EduTutorStyle.strictClosedBook);
+    await ctrl.setPaperStyle(EduPaperPreference.plain);
+    await ctrl.completeOnboarding(syncBookshelf: false);
+
+    var closed = false;
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: withTestFonts(applyEduStudioTheme(buildLightTheme())),
+          home: EduOnboardingWizard(
+            includeWelcomeSandbox: false,
+            isReplay: true,
+            syncBookshelfOnComplete: false,
+            onComplete: () => closed = true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Mutate stage during replay browsing, then tap Skip -> original completed & prefs restored!
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-stage-highSchool')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('edu-wizard-skip')));
+    await tester.pumpAndSettle();
+
+    expect(closed, isTrue);
+    final restored = container.read(eduOnboardingProvider).profile;
+    expect(restored.completed, isTrue);
+    expect(restored.skipped, isFalse);
+    expect(restored.subjects, ['自动控制原理']);
+    expect(restored.tutorStyle, EduTutorStyle.strictClosedBook);
+    expect(restored.paperStyle, EduPaperPreference.plain);
+  });
+
   testWidgets('surfaces honest error banner and retries cleanly when save fails', (tester) async {
     var shouldSucceed = false;
     var completed = false;

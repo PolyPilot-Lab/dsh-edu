@@ -178,6 +178,40 @@ void main() {
       expect(status, contains('直线'));
     });
 
+    testWidgets('R2: pointer down + 3 moves (0.3, 7) then cancel clears stroke and NEVER triggers ink', (
+      tester,
+    ) async {
+      final interacted = <String>[];
+      await tester.pumpWidget(
+        wrap(
+          EduOnboardingSandbox(
+            initialToy: EduSandboxToy.ink,
+            compact: true,
+            onInteracted: interacted.add,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final canvasFinder = find.byKey(const ValueKey('edu-sandbox-ink-canvas'));
+      final rect = tester.getRect(canvasFinder);
+      final start = Offset(rect.center.dx, rect.top + 16);
+
+      final stroke = await tester.startGesture(start);
+      for (var i = 0; i < 3; i++) {
+        await stroke.moveBy(const Offset(0.3, 7.0));
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      await stroke.cancel();
+      await tester.pumpAndSettle();
+
+      expect(interacted, isEmpty);
+      expect(find.byKey(const ValueKey('edu-sandbox-clear-ink')), findsNothing);
+      final status = tester.widget<Text>(find.byKey(const ValueKey('edu-sandbox-ink-status'))).data ?? '';
+      expect(status, isNot(contains('已规整为')));
+      expect(find.text('已试 0/3'), findsOneWidget);
+    });
+
     testWidgets('ink sandbox demo circle snaps cleanly via real EduShapeRecognizer', (tester) async {
       final interacted = <String>[];
       await tester.pumpWidget(wrap(EduOnboardingSandbox(onInteracted: interacted.add)));
@@ -223,9 +257,37 @@ void main() {
     expect(interacted.where((id) => id == 'derivation').length, 1);
   });
 
+  testWidgets('R2: English derivation wrong options render pure English with zero Chinese text', (tester) async {
+    final cjkRe = RegExp(r'[\u4e00-\u9fff]');
+    await tester.pumpWidget(
+      wrap(
+        const EduOnboardingSandbox(initialToy: EduSandboxToy.derivation, english: true),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    for (final expr in ['x = 1', 'x^2 + x = 0', 'x*(x - 1) = 0']) {
+      await tester.tap(find.byKey(ValueKey('edu-sandbox-deriv-$expr')));
+      await tester.pumpAndSettle();
+      final resultBox = find.byKey(const ValueKey('edu-sandbox-deriv-result'));
+      expect(resultBox, findsOneWidget);
+      final texts = tester
+          .widgetList<Text>(find.descendant(of: resultBox, matching: find.byType(Text)))
+          .map((t) => t.data ?? '')
+          .join(' ');
+      expect(texts, isNotEmpty);
+      expect(cjkRe.hasMatch(texts), isFalse, reason: 'Unexpected Chinese in English derivation result ($expr): $texts');
+    }
+  });
+
   testWidgets('renders cleanly with zero overflow across 320dp 2x English/Chinese compact, tablet, and desktop dark', (
     tester,
   ) async {
+    final paneKeys = {
+      EduSandboxToy.equation: const ValueKey('edu-sandbox-equation-pane'),
+      EduSandboxToy.ink: const ValueKey('edu-sandbox-ink-pane'),
+      EduSandboxToy.derivation: const ValueKey('edu-sandbox-derivation-pane'),
+    };
     for (final (size, compact, dark, scale, english) in [
       (const Size(320, 640), true, false, 2.0, false),
       (const Size(320, 640), true, false, 2.0, true),
@@ -240,12 +302,29 @@ void main() {
       for (final toy in EduSandboxToy.values) {
         await tester.pumpWidget(
           wrap(
-            EduOnboardingSandbox(initialToy: toy, compact: compact, english: english),
+            EduOnboardingSandbox(
+              key: ValueKey('sandbox-${size.width}x${size.height}-$dark-$english-${toy.id}'),
+              initialToy: toy,
+              compact: compact,
+              english: english,
+            ),
             dark: dark,
             textScale: scale,
           ),
         );
         await tester.pumpAndSettle();
+        expect(
+          find.byKey(paneKeys[toy]!),
+          findsOneWidget,
+          reason: 'Expected pane for toy=$toy at $size dark=$dark english=$english',
+        );
+        if (toy == EduSandboxToy.derivation) {
+          final wrongChip = find.byKey(const ValueKey('edu-sandbox-deriv-x = 1'));
+          await tester.ensureVisible(wrongChip);
+          await tester.tap(wrongChip);
+          await tester.pumpAndSettle();
+          expect(find.byKey(const ValueKey('edu-sandbox-deriv-result')), findsOneWidget);
+        }
         expect(
           tester.takeException(),
           isNull,
