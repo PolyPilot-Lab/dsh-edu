@@ -137,6 +137,81 @@ void main() {
       expect(utf8.decode(payload!.bytes), prompt);
     });
 
+    test('deleting the last legacy copy keeps its assisted key across restart and reimport', () async {
+      final first = paper('求 2+2 的值');
+      final original = legacy('old-paper', first.extracted.pages.single.text);
+      await seed([original]);
+      final shelf = await openShelf();
+      final viewedKey = _key(eduQuestionsFromRecord((await shelf.ensureSubject('数学')).materials.single).single);
+      expect(viewedKey, oldKey);
+      expect((await writer.recordView(key: viewedKey)).ok, isTrue);
+      expect(await shelf.removeMaterial('math', original.id), isTrue);
+
+      final raw = await (await repo.storageFile()).readAsString();
+      final deleted = EduBookshelfState.parse(raw).bookById('math')!;
+      expect(deleted.materials, isEmpty);
+      expect(deleted.removedLegacyNumbers, {
+        original.paperTag: ['1'],
+      });
+      for (final privateText in [original.id, original.fileName, '求 2+2 的值', '秘密解析']) {
+        expect(raw, isNot(contains(privateText)));
+      }
+
+      final reopened = await openShelf();
+      final namesake = await save(reopened, paper('求 1+3 的值'));
+      final namesakeKey = _key(eduQuestionsFromRecord(namesake).single);
+      expect(namesakeKey, isNot(oldKey));
+      final restartedWriter = StudyLedgerLocalWriter.forFs(GuestFs(root));
+      expect((await restartedWriter.recordIndependentPass(key: namesakeKey)).ok, isTrue);
+
+      final repeated = await save(reopened, first);
+      final key = _key(eduQuestionsFromRecord(repeated).single);
+      expect(key, oldKey);
+      expect((await restartedWriter.recordIndependentPass(key: key)).blocked, 'assisted_attempt');
+      final book = (await repo.load()).bookById('math')!;
+      expect(book.removedLegacyNumbers, isEmpty);
+      expect(eduSprintQuestionsForBook(book).map(_key), [namesakeKey, oldKey]);
+    });
+
+    test('repeated labels with their own tagged keys never reserve a file-level key', () async {
+      final original = legacy('old', '1. 求 3+4 的结果是多少？\n1. 求 4+5 的结果是多少？');
+      await seed([original]);
+      final shelf = await openShelf();
+      expect(eduQuestionsFromRecord(original), hasLength(2));
+      expect(await shelf.removeMaterial('math', original.id), isTrue);
+      expect((await repo.load()).bookById('math')!.removedLegacyNumbers, isEmpty);
+    });
+
+    test('a remaining copy or undo keeps legacy numbers on the material alone', () async {
+      final original = legacy('a', '1. 求 3+4 的结果是多少？\n1. 求 4+5 的结果是多少？\n2. 求 5+6 的结果是多少？');
+      await seed([original, original.copyWith(id: 'copy')]);
+      final shelf = await openShelf();
+      await shelf.removeMaterial('math', 'copy');
+      expect((await repo.load()).bookById('math')!.removedLegacyNumbers, isEmpty);
+      final removed = await shelf.removeMaterials('math', {'a'});
+      expect((await repo.load()).bookById('math')!.removedLegacyNumbers, {
+        original.paperTag: ['2'],
+      });
+      expect(await shelf.restoreMaterials('math', removed), isTrue);
+      final restored = (await repo.load()).bookById('math')!;
+      expect(restored.materials, [original]);
+      expect(restored.removedLegacyNumbers, isEmpty);
+    });
+
+    test('deleting all legacy namesakes preserves only unambiguous numbers on reimport', () async {
+      const text = '2. 求 4+5 的结果是多少？\n1. 求 3+4 的结果是多少？';
+      await seed([legacy('a', '1. 求 1+2 的结果是多少？'), legacy('b', text)]);
+      final before = (await repo.load()).bookById('math')!;
+      final keys = eduQuestionsFromRecord(before.materials.last).map(_key).toList();
+      expect(keys.first, '数学/试卷.csv·第2题');
+      expect(keys.last, isNot(oldKey));
+      final shelf = await openShelf();
+      await shelf.removeMaterials('math', {'a', 'b'});
+      final intake = EduMaterialIntakePipeline.analyze(fileName: '试卷.csv', rawText: text);
+      final repeated = await save(await openShelf(), intake);
+      expect(eduQuestionsFromRecord(repeated).map(_key), keys);
+    });
+
     test('repeated numbers in another paper never owned a unique legacy key', () async {
       await seed([
         legacy('a', '1. 求 3+4 的结果是多少？\n1. 求 4+5 的结果是多少？\n2. 求 5+6 的结果是多少？'),

@@ -162,6 +162,19 @@ void main() {
       expect(EduOnboardingProfile.tryFromJson(42), isNull);
     });
 
+    test('starter ink is per subject while identical retests keep one exposure history', () {
+      EduBoardDoc lesson(String subject) => parseEduBoard(eduStarterLessonFor(subject: subject).boardJson)!;
+      for (final (a, b) in [('高等数学', '数学'), ('线性代数', '矩阵'), ('算法', '数据结构'), ('英语', '历史')]) {
+        final left = lesson(a);
+        final right = lesson(b);
+        expect(left.id, isNot(right.id));
+        expect(left.effectiveLedgerKey, right.effectiveLedgerKey);
+        expect(left.steps.firstWhere((s) => s.closedBook != null).closedBook!.variantKey,
+            right.steps.firstWhere((s) => s.closedBook != null).closedBook!.variantKey);
+      }
+      expect(lesson('  Math   I ').id, lesson('math i').id);
+    });
+
     test('every curated starter lesson parses strictly with real labs and expectedAnswer', () {
       // 1. Calculus branch -> expr_calculus lab + expectedAnswer='2'
       for (final style in EduTutorStyle.values) {
@@ -196,6 +209,16 @@ void main() {
       expect(plane.vectors.length, 2);
       expect(plane.matrix, [2.0, 1.0, 0.0, 1.5]);
       expect(plane.determinant, closeTo(3.0, 1e-6));
+      expect(plane.showUnitSquare, isTrue);
+      expect(linalg.tagline, contains('滑杆'));
+      expect(plane.label, contains('滑杆'));
+      final instructions = linalgDoc.steps.first.body;
+      expect(instructions, contains('矩阵变换'));
+      expect(instructions, contains('拉到 0%'));
+      expect(instructions, contains('面积为 1'));
+      expect(instructions, contains('100%'));
+      expect(instructions, contains('增至 3'));
+      expect(instructions, isNot(contains('拖动向量')));
       expect(linalgDoc.steps.last.closedBook?.expectedAnswer, '10');
 
       // 3. Algorithms / CS branch -> closedBook expectedAnswer='10'

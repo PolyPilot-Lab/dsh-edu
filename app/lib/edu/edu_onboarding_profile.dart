@@ -4,6 +4,8 @@
 
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
+
 import 'edu_bookshelf_model.dart';
 
 /// Current schema version for persisted [EduOnboardingProfile] payloads.
@@ -299,6 +301,14 @@ EduOnboardingStarterLesson eduStarterLessonFor({
 }) {
   final normalized = normalizeEduSubjectDisplayName(subject);
   final lower = normalized.toLowerCase();
+
+  // A template shares its quiz across subjects. Its ink and archive belong
+  // to one subject only. Keep existing IDs for the original default lessons.
+  String boardId(String template, String primary) {
+    if (lower.isEmpty || lower == primary) return template;
+    return '$template-${sha256.convert(utf8.encode(lower)).toString().substring(0, 20)}';
+  }
+
   final directive = style.directiveZh;
   final boardTutorWhy = '当前导师策略：$directive（闭卷自检环节严格禁提示优先，须先独立作答。）';
 
@@ -312,10 +322,10 @@ EduOnboardingStarterLesson eduStarterLessonFor({
       sampleFormula: r"f(x) = x^2 - 2x - 3,\quad f'(x) = 2x - 2",
       promptToTutor: '我想用互动白板开始我的第一节「$effectiveSubject」课：带我从导数几何意义与切线斜率切入，然后出一道闭卷变式题检查我是否真懂。$directive',
       boardJson: jsonEncode({
-        'id': 'starter-calculus-tangent',
+        'id': boardId('starter-calculus-tangent', '高等数学'),
         'title': '首节互动课：导数切线与极值直觉',
         'subject': effectiveSubject,
-        'ledgerKey': '$effectiveSubject::导数切线与极值直觉',
+        'ledgerKey': '高等数学::导数切线与极值直觉',
         'reveal': 'step',
         'columns': [
           {
@@ -365,7 +375,7 @@ EduOnboardingStarterLesson eduStarterLessonFor({
                   'kind': 'calculation',
                   'expectedAnswer': '2',
                   'hint': '先求一阶导数 g\'(x) = 2x - 4，再令它等于 0。',
-                  'variantKey': '$effectiveSubject::导数切线与极值直觉::v1',
+                  'variantKey': '高等数学::导数切线与极值直觉::v1',
                 },
               },
             ],
@@ -380,14 +390,14 @@ EduOnboardingStarterLesson eduStarterLessonFor({
       id: 'starter-linalg-vectors',
       subject: normalized,
       title: '首节互动课：线性变换与行列式面积缩放',
-      tagline: '拖动二维基向量，亲眼看见 2×2 矩阵如何拉伸空间与改变面积',
+      tagline: '拖动「矩阵变换」滑杆，观察单位正方形怎样变成面积为 3 的平行四边形',
       sampleFormula: r'\det(A) = ad - bc',
       promptToTutor: '我想用互动白板开始我的第一节「$normalized」课：从 2×2 矩阵对基向量的几何变换讲起，再出闭卷小检。$directive',
       boardJson: jsonEncode({
-        'id': 'starter-linalg-vectors',
+        'id': boardId('starter-linalg-vectors', '线性代数'),
         'title': '首节互动课：线性变换与行列式面积缩放',
         'subject': normalized,
-        'ledgerKey': '$normalized::线性变换与行列式面积缩放',
+        'ledgerKey': '线性代数::线性变换与行列式面积缩放',
         'reveal': 'step',
         'columns': [
           {
@@ -398,12 +408,12 @@ EduOnboardingStarterLesson eduStarterLessonFor({
                 'id': 's1',
                 'kind': 'concept',
                 'title': '矩阵的列就是变换后的基向量',
-                'body': '拖动向量端点观察平行四边形面积变化：当两列共线时，面积塌缩为 0，行列式也为 0。',
+                'body': '先把「矩阵变换」滑杆拉到 0%，此时是单位矩阵，正方形面积为 1。再拉到 100%，观察面积如何增至 3，恰好等于行列式的绝对值。',
                 'why': boardTutorWhy,
                 'formula': r'A = \begin{pmatrix} 2 & 1 \\ 0 & 1.5 \end{pmatrix},\quad \det(A) = 3',
                 'lab': {
                   'type': 'vector_plane',
-                  'label': '拖动基向量观察行列式面积',
+                  'label': '拖动滑杆，观察面积 |det| 的变化',
                   'matrix': [2.0, 1.0, 0.0, 1.5],
                   'showUnitSquare': true,
                   'vectors': [
@@ -428,7 +438,7 @@ EduOnboardingStarterLesson eduStarterLessonFor({
                   'kind': 'calculation',
                   'expectedAnswer': '10',
                   'hint': '主对角线乘积减去副对角线乘积：3×4 - 1×2。',
-                  'variantKey': '$normalized::线性变换与行列式面积缩放::v1',
+                  'variantKey': '线性代数::线性变换与行列式面积缩放::v1',
                 },
               },
             ],
@@ -447,10 +457,10 @@ EduOnboardingStarterLesson eduStarterLessonFor({
       sampleFormula: r'lo \le target \le hi,\quad mid = lo + \lfloor (hi - lo)/2 \rfloor',
       promptToTutor: '我想用互动白板开始我的第一节「$normalized」课：用循环不变量拆解二分查找的边界坑，并闭卷手写关键条件。$directive',
       boardJson: jsonEncode({
-        'id': 'starter-algo-invariant',
+        'id': boardId('starter-algo-invariant', '算法'),
         'title': '首节互动课：循环不变量消灭二分死循环',
         'subject': normalized,
-        'ledgerKey': '$normalized::二分查找循环不变量',
+        'ledgerKey': '线性代数::二分查找循环不变量',
         'reveal': 'step',
         'columns': [
           {
@@ -487,7 +497,7 @@ EduOnboardingStarterLesson eduStarterLessonFor({
                   'kind': 'calculation',
                   'expectedAnswer': '10',
                   'hint': '2 的几次方等于 1024？',
-                  'variantKey': '$normalized::二分查找循环不变量::v1',
+                  'variantKey': '线性代数::二分查找循环不变量::v1',
                 },
               },
             ],
@@ -506,10 +516,10 @@ EduOnboardingStarterLesson eduStarterLessonFor({
     sampleFormula: r'\text{理解} = \text{直觉骨架} + \text{边界条件} + \text{无提示复现}',
     promptToTutor: '我想开启我的第一节「$fallbackSubject」互动白板课：先帮我梳理最核心的 1 个高频概念，列出常见易错边界，再出一道小检题验证我真懂。$directive',
     boardJson: jsonEncode({
-      'id': 'starter-general-active-recall',
+      'id': boardId('starter-general-active-recall', '综合自习'),
       'title': '首节互动课：$fallbackSubject 拆题与防自欺闭环',
       'subject': fallbackSubject,
-      'ledgerKey': '$fallbackSubject::拆题与防自欺闭环',
+      'ledgerKey': '综合自习::拆题与防自欺闭环',
       'reveal': 'step',
       'columns': [
         {
@@ -551,7 +561,7 @@ EduOnboardingStarterLesson eduStarterLessonFor({
                 ],
                 'correctOptionIndex': 2,
                 'hint': '受助或看过原题答案后，需要用同考点的换结构变式题重新无提示独立验证。',
-                'variantKey': '$fallbackSubject::拆题与防自欺闭环::v1',
+                'variantKey': '综合自习::拆题与防自欺闭环::v1',
               },
             },
             {
