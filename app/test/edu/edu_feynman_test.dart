@@ -7,6 +7,18 @@ import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+const _rigorousMvt =
+    '因为函数在闭区间 [a, b] 上连续且在开区间 (a, b) 内可导，本质上几何意义意味着端点割线斜率等于内部某点切线斜率，'
+    '所以拉格朗日中值定理成立；如果出现间断或尖点不可导则结论失效。';
+const _rateExplanation = '因为割线对应一段时间内的平均变化率，所以让两点距离趋近于零，就能得到这一点的瞬时变化率，也就是曲线在这里的切线斜率。';
+
+EduFeynmanSession _derivativeSession() => EduFeynmanSession.standalone(
+  title: '导数',
+  referenceExplanation: '导数描述瞬时变化率。',
+  keyConcepts: const ['导数'],
+  boundaryTraps: const [],
+);
+
 EduBoardDoc _sampleCalculusBoard() {
   const step1 = EduBoardStep(
     id: 's1',
@@ -157,6 +169,91 @@ void main() {
       expect(s2Score.passedIndependently, isFalse);
     });
 
+    test('specific boundary hints disqualify same-step retries even after restore, without counting a peek', () {
+      final base = EduFeynmanSession.fromBoardDoc(_sampleCalculusBoard());
+      expect(base.submitExplanation('s1', _rigorousMvt).currentState.passedIndependently, isTrue);
+
+      final hinted = base.submitExplanation('s1', '显然套公式可得');
+      expect(hinted.currentState.latestScore!.feedbackBullets.join(), contains('连续、可导'));
+      final retry = hinted.submitExplanation('s1', _rigorousMvt);
+      expect(retry.currentState.latestScore!.missedBoundaries, isEmpty);
+      expect(retry.currentState.latestScore!.passedIndependently, isFalse);
+      expect(retry.currentState.latestScore!.flags, contains(EduFeynmanDiagnosticFlag.boundaryHint));
+      final restored = EduFeynmanSession.tryDecodeJson(retry.encodeJson())!.submitExplanation('s1', _rigorousMvt);
+      expect(restored.currentState.passedIndependently, isFalse);
+      expect(restored.overallReport.independentPassCount, 0);
+      expect(restored.overallReport.peekedCount, 0);
+    });
+
+    test('generic writing advice alone preserves independent eligibility', () {
+      final base = EduFeynmanSession.standalone(
+        title: '中值定理',
+        referenceExplanation: _rigorousMvt,
+        keyConcepts: const ['中值定理'],
+        boundaryTraps: const ['连续', '可导'],
+      );
+      final blank = base.submitExplanation('concept_1', '  ');
+      expect(blank.currentState.latestScore!.buildAiStudentChallengePrompt(), isNot(contains('连续')));
+      expect(blank.overallReport.buildAiStudentChallengePrompt(), isNot(contains('可导')));
+      final brief = blank.submitExplanation('concept_1', '中值定理，连续且可导');
+      expect(brief.currentState.latestScore!.flags, [EduFeynmanDiagnosticFlag.tooBrief]);
+      expect(brief.submitExplanation('concept_1', _rigorousMvt).currentState.passedIndependently, isTrue);
+    });
+
+    test('fluent off-topic prose cannot pass a concept checkpoint, but a valid alias can', () {
+      final base = _derivativeSession();
+      final unrelated = base.submitExplanation(
+        'concept_1',
+        '因为今天天气晴朗，所以我把被子拿到阳台去晒，因此晚饭前就能收回来。如果明天下雨，就把晾衣架放到屋里，前提是窗户关好。',
+      );
+      expect(unrelated.currentState.latestScore!.matchedConcepts, isEmpty);
+      expect(unrelated.currentState.latestScore!.flags, contains(EduFeynmanDiagnosticFlag.missingConcept));
+      expect(unrelated.currentState.latestScore!.passedIndependently, isFalse);
+      expect(unrelated.overallReport.allPassedIndependently, isFalse);
+
+      final alias = base.submitExplanation('concept_1', _rateExplanation);
+      expect(alias.currentState.latestScore!.matchedConcepts, ['导数']);
+      expect(alias.currentState.passedIndependently, isTrue);
+      const open = EduFeynmanCheckpoint(stepId: 'open', title: '自由讲解', promptQuestion: '请用自己的话讲解。');
+      expect(evaluateFeynmanExplanation(checkpoint: open, explanation: _rateExplanation).passedIndependently, isTrue);
+    });
+
+    test('negating a necessary condition does not satisfy it, but positive synonyms still count', () {
+      final base = EduFeynmanSession.fromBoardDoc(_sampleCalculusBoard());
+      for (final claim in ['不连续且不可导', '无需连续也不要求可微', '不必在闭区间连续，也不需要在开区间可导', 'not continuous and not differentiable']) {
+        final attempt = base.submitExplanation('s1', '因为函数在区间内$claim，所以拉格朗日中值定理保证端点割线斜率等于内部某点切线斜率，因此结论成立。');
+        expect(attempt.currentState.latestScore!.missedBoundaries, containsAll(['连续', '可导']), reason: claim);
+        expect(attempt.currentState.passedIndependently, isFalse);
+      }
+      final valid = base.submitExplanation('s1', '因为函数在闭区间不断开，在开区间可微，所以拉格朗日中值定理保证端点割线斜率等于内部某点切线斜率，因此结论成立。');
+      expect(valid.currentState.passedIndependently, isTrue);
+    });
+
+    test('domain paraphrases and comparisons must refer to the required variable', () {
+      final base = EduFeynmanSession.standalone(
+        title: '对数',
+        referenceExplanation: '对数的真数为正，分母非零，根号内非负。',
+        keyConcepts: const ['对数'],
+        boundaryTraps: const ['x > 0', 'y ≠ 0', 'z ≥ 0'],
+      );
+      EduFeynmanRubricScore score(String claim) => base
+          .submitExplanation('concept_1', '因为对数的真数是 x，分母是 y，根号内是 z，所以前提是$claim，否则表达式在实数范围内可能没有定义。')
+          .currentState
+          .latestScore!;
+      for (final claim in ['y 大于零，z 不能为零，x 非负', 'ax > 0，by != 0，cz >= 0', '不要求 x > 0，没必要 y 非零，无需 z 非负']) {
+        final mixed = score(claim);
+        expect(mixed.missedBoundaries, base.currentCheckpoint.boundaryTraps, reason: claim);
+        expect(mixed.passedIndependently, isFalse);
+      }
+      for (final claim in [
+        'x 必须为正，y 不能为零，z 非负',
+        '0 < x，0 != y，0 <= z',
+        'x is positive, y is nonzero, z is non-negative',
+      ]) {
+        expect(score(claim).passedIndependently, isTrue, reason: claim);
+      }
+    });
+
     test('detects formula-only copying and too-brief explanations', () {
       final session = EduFeynmanSession.fromBoardDoc(_sampleCalculusBoard());
 
@@ -275,9 +372,7 @@ void main() {
   });
 
   group('EduFeynmanSheet widget flow & responsive layout', () {
-    testWidgets('multi-step flow: hand-wave flagged -> starter chip -> rigorous pass -> report & callbacks', (
-      tester,
-    ) async {
+    testWidgets('multi-step flow: specific hints affect only the assisted checkpoint', (tester) async {
       await _setViewport(tester, const Size(430, 860));
       String? sentPrompt;
       EduFeynmanReport? completedReport;
@@ -319,15 +414,11 @@ void main() {
       final textField = tester.widget<TextField>(find.byKey(const Key('feynman_explanation_input')));
       expect(textField.controller!.text, contains('本质上是因为'));
 
-      // Revise Step 1 with rigorous explanation -> independent pass.
-      await tester.enterText(
-        find.byKey(const Key('feynman_explanation_input')),
-        '因为函数在闭区间 [a, b] 上连续且在开区间 (a, b) 内可导，本质上几何意义意味着端点割线斜率等于内部某点切线斜率，'
-        '所以拉格朗日中值定理成立；如果出现间断或尖点不可导则结论失效。',
-      );
+      // Step 1 is now assisted because the diagnostic disclosed both prerequisites.
+      await tester.enterText(find.byKey(const Key('feynman_explanation_input')), _rigorousMvt);
       await tester.tap(find.byKey(const Key('feynman_evaluate_button')));
       await tester.pumpAndSettle();
-      expect(find.textContaining('独立讲透'), findsAtLeastNWidgets(1));
+      expect(find.textContaining('已获提示 · 非独立'), findsOneWidget);
 
       // Move to Step 2 and pass cleanly.
       final nextBtn = find.byKey(const Key('feynman_next_checkpoint_inline'));
@@ -351,7 +442,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('feynman_final_report')), findsOneWidget);
-      expect(find.text('独立讲透 2/2'), findsOneWidget);
+      expect(find.text('独立讲透 1/2'), findsOneWidget);
+      expect(find.text('偷看板书 0 关'), findsOneWidget);
 
       final sendPromptBtn = find.byKey(const Key('feynman_send_report_prompt'));
       await tester.ensureVisible(sendPromptBtn);
@@ -360,9 +452,59 @@ void main() {
 
       expect(sentPrompt, isNotNull);
       expect(sentPrompt!, contains('微积分核心定理精讲'));
+      expect(completedReport, isNull);
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
       expect(completedReport, isNotNull);
-      expect(completedReport!.independentPassCount, 2);
-      expect(completedReport!.allPassedIndependently, isTrue);
+      expect(completedReport!.independentPassCount, 1);
+      expect(completedReport!.allPassedIndependently, isFalse);
+    });
+
+    testWidgets('sending a report prompt before a peek leaves completion and the modal result in sync', (tester) async {
+      await _setViewport(tester, const Size(430, 860));
+      final passed = _derivativeSession().submitExplanation('concept_1', _rateExplanation);
+      final completions = <EduFeynmanReport>[];
+      final prompts = <String>[];
+      EduFeynmanReport? returned;
+      await tester.pumpWidget(
+        _wrapStudioApp(
+          Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  returned = await showEduFeynmanSheet(
+                    context,
+                    initialSession: passed,
+                    onSendToAiStudent: prompts.add,
+                    onCompleted: completions.add,
+                  );
+                },
+                child: const Text('开始'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      Future<void> tap(Finder button) async {
+        await tester.ensureVisible(button);
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+      }
+
+      final report = find.byKey(const Key('feynman_footer_report_button'));
+      await tap(find.text('开始'));
+      await tap(report);
+      await tap(find.byKey(const Key('feynman_send_report_prompt')));
+      expect(prompts.single, contains('独立讲透 1/1'));
+      expect(completions, isEmpty);
+      await tap(find.text('返回关卡'));
+      await tap(find.byKey(const Key('feynman_peek_toggle')));
+      await tap(report);
+      await tap(find.byKey(const Key('feynman_complete_button')));
+      expect(returned!.independentPassCount, 0);
+      expect(returned!.peekedCount, 1);
+      expect(completions.single, same(returned));
     });
 
     testWidgets('peek toggle reveals hidden board and permanently caps step independence', (tester) async {

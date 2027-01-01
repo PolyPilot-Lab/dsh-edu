@@ -16,7 +16,9 @@ import '../board/edu_board_model.dart';
 /// Diagnostic failure modes detected locally during a Feynman teach-back pass.
 enum EduFeynmanDiagnosticFlag {
   handWaving(label: '检测到跳步套话', shortLabel: '跳步套话', guidance: '删掉"显然/同理可得/直接套公式"等跳步措辞，补出背后的因果链条。'),
+  missingConcept(label: '未识别出核心概念', shortLabel: '待核对概念', guidance: '请说明这段解释与题目核心概念的关系。'),
   missingBoundary(label: '遗漏前提或边界条件', shortLabel: '遗漏边界', guidance: '明确指出定义域、前提条件或临界情形，并说明破坏条件时会如何失效。'),
+  boundaryHint(label: '已获得具体条件提示，本步不计独立讲透', shortLabel: '已获条件提示', guidance: '请换一道同类题，独立说明成立条件。'),
   tooBrief(label: '阐述过于简略，缺少因果连接词', shortLabel: '阐述过简', guidance: '用"因为… / 本质上… / 所以…"把直觉和推导起承转合讲完整。'),
   copiedFormulaOnly(label: '只抄写了式子，未解释直觉或含义', shortLabel: '只抄式子', guidance: '把符号和公式翻译成自然语言，讲清每一项的物理或几何含义。'),
   peekedReference(label: '已偷看老师板书，本步不可计入独立讲透', shortLabel: '已偷看板书', guidance: '偷看板书后本步分数受限且不计独立掌握，建议合上板书换个角度重讲。');
@@ -39,8 +41,8 @@ enum EduFeynmanDiagnosticFlag {
 /// Overall mastery classification for a Feynman teach-back session report.
 enum EduFeynmanMasteryTier {
   independentMaster('独立讲透'),
-  needsRigor('直觉尚可 · 需补边界'),
-  assistedOnly('依赖板书 · 需合书重讲'),
+  needsRigor('需补强 · 请核对各关诊断'),
+  assistedOnly('已获帮助 · 需独立重讲'),
   inProgress('讲题进行中');
 
   const EduFeynmanMasteryTier(this.label);
@@ -243,8 +245,7 @@ final class EduFeynmanRubricScore {
   /// Weighted composite mastery score (0–100), capped below passing when peeked.
   final int weightedScore;
 
-  /// Strictly false if peeked, weightedScore < 75, missing a critical boundary trap,
-  /// hand-waving, or formula-only copy.
+  /// Requires an unassisted explanation with concept and boundary coverage.
   final bool passedIndependently;
 
   final List<EduFeynmanDiagnosticFlag> flags;
@@ -452,7 +453,10 @@ final class EduFeynmanCheckpointState {
 
   int get attemptCount => history.length;
   bool get isEvaluated => latestScore != null;
-  bool get passedIndependently => !peeked && (latestScore?.passedIndependently ?? false);
+
+  // The diagnostic names missed conditions. Generic writing advice reveals no answer.
+  bool get hasBoundaryHint => history.any((s) => s.missedBoundaries.any((trap) => trap != '边界条件'));
+  bool get passedIndependently => !peeked && !hasBoundaryHint && (latestScore?.passedIndependently ?? false);
 
   EduFeynmanCheckpointState copyWith({
     bool? peeked,
@@ -804,6 +808,7 @@ final class EduFeynmanSession {
       checkpoint: existing.checkpoint,
       explanation: text,
       peekedReference: existing.peeked,
+      receivedBoundaryHint: existing.hasBoundaryHint,
     );
     final updated = existing.copyWith(
       latestExplanation: text,
@@ -867,7 +872,8 @@ final class EduFeynmanSession {
       tier = EduFeynmanMasteryTier.inProgress;
     } else if (independentPassCount == checkpoints.length && peekedCount == 0) {
       tier = EduFeynmanMasteryTier.independentMaster;
-    } else if (peekedCount > 0 && independentPassCount == 0) {
+    } else if (independentPassCount == 0 &&
+        (peekedCount > 0 || recurringFlags.contains(EduFeynmanDiagnosticFlag.boundaryHint))) {
       tier = EduFeynmanMasteryTier.assistedOnly;
     } else {
       tier = EduFeynmanMasteryTier.needsRigor;
@@ -1013,6 +1019,7 @@ EduFeynmanRubricScore evaluateFeynmanExplanation({
   required EduFeynmanCheckpoint checkpoint,
   required String explanation,
   bool peekedReference = false,
+  bool receivedBoundaryHint = false,
 }) {
   final trimmed = explanation.trim();
   if (trimmed.isEmpty) {
@@ -1020,6 +1027,7 @@ EduFeynmanRubricScore evaluateFeynmanExplanation({
       EduFeynmanDiagnosticFlag.tooBrief,
       if (checkpoint.hasCriticalBoundary) EduFeynmanDiagnosticFlag.missingBoundary,
       if (peekedReference) EduFeynmanDiagnosticFlag.peekedReference,
+      if (receivedBoundaryHint) EduFeynmanDiagnosticFlag.boundaryHint,
     ];
     return EduFeynmanRubricScore(
       checkpointId: checkpoint.stepId,
@@ -1031,9 +1039,8 @@ EduFeynmanRubricScore evaluateFeynmanExplanation({
       weightedScore: 0,
       passedIndependently: false,
       flags: List.unmodifiable(flags),
+      // Keep blank attempts generic in both the diagnostic and the AI/report prompts.
       feedbackBullets: const ['请先写出你对这一步的理解，再请 AI 学生验收。'],
-      missedBoundaries: checkpoint.boundaryTraps,
-      missedConcepts: checkpoint.keyConcepts,
     );
   }
 
@@ -1072,13 +1079,15 @@ EduFeynmanRubricScore evaluateFeynmanExplanation({
   }
 
   final hasBoundaryFraming = _hasBoundaryFraming(trimmed);
-  final missingBoundary = checkpoint.boundaryTraps.isNotEmpty && missedBoundaries.isNotEmpty;
+  final missingConcept = checkpoint.keyConcepts.isNotEmpty && matchedConcepts.isEmpty;
 
   // Assemble diagnostic flags in pedagogical priority order.
   final flags = <EduFeynmanDiagnosticFlag>[
     if (peekedReference) EduFeynmanDiagnosticFlag.peekedReference,
+    if (receivedBoundaryHint) EduFeynmanDiagnosticFlag.boundaryHint,
     if (detectedHandWaves.isNotEmpty) EduFeynmanDiagnosticFlag.handWaving,
-    if (missingBoundary) EduFeynmanDiagnosticFlag.missingBoundary,
+    if (missingConcept) EduFeynmanDiagnosticFlag.missingConcept,
+    if (missedBoundaries.isNotEmpty) EduFeynmanDiagnosticFlag.missingBoundary,
     if (copiedFormulaOnly) EduFeynmanDiagnosticFlag.copiedFormulaOnly,
     if (tooBrief) EduFeynmanDiagnosticFlag.tooBrief,
   ];
@@ -1163,17 +1172,19 @@ EduFeynmanRubricScore evaluateFeynmanExplanation({
     weightedScore = math.min(weightedScore, 69);
   }
 
-  // Independent pass strictly forbids peeking, low score, missing critical
-  // boundaries, hand-waving, or formula-only copying.
+  // Strong prose can outweigh missing subject matter in the numeric score.
   final passedIndependently =
       !peekedReference &&
+      !receivedBoundaryHint &&
       weightedScore >= 75 &&
-      !(missingBoundary && checkpoint.hasCriticalBoundary) &&
+      !missingConcept &&
+      missedBoundaries.isEmpty &&
       detectedHandWaves.isEmpty &&
       !copiedFormulaOnly;
 
   final feedback = _buildFeedbackBullets(
     peekedReference: peekedReference,
+    receivedBoundaryHint: receivedBoundaryHint,
     detectedHandWaves: detectedHandWaves,
     missedBoundaries: missedBoundaries,
     copiedFormulaOnly: copiedFormulaOnly,
@@ -1538,82 +1549,69 @@ bool _matchesConcept(String explanation, String concept) {
   return false;
 }
 
+// A counterexample may negate a condition after a correct statement of it.
+// Check each occurrence separately, including aliases such as 可微 and 光滑.
+final _boundaryNegation = RegExp(
+  r"(?:不|非|未|不是|不能|未必|不一定|不满足|不具有|"
+  r"(?:不必|无须|无需|不用|不需(?:要)?|不要求|不保证|没(?:有)?必要|没有要求)(?:函数)?(?:在[开闭]?区间[内上]?)?(?:满足|保证)?|"
+  r"\b(?:not|never|non-?|no need to|without|isn't|aren't)(?:\s+(?:be|necessarily|require|assume))?)\s*$",
+  caseSensitive: false,
+);
+
+bool _hasAffirmedMatch(String text, RegExp pattern) {
+  var start = 0;
+  for (final match in pattern.allMatches(text)) {
+    if (!_boundaryNegation.hasMatch(text.substring(start, match.start))) return true;
+    start = match.end;
+  }
+  return false;
+}
+
 bool _matchesBoundaryTrap(String explanation, String trap) {
-  final normExp = _normalizeMathSymbols(explanation).toLowerCase();
-  final compactExp = _normalizeMathKey(explanation);
-  final compactTrap = _normalizeMathKey(trap);
-
-  if (compactTrap.isNotEmpty && compactExp.contains(compactTrap)) return true;
-
-  // Check explicit algebraic pattern paraphrases.
-  final normTrap = _normalizeMathSymbols(trap);
-  final neqMatch = RegExp(r'^([a-zA-Z0-9_\-\s]+)\s*≠\s*0$').firstMatch(normTrap);
-  if (neqMatch != null) {
-    final lhs = neqMatch.group(1)!.replaceAll(' ', '').toLowerCase();
-    if (compactExp.contains('$lhs≠0') || compactExp.contains('0≠$lhs')) return true;
-    const nonZeroPhrases = [
-      '不为0',
-      '不为零',
-      '不能为0',
-      '不能为零',
-      '不能等于0',
-      '不能等于零',
-      '不等于0',
-      '不等于零',
-      '非零',
-      '分母不为0',
-      '分母不为零',
-      '分母不能为0',
-      '分母不能为零',
-      'nonzero',
-      'non-zero',
-      'not zero',
-      'cannot be zero',
-    ];
-    if (nonZeroPhrases.any((p) => normExp.contains(p))) return true;
+  final text = _normalizeMathSymbols(explanation).replaceAll(RegExp(r'[\$\{\}]'), '');
+  final condition = _normalizeMathSymbols(trap).replaceAll(RegExp(r'[\s\$\{\}]'), '');
+  if (condition.isEmpty) return false;
+  if (RegExp(r'[<>≠≥≤]').hasMatch(condition)) {
+    // Keep variable tokens intact: x > 0 is not ax > 0, nor a claim about y.
+    String literal(String value) => value.split('').map(RegExp.escape).join(r'\s*');
+    final forms = [literal(condition)];
+    final zero = RegExp(r'^(.+)([≠>≥])0$').firstMatch(condition);
+    if (zero != null) {
+      final lhs = literal(zero.group(1)!);
+      final op = zero.group(2)!;
+      final reverse = const {'≠': '≠', '>': '<', '≥': '≤'}[op]!;
+      forms.add('0\\s*$reverse\\s*$lhs');
+      final predicate = switch (op) {
+        '≠' => r'(?:不(?:能)?(?:为|等于)\s*[0零]|非零|non-?zero|not zero|cannot be zero)',
+        '>' => r'(?:(?:严格)?大于\s*[0零]|正数|[为是]正|(?:strictly )?positive|greater than (?:zero|0))',
+        _ => r'(?:非负|(?:大于等于|不小于)\s*[0零]|不能为负|non-?negative)',
+      };
+      const linking = r'\s*(?:必须|应当|应|需)?(?:为|是|is\b|must be\b)?\s*';
+      forms.add('$lhs$linking$predicate');
+    }
+    final pattern = RegExp(r'(?<![\w.+*/-])(?:' + forms.join('|') + r')(?!\w|\.\d)');
+    return _hasAffirmedMatch(text, pattern);
   }
 
-  final gtZeroMatch = RegExp(r'^([a-zA-Z0-9_\-\s]+)\s*>\s*0$').firstMatch(normTrap);
-  if (gtZeroMatch != null) {
-    final lhs = gtZeroMatch.group(1)!.replaceAll(' ', '').toLowerCase();
-    if (compactExp.contains('$lhs>0') || compactExp.contains('0<$lhs')) return true;
-    const posPhrases = [
-      '大于0',
-      '大于零',
-      '必须为正',
-      '为正数',
-      '正数',
-      '真数大于0',
-      '真数大于零',
-      '严格大于0',
-      'strictly positive',
-      'positive',
-      'greater than zero',
-      'greater than 0',
-    ];
-    if (posPhrases.any((p) => normExp.contains(p))) return true;
-  }
-
-  final geZeroMatch = RegExp(r'^([a-zA-Z0-9_\-\s]+)\s*≥\s*0$').firstMatch(normTrap);
-  if (geZeroMatch != null) {
-    final lhs = geZeroMatch.group(1)!.replaceAll(' ', '').toLowerCase();
-    if (compactExp.contains('$lhs≥0') || compactExp.contains('0≤$lhs')) return true;
-    const nonNegPhrases = ['非负', '大于等于0', '大于等于零', '不小于0', '不小于零', '不能为负', 'non-negative', 'nonnegative'];
-    if (nonNegPhrases.any((p) => normExp.contains(p))) return true;
-  }
-
-  // Check canonical boundary keyword synonym groups.
+  final terms = [trap];
   for (final spec in _boundaryKeywordSpecs) {
     if (spec.canonical == trap) {
-      return spec.studentSynonyms.any((s) => _containsTrigger(explanation, normExp, s));
+      terms.addAll(spec.studentSynonyms);
+      break;
     }
   }
-
-  return false;
+  // Consume the longest phrase first so a negated "相互独立" cannot match again as "独立".
+  terms.sort((a, b) => b.length.compareTo(a.length));
+  final alternatives = terms.map((term) {
+    final escaped = RegExp.escape(term);
+    return term.codeUnits.every((c) => c < 128) ? '\\b$escaped\\b' : escaped;
+  });
+  return _hasAffirmedMatch(text, RegExp(alternatives.join('|'), caseSensitive: false));
 }
 
 List<String> _buildFeedbackBullets({
   required bool peekedReference,
+  required bool receivedBoundaryHint,
   required List<String> detectedHandWaves,
   required List<String> missedBoundaries,
   required bool copiedFormulaOnly,
@@ -1625,6 +1623,8 @@ List<String> _buildFeedbackBullets({
   final bullets = <String>[];
   if (peekedReference) {
     bullets.add('已偷看老师原板书，本步综合分受防自欺护栏封顶且不计入独立讲透；建议合上板书后换个角度重讲。');
+  } else if (receivedBoundaryHint) {
+    bullets.add(EduFeynmanDiagnosticFlag.boundaryHint.guidance);
   }
   if (detectedHandWaves.isNotEmpty) {
     bullets.add('检测到跳步套话（${detectedHandWaves.map((p) => '「$p」').join('、')}）：请删掉省略词，补出中间因果推导。');

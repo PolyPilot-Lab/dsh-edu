@@ -206,22 +206,11 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
     setState(() => _showingReport = true);
   }
 
-  void _emitCompletionOnce(EduFeynmanReport report) {
+  void _finishSession() {
     if (_completionReported) return;
     _completionReported = true;
-    widget.onCompleted?.call(report);
-  }
-
-  void _sendPromptToAiStudent(String prompt, {bool notifyCompleted = false}) {
-    if (notifyCompleted) {
-      _emitCompletionOnce(_session.overallReport);
-    }
-    widget.onSendToAiStudent?.call(prompt);
-  }
-
-  void _finishSession() {
     final report = _session.overallReport;
-    _emitCompletionOnce(report);
+    widget.onCompleted?.call(report);
     final nav = Navigator.maybeOf(context);
     if (nav != null && nav.canPop()) {
       nav.pop(report);
@@ -304,11 +293,15 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
   Widget _buildEditorialHeader(BuildContext context, EduStudioPalette palette, double horizontalPad, bool compact) {
     final textTheme = Theme.of(context).textTheme;
     final cpState = _session.currentState;
-    final peeked = cpState.peeked;
-    final guardrailFill = peeked ? palette.amberContainer : palette.masteryContainer;
-    final guardrailInk = peeked ? palette.onAmberContainer : palette.onMasteryContainer;
-    final guardrailIcon = peeked ? AppIcons.warning : AppIcons.verified;
-    final guardrailText = peeked ? '本步已偷看板书 · 取消独立分' : '防自欺护栏开启 · 盲讲独立计分';
+    final assisted = cpState.peeked || cpState.hasBoundaryHint;
+    final guardrailFill = assisted ? palette.amberContainer : palette.masteryContainer;
+    final guardrailInk = assisted ? palette.onAmberContainer : palette.onMasteryContainer;
+    final guardrailIcon = assisted ? AppIcons.warning : AppIcons.verified;
+    final guardrailText = switch (cpState) {
+      EduFeynmanCheckpointState(peeked: true) => '本步已偷看板书 · 取消独立分',
+      EduFeynmanCheckpointState(hasBoundaryHint: true) => '本步已获条件提示 · 取消独立分',
+      _ => compact ? '盲讲独立计分' : '防自欺护栏开启 · 盲讲独立计分',
+    };
 
     return Padding(
       padding: EdgeInsets.fromLTRB(horizontalPad, AppSpace.sm, horizontalPad, AppSpace.md),
@@ -383,7 +376,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                 border: guardrailInk.withValues(alpha: 0.22),
                 foreground: guardrailInk,
                 icon: guardrailIcon,
-                label: compact && !peeked ? '盲讲独立计分' : guardrailText,
+                label: guardrailText,
               ),
             ],
           ),
@@ -778,9 +771,12 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
     final passed = score.passedIndependently;
     final badgeFill = passed ? palette.masteryContainer : palette.amberContainer;
     final badgeInk = passed ? palette.onMasteryContainer : palette.onAmberContainer;
-    final statusLabel = passed
-        ? '独立讲透'
-        : (score.flags.contains(EduFeynmanDiagnosticFlag.peekedReference) ? '已偷看 · 非独立' : '待补强');
+    final statusLabel = switch (score) {
+      EduFeynmanRubricScore(passedIndependently: true) => '独立讲透',
+      _ when score.flags.contains(EduFeynmanDiagnosticFlag.peekedReference) => '已偷看 · 非独立',
+      _ when score.flags.contains(EduFeynmanDiagnosticFlag.boundaryHint) => '已获提示 · 非独立',
+      _ => '待补强',
+    };
     final challengePrompt = score.buildAiStudentChallengePrompt(boardTitle: _session.title);
 
     return Container(
@@ -893,7 +889,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                   const SizedBox(height: AppSpace.sm),
                   OutlinedButton.icon(
                     key: const Key('feynman_send_step_prompt'),
-                    onPressed: () => _sendPromptToAiStudent(challengePrompt),
+                    onPressed: () => widget.onSendToAiStudent?.call(challengePrompt),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: palette.accent,
                       side: BorderSide(color: palette.accent.withValues(alpha: 0.5)),
@@ -1088,7 +1084,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                   if (widget.onSendToAiStudent != null)
                     FilledButton.icon(
                       key: const Key('feynman_send_report_prompt'),
-                      onPressed: () => _sendPromptToAiStudent(prompt, notifyCompleted: true),
+                      onPressed: () => widget.onSendToAiStudent?.call(prompt),
                       style: FilledButton.styleFrom(
                         backgroundColor: palette.accent,
                         foregroundColor: palette.onAccent,
