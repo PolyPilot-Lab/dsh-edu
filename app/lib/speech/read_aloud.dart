@@ -4,7 +4,9 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../companion/companion_voice.dart';
 import '../companion/companion_voice_source.dart';
@@ -28,6 +30,7 @@ class ReadAloudState {
     this.playbackRate = 1.0,
     this.elapsedMs = 0,
     this.activeBoundaries = const [],
+    this.boundariesComplete = false,
   });
 
   /// The reply being read (its message id), or null.
@@ -47,6 +50,11 @@ class ReadAloudState {
   /// Word-level timing boundaries captured from Edge TTS for the active utterance.
   final List<EdgeWordBoundary> activeBoundaries;
 
+  /// True once all word boundaries for the active utterance are known (including
+  /// non-Edge engines such as system/DeepSeek TTS that never emit word timings,
+  /// or Edge TTS after every chunk has resolved).
+  final bool boundariesComplete;
+
   ReadAloudPhase phaseOf(String messageId) => messageId == id ? phase : ReadAloudPhase.idle;
 
   ReadAloudState copyWith({
@@ -56,16 +64,20 @@ class ReadAloudState {
     double? playbackRate,
     int? elapsedMs,
     List<EdgeWordBoundary>? activeBoundaries,
+    bool? boundariesComplete,
   }) => ReadAloudState(
     id: clearId ? null : (id ?? this.id),
     phase: phase ?? this.phase,
     playbackRate: playbackRate ?? this.playbackRate,
     elapsedMs: elapsedMs ?? this.elapsedMs,
     activeBoundaries: activeBoundaries ?? this.activeBoundaries,
+    boundariesComplete: boundariesComplete ?? this.boundariesComplete,
   );
 }
 
 class ReadAloudController extends Notifier<ReadAloudState> {
+  static const playbackRatePrefKey = 'speech_read_aloud_rate_v1';
+
   SpeechOut? _out;
 
   /// Goes up with every start and stop: a start that waited across one gives up.
@@ -78,10 +90,25 @@ class ReadAloudController extends Notifier<ReadAloudState> {
   String? _activeEdgeRate;
   bool _boundariesComplete = false;
   bool _modifiedEdgeDefaultSpeed = false;
+  bool _hasUserSetPlaybackRate = false;
+  int _rateWriteSerial = 0;
+  Future<void> _loadedRate = Future<void>.value();
+  Future<void> _rateWriteChain = Future<void>.value();
   final Map<String, Future<void>> _prefetchInFlight = {};
+
+  static double _clampPlaybackRate(double rate) =>
+      rate.isFinite ? rate.clamp(0.75, 1.5).toDouble() : 1.0;
+
+  /// Identifies one read across loading, rate changes and playback ticks.
+  /// Different pages can start successive reads of the same message ID.
+  int? get activeRun => state.id == null ? null : _run;
 
   @override
   ReadAloudState build() {
+    _hasUserSetPlaybackRate = false;
+    _rateWriteSerial = 0;
+    _rateWriteChain = Future<void>.value();
+    _loadedRate = _loadSavedPlaybackRate();
     ref.onDispose(() {
       _stopTicker();
       _out?.stop();
@@ -95,24 +122,78 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     return const ReadAloudState();
   }
 
+  Future<void> _loadSavedPlaybackRate() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getDouble(playbackRatePrefKey);
+      if (!ref.mounted || _hasUserSetPlaybackRate || saved == null || !saved.isFinite) {
+        return;
+      }
+      final clamped = _clampPlaybackRate(saved);
+      if (clamped == state.playbackRate) return;
+      state = state.copyWith(playbackRate: clamped);
+      ref.read(speechSpeakerProvider).speechRate = clamped;
+      final hasInFlightEdgeUtterance =
+          _activeEdgeRate != null || state.phase == ReadAloudPhase.loading;
+      if (!hasInFlightEdgeUtterance) {
+        _modifiedEdgeDefaultSpeed = true;
+        setEdgeTtsDefaultSpeed(clamped);
+      }
+    } on Object {
+      // Headless/test environments without SharedPreferences keep the 1.0x default.
+    }
+  }
+
+  void _queuePersistPlaybackRate(double rate) {
+    final serial = ++_rateWriteSerial;
+    _rateWriteChain = _rateWriteChain.then((_) async {
+      if (serial != _rateWriteSerial) return;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (serial != _rateWriteSerial) return;
+        await prefs.setDouble(playbackRatePrefKey, rate);
+      } on Object {
+        // Best-effort persistence: never fail playback when storage is unavailable.
+      }
+    });
+  }
+
+  /// Waits for persisted playback rate hydration and returns the active rate.
+  Future<double> readyPlaybackRate() async {
+    await _loadedRate;
+    return state.playbackRate;
+  }
+
+  @visibleForTesting
+  Future<void> flushPlaybackRatePersistence() => _rateWriteChain;
+
   ReadAloudState _idleState({String? completedId}) =>
       ReadAloudState(playbackRate: state.playbackRate, completedId: completedId);
 
   /// Updates the read-aloud speed multiplier (clamped to `0.75..1.5`).
   ///
-  /// Applies immediately to subsequent Edge TTS fetches and prefetches while
-  /// keeping any in-flight Edge utterance pinned to the rate it started with so
-  /// mid-utterance boundary cache lookups remain consistent.
+  /// Applies immediately to subsequent Edge TTS fetches, prefetches, and
+  /// native system TTS utterances while keeping any in-flight Edge utterance
+  /// pinned to the rate it started with so mid-utterance boundary cache lookups
+  /// remain consistent. Persists exclusively under [playbackRatePrefKey].
   void setPlaybackRate(double rate) {
-    final clamped = rate.isFinite ? rate.clamp(0.75, 1.5).toDouble() : 1.0;
+    final clamped = _clampPlaybackRate(rate);
+    final firstOverride = !_hasUserSetPlaybackRate;
+    _hasUserSetPlaybackRate = true;
     _modifiedEdgeDefaultSpeed = true;
+    ref.read(speechSpeakerProvider).speechRate = clamped;
     final hasInFlightEdgeUtterance =
         _activeEdgeRate != null || state.phase == ReadAloudPhase.loading;
     if (!hasInFlightEdgeUtterance) {
       setEdgeTtsDefaultSpeed(clamped);
     }
-    if (state.playbackRate == clamped) return;
-    state = state.copyWith(playbackRate: clamped);
+    final changed = state.playbackRate != clamped;
+    if (changed) {
+      state = state.copyWith(playbackRate: clamped);
+    }
+    if (changed || firstOverride) {
+      _queuePersistPlaybackRate(clamped);
+    }
   }
 
   /// Silently pre-synthesizes [markdown] for [messageId] into [edgeTtsCache]
@@ -126,6 +207,8 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     if (text.isEmpty) return;
 
     final prefetchRun = _run;
+    await _loadedRate;
+    if (!ref.mounted || _run != prefetchRun) return;
     final prefetchRate = state.playbackRate;
 
     final CompanionVoiceSettings settings;
@@ -137,7 +220,8 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     if (!ref.mounted ||
         _run != prefetchRun ||
         state.playbackRate != prefetchRate ||
-        settings.source != CompanionVoiceSource.edge) {
+        settings.source != CompanionVoiceSource.edge ||
+        isEdgeTtsCircuitOpen()) {
       return;
     }
 
@@ -155,7 +239,12 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     final connector = ref.read(edgeTtsPrefetchConnectorProvider);
     final task = () async {
       for (final chunk in chunks.take(6)) {
-        if (!ref.mounted || _run != prefetchRun || state.playbackRate != prefetchRate) break;
+        if (!ref.mounted ||
+            _run != prefetchRun ||
+            state.playbackRate != prefetchRate ||
+            isEdgeTtsCircuitOpen()) {
+          break;
+        }
         await prefetchEdgeTts(
           chunk,
           voice: settings.edgeVoice,
@@ -189,17 +278,21 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       onError?.call(const DeepSeekSpeechError(DeepSeekSpeechFailure.rejected));
       return;
     }
-    final utteranceRate = state.playbackRate;
+    final run = ++_run;
     state = ReadAloudState(
       id: messageId,
       phase: ReadAloudPhase.loading,
-      playbackRate: utteranceRate,
+      playbackRate: state.playbackRate,
     );
-    final run = ++_run;
-    // The chosen voice, once the settings have been read (never a guess).
+    // Wait for persisted speed and chosen voice before starting playback.
+    await _loadedRate;
+    if (run != _run || !ref.mounted) return;
+    final utteranceRate = state.playbackRate;
     final settings = await ref.read(speechVoiceSettingsProvider.notifier).ready();
     if (run != _run || !ref.mounted) return;
-    final speaker = ref.read(speechSpeakerProvider);
+    // Keep Edge cache keys pinned, but honor speed changes during settings
+    // loading for the system voice, including fallback from Edge.
+    final speaker = ref.read(speechSpeakerProvider)..speechRate = state.playbackRate;
     if (settings.source != CompanionVoiceSource.deepseek && !await speaker.ready(settings)) {
       if (run != _run || !ref.mounted) return;
       state = _idleState();
@@ -233,7 +326,12 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     _sub = out.events.listen((event) {
       if (!identical(_out, out)) return;
       switch (event) {
-        case SpeechOutStarted():
+        case SpeechOutStarted(:final fallbackToSystem):
+          if (fallbackToSystem) {
+            _activeChunks = const [];
+            _activeEdgeVoice = null;
+            _activeEdgeRate = null;
+          }
           _startTicker(messageId);
         case SpeechOutDone(:final natural):
           _clear(out, completedId: natural ? messageId : null);
@@ -298,6 +396,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       playbackRate: state.playbackRate,
       elapsedMs: 0,
       activeBoundaries: initialBoundaries,
+      boundariesComplete: complete,
     );
     _ticker = Timer.periodic(const Duration(milliseconds: 50), (_) {
       if (!ref.mounted || state.phase != ReadAloudPhase.playing || state.id != messageId) {
@@ -315,6 +414,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       state = state.copyWith(
         elapsedMs: clock.elapsedMilliseconds,
         activeBoundaries: boundaries,
+        boundariesComplete: _boundariesComplete,
       );
     });
   }

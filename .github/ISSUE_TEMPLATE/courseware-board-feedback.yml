@@ -1,0 +1,44 @@
+name: 课件解析 / 白板与判分反馈
+description: 反馈 PPTX/PDF 解析缺漏、白板排版/公式/语音同步，或数学核验与闭卷复测误判
+title: "[Alpha 反馈] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢在 `v0.5.0-alpha` 阶段帮忙挑刺！提交前请确认**已遮盖个人隐私信息、真实姓名与模型 API Key**。
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: 反馈类型
+      options:
+        - 课件 / 试卷解析缺页、漏题或答案未遮挡
+        - 互动白板排版、公式渲染、手写笔迹或声画同步异常
+        - 数学等价核验（verify-math）或闭卷复测判分误判
+        - 其他学习体验问题
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: DSH-EDU 版本与平台
+      placeholder: 0.5.0-alpha / macOS arm64 或 Android arm64
+    validations:
+      required: true
+
+  - type: input
+    id: material
+    attributes:
+      label: 科目与资料格式（可选）
+      placeholder: 高等数学 / 带文字层 PDF、PPTX、DOCX 或手写题目
+    validations:
+      required: false
+
+  - type: textarea
+    id: details
+    attributes:
+      label: 具体现象与最小样例
+      description: 说明你做了什么、实际看到什么、预期应该是什么；如方便，请贴脱敏后的原题片段或截图
+    validations:
+      required: true
