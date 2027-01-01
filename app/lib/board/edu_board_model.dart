@@ -4,6 +4,8 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:crypto/crypto.dart';
+
 import 'edu_board_cue.dart';
 import 'edu_board_patch.dart' show EduBoardBranchLink;
 import 'edu_lab_calculus_spec.dart' hide EduMathExpr;
@@ -441,6 +443,7 @@ final class EduStepClosedBookSpec {
     this.hint,
   });
 
+  /// Empty only while an anonymous patch draft has no parent document.
   final String variantKey;
   final String stem;
   final String kind;
@@ -451,7 +454,27 @@ final class EduStepClosedBookSpec {
   final String? structureNote;
   final String? hint;
 
-  static EduStepClosedBookSpec? tryParse(Object? raw, {String? fallbackKey}) {
+  /// A step ID is local to one drawing. Rebuilding the same quiz, shuffling
+  /// its choices or editing its hints must not clear a previous exposure.
+  EduStepClosedBookSpec bindOriginal(String originalKey) {
+    if (variantKey.isNotEmpty) return this;
+    String normalize(String text) => text.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final prompt = jsonEncode([normalize(stem), options.map(normalize).toList()..sort()]);
+    final digest = sha256.convert(utf8.encode(prompt)).toString().substring(0, 16);
+    return EduStepClosedBookSpec(
+      variantKey: '$originalKey·复测-$digest',
+      stem: stem,
+      kind: kind,
+      options: options,
+      correctOptionIndex: correctOptionIndex,
+      expectedAnswer: expectedAnswer,
+      referencePoints: referencePoints,
+      structureNote: structureNote,
+      hint: hint,
+    );
+  }
+
+  static EduStepClosedBookSpec? tryParse(Object? raw) {
     if (raw is! Map) return null;
     final m = Map<String, Object?>.from(raw);
     final stem = _str(m['stem'] ?? m['question'] ?? m['prompt'] ?? m['problem']);
@@ -497,11 +520,8 @@ final class EduStepClosedBookSpec {
       }
     }
 
-    final variantKey =
-        _str(m['variantKey'] ?? m['variant_key'] ?? m['key'] ?? m['id']) ?? fallbackKey ?? 'variant_1';
-
     return EduStepClosedBookSpec(
-      variantKey: variantKey,
+      variantKey: _str(m['variantKey'] ?? m['variant_key'] ?? m['key'] ?? m['id']) ?? '',
       stem: stem,
       kind: kind,
       options: List.unmodifiable(options),
@@ -676,13 +696,7 @@ final class EduBoardDoc {
 
   /// Canonical study-ledger key shared across assist reveals, closed-book checks,
   /// and sprint records so all board guardrails target the exact same ledger item.
-  String get effectiveLedgerKey {
-    final explicit = ledgerKey?.trim();
-    if (explicit != null && explicit.isNotEmpty) return explicit;
-    final subj = subject?.trim();
-    final cleanTitle = title.trim().isEmpty ? id : title.trim();
-    return '${(subj == null || subj.isEmpty) ? '未分科' : subj}/$cleanTitle';
-  }
+  String get effectiveLedgerKey => _originalKey(ledgerKey, subject, _str(title) ?? id);
 
   EduBoardDoc copyWith({
     String? id,
@@ -724,12 +738,16 @@ EduBoardDoc? parseEduBoard(String source, {String? fallbackId}) {
   return parseEduBoardMap(Map<String, Object?>.from(decoded), fallbackId: fallbackId);
 }
 
+String _originalKey(String? ledgerKey, String? subject, String title) =>
+    _str(ledgerKey) ?? '${_str(subject) ?? '未分科'}/$title';
+
 /// Streams supply complete step maps. Archives may combine several bounded
 /// messages and patches, so only wire inputs use the single-message limits.
 EduBoardDoc? parseEduBoardMap(Map<String, Object?> map, {String? fallbackId, bool archived = false}) {
   final title = _str(map['title']) ?? '互动白板';
   final subject = _str(map['subject']);
   final ledgerKey = _str(map['ledgerKey'] ?? map['key']);
+  final originalKey = _originalKey(ledgerKey, subject, title);
   final reveal = (_str(map['reveal']) ?? 'step').toLowerCase() != 'all';
 
   final rawColumns = map['columns'];
@@ -771,8 +789,7 @@ EduBoardDoc? parseEduBoardMap(Map<String, Object?> map, {String? fallbackId, boo
       final stepId = uniqueStepId(_str(m['id']), colId, i);
       final closedBook = EduStepClosedBookSpec.tryParse(
         m['closedBook'] ?? m['closed_book'] ?? m['retest'],
-        fallbackKey: '${stepId}_retest',
-      );
+      )?.bindOriginal(originalKey);
       if (body.isEmpty && formula == null && lab == null && uiJson == null && closedBook == null) continue;
       final rawCues = m['cues'];
       final cuePhrases = <String, String>{};
