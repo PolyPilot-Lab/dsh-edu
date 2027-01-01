@@ -28,4 +28,28 @@ After''';
     expect(markdown, isNot(contains('x = 4')));
     expect(share.entries.whereType<ReplyEntry>().single.text, reply);
   });
+
+  for (final kind in ['dsh-board-stream', 'dsh-board-patch']) {
+    for (final closed in [false, true]) {
+      test('Markdown hides $kind data with closed=$closed', () {
+        final fence = '~' * 3;
+        final reply = 'Intro\n$fence$kind\n{"expectedAnswer":"private-solution"}${closed ? '\n$fence\nDone' : ''}';
+        final now = DateTime.utc(2027);
+        final share = ConversationExport(
+          ConversationSource(
+            title: 'Class',
+            items: [
+              UserChatItem(seq: 1, time: now, text: 'Explain', images: const [], files: const []),
+              AssistantChatItem(id: 'a2', seq: 2, time: now, text: reply, reasoning: ''),
+            ],
+          ),
+        ).build(now: now);
+        final markdown = conversationMarkdown(share);
+        expect(markdown, contains('Intro'));
+        expect(markdown, isNot(contains('private-solution')));
+        expect(markdown, isNot(contains('expectedAnswer')));
+        if (closed) expect(markdown, contains('Done'));
+      });
+    }
+  }
 }

@@ -1187,7 +1187,7 @@ final _tag = RegExp(r'<[^<>]*>');
 
 /// Like the renderer, the first word of the info string decides: ```dsh-app demo.
 final _dshAppOpenFence = RegExp(r'^(\s{0,3})(`{3,}|~{3,})\s*dsh-app(?:\s.*)?$');
-final _dshBoardOpenFence = RegExp(r'^(\s{0,3})(`{3,}|~{3,})\s*dsh-board(?:\s.*)?$');
+final _dshBoardOpenFence = RegExp(r'^(\s{0,3})(`{3,}|~{3,})\s*dsh-board(?:-stream|-patch)?(?:\s.*)?$');
 final _dshBoardCueOpenFence = RegExp(r'^(\s{0,3})(`{3,}|~{3,})\s*dsh-board-cue(?:\s.*)?$');
 
 /// The same inside a block quote (`> ```dsh-app`, nested too): the renderer
