@@ -60,6 +60,7 @@ import '../common/smooth_size.dart';
 import '../common/read_list_status.dart';
 import '../common/status_dot.dart';
 import '../edu/edu_bookshelf_drawer.dart';
+import '../edu/edu_bookshelf_material_actions.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_source_viewer_sheet.dart';
 import '../engine/file_sharing_actions.dart';
@@ -1737,10 +1738,23 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     final ledgerKey = '${subjectName.isEmpty ? '未分科' : subjectName}/${record.fileName}$sourceTag';
     final fileName = record.fileName;
 
+    final bookId = owningBook?.id;
+    final materialId = record.id;
     await showEduSourceViewerSheet(
       context,
       snippet: snippet,
       extractionWarning: record.warning,
+      onDeleteMaterial: bookId == null
+          ? null
+          : () async {
+              if (!mounted) return false;
+              return deleteEduMaterialsWithUndo(
+                context,
+                bookshelf: container.read(eduBookshelfProvider.notifier),
+                materialIdsBySubject: {bookId: {materialId}},
+                fileNames: [fileName],
+              );
+            },
       material: (
         questions: parsedQuestions,
         recordView: (question) async {
@@ -1771,6 +1785,25 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       },
     );
   }
+
+  Future<bool> _deleteMaterial(String subjectId, EduDrawerMaterialItem item) => deleteEduMaterialsWithUndo(
+    context,
+    bookshelf: ref.read(eduBookshelfProvider.notifier),
+    materialIdsBySubject: {subjectId: {item.id}},
+    fileNames: [item.fileName],
+  );
+
+  Future<bool> _deleteMaterials(Map<String, List<EduDrawerMaterialItem>> bySubject) => deleteEduMaterialsWithUndo(
+    context,
+    bookshelf: ref.read(eduBookshelfProvider.notifier),
+    materialIdsBySubject: {
+      for (final entry in bySubject.entries) entry.key: {for (final m in entry.value) m.id},
+    },
+    fileNames: [
+      for (final list in bySubject.values)
+        for (final m in list) m.fileName,
+    ],
+  );
 
   void _startRetest(EduDrawerSubjectGroup subject, DateTime effectiveNow) {
     final dueKeys = [
@@ -1860,6 +1893,8 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       onAddSubject: () => unawaited(_addSubject()),
       onTrySampleBoard: () => _openBoardDoc(eduSampleBoard()),
       onOpenMaterial: (m) => unawaited(_openMaterial(m)),
+      onDeleteMaterial: _deleteMaterial,
+      onDeleteMaterials: _deleteMaterials,
       onOpenBoard: (b) => unawaited(_openArchivedBoard(b)),
       onOpenLedgerItem: (item) {
         resumeStudyLedgerItem(ref, item);

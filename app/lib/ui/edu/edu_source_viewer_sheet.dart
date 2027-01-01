@@ -228,6 +228,7 @@ Future<void> showEduSourceViewerSheet(
   EduSourceMaterial? material,
   Future<bool> Function()? onRevealMaskedAnswer,
   ValueChanged<EduSourceSnippet>? onSendToBoard,
+  Future<bool> Function()? onDeleteMaterial,
 }) {
   final size = MediaQuery.sizeOf(context);
   final reduced = AppMotion.reduced(context);
@@ -254,6 +255,7 @@ Future<void> showEduSourceViewerSheet(
             isCurrent: isCurrent,
             onRevealMaskedAnswer: onRevealMaskedAnswer,
             onSendToBoard: onSendToBoard,
+            onDeleteMaterial: onDeleteMaterial,
           ),
         ),
       ),
@@ -291,6 +293,7 @@ Future<void> showEduSourceViewerSheet(
         isCurrent: isCurrent,
         onRevealMaskedAnswer: onRevealMaskedAnswer,
         onSendToBoard: onSendToBoard,
+        onDeleteMaterial: onDeleteMaterial,
       ),
     ),
   );
@@ -308,6 +311,7 @@ class EduSourceViewerSheet extends StatefulWidget {
     this.isCurrent,
     this.onRevealMaskedAnswer,
     this.onSendToBoard,
+    this.onDeleteMaterial,
   });
 
   final EduSourceSnippet snippet;
@@ -318,6 +322,7 @@ class EduSourceViewerSheet extends StatefulWidget {
   final bool Function()? isCurrent;
   final Future<bool> Function()? onRevealMaskedAnswer;
   final ValueChanged<EduSourceSnippet>? onSendToBoard;
+  final Future<bool> Function()? onDeleteMaterial;
 
   @override
   State<EduSourceViewerSheet> createState() => _EduSourceViewerSheetState();
@@ -331,6 +336,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
   String? _visible;
   String? _saving;
   String? _failed;
+  bool _deleting = false;
 
   bool get _isCurrent => widget.isCurrent?.call() ?? true;
 
@@ -379,6 +385,21 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
 
   void _handleClose() {
     Navigator.of(context).maybePop();
+  }
+
+  Future<void> _handleDeleteMaterial() async {
+    final onDelete = widget.onDeleteMaterial;
+    if (onDelete == null || _deleting) return;
+    setState(() => _deleting = true);
+    var deleted = false;
+    try {
+      deleted = await onDelete();
+    } finally {
+      if (mounted) setState(() => _deleting = false);
+    }
+    if (deleted && mounted) {
+      await Navigator.of(context).maybePop();
+    }
   }
 
   void _handleSendToBoard() {
@@ -633,6 +654,13 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
                   ),
                 ),
               ),
+              if (widget.onDeleteMaterial != null)
+                IconButton(
+                  key: const ValueKey('edu-source-viewer-delete'),
+                  tooltip: '从书架移除',
+                  onPressed: _deleting ? null : _handleDeleteMaterial,
+                  icon: Icon(AppIcons.delete, size: 18, color: theme.colorScheme.error),
+                ),
               IconButton(
                 tooltip: '关闭',
                 onPressed: _handleClose,

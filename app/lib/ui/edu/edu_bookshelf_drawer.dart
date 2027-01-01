@@ -3,6 +3,8 @@
 // Ledger items, with a focused 「待独立过」 tab and raw chat sessions cleanly
 // tucked behind the 「对话」 tab via [chatsFallback].
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
@@ -13,6 +15,7 @@ import '../common/expand_reveal.dart';
 import '../common/pressable.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'edu_bookshelf_material_actions.dart';
 
 /// Top-level studio mode inside the EDU bookshelf drawer.
 enum EduDrawerTab { bookshelf, pending, chats }
@@ -240,6 +243,8 @@ class EduBookshelfDrawerBody extends StatefulWidget {
     this.onAddSubject,
     this.onTrySampleBoard,
     this.onOpenMaterial,
+    this.onDeleteMaterial,
+    this.onDeleteMaterials,
     this.onOpenBoard,
     this.onOpenLedgerItem,
     this.onStartRetest,
@@ -267,6 +272,8 @@ class EduBookshelfDrawerBody extends StatefulWidget {
   final VoidCallback? onAddSubject;
   final VoidCallback? onTrySampleBoard;
   final ValueChanged<EduDrawerMaterialItem>? onOpenMaterial;
+  final Future<bool> Function(String subjectId, EduDrawerMaterialItem material)? onDeleteMaterial;
+  final Future<bool> Function(Map<String, List<EduDrawerMaterialItem>> materialsBySubject)? onDeleteMaterials;
   final ValueChanged<EduDrawerBoardItem>? onOpenBoard;
   final ValueChanged<StudyLedgerItem>? onOpenLedgerItem;
   final ValueChanged<EduDrawerSubjectGroup>? onStartRetest;
@@ -286,8 +293,162 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
   late EduDrawerTab _tab;
   late Set<String> _expandedIds;
   bool _userTouchedExpansion = false;
+  bool _selectingMaterials = false;
+  bool _deletingMaterials = false;
+  final Map<String, Set<String>> _selectedMaterials = <String, Set<String>>{};
 
   EduDrawerTab get _activeTab => widget.selectedTab ?? _tab;
+
+  bool get _canManageMaterials => widget.onDeleteMaterial != null || widget.onDeleteMaterials != null;
+
+  int get _selectedMaterialCount {
+    var total = 0;
+    for (final ids in _selectedMaterials.values) {
+      total += ids.length;
+    }
+    return total;
+  }
+
+  int get _totalMaterialCount {
+    var total = 0;
+    for (final subject in widget.subjects) {
+      total += subject.materials.length;
+    }
+    return total;
+  }
+
+  bool _isMaterialSelected(String subjectId, String materialId) =>
+      _selectedMaterials[subjectId]?.contains(materialId) ?? false;
+
+  void _pruneMaterialSelection() {
+    if (_selectedMaterials.isEmpty && !_selectingMaterials) return;
+    final validBySubject = <String, Set<String>>{
+      for (final s in widget.subjects)
+        if (s.materials.isNotEmpty) s.id: {for (final m in s.materials) m.id},
+    };
+    _selectedMaterials.removeWhere((subjectId, ids) {
+      final valid = validBySubject[subjectId];
+      if (valid == null) return true;
+      ids.removeWhere((id) => !valid.contains(id));
+      return ids.isEmpty;
+    });
+    if (!_canManageMaterials || validBySubject.isEmpty) {
+      _selectingMaterials = false;
+      _selectedMaterials.clear();
+    }
+  }
+
+  void _enterMaterialSelection(String subjectId, String materialId) {
+    if (!_canManageMaterials) return;
+    Feel.tick();
+    setState(() {
+      _selectingMaterials = true;
+      (_selectedMaterials[subjectId] ??= <String>{}).add(materialId);
+    });
+  }
+
+  void _toggleMaterialSelection(String subjectId, String materialId) {
+    Feel.tick();
+    setState(() {
+      final ids = _selectedMaterials[subjectId];
+      if (ids != null && ids.remove(materialId)) {
+        if (ids.isEmpty) _selectedMaterials.remove(subjectId);
+      } else {
+        (_selectedMaterials[subjectId] ??= <String>{}).add(materialId);
+      }
+    });
+  }
+
+  void _toggleSelectAllMaterials() {
+    final total = _totalMaterialCount;
+    if (total == 0) return;
+    Feel.tick();
+    setState(() {
+      if (_selectedMaterialCount == total) {
+        _selectedMaterials.clear();
+      } else {
+        _selectedMaterials.clear();
+        for (final subject in widget.subjects) {
+          if (subject.materials.isNotEmpty) {
+            _selectedMaterials[subject.id] = {for (final m in subject.materials) m.id};
+          }
+        }
+      }
+    });
+  }
+
+  void _exitMaterialSelection() {
+    if (!_selectingMaterials && _selectedMaterials.isEmpty) return;
+    Feel.tick();
+    setState(() {
+      _selectingMaterials = false;
+      _selectedMaterials.clear();
+    });
+  }
+
+  void _handleMaterialAction(String subjectId, EduDrawerMaterialItem material, EduMaterialAction action) {
+    switch (action) {
+      case EduMaterialAction.viewSource:
+        widget.onOpenMaterial?.call(material);
+      case EduMaterialAction.multiSelect:
+        _enterMaterialSelection(subjectId, material.id);
+      case EduMaterialAction.delete:
+        unawaited(_handleSingleMaterialDelete(subjectId, material));
+    }
+  }
+
+  Future<void> _handleSingleMaterialDelete(String subjectId, EduDrawerMaterialItem material) async {
+    if (_deletingMaterials) return;
+    setState(() => _deletingMaterials = true);
+    try {
+      if (widget.onDeleteMaterial case final onDelete?) {
+        await onDelete(subjectId, material);
+      } else if (widget.onDeleteMaterials case final onDeleteBatch?) {
+        await onDeleteBatch({subjectId: [material]});
+      }
+    } finally {
+      if (mounted) setState(() => _deletingMaterials = false);
+    }
+  }
+
+  Future<void> _handleBatchMaterialDelete() async {
+    if (_deletingMaterials || _selectedMaterialCount == 0) return;
+    final bySubject = <String, List<EduDrawerMaterialItem>>{};
+    for (final subject in widget.subjects) {
+      final selectedIds = _selectedMaterials[subject.id];
+      if (selectedIds == null || selectedIds.isEmpty) continue;
+      final items = [
+        for (final material in subject.materials)
+          if (selectedIds.contains(material.id)) material,
+      ];
+      if (items.isNotEmpty) bySubject[subject.id] = items;
+    }
+    if (bySubject.isEmpty) return;
+
+    setState(() => _deletingMaterials = true);
+    var deleted = false;
+    try {
+      if (widget.onDeleteMaterials case final onDeleteBatch?) {
+        deleted = await onDeleteBatch(bySubject);
+      } else if (widget.onDeleteMaterial case final onDelete?) {
+        for (final entry in bySubject.entries) {
+          for (final material in entry.value) {
+            if (await onDelete(entry.key, material)) deleted = true;
+          }
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _deletingMaterials = false;
+          if (deleted) {
+            _selectingMaterials = false;
+            _selectedMaterials.clear();
+          }
+        });
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -307,9 +468,14 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
     super.didUpdateWidget(oldWidget);
     if (widget.selectedTab != null) {
       _tab = widget.selectedTab!;
+      if (_tab != EduDrawerTab.bookshelf && _selectingMaterials) {
+        _selectingMaterials = false;
+        _selectedMaterials.clear();
+      }
     }
     final validIds = {for (final s in widget.subjects) s.id};
     _expandedIds.removeWhere((id) => !validIds.contains(id));
+    _pruneMaterialSelection();
     if (!_userTouchedExpansion) {
       if (widget.initialExpandedSubjectIds != null) {
         _expandedIds = {
@@ -325,7 +491,13 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
   void _selectTab(EduDrawerTab next) {
     if (next == _activeTab) return;
     Feel.tick();
-    if (widget.selectedTab == null) {
+    if (next != EduDrawerTab.bookshelf && _selectingMaterials) {
+      setState(() {
+        _selectingMaterials = false;
+        _selectedMaterials.clear();
+        if (widget.selectedTab == null) _tab = next;
+      });
+    } else if (widget.selectedTab == null) {
       setState(() => _tab = next);
     }
     widget.onTabChanged?.call(next);
@@ -383,10 +555,18 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
         if (tab == EduDrawerTab.bookshelf)
           Padding(
             padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
-            child: _TopActionBar(
-              onImportMaterial: widget.onImportMaterial,
-              onAddSubject: widget.onAddSubject,
-            ),
+            child: _selectingMaterials
+                ? EduMaterialSelectionHeader(
+                    selectedCount: _selectedMaterialCount,
+                    allSelected: _totalMaterialCount > 0 && _selectedMaterialCount == _totalMaterialCount,
+                    hasAnyMaterials: _totalMaterialCount > 0,
+                    onToggleSelectAll: _toggleSelectAllMaterials,
+                    onDone: _exitMaterialSelection,
+                  )
+                : _TopActionBar(
+                    onImportMaterial: widget.onImportMaterial,
+                    onAddSubject: widget.onAddSubject,
+                  ),
           ),
         Expanded(
           child: switch (tab) {
@@ -395,6 +575,12 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
             EduDrawerTab.chats => widget.chatsFallback,
           },
         ),
+        if (tab == EduDrawerTab.bookshelf && _selectingMaterials)
+          EduMaterialSelectionBottomBar(
+            selectedCount: _selectedMaterialCount,
+            busy: _deletingMaterials,
+            onBatchDelete: () => unawaited(_handleBatchMaterialDelete()),
+          ),
       ],
     );
   }
@@ -418,9 +604,14 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
           key: ValueKey('edu-subject-card-${subject.id}'),
           subject: subject,
           expanded: _expandedIds.contains(subject.id),
+          selectingMaterials: _selectingMaterials,
+          canManageMaterials: _canManageMaterials,
+          isMaterialSelected: (materialId) => _isMaterialSelected(subject.id, materialId),
           onToggle: () => _toggleSubject(subject.id),
           onImportMaterial: widget.onImportMaterial,
           onOpenMaterial: widget.onOpenMaterial,
+          onToggleMaterialSelection: (materialId) => _toggleMaterialSelection(subject.id, materialId),
+          onMaterialAction: (material, action) => _handleMaterialAction(subject.id, material, action),
           onOpenBoard: widget.onOpenBoard,
           onOpenLedgerItem: widget.onOpenLedgerItem,
           onStartRetest: widget.onStartRetest,
@@ -918,9 +1109,14 @@ class _SubjectBookCard extends StatelessWidget {
     super.key,
     required this.subject,
     required this.expanded,
+    required this.selectingMaterials,
+    required this.canManageMaterials,
+    required this.isMaterialSelected,
     required this.onToggle,
     required this.onImportMaterial,
     required this.onOpenMaterial,
+    required this.onToggleMaterialSelection,
+    required this.onMaterialAction,
     required this.onOpenBoard,
     required this.onOpenLedgerItem,
     required this.onStartRetest,
@@ -928,9 +1124,14 @@ class _SubjectBookCard extends StatelessWidget {
 
   final EduDrawerSubjectGroup subject;
   final bool expanded;
+  final bool selectingMaterials;
+  final bool canManageMaterials;
+  final bool Function(String materialId) isMaterialSelected;
   final VoidCallback onToggle;
   final VoidCallback? onImportMaterial;
   final ValueChanged<EduDrawerMaterialItem>? onOpenMaterial;
+  final ValueChanged<String> onToggleMaterialSelection;
+  final void Function(EduDrawerMaterialItem material, EduMaterialAction action) onMaterialAction;
   final ValueChanged<EduDrawerBoardItem>? onOpenBoard;
   final ValueChanged<StudyLedgerItem>? onOpenLedgerItem;
   final ValueChanged<EduDrawerSubjectGroup>? onStartRetest;
@@ -1001,8 +1202,13 @@ class _SubjectBookCard extends StatelessWidget {
                         subject: subject,
                         spineColor: spine,
                         dividerColor: colors.textDisabled.withValues(alpha: dark ? 0.18 : 0.22),
+                        selectingMaterials: selectingMaterials,
+                        canManageMaterials: canManageMaterials,
+                        isMaterialSelected: isMaterialSelected,
                         onImportMaterial: onImportMaterial,
                         onOpenMaterial: onOpenMaterial,
+                        onToggleMaterialSelection: onToggleMaterialSelection,
+                        onMaterialAction: onMaterialAction,
                         onOpenBoard: onOpenBoard,
                         onOpenLedgerItem: onOpenLedgerItem,
                       ),
@@ -1252,8 +1458,13 @@ class _SubjectCardBody extends StatelessWidget {
     required this.subject,
     required this.spineColor,
     required this.dividerColor,
+    required this.selectingMaterials,
+    required this.canManageMaterials,
+    required this.isMaterialSelected,
     required this.onImportMaterial,
     required this.onOpenMaterial,
+    required this.onToggleMaterialSelection,
+    required this.onMaterialAction,
     required this.onOpenBoard,
     required this.onOpenLedgerItem,
   });
@@ -1261,8 +1472,13 @@ class _SubjectCardBody extends StatelessWidget {
   final EduDrawerSubjectGroup subject;
   final Color spineColor;
   final Color dividerColor;
+  final bool selectingMaterials;
+  final bool canManageMaterials;
+  final bool Function(String materialId) isMaterialSelected;
   final VoidCallback? onImportMaterial;
   final ValueChanged<EduDrawerMaterialItem>? onOpenMaterial;
+  final ValueChanged<String> onToggleMaterialSelection;
+  final void Function(EduDrawerMaterialItem material, EduMaterialAction action) onMaterialAction;
   final ValueChanged<EduDrawerBoardItem>? onOpenBoard;
   final ValueChanged<StudyLedgerItem>? onOpenLedgerItem;
 
@@ -1335,7 +1551,15 @@ class _SubjectCardBody extends StatelessWidget {
                           _MaterialChip(
                             material: subject.materials[i],
                             spineColor: spineColor,
-                            onTap: onOpenMaterial == null ? null : () => onOpenMaterial!(subject.materials[i]),
+                            selecting: selectingMaterials,
+                            selected: isMaterialSelected(subject.materials[i].id),
+                            canManage: canManageMaterials,
+                            onTap: selectingMaterials
+                                ? () => onToggleMaterialSelection(subject.materials[i].id)
+                                : (onOpenMaterial == null ? null : () => onOpenMaterial!(subject.materials[i])),
+                            onAction: canManageMaterials
+                                ? (action) => onMaterialAction(subject.materials[i], action)
+                                : null,
                           ),
                         ],
                       ],
@@ -1422,103 +1646,34 @@ class _MaterialChip extends StatelessWidget {
   const _MaterialChip({
     required this.material,
     required this.spineColor,
+    required this.selecting,
+    required this.selected,
+    required this.canManage,
     required this.onTap,
+    required this.onAction,
   });
 
   final EduDrawerMaterialItem material;
   final Color spineColor;
+  final bool selecting;
+  final bool selected;
+  final bool canManage;
   final VoidCallback? onTap;
+  final ValueChanged<EduMaterialAction>? onAction;
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final colors = _dshColors(context);
-    final dark = theme.brightness == Brightness.dark;
-    final surfaces = DshSurfaces.maybeOf(context);
-    final bg = dark
-        ? Colors.white.withValues(alpha: 0.065)
-        : (surfaces?.pill.fill ?? Colors.white.withValues(alpha: 0.85));
-    final border = dark ? Colors.white.withValues(alpha: 0.09) : scheme.onSurface.withValues(alpha: 0.08);
-    final meta = _materialMeta(material);
-    final tap = feelTap(onTap);
-
-    return Semantics(
-      button: tap != null,
-      label: '${material.fileName}，$meta',
-      onTap: tap,
-      excludeSemantics: true,
-      child: Pressable(
-        scale: 0.97,
-        enabled: tap != null,
-        behavior: HitTestBehavior.translucent,
-        child: Material(
-          color: bg,
-          shape: AppShape.outlined(border, radius: AppShape.sm, width: 0.5),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            key: ValueKey('edu-material-${material.id}'),
-            onTap: tap,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 184, minHeight: 42),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 24,
-                      height: 24,
-                      decoration: ShapeDecoration(
-                        color: spineColor.withValues(alpha: dark ? 0.22 : 0.13),
-                        shape: Squircle.border(AppShape.xs),
-                      ),
-                      child: Center(
-                        child: Icon(_materialIconFor(material.fileName), size: 14, color: spineColor),
-                      ),
-                    ),
-                    const SizedBox(width: 7),
-                    Flexible(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            material.fileName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.labelMedium?.copyWith(
-                              fontSize: 12,
-                              height: 1.2,
-                              fontWeight: FontWeight.w500,
-                              color: scheme.onSurface,
-                            ),
-                          ),
-                          const SizedBox(height: 1),
-                          Text(
-                            meta,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppType.tabular(
-                              theme.textTheme.labelSmall!.copyWith(
-                                fontSize: 10.5,
-                                height: 1.2,
-                                color: colors.textTertiary,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => EduMaterialChipShell(
+    materialId: material.id,
+    fileName: material.fileName,
+    meta: _materialMeta(material),
+    icon: _materialIconFor(material.fileName),
+    spineColor: spineColor,
+    selecting: selecting,
+    selected: selected,
+    canManage: canManage,
+    onTap: onTap,
+    onAction: onAction,
+  );
 }
 
 class _BoardSnapshotRow extends StatelessWidget {
