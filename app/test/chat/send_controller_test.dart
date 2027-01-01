@@ -1470,6 +1470,135 @@ void main() {
       }
     }
 
+    for (final edited in [false, true]) {
+      for (final fate in ['claimed', 'snapshot-claimed', 'canceled', 'completed', 'error']) {
+        test('image fallback respects a restored $fate request before its echo, edited=$edited', () async {
+          var card = await failedSubmission();
+          if (edited) {
+            client.promptError = const DshCarrierLostException('unknown edited retry');
+            expect(await chat().retryFailed(card, 'edited input'), isFalse);
+            client.promptError = null;
+            card = state().pending.single;
+          }
+          final restoredId = client.prompts.last.requestId!;
+          final expectedCalls = client.prompts.length + 1;
+          final gate = client.imageReceiptResult = Completer<FileReceipt>();
+          client.textOnlyModel = true;
+          final retry = chat().retryFailed(card, card.text);
+          await pumpEventQueue();
+          expect(client.uploads.last, 'cat.png');
+          expect(client.prompts, hasLength(expectedCalls));
+
+          var seq = 4;
+          Map<String, Object?> event(String type, Map<String, Object?> data) => {
+            'seq': ++seq,
+            'time': 1792700000000 + seq,
+            'type': type,
+            'data': data,
+          };
+          final events = [
+            event('agent/inbox/spliced', {
+              'target': 'next-turn',
+              'start': 0,
+              'removedCount': 0,
+              'inserted': [msg('restored', card.text, restoredId)],
+            }),
+            if (fate != 'canceled') event('turn/start', {'turn': 2}),
+            event('agent/inbox/spliced', {
+              'target': 'next-turn',
+              'start': 0,
+              'removedCount': 1,
+              'inserted': <Object?>[],
+              if (fate == 'canceled') 'outcome': 'canceled',
+            }),
+            if (fate == 'completed' || fate == 'error')
+              event('turn/end', {
+                'turn': 2,
+                'reason': {'kind': fate},
+              }),
+          ];
+          if (fate == 'snapshot-claimed') {
+            client.events.add(
+              SessionSnapshotEvent.fromJson('s1', {
+                'cursor': seq,
+                'records': [for (final e in events) {'type': 'event', 'event': e}],
+              }, isResync: true),
+            );
+          } else {
+            for (final e in events) {
+              client.events.add(SessionLogEvent.fromJson(e));
+            }
+          }
+          await settle();
+          gate.complete(const FileReceipt('late', FileAttachment()));
+          await retry;
+          expect(client.prompts, hasLength(expectedCalls), reason: 'The restored request has already left the queue.');
+          expect(chat().awaitingPromptOutcome(restoredId), isFalse);
+          if (fate == 'canceled' || fate == 'completed') {
+            expect(state().pending, isEmpty);
+          } else {
+            final pending = state().pending.single;
+            expect(pending.requestId, restoredId);
+            expect(pending.attachments, [image, file]);
+            expect(pending.failed, fate == 'error');
+            if (fate != 'error') {
+              client.events.add(SessionLogEvent.fromJson(event('user/message', msg('echo', card.text, restoredId))));
+              await waitForChat((next) => next.pending.isEmpty);
+            }
+          }
+        });
+      }
+    }
+
+    test('a replacement Host can reuse the original ID without inheriting the staged card', () async {
+      final card = await failedSubmission();
+      final gate = client.imageReceiptResult = Completer<FileReceipt>();
+      client.textOnlyModel = true;
+      final retry = chat().retryFailed(card, card.text);
+      await pumpEventQueue();
+      expect(client.uploads.last, 'cat.png');
+      final other = _FakeClient();
+      addTearDown(other.events.close);
+      container.read(activeHostProvider.notifier).select(const HostRef.relay('B'));
+      container.updateOverrides([
+        operatingSystemProvider.overrideWithValue('ios'),
+        activeConnectionProvider.overrideWithValue(
+          AsyncData(HostConnection(client: other, isLocal: false, kind: HostKind.relay, hostId: 'B')),
+        ),
+      ]);
+      await container.pump();
+      other.events.add(
+        SessionSnapshotEvent.fromJson('s1', {
+          'header': {'id': 's1'},
+          'cursor': -1,
+          'records': <Object?>[],
+          'projections': {'asOfSeq': -1, 'values': <String, Object?>{}},
+        }),
+      );
+      await waitForChat((next) => next.controlReady);
+      other.events.add(
+        SessionLogEvent.fromJson({
+          'seq': 1,
+          'time': 1792700000001,
+          'type': 'agent/inbox/spliced',
+          'data': {
+            'target': 'next-turn',
+            'start': 0,
+            'removedCount': 0,
+            'inserted': [msg('remote', 'Host B input', card.requestId)],
+          },
+        }),
+      );
+      await waitForChat((next) => next.pending.any((p) => p.inboxId == 'remote'));
+      gate.complete(const FileReceipt('late', FileAttachment()));
+      expect(await retry, isFalse);
+      expect(client.prompts, hasLength(2));
+      expect(other.prompts, isEmpty);
+      expect(state().pending.single.text, 'Host B input');
+      expect(state().pending.single.attachments, isEmpty);
+      expect(state().error, isNull);
+    });
+
     test('a restored queue item retires an open failed editor without a duplicate send', () async {
       final failed = await failedSubmission();
       client.events.add(

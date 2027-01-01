@@ -548,6 +548,7 @@ class ChatController extends Notifier<ChatState> {
   /// A pre-step hook may consume input without writing a user/message echo.
   final _claimedAt = <String, int>{};
   final _retryingFailed = <String>{};
+  final _stagingRetries = <_StagingRetry>{};
 
   /// Sends still waiting for the Host to answer the prompt RPC. A prompt
   /// here may well have landed; anything else with no inbox slot after a
@@ -656,6 +657,7 @@ class ChatController extends Notifier<ChatState> {
       _withdrawn.clear();
       _claimedAt.clear();
       _retryingFailed.clear();
+      _stagingRetries.clear();
       _unsettled = null;
       _commands = CommandLog();
       _branchPoints.clear();
@@ -1062,9 +1064,32 @@ class ChatController extends Notifier<ChatState> {
 
   Set<String> _inboxIds() => {for (final q in _transcript.inbox) ?q.requestId};
 
+  // An insertion and a claim, cancellation or turn end can all arrive
+  // before a retry's file upload returns. Give the existing pending row its
+  // admitted ID now so all later events follow the normal queue lifecycle.
+  void _observeStagingRetries(Set<String> received) {
+    if (_stagingRetries.isEmpty || received.isEmpty) return;
+    _stagingRetries.removeWhere((retry) {
+      final accepted = retry.ids.where(received.contains).firstOrNull;
+      if (accepted == null) return false;
+      retry.acceptedId = accepted;
+      if (accepted != retry.requestId) {
+        _pending = List.unmodifiable([
+          for (final p in _pending)
+            if (p.requestId == retry.requestId)
+              retry.card.withRequestId(accepted).placed(null, null)
+            else
+              p,
+        ]);
+      }
+      return true;
+    });
+  }
+
   // A restored failed card is a live queue item again. The Host may have
   // admitted an edited retry under a different ID. Keep the local bytes.
   void _restorePending(Set<String> restored) {
+    _observeStagingRetries(restored);
     if (restored.isEmpty || !_pending.any((p) => p.failed)) return;
     _pending = List.unmodifiable([
       for (final p in _pending)
@@ -1081,7 +1106,10 @@ class ChatController extends Notifier<ChatState> {
   /// during disconnection, leaving no inbox diff in the replacement snapshot.
   void _trackSnapshotClaims(List<SessionLogEvent> events) {
     if (_pending.isEmpty) return;
-    final ours = {for (final p in _pending) ...[p.requestId, ?p.retryRequestId]};
+    final ours = {
+      for (final p in _pending) ...[p.requestId, ?p.retryRequestId],
+      for (final retry in _stagingRetries) ...retry.ids,
+    };
     final restored = <String>{};
     final positions = <String, ({String target, int index})>{};
     final counts = <String, int>{};
@@ -1494,6 +1522,7 @@ class ChatController extends Notifier<ChatState> {
         if (event.isHumanPrompt) ?event.requestId,
     };
     if (echoed.isEmpty) return;
+    _observeStagingRetries(echoed);
     final rest = _pending.where((p) => !echoed.contains(p.requestId) && !echoed.contains(p.retryRequestId)).toList();
     if (rest.length != _pending.length) _pending = List.unmodifiable(rest);
   }
@@ -1554,10 +1583,18 @@ class ChatController extends Notifier<ChatState> {
     if (failedCard == null) _unsettled = null;
     final hostScope = _approvalScope;
 
+    final staging = failedCard == null ? null : _StagingRetry(failedCard, requestId);
+
     // Null means delivery is still needed. A late receipt for this attempt
     // confirms it. Recovery of the older card cancels the new submission.
     bool? recoverCard() {
       if (failedCard == null || !ref.mounted || !identical(hostScope, _approvalScope)) return null;
+      // The row may have left the inbox already. Never rebuild a completed
+      // or canceled row from the editor's copy after observing admission.
+      if (staging?.acceptedId case final accepted?) {
+        if (accepted == requestId) _sent();
+        return accepted == requestId;
+      }
       final ids = {?failedCard.retryRequestId, failedCard.requestId};
       final inbox = _inboxIds();
       final restored = ids.where(inbox.contains).firstOrNull;
@@ -1592,6 +1629,7 @@ class ChatController extends Notifier<ChatState> {
 
     bool retire({bool uncertain = false}) {
       if (!ref.mounted || !identical(hostScope, _approvalScope)) return false;
+      if (recoverCard() case final result?) return result;
       giveBack(uncertain: uncertain || retrying);
       state = state.copyWith(pending: _placePending());
       return false;
@@ -1613,6 +1651,7 @@ class ChatController extends Notifier<ChatState> {
       ),
     ]);
     _delivering.add(requestId);
+    if (staging != null) _stagingRetries.add(staging);
     // A retried request can already be in the log; the Host will not echo it twice.
     if (retrying) _dropEchoed(_transcript.events);
     state = state.copyWith(
@@ -1738,6 +1777,7 @@ class ChatController extends Notifier<ChatState> {
       }
       return false;
     } finally {
+      if (staging != null) _stagingRetries.remove(staging);
       _delivering.remove(requestId);
     }
   }
@@ -2830,6 +2870,16 @@ class CommandLog {
         if (c.seq == null) c,
     ]);
   }
+}
+
+/// Only watched until the first receipt, Host switch or end of this send.
+class _StagingRetry {
+  _StagingRetry(this.card, this.requestId) : ids = {?card.retryRequestId, card.requestId, requestId};
+
+  final PendingPrompt card;
+  final String requestId;
+  final Set<String> ids;
+  String? acceptedId;
 }
 
 /// Ownership of one asynchronous send/stop/fork transaction. A superseded stop
