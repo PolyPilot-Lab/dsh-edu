@@ -1,12 +1,16 @@
 import AVFoundation
 import CoreFoundation
 import Darwin
+#if os(macOS)
+@preconcurrency import FlutterMacOS
+#else
 import Flutter
+#endif
 import Foundation
 
-/// The existing dsh/companion_voice contract. Text-to-speech and fetched clips
-/// are separate output domains, as on Android. Admission and events run on
-/// MainActor and use the App's main-thread audio coordinator. Bounded file
+/// Shared iOS/macOS dsh/companion_voice contract. Text-to-speech and fetched clips
+/// are separate output domains. Admission and events run on MainActor, with
+/// the app's audio session coordinator on iOS. Bounded file
 /// reading and decoder construction run away from it. No microphone, network,
 /// file writes or deletion are involved.
 @MainActor
@@ -16,14 +20,22 @@ final class IOSCompanionVoice {
   private var timer: Timer?
   private var disposed = false
 
-  init(messenger: any FlutterBinaryMessenger,
-       pipAudioConfigured _: @escaping @MainActor () -> Bool) {
-    channel = FlutterMethodChannel(name: "dsh/companion_voice", binaryMessenger: messenger)
+  convenience init(messenger: any FlutterBinaryMessenger,
+                   pipAudioConfigured _: @escaping @MainActor () -> Bool = { false }) {
+    #if os(macOS)
+    let lease = IOSCompanionAudioLease()
+    #else
     // Keep the old initializer label for AppDelegate source compatibility.
     // A snapshot predicate no longer grants or revokes a shared audio lease.
     let lease = IOSCompanionAudioLease(coordinator: .shared)
-    engine = IOSCompanionVoiceEngine(speech: IOSCompanionSystemSpeech(),
-      loader: IOSCompanionFileLoader(), audio: lease, now: IOSCompanionVoiceClock.now)
+    #endif
+    self.init(messenger: messenger, engine: IOSCompanionVoiceEngine(speech: IOSCompanionSystemSpeech(),
+      loader: IOSCompanionFileLoader(), audio: lease, now: IOSCompanionVoiceClock.now))
+  }
+
+  init(messenger: any FlutterBinaryMessenger, engine: IOSCompanionVoiceEngine) {
+    channel = FlutterMethodChannel(name: "dsh/companion_voice", binaryMessenger: messenger)
+    self.engine = engine
     engine.emit = { [weak self] event in
       guard let self, !self.disposed else { return }
       self.channel.invokeMethod("event", arguments: event.arguments)
@@ -466,6 +478,15 @@ private extension IOSCompanionSpeechEvent {
 @MainActor
 final class IOSCompanionAudioLease {
   var onRevoked: ((String) -> Void)?
+  #if os(macOS)
+  // macOS mixes app audio directly. There is no AVAudioSession or PiP lease to acquire.
+  private(set) var isHeld = false
+  let environmentGeneration = UUID()
+  var isValid: Bool { isHeld }
+  var mayAcquire: Bool { true }
+  func acquire() -> Bool { isHeld = true; return true }
+  func release() { isHeld = false }
+  #else
   private let coordinator: IOSAudioSessionCoordinator
   private let lease: IOSAudioSessionLease
 
@@ -482,6 +503,7 @@ final class IOSCompanionAudioLease {
     do { try lease.acquire(); return lease.isValid } catch { return false }
   }
   func release() { lease.release() }
+  #endif
 }
 
 // MARK: - AVFoundation adapters
@@ -490,6 +512,7 @@ final class IOSCompanionAudioLease {
 private final class IOSCompanionSystemSpeech: NSObject, IOSCompanionSpeechOutput, AVSpeechSynthesizerDelegate {
   var onEvent: ((AVSpeechUtterance, IOSCompanionSpeechEvent) -> Void)?
   private var synthesizer: AVSpeechSynthesizer?
+  private var speaking: AVSpeechUtterance?
 
   func voiceIdentifier(language: String) -> String? {
     guard let voice = AVSpeechSynthesisVoice(language: language),
@@ -508,15 +531,19 @@ private final class IOSCompanionSystemSpeech: NSObject, IOSCompanionSpeechOutput
   func speak(_ utterance: AVSpeechUtterance) {
     if synthesizer == nil {
       let next = AVSpeechSynthesizer()
+      #if os(iOS)
       next.usesApplicationAudioSession = true
+      #endif
       next.delegate = self
       synthesizer = next
     }
+    speaking = utterance
     synthesizer?.speak(utterance)
   }
   func stop() {
     let old = synthesizer
     synthesizer = nil
+    speaking = nil
     old?.delegate = nil
     old?.stopSpeaking(at: .immediate)
   }
@@ -535,34 +562,43 @@ private final class IOSCompanionSystemSpeech: NSObject, IOSCompanionSpeechOutput
   }
   nonisolated private func forward(_ source: AVSpeechSynthesizer, _ utterance: AVSpeechUtterance,
                                   _ event: IOSCompanionSpeechEvent) {
+    // Only send identities across queues. AVFoundation objects stay with the main-actor driver.
+    let sourceID = ObjectIdentifier(source), utteranceID = ObjectIdentifier(utterance)
     DispatchQueue.main.async { [weak self] in
-      guard let self, self.synthesizer === source else { return }
-      self.onEvent?(utterance, event)
+      guard let self, let synth = self.synthesizer, ObjectIdentifier(synth) == sourceID,
+        let active = self.speaking, ObjectIdentifier(active) == utteranceID else { return }
+      switch event {
+      case .done, .cancelled: self.speaking = nil
+      default: break
+      }
+      self.onEvent?(active, event)
     }
   }
 }
 
+@MainActor
 private final class IOSCompanionSystemClip: NSObject, IOSCompanionClip, AVAudioPlayerDelegate {
-  let duration: TimeInterval
+  nonisolated let duration: TimeInterval
   private let player: AVAudioPlayer
-  @MainActor var onEnd: ((IOSCompanionClip, IOSCompanionClipEnd) -> Void)?
+  var onEnd: ((IOSCompanionClip, IOSCompanionClipEnd) -> Void)?
 
   init(_ player: AVAudioPlayer) { self.player = player; duration = player.duration; super.init() }
-  @MainActor func play() -> Bool {
+  func play() -> Bool {
     player.delegate = self
     // play() implicitly prepares and may activate the shared session. It is
     // deliberately AFTER generation and lease admission, never in the loader.
     // Sharing PiP's lease means zero new explicit setters, not zero framework activation.
     return player.play()
   }
-  @MainActor func stop() { onEnd = nil; player.delegate = nil; player.stop() }
-  func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+  func stop() { onEnd = nil; player.delegate = nil; player.stop() }
+  nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
     forward(player, flag ? .done : .error)
   }
-  func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) { forward(player, .error) }
-  private func forward(_ player: AVAudioPlayer, _ event: IOSCompanionClipEnd) {
+  nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) { forward(player, .error) }
+  nonisolated private func forward(_ player: AVAudioPlayer, _ event: IOSCompanionClipEnd) {
+    let playerID = ObjectIdentifier(player)
     DispatchQueue.main.async { [weak self] in
-      guard let self, self.player === player else { return }
+      guard let self, ObjectIdentifier(self.player) == playerID else { return }
       self.onEnd?(self, event)
     }
   }
@@ -570,7 +606,7 @@ private final class IOSCompanionSystemClip: NSObject, IOSCompanionClip, AVAudioP
 
 // MARK: - One bounded local read, with cooperative cancellation
 
-final class IOSCompanionVoiceCancellation {
+final class IOSCompanionVoiceCancellation: @unchecked Sendable {
   private let lock = NSLock()
   private var cancelled = false
   var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
@@ -590,7 +626,18 @@ final class IOSCompanionFileLoader: IOSCompanionClipLoading {
   private let cachesPath: String?
   private let worker: DispatchQueue
 
-  init(cachesPath: String? = NSSearchPathForDirectoriesInDomains(.cachesDirectory, .userDomainMask, true).first,
+  nonisolated static func appCachesPath(bundleID: String? = Bundle.main.bundleIdentifier) -> String? {
+    let path = NSSearchPathForDirectoriesInDomains(.cachesDirectory, .userDomainMask, true).first
+    #if os(macOS)
+    // path_provider_foundation scopes the shared macOS cache by the main bundle ID.
+    guard let path, let id = bundleID else { return nil }
+    return URL(fileURLWithPath: path).appendingPathComponent(id).path
+    #else
+    return path
+    #endif
+  }
+
+  init(cachesPath: String? = IOSCompanionFileLoader.appCachesPath(),
        worker: DispatchQueue? = nil) {
     self.cachesPath = cachesPath
     self.worker = worker ?? Self.sharedWorker
@@ -601,7 +648,7 @@ final class IOSCompanionFileLoader: IOSCompanionClipLoading {
     Self.physicalLoadPending = true
     let cachesPath = self.cachesPath
     worker.async {
-      let loaded: Result<IOSCompanionClip, Error> = Result {
+      let loaded: Result<AVAudioPlayer, Error> = Result {
         let data = try Self.read(id: id, path: path, cachesPath: cachesPath, cancellation: cancellation)
         guard !cancellation.isCancelled else { throw IOSCompanionVoiceLoadError.cancelled }
         let player: AVAudioPlayer
@@ -611,11 +658,11 @@ final class IOSCompanionFileLoader: IOSCompanionClipLoading {
           player.duration <= IOSCompanionVoiceEngine.maxClipSeconds
           else { throw IOSCompanionVoiceLoadError.unsupportedAudio }
         guard !cancellation.isCancelled else { throw IOSCompanionVoiceLoadError.cancelled }
-        return IOSCompanionSystemClip(player)
+        return player
       }
       DispatchQueue.main.async {
         Self.physicalLoadPending = false // Only after the physical worker returned.
-        completion(loaded)
+        completion(loaded.map { IOSCompanionSystemClip($0) })
       }
     }
   }

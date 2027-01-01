@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <b>DSH-EDU</b> — 基于 <a href="https://github.com/ccch1mneyyy/dsh-go">DSH Go</a> 与 <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a> 打造的开源个人学伴，主打书桌级专注学习体验、120fps 互动白板边写边讲、全学科可动实验与拒绝假懂的闭卷复测闭环，陪伴本科生攻克日常作业卡点与期末复习（兼顾计算类与背诵论述类课程）。
+  <b>DSH-EDU</b> — 专注、轻盈、拒绝假懂的开源个人学伴，主打书桌级专注学习体验、120fps 互动手写白板边写边讲、全学科可动实验、离线进卷原页溯源与硬核闭卷复测闭环，陪伴本科生攻克日常作业卡点与期末复习（兼顾计算类与背诵论述类课程）。
 </p>
 
 <p align="center">
@@ -25,8 +25,10 @@ DSH-EDU 为专注、安心的个人学习而设计：收起上游与学习无关
   - 本机学习账本（`ledger.mjs`）与数学校验（`verify-math`）工具调用统一收束为安静的 `EduStudyEventPill` 胶囊（按需点击展开详情），去除开发者终端卡片噪音。
 - **120fps 原生 2D 无限白板：流式板书、空间分支、词级声画同步与离线归档导出**（[app/lib/board/](app/lib/board/)、[app/lib/ui/board/](app/lib/ui/board/)、[edu_board_call.dart](app/lib/speech/call/edu_board_call.dart)）：
   - **边生成边落板与空间分支**：支持 ```` ```dsh-board ```` / ```` ```dsh-board-stream ```` 流式增量渲染（[edu_board_stream.dart](app/lib/board/edu_board_stream.dart)）与 ```` ```dsh-board-patch ```` 空间分支（[edu_board_patch.dart](app/lib/board/edu_board_patch.dart)：`branch_from` / `append_step` / `update_step` / `replace_step`），追问卡点时在旁侧拉出带曲线箭头与标签的支线栏，不覆写已有板书与手写笔迹；
-  - **词级声画同步（TimeRef）与动态教师批注 v2**：通过 [companion_voice_source.dart](app/lib/companion/companion_voice_source.dart) / [companion_voice.dart](app/lib/companion/companion_voice.dart) 透传微软 Edge TTS `WordBoundary` 毫秒时间戳至 [edu_board_timeref.dart](app/lib/board/edu_board_timeref.dart)，在念到指定短语（`atPhrase` / `word`，支持 `leadMs` 提前触发）的瞬间触发激光指引、手绘红圈、波浪下划线、箭头、聚光高亮（`spotlight`）、错处划除（`cross`）与跨步连线（`link`），并按 `sentence` / `step` / `sticky` 生命周期自动淡出或常驻（系统 TTS/离线时自动平滑降级）；
-  - **高性能画布与离线导出/归档**：独立 `ValueNotifier` 隔离相机、书写进度与批注动效重绘，提供暖白板/方格纸/深黑板三种板面、平板 80/20 分屏与手写专注模式、全双工语音讲读 Dock；内置文件级原子白板档案库（[edu_board_archive.dart](app/lib/board/edu_board_archive.dart)）与零联网学习单导出（[edu_board_exporter.dart](app/lib/board/edu_board_exporter.dart)：支持 Markdown 及内联矢量 `<svg>` 手写还原的可打印 HTML）。
+  - **实时手写板书、内置手写字体与多列跟随（v2.2.0）**：内置 **LXGW WenKai（霞鹜文楷）** 与 **Caveat**（SIL OFL 1.1）手写字体，支持 `EduBoardHandwriteReveal` 逐行/公式实时落笔揭露与随行倾斜笔尖、`EduBoardTitleBrush` 标题荧光笔刷、宽屏多列 `followRect` 防跳空跟随与弹性双指缩放；
+  - **转角保真笔迹、超椭圆套索圈问与平板快捷手势（v2.2.0）**：共享 `EduInkStrokeRenderer`（转角保真贝塞尔 + O(1) 路径缓存 + 黑板干粉笔肌理 + 140ms 擦除消散）、智能套索 320ms 48 点超椭圆收紧圈问（精准定位公式/实验/正文子区）、双指轻点撤销 / 三指轻点重做 / 手写笔双击切换橡皮擦（严格防掌触）；
+  - **词级声画同步、语音门控时间轴与 LIFO 断点续讲**：通过 [companion_voice_source.dart](app/lib/companion/companion_voice_source.dart) / [edu_board_timeref.dart](app/lib/board/edu_board_timeref.dart) / [edu_board_player.dart](app/lib/board/edu_board_player.dart) 透传微软 Edge TTS `WordBoundary` 时间戳，实现语音门控落笔、词级提前批注与插话/圈问 LIFO 栈式暂停续讲（系统 TTS/离线时平滑降级）；
+  - **高性能画布与离线导出/归档**：独立 `ValueNotifier` 与 `RepaintBoundary` 隔离相机、书写、手写笔迹与批注动效重绘（100% 遵循系统减少动画设置），提供暖白板/方格纸/深黑板三种板面、平板 80/20 分屏与手写专注模式、全双工语音讲读 Dock；内置文件级原子白板档案库（[edu_board_archive.dart](app/lib/board/edu_board_archive.dart)）与零联网学习单导出（[edu_board_exporter.dart](app/lib/board/edu_board_exporter.dart)：支持 Markdown 及内联矢量 `<svg>` 手写还原的可打印 HTML）。
 - **步骤演算纸与 Ink-to-Vision 错因首诊**（[edu_board_scratchpad.dart](app/lib/ui/board/edu_board_scratchpad.dart)、[edu_board_vision_payload.dart](app/lib/board/edu_board_vision_payload.dart)、[edu_board_ink_snapshot.dart](app/lib/ui/board/edu_board_ink_snapshot.dart)）：
   - 步骤卡旁内置可折叠「我的演算纸」（蓝/红笔、橡皮擦、撤销重做、防误触手势锁），画布层支持蓝/红/荧光笔、直线与箭头吸附及套索圈选追问；
   - 提交手写批改时自动裁切相关笔迹与 `#序号` 步骤标题框，离屏渲染为高对比浅色纸面 PNG（深黑板书写亦自动转高对比浅色纸面），并生成「先肯定写对部分 → 仅点破第一处实质错误 → 附红圈 `dsh-board-cue`」的多模态批改请求。
@@ -122,8 +124,16 @@ bash tooling/desktop/macos/build-client.sh
 - **Edge TTS 依赖外部接口**：Edge TTS 依赖微软非公开 Read Aloud WebSocket 接口，需联网且可能受限流或协议调整影响；异常时会自动降级至系统内置 TTS（词级同步自动退化为比例平滑节奏）。
 - **非官方声明**：DSH-EDU 为开源社区教育衍生项目，与 DeepSeek 无官方关联；AI 解题、变式出题与要点核对可能出错，考试与作业结果请以课程原文及教师要求为准。
 
-## 开源许可与上游致谢
+## 致谢与开源许可
+
+DSH-EDU 的诞生离不开以下优秀的开源项目与社区贡献者，特此致谢：
+
+- **[DSH-Go](https://github.com/ccch1mneyyy/dsh-go)**（作者 [ccch1mneyyy](https://github.com/ccch1mneyyy)，AGPL-3.0）：提供跨平台移动端/桌面端客户端外壳、语音交互框架与本机运行时工程底座，改造前已提前知会原作者。
+- **[DSH-Grind](https://github.com/SenmuuuuW/dsh-Grind)**（作者 [SenmuuuuW](https://github.com/SenmuuuuW)，MIT）：其互动白板边写边讲、圈选追问、「先猜后看」与真题复习体验为 DSH-EDU 个人学习书桌与互动教学设计带来了重要启发。
+- **[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)**：提供底层 Agent 运行时与工具调用协议。
+- **开源手写与等宽字体（SIL OFL 1.1）**：内置 **[LXGW WenKai（霞鹜文楷）](https://github.com/lxgw/LxgwWenKai)**、**[Caveat](https://github.com/googlefonts/caveat)** 与 **[JetBrains Mono](https://github.com/JetBrains/JetBrainsMono)**，完整版权与许可文本见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [ASSETS.md](ASSETS.md)。
+
+### 许可与合规说明
 
 - 本仓库主体代码及 DSH-EDU 原创替换素材沿用 **[AGPL-3.0](LICENSE)** 开源许可；`sdk/`、`examples/` 与归档目录 `legacy/web-plugin/` 各自保留其 MIT 许可。
-- 本项目基于 **[ccch1mneyyy/dsh-go](https://github.com/ccch1mneyyy/dsh-go)**（原作者 [ccch1mneyyy](https://github.com/ccch1mneyyy)）与 **[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)** 改造构建，改造前已提前知会原作者。
 - 上游仓库中不在 AGPL-3.0 授权范围内的品牌名称、标识及 Deepy / 鲸娘 / 小粉鱼等素材已全部移除，替换为原创素材，详见 [ASSETS.md](ASSETS.md)、[NOTICE](NOTICE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
