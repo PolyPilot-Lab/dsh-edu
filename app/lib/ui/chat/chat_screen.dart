@@ -22,6 +22,7 @@ import '../../board/edu_board_stream.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
 import '../../edu/edu_exam_splitter.dart';
+import '../../edu/edu_mastery_tier.dart';
 import '../../edu/edu_workspace_bridge.dart';
 import '../../speech/call/chat_call.dart';
 import '../../speech/call/voice_call.dart' show CallConversation;
@@ -29,6 +30,7 @@ import '../board/edu_board_hero_tile.dart';
 import '../board/edu_board_page.dart';
 import '../board/edu_board_study.dart';
 import '../common/app_sheet.dart';
+import '../edu/edu_mastery_tier_selector.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_sprint_bar.dart';
 import '../edu/edu_study_desk.dart';
@@ -509,6 +511,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (_sendToolbar != null && text != _sendToolbar!.text) {
       setState(() => _sendToolbar = null);
     }
+    if (_masteryTier != null && isEduQuickReferencePrompt(text)) {
+      setState(() => _masteryTier = null);
+    }
     final slash = text.trimLeft().startsWith('/');
     _slashDraft.value = slash ? value : null;
     final dismissed = _dismissedSlashText;
@@ -558,6 +563,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   /// Picked in the ＋ menu, not sent yet.
   List<DraftAttachment> _drafts = const [];
+
+  /// Optional single-lesson pacing preference for the unsent draft.
+  EduMasteryTier? _masteryTier;
 
   /// Only this creation may own the composer's busy state.
   Object? _creating;
@@ -639,15 +647,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _handedSkills.removeWhere((entry) => !words.contains('/${entry.name}'));
       if (count != _handedSkills.length) _updateDraftSkills();
     }
-    _draftStore.save(_draftKey, _input.text, _drafts, handedSkills: _handedSkills);
+    _draftStore.save(
+      _draftKey,
+      _input.text,
+      _drafts,
+      handedSkills: _handedSkills,
+      masteryTier: _masteryTier,
+    );
   }
 
   /// Attachments first: setting the text saves both.
   void _showDraft(ChatDraft? draft) {
+    final text = draft?.text ?? '';
     _drafts = draft?.attachments ?? const [];
     _handedSkills = {...?draft?.handedSkills};
+    _masteryTier = isEduQuickReferencePrompt(text) ? null : draft?.masteryTier;
     _updateDraftSkills();
-    _input.restoreDraft(draft?.text ?? '');
+    _input.restoreDraft(text);
   }
 
   void _reportVoice() => _voiceFlag.set(_voice.active);
@@ -744,7 +760,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     });
     // Saved drafts arrive a moment after launch.
     ref.listenManual(draftStoreProvider.select((s) => s.loaded), (_, loaded) {
-      if (loaded && _input.text.isEmpty) {
+      if (loaded && _input.text.isEmpty && _drafts.isEmpty && _masteryTier == null) {
         setState(() => _showDraft(ref.read(draftStoreProvider).drafts[_draftKey]));
       }
     });
@@ -1068,6 +1084,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (_mentions.pickHighlighted()) return;
     final typed = _input.text.trim();
     final drafts = _drafts;
+    final masteryTier = _masteryTier;
     if ((typed.isEmpty && drafts.isEmpty) || _creating != null || _syncWait != null) return;
     // Generation mode: an ordinary message whose first line is the
     // parameter header (media-generation §8, revision of 2026-10-28).
@@ -1127,6 +1144,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             !current() ||
             _input.text.trim() != typed ||
             !identical(_drafts, drafts) ||
+            _masteryTier != masteryTier ||
             ref.read(composerQuoteProvider)[sessionId] != quote) {
           return;
         }
@@ -1140,12 +1158,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         _draftKey != sessionId ||
         _input.text.trim() != typed ||
         !identical(_drafts, drafts) ||
+        _masteryTier != masteryTier ||
         ref.read(composerQuoteProvider)[sessionId] != quote) {
       return;
     }
     final handedSkills = _handedSkills;
     _handedSkills = {};
-    setState(() => _drafts = const []);
+    setState(() {
+      _drafts = const [];
+      _masteryTier = null;
+    });
     // A new message: the reply being read aloud is old news.
     ref.read(readAloudProvider.notifier).stop();
     if (ref.read(eduEditionProvider)) {
@@ -1188,7 +1210,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           : detected;
       // A bare upload is not by itself a request to solve the exercise.
       final lecture = intent.isLearning && intent.kind != EduLearningKind.uploadStudy;
-      final message = lecture ? '$text\n${appNote(eduBoardTeachingNote)}' : text;
+      final activeMasteryTier = edu && generate == null && !isEduQuickReferencePrompt(typed) ? masteryTier : null;
+      final message = composeEduOutgoingMessage(
+        text,
+        boardTeachingNote: lecture ? eduBoardTeachingNote : null,
+        masteryTier: activeMasteryTier,
+      );
       final declined = edu && !intent.isLearning && explicitlyDeclinesEduBoard(typed);
       final turn = intent.isLearning || declined ? EduBoardTurn(message, current) : null;
       void accept() {
@@ -1242,7 +1269,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     // The send sound once it has really gone: not for a slash command, an @ pick, or a failed send.
     if (ok) Feel.cue(Cue.send);
-    if (!ok && _sameHost(client)) _giveBack(sessionId, typed, drafts, quote: quote, handedSkills: handedSkills);
+    if (!ok && _sameHost(client)) {
+      _giveBack(
+        sessionId,
+        typed,
+        drafts,
+        quote: quote,
+        handedSkills: handedSkills,
+        masteryTier: masteryTier,
+      );
+    }
   }
 
   // A failed send belongs to the Host that accepted it. The controller may
@@ -1264,6 +1300,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     List<DraftAttachment> attachments, {
     String? quote,
     Set<DraftSkill> handedSkills = const {},
+    EduMasteryTier? masteryTier,
   }) {
     final quotes = ref.read(composerQuoteProvider.notifier);
     if (quote != null && ref.read(composerQuoteProvider)[sessionId] == null) {
@@ -1272,11 +1309,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (_draftKey != sessionId) {
       // Moved on to another conversation: back into its own draft.
       if (ref.read(draftStoreProvider).drafts[sessionId] == null) {
-        _draftStore.save(sessionId, text, attachments, handedSkills: handedSkills);
+        _draftStore.save(
+          sessionId,
+          text,
+          attachments,
+          handedSkills: handedSkills,
+          masteryTier: masteryTier,
+        );
       }
       return;
     }
     if (_drafts.isEmpty) setState(() => _drafts = attachments);
+    if (_masteryTier == null && masteryTier != null && _input.text.isEmpty) {
+      setState(() => _masteryTier = masteryTier);
+    }
     if (_input.text.isEmpty) {
       _handedSkills = {...handedSkills};
       _updateDraftSkills();
@@ -1927,6 +1973,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     setState(() {
       _drafts = merged.attachments;
       _sendToolbar = null;
+      if (skill == kEduSourceSkillName || (skill.isEmpty && isEduQuickReferencePrompt(merged.text))) {
+        _masteryTier = null;
+      } else if (request.masteryTier != null || skill.isNotEmpty) {
+        _masteryTier = request.masteryTier;
+      }
     });
     if (skill.isNotEmpty) {
       const intakeSkills = {
@@ -1967,6 +2018,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       text: _input.text,
       drafts: _drafts,
       quote: ref.read(composerQuoteProvider)[sessionId],
+      masteryTier: _masteryTier,
     );
   }
 
@@ -1980,6 +2032,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       intent.client!.mux.lastReadyGenerationNumber == intent.readyNumber &&
       _input.text == intent.text &&
       identical(_drafts, intent.drafts) &&
+      _masteryTier == intent.masteryTier &&
       ref.read(composerQuoteProvider)[intent.sessionId] == intent.quote;
 
   void _pickSendToolbarMode(SendMode mode) {
@@ -3843,6 +3896,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                       ),
                                       null => null,
                                     },
+                                    meta: !edu ||
+                                            generate != null ||
+                                            _masteryTier == null ||
+                                            isEduQuickReferencePrompt(_input.text)
+                                        ? null
+                                        : EduMasteryTierDraftChip(
+                                            tier: _masteryTier!,
+                                            onRemove: () {
+                                              _dismissSendToolbar();
+                                              setState(() => _masteryTier = null);
+                                              _saveDraft();
+                                            },
+                                          ),
                                     attachments: _drafts.isEmpty
                                         ? null
                                         : ComposerTray(
@@ -4217,6 +4283,7 @@ class _SendToolbarIntent {
     required this.text,
     required this.drafts,
     required this.quote,
+    this.masteryTier,
   });
 
   final Object scope;
@@ -4227,6 +4294,7 @@ class _SendToolbarIntent {
   final String text;
   final List<DraftAttachment> drafts;
   final String? quote;
+  final EduMasteryTier? masteryTier;
 }
 
 List<EduDeskSubjectChip> _buildDeskSubjects(

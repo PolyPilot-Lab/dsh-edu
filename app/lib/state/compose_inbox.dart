@@ -13,6 +13,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../edu/edu_mastery_tier.dart';
 import '../l10n/l10n.dart';
 import '../links/share_intake.dart';
 import 'attachments.dart';
@@ -63,6 +64,7 @@ class ComposeRequest {
     this.problems = const [],
     this.voice = false,
     this.note,
+    this.masteryTier,
   });
 
   /// 新对话 from the launcher or the tile: an empty composer, focused — or
@@ -73,7 +75,8 @@ class ComposeRequest {
       skill = null,
       attachments = const [],
       problems = const [],
-      note = null;
+      note = null,
+      masteryTier = null;
 
   final String text;
 
@@ -92,6 +95,10 @@ class ComposeRequest {
   /// One line shown above the composer once it is filled, when nothing went
   /// wrong (「问 AI」 on a host without the guide).
   final String? note;
+
+  /// Optional single-lesson pacing preference carried from material intake and
+  /// cleared once the turn is sent (never injected in quick-reference mode).
+  final EduMasteryTier? masteryTier;
 
   /// Start dictation instead of showing the keyboard.
   final bool voice;

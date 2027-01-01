@@ -1,0 +1,92 @@
+// Per-lesson optional mastery tier preference for DSH-EDU material intake and
+// single-turn composer delivery.
+//
+// Strictly single-lesson and ephemeral (default `null`): never persisted per
+// subject, never alters masked-answer unlocking, hint authorization, or study
+// ledger recording, and never injected in quick-reference (`/edu-source`) mode.
+
+import '../state/app_notes.dart';
+
+/// Optional single-lesson explanation depth and exercise pacing preference.
+enum EduMasteryTier {
+  /// First encounter with the topic: build intuition and prerequisites first.
+  zeroBase(
+    label: '零基础',
+    shortHint: '从直觉讲起',
+  ),
+
+  /// Understands core concepts: jump into representative examples and practice.
+  partial(
+    label: '懂概念',
+    shortHint: '练例题上手',
+  ),
+
+  /// Exam sprint: compress basics and target pitfalls and high-difficulty items.
+  sprint(
+    label: '考前速通',
+    shortHint: '直推易错与压轴',
+  );
+
+  const EduMasteryTier({
+    required this.label,
+    required this.shortHint,
+  });
+
+  /// Compact pill label displayed in intake and composer UI.
+  final String label;
+
+  /// Short pacing description shown beside [label].
+  final String shortHint;
+}
+
+final RegExp _kQuickReferencePromptRe = RegExp(r'^(?:/edu-source(?:\s|$)|【原页速查】)');
+
+/// Returns true when [text] targets quick-reference original-page lookup, where
+/// lesson mastery-tier pacing notes must never be injected.
+bool isEduQuickReferencePrompt(String text) => _kQuickReferencePromptRe.hasMatch(text.trimLeft());
+
+const String _kMasteryTierGuardrail =
+    '规则约束：以上仅调整讲解深度、例题起点与练习梯度，'
+    '严禁直接剧透或给出参考答案，绝不改变遮答案独立试做、提示授权与学习账本记录规则。';
+
+/// Builds a concise Chinese single-lesson pacing instruction for [tier].
+///
+/// Explicitly constrains the model to adjust only explanation depth, starting
+/// point, and exercise gradient without spoiling answers or bypassing
+/// independent attempt / hint-gating / study-ledger rules.
+String buildEduMasteryTierNote(EduMasteryTier tier) {
+  final pacing = switch (tier) {
+    EduMasteryTier.zeroBase =>
+      '本课节奏偏好：零基础（从直觉讲起）。请先用通俗直觉与直观类比铺垫前置概念，'
+      '再循序引入符号定义与基础例题，练习梯度从最基础单步拆解起步。',
+    EduMasteryTier.partial =>
+      '本课节奏偏好：懂概念（练例题上手）。可精简基础定义铺垫，'
+      '直接从典型例题、关键变形与常见卡点切入，练习梯度以中等综合题为主。',
+    EduMasteryTier.sprint =>
+      '本课节奏偏好：考前速通（直推易错与压轴）。跳过基础定义复述，'
+      '直接聚焦高频考点、易错陷阱、核心解题思路与压轴综合题梯度。',
+  };
+  return '$pacing\n$_kMasteryTierGuardrail';
+}
+
+/// Composes the final outgoing prompt with optional model-only `<dsh-note>`
+/// instructions for whiteboard teaching and single-lesson mastery tier.
+///
+/// Keeps all notes inside a single trailing `<dsh-note>` so [withoutAppNotes]
+/// and [withAppNotesOf] leave user-visible bubbles and titles clean across
+/// text, photo, PDF, and skill-badge sends.
+String composeEduOutgoingMessage(
+  String text, {
+  String? boardTeachingNote,
+  EduMasteryTier? masteryTier,
+}) {
+  final hasBoardNote = boardTeachingNote != null && boardTeachingNote.isNotEmpty;
+  final effectiveTier = masteryTier != null && !isEduQuickReferencePrompt(text) ? masteryTier : null;
+  if (!hasBoardNote && effectiveTier == null) return text;
+  if (hasBoardNote && effectiveTier == null) {
+    return '$text\n${appNote(boardTeachingNote)}';
+  }
+  final tierNote = buildEduMasteryTierNote(effectiveTier!);
+  final combined = hasBoardNote ? '${boardTeachingNote.trimRight()}\n$tierNote' : tierNote;
+  return '$text\n${appNote(combined)}';
+}

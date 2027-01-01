@@ -13,12 +13,14 @@ import 'package:flutter/material.dart';
 
 import '../../edu/edu_bookshelf_model.dart' show EduMaterialRecord;
 import '../../edu/edu_exam_splitter.dart' show containsAnswerTable, isStandaloneAnswerLine;
+import '../../edu/edu_mastery_tier.dart';
 import '../../edu/edu_material_parser.dart';
 import '../../edu/edu_workspace_bridge.dart';
 import '../../state/attachments.dart' show AttachmentPicker, DraftAttachment, inlineImageType;
 import '../../state/compose_inbox.dart' show ComposeOrigin, ComposeRequest;
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'edu_mastery_tier_selector.dart';
 
 /// Concrete managed skills invoked via space-delimited `/<skill> ` badges on
 /// material intake so both the composer badge and DSH Host's `dsh-tool-skill`
@@ -34,6 +36,11 @@ String eduIntakeSkillForMode(EduIntakeMode mode) => switch (mode) {
   EduIntakeMode.quickReference => kEduSourceSkillName,
   EduIntakeMode.createSubjectOnly => kEduPracticeSkillName,
 };
+
+/// Only masked practice and whiteboard lecture accept a single-lesson mastery
+/// tier preference; quick reference and create-subject-only never inject it.
+bool eduIntakeModeSupportsMasteryTier(EduIntakeMode mode) =>
+    mode == EduIntakeMode.practiceMasked || mode == EduIntakeMode.whiteboardLecture;
 
 /// Parsed practice files must cross the same masking boundary as pasted text.
 /// The bookshelf keeps the original pages. Images and files without extracted
@@ -81,11 +88,13 @@ ComposeRequest? buildEduIntakeRequest(
     savedMaterial: savedMaterial,
   );
   if (upload == null) return null;
+  final effectiveTier = eduIntakeModeSupportsMasteryTier(result.mode) ? result.masteryTier : null;
   return ComposeRequest(
     origin: origin,
     skill: eduIntakeSkillForMode(result.mode),
     attachments: [DraftAttachment.sniff(upload.name, upload.bytes)],
     note: eduIntakeLoadedToast(result),
+    masteryTier: effectiveTier,
   );
 }
 
@@ -111,7 +120,9 @@ String eduIntakeLoadedToast(EduIntakeResult result) {
     EduIntakeMode.quickReference => '原页速查',
     EduIntakeMode.createSubjectOnly => '已建科目',
   };
-  return '已载入《$source》至「${result.subject}」· $modeLabel，可直接发送或补充提问';
+  final tier = eduIntakeModeSupportsMasteryTier(result.mode) ? result.masteryTier : null;
+  final tierSuffix = tier == null ? '' : ' · ${tier.label}';
+  return '已载入《$source》至「${result.subject}」· $modeLabel$tierSuffix，可直接发送或补充提问';
 }
 
 /// Entry intent controlling the emphasis of [EduMaterialIntakeSheet] while
@@ -143,6 +154,7 @@ final class EduIntakeResult {
     this.imageBytes,
     this.imageName,
     required this.mode,
+    this.masteryTier,
   });
 
   final String subject;
@@ -151,6 +163,7 @@ final class EduIntakeResult {
   final Uint8List? imageBytes;
   final String? imageName;
   final EduIntakeMode mode;
+  final EduMasteryTier? masteryTier;
 
   /// True when the learner attached a file, photo, or pasted text alongside the subject.
   bool get hasMaterial => rawText.trim().isNotEmpty || (imageBytes != null && imageBytes!.isNotEmpty);
@@ -162,6 +175,8 @@ final class EduIntakeResult {
     Uint8List? imageBytes,
     String? imageName,
     EduIntakeMode? mode,
+    EduMasteryTier? masteryTier,
+    bool clearMasteryTier = false,
   }) => EduIntakeResult(
     subject: subject ?? this.subject,
     sourceName: sourceName ?? this.sourceName,
@@ -169,6 +184,7 @@ final class EduIntakeResult {
     imageBytes: imageBytes ?? this.imageBytes,
     imageName: imageName ?? this.imageName,
     mode: mode ?? this.mode,
+    masteryTier: clearMasteryTier ? null : (masteryTier ?? this.masteryTier),
   );
 
   @override
@@ -180,7 +196,8 @@ final class EduIntakeResult {
           rawText == other.rawText &&
           listEquals(imageBytes, other.imageBytes) &&
           imageName == other.imageName &&
-          mode == other.mode;
+          mode == other.mode &&
+          masteryTier == other.masteryTier;
 
   @override
   int get hashCode => Object.hash(
@@ -190,11 +207,12 @@ final class EduIntakeResult {
     imageBytes == null ? null : Object.hashAll(imageBytes!),
     imageName,
     mode,
+    masteryTier,
   );
 
   @override
   String toString() =>
-      'EduIntakeResult(subject: $subject, sourceName: $sourceName, mode: $mode, rawTextLength: ${rawText.length}, imageName: $imageName)';
+      'EduIntakeResult(subject: $subject, sourceName: $sourceName, mode: $mode, masteryTier: $masteryTier, rawTextLength: ${rawText.length}, imageName: $imageName)';
 }
 
 /// Lightweight preview metadata displayed before launching into practice or board.
@@ -365,6 +383,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
   final FocusNode _customSubjectFocus = FocusNode();
 
   _IntakeTab _activeTab = _IntakeTab.file;
+  EduMasteryTier? _selectedMasteryTier;
 
   // Picked file state
   String? _fileName;
@@ -641,6 +660,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
   void _launch(EduIntakeMode mode) {
     if (!_hasActiveInput || (_isCreateSubject && !_hasValidSubject)) return;
     final subject = _resolvedSubject;
+    final tier = !_isCreateSubject && eduIntakeModeSupportsMasteryTier(mode) ? _selectedMasteryTier : null;
     final EduIntakeResult result = switch (_activeTab) {
       _IntakeTab.file => EduIntakeResult(
         subject: subject,
@@ -649,6 +669,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
         imageBytes: _fileBytes,
         imageName: _fileName,
         mode: mode,
+        masteryTier: tier,
       ),
       _IntakeTab.photo => EduIntakeResult(
         subject: subject,
@@ -657,6 +678,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
         imageBytes: _photoBytes,
         imageName: _photoName,
         mode: mode,
+        masteryTier: tier,
       ),
       _IntakeTab.paste => EduIntakeResult(
         subject: subject,
@@ -665,6 +687,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
         imageBytes: null,
         imageName: null,
         mode: mode,
+        masteryTier: tier,
       ),
     };
     Navigator.of(context).pop(result);
@@ -990,6 +1013,11 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                       _buildSubjectSection(context, theme, palette),
                       const SizedBox(height: AppSpace.lg),
                       _buildPreviewSection(context, theme, palette),
+                      const SizedBox(height: AppSpace.md),
+                      EduMasteryTierSelector(
+                        selected: _selectedMasteryTier,
+                        onChanged: (tier) => setState(() => _selectedMasteryTier = tier),
+                      ),
                     ],
                   ],
                 ),

@@ -117,9 +117,10 @@ class QuoteChip extends StatelessWidget {
 /// While one of the two stays, the other unfolds and folds on its own (the
 /// composer unfolds the tray as a whole).
 class ComposerTrayStack extends StatelessWidget {
-  const ComposerTrayStack({super.key, this.quote, this.attachments});
+  const ComposerTrayStack({super.key, this.quote, this.meta, this.attachments});
 
   final Widget? quote;
+  final Widget? meta;
   final Widget? attachments;
 
   /// Extra room above the quote chip (see the class doc).
@@ -130,12 +131,15 @@ class ComposerTrayStack extends StatelessWidget {
   static const quoteGap = 4.0;
 
   /// The stack, or null when there is nothing to show (no tray).
-  static Widget? maybe({Widget? quote, Widget? attachments}) =>
-      quote == null && attachments == null ? null : ComposerTrayStack(quote: quote, attachments: attachments);
+  static Widget? maybe({Widget? quote, Widget? meta, Widget? attachments}) =>
+      quote == null && meta == null && attachments == null
+      ? null
+      : ComposerTrayStack(quote: quote, meta: meta, attachments: attachments);
 
   @override
   Widget build(BuildContext context) {
-    final both = quote != null && attachments != null;
+    final hasHeader = quote != null || meta != null;
+    final hasAttachmentsAfterHeader = hasHeader && attachments != null;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -150,7 +154,18 @@ class ComposerTrayStack extends StatelessWidget {
         AnimatedPadding(
           duration: AppMotion.of(context, AppMotion.collapse),
           curve: AppMotion.collapseCurve,
-          padding: EdgeInsets.only(top: both ? ComposerTrayStack.quoteGap : 0),
+          padding: EdgeInsets.only(
+            top: meta == null ? 0 : (quote != null ? ComposerTrayStack.quoteGap : ComposerTrayStack.quoteTop),
+          ),
+          child: ExpandReveal(
+            open: meta != null,
+            child: Align(alignment: Alignment.centerLeft, child: ClosingTrayChild(meta)),
+          ),
+        ),
+        AnimatedPadding(
+          duration: AppMotion.of(context, AppMotion.collapse),
+          curve: AppMotion.collapseCurve,
+          padding: EdgeInsets.only(top: hasAttachmentsAfterHeader ? ComposerTrayStack.quoteGap : 0),
           child: ExpandReveal(open: attachments != null, child: ClosingTrayChild(attachments)),
         ),
       ],
