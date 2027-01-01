@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../desktop/platform.dart';
-import '../../state/attachments.dart' show AttachmentPicker;
+import '../../state/attachments.dart' show AttachmentPicker, attachmentProblem;
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'edu_material_intake_sheet.dart' show EduIntakePickFailure;
@@ -38,6 +38,8 @@ Future<({String name, Uint8List bytes})?> pickEduIntakePhoto(
       _EduMediaSource.gallery => (await picker.pickImages(limit: 1)).firstOrNull,
     };
     if (picked == null) return null;
+    final problem = attachmentProblem(picked);
+    if (problem != null) throw EduIntakePickFailure(problem);
     return (name: picked.name, bytes: picked.bytes);
   } on PlatformException catch (error) {
     throw EduIntakePickFailure(_mediaErrorNotice(source, error.code));
