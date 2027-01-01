@@ -529,7 +529,15 @@ class _TableSpec {
       if (clean.isEmpty) continue;
       if (numbered) {
         final marker = _kStandaloneAnswerOrExplanation.firstMatch(clean)?.group(0);
-        if (marker != null && (!matchesRow(probe) || RegExp(r'[:：=]').hasMatch(marker))) break;
+        if (marker != null) {
+          // A row such as “答案是什么？,木星” can itself be a valid table
+          // question. Otherwise the numeric list after “答案是” belongs
+          // to the preceding numbered prompt, even without a colon.
+          final prompt = splitRow(probe)?.elementAtOrNull(promptCol)?.trimRight();
+          if (prompt == null || !prompt.endsWith('?') && !prompt.endsWith('？') || RegExp(r'[:：=]').hasMatch(marker)) {
+            break;
+          }
+        }
       }
       if (matchesRow(probe)) return _detectTableHeader(probe) == null ? next : null;
       if (clean.startsWith('工作表 · ') || _kPageHeaderLine.hasMatch(clean) || _kHeadingLine.hasMatch(clean)) break;

@@ -198,6 +198,17 @@ void main() {
     expect(analysis.questions.map((q) => q.maskedAnswer), ['木星', '2,3']);
   });
 
+  test('a standalone answer with no colon ends a table before numeric separators', () {
+    for (final label in ['答案是', '答案为', '参考答案 ', 'Answer is ', '答案']) {
+      final source = '题目,答案\n最大行星？,木星\n\n2. 最小的两个素数是？\n${label}2,3';
+      final analysis = EduMaterialIntakePipeline.analyze(fileName: '试卷.csv', rawText: source);
+      expect(analysis.questions.map((q) => q.stem), ['最大行星？', '最小的两个素数是？'], reason: label);
+      expect(analysis.questions.map((q) => q.maskedAnswer), ['木星', '2,3'], reason: label);
+      final page = redactMaterialPages([EduSourcePageRecord(pageNumber: 1, text: source)], analysis.questions);
+      expect(page.safePageText, isNot(matches(RegExp('木星|2,3'))), reason: label);
+    }
+  });
+
   test('an inch mark before a multiline field cannot cancel its opening quote', () {
     for (final delimiter in [',', '\t']) {
       final source = '题目,答案\n1" 等于多少？,"第一行\n---\n2. SECRET？\n末行"\n地球卫星？,月球\n\n3. 计算1+1？\n答案：2'.replaceAll(
