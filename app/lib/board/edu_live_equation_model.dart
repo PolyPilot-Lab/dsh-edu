@@ -118,7 +118,7 @@ final class EduScrubParam {
   /// Formats [value] with steady decimal width matched to [effectiveStep].
   String formatValue({bool compact = false}) {
     final v = value.abs() < 1e-12 ? 0.0 : value;
-    final decimals = _stepDecimals(effectiveStep).clamp(0, 4);
+    final decimals = _stepDecimals(effectiveStep);
     if (compact) {
       return EduLiveEquationEvaluator.formatNumber(v, maxDecimals: math.max(1, decimals));
     }
@@ -2034,7 +2034,13 @@ _LiteralExtractionResult _extractNumericLiteralParams(String src, {required Stri
     if (val == null || !val.isFinite) continue;
     final name = availableNames[k];
     final isExp = nonExpIndices.isEmpty;
-    replacementByIndex[tokIdx] = _buildLiteralParam(name, val, isExponent: isExp);
+    var param = _buildLiteralParam(name, val, isExponent: isExp);
+    if (param.clampAndQuantize(val) != val) {
+      // Never rewrite a literal if the scrub grid would change its value on reset.
+      param = param.copyWith(step: 1.0 / math.pow(10, _stepDecimals(val)));
+      if (param.clampAndQuantize(val) != val) continue;
+    }
+    replacementByIndex[tokIdx] = param;
   }
 
   if (replacementByIndex.isEmpty) {
@@ -2103,22 +2109,7 @@ EduScrubParam _buildLiteralParam(String name, double value, {required bool isExp
     span = (mag * 2.0).ceilToDouble();
   }
 
-  // Ensure the literal value itself lies exactly on the step grid.
-  var candidate = EduScrubParam(
-    name: name,
-    label: name,
-    value: value,
-    min: -span,
-    max: span,
-    step: step,
-    defaultValue: value,
-  );
-  if ((candidate.clampAndQuantize(value) - value).abs() > 1e-6) {
-    final finer = math.max(0.01, step * 0.25);
-    candidate = candidate.copyWith(step: finer);
-  }
-  final snapped = candidate.clampAndQuantize(value);
-  return candidate.copyWith(value: snapped, defaultValue: snapped);
+  return EduScrubParam(name: name, label: name, value: value, min: -span, max: span, step: step);
 }
 
 (double, double) _estimateYRange(

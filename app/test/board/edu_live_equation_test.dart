@@ -82,6 +82,26 @@ void main() {
       expect(damped.paramByName('phi')!.label, 'φ');
     });
 
+    test('preserves decimal literals through scrubbing, reset and JSON', () {
+      for (final literal in ['0.001', '0.00001', '0.123', '2.345', '12.34']) {
+        final spec = EduLiveEquationSpec.fromFormula('y = $literal*x')!;
+        final param = spec.params.single;
+        final expected = double.parse(literal);
+        expect(param.value, expected);
+        expect(param.formatValue(), literal);
+        expect(spec.parseExpression()!.evalAt(2, extraVars: spec.paramValues), closeTo(2 * expected, 1e-12));
+        final scrubbed = spec.withParamValue(param.name, 1);
+        expect(scrubbed.withParamReset(param.name).params.single.value, expected);
+        expect(scrubbed.resetAll().params.single.value, expected);
+        expect(EduLiveEquationSpec.tryParse(spec.toJson())!.params.single.value, expected);
+      }
+    });
+
+    test('keeps literals finer than the scrub grid in the expression', () {
+      final spec = EduLiveEquationSpec.fromFormula('y = 0.0000001*x + 2')!;
+      expect(spec.parseExpression()!.evalAt(2, extraVars: spec.paramValues), closeTo(2.0000002, 1e-12));
+    });
+
     test('auto-extracts numeric literals into scrubbable parameters preserving exact evaluation', () {
       final concrete = EduLiveEquationSpec.fromFormula('y = 2*x^2 - 3*x + 1');
       expect(concrete, isNotNull);
@@ -257,6 +277,33 @@ void main() {
   });
 
   group('EduLiveEquationWidget direct manipulation & responsive layout', () {
+    testWidgets('repeated inline parameters scrub together from either occurrence', (tester) async {
+      Map<String, double>? lastParams;
+      await tester.pumpWidget(
+        _wrapLiveEquation(
+          EduLiveEquationWidget(
+            spec: EduLiveEquationSpec.fromFormula('y = a*x+a')!,
+            onParamsChanged: (params) => lastParams = params,
+          ),
+          width: 480,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('a=1.0'), findsNWidgets(2));
+
+      await tester.drag(find.text('a=1.0').last, const Offset(48, 0));
+      await tester.pumpAndSettle();
+      final value = lastParams!['a']!;
+      expect(value, greaterThan(1));
+      expect(find.text('a=$value'), findsNWidgets(2));
+
+      await tester.drag(find.text('a=$value').first, const Offset(-48, 0));
+      await tester.pumpAndSettle();
+      expect(lastParams!['a'], lessThan(value));
+      expect(find.text('a=${lastParams!['a']}'), findsNWidgets(2));
+    });
+
     testWidgets('renders live equation & graph, horizontal scrub-pill drag updates params and notifies callback', (
       tester,
     ) async {

@@ -267,6 +267,12 @@ class _EduLiveEquationWidgetState extends State<EduLiveEquationWidget> {
     final segments = EduLiveEquationEvaluator.buildFormulaSegments(_spec);
     final selectedParam = _selectedParamName == null ? null : _spec.paramByName(_selectedParamName!);
 
+    final pillCounts = <String, int>{};
+    Key pillKey(String name) {
+      final count = pillCounts.update(name, (n) => n + 1, ifAbsent: () => 1);
+      return count == 1 ? ValueKey('live-eq-pill-$name') : ValueKey((name, count));
+    }
+
     // Identify any parameters that weren't matched inline (fallback pills).
     final inlineNames = <String>{
       for (final seg in segments)
@@ -356,7 +362,7 @@ class _EduLiveEquationWidgetState extends State<EduLiveEquationWidget> {
                               return Text(paramName, style: theme.textTheme.titleMedium);
                             }
                             return _ScrubParamPill(
-                              key: ValueKey('live-eq-pill-${param.name}'),
+                              key: pillKey(param.name),
                               param: param,
                               palette: pal,
                               isSelected: _selectedParamName == param.name,
@@ -376,7 +382,7 @@ class _EduLiveEquationWidgetState extends State<EduLiveEquationWidget> {
                         },
                       for (final p in orphanParams)
                         _ScrubParamPill(
-                          key: ValueKey('live-eq-pill-${p.name}'),
+                          key: pillKey(p.name),
                           param: p,
                           palette: pal,
                           isSelected: _selectedParamName == p.name,
