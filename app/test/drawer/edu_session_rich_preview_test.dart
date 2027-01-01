@@ -166,6 +166,70 @@ void main() {
       expect(cleanTitle, contains('概率论真题汇编.pdf'));
     });
 
+    test('strips trailing, leading, and truncated <dsh-note> whiteboard instructions from titles and descriptions', () {
+      const teachingNote = '<dsh-note>\n本轮在 DSH-EDU 中。讲新概念、推导或例题时，应用会直接渲染原生互动白板。\n</dsh-note>';
+
+      final trailingOut = EduSessionRecordExtractor.fromOutgoingMessage(
+        sessionId: 's-note-tail',
+        text: '请帮我讲解傅里叶变换的物理意义\n$teachingNote',
+        attachments: [
+          (name: 'signals_ch3.pdf', size: 64000, isImage: false, mediaType: null),
+        ],
+      );
+      expect(trailingOut.displayTitle, 'signals_ch3');
+      expect(trailingOut.description, contains('傅里叶变换'));
+      expect(trailingOut.description, isNot(contains('dsh-note')));
+      expect(trailingOut.description, isNot(contains('DSH-EDU')));
+      expect(trailingOut.files.single.badgeLabel, 'PDF');
+
+      final trailingTextOnly = EduSessionRecordExtractor.fromOutgoingMessage(
+        sessionId: 's-note-plain',
+        text: '请帮我讲解傅里叶变换的物理意义\n$teachingNote',
+      );
+      expect(trailingTextOnly.displayTitle, contains('傅里叶变换'));
+      expect(trailingTextOnly.displayTitle, isNot(contains('dsh-note')));
+      expect(trailingTextOnly.description, isNot(contains('dsh-note')));
+
+      final leadingItems = EduSessionRecordExtractor.fromChatItems(
+        sessionId: 's-note-head',
+        rawTitle: '<dsh-note> 本轮在 DSH-EDU 中。讲新概念、推导或例题时，应用会直接',
+        items: [
+          UserChatItem(
+            seq: 1,
+            time: DateTime(2027, 1, 1, 15),
+            text: '$teachingNote\n【白板分步精讲】科目：高数\n资料：《微积分讲义.pdf》\n求函数极值',
+            images: const [ImageAttachment(attachmentId: 'img-9', mediaType: 'image/png', name: 'q9.png')],
+            files: const [],
+          ),
+          const AssistantChatItem(
+            id: 'a9',
+            rowKey: 'm9.0',
+            text: _kBoardReply,
+            reasoning: '',
+            seq: 2,
+          ),
+        ],
+      )!;
+      expect(leadingItems.subject, '高数');
+      expect(leadingItems.files.single.name, '微积分讲义.pdf');
+      expect(leadingItems.displayTitle, isNot(contains('dsh-note')));
+      expect(leadingItems.description, contains('白板 2步'));
+      expect(leadingItems.description, isNot(contains('dsh-note')));
+      expect(leadingItems.image?.excerpt, isNot(contains('dsh-note')));
+
+      final cleanedTruncated = EduSessionRecordExtractor.cleanSessionTitle(
+        '求极限 <dsh-note> 本轮在 DSH-EDU 中。讲新概念',
+        record: trailingOut,
+      );
+      expect(cleanedTruncated, '求极限');
+
+      final cleanedAllNote = EduSessionRecordExtractor.cleanSessionTitle(
+        '<dsh-note> 本轮在 DSH-EDU 中。讲新概念',
+        record: leadingItems,
+      );
+      expect(cleanedAllNote, '分部积分与定积分技巧');
+    });
+
     test('EduSessionRecordStore persists thumbnails & records atomically across reloads', () async {
       final store = EduSessionRecordStore(rootDir: () async => tempDir);
       final thumbPath = await store.saveThumbnail(

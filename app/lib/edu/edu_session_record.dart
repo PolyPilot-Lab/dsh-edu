@@ -472,6 +472,13 @@ abstract final class EduSessionRecordExtractor {
     r')+',
   );
   static final RegExp _kFenceBlockRe = RegExp(r'(?:```|~~~)[\s\S]*?(?:```|~~~|$)');
+  static final RegExp _kAppNoteRe = RegExp(r'<dsh-note>[\s\S]*?</dsh-note>\n?');
+  static final RegExp _kTruncatedAppNoteRe = RegExp(r'<dsh-note>[\s\S]*$');
+
+  static String _stripAppNotes(String text) {
+    if (!text.contains('<dsh-note>')) return text;
+    return text.replaceAll(_kAppNoteRe, '').replaceAll(_kTruncatedAppNoteRe, '');
+  }
 
   /// Cleans noisy raw session titles (intake headers, `Attached file:` lines,
   /// markdown/LaTeX symbols) and falls back cleanly to [record] metadata when empty.
@@ -506,6 +513,7 @@ abstract final class EduSessionRecordExtractor {
     String? thumbnailPath,
     DateTime? now,
   }) {
+    final cleanText = _stripAppNotes(text);
     final timestamp = (now ?? DateTime.now()).toUtc().toIso8601String();
     final files = <EduSessionFileBadge>[];
     final seenFiles = <String>{};
@@ -529,18 +537,18 @@ abstract final class EduSessionRecordExtractor {
         addFile(a.name, bytes: a.size);
       }
     }
-    for (final m in _kAttachedFileLineRe.allMatches(text)) {
+    for (final m in _kAttachedFileLineRe.allMatches(cleanText)) {
       final path = m.group(1)?.trim();
       if (path != null && path.isNotEmpty) addFile(path);
     }
-    final materialMatch = _kMaterialFieldRe.firstMatch(text);
+    final materialMatch = _kMaterialFieldRe.firstMatch(cleanText);
     if (materialMatch != null) {
       addFile(materialMatch.group(1)!.trim());
     }
 
-    final subject = _extractSubject(text);
-    final intakeMode = _kIntakeModeRe.firstMatch(text.trim())?.group(1);
-    final userBody = _cleanUserBody(text);
+    final subject = _extractSubject(cleanText);
+    final intakeMode = _kIntakeModeRe.firstMatch(cleanText.trim())?.group(1);
+    final userBody = _cleanUserBody(cleanText);
 
     EduSessionImagePreview? imagePreview;
     if (primaryImage != null) {
@@ -615,7 +623,7 @@ abstract final class EduSessionRecordExtractor {
     for (final item in items) {
       if (item is! UserChatItem) continue;
       if (item.sourceKind != 'user') continue;
-      final trimmed = item.text.trim();
+      final trimmed = _stripAppNotes(item.text).trim();
       if (trimmed.startsWith('[白板实时上下文]') || trimmed.startsWith('[dsh-ui reply]')) continue;
 
       subject ??= _extractSubject(trimmed);
@@ -653,7 +661,7 @@ abstract final class EduSessionRecordExtractor {
       final item = items[i];
       if (item is! AssistantChatItem) continue;
       if (latestBoard == null && item.text.contains('dsh-board')) {
-        final fallbackId = '${sessionId}_${item.id}';
+        final fallbackId = '${sessionId}_${item.key}';
         final closed = extractEduBoardsFromMessage(item.text, fallbackId: fallbackId);
         if (closed.isNotEmpty) {
           latestBoard = closed.last;
@@ -746,7 +754,7 @@ abstract final class EduSessionRecordExtractor {
     SessionSummary summary, {
     EduBoardSnapshot? latestBoard,
   }) {
-    final rawTitle = summary.title?.trim() ?? '';
+    final rawTitle = _stripAppNotes(summary.title ?? '').trim();
     final files = <EduSessionFileBadge>[];
     final seenFiles = <String>{};
     void addFile(String name) {
@@ -812,7 +820,7 @@ abstract final class EduSessionRecordExtractor {
 
   static String? _cleanRawTitle(String? rawTitle) {
     if (rawTitle == null) return null;
-    var text = rawTitle.replaceAll('\r\n', '\n').trim();
+    var text = _stripAppNotes(rawTitle).replaceAll('\r\n', '\n').trim();
     if (text.isEmpty) return null;
     text = text.replaceAll(_kAttachedFileLineRe, '').trim();
     text = text.replaceFirst(_kIntakeModeRe, '').trim();
