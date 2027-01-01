@@ -1,12 +1,19 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dsh_app/companion/companion_voice.dart';
+import 'package:dsh_app/companion/companion_voice_source.dart';
 import 'package:dsh_app/speech/deepseek_speech.dart';
+import 'package:dsh_app/speech/edge_tts.dart';
+import 'package:dsh_app/speech/read_aloud.dart';
 import 'package:dsh_app/speech/speech_audio.dart';
 import 'package:dsh_app/speech/speech_out.dart';
+import 'package:dsh_app/speech/speech_settings.dart';
 import 'package:flutter/services.dart' show MethodChannel;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'speech_fakes.dart';
 
@@ -14,6 +21,52 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('SpeakerOut', () {
+    test('a settings preview retires an Edge read still loading without completing the lecture', () async {
+      SharedPreferences.setMockInitialValues({});
+      resetEdgeTtsCircuitBreaker();
+      edgeTtsCache.clear();
+      addTearDown(edgeTtsCache.clear);
+      final folder = await Directory.systemTemp.createTemp('speech-preview-');
+      addTearDown(() => folder.delete(recursive: true));
+      final native = _PreviewVoice();
+      final container = ProviderContainer(
+        overrides: [
+          speechVoiceSettingsProvider.overrideWith(_EdgeSettings.new),
+          companionVoiceProvider.overrideWithValue(native),
+          companionVoiceFolderProvider.overrideWithValue(() async => folder),
+        ],
+      );
+      addTearDown(container.dispose);
+      final reader = container.read(readAloudProvider.notifier);
+      final speaker = container.read(speechSpeakerProvider);
+      const settings = CompanionVoiceSettings(source: CompanionVoiceSource.edge);
+      const lesson = '还在下载的讲解';
+      const sample = '试听新声音';
+      String key(String text) => EdgeTtsCache.keyFor(voice: settings.edgeVoice, rate: '+0%', text: text);
+      final pending = Completer<EdgeTtsSynthesisResult>();
+      final clip = EdgeTtsSynthesisResult(audio: CompanionVoiceAudio(Uint8List(8), 'mp3'), boundaries: const []);
+      unawaited(edgeTtsCache.trackInFlight(key(lesson), pending.future));
+      edgeTtsCache.put(key(sample), clip);
+
+      await reader.toggle('step-1', lesson);
+      expect(container.read(readAloudProvider).phase, ReadAloudPhase.loading);
+      expect(native.played, isEmpty);
+      expect(await speaker.preview(settings, sample), isNull);
+      await pumpEventQueue();
+      final state = container.read(readAloudProvider);
+      expect(state.phase, ReadAloudPhase.idle);
+      expect(state.id, isNull);
+      expect(state.completedId, isNull);
+      expect(native.played.single, startsWith('preview-'));
+
+      final stops = native.stops;
+      pending.complete(clip);
+      await pumpEventQueue();
+      reader.stop();
+      expect(native.stops, stops, reason: 'the old reader no longer owns the preview');
+      expect(native.played, hasLength(1));
+    });
+
     test('the first flush retires pending lines and late callbacks cannot interrupt the new owner', () async {
       final speaker = _SharedSpeaker();
       addTearDown(speaker.output.close);
@@ -303,6 +356,36 @@ class _Seconds implements DeepSeekSpeech {
 
   @override
   void close() {}
+}
+
+class _EdgeSettings extends SpeechVoiceSettingsController {
+  @override
+  CompanionVoiceSettings build() => const CompanionVoiceSettings(source: CompanionVoiceSource.edge);
+
+  @override
+  Future<CompanionVoiceSettings> ready() async => state!;
+}
+
+class _PreviewVoice extends Fake implements CompanionVoice {
+  final played = <String>[];
+  int stops = 0;
+
+  @override
+  Stream<CompanionVoiceEvent> get events => const Stream.empty();
+
+  @override
+  Future<bool> ready({String language = 'zh-CN'}) async => true;
+
+  @override
+  Future<bool> play(String id, String path) async {
+    played.add(id);
+    return true;
+  }
+
+  @override
+  Future<void> stop() async {
+    stops++;
+  }
 }
 
 class _SharedSpeaker extends Fake implements CompanionSpeaker {
