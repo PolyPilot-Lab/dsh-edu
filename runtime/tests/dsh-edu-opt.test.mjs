@@ -307,6 +307,9 @@ test("root cards supply the streaming fallback without extending a regular docum
   assertSynced(checkBoard({ cards }, [link]));
   assertSynced(checkBoard({ steps: [], cards }, [link]));
   assertSynced(checkBoard({ columns: [{ title: "方法" }], cards }, [link]));
+  for (const empty of [[], [null]]) {
+    assertSynced(checkBoard({ columns: [{ steps: "bad", cards: empty }], cards }, [link]));
+  }
   const recovered = { columns: [{ steps: "bad", cards: [{ id: "actual", body: "列内容" }] }], cards };
   assertSynced(checkBoard(recovered, [{ kind: "circle", stepId: "actual" }]));
   assert.equal(checkBoard(recovered, [link]).ok, false);
@@ -446,6 +449,22 @@ test("live choices seed bindings before calc replaces data, without changing the
   assert.deepEqual(inspect({ ...calc, calc: { msg: 0 } }), ["H3_dsh_ui_hidden_hint_collapsible"]);
 });
 
+test("untouched controls and formatted formulas use the first displayed frame", () => {
+  const inspect = (ui) => verifyLectureTurn({ dshUiBlocks: [ui] }).tier0Violations;
+  const folded = (text) => ({ type: "collapsible", label: "展开", children: [{ type: "text", text }] });
+  const formula = { "=": "answer+1", digits: 0 };
+  const formatted = { v: 2, data: { answer: 1 }, ...folded(formula) };
+  assert.deepEqual(inspect(formatted), []);
+  assert.deepEqual(inspect({ ...formatted, ...folded({ ...formula, prefix: "答案是" }) }),
+    ["H3_dsh_ui_hidden_hint_collapsible"]);
+  const seeded = (input) => inspect({ v: 2, type: "stack", data: { msg: ["答案是42"] },
+    children: [folded({ $: "data.msg[0]" }), { bind: "msg.x", label: "数值", ...input }] });
+  for (const type of ["toggle", "slider", "stepper"]) assert.deepEqual(seeded({ type }), []);
+  for (const input of [{ type: "slider", range: true }, { type: "stepper", max: 0, min: 1 }]) {
+    assert.deepEqual(seeded(input), ["H3_dsh_ui_hidden_hint_collapsible"]);
+  }
+});
+
 test("raw UI fuses catch local quizzes and long inputs, independent of board retention", () => {
   // dsh_ui_live_test.dart uses a zero-based answer. No answer word is needed.
   const quiz = { type: "quiz", question: "Q", options: ["A", "B", "C"], answer: 0 };
@@ -515,6 +534,7 @@ test("only recognized labs or wire UI maps can back visual cue sources and desti
     for (const valid of [
       { v: 2, type: "plot", points: [[0, 1]] }, { v: 2, type: "plot", marks: [{ x: 1, y: 0 }] },
       { v: 2, type: "text", text: { "=": "1+1" } }, { v: 2, type: "plot", points: [[0, { "=": "1+1" }]] },
+      { v: 2, type: "text", text: { "=": "answer+1", digits: 0 }, data: { answer: 1 } },
       { v: 2, type: "plot", points: [[0, { $: "data.y" }]], calc: { y: "1+1" } },
       { v: 2, type: "stack", children: { $: "data.rows" }, data: { rows: [{ type: "text", text: "图" }] } },
     ]) assertSynced(visual({ ui: valid }, link));

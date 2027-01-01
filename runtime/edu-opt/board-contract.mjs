@@ -21,6 +21,18 @@ function inputPath(node) {
   return keys;
 }
 
+// Match _untouched in dsh_ui_live_model.dart. Only plain finite bounds
+// contribute defaults before the binding pass.
+function untouched(node) {
+  if (node.type === "toggle") return false;
+  const slider = node.type === "slider";
+  if ((!slider && node.type !== "stepper") || node.range === true) return null;
+  const lo = node.min ?? (slider ? 0 : -1e9);
+  const hi = node.max ?? (slider ? 100 : 1e9);
+  if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo >= hi) return null;
+  return slider ? lo : Math.min(hi, Math.max(0, lo));
+}
+
 function initialData(ui) {
   const data = isMap(ui.data) ? structuredClone(ui.data) : {};
   function seed(node, depth = 0) {
@@ -29,8 +41,9 @@ function initialData(ui) {
       if (key !== "data" && key !== "calc") seed(child, depth + 1);
     }
     const path = inputPath(node);
-    if (!path || node.value == null) return;
-    const value = isMap(node.value) ? (text(node.value["="]) ? FORMULA : null) : node.value;
+    if (!path) return;
+    const explicit = isMap(node.value) ? (text(node.value["="]) ? FORMULA : null) : node.value;
+    const value = explicit ?? untouched(node);
     if (value == null) return;
     let at = data;
     for (const key of path.slice(0, -1)) {
@@ -80,7 +93,15 @@ export function resolveUiTemplate(ui) {
     if (Array.isArray(value)) return value.map((v) => visit(v, depth + 1));
     if (!isMap(value)) return value;
     if (typeof value.$ === "string" && Object.keys(value).length === 1) return lookup(value.$);
-    if (text(value["="]) && Object.keys(value).length === 1) return FORMULA;
+    if (Object.hasOwn(value, "=") && Object.keys(value).every((key) =>
+      ["=", "digits", "prefix", "suffix"].includes(key))) {
+      if (!text(value["="])) return null;
+      if (Object.keys(value).length === 1) return FORMULA;
+      // Formatted formulas display text. Only the affixes are literal;
+      // identifiers in the expression are never shown to the student.
+      const part = (s) => typeof s === "string" && s.length <= 12 ? s : "";
+      return part(value.prefix) + "…" + part(value.suffix);
+    }
     const path = inputPath(value);
     const resolved = Object.fromEntries(Object.entries(value)
       .filter(([key]) => key !== "data" && key !== "calc")
@@ -238,8 +259,10 @@ export function collectBoardStructure(board) {
     }
     scan(board?.steps, null);
   }
+  // Complete empty columns are retained. Recovery of malformed columns
+  // instead drops a column unless it yielded at least one complete map.
   const hasStreamColumns = columns.some((col) => isMap(col) &&
-    (Array.isArray(col.steps) || Array.isArray(col.cards)));
+    (Array.isArray(col.steps ?? col.cards) || list(col.cards).some(isMap)));
   const streamCards = !hasStreamColumns && !visualsById.size && Array.isArray(board?.cards) &&
     Object.keys(board).findLast((key) => key === "cards" || (key === "steps" && Array.isArray(board.steps))) === "cards";
   if (streamCards) seen.clear();
