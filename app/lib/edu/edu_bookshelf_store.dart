@@ -49,6 +49,38 @@ class EduBookshelfRepository {
     } on Object {
       // Previous write error should not prevent attempting a read.
     }
+    return _readFromDisk();
+  }
+
+  /// Persists [state] atomically via sibling temp-file write + flush + rename.
+  /// Concurrent calls are serialized to preserve write ordering.
+  Future<void> save(EduBookshelfState state) => _enqueue(() => _writeToDisk(state));
+
+  /// Atomically reads, transforms, and persists [EduBookshelfState] within a
+  /// single serialized [_writeQueue] turn so no concurrent [save], [clear], or
+  /// [update] can interleave between reading and writing.
+  Future<EduBookshelfState> update(
+    EduBookshelfState Function(EduBookshelfState current) transform, {
+    bool clearIfEmpty = false,
+  }) {
+    return _enqueue(() async {
+      final current = await _readFromDisk();
+      final next = transform(current);
+      if (clearIfEmpty && next.books.isEmpty && next.activeSubjectId == null) {
+        await _deleteFromDisk();
+        return next;
+      }
+      if (next != current) {
+        await _writeToDisk(next);
+      }
+      return next;
+    });
+  }
+
+  /// Removes the persisted bookshelf file if present.
+  Future<void> clear() => _enqueue(_deleteFromDisk);
+
+  Future<EduBookshelfState> _readFromDisk() async {
     try {
       final file = await storageFile();
       if (!await file.exists()) return EduBookshelfState.empty;
@@ -61,42 +93,35 @@ class EduBookshelfRepository {
     }
   }
 
-  /// Persists [state] atomically via sibling temp-file write + flush + rename.
-  /// Concurrent calls are serialized to preserve write ordering.
-  Future<void> save(EduBookshelfState state) {
-    return _enqueue(() async {
-      final dir = await rootDir();
-      await dir.create(recursive: true);
-      final target = File('${dir.path}${Platform.pathSeparator}$fileName');
-      final stamp = DateTime.now().microsecondsSinceEpoch;
-      final seq = ++_writeSequence;
-      final temp = File('${target.path}.tmp.$stamp.$seq');
-      final encoded = state.toJsonString();
+  Future<void> _writeToDisk(EduBookshelfState state) async {
+    final dir = await rootDir();
+    await dir.create(recursive: true);
+    final target = File('${dir.path}${Platform.pathSeparator}$fileName');
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    final seq = ++_writeSequence;
+    final temp = File('${target.path}.tmp.$stamp.$seq');
+    final encoded = state.toJsonString();
+    try {
+      await temp.writeAsString(encoded, flush: true);
+      await temp.rename(target.path);
+    } catch (_) {
       try {
-        await temp.writeAsString(encoded, flush: true);
-        await temp.rename(target.path);
-      } catch (_) {
-        try {
-          if (await temp.exists()) await temp.delete();
-        } on FileSystemException {
-          // Best-effort cleanup of failed temp artifact.
-        }
-        rethrow;
+        if (await temp.exists()) await temp.delete();
+      } on FileSystemException {
+        // Best-effort cleanup of failed temp artifact.
       }
-    });
+      rethrow;
+    }
   }
 
-  /// Removes the persisted bookshelf file if present.
-  Future<void> clear() {
-    return _enqueue(() async {
-      final file = await storageFile();
-      if (await file.exists()) {
-        await file.delete();
-      }
-    });
+  Future<void> _deleteFromDisk() async {
+    final file = await storageFile();
+    if (await file.exists()) {
+      await file.delete();
+    }
   }
 
-  Future<void> _enqueue(Future<void> Function() action) {
+  Future<T> _enqueue<T>(Future<T> Function() action) {
     final run = _writeQueue.then((_) => action(), onError: (_) => action());
     _writeQueue = run.then((_) {}, onError: (_) {});
     return run;
@@ -144,6 +169,34 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
     if (!ref.mounted) return loaded;
     state = loaded;
     return loaded;
+  }
+
+  /// Atomically runs a repository-queued read-modify-write [transform] while
+  /// holding [_loading] so concurrent notifier mutations (e.g. [addMaterial])
+  /// wait until both disk and in-memory [state] reflect the updated truth.
+  ///
+  /// Captures [_repo] synchronously so disk updates still finish even if this
+  /// notifier is disposed while the operation is in flight.
+  Future<EduBookshelfState> updateAtomic(
+    EduBookshelfState Function(EduBookshelfState current) transform, {
+    bool clearIfEmpty = false,
+  }) {
+    final prev = _loading;
+    final repo = _repo;
+    final run = () async {
+      try {
+        await prev;
+      } on Object {
+        // Previous load error must not block running the queued update.
+      }
+      final next = await repo.update(transform, clearIfEmpty: clearIfEmpty);
+      if (ref.mounted) {
+        state = next;
+      }
+      return next;
+    }();
+    _loading = run.then((_) {}, onError: (_) {});
+    return run;
   }
 
   /// Returns an existing subject book matching [name] (case- and whitespace-

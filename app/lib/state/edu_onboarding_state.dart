@@ -493,22 +493,29 @@ class EduOnboardingController extends Notifier<EduOnboardingState> {
     _BookshelfSyncJournal journal,
   ) async {
     try {
-      // Load the latest persisted bookshelf (draining repo._writeQueue first)
-      // so concurrent writes such as addMaterial are preserved intact while
-      // only this onboarding sync's own mutations are undone.
-      final latest = await repo.load();
-      final reverted = journal.undoOn(latest);
-      if (reverted.books.isEmpty && reverted.activeSubjectId == null && journal.beforeWasEmpty) {
-        await repo.clear();
-      } else if (reverted != latest) {
-        await repo.save(reverted);
+      // Execute read -> surgical undo -> write within a single serialized
+      // repository queue slot. When the notifier is still mounted, hold its
+      // `_loading` barrier synchronously via `updateAtomic` so any concurrent
+      // `addMaterial` waits for the reverted state instead of writing back
+      // stale pre-rollback books/exam dates; when disposed, run `repo.update`
+      // directly on the captured repository.
+      if (ref.mounted && bookshelf != null) {
+        await bookshelf.updateAtomic(
+          journal.undoOn,
+          clearIfEmpty: journal.beforeWasEmpty,
+        );
+      } else {
+        await repo.update(
+          journal.undoOn,
+          clearIfEmpty: journal.beforeWasEmpty,
+        );
       }
     } catch (_) {
       // Best-effort disk rollback before reloading truth from storage.
+      try {
+        if (ref.mounted && bookshelf != null) await bookshelf.reload();
+      } catch (_) {}
     }
-    try {
-      if (ref.mounted && bookshelf != null) await bookshelf.reload();
-    } catch (_) {}
   }
 
   /// Restores a previously saved [snapshot] strictly inside the serialized
