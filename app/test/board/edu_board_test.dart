@@ -261,8 +261,9 @@ void main() {
       expect(find.text('切线可动实验'), findsOneWidget);
       expect(find.text('向量与变换平面'), findsOneWidget);
 
-      await tester.tap(find.byKey(const ValueKey('edu-board-open')));
+      await tester.tap(find.text('定积分与向量综合'));
       await tester.pumpAndSettle();
+      expect(tester.widget<EduBoardPage>(find.byType(EduBoardPage)).autoStartLecture, isFalse);
 
       // Progressive reveal: initially only step 1 is visible.
       expect(find.text('求切线斜率'), findsOneWidget);
@@ -280,6 +281,23 @@ void main() {
       expect(quoted, isNotNull);
       expect(quoted, contains('白板第 1 步'));
       expect(assisted, isNull);
+    });
+
+    testWidgets('the narrow inline lecture button starts the standalone walkthrough', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(_wrap(const Scaffold(body: EduBoardBlock(source: _sampleFenceJson))));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('edu-board-open')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      final page = tester.widget<EduBoardPage>(find.byType(EduBoardPage));
+      expect(page.embedded, isFalse);
+      expect(page.autoStartLecture, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
     });
 
     testWidgets('EduBoardPage sample board renders all three movable labs and tools', (tester) async {

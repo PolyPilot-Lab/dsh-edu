@@ -1106,10 +1106,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _focus.requestFocus();
   }
 
-  CallConversation _eduBoardCallFactory() {
+  CallConversation _eduBoardCallFactory({String? sessionId}) {
     final host = ref.read(activeHostProvider);
     final container = ProviderScope.containerOf(context, listen: false);
-    var pinned = ref.read(currentSessionProvider);
+    var pinned = sessionId ?? ref.read(currentSessionProvider);
     return ChatCallConversation(container, () async {
       if (!mounted || ref.read(activeHostProvider) != host) return null;
       final id = pinned;
@@ -4171,7 +4171,7 @@ class _EduBoardSplitPane extends ConsumerStatefulWidget {
   final VoidCallback onClose;
   final ValueChanged<String> onQuote;
   final void Function(DraftAttachment snapshot, String prompt) onSubmitInkVision;
-  final CallConversation? Function() callConversationFactory;
+  final CallConversation Function({String? sessionId}) callConversationFactory;
 
   @override
   ConsumerState<_EduBoardSplitPane> createState() => _EduBoardSplitPaneState();
@@ -4214,24 +4214,32 @@ class _EduBoardSplitPaneState extends ConsumerState<_EduBoardSplitPane> {
 
     final matchingRequest =
         request != null && (request.sessionId == null || request.sessionId == sessionId) ? request : null;
-    final matchesSessionDoc = matchingRequest?.doc == null || matchingRequest!.doc!.id == _resolved.doc.id;
-    final doc = matchesSessionDoc ? _resolved.doc : matchingRequest.doc!;
+    final snapshot = matchingRequest?.archivedSnapshot;
+    final ownerSessionId = snapshot == null ? sessionId : snapshot.sessionId;
+    final matchesSessionDoc =
+        matchingRequest?.doc == null || (snapshot == null && matchingRequest!.doc!.id == _resolved.doc.id);
+    final doc = matchesSessionDoc ? _resolved.doc : matchingRequest!.doc!;
     final branchLinks = matchesSessionDoc ? _resolved.branchLinks : doc.branchLinks;
     final isStreaming = matchesSessionDoc ? _resolved.isStreaming : false;
     final pendingStepTitle = matchesSessionDoc ? _resolved.pendingStepTitle : null;
-    final rawBoardJson = matchesSessionDoc ? _resolved.rawBoardJson : null;
-    final cues = matchingRequest != null && matchingRequest.doc != null
-        ? (matchingRequest.cues.isNotEmpty
-              ? matchingRequest.cues
-              : (matchingRequest.doc!.id == _resolved.doc.id ? _resolved.cues : const <EduBoardCue>[]))
-        : _resolved.cues;
+    final rawBoardJson = matchesSessionDoc ? _resolved.rawBoardJson : snapshot?.rawBoardJson;
+    final cues = matchingRequest != null && matchingRequest.doc != null && matchingRequest.cues.isNotEmpty
+        ? matchingRequest.cues
+        : matchesSessionDoc
+        ? _resolved.cues
+        : const <EduBoardCue>[];
     final autoStartLecture = matchingRequest?.autoStartLecture ?? false;
+    final pageKey = snapshot != null
+        ? 'edu-split-archive-${matchingRequest!.revision}'
+        : autoStartLecture
+        ? 'edu-split-lecture-${matchingRequest!.revision}'
+        : 'edu-split-board';
     final initialSurface = ref.read(eduBoardActiveSurfaceProvider);
     final railCollapsed = ref.watch(eduBoardChatRailCollapsedProvider);
     final hasUnreadChat = ref.watch(eduBoardChatRailUnreadProvider);
 
     return EduBoardPage(
-      key: ValueKey(autoStartLecture ? 'edu-split-lecture-${matchingRequest!.revision}' : 'edu-split-board'),
+      key: ValueKey(pageKey),
       doc: doc,
       initialCues: cues,
       branchLinks: branchLinks,
@@ -4242,9 +4250,9 @@ class _EduBoardSplitPaneState extends ConsumerState<_EduBoardSplitPane> {
       embedded: true,
       onClose: widget.onClose,
       onQuote: widget.onQuote,
-      study: EduBoardStudy(ProviderScope.containerOf(context, listen: false), sessionId),
+      study: EduBoardStudy(ProviderScope.containerOf(context, listen: false), ownerSessionId),
       onSubmitInkVision: widget.onSubmitInkVision,
-      callConversationFactory: widget.callConversationFactory,
+      callConversationFactory: () => widget.callConversationFactory(sessionId: ownerSessionId),
       initialSurface: initialSurface,
       onSurfaceChanged: _reportSurface,
       autoStartLecture: autoStartLecture,
