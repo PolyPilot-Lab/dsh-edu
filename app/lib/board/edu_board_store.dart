@@ -77,6 +77,23 @@ abstract final class EduBoardStore {
   static const _writePaceKey = 'edu_board.write_pace.v1';
   static const _expandPolicyKey = 'edu_board.expand_policy.v1';
   static const _expandStreakKey = 'edu_board.expand_streak.v1';
+  static const _chatRailHintSeenKey = 'edu_board.chat_rail_hint_seen.v1';
+
+  static Future<bool> loadChatRailHintSeen() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool(_chatRailHintSeenKey) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> saveChatRailHintSeen() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_chatRailHintSeenKey, true);
+    } catch (_) {}
+  }
 
   static Future<String?> loadWritePace() async {
     try {

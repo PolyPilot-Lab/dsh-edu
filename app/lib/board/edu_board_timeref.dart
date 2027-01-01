@@ -99,8 +99,8 @@ final class _BoundaryTranscript {
 
   bool get isEmpty => text.isEmpty;
 
-  /// Finds [needle] (already normalized) in [text], preferring matches at or
-  /// after [searchFrom] and preferring token-start alignments for ASCII terms.
+  /// Finds [needle] (already normalized) in [text], at or after [searchFrom],
+  /// preferring token-start alignments for ASCII terms.
   /// Returns `(triggerMs, matchEndIndex)` or null if unmatched.
   ({int triggerMs, int endIndex})? find(String needle, {int searchFrom = 0}) {
     if (needle.isEmpty || text.isEmpty) return null;
@@ -121,20 +121,10 @@ final class _BoundaryTranscript {
       return null;
     }
 
-    int? matchIdx;
-    // 1. Prefer monotone match aligned on a token start (at or after searchFrom).
-    if (searchFrom > 0) {
-      matchIdx = search(searchFrom, requireTokenStart: true);
-    }
-    // 2. Otherwise try token-start match from the beginning.
-    matchIdx ??= search(0, requireTokenStart: true);
-    // 3. For non-single-char-ASCII needles, allow mid-token substring match
-    //    (e.g. a Chinese keyword inside a multi-character Edge word token).
+    // Never reuse an earlier cue's boundary while the next chunk is pending.
+    var matchIdx = search(searchFrom, requireTokenStart: true);
     if (matchIdx == null && !requireWholeToken) {
-      if (searchFrom > 0) {
-        matchIdx = search(searchFrom, requireTokenStart: false);
-      }
-      matchIdx ??= search(0, requireTokenStart: false);
+      matchIdx = search(searchFrom, requireTokenStart: false);
     }
 
     if (matchIdx == null) return null;
@@ -215,7 +205,7 @@ bool _splitsSpokenSegment(SpokenMathMap map, int wStart, int wEnd) {
 }
 
 /// Projects clean occurrences of written [phrase] in `map.written` onto their
-/// spoken slices in `map.spoken`, preferring occurrences at or after [searchFrom].
+/// spoken slices in `map.spoken`, starting at [searchFrom].
 Iterable<({String spokenSlice, int writtenEnd})> _projectWrittenPhrase(
   SpokenMathMap map,
   String phrase, {
@@ -245,9 +235,6 @@ Iterable<({String spokenSlice, int writtenEnd})> _projectWrittenPhrase(
 
   final clampedStart = searchFrom.clamp(0, written.length);
   yield* scan(clampedStart, written.length);
-  if (clampedStart > 0) {
-    yield* scan(0, clampedStart);
-  }
 }
 
 /// Resolves exact millisecond trigger timestamps for each cue in [cues].
@@ -318,19 +305,27 @@ List<EduCueTiming> resolveCueTimings({
   }
 
   final results = <EduCueTiming>[];
-  var cursor = 0;
-  var writtenCursor = 0;
+  // Cues can be listed out of speech order. Only advance the search for
+  // the same phrase, so a repeated cue cannot consume an earlier match.
+  final nextOffset = <String, int>{};
+  final nextWrittenOffset = <String, int>{};
+
+  ({int triggerMs, int endIndex})? findNext(String term) {
+    final hit = transcript.find(term, searchFrom: nextOffset[term] ?? 0);
+    if (hit != null) nextOffset[term] = hit.endIndex;
+    return hit;
+  }
 
   ({int triggerMs, int endIndex})? matchPhrase(String rawPhrase) {
     // 1. Project exact written spans through spokenMap when math was rewritten,
     //    preserving context-sensitive rewrites (e.g. x^2 inside x^20 vs x^2).
     if (mathMap.segments.isNotEmpty) {
-      for (final projected in _projectWrittenPhrase(mathMap, rawPhrase, searchFrom: writtenCursor)) {
+      for (final projected in _projectWrittenPhrase(mathMap, rawPhrase, searchFrom: nextWrittenOffset[rawPhrase] ?? 0)) {
         final normProjected = _normalizeForMatch(projected.spokenSlice);
         if (normProjected.isEmpty) continue;
-        final hit = transcript.find(normProjected, searchFrom: cursor);
+        final hit = findNext(normProjected);
         if (hit != null) {
-          writtenCursor = math.max(writtenCursor, projected.writtenEnd);
+          nextWrittenOffset[rawPhrase] = projected.writtenEnd;
           return hit;
         }
       }
@@ -340,14 +335,14 @@ List<EduCueTiming> resolveCueTimings({
     final cleaned = cleanSpokenMathWithMap(rawPhrase).spoken;
     final normCleaned = _normalizeForMatch(cleaned);
     if (normCleaned.isNotEmpty) {
-      final hit = transcript.find(normCleaned, searchFrom: cursor);
+      final hit = findNext(normCleaned);
       if (hit != null) return hit;
     }
 
     // 3. Fallback to raw normalized form when boundaries kept literal symbols.
     final normRaw = _normalizeForMatch(rawPhrase);
     if (normRaw.isNotEmpty && normRaw != normCleaned) {
-      return transcript.find(normRaw, searchFrom: cursor);
+      return findNext(normRaw);
     }
     return null;
   }
@@ -365,26 +360,25 @@ List<EduCueTiming> resolveCueTimings({
     } else if (cue.note case final note? when note.trim().isNotEmpty) {
       final trimmedNote = note.trim();
       if (mathMap.segments.isNotEmpty) {
-        for (final projected in _projectWrittenPhrase(mathMap, trimmedNote, searchFrom: writtenCursor)) {
+        for (final projected in _projectWrittenPhrase(mathMap, trimmedNote, searchFrom: nextWrittenOffset[trimmedNote] ?? 0)) {
           final normProjected = _normalizeForMatch(projected.spokenSlice);
           if (normProjected.isEmpty) continue;
-          hit = transcript.find(normProjected, searchFrom: cursor);
+          hit = findNext(normProjected);
           if (hit != null) {
-            writtenCursor = math.max(writtenCursor, projected.writtenEnd);
+            nextWrittenOffset[trimmedNote] = projected.writtenEnd;
             break;
           }
         }
       }
       if (hit == null) {
         for (final term in _noteCandidateTerms(trimmedNote)) {
-          hit = transcript.find(term, searchFrom: cursor);
+          hit = findNext(term);
           if (hit != null) break;
         }
       }
     }
 
     if (hit != null) {
-      cursor = math.max(cursor, hit.endIndex);
       final triggerMs = applyLead ? math.max(0, hit.triggerMs + cue.leadMs) : hit.triggerMs;
       results.add(
         EduCueTiming(

@@ -85,7 +85,9 @@ jobs:
           python3 app/tool/make_replay_viewer.py --check
           node --test tooling/tests/share-landing.test.mjs
       - name: Verify documentation hygiene
-        run: python3 tooling/check_docs_hygiene.py
+        run: |
+          python3 tooling/check_docs_hygiene.py
+          python3 -m unittest tooling/test_check_docs_hygiene.py
 
   flutter:
     name: Flutter Analyze & DSH-EDU Tests

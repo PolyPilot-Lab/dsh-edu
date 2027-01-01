@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
   - name: 先翻一眼 README
-    url: https://github.com/ccch1mneyyy/dsh-Go#readme
-    about: 安装、本机引擎、手机操控、远程主机这几块，README 和 docs/architecture.md 里基本都有
+    url: https://github.com/PolyPilot-Lab/dsh-edu#readme
+    about: 客户端下载、模型配置、互动白板与本地验证说明都在 README 和 docs/architecture.md 里
+  - name: 在线试做一道题（免安装）
+    url: https://polypilot-lab.github.io/dsh-edu-site/#practice
+    about: 先在浏览器体验定积分白板、原页遮答案与独立复测流程

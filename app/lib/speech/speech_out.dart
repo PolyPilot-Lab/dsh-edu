@@ -36,6 +36,30 @@ final class SpeechOutStarted extends SpeechOutEvent {
   final bool fallbackToSystem;
 }
 
+/// One chunk in a multi-chunk utterance started playing natively.
+final class SpeechOutChunkStarted extends SpeechOutEvent {
+  const SpeechOutChunkStarted(this.chunkIndex, {this.fallback = false});
+
+  /// Zero-based index of the chunk within this utterance.
+  final int chunkIndex;
+
+  /// True when this chunk fell back from an external voice to system TTS.
+  final bool fallback;
+}
+
+/// One chunk fell back from an external voice to system TTS before playback,
+/// or ended without ever starting native playback ([settled] = true).
+final class SpeechOutChunkFallback extends SpeechOutEvent {
+  const SpeechOutChunkFallback(this.chunkIndex, {this.settled = false});
+
+  /// Zero-based index of the chunk within this utterance.
+  final int chunkIndex;
+
+  /// True when the chunk errored or completed without emitting a native start
+  /// event, so neither a start event nor external word boundaries will arrive.
+  final bool settled;
+}
+
 /// How loud the voice is now (0–1).
 final class SpeechOutLevel extends SpeechOutEvent {
   const SpeechOutLevel(this.value);
@@ -139,13 +163,30 @@ final _firstPause = RegExp(r'[，、：；]|[,:](?=\s)');
 
 /// Cuts text arriving in pieces into what can be spoken: whole sentences,
 /// the first one short (to start soon: it may end at a comma once it has
-/// [first] characters), later ones grouped up to [target].
+/// [first] characters when [splitFirstOnPause] is true), later ones grouped
+/// up to [target].
 class SpeechChunker {
-  SpeechChunker({this.first = 8, this.target = 120, this.max = 300});
+  SpeechChunker({
+    this.first = 8,
+    this.target = 120,
+    this.max = 300,
+    this.splitFirstOnPause = true,
+  });
+
+  /// Single shared chunker strategy for [SpeakerOut] and [ReadAloudController].
+  ///
+  /// Streaming voice calls (`streaming: true`) keep a short comma-breakable
+  /// first piece (`first: 8`) for low first-token latency; full-text read-aloud
+  /// (`streaming: false`) avoids splitting an opening sentence at a short comma
+  /// pause so playback stays continuous while matching prefetched cache keys 1:1.
+  factory SpeechChunker.forSpeakerOut({bool streaming = false}) => streaming
+      ? SpeechChunker(first: 8, target: 60, max: 200, splitFirstOnPause: true)
+      : SpeechChunker(first: 24, target: 60, max: 200, splitFirstOnPause: false);
 
   final int first;
   final int target;
   final int max;
+  final bool splitFirstOnPause;
   final _buffer = StringBuffer();
   int _given = 0;
 
@@ -159,8 +200,8 @@ class SpeechChunker {
       final want = _given == 0 ? first : target;
       // The first sentence end once there is enough to say.
       int? cut = _sentenceEnd.allMatches(rest).where((m) => m.end >= want).firstOrNull?.end;
-      // The very first piece goes at a comma already: her voice starts sooner.
-      if (_given == 0) {
+      // The very first piece goes at a comma already when streaming: her voice starts sooner.
+      if (_given == 0 && splitFirstOnPause) {
         final pause = _firstPause.allMatches(rest).where((m) => m.end >= want).firstOrNull?.end;
         if (pause != null && (cut == null || pause < cut)) cut = pause;
       }
@@ -186,6 +227,13 @@ class SpeechChunker {
       ..write(rest);
     return out;
   }
+}
+
+/// Splits complete [text] with the exact same chunker used by [SpeakerOut] so
+/// prefetching and playback always share identical cache keys.
+List<String> chunkForSpeakerOut(String text, {bool streaming = false}) {
+  final chunker = SpeechChunker.forSpeakerOut(streaming: streaming)..add(text);
+  return [...chunker.take(), ...chunker.take(final_: true)];
 }
 
 // ── DeepSeek, streamed ─────────────────────────────────────────────────────
@@ -514,20 +562,32 @@ int _lines = 0;
 /// Another voice (the phone's own, a preset service, an OpenAI-compatible or
 /// custom API) through [speaker], which the caller has set up with its settings.
 class SpeakerOut implements SpeechOut {
-  SpeakerOut(this._speaker, {this.onPlaying}) {
+  SpeakerOut(this._speaker, {this.onPlaying, bool streaming = false})
+    : _chunker = SpeechChunker.forSpeakerOut(streaming: streaming) {
     _sub = _speaker.events.listen(_heard);
   }
 
   final CompanionSpeaker _speaker;
 
+  // One queue per speaker. A first-piece flush can discard pending downloads
+  // without a stopped event, so hand off their owner before flushing.
+  static final _owners = Expando<SpeakerOut>();
+
+  /// A settings preview flushes the same queue without creating a new SpeakerOut.
+  /// A line still downloading has no native ID to receive a stopped event.
+  static void retireForPreview(CompanionSpeaker speaker) => _owners[speaker]?._retire();
+
   /// Told when a line starts and when the last one ends (a call listens
   /// more strictly while the voice plays).
   final void Function(bool playing)? onPlaying;
-  final _chunker = SpeechChunker(first: 8, target: 60, max: 200);
+  final SpeechChunker _chunker;
   final _events = StreamController<SpeechOutEvent>.broadcast();
   late final StreamSubscription<CompanionVoiceEvent> _sub;
   final _open = <String>{};
+  final _startedIds = <String>{};
   final _lineText = <String, String>{};
+  final _lineIndex = <String, int>{};
+  final _fallbackIds = <String>{};
   final _saidLines = <String>[];
 
   /// Pieces not handed to the speaker yet: it fetches each line as soon as it
@@ -582,22 +642,45 @@ class SpeakerOut implements SpeechOut {
     while (_held.isNotEmpty && _open.length < _ahead && !_ended) {
       final id = 'r${++_lines}';
       final text = _held.removeFirst();
+      final chunkIndex = _said;
       _open.add(id);
       _lineText[id] = text;
+      _lineIndex[id] = chunkIndex;
       _said++;
-      if (_said == 1) unawaited(const DiagnosticsChannel().recordVoiceStage('synthesis_requested'));
-      _speaker.speak(id, text);
+      if (_said == 1) {
+        final previous = _owners[_speaker];
+        _owners[_speaker] = this;
+        previous?._retire();
+        if (_ended) return; // The previous owner's callback may start another output.
+        unawaited(const DiagnosticsChannel().recordVoiceStage('synthesis_requested'));
+      }
+      _speakPiece(id, text, flush: _said == 1);
     }
+  }
+
+  void _speakPiece(String id, String text, {required bool flush}) {
+    _speaker.speak(id, text, flush: flush);
   }
 
   void _heard(CompanionVoiceEvent event) {
     if (!_open.contains(event.id)) return;
     switch (event.type) {
       case CompanionVoiceEventType.start:
+        _startedIds.add(event.id);
         if (!_started) {
           unawaited(const DiagnosticsChannel().recordVoiceStage('playback_started'));
           _started = true;
           if (!_events.isClosed) _events.add(SpeechOutStarted(fallbackToSystem: _fellBackToSystem));
+        }
+        if (_lineIndex[event.id] case final chunkIndex?) {
+          if (!_events.isClosed) {
+            _events.add(
+              SpeechOutChunkStarted(
+                chunkIndex,
+                fallback: _fallbackIds.contains(event.id),
+              ),
+            );
+          }
         }
         onPlaying?.call(true);
         _animate(event.loudness);
@@ -605,6 +688,15 @@ class SpeakerOut implements SpeechOut {
         if (event.type == CompanionVoiceEventType.error) _failed++;
         if (event.type == CompanionVoiceEventType.done) _saidLines.add(_lineText[event.id] ?? '');
         _open.remove(event.id);
+        final started = _startedIds.remove(event.id);
+        final chunkIndex = _lineIndex.remove(event.id);
+        _fallbackIds.remove(event.id);
+        if (!started &&
+            event.type != CompanionVoiceEventType.stopped &&
+            chunkIndex != null &&
+            !_events.isClosed) {
+          _events.add(SpeechOutChunkFallback(chunkIndex, settled: true));
+        }
         _release();
         if (_open.isEmpty) {
           _levels?.cancel();
@@ -618,7 +710,10 @@ class SpeakerOut implements SpeechOut {
         if (!_events.isClosed) _events.add(SpeechOutLevel(0.4 + Random().nextDouble() * 0.4));
       case CompanionVoiceEventType.fallback:
         _fellBackToSystem = true;
-        break;
+        _fallbackIds.add(event.id);
+        if (_lineIndex[event.id] case final chunkIndex?) {
+          if (!_events.isClosed) _events.add(SpeechOutChunkFallback(chunkIndex));
+        }
     }
   }
 
@@ -649,17 +744,29 @@ class SpeakerOut implements SpeechOut {
   @override
   void stop() {
     if (_ended) return;
-    if (_open.isNotEmpty) _speaker.stop();
+    if (_open.isNotEmpty && identical(_owners[_speaker], this)) _speaker.stop();
+    _retire();
+  }
+
+  void _retire() {
+    if (_ended) return;
     _open.clear();
+    _startedIds.clear();
+    _lineIndex.clear();
+    _fallbackIds.clear();
     _held.clear();
-    onPlaying?.call(false);
     _close(const SpeechOutDone(natural: false));
+    onPlaying?.call(false);
   }
 
   void _close(SpeechOutEvent last) {
     if (_ended) return;
     if (last is SpeechOutFailed) unawaited(const DiagnosticsChannel().recordVoiceStage('failed'));
     _ended = true;
+    if (identical(_owners[_speaker], this)) _owners[_speaker] = null;
+    _startedIds.clear();
+    _lineIndex.clear();
+    _fallbackIds.clear();
     _levels?.cancel();
     if (!_events.isClosed) {
       _events.add(last);
@@ -691,9 +798,17 @@ SpeechOut speechOutFor(
   if (Platform.operatingSystem == 'ohos' && settings.source != CompanionVoiceSource.system) return _OhosUnavailableOut();
   speaker.settings = settings;
   if (Platform.operatingSystem == 'ohos') {
-    final out = _OhosSystemOut(speaker, onPlaying: call ? (on) => unawaited(audio.playing(on)) : null);
+    final out = _OhosSystemOut(
+      speaker,
+      streaming: call,
+      onPlaying: call ? (on) => unawaited(audio.playing(on)) : null,
+    );
     if (speaker is OhosSpeechSpeaker) speaker._attachSystemOut(out, call: call);
     return out;
   }
-  return SpeakerOut(speaker, onPlaying: call ? (on) => unawaited(audio.playing(on)) : null);
+  return SpeakerOut(
+    speaker,
+    streaming: call,
+    onPlaying: call ? (on) => unawaited(audio.playing(on)) : null,
+  );
 }

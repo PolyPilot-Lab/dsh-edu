@@ -288,10 +288,31 @@ void main() {
       expect(timings[2].matchedPhrase, isTrue);
     });
 
+    test('a second formula cue waits for its own streamed word boundary', () {
+      const cues = [
+        EduBoardCue(id: 'first', kind: EduCueKind.circle, stepId: 's1'),
+        EduBoardCue(id: 'again', kind: EduCueKind.focus, stepId: 's1'),
+      ];
+      const words = [
+        EdgeWordBoundary(offsetMs: 200, durationMs: 300, text: 'x的平方'),
+        EdgeWordBoundary(offsetMs: 800, durationMs: 250, text: '再看'),
+        EdgeWordBoundary(offsetMs: 1100, durationMs: 400, text: 'x的平方'),
+      ];
+      List<EduCueTiming> resolve(int count) => resolveCueTimings(
+        cues: cues,
+        spokenText: 'x^2，再看 x^2',
+        boundaries: words.take(count).toList(),
+        cuePhrases: const {'first': 'x^2', 'again': 'x^2'},
+      );
+      expect(resolve(2).map((t) => t.matchedPhrase), [true, false]);
+      expect(resolve(3).map((t) => t.triggerMs), [200, 1100]);
+      expect(resolve(3).every((t) => t.matchedPhrase), isTrue);
+    });
+
     test('uses context-aware written projection (x^2 inside x^20 vs x^2) and offline empty-boundary fallback', () {
       const written = r'先看 $x^20$，再看 $x^2$。';
       final spokenMap = cleanSpokenMathWithMap(written);
-      expect(spokenMap.spoken, '先看 x的2次方0，再看 x的平方。');
+      expect(spokenMap.spoken, '先看 x的20次方，再看 x的平方。');
 
       const cues = [
         EduBoardCue(id: 'k1', kind: EduCueKind.circle, stepId: 's1'),
@@ -300,8 +321,7 @@ void main() {
       const boundaries = [
         EdgeWordBoundary(offsetMs: 0, durationMs: 200, text: '先看'),
         EdgeWordBoundary(offsetMs: 250, durationMs: 100, text: 'x'),
-        EdgeWordBoundary(offsetMs: 350, durationMs: 300, text: '的2次方'),
-        EdgeWordBoundary(offsetMs: 650, durationMs: 100, text: '0'),
+        EdgeWordBoundary(offsetMs: 350, durationMs: 400, text: '的20次方'),
         EdgeWordBoundary(offsetMs: 850, durationMs: 200, text: '再看'),
         EdgeWordBoundary(offsetMs: 1100, durationMs: 100, text: 'x'),
         EdgeWordBoundary(offsetMs: 1200, durationMs: 280, text: '的平方'),
@@ -312,12 +332,22 @@ void main() {
         spokenText: written,
         boundaries: boundaries,
         spokenMap: spokenMap,
-        cuePhrases: const {'k1': 'x^2', 'k2': 'x^2'},
+        cuePhrases: const {'k1': 'x^20', 'k2': 'x^2'},
       );
       expect(online[0].triggerMs, 250);
       expect(online[0].matchedPhrase, isTrue);
       expect(online[1].triggerMs, 1100);
       expect(online[1].matchedPhrase, isTrue);
+
+      final squareOnly = resolveCueTimings(
+        cues: [cues.last],
+        spokenText: written,
+        boundaries: boundaries,
+        spokenMap: spokenMap,
+        cuePhrases: const {'k2': 'x^2'},
+      );
+      expect(squareOnly.single.matchedPhrase, isTrue);
+      expect(squareOnly.single.triggerMs, 1100);
 
       // Offline / empty boundaries with spokenMap falls back cleanly to staggered timing.
       final offline = resolveCueTimings(
