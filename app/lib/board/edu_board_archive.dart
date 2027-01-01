@@ -112,6 +112,19 @@ final class EduBoardSnapshot {
     }
   }
 
+  /// A different original cannot establish ownership of a sessionless fence.
+  /// Preserve both recoverable aliases and bases whose patches have yet to arrive.
+  bool protectsLegacyRetestsFrom(EduBoardDoc next) {
+    if (sessionId != null || !hasBoardPayload) return false;
+    if (stepCount <= next.steps.length && ledgerKey == next.effectiveLedgerKey) return false;
+    final previous = parseBoardDoc();
+    if (previous == null) return false;
+    final missingPatches = stepCount > previous.steps.length;
+    if (missingPatches && next.steps.length < stepCount) return true;
+    if (previous.effectiveLedgerKey == next.effectiveLedgerKey) return false;
+    return missingPatches || retestHistoryFor(previous, sessionId: null) != null;
+  }
+
   /// Recover only unambiguous step defaults from this board's previous payload.
   /// Older pages did not save sessionId, so the ledger must also verify both rows.
   EduBoardRetestHistory? retestHistoryFor(EduBoardDoc current, {required String? sessionId}) {
@@ -136,10 +149,10 @@ final class EduBoardSnapshot {
     for (final step in archived.steps) {
       observe(step);
     }
-    // v2.1.0 saved the chat fence before folding later patches. Only a replay
-    // of the same base with one ID-less draft can account for variant_1.
-    if (current.steps.length >= stepCount &&
-        current.steps.length > archived.steps.length &&
+    // A v2.1.0 fence can omit patches that were counted in the snapshot.
+    // A complete base is not evidence that a new draft once used variant_1.
+    if (stepCount > archived.steps.length &&
+        current.steps.length >= stepCount &&
         current.steps.any((s) => s.closedBook?.legacyVariantKey == 'variant_1')) {
       final extra = {for (final step in current.steps) step.id: step};
       final sameBase = archived.steps.every((old) {

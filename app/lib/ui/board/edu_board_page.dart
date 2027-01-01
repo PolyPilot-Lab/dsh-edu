@@ -214,7 +214,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   int _restoreGeneration = 0;
   late Future<void> _restoration;
   late HostRef _restoreHost;
-  EduBoardRetestHistory? _pendingRetests;
+  // Re-evaluate the source against the live document. An ID-less patch can
+  // arrive after restoration, and encoding the document discards its old key.
+  EduBoardSnapshot? _retestSource;
+  EduBoardRetestHistory? get _pendingRetests => _retestSource?.retestHistoryFor(_doc, sessionId: widget.sessionId);
   bool get _restoring => !_ink.inputEnabled;
   bool _revealChangedWhileRestoring = false;
 
@@ -536,11 +539,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       // Do not overwrite the evidence if the ledger is unavailable.
       final gen = _restoreGeneration;
       if (!mounted || !_ownsRestore(gen)) return;
+      final doc = _doc;
+      if (_retestSource?.protectsLegacyRetestsFrom(doc) ?? false) return;
       final history = _pendingRetests;
-      if (history != null && !await _preserveRetests(history, gen)) return;
+      if (history != null && (!await _preserveRetests(history, gen) || !identical(doc, _doc))) return;
       final saved = await _archive.saveDocument(snapshot);
       if (saved != null && mounted && _ownsRestore(gen)) {
-        _pendingRetests = saved.retestHistoryFor(_doc, sessionId: widget.sessionId);
+        _retestSource = saved;
         await _notifyArchiveSaved(saved);
       }
     } catch (_) {
@@ -551,7 +556,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   Future<void> _restoreState() async {
     final gen = ++_restoreGeneration;
     _restoreHost = ref.read(activeHostProvider);
-    _pendingRetests = null;
+    _retestSource = null;
     _ink.inputEnabled = false;
     _revealChangedWhileRestoring = false;
     final doc = _archiveDoc;
@@ -596,7 +601,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
     // Ignore stale async disk loads if the embedded board switched documents mid-flight.
     if (!mounted || gen != _restoreGeneration || _doc.id != docId) return;
-    _pendingRetests = archiveSnap?.retestHistoryFor(_doc, sessionId: widget.sessionId);
+    _retestSource = archiveSnap;
     final effectiveInk = (archiveSnap != null && archiveSnap.inkJson.trim().isNotEmpty && archiveSnap.inkJson.trim() != '[]')
         ? archiveSnap.inkJson
         : legacyInk;

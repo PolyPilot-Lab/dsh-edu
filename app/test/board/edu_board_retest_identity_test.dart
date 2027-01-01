@@ -93,6 +93,7 @@ void main() {
     final replay = append(base);
     final history = old.retestHistoryFor(replay, sessionId: 'A')!;
     expect(history.aliases, {'variant_1': _variant(replay)});
+    expect(old.copyWith(stepCount: 1).retestHistoryFor(replay, sessionId: 'A'), isNull);
     expect(old.copyWith(stepCount: 3).retestHistoryFor(replay, sessionId: 'A'), isNull);
     await writer.recordAssist(key: 'math/1', boardId: 'board', sessionId: 'A');
     await writer.recordAssist(key: 'variant_1', boardId: 'board', sessionId: 'A');

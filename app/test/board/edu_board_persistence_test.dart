@@ -299,19 +299,24 @@ void main() {
     await writer.recordAssist(key: 'math/1', boardId: old.id, sessionId: 'A');
     await writer.recordView(key: 's1_retest', boardId: old.id, sessionId: 'A');
     final replay = parseEduBoard(raw)!;
-    Future<void> open(String session) async {
+    Future<void> open(String session, EduBoardDoc doc) async {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [guestFsProvider.overrideWith((ref) async => fs)],
-          child: _page(replay, archive, sessionId: session),
+          child: _page(doc, archive, sessionId: session),
         ),
       );
       await tester.pumpAndSettle();
     }
 
-    await open('B');
+    final unrelated = parseEduBoard(raw.replaceFirst('math/1', 'math/2'))!;
+    await open('B', unrelated);
     expect(archive.boards['B'], old);
-    await open('A');
+    final otherKey = unrelated.steps.single.closedBook!.variantKey;
+    expect((await writer.recordIndependentPass(key: otherKey, variantOf: 'math/2', sessionId: 'B')).ok, isTrue);
+    await open('C', replay);
+    expect(archive.boards['B'], old);
+    await open('A', replay);
     expect(archive.boards['B']!.sessionId, 'A');
     expect(archive.boards['B']!.rawBoardJson, encodeEduBoard(replay));
     final key = replay.steps.single.closedBook!.variantKey;
@@ -319,6 +324,61 @@ void main() {
     expect(result.blocked, 'assisted_attempt');
     expect(result.item?.sessionId, 'A');
   });
+
+  for (final legacy in [true, false]) {
+    testWidgets('a late anonymous append uses variant_1 only with a legacy source (legacy: $legacy)', (tester) async {
+      final root = Directory.systemTemp.createTempSync('board-append-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final fs = GuestFs(root);
+      final writer = StudyLedgerLocalWriter.forFs(fs);
+      const raw = '{"id":"board","ledgerKey":"math/1","steps":[{"id":"base","body":"Problem"}]}';
+      final old = EduBoardSnapshot.fromJson({
+        'id': 'board',
+        'ledgerKey': 'math/1',
+        'rawBoardJson': raw,
+        'stepCount': 2,
+        'updatedAt': '2026-01-02T03:04:05Z',
+      })!;
+      final archive = _DelayedArchive();
+      if (legacy) archive.boards[old.id] = old;
+      await writer.recordAssist(key: 'math/1', boardId: old.id, sessionId: 'A');
+      await writer.recordAssist(key: 'variant_1', boardId: old.id, sessionId: 'A');
+      final base = parseEduBoard(raw)!;
+      final replay = applyEduBoardPatches(
+        base,
+        EduBoardPatchOp.parseList({
+          'op': 'append_step',
+          'step': {
+            'closedBook': {'stem': '1+1=?', 'expectedAnswer': '2'},
+          },
+        }),
+      ).doc;
+      Future<void> show(EduBoardDoc doc) async {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [guestFsProvider.overrideWith((ref) async => fs)],
+            child: _page(doc, archive, sessionId: 'A'),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await show(base);
+      final state = tester.state(find.byType(EduBoardPage));
+      if (legacy) expect(archive.boards[old.id], old);
+      await show(replay);
+      expect(tester.state(find.byType(EduBoardPage)), same(state));
+      expect(archive.boards[old.id]!.rawBoardJson, encodeEduBoard(replay));
+      final key = archive.boards[old.id]!.parseBoardDoc()!.steps.last.closedBook!.variantKey;
+      final result = await StudyLedgerLocalWriter.forFs(fs).recordIndependentPass(key: key, variantOf: 'math/1');
+      if (legacy) {
+        expect(result.blocked, 'assisted_attempt');
+        expect(result.item?.sessionId, 'A');
+      } else {
+        expect(result.ok, isTrue);
+      }
+    });
+  }
 
   testWidgets('a delayed restore cannot overwrite a different session with the same board ID', (tester) async {
     final first = _DelayedArchive();
