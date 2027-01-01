@@ -67,6 +67,70 @@ void main() {
     expect(_verify('sqrt((x+23)^2)', 'abs(x+23)'), isTrue);
   });
 
+  test('a small leading coefficient cannot hide a distant root or change an expression', () {
+    for (final scale in ['100000000', '1000000000000', '1E+14']) {
+      expect(_verify('t=2', '(t-2)*(1-t/$scale)=0'), isFalse);
+      expect(_verify('(t-2)*(1-t/$scale)=0', 't=2'), isFalse);
+      expect(_verify('t', 't+t^2/$scale'), isFalse);
+    }
+    expect(_verify('x=0', 'x*(1+1E-12*x)=0'), isFalse);
+    expect(_verify('x=1', 'x=1.00000000000000001'), isFalse);
+    expect(_verify('x=1', 'x+1E-200=1'), isNull);
+    expect(_verify('t', 't+t^13/1E30'), isNull);
+  });
+
+  test('polynomial equations compare distinct real roots, including repeated and irrational roots', () {
+    expect(_verify('t=3', '(t-3)^4=0'), isTrue);
+    expect(_verify('x^3=8', 'x=2'), isTrue);
+    expect(_verify('x^2=2', '-(x^2-2)^3*(x^2+4)=0'), isTrue);
+    expect(_verify('x^2=2', '(x^2-2)^2*(x^2-4)=0'), isFalse);
+    expect(_verify('x^2+1=0', 'x^4+2=0'), isTrue);
+    expect(_verify('x=x', '(x+1)^2=x^2+2*x+1'), isTrue);
+    expect(_verify('x=x', 'x^2+1=0'), isFalse);
+    expect(_verify('0.25*x=1', '(x-4)^2/3=0'), isTrue);
+    expect(_verify('x^2=1', 'x^2=4'), isFalse);
+    expect(_verify('x', 'x^3'), isFalse);
+  });
+
+  test('a trigonometric pole cannot silently remove an expression value or a solution', () {
+    expect(_verify('sin(x)', 'cos(x)*tan(x)'), isFalse);
+    expect(_verify('sin(2*x)=-1', 'tan(2*x)*cos(2*x)=-1'), isFalse);
+    expect(_verify('cos(x)*tan(x)=1', 'sin(x)=1'), isFalse);
+    expect(_verify('1', 'cos(x)*sec(x)'), isFalse);
+    expect(_verify('cos(x)=1', 'cot(x)*sin(x)=1'), isFalse);
+    expect(_verify('sin(x^2)=1', 'tan(x^2)*cos(x^2)=1'), isNull);
+    expect(_verify('tan(x)', 'sin(x)/cos(x)'), isTrue);
+    expect(_verify('csc(x)', '1/sin(x)'), isTrue);
+    expect(_verify('tan(x)=0', '2*tan(x)=0'), isTrue);
+    expect(_verify('tan(x)*cos(x)', 'sin(x)'), isTrue);
+  });
+
+  test('constant contradictions, precision limits and explicit trig denominators stay conservative', () {
+    expect(_verify('0*x+1=2', '0*x+3=99'), isFalse);
+    expect(_verify('x-x=4', 'x=x+4'), isFalse);
+    expect(_verify('x-x=0', '2*x=x+x'), isTrue);
+    expect(_verify('1E-65*x=1', 'x=1E65'), isTrue);
+    expect(_verify('1E-512*x=1', 'x=1E65'), isNull);
+    expect(_verify('1E-9223372036854775808*x=0', 'x=0'), isNull);
+    expect(_verify('sin(x)=1', 'sin(x)/cos(x)*cos(x)=1'), isFalse);
+    expect(_verify('sin(x)/cos(x)=1', 'tan(x)=1'), isTrue);
+  });
+
+  testWidgets('the closed-book gate rejects a solution lost at a tangent pole', (tester) async {
+    expect(await _submit(tester, 'sin(x)=1', calculation: 'tan(x)*cos(x)=1'), isEmpty);
+    expect(find.byKey(const ValueKey('edu-closed-book-wrong-card')), findsOneWidget);
+  });
+
+  testWidgets('the closed-book gate rejects an extra root outside numerical samples', (tester) async {
+    expect(await _submit(tester, 'x=0', calculation: 'x*(1-x/100000000)=0'), isEmpty);
+    expect(find.byKey(const ValueKey('edu-closed-book-wrong-card')), findsOneWidget);
+  });
+
+  testWidgets('equivalent real roots can earn independent credit', (tester) async {
+    final results = await _submit(tester, 'x=1', calculation: 'x^3=1');
+    expect(results.single.outcome, EduGateOutcome.independentPass);
+  });
+
   testWidgets('a lost solution is rejected by the gate', (tester) async {
     expect(await _submit(tester, 'x=0', calculation: 'x^2/x=0'), isEmpty);
     expect(find.byKey(const ValueKey('edu-closed-book-wrong-card')), findsOneWidget);
