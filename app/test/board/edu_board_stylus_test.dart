@@ -136,6 +136,48 @@ void main() {
     expect(_canvas(tester).ink.strokes, isEmpty);
   });
 
+  for (final (name, lab) in [
+    ('phys-t-slider', {'type': 'rc_circuit', 'r1': 1000, 'c': 2000, 't': 0}),
+    ('algo-step-slider', {'type': 'bubble_sort'}),
+    ('chem-vb-slider', {'type': 'titration', 'titrantVolumeMl': 0}),
+  ]) {
+    testWidgets('stylus adjusts $name in tablet handwriting mode without adding ink', (tester) async {
+      final doc = parseEduBoardMap({
+        'steps': [
+          {'body': '观察变化', 'lab': lab},
+        ],
+      })!;
+      await _openBoard(tester, doc: doc);
+      final slider = find.byKey(ValueKey(name));
+      double value() => tester.widget<Slider>(slider).value;
+      expect(value(), 0);
+      final pen = await tester.startGesture(tester.getCenter(slider), kind: PointerDeviceKind.stylus);
+      await tester.pump(kPressTimeout);
+      final onDown = value();
+      await pen.moveBy(const Offset(25, 0));
+      await pen.moveBy(const Offset(45, 0));
+      await tester.pump();
+      expect(value(), greaterThan(onDown));
+      expect(_canvas(tester).ink.hasActive, isFalse);
+      await pen.up();
+      await tester.pumpAndSettle();
+      expect(_canvas(tester).ink.strokes, isEmpty);
+      expect(_canvas(tester).ink.hasPendingTap, isFalse);
+    });
+  }
+
+  testWidgets('pen annotation on an RC plot does not scrub the time cursor', (tester) async {
+    final doc = parseEduBoard('{"steps":[{"body":"电路","lab":{"type":"rc_circuit","t":0}}]}')!;
+    await _openBoard(tester, doc: doc);
+    final plot = find.byKey(const ValueKey('phys-rc-curve'));
+    final pen = await tester.startGesture(tester.getCenter(plot), kind: PointerDeviceKind.stylus);
+    await pen.moveBy(const Offset(75, 0));
+    await pen.up();
+    await tester.pumpAndSettle();
+    expect(tester.widget<Slider>(find.byKey(const ValueKey('phys-t-slider'))).value, 0);
+    expect(_canvas(tester).ink.strokes, hasLength(1));
+  });
+
   testWidgets('stylus writes through a slider and a resting palm cannot change the value', (tester) async {
     await _openBoard(tester);
     final slider = _slider(IntegralLabWidget);

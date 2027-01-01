@@ -14,6 +14,7 @@ import 'package:flutter/material.dart';
 
 import '../../../board/edu_lab_stem_v3_spec.dart';
 import '../../../feel/feel.dart';
+import '../../common/stylus_slider.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
 import '../edu_board_labs.dart' show EduBoardInteractiveZone;
@@ -249,9 +250,9 @@ class _EduPhysicsCircuitLabWidgetState extends State<EduPhysicsCircuitLabWidget>
           label: '质量 m=${_fmt(_state.massKg, digits: 1)}kg',
           sliderKey: const ValueKey('phys-mass-slider'),
           value: _state.massKg,
-          min: 0.5,
-          max: 10.0,
-          divisions: 19,
+          min: 0.2,
+          max: 20.0,
+          divisions: 198,
           onChanged: (v) => _update(_state.copyWith(massKg: double.parse(v.toStringAsFixed(1)))),
           onChangeEnd: (_) {
             final r = _state.solveInclinedPlane();
@@ -355,6 +356,7 @@ class _EduPhysicsCircuitLabWidgetState extends State<EduPhysicsCircuitLabWidget>
                     }
 
                     return GestureDetector(
+                      supportedDevices: StylusControlScope.surfaceDevicesOf(context),
                       key: const ValueKey('phys-rc-curve'),
                       behavior: HitTestBehavior.opaque,
                       onTapDown: (d) => updateTimeFromDx(d.localPosition.dx),
@@ -470,8 +472,8 @@ class _EduPhysicsCircuitLabWidgetState extends State<EduPhysicsCircuitLabWidget>
           sliderKey: const ValueKey('phys-r1-slider'),
           value: _state.r1Ohm,
           min: 10.0,
-          max: 1000.0,
-          divisions: 99,
+          max: 2000.0,
+          divisions: 199,
           onChanged: (v) => _update(_state.copyWith(r1Ohm: (v / 10).round() * 10.0)),
         ),
         if (!isRc)
@@ -480,8 +482,8 @@ class _EduPhysicsCircuitLabWidgetState extends State<EduPhysicsCircuitLabWidget>
             sliderKey: const ValueKey('phys-r2-slider'),
             value: _state.r2Ohm,
             min: 10.0,
-            max: 1000.0,
-            divisions: 99,
+            max: 2000.0,
+            divisions: 199,
             onChanged: (v) => _update(_state.copyWith(r2Ohm: (v / 10).round() * 10.0)),
           )
         else ...[
@@ -489,10 +491,9 @@ class _EduPhysicsCircuitLabWidgetState extends State<EduPhysicsCircuitLabWidget>
             label: '电容 C=${_fmt(_state.capacitanceUf, digits: 0)}μF',
             sliderKey: const ValueKey('phys-c-slider'),
             value: _state.capacitanceUf,
-            min: 50.0,
-            max: 2000.0,
-            divisions: 39,
-            onChanged: (v) => _update(_state.copyWith(capacitanceUf: (v / 50).round() * 50.0)),
+            min: 10.0,
+            max: 5000.0,
+            onChanged: (v) => _update(_state.copyWith(capacitanceUf: v.roundToDouble())),
           ),
           _PhysSliderRow(
             label: '时间 t=${_fmt(res.timeMs)}ms',
@@ -1162,14 +1163,16 @@ class _PhysSliderRow extends StatelessWidget {
           ),
         ),
         Expanded(
-          child: Slider(
-            key: sliderKey,
-            value: value.clamp(min, max),
-            min: min,
-            max: max,
-            divisions: divisions,
-            onChanged: onChanged,
-            onChangeEnd: onChangeEnd,
+          child: StylusSlider(
+            child: Slider(
+              key: sliderKey,
+              value: value,
+              min: min,
+              max: max,
+              divisions: divisions,
+              onChanged: onChanged,
+              onChangeEnd: onChangeEnd,
+            ),
           ),
         ),
       ],

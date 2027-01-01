@@ -14,6 +14,7 @@ import 'package:flutter/material.dart';
 
 import '../../../board/edu_lab_stem_v3_spec.dart';
 import '../../../feel/feel.dart';
+import '../../common/stylus_slider.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
 import '../edu_board_labs.dart' show EduBoardInteractiveZone;
@@ -348,13 +349,15 @@ class _EduAlgorithmLabWidgetState extends State<EduAlgorithmLabWidget> {
                 ),
               ],
             ),
-            Slider(
-              key: const ValueKey('algo-step-slider'),
-              value: _stepIndex.toDouble(),
-              min: 0,
-              max: maxStep.toDouble(),
-              divisions: maxStep,
-              onChanged: (v) => _setStep(v.round()),
+            StylusSlider(
+              child: Slider(
+                key: const ValueKey('algo-step-slider'),
+                value: _stepIndex.toDouble(),
+                min: 0,
+                max: maxStep.toDouble(),
+                divisions: maxStep,
+                onChanged: (v) => _setStep(v.round()),
+              ),
             ),
 
             // Counter pills
@@ -492,8 +495,8 @@ class _ArrayBarsPainter extends CustomPainter {
       if (v < minVal) minVal = v;
       if (v > maxVal) maxVal = v;
     }
-    final baseMin = math.min(0, minVal);
-    final span = math.max(1, maxVal - baseMin);
+    final baseMin = math.min(0, minVal).toDouble();
+    final span = math.max(1.0, maxVal - baseMin);
 
     // Baseline
     final baseY = padTop + plotH;
