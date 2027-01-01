@@ -543,6 +543,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// A page/client change retires an intent even when its draft key returns.
   Object _draftScope = Object();
 
+  // Only a successful send can supersede an earlier learning prompt.
+  int _promptSendSequence = 0;
+  int _lastAcceptedPromptSend = 0;
+
   /// Only this wait may resume a send or clear the composer's busy state.
   Object? _syncWait;
 
@@ -1073,6 +1077,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // One open question and nothing else waiting: the text is its answer
     // (a steer would wait behind the question).
     final current = ref.read(chatProvider(sessionId));
+    final sendSequence = ++_promptSendSequence;
     final bool ok;
     var answeredQuestion = false;
     if (current.singleQuestion case final request?
@@ -1090,7 +1095,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     // The send sound once it has really gone: not for a slash command, an @ pick, or a failed send.
     if (ok) Feel.cue(Cue.send);
-    if (ok && !answeredQuestion && mounted && ref.read(eduEditionProvider)) {
+    if (ok &&
+        !answeredQuestion &&
+        sendSequence > _lastAcceptedPromptSend &&
+        ownsDraft() &&
+        ref.read(currentSessionProvider) == sessionId &&
+        ref.read(eduEditionProvider)) {
+      _lastAcceptedPromptSend = sendSequence;
       if (ref.read(eduBoardSplitOpenProvider)) {
         ref.read(eduBoardAutoPromptProvider.notifier).clear();
       } else {
