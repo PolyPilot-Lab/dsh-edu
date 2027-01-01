@@ -82,6 +82,23 @@ void main() {
     expect(_verify('abs(x+10)=abs(x+10)', '2*abs(x+10)=2*abs(x+10)'), isTrue);
   });
 
+  test('small equation scales preserve branch checks and proportionality in both directions', () {
+    for (final scale in ['0.00000000001', '0.000000000000000000001']) {
+      final a = '$scale*(abs(x+10)-1)=0';
+      final lostRoot = '$scale*(2*abs(x+10)-x-11)=0';
+      expect(_verify(a, lostRoot), isNull);
+      expect(_verify(lostRoot, a), isNull);
+      for (final same in ['$scale*(2*abs(x+10)-2)=0', '3*abs(x+10)=3']) {
+        expect(_verify(a, same), isTrue);
+        expect(_verify(same, a), isTrue);
+      }
+      final first = '$scale*(sin(x)-1)=0';
+      final second = '$scale*(sin(x)-2)=0';
+      expect(_verify(first, second), isNot(isTrue));
+      expect(_verify(second, first), isNot(isTrue));
+    }
+  });
+
   test('a small leading coefficient cannot hide a distant root or change an expression', () {
     for (final scale in ['100000000', '1000000000000', '1E+14']) {
       expect(_verify('t=2', '(t-2)*(1-t/$scale)=0'), isFalse);

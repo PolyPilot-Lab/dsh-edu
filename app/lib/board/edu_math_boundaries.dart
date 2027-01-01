@@ -119,7 +119,7 @@ EduMathCheckResult? _checkBoundaries(
         }
         // A changed ratio or a nonzero residual for a presumed identity is
         // enough to withhold credit, but does not prove that a root was lost.
-        if (a != null && b != null && math.max(a.abs(), b.abs()) > 1e-9) {
+        if (a != null && b != null && (a != 0 || b != 0)) {
           final ratio = a / b;
           if (refRatio == null ||
               !ratio.isFinite ||
