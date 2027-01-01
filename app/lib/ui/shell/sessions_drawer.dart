@@ -1630,14 +1630,13 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     }
 
     final container = ProviderScope.containerOf(context, listen: false);
-    final host = ref.read(activeHostProvider);
     final archive = ref.read(eduBoardArchiveProvider);
     final effectiveSessionId = snapshot == null ? activeSessionId : snapshot.sessionId;
     var pinnedSessionId = effectiveSessionId;
 
     CallConversation callFactory() => ChatCallConversation(container, () async {
       try {
-        if (container.read(activeHostProvider) != host) return null;
+        if (container.read(eduBoardArchiveProvider) != archive) return null;
         final existing = pinnedSessionId ?? container.read(currentSessionProvider);
         if (existing != null && existing.isNotEmpty) {
           pinnedSessionId = existing;
@@ -1689,15 +1688,15 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
   }
 
   Future<void> _openArchivedBoard(EduDrawerBoardItem item) async {
-    final host = ref.read(activeHostProvider);
+    final archive = ref.read(eduBoardArchiveProvider);
     final session = ref.read(currentSessionProvider);
     EduBoardSnapshot? snap;
     try {
-      snap = await ref.read(eduBoardArchiveProvider).loadSnapshot(item.id, sessionId: item.sessionId);
+      snap = await archive.loadSnapshot(item.id, sessionId: item.sessionId);
     } catch (_) {
       snap = null;
     }
-    if (!mounted || host != ref.read(activeHostProvider) || session != ref.read(currentSessionProvider)) return;
+    if (!mounted || archive != ref.read(eduBoardArchiveProvider) || session != ref.read(currentSessionProvider)) return;
     final doc = snap?.parseBoardDoc();
     if (doc == null) {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
