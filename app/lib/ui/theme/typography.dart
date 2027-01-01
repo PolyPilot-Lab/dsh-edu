@@ -55,6 +55,31 @@ abstract final class AppType {
     'Microsoft YaHei UI',
   ];
 
+  /// 教学白板中文手写族名（LXGW WenKai Medium 子集，SIL OFL 1.1）。
+  static const boardHandCnFamily = 'EduHandCn';
+
+  /// 教学白板拉丁手写族名（Caveat Medium / Bold 静态实例，SIL OFL 1.1）。
+  static const boardHandLatinFamily = 'EduHandLatin';
+
+  /// 白板手写中文回退链：内置霞鹜文楷 → 系统楷体 → 系统中文字体。
+  /// 也可直接传入 `Math.tex` 的 `fontFamilyFallback`，让公式内 `\text{中文}` 继承手写楷体。
+  static const boardHandCnFallback = <String>[
+    boardHandCnFamily,
+    'Kaiti SC',
+    'STKaiti',
+    'KaiTi',
+    'KaiTi_GB2312',
+    'BiauKai',
+    'Noto Sans CJK SC',
+    'PingFang SC',
+  ];
+
+  /// 白板手写拉丁优先回退链：Caveat → 霞鹜文楷 → 系统楷体 → 系统中文字体。
+  static const boardHandLatinFallback = <String>[
+    boardHandLatinFamily,
+    ...boardHandCnFallback,
+  ];
+
   /// A computer's own sans for the whole app, null where the system's default is right
   /// (phones). Windows 11 carries Noto Sans SC as a variable font: every weight the type
   /// ladder asks for is a real one, and Latin and Chinese come from one design. Older
@@ -145,6 +170,34 @@ abstract final class AppType {
   /// 参数摘要、命令行、路径 chip、diff 统计。
   static TextStyle monoLabel({Color? color, FontWeight? weight}) =>
       mono(size: 12, color: color, weight: weight, height: 1.35);
+
+  /// 白板手写字体统一出口 —— 业务代码禁止再写 `EduHandCn` / `EduHandLatin` 字面量。
+  ///
+  /// 仅用于教学白板书写表面（栏标题、步骤标题/正文、便签、推导批注、公式编号与老师标注）；
+  /// 顶部/底部工具栏、按钮、弹窗与聊天列表继续使用系统无衬线。
+  static TextStyle boardHandStyle({
+    double size = 15,
+    FontWeight weight = FontWeight.w500,
+    Color? color,
+    double height = 1.55,
+    bool latinLead = false,
+    FontStyle? fontStyle,
+    double? letterSpacing,
+    List<FontFeature>? fontFeatures,
+  }) {
+    return TextStyle(
+      fontFamily: latinLead ? boardHandLatinFamily : boardHandCnFamily,
+      fontFamilyFallback: boardHandCnFallback,
+      fontSize: size,
+      fontWeight: weight,
+      color: color,
+      height: height,
+      fontStyle: fontStyle,
+      letterSpacing: letterSpacing,
+      fontFeatures: fontFeatures,
+      leadingDistribution: _even,
+    );
+  }
 
   /// 聊天正文(用户气泡与助手正文同源,流式 → 渲染完成不跳字号)。
   ///

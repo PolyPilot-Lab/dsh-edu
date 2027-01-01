@@ -13,7 +13,7 @@ frameworks="$contents/Frameworks"
 mkdir -p "$contents/MacOS" "$resources" "$frameworks"
 swiftc -sdk "$SDKROOT" -target arm64-apple-macosx13.0 -O -swift-version 6 -module-cache-path "$base/plugins/cache" \
   @"$base/plugins/link.rsp" -D DSH_CLT tooling/desktop/macos/clt/main.swift app/macos/Runner/AppDelegate.swift \
-  app/macos/Flutter/GeneratedPluginRegistrant.swift -o "$contents/MacOS/DSH Go"
+  app/ios/Runner/IOSCompanionVoice.swift app/macos/Flutter/GeneratedPluginRegistrant.swift -o "$contents/MacOS/DSH Go"
 ditto "$base/plugins/Resources" "$resources"
 ditto "$base/plugins/Frameworks" "$frameworks"
 for framework in "$out/App.framework" "$out/FlutterMacOS.framework" "$out"/native_assets/*.framework; do

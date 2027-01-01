@@ -2,11 +2,11 @@
 
 每个版本先中文、后英文。发版时把对应版本的正文（不含版本标题）作为 Release 正文，见 `docs/release.md`。
 
-## 2.2.0 · 2026-12-18
+## 0.5.0-alpha · 2027-01-01
 
 ### 中文
 
-欢迎来到 **DSH-EDU `2.2.0`**！本次更新围绕**白板手写质感、声画同步节奏与全场景动效打磨**全面升级，带来与 PolyPilot 一致的开源手写字体、实时逐行落笔书写、转角保真笔迹引擎、智能超椭圆套索圈问、语音门控时间轴断点续讲与平板多指/手写笔快捷手势。
+欢迎来到 **DSH-EDU `0.5.0-alpha`**！本次更新围绕**白板手写质感、声画同步节奏与全场景动效打磨**全面升级，带来与 PolyPilot 一致的开源手写字体、实时逐行落笔书写、转角保真笔迹引擎、智能超椭圆套索圈问、语音门控时间轴断点续讲与平板多指/手写笔快捷手势。
 
 #### 新功能与体验升级
 
@@ -20,7 +20,7 @@
 
 ### English
 
-Welcome to **DSH-EDU `2.2.0`**! This release upgrades the **interactive whiteboard handwriting feel, voice-synchronized pacing, and 120fps motion choreography**, bringing PolyPilot-parity open-source handwriting fonts, live line-by-line handwriting reveal, corner-preserving ink rendering, smart superellipse circle-to-ask lasso, voice-gated timeline checkpoints, and tablet multi-finger/stylus editing shortcuts.
+Welcome to **DSH-EDU `0.5.0-alpha`**! This release upgrades the **interactive whiteboard handwriting feel, voice-synchronized pacing, and 120fps motion choreography**, bringing PolyPilot-parity open-source handwriting fonts, live line-by-line handwriting reveal, corner-preserving ink rendering, smart superellipse circle-to-ask lasso, voice-gated timeline checkpoints, and tablet multi-finger/stylus editing shortcuts.
 
 #### New Features & Improvements
 

@@ -10,12 +10,12 @@ import 'dart:math' as math;
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../board/edu_board_cue.dart';
 import '../../board/edu_board_ink.dart';
+import '../../board/edu_board_intent.dart';
 import '../../board/edu_board_model.dart';
 import '../../board/edu_board_patch.dart';
 import '../../board/edu_board_stream.dart';
@@ -28,7 +28,7 @@ import '../../speech/call/chat_call.dart';
 import '../../speech/call/voice_call.dart' show CallConversation;
 import '../board/edu_board_hero_tile.dart';
 import '../board/edu_board_page.dart';
-import '../board/edu_closed_book_gate.dart';
+import '../board/edu_board_study.dart';
 import '../common/app_sheet.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_sprint_bar.dart';
@@ -197,6 +197,100 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   final Set<String> _seenBoardDocIds = {};
   bool _currentSplitCapable = false;
   Timer? _sprintTimer;
+
+  EduBoardStreamSnapshot? _latestUnseenEduBoard(String sessionId, List<ChatItem> items) {
+    for (var i = items.length - 1; i >= 0; i--) {
+      final item = items[i];
+      if (item is! AssistantChatItem || !item.text.contains('dsh-board')) continue;
+      final snap = parseStreamingEduBoard(item.text, fallbackId: '${sessionId}_${item.id}');
+      if (snap == null || snap.completedStepCount == 0) continue;
+      if (EduBoardExpandPolicyController.isTutorialBoardId(snap.doc.id)) continue;
+      if (_seenBoardDocIds.contains(snap.doc.id)) continue;
+      return snap;
+    }
+    return null;
+  }
+
+  void _tryHandleEduBoardArrival(String sessionId) {
+    if (!mounted || !ref.read(eduEditionProvider) || sessionId != _boardTrackedSessionId || !_boardBaselineReady) {
+      return;
+    }
+    final state = ref.read(chatProvider(sessionId));
+    final rawPrompt = ref.read(eduBoardAutoPromptProvider);
+    final activePrompt = rawPrompt != null && rawPrompt.sessionId == sessionId ? rawPrompt : null;
+
+    // While the 3s learning prompt is still counting down, hold auto-open so the
+    // student has the full 3 seconds to choose while the LLM keeps decomposing.
+    if (activePrompt != null && activePrompt.isAsking) return;
+
+    final splitOpen = ref.read(eduBoardSplitOpenProvider);
+
+    if (activePrompt != null && activePrompt.wantsAutoOpen) {
+      final snap = _latestUnseenEduBoard(sessionId, state.items);
+      if (snap == null) return;
+      _seenBoardDocIds.add(snap.doc.id);
+      final explicitChoice = activePrompt.explicitUserChoice;
+      if (explicitChoice) {
+        ref.read(eduBoardExpandPolicyProvider.notifier).recordManualExpand(snap.doc.id);
+      }
+      if (_currentSplitCapable && !splitOpen) {
+        final resolved = _resolveEduBoard(sessionId, state.items);
+        ref.read(eduBoardSplitOpenProvider.notifier).openWith(
+              doc: snap.isComplete ? snap.doc : null,
+              cues: resolved.cues,
+              autoStartLecture: false,
+              sessionId: sessionId,
+              triggeredAutomatically: !explicitChoice,
+            );
+      } else if (!_currentSplitCapable && !splitOpen && explicitChoice) {
+        ref.read(eduBoardAutoPromptProvider.notifier).consumeBoardHandled();
+        _openEduBoard(sessionId, doc: snap.isComplete ? snap.doc : null);
+      } else {
+        ref.read(eduBoardAutoPromptProvider.notifier).consumeBoardHandled();
+      }
+      return;
+    }
+
+    if (activePrompt != null && activePrompt.staysInChat) {
+      final boards = _allClosedEduBoards(sessionId, state.items);
+      EduBoardDoc? newlyClosed;
+      for (final doc in boards) {
+        if (_seenBoardDocIds.add(doc.id)) {
+          newlyClosed = doc;
+        }
+      }
+      if (newlyClosed != null && !EduBoardExpandPolicyController.isTutorialBoardId(newlyClosed.id) && !splitOpen) {
+        ref.read(eduBoardExpandPolicyProvider.notifier).markBoardArrived(newlyClosed.id);
+      }
+      return;
+    }
+
+    // Default path (no active learning prompt for this turn): preserve the
+    // existing adaptive 3-open auto-expand state machine on newly closed boards.
+    final boards = _allClosedEduBoards(sessionId, state.items);
+    EduBoardDoc? newlyClosed;
+    for (final doc in boards) {
+      if (_seenBoardDocIds.add(doc.id)) {
+        newlyClosed = doc;
+      }
+    }
+    if (newlyClosed == null || EduBoardExpandPolicyController.isTutorialBoardId(newlyClosed.id)) {
+      return;
+    }
+    final policy = ref.read(eduBoardExpandPolicyProvider);
+    if (_currentSplitCapable && !splitOpen && policy.autoExpands) {
+      final resolved = _resolveEduBoard(sessionId, state.items);
+      ref.read(eduBoardSplitOpenProvider.notifier).openWith(
+            doc: newlyClosed,
+            cues: resolved.cues,
+            autoStartLecture: false,
+            sessionId: sessionId,
+            triggeredAutomatically: true,
+          );
+    } else if (!splitOpen) {
+      ref.read(eduBoardExpandPolicyProvider.notifier).markBoardArrived(newlyClosed.id);
+    }
+  }
 
   void _syncSprintTimer(EduActiveSprint? sprint) {
     final shouldRun = sprint != null && !sprint.paused && !sprint.isTimeUp;
@@ -449,6 +543,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// A page/client change retires an intent even when its draft key returns.
   Object _draftScope = Object();
 
+  // Only a successful send can supersede an earlier learning prompt.
+  int _promptSendSequence = 0;
+  int _lastAcceptedPromptSend = 0;
+
   /// Only this wait may resume a send or clear the composer's busy state.
   Object? _syncWait;
 
@@ -562,6 +660,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       ref.read(eduBoardSplitRequestProvider.notifier).clear();
       ref.read(eduBoardExpandPolicyProvider.notifier).clearPendingBoard();
       ref.read(eduBoardQuickExitPromptProvider.notifier).dismiss();
+      ref.read(eduBoardAutoPromptProvider.notifier).clear();
       ref.read(eduBoardChatRailUnreadProvider.notifier).clear();
       _switchDraft(next);
     });
@@ -644,6 +743,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       ref.read(currentSessionProvider.notifier).select(insert.sessionId);
     }
     _switchDraft(insert.sessionId);
+    if (insert.attachment case final attachment?) {
+      _addDrafts([attachment]);
+      if (!_drafts.contains(attachment)) return;
+    }
     if (insert.skill case final name?) _handedSkills.add(name);
     _input.value = insertComposerToken(_input.value, insert.token);
     _focus.requestFocus();
@@ -809,6 +912,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       if (!ownsCreation() || _draftKey != sessionId) return null;
       ref.read(currentSessionProvider.notifier).select(sessionId);
       if (!ownsCreation() || _draftKey != sessionId || ref.read(currentSessionProvider) != sessionId) return null;
+      ref.read(eduSprintControllerProvider.notifier).bindNewSession(sessionId);
       onCreated?.call(sessionId);
       ref.read(composerQuoteProvider.notifier).move('new', sessionId);
       ref.read(generateModeProvider.notifier).move('new', sessionId);
@@ -978,13 +1082,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // One open question and nothing else waiting: the text is its answer
     // (a steer would wait behind the question).
     final current = ref.read(chatProvider(sessionId));
+    final sendSequence = ++_promptSendSequence;
     final bool ok;
+    var answeredQuestion = false;
     if (current.singleQuestion case final request?
         when drafts.isEmpty &&
             quote == null &&
             generate == null &&
             mode == SendMode.now &&
             current.openApproval == null) {
+      answeredQuestion = true;
       ok = await chat.answer(request, [QuestionAnswer(request.questions.single.id, custom: text)]);
     } else {
       ok = await _sendVersionPrompt(chat, sessionId, text, client, attachments: drafts, mode: mode);
@@ -993,6 +1100,32 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     // The send sound once it has really gone: not for a slash command, an @ pick, or a failed send.
     if (ok) Feel.cue(Cue.send);
+    if (ok &&
+        !answeredQuestion &&
+        sendSequence > _lastAcceptedPromptSend &&
+        ownsDraft() &&
+        ref.read(currentSessionProvider) == sessionId &&
+        ref.read(eduEditionProvider)) {
+      _lastAcceptedPromptSend = sendSequence;
+      if (ref.read(eduBoardSplitOpenProvider)) {
+        ref.read(eduBoardAutoPromptProvider.notifier).clear();
+      } else {
+        final intent = detectEduLearningIntent(
+          typed,
+          hasAttachments: drafts.isNotEmpty,
+          attachmentNames: [for (final d in drafts) d.name],
+        );
+        if (intent.isLearning) {
+          ref.read(eduBoardAutoPromptProvider.notifier).startPrompt(
+                sessionId: sessionId,
+                topic: intent.topic,
+                splitCapable: _currentSplitCapable,
+              );
+        } else {
+          ref.read(eduBoardAutoPromptProvider.notifier).clear();
+        }
+      }
+    }
     if (!ok && _sameHost(client)) _giveBack(sessionId, typed, drafts, quote: quote);
   }
 
@@ -1102,10 +1235,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _focus.requestFocus();
   }
 
-  CallConversation _eduBoardCallFactory() {
+  CallConversation _eduBoardCallFactory({String? sessionId}) {
     final host = ref.read(activeHostProvider);
     final container = ProviderScope.containerOf(context, listen: false);
-    var pinned = ref.read(currentSessionProvider);
+    var pinned = sessionId ?? ref.read(currentSessionProvider);
     return ChatCallConversation(container, () async {
       if (!mounted || ref.read(activeHostProvider) != host) return null;
       final id = pinned;
@@ -1117,176 +1250,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     });
   }
 
-  static String _ledgerKeyForBoard(EduBoardDoc doc) {
-    final explicit = doc.ledgerKey?.trim();
-    if (explicit != null && explicit.isNotEmpty) return explicit;
-    final subject = (doc.subject ?? '').trim();
-    final title = doc.title.trim();
-    return '${subject.isEmpty ? '未分科' : subject}/${title.isEmpty ? doc.id : title}';
-  }
-
-  void _handleBoardAssistReveal(String? sessionId, EduBoardDoc doc, EduBoardStep step) {
-    if (EduBoardExpandPolicyController.isTutorialBoardId(doc.id)) return;
-    final container = ProviderScope.containerOf(context, listen: false);
-    unawaited(
-      recordLocalAssist(
-        container,
-        key: _ledgerKeyForBoard(doc),
-        sessionId: sessionId,
-        boardId: doc.id,
-        note: '白板展开提示/结论：${step.title}',
-      ).catchError((Object _) => const StudyLedgerWriteResult(ok: false)),
-    );
-  }
-
   void _injectInkVision(DraftAttachment snapshot, String prompt) {
     if (!mounted) return;
     _addDrafts([snapshot]);
+    if (!_drafts.contains(snapshot)) return;
     _compose(prompt, quoteChip: false);
     _composerToast('已截取手写板书附到输入框，核对后点击发送');
-  }
-
-  void _handleClosedBookResult(String? sessionId, EduBoardDoc doc, EduClosedBookResult result) {
-    if (result.outcome == EduGateOutcome.skipped) return;
-    final container = ProviderScope.containerOf(context, listen: false);
-    final origKey = result.originalKey.trim().isNotEmpty ? result.originalKey.trim() : _ledgerKeyForBoard(doc);
-    final variantKey = result.variantKey.trim().isNotEmpty ? result.variantKey.trim() : '${origKey}_retest';
-    final sameKey = variantKey == origKey;
-
-    Future<StudyLedgerWriteResult> persist() async {
-      switch (result.outcome) {
-        case EduGateOutcome.independentPass:
-          return recordLocalIndependentPass(
-            container,
-            key: variantKey,
-            variantOf: sameKey ? null : origKey,
-            sessionId: sessionId,
-            boardId: doc.id,
-            note: '白板闭卷复测独立通过',
-          );
-        case EduGateOutcome.selfChecked:
-          return recordLocalSelfCheck(
-            container,
-            key: origKey,
-            ok: true,
-            sessionId: sessionId,
-            boardId: doc.id,
-            note: '白板闭卷自核要点齐全',
-          );
-        case EduGateOutcome.needsReview:
-          // Taint BOTH variantKey and origKey so reopening the closed-book gate
-          // on an exposed variant cannot bypass the anti-self-deception guard.
-          await recordLocalAssist(
-            container,
-            key: variantKey,
-            sessionId: sessionId,
-            boardId: doc.id,
-            mistake: result.mistakeReason,
-            note: '白板闭卷复测待复习',
-          );
-          final variantRes = await recordLocalNeedsReview(
-            container,
-            key: variantKey,
-            sessionId: sessionId,
-            boardId: doc.id,
-            mistake: result.mistakeReason,
-            note: '白板闭卷复测待复习',
-          );
-          if (sameKey) return variantRes;
-          return recordLocalNeedsReview(
-            container,
-            key: origKey,
-            sessionId: sessionId,
-            boardId: doc.id,
-            mistake: result.mistakeReason,
-            note: '白板闭卷复测待复习',
-          );
-        case EduGateOutcome.peekedHint:
-          final variantRes = await recordLocalAssist(
-            container,
-            key: variantKey,
-            sessionId: sessionId,
-            boardId: doc.id,
-            note: '白板闭卷复测偷看提示',
-          );
-          if (sameKey) return variantRes;
-          return recordLocalAssist(
-            container,
-            key: origKey,
-            sessionId: sessionId,
-            boardId: doc.id,
-            note: '白板闭卷复测偷看提示',
-          );
-        case EduGateOutcome.skipped:
-          return const StudyLedgerWriteResult(ok: true);
-      }
-    }
-
-    unawaited(
-      persist()
-          .catchError((Object _) => const StudyLedgerWriteResult(ok: false))
-          .then<void>((res) {
-            try {
-              bumpStudyLedger(container);
-            } on Object {
-              // Container may already be disposed during teardown.
-            }
-
-            // Reflect verified closed-book outcome into an active exam sprint
-            // only AFTER inspecting the ledger write result.
-            try {
-              final activeSprint = container.read(eduSprintControllerProvider);
-              final currentQ = activeSprint?.currentQuestion;
-              if (currentQ != null) {
-                final sprintCtrl = container.read(eduSprintControllerProvider.notifier);
-                if (result.outcome == EduGateOutcome.independentPass) {
-                  if (res.ok) {
-                    sprintCtrl.markPassed(currentQ.id);
-                  } else if (res.blocked != null) {
-                    sprintCtrl.markAssisted(currentQ.id);
-                  }
-                } else if (result.outcome == EduGateOutcome.peekedHint ||
-                    result.outcome == EduGateOutcome.needsReview) {
-                  sprintCtrl.markAssisted(currentQ.id);
-                }
-              }
-            } on Object {
-              // Container may already be disposed during teardown.
-            }
-
-            if (!mounted) return;
-            switch (result.outcome) {
-              case EduGateOutcome.independentPass:
-                if (res.ok) {
-                  _composerToast('✓ 已记入学习账本：独立过');
-                } else {
-                  final msg = res.message?.trim();
-                  _composerToast(
-                    msg != null && msg.isNotEmpty ? msg : '未能记为独立过，请换一道未见过的变式再试',
-                  );
-                }
-              case EduGateOutcome.selfChecked:
-                if (res.ok) {
-                  _composerToast(
-                    res.item?.status == StudyItemStatus.assistedOrGap
-                        ? '本轮已看提示，记为受助状态'
-                        : '已记入学习账本：自核完成',
-                  );
-                } else {
-                  final msg = res.message?.trim();
-                  _composerToast(
-                    msg != null && msg.isNotEmpty ? msg : '未能记入学习账本，请稍后再试',
-                  );
-                }
-              case EduGateOutcome.needsReview:
-                _composerToast('已记入待复习队列，稍后换题复测');
-              case EduGateOutcome.peekedHint:
-                _composerToast('本轮已看提示，记为受助状态');
-              case EduGateOutcome.skipped:
-                break;
-            }
-          }),
-    );
   }
 
   Future<void> _openMaterialIntake() async {
@@ -1504,7 +1473,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   Future<void> _startQuickSprint({int? minutes}) async {
     final bookshelf = ref.read(eduBookshelfProvider);
-    final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
+    final ledger = await ref.read(studyLedgerProvider.future);
+    if (!mounted) return;
 
     EduSubjectBook? chosenBook = bookshelf.activeSubject;
     if (chosenBook == null || chosenBook.materials.isEmpty) {
@@ -1530,8 +1500,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       }
     }
 
-    final assistedIds = <String>{};
-    final passedIds = <String>{};
     if (parsedQuestions.isEmpty) {
       final pending = ledger.pendingItems.toList();
       if (pending.isNotEmpty) {
@@ -1539,12 +1507,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         for (var i = 0; i < pending.length; i++) {
           final item = pending[i];
           final qId = item.key;
-          if (item.assisted || item.status == StudyItemStatus.needsReview) {
-            assistedIds.add(qId);
-          }
+          if (item.subject != sprintSubject) continue;
           parsedQuestions.add(
             EduParsedQuestion(
               id: qId,
+              ledgerKey: item.key,
               numberLabel: '${i + 1}',
               stem: '闭卷复测：${item.key}${item.note != null ? '（薄弱记录：${item.note}）' : ''}',
               sourceFile: item.source ?? item.subject,
@@ -1583,8 +1550,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       subject: resolvedSubject,
       allQuestions: parsedQuestions,
       minutes: selectedMinutes,
-      assistedOrWrongIds: assistedIds,
-      passedIds: passedIds,
+      ledger: ledger,
+      sessionId: ref.read(currentSessionProvider),
     );
     final started = ref.read(eduSprintControllerProvider);
     if (started != null) {
@@ -1609,12 +1576,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
-  Future<void> _showSprintSummary(EduActiveSprint sprint) async {
+  Future<void> _showSprintSummary(BuildContext railContext, EduActiveSprint sprint) async {
     final summary = sprint.summaryMarkdown();
     ref.read(eduSprintControllerProvider.notifier).end();
     if (!mounted) return;
     final insertToComposer = await showAppSheet<bool>(
-      context,
+      railContext,
       isScrollControlled: true,
       builder: (sheetCtx) {
         final theme = Theme.of(sheetCtx);
@@ -1731,9 +1698,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               _compose(passage, quoteChip: false);
             }
           },
-          onAssistReveal: (step) => _handleBoardAssistReveal(sessionId, resolved.doc, step),
+          study: EduBoardStudy(ProviderScope.containerOf(context, listen: false), sessionId),
           onSubmitInkVision: _injectInkVision,
-          onClosedBookResult: (result) => _handleClosedBookResult(sessionId, resolved.doc, result),
           callConversationFactory: _eduBoardCallFactory,
         ),
       ),
@@ -2719,6 +2685,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           // and heard at the stop key (composer.dart).
           if (ModalRoute.isCurrentOf(context) ?? true) feelTurnEnd(end, last?.duration);
           ref.read(balanceProvider.notifier).refresh();
+          if (ref.read(eduEditionProvider) && sessionId == _boardTrackedSessionId) {
+            _tryHandleEduBoardArrival(sessionId);
+            final items = ref.read(chatProvider(sessionId)).items;
+            final hasUnhandled = _latestUnseenEduBoard(sessionId, items) != null;
+            ref
+                .read(eduBoardAutoPromptProvider.notifier)
+                .onTurnEnded(sessionId: sessionId, hasUnhandledBoard: hasUnhandled);
+          }
         }
       });
       // Something waits on the person in the conversation they are looking at (a call's too):
@@ -2769,32 +2743,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             ref.read(eduBoardChatRailUnreadProvider.notifier).markUnread();
           }
           if (prev != null && prev.sig == next.sig) return;
-          final boards = _allClosedEduBoards(sessionId, state.items);
-          EduBoardDoc? newlyClosed;
-          for (final doc in boards) {
-            if (_seenBoardDocIds.add(doc.id)) {
-              newlyClosed = doc;
-            }
-          }
-          if (newlyClosed == null || EduBoardExpandPolicyController.isTutorialBoardId(newlyClosed.id)) {
-            return;
-          }
-          final splitOpen = ref.read(eduBoardSplitOpenProvider);
-          final policy = ref.read(eduBoardExpandPolicyProvider);
-          if (_currentSplitCapable && !splitOpen && policy.autoExpands) {
-            final resolved = _resolveEduBoard(sessionId, state.items);
-            ref.read(eduBoardSplitOpenProvider.notifier).openWith(
-                  doc: newlyClosed,
-                  cues: resolved.cues,
-                  autoStartLecture: false,
-                  sessionId: sessionId,
-                  triggeredAutomatically: true,
-                );
-          } else if (!splitOpen) {
-            ref.read(eduBoardExpandPolicyProvider.notifier).markBoardArrived(newlyClosed.id);
-          }
+          _tryHandleEduBoardArrival(sessionId);
         },
       );
+      ref.listen(eduBoardAutoPromptProvider, (prev, next) {
+        if (!ref.read(eduEditionProvider) || sessionId != _boardTrackedSessionId) return;
+        if (next == null || next.sessionId != sessionId || next.isAsking) return;
+        if (prev?.token == next.token && prev?.phase == next.phase) return;
+        _tryHandleEduBoardArrival(sessionId);
+      });
       ref.listen(chatProvider(sessionId).select((s) => toolBeats(s.items)), (previous, next) {
         if (previous == null || !ref.read(chatProvider(sessionId)).running || !inFront()) return;
         feelToolBeats(previous, next);
@@ -2889,6 +2846,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final splitDividerColor = eduBoardSurfaceHairline(activeSurface);
     final boardSurfaceBg = eduBoardSurfaceCanvasColor(activeSurface);
     final quickExitPrompt = edu && !splitVisual ? ref.watch(eduBoardQuickExitPromptProvider) : null;
+    final rawAutoPrompt = edu && !splitVisual && sessionId != null ? ref.watch(eduBoardAutoPromptProvider) : null;
+    final autoPrompt =
+        rawAutoPrompt != null && rawAutoPrompt.sessionId == sessionId && (rawAutoPrompt.isAsking || rawAutoPrompt.wantsAutoOpen)
+            ? rawAutoPrompt
+            : null;
     final narrow = viewport.narrow || splitActive;
     final composerOpens = viewport.composerOpens || splitActive;
     // Where a new conversation starts (the drawer's workspace, else the one a
@@ -3086,7 +3048,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                   _loadSprintQuestionPrompt(next);
                                 }
                               },
-                              onViewSummary: () => unawaited(_showSprintSummary(activeSprint)),
+                              onViewSummary: () => unawaited(_showSprintSummary(railContext, activeSprint)),
                             ),
                           ),
                         ),
@@ -3413,6 +3375,33 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                               duration: AppMotion.of(railContext, AppMotion.standard),
                               curve: AppMotion.std,
                               alignment: Alignment.bottomCenter,
+                              child: autoPrompt == null
+                                  ? const SizedBox(width: double.infinity)
+                                  : Padding(
+                                      padding: const EdgeInsets.only(bottom: 8),
+                                      child: _EduBoardAutoPromptBanner(
+                                        key: ValueKey('edu-board-auto-prompt-${autoPrompt.phase.name}'),
+                                        prompt: autoPrompt,
+                                        onOpenBoard: () {
+                                          Feel.tick();
+                                          ref.read(eduBoardAutoPromptProvider.notifier).chooseOpenBoard();
+                                        },
+                                        onStayInChat: () {
+                                          Feel.tick();
+                                          ref.read(eduBoardAutoPromptProvider.notifier).chooseStayInChat();
+                                        },
+                                        onDismiss: () {
+                                          Feel.tick();
+                                          ref.read(eduBoardAutoPromptProvider.notifier).dismissToDefault();
+                                        },
+                                      ),
+                                    ),
+                            ),
+                          if (edu)
+                            SmoothSize(
+                              duration: AppMotion.of(railContext, AppMotion.standard),
+                              curve: AppMotion.std,
+                              alignment: Alignment.bottomCenter,
                               child: quickExitPrompt == null
                                   ? const SizedBox(width: double.infinity)
                                   : Padding(
@@ -3670,10 +3659,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 _compose(passage, quoteChip: false);
               }
             },
-            onAssistReveal: (doc, step) => _handleBoardAssistReveal(ref.read(currentSessionProvider), doc, step),
             onSubmitInkVision: _injectInkVision,
-            onClosedBookResult: (doc, result) =>
-                _handleClosedBookResult(ref.read(currentSessionProvider), doc, result),
             callConversationFactory: _eduBoardCallFactory,
           )
         : null;
@@ -4088,6 +4074,192 @@ List<EduBoardDoc> _allClosedEduBoards(String sessionId, List<ChatItem> items) {
   return boards;
 }
 
+class _EduBoardAutoPromptBanner extends StatelessWidget {
+  const _EduBoardAutoPromptBanner({
+    super.key,
+    required this.prompt,
+    required this.onOpenBoard,
+    required this.onStayInChat,
+    required this.onDismiss,
+  });
+
+  final EduBoardAutoPromptState prompt;
+  final VoidCallback onOpenBoard;
+  final VoidCallback onStayInChat;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final colors = DshColors.of(context);
+
+    if (prompt.wantsAutoOpen) {
+      return GlassSurface(
+        tier: GlassTier.card,
+        borderRadius: AppShape.radiusLg,
+        padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+        child: Row(
+          children: [
+            Icon(AppIcons.edit, size: 15, color: scheme.primary),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                prompt.topic.isNotEmpty
+                    ? '后台正在拆解「${prompt.topic}」，板书就绪后自动弹出白板…'
+                    : '后台正在拆解思路，板书就绪后自动弹出白板…',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurface,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            TextButton(
+              key: const ValueKey('edu-board-auto-prompt-cancel-pending'),
+              onPressed: onStayInChat,
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              ),
+              child: const Text('改在对话看'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final secs = prompt.remainingSecondsCeil;
+    final titleText = prompt.topic.isNotEmpty
+        ? '要为「${prompt.topic}」自动弹出白板吗？'
+        : '要为你自动弹出白板边写边讲吗？';
+    final defaultCopy = prompt.defaultWillOpen
+        ? '后台正在持续拆解 · ${secs}s 后按习惯自动弹出白板'
+        : (prompt.policySnapshot == EduBoardExpandPolicy.learning && prompt.remainingOpensToLearn > 0)
+        ? '后台正在持续拆解 · ${secs}s 后默认在对话中讲解（再主动打开 ${prompt.remainingOpensToLearn} 次将默认弹出）'
+        : '后台正在持续拆解 · ${secs}s 后默认在对话中讲解';
+
+    return GlassSurface(
+      tier: GlassTier.card,
+      borderRadius: AppShape.radiusLg,
+      padding: const EdgeInsets.fromLTRB(14, 10, 10, 11),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Icon(AppIcons.edit, size: 16, color: scheme.primary),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      titleText,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurface,
+                        fontWeight: FontWeight.w600,
+                        height: 1.35,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      defaultCopy,
+                      key: const ValueKey('edu-board-auto-prompt-subtitle'),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: colors.textTertiary,
+                        height: 1.3,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Container(
+                key: const ValueKey('edu-board-auto-prompt-countdown'),
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: ShapeDecoration(
+                  color: scheme.primary.withValues(alpha: 0.14),
+                  shape: const StadiumBorder(),
+                ),
+                child: Text(
+                  '${secs}s',
+                  style: AppType.tabular(
+                    theme.textTheme.labelSmall!.copyWith(
+                      color: scheme.primary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+              IconButton(
+                key: const ValueKey('edu-board-auto-prompt-dismiss'),
+                onPressed: onDismiss,
+                tooltip: '按默认方案',
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+                icon: Icon(AppIcons.close, size: 16, color: scheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+          const SizedBox(height: 7),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: LinearProgressIndicator(
+              key: const ValueKey('edu-board-auto-prompt-progress'),
+              value: prompt.progress,
+              minHeight: 3,
+              backgroundColor: scheme.onSurface.withValues(alpha: 0.08),
+              valueColor: AlwaysStoppedAnimation<Color>(scheme.primary),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            alignment: WrapAlignment.end,
+            children: [
+              OutlinedButton(
+                key: const ValueKey('edu-board-auto-prompt-chat'),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  side: BorderSide(color: scheme.outline),
+                  foregroundColor: scheme.onSurface,
+                ),
+                onPressed: onStayInChat,
+                child: const Text('在对话中讲解'),
+              ),
+              FilledButton(
+                key: const ValueKey('edu-board-auto-prompt-open'),
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                ),
+                onPressed: onOpenBoard,
+                child: Text(prompt.defaultWillOpen ? '立即弹出白板' : '自动弹出白板'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _EduBoardQuickExitBanner extends StatelessWidget {
   const _EduBoardQuickExitBanner({
     super.key,
@@ -4339,19 +4511,15 @@ class _EduBoardSplitPane extends ConsumerStatefulWidget {
     required this.sessionId,
     required this.onClose,
     required this.onQuote,
-    required this.onAssistReveal,
     required this.onSubmitInkVision,
-    required this.onClosedBookResult,
     required this.callConversationFactory,
   });
 
   final String? sessionId;
   final VoidCallback onClose;
   final ValueChanged<String> onQuote;
-  final void Function(EduBoardDoc doc, EduBoardStep step) onAssistReveal;
   final void Function(DraftAttachment snapshot, String prompt) onSubmitInkVision;
-  final void Function(EduBoardDoc doc, EduClosedBookResult result) onClosedBookResult;
-  final CallConversation? Function() callConversationFactory;
+  final CallConversation Function({String? sessionId}) callConversationFactory;
 
   @override
   ConsumerState<_EduBoardSplitPane> createState() => _EduBoardSplitPaneState();
@@ -4364,19 +4532,6 @@ class _EduBoardSplitPaneState extends ConsumerState<_EduBoardSplitPane> {
     doc: eduSampleBoard(id: 'edu-sample-board'),
     cues: const [],
   );
-
-  void _reportSurface(EduBoardSurface surface) {
-    void update() {
-      if (!mounted) return;
-      ref.read(eduBoardActiveSurfaceProvider.notifier).set(surface);
-    }
-
-    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => update());
-    } else {
-      update();
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -4394,40 +4549,47 @@ class _EduBoardSplitPaneState extends ConsumerState<_EduBoardSplitPane> {
 
     final matchingRequest =
         request != null && (request.sessionId == null || request.sessionId == sessionId) ? request : null;
-    final matchesSessionDoc = matchingRequest?.doc == null || matchingRequest!.doc!.id == _resolved.doc.id;
-    final doc = matchesSessionDoc ? _resolved.doc : matchingRequest.doc!;
+    final snapshot = matchingRequest?.archivedSnapshot;
+    final ownerSessionId = snapshot == null ? sessionId : snapshot.sessionId;
+    final matchesSessionDoc =
+        matchingRequest?.doc == null || (snapshot == null && matchingRequest!.doc!.id == _resolved.doc.id);
+    final doc = matchesSessionDoc ? _resolved.doc : matchingRequest!.doc!;
     final branchLinks = matchesSessionDoc ? _resolved.branchLinks : doc.branchLinks;
     final isStreaming = matchesSessionDoc ? _resolved.isStreaming : false;
     final pendingStepTitle = matchesSessionDoc ? _resolved.pendingStepTitle : null;
-    final rawBoardJson = matchesSessionDoc ? _resolved.rawBoardJson : null;
-    final cues = matchingRequest != null && matchingRequest.doc != null
-        ? (matchingRequest.cues.isNotEmpty
-              ? matchingRequest.cues
-              : (matchingRequest.doc!.id == _resolved.doc.id ? _resolved.cues : const <EduBoardCue>[]))
-        : _resolved.cues;
+    final rawBoardJson = matchesSessionDoc ? _resolved.rawBoardJson : snapshot?.rawBoardJson;
+    final cues = matchingRequest != null && matchingRequest.doc != null && matchingRequest.cues.isNotEmpty
+        ? matchingRequest.cues
+        : matchesSessionDoc
+        ? _resolved.cues
+        : const <EduBoardCue>[];
     final autoStartLecture = matchingRequest?.autoStartLecture ?? false;
-    final initialSurface = ref.read(eduBoardActiveSurfaceProvider);
+    final pageKey = snapshot != null
+        ? 'edu-split-archive-${matchingRequest!.revision}'
+        : autoStartLecture
+        ? 'edu-split-lecture-${matchingRequest!.revision}'
+        : 'edu-split-board';
+    final initialSurface = ref.watch(eduBoardActiveSurfaceProvider);
     final railCollapsed = ref.watch(eduBoardChatRailCollapsedProvider);
     final hasUnreadChat = ref.watch(eduBoardChatRailUnreadProvider);
 
     return EduBoardPage(
-      key: ValueKey(autoStartLecture ? 'edu-split-lecture-${matchingRequest!.revision}' : 'edu-split-board'),
+      key: ValueKey(pageKey),
       doc: doc,
       initialCues: cues,
       branchLinks: branchLinks,
       isStreaming: isStreaming,
       pendingStepTitle: pendingStepTitle,
       rawBoardJson: rawBoardJson,
-      archive: ref.read(eduBoardArchiveProvider),
+      archive: ref.watch(eduBoardArchiveProvider),
       embedded: true,
       onClose: widget.onClose,
       onQuote: widget.onQuote,
-      onAssistReveal: (step) => widget.onAssistReveal(doc, step),
+      study: EduBoardStudy(ProviderScope.containerOf(context, listen: false), ownerSessionId),
       onSubmitInkVision: widget.onSubmitInkVision,
-      onClosedBookResult: (result) => widget.onClosedBookResult(doc, result),
-      callConversationFactory: widget.callConversationFactory,
+      callConversationFactory: () => widget.callConversationFactory(sessionId: ownerSessionId),
       initialSurface: initialSurface,
-      onSurfaceChanged: _reportSurface,
+      onSurfaceChanged: ref.read(eduBoardActiveSurfaceProvider.notifier).useFallback,
       autoStartLecture: autoStartLecture,
       chatRailCollapsed: railCollapsed,
       hasUnreadChat: hasUnreadChat,
