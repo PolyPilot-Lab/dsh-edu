@@ -303,6 +303,29 @@ apk.write_bytes(b'fake APK: shell flow only')
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertNotIn(star, self.calls()[0])
 
+    @unittest.skipUnless(os.name == "posix", "requires POSIX file permissions")
+    def test_beta_mode_check_does_not_require_gnu_stat(self):
+        self.make_bundle("arm64", 2)
+        token = self.root / "beta fixture.token"
+        token.write_text("dshc_fixture\n")
+        self.env["DSH_BETA_TOKEN_FILE"] = str(token)
+        # Exercise the macOS failure mode on Linux CI as well.
+        stat = self.root / "bin/stat"
+        stat.write_text("#!/bin/sh\nexit 64\n")
+        stat.chmod(0o755)
+        for mode in (0o644, 0o640, 0o700, 0o400, 0o600):
+            with self.subTest(mode=oct(mode)):
+                token.chmod(mode)
+                result = self.run_script("--beta")
+                if mode in (0o400, 0o600):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(len(self.calls()), 1)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"is mode {mode:o}", result.stderr)
+                    self.assertEqual(self.calls(), [])
+                self.assertNotIn("dshc_fixture", result.stdout + result.stderr)
+
     def test_leading_zero_build_number_uses_one_decimal_value(self):
         result = self.run_script("--debug", "-n", "00010251234")
         self.assertEqual(result.returncode, 0, result.stderr)
