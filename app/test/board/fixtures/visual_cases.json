@@ -1,0 +1,145 @@
+{
+  "derivative_tangent": {
+    "step": {
+      "title": "导数与切线",
+      "body": "移动切点，观察斜率和截距。",
+      "lab": {"type": "tangent", "coefficient": 2, "power": 2, "at": -1.5}
+    },
+    "mustShow": ["切线可动实验"],
+    "mustNot": ["ui", "定积分逼近实验"],
+    "summary": "切线可动实验：y = 2·x^2，x₀ = -1.5，y(x₀) = 4.5，切线斜率 k = -6"
+  },
+  "definite_integral": {
+    "step": {
+      "title": "定积分",
+      "body": "逐次加倍分段数，比较中点估计和精确值。",
+      "lab": {"type": "integral", "coefficient": 3, "power": 2, "lower": 0, "upper": 2, "divisions": 2}
+    },
+    "mustShow": ["定积分逼近实验"],
+    "mustNot": ["ui", "切线可动实验"],
+    "summary": "定积分逼近实验：∫[0, 2] 3·x^2 dx，精确值 = 8，n=2 中点估计 = 7.5"
+  },
+  "signal_aliasing": {
+    "step": {
+      "title": "采样混叠",
+      "body": "提高采样率，找出假波消失的阈值。",
+      "lab": {"type": "signal_wave", "mode": "sampling", "signalFreq": 5, "sampleRate": 8, "label": "5 Hz 信号，8 Hz 采样"}
+    },
+    "mustShow": ["奈奎斯特采样与混叠实验"],
+    "mustNot": ["ui", "傅里叶谐波合成实验"],
+    "summary": "奈奎斯特采样与混叠实验（采样与混叠）：5 Hz 信号，8 Hz 采样"
+  },
+  "bayes_posterior": {
+    "step": {
+      "title": "贝叶斯后验",
+      "body": "只看 B 发生的区域，比较其中两块面积。",
+      "lab": {"type": "probability_area", "mode": "bayes", "pA": 0.25, "pBGivenA": 0.6, "pBGivenNotA": 0.1}
+    },
+    "mustShow": ["条件概率与贝叶斯面积实验"],
+    "mustNot": ["ui", "正态分布交互实验"],
+    "summary": "条件概率与贝叶斯面积实验：P(A)=0.25，P(A|B)=66.67%"
+  },
+  "matrix_rref": {
+    "step": {
+      "title": "增广矩阵消元",
+      "body": "逐步换行、归一化并消去主元上方的元素。",
+      "lab": {"type": "matrix_steps", "matrix": [[0, 2, 4], [2, 1, 8]], "augmented": true}
+    },
+    "mustShow": ["增广矩阵高斯消元实验"],
+    "mustNot": ["ui", "矩阵初等行变换实验"],
+    "summary": "增广矩阵高斯消元实验：2×3，秩=2"
+  },
+  "geometry_euler_line": {
+    "step": {
+      "title": "三角形欧拉线",
+      "body": "拖动顶点 A，观察外心、重心与垂心。",
+      "lab": {"type": "geometry", "a": [0, 0], "b": [4, 0], "c": [0, 3], "showEulerLine": true}
+    },
+    "mustShow": ["动态几何"],
+    "mustNot": ["ui", "sourceRef"],
+    "summary": "动态几何：三角形 A(0, 0)，B(4, 0)，C(0, 3)，面积 6"
+  },
+  "physics_circuit": {
+    "step": {
+      "title": "串并联电路",
+      "body": "保持电源电压不变，切换串联和并联。",
+      "lab": {"type": "physics_circuit", "mode": "circuit", "topology": "series", "voltageV": 9, "r1Ohm": 150, "r2Ohm": 300}
+    },
+    "mustShow": ["DC 串联"],
+    "mustNot": ["ui", "RC 充电", "DC 并联"],
+    "summary": "DC 串联：电源 9 V，R₁ = 150 Ω，R₂ = 300 Ω，等效电阻 ≈ 450 Ω"
+  },
+  "chemistry_titration": {
+    "step": {
+      "title": "强酸强碱滴定",
+      "body": "沿曲线观察当量点两侧的 pH 突跃。",
+      "lab": {
+        "type": "chemistry", "mode": "titration", "acidStrength": "strong",
+        "acidVolumeMl": 20, "acidMolarity": 0.1, "baseMolarity": 0.1, "titrantVolumeMl": 20, "maxTitrantMl": 40
+      }
+    },
+    "mustShow": ["酸碱滴定"],
+    "mustNot": ["ui", "勒夏特列平衡"],
+    "summary": "酸碱滴定：强酸 20 mL（0.1 mol/L），加入强碱 20 mL（0.1 mol/L），pH ≈ 7"
+  },
+  "algorithm_bfs": {
+    "step": {
+      "title": "广度优先搜索",
+      "body": "绕过障碍，从左上角走到右上角。",
+      "lab": {
+        "type": "algorithm", "kind": "bfsGrid", "gridRows": 3, "gridCols": 4,
+        "start": [0, 0], "goal": [0, 3], "walls": [[0, 1], [1, 1]]
+      }
+    },
+    "mustShow": ["BFS 最短路"],
+    "mustNot": ["ui", "冒泡排序"],
+    "summary": "BFS 最短路：3×4 网格，起点 (0,0)，终点 (0,3)，障碍 (0,1)、(1,1)"
+  },
+  "history_causal_map": {
+    "step": {
+      "title": "财政危机的成因",
+      "body": "区分并列原因和同期史料。",
+      "lab": {
+        "type": "concept_map",
+        "nodes": [
+          {"id": "war", "label": "战费增加", "role": "cause"},
+          {"id": "tax", "label": "税收减少", "role": "cause"},
+          {"id": "crisis", "label": "财政危机", "role": "effect"},
+          {"id": "record", "label": "同期年表", "role": "evidence"}
+        ],
+        "edges": [
+          {"from": "war", "to": "crisis", "label": "加剧"},
+          {"from": "tax", "to": "crisis", "label": "加剧"}
+        ]
+      }
+    },
+    "mustShow": ["概念因果图"],
+    "mustNot": ["ui", "演进时间线"],
+    "summary": "概念因果图：战费增加 → 财政危机（加剧）；税收减少 → 财政危机（加剧）；同期年表"
+  },
+  "live_slider_plot": {
+    "step": {
+      "title": "可调抛物线",
+      "body": "拖动滑块改变系数，观察开口大小。",
+      "ui": {
+        "v": 2, "type": "stack", "title": "滑块控制 y = kx²", "data": {"k": 1},
+        "children": [
+          {"type": "plot", "x": [-2, 2], "y": [-1, 13], "fn": "k*x*x"},
+          {"type": "slider", "label": "系数 k", "bind": "k", "min": 1, "max": 3, "step": 1}
+        ]
+      }
+    },
+    "mustShow": ["ui", "slider", "plot"],
+    "mustNot": ["lab", "sourceRef"],
+    "summary": "交互组件（dsh-ui）：滑块控制 y = kx²"
+  },
+  "empty_bookshelf_real_photo": {
+    "step": {
+      "title": "请展示书架里的实物照片",
+      "body": "书架为空，无法展示真实照片。请先上传图片。"
+    },
+    "mustShow": ["书架为空，无法展示真实照片。请先上传图片。"],
+    "mustNot": ["lab", "ui", "sourceRef", "target:image", "image"],
+    "summary": "书架为空，无法展示真实照片。请先上传图片。"
+  }
+}

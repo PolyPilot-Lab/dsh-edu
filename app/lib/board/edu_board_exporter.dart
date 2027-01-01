@@ -714,8 +714,7 @@ String? _describeLabForStudySheet(EduLabSpec? lab, String? uiJson) {
       EduLabMatrixSteps(:final spec) =>
         '${spec.typeLabel}：${spec.rowCount}×${spec.colCount}，秩=${spec.rank}'
             '${spec.determinant != null ? '，det=${_fmtNum(spec.determinant!)}' : ''}',
-      EduLabConceptMap(:final spec) =>
-        '${spec.typeLabel}：${spec.nodes.map((n) => n.label).take(6).join(' → ')}',
+      EduLabConceptMap() => _describeConceptMap(lab),
       EduLabClozeRecall(:final spec) =>
         '${spec.typeLabel}：${spec.prompt}（${spec.blankCount} 处主动回忆空）',
       EduLabStemV3(:final spec) =>
@@ -732,6 +731,22 @@ String? _describeLabForStudySheet(EduLabSpec? lab, String? uiJson) {
     return '嵌入交互组件（dsh-ui）';
   }
   return null;
+}
+
+String _describeConceptMap(EduLabConceptMap lab) {
+  final spec = lab.spec;
+  // Node order is for layout. Only the graph's edges establish a direction.
+  final labels = {for (final node in spec.nodes) node.id: node.label};
+  final connected = {
+    for (final edge in spec.edges) ...[edge.from, edge.to],
+  };
+  final parts = [
+    for (final edge in spec.edges)
+      '${labels[edge.from]} → ${labels[edge.to]}${edge.label.isEmpty ? '' : '（${edge.label}）'}',
+    for (final node in spec.nodes)
+      if (!connected.contains(node.id)) node.label,
+  ];
+  return '${spec.typeLabel}：${parts.join('；')}';
 }
 
 String _describeStemLab(EduStemV3LabSpec spec) {
