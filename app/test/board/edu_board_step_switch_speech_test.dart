@@ -4,6 +4,8 @@
 //   concurrency guards across rapid switches and rejected jumps.
 // - Continues single-step reading or lecture autoplay from the exact target step without
 //   wrapping back to step 0, while leaving silent switches quiet and non-board audio intact.
+// - An appended stream keeps the pending playback mode. New content or newer audio cancels it.
+// - The TTS and prefetch paths redact credentials before they reach a speaker or service.
 
 import 'dart:async';
 
@@ -17,6 +19,7 @@ import 'package:dsh_app/speech/speech_settings.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/board/edu_board_study.dart';
+import 'package:dsh_app/ui/board/edu_board_voice_dock.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -31,7 +34,18 @@ class _SystemVoice extends SpeechVoiceSettingsController {
   Future<CompanionVoiceSettings> ready() async => state!;
 }
 
+class _TrackingReadAloud extends ReadAloudController {
+  final prefetched = <String>[];
+
+  @override
+  Future<void> prefetch(String messageId, String markdown) async {
+    prefetched.add(markdown);
+  }
+}
+
 class _Speaker extends Fake implements CompanionSpeaker {
+  double speechRate = 1.0;
+
   final output = StreamController<CompanionVoiceEvent>.broadcast();
   final spoken = <({String id, String text})>[];
   int stopCount = 0;
@@ -184,15 +198,28 @@ void main() {
     WidgetTester tester,
     EduBoardDoc doc, {
     bool withStudy = true,
+    _TrackingReadAloud? tracker,
+    ValueNotifier<EduBoardDoc>? stream,
   }) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
+    Widget board(EduBoardDoc current) => EduBoardPage(
+      doc: current,
+      study: withStudy ? study : null,
+      archive: archive,
+      embedded: true,
+      isStreaming: stream != null,
+      onQuote: (_) {},
+      onAssistReveal: withStudy ? (step) => study.credited.add(step.id) : null,
+    );
+
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           speechVoiceSettingsProvider.overrideWith(_SystemVoice.new),
+          if (tracker != null) readAloudProvider.overrideWith(() => tracker),
           speechSpeakerProvider.overrideWithValue(speaker),
         ],
         child: MaterialApp(
@@ -200,14 +227,9 @@ void main() {
           supportedLocales: L10n.supportedLocales,
           locale: const Locale('zh'),
           theme: buildLightTheme(),
-          home: EduBoardPage(
-            doc: doc,
-            study: withStudy ? study : null,
-            archive: archive,
-            embedded: true,
-            onQuote: (_) {},
-            onAssistReveal: withStudy ? (step) => study.credited.add(step.id) : null,
-          ),
+          home: stream == null
+              ? board(doc)
+              : ValueListenableBuilder<EduBoardDoc>(valueListenable: stream, builder: (_, current, _) => board(current)),
         ),
       ),
     );
@@ -227,6 +249,261 @@ void main() {
     await tester.pump();
     expect(container.read(readAloudProvider).phase, ReadAloudPhase.playing);
   }
+
+  Future<void> startLoadingLecture(WidgetTester tester, ProviderContainer container) async {
+    await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+    await tester.pump();
+    await tester.pump();
+    expect(container.read(readAloudProvider).phase, ReadAloudPhase.loading);
+    expect(speaker.spoken, hasLength(1));
+  }
+
+  Future<void> passVoiceDeadline(WidgetTester tester) async {
+    // Advance through the voice gate, silent writing and post-card pause.
+    await tester.pump(const Duration(milliseconds: 1500));
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump();
+  }
+
+  final single = parseEduBoard('{"id":"last","steps":[{"id":"s1","kind":"concept","body":"最后一步"}]}')!;
+
+  for (final lastStep in [false, true]) {
+    testWidgets('a timed-out voice cannot start after leaving its step (last: $lastStep)', (tester) async {
+      final container = await openBoard(tester, lastStep ? single : parseEduBoard(_gatedBoardJson)!);
+      await startLoadingLecture(tester, container);
+      final stops = speaker.stopCount;
+      // A speed adjustment updates the state but keeps the same in-flight request.
+      container.read(readAloudProvider.notifier).setPlaybackRate(1.25);
+      await passVoiceDeadline(tester);
+      if (lastStep) {
+        expect(find.text('暂停讲解'), findsNothing);
+      } else {
+        expect(study.requests, ['s2']);
+        expect(canvas(tester).layout.steps.keys, ['s1']);
+      }
+      expect(speaker.stopCount, greaterThan(stops));
+      expect(container.read(readAloudProvider).phase, ReadAloudPhase.idle);
+      speaker.emitLatest(CompanionVoiceEventType.start);
+      await tester.pump();
+      expect(container.read(readAloudProvider).phase, ReadAloudPhase.idle);
+      if (!lastStep) {
+        study.writes.single.complete(true);
+        await tester.pump();
+        await tester.pump();
+        expect(speaker.spoken.last.text, '第二步提示');
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final sameId in [false, true]) {
+    testWidgets('lecture timeout spares a newer loading request (same ID: $sameId)', (tester) async {
+      final container = await openBoard(tester, single);
+      await startLoadingLecture(tester, container);
+      final id = sameId ? container.read(readAloudProvider).id! : 'chat:other';
+      final controller = container.read(readAloudProvider.notifier);
+      controller.stop();
+      unawaited(controller.toggle(id, '另一条朗读'));
+      await tester.pump();
+      await tester.pump();
+      expect(speaker.spoken.last.text, '另一条朗读');
+      final stops = speaker.stopCount;
+      await passVoiceDeadline(tester);
+      expect(find.text('暂停讲解'), findsNothing);
+      expect(speaker.stopCount, stops);
+      expect(container.read(readAloudProvider).id, id);
+      speaker.emitLatest(CompanionVoiceEventType.start);
+      await tester.pump();
+      expect(container.read(readAloudProvider).phase, ReadAloudPhase.playing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final ended in [false, true]) {
+    testWidgets('newer voice pauses an automatic advance awaiting approval (ended: $ended)', (tester) async {
+      final container = await openBoard(tester, parseEduBoard(_gatedBoardJson)!);
+      await startLoadingLecture(tester, container);
+      await passVoiceDeadline(tester);
+      expect(study.requests, ['s2']);
+      final otherId = ended ? 'chat:other' : 'edu_board:step-switch-gated:s1';
+      unawaited(container.read(readAloudProvider.notifier).toggle(otherId, '另一条朗读'));
+      await tester.pump();
+      await tester.pump();
+      speaker.emitLatest(CompanionVoiceEventType.start);
+      await tester.pump();
+      if (ended) {
+        speaker.emitLatest(CompanionVoiceEventType.done);
+        await tester.pump();
+      }
+      study.writes.single.complete(true);
+      await tester.pump();
+      await tester.pump();
+      expect(container.read(readAloudProvider).id, ended ? isNull : otherId);
+      expect(speaker.spoken.map((e) => e.text), ['第一步题目', '另一条朗读']);
+      expect(find.byKey(const ValueKey('edu-board-resume-checkpoint')), findsOneWidget);
+      expect(canvas(tester).layout.steps.keys, ['s1']);
+      if (ended) {
+        await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+        await tester.pump();
+        await tester.pump();
+        expect(study.requests, ['s2']);
+        expect(canvas(tester).activeStepId, 's2');
+        expect(speaker.spoken.last.text, '第二步提示');
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  Future<void> startPlayback(WidgetTester tester, bool autoplay) async {
+    await tester.tap(find.byKey(ValueKey(autoplay ? 'edu-board-autoplay' : 'edu-board-speak')));
+    await tester.pump();
+    await tester.pump();
+    speaker.emitLatest(CompanionVoiceEventType.start);
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+
+  for (final autoplay in [false, true]) {
+    testWidgets('same-ID replacement ends old speech outside the build (autoplay: $autoplay)', (tester) async {
+      final stream = ValueNotifier(parseEduBoard(_plainTwoStepJson)!);
+      addTearDown(stream.dispose);
+      final container = await openBoard(tester, stream.value, stream: stream);
+      await startPlayback(tester, autoplay);
+      expect(container.read(readAloudProvider).phase, ReadAloudPhase.playing);
+      final stops = speaker.stopCount;
+      stream.value = parseEduBoard(_plainTwoStepJson.replaceFirst('第一步推导', '修改后的第一步'))!;
+      await tester.pump();
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(container.read(readAloudProvider).phase, ReadAloudPhase.idle);
+      expect(speaker.stopCount, greaterThan(stops));
+      expect(speaker.spoken.map((e) => e.text), ['第一步推导']);
+      expect(find.text('暂停讲解'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('stream append during approval preserves rapid switch playback (autoplay: $autoplay)', (tester) async {
+      final full = parseEduBoard(_rapidThreeStepJson)!;
+      final stream = ValueNotifier(full.copyWith(columns: [full.columns.first], steps: full.columns.first.steps));
+      addTearDown(stream.dispose);
+      final container = await openBoard(tester, stream.value, stream: stream);
+      await startPlayback(tester, autoplay);
+      await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+      await tester.pump();
+      expect(study.requests, ['s2']);
+      stream.value = parseEduBoard(_rapidThreeStepJson)!;
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-board-chapter-1')));
+      await tester.pump();
+      expect(study.requests, ['s2']);
+      expect(canvas(tester).layout.steps.keys, ['s1']);
+      expect(container.read(readAloudProvider).phase, ReadAloudPhase.idle);
+      study.writes.single.complete(true);
+      await tester.pump();
+      await tester.pump();
+      expect(study.credited, ['s2']);
+      expect(canvas(tester).activeStepId, 's3');
+      expect(container.read(readAloudProvider).id, 'edu_board:step-switch-rapid:s3');
+      expect(speaker.spoken.map((e) => e.text), ['第一步内容', '第三步概念']);
+      expect(find.text('暂停讲解'), autoplay ? findsOneWidget : findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('rewritten hint discards the old approval and playback (autoplay: $autoplay)', (tester) async {
+      final stream = ValueNotifier(parseEduBoard(_rapidThreeStepJson)!);
+      addTearDown(stream.dispose);
+      final container = await openBoard(tester, stream.value, stream: stream);
+      await startPlayback(tester, autoplay);
+      final next = find.byKey(const ValueKey('edu-board-next'));
+      await tester.tap(next);
+      await tester.pump();
+      expect(study.requests, ['s2']);
+      stream.value = parseEduBoard(_rapidThreeStepJson.replaceFirst('第二步提示', '修改后的提示'))!;
+      await tester.pump();
+      study.writes.single.complete(true);
+      await tester.pump();
+      expect(study.credited, isEmpty);
+      expect(canvas(tester).layout.steps.keys, ['s1']);
+      await tester.tap(next);
+      await tester.pump();
+      expect(study.requests, ['s2', 's2']);
+      study.writes.last.complete(true);
+      await tester.pump();
+      await tester.pump();
+      expect(study.credited, ['s2']);
+      expect(canvas(tester).activeStepId, 's2');
+      expect(container.read(readAloudProvider).phase, ReadAloudPhase.idle);
+      expect(speaker.spoken.map((e) => e.text), ['第一步内容']);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    for (final call in [false, true]) {
+      for (final ended in [false, true]) {
+        testWidgets(
+          'pending switch reveals silently after audio takeover (autoplay: $autoplay, call: $call, ended: $ended)',
+          (tester) async {
+            final doc = parseEduBoard(_gatedBoardJson)!;
+            final container = await openBoard(tester, doc);
+            await startPlayback(tester, autoplay);
+            await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+            await tester.pump();
+            expect(study.requests, ['s2']);
+            expect(container.read(readAloudProvider).phase, ReadAloudPhase.idle);
+
+            if (call) {
+              final dock = tester.widget<EduBoardVoiceDock>(find.byType(EduBoardVoiceDock));
+              dock.onActiveChanged!(true);
+              await tester.pump();
+              if (ended) dock.onActiveChanged!(false);
+            } else {
+              unawaited(container.read(readAloudProvider.notifier).toggle('chat:msg-1', '对话里的外部朗读'));
+              await tester.pump();
+              await tester.pump();
+              speaker.emitLatest(CompanionVoiceEventType.start);
+              await tester.pump();
+              if (ended) speaker.emitLatest(CompanionVoiceEventType.done);
+            }
+            await tester.pump();
+            final stopsBefore = speaker.stopCount;
+            final expectedId = call || ended ? null : 'chat:msg-1';
+            expect(container.read(readAloudProvider).id, expectedId);
+
+            study.writes.single.complete(true);
+            await tester.pump();
+            await tester.pump();
+            expect(study.credited, ['s2']);
+            expect(canvas(tester).activeStepId, 's2');
+            expect(container.read(readAloudProvider).id, expectedId);
+            expect(speaker.stopCount, stopsBefore);
+            expect(speaker.spoken.map((e) => e.text), ['第一步题目', if (!call) '对话里的外部朗读']);
+            expect(find.text('暂停讲解'), findsNothing);
+            await tester.pumpWidget(const SizedBox.shrink());
+          },
+        );
+      }
+    }
+  }
+
+  testWidgets('direct speech, prefetch and resumed speech all redact synthetic credentials', (tester) async {
+    final token = 'sk-test1'.padRight(40, '7');
+    final withUnderscore = 'ghp_test'.padRight(40, '7');
+    final doc = parseEduBoard(
+      _plainThreeStepJson
+          .replaceFirst('第一步推导', '第一步推导 $token $withUnderscore')
+          .replaceFirst('第二步推导', '第二步推导 $token $withUnderscore'),
+    )!;
+    final controller = _TrackingReadAloud();
+    final container = await openBoard(tester, doc, withStudy: false, tracker: controller);
+    await startSingleStepSpeech(tester, container, 'edu_board:step-switch-plain:s1');
+    expect(speaker.spoken.single.text, contains('第一步推导'));
+    expect(controller.prefetched, contains(contains('第二步推导')));
+    await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+    await tester.pump();
+    await tester.pump();
+    expect(speaker.spoken.last.text, contains('第二步推导'));
+    expect([...speaker.spoken.map((e) => e.text), ...controller.prefetched], everyElement(isNot(contains('77777777'))));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('tapping next while reading step 1 stops step 1 immediately and speaks step 2 after ledger approval', (
     tester,
