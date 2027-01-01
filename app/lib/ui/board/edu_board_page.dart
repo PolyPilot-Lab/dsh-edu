@@ -364,13 +364,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
   }
 
-  Future<bool> _reportAssist(EduBoardStep step) async {
+  // The source sheet can outlive its card, including a change of session.
+  Future<bool> Function() _sourceAnswerReveal(EduBoardStep step) {
     final doc = _doc;
     final generation = _restoreGeneration;
-    if (widget.study != null && !await _recordAssist(doc, step)) return false;
-    if (!mounted || generation != _restoreGeneration || !identical(_doc, doc)) return false;
-    widget.onAssistReveal?.call(step);
-    return true;
+    bool current() => mounted && generation == _restoreGeneration && identical(_doc, doc);
+    return () async {
+      if (!current()) return false;
+      if (widget.study != null && !await _recordAssist(doc, step)) return false;
+      if (!current()) return false;
+      widget.onAssistReveal?.call(step);
+      return true;
+    };
   }
 
   /// Authorize the whole newly visible range, including steps skipped by a jump.
@@ -1892,7 +1897,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                     : null,
                 onLabInteraction: widget.onLabInteraction,
                 onOpenClosedBook: _hasClosedBookFor(step) ? () => unawaited(_openClosedBook(step)) : null,
-                onSourceAnswerReveal: () => _reportAssist(step),
+                onSourceAnswerReveal: _sourceAnswerReveal(step),
                 onSendSourceToBoard: widget.onQuote == null ? null : _sendSourceSnippetToBoard,
               );
             },

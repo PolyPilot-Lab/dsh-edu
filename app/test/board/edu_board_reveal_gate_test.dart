@@ -228,6 +228,44 @@ void main() {
     expect(study.requests, ['h']);
   });
 
+  Future<void> openSource(WidgetTester tester) async {
+    final board = parseEduBoard(
+      '{"id":"A","steps":[{"id":"q","kind":"problem","body":"Question",'
+      '"sourceRef":{"file":"Exam","page":"1","maskedAnswer":"Answer A"}}]}',
+    )!;
+    await open(tester, board);
+    await tester.tap(find.byKey(const ValueKey('edu-card-source-q')));
+    await tester.pumpAndSettle();
+  }
+
+  final revealSource = find.text('查看原卷参考答案（记为已看）');
+
+  testWidgets('a source sheet left open across a board switch cannot charge the new board', (tester) async {
+    await openSource(tester);
+    await open(tester, doc);
+    expect(tester.widget<EduBoardPage>(find.byType(EduBoardPage)).doc, same(doc));
+    await tester.ensureVisible(revealSource);
+    await tester.tap(revealSource);
+    await tester.pumpAndSettle();
+    expect(study.requests, isEmpty);
+    expect(study.credited, isEmpty);
+    expect(find.text('未能保存查看记录，答案仍然遮挡。请重试。'), findsOneWidget);
+    expect(find.text('Answer A'), findsNothing);
+  });
+
+  testWidgets('the current source sheet reveals its answer only after the ledger write', (tester) async {
+    await openSource(tester);
+    await tester.ensureVisible(revealSource);
+    await tester.tap(revealSource);
+    await tester.pump();
+    expect(study.requests, ['q']);
+    expect(find.text('Answer A'), findsNothing);
+    study.writes.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(study.credited, ['q']);
+    expect(find.text('Answer A'), findsOneWidget);
+  });
+
   testWidgets('chat preview suppresses the first protected title, formula and body', (tester) async {
     await tester.pumpWidget(_wrap(const Scaffold(body: EduBoardBlock(source: _protected))));
     await tester.pumpAndSettle();
