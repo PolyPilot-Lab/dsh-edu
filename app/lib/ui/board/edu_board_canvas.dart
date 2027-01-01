@@ -1860,6 +1860,29 @@ class _WorldInkPainter extends CustomPainter {
       old.circledRects.length != circledRects.length;
 }
 
+/// Endpoints for a curved callout arrow cue (`tail -> ctrl -> tip`).
+/// Formula arrows anchor on the upper-right shoulder so they stay clear of
+/// right-aligned equation numbers such as `(1.1)` / `(1.2)`.
+@visibleForTesting
+({Offset tail, Offset ctrl, Offset tip}) computeEduCueArrowGeometry({
+  required Rect cardRect,
+  required Rect targetRect,
+  required EduCueTarget target,
+}) {
+  if (target == EduCueTarget.formula) {
+    return (
+      tip: Offset(math.min(cardRect.right - 22, targetRect.right - 2), targetRect.top + 6),
+      tail: Offset(cardRect.right + 12, targetRect.top - 10),
+      ctrl: Offset(cardRect.right + 10, targetRect.top + 2),
+    );
+  }
+  return (
+    tip: Offset(math.min(cardRect.right - 6, targetRect.right + 4), targetRect.center.dy),
+    tail: Offset(cardRect.right + 14, targetRect.top - 2),
+    ctrl: Offset(cardRect.right + 20, targetRect.center.dy - 10),
+  );
+}
+
 class _TeacherCueOverlayPainter extends CustomPainter {
   _TeacherCueOverlayPainter({
     required this.camera,
@@ -2107,12 +2130,12 @@ class _TeacherCueOverlayPainter extends CustomPainter {
         } else {
           final cx = targetRect.center.dx;
           final cy = targetRect.center.dy;
-          final rx = targetRect.width * 0.52;
-          final ry = targetRect.height * 0.58;
+          final rx = targetRect.width * 0.505;
+          final ry = targetRect.height * 0.56;
           const steps = 44;
           for (var i = 0; i <= steps; i++) {
             final a = -math.pi * 0.82 + (i / steps) * (math.pi * 2.14);
-            final wobble = 1.0 + 0.026 * math.sin(a * 3.0);
+            final wobble = 1.0 + 0.022 * math.sin(a * 3.0);
             final x = cx + math.cos(a) * rx * wobble;
             final y = cy + math.sin(a) * ry * wobble;
             if (i == 0) {
@@ -2215,9 +2238,11 @@ class _TeacherCueOverlayPainter extends CustomPainter {
         }
 
       case EduCueKind.arrow:
-        final tip = Offset(math.min(cardRect.right - 6, targetRect.right + 4), targetRect.center.dy);
-        final tail = Offset(cardRect.right + 14, targetRect.top - 2);
-        final ctrl = Offset(cardRect.right + 20, targetRect.center.dy - 10);
+        final (:tail, :ctrl, :tip) = computeEduCueArrowGeometry(
+          cardRect: cardRect,
+          targetRect: targetRect,
+          target: cue.target,
+        );
         final shaft = Path()
           ..moveTo(tail.dx, tail.dy)
           ..quadraticBezierTo(ctrl.dx, ctrl.dy, tip.dx, tip.dy);

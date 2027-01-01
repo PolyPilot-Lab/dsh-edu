@@ -251,5 +251,30 @@ void main() {
         expect(tester.takeException(), isNull);
       }
     });
+
+    test('computeEduCueArrowGeometry keeps formula arrows on upper-right shoulder clear of equation tags', () {
+      const cardRect = Rect.fromLTWH(0, 0, 320, 140);
+      const targetRect = Rect.fromLTWH(20, 48, 280, 44);
+
+      final formula = computeEduCueArrowGeometry(
+        cardRect: cardRect,
+        targetRect: targetRect,
+        target: EduCueTarget.formula,
+      );
+      final body = computeEduCueArrowGeometry(
+        cardRect: cardRect,
+        targetRect: targetRect,
+        target: EduCueTarget.body,
+      );
+
+      // Formula arrow lands above the vertical center and stays left of the right-aligned equation tag margin.
+      expect(formula.tip.dy, lessThan(targetRect.center.dy));
+      expect(formula.tip.dx, lessThanOrEqualTo(cardRect.right - 22));
+      expect(formula.tail.dy, lessThan(targetRect.top));
+
+      // Non-formula arrows preserve the standard right-center callout geometry.
+      expect(body.tip.dy, targetRect.center.dy);
+      expect(body.tip.dx, greaterThan(formula.tip.dx));
+    });
   });
 }
