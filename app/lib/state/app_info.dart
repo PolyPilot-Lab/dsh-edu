@@ -31,7 +31,7 @@ abstract final class AppInfo {
   static String get slogan => appL10n.appSlogan;
 
   /// DSH-EDU repository and upstream DSH Go repository (credited under AGPL-3.0).
-  static const projectRepo = 'PolyPilot-Lab/dsh-edu-dev';
+  static const projectRepo = 'PolyPilot-Lab/dsh-edu';
   static const projectRepoUrl = 'https://github.com/$projectRepo';
   static const upstreamRepo = 'ccch1mneyyy/dsh-go';
   static const upstreamRepoUrl = 'https://github.com/$upstreamRepo';
