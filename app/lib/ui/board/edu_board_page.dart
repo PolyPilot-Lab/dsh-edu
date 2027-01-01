@@ -296,6 +296,34 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   bool _voiceCallActive = false;
   Set<String> _circledStepIds = const {};
   EduLassoRegionHit? _activeLassoRegion;
+  List<Offset> _activeLassoPolygon = const [];
+  EduLassoGesture? _activeLassoGesture;
+  List<EduInkStroke> _circledInkStrokes = const [];
+  double _activeLassoZoom = 1.0;
+
+  void _clearLassoSelection() {
+    _circledStepIds = const {};
+    _activeLassoRegion = null;
+    _activeLassoPolygon = const [];
+    _activeLassoGesture = null;
+    _circledInkStrokes = const [];
+    _activeLassoZoom = 1.0;
+  }
+
+  void _reconcileCircledInk() {
+    if (_circledInkStrokes.isEmpty) return;
+    final current = _ink.strokes.toSet();
+    final remaining = [
+      for (final stroke in _circledInkStrokes)
+        if (current.contains(stroke)) stroke,
+    ];
+    if (remaining.length == _circledInkStrokes.length) return;
+    if (remaining.isEmpty && _circledStepIds.isEmpty) {
+      _clearLassoSelection();
+    } else {
+      _circledInkStrokes = List.unmodifiable(remaining);
+    }
+  }
 
   Size _viewport = Size.zero;
   bool _detached = false;
@@ -668,8 +696,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _resetAssistAuthorization();
     _peekedVariantKeys.clear();
     _missedChoiceKeys.clear();
-    _circledStepIds = const {};
-    _activeLassoRegion = null;
+    _clearLassoSelection();
     _lastFocusedIndex = null;
     _ink.loadJson('[]');
     _inkPlacement = null;
@@ -1297,8 +1324,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         _lastPenTool = next;
       }
       if (next == EduBoardTool.lasso) {
-        _circledStepIds = const {};
-        _activeLassoRegion = null;
+        _clearLassoSelection();
       }
       if (next != EduBoardTool.pan && next != EduBoardTool.lasso && next != EduBoardTool.laser && !_showInk) {
         _showInk = true;
@@ -1311,14 +1337,20 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       case EduBoardEditShortcut.undo:
         if (_ink.undo()) {
           Feel.tick();
-          setState(() => _inkVersion++);
+          setState(() {
+            _inkVersion++;
+            _reconcileCircledInk();
+          });
           unawaited(_persistInk());
           _showNotice('已撤销');
         }
       case EduBoardEditShortcut.redo:
         if (_ink.redo()) {
           Feel.tick();
-          setState(() => _inkVersion++);
+          setState(() {
+            _inkVersion++;
+            _reconcileCircledInk();
+          });
           unawaited(_persistInk());
           _showNotice('已重做');
         }
@@ -1353,8 +1385,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     unawaited(_revealThrough(target + 1, stillWanted: () => selection == _selectionRevision, onReady: () {
       setState(() {
         _activeIndex = target;
-        _circledStepIds = const {};
-        _activeLassoRegion = null;
+        _clearLassoSelection();
         _overview = false;
         _detached = false;
       });
@@ -1515,8 +1546,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
               _writingNotifier.holdForVoice(nextStep.id);
               setState(() {
                 _activeIndex = toIndex;
-                _circledStepIds = const {};
-                _activeLassoRegion = null;
+                _clearLassoSelection();
                 _overview = false;
                 _detached = false;
               });
@@ -1543,8 +1573,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           final clampedIndex = stepIndex.clamp(0, math.max(0, _doc.steps.length - 1)).toInt();
           setState(() {
             _activeIndex = clampedIndex;
-            _circledStepIds = const {};
-            _activeLassoRegion = null;
+            _clearLassoSelection();
             _overview = false;
             _detached = false;
           });
@@ -1780,8 +1809,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _activeIndex = startIdx;
       _overview = false;
       _detached = false;
-      _circledStepIds = const {};
-      _activeLassoRegion = null;
+      _clearLassoSelection();
     });
     _autoPlayHeardSpeech = false;
     _resetTimeRefState();
@@ -1854,27 +1882,76 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
   }
 
+  Map<String, double> _visionWriteProgressMap() {
+    final activeId = _writingNotifier.activeStepId;
+    if (activeId == null) return const {};
+    final raw = _writingNotifier.progressOf(activeId);
+    if (raw <= 0.0) return {activeId: 0.0};
+    if (EduBoardMotion.reduced(context)) return {activeId: 1.0};
+    return raw < 0.999 ? {activeId: raw} : const {};
+  }
+
+  bool _isStepVisibleForInteraction(String stepId) {
+    for (final step in _doc.steps) {
+      if (step.id == stepId) {
+        return step.order < _revealedCount && _writingNotifier.progressOf(stepId) > 0.0;
+      }
+    }
+    return false;
+  }
+
+  ({
+    EduBoardDoc doc,
+    Map<String, Rect> stepRects,
+    List<EduInkStroke> strokes,
+  }) _visibleVisionScope() {
+    final visibleDoc = visibleBoardForVision(
+      _doc,
+      revealedCount: _revealedCount,
+      stepWriteProgress: _visionWriteProgressMap(),
+    );
+    final allStepRects = {for (final entry in _layout.steps.entries) entry.key: entry.value.rect};
+    return (
+      doc: visibleDoc,
+      stepRects: visibleStepRectsForDoc(allStepRects, visibleDoc),
+      strokes: visibleInkStrokesForDoc(_ink.strokes, visibleDoc),
+    );
+  }
+
   Future<void> _submitInkVision({
     required Set<String> targetStepIds,
     List<EduInkStroke>? overrideStrokes,
     Size? scratchpadSize,
+    List<Offset> lassoPolygon = const [],
+    double lassoZoom = 1.0,
+    bool fromLasso = false,
     String? customQuestion,
   }) async {
     final onVision = widget.onSubmitInkVision;
     if (onVision == null) return;
     Feel.tick();
 
+    final scope = _visibleVisionScope();
+    final visibleDoc = scope.doc;
+    final visibleStepIds = {for (final s in visibleDoc.steps) s.id};
+    final visibleTargetIds = {
+      for (final id in targetStepIds)
+        if (visibleStepIds.contains(id)) id,
+    };
+
     final List<EduInkStroke> strokes;
     final List<EduBoardStep> steps;
     final Rect worldRect;
     final List<({EduBoardStep step, Rect rect})> stepHeaders;
+    final List<Offset> overlayPolygon;
 
     if (overrideStrokes != null) {
       strokes = overrideStrokes;
       steps = [
-        for (final s in _doc.steps)
-          if (targetStepIds.contains(s.id)) s,
+        for (final s in visibleDoc.steps)
+          if (visibleTargetIds.contains(s.id)) s,
       ];
+      overlayPolygon = const [];
       final rawBounds = computeCaptureWorldRect(strokes: strokes, stepRects: const [], padding: 20.0);
       final inkBounds = rawBounds == Rect.zero
           ? Rect.fromLTWH(0, 0, scratchpadSize?.width ?? 320.0, scratchpadSize?.height ?? 196.0)
@@ -1893,35 +1970,45 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         worldRect = inkBounds;
       }
     } else {
-      final stepRects = {for (final entry in _layout.steps.entries) entry.key: entry.value.rect};
       final capture = captureEduInkRegion(
-        doc: _doc,
-        allStrokes: _ink.strokes,
-        stepRects: stepRects,
-        targetStepIds: targetStepIds,
+        doc: visibleDoc,
+        allStrokes: scope.strokes,
+        stepRects: scope.stepRects,
+        targetStepIds: visibleTargetIds,
+        lassoPolygon: fromLasso ? lassoPolygon : null,
+        lassoZoom: lassoZoom,
+        allowLatestClusterFallback: !fromLasso,
         studentIntent: customQuestion,
       );
+      if (fromLasso && capture.steps.isEmpty && capture.strokes.isEmpty) {
+        setState(_clearLassoSelection);
+        _showNotice('未圈中卡片或手写笔迹，请重新圈选');
+        return;
+      }
       strokes = capture.strokes;
       steps = capture.steps;
       worldRect = capture.worldBounds;
+      overlayPolygon = capture.lassoPolygon;
       stepHeaders = [
         for (final s in steps)
-          if (stepRects[s.id] case final rect?) (step: s, rect: rect),
+          if (scope.stepRects[s.id] case final rect?) (step: s, rect: rect),
       ];
     }
 
     final prompt = buildInkVisionPrompt(
-      doc: _doc,
+      doc: visibleDoc,
       steps: steps,
       strokeCount: strokes.length,
       surface: _surface,
       customQuestion: customQuestion,
+      hasLassoOverlay: overlayPolygon.isNotEmpty,
     );
 
     final attachment = await buildInkDraftAttachment(
       worldRect: worldRect,
       strokes: strokes,
       stepHeaders: stepHeaders,
+      lassoPolygon: overlayPolygon,
       surface: _surface,
       stepId: steps.isNotEmpty ? steps.first.id : null,
     );
@@ -1929,8 +2016,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     onVision(attachment, prompt);
 
     if (!mounted) return;
-    if (_circledStepIds.isNotEmpty) {
-      setState(() => _circledStepIds = const {});
+    if (_circledStepIds.isNotEmpty || _circledInkStrokes.isNotEmpty || _activeLassoPolygon.isNotEmpty) {
+      setState(_clearLassoSelection);
     }
     if (!widget.embedded) {
       Navigator.of(context).pop();
@@ -2248,10 +2335,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
   }
 
-  void _handleLassoRegionHit(EduLassoRegionHit? hit) {
-    _activeLassoRegion = hit;
-  }
-
   String _lassoTargetLabel(EduCueTarget target) => switch (target) {
     EduCueTarget.formula => '公式区',
     EduCueTarget.lab => '互动实验',
@@ -2260,22 +2343,69 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     EduCueTarget.card => '整步',
   };
 
-  void _handleLassoHits(List<String> hits) {
-    if (hits.isEmpty) {
-      setState(() {
-        _circledStepIds = const {};
-        _activeLassoRegion = null;
-      });
+  void _handleLassoCompleted(EduLassoSelection selection) {
+    final scope = _visibleVisionScope();
+    final visibleStepIds = {for (final s in scope.doc.steps) s.id};
+    final visibleHits = [
+      for (final id in selection.stepIds)
+        if (visibleStepIds.contains(id)) id,
+    ];
+    final regionHit = selection.regionHit != null && visibleStepIds.contains(selection.regionHit!.stepId)
+        ? selection.regionHit
+        : null;
+    final visibleStrokeSet = scope.strokes.toSet();
+    final selectedInk = _showInk
+        ? List<EduInkStroke>.unmodifiable([
+            for (final stroke in selection.inkStrokes)
+              if (visibleStrokeSet.contains(stroke)) stroke,
+          ])
+        : const <EduInkStroke>[];
+
+    if (visibleHits.isEmpty && selectedInk.isEmpty) {
+      setState(_clearLassoSelection);
+      _showNotice('未圈中卡片或手写笔迹，请重新圈选');
       return;
     }
+
     if (_isPlayerRunning) {
       _interruptLectureForQuestion();
     }
     Feel.tick();
     setState(() {
-      _circledStepIds = hits.toSet();
+      _circledStepIds = visibleHits.toSet();
+      _activeLassoRegion = regionHit;
+      _activeLassoPolygon = List<Offset>.unmodifiable(selection.lassoPolygon);
+      _activeLassoGesture = selection.gesture;
+      _circledInkStrokes = selectedInk;
+      _activeLassoZoom = selection.zoom;
       if (!_tabletHandwriteMode) _tool = EduBoardTool.pan;
     });
+  }
+
+  void _quoteBlankCanvasInk(int strokeCount) {
+    final onQuote = widget.onQuote;
+    if (onQuote == null) return;
+    Feel.tick();
+    final scope = _visibleVisionScope();
+    final visibleSteps = scope.doc.steps;
+    final activeVisible =
+        visibleSteps.where((s) => s.order == _activeIndex).firstOrNull ??
+        (visibleSteps.isNotEmpty ? visibleSteps.last : null);
+    final buf = StringBuffer('我在白板空白区圈出了一段手写演算（共 $strokeCount 笔），请帮我看看思路对不对：');
+    if (activeVisible != null) {
+      buf
+        ..writeln()
+        ..write(activeVisible.quoteExcerpt());
+    } else {
+      buf
+        ..writeln()
+        ..write('【白板课题】${scope.doc.title}');
+    }
+    onQuote(buf.toString());
+    setState(_clearLassoSelection);
+    if (!widget.embedded) {
+      Navigator.of(context).pop();
+    }
   }
 
   String get _closeTooltip => widget.embedded ? '收起白板' : '返回对话';
@@ -2326,7 +2456,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     EduBoardTool.highlighter => narrow ? '荧光高亮公式' : '透底荧光高亮公式 · 双指缩放',
     EduBoardTool.laser => narrow ? '激光指点（自动淡出）' : '拖出红色激光指示尾迹 · 1秒自动淡出不留痕',
     EduBoardTool.eraser => narrow ? '划过笔迹擦除' : '划过笔迹即擦除 · 支持撤销',
-    EduBoardTool.lasso => narrow ? '圈选步骤追问' : '用手指圈出任意步骤卡片即可带入草稿追问',
+    EduBoardTool.lasso => narrow ? '圈选步骤或手写' : '用手指圈出步骤卡片或空白区手写即可截图批改/追问',
     EduBoardTool.pan => '',
   };
 
@@ -2455,8 +2585,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final canSubmitVision = widget.onSubmitInkVision != null;
     final circledSteps = [
       for (final step in _doc.steps)
-        if (_circledStepIds.contains(step.id)) step,
+        if (_circledStepIds.contains(step.id) && _isStepVisibleForInteraction(step.id)) step,
     ];
+    final hasBlankInkSelection = circledSteps.isEmpty && _circledInkStrokes.isNotEmpty;
+    final blankInkBounds = hasBlankInkSelection
+        ? computeCaptureWorldRect(strokes: _circledInkStrokes, stepRects: const [], padding: 0.0)
+        : Rect.zero;
 
     final chromeBg = chalk
         ? const Color(0xFF1F332B).withValues(alpha: 0.94)
@@ -2505,6 +2639,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             onInteractiveTouch: _finishWritingNow,
             activeStepId: activeStep.id,
             circledStepIds: _circledStepIds,
+            activeLassoPolygon: hasBlankInkSelection && _activeLassoGesture == EduLassoGesture.loop
+                ? _activeLassoPolygon
+                : const [],
+            activeLassoHighlightRect:
+                hasBlankInkSelection && _activeLassoGesture != EduLassoGesture.loop && blankInkBounds != Rect.zero
+                ? blankInkBounds
+                : null,
+            isStepVisibleForLasso: _isStepVisibleForInteraction,
             onCameraChanged: _cameraNotifier.jumpTo,
             onCameraSettle: (target) => _cameraNotifier.settleTo(
               target,
@@ -2513,7 +2655,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             ),
             onPointerInteractionStart: _cameraNotifier.stopGlide,
             onEditShortcut: _handleEditShortcut,
-            onLassoRegionHit: _handleLassoRegionHit,
+            onLassoCompleted: _handleLassoCompleted,
             onUserMoved: () {
               if (_tool != EduBoardTool.lasso && _autoPlayNotifier.active) {
                 if (_isPlayerRunning) {
@@ -2529,7 +2671,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                 });
               }
             },
-            onInkChanged: () => setState(() => _inkVersion++),
+            onInkChanged: () => setState(() {
+              _inkVersion++;
+              _reconcileCircledInk();
+            }),
             onInkCommitted: () => unawaited(_persistInk()),
             onCardMeasured: (id, h) {
               final prev = _measuredHeights[id];
@@ -2545,7 +2690,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                 }
               }
             },
-            onLassoHits: _handleLassoHits,
+            onLassoHits: (_) {},
             onViewportChanged: (size) {
               setState(() => _viewport = size);
               if (!_detached) _focusStep(_activeIndex, instant: true);
@@ -3422,7 +3567,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                           onTap: _ink.canUndo
                               ? () {
                                   if (_ink.undo()) {
-                                    setState(() => _inkVersion++);
+                                    setState(() {
+                                      _inkVersion++;
+                                      _reconcileCircledInk();
+                                    });
                                     unawaited(_persistInk());
                                   }
                                 }
@@ -3437,7 +3585,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                           onTap: _ink.canRedo
                               ? () {
                                   if (_ink.redo()) {
-                                    setState(() => _inkVersion++);
+                                    setState(() {
+                                      _inkVersion++;
+                                      _reconcileCircledInk();
+                                    });
                                     unawaited(_persistInk());
                                   }
                                 }
@@ -3546,7 +3697,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
               crossAxisAlignment: CrossAxisAlignment.end,
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (circledSteps.isNotEmpty)
+                if (circledSteps.isNotEmpty || hasBlankInkSelection)
                   Align(
                     alignment: Alignment.center,
                     child: Container(
@@ -3571,8 +3722,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Text(
-                            '已圈选：${circledSteps.map((s) => '第${s.order + 1}步').join('、')}'
-                            '${_activeLassoRegion != null && _activeLassoRegion!.target != EduCueTarget.card ? ' · ${_lassoTargetLabel(_activeLassoRegion!.target)}' : ''}',
+                            hasBlankInkSelection
+                                ? '已圈选：手写演算（${_circledInkStrokes.length} 笔）'
+                                : '已圈选：${circledSteps.map((s) => '第${s.order + 1}步').join('、')}'
+                                      '${_activeLassoRegion != null && _activeLassoRegion!.target != EduCueTarget.card ? ' · ${_lassoTargetLabel(_activeLassoRegion!.target)}' : ''}',
                             style: theme.textTheme.labelMedium?.copyWith(
                               color: chromeFg,
                               fontWeight: FontWeight.w600,
@@ -3589,11 +3742,16 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               ),
                               onPressed: () => unawaited(
                                 _submitInkVision(
-                                  targetStepIds: {for (final s in circledSteps) s.id},
+                                  targetStepIds: hasBlankInkSelection
+                                      ? const {}
+                                      : {for (final s in circledSteps) s.id},
+                                  lassoPolygon: _activeLassoPolygon,
+                                  lassoZoom: _activeLassoZoom,
+                                  fromLasso: true,
                                 ),
                               ),
                               icon: const Icon(AppIcons.camera, size: 15),
-                              label: const Text('截图批改'),
+                              label: Text(hasBlankInkSelection ? '截图批改手写' : '截图批改'),
                             ),
                           if (widget.onQuote != null)
                             FilledButton.tonalIcon(
@@ -3603,16 +3761,19 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                 visualDensity: VisualDensity.compact,
                                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                               ),
-                              onPressed: () {
-                                final regionNote = _activeLassoRegion != null &&
-                                        _activeLassoRegion!.target != EduCueTarget.card
-                                    ? '（重点在${_lassoTargetLabel(_activeLassoRegion!.target)}）'
-                                    : '';
-                                _quoteSteps(
-                                  circledSteps,
-                                  prefix: '我对白板上圈出来的这处$regionNote有疑问，请结合这一步讲细一点：',
-                                );
-                              },
+                              onPressed: hasBlankInkSelection
+                                  ? () => _quoteBlankCanvasInk(_circledInkStrokes.length)
+                                  : () {
+                                      final regionNote =
+                                          _activeLassoRegion != null &&
+                                              _activeLassoRegion!.target != EduCueTarget.card
+                                          ? '（重点在${_lassoTargetLabel(_activeLassoRegion!.target)}）'
+                                          : '';
+                                      _quoteSteps(
+                                        circledSteps,
+                                        prefix: '我对白板上圈出来的这处$regionNote有疑问，请结合这一步讲细一点：',
+                                      );
+                                    },
                               icon: const Icon(AppIcons.quote, size: 15),
                               label: const Text('带入草稿追问'),
                             ),
@@ -3621,10 +3782,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               foregroundColor: chromeSubFg,
                               visualDensity: VisualDensity.compact,
                             ),
-                            onPressed: () => setState(() {
-                              _circledStepIds = const {};
-                              _activeLassoRegion = null;
-                            }),
+                            onPressed: () => setState(_clearLassoSelection),
                             child: const Text('取消'),
                           ),
                         ],
@@ -3795,7 +3953,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               onTap: () {
                                 Feel.tick();
                                 if (_ink.clearAll()) {
-                                  setState(() => _inkVersion++);
+                                  setState(() {
+                                    _inkVersion++;
+                                    _reconcileCircledInk();
+                                  });
                                   unawaited(_persistInk());
                                 }
                               },
@@ -4119,7 +4280,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                             onTap: _ink.canUndo
                                 ? () {
                                     if (_ink.undo()) {
-                                      setState(() => _inkVersion++);
+                                      setState(() {
+                                        _inkVersion++;
+                                        _reconcileCircledInk();
+                                      });
                                       unawaited(_persistInk());
                                     }
                                   }
@@ -4135,7 +4299,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                               onTap: _ink.canRedo
                                   ? () {
                                       if (_ink.redo()) {
-                                        setState(() => _inkVersion++);
+                                        setState(() {
+                                          _inkVersion++;
+                                          _reconcileCircledInk();
+                                        });
                                         unawaited(_persistInk());
                                       }
                                     }
