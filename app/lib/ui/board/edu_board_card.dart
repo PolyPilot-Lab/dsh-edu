@@ -353,19 +353,22 @@ class _EduBoardCardState extends State<EduBoardCard> {
           ),
         );
       } else {
-        core = KeyedSubtree(
-          key: _formulaKey,
-          child: EduBoardHandwriteReveal(
-            progress: formulaProgress,
-            singleLine: true,
-            showNib: showPenFrontier,
-            nibColor: badgeColor,
-            chalk: chalk,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-              child: _BoardFormulaView(
-                tex: formula.trim(),
-                style: formulaStyle,
+        core = Center(
+          child: KeyedSubtree(
+            key: _formulaKey,
+            child: EduBoardHandwriteReveal(
+              progress: formulaProgress,
+              singleLine: true,
+              showNib: showPenFrontier,
+              nibColor: badgeColor,
+              chalk: chalk,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                child: _BoardFormulaView(
+                  tex: formula.trim(),
+                  style: formulaStyle,
+                  centered: false,
+                ),
               ),
             ),
           ),
@@ -818,11 +821,13 @@ class _BoardFormulaView extends StatelessWidget {
     required this.tex,
     required this.style,
     this.formulaKey,
+    this.centered = true,
   });
 
   final String tex;
   final TextStyle style;
   final GlobalKey? formulaKey;
+  final bool centered;
 
   static final _asciiTextRe = RegExp(r'\\text\{([A-Za-z0-9 \-\.,;:]+)\}');
 
@@ -833,31 +838,30 @@ class _BoardFormulaView extends StatelessWidget {
     // Render ASCII math operators like \text{rank} with \mathrm{rank} so they
     // use the bundled Latin Modern Roman math font cleanly everywhere.
     final normalized = tex.replaceAllMapped(_asciiTextRe, (m) => '\\mathrm{${m.group(1)}}');
-    return Center(
-      child: FittedBox(
-        key: formulaKey,
-        fit: BoxFit.scaleDown,
-        alignment: Alignment.center,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 2),
-          child: Math.tex(
-            normalized,
-            displayMode: true,
-            block: false,
-            wrap: false,
-            overflow: MathOverflow.visible,
-            textStyle: TextStyle(
-              fontSize: fontSize * mathScale,
-              color: color,
-              fontFamily: style.fontFamily,
-              fontFamilyFallback: style.fontFamilyFallback ?? AppType.boardHandCnFallback,
-            ),
-            parseOptions: const ParseOptions(strict: Strict.ignore, streaming: false),
-            onError: (context, _) => MathSource(source: tex, style: style, display: true),
+    final fitted = FittedBox(
+      key: formulaKey,
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.center,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Math.tex(
+          normalized,
+          displayMode: true,
+          block: false,
+          wrap: false,
+          overflow: MathOverflow.visible,
+          textStyle: TextStyle(
+            fontSize: fontSize * mathScale,
+            color: color,
+            fontFamily: style.fontFamily,
+            fontFamilyFallback: style.fontFamilyFallback ?? AppType.boardHandCnFallback,
           ),
+          parseOptions: const ParseOptions(strict: Strict.ignore, streaming: false),
+          onError: (context, _) => MathSource(source: tex, style: style, display: true),
         ),
       ),
     );
+    return centered ? Center(child: fitted) : fitted;
   }
 }
 
