@@ -92,6 +92,28 @@ After''';
       _checkBoardAfter('Intro\n\n    ~~~dart\n  print(1);\n~~~', '', kind);
     });
 
+    test('thematic breaks do not add list levels before a rendered $kind', () {
+      for (final rule in ['- - -', '* * *', '- --', '** *', '*   *   *  ', '- - - -', '_ _ _']) {
+        for (final (container, indent) in [
+          ('', '  '),
+          ('> ', '>   '),
+          ('Intro\n  ', '  '),
+          ('- Outer\n  ', '    '),
+          ('1. ', '     '),
+          ('+ ', '    '),
+          ('> 1. ', '>      '),
+          ('- > ', '  >   '),
+        ]) {
+          final ordinary = ['$container$rule', '$indent~~~dart', '$indent  ~~~', '$indent~~~'].join('\n');
+          _checkBoardAfter(ordinary, indent, kind);
+        }
+      }
+      // Mixed bullets and plus signs remain actual nested list markers.
+      for (final items in ['+ + +', '- + *']) {
+        _checkBoardAfter('$items\n      ~~~dart\n         ~~~', '      ', kind);
+      }
+    });
+
     test('empty list markers set the content column before a rendered $kind', () {
       for (final (items, indent) in [
         ('-', '  '),

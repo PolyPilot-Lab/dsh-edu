@@ -1199,6 +1199,24 @@ final _blankQuoteLine = RegExp(r'^[\s>]*$');
 final _quoteContinuation = RegExp(r'\s*>\s?');
 final _fenceWhitespace = RegExp(r'\s*');
 
+// The renderer tries a thematic break before a list at every nesting level.
+// Check the final run once, preserving any surrounding list or quote markers.
+String _containerPrefix(String line) {
+  final prefix = _plainTextPrefix.firstMatch(line)![0]!;
+  if (prefix.isEmpty) return prefix;
+  final text = line.trimRight();
+  if (!text.endsWith('-') && !text.endsWith('*')) return prefix;
+  final bullet = text[text.length - 1];
+  var start = text.length - 1;
+  for (var i = start - 1; i >= 0; i--) {
+    if (text[i] == ' ') continue;
+    if (text[i] != bullet) break;
+    start = i;
+  }
+  if (start < prefix.length && md.isHr(text.substring(start))) return prefix.substring(0, start);
+  return prefix;
+}
+
 // After splitting the validated prefix at quote markers, only list markers remain.
 final _listMarkerWithPadding = RegExp(r'\S+\s*');
 
@@ -1395,7 +1413,7 @@ String dshUiPlainText(String markdown) {
       out.add('$prefix${quoted.group(2)}${dshAppSummaryOf(body.join('\n'))}');
       continue;
     }
-    final prefix = _plainTextPrefix.firstMatch(line)![0]!;
+    final prefix = _containerPrefix(line);
     final parts = prefix.split(_quoteSeparator);
     final emptyItem = prefix.length == line.length;
     if (!emptyItem || parts.last.trim().isNotEmpty) {
