@@ -212,6 +212,9 @@ void main() {
 
     final reopened = EduBoardArchive(rootDir: () async => root);
     expect(await reopened.saveDocument(card('A')), isNull);
+    final splitReplay = EduBoardSnapshot.fromDoc(a.parseBoardDoc()!, sessionId: 'session');
+    expect(splitReplay.sourceDigest, isNull);
+    expect(await reopened.saveDocument(splitReplay), isNull);
     final saved = (await reopened.loadSnapshot('shared', sessionId: 'session'))!;
     expect(saved.parseBoardDoc()!.steps.single.body, 'B revised');
     expect(saved.sourceDigest, b.sourceDigest);

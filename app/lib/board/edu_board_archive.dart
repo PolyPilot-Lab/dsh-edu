@@ -329,7 +329,9 @@ class EduBoardArchive {
       final incoming = _boardDigest(document.rawBoardJson);
       // A decoded replay may lack a fence. A full-screen card may instead carry a
       // different, older fence for the same ID. Neither can supersede an edit.
-      if (incoming == previous.sourceDigest) return null;
+      // An explicitly reopened split card has no raw fence. Its age cannot be
+      // established, so only an observed live update may replace the stored body.
+      if (document.sourceDigest == null || incoming == previous.sourceDigest) return null;
       if (incoming == document.sourceDigest && previous.sourceDigest != _boardDigest(previous.rawBoardJson)) {
         // This includes legacy payloads without provenance. An unedited,
         // identified source can still be superseded by a new complete board.
