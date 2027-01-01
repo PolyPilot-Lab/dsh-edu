@@ -14,12 +14,15 @@ import 'package:dsh_app/board/edu_board_store.dart';
 import 'package:dsh_app/board/edu_board_stream.dart';
 import 'package:dsh_app/edu/edu_workspace_bridge.dart';
 import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/share_code/guest_fs.dart';
 import 'package:dsh_app/state/edu_board_split_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/board/edu_board_study.dart';
 import 'package:dsh_app/ui/board/edu_board_voice_dock.dart';
+import 'package:dsh_app/ui/board/edu_closed_book_gate.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -53,6 +56,18 @@ class _DelayedArchive extends EduBoardArchive {
   final documentWrites = <bool>[];
   final loadB = Completer<void>();
   final saveA = Completer<void>();
+  EduBoardDoc? progressSource;
+
+  @override
+  Future<EduBoardSnapshot?> updateRevealedCount(
+    String id,
+    int count, {
+    String? sessionId,
+    EduBoardDoc? source,
+  }) async {
+    progressSource = source;
+    return boards[id];
+  }
 
   @override
   Future<EduBoardSnapshot?> loadSnapshot(String id, {String? sessionId}) async {
@@ -144,6 +159,49 @@ EduBoardDoc _fourColumns() => parseEduBoard(
     ],
   }),
 )!;
+(EduBoardSnapshot, EduBoardDoc, EduBoardDoc) _legacyAppend() {
+  const raw = '{"id":"board","ledgerKey":"math/1","steps":[{"id":"base","body":"Problem"}]}';
+  final old = EduBoardSnapshot.fromJson({
+    'id': 'board',
+    'ledgerKey': 'math/1',
+    'rawBoardJson': raw,
+    'stepCount': 2,
+    'updatedAt': '2026-01-02T03:04:05Z',
+  })!;
+  final base = parseEduBoard(raw)!;
+  final replay = applyEduBoardPatches(
+    base,
+    EduBoardPatchOp.parseList({
+      'op': 'append_step',
+      'step': {
+        'closedBook': {'stem': '1+1=?', 'expectedAnswer': '2'},
+      },
+    }),
+  ).doc;
+  return (old, base, replay);
+}
+
+class _RetestArchive extends EduBoardArchive {
+  final rows = <(String, String?), EduBoardSnapshot>{};
+
+  @override
+  Future<EduBoardSnapshot?> loadSnapshot(String id, {String? sessionId}) async => rows[(id, sessionId)];
+
+  @override
+  Future<EduBoardSnapshot?> saveDocument(EduBoardSnapshot doc, {bool liveUpdate = false}) async =>
+      rows[(doc.id, doc.sessionId)] = doc;
+}
+
+Widget _studyPage(EduBoardDoc doc, EduBoardArchive archive, String sessionId, GuestFs? fs) => ProviderScope(
+  overrides: [guestFsProvider.overrideWith((ref) async => fs)],
+  child: Builder(
+    builder: (context) => _page(
+      doc,
+      archive,
+      study: EduBoardStudy(ProviderScope.containerOf(context, listen: false), sessionId),
+    ),
+  ),
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -194,7 +252,7 @@ void main() {
     await Future.wait([
       archive.updateInk('A', _stroke(20), 1, sessionId: 'session', inkCardHeights: const {'s1': 322.0}),
       archive.saveDocument(EduBoardSnapshot.fromDoc(expanded, rawBoardJson: _source('A'), sessionId: 'session')),
-      archive.updateRevealedCount('A', 2, sessionId: 'session'),
+      archive.updateRevealedCount('A', 2, sessionId: 'session', source: expanded),
     ]);
     await archive.saveDocument(original); // Reopening the initial chat card must not truncate a later branch.
     final reopened = (await archive.loadSnapshot('A', sessionId: 'session'))!;
@@ -208,6 +266,95 @@ void main() {
     expect(reopened.parseBoardDoc()!.steps.last.body, 'Second step');
     expect(reopened.parseBoardDoc()!.branchLinks, expanded.branchLinks);
     expect((await archive.listSnapshots()).single.stepCount, 2);
+  });
+
+  test('stale progress after truncation cannot reveal a future append', () async {
+    final root = await Directory.systemTemp.createTemp('dsh-board-truncate-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(rootDir: () async => root);
+    final base = _board('A');
+    final old = _branch(base);
+    final next = applyEduBoardPatches(base, [
+      EduBoardAppendStepPatch(
+        columnId: base.columns.first.id,
+        steps: const [
+          EduBoardStepDraft(
+            id: 'x',
+            body: 'New solution',
+            sourceRef: EduStepSourceRef(file: 'hidden-answer.pdf', page: '1'),
+          ),
+        ],
+      ),
+    ]).doc;
+    await archive.saveSnapshot(EduBoardSnapshot.fromDoc(old, revealedCount: 2));
+    await archive.saveDocument(EduBoardSnapshot.fromDoc(base), liveUpdate: true);
+    final stale = await archive.updateRevealedCount('A', 2, source: old);
+    await archive.saveDocument(EduBoardSnapshot.fromDoc(next));
+    expect((await archive.listSnapshots()).single.sourceFileName, isNull);
+    expect(stale!.revealedCount, 1);
+    expect((await archive.loadSnapshot('A'))!.revealedCount, 1);
+    await archive.updateRevealedCount('A', 2, source: base);
+    expect((await archive.listSnapshots()).single.sourceFileName, isNull);
+    await archive.updateRevealedCount('A', 2, source: next);
+    expect((await archive.listSnapshots()).single.sourceFileName, 'hidden-answer.pdf');
+  });
+
+  test('legacy excess progress is bounded by the actual saved steps on append', () async {
+    final root = await Directory.systemTemp.createTemp('dsh-board-legacy-progress-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(rootDir: () async => root);
+    final base = _board('A');
+    await archive.saveSnapshot(EduBoardSnapshot.fromDoc(base).copyWith(stepCount: 2, revealedCount: 2));
+    await archive.saveDocument(EduBoardSnapshot.fromDoc(_branch(base)));
+    final saved = (await archive.loadSnapshot('A'))!;
+    expect(saved.parseBoardDoc()!.steps, hasLength(2));
+    expect(saved.revealedCount, 1);
+  });
+
+  test('reopening a card preserves a later insertion in a non-final column', () async {
+    final root = await Directory.systemTemp.createTemp('dsh-board-reopen-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(rootDir: () async => root);
+    final card = _branch(_board('A'));
+    final expanded = applyEduBoardPatches(card, [
+      EduBoardAppendStepPatch(
+        columnId: card.columns.first.id,
+        steps: const [
+          EduBoardStepDraft(
+            id: 'x',
+            body: 'Inserted before the branch',
+            sourceRef: EduStepSourceRef(file: 'hidden-answer.pdf', page: '1'),
+          ),
+        ],
+      ),
+    ]).doc;
+    expect(card.steps.map((s) => s.id), ['s1', 's2']);
+    expect(expanded.steps.map((s) => s.id), ['s1', 'x', 's2']);
+    await archive.saveSnapshot(EduBoardSnapshot.fromDoc(card, inkJson: _stroke(10), revealedCount: 2));
+    final inserted = (await archive.saveDocument(EduBoardSnapshot.fromDoc(expanded)))!;
+    expect(inserted.revealedCount, 1); // The old reveal boundary must not unlock x.
+    await archive.updateRevealedCount('A', 2, source: card); // The old card revealed s2, not x.
+    expect((await archive.listSnapshots()).single.sourceFileName, isNull);
+    await archive.updateRevealedCount('A', 3, source: expanded);
+    expect((await archive.listSnapshots()).single.sourceFileName, 'hidden-answer.pdf');
+
+    final reopened = EduBoardArchive(rootDir: () async => root);
+    await reopened.saveDocument(EduBoardSnapshot.fromDoc(card));
+    await reopened.updateRevealedCount('A', 2, source: card);
+    final saved = (await reopened.loadSnapshot('A'))!;
+    expect(saved.parseBoardDoc()!.steps.map((s) => s.id), ['s1', 'x', 's2']);
+    expect(saved.parseBoardDoc()!.branchLinks, expanded.branchLinks);
+    expect(saved.revealedCount, 3);
+    expect(saved.inkJson, _stroke(10));
+    expect((await reopened.listSnapshots()).single.stepCount, 3);
+
+    final replacement = parseEduBoard(encodeEduBoard(card).replaceFirst('Second step', 'Different solution'))!;
+    await reopened.saveDocument(EduBoardSnapshot.fromDoc(replacement), liveUpdate: true);
+    final replaced = (await reopened.loadSnapshot('A'))!;
+    expect(replaced.parseBoardDoc()!.steps.last.body, 'Different solution');
+    expect(replaced.stepCount, 2);
+    expect(replaced.revealedCount, 1);
+    expect(replaced.inkJson, _stroke(10));
   });
 
   test('raw chat replays preserve same-length updates and still allow subsequent replacements', () async {
@@ -314,6 +461,9 @@ void main() {
     final other = await archive.saveDocument(EduBoardSnapshot.fromDoc(_branch(doc), sessionId: 'right'));
     expect(other!.inkJson, '[]');
     expect(other.shelfKey, isNot(original.shelfKey));
+    final stale = await archive.updateRevealedCount(doc.id, 2, sessionId: 'right', source: doc);
+    expect(stale!.sessionId, 'right');
+    expect(stale.revealedCount, 1); // The shorter source cannot authorize this session's extra step.
     await Future.wait([
       archive.updateInk(doc.id, _stroke(20), 1, sessionId: 'right', inkCardHeights: const {'s1': 230}),
       archive.updateRevealedCount(doc.id, 2, sessionId: 'right'),
@@ -355,6 +505,8 @@ void main() {
     const address = 'private.example/teacher';
     host.select(const HostRef.ssh(address));
     final ssh = archive();
+    final sessionless = EduBoardSnapshot.fromDoc(doc, inkJson: _stroke(50), revealedCount: 2);
+    await ssh.saveSnapshot(sessionless);
     await ssh.saveSnapshot(first);
     await EduBoardStore.saveInk(doc.id, _stroke(10), sessionId: 'chat', hostScope: ssh.hostScope);
     await EduBoardStore.saveRevealedCount(doc.id, 1, sessionId: 'chat', hostScope: ssh.hostScope);
@@ -364,6 +516,7 @@ void main() {
     expect(container.read(eduBoardSplitRequestProvider), isNull);
     final relay = archive();
     expect(await relay.loadSnapshot(doc.id, sessionId: 'chat'), isNull);
+    expect(await relay.loadSnapshot(doc.id), isNull);
     expect(await EduBoardStore.loadInk(doc.id, sessionId: 'chat', hostScope: relay.hostScope), isNull);
     expect(await EduBoardStore.loadRevealedCount(doc.id, sessionId: 'chat', hostScope: relay.hostScope), isNull);
     final second = first.copyWith(inkJson: _stroke(20), revealedCount: 2);
@@ -372,6 +525,7 @@ void main() {
     await EduBoardStore.saveRevealedCount(doc.id, 2, sessionId: 'chat', hostScope: relay.hostScope);
     host.select(const HostRef.ssh(address));
     expect(await archive().loadSnapshot(doc.id, sessionId: 'chat'), first);
+    expect(await archive().loadSnapshot(doc.id), sessionless);
     expect(await EduBoardStore.loadInk(doc.id, sessionId: 'chat', hostScope: archive().hostScope), _stroke(10));
     expect(await EduBoardStore.loadRevealedCount(doc.id, sessionId: 'chat', hostScope: archive().hostScope), 1);
     expect(await relay.loadSnapshot(doc.id, sessionId: 'chat'), second);
@@ -833,6 +987,193 @@ void main() {
     });
   }
 
+  for (final available in [true, false]) {
+    testWidgets('a replay waits for the ledger before replacing the old board (available: $available)', (tester) async {
+      final root = Directory.systemTemp.createTempSync('board-replay-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final fs = GuestFs(root);
+      final writer = StudyLedgerLocalWriter.forFs(fs);
+      const session = 'math-session';
+      const original = 'math/1';
+      EduBoardDoc board({String? key}) => parseEduBoardMap({
+        'id': 'B',
+        'ledgerKey': original,
+        'steps': [
+          {
+            'id': 's1',
+            'closedBook': {'variantKey': ?key, 'stem': '1+1=?', 'expectedAnswer': '2'},
+          },
+        ],
+      })!;
+      final old = EduBoardSnapshot.fromDoc(board(key: 's1_retest'), sessionId: session);
+      final archive = _DelayedArchive()..boards['B'] = old;
+      final replay = board();
+      await writer.recordAssist(key: original, boardId: old.id, sessionId: session);
+      await writer.recordView(key: 's1_retest', boardId: old.id, sessionId: session);
+
+      await tester.pumpWidget(_studyPage(replay, archive, session, available ? fs : null));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-board-closed-book')));
+      await tester.pumpAndSettle();
+      expect(find.byType(EduClosedBookGatePanel), findsNothing);
+      archive.loadB.complete();
+      await tester.pumpAndSettle();
+      if (available) {
+        final key = replay.steps.single.closedBook!.variantKey;
+        expect(archive.boards['B']!.parseBoardDoc()!.steps.single.closedBook!.variantKey, key);
+        expect(find.byKey(const ValueKey('edu-closed-book-peek-notice')), findsOneWidget);
+        expect((await writer.recordIndependentPass(key: key)).blocked, 'assisted_attempt');
+      } else {
+        expect(archive.boards['B'], old);
+        expect(find.byType(EduClosedBookGatePanel), findsNothing);
+      }
+    });
+  }
+
+  testWidgets('a colliding session cannot replace a sessionless v2.1.0 fence before its owner replays it', (
+    tester,
+  ) async {
+    final root = Directory.systemTemp.createTempSync('board-owner-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final fs = GuestFs(root);
+    final writer = StudyLedgerLocalWriter.forFs(fs);
+    const raw =
+        '{"id":"B","ledgerKey":"math/1","steps":['
+        '{"id":"s1","closedBook":{"stem":"1+1=?"}},{"id":"s2","body":"Next"}]}';
+    final old = EduBoardSnapshot.fromJson({
+      'id': 'B',
+      'ledgerKey': 'math/1',
+      'rawBoardJson': raw,
+      'stepCount': 2,
+      'revealedCount': 2,
+      'inkJson': _stroke(77),
+      'inkStrokeCount': 1,
+      'updatedAt': '2026-01-02T03:04:05Z',
+    })!;
+    final archive = _RetestArchive()..rows[(old.id, null)] = old;
+    await writer.recordAssist(key: 'math/1', boardId: old.id, sessionId: 'A');
+    await writer.recordView(key: 's1_retest', boardId: old.id, sessionId: 'A');
+    final replay = parseEduBoard(raw)!;
+    Future<void> open(String session, EduBoardDoc doc) async {
+      await tester.pumpWidget(_studyPage(doc, archive, session, fs));
+      await tester.pumpAndSettle();
+      final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+      expect(canvas.ink.strokes, isEmpty);
+      expect(canvas.layout.steps, hasLength(1));
+      expect(archive.rows[(old.id, null)], old);
+    }
+
+    final unrelated = parseEduBoard(raw.replaceFirst('math/1', 'math/2'))!;
+    await open('B', unrelated);
+    expect(archive.rows[(old.id, 'B')]!.sessionId, 'B');
+    final otherKey = unrelated.steps.first.closedBook!.variantKey;
+    expect((await writer.recordIndependentPass(key: otherKey, variantOf: 'math/2', sessionId: 'B')).ok, isTrue);
+    await open('C', replay);
+    expect(archive.rows[(old.id, null)], old);
+    await open('A', replay);
+    final scoped = archive.rows[(old.id, 'A')]!;
+    expect(scoped.sessionId, 'A');
+    expect(scoped.rawBoardJson, encodeEduBoard(replay));
+    expect(scoped.inkStrokeCount, 0);
+    expect(scoped.revealedCount, 1);
+    final key = replay.steps.first.closedBook!.variantKey;
+    final result = await writer.recordIndependentPass(key: key, variantOf: 'math/1');
+    expect(result.blocked, 'assisted_attempt');
+    expect(result.item?.sessionId, 'A');
+  });
+
+  for (final legacy in [true, false]) {
+    testWidgets('a late anonymous append uses variant_1 only with a legacy source (legacy: $legacy)', (tester) async {
+      final root = Directory.systemTemp.createTempSync('board-append-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final fs = GuestFs(root);
+      final writer = StudyLedgerLocalWriter.forFs(fs);
+      final (old, base, replay) = _legacyAppend();
+      final archive = _RetestArchive();
+      if (legacy) archive.rows[(old.id, null)] = old;
+      await writer.recordAssist(key: 'math/1', boardId: old.id, sessionId: 'A');
+      await writer.recordAssist(key: 'variant_1', boardId: old.id, sessionId: 'A');
+      Future<void> show(EduBoardDoc doc) async {
+        await tester.pumpWidget(_studyPage(doc, archive, 'A', fs));
+        await tester.pumpAndSettle();
+      }
+
+      await show(base);
+      final state = tester.state(find.byType(EduBoardPage));
+      if (legacy) expect(archive.rows[(old.id, null)], old);
+      await show(replay);
+      expect(tester.state(find.byType(EduBoardPage)), same(state));
+      if (legacy) expect(archive.rows[(old.id, null)], old);
+      final scoped = archive.rows[(old.id, 'A')]!;
+      expect(scoped.rawBoardJson, encodeEduBoard(replay));
+      final key = scoped.parseBoardDoc()!.steps.last.closedBook!.variantKey;
+      final result = await StudyLedgerLocalWriter.forFs(fs).recordIndependentPass(key: key, variantOf: 'math/1');
+      if (legacy) {
+        expect(result.blocked, 'assisted_attempt');
+        expect(result.item?.sessionId, 'A');
+      } else {
+        expect(result.ok, isTrue);
+      }
+    });
+  }
+
+  testWidgets('a two-step replay in B cannot erase A’s sessionless variant_1 evidence for the same original', (
+    tester,
+  ) async {
+    final root = Directory.systemTemp.createTempSync('board-retest-owner-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final fs = GuestFs(root);
+    final writer = StudyLedgerLocalWriter.forFs(fs);
+    final (old, base, replay) = _legacyAppend();
+    final archive = _RetestArchive()..rows[(old.id, null)] = old;
+    await writer.recordAssist(key: base.effectiveLedgerKey, boardId: old.id, sessionId: 'A');
+    await writer.recordView(key: 'variant_1', boardId: old.id, sessionId: 'A');
+
+    final ordinary = applyEduBoardPatches(base, const [
+      EduBoardAppendStepPatch(steps: [EduBoardStepDraft(id: 'plain', body: 'A different second step')]),
+    ]).doc;
+    expect(ordinary.steps, hasLength(old.stepCount));
+    expect(ordinary.effectiveLedgerKey, replay.effectiveLedgerKey);
+    await tester.pumpWidget(_studyPage(ordinary, archive, 'B', fs));
+    await tester.pumpAndSettle();
+    expect(archive.rows[(old.id, 'B')]!.rawBoardJson, encodeEduBoard(ordinary));
+    expect(archive.rows[(old.id, null)], old);
+
+    await tester.pumpWidget(_studyPage(replay, archive, 'A', fs));
+    await tester.pumpAndSettle();
+    expect(archive.rows[(old.id, null)], old);
+    expect(archive.rows[(old.id, 'B')]!.rawBoardJson, encodeEduBoard(ordinary));
+    final restored = archive.rows[(old.id, 'A')]!.parseBoardDoc()!;
+    final result = await StudyLedgerLocalWriter.forFs(fs).recordIndependentPass(
+      key: restored.steps.last.closedBook!.variantKey,
+      variantOf: restored.effectiveLedgerKey,
+      sessionId: 'A',
+      boardId: old.id,
+    );
+    expect(result.blocked, 'assisted_attempt');
+    expect(result.item?.seenAnswer, isTrue);
+    expect(result.item?.sessionId, 'A');
+  });
+
+  testWidgets('a delayed restore cannot overwrite a different session with the same board ID', (tester) async {
+    final first = _DelayedArchive();
+    final second = _DelayedArchive();
+    final original = first.boards['B'];
+    final doc = _board('B');
+    await tester.pumpWidget(_studyPage(doc, first, 'one', null));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(_studyPage(doc.copyWith(title: 'Session two'), second, 'two', null));
+    await tester.pumpAndSettle();
+    second.loadB.complete();
+    await tester.pumpAndSettle();
+    expect(second.boards['B']!.sessionId, 'two');
+    expect(second.boards['B']!.title, 'Session two');
+    first.loadB.complete();
+    await tester.pumpAndSettle();
+    expect(first.boards['B'], original);
+    expect(second.boards['B']!.title, 'Session two');
+  });
+
   testWidgets('a late archive restore cannot undo a newer surface choice in settings', (tester) async {
     SharedPreferences.setMockInitialValues({'edu_board.surface.v1': 'gridPaper'});
     final archive = _DelayedArchive();
@@ -863,6 +1204,7 @@ void main() {
       canvas().onInkCommitted();
     }
 
+    expect(archive.documentWrites, [false]); // Restoring a chat card is not a replacement.
     expect(canvas().ink.strokes.single.points.first.dx, 10);
     commit(30);
     final dock = tester.widget<EduBoardVoiceDock>(find.byType(EduBoardVoiceDock));
@@ -885,6 +1227,67 @@ void main() {
     expect(archive.boards['B']!.parseBoardDoc()!.title, 'Board B');
   });
 
+  testWidgets('voice switch persists a shorter replacement without restoring the old solution', (tester) async {
+    final archive = _DelayedArchive();
+    final prior = _branch(_board('B'));
+    final longer = applyEduBoardPatches(prior, [
+      EduBoardAppendStepPatch(
+        columnId: prior.columns.last.id,
+        steps: const [EduBoardStepDraft(id: 's3', body: 'Third step')],
+      ),
+    ]).doc;
+    archive.boards['B'] = EduBoardSnapshot.fromDoc(longer, inkJson: _stroke(200), revealedCount: 3);
+    await tester.pumpWidget(_page(_board('A'), archive));
+    await tester.pumpAndSettle();
+    final replacement = encodeEduBoard(prior).replaceFirst('Second step', 'New solution');
+    final dock = tester.widget<EduBoardVoiceDock>(find.byType(EduBoardVoiceDock));
+    dock.onBoardUpdated!('```dsh-board\n$replacement\n```');
+    await tester.pump();
+    archive.loadB.complete();
+    await tester.pumpAndSettle();
+    final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+    expect(canvas.doc.id, 'B');
+    expect(canvas.layout.steps, hasLength(1));
+    expect(canvas.ink.strokes.single.points.first.dx, 200);
+    expect(archive.documentWrites, [false, true]);
+    expect(archive.boards['B']!.parseBoardDoc()!.steps.last.body, 'New solution');
+    expect(archive.boards['B']!.revealedCount, 1);
+  });
+
+  testWidgets('restore bounds legacy excess progress by the saved content', (tester) async {
+    final archive = _DelayedArchive();
+    final base = _board('A');
+    archive.boards['A'] = EduBoardSnapshot.fromDoc(base).copyWith(stepCount: 2, revealedCount: 2);
+    await tester.pumpWidget(_page(_branch(base), archive));
+    await tester.pumpAndSettle();
+    final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+    expect(canvas.layout.steps, hasLength(1));
+    expect(archive.boards['A']!.revealedCount, 1);
+  });
+
+  testWidgets('a pending restore cannot unlock a same-ID voice replacement or lose its ink', (tester) async {
+    final archive = _DelayedArchive();
+    final prior = _branch(_board('B'));
+    archive.boards['B'] = EduBoardSnapshot.fromDoc(prior, inkJson: _stroke(200), revealedCount: 2);
+    await tester.pumpWidget(_page(prior, archive));
+    await tester.pumpAndSettle();
+    final replacement = encodeEduBoard(prior).replaceFirst('Second step', 'Different solution');
+    final dock = tester.widget<EduBoardVoiceDock>(find.byType(EduBoardVoiceDock));
+    dock.onBoardUpdated!('```dsh-board\n$replacement\n```');
+    await tester.pump();
+    archive.loadB.complete();
+    await tester.pumpAndSettle();
+    final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+    expect(canvas.doc.steps.last.body, 'Different solution');
+    expect(canvas.layout.steps, hasLength(1));
+    expect(canvas.ink.strokes.single.points.first.dx, 200);
+    expect(archive.boards['B']!.revealedCount, 1);
+    expect(archive.documentWrites, [true]);
+    await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+    await tester.pumpAndSettle();
+    expect(archive.progressSource, same(canvas.doc));
+  });
+
   testWidgets('only the completed stream is authoritative when opening and updating the same card', (tester) async {
     final archive = _DelayedArchive();
     final doc = _board('B');
@@ -899,6 +1302,22 @@ void main() {
     await tester.pumpWidget(_page(doc, archive));
     await tester.pumpAndSettle();
     expect(archive.documentWrites, [false, true]);
+  });
+
+  testWidgets('a stream receiving its final ID on completion can supersede a longer board', (tester) async {
+    final archive = _DelayedArchive();
+    archive.boards['B'] = EduBoardSnapshot.fromDoc(_branch(_board('B')), inkJson: _stroke(200), revealedCount: 2);
+    await tester.pumpWidget(_page(_board('A'), archive, streaming: true));
+    await tester.pumpAndSettle();
+    expect(archive.documentWrites, isEmpty);
+    await tester.pumpWidget(_page(_board('B'), archive));
+    await tester.pump();
+    archive.loadB.complete();
+    await tester.pumpAndSettle();
+    expect(archive.documentWrites, [true]);
+    expect(archive.boards['B']!.stepCount, 1);
+    expect(archive.boards['B']!.revealedCount, 1);
+    expect(archive.boards['B']!.decodeInkStrokes().single.points.first.dx, 200);
   });
 
   testWidgets('a stream completing during restore retains its live write', (tester) async {
@@ -922,6 +1341,7 @@ void main() {
     expect(archive.boards['A']!.stepCount, 1);
     await tester.pumpWidget(_page(expanded, archive));
     await tester.pumpAndSettle();
+    expect(archive.documentWrites, [true]);
     expect(archive.boards['A']!.parseBoardDoc()!.branchLinks, expanded.branchLinks);
     final original = EduBoardSnapshot.fromDoc(_board('A'), rawBoardJson: _source('A'));
     expect(archive.boards['A']!.sourceDigest, isNotNull);
