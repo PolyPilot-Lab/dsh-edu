@@ -522,14 +522,37 @@ final eduBoardSplitRequestProvider =
 /// Active whiteboard surface (whiteboard / gridPaper / chalkboard).
 /// Null means "follow app brightness" (dark -> chalkboard, light -> whiteboard).
 class EduBoardActiveSurfaceNotifier extends Notifier<EduBoardSurface?> {
+  bool _mutatedLocally = false;
+
+  static EduBoardSurface? _parseSaved(String? raw) => switch (raw) {
+    'whiteboard' => EduBoardSurface.whiteboard,
+    'gridPaper' => EduBoardSurface.gridPaper,
+    'chalkboard' => EduBoardSurface.chalkboard,
+    _ => null,
+  };
+
   @override
-  EduBoardSurface? build() => null;
+  EduBoardSurface? build() {
+    _mutatedLocally = false;
+    var disposed = false;
+    ref.onDispose(() => disposed = true);
+    unawaited(_hydrate(() => !disposed));
+    return null;
+  }
+
+  Future<void> _hydrate(bool Function() isAlive) async {
+    final parsed = _parseSaved(await EduBoardStore.loadSurface());
+    if (!isAlive() || _mutatedLocally || parsed == null) return;
+    if (state != parsed) state = parsed;
+  }
 
   void set(EduBoardSurface? surface) {
+    _mutatedLocally = true;
     if (state != surface) state = surface;
   }
 
   void clear() {
+    _mutatedLocally = true;
     if (state != null) state = null;
   }
 }
