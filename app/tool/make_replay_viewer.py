@@ -15,7 +15,8 @@ Outputs:
 
 The inline script is pinned by a CSP hash, so a page can't run anything else.
 
-  python3 app/tool/make_replay_viewer.py            # write both
+  python3 app/tool/make_replay_viewer.py --app-only # offline app export only
+  python3 app/tool/make_replay_viewer.py            # write both (requires landing page assets)
   python3 app/tool/make_replay_viewer.py --check    # fail if the .g.dart is stale
 """
 
@@ -86,20 +87,29 @@ def dart(src):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--out', type=Path, default=ROOT / 'site' / 'build' / 'share')
-    parser.add_argument('--check', action='store_true')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--check', action='store_true')
+    modes.add_argument('--app-only', action='store_true')
     args = parser.parse_args()
     src = sources()
     generated = dart(src)
     if args.check:
         current = DART.read_text(encoding='utf-8') if DART.exists() else ''
         if current != generated:
-            sys.exit(f'{DART.relative_to(ROOT)} is stale: run app/tool/make_replay_viewer.py')
+            sys.exit(f'{DART.relative_to(ROOT)} is stale: run python3 app/tool/make_replay_viewer.py --app-only')
         print('up to date')
         return
-    DART.write_text(generated, encoding='utf-8', newline='\n')
+    if not args.app_only:
+        missing = [name for name in LANDING if not (SITE / name).is_file()]
+        if missing:
+            sys.exit('Missing site/share/ assets: ' + ', '.join(missing) + '. Use --app-only for the offline viewer.')
+    DART.write_bytes(generated.encode('utf-8'))
+    if args.app_only:
+        print(f'wrote {DART.relative_to(ROOT)}')
+        return
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
-    (out / 'c.html').write_text(page(src, connect="'self'", title='dsh-go 对话', data=''), encoding='utf-8', newline='\n')
+    (out / 'c.html').write_bytes(page(src, connect="'self'", title='DSH-EDU 对话', data='').encode('utf-8'))
     for name in LANDING:
         shutil.copyfile(SITE / name, out / name)
     print(f'wrote {DART.relative_to(ROOT)} and {out}')

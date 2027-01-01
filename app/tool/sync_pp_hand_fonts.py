@@ -27,6 +27,10 @@ import argparse
 import hashlib
 from pathlib import Path
 import sys
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from fontTools.ttLib import TTFont
 
 APP_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_OUT_DIR = APP_DIR / "assets" / "fonts"
@@ -35,10 +39,11 @@ PP_FONTS_REL = Path("ui/desktop/src/components/learning-mode/fonts")
 
 VALID_SFNT_MAGICS = (b"\x00\x01\x00\x00", b"OTTO")
 EXPECTED_OUTPUTS = (
-    ("LxgwWenKai-Medium-Subset.ttf", 500),
-    ("Caveat-Medium.ttf", 500),
-    ("Caveat-Bold.ttf", 700),
+    ("LxgwWenKai-Medium-Subset.ttf", "Edu Hand CN", 500),
+    ("Caveat-Medium.ttf", "Caveat", 500),
+    ("Caveat-Bold.ttf", "Caveat", 700),
 )
+RESERVED_NAMES = "with Reserved Font Name '霞鹜', '霞鶩', '落霞孤鹜', '落霞孤鶩' and 'LXGW'."
 
 
 def _sha256(path: Path) -> str:
@@ -49,7 +54,33 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _verify_ttf(path: Path, expected_weight: int) -> dict[str, object]:
+def _face_names(font: TTFont, family: str, weight: int) -> dict[int, str]:
+    style = {500: "Medium", 700: "Bold"}[weight]
+    postscript = f"{family.replace(' ', '')}-{style}"
+    # Legacy family/style pairs only support regular, italic, bold and bold italic.
+    # IDs 16/17 expose the actual family and weight to modern font selectors.
+    return {
+        1: f"{family} Medium" if weight == 500 else family,
+        2: "Regular" if weight == 500 else "Bold",
+        3: f"{postscript};{font['name'].getDebugName(5)}",
+        4: f"{family} {style}",
+        6: postscript,
+        16: family,
+        17: style,
+    }
+
+
+def _name_instance(font: TTFont, family: str, weight: int) -> None:
+    # Replace all localized identities, preserving the copyright and reserved
+    # font name declaration in ID 0. The asset path is not the font family.
+    names = font["name"]
+    for name_id in (1, 2, 3, 4, 6, 16, 17, 18, 20, 21, 22, 25):
+        names.removeNames(nameID=name_id)
+    for name_id, value in _face_names(font, family, weight).items():
+        names.setName(value, name_id, 3, 1, 0x409)
+
+
+def _verify_ttf(path: Path, family: str, expected_weight: int) -> dict[str, object]:
     if not path.is_file():
         raise FileNotFoundError(f"Expected output font missing: {path}")
     data = path.read_bytes()
@@ -69,6 +100,14 @@ def _verify_ttf(path: Path, expected_weight: int) -> dict[str, object]:
             raise ValueError(
                 f"Unexpected OS/2 usWeightClass in {path}: got {weight}, expected {expected_weight}"
             )
+        names = font["name"]
+        for name_id, expected in _face_names(font, family, expected_weight).items():
+            values = {n.toUnicode() for n in names.names if n.nameID == name_id}
+            if values != {expected}:
+                raise ValueError(f"Invalid name ID {name_id} in {path}: {values!r}")
+        copyright_notice = names.getDebugName(0) or ""
+        if not copyright_notice or (family == "Edu Hand CN" and RESERVED_NAMES not in copyright_notice):
+            raise ValueError(f"Missing copyright or reserved name declaration in {path}")
         glyphs = len(font.getGlyphOrder())
         codepoints = len(font.getBestCmap() or {})
 
@@ -83,7 +122,7 @@ def _verify_ttf(path: Path, expected_weight: int) -> dict[str, object]:
     }
 
 
-def _convert_static_woff2(src: Path, dst: Path) -> None:
+def _convert_static_woff2(src: Path, dst: Path, family: str, weight: int) -> None:
     from fontTools.ttLib import TTFont
 
     with TTFont(src, recalcTimestamp=False) as font:
@@ -91,24 +130,12 @@ def _convert_static_woff2(src: Path, dst: Path) -> None:
         if "fvar" in font:
             from fontTools.varLib import instancer
 
-            font = instancer.instantiateVariableFont(font, {"wght": 500}, static=True)
-        font.save(dst)
-
-
-def _convert_caveat_instance(src: Path, dst: Path, weight: int) -> None:
-    from fontTools.ttLib import TTFont
-    from fontTools.varLib import instancer
-
-    with TTFont(src, recalcTimestamp=False) as font:
-        font.flavor = None
-        if "fvar" in font:
             font = instancer.instantiateVariableFont(font, {"wght": weight}, static=True)
-        if "OS/2" in font:
             font["OS/2"].usWeightClass = weight
-            if weight >= 700:
-                # Clear REGULAR (bit 6) and set BOLD (bit 5) for static Bold weight selection.
-                font["OS/2"].fsSelection = (font["OS/2"].fsSelection & ~0x40) | 0x20
-        if "head" in font and weight >= 700:
+        _name_instance(font, family, weight)
+        if weight >= 700:
+            # Clear REGULAR (bit 6) and set BOLD (bit 5) for static Bold weight selection.
+            font["OS/2"].fsSelection = (font["OS/2"].fsSelection & ~0x40) | 0x20
             font["head"].macStyle |= 0x1
         font.save(dst)
 
@@ -165,12 +192,12 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
 
         out_dir.mkdir(parents=True, exist_ok=True)
-        _convert_static_woff2(wenkai_src, out_dir / "LxgwWenKai-Medium-Subset.ttf")
-        _convert_caveat_instance(caveat_src, out_dir / "Caveat-Medium.ttf", weight=500)
-        _convert_caveat_instance(caveat_src, out_dir / "Caveat-Bold.ttf", weight=700)
+        for filename, family, weight in EXPECTED_OUTPUTS:
+            src = wenkai_src if family == "Edu Hand CN" else caveat_src
+            _convert_static_woff2(src, out_dir / filename, family, weight)
 
-    for filename, expected_weight in EXPECTED_OUTPUTS:
-        info = _verify_ttf(out_dir / filename, expected_weight)
+    for filename, family, expected_weight in EXPECTED_OUTPUTS:
+        info = _verify_ttf(out_dir / filename, family, expected_weight)
         _print_report(info)
 
     return 0
