@@ -237,6 +237,8 @@ final class _InternalCheckpoint {
     required this.voiceStarted,
     required this.voiceEnded,
     required this.voiceEndedNaturally,
+    required this.voiceLoading,
+    required this.voiceLoadElapsedMs,
     required this.gateTimedOut,
     required this.advanceArmed,
     required this.advanceElapsedMs,
@@ -256,6 +258,8 @@ final class _InternalCheckpoint {
   final bool voiceStarted;
   final bool voiceEnded;
   final bool voiceEndedNaturally;
+  final bool voiceLoading;
+  final int voiceLoadElapsedMs;
   final bool gateTimedOut;
   final bool advanceArmed;
   final int advanceElapsedMs;
@@ -275,6 +279,7 @@ final class EduBoardPlayer {
     int gateMs = 1500,
     int gapMs = 450,
     int breathMs = 2500,
+    int maxVoiceLoadWaitMs = 4500,
     int charsPerSecond = 14,
     int minWriteMs = 700,
     int maxWriteMs = 2600,
@@ -282,6 +287,7 @@ final class EduBoardPlayer {
   }) : gateMs = math.max(0, gateMs),
        gapMs = math.max(0, gapMs),
        breathMs = math.max(0, breathMs),
+       maxVoiceLoadWaitMs = math.max(0, maxVoiceLoadWaitMs),
        charsPerSecond = math.max(1, charsPerSecond),
        minWriteMs = math.max(0, minWriteMs),
        maxWriteMs = math.max(math.max(0, minWriteMs), maxWriteMs);
@@ -290,6 +296,11 @@ final class EduBoardPlayer {
   final int gateMs;
   final int gapMs;
   final int breathMs;
+
+  /// Bounded total wait budget from when TTS starts loading before silent
+  /// auto-advance gives up (protects 0ms/fast writing from cancelling ~2s
+  /// network TTS without adding dead delay after long writes).
+  final int maxVoiceLoadWaitMs;
   final int charsPerSecond;
   final int minWriteMs;
   final int maxWriteMs;
@@ -315,6 +326,8 @@ final class EduBoardPlayer {
   bool _voiceStarted = false;
   bool _voiceEnded = false;
   bool _voiceEndedNaturally = false;
+  bool _voiceLoading = false;
+  int _voiceLoadElapsedMs = 0;
   bool _gateTimedOut = false;
   bool _hasWordBoundaries = false;
 
@@ -410,6 +423,9 @@ final class EduBoardPlayer {
 
     if (_phase == EduPlayerPhase.awaitingVoice) {
       _gateElapsedMs += dt;
+      if (_voiceLoadHoldActive) {
+        _voiceLoadElapsedMs = math.min(maxVoiceLoadWaitMs, _voiceLoadElapsedMs + dt);
+      }
       if (_gateElapsedMs >= gateMs) {
         _gateTimedOut = true;
         effects.addAll(_beginWriting(step, fromGateFallback: true));
@@ -422,6 +438,9 @@ final class EduBoardPlayer {
 
     if (_phase == EduPlayerPhase.writing && _writeElapsedMs >= _writeDurationMs) {
       _completeWriting(step, effects, overflowDt: overflowDt);
+    } else if (_writingCompleted && !_advanceArmed && _canAutoAdvance) {
+      effects.addAll(_flushRemainingCues(step));
+      _armAdvanceIfNeeded(initialElapsedMs: overflowDt);
     }
 
     if (_advanceArmed && _advanceElapsedMs >= _advanceTargetMs) {
@@ -429,6 +448,67 @@ final class EduBoardPlayer {
       effects.add(_advanceOrComplete(step));
     }
 
+    return effects;
+  }
+
+  /// Tracks whether TTS audio for [stepId] is currently synthesizing/loading.
+  /// While loading, post-write auto-advance waits up to [maxVoiceLoadWaitMs]
+  /// so fast/0ms writing does not cancel in-flight TTS before playback begins.
+  List<EduBoardPlayerEffect> onVoiceLoadingChanged(
+    String stepId, {
+    required bool loading,
+    required int nowMs,
+  }) {
+    if (_disposed ||
+        _phase == EduPlayerPhase.idle ||
+        _phase == EduPlayerPhase.done ||
+        _phase == EduPlayerPhase.interrupted) {
+      return const [];
+    }
+    final step = currentStep;
+    if (step == null || step.id != stepId || _voiceStarted || _voiceEnded) return const [];
+    if (_voiceLoading == loading) return const [];
+
+    final safeNow = _clampNow(nowMs);
+    final dt = safeNow - _lastNowMs;
+    _lastNowMs = safeNow;
+
+    final effects = <EduBoardPlayerEffect>[];
+    var overflowDt = 0;
+    if (_writingStarted) {
+      overflowDt = _accumulateActiveDelta(dt);
+      effects.addAll(_emitDueCues(step));
+      if (_phase == EduPlayerPhase.writing && _writeElapsedMs >= _writeDurationMs) {
+        _writingCompleted = true;
+        if (!_hasWordBoundaries) {
+          effects.addAll(_flushRemainingCues(step));
+        }
+        _phase = EduPlayerPhase.speaking;
+        if (_voiceLoadHoldActive && overflowDt > 0) {
+          final remainingHold = math.max(0, maxVoiceLoadWaitMs - _voiceLoadElapsedMs);
+          _voiceLoadElapsedMs = math.min(maxVoiceLoadWaitMs, _voiceLoadElapsedMs + overflowDt);
+          overflowDt = overflowDt > remainingHold ? overflowDt - remainingHold : 0;
+        }
+      }
+    } else {
+      _gateElapsedMs += dt;
+      if (_voiceLoadHoldActive) {
+        _voiceLoadElapsedMs = math.min(maxVoiceLoadWaitMs, _voiceLoadElapsedMs + dt);
+      }
+    }
+
+    _voiceLoading = loading;
+    if (loading) {
+      if (_voiceLoadHoldActive) {
+        _disarmAdvance();
+      }
+    } else if (_writingCompleted && _canAutoAdvance) {
+      effects.addAll(_flushRemainingCues(step));
+      _armAdvanceIfNeeded(initialElapsedMs: overflowDt);
+      if (_advanceArmed && _advanceElapsedMs >= _advanceTargetMs) {
+        effects.add(_advanceOrComplete(step));
+      }
+    }
     return effects;
   }
 
@@ -447,6 +527,7 @@ final class EduBoardPlayer {
     final dt = safeNow - _lastNowMs;
     _lastNowMs = safeNow;
 
+    _voiceLoading = false;
     _voiceStarted = true;
     // Cancel silent-mode auto-advance if delayed TTS arrives before stepping.
     if (!_voiceEnded) {
@@ -498,6 +579,7 @@ final class EduBoardPlayer {
       _gateElapsedMs += dt;
     }
 
+    _voiceLoading = false;
     _voiceEnded = true;
     _voiceEndedNaturally = natural;
 
@@ -629,6 +711,9 @@ final class EduBoardPlayer {
         _accumulateActiveDelta(dt);
       } else {
         _gateElapsedMs += dt;
+        if (_voiceLoadHoldActive) {
+          _voiceLoadElapsedMs = math.min(maxVoiceLoadWaitMs, _voiceLoadElapsedMs + dt);
+        }
       }
     }
 
@@ -656,6 +741,8 @@ final class EduBoardPlayer {
         voiceStarted: _voiceStarted,
         voiceEnded: _voiceEnded,
         voiceEndedNaturally: _voiceEndedNaturally,
+        voiceLoading: _voiceLoading,
+        voiceLoadElapsedMs: _voiceLoadElapsedMs,
         gateTimedOut: _gateTimedOut,
         advanceArmed: _advanceArmed,
         advanceElapsedMs: _advanceElapsedMs,
@@ -696,6 +783,8 @@ final class EduBoardPlayer {
     _voiceStarted = frame.voiceStarted;
     _voiceEnded = frame.voiceEnded;
     _voiceEndedNaturally = frame.voiceEndedNaturally;
+    _voiceLoading = frame.voiceLoading;
+    _voiceLoadElapsedMs = frame.voiceLoadElapsedMs;
     _gateTimedOut = frame.gateTimedOut;
     _advanceArmed = frame.advanceArmed;
     _advanceElapsedMs = frame.advanceElapsedMs;
@@ -706,9 +795,10 @@ final class EduBoardPlayer {
       ..clear()
       ..addAll(cp.emittedCueIds);
 
-    if (voiceStopped && _phase != EduPlayerPhase.interrupted && _voiceStarted && !_voiceEnded) {
+    if (voiceStopped && _phase != EduPlayerPhase.interrupted && (_voiceStarted || _voiceLoading) && !_voiceEnded) {
       _voiceStarted = false;
-      if (_writingCompleted) _armAdvanceIfNeeded();
+      _voiceLoading = false;
+      if (_writingCompleted && _canAutoAdvance) _armAdvanceIfNeeded();
     }
 
     final remainingWriteMs = _writingStarted && !_writingCompleted
@@ -750,7 +840,10 @@ final class EduBoardPlayer {
     _phase = EduPlayerPhase.idle;
   }
 
-  bool get _canAutoAdvance => _voiceEnded ? _voiceEndedNaturally : !_voiceStarted;
+  bool get _voiceLoadHoldActive =>
+      _voiceLoading && !_voiceStarted && !_voiceEnded && _voiceLoadElapsedMs < maxVoiceLoadWaitMs;
+
+  bool get _canAutoAdvance => _voiceEnded ? _voiceEndedNaturally : (!_voiceStarted && !_voiceLoadHoldActive);
 
   void _enterStep(int index) {
     _clearStepState();
@@ -770,6 +863,8 @@ final class EduBoardPlayer {
     _voiceStarted = false;
     _voiceEnded = false;
     _voiceEndedNaturally = false;
+    _voiceLoading = false;
+    _voiceLoadElapsedMs = 0;
     _gateTimedOut = false;
     _hasWordBoundaries = false;
     _disarmAdvance();
@@ -807,8 +902,17 @@ final class EduBoardPlayer {
     }
     if (_writingStarted && !_writingCompleted) {
       final remaining = math.max(0, _writeDurationMs - _writeElapsedMs);
+      final writingDt = math.min(dt, remaining);
+      if (_voiceLoadHoldActive && writingDt > 0) {
+        _voiceLoadElapsedMs = math.min(maxVoiceLoadWaitMs, _voiceLoadElapsedMs + writingDt);
+      }
       _writeElapsedMs = math.min(_writeDurationMs, _writeElapsedMs + dt);
       return dt > remaining ? dt - remaining : 0;
+    }
+    if (_writingCompleted && _voiceLoadHoldActive) {
+      final remainingHold = math.max(0, maxVoiceLoadWaitMs - _voiceLoadElapsedMs);
+      _voiceLoadElapsedMs = math.min(maxVoiceLoadWaitMs, _voiceLoadElapsedMs + dt);
+      return dt > remainingHold ? dt - remainingHold : 0;
     }
     return 0;
   }
@@ -821,9 +925,15 @@ final class EduBoardPlayer {
       effects.addAll(_flushRemainingCues(step));
     }
     _phase = EduPlayerPhase.speaking;
+    var postHoldOverflow = overflowDt;
+    if (_voiceLoadHoldActive && overflowDt > 0) {
+      final remainingHold = math.max(0, maxVoiceLoadWaitMs - _voiceLoadElapsedMs);
+      _voiceLoadElapsedMs = math.min(maxVoiceLoadWaitMs, _voiceLoadElapsedMs + overflowDt);
+      postHoldOverflow = overflowDt > remainingHold ? overflowDt - remainingHold : 0;
+    }
     if (_canAutoAdvance) {
       effects.addAll(_flushRemainingCues(step));
-      _armAdvanceIfNeeded(initialElapsedMs: overflowDt);
+      _armAdvanceIfNeeded(initialElapsedMs: postHoldOverflow);
     }
   }
 

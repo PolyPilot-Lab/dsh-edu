@@ -1,12 +1,17 @@
+import 'dart:async';
+
+import 'package:dsh_app/board/edu_board_archive.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_board_player.dart';
 import 'package:dsh_app/board/edu_board_store.dart';
+import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/speech/read_aloud.dart';
 import 'package:dsh_app/state/edu_board_split_state.dart';
 import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/ui/board/edu_board_card.dart';
 import 'package:dsh_app/ui/board/edu_board_controllers.dart';
 import 'package:dsh_app/ui/board/edu_board_handwrite_reveal.dart';
+import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/settings/interface_page.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
@@ -15,6 +20,28 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../chat/support/harness.dart';
+
+class _DelayedPaceController extends EduBoardWritePaceController {
+  _DelayedPaceController(this.gate, this.resolvedPace);
+
+  final Completer<void> gate;
+  final EduBoardWritePace resolvedPace;
+  bool _done = false;
+
+  @override
+  bool get isLoaded => _done;
+
+  @override
+  EduBoardWritePace build() => EduBoardWritePace.normal;
+
+  @override
+  Future<EduBoardWritePace> ensureLoaded() async {
+    await gate.future;
+    _done = true;
+    state = resolvedPace;
+    return resolvedPace;
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -185,6 +212,208 @@ void main() {
       );
       await pumpFrames(tester, 6);
       expect(find.byKey(const ValueKey('edu-board-write-pace-segment')), findsNothing);
+    });
+
+    test('upstream 0ms pace waits boundedly while TTS is loading so ~2100ms audio is not cancelled', () {
+      const s1 = EduBoardStep(id: 's1', columnIndex: 0, order: 0, kind: EduStepKind.derivation, title: '第一步', body: '讲解内容');
+      const s2 = EduBoardStep(id: 's2', columnIndex: 0, order: 1, kind: EduStepKind.derivation, title: '第二步', body: '继续讲解');
+      const doc = EduBoardDoc(
+        id: 'b-upstream-wait',
+        title: 'Upstream Voice Wait',
+        columns: [EduBoardColumn(id: 'c1', title: 'Col', steps: [s1, s2])],
+        steps: [s1, s2],
+      );
+
+      // 1. Voice still loading at 1500ms fallback -> reveals step 1 immediately (0ms),
+      // holds step 1 past 1950ms, and lets 2100ms audio play to completion.
+      final player = EduBoardPlayer(
+        doc: doc,
+        pace: EduBoardWritePace.upstream,
+        gateMs: 1500,
+        gapMs: 450,
+        maxVoiceLoadWaitMs: 4500,
+      )..start(nowMs: 0);
+      expect(player.onVoiceLoadingChanged('s1', loading: true, nowMs: 0), isEmpty);
+
+      final gateEffects = player.tick(1500);
+      expect(gateEffects.whereType<EduPlayerStartWritingEffect>().single.durationMs, 0);
+
+      // Past 1500 + 450 = 1950ms while still loading -> must NOT advance or cancel audio!
+      expect(player.tick(1520).whereType<EduPlayerAdvanceEffect>(), isEmpty);
+      expect(player.tick(1950).whereType<EduPlayerAdvanceEffect>(), isEmpty);
+      expect(player.tick(2050).whereType<EduPlayerAdvanceEffect>(), isEmpty);
+      expect(player.currentStepId, 's1');
+
+      // Voice becomes ready at 2100ms -> accepted cleanly and waits for natural voice end.
+      expect(player.onVoiceStarted('s1', nowMs: 2100), isEmpty);
+      expect(player.tick(3500).whereType<EduPlayerAdvanceEffect>(), isEmpty);
+      expect(player.onVoiceEnded('s1', nowMs: 3600), isEmpty);
+      final advance = player.tick(4050).whereType<EduPlayerAdvanceEffect>().single;
+      expect(advance.toStepId, 's2');
+
+      // 2. Bounded ceiling: if TTS stays stuck loading forever, player still advances after maxVoiceLoadWaitMs + gapMs.
+      final stuckPlayer = EduBoardPlayer(
+        doc: doc,
+        pace: EduBoardWritePace.upstream,
+        gateMs: 1500,
+        gapMs: 450,
+        maxVoiceLoadWaitMs: 4500,
+      )..start(nowMs: 0);
+      stuckPlayer.onVoiceLoadingChanged('s1', loading: true, nowMs: 0);
+      stuckPlayer.tick(1500);
+      expect(stuckPlayer.tick(4400).whereType<EduPlayerAdvanceEffect>(), isEmpty);
+      final fallbackAdvance = stuckPlayer.tick(4960).whereType<EduPlayerAdvanceEffect>().single;
+      expect(fallbackAdvance.toStepId, 's2');
+
+      // 3. Normal-pace long write (> maxVoiceLoadWaitMs) incurs zero extra post-write dead wait when TTS stays stuck.
+      const longStep = EduBoardStep(
+        id: 's-long-normal',
+        columnIndex: 0,
+        order: 0,
+        kind: EduStepKind.derivation,
+        title: '写出幂函数导数',
+        body: '把指数搬到前面做系数，再将指数减一即可得到导函数。',
+        formula: 'f(x) = x^2',
+        why: '导数几何意义即切线斜率',
+      );
+      const longDoc = EduBoardDoc(
+        id: 'b-normal-stuck',
+        title: 'Normal Stuck',
+        columns: [EduBoardColumn(id: 'c1', title: 'Col', steps: [longStep, s2])],
+        steps: [longStep, s2],
+      );
+      final longPlayer = EduBoardPlayer(
+        doc: longDoc,
+        pace: EduBoardWritePace.normal,
+        gateMs: 1500,
+        gapMs: 450,
+        maxVoiceLoadWaitMs: 4500,
+      )..start(nowMs: 0);
+      longPlayer.onVoiceLoadingChanged(longStep.id, loading: true, nowMs: 0);
+      final writeMs = longPlayer.tick(1500).whereType<EduPlayerStartWritingEffect>().single.durationMs;
+      expect(writeMs, greaterThan(4500));
+      final longAdvance = longPlayer.tick(1500 + writeMs + 450).whereType<EduPlayerAdvanceEffect>().single;
+      expect(longAdvance.toStepId, 's2');
+    });
+
+    testWidgets('cold-start autoStartLecture waits for persisted pace hydration and ignores stale doc callbacks', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      const sA = EduBoardStep(
+        id: 'sA',
+        columnIndex: 0,
+        order: 0,
+        kind: EduStepKind.derivation,
+        title: '旧文档第一步',
+        body: '这是一段足够长的旧板书内容，用于验证切文档后旧文档回调不会污染新文档。',
+      );
+      const sB = EduBoardStep(
+        id: 'sB',
+        columnIndex: 0,
+        order: 0,
+        kind: EduStepKind.derivation,
+        title: '新文档第一步',
+        body: '这是一段足够长的新板书内容，用于区分正常慢写与最快 0ms 立即显现。',
+      );
+      const docA = EduBoardDoc(
+        id: 'cold-a',
+        title: 'Cold A',
+        columns: [EduBoardColumn(id: 'c1', title: 'Col', steps: [sA])],
+        steps: [sA],
+      );
+      const docB = EduBoardDoc(
+        id: 'cold-b',
+        title: 'Cold B',
+        columns: [EduBoardColumn(id: 'c1', title: 'Col', steps: [sB])],
+        steps: [sB],
+      );
+
+      // 1. Same ProviderScope + same EduBoardPage state: switching docA -> docB
+      // before pace hydration finishes suppresses docA's stale callback and applies
+      // persisted upstream (0ms) pace to docB.
+      final gate1 = Completer<void>();
+      final archive = EduBoardArchive(rootDir: () async => throw StateError('memory'));
+      final docNotifier = ValueNotifier<EduBoardDoc>(docA);
+      addTearDown(docNotifier.dispose);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            eduBoardWritePaceProvider.overrideWith(() => _DelayedPaceController(gate1, EduBoardWritePace.upstream)),
+          ],
+          child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('zh'),
+            theme: buildLightTheme(),
+            home: ValueListenableBuilder<EduBoardDoc>(
+              valueListenable: docNotifier,
+              builder: (_, doc, _) => EduBoardPage(doc: doc, archive: archive, autoStartLecture: true),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+      Finder card(String id) => find.byWidgetPredicate((w) => w is EduBoardCard && w.step.id == id);
+      expect(tester.widget<EduBoardCard>(card('sA')).writeProgress, 0.0);
+
+      // Switch to docB on the SAME EduBoardPage state BEFORE hydration finishes.
+      docNotifier.value = docB;
+      await tester.pump();
+      expect(tester.widget<EduBoardCard>(card('sB')).writeProgress, 0.0);
+
+      // Complete hydration: docA callback is ignored; docB starts with persisted upstream (0ms) pace!
+      gate1.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 1550));
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(card('sA'), findsNothing);
+      expect(tester.widget<EduBoardCard>(card('sB')).writeProgress, 1.0);
+      expect(tester.takeException(), isNull);
+
+      // 2. Switching from an autoStartLecture docA to a non-autoStart docB before hydration
+      // must NOT allow docA's stale callback to trigger lecture playback on docB.
+      final gate2 = Completer<void>();
+      final autoNotifier = ValueNotifier<(EduBoardDoc, bool)>((docA, true));
+      addTearDown(autoNotifier.dispose);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            eduBoardWritePaceProvider.overrideWith(() => _DelayedPaceController(gate2, EduBoardWritePace.slow)),
+          ],
+          child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('zh'),
+            theme: buildLightTheme(),
+            home: ValueListenableBuilder<(EduBoardDoc, bool)>(
+              valueListenable: autoNotifier,
+              builder: (_, cfg, _) => EduBoardPage(doc: cfg.$1, archive: archive, autoStartLecture: cfg.$2),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(tester.widget<EduBoardCard>(card('sA')).writeProgress, 0.0);
+
+      autoNotifier.value = (docB, false);
+      await tester.pump();
+      gate2.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      // Non-autoStart docB started normal choreography writing (not held at 0 by docA's voice gate).
+      expect(tester.widget<EduBoardCard>(card('sB')).writeProgress, greaterThan(0.0));
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
     });
   });
 }

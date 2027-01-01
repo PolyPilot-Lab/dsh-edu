@@ -517,9 +517,26 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _writingNotifier.holdForVoice(doc.steps.first.id);
     }
     final generation = _restoreGeneration;
+    final selection = _selectionRevision;
+    bool stillCurrent() =>
+        mounted && generation == _restoreGeneration && selection == _selectionRevision && identical(doc, _doc);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || generation != _restoreGeneration || !identical(doc, _doc)) return;
-      unawaited(_revealThrough(_openingCount, onReady: _presentInitial));
+      if (!stillCurrent()) return;
+      void revealAndPresent() {
+        if (!stillCurrent()) return;
+        _waitingForPaceHydration = false;
+        unawaited(_revealThrough(_openingCount, stillWanted: stillCurrent, onReady: _presentInitial));
+      }
+
+      final paceCtrl = ref.read(eduBoardWritePaceProvider.notifier);
+      if (paceCtrl.isLoaded) {
+        revealAndPresent();
+      } else {
+        if (widget.autoStartLecture && doc.steps.isNotEmpty) {
+          _waitingForPaceHydration = true;
+        }
+        unawaited(paceCtrl.ensureLoaded().then((_) => revealAndPresent()));
+      }
     });
   }
 
@@ -1413,11 +1430,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _player!.phase != EduPlayerPhase.done &&
       _player!.phase != EduPlayerPhase.interrupted;
 
+  bool _waitingForPaceHydration = false;
+
   void _stopPlayer() {
+    final wasWaitingForPace = _waitingForPaceHydration;
+    _waitingForPaceHydration = false;
     _awaitingLedger = false;
     _playerTicker?.stop();
-    // Discarding a paused checkpoint also discards the only way to restart a held card.
-    if (_player?.phase == EduPlayerPhase.awaitingVoice || _player?.phase == EduPlayerPhase.interrupted) {
+    // Discarding a paused checkpoint or pre-hydration hold also discards the
+    // only way to restart a held card.
+    if (wasWaitingForPace ||
+        _player?.phase == EduPlayerPhase.awaitingVoice ||
+        _player?.phase == EduPlayerPhase.interrupted) {
       _writingNotifier.finishNow();
     }
     _player?.dispose();
@@ -1535,6 +1559,15 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                 }
               });
               _speakStep(nextStep, forceStart: true, silentIfUnconfigured: true);
+              final nextPhase = ref.read(readAloudProvider).phaseOf(_readIdFor(nextStep));
+              if (nextPhase == ReadAloudPhase.loading) {
+                _handlePlayerEffects(
+                  player.onVoiceLoadingChanged(nextStep.id, loading: true, nowMs: _playerNowMs()),
+                );
+              } else if (nextPhase == ReadAloudPhase.playing) {
+                _autoPlayHeardSpeech = true;
+                _handlePlayerEffects(player.onVoiceStarted(nextStep.id, nowMs: _playerNowMs()));
+              }
             }));
           }
         case EduPlayerResumeEffect(
@@ -1635,7 +1668,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         final activeReadId = _readIdFor(currentStep);
         final prevPhase = prev?.phaseOf(activeReadId) ?? ReadAloudPhase.idle;
         final nextPhase = next.phaseOf(activeReadId);
-        if (nextPhase == ReadAloudPhase.playing) {
+        if (nextPhase == ReadAloudPhase.loading) {
+          if (prevPhase != ReadAloudPhase.loading) {
+            _handlePlayerEffects(
+              player.onVoiceLoadingChanged(currentStep.id, loading: true, nowMs: _playerNowMs()),
+            );
+          }
+        } else if (nextPhase == ReadAloudPhase.playing) {
           if (prevPhase != ReadAloudPhase.playing) {
             _autoPlayHeardSpeech = true;
             _prefetchNextStepFor(currentStep.order);
@@ -1651,6 +1690,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
               ),
             );
           }
+        } else if (prevPhase == ReadAloudPhase.loading && nextPhase == ReadAloudPhase.idle) {
+          _handlePlayerEffects(
+            player.onVoiceLoadingChanged(currentStep.id, loading: false, nowMs: _playerNowMs()),
+          );
         } else if (_autoPlayHeardSpeech &&
             prevPhase == ReadAloudPhase.playing &&
             nextPhase == ReadAloudPhase.idle) {
@@ -1769,6 +1812,29 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   void _startLectureWalkthrough({bool glideCamera = true}) {
     if (_revealedCount == 0 || !mounted) return;
+    final paceCtrl = ref.read(eduBoardWritePaceProvider.notifier);
+    if (!paceCtrl.isLoaded) {
+      final doc = _doc;
+      final generation = _restoreGeneration;
+      final selection = _selectionRevision;
+      final startIdx = _activeIndex >= _doc.steps.length - 1 && _doc.steps.length > 1 ? 0 : _activeIndex;
+      _waitingForPaceHydration = true;
+      _writingNotifier.holdForVoice(_doc.steps[startIdx].id);
+      unawaited(
+        paceCtrl.ensureLoaded().then((_) {
+          if (!mounted ||
+              generation != _restoreGeneration ||
+              selection != _selectionRevision ||
+              !identical(doc, _doc)) {
+            return;
+          }
+          _waitingForPaceHydration = false;
+          _startLectureWalkthrough(glideCamera: glideCamera);
+        }),
+      );
+      return;
+    }
+    _waitingForPaceHydration = false;
     // If already at the final step of a multi-step board, restart cleanly from step 1.
     final prevIndex = _activeIndex;
     final startIdx = _activeIndex >= _doc.steps.length - 1 && _doc.steps.length > 1 ? 0 : _activeIndex;
@@ -1800,8 +1866,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       });
     }
     _speakStep(step, forceStart: true, silentIfUnconfigured: true);
-    final alreadyPlaying = ref.read(readAloudProvider).phaseOf(_readIdFor(step)) == ReadAloudPhase.playing;
-    if (alreadyPlaying) {
+    final phase = ref.read(readAloudProvider).phaseOf(_readIdFor(step));
+    if (phase == ReadAloudPhase.loading) {
+      _handlePlayerEffects(player.onVoiceLoadingChanged(step.id, loading: true, nowMs: _playerNowMs()));
+    } else if (phase == ReadAloudPhase.playing) {
       _autoPlayHeardSpeech = true;
       _handlePlayerEffects(player.onVoiceStarted(step.id, nowMs: _playerNowMs()));
     }

@@ -715,25 +715,44 @@ final eduBoardSplitOpenProvider = NotifierProvider<EduBoardSplitOpenController, 
 /// Persisted whiteboard handwriting stroke speed preference (default: [EduBoardWritePace.normal]).
 class EduBoardWritePaceController extends Notifier<EduBoardWritePace> {
   bool _mutatedLocally = false;
+  bool _loaded = false;
+  Future<void>? _hydrateFuture;
+
+  /// Whether the persisted write pace has finished hydrating (or was explicitly set).
+  bool get isLoaded => _loaded;
 
   @override
   EduBoardWritePace build() {
     _mutatedLocally = false;
+    _loaded = false;
     var disposed = false;
     ref.onDispose(() => disposed = true);
-    unawaited(_hydrate(() => !disposed));
+    _hydrateFuture = _hydrate(() => !disposed);
     return EduBoardWritePace.normal;
   }
 
   Future<void> _hydrate(bool Function() isAlive) async {
-    final saved = await EduBoardStore.loadWritePace();
-    if (!isAlive() || _mutatedLocally || saved == null || saved.isEmpty) return;
-    final parsed = EduBoardWritePace.parse(saved);
-    if (state != parsed) state = parsed;
+    try {
+      final saved = await EduBoardStore.loadWritePace();
+      if (!isAlive() || _mutatedLocally || saved == null || saved.isEmpty) return;
+      final parsed = EduBoardWritePace.parse(saved);
+      if (state != parsed) state = parsed;
+    } finally {
+      if (isAlive()) _loaded = true;
+    }
+  }
+
+  /// Awaits initial storage hydration when still in flight and returns the resolved pace.
+  Future<EduBoardWritePace> ensureLoaded() async {
+    if (!_loaded) {
+      await _hydrateFuture;
+    }
+    return state;
   }
 
   void select(EduBoardWritePace pace) {
     _mutatedLocally = true;
+    _loaded = true;
     if (state != pace) state = pace;
     unawaited(EduBoardStore.saveWritePace(pace.name));
   }
