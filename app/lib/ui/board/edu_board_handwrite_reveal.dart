@@ -1,8 +1,9 @@
 // Progressive handwriting reveal that sweeps across wrapped text lines or a
 // single-line formula while optionally tracking an angled marker or chalk nib.
-// Multi-line text reveals against real laid-out RenderParagraph line boxes so
-// adjacent lines never peek above/below the clip frontier and the nib tracks
-// each line's true left..right glyph bounds without sweeping empty margins.
+// Multi-line text reveals against exact Skia RenderParagraph line slots and
+// tight glyph ink bounds so adjacent lines never peek above the clip frontier,
+// atomic display formulas never split horizontally, and the nib tracks each
+// line's true left..right glyph bounds with a crisp inter-line carriage beat.
 // The reveal follows an external clock. Only an explicitly parked nib ticks.
 
 import 'dart:math' as math;
@@ -15,6 +16,10 @@ import '../theme/motion.dart';
 import 'edu_board_motion.dart';
 
 /// Measured visual line band in the reveal container's local coordinates.
+///
+/// Tracks both tight glyph ink bounds ([top]..[bottom]) and Skia layout line
+/// slot bounds ([slotTop]..[slotBottom]) so inter-line clip boundaries stay
+/// safely inside the whitespace moat above the next line.
 @immutable
 class EduRevealLineBand {
   const EduRevealLineBand({
@@ -22,12 +27,17 @@ class EduRevealLineBand {
     required this.right,
     required this.top,
     required this.bottom,
-  });
+    double? slotTop,
+    double? slotBottom,
+  }) : slotTop = slotTop ?? top,
+       slotBottom = slotBottom ?? bottom;
 
   final double left;
   final double right;
   final double top;
   final double bottom;
+  final double slotTop;
+  final double slotBottom;
 
   double get width => math.max(0.0, right - left);
   double get height => math.max(0.0, bottom - top);
@@ -38,7 +48,9 @@ class EduRevealLineBand {
       (other.left - left).abs() < 0.25 &&
       (other.right - right).abs() < 0.25 &&
       (other.top - top).abs() < 0.25 &&
-      (other.bottom - bottom).abs() < 0.25;
+      (other.bottom - bottom).abs() < 0.25 &&
+      (other.slotTop - slotTop).abs() < 0.25 &&
+      (other.slotBottom - slotBottom).abs() < 0.25;
 
   @override
   int get hashCode => Object.hash(
@@ -46,6 +58,8 @@ class EduRevealLineBand {
     (right * 4).round(),
     (top * 4).round(),
     (bottom * 4).round(),
+    (slotTop * 4).round(),
+    (slotBottom * 4).round(),
   );
 }
 
@@ -88,69 +102,181 @@ class EduRevealLineBandCache extends ChangeNotifier {
   }
 }
 
-/// Extracts merged visual line bands from laid-out [RenderParagraph]s inside [root].
+class _MutableBand {
+  _MutableBand({
+    required this.source,
+    required this.left,
+    required this.right,
+    required this.slotTop,
+    required this.slotBottom,
+    required this.inkTop,
+    required this.inkBottom,
+  });
+
+  /// Owning RenderObject: distinct visual lines from the same RenderParagraph
+  /// are never merged across lines, even when tall inline math spans occur.
+  final RenderObject source;
+  double left;
+  double right;
+  double slotTop;
+  double slotBottom;
+  double inkTop;
+  double inkBottom;
+}
+
+/// Extracts exact visual line bands from laid-out [RenderParagraph]s and atomic
+/// display blocks (`MetaData(metaData: #dshRevealAtomic)`) inside [root].
 ///
-/// Returns an empty list when the subtree has no paragraphs (such as a solid
-/// placeholder box), allowing callers to fall back seamlessly to the uniform
-/// [lineHeight] grid.
+/// Returns an empty list when the subtree has no paragraphs or atomic blocks
+/// (such as a solid placeholder box), allowing callers to fall back seamlessly
+/// to the uniform [lineHeight] grid.
 List<EduRevealLineBand> _extractVisualLineBands(RenderBox root) {
   if (!root.hasSize || root.size.isEmpty) return const [];
-  final raw = <Rect>[];
-  var sawParagraph = false;
+  final extracted = <_MutableBand>[];
+  var sawVisualNode = false;
 
   void visit(RenderObject node) {
-    if (node is RenderParagraph) {
-      sawParagraph = true;
-      final plain = node.text.toPlainText(includeSemanticsLabels: false);
-      if (plain.isEmpty) return;
-      final boxes = node.getBoxesForSelection(
-        TextSelection(baseOffset: 0, extentOffset: plain.length),
-        boxHeightStyle: ui.BoxHeightStyle.tight,
-      );
-      if (boxes.isEmpty) return;
-      final transform = node.getTransformTo(root);
-      for (final box in boxes) {
-        final rect = MatrixUtils.transformRect(transform, box.toRect());
-        if (!rect.left.isFinite || !rect.top.isFinite || !rect.right.isFinite || !rect.bottom.isFinite) {
-          continue;
+    if (node is RenderMetaData && node.metaData == #dshRevealAtomic) {
+      if (node.hasSize && !node.size.isEmpty) {
+        final rect = MatrixUtils.transformRect(node.getTransformTo(root), Offset.zero & node.size);
+        if (rect.left.isFinite &&
+            rect.top.isFinite &&
+            rect.right.isFinite &&
+            rect.bottom.isFinite &&
+            rect.width > 0.5 &&
+            rect.height > 0.5) {
+          sawVisualNode = true;
+          extracted.add(
+            _MutableBand(
+              source: node,
+              left: rect.left,
+              right: rect.right,
+              slotTop: rect.top,
+              slotBottom: rect.bottom,
+              inkTop: rect.top,
+              inkBottom: rect.bottom,
+            ),
+          );
         }
-        if (rect.width <= 0.5 || rect.height <= 0.5) continue;
-        raw.add(rect);
       }
-      // Do not descend into inline WidgetSpan children (e.g. inline $x^2$);
-      // getBoxesForSelection already includes their exact line placeholder box.
+      // Keep display math / atomic blocks intact as one horizontal reveal unit.
       return;
     }
+
+    if (node is RenderParagraph) {
+      sawVisualNode = true;
+      final plain = node.text.toPlainText(includeSemanticsLabels: false);
+      if (plain.isEmpty) return;
+      final sel = TextSelection(baseOffset: 0, extentOffset: plain.length);
+      final maxBoxes = node.getBoxesForSelection(sel, boxHeightStyle: ui.BoxHeightStyle.max);
+      if (maxBoxes.isEmpty) return;
+      final tightBoxes = node.getBoxesForSelection(sel, boxHeightStyle: ui.BoxHeightStyle.tight);
+      final transform = node.getTransformTo(root);
+
+      // Group runs within the same RenderParagraph strictly by Skia's layout
+      // line slot (BoxHeightStyle.max gives identical top/bottom to every run
+      // and WidgetSpan on the same visual line, never merging line k with k+1).
+      final paraLines = <_MutableBand>[];
+      for (var i = 0; i < maxBoxes.length; i++) {
+        final maxRect = MatrixUtils.transformRect(transform, maxBoxes[i].toRect());
+        if (!maxRect.left.isFinite || !maxRect.top.isFinite || !maxRect.right.isFinite || !maxRect.bottom.isFinite) {
+          continue;
+        }
+        if (maxRect.width <= 0.5 || maxRect.height <= 0.5) continue;
+
+        var inkRect = maxRect;
+        if (i < tightBoxes.length) {
+          final candidate = MatrixUtils.transformRect(transform, tightBoxes[i].toRect());
+          if (candidate.left.isFinite &&
+              candidate.top.isFinite &&
+              candidate.right.isFinite &&
+              candidate.bottom.isFinite &&
+              candidate.width > 0.5 &&
+              candidate.height > 0.5 &&
+              candidate.overlaps(maxRect.inflate(2.0))) {
+            inkRect = candidate;
+          }
+        }
+
+        _MutableBand? match;
+        for (final line in paraLines) {
+          if ((line.slotTop - maxRect.top).abs() <= 0.75 && (line.slotBottom - maxRect.bottom).abs() <= 0.75) {
+            match = line;
+            break;
+          }
+        }
+        if (match != null) {
+          match
+            ..left = math.min(match.left, math.min(maxRect.left, inkRect.left))
+            ..right = math.max(match.right, math.max(maxRect.right, inkRect.right))
+            ..slotTop = math.min(match.slotTop, maxRect.top)
+            ..slotBottom = math.max(match.slotBottom, maxRect.bottom)
+            ..inkTop = math.min(match.inkTop, inkRect.top)
+            ..inkBottom = math.max(match.inkBottom, inkRect.bottom);
+        } else {
+          paraLines.add(
+            _MutableBand(
+              source: node,
+              left: math.min(maxRect.left, inkRect.left),
+              right: math.max(maxRect.right, inkRect.right),
+              slotTop: maxRect.top,
+              slotBottom: maxRect.bottom,
+              inkTop: inkRect.top,
+              inkBottom: inkRect.bottom,
+            ),
+          );
+        }
+      }
+      extracted.addAll(paraLines);
+      // Stop here: inline WidgetSpan children (e.g. inline $x^2$) are already
+      // represented by their exact line placeholder TextBox in this paragraph.
+      return;
+    }
+
     node.visitChildren(visit);
   }
 
   root.visitChildren(visit);
-  if (!sawParagraph || raw.isEmpty) return const [];
+  if (!sawVisualNode || extracted.isEmpty) return const [];
 
-  // Group boxes sharing the same visual line (mixed styles, bold/italic runs,
-  // inline math spans, or a leading bullet/icon beside the first text line).
-  raw.sort((a, b) {
-    final cmpY = (a.top + a.bottom).compareTo(b.top + b.bottom);
+  extracted.sort((a, b) {
+    final cmpY = a.slotTop.compareTo(b.slotTop);
     return cmpY != 0 ? cmpY : a.left.compareTo(b.left);
   });
 
-  final merged = <Rect>[];
-  for (final r in raw) {
-    if (merged.isEmpty) {
-      merged.add(r);
-      continue;
+  // Merge side-by-side items from DIFFERENT RenderObjects sharing the same
+  // visual row (e.g. a bullet marker or leading icon beside line 1 of a list
+  // item, or two columns of a table row) without ever merging distinct lines
+  // of the same RenderParagraph.
+  final merged = <_MutableBand>[];
+  for (final band in extracted) {
+    _MutableBand? target;
+    for (final existing in merged) {
+      if (identical(existing.source, band.source)) continue;
+      final existingMid = (existing.slotTop + existing.slotBottom) * 0.5;
+      final bandMid = (band.slotTop + band.slotBottom) * 0.5;
+      final sameRow =
+          (bandMid >= existing.slotTop && bandMid <= existing.slotBottom) ||
+          (existingMid >= band.slotTop && existingMid <= band.slotBottom);
+      if (sameRow) {
+        target = existing;
+        break;
+      }
     }
-    final prev = merged.last;
-    final overlap = math.min(prev.bottom, r.bottom) - math.max(prev.top, r.top);
-    final minH = math.min(prev.height, r.height);
-    if (overlap >= minH * 0.35) {
-      merged[merged.length - 1] = prev.expandToInclude(r);
+    if (target != null) {
+      target
+        ..left = math.min(target.left, band.left)
+        ..right = math.max(target.right, band.right)
+        ..slotTop = math.min(target.slotTop, band.slotTop)
+        ..slotBottom = math.max(target.slotBottom, band.slotBottom)
+        ..inkTop = math.min(target.inkTop, band.inkTop)
+        ..inkBottom = math.max(target.inkBottom, band.inkBottom);
     } else {
-      merged.add(r);
+      merged.add(band);
     }
   }
 
-  merged.sort((a, b) => a.top.compareTo(b.top));
+  merged.sort((a, b) => a.slotTop.compareTo(b.slotTop));
   final maxW = root.size.width;
   final maxH = root.size.height;
   return [
@@ -158,8 +284,10 @@ List<EduRevealLineBand> _extractVisualLineBands(RenderBox root) {
       EduRevealLineBand(
         left: r.left.clamp(0.0, maxW),
         right: r.right.clamp(0.0, maxW),
-        top: r.top.clamp(0.0, maxH),
-        bottom: r.bottom.clamp(0.0, maxH),
+        top: r.inkTop.clamp(0.0, maxH),
+        bottom: r.inkBottom.clamp(0.0, maxH),
+        slotTop: r.slotTop.clamp(0.0, maxH),
+        slotBottom: r.slotBottom.clamp(0.0, maxH),
       ),
   ];
 }
@@ -177,7 +305,7 @@ class _RevealGeometry {
     required this.lineFrac,
     required this.tipX,
     required this.tipY,
-    required this.activeRight,
+    required this.inLinePause,
   });
 
   final int activeLine;
@@ -188,7 +316,7 @@ class _RevealGeometry {
   final double lineFrac;
   final double tipX;
   final double tipY;
-  final double activeRight;
+  final bool inLinePause;
 
   static _RevealGeometry compute({
     required Size size,
@@ -208,7 +336,7 @@ class _RevealGeometry {
         lineFrac: p,
         tipX: size.width * p,
         tipY: size.height * 0.62,
-        activeRight: size.width,
+        inLinePause: false,
       );
     }
 
@@ -234,8 +362,21 @@ class _RevealGeometry {
       lineFrac: lineFrac,
       tipX: size.width * lineFrac,
       tipY: activeTop + rowH * 0.62,
-      activeRight: size.width,
+      inLinePause: false,
     );
+  }
+
+  /// Places the clip boundary inside the whitespace gap between [upper] and
+  /// [lower], biased closer to [upper.bottom] so 65% of the gap forms a safety
+  /// moat above [lower.top] against cursive ascender overhang and high-DPR AA.
+  static double _splitYBetween(EduRevealLineBand upper, EduRevealLineBand lower, double maxH) {
+    final inkGap = lower.top - upper.bottom;
+    if (inkGap > 0.0) {
+      final biased = upper.bottom + inkGap * 0.35;
+      final maxSafe = inkGap >= 1.5 ? lower.top - 0.75 : biased;
+      return math.min(biased, maxSafe).clamp(0.0, maxH);
+    }
+    return ((upper.slotBottom + lower.slotTop) * 0.5).clamp(0.0, maxH);
   }
 
   static _RevealGeometry _computeFromBands({
@@ -244,39 +385,46 @@ class _RevealGeometry {
     required List<EduRevealLineBand> bands,
   }) {
     // Allocate reveal progress proportionally to each visual line's actual width
-    // (with a floor so 1-char lines remain perceptible) for constant pen velocity.
+    // with a brief carriage-return beat between consecutive lines so each line
+    // settles crisply before the next line starts.
     const minBandWeight = 24.0;
+    const interLinePauseWeight = 18.0;
     var totalWeight = 0.0;
     final weights = List<double>.filled(bands.length, 0.0);
     for (var i = 0; i < bands.length; i++) {
       final w = math.max(minBandWeight, bands[i].width);
       weights[i] = w;
       totalWeight += w;
+      if (i < bands.length - 1) totalWeight += interLinePauseWeight;
     }
 
     final target = progress * totalWeight;
     var activeLine = bands.length - 1;
     var acc = 0.0;
     var lineFrac = 1.0;
+    var inLinePause = false;
     for (var i = 0; i < bands.length; i++) {
-      final nextAcc = acc + weights[i];
-      if (target < nextAcc || i == bands.length - 1) {
+      final lineEnd = acc + weights[i];
+      if (target < lineEnd || i == bands.length - 1) {
         activeLine = i;
         lineFrac = ((target - acc) / weights[i]).clamp(0.0, 1.0);
         break;
       }
-      acc = nextAcc;
+      final pauseEnd = lineEnd + interLinePauseWeight;
+      if (target < pauseEnd) {
+        activeLine = i;
+        lineFrac = 1.0;
+        inLinePause = true;
+        break;
+      }
+      acc = pauseEnd;
     }
 
     final band = bands[activeLine];
-    // Split clip boundaries dead-center in the whitespace gap between adjacent
-    // glyph boxes so line i+1 never peeks above line i's clip edge.
-    final activeTop = activeLine == 0
-        ? 0.0
-        : ((bands[activeLine - 1].bottom + band.top) * 0.5).clamp(0.0, size.height);
+    final activeTop = activeLine == 0 ? 0.0 : _splitYBetween(bands[activeLine - 1], band, size.height);
     final activeBottom = activeLine == bands.length - 1
         ? size.height
-        : ((band.bottom + bands[activeLine + 1].top) * 0.5).clamp(activeTop, size.height);
+        : math.max(activeTop, _splitYBetween(band, bands[activeLine + 1], size.height));
     final tipX = band.left + band.width * lineFrac;
     final tipY = band.top + band.height * 0.62;
 
@@ -289,7 +437,7 @@ class _RevealGeometry {
       lineFrac: lineFrac,
       tipX: tipX,
       tipY: tipY,
-      activeRight: band.right,
+      inLinePause: inLinePause,
     );
   }
 }
@@ -395,7 +543,9 @@ class _EduBoardHandwriteRevealState extends State<EduBoardHandwriteReveal> {
               child: widget.child,
             ),
           );
-    if (!done && !widget.showNib) return ink;
+    if (!done && !widget.showNib) {
+      return bandsCache == null ? ink : _LineBandProbe(measuredBands: bandsCache, child: ink);
+    }
 
     Widget nib([Animation<double>? pulse, Offset? tip]) => CustomPaint(
       painter: EduBoardHandwritingNibPainter(
@@ -409,7 +559,7 @@ class _EduBoardHandwriteRevealState extends State<EduBoardHandwriteReveal> {
         measuredBands: done ? null : bandsCache,
       ),
     );
-    return Stack(
+    final content = Stack(
       fit: StackFit.passthrough,
       clipBehavior: Clip.none,
       children: [
@@ -425,12 +575,69 @@ class _EduBoardHandwriteRevealState extends State<EduBoardHandwriteReveal> {
         ),
       ],
     );
+    return !done && bandsCache != null
+        ? _LineBandProbe(measuredBands: bandsCache, child: content)
+        : content;
+  }
+}
+
+// Probes laid-out RenderParagraph line boxes and atomic display-math blocks
+// once per layout pass right before ClipPath, _Feather, and NibPainter paint
+// (during paint, after flushLayout finishes so reading descendant sizes never
+// trips Flutter's debug sizeAccessAllowed assertion).
+class _LineBandProbe extends SingleChildRenderObjectWidget {
+  const _LineBandProbe({
+    required this.measuredBands,
+    required super.child,
+  });
+
+  final EduRevealLineBandCache measuredBands;
+
+  @override
+  _RenderLineBandProbe createRenderObject(BuildContext context) => _RenderLineBandProbe(measuredBands);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderLineBandProbe renderObject) {
+    renderObject.measuredBands = measuredBands;
+  }
+}
+
+class _RenderLineBandProbe extends RenderProxyBox {
+  _RenderLineBandProbe(this._measuredBands);
+
+  EduRevealLineBandCache _measuredBands;
+  bool _needsMeasure = true;
+  Size? _lastMeasuredSize;
+
+  set measuredBands(EduRevealLineBandCache value) {
+    if (identical(_measuredBands, value)) return;
+    _measuredBands = value;
+    _needsMeasure = true;
+    markNeedsPaint();
+  }
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    _needsMeasure = true;
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (_needsMeasure) {
+      _needsMeasure = false;
+      final changed = _measuredBands.update(_extractVisualLineBands(this));
+      if (changed && _lastMeasuredSize == size) {
+        _measuredBands.scheduleNotify();
+      }
+      _lastMeasuredSize = size;
+    }
+    super.paint(context, offset);
   }
 }
 
 // ShaderMask normally covers the entire box. Restrict the layer's mask rect
-// to the active strip so the same x coordinates on previous lines stay opaque,
-// while probing the laid-out RenderParagraph line boxes once per layout pass.
+// to the active strip so the same x coordinates on previous lines stay opaque.
 class _Feather extends SingleChildRenderObjectWidget {
   const _Feather({
     required this.clipper,
@@ -470,23 +677,11 @@ class _RenderFeather extends RenderProxyBox {
   set measuredBands(EduRevealLineBandCache? value) {
     if (identical(_measuredBands, value)) return;
     _measuredBands = value;
-    markNeedsLayout();
+    markNeedsPaint();
   }
 
   @override
   bool get alwaysNeedsCompositing => true;
-
-  @override
-  void performLayout() {
-    final prevSize = hasSize ? size : null;
-    super.performLayout();
-    final cache = _measuredBands;
-    if (cache == null || _clipper.singleLine) return;
-    final changed = cache.update(_extractVisualLineBands(this));
-    if (changed && prevSize == size) {
-      cache.scheduleNotify();
-    }
-  }
 
   @override
   void paint(PaintingContext context, Offset offset) {
@@ -497,6 +692,13 @@ class _RenderFeather extends RenderProxyBox {
       singleLine: _clipper.singleLine,
       lineBands: _measuredBands?.bands,
     );
+    // During the brief carriage-return beat at the end of a completed line,
+    // keep the finished line 100% opaque without fading its trailing characters.
+    if (geo.inLinePause) {
+      layer = null;
+      super.paint(context, offset);
+      return;
+    }
     final strip = Rect.fromLTRB(
       geo.tipX - _width,
       geo.activeLine == 0 ? -_clipper.overhang : geo.activeTop,
@@ -586,6 +788,10 @@ class EduBoardHandwritingClipper extends CustomClipper<Path> {
   final double overhang;
   final List<EduRevealLineBand>? lineBands;
   final EduRevealLineBandCache? _measuredBands;
+
+  /// Exposes the currently active visual line bands for test assertions.
+  @visibleForTesting
+  List<EduRevealLineBand> get resolvedBands => _effectiveBands ?? const [];
 
   List<EduRevealLineBand>? get _effectiveBands {
     final explicit = lineBands;

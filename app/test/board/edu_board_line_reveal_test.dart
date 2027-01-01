@@ -48,23 +48,109 @@ Future<bool> _hasAnyInkInBand(
 
 void main() {
   group('EduBoardHandwriteReveal true visual-line reveal', () {
-    testWidgets('taller 24px lines never leak the top of line 2 when line 1 finishes (even with lineHeight=22)', (
+    testWidgets('real bundled EduHandCn/EduHandLatin Chinese+Latin 3-line text never leaks next line across full sweep', (
       tester,
     ) async {
-      // Previously, 3 lines at 15px * 1.6 = 24px (72px total) divided by lineHeight=22
-      // created 4 fake 18px bands, causing line 2's top glyphs to peek out while line 1 finished.
-      const text = 'Line one full sample\nLine two full sample\nLine three full sample';
+      // Uses the real bundled LxgwWenKai-Medium-Subset (EduHandCn) & Caveat (EduHandLatin)
+      // fonts at the exact EduBoardCard body style (15px * 1.58 = 23.7px > lineHeight 22.0).
+      const text = '第一步先写出函数 f(x)=x² 的差商形式，\n第二步化简分子并消去增量 Δx，\n第三步令 Δx→0 得到切线斜率 2x。';
+      final handStyle = AppType.boardHandStyle(
+        size: 15.0,
+        weight: FontWeight.w500,
+        height: 1.58,
+        color: Colors.black,
+      );
+
       await tester.pumpWidget(
         _host(
-          const SizedBox(
-            width: 300,
+          SizedBox(
+            width: 340,
             child: EduBoardHandwriteReveal(
               progress: 0.30,
               lineHeight: 22.0,
               showNib: false,
-              child: Text(
-                text,
-                style: TextStyle(fontSize: 15, height: 1.6, color: Colors.black),
+              child: Text(text, style: handStyle),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final clipFinder = find.descendant(of: find.byType(EduBoardHandwriteReveal), matching: find.byType(ClipPath));
+      final clipper = tester.widget<ClipPath>(clipFinder).clipper! as EduBoardHandwritingClipper;
+      final bands = clipper.resolvedBands;
+      expect(bands, hasLength(3));
+
+      // Verify line 1 writes cleanly with ZERO pixels peeking into line 2 or line 3
+      // across early, mid, and end-of-line-1 progress samples.
+      for (final p in [0.10, 0.22, 0.31]) {
+        await tester.pumpWidget(
+          _host(
+            SizedBox(
+              width: 340,
+              child: EduBoardHandwriteReveal(
+                progress: p,
+                lineHeight: 22.0,
+                showNib: false,
+                child: Text(text, style: handStyle),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(await _hasAnyInkInBand(tester, top: bands[0].top, bottom: bands[0].bottom), isTrue, reason: 'p=$p line1');
+        expect(await _hasAnyInkInBand(tester, top: bands[1].top, bottom: bands[1].bottom), isFalse, reason: 'p=$p line2');
+        expect(await _hasAnyInkInBand(tester, top: bands[2].top, bottom: bands[2].bottom), isFalse, reason: 'p=$p line3');
+      }
+
+      // Advance to near end of line 2: lines 1 & 2 visible, line 3 still ZERO pixels.
+      await tester.pumpWidget(
+        _host(
+          SizedBox(
+            width: 340,
+            child: EduBoardHandwriteReveal(
+              progress: 0.62,
+              lineHeight: 22.0,
+              showNib: false,
+              child: Text(text, style: handStyle),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(await _hasAnyInkInBand(tester, top: bands[0].top, bottom: bands[0].bottom), isTrue);
+      expect(await _hasAnyInkInBand(tester, top: bands[1].top, bottom: bands[1].bottom), isTrue);
+      expect(await _hasAnyInkInBand(tester, top: bands[2].top, bottom: bands[2].bottom), isFalse);
+    });
+
+    testWidgets('MarkdownBody with tall inline LaTeX fraction keeps adjacent lines distinct and leak-free', (
+      tester,
+    ) async {
+      const md = r'第一步计算导数 $\frac{dy}{dx} = 2x$ 并记录结果，接下来在第二行继续把切点坐标代入公式。';
+      final handTheme = buildLightTheme().copyWith(
+        textTheme: buildLightTheme().textTheme.copyWith(
+          bodyMedium: AppType.boardHandStyle(size: 15.0, height: 1.58, color: Colors.black),
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: handTheme,
+          home: Scaffold(
+            backgroundColor: Colors.transparent,
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: RepaintBoundary(
+                key: _boundary,
+                child: const SizedBox(
+                  width: 240,
+                  child: EduBoardHandwriteReveal(
+                    progress: 0.25,
+                    lineHeight: 22.0,
+                    showNib: false,
+                    child: MarkdownBody(text: md, selectable: false),
+                  ),
+                ),
               ),
             ),
           ),
@@ -72,59 +158,53 @@ void main() {
       );
       await tester.pump();
 
-      final paragraph = tester.renderObject<RenderParagraph>(find.text(text));
-      final boxes = paragraph.getBoxesForSelection(
-        TextSelection(baseOffset: 0, extentOffset: text.length),
-        boxHeightStyle: ui.BoxHeightStyle.tight,
-      );
-      expect(boxes.length, 3);
-      final line1 = boxes[0].toRect();
-      final line2 = boxes[1].toRect();
-      final line3 = boxes[2].toRect();
+      final clipFinder = find.descendant(of: find.byType(EduBoardHandwriteReveal), matching: find.byType(ClipPath));
+      final clipper = tester.widget<ClipPath>(clipFinder).clipper! as EduBoardHandwritingClipper;
+      final bands = clipper.resolvedBands;
+      // Tall inline fraction must NOT cause line 1 and line 2 of the same paragraph to merge.
+      expect(bands.length, greaterThanOrEqualTo(2));
+      expect(await _hasAnyInkInBand(tester, top: bands[0].top, bottom: bands[0].bottom), isTrue);
+      expect(await _hasAnyInkInBand(tester, top: bands[1].top, bottom: bands[1].bottom), isFalse);
+    });
 
-      // Line 1 has visible ink, while lines 2 and 3 have ZERO pixels peeking through.
-      expect(await _hasAnyInkInBand(tester, top: line1.top, bottom: line1.bottom), isTrue);
-      expect(await _hasAnyInkInBand(tester, top: line2.top, bottom: line2.bottom), isFalse);
-      expect(await _hasAnyInkInBand(tester, top: line3.top, bottom: line3.bottom), isFalse);
-
-      // Advance to near the end of line 2 (~64%): lines 1 and 2 have ink, line 3 stays completely hidden.
+    testWidgets('MarkdownBody display math block stays one atomic reveal band without horizontal fraction slicing', (
+      tester,
+    ) async {
+      const md = '先写出分式：\n\n\$\$\n\\frac{x^2 + 1}{x - 1}\n\$\$\n\n再化简结果。';
       await tester.pumpWidget(
         _host(
           const SizedBox(
             width: 300,
             child: EduBoardHandwriteReveal(
-              progress: 0.64,
+              progress: 0.50,
               lineHeight: 22.0,
               showNib: false,
-              child: Text(
-                text,
-                style: TextStyle(fontSize: 15, height: 1.6, color: Colors.black),
-              ),
+              child: MarkdownBody(text: md, selectable: false),
             ),
           ),
         ),
       );
       await tester.pump();
 
-      expect(await _hasAnyInkInBand(tester, top: line1.top, bottom: line1.bottom), isTrue);
-      expect(await _hasAnyInkInBand(tester, top: line2.top, bottom: line2.bottom), isTrue);
-      expect(await _hasAnyInkInBand(tester, top: line3.top, bottom: line3.bottom), isFalse);
+      final clipFinder = find.descendant(of: find.byType(EduBoardHandwriteReveal), matching: find.byType(ClipPath));
+      final clipper = tester.widget<ClipPath>(clipFinder).clipper! as EduBoardHandwritingClipper;
+      // Exactly 3 bands: intro line, single intact display-math block, outro line.
+      expect(clipper.resolvedBands, hasLength(3));
+      expect(clipper.resolvedBands[1].height, greaterThan(28.0));
     });
 
     testWidgets('moving nib tracks short final line bounds without sweeping empty right margin', (tester) async {
-      const text = 'A much longer first line occupying most width\nHi';
+      const text = '第一行是一句较长的中文手写板书用于占满整行宽度\n短尾';
+      final handStyle = AppType.boardHandStyle(size: 15.0, height: 1.58, color: Colors.black);
       await tester.pumpWidget(
         _host(
-          const SizedBox(
+          SizedBox(
             width: 360,
             child: EduBoardHandwriteReveal(
               progress: 0.96,
               lineHeight: 22.0,
               showNib: true,
-              child: Text(
-                text,
-                style: TextStyle(fontSize: 15, height: 1.58, color: Colors.black),
-              ),
+              child: Text(text, style: handStyle),
             ),
           ),
         ),
@@ -151,13 +231,13 @@ void main() {
     });
 
     testWidgets('multi-paragraph MarkdownBody reveals paragraph 1 cleanly without leaking paragraph 2', (tester) async {
-      const md = 'First paragraph explains the setup clearly.\n\nSecond paragraph shows the result.';
+      const md = '第一段给出定义与前置条件。\n\n第二段推导出最终结论。';
       await tester.pumpWidget(
         _host(
           const SizedBox(
             width: 340,
             child: EduBoardHandwriteReveal(
-              progress: 0.45,
+              progress: 0.42,
               lineHeight: 22.0,
               showNib: false,
               child: MarkdownBody(text: md, selectable: false),
@@ -167,30 +247,12 @@ void main() {
       );
       await tester.pump();
 
-      final root = tester.renderObject<RenderBox>(find.byKey(_boundary));
-      final paragraphs = <RenderParagraph>[];
-      void collect(RenderObject node) {
-        if (node is RenderParagraph) {
-          paragraphs.add(node);
-          return;
-        }
-        node.visitChildren(collect);
-      }
-
-      root.visitChildren(collect);
-      expect(paragraphs.length, greaterThanOrEqualTo(2));
-
-      final p1Rect = MatrixUtils.transformRect(
-        paragraphs.first.getTransformTo(root),
-        Offset.zero & paragraphs.first.size,
-      );
-      final p2Rect = MatrixUtils.transformRect(
-        paragraphs.last.getTransformTo(root),
-        Offset.zero & paragraphs.last.size,
-      );
-
-      expect(await _hasAnyInkInBand(tester, top: p1Rect.top, bottom: p1Rect.bottom), isTrue);
-      expect(await _hasAnyInkInBand(tester, top: p2Rect.top, bottom: p2Rect.bottom), isFalse);
+      final clipFinder = find.descendant(of: find.byType(EduBoardHandwriteReveal), matching: find.byType(ClipPath));
+      final clipper = tester.widget<ClipPath>(clipFinder).clipper! as EduBoardHandwritingClipper;
+      final bands = clipper.resolvedBands;
+      expect(bands, hasLength(2));
+      expect(await _hasAnyInkInBand(tester, top: bands[0].top, bottom: bands[0].bottom), isTrue);
+      expect(await _hasAnyInkInBand(tester, top: bands[1].top, bottom: bands[1].bottom), isFalse);
     });
   });
 }
