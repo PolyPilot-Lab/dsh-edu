@@ -97,6 +97,43 @@ void main() {
     expect(analyzed.questions.last.maskedAnswer, '9');
   });
 
+  test('blank rows keep unquoted keys hidden before a numbered question', () {
+    for (final source in [
+      '"题目","答案"\n\n最大行星？,木星\n\n2. 计算1+1？\n答案：2',
+      '题目,答案\r\n \r\n\r\n最大行星？,木星\r\n\r\n2. 计算1+1？\r\n答案：2',
+      '题目\t答案\n\n最大行星？\t木星\n\n2. 计算1+1？\n答案：2',
+    ]) {
+      final analyzed = EduMaterialIntakePipeline.analyze(fileName: '卷子.csv', rawText: source);
+      final view = redactMaterialPages([EduSourcePageRecord(pageNumber: 1, text: source)], analyzed.questions);
+      expect(analyzed.firstQuestionStem, '最大行星？', reason: source);
+      expect(analyzed.questions.map((q) => q.maskedAnswer), ['木星', '2'], reason: source);
+      expect(view.maskedAnswer, contains('木星'));
+      expect(view.safePageText, contains('计算1+1？'));
+      for (final preview in [
+        view.safePageText,
+        analyzed.questions.first.buildStudentPrompt(),
+        for (final mode in ['practiceMasked', 'whiteboardLecture', 'quickReference'])
+          EduMaterialIntakePipeline.buildIntakePrompt(subject: '地理', analyzed: analyzed, modeName: mode),
+      ]) {
+        expect(preview, isNot(contains('木星')), reason: source);
+      }
+    }
+  });
+
+  test('blank rows between CSV records preserve columns and keep a multiline answer out of prose', () {
+    const source =
+        '题目,答案\n"地球的卫星？","月球"\n\n'
+        '最大行星？,木星\n\n'
+        '下一题？,"第一行\n\n2. SECRET ""引号""？\n末行"\n\n'
+        '最小行星？,水星\n\n4. 请计算 "4,5" 中两数之和？\n答案：9';
+    final analyzed = EduMaterialIntakePipeline.analyze(fileName: '卷子.csv', rawText: source);
+    final view = redactMaterialPages(const [EduSourcePageRecord(pageNumber: 1, text: source)], analyzed.questions);
+    expect(analyzed.questions.map((q) => q.maskedAnswer), ['月球', '木星', '水星', '9']);
+    expect(view.safePageText, contains('请计算 "4,5" 中两数之和？'));
+    expect(view.safePageText, isNot(matches(RegExp('木星|月球|水星|SECRET'))));
+    expect(analyzed.questions.map((q) => q.buildStudentPrompt()).join(), isNot(matches(RegExp('木星|月球|水星|SECRET'))));
+  });
+
   test('ambiguous CSV rows and multiline continuations never become free-text questions', () {
     for (final source in [
       '"题目","答案","解析"\n"最大行星？","SECRET","未闭合',

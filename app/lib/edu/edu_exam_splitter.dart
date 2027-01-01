@@ -516,6 +516,13 @@ class _TableSpec {
   final int whyCol;
   final int hintCol;
 
+  bool matchesRow(String row) {
+    if (delimiter != ',' || !row.contains('"')) return row.contains(delimiter);
+    // A leading quote can open a multiline field. In ordinary numbered
+    // questions a quoted expression such as "4,5" is not a column boundary.
+    return row.startsWith('"') || row.replaceAll(_quotedSpan, '').contains(',');
+  }
+
   List<String>? splitRow(String row) {
     final count = columnCount;
     if (count == null) return null;
@@ -527,6 +534,7 @@ class _TableSpec {
 
 // Consume the separator with each field so a malformed quote cannot shift an
 // answer into a visible column. A final comma still produces an empty field.
+final _quotedSpan = RegExp(r'"[^"]*"');
 final _csvField = RegExp(r'(?: *"((?:[^"]|"")*)" *|([^",]*))(,|$)');
 
 List<String>? _tableCells(String row, String delimiter) {
@@ -825,17 +833,14 @@ List<EduParsedQuestion> _splitSegments(List<({String pageLabel, String text})> s
       var row = _cleanLine(rawLine.trim());
       if (row.isEmpty) {
         if (!inKey && current != null) current!.hadBlankLine = true;
-        if (table?.delimiter == ',' && i + 1 < lines.length) {
-          final next = lines[i + 1].trim();
-          if (next.isEmpty || RegExp(r'(^|,)\s*"').hasMatch(next)) continue;
-        }
-        table = null;
+        // Blank lines can separate records. Let the next nonempty row
+        // decide whether this table has ended before parsing it as prose.
         continue;
       }
 
       // Structured table rows are sanitized cell-by-cell so a poisoned whyCol/hintCol
       // is stripped cleanly while a poisoned promptCol/optionCol drops the row.
-      if (table != null && (row.contains(table.delimiter) || (table.delimiter == ',' && row.startsWith('"')))) {
+      if (table != null && table.matchesRow(row)) {
         final nextHeader = _detectTableHeader(row);
         if (nextHeader != null) {
           table = nextHeader;
