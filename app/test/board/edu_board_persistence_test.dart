@@ -321,6 +321,27 @@ void main() {
     expect(replaced.inkJson, _stroke(10));
   });
 
+  test('a longer chat replay cannot roll back a shorter voice edit, but new steps still append', () async {
+    final root = await Directory.systemTemp.createTemp('dsh-board-voice-replay-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(rootDir: () async => root);
+    final original = _branch(_board('A'));
+    final raw = encodeEduBoard(original);
+    final card = EduBoardSnapshot.fromDoc(original, rawBoardJson: raw, inkJson: _stroke(20));
+    final voice = parseEduBoard(_source('A').replaceFirst('Problem A', 'New solution'))!;
+    await archive.saveDocument(card);
+    await archive.saveDocument(EduBoardSnapshot.fromDoc(voice), liveUpdate: true);
+    final reopened = EduBoardArchive(rootDir: () async => root);
+    expect(await reopened.saveDocument(card), isNull);
+    expect(await reopened.saveDocument(EduBoardSnapshot.fromDoc(original)), isNull);
+    final saved = (await reopened.loadSnapshot('A'))!;
+    expect(saved.parseBoardDoc()!.steps.single.body, 'New solution');
+    expect(saved.inkJson, _stroke(20));
+    final appended = await reopened.saveDocument(EduBoardSnapshot.fromDoc(_branch(voice)));
+    expect(appended!.stepCount, 2);
+    expect(appended.parseBoardDoc()!.steps.first.body, 'New solution');
+  });
+
   test('raw chat replays preserve same-length updates and still allow subsequent replacements', () async {
     final root = await Directory.systemTemp.createTemp('dsh-board-revisions-');
     addTearDown(() => root.delete(recursive: true));

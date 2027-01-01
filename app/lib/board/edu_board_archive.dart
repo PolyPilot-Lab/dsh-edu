@@ -272,7 +272,7 @@ final class EduBoardSnapshot {
   }
 
   // Earlier previews could count a later column too soon after clipping the first.
-  static const _previewVersion = 2;
+  static const _previewVersion = 3;
 
   Map<String, Object?> get _previewJson => {
     'version': _previewVersion,
@@ -493,12 +493,17 @@ class EduBoardArchive {
     final newLength = next?.steps.length ?? document.stepCount;
     final shorter = previous.hasBoardPayload && oldLength > newLength;
     if (shorter && !liveUpdate) return null;
-    if (!liveUpdate && previous.hasBoardPayload && oldLength == newLength) {
+    if (!liveUpdate && previous.hasBoardPayload) {
       final incoming = _boardDigest(document.rawBoardJson);
       // A decoded replay may lack a fence. A full-screen card may instead carry
       // a different, older fence for the same ID. Neither can supersede an edit.
-      if (document.sourceDigest == null || incoming == previous.sourceDigest) return null;
-      if (incoming == document.sourceDigest && previous.sourceDigest != _boardDigest(previous.rawBoardJson)) {
+      // The original fence can be longer after a voice correction. Compare the
+      // payload, not just its length or origin: a real append has a new digest.
+      if (incoming == previous.sourceDigest) return null;
+      if (oldLength == newLength && document.sourceDigest == null) return null;
+      if (oldLength == newLength &&
+          incoming == document.sourceDigest &&
+          previous.sourceDigest != _boardDigest(previous.rawBoardJson)) {
         // Only enrich a legacy snapshot if its complete canonical content is unchanged.
         if (previous.sourceDigest != null || prior == null || encodeEduBoard(prior) != document.rawBoardJson) {
           return null;
@@ -508,7 +513,7 @@ class EduBoardArchive {
     // A non-final column insertion changes the flattened prefix even when the board grows.
     final limit = shorter ? null : sharedEduBoardStepCount(prior, next);
     return _saveSnapshot(root, document.copyWith(
-      sourceDigest: document.sourceDigest ?? previous.sourceDigest,
+      sourceDigest: document.sourceDigest ?? previous.sourceDigest ?? (shorter ? _boardDigest(previous.rawBoardJson) : null),
       inkJson: previous.inkJson,
       inkStrokeCount: previous.inkStrokeCount,
       surface: previous.surface,
@@ -1042,7 +1047,7 @@ String _cleanBoardText(String raw) => raw
 
 // Apply the reveal boundary before filtering, including when the first card is a hint.
 Iterable<EduBoardStep> _visibleSteps(EduBoardDoc doc, int count) =>
-    doc.steps.take(count < 0 ? 0 : count).where((step) => !step.kind.isAssistedReveal);
+    doc.steps.take(count < 0 ? 0 : count).where((step) => !step.kind.isAssistedReveal && step.predict == null);
 
 ({String? summary, List<String> labs, String? source}) _visiblePreview(EduBoardDoc? doc, int count) {
   if (doc == null || count <= 0) return (summary: null, labs: const [], source: null);

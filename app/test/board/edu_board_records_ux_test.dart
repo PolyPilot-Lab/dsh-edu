@@ -121,6 +121,31 @@ void main() {
       expect((await archive.loadSnapshot(doc.id))!.summary, isNull);
     });
 
+    test('prediction answers stay out of previews, including cached version 2 records', () async {
+      final doc = parseEduBoard('''{
+        "id":"prediction", "title":"预测", "steps":[{
+          "id":"s1", "kind":"problem", "body":"隐藏解答", "say":"隐藏提示",
+          "predict":{"question":"选哪个？", "options":["甲","乙"], "correctIndex":0}
+        }]
+      }''')!;
+      expect(doc.steps.single.predict, isNotNull);
+      final archive = EduBoardArchive(rootDir: () async => tempDir);
+      final snapshot = EduBoardSnapshot.fromDoc(doc);
+      expect(snapshot.summary, isNull);
+      await archive.saveSnapshot(snapshot);
+      final index = File('${tempDir.path}/index.json');
+      final payload = Directory('${tempDir.path}/boards').listSync().whereType<File>().single;
+      for (final file in [index, payload]) {
+        final stored = jsonDecode(await file.readAsString()) as Map;
+        final entry = file == index ? stored['entries'][0] : stored['snapshot'];
+        entry['visiblePreview'] = {'version': 2, 'revealedCount': 1, 'summary': '隐藏解答'};
+        await file.writeAsString(jsonEncode(stored));
+      }
+      expect((await archive.listSnapshots()).single.summary, isNull);
+      expect((await archive.loadSnapshot(doc.id))!.summary, isNull);
+      expect(await index.readAsString(), isNot(contains('隐藏')));
+    });
+
     test('source and lab preview follow progress in both directions and exclude assisted steps', () async {
       final raw = _boardWithLockedExtras();
       final snap = EduBoardSnapshot.fromDoc(parseEduBoard(raw)!, rawBoardJson: raw);
