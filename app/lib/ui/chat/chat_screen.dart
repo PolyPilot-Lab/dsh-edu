@@ -1299,7 +1299,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   Future<void> _openMaterialIntake() async {
     final scope = _draftScope;
-    final host = ref.read(activeHostProvider);
+    final origin = ComposeOrigin.capture(ref);
+    bool current() => mounted && identical(scope, _draftScope) && origin.isCurrent(ref);
     final bookshelfState = ref.read(eduBookshelfProvider);
     final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
     final existingSubjects = <String>[];
@@ -1336,13 +1337,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         return (name: picked.name, bytes: picked.bytes);
       },
     );
-    if (result == null || !mounted) return;
+    if (result == null || !current()) return;
 
     if (!result.hasMaterial || result.mode == EduIntakeMode.createSubjectOnly) {
       final bookshelf = ref.read(eduBookshelfProvider.notifier);
       final book = await bookshelf.ensureSubject(result.subject.trim());
+      if (!current()) return;
       await bookshelf.setActiveSubject(book.id);
-      if (mounted) _composerToast('已新建科目「${book.name}」');
+      if (current()) _composerToast('已新建科目「${book.name}」');
       return;
     }
 
@@ -1358,6 +1360,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         subjectName: result.subject,
         analyzed: analyzed,
       );
+      if (!current()) return;
       final book = ref.read(eduBookshelfProvider).bookByName(result.subject);
       if (book != null) {
         await ref.read(eduBookshelfProvider.notifier).setActiveSubject(book.id);
@@ -1365,8 +1368,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     } on Object {
       // Best-effort offline persistence when filesystem is unavailable.
     }
-    if (!mounted || !identical(scope, _draftScope) || ref.read(activeHostProvider) != host) return;
-    final request = buildEduIntakeRequest(result, analyzed);
+    if (!current()) return;
+    final request = buildEduIntakeRequest(result, analyzed, origin: origin);
     if (request != null) _applyCompose(request);
   }
 
@@ -1783,6 +1786,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       while (mounted && ref.read(draftStoreProvider).loaded) {
         final request = ref.read(composeInboxProvider.notifier).take();
         if (request == null) break;
+        // Drop a retired handoff before changing either the selection or its draft.
+        if (request.origin?.isCurrent(ref) == false) continue;
         if (ref.read(currentSessionProvider) != null) {
           ref.read(currentSessionProvider.notifier).select(null);
         }
@@ -1795,6 +1800,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   void _applyCompose(ComposeRequest request) {
+    if (request.origin?.isCurrent(ref) == false) return;
     final merged = mergeIntoDraft(
       text: _input.text,
       attachments: _drafts,

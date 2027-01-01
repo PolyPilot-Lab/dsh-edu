@@ -2,6 +2,7 @@
 // EduMaterialIntakeSheet Studio UI and hand off uploaded materials via the
 // space-delimited `/dsh-edu ` skill badge + attachment rather than raw prompt text.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -15,6 +16,8 @@ import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/draft_store.dart';
 import 'package:dsh_app/state/compose_inbox.dart';
 import 'package:dsh_app/state/edu_edition.dart';
+import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/mention/mention_chip.dart';
@@ -33,6 +36,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../chat/support/harness.dart';
 
 class _InMemoryBookshelfRepo extends EduBookshelfRepository {
+  _InMemoryBookshelfRepo({this.holdSave});
+
+  final Completer<void>? holdSave;
+  bool saving = false;
   EduBookshelfState _state = EduBookshelfState.empty;
 
   @override
@@ -40,6 +47,8 @@ class _InMemoryBookshelfRepo extends EduBookshelfRepository {
 
   @override
   Future<void> save(EduBookshelfState state) async {
+    saving = true;
+    await holdSave?.future;
     _state = state;
   }
 
@@ -148,40 +157,43 @@ void main() {
     expect(closed, isFalse);
   });
 
-  testWidgets('uploading a file inside 新科目 queues /dsh-edu skill badge + attachment without raw prompt text', (
-    tester,
+  Future<({ProviderContainer container, bool Function() closed, VoidCallback showChat})> uploadSubject(
+    WidgetTester tester,
+    _InMemoryBookshelfRepo repo,
   ) async {
-    final repo = _InMemoryBookshelfRepo();
     final sampleTxt = Uint8List.fromList(utf8.encode('1. 求极限 lim(x->0) sin(x)/x。\n参考答案：1'));
     final fakeFile = DraftAttachment.sniff('高数真题.txt', sampleTxt);
-    final container = ProviderContainer(
-      overrides: [
-        eduEditionProvider.overrideWithValue(true),
-        eduBookshelfRepoProvider.overrideWithValue(repo),
-        studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
-        attachmentPickerProvider.overrideWithValue(_FakeAttachmentPicker(fileAttachment: fakeFile)),
-      ],
-    );
-    addTearDown(container.dispose);
-
+    final harness = ChatHarness(connected: false);
     tester.view.physicalSize = const Size(1024, 768);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
+    mockClipboard(tester);
+    final showChat = ValueNotifier(false);
+    addTearDown(showChat.dispose);
     var closed = false;
     await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: MaterialApp(
-          theme: buildLightTheme(),
-          home: Scaffold(
-            body: SizedBox(width: 320, child: EduBookshelfDrawerHost(onClose: () => closed = true)),
-          ),
+      testApp(
+        ValueListenableBuilder<bool>(
+          valueListenable: showChat,
+          builder: (context, chat, _) => chat
+              ? const ChatScreen()
+              : Scaffold(
+                  body: SizedBox(width: 320, child: EduBookshelfDrawerHost(onClose: () => closed = true)),
+                ),
         ),
+        overrides: [
+          for (final override in harness.overrides)
+            if (override.origin != attachmentPickerProvider) override,
+          attachmentPickerProvider.overrideWithValue(_FakeAttachmentPicker(fileAttachment: fakeFile)),
+          eduEditionProvider.overrideWithValue(true),
+          eduBookshelfRepoProvider.overrideWithValue(repo),
+          studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
+        ],
       ),
     );
     await tester.pumpAndSettle();
-
+    final container = ProviderScope.containerOf(tester.element(find.byType(EduBookshelfDrawerHost)));
     await tester.tap(find.byKey(const ValueKey('edu-drawer-add-subject')));
     await tester.pumpAndSettle();
 
@@ -195,6 +207,13 @@ void main() {
 
     await tester.tap(find.text('遮答案先试做'));
     await tester.pumpAndSettle();
+    return (container: container, closed: () => closed, showChat: () => showChat.value = true);
+  }
+
+  testWidgets('uploading a file inside 新科目 queues /dsh-edu skill badge + attachment without raw prompt text', (
+    tester,
+  ) async {
+    final (:container, :closed, :showChat) = await uploadSubject(tester, _InMemoryBookshelfRepo());
 
     // Subject & material persisted on bookshelf.
     final book = container.read(eduBookshelfProvider).bookByName('高等数学');
@@ -215,8 +234,65 @@ void main() {
     expect(staged, contains('sin(x)/x'));
     expect(staged, contains('高等数学'));
     expect(staged, contains('高数真题.txt'));
-    expect(closed, isTrue);
+    expect(closed(), isTrue);
+    showChat();
+    await pumpFrames(tester, 8);
+    final draft = container.read(draftStoreProvider).drafts['new']!;
+    expect(draft.text, '/edu-practice ');
+    expect(draft.attachments, queued.single.attachments);
+    expect(container.read(composeInboxProvider), isEmpty);
   });
+
+  for (final back in [false, true]) {
+    testWidgets('a host change during bookshelf save retires the intake (return to origin: $back)', (tester) async {
+      final hold = Completer<void>();
+      final repo = _InMemoryBookshelfRepo(holdSave: hold);
+      final (:container, :closed, showChat: _) = await uploadSubject(tester, repo);
+      expect(repo.saving, isTrue);
+      final origin = container.read(activeHostProvider);
+      final hosts = container.read(activeHostProvider.notifier);
+      hosts.select(const HostRef.ssh('other'));
+      if (back) {
+        hosts.select(origin);
+      } else {
+        container.read(currentSessionProvider.notifier).select('other-chat');
+      }
+      hold.complete();
+      await tester.pumpAndSettle();
+      expect(container.read(currentSessionProvider), back ? isNull : 'other-chat');
+      expect(container.read(composeInboxProvider), isEmpty);
+      expect(closed(), isFalse);
+    });
+
+    testWidgets('queued intake cannot change a later selection or its drafts (return to origin: $back)', (
+      tester,
+    ) async {
+      final (:container, :closed, :showChat) = await uploadSubject(tester, _InMemoryBookshelfRepo());
+      expect(closed(), isTrue);
+      expect(container.read(composeInboxProvider), hasLength(1));
+      final origin = container.read(activeHostProvider);
+      final hosts = container.read(activeHostProvider.notifier);
+      hosts.select(const HostRef.ssh('other'));
+      if (back) {
+        hosts.select(origin);
+      } else {
+        container.read(currentSessionProvider.notifier).select('other-chat');
+      }
+      final original = DraftAttachment.sniff('unsent.png', tinyPng);
+      final store = container.read(draftStoreProvider.notifier);
+      store.save('new', '原草稿', [original]);
+      store.save('other-chat', '原会话', const []);
+      showChat();
+      await pumpFrames(tester, 8);
+      expect(container.read(composeInboxProvider), isEmpty);
+      expect(container.read(currentSessionProvider), back ? isNull : 'other-chat');
+      final drafts = container.read(draftStoreProvider).drafts;
+      expect(drafts['new']!.text, '原草稿');
+      expect(drafts['new']!.attachments, [original]);
+      expect(drafts['other-chat']!.text, '原会话');
+      expect(drafts['other-chat']!.attachments, isEmpty);
+    });
+  }
 
   testWidgets('ChatScreen consumes concrete ComposeRequest(skill: edu-practice/edu-board/edu-source) badges cleanly', (
     tester,
@@ -293,7 +369,12 @@ void main() {
     expect(body, isNot(contains('参考答案：2x')));
   });
 
-  Future<ProviderContainer> mountChat(WidgetTester tester, ChatHarness harness, {bool imagesOnly = false}) async {
+  Future<ProviderContainer> mountChat(
+    WidgetTester tester,
+    ChatHarness harness, {
+    bool imagesOnly = false,
+    _InMemoryBookshelfRepo? repo,
+  }) async {
     usePhoneView(tester);
     mockClipboard(tester);
     await tester.pumpWidget(
@@ -306,7 +387,7 @@ void main() {
             activeConnectionProvider.overrideWithValue(
               AsyncData(HostConnection(client: _ImagesOnly(), isLocal: false)),
             ),
-          eduBookshelfRepoProvider.overrideWithValue(_InMemoryBookshelfRepo()),
+          eduBookshelfRepoProvider.overrideWithValue(repo ?? _InMemoryBookshelfRepo()),
           studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
         ],
       ),
@@ -324,6 +405,28 @@ void main() {
     await tester.tap(find.text('遮答案先试做'));
     await pumpFrames(tester, 8);
   }
+
+  testWidgets('desk intake cannot revive after a host round trip on the same connection', (tester) async {
+    final hold = Completer<void>();
+    final repo = _InMemoryBookshelfRepo(holdSave: hold);
+    final harness = ChatHarness();
+    final container = await mountChat(tester, harness, repo: repo);
+    final original = DraftAttachment.sniff('unsent.png', tinyPng);
+    container.read(composeInboxProvider.notifier).push(ComposeRequest(text: '原草稿', attachments: [original]));
+    await pumpFrames(tester);
+    await importFile(tester, harness, DraftAttachment.sniff('question.png', tinyPng));
+    expect(repo.saving, isTrue);
+    final origin = container.read(activeHostProvider);
+    final hosts = container.read(activeHostProvider.notifier);
+    hosts.select(const HostRef.ssh('other'));
+    hosts.select(origin);
+    hold.complete();
+    await pumpFrames(tester, 8);
+    final draft = container.read(draftStoreProvider).drafts['new']!;
+    expect(draft.text, '原草稿');
+    expect(draft.attachments, [original]);
+    expect(harness.sessions.creates, 0);
+  });
 
   testWidgets('file picker refusal reports its reason instead of treating it as cancellation', (tester) async {
     final container = await mountChat(tester, ChatHarness(picker: _BudgetRefusal()));

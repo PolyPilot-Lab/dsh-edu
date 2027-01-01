@@ -19,6 +19,7 @@ import 'attachments.dart';
 import 'connection_state.dart';
 import 'draft_store.dart';
 import 'hosts_state.dart';
+import 'sessions_state.dart';
 
 /// Longest shared text put in the composer as text; longer text goes in as a
 /// `.txt` attachment (or is cut, where files can't be sent).
@@ -27,10 +28,36 @@ const maxComposerShareChars = 20000;
 /// Name of the attachment a long shared text becomes.
 String get sharedTextFileName => appL10n.fileSharedText;
 
+/// A host-bound handoff expires on any new selection, including A → B → A.
+/// A startup restore can also change the host or session without a selection.
+final class ComposeOrigin {
+  const ComposeOrigin._(this.host, this.sessionId, this.revision);
+
+  factory ComposeOrigin.capture(WidgetRef ref) => ComposeOrigin._(
+    ref.read(activeHostProvider),
+    ref.read(currentSessionProvider),
+    ref.read(currentSessionProvider.notifier).selectionRevision,
+  );
+
+  final HostRef host;
+  final String? sessionId;
+  final int revision;
+
+  bool isCurrent(WidgetRef ref) =>
+      ref.read(activeHostProvider) == host &&
+      ref.read(currentSessionProvider) == sessionId &&
+      ref.read(currentSessionProvider.notifier).selectionRevision == revision;
+
+  // select(null) counts even when the new chat is already open. Bind to
+  // that one intentional transition, never to a later selection.
+  ComposeOrigin get afterSelectingNewChat => ComposeOrigin._(host, null, revision + 1);
+}
+
 /// One fill of the new-chat composer.
 class ComposeRequest {
   const ComposeRequest({
     this.text = '',
+    this.origin,
     this.skill,
     this.attachments = const [],
     this.problems = const [],
@@ -42,12 +69,16 @@ class ComposeRequest {
   /// listening, with [voice].
   const ComposeRequest.newChat({this.voice = false})
     : text = '',
+      origin = null,
       skill = null,
       attachments = const [],
       problems = const [],
       note = null;
 
   final String text;
+
+  /// External shares and launcher shortcuts have no prior in-app selection.
+  final ComposeOrigin? origin;
 
   /// Optional space-delimited skill badge (`/skill `) to place at the start of
   /// the composer (rendered as an inline skill badge rather than raw prompt text).

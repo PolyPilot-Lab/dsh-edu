@@ -15,7 +15,7 @@ import '../../edu/edu_exam_splitter.dart' show containsAnswerTable, isStandalone
 import '../../edu/edu_material_parser.dart';
 import '../../edu/edu_workspace_bridge.dart';
 import '../../state/attachments.dart' show AttachmentPicker, DraftAttachment, inlineImageType;
-import '../../state/compose_inbox.dart' show ComposeRequest;
+import '../../state/compose_inbox.dart' show ComposeOrigin, ComposeRequest;
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 
@@ -63,10 +63,15 @@ String eduIntakeSkillForMode(EduIntakeMode mode) => switch (mode) {
   return (name: fileName, bytes: Uint8List.fromList(utf8.encode(maskedContent)));
 }
 
-ComposeRequest? buildEduIntakeRequest(EduIntakeResult result, EduAnalyzedIntake analyzed) {
+ComposeRequest? buildEduIntakeRequest(
+  EduIntakeResult result,
+  EduAnalyzedIntake analyzed, {
+  required ComposeOrigin origin,
+}) {
   final upload = buildEduIntakeUploadPayload(result: result, analyzed: analyzed);
   if (upload == null) return null;
   return ComposeRequest(
+    origin: origin,
     skill: eduIntakeSkillForMode(result.mode),
     attachments: [DraftAttachment.sniff(upload.name, upload.bytes)],
     note: eduIntakeLoadedToast(result),

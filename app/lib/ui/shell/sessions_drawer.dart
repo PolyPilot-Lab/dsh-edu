@@ -1516,6 +1516,9 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
   Future<void> _addSubject() => _openMaterialIntake(intent: EduIntakeIntent.createSubject);
 
   Future<void> _openMaterialIntake({required EduIntakeIntent intent}) async {
+    final origin = ComposeOrigin.capture(ref);
+    bool current() => mounted && origin.isCurrent(ref);
+    final picker = ref.read(attachmentPickerProvider);
     final bookshelfState = ref.read(eduBookshelfProvider);
     final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
     final subjects = <String>[];
@@ -1533,9 +1536,8 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       intent: intent,
       existingSubjects: subjects,
       onAnalyzePreview: _analyzeIntakePreview,
-      onPickFile: () => pickEduIntakeFile(ref.read(attachmentPickerProvider)),
+      onPickFile: () => pickEduIntakeFile(picker),
       onPickPhoto: () async {
-        final picker = ref.read(attachmentPickerProvider);
         DraftAttachment? picked;
         if (!isDesktop) {
           try {
@@ -1550,13 +1552,14 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         return (name: picked.name, bytes: picked.bytes);
       },
     );
-    if (result == null || !mounted) return;
+    if (result == null || !current()) return;
 
     if (!result.hasMaterial || result.mode == EduIntakeMode.createSubjectOnly) {
       final bookshelf = ref.read(eduBookshelfProvider.notifier);
       final book = await bookshelf.ensureSubject(result.subject.trim());
+      if (!current()) return;
       await bookshelf.setActiveSubject(book.id);
-      if (mounted) setState(() => _selectedTab = EduDrawerTab.bookshelf);
+      if (current()) setState(() => _selectedTab = EduDrawerTab.bookshelf);
       return;
     }
 
@@ -1571,6 +1574,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         subjectName: result.subject,
         analyzed: analyzed,
       );
+      if (!current()) return;
       final book = ref.read(eduBookshelfProvider).bookByName(result.subject);
       if (book != null) {
         await ref.read(eduBookshelfProvider.notifier).setActiveSubject(book.id);
@@ -1578,14 +1582,16 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     } on Object {
       // Best-effort offline persistence when filesystem is unavailable.
     }
-    if (!mounted) return;
+    if (!current()) return;
 
-    final request = buildEduIntakeRequest(result, analyzed);
+    final target = origin.afterSelectingNewChat;
+    final request = buildEduIntakeRequest(result, analyzed, origin: target);
     if (request == null) return;
     setState(() => _selectedTab = EduDrawerTab.bookshelf);
     ref.read(currentSessionProvider.notifier).select(null);
+    if (!mounted || !target.isCurrent(ref)) return;
     ref.read(composeInboxProvider.notifier).push(request);
-    widget.onClose();
+    if (mounted && target.isCurrent(ref)) widget.onClose();
   }
 
   void _openBoardDoc(EduBoardDoc doc, {EduBoardSnapshot? snapshot}) {
