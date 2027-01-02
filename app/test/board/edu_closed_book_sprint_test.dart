@@ -1,15 +1,24 @@
 import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
+import 'package:dsh_app/edu/edu_bookshelf_model.dart';
+import 'package:dsh_app/edu/edu_bookshelf_store.dart';
+import 'package:dsh_app/edu/edu_exam_splitter.dart';
+import 'package:dsh_app/edu/edu_workspace_bridge.dart';
 import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/state/edu_edition.dart';
+import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/ui/board/edu_board_controllers.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/board/edu_closed_book_gate.dart';
+import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/edu/edu_sprint_bar.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../chat/support/harness.dart';
 
 Widget _wrap(Widget child, {ThemeData? theme}) => MaterialApp(
   localizationsDelegates: L10n.localizationsDelegates,
@@ -739,25 +748,141 @@ void main() {
     });
 
     testWidgets('renders with zero RenderFlex overflow on 320px, 390px phone and 900px tablet', (tester) async {
-      for (final size in [const Size(320, 720), const Size(390, 844), const Size(900, 700)]) {
+      for (final size in [const Size(320, 720), const Size(390, 844), const Size(666, 760), const Size(900, 700)]) {
         await tester.binding.setSurfaceSize(size);
         for (final surface in EduBoardSurface.values) {
           await tester.pumpWidget(
             _wrap(
-              EduSprintBar(
-                state: sampleState,
-                surface: surface,
-                onTogglePause: () {},
-                onDefer: () {},
-                onNext: () {},
+              MediaQuery(
+                data: MediaQueryData(size: size, textScaler: const TextScaler.linear(1.3)),
+                child: EduSprintBar(
+                  state: sampleState,
+                  surface: surface,
+                  onTogglePause: () {},
+                  onDefer: () {},
+                  onNext: () {},
+                  onCancel: () {},
+                ),
               ),
             ),
           );
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull, reason: 'Overflow on $size / $surface');
+          expect(find.byKey(const ValueKey('edu-sprint-bar-cancel')), findsOneWidget);
         }
       }
       await tester.binding.setSurfaceSize(null);
+    });
+
+    testWidgets('fires one-tap cancel callback without dialog and hides button when onCancel is null', (tester) async {
+      var cancels = 0;
+      await tester.pumpWidget(
+        _wrap(
+          EduSprintBar(
+            state: sampleState,
+            onTogglePause: () {},
+            onNext: () {},
+          ),
+        ),
+      );
+      expect(find.byKey(const ValueKey('edu-sprint-bar-cancel')), findsNothing);
+
+      await tester.pumpWidget(
+        _wrap(
+          EduSprintBar(
+            state: sampleState,
+            onTogglePause: () {},
+            onNext: () {},
+            onCancel: () => cancels++,
+          ),
+        ),
+      );
+      expect(find.byKey(const ValueKey('edu-sprint-bar-cancel')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('edu-sprint-bar-cancel')));
+      await tester.pump();
+      expect(cancels, 1);
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+
+    testWidgets('ChatScreen cancels active sprint countdown immediately and stops timer cleanly', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1280, 818);
+      addTearDown(tester.view.reset);
+      mockClipboard(tester);
+
+      final harness = ChatHarness();
+      await tester.pumpWidget(
+        testApp(
+          const ChatScreen(),
+          overrides: [
+            ...harness.overrides,
+            eduEditionProvider.overrideWithValue(true),
+            eduBookshelfRepoProvider.overrideWithValue(_MemoryBookshelfRepo()),
+            studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
+          ],
+        ),
+      );
+      await pumpFrames(tester, 6);
+
+      final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+      container.read(eduSprintControllerProvider.notifier).start(
+        subject: '高等数学期末冲刺',
+        allQuestions: const [
+          EduParsedQuestion(
+            id: 'q1',
+            numberLabel: '1',
+            stem: '求 f(x)=x^2 的导数',
+            maskedAnswer: '2x',
+            sourceFile: '高数卷.pdf',
+            pageLabel: 'P.1',
+            topic: '高等数学',
+            difficulty: 2,
+            answerStatus: EduAnswerStatus.verified,
+          ),
+        ],
+        minutes: 25,
+        sessionId: 'sess-old',
+      );
+      await pumpFrames(tester, 4);
+
+      expect(find.byType(EduSprintBar), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-sprint-bar-cancel')), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 2));
+      expect(container.read(eduSprintControllerProvider)!.remainingSeconds, lessThan(25 * 60));
+
+      await tester.tap(find.byKey(const ValueKey('edu-sprint-bar-cancel')));
+      await pumpFrames(tester, 4);
+
+      expect(container.read(eduSprintControllerProvider), isNull);
+      expect(find.byType(EduSprintBar), findsNothing);
+
+      // Verify end() also cleared stale session binding so a subsequent sprint can bind cleanly.
+      const q2 = EduParsedQuestion(
+        id: 'q2',
+        numberLabel: '1',
+        stem: '求特征值',
+        maskedAnswer: '1, 2',
+        sourceFile: '线代卷.pdf',
+        pageLabel: 'P.1',
+        topic: '线性代数',
+        difficulty: 2,
+        answerStatus: EduAnswerStatus.verified,
+      );
+      container.read(eduSprintControllerProvider.notifier).start(
+        subject: '线性代数',
+        allQuestions: const [q2],
+        minutes: 15,
+      );
+      container.read(eduSprintControllerProvider.notifier).bindNewSession('sess-new');
+      final binder = container.read(eduSprintControllerProvider.notifier).bindQuestion(
+        eduLedgerKeyForQuestion(subject: '线性代数', question: q2),
+        'sess-new',
+      );
+      expect(binder, isNotNull);
+      container.read(eduSprintControllerProvider.notifier).end();
+      await pumpFrames(tester, 2);
     });
 
     testWidgets('displays calm completion readout when remainingSeconds reaches zero', (tester) async {
@@ -773,4 +898,26 @@ void main() {
       expect(find.text('· 到点可收尾'), findsOneWidget);
     });
   });
+}
+
+class _MemoryBookshelfRepo extends EduBookshelfRepository {
+  EduBookshelfState _state = EduBookshelfState.empty;
+
+  @override
+  Future<EduBookshelfState> load() async => _state;
+
+  @override
+  Future<void> save(EduBookshelfState state) async => _state = state;
+
+  @override
+  Future<void> clear() async => _state = EduBookshelfState.empty;
+
+  @override
+  Future<EduBookshelfState> update(
+    EduBookshelfState Function(EduBookshelfState current) transform, {
+    bool clearIfEmpty = false,
+  }) async {
+    _state = transform(_state);
+    return _state;
+  }
 }

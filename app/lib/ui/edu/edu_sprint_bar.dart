@@ -132,6 +132,7 @@ class EduSprintBar extends StatelessWidget {
     this.onDefer,
     this.onNext,
     this.onViewSummary,
+    this.onCancel,
     this.surface,
     this.nextLabel,
   });
@@ -149,6 +150,9 @@ class EduSprintBar extends StatelessWidget {
 
   /// Optional handler invoked on the final question（「看复习单」）; falls back to [onNext].
   final VoidCallback? onViewSummary;
+
+  /// Optional one-tap cancel/exit handler to stop and dismiss the countdown immediately.
+  final VoidCallback? onCancel;
 
   /// Optional board surface for palette harmonization; null follows app brightness.
   final EduBoardSurface? surface;
@@ -278,6 +282,10 @@ class EduSprintBar extends StatelessWidget {
             _buildDeferButton(theme, palette, compact: false),
             const SizedBox(width: 8),
             _buildNextButton(theme, palette, effectiveNext, effectiveNextLabel, compact: false),
+            if (onCancel != null) ...[
+              const SizedBox(width: 6),
+              _buildCancelButton(palette, compact: false),
+            ],
           ],
         ),
         if (hasPreview) ...[
@@ -299,7 +307,7 @@ class EduSprintBar extends StatelessWidget {
     final preview = state.nextQuestionPreview?.trim();
     final hasPreview = preview != null && preview.isNotEmpty;
     final hasTally = state.independentPassed > 0 || state.assistedCount > 0;
-    final ultraNarrow = maxWidth < 330 * textScale;
+    final ultraNarrow = maxWidth < 360 * textScale;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -307,7 +315,7 @@ class EduSprintBar extends StatelessWidget {
       children: [
         Row(
           children: [
-            Flexible(
+            Expanded(
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -324,11 +332,34 @@ class EduSprintBar extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(width: 8),
-            _QuietTimerReadout(state: state, palette: palette, compact: true),
+            if (!ultraNarrow) ...[
+              const SizedBox(width: 8),
+              _QuietTimerReadout(state: state, palette: palette, compact: true),
+            ],
+            if (onCancel != null) ...[
+              const SizedBox(width: 4),
+              _buildCancelButton(palette, compact: true),
+            ],
           ],
         ),
-        if (hasPreview || hasTally) ...[
+        if (ultraNarrow) ...[
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              _QuietTimerReadout(state: state, palette: palette, compact: true),
+              if (hasTally)
+                _MasteryTally(
+                  independentPassed: state.independentPassed,
+                  assistedCount: state.assistedCount,
+                  palette: palette,
+                ),
+            ],
+          ),
+        ],
+        if (hasPreview || (!ultraNarrow && hasTally)) ...[
           const SizedBox(height: 6),
           Row(
             children: [
@@ -336,7 +367,7 @@ class EduSprintBar extends StatelessWidget {
                 Expanded(child: _NextPreviewLine(preview: preview, palette: palette))
               else
                 const Spacer(),
-              if (hasTally) ...[
+              if (!ultraNarrow && hasTally) ...[
                 if (hasPreview) const SizedBox(width: 8),
                 _MasteryTally(
                   independentPassed: state.independentPassed,
@@ -446,6 +477,35 @@ class EduSprintBar extends StatelessWidget {
     ),
     child: Text(label),
   );
+
+  Widget _buildCancelButton(EduBoardTilePalette palette, {required bool compact}) {
+    final size = compact ? 30.0 : 34.0;
+    return Tooltip(
+      message: '取消倒计时',
+      child: Semantics(
+        button: true,
+        label: '取消倒计时',
+        excludeSemantics: true,
+        child: Material(
+          color: Colors.transparent,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            key: const ValueKey('edu-sprint-bar-cancel'),
+            onTap: () {
+              Feel.tick();
+              onCancel!();
+            },
+            child: SizedBox(
+              width: size,
+              height: size,
+              child: Icon(AppIcons.close, size: compact ? 15 : 16, color: palette.inkMuted),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _SubjectChip extends StatelessWidget {

@@ -1126,6 +1126,7 @@ class EduSprintController extends Notifier<EduActiveSprint?> {
 
   /// Ends and clears the current sprint session.
   void end() {
+    _sessionId = null;
     state = null;
   }
 }

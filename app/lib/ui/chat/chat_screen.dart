@@ -2023,6 +2023,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
+  void _cancelSprint() {
+    _sprintTimer?.cancel();
+    _sprintTimer = null;
+    ref.read(eduSprintControllerProvider.notifier).end();
+    _composerToast('已取消倒计时');
+  }
+
   Future<void> _showSprintSummary(BuildContext railContext, EduActiveSprint sprint) async {
     final summary = sprint.summaryMarkdown();
     ref.read(eduSprintControllerProvider.notifier).end();
@@ -3686,6 +3693,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                 }
                               },
                               onViewSummary: () => unawaited(_showSprintSummary(railContext, activeSprint)),
+                              onCancel: _cancelSprint,
                             ),
                           ),
                         ),
