@@ -54,9 +54,16 @@ List<EduSourceSearchHit> searchEduBookshelfSources(
       final parsedQuestions = eduQuestionsFromRecord(material);
       final titleLower = material.fileName.toLowerCase();
       final subjectLower = book.name.toLowerCase();
+      // Answer sections span pages. Index only chunks emitted by the same
+      // whole-document pass that the source viewer uses.
+      final safePages = <String, List<String>>{};
+      final redacted = redactMaterialPages(
+        material.pages,
+        parsedQuestions,
+        onSafePage: trimmedQuery.isEmpty ? null : (label, text) => (safePages[label] ??= []).add(text),
+      );
 
       if (trimmedQuery.isEmpty) {
-        final redacted = redactMaterialPages(material.pages, parsedQuestions);
         final pageLabel = switch (material.pages.length) {
           0 => '原件',
           1 => material.pages.first.displayLabel,
@@ -78,12 +85,8 @@ List<EduSourceSearchHit> searchEduBookshelfSources(
 
       var matchedPage = false;
       for (final page in material.pages) {
-        final pageQuestions = [
-          for (final q in parsedQuestions)
-            if (q.pageLabel == page.displayLabel) q,
-        ];
-        final redacted = redactMaterialPages([page], pageQuestions);
-        final safeText = redacted.safePageText;
+        final safeText = safePages[page.displayLabel]?.join('\n\n');
+        if (safeText == null) continue;
         final score = _scoreText(
           queryLower: trimmedQuery.toLowerCase(),
           tokens: tokens,
@@ -115,7 +118,6 @@ List<EduSourceSearchHit> searchEduBookshelfSources(
           subjectLower: subjectLower,
         );
         if (titleScore > 0) {
-          final redacted = redactMaterialPages(material.pages, parsedQuestions);
           final pageLabel = switch (material.pages.length) {
             0 => '原件',
             1 => material.pages.first.displayLabel,
@@ -148,24 +150,16 @@ List<EduSourceSearchHit> searchEduBookshelfSources(
 ) {
   final source = item.source?.trim() ?? '';
   if (source.isEmpty) return null;
-  final sourceLower = source.toLowerCase();
-  final subjectNorm = normalizeEduSubjectName(item.subject);
-
-  ({EduSubjectBook book, EduMaterialRecord material})? fallback;
-  for (final book in bookshelf.activeBooks) {
-    final sameSubject =
-        normalizeEduSubjectName(book.name) == subjectNorm ||
-        normalizeEduSubjectName(book.effectiveLedgerSubject) == subjectNorm;
-    for (final material in book.materials.reversed) {
-      final nameLower = material.fileName.toLowerCase();
-      final matchesName =
-          nameLower == sourceLower || nameLower.contains(sourceLower) || sourceLower.contains(nameLower);
-      if (!matchesName) continue;
-      if (sameSubject) return (book: book, material: material);
-      fallback ??= (book: book, material: material);
-    }
-  }
-  return fallback;
+  final book = bookshelf.bookByNameOrLedgerSubject(item.subject);
+  if (book == null || book.archived) return null;
+  final matches = book.materials.where((m) => m.fileName.trim() == source).toList();
+  if (matches.length == 1 && !matches.single.scopedKeys) return (book: book, material: matches.single);
+  final scoped = matches.where((material) =>
+      item.key == '${book.effectiveLedgerSubject}/$source·${material.paperTag}' ||
+      eduQuestionsFromRecord(material).any((q) =>
+          eduLedgerKeyForQuestion(subject: book.effectiveLedgerSubject, question: q) == item.key));
+  final unique = scoped.singleOrNull;
+  return unique == null ? null : (book: book, material: unique);
 }
 
 /// Builds answer-masked [EduMicroRetestItem] cards from [ledgerItems], enriching

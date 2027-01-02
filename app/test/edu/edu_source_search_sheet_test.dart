@@ -72,6 +72,28 @@ Widget _wrap(Widget child) => MaterialApp(
 
 void main() {
   group('Offline source search & answer redaction', () {
+    test('answer sections stay masked on continuation pages, including metadata hits', () {
+      final book = _sampleBookshelf().books.first;
+      final material = book.materials.first.copyWith(pages: const [
+        EduSourcePageRecord(pageNumber: 1, text: '复习提纲\n参考答案'),
+        EduSourcePageRecord(pageNumber: 2, text: 'HiddenContinuationToken'),
+        EduSourcePageRecord(pageNumber: 3, text: '2. 下一道题如何求导？'),
+      ]);
+      final shelf = EduBookshelfState(books: [book.copyWith(materials: [material])]);
+      expect(searchEduBookshelfSources(shelf, query: 'HiddenContinuationToken'), isEmpty);
+      final hits = searchEduBookshelfSources(shelf, query: '高等数学');
+      expect(hits.any((hit) => hit.excerpt.contains('HiddenContinuationToken')), isFalse);
+      expect(searchEduBookshelfSources(shelf, query: '如何求导').single.pageNumber, 3);
+    });
+
+    test('resume does not substitute another subject or a partial filename', () {
+      final shelf = _sampleBookshelf();
+      for (final source in ['第4章-生成式人工智能.pdf', '中值定理.pdf']) {
+        final item = StudyLedgerItem.fromJson({'key': '高等数学/复习', 'source': source})!;
+        expect(findMatchingMaterialForLedgerItem(shelf, item), isNull);
+      }
+    });
+
     test('searches redacted pages offline and never matches or leaks masked answers', () {
       final shelf = _sampleBookshelf();
 
@@ -125,6 +147,25 @@ void main() {
   });
 
   group('EduSourceSearchSheet & EduStudyDesk native zero-prompt wiring', () {
+    testWidgets('opening a result removes the search route before showing the viewer', (tester) async {
+      await tester.pumpWidget(_wrap(const Text('desk')));
+      final context = tester.element(find.text('desk'));
+      final search = showEduSourceSearchSheet(
+        context,
+        bookshelf: _sampleBookshelf(),
+        onImportMaterial: () {},
+        onOpenHit: (_, _) => showDialog<void>(context: context, builder: (_) => const Dialog(child: Text('viewer'))),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-source-hit-0')));
+      await tester.pumpAndSettle();
+      expect(find.text('viewer'), findsOneWidget);
+      Navigator.of(context).pop();
+      await tester.pumpAndSettle();
+      expect(find.byType(EduSourceSearchSheet), findsNothing);
+      await search;
+    });
+
     testWidgets('EduSourceSearchSheet filters offline and invokes onOpenHit without any chat prompt', (tester) async {
       EduSourceSearchHit? openedHit;
       String? openedQuery;

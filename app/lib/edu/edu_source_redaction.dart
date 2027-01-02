@@ -8,7 +8,7 @@ extension EduSourceQuestion on EduParsedQuestion {
 }
 
 final RegExp _kAnswerSectionHeaderRe = RegExp(
-  r'^\s*(?:#{1,6}\s*)?[【\[]?(?:参考答案(?:及解析)?|标准答案|答案汇总|答案及解析|answer\s*key|answers)[】\]]?\s*[:：]?\s*$',
+  r'^\s*(?:#{1,6}\s*)?[【\[]?(?:参考答案(?:及解析)?|标准答案|答案汇总|答案及解析|answer\s*key|answers)[】\]]?\s*[:：]?\s*(?:\d{1,4}[.、):].*)?$',
   caseSensitive: false,
 );
 final RegExp _kInlineParenthesizedAnswerRe = RegExp(
@@ -28,10 +28,15 @@ final RegExp _kNewQuestionStemRe = RegExp(
 /// not be split needs a single masked field. The board receives safePageText.
 ({String safePageText, String? maskedAnswer}) redactMaterialPages(
   List<EduSourcePageRecord> pages,
-  List<EduParsedQuestion> parsedQuestions,
-) {
+  List<EduParsedQuestion> parsedQuestions, {
+  void Function(String label, String text)? onSafePage,
+}) {
   if (parsedQuestions.any((q) => q.hasMaskedSolution)) {
-    final prompts = parsedQuestions.map((q) => '第 ${q.numberLabel} 题 · ${q.pageLabel}\n${q.buildStudentPrompt()}');
+    final prompts = parsedQuestions.map((q) {
+      final text = '第 ${q.numberLabel} 题 · ${q.pageLabel}\n${q.buildStudentPrompt()}';
+      onSafePage?.call(q.pageLabel, text);
+      return text;
+    });
     return (safePageText: prompts.join('\n\n'), maskedAnswer: null);
   }
   if (pages.any((p) => containsAnswerTable(p.text))) {
@@ -120,6 +125,7 @@ final RegExp _kNewQuestionStemRe = RegExp(
     }
     if (keptLines.isNotEmpty) {
       final body = keptLines.join('\n');
+      onSafePage?.call(page.displayLabel, body);
       safePageChunks.add(pages.length == 1 ? body : '── ${page.displayLabel} ──\n$body');
     }
   }
