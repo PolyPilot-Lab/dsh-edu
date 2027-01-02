@@ -11742,6 +11742,36 @@ class L10nEn extends L10n {
       'Stored in memory only (cleared on restart; new captures overwrite old ones). Included only when you manually ask AI to diagnose or export a ZIP; clearing doesn’t remove exported files.';
 
   @override
+  String get eduBoardImageAltFallback => 'Whiteboard image';
+
+  @override
+  String get eduBoardImageMissing => 'Local image unavailable';
+
+  @override
+  String get eduBoardImageRefocusNew => 'Focus new area';
+
+  @override
+  String get eduBoardImageRefocus => 'Refocus';
+
+  @override
+  String get eduBoardImageLightboxTitleFallback => 'Image preview';
+
+  @override
+  String get eduBoardImageFocusHighlight => 'Focus highlight';
+
+  @override
+  String get eduBoardImageZoomOut => 'Zoom out';
+
+  @override
+  String get eduBoardImageZoomIn => 'Zoom in';
+
+  @override
+  String get eduBoardImageResetZoom => 'Reset zoom';
+
+  @override
+  String get eduBoardImageFullscreen => 'View fullscreen';
+
+  @override
   String eduSourceRevealOne(String number) {
     return 'Show answer to question $number';
   }
@@ -11752,21 +11782,21 @@ class L10nEn extends L10n {
   }
 
   @override
-  String get eduSourceOneNotice => 'Showing an answer marks only that question as viewed. The others stay hidden.';
+  String get eduSourceOneNotice => 'Showing an answer marks only that question as viewed. The rest stay hidden.';
 
   @override
   String get eduSourceGroupNotice =>
-      'These answers could not be matched individually. Showing them marks every recognized question in this material as viewed.';
+      'These answers can\'t be split by question. Showing them marks all recognized questions in this material as viewed.';
 
   @override
   String get eduSourceFileNotice =>
-      'These answers could not be matched individually. Showing them marks this material as viewed.';
+      'These answers can\'t be split by question, so showing them counts this material as viewed.';
 
   @override
-  String get eduSourceSaved => 'Marked as viewed';
+  String get eduSourceSaved => 'Viewed';
 
   @override
-  String get eduSourceSaveFailed => 'Could not save your progress. The answer is still hidden. Try again.';
+  String get eduSourceSaveFailed => 'Couldn\'t save your progress, so the answer stays hidden. Try again.';
 
   @override
   String get eduSourceHide => 'Hide again';
@@ -27533,7 +27563,7 @@ class L10nEn extends L10n {
   String get shellWelcomeMessage => 'The DeepSeek agent,\nin your pocket';
 
   @override
-  String get eduWelcomeTagline => 'Your pocket study companion, built against self-deception';
+  String get eduWelcomeTagline => 'Your pocket interactive study companion';
 
   @override
   String get shellGetStarted => 'Start';
