@@ -473,7 +473,7 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
       );
       if (closure.isEmpty) continue;
 
-      final placement = _tryPlaceClusterLatestFeasible(
+      _ClusterPlacement? tryPlacement({required bool preferSingleMove}) => _tryPlaceClusterLatestFeasible(
         anchor: anchor,
         closure: closure,
         subjectTopics: subjectTopics,
@@ -484,13 +484,15 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
         studyInstantUtc: studyInstantUtc,
         scheduler: scheduler,
         scarcityFactor: scarcityBySubject[anchor.subject.id] ?? 1.0,
+        preferSingleMove: preferSingleMove,
       );
 
-      if (placement == null) {
-        unschedulableKeys.add(anchor.globalKey);
-        continue;
+      var placement = tryPlacement(preferSingleMove: true);
+      if (placement != null && placement.weightedGain <= 0 && placement.shiftedDayByGlobalKey.isNotEmpty) {
+        // Retry from the original schedule: several cheaper shifts may lose less retention.
+        placement = tryPlacement(preferSingleMove: false);
       }
-      if (placement.weightedGain <= 0) {
+      if (placement == null || placement.weightedGain <= 0) {
         unschedulableKeys.add(anchor.globalKey);
         continue;
       }
@@ -826,6 +828,7 @@ _ClusterPlacement? _tryPlaceClusterLatestFeasible({
   required DateTime Function(int dayIndex) studyInstantUtc,
   required EduFsrsScheduler scheduler,
   required double scarcityFactor,
+  required bool preferSingleMove,
 }) {
   var tempRem = List<int>.of(remainingCapacity);
   var tempScheduledDay = Map<String, int>.of(scheduledDayByKey);
@@ -863,8 +866,12 @@ _ClusterPlacement? _tryPlaceClusterLatestFeasible({
       }
       queue.addAll(prt.topic.prerequisites);
     }
-    // Prefer shifting lower-point / larger-cost prereqs off the bottleneck day first.
+    // A smaller move can consume the only earlier slot that fits a sufficient one.
+    final shortfall = node.topic.effectiveCostMinutes - tempRem[day];
     result.sort((a, b) {
+      final aCovers = a.topic.effectiveCostMinutes >= shortfall;
+      final bCovers = b.topic.effectiveCostMinutes >= shortfall;
+      if (preferSingleMove && aCovers != bCovers) return aCovers ? -1 : 1;
       final byPts = a.topic.effectivePoints.compareTo(b.topic.effectivePoints);
       if (byPts != 0) return byPts;
       return a.topic.id.compareTo(b.topic.id);

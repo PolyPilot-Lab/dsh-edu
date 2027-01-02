@@ -390,6 +390,56 @@ void main() {
       expect(dayByTopic, {'A': 2, 'B': 3, 'C': 4});
     });
 
+    test('moves the prerequisite that alone frees enough time for the dependent', () {
+      final subject = EduAllocatorSubject(
+        id: 'math',
+        name: 'Math',
+        examDate: start.add(const Duration(days: 2)),
+        topics: [
+          EduAllocatorTopic(id: 'A', title: 'A', points: 45, stabilityDays: 0, costMinutes: 60),
+          EduAllocatorTopic(id: 'B', title: 'B', points: 24, stabilityDays: 0, costMinutes: 36),
+          EduAllocatorTopic(id: 'D', title: 'D', points: 18, stabilityDays: 0, costMinutes: 36),
+          EduAllocatorTopic(id: 'C', title: 'C', points: 13, stabilityDays: 0, costMinutes: 60, prerequisites: const ['A', 'B']),
+        ],
+      );
+      final plan = allocateFinalsWeekBudget(subjects: [subject], dailyMinutes: 120, startDate: start);
+
+      expect(plan.dailyStudyBudgetMinutes, 96);
+      expect(plan.subjects.single.deferredTopicIds, isEmpty);
+      expect(plan.overloadWarnings, isEmpty);
+      expect(plan.days.map((day) => day.allocatedStudyMinutes), [96, 96]);
+      expect(plan.days.first.blocks.map((b) => b.topicId), unorderedEquals(['A', 'D']));
+      expect(plan.days.last.blocks.map((b) => b.topicId), ['B', 'C']);
+    });
+
+    test('moves cheaper prerequisites together when a sufficient single move loses points', () {
+      final subject = EduAllocatorSubject(
+        id: 'math',
+        name: 'Math',
+        examDate: start.add(const Duration(days: 2)),
+        topics: [
+          EduAllocatorTopic(id: 'A', title: 'A', points: 82, stabilityDays: 0, costMinutes: 60),
+          EduAllocatorTopic(id: 'B', title: 'B', points: 8, stabilityDays: 0, costMinutes: 18),
+          EduAllocatorTopic(id: 'E', title: 'E', points: 8, stabilityDays: 0, costMinutes: 18),
+          EduAllocatorTopic(
+            id: 'C',
+            title: 'C',
+            points: 2,
+            stabilityDays: 0,
+            costMinutes: 36,
+            prerequisites: const ['A', 'B', 'E'],
+          ),
+        ],
+      );
+      final plan = allocateFinalsWeekBudget(subjects: [subject], dailyMinutes: 120, startDate: start);
+
+      expect(plan.dailyStudyBudgetMinutes, 96);
+      expect(plan.subjects.single.deferredTopicIds, isEmpty);
+      expect(plan.overloadWarnings, isEmpty);
+      expect(plan.days.first.blocks.map((b) => b.topicId), unorderedEquals(['B', 'E']));
+      expect(plan.days.last.blocks.map((b) => b.topicId), ['A', 'C']);
+    });
+
     test('handles cyclic prerequisites gracefully without infinite recursion', () {
       final cyclic = EduAllocatorSubject(
         id: 'algo',
