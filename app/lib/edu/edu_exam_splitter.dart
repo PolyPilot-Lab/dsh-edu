@@ -840,7 +840,11 @@ List<EduParsedQuestion> _splitSegments(
       return;
     }
 
-    final optionMatches = _kOptionToken.allMatches(row).toList();
+    // In a choice table, labels such as "(A)" in the prompt are part of
+    // the question. Only the dedicated columns define the options.
+    final optionMatches = table?.optionCols.isNotEmpty == true
+        ? const <RegExpMatch>[]
+        : _kOptionToken.allMatches(row).toList();
     if (optionMatches.isNotEmpty) {
       final prefix = row.substring(0, optionMatches.first.start).trim();
       if (prefix.isNotEmpty) appendToCurrent(prefix);
@@ -943,13 +947,15 @@ List<EduParsedQuestion> _splitSegments(
           addDefinition(question, defAns);
         } else {
           startQuestion('', '');
+          appendToCurrent(question);
           if (table.optionCols.isNotEmpty) {
-            current!.stem = question;
+            // Use an inline key only if the table left its answer columns blank.
+            if (table.answerCols.any((col) => (cells.elementAtOrNull(col) ?? '').isNotEmpty)) {
+              current!.answers.clear();
+            }
             for (final opt in table.optionCols) {
               current!.choices.add(_RawChoice(opt.label, opt.col < cells.length ? cells[opt.col] : ''));
             }
-          } else {
-            appendToCurrent(question);
           }
           for (final ansIdx in table.answerCols) {
             final ansCell = ansIdx < cells.length ? cells[ansIdx] : '';
