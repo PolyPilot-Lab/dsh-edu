@@ -33,6 +33,7 @@ Future<EduMicroRetestSummary?> showEduMicroRetestSheet(
   DateTime? now,
   bool enableCountdownTimer = true,
   EduMicroRetestRecorder? onRecord,
+  EduMicroRetestAnswerVerifier? verifyAnswer,
   Widget Function(Widget sheet)? wrap,
   ValueChanged<EduMicroRetestSummary>? onCompleted,
   ValueChanged<String>? onSendWeaknessToTutor,
@@ -51,6 +52,7 @@ Future<EduMicroRetestSummary?> showEduMicroRetestSheet(
       enableCountdownTimer: enableCountdownTimer,
       isModalContainer: true,
       onRecord: onRecord,
+      verifyAnswer: verifyAnswer,
       onCompleted: onCompleted,
       onSendWeaknessToTutor: onSendWeaknessToTutor,
       onClose: () => Navigator.of(routeContext).maybePop(),
@@ -117,6 +119,7 @@ class EduMicroRetestSheet extends StatefulWidget {
     this.enableCountdownTimer = true,
     this.isModalContainer = false,
     this.onRecord,
+    this.verifyAnswer,
     this.onCompleted,
     this.onSendWeaknessToTutor,
     this.onClose,
@@ -156,6 +159,9 @@ class EduMicroRetestSheet extends StatefulWidget {
 
   /// When provided, persist the first verdict before displaying feedback.
   final EduMicroRetestRecorder? onRecord;
+
+  /// Optional authoritative answer verifier shared with [onRecord].
+  final EduMicroRetestAnswerVerifier? verifyAnswer;
 
   /// Invoked once when the final card is committed and the summary card opens.
   final ValueChanged<EduMicroRetestSummary>? onCompleted;
@@ -236,6 +242,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
       timeBudget: widget.timeBudget,
       startedAt: widget.now,
       previousRun: previousRun,
+      verifyAnswer: widget.verifyAnswer,
     );
     _totalElapsedSeconds = 0;
     _cardElapsedSeconds = 0;
@@ -281,9 +288,11 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
     if (record != null && !session.hasSubmittedOrRevealed) {
       // Mutating the live session before the await would expose feedback on
       // the next timer tick, even if the ledger write eventually fails.
-      final passed =
-          answer != null &&
-          verifyMicroRetestAnswer(item.expectedAnswer, answer, acceptedAliases: item.acceptedAliases).isCorrect == true;
+      final verification = answer == null
+          ? null
+          : (widget.verifyAnswer?.call(item, answer) ??
+                verifyMicroRetestAnswer(item.expectedAnswer, answer, acceptedAliases: item.acceptedAliases));
+      final passed = verification?.isCorrect == true;
       setState(() {
         _saving = true;
         _saveError = null;

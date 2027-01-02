@@ -925,6 +925,16 @@ class StudyLedgerLocalWriter {
       item['status'] = 'needs_review';
       item['reviewStage'] = 0;
       item.remove('nextReviewAt');
+      // Propagate solution exposure to sibling ledger entries sharing the same
+      // prompt so removing this key never lets a sibling replay an exposed item.
+      for (final other in items) {
+        if (identical(other, item) || !samePromptKeys.contains(other['key'])) continue;
+        other['seenAnswer'] = true;
+        other['updatedAt'] = nowIso;
+        if (other['status'] == 'unattempted') {
+          other['status'] = 'viewed';
+        }
+      }
     }
     return StudyLedgerWriteResult(ok: true, item: StudyLedgerItem.fromJson(item));
   }, now: now);

@@ -15,6 +15,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dsh_app/board/edu_board_intent.dart';
+import 'package:dsh_app/edu/edu_bookshelf_model.dart';
+import 'package:dsh_app/edu/edu_bookshelf_store.dart';
 import 'package:dsh_app/edu/edu_mastery_tier.dart';
 import 'package:dsh_app/edu/edu_workspace_bridge.dart';
 import 'package:dsh_app/l10n/l10n.dart';
@@ -23,7 +25,9 @@ import 'package:dsh_app/state/app_notes.dart';
 import 'package:dsh_app/state/attachments.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/compose_inbox.dart';
+import 'package:dsh_app/state/composer_insert.dart';
 import 'package:dsh_app/state/draft_store.dart';
+import 'package:dsh_app/state/edu_board_split_state.dart';
 import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/edu_host_scope.dart';
 import 'package:dsh_app/state/hosts_state.dart';
@@ -148,10 +152,38 @@ void _useTabletView(WidgetTester tester, {Size size = const Size(1280, 818)}) {
   addTearDown(tester.view.reset);
 }
 
+class _InMemoryBookshelfRepo extends EduBookshelfRepository {
+  EduBookshelfState _state = EduBookshelfState.empty;
+
+  @override
+  Future<EduBookshelfState> load() async => _state;
+
+  @override
+  Future<void> save(EduBookshelfState state) async {
+    _state = state;
+  }
+
+  @override
+  Future<void> clear() async {
+    _state = EduBookshelfState.empty;
+  }
+
+  @override
+  Future<EduBookshelfState> update(
+    EduBookshelfTransform transform, {
+    bool clearIfEmpty = false,
+  }) async {
+    final next = transform(_state);
+    _state = (clearIfEmpty && next.books.isEmpty && next.activeSubjectId == null) ? EduBookshelfState.empty : next;
+    return _state;
+  }
+}
+
 Future<void> _pumpShell(
   WidgetTester tester, {
   required ChatHarness harness,
   bool requestIds = false,
+  StudyLedger ledger = StudyLedger.empty,
 }) async {
   mockClipboard(tester);
   await tester.pumpWidget(
@@ -159,7 +191,8 @@ Future<void> _pumpShell(
       const HomeShell(),
       overrides: [
         eduEditionProvider.overrideWithValue(true),
-        studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
+        eduBookshelfRepoProvider.overrideWithValue(_InMemoryBookshelfRepo()),
+        studyLedgerProvider.overrideWith((ref) async => ledger),
         workspacesProvider.overrideWith(_FakeWorkspaces.new),
         layoutPrefsProvider.overrideWith(_FixedLayoutPrefs.new),
         for (final override in harness.overrides)
@@ -878,6 +911,21 @@ void main() {
       expect(tester.widget<TextField>(find.byType(TextField).first).controller!.text, '先想一步');
     });
 
+    test('withEduAppNotesOf strips eduStepHintOnlyNote when edited into quick-reference mode', () {
+      final original = composeEduOutgoingMessage('求导', stepHintOnly: true);
+      expect(hasEduStepHintOnlyNote(original), isTrue);
+      final editedQuickRef = withEduAppNotesOf(original, '/edu-source 定义');
+      expect(hasEduStepHintOnlyNote(editedQuickRef), isFalse);
+      expect(withoutAppNotes(editedQuickRef), '/edu-source 定义');
+
+      final editedBracketQuickRef = withEduAppNotesOf(original, '【原页速查】罗尔定理');
+      expect(hasEduStepHintOnlyNote(editedBracketQuickRef), isFalse);
+
+      // Unrelated non-quick-reference edit retains the step-hint note.
+      final editedNormal = withEduAppNotesOf(original, '换成求积分');
+      expect(hasEduStepHintOnlyNote(editedNormal), isTrue);
+    });
+
     testWidgets('a failed send restores the hint chip only for the original draft', (tester) async {
       _useTabletView(tester);
       final harness = ChatHarness(created: 'sent');
@@ -895,13 +943,74 @@ void main() {
       final chat = harness.controllers['sent']!..sendResult = Future.value(false);
       await tester.tap(find.byIcon(AppIcons.send).first);
       await pumpFrames(tester);
-      expect(hasEduStepHintOnlyNote(chat.sent.single), isTrue);
+      expect(chat.sent.single, contains('<dsh-note>'));
+      expect(chat.sent.single, contains(eduStepHintOnlyNote));
       expect(chip, findsOneWidget);
       chat.sendResult = Future.value(true);
       await tester.tap(find.byIcon(AppIcons.send).first);
       await pumpFrames(tester);
       expect(chat.sent, [chat.sent.first, chat.sent.first]);
       expect(chip, findsNothing);
+
+      // Negative case: if the user switches chats before an in-flight failed
+      // send settles, the stale send must NOT reactivate the hint chip.
+      final slowFail = Completer<bool>();
+      container.read(currentSessionProvider.notifier).select(null);
+      await pumpFrames(tester);
+      await tester.ensureVisible(hint);
+      await tester.tap(hint);
+      await pumpFrames(tester);
+      expect(chip, findsOneWidget);
+      await tester.enterText(find.byType(TextField).first, '第二题');
+      await pumpFrames(tester);
+      chat.sendResult = slowFail.future;
+      await tester.tap(find.byIcon(AppIcons.send).first);
+      await tester.pump();
+      // Switch away to a new chat before the send fails.
+      container.read(currentSessionProvider.notifier).select('other');
+      await pumpFrames(tester);
+      slowFail.complete(false);
+      await pumpFrames(tester);
+      expect(chip, findsNothing);
+    });
+
+    testWidgets('split-screen EDU empty state routes resume and step-hint natively without composer inserts', (
+      tester,
+    ) async {
+      _useTabletView(tester);
+      const item = StudyLedgerItem(
+        key: '高数/期末卷-3',
+        subject: '高数',
+        title: '期末卷-3',
+        sessionId: '',
+        status: StudyItemStatus.assistedOrGap,
+        assisted: true,
+        updatedAt: '2027-01-01T10:00:00Z',
+      );
+      final harness = ChatHarness();
+      await _pumpShell(
+        tester,
+        harness: harness,
+        ledger: const StudyLedger(items: [item]),
+      );
+      final container = _container(tester);
+      // Force split-screen active with visible chat rail so ChatScreen renders ChatEmptyState.
+      container.read(eduBoardSplitOpenProvider.notifier).open();
+      container.read(eduBoardChatRailCollapsedProvider.notifier).set(false);
+      await pumpFrames(tester);
+
+      // Tapping 「请给我一步提示」 activates the native chip and leaves composer empty.
+      await tester.tap(find.text('请给我一步提示'));
+      await pumpFrames(tester);
+      expect(find.byType(EduStepHintDraftChip), findsOneWidget);
+      expect(tester.widget<TextField>(find.byType(TextField).first).controller!.text, isEmpty);
+      expect(container.read(composerInsertProvider), isNull);
+
+      // Tapping 「继续上次」 opens native flow instead of pushing a resume prompt into composerInsertProvider.
+      await tester.tap(find.byKey(const ValueKey('edu-resume-last')));
+      await pumpFrames(tester);
+      expect(container.read(composerInsertProvider), isNull);
+      expect(find.text('暂无可直接复测的原题'), findsOneWidget);
     });
 
     testWidgets(
