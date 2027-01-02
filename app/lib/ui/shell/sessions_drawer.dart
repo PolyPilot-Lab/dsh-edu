@@ -17,8 +17,6 @@ import '../../board/edu_board_model.dart';
 import '../../edu/edu_bookshelf_batch_import.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
-import '../../edu/edu_source_redaction.dart';
-import '../../edu/edu_source_search.dart';
 import '../../edu/edu_workspace_bridge.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
@@ -67,7 +65,6 @@ import '../edu/edu_bookshelf_views.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_media_source_picker.dart';
 import '../edu/edu_native_retest.dart';
-import '../edu/edu_source_viewer_sheet.dart';
 import '../engine/file_sharing_actions.dart';
 import '../engine/root_maintenance_banner.dart';
 import '../onboarding/local_install.dart';
@@ -542,6 +539,7 @@ class DrawerSessionList extends ConsumerWidget {
     required this.onClose,
     this.now,
     this.showStudyLedger = true,
+    this.onOpenLedgerItem,
   });
 
   final VoidCallback onClose;
@@ -550,6 +548,10 @@ class DrawerSessionList extends ConsumerWidget {
   /// When false, renders the real past conversation list even in EDU edition
   /// when the study ledger is non-empty (used by the 「对话」 tab in the bookshelf drawer).
   final bool showStudyLedger;
+
+  /// Optional native handler replacing [resumeStudyLedgerItem] when hosted
+  /// inside [EduBookshelfDrawerHost].
+  final ValueChanged<StudyLedgerItem>? onOpenLedgerItem;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -569,6 +571,11 @@ class DrawerSessionList extends ConsumerWidget {
       final ledger = edu ? ref.watch(studyLedgerProvider).value ?? StudyLedger.empty : StudyLedger.empty;
       if (ledger.isNotEmpty || (edu && ref.watch(drawerFilterProvider) == DrawerFilter.pending)) {
         void openItem(StudyLedgerItem item) {
+          final nativeOpen = onOpenLedgerItem;
+          if (nativeOpen != null) {
+            nativeOpen(item);
+            return;
+          }
           resumeStudyLedgerItem(ref, item);
           onClose();
         }
@@ -1563,8 +1570,42 @@ class EduBookshelfDrawerHost extends ConsumerStatefulWidget {
 
 class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost> {
   EduDrawerTab? _selectedTab;
-  int _lastFocusedSubjectSeq = 0;
+  String? _focusedSubjectId;
+  int _focusedSubjectSeq = 0;
   bool _batchImporting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final initialFocus = ref.read(eduBookshelfFocusSubjectProvider);
+    if (initialFocus != null && !initialFocus.consumed) {
+      _focusedSubjectId = initialFocus.subjectId;
+      _focusedSubjectSeq = initialFocus.seq;
+      _selectedTab = EduDrawerTab.bookshelf;
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ref.read(eduBookshelfFocusSubjectProvider.notifier).markConsumed(initialFocus.seq);
+      });
+    }
+    ref.listenManual(eduBookshelfFocusSubjectProvider, (_, next) {
+      if (next == null) {
+        if (_focusedSubjectId != null || _focusedSubjectSeq != 0) {
+          setState(() {
+            _focusedSubjectId = null;
+            _focusedSubjectSeq = 0;
+          });
+        }
+        return;
+      }
+      if (next.consumed || next.seq == _focusedSubjectSeq) return;
+      setState(() {
+        _focusedSubjectId = next.subjectId;
+        _focusedSubjectSeq = next.seq;
+        _selectedTab = EduDrawerTab.bookshelf;
+      });
+      ref.read(eduBookshelfFocusSubjectProvider.notifier).markConsumed(next.seq);
+    });
+  }
 
   Future<EduIntakePreview> _analyzeIntakePreview(String name, Uint8List? bytes, String? text) async =>
       previewEduIntakeMaterial(name, bytes, text);
@@ -1762,36 +1803,14 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     final record = owningBook.materials.where((material) => material.id == item.id).firstOrNull;
     if (record == null || !mounted) return;
 
-    final pages = record.pages;
-    // The number of readable pages need not equal the original page count.
-    final pageLabel = switch (pages.length) {
-      0 => '原件',
-      1 => pages.first.displayLabel,
-      _ when record.warning?.trim().isNotEmpty ?? false => '${pages.first.displayLabel} – ${pages.last.displayLabel}',
-      _ => '${pages.first.displayLabel} · 共 ${pages.length} 页',
-    };
-    final parsedQuestions = eduQuestionsFromRecord(record);
-    final redacted = redactMaterialPages(pages, parsedQuestions);
-
-    final snippet = EduSourceSnippet(
-      fileName: record.fileName,
-      pageLabel: pageLabel,
-      pageText: redacted.safePageText,
-      maskedAnswer: redacted.maskedAnswer,
-      subject: owningBook.name,
-    );
-
     final container = ProviderScope.containerOf(context, listen: false);
-    final ledgerSubject = owningBook.effectiveLedgerSubject.trim();
-    final sourceTag = record.scopedKeys && parsedQuestions.isEmpty ? '·${record.paperTag}' : '';
-    final ledgerKey = '${ledgerSubject.isEmpty ? '未分科' : ledgerSubject}/${record.fileName}$sourceTag';
     final fileName = record.fileName;
-
     final materialId = record.id;
-    await showEduSourceViewerSheet(
+    await showEduMaterialSourceViewer(
       context,
-      snippet: snippet,
-      extractionWarning: record.warning,
+      ref,
+      owningBook,
+      record,
       onDeleteMaterial: ({required onError, required onDeleted}) async {
         if (!mounted) return;
         await deleteEduMaterialsWithUndo(
@@ -1803,22 +1822,6 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
           onDeleted: onDeleted,
         );
       },
-      material: (
-        questions: parsedQuestions,
-        recordView: (question) async {
-          // A raw key with no reliable mapping can expose the whole paper.
-          final viewed = question == null ? parsedQuestions : [question];
-          final keys = viewed.map((q) => eduLedgerKeyForQuestion(subject: ledgerSubject, question: q));
-          final result = await container.read(studyLedgerWriterProvider).recordView(
-            key: keys.firstOrNull ?? ledgerKey,
-            relatedKeys: keys.skip(1),
-            source: fileName,
-            sourceRef: question?.pageLabel ?? pageLabel,
-            note: '在原页溯源层查看了参考答案',
-          );
-          return result.ok;
-        },
-      ),
       onSendToBoard: (s) {
         final trimmed = s.pageText.trim();
         final excerpt = trimmed.length > 700 ? '${trimmed.substring(0, 700)}…' : trimmed;
@@ -2141,39 +2144,30 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       for (final item in subject.ledgerItems)
         if (item.isDueForRetest(effectiveNow)) item,
     ];
-    await showNativeLedgerRetest(context, ref, dueItems, now: widget.now);
+    await showNativeLedgerRetest(context, ref, dueItems, now: effectiveNow);
   }
 
-  Future<void> _openLedgerItemNative(StudyLedgerItem item) async {
-    final id = item.sessionId;
-    final listed = id.isNotEmpty && (ref.read(sessionsProvider).value?.any((s) => s.sessionId == id) ?? false);
-    if (listed) {
-      ref.read(currentSessionProvider.notifier).select(id);
-      widget.onClose();
-      return;
-    }
-    final bookshelf = ref.read(eduBookshelfProvider);
-    final matched = findMatchingMaterialForLedgerItem(bookshelf, item);
-    if (matched != null) {
-      await _openMaterial(
-        EduDrawerMaterialItem(
-          id: matched.material.id,
-          fileName: matched.material.fileName,
-          pageCount: matched.material.pages.length,
-          questionCount: matched.material.questionCount,
-          subjectId: matched.book.id,
-        ),
-      );
-      return;
-    }
-    await showNativeLedgerRetest(context, ref, [item], now: widget.now);
-  }
+  Future<void> _openLedgerItemNative(StudyLedgerItem item) => openEduLedgerItemNative(
+    context,
+    ref,
+    item,
+    now: widget.now,
+    onSelectedSession: widget.onClose,
+    onOpenMaterial: (book, material) => _openMaterial(
+      EduDrawerMaterialItem(
+        id: material.id,
+        fileName: material.fileName,
+        pageCount: material.pages.length,
+        questionCount: material.questionCount,
+        subjectId: book.id,
+      ),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
     final effectiveNow = widget.now ?? ref.watch(drawerClockProvider)();
     final bookshelf = ref.watch(eduBookshelfProvider);
-    final focusedSubject = ref.watch(eduBookshelfFocusSubjectProvider);
     final ledger = ref.watch(studyLedgerProvider).value ?? StudyLedger.empty;
     final archivedBoards = ref.watch(eduBoardSnapshotsProvider).asData?.value ?? const <EduBoardSnapshot>[];
     final scope = ref.watch(drawerScopeProvider);
@@ -2188,16 +2182,11 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     final subjects = sections.active;
     final archivedSubjects = sections.archived;
 
-    final effectiveTab = (focusedSubject != null && _lastFocusedSubjectSeq != focusedSubject.seq)
-        ? EduDrawerTab.bookshelf
-        : (_selectedTab ??
-              (subjects.isEmpty && archivedSubjects.isEmpty && hasExistingChats
-                  ? EduDrawerTab.chats
-                  : EduDrawerTab.bookshelf));
-    if (focusedSubject != null && _lastFocusedSubjectSeq != focusedSubject.seq) {
-      _lastFocusedSubjectSeq = focusedSubject.seq;
-      _selectedTab = EduDrawerTab.bookshelf;
-    }
+    final effectiveTab =
+        _selectedTab ??
+        (subjects.isEmpty && archivedSubjects.isEmpty && hasExistingChats
+            ? EduDrawerTab.chats
+            : EduDrawerTab.bookshelf);
     final initialExpanded = <String>{
       if (bookshelf.activeSubjectId != null) bookshelf.activeSubjectId!,
       if (subjects.isNotEmpty) subjects.first.id,
@@ -2231,6 +2220,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
               onClose: widget.onClose,
               now: widget.now,
               showStudyLedger: showLegacyEmptyLedgerFilter,
+              onOpenLedgerItem: (item) => unawaited(_openLedgerItemNative(item)),
             ),
           ),
         ),
@@ -2251,8 +2241,8 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         setState(() => _selectedTab = tab);
       },
       initialExpandedSubjectIds: initialExpanded,
-      focusedSubjectId: focusedSubject?.subjectId,
-      focusedSubjectSeq: focusedSubject?.seq ?? 0,
+      focusedSubjectId: _focusedSubjectId,
+      focusedSubjectSeq: _focusedSubjectSeq,
       onExpandSubject: (id) => unawaited(_selectDeskSubject(id)),
       chatsFallback: chatsFallback,
       onImportMaterial: () => unawaited(_importMaterial()),

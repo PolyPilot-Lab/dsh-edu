@@ -31,6 +31,187 @@ final class EduSourceSearchHit {
   final int? pageNumber;
 }
 
+final RegExp _kSearchPageNumberRe = RegExp(r'(?:^P\.|^第\s*|^page\s*)(\d+)', caseSensitive: false);
+
+int? _resolvePageNumber(EduMaterialRecord material, String label) {
+  for (final page in material.pages) {
+    if (page.displayLabel == label) return page.pageNumber;
+  }
+  final parsed = _kSearchPageNumberRe.firstMatch(label.trim());
+  if (parsed != null) {
+    final number = int.tryParse(parsed.group(1)!);
+    if (number != null && material.pageByNumber(number) != null) return number;
+  }
+  return material.pages.length == 1 ? material.pages.single.pageNumber : null;
+}
+
+final class _IndexedSourcePage {
+  const _IndexedSourcePage({
+    required this.pageLabel,
+    required this.pageNumber,
+    required this.safeText,
+  });
+
+  final String pageLabel;
+  final int? pageNumber;
+  final String safeText;
+}
+
+final class _IndexedSourceMaterial {
+  const _IndexedSourceMaterial({
+    required this.book,
+    required this.material,
+    required this.titleLower,
+    required this.subjectLower,
+    required this.materialPageLabel,
+    required this.materialSnippet,
+    required this.singlePageNumber,
+    required this.pages,
+  });
+
+  final EduSubjectBook book;
+  final EduMaterialRecord material;
+  final String titleLower;
+  final String subjectLower;
+  final String materialPageLabel;
+  final String materialSnippet;
+  final int? singlePageNumber;
+  final List<_IndexedSourcePage> pages;
+}
+
+/// Pre-redacted in-memory offline search index over an [EduBookshelfState].
+///
+/// Build once per bookshelf snapshot so typing in the search sheet does not
+/// re-parse exam questions or re-run regex redaction on every rebuild.
+final class EduSourceSearchIndex {
+  EduSourceSearchIndex._(this._materials);
+
+  factory EduSourceSearchIndex.fromBookshelf(EduBookshelfState bookshelf) {
+    final indexed = <_IndexedSourceMaterial>[];
+    for (final book in bookshelf.activeBooks) {
+      final subjectLower = book.name.toLowerCase();
+      for (final material in book.materials.reversed) {
+        final parsedQuestions = eduQuestionsFromRecord(material);
+        // Answer sections span pages. Index only chunks emitted by the same
+        // whole-document pass that the source viewer uses.
+        final safePages = <String, List<String>>{};
+        final redacted = redactMaterialPages(
+          material.pages,
+          parsedQuestions,
+          onSafePage: (label, text) => (safePages[label] ??= []).add(text),
+        );
+        final materialPageLabel = switch (material.pages.length) {
+          0 => '原件',
+          1 => material.pages.first.displayLabel,
+          _ => '${material.pages.first.displayLabel} · 共 ${material.pages.length} 页',
+        };
+        final pages = <_IndexedSourcePage>[
+          for (final entry in safePages.entries)
+            _IndexedSourcePage(
+              pageLabel: entry.key,
+              pageNumber: _resolvePageNumber(material, entry.key),
+              safeText: entry.value.join('\n\n'),
+            ),
+        ];
+        indexed.add(
+          _IndexedSourceMaterial(
+            book: book,
+            material: material,
+            titleLower: material.fileName.toLowerCase(),
+            subjectLower: subjectLower,
+            materialPageLabel: materialPageLabel,
+            materialSnippet: _compactSnippet(redacted.safePageText),
+            singlePageNumber: material.pages.length == 1 ? material.pages.single.pageNumber : null,
+            pages: List.unmodifiable(pages),
+          ),
+        );
+      }
+    }
+    return EduSourceSearchIndex._(List.unmodifiable(indexed));
+  }
+
+  final List<_IndexedSourceMaterial> _materials;
+
+  /// Searches pre-redacted pages offline without leaking masked answers.
+  List<EduSourceSearchHit> search({
+    String query = '',
+    String? subjectId,
+    int limit = 40,
+  }) {
+    final trimmedQuery = query.trim();
+    final queryLower = trimmedQuery.toLowerCase();
+    final tokens = _tokenizeQuery(trimmedQuery);
+    final hits = <EduSourceSearchHit>[];
+
+    for (final entry in _materials) {
+      if (subjectId != null && subjectId.isNotEmpty && entry.book.id != subjectId) continue;
+
+      if (trimmedQuery.isEmpty) {
+        hits.add(
+          EduSourceSearchHit(
+            book: entry.book,
+            material: entry.material,
+            pageLabel: entry.materialPageLabel,
+            excerpt: entry.materialSnippet,
+            score: 1.0,
+            pageNumber: entry.singlePageNumber,
+          ),
+        );
+        if (hits.length >= limit) return hits;
+        continue;
+      }
+
+      final metadataScore = _scoreMetadata(
+        queryLower: queryLower,
+        tokens: tokens,
+        titleLower: entry.titleLower,
+        subjectLower: entry.subjectLower,
+      );
+
+      var matchedPage = false;
+      for (final page in entry.pages) {
+        // Require a genuine body match before emitting a per-page hit so a
+        // subject or filename match on a large PDF never floods the hit limit.
+        final bodyScore = _scoreBody(
+          queryLower: queryLower,
+          tokens: tokens,
+          body: page.safeText,
+        );
+        if (bodyScore <= 0) continue;
+        matchedPage = true;
+        hits.add(
+          EduSourceSearchHit(
+            book: entry.book,
+            material: entry.material,
+            pageLabel: page.pageLabel,
+            excerpt: _extractMatchExcerpt(page.safeText, trimmedQuery, tokens),
+            score: bodyScore + metadataScore,
+            pageNumber: page.pageNumber,
+          ),
+        );
+      }
+
+      // If no individual page text matched (e.g. scanned image or title-only match),
+      // still surface a single title/subject match cleanly without exposing answers.
+      if (!matchedPage && metadataScore > 0) {
+        hits.add(
+          EduSourceSearchHit(
+            book: entry.book,
+            material: entry.material,
+            pageLabel: entry.materialPageLabel,
+            excerpt: entry.materialSnippet,
+            score: metadataScore,
+            pageNumber: entry.singlePageNumber,
+          ),
+        );
+      }
+    }
+
+    hits.sort((a, b) => b.score.compareTo(a.score));
+    return hits.length <= limit ? hits : hits.sublist(0, limit);
+  }
+}
+
 /// Searches active bookshelf materials offline using redacted student-safe page
 /// text so masked reference answers never match or leak into previews.
 ///
@@ -41,104 +222,11 @@ List<EduSourceSearchHit> searchEduBookshelfSources(
   String query = '',
   String? subjectId,
   int limit = 40,
-}) {
-  final trimmedQuery = query.trim();
-  final tokens = _tokenizeQuery(trimmedQuery);
-  final hits = <EduSourceSearchHit>[];
-
-  for (final book in bookshelf.activeBooks) {
-    if (subjectId != null && subjectId.isNotEmpty && book.id != subjectId) continue;
-    for (final material in book.materials.reversed) {
-      final parsedQuestions = eduQuestionsFromRecord(material);
-      final titleLower = material.fileName.toLowerCase();
-      final subjectLower = book.name.toLowerCase();
-      // Answer sections span pages. Index only chunks emitted by the same
-      // whole-document pass that the source viewer uses.
-      final safePages = <String, List<String>>{};
-      final redacted = redactMaterialPages(
-        material.pages,
-        parsedQuestions,
-        onSafePage: trimmedQuery.isEmpty ? null : (label, text) => (safePages[label] ??= []).add(text),
-      );
-
-      if (trimmedQuery.isEmpty) {
-        final pageLabel = switch (material.pages.length) {
-          0 => '原件',
-          1 => material.pages.first.displayLabel,
-          _ => '${material.pages.first.displayLabel} · 共 ${material.pages.length} 页',
-        };
-        hits.add(
-          EduSourceSearchHit(
-            book: book,
-            material: material,
-            pageLabel: pageLabel,
-            excerpt: _compactSnippet(redacted.safePageText),
-            score: 1.0,
-            pageNumber: material.pages.firstOrNull?.pageNumber,
-          ),
-        );
-        if (hits.length >= limit) return hits;
-        continue;
-      }
-
-      var matchedPage = false;
-      for (final page in material.pages) {
-        final safeText = safePages[page.displayLabel]?.join('\n\n');
-        if (safeText == null) continue;
-        final score = _scoreText(
-          queryLower: trimmedQuery.toLowerCase(),
-          tokens: tokens,
-          titleLower: titleLower,
-          subjectLower: subjectLower,
-          body: safeText,
-        );
-        if (score <= 0) continue;
-        matchedPage = true;
-        hits.add(
-          EduSourceSearchHit(
-            book: book,
-            material: material,
-            pageLabel: page.displayLabel,
-            excerpt: _extractMatchExcerpt(safeText, trimmedQuery, tokens),
-            score: score,
-            pageNumber: page.pageNumber,
-          ),
-        );
-      }
-
-      // If no individual page text matched (e.g. scanned image or title-only match),
-      // still surface a title/subject match cleanly without exposing answers.
-      if (!matchedPage) {
-        final titleScore = _scoreMetadata(
-          queryLower: trimmedQuery.toLowerCase(),
-          tokens: tokens,
-          titleLower: titleLower,
-          subjectLower: subjectLower,
-        );
-        if (titleScore > 0) {
-          final pageLabel = switch (material.pages.length) {
-            0 => '原件',
-            1 => material.pages.first.displayLabel,
-            _ => '${material.pages.first.displayLabel} · 共 ${material.pages.length} 页',
-          };
-          hits.add(
-            EduSourceSearchHit(
-              book: book,
-              material: material,
-              pageLabel: pageLabel,
-              excerpt: _compactSnippet(redacted.safePageText),
-              score: titleScore,
-              pageNumber: material.pages.firstOrNull?.pageNumber,
-            ),
-          );
-        }
-      }
-    }
-  }
-
-  hits.sort((a, b) => b.score.compareTo(a.score));
-  return hits.length <= limit ? hits : hits.sublist(0, limit);
-}
+}) => EduSourceSearchIndex.fromBookshelf(bookshelf).search(
+  query: query,
+  subjectId: subjectId,
+  limit: limit,
+);
 
 /// Finds the bookshelf book and material referenced by [item], if still present
 /// in an active subject.
@@ -186,20 +274,13 @@ double _scoreMetadata({
   return score;
 }
 
-double _scoreText({
+double _scoreBody({
   required String queryLower,
   required List<String> tokens,
-  required String titleLower,
-  required String subjectLower,
   required String body,
 }) {
   final bodyLower = body.toLowerCase();
-  var score = _scoreMetadata(
-    queryLower: queryLower,
-    tokens: tokens,
-    titleLower: titleLower,
-    subjectLower: subjectLower,
-  );
+  var score = 0.0;
   if (bodyLower.contains(queryLower)) {
     score += 8.0;
   }

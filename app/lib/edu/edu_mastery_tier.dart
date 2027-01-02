@@ -156,6 +156,24 @@ String stripEduMasteryTierNotes(String text) {
   });
 }
 
+/// Removes [eduStepHintOnlyNote] from `<dsh-note>` blocks in [text], dropping a
+/// `<dsh-note>` block completely when nothing else remains inside it.
+String stripEduStepHintOnlyNotes(String text) {
+  if (!text.contains('<dsh-note>')) return text;
+  return text.replaceAllMapped(_kAppNoteBlockWithNewlinesRe, (match) {
+    final beforeNl = match.group(1) ?? '';
+    final rawContent = match.group(2) ?? '';
+    final afterNl = match.group(3) ?? '';
+    if (!rawContent.contains(eduStepHintOnlyNote)) return match.group(0)!;
+    final cleaned = rawContent.replaceAll(eduStepHintOnlyNote, '').trim();
+    if (cleaned.isEmpty) {
+      if (beforeNl.isNotEmpty && afterNl.isNotEmpty) return '\n';
+      return '';
+    }
+    return '$beforeNl${appNote(cleaned)}$afterNl';
+  });
+}
+
 /// A quoted skill belongs to the old message, not this lesson. After removing
 /// the last attachment, only an explicit lesson skill retains the pacing choice.
 bool keepsEduMasteryTier(String text, {required bool hasAttachments}) {
@@ -168,7 +186,10 @@ bool keepsEduMasteryTier(String text, {required bool hasAttachments}) {
 
 /// Keep unrelated app notes when an edit leaves the original lesson.
 String withEduAppNotesOf(String original, String edited, {bool hasAttachments = false}) {
-  final combined = withAppNotesOf(original, edited);
+  var combined = withAppNotesOf(original, edited);
+  if (isEduQuickReferencePrompt(edited)) {
+    combined = stripEduStepHintOnlyNotes(combined);
+  }
   if (keepsEduMasteryTier(edited, hasAttachments: hasAttachments)) return combined;
   return stripEduMasteryTierNotes(combined);
 }

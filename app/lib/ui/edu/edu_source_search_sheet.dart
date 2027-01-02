@@ -69,25 +69,31 @@ Future<void> showEduSourceSearchSheet(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
+    showDragHandle: false,
     backgroundColor: Colors.transparent,
     elevation: 0,
-    builder: (sheetCtx) => FractionallySizedBox(
-      heightFactor: 0.86,
-      child: EduSourceSearchSheet(
-        bookshelf: bookshelf,
-        initialSubjectId: initialSubjectId,
-        isDialog: false,
-        onClose: () => Navigator.of(sheetCtx).maybePop(),
-        onImportMaterial: () {
-          if (ModalRoute.isCurrentOf(sheetCtx) != true) return;
-          Navigator.of(sheetCtx).pop();
-          onImportMaterial();
-        },
-        onOpenHit: (hit, query) async {
-          if (ModalRoute.isCurrentOf(sheetCtx) != true) return;
-          Navigator.of(sheetCtx).pop();
-          await onOpenHit(hit, query);
-        },
+    builder: (sheetCtx) => AnimatedPadding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(sheetCtx).bottom),
+      duration: reduced ? Duration.zero : AppMotion.quick,
+      curve: AppMotion.std,
+      child: FractionallySizedBox(
+        heightFactor: 0.86,
+        child: EduSourceSearchSheet(
+          bookshelf: bookshelf,
+          initialSubjectId: initialSubjectId,
+          isDialog: false,
+          onClose: () => Navigator.of(sheetCtx).maybePop(),
+          onImportMaterial: () {
+            if (ModalRoute.isCurrentOf(sheetCtx) != true) return;
+            Navigator.of(sheetCtx).pop();
+            onImportMaterial();
+          },
+          onOpenHit: (hit, query) async {
+            if (ModalRoute.isCurrentOf(sheetCtx) != true) return;
+            Navigator.of(sheetCtx).pop();
+            await onOpenHit(hit, query);
+          },
+        ),
       ),
     ),
   );
@@ -118,13 +124,27 @@ class EduSourceSearchSheet extends StatefulWidget {
 class _EduSourceSearchSheetState extends State<EduSourceSearchSheet> {
   final TextEditingController _queryController = TextEditingController();
   String? _selectedSubjectId;
+  late EduSourceSearchIndex _index;
 
   @override
   void initState() {
     super.initState();
+    _index = EduSourceSearchIndex.fromBookshelf(widget.bookshelf);
     if (widget.initialSubjectId != null &&
         widget.bookshelf.activeBooks.any((b) => b.id == widget.initialSubjectId && b.materials.isNotEmpty)) {
       _selectedSubjectId = widget.initialSubjectId;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant EduSourceSearchSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.bookshelf != oldWidget.bookshelf) {
+      _index = EduSourceSearchIndex.fromBookshelf(widget.bookshelf);
+      if (_selectedSubjectId != null &&
+          !widget.bookshelf.activeBooks.any((b) => b.id == _selectedSubjectId && b.materials.isNotEmpty)) {
+        _selectedSubjectId = null;
+      }
     }
   }
 
@@ -146,11 +166,14 @@ class _EduSourceSearchSheetState extends State<EduSourceSearchSheet> {
     final query = _queryController.text.trim();
     final hits = booksWithMaterials.isEmpty
         ? const <EduSourceSearchHit>[]
-        : searchEduBookshelfSources(
-            widget.bookshelf,
+        : _index.search(
             query: query,
             subjectId: _selectedSubjectId,
           );
+    final chipTextStyle = theme.textTheme.labelMedium;
+    final chipLineHeight =
+        MediaQuery.textScalerOf(context).scale(chipTextStyle?.fontSize ?? 12.0) * (chipTextStyle?.height ?? 1.33);
+    final filterStripHeight = math.max(36.0, chipLineHeight + 16.0);
 
     final radius = widget.isDialog
         ? BorderRadius.circular(22)
@@ -280,7 +303,7 @@ class _EduSourceSearchSheetState extends State<EduSourceSearchSheet> {
             ),
             if (booksWithMaterials.length > 1)
               SizedBox(
-                height: 36,
+                height: filterStripHeight,
                 child: ListView(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -448,6 +471,9 @@ class _SubjectFilterChip extends StatelessWidget {
         ),
         child: Text(
           label,
+          maxLines: 1,
+          softWrap: false,
+          overflow: TextOverflow.ellipsis,
           style: theme.textTheme.labelMedium?.copyWith(
             color: selected ? studio.onAccentContainer : studio.inkSecondary,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,

@@ -23,8 +23,6 @@ import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
 import '../../edu/edu_mastery_tier.dart';
 import '../../edu/edu_onboarding_profile.dart';
-import '../../edu/edu_source_redaction.dart';
-import '../../edu/edu_source_search.dart';
 import '../../edu/edu_workspace_bridge.dart';
 import '../../speech/call/chat_call.dart';
 import '../../speech/call/voice_call.dart' show CallConversation;
@@ -41,7 +39,6 @@ import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_media_source_picker.dart';
 import '../edu/edu_native_retest.dart';
 import '../edu/edu_source_search_sheet.dart';
-import '../edu/edu_source_viewer_sheet.dart';
 import '../edu/edu_sprint_bar.dart';
 import '../edu/edu_sprint_setup_sheet.dart';
 import '../edu/edu_study_desk.dart';
@@ -835,7 +832,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // keep the client (an unknown SSH host falls back to this one).
     ref.listenManual(activeHostProvider, (previous, next) {
       if (previous == next) return;
-      // A → B → A may coalesce before the derived host scope is read.
+      // A → B → A may coalesce before the derived host scope is read, so
+      // rotate the draft scope too to invalidate any in-flight hint restore.
+      _draftScope = Object();
       _sprintRevision++;
       if (_creating == null && _localError == null && !_stepHintOnly) return;
       setState(() {
@@ -929,7 +928,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       case EduFirstDayMilestone.passFirstClosedBook:
         final due = ref.read(studyLedgerProvider).value?.dueRetestItems().toList() ?? const <StudyLedgerItem>[];
         if (due.isNotEmpty) {
-          _openDueRetestPrompt();
+          unawaited(_openDueRetestPrompt());
         } else {
           _openStarterLessonBoard(profile);
         }
@@ -1628,7 +1627,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       if (ok || !_sameHost(client, hostScope)) return;
     }
     final (:quote, :body) = splitQuote(withoutAppNotes(text));
-    final masteryTier = isEduQuickReferencePrompt(body) ? null : extractEduMasteryTierFromPrompt(text);
+    final quickRef = isEduQuickReferencePrompt(body);
+    final masteryTier = quickRef ? null : extractEduMasteryTierFromPrompt(text);
     _giveBack(
       sessionId,
       body,
@@ -1636,7 +1636,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       hostScope: hostScope,
       quote: quote,
       masteryTier: masteryTier,
-      stepHintOnly: identical(scope, _draftScope) && hasEduStepHintOnlyNote(text),
+      stepHintOnly: !quickRef && identical(scope, _draftScope) && hasEduStepHintOnlyNote(text),
     );
   }
 
@@ -1816,87 +1816,33 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (enabling) _focus.requestFocus();
   }
 
-  Future<void> _openMaterialSourceViewer(
-    EduSubjectBook book,
-    EduMaterialRecord record, {
-    String? highlightQuery,
-  }) async {
-    if (!mounted) return;
-    final pages = record.pages;
-    final pageLabel = switch (pages.length) {
-      0 => '原件',
-      1 => pages.first.displayLabel,
-      _ when record.warning?.trim().isNotEmpty ?? false => '${pages.first.displayLabel} – ${pages.last.displayLabel}',
-      _ => '${pages.first.displayLabel} · 共 ${pages.length} 页',
-    };
-    final parsedQuestions = eduQuestionsFromRecord(record);
-    final redacted = redactMaterialPages(pages, parsedQuestions);
-    final snippet = EduSourceSnippet(
-      fileName: record.fileName,
-      pageLabel: pageLabel,
-      pageText: redacted.safePageText,
-      highlightQuery: highlightQuery != null && highlightQuery.trim().isNotEmpty ? highlightQuery.trim() : null,
-      maskedAnswer: redacted.maskedAnswer,
-      subject: book.name,
-    );
-    final container = ProviderScope.containerOf(context, listen: false);
-    final ledgerSubject = book.effectiveLedgerSubject.trim();
-    final sourceTag = record.scopedKeys && parsedQuestions.isEmpty ? '·${record.paperTag}' : '';
-    final ledgerKey = '${ledgerSubject.isEmpty ? '未分科' : ledgerSubject}/${record.fileName}$sourceTag';
-    final fileName = record.fileName;
-
-    await showEduSourceViewerSheet(
-      context,
-      snippet: snippet,
-      extractionWarning: record.warning,
-      material: (
-        questions: parsedQuestions,
-        recordView: (question) async {
-          final viewed = question == null ? parsedQuestions : [question];
-          final keys = viewed.map((q) => eduLedgerKeyForQuestion(subject: ledgerSubject, question: q));
-          final result = await container.read(studyLedgerWriterProvider).recordView(
-            key: keys.firstOrNull ?? ledgerKey,
-            relatedKeys: keys.skip(1),
-            source: fileName,
-            sourceRef: question?.pageLabel ?? pageLabel,
-            note: '在原页溯源层查看了参考答案',
-          );
-          return result.ok;
-        },
-      ),
-    );
-  }
-
   Future<void> _openSourceSearch() async {
+    final hostScope = ref.read(eduHostScopeProvider);
+    try {
+      await ref.read(eduBookshelfProvider.notifier).ready;
+    } on EduBookshelfReadException {
+      // Proceed with whatever bookshelf state is already loaded in memory.
+    }
+    if (!mounted || ref.read(eduHostScopeProvider) != hostScope) return;
     final bookshelf = ref.read(eduBookshelfProvider);
     await showEduSourceSearchSheet(
       context,
       bookshelf: bookshelf,
       initialSubjectId: bookshelf.activeSubjectId,
       onImportMaterial: () => unawaited(_openMaterialIntake()),
-      onOpenHit: (hit, query) => _openMaterialSourceViewer(
+      onOpenHit: (hit, query) => showEduMaterialSourceViewer(
+        context,
+        ref,
         hit.book,
         hit.material,
         highlightQuery: query,
+        targetPageNumber: hit.pageNumber,
+        targetPageLabel: hit.pageLabel,
       ),
     );
   }
 
-  Future<void> _resumeDeskItem(StudyLedgerItem item) async {
-    final id = item.sessionId;
-    final listed = id.isNotEmpty && (ref.read(sessionsProvider).value?.any((s) => s.sessionId == id) ?? false);
-    if (listed) {
-      ref.read(currentSessionProvider.notifier).select(id);
-      return;
-    }
-    final bookshelf = ref.read(eduBookshelfProvider);
-    final matched = findMatchingMaterialForLedgerItem(bookshelf, item);
-    if (matched != null) {
-      await _openMaterialSourceViewer(matched.book, matched.material);
-      return;
-    }
-    await showNativeLedgerRetest(context, ref, [item]);
-  }
+  Future<void> _resumeDeskItem(StudyLedgerItem item) => openEduLedgerItemNative(context, ref, item);
 
   void _openDeskSubject(String subjectId) {
     final bookshelf = ref.read(eduBookshelfProvider);
@@ -2380,7 +2326,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final prompt = lost.firstOrNull;
     if (prompt == null) return;
     final (:quote, :body) = splitQuote(withoutAppNotes(prompt.text));
-    final masteryTier = isEduQuickReferencePrompt(body) ? null : extractEduMasteryTierFromPrompt(prompt.text);
+    final quickRef = isEduQuickReferencePrompt(body);
+    final masteryTier = quickRef ? null : extractEduMasteryTierFromPrompt(prompt.text);
     _giveBack(
       sessionId,
       body,
@@ -2388,7 +2335,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       hostScope: hostScope,
       quote: quote,
       masteryTier: masteryTier,
-      stepHintOnly: identical(scope, _draftScope) && hasEduStepHintOnlyNote(prompt.text),
+      stepHintOnly: !quickRef && identical(scope, _draftScope) && hasEduStepHintOnlyNote(prompt.text),
     );
   }
 
@@ -2428,10 +2375,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     var restored = false;
     final text = withoutAppNotes(prompt.text);
     final (:quote, :body) = splitQuote(text);
-    final masteryTier = isEduQuickReferencePrompt(body) ? null : extractEduMasteryTierFromPrompt(prompt.text);
+    final quickRef = isEduQuickReferencePrompt(body);
+    final masteryTier = quickRef ? null : extractEduMasteryTierFromPrompt(prompt.text);
     final canRestoreText = _input.text.trim().isEmpty && text.isNotEmpty;
     final canRestoreAttachments = _drafts.isEmpty && prompt.attachments.isNotEmpty;
-    if (identical(scope, _draftScope) &&
+    if (!quickRef &&
+        identical(scope, _draftScope) &&
         _drafts.isEmpty &&
         _input.text.trim().isEmpty &&
         (canRestoreText || canRestoreAttachments) &&
@@ -3011,9 +2960,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   void _onSuggestion(ChatSuggestion suggestion) {
-    if (ref.read(eduEditionProvider) && suggestion.label == eduBoardTutorialLabel) {
-      _openEduBoard(ref.read(currentSessionProvider));
-      return;
+    if (ref.read(eduEditionProvider)) {
+      switch (suggestion.label) {
+        case eduBoardTutorialLabel:
+          _openEduBoard(ref.read(currentSessionProvider));
+          return;
+        case '请给我一步提示':
+          _toggleStepHintMode();
+          return;
+        case '查讲义原页':
+          unawaited(_openSourceSearch());
+          return;
+        case '按科目查看待练习题':
+          unawaited(_openDueRetestPrompt());
+          return;
+      }
     }
     _input.value = TextEditingValue(
       text: suggestion.prompt,
@@ -3832,7 +3793,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                               onStartBoardLecture: edu && !splitActive
                                                   ? () => _openEduBoard(sessionId, autoStartLecture: true)
                                                   : null,
-                                              onResumeLast: edu ? (item) => resumeStudyLedgerItem(ref, item) : null,
+                                              onResumeLast: edu ? (item) => unawaited(_resumeDeskItem(item)) : null,
                                               options: edu
                                                   ? null
                                                   : NewChatOptions(
