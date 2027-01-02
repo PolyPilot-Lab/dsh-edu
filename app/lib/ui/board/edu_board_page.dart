@@ -887,7 +887,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (ownerChanged ||
         (!identical(oldWidget.doc, widget.doc) &&
             (_doc.id != widget.doc.id || _doc.effectiveLedgerKey != widget.doc.effectiveLedgerKey))) {
-      _inkVisionEpoch++;
       final startFreshFollowUp =
           !ownerChanged && !_predictionOwnsLecture && _awaitingFollowUpLecture && widget.doc.steps.isNotEmpty;
       _awaitingFollowUpLecture = false;
@@ -1022,6 +1021,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   // Step IDs and kinds can survive a replacement even when the answer changes.
   void _resetAssistAuthorization({EduBoardDoc? previous}) {
     _contentRevision++;
+    _inkVisionEpoch++;
     _cameraNotifier.stopGlide();
     _measuredAnchors.clear();
     _anchorVersion++;

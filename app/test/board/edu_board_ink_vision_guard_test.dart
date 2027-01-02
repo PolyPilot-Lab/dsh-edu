@@ -166,6 +166,8 @@ void main() {
     await tester.pump();
     expect(pending, hasLength(2));
 
+    activeDoc.value = _singleStepDoc('doc-b', 'step_b', '物理会话 B');
+    await tester.pumpAndSettle();
     final freshAttachment = DraftAttachment.sniff('fresh_b.png', _tinyPng);
     pending.last.complete(freshAttachment);
     await tester.pumpAndSettle();
@@ -173,6 +175,22 @@ void main() {
     expect(delivered, hasLength(1));
     expect(delivered.single.attachment, same(freshAttachment));
     expect(delivered.single.prompt, contains('step_b'));
+
+    activeDoc.value = docA;
+    await tester.pumpAndSettle();
+    await _drawAndLassoLeftInk(tester, 'step_a');
+    await tester.tap(find.byKey(const ValueKey('edu-board-lasso-vision')));
+    await tester.pump();
+    expect(pending, hasLength(3));
+
+    // An in-place correction can replace the problem while retaining every ID.
+    final corrected = _singleStepDoc('doc-a', 'step_a', '更正后的题目').copyWith(title: docA.title);
+    expect(corrected.effectiveLedgerKey, docA.effectiveLedgerKey);
+    activeDoc.value = corrected;
+    await tester.pumpAndSettle();
+    pending.last.complete(DraftAttachment.sniff('before_correction.png', _tinyPng));
+    await tester.pumpAndSettle();
+    expect(delivered, hasLength(1));
   });
 
   testWidgets('drops stale ink vision snapshot when study session or archive switches while capture is in flight', (
