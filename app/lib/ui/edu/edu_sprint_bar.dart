@@ -8,6 +8,7 @@
 import 'package:flutter/material.dart';
 
 import '../../board/edu_board_ink.dart';
+import '../../edu/edu_workspace_bridge.dart';
 import '../../feel/feel.dart';
 import '../board/edu_board_hero_tile.dart';
 import '../theme/app_icons.dart';
@@ -25,6 +26,8 @@ class EduSprintSessionState {
     this.assistedCount = 0,
     this.paused = false,
     this.nextQuestionPreview,
+    this.cycle,
+    this.saveFailed = false,
   });
 
   final String subject;
@@ -38,6 +41,8 @@ class EduSprintSessionState {
   final int assistedCount;
   final bool paused;
   final String? nextQuestionPreview;
+  final EduReviewCycle? cycle;
+  final bool saveFailed;
 
   /// 1-based display index clamped to `[1, totalQuestions]` (or `0` when empty).
   int get displayIndex => totalQuestions <= 0 ? 0 : (currentIndex + 1).clamp(1, totalQuestions);
@@ -80,6 +85,8 @@ class EduSprintSessionState {
     bool clearNextQuestionPreview = false,
   }) => EduSprintSessionState(
     subject: subject ?? this.subject,
+    cycle: cycle,
+    saveFailed: saveFailed,
     totalMinutes: totalMinutes ?? this.totalMinutes,
     remainingSeconds: remainingSeconds ?? this.remainingSeconds,
     currentIndex: currentIndex ?? this.currentIndex,
@@ -95,6 +102,8 @@ class EduSprintSessionState {
       identical(this, other) ||
       other is EduSprintSessionState &&
           other.subject == subject &&
+          other.cycle == cycle &&
+          other.saveFailed == saveFailed &&
           other.totalMinutes == totalMinutes &&
           other.remainingSeconds == remainingSeconds &&
           other.currentIndex == currentIndex &&
@@ -107,6 +116,8 @@ class EduSprintSessionState {
   @override
   int get hashCode => Object.hash(
     subject,
+    cycle,
+    saveFailed,
     totalMinutes,
     remainingSeconds,
     currentIndex,
@@ -160,13 +171,26 @@ class EduSprintBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = EduBoardTilePalette.forContext(context, surface);
     final theme = Theme.of(context);
-    final effectiveNext = state.isLastQuestion ? (onViewSummary ?? onNext) : onNext;
-    final effectiveNextLabel = nextLabel ?? (state.isLastQuestion ? '看复习单' : '下一题 →');
+    final cycle = state.cycle;
+    final last = state.isLastQuestion && cycle?.hasNext != true;
+    final effectiveNext = last
+        ? (onViewSummary ?? onNext)
+        : cycle != null && state.paused
+        ? null
+        : onNext;
+    final effectiveNextLabel =
+        nextLabel ??
+        (last
+            ? '看复习单'
+            : state.isLastQuestion
+            ? '完成本段'
+            : '下一题 →');
 
     return Semantics(
       container: true,
-      label:
-          '${state.subject} 冲刺时间盒，第 ${state.displayIndex} 题，共 ${state.totalQuestions} 题，剩余 ${state.remainingMinutes} 分钟',
+      label: cycle != null
+          ? '${state.subject} ${cycle.duration}复习周期，${cycle.label}，第 ${state.displayIndex} 题，共 ${state.totalQuestions} 题'
+          : '${state.subject} 冲刺时间盒，第 ${state.displayIndex} 题，共 ${state.totalQuestions} 题，剩余 ${state.remainingMinutes} 分钟',
       child: Container(
         decoration: BoxDecoration(
           color: palette.boardBg.withValues(alpha: palette.isDark ? 0.96 : 0.97),
@@ -194,7 +218,7 @@ class EduSprintBar extends StatelessWidget {
                   ColoredBox(color: palette.pillBorder.withValues(alpha: 0.45)),
                   FractionallySizedBox(
                     alignment: Alignment.centerLeft,
-                    widthFactor: state.remainingFraction,
+                    widthFactor: cycle == null ? state.remainingFraction : (cycle.stage + 1) / cycle.stageCount,
                     child: ColoredBox(color: state.paused ? palette.inkMuted : palette.accent.withValues(alpha: 0.72)),
                   ),
                 ],
@@ -203,7 +227,7 @@ class EduSprintBar extends StatelessWidget {
             LayoutBuilder(
               builder: (context, constraints) {
                 final textScale = MediaQuery.textScalerOf(context).scale(1.0);
-                final wide = constraints.maxWidth >= 720 * textScale;
+                final wide = cycle == null && constraints.maxWidth >= 720 * textScale;
                 return Padding(
                   padding: EdgeInsets.symmetric(horizontal: wide ? 14 : 12, vertical: wide ? 10 : 9),
                   child: wide
@@ -322,7 +346,32 @@ class EduSprintBar extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 8),
-            _QuietTimerReadout(state: state, palette: palette, compact: true),
+            if (state.cycle case final cycle?)
+              Flexible(
+                child: TextButton(
+                  key: const ValueKey('edu-sprint-cycle-summary'),
+                  onPressed: onViewSummary,
+                  style: TextButton.styleFrom(
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    minimumSize: Size.zero,
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  ),
+                  child: Text(
+                    '${cycle.duration} · 第 ${cycle.day} 天 · 复习单\n'
+                    '${cycle.date.month}/${cycle.date.day} ${state.saveFailed
+                        ? '未保存'
+                        : cycle.bookId == null
+                        ? '仅本次会话'
+                        : cycle.activity}',
+                    textAlign: TextAlign.end,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(color: palette.inkPrimary),
+                  ),
+                ),
+              )
+            else
+              _QuietTimerReadout(state: state, palette: palette, compact: true),
           ],
         ),
         if (hasPreview || hasTally) ...[
@@ -398,7 +447,7 @@ class EduSprintBar extends StatelessWidget {
   Widget _buildDeferButton(ThemeData theme, EduBoardTilePalette palette, {required bool compact}) =>
       OutlinedButton.icon(
         key: const ValueKey('edu-sprint-bar-defer'),
-        onPressed: onDefer == null
+        onPressed: onDefer == null || (state.cycle != null && state.paused)
             ? null
             : () {
                 Feel.tick();
