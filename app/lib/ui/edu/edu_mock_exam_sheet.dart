@@ -223,6 +223,8 @@ class EduMockExamSheet extends StatefulWidget {
   static const Key discardDraftButtonKey = ValueKey<String>('edu_mock_exam_discard_draft_button');
   static const Key timerPillKey = ValueKey<String>('edu_mock_exam_timer_pill');
   static const Key pauseToggleKey = ValueKey<String>('edu_mock_exam_pause_toggle');
+  static const Key pauseShieldKey = ValueKey<String>('edu_mock_exam_pause_shield');
+  static const Key resumeFromShieldButtonKey = ValueKey<String>('edu_mock_exam_resume_button');
   static const Key submitButtonKey = ValueKey<String>('edu_mock_exam_submit_button');
   static const Key confirmSubmitButtonKey = ValueKey<String>('edu_mock_exam_confirm_submit_button');
   static const Key answerInputKey = ValueKey<String>('edu_mock_exam_answer_input');
@@ -277,6 +279,8 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
 
   EduMockExamDraftSnapshot? _recoverableDraft;
   int _knownEpochFloor = 0;
+  _DraftProbeToken? _activeProbe;
+  DateTime? _lastActiveClockAt;
   bool _confirmingSubmit = false;
   bool _submittedNotified = false;
   bool _syncingLedger = false;
@@ -313,9 +317,13 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
         widget.hostScope != oldWidget.hostScope ||
         widget.draftRepository != oldWidget.draftRepository ||
         !listEquals(widget.questions, oldWidget.questions)) {
+      _reconcileWallClockElapsed(persist: false);
+      _capturePendingExitIfMidProbe();
       _timer?.cancel();
       _recoverableDraft = null;
       _knownEpochFloor = 0;
+      _activeProbe = null;
+      _lastActiveClockAt = null;
       _confirmingSubmit = false;
       _submittedNotified = false;
       _syncingLedger = false;
@@ -344,8 +352,25 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
-    if (_session.isInProgress) {
+    if (_session.isInProgress && !_session.paused) {
+      final nowUtc = _now().toUtc();
+      final anchor = _lastActiveClockAt;
+      if (anchor != null) {
+        final delta = nowUtc.difference(anchor).inSeconds;
+        if (delta > 0) {
+          _session = _session.tickSeconds(delta, now: nowUtc);
+        }
+      }
+    }
+    _lastActiveClockAt = null;
+    final probe = _activeProbe;
+    _activeProbe = null;
+    if (probe != null && _session.epoch != probe.initialEpoch && (_session.isInProgress || _session.isSubmitted)) {
+      probe.pendingExitSession = _session;
+    } else if (_session.isInProgress) {
       _persistDraftAsync(_session);
+    } else if (_session.isSubmitted && widget.draftRepository != null) {
+      unawaited(widget.draftRepository!.clearDraft(_session.examId, minEpoch: _session.epoch));
     }
     _answerController.dispose();
     super.dispose();
@@ -354,10 +379,29 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (!_session.isInProgress) return;
-    if (state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached) {
-      _persistDraftAsync(_session);
+    switch (state) {
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.detached:
+        // Deduct elapsed time up to backgrounding and flush crash-safe draft.
+        // Keep _lastActiveClockAt anchored while unpaused so wall-clock time
+        // elapsed while backgrounded is deducted cleanly on resume.
+        _reconcileWallClockElapsed(persist: true);
+        if (_session.isInProgress) {
+          _persistDraftAsync(_session);
+        }
+      case AppLifecycleState.resumed:
+        // Deduct true wall-clock elapsed time across OS suspension (no-op if
+        // explicitly user-paused because _lastActiveClockAt is null).
+        _reconcileWallClockElapsed(persist: true);
+    }
+  }
+
+  void _capturePendingExitIfMidProbe() {
+    final probe = _activeProbe;
+    if (probe != null && _session.epoch != probe.initialEpoch && (_session.isInProgress || _session.isSubmitted)) {
+      probe.pendingExitSession = _session;
     }
   }
 
@@ -367,11 +411,55 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
     final probeEpoch = _session.epoch;
     final probeExamId = _session.examId;
     final probeScope = _session.hostScope;
-    final (:draft, :epochFloor) = await repo.loadDraftWithFloor(probeExamId);
-    if (!mounted) return;
-    if (_session.examId != probeExamId || _session.hostScope != probeScope) {
+    final token = _DraftProbeToken(
+      examId: probeExamId,
+      hostScope: probeScope,
+      initialEpoch: probeEpoch,
+    );
+    _activeProbe = token;
+
+    final ({EduMockExamDraftSnapshot? draft, int epochFloor}) loaded;
+    try {
+      loaded = await repo.loadDraftWithFloor(probeExamId);
+    } catch (_) {
+      if (identical(_activeProbe, token)) {
+        _activeProbe = null;
+      }
+      final exitSession = token.pendingExitSession;
+      if (exitSession != null) {
+        if (exitSession.isInProgress) {
+          unawaited(repo.saveDraft(exitSession.toDraftSnapshot()));
+        } else if (exitSession.isSubmitted) {
+          unawaited(repo.clearDraft(exitSession.examId, minEpoch: exitSession.epoch));
+        }
+      }
       return;
     }
+    final (:draft, :epochFloor) = loaded;
+    final stillSameTarget =
+        mounted && identical(_activeProbe, token) && _session.examId == probeExamId && _session.hostScope == probeScope;
+    if (stillSameTarget) {
+      _activeProbe = null;
+    }
+
+    if (!stillSameTarget) {
+      // Sheet closed or switched paper/host while probe was still in flight:
+      // commit any live/submitted user mutations strictly above epochFloor so
+      // leaving mid-probe NEVER drops new progress or leaves a stale draft.
+      final exitSession = token.pendingExitSession;
+      if (exitSession != null && exitSession.examId == probeExamId && exitSession.hostScope == probeScope) {
+        final promoted = exitSession.epoch <= epochFloor
+            ? exitSession.withMinEpoch(epochFloor, now: _now())
+            : exitSession;
+        if (promoted.isInProgress) {
+          unawaited(repo.saveDraft(promoted.toDraftSnapshot()));
+        } else if (promoted.isSubmitted) {
+          unawaited(repo.clearDraft(promoted.examId, minEpoch: promoted.epoch));
+        }
+      }
+      return;
+    }
+
     if (epochFloor > _knownEpochFloor) {
       _knownEpochFloor = epochFloor;
     }
@@ -416,6 +504,11 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
     });
     if (syncField || next.currentQuestion?.id != prevQuestionId) {
       _syncAnswerController();
+    }
+    if (next.isInProgress && !next.paused) {
+      _lastActiveClockAt ??= _now().toUtc();
+    } else {
+      _lastActiveClockAt = null;
     }
     if (next.isInProgress) {
       _ensureTicker();
@@ -465,22 +558,68 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
     _syncingAnswerField = false;
   }
 
+  void _reconcileWallClockElapsed({bool persist = false, int fallbackMinSeconds = 0}) {
+    if (!_session.isInProgress || _session.paused) {
+      _lastActiveClockAt = null;
+      return;
+    }
+    final nowUtc = _now().toUtc();
+    final anchor = _lastActiveClockAt;
+    final int delta;
+    if (anchor == null) {
+      _lastActiveClockAt = nowUtc;
+      delta = fallbackMinSeconds;
+    } else {
+      final wallDelta = nowUtc.difference(anchor).inSeconds;
+      if (wallDelta < 0) {
+        // Guard against backwards OS clock jumps (NTP/manual time change).
+        _lastActiveClockAt = nowUtc;
+        delta = fallbackMinSeconds;
+      } else if (wallDelta >= 1) {
+        delta = wallDelta;
+        _lastActiveClockAt = anchor.add(Duration(seconds: wallDelta));
+      } else {
+        delta = fallbackMinSeconds;
+        if (delta > 0) {
+          _lastActiveClockAt = nowUtc;
+        }
+      }
+    }
+    if (delta <= 0) return;
+    final next = _session.tickSeconds(delta, now: nowUtc);
+    _ticksSincePersist += delta;
+    final shouldPersist = persist || (_ticksSincePersist >= 5 && next.isInProgress);
+    _applySession(next, persist: shouldPersist);
+  }
+
   void _ensureTicker() {
     if (!widget.enableCountdownTimer || !_session.isInProgress || _session.paused) {
       _timer?.cancel();
       return;
     }
     if (_timer?.isActive == true) return;
+    _lastActiveClockAt ??= _now().toUtc();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted || !_session.isInProgress || _session.paused) {
         _timer?.cancel();
         return;
       }
-      final next = _session.tickSecond(now: _now());
-      _ticksSincePersist++;
-      final shouldPersist = _ticksSincePersist >= 5 && next.isInProgress;
-      _applySession(next, persist: shouldPersist);
+      _reconcileWallClockElapsed(fallbackMinSeconds: 1);
     });
+  }
+
+  void _handleTogglePause() {
+    if (!_session.isInProgress) return;
+    if (!_session.paused) {
+      // Capture elapsed wall-clock time up to exact pause instant before freezing clock.
+      _reconcileWallClockElapsed(persist: false);
+      if (!_session.isInProgress) return;
+      _lastActiveClockAt = null;
+    } else {
+      _lastActiveClockAt = _now().toUtc();
+    }
+    final next = _session.togglePause(now: _now());
+    _applySession(next, persist: true);
   }
 
   void _handleStartExam() {
@@ -490,6 +629,7 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
       base = base.withMinEpoch(_knownEpochFloor, now: _now());
     }
     _recoverableDraft = null;
+    _lastActiveClockAt = _now().toUtc();
     final started = base.start(now: _now());
     _applySession(started, persist: true, syncField: true);
   }
@@ -499,6 +639,7 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
     if (draft == null) return;
     _recoverableDraft = null;
     final restored = _session.restoreFromDraft(draft);
+    _lastActiveClockAt = (restored.isInProgress && !restored.paused) ? _now().toUtc() : null;
     _applySession(restored, persist: false, syncField: true);
   }
 
@@ -520,11 +661,31 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
 
   void _handleRequestSubmit() {
     if (!_session.isInProgress) return;
+    if (!_session.paused) {
+      _reconcileWallClockElapsed(persist: false);
+      if (!_session.isInProgress) return;
+    }
     if (_session.unansweredCount > 0 && !_confirmingSubmit) {
       setState(() => _confirmingSubmit = true);
       return;
     }
     _applySession(_session.submit(now: _now()));
+  }
+
+  void _handleConfirmSubmit() {
+    if (!_session.isInProgress) return;
+    if (!_session.paused) {
+      _reconcileWallClockElapsed(persist: false);
+      if (!_session.isInProgress) return;
+    }
+    _applySession(_session.submit(now: _now()));
+  }
+
+  void _navigateToQuestion(int index) {
+    if (!_session.isInProgress || _session.paused) return;
+    _reconcileWallClockElapsed(persist: false);
+    if (!_session.isInProgress || _session.paused) return;
+    _applySession(_session.goToQuestion(index, now: _now()), persist: true, syncField: true);
   }
 
   Future<void> _handleSyncMissedToLedger(EduMockExamReport report) async {
@@ -585,6 +746,8 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
       return;
     }
     // Start a fresh in-place closed-book mock exam containing ONLY missed items.
+    _capturePendingExitIfMidProbe();
+    _activeProbe = null;
     _timer?.cancel();
     final retest = EduMockExamSession.retestMissed(
       handoff,
@@ -597,6 +760,7 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
     _ledgerSyncGen++;
     _ledgerSyncFeedback = null;
     _ledgerSyncError = false;
+    _lastActiveClockAt = _now().toUtc();
     _expandedReviewIds.clear();
     _applySession(retest, persist: true, syncField: true);
   }
@@ -1046,10 +1210,7 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
                     key: EduMockExamSheet.pauseToggleKey,
                     tooltip: _session.paused ? '继续计时' : '暂停计时',
                     visualDensity: VisualDensity.compact,
-                    onPressed: () {
-                      final next = _session.togglePause(now: _now());
-                      _applySession(next, persist: true);
-                    },
+                    onPressed: _handleTogglePause,
                     icon: Icon(
                       _session.paused ? AppIcons.play : AppIcons.pause,
                       size: 17,
@@ -1116,7 +1277,7 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
                     const SizedBox(width: AppSpace.xs),
                     FilledButton(
                       key: EduMockExamSheet.confirmSubmitButtonKey,
-                      onPressed: () => _applySession(_session.submit(now: _now())),
+                      onPressed: _handleConfirmSubmit,
                       child: const Text('确认交卷'),
                     ),
                   ],
@@ -1124,129 +1285,138 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
               ],
             ),
           ),
-        // Question Navigator Grid
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: AppSpace.md, vertical: AppSpace.sm),
-          decoration: BoxDecoration(
-            color: palette.surfaceLow,
-            border: Border(bottom: BorderSide(color: palette.hairline, width: 0.75)),
-          ),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (var i = 0; i < _session.questions.length; i++) ...[
-                  if (i > 0) const SizedBox(width: 6),
-                  _buildNavigatorTile(theme, palette, i),
-                ],
-              ],
+        // Question Navigator Grid (locked & hidden while paused so students
+        // cannot browse questions with the clock stopped)
+        if (!_session.paused)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: AppSpace.md, vertical: AppSpace.sm),
+            decoration: BoxDecoration(
+              color: palette.surfaceLow,
+              border: Border(bottom: BorderSide(color: palette.hairline, width: 0.75)),
             ),
-          ),
-        ),
-        // Distraction-Free Question Body
-        Expanded(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(AppSpace.lg),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 680),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // Question Metadata Row
-                    Wrap(
-                      spacing: AppSpace.sm,
-                      runSpacing: AppSpace.xs,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(
-                          '第 ${q.numberLabel} 题',
-                          style: theme.textTheme.titleMedium?.copyWith(color: palette.ink),
-                        ),
-                        _StudioBadge(
-                          label: '${formatMockPoints(pts)} 分',
-                          bg: palette.accentContainer,
-                          fg: palette.onAccentContainer,
-                        ),
-                        _StudioBadge(
-                          label: kind.label,
-                          bg: palette.surfaceContainer,
-                          fg: palette.inkSecondary,
-                        ),
-                        if (q.topic.trim().isNotEmpty)
-                          _StudioBadge(
-                            label: q.topic.trim(),
-                            bg: palette.surfaceContainer,
-                            fg: palette.inkSecondary,
-                          ),
-                        Text(
-                          '本题 ${formatMockExamClock(resp.elapsedSeconds)}',
-                          style: AppType.tabular(
-                            (theme.textTheme.labelSmall ?? const TextStyle(fontSize: 11)).copyWith(
-                              color: palette.inkTertiary,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: AppSpace.md),
-                    // Question Stem Card (strictly zero answer leakage!)
-                    Container(
-                      padding: const EdgeInsets.all(AppSpace.lg),
-                      decoration: ShapeDecoration(
-                        color: palette.card,
-                        shape: AppShape.outlined(palette.hairline, radius: AppShape.lg),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (q.missingFigure) ...[
-                            Container(
-                              margin: const EdgeInsets.only(bottom: AppSpace.sm),
-                              padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm, vertical: 6),
-                              decoration: ShapeDecoration(
-                                color: palette.amberContainer,
-                                shape: AppShape.outlined(palette.amber.withValues(alpha: 0.35), radius: AppShape.sm),
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(AppIcons.warning, size: 14, color: palette.onAmberContainer),
-                                  const SizedBox(width: 6),
-                                  Expanded(
-                                    child: Text(
-                                      '原题提及配图，请对照原卷查看图形细节。',
-                                      style: theme.textTheme.labelSmall?.copyWith(color: palette.onAmberContainer),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                          SelectableText(
-                            q.studentStem,
-                            style: theme.textTheme.bodyLarge?.copyWith(color: palette.ink, height: 1.65),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: AppSpace.lg),
-                    // Answer Input Area
-                    if (kind == EduMockQuestionKind.choice)
-                      _buildChoiceOptions(theme, palette, q, resp)
-                    else
-                      _buildTextAnswerInput(theme, palette, q, kind, resp),
-                    const SizedBox(height: AppSpace.lg),
-                    // Confidence Selector
-                    _buildConfidenceRow(theme, palette, q, resp),
-                    if (_session.practiceMode) ...[
-                      const SizedBox(height: AppSpace.md),
-                      _buildPracticePeekPanel(theme, palette, q, resp),
-                    ],
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (var i = 0; i < _session.questions.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 6),
+                    _buildNavigatorTile(theme, palette, i),
                   ],
-                ),
+                ],
               ),
             ),
           ),
+        // Distraction-Free Question Body OR Opaque Pause Shield
+        Expanded(
+          child: _session.paused
+              ? _buildPauseShield(theme, palette)
+              : SingleChildScrollView(
+                  padding: const EdgeInsets.all(AppSpace.lg),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 680),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          // Question Metadata Row
+                          Wrap(
+                            spacing: AppSpace.sm,
+                            runSpacing: AppSpace.xs,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                '第 ${q.numberLabel} 题',
+                                style: theme.textTheme.titleMedium?.copyWith(color: palette.ink),
+                              ),
+                              _StudioBadge(
+                                label: '${formatMockPoints(pts)} 分',
+                                bg: palette.accentContainer,
+                                fg: palette.onAccentContainer,
+                              ),
+                              _StudioBadge(
+                                label: kind.label,
+                                bg: palette.surfaceContainer,
+                                fg: palette.inkSecondary,
+                              ),
+                              if (q.topic.trim().isNotEmpty)
+                                _StudioBadge(
+                                  label: q.topic.trim(),
+                                  bg: palette.surfaceContainer,
+                                  fg: palette.inkSecondary,
+                                ),
+                              Text(
+                                '本题 ${formatMockExamClock(resp.elapsedSeconds)}',
+                                style: AppType.tabular(
+                                  (theme.textTheme.labelSmall ?? const TextStyle(fontSize: 11)).copyWith(
+                                    color: palette.inkTertiary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: AppSpace.md),
+                          // Question Stem Card (strictly zero answer leakage!)
+                          Container(
+                            padding: const EdgeInsets.all(AppSpace.lg),
+                            decoration: ShapeDecoration(
+                              color: palette.card,
+                              shape: AppShape.outlined(palette.hairline, radius: AppShape.lg),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (q.missingFigure) ...[
+                                  Container(
+                                    margin: const EdgeInsets.only(bottom: AppSpace.sm),
+                                    padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm, vertical: 6),
+                                    decoration: ShapeDecoration(
+                                      color: palette.amberContainer,
+                                      shape: AppShape.outlined(
+                                        palette.amber.withValues(alpha: 0.35),
+                                        radius: AppShape.sm,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Icon(AppIcons.warning, size: 14, color: palette.onAmberContainer),
+                                        const SizedBox(width: 6),
+                                        Expanded(
+                                          child: Text(
+                                            '原题提及配图，请对照原卷查看图形细节。',
+                                            style: theme.textTheme.labelSmall?.copyWith(
+                                              color: palette.onAmberContainer,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                                SelectableText(
+                                  sanitizeMockOptionText(q.studentStem),
+                                  style: theme.textTheme.bodyLarge?.copyWith(color: palette.ink, height: 1.65),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: AppSpace.lg),
+                          // Answer Input Area
+                          if (kind == EduMockQuestionKind.choice)
+                            _buildChoiceOptions(theme, palette, q, resp)
+                          else
+                            _buildTextAnswerInput(theme, palette, q, kind, resp),
+                          const SizedBox(height: AppSpace.lg),
+                          // Confidence Selector
+                          _buildConfidenceRow(theme, palette, q, resp),
+                          if (_session.practiceMode) ...[
+                            const SizedBox(height: AppSpace.md),
+                            _buildPracticePeekPanel(theme, palette, q, resp),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
         ),
         // Bottom Navigation Bar
         _buildBottomBar(
@@ -1259,9 +1429,11 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
             children: [
               OutlinedButton.icon(
                 key: EduMockExamSheet.flagButtonKey,
-                onPressed: () {
-                  _applySession(_session.toggleFlag(q.id, now: _now()), persist: true);
-                },
+                onPressed: _session.paused
+                    ? null
+                    : () {
+                        _applySession(_session.toggleFlag(q.id, now: _now()), persist: true);
+                      },
                 icon: Icon(
                   resp.flaggedForReview ? AppIcons.bookmarkActive : AppIcons.bookmark,
                   size: 16,
@@ -1274,18 +1446,20 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
                 children: [
                   OutlinedButton.icon(
                     key: EduMockExamSheet.prevButtonKey,
-                    onPressed: _session.isFirstQuestion
+                    onPressed: (_session.paused || _session.isFirstQuestion)
                         ? null
-                        : () => _applySession(_session.previousQuestion(now: _now()), persist: true, syncField: true),
+                        : () => _navigateToQuestion(_session.currentIndex - 1),
                     icon: const Icon(AppIcons.back, size: 15),
                     label: const Text('上一题'),
                   ),
                   const SizedBox(width: AppSpace.sm),
                   FilledButton.icon(
                     key: EduMockExamSheet.nextButtonKey,
-                    onPressed: _session.isLastQuestion
-                        ? _handleRequestSubmit
-                        : () => _applySession(_session.nextQuestion(now: _now()), persist: true, syncField: true),
+                    onPressed: _session.paused
+                        ? null
+                        : (_session.isLastQuestion
+                            ? _handleRequestSubmit
+                            : () => _navigateToQuestion(_session.currentIndex + 1)),
                     icon: Icon(_session.isLastQuestion ? AppIcons.done : AppIcons.forward, size: 15),
                     label: Text(_session.isLastQuestion ? '交卷判分' : '下一题'),
                   ),
@@ -1295,6 +1469,66 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildPauseShield(ThemeData theme, EduStudioPalette palette) {
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(AppSpace.xxl),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Container(
+            key: EduMockExamSheet.pauseShieldKey,
+            padding: const EdgeInsets.all(AppSpace.xxl),
+            decoration: ShapeDecoration(
+              color: palette.card,
+              shape: AppShape.outlined(palette.hairline, radius: AppShape.lg),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 52,
+                  height: 52,
+                  decoration: BoxDecoration(color: palette.accentContainer, shape: BoxShape.circle),
+                  child: Icon(AppIcons.paused, size: 26, color: palette.onAccentContainer),
+                ),
+                const SizedBox(height: AppSpace.lg),
+                Text(
+                  '模考已暂停 · 题干已遮挡',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.titleMedium?.copyWith(color: palette.ink),
+                ),
+                const SizedBox(height: AppSpace.sm),
+                Text(
+                  '暂停期间计时已停止且锁定作答，点击继续作答恢复闭卷计时。',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyMedium?.copyWith(color: palette.inkSecondary),
+                ),
+                const SizedBox(height: AppSpace.xl),
+                Wrap(
+                  spacing: AppSpace.sm,
+                  runSpacing: AppSpace.sm,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    FilledButton.icon(
+                      key: EduMockExamSheet.resumeFromShieldButtonKey,
+                      onPressed: _handleTogglePause,
+                      icon: const Icon(AppIcons.play, size: 16),
+                      label: const Text('继续作答（恢复计时）'),
+                    ),
+                    OutlinedButton(
+                      onPressed: _handleRequestSubmit,
+                      child: const Text('直接交卷判分'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -1325,7 +1559,7 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
     return InkWell(
       key: EduMockExamSheet.navTileKey(index),
       borderRadius: AppShape.radiusSm,
-      onTap: () => _applySession(_session.goToQuestion(index, now: _now()), persist: true, syncField: true),
+      onTap: () => _navigateToQuestion(index),
       child: Stack(
         clipBehavior: Clip.none,
         children: [
@@ -1412,7 +1646,7 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
                         const SizedBox(width: AppSpace.sm),
                         Expanded(
                           child: Text(
-                            q.options[i],
+                            sanitizeMockOptionText(q.options[i]),
                             style: theme.textTheme.bodyMedium?.copyWith(
                               color: selected ? palette.onAccentContainer : palette.ink,
                             ),
@@ -1993,7 +2227,10 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  SelectableText(q.buildStudentPrompt(), style: theme.textTheme.bodyMedium?.copyWith(color: palette.ink)),
+                  SelectableText(
+                    buildSanitizedMockPrompt(q),
+                    style: theme.textTheme.bodyMedium?.copyWith(color: palette.ink),
+                  ),
                   const SizedBox(height: AppSpace.sm),
                   Text(
                     '你的作答：${resp.userAnswer.trim().isEmpty ? '（未作答）' : resp.userAnswer.trim()}',
@@ -2164,6 +2401,19 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
       child: child,
     );
   }
+}
+
+final class _DraftProbeToken {
+  _DraftProbeToken({
+    required this.examId,
+    required this.hostScope,
+    required this.initialEpoch,
+  });
+
+  final String examId;
+  final String hostScope;
+  final int initialEpoch;
+  EduMockExamSession? pendingExitSession;
 }
 
 class _StudioBadge extends StatelessWidget {

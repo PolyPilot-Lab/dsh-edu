@@ -412,9 +412,285 @@ void main() {
       await tester.pump(const Duration(seconds: 2));
       expect(find.text('29:55'), findsOneWidget);
     });
+
+    testWidgets('sanitizes legacy newline/inline option spoilers and obscures question behind pause shield', (
+      tester,
+    ) async {
+      _setViewport(tester, const Size(820, 760));
+      const legacyQuestions = [
+        EduParsedQuestion(
+          id: 'leg1',
+          numberLabel: '1',
+          stem: '旧记录题干：求 x + 1 = 2 的解？',
+          options: [
+            '1\n答案：A',
+            'x = 2\n解析：这是秘密解析不能泄露',
+            '正确 （参考答案：C）',
+          ],
+          maskedAnswer: 'A',
+          sourceFile: 'legacy.pdf',
+          pageLabel: 'P.1',
+          topic: '方程',
+          difficulty: 1,
+          answerStatus: EduAnswerStatus.verified,
+          correctOptionIndex: 0,
+        ),
+      ];
+
+      await tester.pumpWidget(
+        _wrapStudio(
+          EduMockExamSheet(
+            paperTitle: '旧记录防剧透卷',
+            questions: legacyQuestions,
+            enableCountdownTimer: false,
+            clock: () => _fixedNow,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(EduMockExamSheet.startButtonKey));
+      await tester.pumpAndSettle();
+
+      // 1. Rendered option labels contain clean text and ZERO spoiler leaks.
+      expect(
+        find.descendant(of: find.byKey(EduMockExamSheet.optionCardKey(0)), matching: find.text('1')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: find.byKey(EduMockExamSheet.optionCardKey(1)), matching: find.text('x = 2')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: find.byKey(EduMockExamSheet.optionCardKey(2)), matching: find.text('正确')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('答案：A'), findsNothing);
+      expect(find.textContaining('秘密解析'), findsNothing);
+      expect(find.textContaining('参考答案：C'), findsNothing);
+
+      // 2. Pausing obscures stem & options behind pause shield and locks answering.
+      await tester.tap(find.byKey(EduMockExamSheet.pauseToggleKey));
+      await tester.pumpAndSettle();
+      expect(find.byKey(EduMockExamSheet.pauseShieldKey), findsOneWidget);
+      expect(find.textContaining('旧记录题干'), findsNothing);
+      expect(find.byKey(EduMockExamSheet.optionCardKey(0)), findsNothing);
+      expect(find.byKey(EduMockExamSheet.navTileKey(0)), findsNothing);
+
+      // 3. Resuming from pause shield restores question & unlocks answering.
+      await tester.tap(find.byKey(EduMockExamSheet.resumeFromShieldButtonKey));
+      await tester.pumpAndSettle();
+      expect(find.byKey(EduMockExamSheet.pauseShieldKey), findsNothing);
+      expect(find.textContaining('旧记录题干'), findsOneWidget);
+      await tester.tap(find.byKey(EduMockExamSheet.optionCardKey(0)));
+      await tester.pumpAndSettle();
+      expect(find.text('已答 1/1'), findsOneWidget);
+    });
+
+    testWidgets('deducts true wall-clock elapsed time across app backgrounding and auto-submits on timeout', (
+      tester,
+    ) async {
+      _setViewport(tester, const Size(820, 760));
+      addTearDown(() => tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+      var currentNow = DateTime.utc(2026, 6, 15, 10, 0, 0);
+      EduMockExamReport? submittedReport;
+
+      await tester.pumpWidget(
+        _wrapStudio(
+          EduMockExamSheet(
+            paperTitle: '后台扣时卷',
+            questions: _uiQuestions(),
+            initialDurationMinutes: 5, // 300s (05:00)
+            enableCountdownTimer: false,
+            clock: () => currentNow,
+            onSubmitted: (r) => submittedReport = r,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(EduMockExamSheet.startButtonKey));
+      await tester.pumpAndSettle();
+      expect(find.text('05:00'), findsOneWidget);
+
+      void suspendApp() {
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      }
+
+      void resumeApp() {
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      }
+
+      // Transition to inactive at t=+10s (frames still active) -> 04:50 remaining,
+      // then OS-suspend (hidden -> paused) for 110s -> resume at t=+120s -> 03:00!
+      currentNow = currentNow.add(const Duration(seconds: 10));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(find.text('04:50'), findsOneWidget);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      currentNow = currentNow.add(const Duration(seconds: 110));
+      resumeApp();
+      await tester.pumpAndSettle();
+      expect(find.text('03:00'), findsOneWidget);
+
+      // Explicitly user-paused BEFORE backgrounding -> ZERO time deducted while paused!
+      await tester.tap(find.byKey(EduMockExamSheet.pauseToggleKey));
+      await tester.pumpAndSettle();
+      suspendApp();
+      currentNow = currentNow.add(const Duration(seconds: 600));
+      resumeApp();
+      await tester.pumpAndSettle();
+      expect(find.text('03:00'), findsOneWidget);
+      expect(submittedReport, isNull);
+
+      // Resume exam, background past remaining 180s -> auto-submits on resume!
+      await tester.tap(find.byKey(EduMockExamSheet.resumeFromShieldButtonKey));
+      await tester.pumpAndSettle();
+      suspendApp();
+      currentNow = currentNow.add(const Duration(seconds: 200));
+      resumeApp();
+      await tester.pumpAndSettle();
+
+      expect(submittedReport, isNotNull);
+      expect(submittedReport!.autoSubmittedByTimeout, isTrue);
+      expect(submittedReport!.totalElapsedSeconds, 300);
+      expect(find.byKey(EduMockExamSheet.scoreCardKey), findsOneWidget);
+    });
+
+    testWidgets('persists new live mutations even if sheet closes/disposes while delayed draft probe is in flight', (
+      tester,
+    ) async {
+      _setViewport(tester, const Size(820, 760));
+      final dir = Directory.systemTemp.createTempSync('edu-mock-exit-mid-probe-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final baseRepo = EduMockExamDraftRepository(hostScope: 'exit-host', rootDir: () async => dir);
+
+      // Pre-seed stale draft at epoch=4 with option A (0).
+      final staleSeed = EduMockExamSession.create(
+        paperTitle: '中途退出测试卷',
+        subject: '高等数学',
+        questions: _uiQuestions(),
+        durationMinutes: 60,
+        hostScope: 'exit-host',
+        now: _fixedNow,
+      ).start(now: _fixedNow).selectOption('uq1', 0, now: _fixedNow).toggleFlag('uq1', now: _fixedNow);
+      await tester.runAsync(() => baseRepo.saveDraft(staleSeed.toDraftSnapshot()));
+      final draftFile = (await tester.runAsync(() => baseRepo.draftFileFor(staleSeed.examId)))!;
+
+      final gate = Completer<void>();
+      final delayedRepo = _TrackingDraftRepo(hostScope: 'exit-host', rootDir: () async => dir, gate: gate);
+
+      await tester.pumpWidget(
+        _wrapStudio(
+          EduMockExamSheet(
+            key: const ValueKey('exit-mid-probe'),
+            paperTitle: '中途退出测试卷',
+            subject: '高等数学',
+            questions: _uiQuestions(),
+            draftRepository: delayedRepo,
+            hostScope: 'exit-host',
+            enableCountdownTimer: false,
+            clock: () => _fixedNow,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // User starts exam and picks option C (index 2) BEFORE delayed probe finishes.
+      await tester.tap(find.byKey(EduMockExamSheet.startButtonKey));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(EduMockExamSheet.optionCardKey(2)));
+      await tester.pumpAndSettle();
+
+      // User immediately leaves/disposes the sheet while probe is STILL blocked on `gate`!
+      await tester.pumpWidget(_wrapStudio(const SizedBox.shrink()));
+      await tester.pumpAndSettle();
+
+      // Now the delayed probe resolves -> pending exit mutation must still commit above stale epoch!
+      gate.complete();
+      await _drainUntil(tester, () {
+        if (!delayedRepo.loaded.isCompleted || !draftFile.existsSync()) return false;
+        final snap = EduMockExamDraftSnapshot.tryFromJsonString(draftFile.readAsStringSync());
+        return snap != null && snap.epoch > staleSeed.epoch && snap.responses['uq1']?.selectedOptionIndex == 2;
+      });
+
+      final finalOnDisk = EduMockExamDraftSnapshot.tryFromJsonString(draftFile.readAsStringSync());
+      expect(finalOnDisk, isNotNull);
+      expect(finalOnDisk!.epoch, greaterThan(staleSeed.epoch));
+      expect(finalOnDisk.responses['uq1']?.selectedOptionIndex, 2);
+      expect(finalOnDisk.responses['uq1']?.flaggedForReview, isFalse);
+
+      // Second scenario: start -> submit -> close while a NEW delayed probe is in flight -> clears draft!
+      final gate2 = Completer<void>();
+      final delayedRepo2 = _TrackingDraftRepo(hostScope: 'exit-host', rootDir: () async => dir, gate: gate2);
+      await tester.pumpWidget(
+        _wrapStudio(
+          EduMockExamSheet(
+            key: const ValueKey('exit-mid-probe-submit'),
+            paperTitle: '中途退出测试卷',
+            subject: '高等数学',
+            questions: _uiQuestions(),
+            draftRepository: delayedRepo2,
+            hostScope: 'exit-host',
+            enableCountdownTimer: false,
+            clock: () => _fixedNow,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(EduMockExamSheet.startButtonKey));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(EduMockExamSheet.submitButtonKey));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(EduMockExamSheet.confirmSubmitButtonKey));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(_wrapStudio(const SizedBox.shrink()));
+      await tester.pumpAndSettle();
+
+      gate2.complete();
+      await _drainUntil(tester, () => delayedRepo2.loaded.isCompleted && !draftFile.existsSync());
+      expect(draftFile.existsSync(), isFalse);
+    });
   });
 
   group('entry hooks & responsive layout', () {
+    testWidgets('EduSourceViewerSheet renders EduPaperMockExamBanner and launches EduMockExamSheet in 1 tap', (
+      tester,
+    ) async {
+      _setViewport(tester, const Size(840, 780));
+      final EduSourceMaterial sourceMaterial = (
+        questions: _uiQuestions(),
+        recordView: (_) async => true,
+      );
+      const snippet = EduSourceSnippet(
+        fileName: '高数期末A卷.pdf',
+        pageLabel: '第 1 页',
+        pageText: '第 1 题 下列哪个极限等于 1？',
+        subject: '高等数学',
+      );
+
+      await tester.pumpWidget(
+        _wrapStudio(
+          EduSourceViewerSheet(
+            snippet: snippet,
+            material: sourceMaterial,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(EduPaperMockExamBanner), findsOneWidget);
+      await tester.tap(find.byKey(EduPaperMockExamBanner.startButtonKey));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(EduMockExamSheet), findsOneWidget);
+      expect(find.byKey(EduMockExamSheet.startButtonKey), findsOneWidget);
+    });
     testWidgets('EduMockExamLaunchBanner and EduPaperMockExamActionChip open showEduMockExamSheet cleanly', (
       tester,
     ) async {

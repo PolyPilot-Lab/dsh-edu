@@ -40,6 +40,67 @@ final RegExp _kChoiceLetterRe = RegExp(
   caseSensitive: false,
 );
 final RegExp _kTerminalPuncRe = RegExp(r'[。．.!！]+$');
+final RegExp _kInlineParenSpoilerRe = RegExp(
+  r'[（(【\[]\s*(?:参考答案|正确答案|标准答案|答案解析|参考解析|答案|解析|详解|解答|答|answer|ans|solution|explanation)\s*(?:[:：=]\s*|\s+)[^）)】\]]+[）)】\]]',
+  caseSensitive: false,
+);
+final RegExp _kInlineTrailingSpoilerRe = RegExp(
+  r'(?:^|[\s。；;，,?!？！）)\]])(?:'
+  r'[【\[](?:参考答案|正确答案|标准答案|答案解析|参考解析|答案|解析|详解|解答|答|解|answer|ans|solution|explanation)[】\]]\s*[:：]?'
+  r'|(?:参考答案|正确答案|标准答案|答案解析|参考解析|答案|解析|详解|解答|\banswer|\bans|\bsolution|\bexplanation|(?<![作回])答|(?<![求详图无理通])解)\s*[:：]'
+  r')',
+  caseSensitive: false,
+);
+
+/// Strips legacy newline-appended or inline reference answers & explanations
+/// from student-facing option text (e.g. `"1\n答案：A"`, `"x=2\n解析：..."`,
+/// `"正确 （参考答案：C）"`) without mangling legitimate option prose.
+String sanitizeMockOptionText(String rawOption) {
+  if (rawOption.isEmpty) return rawOption;
+  final lines = rawOption.split(RegExp(r'\r\n?|\n'));
+  final kept = <String>[];
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i];
+    if (isStandaloneAnswerLine(line)) {
+      if (i == 0 && kept.isEmpty) {
+        // Guard against an entire option line that is only a spoiler.
+        break;
+      }
+      break;
+    }
+    var clean = line.replaceAll(_kInlineParenSpoilerRe, '');
+    final trailing = _kInlineTrailingSpoilerRe.firstMatch(clean);
+    if (trailing != null) {
+      // Preserve a leading sentence-ending punctuation mark before the spoiler.
+      final cutStart = trailing.start;
+      final prefix = clean.substring(0, cutStart);
+      final leadChar = cutStart < clean.length ? clean[cutStart] : '';
+      final keepPunct = RegExp(r'[。；;，,?!？！）)\]]').hasMatch(leadChar);
+      clean = (keepPunct ? '$prefix$leadChar' : prefix).trimRight();
+      if (clean.trim().isNotEmpty) kept.add(clean);
+      break;
+    }
+    kept.add(clean.trimRight());
+  }
+  return kept.join('\n').trim();
+}
+
+/// Returns spoiler-sanitized display texts for all choice options of [question].
+List<String> sanitizeMockOptions(EduParsedQuestion question) =>
+    List<String>.unmodifiable([for (final opt in question.options) sanitizeMockOptionText(opt)]);
+
+/// Returns a spoiler-sanitized student prompt combining stem and choice options.
+String buildSanitizedMockPrompt(EduParsedQuestion question) {
+  final buf = StringBuffer(sanitizeMockOptionText(question.studentStem));
+  final opts = sanitizeMockOptions(question);
+  for (var i = 0; i < opts.length && i < 26; i++) {
+    final letter = String.fromCharCode(65 + i);
+    buf
+      ..writeln()
+      ..write('$letter. ${opts[i]}');
+  }
+  return buf.toString();
+}
 
 /// Student self-reported confidence captured before submit so the post-exam
 /// diagnostic can isolate "有把握却答错" high-confidence traps.
@@ -1028,7 +1089,7 @@ final class EduMockExamSession {
   // -- Live exam transitions ------------------------------------------------
 
   EduMockExamSession goToQuestion(int index, {DateTime? now}) {
-    if (!isInProgress || questions.isEmpty) return this;
+    if (!isInProgress || paused || questions.isEmpty) return this;
     final target = index.clamp(0, questions.length - 1);
     if (target == currentIndex) return this;
     return _next(currentIndex: target, now: now);
@@ -1039,7 +1100,7 @@ final class EduMockExamSession {
   EduMockExamSession previousQuestion({DateTime? now}) => goToQuestion(currentIndex - 1, now: now);
 
   EduMockExamSession selectOption(String questionId, int optionIndex, {DateTime? now}) {
-    if (!isInProgress) return this;
+    if (!isInProgress || paused) return this;
     final q = _questionById(questionId);
     if (q == null || !q.isChoice || optionIndex < 0 || optionIndex >= q.options.length) {
       return this;
@@ -1057,14 +1118,14 @@ final class EduMockExamSession {
   }
 
   EduMockExamSession updateAnswerText(String questionId, String text, {DateTime? now}) {
-    if (!isInProgress || _questionById(questionId) == null) return this;
+    if (!isInProgress || paused || _questionById(questionId) == null) return this;
     final current = responseFor(questionId);
     if (current.userAnswer == text) return this;
     return _updateResponse(questionId, current.copyWith(userAnswer: text), now: now);
   }
 
   EduMockExamSession setConfidence(String questionId, EduMockConfidence? confidence, {DateTime? now}) {
-    if (!isInProgress || _questionById(questionId) == null) return this;
+    if (!isInProgress || paused || _questionById(questionId) == null) return this;
     final current = responseFor(questionId);
     if (current.confidence == confidence) return this;
     return _updateResponse(
@@ -1075,7 +1136,7 @@ final class EduMockExamSession {
   }
 
   EduMockExamSession toggleFlag(String questionId, {DateTime? now}) {
-    if (!isInProgress || _questionById(questionId) == null) return this;
+    if (!isInProgress || paused || _questionById(questionId) == null) return this;
     final current = responseFor(questionId);
     return _updateResponse(
       questionId,
@@ -1128,7 +1189,7 @@ final class EduMockExamSession {
   /// force-peeking permanently taints [questionId] with `peekedAnswer = true`
   /// so it receives 0 exam points and 0 independent-pass credit.
   EduMockExamSession peekAnswerInPracticeMode(String questionId, {DateTime? now}) {
-    if (!isInProgress || !practiceMode || _questionById(questionId) == null) {
+    if (!isInProgress || paused || !practiceMode || _questionById(questionId) == null) {
       return this;
     }
     final current = responseFor(questionId);

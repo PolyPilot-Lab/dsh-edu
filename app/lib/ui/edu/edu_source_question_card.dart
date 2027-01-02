@@ -190,11 +190,15 @@ class EduPaperMockExamBanner extends StatelessWidget {
                 children: [
                   Icon(AppIcons.lock, size: 13, color: palette.faithfulInk),
                   const SizedBox(width: 4),
-                  Text(
-                    subject != null && subject!.trim().isNotEmpty ? '${subject!.trim()} · 离线计时判分' : '离线计时判分',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: palette.faithfulInk,
-                      fontWeight: FontWeight.w600,
+                  Flexible(
+                    child: Text(
+                      subject != null && subject!.trim().isNotEmpty ? '${subject!.trim()} · 离线计时判分' : '离线计时判分',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: palette.faithfulInk,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ],

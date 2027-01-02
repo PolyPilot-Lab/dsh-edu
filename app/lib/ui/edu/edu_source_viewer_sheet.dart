@@ -14,6 +14,7 @@ import '../../edu/edu_source_redaction.dart';
 import '../../l10n/l10n.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'edu_mock_exam_sheet.dart' show showEduMockExamSheet;
 
 part 'edu_source_question_card.dart';
 
@@ -457,6 +458,23 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
     final questions = widget.material?.questions;
     final structured = questions != null && questions.any((q) => q.hasMaskedSolution);
     final warning = _buildExtractionWarning(context, palette);
+    final mockBanner = (questions != null && questions.isNotEmpty)
+        ? EduPaperMockExamBanner(
+            paperTitle: snippet.fileName,
+            questions: questions,
+            subject: snippet.subject,
+            compact: true,
+            onStartMockExam: () {
+              if (!_isCurrent) return;
+              showEduMockExamSheet(
+                context,
+                paperTitle: snippet.fileName,
+                sourceMaterial: widget.material,
+                subject: snippet.subject ?? '',
+              );
+            },
+          )
+        : null;
 
     final borderRadius = widget.isSideDrawer
         ? const BorderRadius.horizontal(left: Radius.circular(AppShape.xl))
@@ -512,6 +530,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               ?warning,
+                              ?mockBanner,
                               Text(
                                 context.l10n.eduSourceOneNotice,
                                 style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk),
@@ -532,7 +551,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
                         );
                       },
                     )
-                  : _buildPage(context, palette, hasAnswer, warning),
+                  : _buildPage(context, palette, hasAnswer, warning, mockBanner),
             ),
             Divider(height: 1, thickness: 1, color: palette.hairline),
             _buildFooter(context, palette, scheme),
@@ -565,7 +584,13 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
     );
   }
 
-  Widget _buildPage(BuildContext context, _SourcePaperPalette palette, bool hasAnswer, Widget? warning) {
+  Widget _buildPage(
+    BuildContext context,
+    _SourcePaperPalette palette,
+    bool hasAnswer,
+    Widget? warning,
+    Widget? mockBanner,
+  ) {
     final theme = Theme.of(context);
     final snippet = widget.snippet;
     final query = snippet.highlightQuery?.trim() ?? '';
@@ -593,6 +618,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           ?warning,
+          ?mockBanner,
           if (query.isNotEmpty) ...[
             _buildEvidenceBanner(context, palette, query, highlighted.matchCount),
             const SizedBox(height: AppSpace.md),

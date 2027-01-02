@@ -109,6 +109,15 @@ void main() {
       expect(classifyMockQuestion(proseQ), EduMockQuestionKind.openEnded);
     });
 
+    test('sanitizeMockOptionText strips legacy newline and inline answer spoilers while preserving real prose', () {
+      expect(sanitizeMockOptionText('1\n答案：A'), '1');
+      expect(sanitizeMockOptionText('x = 2\n解析：代入原方程即可验证'), 'x = 2');
+      expect(sanitizeMockOptionText('正确 （参考答案：C）'), '正确');
+      expect(sanitizeMockOptionText('连续且可导。答案：B'), '连续且可导。');
+      expect(sanitizeMockOptionText('2x + 1 (Answer: A)'), '2x + 1');
+      expect(sanitizeMockOptionText('求解微分方程的通解'), '求解微分方程的通解');
+    });
+
     test('builds cleanly from EduMaterialRecord with auto-estimated duration', () {
       const record = EduMaterialRecord(
         id: 'mat-1',
@@ -145,12 +154,23 @@ void main() {
       expect(session.totalElapsedSeconds, 20);
       expect(session.responseFor('q1').elapsedSeconds, 20);
 
-      // Pause freezes countdown and question timer.
+      // Pause freezes countdown and question timer AND blocks answering/navigation/flags.
       session = session.togglePause(now: _fixedNow);
       expect(session.paused, isTrue);
       session = session.tickSeconds(50, now: _fixedNow);
       expect(session.remainingSeconds, 280);
       expect(session.responseFor('q1').elapsedSeconds, 20);
+
+      final blockedSelect = session.selectOption('q1', 1, now: _fixedNow);
+      final blockedText = session.updateAnswerText('q2', '3/8', now: _fixedNow);
+      final blockedConf = session.setConfidence('q1', EduMockConfidence.high, now: _fixedNow);
+      final blockedFlag = session.toggleFlag('q1', now: _fixedNow);
+      final blockedNav = session.goToQuestion(1, now: _fixedNow);
+      expect(blockedSelect.responseFor('q1').selectedOptionIndex, isNull);
+      expect(blockedText.responseFor('q2').userAnswer, isEmpty);
+      expect(blockedConf.responseFor('q1').confidence, isNull);
+      expect(blockedFlag.responseFor('q1').flaggedForReview, isFalse);
+      expect(blockedNav.currentIndex, 0);
 
       // Resume and switch to q2 -> spend 250s (overtime!), then q3 -> 30s -> timeout!
       session = session.togglePause(now: _fixedNow);
