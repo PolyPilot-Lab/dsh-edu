@@ -621,7 +621,7 @@ class EduBoardArchive {
     String? sessionId,
   }) async {
     Future<({String id, EduBoardSnapshot? snapshot, String? ink, int? reveal})> load(String id) =>
-        _queued((hostScope, sessionId, id), () async {
+        _queued((hostScope, sessionId, id.trim()), () async {
           final record = await EduBoardStore.loadInkRecord(id, sessionId: sessionId, hostScope: hostScope);
           final reveal = doc.revealStepByStep
               ? await EduBoardStore.loadRevealedCount(id, sessionId: sessionId, hostScope: hostScope)
@@ -726,9 +726,22 @@ class EduBoardArchive {
 
   /// Deletes the snapshot for [id] from both `boards/` and `index.json`.
   /// Returns true if a board file or index entry was removed.
-  Future<bool> deleteSnapshot(String id, {String? sessionId}) => _serialized((root) async {
+  Future<bool> deleteSnapshot(String id, {String? sessionId}) => _queued((hostScope, sessionId, id.trim()), () async {
     final trimmed = id.trim();
     if (trimmed.isEmpty) return false;
+    final removed = await _deleteSnapshot(trimmed, sessionId);
+    if (removed) {
+      // A first stroke can create the file during streaming, before the page
+      // has an archive snapshot. Retire its pending edit in the same queue.
+      final record = await EduBoardStore.loadInkRecord(trimmed, sessionId: sessionId, hostScope: hostScope);
+      if (record.pending != null) {
+        await EduBoardStore.saveInk(trimmed, '[]', sessionId: sessionId, hostScope: hostScope);
+      }
+    }
+    return removed;
+  });
+
+  Future<bool> _deleteSnapshot(String trimmed, String? sessionId) => _serialized((root) async {
     if (!await root.exists()) return false;
 
     final file = await _boardFileForId(root, trimmed, sessionId);
@@ -758,7 +771,7 @@ class EduBoardArchive {
     String? sessionId,
     required bool archived,
     EduBoardSnapshot Function()? createIfMissing,
-  }) => _queued((hostScope, sessionId, doc.id), () async {
+  }) => _queued((hostScope, sessionId, doc.id.trim()), () async {
     final time = _clock().microsecondsSinceEpoch;
     try {
       final saved = await updateInk(
