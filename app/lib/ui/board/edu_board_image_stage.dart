@@ -47,14 +47,11 @@ class EduBoardImageStage extends StatelessWidget {
     final provider = _resolvedProvider;
 
     final frameBg = chalk ? const Color(0xFF1A2D26) : scheme.surfaceContainerLow.withValues(alpha: 0.72);
-    final frameBorder = chalk
-        ? Colors.white.withValues(alpha: 0.16)
-        : scheme.outlineVariant.withValues(alpha: 0.65);
+    final frameBorder = chalk ? Colors.white.withValues(alpha: 0.16) : scheme.outlineVariant.withValues(alpha: 0.65);
 
     final captionText = asset.caption?.trim();
     final sourceText = asset.sourceLabel?.trim();
-    final hasFooter =
-        (captionText != null && captionText.isNotEmpty) || (sourceText != null && sourceText.isNotEmpty);
+    final hasFooter = (captionText != null && captionText.isNotEmpty) || (sourceText != null && sourceText.isNotEmpty);
 
     return Semantics(
       image: true,
@@ -72,48 +69,29 @@ class EduBoardImageStage extends StatelessWidget {
           children: [
             AspectRatio(
               aspectRatio: asset.displayAspectRatio,
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final size = Size(constraints.maxWidth, constraints.maxHeight);
-                  if (provider == null) {
-                    return _MissingAssetPlaceholder(
-                      asset: asset,
-                      chalk: chalk,
-                    );
-                  }
-                  return Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      Image(
-                        key: ValueKey('edu-board-image-${asset.assetId}'),
-                        image: provider,
-                        fit: BoxFit.contain,
-                        gaplessPlayback: true,
-                        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-                          if (wasSynchronouslyLoaded || frame != null) return child;
-                          return _LoadingImagePlaceholder(chalk: chalk);
-                        },
-                        errorBuilder: (_, _, _) => _MissingAssetPlaceholder(
-                          asset: asset,
-                          chalk: chalk,
-                        ),
-                      ),
-                      if (activeSpotlight case final spotlight? when progress > 0.001 && !size.isEmpty)
-                        IgnorePointer(
-                          child: CustomPaint(
-                            key: ValueKey('edu-board-image-spotlight-${asset.assetId}'),
-                            painter: EduBoardImageSpotlightPainter(
-                              asset: asset,
-                              spotlight: spotlight,
-                              progress: progress,
-                              chalk: chalk,
-                            ),
+              child: provider == null
+                  ? _MissingAssetPlaceholder(asset: asset, chalk: chalk)
+                  : Image(
+                      key: ValueKey('edu-board-image-${asset.assetId}'),
+                      image: provider,
+                      fit: BoxFit.contain,
+                      frameBuilder: (context, child, frame, _) {
+                        if (frame == null) return _LoadingImagePlaceholder(chalk: chalk);
+                        final spotlight = activeSpotlight;
+                        if (spotlight == null || progress <= 0.001) return child;
+                        return CustomPaint(
+                          key: ValueKey('edu-board-image-spotlight-${asset.assetId}'),
+                          foregroundPainter: EduBoardImageSpotlightPainter(
+                            asset: asset,
+                            spotlight: spotlight,
+                            progress: progress,
+                            chalk: chalk,
                           ),
-                        ),
-                    ],
-                  );
-                },
-              ),
+                          child: child,
+                        );
+                      },
+                      errorBuilder: (_, _, _) => _MissingAssetPlaceholder(asset: asset, chalk: chalk),
+                    ),
             ),
             if (hasFooter)
               Padding(
@@ -135,7 +113,6 @@ class EduBoardImageStage extends StatelessWidget {
                     if (sourceText != null && sourceText.isNotEmpty) ...[
                       if (captionText != null && captionText.isNotEmpty) const SizedBox(width: 8),
                       Flexible(
-                        flex: captionText != null && captionText.isNotEmpty ? 0 : 1,
                         child: Text(
                           sourceText,
                           maxLines: 1,
@@ -188,18 +165,21 @@ class _MissingAssetPlaceholder extends StatelessWidget {
       key: ValueKey('edu-board-image-missing-${asset.assetId}'),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(AppIcons.imageBroken, size: 24, color: fg),
-            const SizedBox(height: 6),
-            Text(
-              '本地配图暂不可用',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.labelMedium?.copyWith(color: fg, fontWeight: FontWeight.w600),
-            ),
-          ],
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(AppIcons.imageBroken, size: 24, color: fg),
+              const SizedBox(height: 6),
+              Text(
+                '本地配图暂不可用',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelMedium?.copyWith(color: fg, fontWeight: FontWeight.w600),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -252,16 +232,15 @@ class EduBoardImageSpotlightPainter extends CustomPainter {
     final accent = _accentColor();
     final radius = Radius.circular(math.min(8.0, math.min(target.width, target.height) * 0.25));
 
+    canvas.save();
+    canvas.clipRect(fitted);
     // Dim only the fitted image content outside the spotlight hole.
     final veil = Path.combine(
       PathOperation.difference,
       Path()..addRect(fitted),
       Path()..addRRect(RRect.fromRectAndRadius(target, radius)),
     );
-    canvas.drawPath(
-      veil,
-      Paint()..color = Colors.black.withValues(alpha: (chalk ? 0.50 : 0.42) * t),
-    );
+    canvas.drawPath(veil, Paint()..color = Colors.black.withValues(alpha: (chalk ? 0.50 : 0.42) * t));
 
     canvas.drawRRect(
       RRect.fromRectAndRadius(target, radius),
@@ -272,7 +251,7 @@ class EduBoardImageSpotlightPainter extends CustomPainter {
     );
 
     final label = spotlight.label?.trim();
-    if (label != null && label.isNotEmpty && t > 0.35) {
+    if (label != null && label.isNotEmpty && t > 0.35 && fitted.width >= 46 && fitted.height >= 28) {
       final labelAlpha = ((t - 0.35) / 0.65).clamp(0.0, 1.0);
       final tp = TextPainter(
         text: TextSpan(
@@ -287,7 +266,7 @@ class EduBoardImageSpotlightPainter extends CustomPainter {
         textDirection: TextDirection.ltr,
         maxLines: 1,
         ellipsis: '…',
-      )..layout(maxWidth: math.max(24.0, fitted.width - 16.0));
+      )..layout(maxWidth: fitted.width - 22.0);
 
       const padX = 7.0;
       const padY = 3.0;
@@ -297,9 +276,7 @@ class EduBoardImageSpotlightPainter extends CustomPainter {
           .clamp(fitted.left + 4.0, math.max(fitted.left + 4.0, fitted.right - pillW - 4.0))
           .toDouble();
       final aboveTop = target.top - pillH - 4.0;
-      final top = aboveTop >= fitted.top + 4.0
-          ? aboveTop
-          : math.min(fitted.bottom - pillH - 4.0, target.bottom + 4.0);
+      final top = aboveTop >= fitted.top + 4.0 ? aboveTop : math.min(fitted.bottom - pillH - 4.0, target.bottom + 4.0);
       final pillRect = Rect.fromLTWH(left, top, pillW, pillH);
 
       canvas.drawRRect(
@@ -307,7 +284,9 @@ class EduBoardImageSpotlightPainter extends CustomPainter {
         Paint()..color = accent.withValues(alpha: 0.92 * labelAlpha),
       );
       tp.paint(canvas, Offset(pillRect.left + padX, pillRect.top + padY));
+      tp.dispose();
     }
+    canvas.restore();
   }
 
   @override

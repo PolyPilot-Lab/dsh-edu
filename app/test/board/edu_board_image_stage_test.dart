@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:dsh_app/board/edu_board_image_asset.dart';
 import 'package:dsh_app/edu/edu_board_asset_store.dart';
@@ -147,6 +148,47 @@ void main() {
       }
     });
 
+    test('scope keys cannot alias a different board or the asset root', () async {
+      final keys = ['a/b', 'a_b', '语文', '数学', '.', 'A', 'a', 'x' * 50, '${'x' * 50}z'];
+      final names = keys.map(EduBoardAssetStore.sanitizeScope).map((s) => s.toLowerCase()).toSet();
+      expect(names, isNot(contains('.')));
+      expect(names, hasLength(keys.length));
+      final asset = (await store.ingestBytes(scope: '语文', bytes: _makeSyntheticPng()))!;
+      expect(await store.readBytes(scope: '数学', assetId: asset.assetId), isNull);
+      await store.clearScope('数学');
+      await store.clearScope('.');
+      expect(await store.readBytes(scope: '语文', assetId: asset.assetId), isNotNull);
+    });
+
+    test('a later clear wins over an import still decoding in a different instance', () async {
+      final other = EduBoardAssetStore(rootDir: () async => tempDir);
+      final pending = store.ingestBytes(scope: 'shared', bytes: _makeSyntheticPng());
+      final clearing = other.clearScope('shared');
+      final asset = (await pending)!;
+      await clearing;
+      expect(await store.resolveFile(scope: 'shared', assetId: asset.assetId), isNull);
+    });
+
+    test('concurrent stores leave one intact image and reimport repairs corrupt content', () async {
+      final png = _makeSyntheticPng();
+      final other = EduBoardAssetStore(rootDir: () async => tempDir);
+      final results = await Future.wait([
+        store.ingestBytes(scope: 'shared', bytes: png),
+        other.ingestBytes(scope: 'shared', bytes: png),
+      ]);
+      final asset = results.first!;
+      expect(results.last, asset);
+      final file = (await other.resolveFile(scope: 'shared', assetId: asset.assetId))!;
+      final original = await file.readAsBytes();
+      expect(await file.parent.list().length, 1);
+      final damaged = Uint8List.fromList(original)..[0] ^= 1;
+      await file.writeAsBytes(damaged);
+      expect(await store.readBytes(scope: 'shared', assetId: asset.assetId.toUpperCase()), isNull);
+      expect(await store.readBytes(scope: 'shared', assetId: asset.assetId), isNull);
+      expect(await store.ingestBytes(scope: 'shared', bytes: png), asset);
+      expect(await file.readAsBytes(), original);
+    });
+
     test('ingests bytes atomically, deduplicates by content hash, isolates scopes, and handles missing IDs safely', () async {
       final png = _makeSyntheticPng(width: 240, height: 120);
       final asset1 = await store.ingestBytes(
@@ -188,6 +230,78 @@ void main() {
   });
 
   group('EduBoardImageStage widget', () {
+    test('a full-width panorama keeps the ring and label inside its 10-pixel strip', () async {
+      final recorder = ui.PictureRecorder();
+      const painter = EduBoardImageSpotlightPainter(
+        asset: EduBoardImageAsset(assetId: 'wide', width: 2048, height: 64, mimeType: 'image/png'),
+        spotlight: EduBoardImageSpotlight(x: 0, y: 0, width: 1, height: 1, label: '面积'),
+        progress: 1,
+        chalk: false,
+      );
+      painter.paint(Canvas(recorder), const Size(320, 120));
+      final picture = recorder.endRecording();
+      final image = await picture.toImage(320, 120);
+      final data = (await image.toByteData())!.buffer.asUint8List();
+      image.dispose();
+      picture.dispose();
+      expect(data.take(320 * 55 * 4).any((v) => v != 0), isFalse);
+      expect(data.skip(320 * 65 * 4).any((v) => v != 0), isFalse);
+      expect(data.any((v) => v != 0), isTrue);
+    });
+
+    testWidgets('a failed decode cannot paint a spotlight on the placeholder', (tester) async {
+      const asset = EduBoardImageAsset(assetId: 'broken', width: 160, height: 90, mimeType: 'image/png');
+      final provider = MemoryImage(Uint8List.fromList([1, 2, 3]));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildLightTheme(),
+          home: Scaffold(
+            body: SizedBox(
+              width: 320,
+              child: EduBoardImageStage(
+                asset: asset,
+                imageProvider: provider,
+                activeSpotlight: const EduBoardImageSpotlight(x: 0, y: 0, width: 1, height: 1),
+              ),
+            ),
+          ),
+        ),
+      );
+      final before = tester.getSize(find.byType(EduBoardImageStage));
+      await tester.runAsync(() async {
+        await precacheImage(provider, tester.element(find.byType(EduBoardImageStage)), onError: (_, _) {});
+      });
+      await tester.pump();
+      expect(find.byKey(const ValueKey('edu-board-image-missing-broken')), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-board-image-spotlight-broken')), findsNothing);
+      expect(tester.getSize(find.byType(EduBoardImageStage)), before);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('long attribution and caption fit in a narrow image card', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildLightTheme(),
+          home: Scaffold(
+            body: SizedBox(
+              width: 152,
+              child: EduBoardImageStage(
+                asset: EduBoardImageAsset(
+                  assetId: 'small',
+                  width: 2048,
+                  height: 64,
+                  mimeType: 'image/png',
+                  caption: '全景',
+                  sourceLabel: '教材与资料' * 30,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('reserves identical aspect ratio for rendered image and missing placeholder at 360px on light & chalk', (
       tester,
     ) async {
@@ -219,6 +333,9 @@ void main() {
             ),
           ),
         );
+        await tester.runAsync(() async {
+          await precacheImage(MemoryImage(png), tester.element(find.byType(EduBoardImageStage)));
+        });
         await tester.pump();
         expect(tester.takeException(), isNull);
         final renderedBox = tester.getSize(find.byType(EduBoardImageStage));
