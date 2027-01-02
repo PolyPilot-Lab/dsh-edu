@@ -37,11 +37,22 @@ String voiceModeLabel(L10n l10n, VoiceMode mode) => switch (mode) {
   VoiceMode.cloud => l10n.voiceModeCloud,
 };
 
+/// Student-facing recognition modes in EDU edition: Automatic vs System.
+const eduVoiceModes = <VoiceMode>[VoiceMode.auto, VoiceMode.system];
+
+/// Maps any persisted Pro/Dev recognition mode onto EDU's two clear choices.
+VoiceMode voiceModeInEdu(VoiceMode mode) => mode == VoiceMode.system ? VoiceMode.system : VoiceMode.auto;
+
 /// The 朗读 voice in a few words, for its row.
-String speechVoiceLabel(L10n l10n, CompanionVoiceSettings? voice) => switch (voice) {
+String speechVoiceLabel(L10n l10n, CompanionVoiceSettings? voice, {bool edu = false}) => switch (voice) {
   null => '',
-  CompanionVoiceSettings(source: CompanionVoiceSource.edge) =>
-    'Edge TTS · ${edgeTtsVoices.where((v) => v.id == voice.edgeVoice).firstOrNull?.label.split('（').first ?? voice.edgeVoice}',
+  CompanionVoiceSettings(source: CompanionVoiceSource.edge) => () {
+    final matched = edgeTtsVoices.where((v) => v.id == voice.edgeVoice).firstOrNull;
+    if (edu) {
+      return matched != null ? matched.label.split('（').first.split(' (').first : l10n.speechVoiceTitle;
+    }
+    return 'Edge TTS · ${matched?.label.split('（').first ?? voice.edgeVoice}';
+  }(),
   CompanionVoiceSettings(source: CompanionVoiceSource.deepseek, deepseekVoice: 'tide') =>
     '${l10n.speechVoiceDeepseek} · ${l10n.speechVoiceTideShort}',
   CompanionVoiceSettings(source: CompanionVoiceSource.deepseek) =>
@@ -104,14 +115,20 @@ class VoiceSettingsTile extends ConsumerWidget {
   final int tint;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) => SettingsTile(
-    key: const ValueKey('settings-voice'),
-    icon: AppIcons.voice,
-    tint: tint,
-    spot: SettingsIndex.entry(SettingsPageId.voice),
-    value: Text(voiceModeLabel(context.l10n, wordsForIos ? VoiceMode.system : ref.watch(voiceSettingsProvider))),
-    onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const VoiceSettingsPage())),
-  );
+  Widget build(BuildContext context, WidgetRef ref) {
+    final edu = ref.watch(eduEditionProvider);
+    final remote = !wordsForIos && ref.watch(activeHostProvider).kind == HostKind.relay;
+    final rawMode = wordsForIos ? VoiceMode.system : ref.watch(voiceSettingsProvider);
+    final shownMode = edu && !remote ? voiceModeInEdu(rawMode) : rawMode;
+    return SettingsTile(
+      key: const ValueKey('settings-voice'),
+      icon: AppIcons.voice,
+      tint: tint,
+      spot: SettingsIndex.entry(SettingsPageId.voice),
+      value: Text(voiceModeLabel(context.l10n, shownMode)),
+      onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const VoiceSettingsPage())),
+    );
+  }
 }
 
 class VoiceSettingsPage extends ConsumerStatefulWidget {
@@ -136,6 +153,8 @@ class _VoiceSettingsPageState extends ConsumerState<VoiceSettingsPage> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final edu = ref.watch(eduEditionProvider);
+    final english = Localizations.localeOf(context).languageCode == 'en';
     final harmonyLocal = ref.watch(harmonyLocalVoiceProvider);
     final remote = !wordsForIos && ref.watch(activeHostProvider).kind == HostKind.relay;
     final host = remote ? ref.watch(activeConnectionProvider).asData?.value : null;
@@ -143,7 +162,10 @@ class _VoiceSettingsPageState extends ConsumerState<VoiceSettingsPage> {
     final settings = ref.read(voiceSettingsProvider.notifier);
     final catalog = host != null ? ref.watch(remoteSpeechCatalogProvider).asData?.value : null;
     final ready = catalog?.selected?.usable == true;
-    final selected = remote && stored == VoiceMode.engine && (host == null || !settings.allowsRemote(host.client))
+    final studentSimpleAsr = edu && !remote;
+    final selected = studentSimpleAsr
+        ? voiceModeInEdu(stored)
+        : remote && stored == VoiceMode.engine && (host == null || !settings.allowsRemote(host.client))
         ? null
         : harmonyLocal
         ? voiceModeOnHarmonyLocal(stored)
@@ -155,41 +177,107 @@ class _VoiceSettingsPageState extends ConsumerState<VoiceSettingsPage> {
     final calls = ref.read(callSettingsProvider.notifier);
     final speechVoice = ref.watch(speechVoiceSettingsProvider);
     const edgeDefaults = CompanionVoiceSettings(source: CompanionVoiceSource.edge);
+    final mergedEduTts = edu && !ohos;
+    final activeOtherVoice =
+        speechVoice != null &&
+        speechVoice.source != CompanionVoiceSource.edge &&
+        speechVoice.source != CompanionVoiceSource.system;
+    final modes = studentSimpleAsr ? eduVoiceModes : VoiceMode.values;
     return AppPage.list(
       title: l10n.voiceSettingsTitle,
       children: [
-        SettingsSection(
-          title: l10n.speechReadSection,
-          footer: Text(ref.watch(eduEditionProvider) ? l10n.eduSpeechReadFooter : l10n.speechReadFooter),
-          children: [
-            SettingsTile(
-              key: const ValueKey('speech-voice'),
-              icon: AppIcons.readAloud,
-              tinted: false,
-              spot: SettingsIndex.entry(SettingsPageId.voiceReading),
-              value: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 148),
-                child: Text(
-                  speechVoiceLabel(l10n, speechVoice),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.end,
+        if (mergedEduTts)
+          EdgeTtsVoiceSection(
+            title: l10n.speechReadSection,
+            spot: SettingsIndex.entry(SettingsPageId.voiceReading),
+            showRawIds: false,
+            settings: speechVoice ?? edgeDefaults,
+            footer: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(l10n.eduSpeechReadFooter),
+                const SizedBox(height: 4),
+                Text(
+                  english
+                      ? 'No API key required; uses online narration and falls back to device voice offline.'
+                      : EdgeTtsVoiceSection.footerText,
                 ),
-              ),
-              onTap: () =>
-                  Navigator.of(context)
-                      .push(MaterialPageRoute<void>(builder: (_) => const CompanionVoicePage(shared: true))),
+              ],
             ),
-          ],
-        ),
+            onSelected: (id) {
+              final base = ref.read(speechVoiceSettingsProvider) ?? edgeDefaults;
+              unawaited(
+                ref
+                    .read(speechVoiceSettingsProvider.notifier)
+                    .update(base.copyWith(source: CompanionVoiceSource.edge, edgeVoice: id)),
+              );
+            },
+            extraChildren: [
+              SettingsTile(
+                key: const ValueKey('voice-tts-system'),
+                title: l10n.companionVoiceSystem,
+                subtitle: english ? 'Offline voice built into this device' : '使用本机自带朗读声音，离线可用',
+                chevron: false,
+                trailing: speechVoice?.source == CompanionVoiceSource.system
+                    ? const Icon(AppIcons.selected, size: 20)
+                    : null,
+                onTap: () {
+                  final base = ref.read(speechVoiceSettingsProvider) ?? edgeDefaults;
+                  unawaited(
+                    ref
+                        .read(speechVoiceSettingsProvider.notifier)
+                        .update(base.copyWith(source: CompanionVoiceSource.system)),
+                  );
+                },
+              ),
+              if (activeOtherVoice)
+                SettingsTile(
+                  key: const ValueKey('voice-tts-custom-active'),
+                  title: speechVoiceLabel(l10n, speechVoice, edu: true),
+                  subtitle: english ? 'Previously configured reading voice' : '当前已配置的朗读声音',
+                  trailing: const Icon(AppIcons.selected, size: 20),
+                  onTap: () => Navigator.of(
+                    context,
+                  ).push(MaterialPageRoute<void>(builder: (_) => const CompanionVoicePage(shared: true))),
+                ),
+            ],
+          )
+        else
+          SettingsSection(
+            title: l10n.speechReadSection,
+            footer: Text(edu ? l10n.eduSpeechReadFooter : l10n.speechReadFooter),
+            children: [
+              SettingsTile(
+                key: const ValueKey('speech-voice'),
+                icon: AppIcons.readAloud,
+                tinted: false,
+                spot: SettingsIndex.entry(SettingsPageId.voiceReading),
+                value: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 148),
+                  child: Text(
+                    speechVoiceLabel(l10n, speechVoice, edu: edu),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.end,
+                  ),
+                ),
+                onTap: () =>
+                    Navigator.of(context)
+                        .push(MaterialPageRoute<void>(builder: (_) => const CompanionVoicePage(shared: true))),
+              ),
+            ],
+          ),
         SettingsSection(
           title: l10n.voiceModeSection,
-          footer: harmonyLocal ? Text(l10n.harmonyVoiceLocalLine, key: const ValueKey('voice-local-line')) : null,
+          footer: !studentSimpleAsr && harmonyLocal
+              ? Text(l10n.harmonyVoiceLocalLine, key: const ValueKey('voice-local-line'))
+              : null,
           children: [
             if (wordsForIos)
               SettingsTile(title: voiceModeLabel(l10n, VoiceMode.system), subtitle: l10n.iosVoiceSystemHint),
             if (!wordsForIos)
-              for (final mode in VoiceMode.values)
+              for (final mode in modes)
                 if (!harmonyLocal || mode != VoiceMode.engine)
                   Semantics(
                     checked: selected == mode,
@@ -198,7 +286,14 @@ class _VoiceSettingsPageState extends ConsumerState<VoiceSettingsPage> {
                       key: ValueKey('voice-mode-${mode.name}'),
                       title: voiceModeLabel(l10n, mode),
                       subtitle: switch (mode) {
-                        VoiceMode.auto => harmonyLocal ? l10n.harmonyVoiceAutoHint : l10n.voiceModeAutoHint,
+                        VoiceMode.auto =>
+                          studentSimpleAsr
+                              ? (english
+                                    ? 'Best available speech recognition; falls back to system offline'
+                                    : '优先使用高准确度语音识别，离线时自动回退到系统识别')
+                              : harmonyLocal
+                              ? l10n.harmonyVoiceAutoHint
+                              : l10n.voiceModeAutoHint,
                         VoiceMode.deepseek => l10n.voiceModeDeepseekHint,
                         VoiceMode.system =>
                           !ohos
@@ -220,9 +315,8 @@ class _VoiceSettingsPageState extends ConsumerState<VoiceSettingsPage> {
                   ),
           ],
         ),
-        // DSH-EDU: Edge TTS is the default, zero-key first choice; its five
-        // curated voices switch right here without opening the whole page.
-        if (!ohos && (speechVoice == null || speechVoice.source == CompanionVoiceSource.edge))
+        // Non-EDU: keep the inline Edge TTS picker when Edge TTS is selected.
+        if (!edu && !ohos && (speechVoice == null || speechVoice.source == CompanionVoiceSource.edge))
           EdgeTtsVoiceSection(
             settings: speechVoice ?? edgeDefaults,
             onSelected: (id) {
@@ -234,7 +328,7 @@ class _VoiceSettingsPageState extends ConsumerState<VoiceSettingsPage> {
               );
             },
           ),
-        if (!wordsForIos && selected == VoiceMode.cloud) const _CloudAsrForm(),
+        if (!studentSimpleAsr && !wordsForIos && selected == VoiceMode.cloud) const _CloudAsrForm(),
         if (remote)
           RemoteSpeechSettings(key: ObjectKey(host?.client), host: host)
         else if (!harmonyLocal && !wordsForIos)
@@ -250,7 +344,7 @@ class _VoiceSettingsPageState extends ConsumerState<VoiceSettingsPage> {
             // HarmonyOS captions use its own recognizer: nothing to download.
             children: [ohos ? const SystemAsrCard() : const StreamingAsrModelCard()],
           ),
-        if (!ref.watch(eduEditionProvider))
+        if (!edu)
           SettingsSection(
             title: l10n.speechCallSection,
             footer: Text(l10n.speechCallFooter),

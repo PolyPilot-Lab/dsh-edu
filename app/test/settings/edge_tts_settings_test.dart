@@ -108,14 +108,24 @@ void main() {
     for (final voice in edgeTtsVoices) {
       expect(find.byKey(ValueKey('voice-edge-${voice.id}')), findsOneWidget, reason: voice.id);
     }
-    // Default voice is listed first, with its default + zero-key subtitle.
+    // Default voice is listed first with a friendly student label (raw neural IDs hidden in EDU).
     final first = tester.getTopLeft(find.byKey(ValueKey('voice-edge-${edgeTtsVoices.first.id}'))).dy;
     final second = tester.getTopLeft(find.byKey(ValueKey('voice-edge-${edgeTtsVoices[1].id}'))).dy;
     expect(first, lessThan(second));
-    expect(find.text('默认 · 免 Key · $edgeTtsDefaultVoice'), findsOneWidget);
+    expect(find.text('默认 · 中文女声'), findsOneWidget);
+    expect(find.textContaining(edgeTtsDefaultVoice), findsNothing);
 
     expect(container.read(speechVoiceSettingsProvider)?.source, CompanionVoiceSource.edge);
     expect(container.read(speechVoiceSettingsProvider)?.edgeVoice, edgeTtsDefaultVoice);
+  });
+
+  testWidgets('non-EDU voice settings keeps raw Edge neural voice IDs', (tester) async {
+    await _pump(
+      tester,
+      const VoiceSettingsPage(),
+      overrides: [eduEditionProvider.overrideWithValue(false)],
+    );
+    expect(find.text('默认 · 免 Key · $edgeTtsDefaultVoice'), findsOneWidget);
   });
 
   testWidgets('picking another Edge voice saves it', (tester) async {
