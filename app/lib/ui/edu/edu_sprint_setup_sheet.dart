@@ -395,6 +395,7 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: kSheetGutter),
                 child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(
                       child: Column(
@@ -409,7 +410,7 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
                           const SizedBox(height: 2),
                           Text(
                             subtitleText,
-                            maxLines: 1,
+                            maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: dsh.textTertiary,
@@ -578,7 +579,7 @@ class _SubjectPickerPill extends StatelessWidget {
               Text(
                 badge,
                 style: theme.textTheme.labelSmall?.copyWith(
-                  color: selected ? scheme.primary : dsh.textTertiary,
+                  color: selected ? scheme.onPrimaryContainer : dsh.textTertiary,
                   fontWeight: FontWeight.w600,
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),

@@ -3,9 +3,11 @@ import 'package:dsh_app/edu/edu_exam_splitter.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/ui/common/edge_fade.dart';
 import 'package:dsh_app/ui/edu/edu_sprint_setup_sheet.dart';
+import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../support/test_fonts.dart';
@@ -247,6 +249,40 @@ void main() {
       expect(find.text('人工智能 · 考前复习'), findsOneWidget);
       expect(find.text('6 题 · 待练 1 · 到期 1'), findsOneWidget);
 
+      // Subject pills display concise badges without legacy phrasing.
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('edu-sprint-subject-subj-ai')),
+          matching: find.text('待练 1'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('edu-sprint-subject-subj-math')),
+          matching: find.text('待练 2'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('edu-sprint-subject-subj-empty')),
+          matching: find.text('0 题'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('暂无题'), findsNothing);
+      expect(find.textContaining('待过'), findsNothing);
+
+      // Duration cards display concise planned count labels without legacy verbose tags.
+      final ai120 = options[0].plannedQuestionCount(120);
+      final math120 = options[1].plannedQuestionCount(120);
+      expect(math120, greaterThan(ai120));
+      final card120 = find.byKey(const ValueKey('edu-sprint-duration-120'));
+      expect(find.descendant(of: card120, matching: find.text('$ai120 题')), findsOneWidget);
+      expect(find.textContaining('安排 '), findsNothing);
+      expect(find.textContaining('薄弱'), findsNothing);
+
       // All 6 duration cards share identical height in the with-questions state.
       final withQHeights = [
         for (final preset in kEduExamReviewDurations)
@@ -259,6 +295,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('高数 / 线代 · 考前复习'), findsOneWidget);
       expect(find.textContaining('4 天后考'), findsOneWidget);
+      expect(find.descendant(of: card120, matching: find.text('$math120 题')), findsOneWidget);
 
       // Tap each of the 6 real duration tiers and confirm real minute values.
       for (final expectedMinutes in const [30, 120, 360, 1440, 2880, 10080]) {
@@ -275,6 +312,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('edu-sprint-empty-notice')), findsNothing);
       expect(find.text('暂无题目，选时长直接开始'), findsOneWidget);
+      expect(find.text('复习周期'), findsNothing);
+      expect(find.text('暂无题'), findsNothing);
+      for (final preset in kEduExamReviewDurations) {
+        expect(
+          find.descendant(
+            of: find.byKey(ValueKey('edu-sprint-duration-${preset.minutes}')),
+            matching: find.textContaining('题'),
+          ),
+          findsNothing,
+        );
+      }
 
       // All 6 duration cards also share identical height in the 0-question state (no row-2 gap).
       final emptyHeights = [
@@ -308,6 +356,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('考前复习'), findsOneWidget);
       expect(find.text('暂无题库，选时长直接开始'), findsOneWidget);
+      expect(find.text('复习周期'), findsNothing);
       expect(find.byKey(const ValueKey('edu-sprint-empty-notice')), findsNothing);
       await tester.tap(find.byKey(const ValueKey('edu-sprint-duration-120')));
       await tester.pump();
@@ -336,6 +385,13 @@ void main() {
           );
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull, reason: 'Overflow at width=$width brightness=$brightness');
+          if (width == 390.0) {
+            final twoColHeights = [
+              for (final preset in kEduExamReviewDurations)
+                tester.getSize(find.byKey(ValueKey('edu-sprint-duration-${preset.minutes}'))).height,
+            ];
+            expect(twoColHeights.toSet(), hasLength(1));
+          }
         }
       }
       await tester.binding.setSurfaceSize(const Size(320, 760));
@@ -363,6 +419,210 @@ void main() {
       expect(narrowChoice?.subject?.id, 'subj-empty');
       expect(narrowChoice?.minutes, 30);
       await tester.binding.setSurfaceSize(null);
+    });
+
+    testWidgets('selected subject pill badge meets WCAG AA contrast (>= 4.5:1) across light paper and dark themes', (
+      tester,
+    ) async {
+      ThemeData paperOverlay({
+        required Color paperBg,
+        required Color paperAccent,
+        required Color primary,
+        required Color onPrimaryContainer,
+      }) {
+        final base = applyEduStudioTheme(buildLightTheme());
+        final card = Color.lerp(paperBg, Colors.white, 0.39)!;
+        final container = Color.lerp(card, paperAccent, 0.17)!;
+        return base.copyWith(
+          colorScheme: base.colorScheme.copyWith(
+            primary: primary,
+            primaryContainer: container,
+            onPrimaryContainer: onPrimaryContainer,
+          ),
+        );
+      }
+
+      final themes = <(String, ThemeData)>[
+        ('eduStudioLight', applyEduStudioTheme(buildLightTheme())),
+        ('eduStudioDark', applyEduStudioTheme(buildDarkTheme())),
+        ('paperPackLight', buildLightTheme(themePack: ThemePack.paper)),
+        for (final accent in AppAccent.presets) ('light-${accent.id}', buildLightTheme(accent: accent)),
+        for (final accent in AppAccent.presets) ('dark-${accent.id}', buildDarkTheme(accent: accent)),
+        // Light desk paper container/ink pairs where primary-on-primaryContainer drops below 4.5:1.
+        (
+          'paper-amber',
+          paperOverlay(
+            paperBg: const Color(0xFFF2E5BC),
+            paperAccent: const Color(0xFFAF3A03),
+            primary: const Color(0xFFAF3A03),
+            onPrimaryContainer: const Color(0xFF662A0C),
+          ),
+        ),
+        (
+          'paper-lilac',
+          paperOverlay(
+            paperBg: const Color(0xFFF2E9E1),
+            paperAccent: const Color(0xFF907AA9),
+            primary: const Color(0xFF76568F),
+            onPrimaryContainer: const Color(0xFF513465),
+          ),
+        ),
+        (
+          'paper-blue',
+          paperOverlay(
+            paperBg: const Color(0xFFE6E9EF),
+            paperAccent: const Color(0xFF7287FD),
+            primary: const Color(0xFF475FC7),
+            onPrimaryContainer: const Color(0xFF293B7C),
+          ),
+        ),
+        (
+          'paper-olive',
+          paperOverlay(
+            paperBg: const Color(0xFFEFEBD4),
+            paperAccent: const Color(0xFF8DA101),
+            primary: const Color(0xFF5B700E),
+            onPrimaryContainer: const Color(0xFF3A4910),
+          ),
+        ),
+      ];
+
+      for (final (label, theme) in themes) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: withTestFonts(theme),
+            home: Scaffold(
+              body: EduSprintSetupSheet(
+                options: options,
+                initialSubjectId: 'subj-ai',
+                onSelected: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final selectedPill = find.byKey(const ValueKey('edu-sprint-subject-subj-ai'));
+        final pillMaterial = tester.widget<Material>(
+          find.ancestor(of: selectedPill, matching: find.byType(Material)).first,
+        );
+        final titleText = tester.widget<Text>(
+          find.descendant(of: selectedPill, matching: find.text('人工智能')),
+        );
+        final badgeText = tester.widget<Text>(
+          find.descendant(of: selectedPill, matching: find.text('待练 1')),
+        );
+
+        final fill = pillMaterial.color!;
+        final titleColor = titleText.style!.color!;
+        final badgeColor = badgeText.style!.color!;
+
+        expect(fill, theme.colorScheme.primaryContainer, reason: label);
+        expect(
+          contrastRatio(titleColor, fill),
+          greaterThanOrEqualTo(4.5),
+          reason: '$label selected pill title contrast',
+        );
+        expect(
+          contrastRatio(badgeColor, fill),
+          greaterThanOrEqualTo(4.5),
+          reason: '$label selected pill badge contrast',
+        );
+        expect(titleColor, theme.colorScheme.onPrimaryContainer, reason: label);
+        expect(badgeColor, theme.colorScheme.onPrimaryContainer, reason: label);
+      }
+    });
+
+    testWidgets('320dp x 1.3x preserves full header subtitle with exam countdown without ellipsis truncation', (
+      tester,
+    ) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final denseOptions = [
+        EduSprintSubjectOption(
+          id: 'subj-dense',
+          displayName: '高等数学',
+          ledgerSubject: '高等数学',
+          questions: _sampleQuestions('dense', 128),
+          weakQuestionIds: const {'dense-q1'},
+          pendingCount: 42,
+          dueRetestCount: 15,
+          daysUntilExam: 12,
+        ),
+        options.last,
+      ];
+
+      await tester.binding.setSurfaceSize(const Size(320, 760));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: withTestFonts(applyEduStudioTheme(buildLightTheme())),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.3)),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: EduSprintSetupSheet(
+              options: denseOptions,
+              initialSubjectId: 'subj-dense',
+              onSelected: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      const expectedSubtitle = '128 题 · 待练 42 · 到期 15 · 12 天后考';
+      final subtitleFinder = find.text(expectedSubtitle);
+      expect(subtitleFinder, findsOneWidget);
+      final paragraph = tester.renderObject<RenderParagraph>(
+        find.descendant(of: subtitleFinder, matching: find.byType(RichText)),
+      );
+      expect(paragraph.didExceedMaxLines, isFalse);
+
+      final subtitleRect = tester.getRect(subtitleFinder);
+      final closeRect = tester.getRect(find.byTooltip('关闭'));
+      expect(subtitleRect.left, greaterThanOrEqualTo(0));
+      expect(subtitleRect.right, lessThanOrEqualTo(closeRect.left + 0.01));
+
+      // Empty-state guidance also renders completely without truncation at 320dp x 1.3x.
+      await tester.tap(find.byKey(const ValueKey('edu-sprint-subject-subj-empty')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      const emptySubtitle = '暂无题目，选时长直接开始';
+      final emptyFinder = find.text(emptySubtitle);
+      expect(emptyFinder, findsOneWidget);
+      final emptyParagraph = tester.renderObject<RenderParagraph>(
+        find.descendant(of: emptyFinder, matching: find.byType(RichText)),
+      );
+      expect(emptyParagraph.didExceedMaxLines, isFalse);
+
+      // Empty-bookshelf guidance stays untruncated even at 1.5x accessibility text scale on 320dp.
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: withTestFonts(applyEduStudioTheme(buildDarkTheme())),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.5)),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: EduSprintSetupSheet(
+              options: const [],
+              onSelected: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      const emptyBookshelfSubtitle = '暂无题库，选时长直接开始';
+      final emptyBookshelfFinder = find.text(emptyBookshelfSubtitle);
+      expect(emptyBookshelfFinder, findsOneWidget);
+      final emptyBookshelfParagraph = tester.renderObject<RenderParagraph>(
+        find.descendant(of: emptyBookshelfFinder, matching: find.byType(RichText)),
+      );
+      expect(emptyBookshelfParagraph.didExceedMaxLines, isFalse);
     });
   });
 }
