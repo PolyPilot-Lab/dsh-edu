@@ -199,6 +199,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
   }
 
   void _submitCurrentExplanation() {
+    if (EduDictationArbiter.isBusy(_controller)) return;
     final stepId = _session.currentCheckpoint.stepId;
     final text = _controller.text;
     _drafts[stepId] = text;
@@ -208,6 +209,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
   }
 
   void _openReport() {
+    if (EduDictationArbiter.isBusy(_controller)) return;
     _drafts[_session.currentCheckpoint.stepId] = _controller.text;
     setState(() => _showingReport = true);
   }

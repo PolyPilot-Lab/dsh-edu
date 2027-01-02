@@ -59,12 +59,16 @@ class EduBoardFollowUpBox extends StatefulWidget {
   final bool submitting;
   final EduDictationControllerFactory? dictationControllerFactory;
 
+  Object get _target => (steps.map((step) => step.id).join('\n'), regionLabel);
+
   @override
   State<EduBoardFollowUpBox> createState() => _EduBoardFollowUpBoxState();
 }
 
 class _EduBoardFollowUpBoxState extends State<EduBoardFollowUpBox> with SingleTickerProviderStateMixin {
   final TextEditingController _controller = TextEditingController();
+  TextEditingValue _beforeSpeech = TextEditingValue.empty;
+  ({String text, TextRange range, TextEditingValue rollback})? _partial;
   final FocusNode _focusNode = FocusNode();
   late final AnimationController _enter = AnimationController(
     vsync: this,
@@ -85,6 +89,50 @@ class _EduBoardFollowUpBoxState extends State<EduBoardFollowUpBox> with SingleTi
     });
   }
 
+  void _onSpeech(String text) {
+    final base = _beforeSpeech;
+    // The recognizer replaces the original selection, including any spacing
+    // it adds between words. Each partial replaces the same interval.
+    final anchor = base.selection.isValid ? base.selection : TextRange.collapsed(base.text.length);
+    final range = TextRange(start: anchor.start, end: anchor.end + text.length - base.text.length);
+    _partial = (text: text, range: range, rollback: base);
+  }
+
+  void _onEdit(String text) {
+    if (!EduDictationArbiter.isBusy(_controller)) return;
+    final partial = _partial;
+    if (partial == null) {
+      // Input may change while the recognizer is still starting.
+      _beforeSpeech = _controller.value;
+      return;
+    }
+    var range = partial.range;
+    if (!text.startsWith(partial.text.substring(0, range.end))) {
+      if (!text.endsWith(partial.text.substring(range.start))) {
+        // An edit inside the transcript makes it the student's own text.
+        _partial = null;
+        return;
+      }
+      final shift = text.length - partial.text.length;
+      range = TextRange(start: range.start + shift, end: range.end + shift);
+    }
+    final base = _beforeSpeech;
+    final original = base.selection.isValid ? base.selection.textInside(base.text) : '';
+    _partial = (text: text, range: range, rollback: _controller.value.replaced(range, original));
+  }
+
+  @override
+  void didUpdateWidget(covariant EduBoardFollowUpBox oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget._target == widget._target) return;
+    final partial = _partial;
+    if (partial != null && EduDictationArbiter.isBusy(_controller)) {
+      _controller.value = partial.rollback;
+    }
+    _partial = null;
+    _beforeSpeech = TextEditingValue.empty;
+  }
+
   @override
   void dispose() {
     _enter.dispose();
@@ -94,6 +142,7 @@ class _EduBoardFollowUpBoxState extends State<EduBoardFollowUpBox> with SingleTi
   }
 
   void _submit() {
+    if (widget.submitting || EduDictationArbiter.isBusy(_controller)) return;
     widget.onSubmit(_controller.text.trim());
   }
 
@@ -204,6 +253,7 @@ class _EduBoardFollowUpBoxState extends State<EduBoardFollowUpBox> with SingleTi
                             maxLines: 3,
                             textInputAction: TextInputAction.send,
                             onSubmitted: (_) => _submit(),
+                            onChanged: _onEdit,
                             style: theme.textTheme.bodyMedium?.copyWith(color: widget.fg, fontSize: 13.5),
                             decoration: InputDecoration(
                               isDense: true,
@@ -218,7 +268,12 @@ class _EduBoardFollowUpBoxState extends State<EduBoardFollowUpBox> with SingleTi
                       const SizedBox(width: 6),
                       EduDictationMicButton(
                         controller: _controller,
-                        scopeKey: _targetSummary,
+                        scopeKey: widget._target,
+                        onBeforeStart: () {
+                          _beforeSpeech = _controller.value;
+                          _partial = null;
+                        },
+                        onTextChanged: _onSpeech,
                         enabled: !widget.submitting,
                         compact: true,
                         controllerFactory: widget.dictationControllerFactory,

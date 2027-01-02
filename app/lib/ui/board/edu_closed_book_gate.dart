@@ -794,6 +794,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _unlockEssayReference() {
+    if (EduDictationArbiter.isBusy(_inputController)) return;
     if (_inputController.text.trim().isEmpty) return;
     Feel.tick();
     setState(() {
@@ -1347,7 +1348,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
               const SizedBox(width: 8),
               EduDictationMicButton(
                 controller: _inputController,
-                scopeKey: widget.task.variantKey,
+                scopeKey: (widget.task.originalKey, widget.task.variantKey, widget.task.stem),
                 enabled: !_essayUnlocked,
                 compact: true,
                 controllerFactory: widget.dictationControllerFactory,

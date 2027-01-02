@@ -277,6 +277,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
   }
 
   void _handleSubmitAnswer() {
+    if (EduDictationArbiter.isBusy(_answerController)) return;
     final text = _answerController.text.trim();
     if (text.isEmpty || _session.isCompleted) return;
     final outcome = _session.submitAnswer(text);
@@ -286,6 +287,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
   }
 
   void _handleRevealAnswer() {
+    if (EduDictationArbiter.isBusy(_answerController)) return;
     if (_session.isCompleted) return;
     _session.revealAnswer();
     setState(() {
@@ -758,7 +760,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
                 const SizedBox(width: 8),
                 EduDictationMicButton(
                   controller: _answerController,
-                  scopeKey: item.id,
+                  scopeKey: (_session, item.id),
                   enabled: !lockedPassed,
                   compact: true,
                   controllerFactory: widget.dictationControllerFactory,

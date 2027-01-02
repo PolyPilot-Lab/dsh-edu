@@ -127,12 +127,97 @@ void main() {
     expect(find.byKey(EduDictationMicButton.micButtonKey), findsOneWidget);
     await tester.tap(find.byKey(EduDictationMicButton.micButtonKey));
     await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('edu-board-followup-submit')));
+    await pumpFrames(tester);
+    expect(submitted, isNull);
+    bridge.emit(const VoicePartial('这里'));
+    await pumpFrames(tester);
+    tester.widget<TextField>(find.byType(TextField)).onSubmitted!('这里');
+    expect(submitted, isNull);
     bridge.emit(const VoiceFinal('这里为什么可以把负号提出来'));
     await pumpFrames(tester);
 
     await tester.tap(find.byKey(const ValueKey('edu-board-followup-submit')));
     await pumpFrames(tester);
     expect(submitted, '这里为什么可以把负号提出来');
+  });
+
+  Future<void> checkRetarget(
+    WidgetTester tester, {
+    required String expected,
+    List<String> edits = const [],
+    bool replaceSelection = false,
+    bool finish = false,
+  }) async {
+    final bridge = FakeVoiceBridge();
+    String? submitted;
+    Future<void> target(String id) async {
+      await tester.pumpWidget(testApp(Scaffold(body: EduBoardFollowUpBox(
+        steps: [
+          EduBoardStep(id: id, columnIndex: 0, order: 0, kind: EduStepKind.derivation, title: '求导', body: id),
+        ],
+        bg: Colors.white,
+        border: Colors.grey,
+        fg: Colors.black,
+        subFg: Colors.black,
+        accent: Colors.blue,
+        accentFg: Colors.white,
+        chalk: false,
+        onSubmit: (question) => submitted = question,
+        onCancel: () {},
+        dictationControllerFactory: (input, _) => _makeVoice(input, bridge),
+      ))));
+      await pumpFrames(tester);
+    }
+    await target('a');
+    final field = find.byType(TextField);
+    await tester.enterText(field, replaceSelection ? 'A原' : 'A');
+    final controller = tester.widget<TextField>(field).controller!;
+    if (replaceSelection) {
+      controller.selection = const TextSelection(baseOffset: 1, extentOffset: 2);
+    }
+    await tester.tap(find.byKey(EduDictationMicButton.micButtonKey));
+    await pumpFrames(tester);
+    bridge.emit(const VoicePartial('B'));
+    await pumpFrames(tester);
+    expect(controller.text, 'A B');
+    for (final text in edits) {
+      await tester.enterText(field, text);
+    }
+    if (finish) {
+      bridge.emit(const VoiceFinal('done'));
+      await pumpFrames(tester);
+    }
+    await target('b');
+    expect(controller.text, expected);
+    bridge.emit(const VoiceFinal('迟到'));
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('edu-board-followup-submit')));
+    expect(submitted, expected);
+  }
+
+  testWidgets('retargeting a follow-up discards provisional speech but preserves typed text', (tester) async {
+    await checkRetarget(tester, expected: 'A');
+  });
+
+  testWidgets('retargeting a follow-up keeps text appended after partial speech', (tester) async {
+    await checkRetarget(tester, edits: ['A BC'], expected: 'AC');
+  });
+
+  testWidgets('retargeting a follow-up keeps edits on both sides of partial speech', (tester) async {
+    await checkRetarget(tester, edits: ['A BC', 'DA BC'], expected: 'DAC');
+  });
+
+  testWidgets('retargeting restores the selection replaced by speech alongside new typing', (tester) async {
+    await checkRetarget(tester, replaceSelection: true, edits: ['A BC'], expected: 'A原C');
+  });
+
+  testWidgets('retargeting a follow-up keeps a manual replacement of partial speech', (tester) async {
+    await checkRetarget(tester, edits: ['A corrected'], expected: 'A corrected');
+  });
+
+  testWidgets('retargeting a follow-up keeps completed speech', (tester) async {
+    await checkRetarget(tester, finish: true, expected: 'A done');
   });
 
   testWidgets('EduClosedBookGatePanel shows dictation mic on essay mode only and enables unlock CTA on speech', (
@@ -169,6 +254,12 @@ void main() {
 
     await tester.tap(find.byKey(EduDictationMicButton.micButtonKey));
     await pumpFrames(tester);
+    bridge.emit(const VoicePartial('可导'));
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('edu-closed-book-unlock-points')));
+    await pumpFrames(tester);
+    expect(find.byKey(EduDictationMicButton.activeBarKey), findsOneWidget);
+    expect(find.textContaining('连续不一定可导'), findsNothing);
     bridge.emit(const VoiceFinal('可导必然连续，但连续未必可导'));
     await pumpFrames(tester);
 
@@ -246,6 +337,11 @@ void main() {
 
     await tester.tap(find.byKey(EduDictationMicButton.micButtonKey));
     await pumpFrames(tester);
+    bridge.emit(const VoicePartial('通过学习'));
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(EduMicroRetestSheet.submitButtonKey));
+    await pumpFrames(tester);
+    expect(find.textContaining('学习数据分布并生成新内容'), findsNothing);
     bridge.emit(const VoiceFinal('通过学习数据概率分布生成新内容'));
     await pumpFrames(tester);
 
