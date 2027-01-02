@@ -404,23 +404,25 @@ void main() {
         expect(surfaces!.blurEnabled, isFalse);
 
         if (!dark) {
-          expect(palette!.canvas, const Color(0xFFFAF8F3));
-          expect(palette.card, const Color(0xFFFFFFFF));
-          expect(palette.ink, const Color(0xFF1D242B));
-          expect(palette.accent, const Color(0xFF1F5E7A));
-          expect(palette.mastery, const Color(0xFF2B7A5B));
-          expect(palette.teacherRed, const Color(0xFFC93B2B));
-          expect(palette.amber, const Color(0xFFC77D1A));
-          expect(studio.scaffoldBackgroundColor, const Color(0xFFFAF8F3));
-          expect(studio.colorScheme.primary, const Color(0xFF1F5E7A));
+          expect(palette!.canvas, const Color(0xFFF2E5BC));
+          expect(palette.accent, const Color(0xFFAF3A03));
+          expect(palette.mastery, palette.accent);
+          expect(palette.teacherRed, palette.accent);
+          expect(palette.amber, palette.accent);
+          expect(studio.scaffoldBackgroundColor, palette.canvas);
+          expect(studio.colorScheme.primary, palette.accent);
         } else {
-          expect(palette!.canvas, const Color(0xFF141D1A));
-          expect(palette.card, const Color(0xFF1B2823));
-          expect(palette.ink, const Color(0xFFECF3EE));
-          expect(palette.accent, const Color(0xFF78CFA3));
+          expect(palette!.canvas, const Color(0xFF071820));
+          expect(palette.card, const Color(0xFF112833));
+          expect(palette.ink, const Color(0xFFF0F6F7));
+          expect(palette.accent, const Color(0xFF30FF91));
           expect(palette.teacherRed, const Color(0xFFFF7A6B));
-          expect(studio.scaffoldBackgroundColor, const Color(0xFF141D1A));
-          expect(studio.colorScheme.primary, const Color(0xFF78CFA3));
+          expect(studio.scaffoldBackgroundColor, const Color(0xFF071820));
+          expect(studio.colorScheme.primary, const Color(0xFF30FF91));
+          expect(surfaces.glowSecondary.g, greaterThan(surfaces.glowSecondary.r));
+          expect(style!.composerFill, palette.card.withValues(alpha: 0.76));
+          expect(style.backdropGrain, isNotNull);
+          expect(studio.focusColor, palette.accent.withValues(alpha: 0.20));
         }
 
         // High-contrast accessibility checks on studio canvas & desk card.

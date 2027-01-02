@@ -27,6 +27,11 @@
   <a href="ASSETS.md"><img alt="Brand Assets" src="https://img.shields.io/badge/Brand-Original%20DSH--EDU-2F8F83?style=flat-square"></a>
 </p>
 
+<p align="center">
+  <img src="docs/assets/banner.png" width="100%">
+</p>
+
+
 ## 从课件里挑一道题
 
 - 导入 PPTX、带文字层的 PDF 或直接粘贴题目，默认遮挡参考答案开始试做。
