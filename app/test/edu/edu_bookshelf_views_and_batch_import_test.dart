@@ -531,6 +531,8 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('edu-archived-subjects-toggle')));
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('edu-archived-subject-subj-math')), findsOneWidget);
+        expect(find.text('3 份资料 · 1 条白板笔记'), findsOneWidget);
+        expect(find.textContaining('块白板'), findsNothing);
 
         repo.failSave = true;
         await tester.tap(find.byKey(const ValueKey('edu-archived-subject-unarchive-subj-math')));

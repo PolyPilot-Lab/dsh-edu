@@ -87,13 +87,13 @@ class EduDrawerBoardItem {
   /// Number of steps revealed so far (0 or >= [stepCount] means full / untracked).
   final int revealedCount;
 
-  /// Concise explanation summary of what this whiteboard covers.
+  /// Retained for view-model compatibility; intentionally omitted from drawer UI & semantics.
   final String? summary;
 
-  /// Interactive lab labels present on this board (e.g. `切线可动实验`).
+  /// Retained for view-model compatibility; intentionally omitted from drawer UI & semantics.
   final List<String> labLabels;
 
-  /// Optional linked source file/image name (e.g. `高数期末卷A.pdf`).
+  /// Retained for view-model compatibility; intentionally omitted from drawer UI & semantics.
   final String? sourceFileName;
 
   /// Optional relative timestamp string (e.g. `刚刚`, `12分钟前`, `昨天`).
@@ -1717,12 +1717,7 @@ class _SubjectCardBody extends StatelessWidget {
               ],
               if (subject.boards.isNotEmpty) ...[
                 if (subject.materials.isNotEmpty) const SizedBox(height: 10),
-                _SectionEyebrow(
-                  icon: AppIcons.write,
-                  label: '白板笔记',
-                  count: subject.boards.length,
-                  countLabel: '${subject.boards.length} 条白板笔记',
-                ),
+                _SectionEyebrow(icon: AppIcons.write, label: '白板笔记', count: subject.boards.length),
                 const SizedBox(height: 3),
                 for (final board in subject.boards)
                   _BoardSnapshotRow(
@@ -1754,12 +1749,11 @@ class _SubjectCardBody extends StatelessWidget {
 }
 
 class _SectionEyebrow extends StatelessWidget {
-  const _SectionEyebrow({required this.icon, required this.label, required this.count, this.countLabel});
+  const _SectionEyebrow({required this.icon, required this.label, required this.count});
 
   final IconData icon;
   final String label;
   final int count;
-  final String? countLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -1784,8 +1778,11 @@ class _SectionEyebrow extends StatelessWidget {
               ),
             ),
           ),
+          const SizedBox(width: 6),
           Text(
-            countLabel ?? '$count',
+            '$count',
+            maxLines: 1,
+            softWrap: false,
             style: AppType.tabular(theme.textTheme.labelSmall!.copyWith(fontSize: 12, color: colors.textTertiary)),
           ),
         ],
@@ -1844,9 +1841,28 @@ class _BoardSnapshotRow extends StatelessWidget {
     final tap = feelTap(onTap);
     final timeLabel = board.updatedAtLabel?.trim();
     final hasTime = timeLabel != null && timeLabel.isNotEmpty;
+    // Stack partial progress onto its own line even without a timestamp so narrow sidebars keep '已讲 X/Y步' legible.
+    final hasStackedMeta = hasTime || board.hasPartialProgress;
     final stepLabel = board.hasPartialProgress
         ? '已讲 ${board.revealedCount}/${board.stepCount}步'
         : '${board.stepCount}步';
+    final progressText = Text(
+      stepLabel,
+      key: ValueKey('edu-board-progress-${board.rowKey}'),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: AppType.tabular(theme.textTheme.labelSmall!.copyWith(fontSize: 12, color: colors.textTertiary)),
+    );
+    final inkPill = board.inkCount > 0
+        ? _BoardMetaPill(
+            key: ValueKey('edu-board-ink-${board.rowKey}'),
+            icon: AppIcons.edit,
+            label: '${board.inkCount}笔',
+            bg: spineColor.withValues(alpha: dark ? 0.20 : 0.12),
+            fg: spineColor,
+            bold: true,
+          )
+        : null;
     final semanticParts = <String>[
       board.title,
       stepLabel,
@@ -1872,14 +1888,14 @@ class _BoardSnapshotRow extends StatelessWidget {
               onTap: tap,
               customBorder: Squircle.border(AppShape.sm),
               child: ConstrainedBox(
-                constraints: BoxConstraints(minHeight: hasTime ? 42 : 36),
+                constraints: BoxConstraints(minHeight: hasStackedMeta ? 42 : 36),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
                   child: Row(
-                    crossAxisAlignment: hasTime ? CrossAxisAlignment.start : CrossAxisAlignment.center,
+                    crossAxisAlignment: hasStackedMeta ? CrossAxisAlignment.start : CrossAxisAlignment.center,
                     children: [
                       Padding(
-                        padding: EdgeInsets.only(top: hasTime ? 1.5 : 0),
+                        padding: EdgeInsets.only(top: hasStackedMeta ? 1.5 : 0),
                         child: Container(
                           width: 22,
                           height: 22,
@@ -1892,7 +1908,7 @@ class _BoardSnapshotRow extends StatelessWidget {
                       ),
                       const SizedBox(width: 8),
                       Expanded(
-                        child: hasTime
+                        child: hasStackedMeta
                             ? Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 mainAxisSize: MainAxisSize.min,
@@ -1912,50 +1928,29 @@ class _BoardSnapshotRow extends StatelessWidget {
                                           ),
                                         ),
                                       ),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        timeLabel,
-                                        key: ValueKey('edu-board-time-${board.rowKey}'),
-                                        maxLines: 1,
-                                        softWrap: false,
-                                        style: AppType.tabular(
-                                          theme.textTheme.labelSmall!.copyWith(
-                                            fontSize: 10.5,
-                                            color: colors.textTertiary,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Row(
-                                    children: [
-                                      Flexible(
-                                        child: Text(
-                                          stepLabel,
-                                          key: ValueKey('edu-board-progress-${board.rowKey}'),
+                                      if (hasTime) ...[
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          timeLabel,
+                                          key: ValueKey('edu-board-time-${board.rowKey}'),
                                           maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
+                                          softWrap: false,
                                           style: AppType.tabular(
                                             theme.textTheme.labelSmall!.copyWith(
-                                              fontSize: 11,
+                                              fontSize: 10.5,
                                               color: colors.textTertiary,
                                             ),
                                           ),
                                         ),
-                                      ),
-                                      if (board.inkCount > 0) ...[
-                                        const SizedBox(width: 6),
-                                        _BoardMetaPill(
-                                          key: ValueKey('edu-board-ink-${board.rowKey}'),
-                                          icon: AppIcons.edit,
-                                          label: '${board.inkCount}笔',
-                                          bg: spineColor.withValues(alpha: dark ? 0.20 : 0.12),
-                                          fg: spineColor,
-                                          bold: true,
-                                        ),
                                       ],
                                     ],
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 4,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: [progressText, ?inkPill],
                                   ),
                                 ],
                               )
@@ -1977,36 +1972,12 @@ class _BoardSnapshotRow extends StatelessWidget {
                                   const SizedBox(width: 6),
                                   Flexible(
                                     flex: 2,
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      mainAxisAlignment: MainAxisAlignment.end,
-                                      children: [
-                                        Flexible(
-                                          child: Text(
-                                            stepLabel,
-                                            key: ValueKey('edu-board-progress-${board.rowKey}'),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: AppType.tabular(
-                                              theme.textTheme.labelSmall!.copyWith(
-                                                fontSize: 12,
-                                                color: colors.textTertiary,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                        if (board.inkCount > 0) ...[
-                                          const SizedBox(width: 5),
-                                          _BoardMetaPill(
-                                            key: ValueKey('edu-board-ink-${board.rowKey}'),
-                                            icon: AppIcons.edit,
-                                            label: '${board.inkCount}笔',
-                                            bg: spineColor.withValues(alpha: dark ? 0.20 : 0.12),
-                                            fg: spineColor,
-                                            bold: true,
-                                          ),
-                                        ],
-                                      ],
+                                    child: Wrap(
+                                      spacing: 5,
+                                      runSpacing: 2,
+                                      alignment: WrapAlignment.end,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                      children: [progressText, ?inkPill],
                                     ),
                                   ),
                                 ],

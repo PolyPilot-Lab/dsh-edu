@@ -440,7 +440,7 @@ void main() {
       ];
 
       for (final brightness in Brightness.values) {
-        for (final width in [260.0, 280.0, 340.0]) {
+        for (final width in [232.0, 260.0, 280.0, 340.0]) {
           tester.view.devicePixelRatio = 2;
           tester.view.physicalSize = Size(width * 2, 760 * 2);
           addTearDown(tester.view.reset);
@@ -453,7 +453,7 @@ void main() {
               themeMode: brightness == Brightness.dark ? ThemeMode.dark : ThemeMode.light,
               builder: (context, child) => MediaQuery(
                 data: MediaQuery.of(context).copyWith(
-                  textScaler: TextScaler.linear(width == 280.0 ? 1.35 : 1.0),
+                  textScaler: TextScaler.linear(width <= 280.0 ? 1.35 : 1.0),
                   disableAnimations: true,
                 ),
                 child: child!,
@@ -482,13 +482,32 @@ void main() {
           expect(find.byKey(const ValueKey('edu-board-source-2:s1:b-rich')), findsNothing);
           expect(find.text('高数期末模拟卷A.pdf'), findsNothing);
           expect(find.bySemanticsLabel(RegExp('观察切线斜率变化|答案 x=4|切线可动实验|高数期末模拟卷A')), findsNothing);
+          expect(find.bySemanticsLabel('导数与切线直觉，已讲 2/5步，8 笔手写，5分钟前'), findsOneWidget);
 
-          // Compact metadata remains cleanly visible.
+          // Compact metadata remains cleanly visible without duplicating the section eyebrow prefix.
           expect(find.text('导数与切线直觉'), findsNWidgets(2));
-          expect(find.text('2 条白板笔记'), findsNWidgets(2));
+          expect(find.text('2 条白板笔记'), findsOneWidget);
+          expect(tester.widget<Text>(find.byKey(const ValueKey('edu-subject-pending-subj-math'))).data, '2 条白板笔记');
           expect(find.text('已讲 2 题'), findsNothing);
-          expect(find.byKey(const ValueKey('edu-board-progress-2:s1:b-rich')), findsOneWidget);
+
+          final eyebrowRow = find.ancestor(of: find.text('白板笔记'), matching: find.byType(Row)).first;
+          final eyebrowCount = find.descendant(of: eyebrowRow, matching: find.text('2'));
+          expect(eyebrowCount, findsOneWidget);
+          expect(find.descendant(of: eyebrowRow, matching: find.textContaining('条白板笔记')), findsNothing);
+          expect(
+            tester.getRect(find.text('白板笔记')).right,
+            lessThanOrEqualTo(tester.getRect(eyebrowCount).left - 5.5),
+            reason: 'eyebrow label and count must keep horizontal spacing at $width ($brightness)',
+          );
+
+          final richProgress = find.byKey(const ValueKey('edu-board-progress-2:s1:b-rich'));
+          final altProgress = find.byKey(const ValueKey('edu-board-progress-2:s1:b-alternative'));
+          expect(richProgress, findsOneWidget);
+          expect(altProgress, findsOneWidget);
+          expect(tester.widget<Text>(richProgress).style?.fontSize, 12);
+          expect(tester.widget<Text>(altProgress).style?.fontSize, 12);
           expect(find.text('已讲 2/5步'), findsOneWidget);
+          expect(find.text('3步'), findsOneWidget);
           expect(find.byKey(const ValueKey('edu-board-ink-2:s1:b-rich')), findsOneWidget);
           expect(find.text('8笔'), findsOneWidget);
           expect(find.byKey(const ValueKey('edu-board-time-2:s1:b-rich')), findsOneWidget);
@@ -496,5 +515,172 @@ void main() {
         }
       }
     });
+
+    testWidgets(
+      'keeps timeless partial-progress boards, high ink counts, large eyebrows, and archived rows overflow-free on narrow viewports',
+      (tester) async {
+        final subjects = [
+          EduDrawerSubjectGroup(
+            id: 'subj-narrow',
+            name: '高等数学',
+            boards: [
+              // Timeless board with partial progress + 3-digit ink count must stack to avoid squeezing progress.
+              const EduDrawerBoardItem(
+                id: 'b-partial-no-time',
+                title: '泰勒展开与拉格朗日余项推导',
+                stepCount: 5,
+                revealedCount: 2,
+                inkCount: 128,
+                sessionId: 's2',
+              ),
+              // Timeless board without partial progress + 3-digit ink count must wrap cleanly in the 1-line branch.
+              const EduDrawerBoardItem(
+                id: 'b-full-no-time',
+                title: '格林公式边界条件讨论',
+                stepCount: 14,
+                inkCount: 128,
+                sessionId: 's2',
+              ),
+              // Pad to 100 boards to stress-test 3-digit eyebrow count spacing at narrow width and large text scale.
+              for (var i = 0; i < 98; i++)
+                EduDrawerBoardItem(
+                  id: 'b-pad-$i',
+                  title: '白板条目 $i',
+                  stepCount: 2,
+                  inkCount: 0,
+                  sessionId: 's2',
+                ),
+            ],
+          ),
+        ];
+        const archivedSubjects = [
+          EduDrawerArchivedSubject(
+            id: 'arch-math',
+            name: '高等数学（上）',
+            materialCount: 1,
+            boardCount: 2,
+          ),
+        ];
+
+        for (final brightness in Brightness.values) {
+          for (final spec in [
+            (width: 232.0, scale: 1.35),
+            (width: 260.0, scale: 1.35),
+            (width: 264.0, scale: 1.35),
+            (width: 232.0, scale: 2.0),
+          ]) {
+            tester.view.devicePixelRatio = 2;
+            tester.view.physicalSize = Size(spec.width * 2, 760 * 2);
+            addTearDown(tester.view.reset);
+
+            await tester.pumpWidget(
+              MaterialApp(
+                debugShowCheckedModeBanner: false,
+                theme: withTestFonts(buildLightTheme()),
+                darkTheme: withTestFonts(buildDarkTheme()),
+                themeMode: brightness == Brightness.dark ? ThemeMode.dark : ThemeMode.light,
+                builder: (context, child) => MediaQuery(
+                  data: MediaQuery.of(context).copyWith(
+                    textScaler: TextScaler.linear(spec.scale),
+                    disableAnimations: true,
+                  ),
+                  child: child!,
+                ),
+                home: Scaffold(
+                  body: SizedBox(
+                    width: spec.width,
+                    height: 760,
+                    child: EduBookshelfDrawerBody(
+                      subjects: subjects,
+                      archivedSubjects: archivedSubjects,
+                      onOpenBoard: (_) {},
+                      chatsFallback: const SizedBox.shrink(),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pump();
+            expect(
+              tester.takeException(),
+              isNull,
+              reason: 'overflow at ${spec.width}dp × ${spec.scale}x ($brightness)',
+            );
+
+            // Eyebrow renders numeric count with clean gap instead of repeating '白板笔记'.
+            expect(find.text('100 条白板笔记'), findsOneWidget);
+            final eyebrowRow = find.ancestor(of: find.text('白板笔记'), matching: find.byType(Row)).first;
+            final eyebrowCount = find.descendant(of: eyebrowRow, matching: find.text('100'));
+            expect(eyebrowCount, findsOneWidget);
+            expect(find.descendant(of: eyebrowRow, matching: find.textContaining('条白板笔记')), findsNothing);
+            expect(
+              tester.getRect(find.text('白板笔记')).right,
+              lessThanOrEqualTo(tester.getRect(eyebrowCount).left - 5.5),
+            );
+
+            // Timeless partial-progress board uses the stacked layout (progress below title) and 12dp font size.
+            final partialTitle = find.text('泰勒展开与拉格朗日余项推导');
+            final partialProgress = find.byKey(const ValueKey('edu-board-progress-2:s2:b-partial-no-time'));
+            final partialInk = find.byKey(const ValueKey('edu-board-ink-2:s2:b-partial-no-time'));
+            expect(partialTitle, findsOneWidget);
+            expect(partialProgress, findsOneWidget);
+            expect(partialInk, findsOneWidget);
+            expect(tester.widget<Text>(partialProgress).data, '已讲 2/5步');
+            expect(tester.widget<Text>(partialProgress).style?.fontSize, 12);
+            expect(find.descendant(of: partialInk, matching: find.text('128笔')), findsOneWidget);
+            expect(
+              tester.getRect(partialProgress).top,
+              greaterThanOrEqualTo(tester.getRect(partialTitle).bottom),
+              reason: 'partial-progress timeless board should stack progress below title',
+            );
+
+            // Timeless non-partial board keeps progress + 3-digit ink pill without overflow.
+            final fullProgress = find.byKey(const ValueKey('edu-board-progress-2:s2:b-full-no-time'));
+            final fullInk = find.byKey(const ValueKey('edu-board-ink-2:s2:b-full-no-time'));
+            expect(fullProgress, findsOneWidget);
+            expect(fullInk, findsOneWidget);
+            expect(tester.widget<Text>(fullProgress).data, '14步');
+            expect(tester.widget<Text>(fullProgress).style?.fontSize, 12);
+            expect(find.descendant(of: fullInk, matching: find.text('128笔')), findsOneWidget);
+          }
+        }
+
+        // Verify archived subject row renders 'N 条白板笔记' cleanly at narrow width.
+        tester.view.devicePixelRatio = 2;
+        tester.view.physicalSize = const Size(232 * 2, 760 * 2);
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: withTestFonts(buildLightTheme()),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: const TextScaler.linear(1.35),
+                disableAnimations: true,
+              ),
+              child: child!,
+            ),
+            home: Scaffold(
+              body: SizedBox(
+                width: 232,
+                height: 760,
+                child: EduBookshelfDrawerBody(
+                  subjects: const [],
+                  archivedSubjects: archivedSubjects,
+                  chatsFallback: const SizedBox.shrink(),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('edu-archived-subjects-toggle')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('1 份资料 · 2 条白板笔记'), findsOneWidget);
+        expect(find.textContaining('块白板'), findsNothing);
+        expect(find.textContaining('已讲 2 题'), findsNothing);
+      },
+    );
   });
 }
