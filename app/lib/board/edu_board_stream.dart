@@ -2,16 +2,55 @@
 // (```dsh-board, ```dsh-board-stream, raw JSON, and NDJSON streams).
 // Pure Dart — kept in lib/board/ with zero lib/ui/ imports.
 
+import 'dart:collection';
 import 'dart:convert';
 
 import 'edu_board_fences.dart';
 import 'edu_board_model.dart';
 
-export 'edu_board_fences.dart' show numberedEduBoardId;
+export 'edu_board_fences.dart' show clearEduBoardFenceCache, numberedEduBoardId;
 
 const int _maxBoardChars = 64 * 1024;
 const int _maxColumns = 12;
 const int _maxStepsPerColumn = 24;
+const int _kSnapshotCacheMaxEntries = 16;
+const int _kDecodedStepCacheMaxEntries = 64;
+
+final LinkedHashMap<Object, EduBoardStreamSnapshot?> _snapshotCache =
+    LinkedHashMap<Object, EduBoardStreamSnapshot?>();
+final LinkedHashMap<String, Map<String, Object?>?> _decodedStepCache =
+    LinkedHashMap<String, Map<String, Object?>?>();
+
+/// Clears bounded in-memory streaming parser & step-decode caches (for tests & benchmarks).
+void clearEduBoardStreamCaches() {
+  _snapshotCache.clear();
+  _decodedStepCache.clear();
+  clearEduBoardFenceCache();
+}
+
+Map<String, Object?>? _decodeCachedObjectMap(String slice) {
+  if (slice.length <= _maxBoardChars && _decodedStepCache.containsKey(slice)) {
+    final hit = _decodedStepCache.remove(slice);
+    _decodedStepCache[slice] = hit;
+    return hit;
+  }
+  Map<String, Object?>? parsed;
+  try {
+    final decoded = jsonDecode(slice);
+    if (decoded is Map) {
+      parsed = Map<String, Object?>.unmodifiable(Map<String, Object?>.from(decoded));
+    }
+  } on FormatException {
+    parsed = null;
+  }
+  if (slice.length <= _maxBoardChars) {
+    _decodedStepCache[slice] = parsed;
+    while (_decodedStepCache.length > _kDecodedStepCacheMaxEntries) {
+      _decodedStepCache.remove(_decodedStepCache.keys.first);
+    }
+  }
+  return parsed;
+}
 
 /// Incremental snapshot emitted while a whiteboard JSON / NDJSON payload is streaming.
 final class EduBoardStreamSnapshot {
@@ -101,6 +140,35 @@ EduBoardStreamSnapshot? parseStreamingEduBoard(
   int? fenceIndex,
 }) {
   if (rawMarkdownOrJson.isEmpty) return null;
+  final canCache = rawMarkdownOrJson.length <= _maxBoardChars;
+  final cacheKey = canCache ? (rawMarkdownOrJson, fallbackId, legacyFallbackId, fenceIndex) : null;
+  if (cacheKey != null && _snapshotCache.containsKey(cacheKey)) {
+    final hit = _snapshotCache.remove(cacheKey);
+    _snapshotCache[cacheKey] = hit;
+    return hit;
+  }
+
+  final result = _parseStreamingEduBoardUncached(
+    rawMarkdownOrJson,
+    fallbackId: fallbackId,
+    legacyFallbackId: legacyFallbackId,
+    fenceIndex: fenceIndex,
+  );
+  if (cacheKey != null) {
+    _snapshotCache[cacheKey] = result;
+    while (_snapshotCache.length > _kSnapshotCacheMaxEntries) {
+      _snapshotCache.remove(_snapshotCache.keys.first);
+    }
+  }
+  return result;
+}
+
+EduBoardStreamSnapshot? _parseStreamingEduBoardUncached(
+  String rawMarkdownOrJson, {
+  String? fallbackId,
+  String? legacyFallbackId,
+  int? fenceIndex,
+}) {
   try {
     final fences = extractEduBoardFences(rawMarkdownOrJson);
     if (fences.isNotEmpty) {
@@ -160,19 +228,22 @@ EduBoardStreamSnapshot? _parsePayload(
   final trimmed = rawPayload.trim();
   if (trimmed.isEmpty || trimmed.length > _maxBoardChars) return null;
 
-  // Fast path: full standard JSON already parses via parseEduBoard.
-  final fullDoc = parseEduBoard(trimmed, fallbackId: fallbackId, legacyFallbackId: legacyFallbackId);
-  if (fullDoc != null) {
-    final complete = !hasFence || isFenceClosed;
-    return EduBoardStreamSnapshot(
-      doc: fullDoc,
-      isComplete: complete,
-      completedStepCount: fullDoc.steps.length,
-    );
+  // The root can finish before the Markdown fence. Preserve full-document
+  // metadata without decoding every prefix that ends in a nested step.
+  if (!hasFence || isFenceClosed || (trimmed.endsWith('}') && _JsonCursor(trimmed).readBalancedBlock() == trimmed)) {
+    final fullDoc = parseEduBoard(trimmed, fallbackId: fallbackId, legacyFallbackId: legacyFallbackId);
+    if (fullDoc != null) {
+      final complete = !hasFence || isFenceClosed;
+      return EduBoardStreamSnapshot(
+        doc: fullDoc,
+        isComplete: complete,
+        completedStepCount: fullDoc.steps.length,
+      );
+    }
   }
 
   // Decide between NDJSON mode and single-document streaming JSON.
-  if (preferNdjson || _looksLikeNdjson(trimmed)) {
+  if (preferNdjson) {
     final ndjsonSnap = _parseNdjsonStream(
       trimmed,
       fallbackId: fallbackId,
@@ -182,11 +253,12 @@ EduBoardStreamSnapshot? _parsePayload(
     if (ndjsonSnap != null) return ndjsonSnap;
   }
 
-  // Incremental single-object JSON scanner.
+  // Incremental single-object JSON scanner (skips O(N) _looksLikeNdjson pre-scan
+  // on standard single-object streams; bails out to NDJSON if a second root `{` follows).
   final jsonSnap = _parseIncrementalJsonDoc(trimmed, fallbackId: fallbackId, legacyFallbackId: legacyFallbackId);
   if (jsonSnap != null) return jsonSnap;
 
-  // Final fallback: try NDJSON in case single-line header/step wasn't recognized early.
+  // Fallback: NDJSON (explicit or untagged multi-object line stream).
   if (!preferNdjson) {
     return _parseNdjsonStream(
       trimmed,
@@ -196,27 +268,6 @@ EduBoardStreamSnapshot? _parsePayload(
     );
   }
   return null;
-}
-
-bool _looksLikeNdjson(String trimmed) {
-  if (!trimmed.startsWith('{')) return false;
-  final cursor = _JsonCursor(trimmed);
-  final firstObj = cursor.readBalancedBlock();
-  if (firstObj == null) return false;
-  // If the first balanced `{...}` ends before trailing content (next `{`), it's multi-object NDJSON.
-  cursor.skipWs();
-  if (!cursor.isEof && cursor.peek == 0x7B) return true;
-  // Single closed object that failed parseEduBoard (e.g. a single step or header line).
-  try {
-    final decoded = jsonDecode(firstObj);
-    if (decoded is Map) {
-      final hasBoardContainer = decoded.containsKey('columns') || decoded.containsKey('steps');
-      return !hasBoardContainer;
-    }
-  } on FormatException {
-    return false;
-  }
-  return false;
 }
 
 /// Parses a partially-streamed single root JSON board object `{...`.
@@ -241,7 +292,15 @@ EduBoardStreamSnapshot? _parseIncrementalJsonDoc(
 
   while (!cursor.isEof) {
     cursor.skipWsAndCommas();
-    if (cursor.isEof || cursor.peek == 0x7D) break;
+    if (cursor.isEof || cursor.peek == 0x7D) {
+      if (!cursor.isEof && cursor.peek == 0x7D) {
+        cursor.pos++;
+        cursor.skipWs();
+        // Multiple consecutive top-level `{...}` objects indicate NDJSON, not one root doc.
+        if (!cursor.isEof && cursor.peek == 0x7B) return null;
+      }
+      break;
+    }
 
     final key = cursor.readStringValue();
     if (key == null) break;
@@ -408,14 +467,8 @@ _StreamingColumnsResult _parseStreamingColumns(_JsonCursor cursor) {
 }
 
 _RawColumn? _tryDecodeColumn(String slice, int colIdx) {
-  final Object? decoded;
-  try {
-    decoded = jsonDecode(slice);
-  } on FormatException {
-    return null;
-  }
-  if (decoded is! Map) return null;
-  final cm = Map<String, Object?>.from(decoded);
+  final cm = _decodeCachedObjectMap(slice);
+  if (cm == null) return null;
   final rawSteps = cm['steps'] ?? cm['cards'];
   if (rawSteps is! List) return null;
   final steps = <Map<String, Object?>>[
@@ -531,13 +584,9 @@ _StreamingStepsResult _parseStreamingStepsArray(_JsonCursor cursor) {
     final stepStart = cursor.pos;
     final stepSlice = cursor.readBalancedBlock();
     if (stepSlice != null) {
-      try {
-        final decoded = jsonDecode(stepSlice);
-        if (decoded is Map) {
-          steps.add(Map<String, Object?>.from(decoded));
-        }
-      } on FormatException {
-        // Ignore malformed single step object and continue scanning subsequent steps.
+      final decoded = _decodeCachedObjectMap(stepSlice);
+      if (decoded != null) {
+        steps.add(decoded);
       }
       continue;
     }
@@ -644,14 +693,8 @@ EduBoardStreamSnapshot? _parseNdjsonStream(
       break;
     }
 
-    final Object? decoded;
-    try {
-      decoded = jsonDecode(slice);
-    } on FormatException {
-      continue;
-    }
-    if (decoded is! Map) continue;
-    final map = Map<String, Object?>.from(decoded);
+    final map = _decodeCachedObjectMap(slice);
+    if (map == null) continue;
     final kindTag = (_str(map['type'] ?? map['event'] ?? map['op']) ?? '').toLowerCase();
 
     if (kindTag == 'done' || kindTag == 'end' || kindTag == 'complete' || map['done'] == true) {
@@ -708,6 +751,15 @@ EduBoardStreamSnapshot? _parseNdjsonStream(
       subject = _str(map['subject']) ?? subject;
       ledgerKey = _str(map['ledgerKey'] ?? map['key']) ?? ledgerKey;
       revealRaw = _str(map['reveal']) ?? revealRaw;
+      final inlineSteps = map['steps'] ?? map['cards'];
+      if (inlineSteps is List && inlineSteps.isNotEmpty) {
+        final cid = ensureColumn(null, docTitle);
+        final bucket = colSteps[cid]!;
+        for (final item in inlineSteps) {
+          if (bucket.length >= _maxStepsPerColumn) break;
+          if (item is Map) bucket.add(Map<String, Object?>.from(item));
+        }
+      }
     }
   }
 

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:dsh_app/board/edu_board_archive.dart';
 import 'package:dsh_app/board/edu_board_cue.dart';
 import 'package:dsh_app/board/edu_board_exporter.dart';
+import 'package:dsh_app/board/edu_board_fences.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_board_patch.dart';
 import 'package:dsh_app/board/edu_board_stream.dart';
@@ -1066,6 +1067,102 @@ void main() {
       expect(md, contains('极端数值导出测试'));
       expect(md, isNot(contains('NaN')));
       expect(md, isNot(contains('Infinity')));
+    });
+  });
+
+  group('fast fence scanner & incremental streaming cache parity', () {
+    test('a complete JSON board retains branch links before the closing fence arrives', () {
+      const payload = '{"columns":[{"id":"root","steps":[{"id":"s1","body":"first"}]},'
+          '{"id":"branch","steps":[{"body":"other"}]}],"branchLinks":[{"from":"s1","to":"branch"}]}';
+      for (final tag in ['dsh-board', 'dsh-board-stream']) {
+        final open = parseStreamingEduBoard('```$tag\n$payload\n')!;
+        expect(open.isComplete, isFalse);
+        expect(open.doc.steps, hasLength(2));
+        expect(open.doc.branchLinks.single.fromStepId, 's1');
+        expect(open.doc.branchLinks.single.toColumnId, 'branch');
+      }
+    });
+
+    test('a list item starting with an open board fence keeps its streaming preview', () {
+      for (final marker in ['- ', '* ', '+ ', '1. ', '12) ']) {
+        final indent = ' ' * marker.length;
+        const payload = r'{"steps":[{"body":"求 $x$ 的值"},';
+        final source = '$marker```dsh-board\n$indent$payload';
+        final fences = extractEduBoardFences(source);
+        expect(fences, hasLength(1), reason: marker);
+        expect(fences.single.payload, payload);
+        expect(fences.single.isClosed, isFalse);
+        expect(parseStreamingEduBoard(source)?.doc.steps.single.body, r'求 $x$ 的值');
+      }
+    });
+
+    test('extractEduBoardFences fast path matches Plusparse AST output identically across Markdown edge cases', () {
+      const cases = <String>[
+        '普通开场\n```dsh-board\n{"title":"T","steps":[{"body":"a"}]}\n```\n后续文字',
+        '```dsh-board\n{"title":"流式中","steps":[{"body":"a"}',
+        '```dsh-board\n{"title":"流式尾换行","steps":[{"body":"a"}]}\n',
+        '```dsh-board',
+        '```dsh-board\n```',
+        '```dsh-board\n\n```',
+        '```dsh-board   \n{"steps":[{"body":"space-info"}]}\n```   \n尾注',
+        '~~~dsh-board-stream\n{"title":"流"}\n{"body":"步1"}\n~~~\n',
+        '````markdown\n```dsh-board\n{"steps":[{"body":"nested"}]}\n```\n````\n```dsh-board\n{"steps":[{"body":"real"}]}\n```',
+        '~~~markdown\n```dsh-board\n{"steps":[{"body":"nested"}]}\n```\n~~~\n```dsh-board\n{"steps":[{"body":"real"}]}\n```',
+        '```python\nprint("```dsh-board")\n```\n```dsh-board\n{"steps":[{"body":"after-code"}]}\n```',
+        '- 列表项\n\n```dsh-board\n{"steps":[{"body":"after-list"}]}\n```',
+        '- 列表内\n  ```dsh-board\n  {"steps":[{"body":"in-list"}]}\n  ```',
+        '> ```dsh-board\n> {"steps":[{"body":"in-quote"}]}\n> ```',
+        '<details><summary>折叠</summary>\n\n```dsh-board\n{"steps":[{"body":"in-details"}]}\n```\n\n</details>',
+        '前文\r\n```dsh-board\r\n{"steps":[{"body":"crlf"}]}\r\n```\r\n后文',
+        '第一块\n```dsh-board\n{"steps":[{"body":"1"}]}\n```\n第二块\n```dsh-board\n{"steps":[{"body":"2"}]}\n```\n```dsh-board-cue\n{"kind":"focus","stepId":"s1"}\n```',
+        '```dsh-board\n{"steps":[{"body":"a"}]}\n\n```',
+      ];
+
+      for (final sample in cases) {
+        clearEduBoardFenceCache();
+        final fastOrFallback = extractEduBoardFences(sample);
+        final reference = extractEduBoardFencesViaPlusparse(sample);
+        expect(fastOrFallback, reference, reason: 'Mismatch for sample:\n$sample');
+        // Second call hits bounded LRU cache and returns identical unmodifiable list.
+        final cached = extractEduBoardFences(sample);
+        expect(identical(cached, fastOrFallback), isTrue);
+      }
+    });
+
+    test('parseStreamingEduBoard caches exact calls, isolates fallbackIds, and streams incrementally with parity', () {
+      clearEduBoardStreamCaches();
+      const fullFence = '好，我们直接看推导：\n```dsh-board\n$_streamBoardJson\n```';
+
+      // Stream character-by-character chunks (every 17 chars) across the full multi-column board.
+      var lastCount = 0;
+      for (var end = 20; end < fullFence.length; end += 17) {
+        final partial = fullFence.substring(0, end);
+        final snap = parseStreamingEduBoard(partial, fallbackId: 'row_a');
+        if (snap != null) {
+          expect(snap.completedStepCount, greaterThanOrEqualTo(lastCount));
+          lastCount = snap.completedStepCount;
+          _assertBoardInvariants(snap.doc);
+          // Same call hits snapshot cache.
+          final repeat = parseStreamingEduBoard(partial, fallbackId: 'row_a');
+          expect(identical(repeat, snap), isTrue);
+        }
+      }
+
+      // Different fallbackId must NOT collide in cache.
+      final closedA = parseStreamingEduBoard(fullFence, fallbackId: 'row_a');
+      final closedB = parseStreamingEduBoard(fullFence, fallbackId: 'row_b');
+      expect(closedA, isNotNull);
+      expect(closedB, isNotNull);
+      expect(closedA!.isComplete, isTrue);
+      expect(closedA.completedStepCount, 3);
+      expect(closedB!.completedStepCount, 3);
+      expect(identical(closedA, closedB), isFalse);
+
+      // Multi-object NDJSON without stream hint still parses every object (not truncated at object 1).
+      const untaggedNdjson = '{"title":"多行","steps":[{"id":"s1","body":"一"}]}\n{"id":"s2","body":"二"}';
+      final ndSnap = parseStreamingEduBoard(untaggedNdjson);
+      expect(ndSnap, isNotNull);
+      expect(ndSnap!.completedStepCount, 2);
     });
   });
 }
