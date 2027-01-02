@@ -208,7 +208,12 @@ function hasBoardUi(step) {
 }
 
 const displayScalar = (v) => typeof v === "string" || numericSlot(v) || typeof v === "boolean";
-const chartNumber = (v) => numericSlot(v) || (!!text(v) && Number.isFinite(Number(v)));
+// Match _chartValue in dsh_ui_chart_model.dart, including its decimal-only parser.
+const chartNumber = (v) => {
+  if (numericSlot(v)) return true;
+  const value = text(v).replace(/[,_]/g, "").replace(/%$/, "").trim();
+  return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value) && Number.isFinite(Number(value));
+};
 
 function hasChartData(ui) {
   const payload = (value) => isMap(value) || list(value).length > 0;

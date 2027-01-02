@@ -639,6 +639,18 @@ test("wrapped arrays and mixed sections match the initial live layout", () => {
   }
 });
 
+test("chart cue targets accept the same formatted numeric strings as Flutter", () => {
+  const verify = (chart) => checkBoard({ steps: [{ id: "picture", ui: { v: 2, type: "chart", ...chart } }] },
+    [{ kind: "circle", target: "lab", stepId: "picture" }]);
+  for (const value of ["72%", " 72 % ", "1,000", "1_000", "-.5e+2", "0"]) {
+    assertSynced(verify({ kind: "gauge", value }));
+    assertSynced(verify({ kind: "bar", categories: ["A"], values: [value] }));
+  }
+  for (const value of ["", ",_", "%", "72%%", "NaN", "1e500", "0x10", "0b11", "2 kg"]) {
+    assert.deepEqual(verify({ kind: "gauge", value }).tier0Violations, ["H3_dangling_step_ref_picture"]);
+  }
+});
+
 test("embedded board UI retains IDs only for usable maps or encoded maps", () => {
   const ui = { v: 2, type: "text", text: "坐标系" };
   const link = { kind: "link", stepId: "from", toStepId: "picture", toTarget: "lab" };
