@@ -132,7 +132,12 @@ void main() {
     final session = ProviderContainer();
     addTearDown(session.dispose);
     expect(session.read(eduDeskThemeProvider), EduDeskTheme.soft);
-    await session.read(eduDeskThemeProvider.notifier).select(EduDeskTheme.classic);
+    final desk = session.read(eduDeskThemeProvider.notifier);
+    await Future.wait([
+      desk.select(EduDeskTheme.neon),
+      desk.select(EduDeskTheme.bamboo),
+      desk.select(EduDeskTheme.classic),
+    ]);
     expect(session.read(eduDeskThemeProvider), EduDeskTheme.classic);
     await session.read(eduPaperProvider.notifier).select(EduPaper.olive);
     final restarted = ProviderContainer();

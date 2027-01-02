@@ -39,6 +39,7 @@ class DeskSelection<T extends Enum> extends Notifier<T> {
   final String preferenceKey;
   final List<T> options;
   bool _chosen = false;
+  Future<void> _writes = Future.value();
 
   @override
   T build() {
@@ -57,9 +58,13 @@ class DeskSelection<T extends Enum> extends Notifier<T> {
     }
   }
 
-  Future<void> select(T value) async {
+  Future<void> select(T value) {
     _chosen = true;
     state = value;
+    return _writes = _writes.then((_) => _persist(value));
+  }
+
+  Future<void> _persist(T value) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       if (ref.mounted && state == value) await prefs.setString(preferenceKey, value.name);

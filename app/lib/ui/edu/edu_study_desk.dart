@@ -329,6 +329,12 @@ class EduStudyDesk extends StatelessWidget {
           palette: palette,
           resumeItem: resumeItem,
           dueCount: dueCount,
+          showSprint:
+              !isRail &&
+              onStartSprint != null &&
+              (ledger.items.isNotEmpty ||
+                  dueCount > 0 ||
+                  subjects.any((s) => s.pendingCount > 0 || s.materialCount > 0)),
           compact: isRail,
         );
 
@@ -452,16 +458,6 @@ class EduStudyDesk extends StatelessWidget {
                     ),
                   ),
                 ],
-                const SizedBox(height: 14),
-                enter(
-                  _FocusedStartersBlock(
-                    palette: palette,
-                    stacked: false,
-                    enabled: connected,
-                    onQuickPrompt: onQuickPrompt,
-                    onStartSprint: onStartSprint,
-                  ),
-                ),
                 buildOnboardingFooter(14),
               ] else ...[
                 enter(_buildWideCenterpiece(palette: palette, diptych: isDiptych)),
@@ -535,9 +531,10 @@ class EduStudyDesk extends StatelessWidget {
     required _DeskPalette palette,
     required StudyLedgerItem? resumeItem,
     required int dueCount,
+    required bool showSprint,
     required bool compact,
   }) {
-    if (resumeItem == null && dueCount <= 0) return null;
+    if (resumeItem == null && dueCount <= 0 && !showSprint) return null;
     return Wrap(
       spacing: compact ? 6 : 8,
       runSpacing: compact ? 6 : 8,
@@ -560,6 +557,13 @@ class EduStudyDesk extends StatelessWidget {
             compact: compact,
             enabled: connected && onOpenDueRetest != null,
             onTap: onOpenDueRetest,
+          ),
+        if (showSprint)
+          TextButton.icon(
+            key: starterSprintKey,
+            onPressed: connected ? onStartSprint : null,
+            icon: const Icon(AppIcons.commandTimeout, size: 16),
+            label: Text(Localizations.localeOf(context).languageCode == 'en' ? 'Timed practice' : '限时练习'),
           ),
       ],
     );
@@ -1280,6 +1284,8 @@ class _CompactBoardHeroCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final boardPalette = EduBoardTilePalette.forContext(context, surface);
+    final darkDesk = theme.brightness == Brightness.dark;
+    final cardInk = darkDesk ? theme.colorScheme.onSurface : boardPalette.inkPrimary;
     final openHandler = enabled && (onOpen != null || onStartLecture != null)
         ? () {
             Feel.tick();
@@ -1368,10 +1374,7 @@ class _CompactBoardHeroCard extends StatelessWidget {
                           EduDeskGlass.simplified(theme) ? '互动白板' : '边写边讲 · 手写验算',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            color: boardPalette.inkPrimary,
-                            fontWeight: FontWeight.w700,
-                          ),
+                          style: theme.textTheme.titleMedium?.copyWith(color: cardInk, fontWeight: FontWeight.w700),
                         ),
                         if (!EduDeskGlass.simplified(theme)) ...[
                           const SizedBox(height: 3),
@@ -1406,14 +1409,14 @@ class _CompactBoardHeroCard extends StatelessWidget {
                               onPressed: openHandler,
                               style: OutlinedButton.styleFrom(
                                 backgroundColor: Colors.transparent,
-                                foregroundColor: theme.colorScheme.onSurface,
+                                foregroundColor: cardInk,
                                 side: BorderSide(color: theme.colorScheme.outlineVariant),
                                 minimumSize: const Size(0, 44),
                                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                                 shape: const RoundedRectangleBorder(borderRadius: AppShape.radiusMd),
                                 textStyle: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w600),
                               ),
-                              icon: Icon(AppIcons.fullscreen, size: 13, color: boardPalette.inkSecondary),
+                              icon: const Icon(AppIcons.fullscreen, size: 13),
                               label: const Text('打开白板'),
                             ),
                           ],

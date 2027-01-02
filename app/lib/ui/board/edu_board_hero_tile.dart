@@ -811,25 +811,19 @@ class _EduBoardHeroTileState extends State<EduBoardHeroTile> with SingleTickerPr
             key: const ValueKey('edu-board-hero-open'),
             onPressed: tapOpen,
             style: OutlinedButton.styleFrom(
-              backgroundColor: theme.brightness == Brightness.dark && palette.isDark
-                  ? theme.colorScheme.surface.withValues(alpha: 0.86)
-                  : !palette.isDark
-                  ? theme.colorScheme.primaryContainer
-                  : palette.secondaryBtnBg,
-              foregroundColor: theme.brightness == Brightness.light && !palette.isDark
-                  ? theme.colorScheme.onPrimaryContainer
-                  : palette.inkPrimary,
+              backgroundColor: theme.brightness == Brightness.dark
+                  ? theme.colorScheme.surface
+                  : theme.colorScheme.primaryContainer,
+              foregroundColor: theme.brightness == Brightness.dark
+                  ? theme.colorScheme.onSurface
+                  : theme.colorScheme.onPrimaryContainer,
               side: BorderSide(color: theme.colorScheme.primary.withValues(alpha: 0.32)),
               minimumSize: const Size(0, 44),
               padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
               shape: const RoundedRectangleBorder(borderRadius: AppShape.radiusMd),
               textStyle: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600, fontSize: 14),
             ),
-            icon: Icon(
-              AppIcons.fullscreen,
-              size: 14,
-              color: theme.brightness == Brightness.light && !palette.isDark ? null : palette.inkSecondary,
-            ),
+            icon: const Icon(AppIcons.fullscreen, size: 14),
             label: const Text('打开白板'),
           ),
         ],

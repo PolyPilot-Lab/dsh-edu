@@ -1,5 +1,8 @@
 import 'package:dsh_app/board/edu_board_ink.dart';
+import 'package:dsh_app/state/edu_desk_theme.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
+import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
+import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:dsh_app/ui/board/edu_board_hero_tile.dart';
 import 'package:dsh_app/ui/edu/edu_study_desk.dart';
 import 'package:flutter/material.dart';
@@ -109,6 +112,72 @@ void main() {
     });
   });
 
+  for (final width in [599.0, 600.0, 1280.0]) {
+    testWidgets('native timed practice opens exactly once at width $width', (tester) async {
+      _setViewport(tester, Size(width, 1200));
+      var starts = 0;
+      final prompts = <String>[];
+      await tester.pumpWidget(
+        _wrapDesk(
+          EduStudyDesk(
+            ledger: _sampleLedger,
+            subjects: _sampleSubjects,
+            onStartSprint: () => starts++,
+            onQuickPrompt: prompts.add,
+          ),
+          disableAnimations: true,
+        ),
+      );
+      final action = find.byKey(EduStudyDesk.starterSprintKey);
+      expect(action, findsOneWidget);
+      await tester.ensureVisible(action);
+      await tester.pumpAndSettle();
+      await tester.tap(action);
+      await tester.pump();
+      expect(starts, 1);
+      expect(prompts, isEmpty);
+    });
+  }
+
+  for (final variant in [EduDeskTheme.soft, EduDeskTheme.bamboo]) {
+    for (final width in [390.0, 1280.0]) {
+      testWidgets('whiteboard on dark ${variant.name} has readable actions at $width', (tester) async {
+        _setViewport(tester, Size(width, 1000));
+        final theme = applyEduStudioTheme(buildDarkTheme(), variant: variant);
+        await tester.pumpWidget(
+          _wrapDesk(
+            EduStudyDesk(
+              ledger: StudyLedger.empty,
+              subjects: const [],
+              boardSurface: EduBoardSurface.whiteboard,
+              onOpenBoard: () {},
+              onStartBoardLecture: () {},
+              onStartSprint: () {},
+            ),
+            customTheme: theme,
+            disableAnimations: true,
+          ),
+        );
+        await tester.pump();
+        final compact = width < 600;
+        final title = tester.widget<Text>(find.text('互动白板').first);
+        final bg = compact
+            ? theme.colorScheme.surfaceContainer
+            : EduBoardTilePalette.of(EduBoardSurface.whiteboard).boardBg;
+        expect(contrastRatio(title.style!.color!, bg), greaterThanOrEqualTo(4.5));
+        final open = find.byKey(compact ? EduStudyDesk.compactBoardOpenKey : const ValueKey('edu-board-hero-open'));
+        final button = tester.widget<OutlinedButton>(open);
+        final fill = Color.alphaBlend(button.style!.backgroundColor!.resolve({})!, bg);
+        final label = button.style!.foregroundColor!.resolve({})!;
+        expect(contrastRatio(label, fill), greaterThanOrEqualTo(4.5));
+        final icon = find.descendant(of: open, matching: find.byType(Icon)).first;
+        final iconColor = tester.widget<Icon>(icon).color ?? IconTheme.of(tester.element(icon)).color!;
+        expect(contrastRatio(iconColor, fill), greaterThanOrEqualTo(3));
+        expect(find.byKey(EduStudyDesk.starterSprintKey), findsNothing);
+      });
+    }
+  }
+
   group('EduStudyDesk viewports & themes (zero overflow)', () {
     final viewports = <({String name, Size size, bool compactRail})>[
       (name: '256dp split rail', size: const Size(256, 768), compactRail: true),
@@ -151,8 +220,9 @@ void main() {
           expect(find.text('继续上次：高数·第3题'), findsOneWidget);
           expect(find.text('今日到期复测 (2)'), findsOneWidget);
           expect(find.text('高等数学'), findsOneWidget);
-          for (final label in ['只给一步提示', '查讲义原页', '限时练习']) {
-            expect(find.text(label), vp.size.width < 600 ? findsOneWidget : findsNothing);
+          expect(find.text('限时练习'), findsOneWidget);
+          for (final label in ['只给一步提示', '查讲义原页']) {
+            expect(find.text(label), vp.compactRail ? findsOneWidget : findsNothing);
           }
 
           if (vp.compactRail) {
@@ -384,10 +454,10 @@ void main() {
       await tester.pump();
       expect(boardOpens, 1);
 
-      // When onStartSprint is null, tapping the sprint starter falls back to onQuickPrompt.
-      await tester.tap(find.byKey(EduStudyDesk.starterSprintKey));
-      await tester.pump();
-      expect(fallbackSprintPrompt, contains('考前时间盒冲刺'));
+      for (final label in ['只给一步提示', '查讲义原页', '限时练习']) {
+        expect(find.text(label), findsNothing);
+      }
+      expect(fallbackSprintPrompt, isNull);
     });
 
     testWidgets('preserves connectionBanner when disconnected and blocks desk callbacks until connected', (

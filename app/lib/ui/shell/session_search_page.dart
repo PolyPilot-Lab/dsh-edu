@@ -11,6 +11,7 @@ import '../../desktop/ui/desktop_bits.dart' show desktopFocusRing, desktopHoverF
 import '../../edu/edu_session_record.dart';
 import '../../l10n/l10n.dart';
 import '../../state/connection_state.dart';
+import '../../state/drawer_view_state.dart' show DrawerScope, drawerScopeProvider;
 import '../../state/edu_edition.dart';
 import '../../state/edu_session_records_state.dart';
 import '../../state/hosts_state.dart';
@@ -183,7 +184,10 @@ class _SessionSearchPageState extends ConsumerState<SessionSearchPage> {
     _focus.requestFocus();
   }
 
-  int _syncResults(List<SessionSearchResult> flat) {
+  bool Function()? _canPick;
+
+  int _syncResults(List<SessionSearchResult> flat, {bool Function()? canPick}) {
+    _canPick = canPick;
     _flatResults = flat;
     final signature = flat.map((r) => '${r.archived ? 'a' : 'c'}:${r.session.sessionId}').join('\u0000');
     if (signature != _resultSignature) {
@@ -226,7 +230,7 @@ class _SessionSearchPageState extends ConsumerState<SessionSearchPage> {
   }
 
   bool _activateHighlighted() {
-    if (_flatResults.isEmpty) return false;
+    if (_flatResults.isEmpty || _canPick?.call() == false) return false;
     final index = _selectedIndex.clamp(0, _flatResults.length - 1);
     final result = _flatResults[index];
     if (result.archived) {
@@ -449,7 +453,7 @@ class _SearchBody extends ConsumerWidget {
 
   final bool archivedOnly;
   final GlobalKey? highlightedKey;
-  final int Function(List<SessionSearchResult>) onResults;
+  final int Function(List<SessionSearchResult>, {bool Function()? canPick}) onResults;
 
   final ValueChanged<String> onPick;
   final DateTime? now;
@@ -482,7 +486,9 @@ class _SearchBody extends ConsumerWidget {
         body: l10n.shellSearchAfterConnecting,
       );
     }
-    if (sessions.value == null && sessions.hasError) {
+    final recent = edu && view.query.isEmpty && !archivedOnly;
+    final DrawerScope? scope = recent ? ref.watch(drawerScopeProvider) : null;
+    if ((recent || sessions.value == null) && sessions.hasError) {
       onResults(const []);
       return _Notice(
         icon: AppIcons.offline,
@@ -490,7 +496,6 @@ class _SearchBody extends ConsumerWidget {
         action: (l10n.commonRetry, () => ref.read(sessionsProvider.notifier).refresh()),
       );
     }
-    final recent = edu && view.query.isEmpty && !archivedOnly;
     if (view.query.isEmpty && !archivedOnly && !edu) {
       onResults(const []);
       final titlesOnly = ref.watch(sessionContentSearchProvider)?.knownUnsupported ?? false;
@@ -500,7 +505,7 @@ class _SearchBody extends ConsumerWidget {
         body: titlesOnly ? l10n.shellSearchTitlesHint : l10n.shellSearchContentHint,
       );
     }
-    if (sessions.value == null) {
+    if (sessions.value == null || (recent && (sessions.isLoading || scope == null || scope.readOnly))) {
       onResults(const []);
       return _Notice(icon: AppIcons.loading, title: l10n.shellLoadingChatsEllipsis);
     }
@@ -509,7 +514,7 @@ class _SearchBody extends ConsumerWidget {
     final results = recent
         ? SessionSearchResults(
             active: [
-              for (final session in sessions.value!.take(6))
+              for (final session in scope!.sessions.take(6))
                 SessionSearchResult(session: session, archived: false, byTitle: true),
             ],
           )
@@ -549,7 +554,15 @@ class _SearchBody extends ConsumerWidget {
     }
 
     final flat = [...results.active, ...results.archived];
-    final synced = onResults(flat);
+    // A host or workspace can change after layout but before a tap or Enter.
+    // Session IDs may coincide on two hosts. Only this live projection can open.
+    bool stillCurrent() {
+      if (!context.mounted || ref.read(activeHostProvider) != host) return false;
+      final live = ref.read(sessionsProvider);
+      return !live.isLoading && !live.hasError && identical(ref.read(drawerScopeProvider), scope);
+    }
+
+    final synced = onResults(flat, canPick: recent ? stillCurrent : null);
     final activeHighlight = isDesktop && synced >= 0 ? synced.clamp(0, flat.length - 1) : -1;
     final current = ref.watch(currentSessionProvider);
     final clock = now ?? DateTime.now();
@@ -569,7 +582,14 @@ class _SearchBody extends ConsumerWidget {
         current: r.session.sessionId == current,
         highlighted: highlighted,
         now: clock,
-        onTap: () => r.archived ? _openArchived(context, ref, r.session, onPick) : onPick(r.session.sessionId),
+        onTap: () {
+          if (recent && !stillCurrent()) return;
+          if (r.archived) {
+            unawaited(_openArchived(context, ref, r.session, onPick));
+          } else {
+            onPick(r.session.sessionId);
+          }
+        },
       );
     }
 
