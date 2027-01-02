@@ -431,7 +431,8 @@ abstract final class EduMaterialIntakePipeline {
     if (questionIndex != null && totalQuestions != null && totalQuestions > 0) {
       buf.writeln('进度：第 ${questionIndex + 1} / $totalQuestions 题');
     }
-    if (sprintMinutes != null && sprintMinutes > 0) {
+    final hasSprint = sprintMinutes != null && sprintMinutes > 0;
+    if (hasSprint) {
       final key = eduLedgerKeyForQuestion(subject: effectiveSubject, question: question);
       final durationText = formatReviewDuration(sprintMinutes);
       final pacingLine = sprintMinutes >= 1440
@@ -441,9 +442,14 @@ abstract final class EduMaterialIntakePipeline {
         ..writeln(pacingLine)
         ..writeln('本题白板的 ledgerKey 请原样填写「$key」。');
     }
-    if (question.ledgerKey != null && !question.hasVerifiedAnswer) {
-      // Synthetic ledger reminders can contain a worked answer in the note.
-      buf.write('闭卷复测：请根据该考点出一道换结构新题，不展示答案或提示，等我作答后再核验。');
+    final ledgerKey = _trimOrNull(question.ledgerKey);
+    if (ledgerKey != null && !question.hasVerifiedAnswer) {
+      // Synthetic ledger reminders can carry a worked answer in the note;
+      // keep the topic and board key explicit without echoing stem text.
+      if (!hasSprint) {
+        buf.writeln('本题白板的 ledgerKey 请原样填写「$ledgerKey」。');
+      }
+      buf.write('闭卷复测：请围绕考点「$ledgerKey」出一道换结构新题，不展示答案或提示，等我作答后再核验。');
       return buf.toString();
     }
     buf
@@ -828,6 +834,9 @@ final class EduActiveSprint {
     final nextIdx = currentIndex + 1;
     if (nextIdx < 0 || nextIdx >= queue.length) return null;
     final next = queue[nextIdx];
+    if (_trimOrNull(next.ledgerKey) case final key? when !next.hasVerifiedAnswer) {
+      return '第 ${next.numberLabel} 题 · 换结构新题：$key';
+    }
     final singleLine = _clipSingleLine(next.studentStem, 56);
     if (singleLine.isEmpty) return '第 ${next.numberLabel} 题';
     return '第 ${next.numberLabel} 题 · $singleLine';
@@ -880,7 +889,7 @@ final class EduActiveSprint {
     final buf = StringBuffer()
       ..writeln('## $subject · $durationTitle考前复习单')
       ..writeln()
-      ..writeln('- 用时：${_formatDuration(elapsedSec)}（剩余 ${_formatDuration(remSec)}）')
+      ..writeln('- 用时：${_formatDuration(elapsedSec, roundUp: false)}（剩余 ${_formatDuration(remSec, roundUp: true)}）')
       ..writeln('- 独立过：${passed.length} / ${queue.length} 题')
       ..writeln(
         '- 待跟进：受助或有漏 ${assisted.length} 题 · 稍后再看 ${deferred.length} 题 · 未及作答 ${notReached.length} 题',
@@ -985,14 +994,19 @@ final class EduActiveSprint {
       'remainingSeconds: $remainingSeconds, index: $currentIndex/${queue.length}, paused: $paused)';
 
   static String _formatSummaryQuestionLine(EduParsedQuestion q) {
+    if (_trimOrNull(q.ledgerKey) case final key? when !q.hasVerifiedAnswer) {
+      return '- 第 ${q.numberLabel} 题（学习账本 · 待独立过）：闭卷复测 · $key';
+    }
     final stemPreview = _clipSingleLine(q.studentStem, 72);
     return '- 第 ${q.numberLabel} 题（${q.sourceFile} · ${q.pageLabel}）：$stemPreview';
   }
 
-  static String _formatDuration(int totalSeconds) {
+  static String _formatDuration(int totalSeconds, {required bool roundUp}) {
     final clamped = totalSeconds < 0 ? 0 : totalSeconds;
     if (clamped >= 86400) {
-      return EduMaterialIntakePipeline.formatReviewDuration((clamped + 59) ~/ 60);
+      // Floor elapsed minutes and ceil remaining minutes so their sum never exceeds totalMinutes.
+      final minutes = roundUp ? (clamped + 59) ~/ 60 : clamped ~/ 60;
+      return EduMaterialIntakePipeline.formatReviewDuration(minutes);
     }
     final hours = clamped ~/ 3600;
     final minutes = (clamped % 3600) ~/ 60;
@@ -1204,7 +1218,7 @@ String eduLedgerKeyForQuestion({
 }) {
   final cleanSubject = normalizeEduSubjectDisplayName(subject);
   final effectiveSubject = cleanSubject.isEmpty ? '未分科' : cleanSubject;
-  if (question.ledgerKey case final key?) return key;
+  if (_trimOrNull(question.ledgerKey) case final key?) return key;
   final source = question.sourceFile.trim().isEmpty ? '练习' : question.sourceFile.trim();
   final suffix = question.ledgerTag == null ? '' : '·${question.ledgerTag}';
   return '$effectiveSubject/$source·第${question.numberLabel}题$suffix';

@@ -59,24 +59,82 @@ void main() {
       expect(prompt, contains('独立作答'));
       expect(detectEduLearningIntent(prompt).isLearning, isFalse);
 
+      final reminderQuestion = const EduParsedQuestion(
+        id: 'review',
+        ledgerKey: '数学/求导',
+        numberLabel: '3',
+        stem: '闭卷复测：求导（薄弱记录：答案为秘密值）',
+        sourceFile: '学习账本',
+        pageLabel: '第 2 页',
+        topic: '数学',
+        difficulty: 1,
+        answerStatus: EduAnswerStatus.missingSource,
+      );
+
+      final reminderWithoutSprint = EduMaterialIntakePipeline.buildQuestionPrompt(
+        subject: '数学',
+        question: reminderQuestion,
+      );
+      expect(reminderWithoutSprint, contains('数学/求导'));
+      expect(reminderWithoutSprint, contains('本题白板的 ledgerKey 请原样填写「数学/求导」。'));
+      expect(reminderWithoutSprint, contains('围绕考点「数学/求导」'));
+      expect(reminderWithoutSprint, contains('换结构新题'));
+      expect(reminderWithoutSprint, isNot(contains('该考点')));
+      expect(reminderWithoutSprint, isNot(contains('秘密值')));
+      expect(detectEduLearningIntent(reminderWithoutSprint).isLearning, isFalse);
+
+      final reminderNonPositive = EduMaterialIntakePipeline.buildQuestionPrompt(
+        subject: '数学',
+        sprintMinutes: 0,
+        question: reminderQuestion,
+      );
+      expect(reminderNonPositive, contains('本题白板的 ledgerKey 请原样填写「数学/求导」。'));
+      expect(reminderNonPositive, contains('围绕考点「数学/求导」'));
+      expect(reminderNonPositive, isNot(contains('节奏：')));
+      expect(reminderNonPositive, isNot(contains('秘密值')));
+      expect(detectEduLearningIntent(reminderNonPositive).isLearning, isFalse);
+
       final reminder = EduMaterialIntakePipeline.buildQuestionPrompt(
         subject: '数学',
         sprintMinutes: 15,
-        question: const EduParsedQuestion(
-          id: 'review',
-          ledgerKey: '数学/求导',
-          numberLabel: '3',
-          stem: '闭卷复测：求导（薄弱记录：答案为秘密值）',
-          sourceFile: '学习账本',
-          pageLabel: '第 2 页',
-          topic: '数学',
-          difficulty: 1,
-          answerStatus: EduAnswerStatus.missingSource,
-        ),
+        question: reminderQuestion,
       );
+      expect(reminder, contains('数学/求导'));
+      expect(
+        RegExp(RegExp.escape('本题白板的 ledgerKey 请原样填写「数学/求导」。')).allMatches(reminder),
+        hasLength(1),
+      );
+      expect(reminder, contains('围绕考点「数学/求导」'));
       expect(reminder, contains('换结构新题'));
       expect(reminder, isNot(contains('秘密值')));
       expect(detectEduLearningIntent(reminder).isLearning, isFalse);
+
+      final blankKeyQuestion = const EduParsedQuestion(
+        id: 'blank-key',
+        ledgerKey: '  ',
+        numberLabel: '4',
+        stem: '求 2+3 的值。',
+        sourceFile: 'practice.txt',
+        pageLabel: '第 1 页',
+        topic: '数学',
+        difficulty: 1,
+        answerStatus: EduAnswerStatus.missingSource,
+      );
+      expect(
+        eduLedgerKeyForQuestion(subject: '数学', question: blankKeyQuestion),
+        '数学/practice.txt·第4题',
+      );
+      final blankKeyPrompt = EduMaterialIntakePipeline.buildQuestionPrompt(
+        subject: '数学',
+        sprintMinutes: 15,
+        question: blankKeyQuestion,
+      );
+      expect(blankKeyPrompt, contains('求 2+3 的值。'));
+      expect(blankKeyPrompt, contains('参考答案已遮挡'));
+      expect(blankKeyPrompt, contains('核实前不要判分'));
+      expect(blankKeyPrompt, contains('数学/practice.txt·第4题'));
+      expect(blankKeyPrompt, isNot(contains('换结构新题')));
+      expect(detectEduLearningIntent(blankKeyPrompt).isLearning, isFalse);
     });
 
     test('analyzes bytes, strips prompt injection, masks answers, persists to bookshelf, and builds zero-leak prompts', () async {
@@ -208,7 +266,10 @@ D. 1/6
       expect(qPrompt, isNot(contains(q1.maskedExplanation!)));
 
       // Multi-hour / day / week review cycles format naturally and avoid marathon phrasing.
+      expect(EduMaterialIntakePipeline.formatReviewDuration(-5), '0 分钟');
+      expect(EduMaterialIntakePipeline.formatReviewDuration(0), '0 分钟');
       expect(EduMaterialIntakePipeline.formatReviewDuration(30), '30 分钟');
+      expect(EduMaterialIntakePipeline.formatReviewDuration(90), '1 小时 30 分钟');
       expect(EduMaterialIntakePipeline.formatReviewDuration(120), '2 小时');
       expect(EduMaterialIntakePipeline.formatReviewDuration(360), '6 小时');
       expect(EduMaterialIntakePipeline.formatReviewDuration(1440), '1 天');
@@ -216,6 +277,9 @@ D. 1/6
       expect(EduMaterialIntakePipeline.formatReviewDuration(1501), '1 天 1 小时 1 分钟');
       expect(EduMaterialIntakePipeline.formatReviewDuration(2880), '2 天');
       expect(EduMaterialIntakePipeline.formatReviewDuration(10080), '1 周');
+      expect(EduMaterialIntakePipeline.formatReviewDuration(10081), '7 天 1 分钟');
+      expect(EduMaterialIntakePipeline.formatReviewDuration(11520), '8 天');
+      expect(EduMaterialIntakePipeline.formatReviewDuration(20160), '2 周');
 
       final weekPrompt = EduMaterialIntakePipeline.buildQuestionPrompt(
         subject: '高等数学',
@@ -228,12 +292,23 @@ D. 1/6
       expect(weekPrompt, contains('无需连续作答'));
       expect(weekPrompt, isNot(contains('10080')));
 
+      final weekPracticePrompt = EduMaterialIntakePipeline.buildIntakePrompt(
+        subject: '高等数学',
+        analyzed: analyzed,
+        modeName: 'practiceMasked',
+        sprintMinutes: 10080,
+      );
+      expect(weekPracticePrompt, contains('考前复习周期 1 周'));
+      expect(detectEduLearningIntent(weekPracticePrompt).isLearning, isFalse);
+
       // Mode 2: whiteboardLecture — asks for dsh-board + say + cues + interactive lab without leaking answer.
       final boardPrompt = EduMaterialIntakePipeline.buildIntakePrompt(
         subject: '高等数学',
         analyzed: analyzed,
         modeName: 'whiteboardLecture',
+        sprintMinutes: 120,
       );
+      expect(boardPrompt, contains('结合 2 小时 考前复习安排'));
       expect(boardPrompt, contains('dsh-board'));
       expect(boardPrompt, contains('steps[0]'));
       expect(boardPrompt, contains('解析并预览，是否展开白板遵循客户端设置'));
@@ -473,6 +548,115 @@ D. 泰勒公式
       expect(summary, isNot(contains('### 受助或有漏')));
       expect(summary, isNot(contains('### 稍后再看')));
       expect(summary, isNot(contains('### 未及作答')));
+    });
+
+    test('synthetic ledger reminders redact worked notes across prompt, preview, and summaryMarkdown', () {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      const ledgerQuestions = [
+        EduParsedQuestion(
+          id: '物理/力学',
+          ledgerKey: '物理/力学',
+          numberLabel: '1',
+          stem: '闭卷复测：物理/力学（薄弱记录：秘密答案 42）',
+          sourceFile: '秘密来源A',
+          pageLabel: '秘密解析A',
+          topic: '物理',
+          difficulty: 2,
+          answerStatus: EduAnswerStatus.missingSource,
+        ),
+        EduParsedQuestion(
+          id: '物理/热学',
+          ledgerKey: '物理/热学',
+          numberLabel: '2',
+          stem: '闭卷复测：物理/热学（薄弱记录：秘密提示）',
+          sourceFile: '秘密来源B',
+          pageLabel: '秘密解析B',
+          topic: '物理',
+          difficulty: 2,
+          answerStatus: EduAnswerStatus.missingSource,
+        ),
+      ];
+
+      final controller = container.read(eduSprintControllerProvider.notifier);
+      controller.start(subject: '物理', allQuestions: ledgerQuestions, minutes: 30);
+      final sprint = container.read(eduSprintControllerProvider)!;
+
+      final promptNoSprint = EduMaterialIntakePipeline.buildQuestionPrompt(
+        subject: sprint.subject,
+        question: sprint.currentQuestion!,
+      );
+      final promptWithSprint = EduMaterialIntakePipeline.buildQuestionPrompt(
+        subject: sprint.subject,
+        question: sprint.currentQuestion!,
+        sprintMinutes: sprint.totalMinutes,
+      );
+      final preview = sprint.nextQuestionPreview;
+      final summary = sprint.summaryMarkdown();
+
+      expect(preview, '第 2 题 · 换结构新题：物理/热学');
+      expect(summary, contains('物理/力学'));
+      expect(summary, contains('物理/热学'));
+      expect(summary, contains('学习账本 · 待独立过'));
+      expect(detectEduLearningIntent(promptNoSprint).isLearning, isFalse);
+      expect(detectEduLearningIntent(promptWithSprint).isLearning, isFalse);
+      expect([promptNoSprint, promptWithSprint, preview, summary].join('\n'), isNot(contains('秘密')));
+    });
+
+    test('multi-day summaryMarkdown formats natural durations without over-summing elapsed and remaining time', () {
+      const q = EduParsedQuestion(
+        id: 'q_multi',
+        numberLabel: '1',
+        stem: '求函数 f(x) = x^2 的导数。',
+        sourceFile: '高数.txt',
+        pageLabel: '第 1 页',
+        topic: '导数',
+        difficulty: 1,
+        answerStatus: EduAnswerStatus.missingSource,
+      );
+
+      // 3-day review (4320 min = 259200 s) paused at elapsed = 86401 s, rem = 172799 s.
+      const threeDaySprint = EduActiveSprint(
+        subject: '高等数学',
+        totalMinutes: 4320,
+        remainingSeconds: 172799,
+        queue: [q],
+        currentIndex: 0,
+        passedIds: {},
+        assistedIds: {},
+        deferredIds: {},
+        paused: true,
+      );
+      final threeDaySummary = threeDaySprint.summaryMarkdown();
+      expect(threeDaySummary, contains('## 高等数学 · 3 天考前复习单'));
+      expect(threeDaySummary, contains('- 用时：1 天（剩余 2 天）'));
+
+      // 2-day review (2880 min = 172800 s) paused at elapsed = 86401 s, rem = 86399 s.
+      const twoDaySprint = EduActiveSprint(
+        subject: '高等数学',
+        totalMinutes: 2880,
+        remainingSeconds: 86399,
+        queue: [q],
+        currentIndex: 0,
+        passedIds: {},
+        assistedIds: {},
+        deferredIds: {},
+        paused: true,
+      );
+      expect(twoDaySprint.summaryMarkdown(), contains('- 用时：1 天（剩余 23:59:59）'));
+
+      // Empty queue and non-positive duration fall back cleanly to 30 min / 考前复习.
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final controller = container.read(eduSprintControllerProvider.notifier);
+      controller.start(subject: '  ', allQuestions: const [], minutes: 0);
+      final fallback = container.read(eduSprintControllerProvider)!;
+      expect(fallback.subject, '考前复习');
+      expect(fallback.totalMinutes, 30);
+      expect(fallback.remainingSeconds, 1800);
+      expect(fallback.summaryMarkdown(), contains('## 考前复习 · 30 分钟考前复习单'));
+      expect(fallback.summaryMarkdown(), contains('本次复习队列为空'));
     });
 
     test('recordEduSprintOutcome connects sprint controller to StudyLedgerLocalWriter with anti-self-deception guard', () async {
