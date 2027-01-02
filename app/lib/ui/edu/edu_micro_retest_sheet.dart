@@ -14,6 +14,7 @@ import 'package:flutter/material.dart';
 import '../../edu/edu_micro_retest_queue.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'edu_dictation_mic_button.dart';
 import 'edu_studio_tokens.dart';
 
 /// Opens [EduMicroRetestSheet] in a distraction-free Academic Studio container:
@@ -271,6 +272,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
   }
 
   void _handleSubmitAnswer() {
+    if (EduDictationArbiter.isBusy(_answerController)) return;
     final text = _answerController.text.trim();
     if (text.isEmpty || _session.isCompleted) return;
     final outcome = _session.submitAnswer(text);
@@ -280,6 +282,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
   }
 
   void _handleRevealAnswer() {
+    if (EduDictationArbiter.isBusy(_answerController)) return;
     if (_session.isCompleted) return;
     _session.revealAnswer();
     setState(() {
@@ -300,6 +303,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
   }
 
   void _handleCommitAndAdvance(EduMicroRetestSession session, int index) {
+    if (EduDictationArbiter.isBusy(_answerController)) return;
     if (!mounted || session != _session || index != session.currentIndex || !session.canCommitCurrent) return;
     final cardSeconds = math.max(1, _cardElapsedSeconds);
     _session.commitCurrentItem(elapsedSeconds: cardSeconds, now: widget.now);
@@ -748,6 +752,19 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
+              if (item.expectedAnswer == null && !lockedPassed) ...[
+                const SizedBox(width: 8),
+                EduDictationMicButton(
+                  controller: _answerController,
+                  scopeKey: (_session, _session.currentIndex, item.id),
+                  compact: true,
+                  iconColor: palette.inkSecondary,
+                  activeColor: palette.accent,
+                  surfaceColor: palette.surfaceLow,
+                  borderColor: palette.hairline,
+                  onTextChanged: (_) => setState(() {}),
+                ),
+              ],
             ],
           ),
           const SizedBox(height: AppSpace.sm),

@@ -14,6 +14,7 @@ import '../../board/edu_board_model.dart';
 import '../../edu/edu_feynman_session.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'edu_dictation_mic_button.dart';
 import 'edu_studio_tokens.dart';
 
 /// Quick structural starters inserted into the student's Feynman explanation box.
@@ -125,6 +126,8 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
   late final TextEditingController _controller;
   final Map<String, String> _drafts = <String, String>{};
   final Set<String> _expandedReferences = <String>{};
+  String? _confirmedDraftBeforeSpeech;
+  bool _hasProvisionalSpeech = false;
   bool _showingReport = false;
   bool _completionReported = false;
 
@@ -152,7 +155,13 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
 
   void _switchCheckpoint(int index) {
     final currentId = _session.currentCheckpoint.stepId;
-    _drafts[currentId] = _controller.text;
+    final textToSave =
+        EduDictationArbiter.isBusy(_controller) && _hasProvisionalSpeech && _confirmedDraftBeforeSpeech != null
+        ? _confirmedDraftBeforeSpeech!
+        : _controller.text;
+    _drafts[currentId] = textToSave;
+    _confirmedDraftBeforeSpeech = null;
+    _hasProvisionalSpeech = false;
     final nextSession = _session.selectCheckpoint(index);
     final nextId = nextSession.currentCheckpoint.stepId;
     final nextDraft = _drafts[nextId] ?? nextSession.stateFor(nextId).latestExplanation;
@@ -167,6 +176,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
   }
 
   void _insertStarter(String starter) {
+    if (EduDictationArbiter.isBusy(_controller)) return;
     final current = _controller.text;
     final prefix = current.isEmpty || current.endsWith('\n') || current.endsWith(' ') ? '' : '\n';
     final nextText = '$current$prefix$starter';
@@ -193,6 +203,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
   }
 
   void _submitCurrentExplanation() {
+    if (EduDictationArbiter.isBusy(_controller)) return;
     final stepId = _session.currentCheckpoint.stepId;
     final text = _controller.text;
     _drafts[stepId] = text;
@@ -202,6 +213,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
   }
 
   void _openReport() {
+    if (EduDictationArbiter.isBusy(_controller)) return;
     _drafts[_session.currentCheckpoint.stepId] = _controller.text;
     setState(() => _showingReport = true);
   }
@@ -662,6 +674,25 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                 ),
               ),
               Text('$charCount 字', style: textTheme.labelSmall?.copyWith(color: palette.inkTertiary)),
+              const SizedBox(width: 8),
+              EduDictationMicButton(
+                controller: _controller,
+                scopeKey: _session.currentCheckpoint.stepId,
+                compact: true,
+                iconColor: palette.inkSecondary,
+                activeColor: palette.accent,
+                surfaceColor: palette.surfaceLow,
+                borderColor: palette.hairline,
+                onBeforeStart: () {
+                  _confirmedDraftBeforeSpeech = _controller.text;
+                  _hasProvisionalSpeech = false;
+                },
+                onTextChanged: (value) {
+                  _hasProvisionalSpeech = true;
+                  _drafts[_session.currentCheckpoint.stepId] = value;
+                  setState(() {});
+                },
+              ),
             ],
           ),
           const SizedBox(height: AppSpace.sm),
@@ -688,6 +719,10 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
             minLines: compact ? 4 : 5,
             maxLines: 8,
             onChanged: (value) {
+              if (EduDictationArbiter.isBusy(_controller)) {
+                _confirmedDraftBeforeSpeech = value;
+                _hasProvisionalSpeech = false;
+              }
               _drafts[_session.currentCheckpoint.stepId] = value;
               setState(() {});
             },
