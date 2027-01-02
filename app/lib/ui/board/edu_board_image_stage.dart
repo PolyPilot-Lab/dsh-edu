@@ -1,27 +1,45 @@
-// Aspect-ratio-reserving whiteboard image stage with interactive pan/zoom,
-// automatic spotlight focusing on newly written annotations, fullscreen
-// lightbox viewing, letterbox-free spotlight highlighting, and graceful
-// missing-asset fallback.
+// Standalone aspect-ratio-reserving whiteboard image stage for offline
+// pre-rasterized image assets (JPEG/PNG/WebP, including pre-rasterized
+// textbook/PDF page bitmaps) with interactive pan/zoom, automatic spotlight
+// focusing, fullscreen lightbox viewing, letterbox-free spotlight
+// highlighting, and graceful missing-asset fallback.
 
 import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 
 import '../../board/edu_board_image_asset.dart';
 import '../../board/edu_board_visual_frame.dart';
+import '../../l10n/l10n.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'edu_board_interaction.dart';
+import 'edu_board_motion.dart';
 
-const Duration _kAutoFocusDuration = Duration(milliseconds: 280);
+part 'edu_board_image_lightbox.dart';
+
 const double _kDoubleTapZoomScale = 2.4;
 const double _kZoomStepFactor = 1.35;
 
-/// Displays an offline host-allocated [EduBoardImageAsset] with deterministic
-/// aspect-ratio reservation, interactive pan/zoom, automatic re-framing onto
-/// newly written spotlights, optional fullscreen lightbox inspection, and a
-/// bounded placeholder whenever local bytes are unavailable.
+double _sanitizeMaxZoom(double raw) => raw.isFinite && raw >= 1.0 ? raw : 1.0;
+
+double _sanitizeAutoFocusMaxZoom(double raw, double safeMaxZoom) {
+  final finite = raw.isFinite && raw >= 1.0 ? raw : 1.0;
+  return math.min(safeMaxZoom, finite);
+}
+
+bool _isScaleZoomed(double scale) => EduBoardImageViewportTransform(scale: scale).isZoomed;
+
+/// Standalone whiteboard image stage displaying an offline host-allocated
+/// pre-rasterized [EduBoardImageAsset] (`image/jpeg`, `image/png`, `image/webp`)
+/// with deterministic aspect-ratio reservation, interactive pan/zoom, automatic
+/// re-framing onto newly written spotlights, optional fullscreen lightbox
+/// inspection, and a bounded placeholder whenever local bytes are unavailable.
+///
+/// Raw PDF decoding is intentionally out of scope for this widget; callers
+/// supply pre-rasterized page image bytes or an [ImageProvider].
 class EduBoardImageStage extends StatefulWidget {
   const EduBoardImageStage({
     super.key,
@@ -65,9 +83,10 @@ class EduBoardImageStage extends StatefulWidget {
 
 class _EduBoardImageStageState extends State<EduBoardImageStage> with SingleTickerProviderStateMixin {
   final TransformationController _transformController = TransformationController();
+  final ValueNotifier<double> _scaleNotifier = ValueNotifier<double>(1.0);
   late final AnimationController _animController = AnimationController(
     vsync: this,
-    duration: _kAutoFocusDuration,
+    duration: EduBoardMotion.cueSpotlight,
   )..addListener(_onAnimationTick);
 
   EduBoardImageViewportTransform _animFrom = EduBoardImageViewportTransform.identity;
@@ -76,46 +95,100 @@ class _EduBoardImageStageState extends State<EduBoardImageStage> with SingleTick
   Uint8List? _cachedBytes;
   MemoryImage? _cachedMemoryImage;
   Size _viewportSize = Size.zero;
-  double _currentScale = 1.0;
+  bool _zoomed = false;
   bool _decodeFailed = false;
   bool _userDetached = false;
   bool _pendingNewFocusWhileDetached = false;
   bool _appliedInitialFocus = false;
   Offset? _doubleTapDownLocal;
   RawDialogRoute<void>? _lightbox;
+  ImageProvider? _lightboxProvider;
+  _LightboxSyncChannel? _lightboxLiveChannel;
 
-  ImageProvider? get _resolvedProvider {
-    if (widget.imageProvider != null) return widget.imageProvider;
-    final bytes = widget.imageBytes;
-    if (bytes != null && bytes.isNotEmpty) {
-      if (!identical(_cachedBytes, bytes) || _cachedMemoryImage == null) {
-        _cachedBytes = bytes;
-        _cachedMemoryImage = MemoryImage(bytes);
-      }
-      return _cachedMemoryImage;
-    }
-    return null;
-  }
+  double get _safeMaxZoom => _sanitizeMaxZoom(widget.maxZoom);
+  double get _safeAutoFocusMaxZoom => _sanitizeAutoFocusMaxZoom(widget.autoFocusMaxZoom, _safeMaxZoom);
 
-  bool get _isZoomed => _currentScale > 1.01;
+  ImageProvider? get _resolvedProvider => widget.imageProvider ?? _cachedMemoryImage;
 
   EduBoardImageViewportTransform get _currentTransform => _transformFromMatrix(_transformController.value);
+
+  void _syncCachedProvider() {
+    final bytes = widget.imageBytes;
+    if (widget.imageProvider != null || bytes == null || bytes.isEmpty) {
+      _cachedBytes = null;
+      _cachedMemoryImage = null;
+      return;
+    }
+    if (!identical(_cachedBytes, bytes) || _cachedMemoryImage == null) {
+      _cachedBytes = bytes;
+      _cachedMemoryImage = MemoryImage(bytes);
+    }
+  }
+
+  _LightboxLiveState _buildLightboxLiveState() => _LightboxLiveState(
+    activeSpotlight: widget.activeSpotlight,
+    spotlightProgress: widget.spotlightProgress,
+    chalk: widget.chalk,
+    autoFocusSpotlight: widget.autoFocusSpotlight,
+    maxZoom: _safeMaxZoom,
+    autoFocusMaxZoom: _safeAutoFocusMaxZoom,
+  );
+
+  void _scheduleLightboxSync() {
+    final live = _lightboxLiveChannel;
+    if (live == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && identical(_lightboxLiveChannel, live)) {
+        live.update(_buildLightboxLiveState());
+      }
+    });
+  }
 
   @override
   void initState() {
     super.initState();
+    _syncCachedProvider();
     _transformController.addListener(_onTransformChanged);
   }
 
   @override
   void didUpdateWidget(EduBoardImageStage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final oldProvider = _resolvedProvider;
+    final wasDecodeFailed = _decodeFailed;
+    _syncCachedProvider();
+    final newProvider = _resolvedProvider;
+
     final providerChanged =
         oldWidget.imageProvider != widget.imageProvider || !identical(oldWidget.imageBytes, widget.imageBytes);
     final assetChanged = oldWidget.asset.assetId != widget.asset.assetId;
+    final dimsChanged = oldWidget.asset.width != widget.asset.width || oldWidget.asset.height != widget.asset.height;
+    final hadUsableProvider = oldProvider != null && !wasDecodeFailed;
+
     if (providerChanged || assetChanged) {
       _decodeFailed = false;
-      if (assetChanged || _resolvedProvider != _lightboxProvider) _retireLightbox();
+      if (assetChanged || newProvider != _lightboxProvider) {
+        _retireLightbox();
+      }
+    }
+
+    if (!widget.enableInteractiveZoom) {
+      _retireLightbox();
+      if (oldWidget.enableInteractiveZoom) {
+        _animController.stop();
+        _userDetached = false;
+        _pendingNewFocusWhileDetached = false;
+        _setTransformImmediate(EduBoardImageViewportTransform.identity, notify: false);
+      }
+      if (assetChanged || dimsChanged || newProvider == null) {
+        _viewportSize = Size.zero;
+        _appliedInitialFocus = false;
+      }
+      return;
+    }
+
+    if (_lightboxLiveChannel != null) {
+      _scheduleLightboxSync();
     }
 
     if (assetChanged) {
@@ -123,27 +196,53 @@ class _EduBoardImageStageState extends State<EduBoardImageStage> with SingleTick
       _userDetached = false;
       _pendingNewFocusWhileDetached = false;
       _appliedInitialFocus = false;
-      // A placeholder has no image to focus. Let the first real layout apply it even at the same size.
-      if (_viewportSize.width > 0 && _viewportSize.height > 0 && _resolvedProvider != null) {
-        _appliedInitialFocus = true;
-        final target = widget.autoFocusSpotlight
-            ? _autoFocusTargetFor(widget.activeSpotlight, _viewportSize)
-            : EduBoardImageViewportTransform.identity;
-        _setTransformImmediate(target, notify: false);
-      } else {
-        _setTransformImmediate(EduBoardImageViewportTransform.identity, notify: false);
-      }
+      // Clear cached viewport so LayoutBuilder measures the incoming asset's
+      // true aspect-ratio bounds before applying initial auto-focus.
+      _viewportSize = Size.zero;
+      _setTransformImmediate(EduBoardImageViewportTransform.identity, notify: false);
       return;
+    }
+
+    if (newProvider == null) {
+      _animController.stop();
+      _appliedInitialFocus = false;
+      _viewportSize = Size.zero;
+      _setTransformImmediate(EduBoardImageViewportTransform.identity, notify: false);
+      return;
+    }
+
+    if (dimsChanged || !hadUsableProvider) {
+      _animController.stop();
+      _appliedInitialFocus = false;
+      _viewportSize = Size.zero;
+      if (!hadUsableProvider) {
+        _userDetached = false;
+        _pendingNewFocusWhileDetached = false;
+      }
+      _setTransformImmediate(EduBoardImageViewportTransform.identity, notify: false);
+      return;
+    }
+
+    if (oldWidget.maxZoom != widget.maxZoom && _viewportSize.width > 0 && _viewportSize.height > 0) {
+      final clamped = clampEduImageViewportTransform(
+        viewportSize: _viewportSize,
+        scale: _currentTransform.scale,
+        translation: _currentTransform.translation,
+        minScale: 1.0,
+        maxScale: _safeMaxZoom,
+      );
+      _setTransformImmediate(clamped, notify: false);
     }
 
     final spotlightChanged = oldWidget.activeSpotlight != widget.activeSpotlight;
     final autoFocusEnabledNow = !oldWidget.autoFocusSpotlight && widget.autoFocusSpotlight;
-    if ((spotlightChanged || autoFocusEnabledNow) && widget.autoFocusSpotlight) {
+    final interactiveEnabledNow = !oldWidget.enableInteractiveZoom && widget.enableInteractiveZoom;
+    if ((spotlightChanged || autoFocusEnabledNow || interactiveEnabledNow) && widget.autoFocusSpotlight) {
       if (_userDetached) {
         _pendingNewFocusWhileDetached = widget.activeSpotlight != null;
       } else if (_viewportSize.width > 0 && _viewportSize.height > 0) {
         final target = _autoFocusTargetFor(widget.activeSpotlight, _viewportSize);
-        _animateTo(target, animate: true);
+        _animateTo(target, animate: !interactiveEnabledNow, notifyImmediate: false);
       }
     } else if (!widget.autoFocusSpotlight && _pendingNewFocusWhileDetached) {
       _pendingNewFocusWhileDetached = false;
@@ -153,32 +252,39 @@ class _EduBoardImageStageState extends State<EduBoardImageStage> with SingleTick
   @override
   void dispose() {
     _retireLightbox();
-    _transformController.removeListener(_onTransformChanged);
-    _transformController.dispose();
+    _cachedBytes = null;
+    _cachedMemoryImage = null;
     _animController.removeListener(_onAnimationTick);
     _animController.dispose();
+    _transformController.removeListener(_onTransformChanged);
+    _transformController.dispose();
+    _scaleNotifier.dispose();
     super.dispose();
   }
 
   void _onTransformChanged() {
-    final nextScale = _transformFromMatrix(_transformController.value).scale;
-    if ((nextScale - _currentScale).abs() > 0.005) {
+    final next = _transformFromMatrix(_transformController.value);
+    if ((next.scale - _scaleNotifier.value).abs() > 0.005) {
+      _scaleNotifier.value = next.scale;
+    }
+    final nextZoomed = next.isZoomed;
+    if (nextZoomed != _zoomed) {
       if (mounted) {
-        setState(() => _currentScale = nextScale);
+        setState(() => _zoomed = nextZoomed);
       } else {
-        _currentScale = nextScale;
+        _zoomed = nextZoomed;
       }
     }
   }
 
   void _onAnimationTick() {
-    final t = Curves.easeOutCubic.transform(_animController.value);
+    final t = EduBoardMotion.cueDrawCurve.transform(_animController.value);
     final frame = EduBoardImageViewportTransform.lerp(_animFrom, _animTo, t);
     _transformController.value = _matrixFromTransform(frame);
   }
 
   EduBoardImageViewportTransform _autoFocusTargetFor(EduBoardImageSpotlight? spotlight, Size viewport) {
-    if (spotlight == null || _resolvedProvider == null || _decodeFailed) {
+    if (!widget.enableInteractiveZoom || spotlight == null || _resolvedProvider == null || _decodeFailed) {
       return EduBoardImageViewportTransform.identity;
     }
     return computeEduImageAutoFocusTransform(
@@ -187,7 +293,7 @@ class _EduBoardImageStageState extends State<EduBoardImageStage> with SingleTick
       imageHeight: widget.asset.height.toDouble(),
       spotlight: spotlight,
       minScale: 1.0,
-      maxScale: math.min(widget.maxZoom, widget.autoFocusMaxZoom),
+      maxScale: _safeAutoFocusMaxZoom,
     );
   }
 
@@ -199,32 +305,36 @@ class _EduBoardImageStageState extends State<EduBoardImageStage> with SingleTick
             scale: target.scale,
             translation: target.translation,
             minScale: 1.0,
-            maxScale: widget.maxZoom,
+            maxScale: _safeMaxZoom,
           )
         : target;
-    final scaleChanged = (clamped.scale - _currentScale).abs() > 0.005;
-    _currentScale = clamped.scale;
+    final nextZoomed = clamped.isZoomed;
+    final zoomedChanged = nextZoomed != _zoomed;
+    _zoomed = nextZoomed;
+    if ((clamped.scale - _scaleNotifier.value).abs() > 0.005) {
+      _scaleNotifier.value = clamped.scale;
+    }
     _transformController.value = _matrixFromTransform(clamped);
-    if (notify && scaleChanged && mounted) {
+    if (notify && zoomedChanged && mounted) {
       setState(() {});
     }
   }
 
-  void _animateTo(EduBoardImageViewportTransform target, {required bool animate}) {
-    if (_viewportSize.width <= 0 || _viewportSize.height <= 0) return;
+  void _animateTo(EduBoardImageViewportTransform target, {required bool animate, bool notifyImmediate = true}) {
+    if (!widget.enableInteractiveZoom || _viewportSize.width <= 0 || _viewportSize.height <= 0) return;
     final clamped = clampEduImageViewportTransform(
       viewportSize: _viewportSize,
       scale: target.scale,
       translation: target.translation,
       minScale: 1.0,
-      maxScale: widget.maxZoom,
+      maxScale: _safeMaxZoom,
     );
-    final reducedMotion = mounted && (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
+    final reducedMotion = mounted && EduBoardMotion.reduced(context);
     final current = _currentTransform;
     final alreadyThere =
         (current.scale - clamped.scale).abs() < 0.005 && (current.translation - clamped.translation).distance < 0.5;
     if (!animate || reducedMotion || alreadyThere) {
-      _setTransformImmediate(clamped);
+      _setTransformImmediate(clamped, notify: notifyImmediate);
       return;
     }
     _animFrom = current;
@@ -241,10 +351,10 @@ class _EduBoardImageStageState extends State<EduBoardImageStage> with SingleTick
     _appliedInitialFocus = true;
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || !widget.enableInteractiveZoom || _decodeFailed || _resolvedProvider == null) return;
       if (!_userDetached && widget.autoFocusSpotlight && widget.activeSpotlight != null) {
         _setTransformImmediate(_autoFocusTargetFor(widget.activeSpotlight, _viewportSize));
-      } else if (sizeChanged && _isZoomed) {
+      } else if (sizeChanged && _zoomed) {
         final cur = _currentTransform;
         _setTransformImmediate(
           clampEduImageViewportTransform(
@@ -252,7 +362,7 @@ class _EduBoardImageStageState extends State<EduBoardImageStage> with SingleTick
             scale: cur.scale,
             translation: cur.translation,
             minScale: 1.0,
-            maxScale: widget.maxZoom,
+            maxScale: _safeMaxZoom,
           ),
         );
       }
@@ -268,24 +378,34 @@ class _EduBoardImageStageState extends State<EduBoardImageStage> with SingleTick
   }
 
   void _zoomByFactor(double factor) {
-    if (_viewportSize.width <= 0 || _viewportSize.height <= 0) return;
+    if (!widget.enableInteractiveZoom || _viewportSize.width <= 0 || _viewportSize.height <= 0) return;
     final cur = _currentTransform;
-    final targetScale = (cur.scale * factor).clamp(1.0, widget.maxZoom).toDouble();
+    final targetScale = (cur.scale * factor).clamp(1.0, _safeMaxZoom).toDouble();
     final next = computeEduImageFocalZoomTransform(
       viewportSize: _viewportSize,
       current: cur,
       targetScale: targetScale,
       focalPoint: Offset(_viewportSize.width * 0.5, _viewportSize.height * 0.5),
       minScale: 1.0,
-      maxScale: widget.maxZoom,
+      maxScale: _safeMaxZoom,
     );
-    setState(() => _userDetached = true);
+    final nextDetached = next.isZoomed || widget.activeSpotlight != null;
+    if (_userDetached != nextDetached || (!nextDetached && _pendingNewFocusWhileDetached)) {
+      setState(() {
+        _userDetached = nextDetached;
+        if (!nextDetached) _pendingNewFocusWhileDetached = false;
+      });
+    }
     EduBoardGestureLock.edited(context, componentId: 'image');
     _animateTo(next, animate: true);
   }
 
   void _resetToFullPage() {
-    setState(() => _userDetached = widget.activeSpotlight != null);
+    final nextDetached = widget.activeSpotlight != null;
+    setState(() {
+      _userDetached = nextDetached;
+      if (!nextDetached) _pendingNewFocusWhileDetached = false;
+    });
     EduBoardGestureLock.edited(context, componentId: 'image');
     _animateTo(EduBoardImageViewportTransform.identity, animate: true);
   }
@@ -302,59 +422,72 @@ class _EduBoardImageStageState extends State<EduBoardImageStage> with SingleTick
   void _handleDoubleTap() {
     if (!widget.enableInteractiveZoom || _viewportSize.width <= 0 || _viewportSize.height <= 0) return;
     final focal = _doubleTapDownLocal ?? Offset(_viewportSize.width * 0.5, _viewportSize.height * 0.5);
-    setState(() => _userDetached = true);
     EduBoardGestureLock.edited(context, componentId: 'image');
-    if (_currentScale > 1.15) {
+    if (_scaleNotifier.value > 1.15) {
+      final nextDetached = widget.activeSpotlight != null;
+      if (_userDetached != nextDetached || (!nextDetached && _pendingNewFocusWhileDetached)) {
+        setState(() {
+          _userDetached = nextDetached;
+          if (!nextDetached) _pendingNewFocusWhileDetached = false;
+        });
+      }
       _animateTo(EduBoardImageViewportTransform.identity, animate: true);
       return;
+    }
+    if (!_userDetached) {
+      setState(() => _userDetached = true);
     }
     final next = computeEduImageFocalZoomTransform(
       viewportSize: _viewportSize,
       current: _currentTransform,
-      targetScale: math.min(widget.maxZoom, _kDoubleTapZoomScale),
+      targetScale: math.min(_safeMaxZoom, _kDoubleTapZoomScale),
       focalPoint: focal,
       minScale: 1.0,
-      maxScale: widget.maxZoom,
+      maxScale: _safeMaxZoom,
     );
     _animateTo(next, animate: true);
   }
 
-  ImageProvider? _lightboxProvider;
-
   void _retireLightbox() {
     final route = _lightbox;
+    final liveChannel = _lightboxLiveChannel;
     if (route == null) return;
     _lightbox = null;
     _lightboxProvider = null;
+    _lightboxLiveChannel = null;
     // Widget updates and disposal can run while the navigator is building.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final navigator = route.navigator;
-      if (navigator != null && navigator.mounted && route.isActive) navigator.removeRoute(route);
+      if (navigator != null && navigator.mounted && route.isActive) {
+        navigator.removeRoute(route);
+      } else {
+        liveChannel?.dispose();
+      }
     });
   }
 
   Future<void> _openLightbox(ImageProvider provider) async {
-    if (_lightbox != null) return;
+    if (_lightbox != null || !widget.enableInteractiveZoom || _decodeFailed) return;
     EduBoardGestureLock.edited(context, componentId: 'image');
+    final liveChannel = _LightboxSyncChannel(_buildLightboxLiveState());
     final route = _imageLightboxRoute(
       context,
       asset: widget.asset,
       imageProvider: provider,
-      activeSpotlight: widget.activeSpotlight,
-      spotlightProgress: widget.spotlightProgress,
-      chalk: widget.chalk,
-      autoFocusSpotlight: widget.autoFocusSpotlight && !_userDetached,
-      maxZoom: widget.maxZoom,
-      autoFocusMaxZoom: widget.autoFocusMaxZoom,
+      initialState: liveChannel.value,
+      liveChannel: liveChannel,
+      initiallyDetached: _userDetached,
     );
     _lightbox = route;
     _lightboxProvider = provider;
+    _lightboxLiveChannel = liveChannel;
     try {
-      await Navigator.of(context).push(route);
+      await Navigator.of(context, rootNavigator: true).push(route);
     } finally {
       if (identical(_lightbox, route)) {
         _lightbox = null;
         _lightboxProvider = null;
+        _lightboxLiveChannel = null;
       }
     }
   }
@@ -364,7 +497,8 @@ class _EduBoardImageStageState extends State<EduBoardImageStage> with SingleTick
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final colors = DshColors.of(context);
-    final reducedMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final l10n = context.l10n;
+    final reducedMotion = EduBoardMotion.reduced(context);
     final progress = reducedMotion ? 1.0 : widget.spotlightProgress.clamp(0.0, 1.0);
     final provider = _resolvedProvider;
     final inBoardCanvas = EduBoardGestureLock.maybeOf(context) != null;
@@ -374,543 +508,219 @@ class _EduBoardImageStageState extends State<EduBoardImageStage> with SingleTick
 
     final captionText = widget.asset.caption?.trim();
     final sourceText = widget.asset.sourceLabel?.trim();
+    final imageAltLabel = widget.asset.altText ?? captionText ?? sourceText ?? l10n.eduBoardImageAltFallback;
     final hasFooter = (captionText != null && captionText.isNotEmpty) || (sourceText != null && sourceText.isNotEmpty);
     final showZoomControls = widget.enableInteractiveZoom && provider != null && !_decodeFailed;
     final showRefocusPill =
         showZoomControls && widget.autoFocusSpotlight && widget.activeSpotlight != null && _userDetached;
 
-    return Semantics(
-      image: true,
-      label: widget.asset.altText ?? captionText ?? sourceText ?? '白板配图',
-      child: Container(
-        decoration: BoxDecoration(
-          color: frameBg,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: frameBorder, width: 1.0),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            AspectRatio(
-              aspectRatio: widget.asset.displayAspectRatio,
-              child: provider == null
-                  ? _MissingAssetPlaceholder(asset: widget.asset, chalk: widget.chalk)
-                  : LayoutBuilder(
-                      builder: (context, constraints) {
-                        final viewport = constraints.biggest;
-                        _handleViewportMeasured(viewport);
-                        final imageWidget = Image(
-                          key: ValueKey('edu-board-image-${widget.asset.assetId}'),
-                          image: provider,
-                          fit: BoxFit.contain,
-                          frameBuilder: (context, child, frame, _) {
-                            if (frame == null) return _LoadingImagePlaceholder(chalk: widget.chalk);
-                            final spotlight = widget.activeSpotlight;
-                            if (spotlight == null || progress <= 0.001) return child;
-                            return CustomPaint(
-                              key: ValueKey('edu-board-image-spotlight-${widget.asset.assetId}'),
-                              foregroundPainter: EduBoardImageSpotlightPainter(
+    return Container(
+      decoration: BoxDecoration(
+        color: frameBg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: frameBorder, width: 1.0),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          AspectRatio(
+            aspectRatio: widget.asset.displayAspectRatio,
+            child: provider == null
+                ? _MissingAssetPlaceholder(asset: widget.asset, chalk: widget.chalk, semanticLabel: imageAltLabel)
+                : LayoutBuilder(
+                    builder: (context, constraints) {
+                      final viewport = constraints.biggest;
+                      _handleViewportMeasured(viewport);
+                      final imageWidget = Semantics(
+                        image: true,
+                        label: imageAltLabel,
+                        child: RepaintBoundary(
+                          child: Image(
+                            key: ValueKey('edu-board-image-${widget.asset.assetId}'),
+                            image: provider,
+                            fit: BoxFit.contain,
+                            frameBuilder: (context, child, frame, _) {
+                              if (frame == null) return _LoadingImagePlaceholder(chalk: widget.chalk);
+                              final spotlight = widget.activeSpotlight;
+                              if (spotlight == null || progress <= 0.001) return child;
+                              return ValueListenableBuilder<double>(
+                                valueListenable: _scaleNotifier,
+                                builder: (_, scale, paintedChild) => CustomPaint(
+                                  key: ValueKey('edu-board-image-spotlight-${widget.asset.assetId}'),
+                                  foregroundPainter: EduBoardImageSpotlightPainter(
+                                    asset: widget.asset,
+                                    spotlight: spotlight,
+                                    progress: progress,
+                                    chalk: widget.chalk,
+                                    viewportScale: widget.enableInteractiveZoom ? scale : 1.0,
+                                  ),
+                                  child: paintedChild,
+                                ),
+                                child: child,
+                              );
+                            },
+                            errorBuilder: (_, _, _) {
+                              if (!_decodeFailed) {
+                                WidgetsBinding.instance.addPostFrameCallback((_) {
+                                  if (mounted && !_decodeFailed) {
+                                    _retireLightbox();
+                                    _setTransformImmediate(EduBoardImageViewportTransform.identity, notify: false);
+                                    setState(() => _decodeFailed = true);
+                                  }
+                                });
+                              }
+                              return _MissingAssetPlaceholder(
                                 asset: widget.asset,
-                                spotlight: spotlight,
-                                progress: progress,
                                 chalk: widget.chalk,
-                                viewportScale: _currentScale,
-                              ),
-                              child: child,
-                            );
-                          },
-                          errorBuilder: (_, _, _) {
-                            if (!_decodeFailed) {
-                              WidgetsBinding.instance.addPostFrameCallback((_) {
-                                if (mounted && !_decodeFailed) {
-                                  setState(() => _decodeFailed = true);
-                                }
-                              });
-                            }
-                            return _MissingAssetPlaceholder(asset: widget.asset, chalk: widget.chalk);
-                          },
-                        );
+                                semanticLabel: imageAltLabel,
+                              );
+                            },
+                          ),
+                        ),
+                      );
 
-                        final Widget interactiveBody;
-                        if (!widget.enableInteractiveZoom || _decodeFailed) {
-                          interactiveBody = imageWidget;
-                        } else {
-                          interactiveBody = _ConditionalBoardGestureLock(
-                            active: _isZoomed,
-                            componentId: 'image',
-                            child: GestureDetector(
-                              behavior: HitTestBehavior.translucent,
-                              onDoubleTapDown: (details) => _doubleTapDownLocal = details.localPosition,
-                              onDoubleTap: _handleDoubleTap,
-                              child: InteractiveViewer(
-                                key: ValueKey('edu-board-image-viewer-${widget.asset.assetId}'),
-                                transformationController: _transformController,
-                                minScale: 1.0,
-                                maxScale: widget.maxZoom,
-                                panEnabled: !inBoardCanvas || _isZoomed,
-                                scaleEnabled: true,
-                                boundaryMargin: EdgeInsets.zero,
-                                onInteractionStart: _onInteractionStart,
-                                child: SizedBox(
-                                  width: viewport.width,
-                                  height: viewport.height,
-                                  child: imageWidget,
+                      final Widget interactiveBody;
+                      if (!widget.enableInteractiveZoom || _decodeFailed) {
+                        interactiveBody = imageWidget;
+                      } else {
+                        interactiveBody = _ConditionalBoardGestureLock(
+                          active: _zoomed,
+                          componentId: 'image',
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.translucent,
+                            onDoubleTapDown: (details) => _doubleTapDownLocal = details.localPosition,
+                            onDoubleTap: _handleDoubleTap,
+                            child: InteractiveViewer(
+                              key: ValueKey('edu-board-image-viewer-${widget.asset.assetId}'),
+                              transformationController: _transformController,
+                              minScale: 1.0,
+                              maxScale: _safeMaxZoom,
+                              panEnabled: !inBoardCanvas || _zoomed,
+                              scaleEnabled: true,
+                              boundaryMargin: EdgeInsets.zero,
+                              onInteractionStart: _onInteractionStart,
+                              child: SizedBox(
+                                width: viewport.width,
+                                height: viewport.height,
+                                child: imageWidget,
+                              ),
+                            ),
+                          ),
+                        );
+                      }
+
+                      final compactBar = viewport.width < 220 || viewport.height < 84;
+                      return Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          interactiveBody,
+                          if (showRefocusPill && !compactBar)
+                            Positioned(
+                              top: 6,
+                              right: 6,
+                              child: EduBoardInteractiveZone(
+                                componentId: 'image_controls',
+                                child: _ImageOverlayPillButton(
+                                  key: ValueKey('edu-board-image-refocus-${widget.asset.assetId}'),
+                                  label: _pendingNewFocusWhileDetached
+                                      ? l10n.eduBoardImageRefocusNew
+                                      : l10n.eduBoardImageRefocus,
+                                  icon: AppIcons.search,
+                                  highlighted: _pendingNewFocusWhileDetached,
+                                  chalk: widget.chalk,
+                                  onTap: _refocusActiveSpotlight,
                                 ),
                               ),
                             ),
-                          );
-                        }
-
-                        final compactBar = viewport.width < 220 || viewport.height < 84;
-                        return Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            interactiveBody,
-                            if (showRefocusPill && !compactBar)
-                              Positioned(
-                                top: 6,
-                                right: 6,
+                          if (showZoomControls)
+                            Positioned(
+                              left: 6,
+                              right: 6,
+                              bottom: 6,
+                              child: Align(
+                                alignment: Alignment.bottomRight,
                                 child: EduBoardInteractiveZone(
                                   componentId: 'image_controls',
-                                  child: _ImageOverlayPillButton(
-                                    key: ValueKey('edu-board-image-refocus-${widget.asset.assetId}'),
-                                    label: _pendingNewFocusWhileDetached ? '聚焦新内容' : '回到聚焦',
-                                    icon: AppIcons.search,
-                                    highlighted: _pendingNewFocusWhileDetached,
-                                    chalk: widget.chalk,
-                                    onTap: _refocusActiveSpotlight,
-                                  ),
-                                ),
-                              ),
-                            if (showZoomControls)
-                              Positioned(
-                                left: 6,
-                                right: 6,
-                                bottom: 6,
-                                child: Align(
-                                  alignment: Alignment.bottomRight,
-                                  child: EduBoardInteractiveZone(
-                                    componentId: 'image_controls',
-                                    child: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      alignment: Alignment.bottomRight,
-                                      child: _ImageZoomToolbar(
-                                        assetId: widget.asset.assetId,
-                                        scale: _currentScale,
-                                        maxZoom: widget.maxZoom,
-                                        compact: compactBar,
-                                        chalk: widget.chalk,
-                                        showInlineRefocus: showRefocusPill && compactBar,
-                                        onRefocus: _refocusActiveSpotlight,
-                                        onZoomOut: _currentScale > 1.01 ? () => _zoomByFactor(1 / _kZoomStepFactor) : null,
-                                        onReset: _isZoomed ? _resetToFullPage : null,
-                                        onZoomIn: _currentScale < widget.maxZoom - 0.01
-                                            ? () => _zoomByFactor(_kZoomStepFactor)
-                                            : null,
-                                        onFullscreen: () => _openLightbox(provider),
-                                      ),
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.bottomRight,
+                                    child: ValueListenableBuilder<double>(
+                                      valueListenable: _scaleNotifier,
+                                      builder: (_, scale, _) {
+                                        final zoomed = _isScaleZoomed(scale);
+                                        return _ImageZoomToolbar(
+                                          assetId: widget.asset.assetId,
+                                          scale: scale,
+                                          compact: compactBar,
+                                          chalk: widget.chalk,
+                                          showInlineRefocus: showRefocusPill && compactBar,
+                                          pendingNewFocus: _pendingNewFocusWhileDetached,
+                                          onRefocus: _refocusActiveSpotlight,
+                                          onZoomOut: zoomed ? () => _zoomByFactor(1 / _kZoomStepFactor) : null,
+                                          onReset: zoomed ? _resetToFullPage : null,
+                                          onZoomIn: scale < _safeMaxZoom - 0.01
+                                              ? () => _zoomByFactor(_kZoomStepFactor)
+                                              : null,
+                                          onFullscreen: () => _openLightbox(provider),
+                                        );
+                                      },
                                     ),
                                   ),
                                 ),
                               ),
-                          ],
-                        );
-                      },
-                    ),
-            ),
-            if (hasFooter)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(10, 6, 10, 7),
-                child: Row(
-                  children: [
-                    if (captionText != null && captionText.isNotEmpty)
-                      Expanded(
-                        child: Text(
-                          captionText,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: widget.chalk ? Colors.white.withValues(alpha: 0.84) : scheme.onSurfaceVariant,
-                            height: 1.3,
-                          ),
-                        ),
-                      ),
-                    if (sourceText != null && sourceText.isNotEmpty) ...[
-                      if (captionText != null && captionText.isNotEmpty) const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          sourceText,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: widget.chalk ? Colors.white.withValues(alpha: 0.62) : colors.textTertiary,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Opens a fullscreen interactive `1.0x–5.0x` lightbox for inspecting dense
-/// textbook/PDF pages and whiteboard diagrams with synchronized spotlights.
-Future<void> showEduBoardImageLightbox(
-  BuildContext context, {
-  required EduBoardImageAsset asset,
-  required ImageProvider imageProvider,
-  EduBoardImageSpotlight? activeSpotlight,
-  double spotlightProgress = 1.0,
-  bool chalk = false,
-  bool autoFocusSpotlight = true,
-  double maxZoom = 5.0,
-  double autoFocusMaxZoom = 3.2,
-}) => Navigator.of(context).push(_imageLightboxRoute(
-  context,
-  asset: asset,
-  imageProvider: imageProvider,
-  activeSpotlight: activeSpotlight,
-  spotlightProgress: spotlightProgress,
-  chalk: chalk,
-  autoFocusSpotlight: autoFocusSpotlight,
-  maxZoom: maxZoom,
-  autoFocusMaxZoom: autoFocusMaxZoom,
-));
-
-RawDialogRoute<void> _imageLightboxRoute(
-  BuildContext context, {
-  required EduBoardImageAsset asset,
-  required ImageProvider imageProvider,
-  required EduBoardImageSpotlight? activeSpotlight,
-  required double spotlightProgress,
-  required bool chalk,
-  required bool autoFocusSpotlight,
-  required double maxZoom,
-  required double autoFocusMaxZoom,
-}) {
-  final reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-  final barrierLabel = MaterialLocalizations.of(context).modalBarrierDismissLabel;
-  return RawDialogRoute<void>(
-    barrierDismissible: true,
-    barrierLabel: barrierLabel,
-    barrierColor: Colors.black.withValues(alpha: 0.82),
-    transitionDuration: reduced ? Duration.zero : const Duration(milliseconds: 200),
-    pageBuilder: (dialogContext, _, _) => _EduBoardImageLightboxDialog(
-      asset: asset,
-      imageProvider: imageProvider,
-      activeSpotlight: activeSpotlight,
-      spotlightProgress: spotlightProgress,
-      chalk: chalk,
-      autoFocusSpotlight: autoFocusSpotlight,
-      maxZoom: maxZoom,
-      autoFocusMaxZoom: autoFocusMaxZoom,
-    ),
-    transitionBuilder: (dialogContext, animation, _, child) {
-      if (reduced) return child;
-      return FadeTransition(opacity: animation.drive(CurveTween(curve: Curves.easeOutCubic)), child: child);
-    },
-  );
-}
-
-class _EduBoardImageLightboxDialog extends StatefulWidget {
-  const _EduBoardImageLightboxDialog({
-    required this.asset,
-    required this.imageProvider,
-    required this.activeSpotlight,
-    required this.spotlightProgress,
-    required this.chalk,
-    required this.autoFocusSpotlight,
-    required this.maxZoom,
-    required this.autoFocusMaxZoom,
-  });
-
-  final EduBoardImageAsset asset;
-  final ImageProvider imageProvider;
-  final EduBoardImageSpotlight? activeSpotlight;
-  final double spotlightProgress;
-  final bool chalk;
-  final bool autoFocusSpotlight;
-  final double maxZoom;
-  final double autoFocusMaxZoom;
-
-  @override
-  State<_EduBoardImageLightboxDialog> createState() => _EduBoardImageLightboxDialogState();
-}
-
-class _EduBoardImageLightboxDialogState extends State<_EduBoardImageLightboxDialog>
-    with SingleTickerProviderStateMixin {
-  final TransformationController _controller = TransformationController();
-  late final AnimationController _animController = AnimationController(
-    vsync: this,
-    duration: _kAutoFocusDuration,
-  )..addListener(_onAnimTick);
-
-  EduBoardImageViewportTransform _animFrom = EduBoardImageViewportTransform.identity;
-  EduBoardImageViewportTransform _animTo = EduBoardImageViewportTransform.identity;
-  Size _viewportSize = Size.zero;
-  double _currentScale = 1.0;
-  bool _appliedInitialFocus = false;
-  Offset? _doubleTapDownLocal;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller.addListener(_onTransformChanged);
-  }
-
-  @override
-  void dispose() {
-    _controller.removeListener(_onTransformChanged);
-    _controller.dispose();
-    _animController.removeListener(_onAnimTick);
-    _animController.dispose();
-    super.dispose();
-  }
-
-  void _onTransformChanged() {
-    final nextScale = _transformFromMatrix(_controller.value).scale;
-    if ((nextScale - _currentScale).abs() > 0.005 && mounted) {
-      setState(() => _currentScale = nextScale);
-    }
-  }
-
-  void _onAnimTick() {
-    final t = Curves.easeOutCubic.transform(_animController.value);
-    _controller.value = _matrixFromTransform(EduBoardImageViewportTransform.lerp(_animFrom, _animTo, t));
-  }
-
-  void _animateTo(EduBoardImageViewportTransform target, {bool animate = true}) {
-    if (_viewportSize.width <= 0 || _viewportSize.height <= 0) return;
-    final clamped = clampEduImageViewportTransform(
-      viewportSize: _viewportSize,
-      scale: target.scale,
-      translation: target.translation,
-      minScale: 1.0,
-      maxScale: widget.maxZoom,
-    );
-    final reduced = mounted && (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
-    if (!animate || reduced) {
-      _animController.stop();
-      _controller.value = _matrixFromTransform(clamped);
-      return;
-    }
-    _animFrom = _transformFromMatrix(_controller.value);
-    _animTo = clamped;
-    _animController.forward(from: 0.0);
-  }
-
-  void _zoomByFactor(double factor) {
-    if (_viewportSize.width <= 0 || _viewportSize.height <= 0) return;
-    final cur = _transformFromMatrix(_controller.value);
-    final next = computeEduImageFocalZoomTransform(
-      viewportSize: _viewportSize,
-      current: cur,
-      targetScale: (cur.scale * factor).clamp(1.0, widget.maxZoom).toDouble(),
-      focalPoint: Offset(_viewportSize.width * 0.5, _viewportSize.height * 0.5),
-      minScale: 1.0,
-      maxScale: widget.maxZoom,
-    );
-    _animateTo(next);
-  }
-
-  void _focusSpotlight({bool animate = true}) {
-    final target = computeEduImageAutoFocusTransform(
-      viewportSize: _viewportSize,
-      imageWidth: widget.asset.width.toDouble(),
-      imageHeight: widget.asset.height.toDouble(),
-      spotlight: widget.activeSpotlight,
-      minScale: 1.0,
-      maxScale: math.min(widget.maxZoom, widget.autoFocusMaxZoom),
-    );
-    _animateTo(target, animate: animate);
-  }
-
-  void _handleDoubleTap() {
-    if (_viewportSize.width <= 0 || _viewportSize.height <= 0) return;
-    if (_currentScale > 1.15) {
-      _animateTo(EduBoardImageViewportTransform.identity);
-      return;
-    }
-    final focal = _doubleTapDownLocal ?? Offset(_viewportSize.width * 0.5, _viewportSize.height * 0.5);
-    final next = computeEduImageFocalZoomTransform(
-      viewportSize: _viewportSize,
-      current: _transformFromMatrix(_controller.value),
-      targetScale: math.min(widget.maxZoom, 2.5),
-      focalPoint: focal,
-      minScale: 1.0,
-      maxScale: widget.maxZoom,
-    );
-    _animateTo(next);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final title = widget.asset.caption?.trim().isNotEmpty == true
-        ? widget.asset.caption!.trim()
-        : (widget.asset.sourceLabel?.trim().isNotEmpty == true ? widget.asset.sourceLabel!.trim() : '原图预览');
-    final progress = (MediaQuery.maybeDisableAnimationsOf(context) ?? false)
-        ? 1.0
-        : widget.spotlightProgress.clamp(0.0, 1.0);
-
-    return Scaffold(
-      key: ValueKey('edu-board-lightbox-${widget.asset.assetId}'),
-      backgroundColor: Colors.transparent,
-      body: SafeArea(
-        child: Column(
-          children: [
+                            ),
+                        ],
+                      );
+                    },
+                  ),
+          ),
+          if (hasFooter)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 12, 8),
+              padding: const EdgeInsets.fromLTRB(10, 6, 10, 7),
               child: Row(
                 children: [
-                  Expanded(
-                    child: Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleSmall?.copyWith(color: Colors.white, fontWeight: FontWeight.w600),
+                  if (captionText != null && captionText.isNotEmpty)
+                    Expanded(
+                      child: Text(
+                        captionText,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: widget.chalk ? Colors.white.withValues(alpha: 0.84) : scheme.onSurfaceVariant,
+                          height: 1.3,
+                        ),
+                      ),
                     ),
-                  ),
-                  if (widget.activeSpotlight != null) ...[
-                    const SizedBox(width: 8),
-                    _ImageOverlayPillButton(
-                      key: const ValueKey('edu-board-lightbox-refocus'),
-                      label: '聚焦高亮',
-                      icon: AppIcons.search,
-                      highlighted: false,
-                      chalk: true,
-                      onTap: _focusSpotlight,
+                  if (sourceText != null && sourceText.isNotEmpty) ...[
+                    if (captionText != null && captionText.isNotEmpty) const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        sourceText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: widget.chalk ? Colors.white.withValues(alpha: 0.62) : colors.textTertiary,
+                        ),
+                      ),
                     ),
                   ],
-                  const SizedBox(width: 8),
-                  IconButton(
-                    key: const ValueKey('edu-board-lightbox-close'),
-                    tooltip: '关闭',
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(AppIcons.close, color: Colors.white, size: 20),
-                  ),
                 ],
               ),
             ),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final size = constraints.biggest;
-                    if (size.width > 0 && size.height > 0) {
-                      final first = !_appliedInitialFocus;
-                      _viewportSize = size;
-                      if (first) {
-                        _appliedInitialFocus = true;
-                        if (widget.autoFocusSpotlight && widget.activeSpotlight != null) {
-                          WidgetsBinding.instance.addPostFrameCallback((_) {
-                            if (mounted) _focusSpotlight(animate: false);
-                          });
-                        }
-                      }
-                    }
-                    final image = Image(
-                      image: widget.imageProvider,
-                      fit: BoxFit.contain,
-                      frameBuilder: (context, child, frame, _) {
-                        if (frame == null) return const _LoadingImagePlaceholder(chalk: true);
-                        final spotlight = widget.activeSpotlight;
-                        if (spotlight == null || progress <= 0.001) return child;
-                        return CustomPaint(
-                          foregroundPainter: EduBoardImageSpotlightPainter(
-                            asset: widget.asset,
-                            spotlight: spotlight,
-                            progress: progress,
-                            chalk: true,
-                            viewportScale: _currentScale,
-                          ),
-                          child: child,
-                        );
-                      },
-                      errorBuilder: (_, _, _) => _MissingAssetPlaceholder(asset: widget.asset, chalk: true),
-                    );
-                    return GestureDetector(
-                      onDoubleTapDown: (details) => _doubleTapDownLocal = details.localPosition,
-                      onDoubleTap: _handleDoubleTap,
-                      child: InteractiveViewer(
-                        key: const ValueKey('edu-board-lightbox-viewer'),
-                        transformationController: _controller,
-                        minScale: 1.0,
-                        maxScale: widget.maxZoom,
-                        onInteractionStart: (_) => _animController.stop(),
-                        child: SizedBox(width: size.width, height: size.height, child: image),
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
-              child: Material(
-                color: Colors.black.withValues(alpha: 0.62),
-                shape: StadiumBorder(side: BorderSide(color: Colors.white.withValues(alpha: 0.16))),
-                clipBehavior: Clip.antiAlias,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _ToolbarIconTap(
-                        key: const ValueKey('edu-board-lightbox-zoom-out'),
-                        icon: AppIcons.decrement,
-                        tooltip: '缩小',
-                        fg: Colors.white,
-                        onTap: _currentScale > 1.01 ? () => _zoomByFactor(1 / _kZoomStepFactor) : null,
-                      ),
-                      const SizedBox(width: 4),
-                      InkWell(
-                        key: const ValueKey('edu-board-lightbox-reset'),
-                        borderRadius: BorderRadius.circular(999),
-                        onTap: _currentScale > 1.01 ? () => _animateTo(EduBoardImageViewportTransform.identity) : null,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          child: Text(
-                            '${(_currentScale * 100).round()}%',
-                            style: theme.textTheme.labelMedium?.copyWith(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w600,
-                              fontFeatures: const [FontFeature.tabularFigures()],
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      _ToolbarIconTap(
-                        key: const ValueKey('edu-board-lightbox-zoom-in'),
-                        icon: AppIcons.increment,
-                        tooltip: '放大',
-                        fg: Colors.white,
-                        onTap: _currentScale < widget.maxZoom - 0.01 ? () => _zoomByFactor(_kZoomStepFactor) : null,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
+        ],
       ),
     );
   }
 }
 
-/// Engages [EduBoardGestureLock] only while [active] is true (e.g. when the
-/// image is zoomed in beyond `1.0x`), without reparenting or remounting
-/// [child] so ongoing gestures and decoded image state stay intact.
+/// Engages [EduBoardGestureLock] whenever [active] is true (e.g. image zoomed
+/// beyond `1.0x`) OR two or more accepted pointers touch the image
+/// simultaneously (multi-finger pinch starting from `1.0x`), without reparenting
+/// or remounting [child] so ongoing gestures and decoded image state stay
+/// intact. Single-finger touches at `1.0x` remain unlocked so the parent board
+/// pans normally.
 class _ConditionalBoardGestureLock extends StatefulWidget {
   const _ConditionalBoardGestureLock({
     required this.active,
@@ -927,41 +737,72 @@ class _ConditionalBoardGestureLock extends StatefulWidget {
 }
 
 class _ConditionalBoardGestureLockState extends State<_ConditionalBoardGestureLock> {
-  final _pointers = <int, EduBoardInteractionContact>{};
+  final _rawPointers = <int, PointerDownEvent>{};
+  final _lockedPointers = <int, EduBoardInteractionContact>{};
   EduBoardGestureLock? _lock;
+
+  bool get _shouldLock => widget.active || _rawPointers.length >= 2;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final next = context.dependOnInheritedWidgetOfExactType<EduBoardGestureLock>();
-    if (_lock?.stepId != next?.stepId) _cancelAll();
+    final lockChanged = _lock != null &&
+        (next == null ||
+            _lock!.stepId != next.stepId ||
+            _lock!.onLockChanged != next.onLockChanged ||
+            _lock!.onContact != next.onContact);
+    if (lockChanged) _cancelAll();
     _lock = next;
   }
 
+  @override
+  void didUpdateWidget(_ConditionalBoardGestureLock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active && _rawPointers.isNotEmpty) {
+      _engageLocks();
+    }
+  }
+
+  void _engageLocks() {
+    final lock = _lock;
+    if (lock == null) return;
+    for (final pointer in _rawPointers.keys) {
+      if (_lockedPointers.containsKey(pointer)) continue;
+      final contact = EduBoardInteractionContact(
+        stepId: lock.stepId ?? '',
+        componentId: widget.componentId,
+        pointerId: pointer,
+      );
+      final wasEmpty = _lockedPointers.isEmpty;
+      _lockedPointers[pointer] = contact;
+      if (wasEmpty) lock.onLockChanged(true);
+      lock.onContact?.call(contact, EduBoardContactPhase.down);
+    }
+  }
+
   void _onDown(PointerDownEvent event) {
-    if (!widget.active) return;
     final lock = _lock;
     if (lock == null || lock.acceptsPointer?.call(event) == false) return;
-    final contact = EduBoardInteractionContact(
-      stepId: lock.stepId ?? '',
-      componentId: widget.componentId,
-      pointerId: event.pointer,
-    );
-    _pointers[event.pointer] = contact;
-    if (_pointers.length == 1) lock.onLockChanged(true);
-    lock.onContact?.call(contact, EduBoardContactPhase.down);
+    _rawPointers[event.pointer] = event;
+    if (_shouldLock) _engageLocks();
   }
 
   void _onEnd(int pointer, EduBoardContactPhase phase) {
-    final contact = _pointers.remove(pointer);
+    _rawPointers.remove(pointer);
+    final contact = _lockedPointers.remove(pointer);
     if (contact == null) return;
     _lock?.onContact?.call(contact, phase);
-    if (_pointers.isEmpty) _lock?.onLockChanged(false);
+    if (_lockedPointers.isEmpty) _lock?.onLockChanged(false);
   }
 
   void _cancelAll() {
-    for (final pointer in _pointers.keys.toList()) {
-      _onEnd(pointer, EduBoardContactPhase.cancel);
+    _rawPointers.clear();
+    for (final pointer in _lockedPointers.keys.toList()) {
+      final contact = _lockedPointers.remove(pointer);
+      if (contact == null) continue;
+      _lock?.onContact?.call(contact, EduBoardContactPhase.cancel);
+      if (_lockedPointers.isEmpty) _lock?.onLockChanged(false);
     }
   }
 
@@ -985,10 +826,10 @@ class _ImageZoomToolbar extends StatelessWidget {
   const _ImageZoomToolbar({
     required this.assetId,
     required this.scale,
-    required this.maxZoom,
     required this.compact,
     required this.chalk,
     required this.showInlineRefocus,
+    required this.pendingNewFocus,
     required this.onRefocus,
     required this.onZoomOut,
     required this.onReset,
@@ -998,10 +839,10 @@ class _ImageZoomToolbar extends StatelessWidget {
 
   final String assetId;
   final double scale;
-  final double maxZoom;
   final bool compact;
   final bool chalk;
   final bool showInlineRefocus;
+  final bool pendingNewFocus;
   final VoidCallback onRefocus;
   final VoidCallback? onZoomOut;
   final VoidCallback? onReset;
@@ -1010,7 +851,8 @@ class _ImageZoomToolbar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final l10n = context.l10n;
+    final warningColor = DshColors.of(context).warning;
     final bg = chalk ? Colors.black.withValues(alpha: 0.62) : Colors.black.withValues(alpha: 0.58);
     final border = Colors.white.withValues(alpha: 0.16);
     final percentText = '${(scale * 100).round()}%';
@@ -1020,7 +862,7 @@ class _ImageZoomToolbar extends StatelessWidget {
       shape: StadiumBorder(side: BorderSide(color: border)),
       clipBehavior: Clip.antiAlias,
       child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: compact ? 4 : 6, vertical: 3),
+        padding: EdgeInsets.symmetric(horizontal: compact ? 3 : 4, vertical: 2),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1028,8 +870,9 @@ class _ImageZoomToolbar extends StatelessWidget {
               _ToolbarIconTap(
                 key: ValueKey('edu-board-image-refocus-$assetId'),
                 icon: AppIcons.search,
-                tooltip: '回到聚焦',
-                fg: const Color(0xFFFCD34D),
+                tooltip: pendingNewFocus ? l10n.eduBoardImageRefocusNew : l10n.eduBoardImageRefocus,
+                fg: pendingNewFocus ? warningColor : Colors.white,
+                minTargetSize: 32,
                 onTap: onRefocus,
               ),
               const SizedBox(width: 2),
@@ -1038,49 +881,99 @@ class _ImageZoomToolbar extends StatelessWidget {
               _ToolbarIconTap(
                 key: ValueKey('edu-board-image-zoom-out-$assetId'),
                 icon: AppIcons.decrement,
-                tooltip: '缩小',
+                tooltip: l10n.eduBoardImageZoomOut,
                 fg: Colors.white,
+                minTargetSize: 32,
                 onTap: onZoomOut,
               ),
-              InkWell(
+              _ZoomPercentResetButton(
                 key: ValueKey('edu-board-image-zoom-reset-$assetId'),
-                borderRadius: BorderRadius.circular(999),
+                percentText: percentText,
+                tooltip: l10n.eduBoardImageResetZoom,
+                minWidth: 36,
+                minHeight: 32,
+                fontSize: 11,
                 onTap: onReset,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                  child: Text(
-                    percentText,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: Colors.white,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ),
               ),
               _ToolbarIconTap(
                 key: ValueKey('edu-board-image-zoom-in-$assetId'),
                 icon: AppIcons.increment,
-                tooltip: '放大',
+                tooltip: l10n.eduBoardImageZoomIn,
                 fg: Colors.white,
+                minTargetSize: 32,
                 onTap: onZoomIn,
               ),
               Container(
                 width: 1,
-                height: 12,
-                margin: const EdgeInsets.symmetric(horizontal: 3),
+                height: 14,
+                margin: const EdgeInsets.symmetric(horizontal: 2),
                 color: Colors.white.withValues(alpha: 0.22),
               ),
             ],
             _ToolbarIconTap(
               key: ValueKey('edu-board-image-fullscreen-$assetId'),
               icon: AppIcons.fullscreen,
-              tooltip: '全屏缩放查看',
+              tooltip: l10n.eduBoardImageFullscreen,
               fg: Colors.white,
+              minTargetSize: 32,
               onTap: onFullscreen,
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ZoomPercentResetButton extends StatelessWidget {
+  const _ZoomPercentResetButton({
+    super.key,
+    required this.percentText,
+    required this.tooltip,
+    required this.minWidth,
+    required this.minHeight,
+    required this.fontSize,
+    required this.onTap,
+  });
+
+  final String percentText;
+  final String tooltip;
+  final double minWidth;
+  final double minHeight;
+  final double fontSize;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Semantics(
+      button: true,
+      enabled: onTap != null,
+      label: '$tooltip $percentText',
+      excludeSemantics: true,
+      child: Tooltip(
+        message: tooltip,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: minWidth, minHeight: minHeight),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Center(
+                widthFactor: 1.0,
+                child: Text(
+                  percentText,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: Colors.white,
+                    fontSize: fontSize,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -1095,6 +988,7 @@ class _ImageOverlayPillButton extends StatelessWidget {
     required this.highlighted,
     required this.chalk,
     required this.onTap,
+    this.minHeight = 32,
   });
 
   final String label;
@@ -1102,34 +996,44 @@ class _ImageOverlayPillButton extends StatelessWidget {
   final bool highlighted;
   final bool chalk;
   final VoidCallback onTap;
+  final double minHeight;
 
   @override
   Widget build(BuildContext context) {
-    final bg = highlighted
-        ? const Color(0xFFD97706).withValues(alpha: 0.94)
-        : Colors.black.withValues(alpha: chalk ? 0.68 : 0.60);
-    return Material(
-      color: bg,
-      borderRadius: BorderRadius.circular(999),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 12, color: Colors.white),
-              const SizedBox(width: 4),
-              Text(
-                label,
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: Colors.white,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                ),
+    final colors = DshColors.of(context);
+    final bg = highlighted ? colors.warning.withValues(alpha: 0.94) : Colors.black.withValues(alpha: chalk ? 0.68 : 0.60);
+    final fg = highlighted ? colors.onWarning : Colors.white;
+    return Semantics(
+      button: true,
+      enabled: true,
+      label: label,
+      excludeSemantics: true,
+      child: Material(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: minHeight),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: 13, color: fg),
+                  const SizedBox(width: 4),
+                  Text(
+                    label,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: fg,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),
@@ -1144,23 +1048,37 @@ class _ToolbarIconTap extends StatelessWidget {
     required this.tooltip,
     required this.fg,
     required this.onTap,
+    this.minTargetSize = 32,
+    this.iconSize = 15,
   });
 
   final IconData icon;
   final String tooltip;
   final Color fg;
   final VoidCallback? onTap;
+  final double minTargetSize;
+  final double iconSize;
 
   @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(999),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(4),
-          child: Icon(icon, size: 14, color: onTap == null ? fg.withValues(alpha: 0.34) : fg),
+    return Semantics(
+      button: true,
+      enabled: onTap != null,
+      label: tooltip,
+      excludeSemantics: true,
+      child: Tooltip(
+        message: tooltip,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: minTargetSize, minHeight: minTargetSize),
+            child: Center(
+              widthFactor: 1.0,
+              heightFactor: 1.0,
+              child: Icon(icon, size: iconSize, color: onTap == null ? fg.withValues(alpha: 0.34) : fg),
+            ),
+          ),
         ),
       ),
     );
@@ -1206,33 +1124,43 @@ class _LoadingImagePlaceholder extends StatelessWidget {
 }
 
 class _MissingAssetPlaceholder extends StatelessWidget {
-  const _MissingAssetPlaceholder({required this.asset, required this.chalk});
+  const _MissingAssetPlaceholder({
+    required this.asset,
+    required this.chalk,
+    this.semanticLabel,
+  });
 
   final EduBoardImageAsset asset;
   final bool chalk;
+  final String? semanticLabel;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final l10n = context.l10n;
     final fg = chalk ? Colors.white.withValues(alpha: 0.72) : DshColors.of(context).textTertiary;
-    return Center(
-      key: ValueKey('edu-board-image-missing-${asset.assetId}'),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        child: FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(AppIcons.imageBroken, size: 24, color: fg),
-              const SizedBox(height: 6),
-              Text(
-                '本地配图暂不可用',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.labelMedium?.copyWith(color: fg, fontWeight: FontWeight.w600),
-              ),
-            ],
+    return Semantics(
+      image: true,
+      label: semanticLabel ?? l10n.eduBoardImageMissing,
+      child: Center(
+        key: ValueKey('edu-board-image-missing-${asset.assetId}'),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(AppIcons.imageBroken, size: 24, color: fg),
+                const SizedBox(height: 6),
+                Text(
+                  l10n.eduBoardImageMissing,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelMedium?.copyWith(color: fg, fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1284,7 +1212,7 @@ class EduBoardImageSpotlightPainter extends CustomPainter {
     );
     if (target.isEmpty) return;
 
-    final t = Curves.easeOutCubic.transform(progress.clamp(0.0, 1.0));
+    final t = EduBoardMotion.cueDrawCurve.transform(progress.clamp(0.0, 1.0));
     final accent = _accentColor();
     final radius = Radius.circular(math.min(8.0, math.min(target.width, target.height) * 0.25));
     final strokeScale = math.sqrt(viewportScale.isFinite ? viewportScale.clamp(1.0, 5.0) : 1.0);

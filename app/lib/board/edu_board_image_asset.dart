@@ -269,13 +269,16 @@ final class EduBoardImageViewportTransform {
     EduBoardImageViewportTransform b,
     double t,
   ) {
-    final clampedT = t.clamp(0.0, 1.0).toDouble();
+    final clampedT = t.isFinite ? t.clamp(0.0, 1.0).toDouble() : (t == double.infinity ? 1.0 : 0.0);
+    final aScale = a.scale.isFinite && a.scale > 0 ? a.scale : 1.0;
+    final bScale = b.scale.isFinite && b.scale > 0 ? b.scale : 1.0;
+    final aDx = a.translation.dx.isFinite ? a.translation.dx : 0.0;
+    final bDx = b.translation.dx.isFinite ? b.translation.dx : 0.0;
+    final aDy = a.translation.dy.isFinite ? a.translation.dy : 0.0;
+    final bDy = b.translation.dy.isFinite ? b.translation.dy : 0.0;
     return EduBoardImageViewportTransform(
-      scale: a.scale + (b.scale - a.scale) * clampedT,
-      translation: Offset(
-        a.translation.dx + (b.translation.dx - a.translation.dx) * clampedT,
-        a.translation.dy + (b.translation.dy - a.translation.dy) * clampedT,
-      ),
+      scale: aScale + (bScale - aScale) * clampedT,
+      translation: Offset(aDx + (bDx - aDx) * clampedT, aDy + (bDy - aDy) * clampedT),
     );
   }
 
@@ -341,13 +344,23 @@ EduBoardImageViewportTransform computeEduImageAutoFocusTransform({
       viewportSize.height <= 0) {
     return EduBoardImageViewportTransform.identity;
   }
+  final container = Offset.zero & viewportSize;
+  final fitted = computeFittedImageRect(
+    containerRect: container,
+    imageWidth: imageWidth,
+    imageHeight: imageHeight,
+  );
+  if (fitted.isEmpty || !fitted.isFinite) return EduBoardImageViewportTransform.identity;
+
   final spotRect = resolveImageSpotlightRect(
-    containerRect: Offset.zero & viewportSize,
+    containerRect: container,
     imageWidth: imageWidth,
     imageHeight: imageHeight,
     spotlight: spotlight,
-  );
-  if (spotRect.isEmpty || !spotRect.isFinite) return EduBoardImageViewportTransform.identity;
+  ).intersect(fitted);
+  if (spotRect.isEmpty || !spotRect.isFinite || spotRect.width <= 0 || spotRect.height <= 0) {
+    return EduBoardImageViewportTransform.identity;
+  }
 
   final hPad = horizontalPaddingFraction.isFinite ? horizontalPaddingFraction.clamp(0.0, 0.4).toDouble() : 0.05;
   final vPad = verticalPaddingFraction.isFinite ? verticalPaddingFraction.clamp(0.0, 0.4).toDouble() : 0.14;
@@ -355,8 +368,9 @@ EduBoardImageViewportTransform computeEduImageAutoFocusTransform({
   final usableH = viewportSize.height * (1.0 - 2.0 * vPad);
   if (usableW <= 0 || usableH <= 0) return EduBoardImageViewportTransform.identity;
 
+  final safeMinEffective = minEffectiveZoom.isFinite && minEffectiveZoom >= 1.0 ? minEffectiveZoom : 1.08;
   final rawScale = math.min(usableW / spotRect.width, usableH / spotRect.height);
-  if (!rawScale.isFinite || rawScale < minEffectiveZoom) {
+  if (!rawScale.isFinite || rawScale < safeMinEffective) {
     return EduBoardImageViewportTransform.identity;
   }
 
@@ -394,7 +408,7 @@ EduBoardImageViewportTransform computeEduImageFocalZoomTransform({
   final safeMin = minScale.isFinite && minScale > 0 ? minScale : 1.0;
   final safeMax = maxScale.isFinite && maxScale >= safeMin ? maxScale : safeMin;
   final clampedTarget = targetScale.isFinite ? targetScale.clamp(safeMin, safeMax).toDouble() : safeMin;
-  if (clampedTarget <= safeMin + 0.001) {
+  if (safeMin <= 1.001 && clampedTarget <= 1.001) {
     return EduBoardImageViewportTransform.identity;
   }
 
