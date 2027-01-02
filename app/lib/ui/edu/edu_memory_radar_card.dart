@@ -21,12 +21,19 @@ class EduMemoryRadarCard extends StatelessWidget {
     this.onSelectCard,
     this.maxUrgentItems = 3,
     this.title = '遗忘雷达 · 记忆保鲜',
+    this.examDateIso,
+    this.examDaysRemaining,
+    this.onSetExamDate,
+    this.repeatSlipCount = 0,
+    this.onTapRepeatSlips,
   });
 
   static const cardKey = ValueKey<String>('edu_memory_radar_card');
   static const retentionRingKey = ValueKey<String>('edu_memory_radar_ring');
   static const sparklineKey = ValueKey<String>('edu_memory_radar_sparkline');
   static const microRetestCtaKey = ValueKey<String>('edu_memory_radar_micro_retest_cta');
+  static const examDateBadgeKey = ValueKey<String>('edu_memory_radar_exam_date_badge');
+  static const repeatSlipChipKey = ValueKey<String>('edu_memory_radar_repeat_slip_chip');
 
   static ValueKey<String> urgentItemKey(String cardKey) => ValueKey<String>('edu_memory_radar_urgent_$cardKey');
   static ValueKey<String> subjectPillKey(String subject) => ValueKey<String>('edu_memory_radar_subject_$subject');
@@ -36,6 +43,28 @@ class EduMemoryRadarCard extends StatelessWidget {
   final ValueChanged<EduFsrsCardState>? onSelectCard;
   final int maxUrgentItems;
   final String title;
+
+  /// Optional exam date (`yyyy-MM-dd`) shown as a countdown/date badge.
+  final String? examDateIso;
+
+  /// Optional whole-day countdown to exam (`0` today, `< 0` past).
+  final int? examDaysRemaining;
+
+  /// Optional tap handler on the exam-date badge to open [EduExamDatePickerDialog].
+  final VoidCallback? onSetExamDate;
+
+  /// Count of repeat-slip concepts escalated (`recentWrongs >= 2`).
+  final int repeatSlipCount;
+
+  /// Optional tap handler on the repeat-slip escalation chip.
+  final VoidCallback? onTapRepeatSlips;
+
+  bool get _showExamBadge =>
+      onSetExamDate != null ||
+      examDaysRemaining != null ||
+      (examDateIso != null && examDateIso!.trim().isNotEmpty);
+
+  bool get _showHeaderBadges => _showExamBadge || repeatSlipCount > 0;
 
   Color _toneForRetention(double retention, EduStudioPalette palette) {
     if (retention >= snapshot.alertThreshold) return palette.mastery;
@@ -58,7 +87,10 @@ class EduMemoryRadarCard extends StatelessWidget {
 
     return Semantics(
       container: true,
-      label: snapshot.isEmpty ? '$title，暂无记忆记录' : '$title，整体留存率 $overallPct%，${snapshot.urgentItems.length} 项待保鲜',
+      label: snapshot.isEmpty
+          ? '$title，暂无记忆记录'
+          : '$title，整体留存率 $overallPct%，${snapshot.urgentItems.length} 项待保鲜'
+              '${repeatSlipCount > 0 ? '，反复错 $repeatSlipCount 处' : ''}',
       child: Container(
         key: cardKey,
         decoration: BoxDecoration(
@@ -252,6 +284,116 @@ class EduMemoryRadarCard extends StatelessWidget {
             fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
+        if (_showHeaderBadges) ...[
+          const SizedBox(height: 8),
+          _buildHeaderBadges(theme, palette),
+        ],
+      ],
+    );
+  }
+
+  String _examBadgeLabel() {
+    if (examDaysRemaining case final days?) {
+      return switch (days) {
+        < 0 => '考试已过',
+        0 => '今日考试',
+        1 => '明天考试',
+        _ => '距考 $days 天',
+      };
+    }
+    final iso = examDateIso?.trim() ?? '';
+    if (iso.isNotEmpty) return '考期 $iso';
+    return '设考期';
+  }
+
+  Widget _buildHeaderBadges(ThemeData theme, EduStudioPalette palette) {
+    final days = examDaysRemaining;
+    final hasDate = days != null || (examDateIso != null && examDateIso!.trim().isNotEmpty);
+    final isUrgentExam = days != null && days >= 0 && days <= 7;
+    final examBg = isUrgentExam
+        ? palette.amberContainer
+        : (hasDate ? palette.accentContainer : palette.surfaceLow);
+    final examBorder = isUrgentExam
+        ? palette.amber.withValues(alpha: 0.45)
+        : (hasDate ? palette.accent.withValues(alpha: 0.35) : palette.hairline);
+    final examFg = isUrgentExam
+        ? (palette.isDark ? palette.amber : palette.onAmberContainer)
+        : (hasDate ? palette.onAccentContainer : palette.inkSecondary);
+
+    return Wrap(
+      spacing: 7,
+      runSpacing: 6,
+      children: [
+        if (_showExamBadge)
+          Material(
+            color: examBg,
+            borderRadius: BorderRadius.circular(999),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              key: examDateBadgeKey,
+              onTap: onSetExamDate,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: examBorder, width: 0.8),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(AppIcons.calendar, size: 12.5, color: examFg),
+                    const SizedBox(width: 5),
+                    Text(
+                      _examBadgeLabel(),
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: examFg,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 11,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        if (repeatSlipCount > 0)
+          Material(
+            color: palette.teacherRedContainer,
+            borderRadius: BorderRadius.circular(999),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              key: repeatSlipChipKey,
+              onTap: onTapRepeatSlips,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: palette.teacherRed.withValues(alpha: 0.45), width: 0.8),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(AppIcons.warning, size: 12.5, color: palette.teacherRed),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        '反复错 $repeatSlipCount 处 · 需 2 道新题验真',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: palette.onTeacherRedContainer,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 11,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
       ],
     );
   }

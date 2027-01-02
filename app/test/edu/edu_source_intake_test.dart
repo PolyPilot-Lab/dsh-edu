@@ -203,7 +203,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(revealCount, 1);
-      expect(find.text('已记为已看'), findsOneWidget);
+      expect(find.text('已看'), findsOneWidget);
       expect(find.textContaining('辅助函数构造'), findsOneWidget);
 
       // Re-hiding and revealing again must not double-count the guardrail callback.
@@ -392,7 +392,7 @@ void main() {
 
       expect(find.text('单题小测.pdf'), findsOneWidget);
       expect(find.text('P.1'), findsOneWidget);
-      expect(find.text('查看后只有本题算已看。').hitTestable(), findsOneWidget);
+      expect(find.text('查看答案只会把这道题标为已看，其他题的答案仍会遮挡。').hitTestable(), findsOneWidget);
       expect(find.text('2x'), findsNothing);
 
       // Delete is tucked inside the overflow menu rather than exposed beside close.
@@ -466,7 +466,7 @@ void main() {
       expect(find.text('P.1 – P.15'), findsOneWidget);
       expect(find.text('P.1'), findsOneWidget);
       // Notice appears once at the top of the list rather than repeating on every card.
-      expect(find.text('查看后只有本题算已看。'), findsOneWidget);
+      expect(find.text('查看答案只会把这道题标为已看，其他题的答案仍会遮挡。'), findsOneWidget);
 
       final revealQ15 = find.text('查看第 15 题答案');
       await tester.scrollUntilVisible(
@@ -488,9 +488,17 @@ void main() {
     testWidgets('answer exposure notices resolve via ARB for zh, en, and en_US locales', (tester) async {
       await _setViewport(tester, const Size(390, 844));
       final cases = [
-        (const Locale('zh'), '查看后只有本题算已看。', '查看后本题算受助。'),
-        (const Locale('en'), 'Only this question will count as viewed.', 'Viewing counts as assisted.'),
-        (const Locale('en', 'US'), 'Only this question will count as viewed.', 'Viewing counts as assisted.'),
+        (const Locale('zh'), '查看答案只会把这道题标为已看，其他题的答案仍会遮挡。', '查看后本题算受助。'),
+        (
+          const Locale('en'),
+          'Showing an answer marks only that question as viewed. The rest stay hidden.',
+          'Viewing counts as assisted.',
+        ),
+        (
+          const Locale('en', 'US'),
+          'Showing an answer marks only that question as viewed. The rest stay hidden.',
+          'Viewing counts as assisted.',
+        ),
       ];
       for (final (locale, oneNotice, assistedNotice) in cases) {
         final l10n = lookupL10n(locale);
@@ -605,12 +613,12 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.textContaining('这份材料会记为已看'), findsOneWidget);
+        expect(find.textContaining('这份资料会算已看'), findsOneWidget);
 
         await tester.tap(find.byKey(const ValueKey('edu-source-reveal-answer')));
         await tester.pumpAndSettle();
 
-        final errorTextFinder = find.text('未能保存查看记录，答案仍然遮挡。请重试。');
+        final errorTextFinder = find.text('记录没存上，答案先保持遮挡，请重试。');
         expect(errorTextFinder, findsOneWidget);
         final errorText = tester.widget<Text>(errorTextFinder);
         expect(errorText.style?.color, expectedErrorColor);
@@ -630,8 +638,8 @@ void main() {
         expect(find.text('答案 A'), findsOneWidget);
         await tester.tap(find.text('重新遮挡'));
         await tester.pumpAndSettle();
-        expect(find.text('已记为已看'), findsOneWidget);
-        expect(find.textContaining('这份材料会记为已看'), findsNothing);
+        expect(find.text('已看'), findsOneWidget);
+        expect(find.textContaining('这份资料会算已看'), findsNothing);
       }
     });
 

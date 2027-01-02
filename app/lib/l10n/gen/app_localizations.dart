@@ -20622,6 +20622,66 @@ abstract class L10n {
   /// **'证据只放内存、重启即清，新采集会覆盖旧的。仅在手动「让 AI 看诊断」或导出 ZIP 时附带；清除不影响已导出的文件。'**
   String get systemImeMemory;
 
+  /// No description provided for @eduBoardImageAltFallback.
+  ///
+  /// In zh, this message translates to:
+  /// **'白板配图'**
+  String get eduBoardImageAltFallback;
+
+  /// No description provided for @eduBoardImageMissing.
+  ///
+  /// In zh, this message translates to:
+  /// **'本地配图暂不可用'**
+  String get eduBoardImageMissing;
+
+  /// No description provided for @eduBoardImageRefocusNew.
+  ///
+  /// In zh, this message translates to:
+  /// **'聚焦新内容'**
+  String get eduBoardImageRefocusNew;
+
+  /// No description provided for @eduBoardImageRefocus.
+  ///
+  /// In zh, this message translates to:
+  /// **'回到聚焦'**
+  String get eduBoardImageRefocus;
+
+  /// No description provided for @eduBoardImageLightboxTitleFallback.
+  ///
+  /// In zh, this message translates to:
+  /// **'原图预览'**
+  String get eduBoardImageLightboxTitleFallback;
+
+  /// No description provided for @eduBoardImageFocusHighlight.
+  ///
+  /// In zh, this message translates to:
+  /// **'聚焦高亮'**
+  String get eduBoardImageFocusHighlight;
+
+  /// No description provided for @eduBoardImageZoomOut.
+  ///
+  /// In zh, this message translates to:
+  /// **'缩小'**
+  String get eduBoardImageZoomOut;
+
+  /// No description provided for @eduBoardImageZoomIn.
+  ///
+  /// In zh, this message translates to:
+  /// **'放大'**
+  String get eduBoardImageZoomIn;
+
+  /// No description provided for @eduBoardImageResetZoom.
+  ///
+  /// In zh, this message translates to:
+  /// **'重置缩放'**
+  String get eduBoardImageResetZoom;
+
+  /// No description provided for @eduBoardImageFullscreen.
+  ///
+  /// In zh, this message translates to:
+  /// **'全屏缩放查看'**
+  String get eduBoardImageFullscreen;
+
   /// No description provided for @eduSourceRevealOne.
   ///
   /// In zh, this message translates to:
@@ -20637,7 +20697,7 @@ abstract class L10n {
   /// No description provided for @eduSourceOneNotice.
   ///
   /// In zh, this message translates to:
-  /// **'查看后只有本题算已看。'**
+  /// **'查看答案只会把这道题标为已看，其他题的答案仍会遮挡。'**
   String get eduSourceOneNotice;
 
   /// No description provided for @eduSourceAssistedNotice.
@@ -20649,25 +20709,25 @@ abstract class L10n {
   /// No description provided for @eduSourceGroupNotice.
   ///
   /// In zh, this message translates to:
-  /// **'无法按题号拆分这组答案。查看后，这份材料里已识别的题目会全部记为已看。'**
+  /// **'这组答案无法按题分开。查看后，这份资料里已识别的题目都会标为已看。'**
   String get eduSourceGroupNotice;
 
   /// No description provided for @eduSourceFileNotice.
   ///
   /// In zh, this message translates to:
-  /// **'无法按题号拆分这组答案。查看后，这份材料会记为已看。'**
+  /// **'这组答案无法按题分开，查看后这份资料会算已看。'**
   String get eduSourceFileNotice;
 
   /// No description provided for @eduSourceSaved.
   ///
   /// In zh, this message translates to:
-  /// **'已记为已看'**
+  /// **'已看'**
   String get eduSourceSaved;
 
   /// No description provided for @eduSourceSaveFailed.
   ///
   /// In zh, this message translates to:
-  /// **'未能保存查看记录，答案仍然遮挡。请重试。'**
+  /// **'记录没存上，答案先保持遮挡，请重试。'**
   String get eduSourceSaveFailed;
 
   /// No description provided for @eduSourceHide.
@@ -48003,7 +48063,7 @@ abstract class L10n {
   /// No description provided for @eduWelcomeTagline.
   ///
   /// In zh, this message translates to:
-  /// **'把防自欺学伴装进口袋'**
+  /// **'把互动白板学伴装进口袋'**
   String get eduWelcomeTagline;
 
   /// No description provided for @shellGetStarted.

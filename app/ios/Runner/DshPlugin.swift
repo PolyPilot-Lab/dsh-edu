@@ -17,6 +17,7 @@ final class DshPlugin: NSObject, FlutterPlugin, FlutterSceneLifeCycleDelegate {
   private let links: LinksChannel
   private let shortcuts: ShortcutsChannel
   private let shares: ShareChannel
+  private let stylus: StylusChannel
   private let keep: [AnyObject]
 
   static func register(with registrar: any FlutterPluginRegistrar) {
@@ -30,6 +31,7 @@ final class DshPlugin: NSObject, FlutterPlugin, FlutterSceneLifeCycleDelegate {
     links = LinksChannel(messenger: messenger)
     shortcuts = ShortcutsChannel(messenger: messenger)
     shares = ShareChannel(messenger: messenger)
+    stylus = StylusChannel(messenger: messenger)
     keep = [
       GuestChannel(messenger: messenger, kernel: NativeGuestKernelAccess.shared, support: Result {
         try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
@@ -86,6 +88,12 @@ final class DshPlugin: NSObject, FlutterPlugin, FlutterSceneLifeCycleDelegate {
   func sceneWillEnterForeground(_ scene: UIScene) {
     shares.drain()
     NotifyChannel.clearBadge()
+    stylus.attachIfNeeded()
+  }
+
+  @objc(sceneDidBecomeActive:)
+  func sceneDidBecomeActive(_ scene: UIScene) {
+    stylus.attachIfNeeded()
   }
 
   @objc(windowScene:performActionForShortcutItem:completionHandler:)
@@ -1299,4 +1307,93 @@ final class NotifyTaps: NSObject, UNUserNotificationCenterDelegate, FlutterStrea
     sink = nil
     return nil
   }
+}
+
+// MARK: - dsh/stylus/events
+
+/// Bridges Apple Pencil 2nd-gen / Pro barrel double-tap (and Pro squeeze on iOS 17.5+)
+/// to Dart via `dsh/stylus/events`. Only attaches `UIPencilInteraction` while a board
+/// is actively listening so non-whiteboard screens stay untouched.
+private final class StylusChannel: NSObject, FlutterStreamHandler, UIPencilInteractionDelegate {
+  private let channel: FlutterEventChannel
+  private var sink: FlutterEventSink?
+  private let interaction = UIPencilInteraction()
+  private weak var attachedView: UIView?
+
+  init(messenger: any FlutterBinaryMessenger) {
+    channel = FlutterEventChannel(name: "dsh/stylus/events", binaryMessenger: messenger)
+    super.init()
+    interaction.delegate = self
+    channel.setStreamHandler(self)
+  }
+
+  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+    sink = events
+    onMain { [weak self] in self?.attachIfNeeded() }
+    return nil
+  }
+
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    sink = nil
+    onMain { [weak self] in self?.detach() }
+    return nil
+  }
+
+  func attachIfNeeded() {
+    guard sink != nil, let view = Self.activeHostView() else { return }
+    if attachedView === view { return }
+    detach()
+    view.addInteraction(interaction)
+    attachedView = view
+  }
+
+  private func detach() {
+    if let view = attachedView {
+      view.removeInteraction(interaction)
+    }
+    attachedView = nil
+  }
+
+  private static func activeHostView() -> UIView? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let window = scenes
+      .first(where: { $0.activationState == .foregroundActive })?.windows.first(where: { $0.isKeyWindow })
+      ?? scenes.flatMap(\.windows).first(where: { $0.isKeyWindow })
+      ?? scenes.flatMap(\.windows).first
+    return window?.rootViewController?.view ?? window
+  }
+
+  private static func actionName(_ action: UIPencilPreferredAction) -> String {
+    switch action {
+    case .ignore: return "ignore"
+    case .switchEraser: return "switchEraser"
+    case .switchPrevious: return "switchPrevious"
+    case .showColorPalette: return "showColorPalette"
+    default: return "switchEraser"
+    }
+  }
+
+  func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+    let payload: [String: String] = [
+      "event": "doubleTap",
+      "preferredAction": Self.actionName(UIPencilInteraction.preferredTapAction),
+    ]
+    onMain { [weak self] in
+      self?.sink?(payload)
+    }
+  }
+
+  #if compiler(>=6.0)
+  @available(iOS 17.5, *)
+  func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+    guard squeeze.phase == .ended else { return }
+    let payload: [String: String] = [
+      "event": "squeeze",
+      "preferredAction": Self.actionName(UIPencilInteraction.preferredSqueezeAction),
+    ]
+    onMain { [weak self] in
+      self?.sink?(payload)
+    }
+  }
+  #endif
 }

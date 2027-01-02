@@ -510,4 +510,79 @@ void main() {
       expect(tester.takeException(), isNull, reason: 'empty state overflow at 280 ($brightness)');
     }
   });
+
+  testWidgets(
+    'board section eyebrow avoids duplicate prefix and narrow 232dp board rows stay aligned without overflow',
+    (tester) async {
+      const subjects = [
+        EduDrawerSubjectGroup(
+          id: 'subj-boards',
+          name: '高等数学',
+          boards: [
+            EduDrawerBoardItem(
+              id: 'brd-timed',
+              title: '导数与切线直觉',
+              stepCount: 5,
+              revealedCount: 2,
+              inkCount: 8,
+              updatedAtLabel: '5分钟前',
+            ),
+            EduDrawerBoardItem(
+              id: 'brd-timeless-partial',
+              title: '泰勒展开余项估计',
+              stepCount: 5,
+              revealedCount: 2,
+              inkCount: 128,
+            ),
+            EduDrawerBoardItem(
+              id: 'brd-timeless-full',
+              title: '格林公式边界条件讨论',
+              stepCount: 14,
+              inkCount: 128,
+            ),
+          ],
+        ),
+      ];
+
+      for (final brightness in Brightness.values) {
+        for (final width in [232.0, 260.0]) {
+          await _pumpDrawer(
+            tester,
+            subjects: subjects,
+            width: width,
+            brightness: brightness,
+            textScale: 1.35,
+            onOpenBoard: (_) {},
+          );
+          expect(tester.takeException(), isNull, reason: 'overflow at ${width}dp ($brightness)');
+
+          // Subject summary keeps '3 条白板笔记', while the '白板笔记' eyebrow shows numeric '3' only.
+          expect(find.text('3 条白板笔记'), findsOneWidget);
+          expect(tester.widget<Text>(find.byKey(const ValueKey('edu-subject-pending-subj-boards'))).data, '3 条白板笔记');
+          final eyebrowRow = find.ancestor(of: find.text('白板笔记'), matching: find.byType(Row)).first;
+          final eyebrowCount = find.descendant(of: eyebrowRow, matching: find.text('3'));
+          expect(eyebrowCount, findsOneWidget);
+          expect(find.descendant(of: eyebrowRow, matching: find.textContaining('条白板笔记')), findsNothing);
+          expect(
+            tester.getRect(find.text('白板笔记')).right,
+            lessThanOrEqualTo(tester.getRect(eyebrowCount).left - 5.5),
+          );
+
+          // Step progress uses unified 12dp font size in both stacked and single-line layouts.
+          final timedProgress = find.byKey(const ValueKey('edu-board-progress-brd-timed'));
+          final partialProgress = find.byKey(const ValueKey('edu-board-progress-brd-timeless-partial'));
+          final fullProgress = find.byKey(const ValueKey('edu-board-progress-brd-timeless-full'));
+          expect(tester.widget<Text>(timedProgress).style?.fontSize, 12);
+          expect(tester.widget<Text>(partialProgress).style?.fontSize, 12);
+          expect(tester.widget<Text>(fullProgress).style?.fontSize, 12);
+
+          // Timeless board with partial progress stacks metadata beneath its title so '已讲 2/5步' has full width.
+          expect(
+            tester.getRect(partialProgress).top,
+            greaterThanOrEqualTo(tester.getRect(find.text('泰勒展开余项估计')).bottom),
+          );
+        }
+      }
+    },
+  );
 }

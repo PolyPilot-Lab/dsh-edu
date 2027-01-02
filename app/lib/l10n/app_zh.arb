@@ -6798,6 +6798,16 @@
   "systemImePermissionsHint": "按需配置特权通道即可，不用专门为诊断开；原有授权也不代表同意本次采集。",
   "systemImeClear": "清除证据并取消采集",
   "systemImeMemory": "证据只放内存、重启即清，新采集会覆盖旧的。仅在手动「让 AI 看诊断」或导出 ZIP 时附带；清除不影响已导出的文件。",
+  "eduBoardImageAltFallback": "白板配图",
+  "eduBoardImageMissing": "本地配图暂不可用",
+  "eduBoardImageRefocusNew": "聚焦新内容",
+  "eduBoardImageRefocus": "回到聚焦",
+  "eduBoardImageLightboxTitleFallback": "原图预览",
+  "eduBoardImageFocusHighlight": "聚焦高亮",
+  "eduBoardImageZoomOut": "缩小",
+  "eduBoardImageZoomIn": "放大",
+  "eduBoardImageResetZoom": "重置缩放",
+  "eduBoardImageFullscreen": "全屏缩放查看",
   "eduSourceRevealOne": "查看第 {number} 题答案",
   "@eduSourceRevealOne": {
     "placeholders": {
@@ -6814,12 +6824,12 @@
       }
     }
   },
-  "eduSourceOneNotice": "查看后只有本题算已看。",
+  "eduSourceOneNotice": "查看答案只会把这道题标为已看，其他题的答案仍会遮挡。",
   "eduSourceAssistedNotice": "查看后本题算受助。",
-  "eduSourceGroupNotice": "无法按题号拆分这组答案。查看后，这份材料里已识别的题目会全部记为已看。",
-  "eduSourceFileNotice": "无法按题号拆分这组答案。查看后，这份材料会记为已看。",
-  "eduSourceSaved": "已记为已看",
-  "eduSourceSaveFailed": "未能保存查看记录，答案仍然遮挡。请重试。",
+  "eduSourceGroupNotice": "这组答案无法按题分开。查看后，这份资料里已识别的题目都会标为已看。",
+  "eduSourceFileNotice": "这组答案无法按题分开，查看后这份资料会算已看。",
+  "eduSourceSaved": "已看",
+  "eduSourceSaveFailed": "记录没存上，答案先保持遮挡，请重试。",
   "eduSourceHide": "重新遮挡",
   "eduSourceExplanation": "解析：{text}",
   "@eduSourceExplanation": {
@@ -16082,7 +16092,7 @@
   },
   "shellEngineLogs": "引擎日志",
   "shellWelcomeMessage": "把 DeepSeek 智能体\n装进口袋",
-  "eduWelcomeTagline": "把防自欺学伴装进口袋",
+  "eduWelcomeTagline": "把互动白板学伴装进口袋",
   "shellGetStarted": "开始",
   "shellOfficialChannelsTitle": "认准官方下载渠道",
   "shellOfficialChannelsMessage": "近期出现冒充 DSH Go 的盗版网站和改版安装包，存在投毒风险。请仅通过下方唯一官方渠道下载，切勿从第三方获取。",

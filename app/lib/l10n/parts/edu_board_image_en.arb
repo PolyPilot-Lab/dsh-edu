@@ -1,0 +1,12 @@
+{
+  "eduBoardImageAltFallback": "Whiteboard image",
+  "eduBoardImageMissing": "Local image unavailable",
+  "eduBoardImageRefocusNew": "Focus new area",
+  "eduBoardImageRefocus": "Refocus",
+  "eduBoardImageLightboxTitleFallback": "Image preview",
+  "eduBoardImageFocusHighlight": "Focus highlight",
+  "eduBoardImageZoomOut": "Zoom out",
+  "eduBoardImageZoomIn": "Zoom in",
+  "eduBoardImageResetZoom": "Reset zoom",
+  "eduBoardImageFullscreen": "View fullscreen"
+}
