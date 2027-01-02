@@ -105,6 +105,15 @@ final class EduBoardBeatTimeline {
   /// Effective total audio duration in milliseconds.
   final int totalAudioMs;
 
+  /// An authored visual beat emphasizes an already usable experiment. It
+  /// never gates mounting or changes a parameter.
+  double labEmphasis(double linearProgress) {
+    final window = windows[EduBoardBeatSlot.lab];
+    if (window == null || !window.matchedPhrase) return 0;
+    final progress = window.progressAt(linearProgress);
+    return progress == 1 ? 0 : math.sin(math.pi * progress);
+  }
+
   /// Reveal progress `0.0..1.0` for [slot] at linear audio/write progress [linearProgress],
   /// or `null` when [slot] is absent from this timeline.
   double? progressFor(EduBoardBeatSlot slot, double linearProgress) =>
