@@ -10,7 +10,7 @@
 //   1 = valid input, verification check failed (see JSON `passed: false`, `reason`/`firstFailure`)
 //   2 = invalid CLI arguments, malformed JSON, or rejected payload (`ok: false`)
 
-import { readFileSync, realpathSync } from "node:fs";
+import { readSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -23,41 +23,72 @@ import { computePageShift, countTopicPiles } from "../../runtime/edu-opt/split-e
 
 export const DEFAULT_VARIANT_MIN_DISTANCE = 0.35;
 const VALID_COMMANDS = new Set(["piles", "variant", "chain"]);
+const ALLOWED_FLAGS = {
+  piles: new Set(["json"]),
+  variant: new Set(["json", "original", "candidate", "min-distance"]),
+  chain: new Set(["json", "chain", "claimed"]),
+};
 const MAX_JSON_BYTES = 2 * 1024 * 1024;
+const MAX_EXPR_CHARS = 8192;
+const MAX_CHAIN_CHARS = 32768;
+const MAX_TOPICS_PER_QUESTION = 2;
 const FLAG_NAME_RE = /^--([a-zA-Z][a-zA-Z0-9-]*)$/;
 const FLAG_EQ_RE = /^--([a-zA-Z][a-zA-Z0-9-]*)=(.*)$/s;
+const CLI_USAGE = "node finals-check.mjs <piles|variant|chain> (--json '<json>' | direct flags | stdin)";
 
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function isFlagToken(token) {
-  return typeof token === "string" && (FLAG_NAME_RE.test(token) || FLAG_EQ_RE.test(token));
+function isKnownFlagToken(token, allowedFlags) {
+  if (typeof token !== "string") return false;
+  if (token === "--help" || token === "-h") return true;
+  const eqMatch = FLAG_EQ_RE.exec(token);
+  if (eqMatch) return allowedFlags.has(eqMatch[1]);
+  const nameMatch = FLAG_NAME_RE.exec(token);
+  if (nameMatch) return allowedFlags.has(nameMatch[1]);
+  return false;
 }
 
-function parseFlags(tokens) {
+function parseFlags(tokens, allowedFlags) {
   const opts = {};
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     if (typeof token !== "string") continue;
+    if (token === "--help" || token === "-h") {
+      return { ok: false, error: "help_requested" };
+    }
     const eqMatch = FLAG_EQ_RE.exec(token);
     if (eqMatch) {
-      opts[eqMatch[1]] = eqMatch[2];
+      const name = eqMatch[1];
+      if (!allowedFlags.has(name)) {
+        return { ok: false, error: "unknown_flag", flag: name, detail: `Unknown flag --${name}.` };
+      }
+      opts[name] = eqMatch[2];
       continue;
     }
     const nameMatch = FLAG_NAME_RE.exec(token);
     if (nameMatch) {
       const name = nameMatch[1];
-      const next = tokens[i + 1];
-      if (typeof next !== "string" || isFlagToken(next)) {
-        opts[name] = true;
-      } else {
-        opts[name] = next;
-        i++;
+      if (!allowedFlags.has(name)) {
+        return { ok: false, error: "unknown_flag", flag: name, detail: `Unknown flag --${name}.` };
       }
+      const next = tokens[i + 1];
+      if (typeof next !== "string" || isKnownFlagToken(next, allowedFlags)) {
+        return { ok: false, error: "missing_flag_value", flag: name, detail: `--${name} requires a value.` };
+      }
+      opts[name] = next;
+      i++;
+      continue;
     }
+    return {
+      ok: false,
+      error: "unexpected_argument",
+      argument: token,
+      detail: `Unexpected positional argument '${token}'.`,
+    };
   }
-  return opts;
+  return { ok: true, opts };
 }
 
 function derivePaperId(question) {
@@ -114,7 +145,18 @@ export function checkPiles(payload) {
       points = row.points;
     }
 
-    const paperId = typeof row.paperId === "string" && row.paperId.trim() ? row.paperId.trim() : undefined;
+    let paperId;
+    if (row.paperId !== undefined && row.paperId !== null) {
+      if (typeof row.paperId !== "string" || !row.paperId.trim()) {
+        return {
+          ok: false,
+          error: "invalid_paper_id",
+          questionId: id,
+          detail: `Question '${id}' paperId must be a non-empty string.`,
+        };
+      }
+      paperId = row.paperId.trim();
+    }
     normalizedQuestions.push({ id, ...(paperId ? { paperId } : {}), points });
   }
 
@@ -174,12 +216,43 @@ export function checkPiles(payload) {
     }
     seenAssignmentIds.add(questionId);
 
-    const topics = Array.isArray(row.topics)
-      ? row.topics.map((t) => (typeof t === "string" ? t.trim() : "")).filter(Boolean)
-      : [];
+    if (!Array.isArray(row.topics)) {
+      return {
+        ok: false,
+        error: "invalid_assignment_topics",
+        questionId,
+        detail: `Assignment '${questionId}' topics must be an array of strings.`,
+      };
+    }
+    const topics = [];
+    const seenTopics = new Set();
+    for (const rawTopic of row.topics) {
+      if (typeof rawTopic !== "string") {
+        return {
+          ok: false,
+          error: "invalid_assignment_topics",
+          questionId,
+          detail: `Assignment '${questionId}' topics must contain only strings.`,
+        };
+      }
+      const trimmed = rawTopic.trim();
+      if (!trimmed || seenTopics.has(trimmed)) continue;
+      seenTopics.add(trimmed);
+      topics.push(trimmed);
+    }
     if (topics.length === 0) {
       emptyTopicQuestionIds.push(questionId);
       continue;
+    }
+    if (topics.length > MAX_TOPICS_PER_QUESTION) {
+      return {
+        ok: false,
+        error: "too_many_assignment_topics",
+        questionId,
+        topicCount: topics.length,
+        maxTopics: MAX_TOPICS_PER_QUESTION,
+        detail: `Assignment '${questionId}' has ${topics.length} unique topics; maximum is ${MAX_TOPICS_PER_QUESTION}.`,
+      };
     }
     normalizedAssignments.push({ questionId, topics });
   }
@@ -261,6 +334,13 @@ export function checkVariant(payload) {
   const candidate = typeof payload.candidate === "string" ? payload.candidate.trim() : "";
   if (!original) return { ok: false, error: "missing_original", detail: "original expression is required." };
   if (!candidate) return { ok: false, error: "missing_candidate", detail: "candidate expression is required." };
+  if (original.length > MAX_EXPR_CHARS || candidate.length > MAX_EXPR_CHARS) {
+    return {
+      ok: false,
+      error: "expression_too_long",
+      detail: `original and candidate expressions must each be <= ${MAX_EXPR_CHARS} characters.`,
+    };
+  }
 
   const threshold = payload.minDistance ?? DEFAULT_VARIANT_MIN_DISTANCE;
   if (typeof threshold !== "number" || !Number.isFinite(threshold) || threshold <= 0 || threshold > 1) {
@@ -274,7 +354,7 @@ export function checkVariant(payload) {
       error: "unparseable_expression",
       original,
       candidate,
-      detail: "Unable to parse original or candidate math expression.",
+      detail: "Unable to parse original or candidate math expression, or expression exceeds the 4-variable verification limit.",
     };
   }
 
@@ -367,6 +447,13 @@ export function checkChain(payload) {
       return { ok: false, error: "invalid_claimed_answer", detail: "claimedAnswer must be a string or number." };
     }
   }
+  if (claimed !== null && claimed.length > MAX_EXPR_CHARS) {
+    return {
+      ok: false,
+      error: "expression_too_long",
+      detail: `claimedAnswer must be <= ${MAX_EXPR_CHARS} characters.`,
+    };
+  }
 
   let mode;
   let audited;
@@ -381,7 +468,16 @@ export function checkChain(payload) {
       if (typeof s !== "string" || !s.trim()) {
         return { ok: false, error: "invalid_step", index: i, detail: `steps[${i}] must be a non-empty string.` };
       }
-      steps.push(s.trim());
+      const trimmed = s.trim();
+      if (trimmed.length > MAX_EXPR_CHARS) {
+        return {
+          ok: false,
+          error: "expression_too_long",
+          index: i,
+          detail: `steps[${i}] must be <= ${MAX_EXPR_CHARS} characters.`,
+        };
+      }
+      steps.push(trimmed);
     }
     if (steps.some((s) => s.includes("="))) {
       mode = "equation_chain";
@@ -391,6 +487,13 @@ export function checkChain(payload) {
       audited = auditWorkedChain(steps.join(" = "), claimed);
     }
   } else if (typeof payload.chain === "string" && payload.chain.trim()) {
+    if (payload.chain.length > MAX_CHAIN_CHARS) {
+      return {
+        ok: false,
+        error: "expression_too_long",
+        detail: `chain must be <= ${MAX_CHAIN_CHARS} characters.`,
+      };
+    }
     mode = "expression_chain";
     audited = auditWorkedChain(payload.chain, claimed);
     if (audited.errors.some((e) => e.kind === "too_few_parts")) {
@@ -440,7 +543,7 @@ export function runCommand(argv, { stdinText = "" } = {}) {
     return {
       ok: false,
       error: "missing_command",
-      usage: "node finals-check.mjs <piles|variant|chain> (--json '<json>' | direct flags | stdin)",
+      usage: CLI_USAGE,
     };
   }
   if (!VALID_COMMANDS.has(subcommand)) {
@@ -448,16 +551,18 @@ export function runCommand(argv, { stdinText = "" } = {}) {
       ok: false,
       error: "unknown_command",
       command: subcommand,
-      usage: "node finals-check.mjs <piles|variant|chain> (--json '<json>' | direct flags | stdin)",
+      usage: CLI_USAGE,
     };
   }
 
-  const opts = parseFlags(rest);
-  for (const flag of ["json", "original", "candidate", "min-distance", "chain", "claimed"]) {
-    if (opts[flag] === true) {
-      return { ok: false, error: "missing_flag_value", flag, detail: `--${flag} requires a value.` };
+  const parsedFlags = parseFlags(rest, ALLOWED_FLAGS[subcommand]);
+  if (!parsedFlags.ok) {
+    if (parsedFlags.error === "help_requested") {
+      return { ok: false, error: "help_requested", command: subcommand, usage: CLI_USAGE };
     }
+    return parsedFlags;
   }
+  const opts = parsedFlags.opts;
 
   let payload;
   if (typeof opts.json === "string") {
@@ -488,7 +593,16 @@ export function runCommand(argv, { stdinText = "" } = {}) {
     return checkVariant(payload);
   }
   if (subcommand === "chain") {
-    if (typeof opts.chain === "string") payload.chain = opts.chain;
+    if (typeof opts.chain === "string") {
+      if (Array.isArray(payload.steps)) {
+        return {
+          ok: false,
+          error: "conflicting_chain_and_steps",
+          detail: "Cannot combine --chain with JSON steps.",
+        };
+      }
+      payload.chain = opts.chain;
+    }
     if (typeof opts.claimed === "string") payload.claimedAnswer = opts.claimed;
     return checkChain(payload);
   }
@@ -498,6 +612,28 @@ export function runCommand(argv, { stdinText = "" } = {}) {
 export function exitCodeFor(result) {
   if (!result || result.ok !== true) return 2;
   return result.passed === false ? 1 : 0;
+}
+
+function readBoundedStdin() {
+  const chunks = [];
+  let total = 0;
+  const buf = Buffer.allocUnsafe(64 * 1024);
+  while (true) {
+    let n;
+    try {
+      n = readSync(0, buf, 0, buf.length, null);
+    } catch (err) {
+      if (err && err.code === "EAGAIN") continue;
+      throw err;
+    }
+    if (n <= 0) break;
+    total += n;
+    if (total > MAX_JSON_BYTES) {
+      return { ok: false, error: "input_too_large", detail: "JSON payload exceeds 2 MiB limit." };
+    }
+    chunks.push(Buffer.from(buf.subarray(0, n)));
+  }
+  return { ok: true, text: Buffer.concat(chunks, total).toString("utf8") };
 }
 
 function isMainModule() {
@@ -514,17 +650,26 @@ function isMainModule() {
 if (isMainModule()) {
   try {
     const args = process.argv.slice(2);
-    const opts = parseFlags(args.slice(1));
+    const subcommand = args[0];
+    const parsedFlags =
+      subcommand && VALID_COMMANDS.has(subcommand)
+        ? parseFlags(args.slice(1), ALLOWED_FLAGS[subcommand])
+        : { ok: false, opts: {} };
+    const opts = parsedFlags.ok ? parsedFlags.opts : {};
     const needsStdin =
-      args.length > 0 &&
-      VALID_COMMANDS.has(args[0]) &&
+      parsedFlags.ok &&
       opts.json === undefined &&
       opts.original === undefined &&
       opts.candidate === undefined &&
       opts.chain === undefined;
     let stdinText = "";
     if (needsStdin && !process.stdin.isTTY) {
-      stdinText = readFileSync(0, "utf8");
+      const readRes = readBoundedStdin();
+      if (!readRes.ok) {
+        process.stdout.write(JSON.stringify(readRes, null, 2) + "\n");
+        process.exit(2);
+      }
+      stdinText = readRes.text;
     }
     const out = runCommand(args, { stdinText });
     process.stdout.write(JSON.stringify(out, null, 2) + "\n");

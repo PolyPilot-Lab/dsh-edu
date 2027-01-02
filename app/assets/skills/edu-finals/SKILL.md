@@ -23,12 +23,16 @@ whenToUse: Invoked via /edu-finals (or only when the student explicitly asks for
 node "$DSH_HOME/skills/edu-finals/scripts/finals-check.mjs" piles --json '{"questions":[{"id":"2024-q1","paperId":"2024","points":10}],"assignments":[{"questionId":"2024-q1","topics":["分部积分"]}],"pages":["封面","- 1 -\n1. ..."]}'
 
 # 2. 复测变式 AST 结构距离门禁（必须 passed=true 且 distance >= 0.35，拒绝仅改数字克隆）
-node "$DSH_HOME/skills/edu-finals/scripts/finals-check.mjs" variant --original "(2x+3)*(x^2-1)" --candidate "sin(x)*exp(x)"
+node "$DSH_HOME/skills/edu-finals/scripts/finals-check.mjs" variant --original '(2x+3)*(x^2-1)' --candidate 'sin(x)*exp(x)'
 
 # 3. 多步推导 / 方程变形逐行验算（精确分数、多项式实根与定义域守卫，定位第一个出错步）
-node "$DSH_HOME/skills/edu-finals/scripts/finals-check.mjs" chain --chain "(x+1)^2 - 1 = x^2 + 2x + 1 - 1 = x^2 + 2x" --claimed "x(x+2)"
-node "$DSH_HOME/skills/edu-finals/scripts/finals-check.mjs" chain --json '{"steps":["2*(x-1)=6","2*x-2=6","2*x=8","x=4"]}'
+node "$DSH_HOME/skills/edu-finals/scripts/finals-check.mjs" chain --chain '(x+1)^2 - 1 = x^2 + 2x + 1 - 1 = x^2 + 2x' --claimed 'x(x+2)'
+node "$DSH_HOME/skills/edu-finals/scripts/finals-check.mjs" chain <<'EOF'
+{"steps":["2*(x-1)=6","2*x-2=6","2*x=8","x=4"]}
+EOF
 ```
+
+- **Shell 安全传参**：凡包含学生草稿、上传 PDF 摘录、LaTeX（`$`、`\`、引号）或任意不可信表达式时，**必须**通过 `stdin` 单引号 heredoc（`<<'EOF'`）或单引号参数传入，**严禁**把表达式拼进双引号（`"..."`）shell 参数中，防止 `$var` / `$(...)` / 反引号展开与命令注入。
 
 学习进度、防自欺护栏与间隔复测统一复用 `$DSH_HOME/skills/dsh-edu/scripts/ledger.mjs`（`list --pending` / `list --due` / `assist` / `view` / `check` / `missing`）。
 

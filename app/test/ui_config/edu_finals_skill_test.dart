@@ -52,6 +52,8 @@ void main() {
     expect(doc, contains('finals-check.mjs" piles'));
     expect(doc, contains('finals-check.mjs" variant'));
     expect(doc, contains('finals-check.mjs" chain'));
+    expect(doc, contains("<<'EOF'"));
+    expect(RegExp(r'--(original|candidate|chain|claimed)\s+"').hasMatch(doc), isFalse);
     expect(doc, contains('0.35'));
     // Opt-in boundary + zero prediction + pacing cues + closed-book gate + anti-stall.
     expect(doc, contains('按需启用'));
@@ -108,6 +110,23 @@ void main() {
       File('${installedDir.path}/scripts/finals-check.mjs').readAsStringSync(),
       bundle.files['scripts/finals-check.mjs'],
     );
+
+    final skillMdFile = File('${installedDir.path}/SKILL.md');
+    skillMdFile.writeAsStringSync(
+      skillMdFile.readAsStringSync().replaceFirst(RegExp(r'^# dsh-go:managed.*\n', multiLine: true), ''),
+    );
+    final scriptFile = File('${installedDir.path}/scripts/finals-check.mjs');
+    scriptFile.writeAsStringSync('// user custom');
+
+    final second = await Process.run(
+      '/bin/sh',
+      ['-c', uiSkillShellScript(bundle)],
+      environment: env,
+      includeParentEnvironment: false,
+    );
+    expect(second.exitCode, 0, reason: '${second.stderr}');
+    expect(second.stdout, contains('DSHAPP skill=user-owned'));
+    expect(scriptFile.readAsStringSync(), '// user custom');
   });
 
   test('edu-finals is registered as a recognized inline skill badge with a distinct icon', () {

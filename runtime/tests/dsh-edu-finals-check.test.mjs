@@ -182,6 +182,41 @@ for (const [label, cli] of [
     assert.equal(badPoints.ok, false);
     assert.equal(badPoints.error, "invalid_question_points");
 
+    const numericPaperId = cli.checkPiles({
+      questions: [
+        { id: "q1", paperId: 2024, points: 10 },
+        { id: "q2", paperId: 2024, points: 10 },
+      ],
+      assignments: [
+        { questionId: "q1", topics: ["极限"] },
+        { questionId: "q2", topics: ["极限"] },
+      ],
+    });
+    assert.equal(numericPaperId.ok, false);
+    assert.equal(numericPaperId.error, "invalid_paper_id");
+
+    const blankPaperId = cli.checkPiles({
+      questions: [{ id: "q1", paperId: "   ", points: 10 }],
+      assignments: [{ questionId: "q1", topics: ["极限"] }],
+    });
+    assert.equal(blankPaperId.ok, false);
+    assert.equal(blankPaperId.error, "invalid_paper_id");
+
+    const nonStringTopic = cli.checkPiles({
+      questions: [{ id: "q1", points: 5 }],
+      assignments: [{ questionId: "q1", topics: ["极限", 123] }],
+    });
+    assert.equal(nonStringTopic.ok, false);
+    assert.equal(nonStringTopic.error, "invalid_assignment_topics");
+
+    const tooManyTopics = cli.checkPiles({
+      questions: [{ id: "q1", points: 5 }],
+      assignments: [{ questionId: "q1", topics: ["极限", "泰勒展开", "洛必达法则"] }],
+    });
+    assert.equal(tooManyTopics.ok, false);
+    assert.equal(tooManyTopics.error, "too_many_assignment_topics");
+    assert.equal(tooManyTopics.topicCount, 3);
+
     const unknownAssign = cli.checkPiles({
       questions: [{ id: "q1", points: 5 }],
       assignments: [
@@ -241,16 +276,65 @@ for (const [label, cli] of [
       ["x^2 + 2*x + 3", "3 + 2*t + t^2"],
       ["2*x + 3 = 7", "13 = -5*x + 8"],
       ["x + 2*y", "2*y + x"],
+      ["3 - x", "-x + 3"],
+      ["1 - x^2", "-x^2 + 1"],
+      ["x - y = 5", "-y + x = 8"],
+      ["x^2 + 2*x + 3", "-x^2 + 5*x + 7"],
+      ["sin(x)", "-sin(x)"],
+      ["-(a + b) + c", "c - a - b"],
     ];
     for (const [original, candidate] of clones) {
       const res = cli.checkVariant({ original, candidate });
       assert.equal(res.ok, true, `${original} vs ${candidate}`);
       assert.equal(res.passed, false, `${original} vs ${candidate} must be rejected`);
-      assert.equal(res.isomorphic, true);
-      assert.equal(res.distance, 0);
+      assert.equal(res.isomorphic, true, `${original} vs ${candidate} must normalize isomorphically`);
+      assert.equal(res.distance, 0, `${original} vs ${candidate} expected 0 distance`);
       assert.equal(res.reason, "isomorphic_number_swap");
       assert.equal(cli.exitCodeFor(res), 1);
     }
+
+    // Parameter-dropping / specialization clones where removed variable sorts alphabetically before kept variable.
+    const dropParam1 = cli.checkVariant({
+      original: "a + sin(x^2 + 1)",
+      candidate: "sin(x^2 + 1)",
+    });
+    assert.equal(dropParam1.ok, true);
+    assert.equal(dropParam1.passed, false);
+    assert.equal(dropParam1.reason, "below_structural_threshold");
+    assert.equal(dropParam1.distance, 0.25);
+
+    const dropParam1Rev = cli.checkVariant({
+      original: "sin(x^2 + 1)",
+      candidate: "a + sin(x^2 + 1)",
+    });
+    assert.equal(dropParam1Rev.distance, dropParam1.distance, "distance must be symmetric");
+
+    const dropParam2 = cli.checkVariant({
+      original: "a + (2*x + 3)*(x^2 - 1)",
+      candidate: "5 + (7*x + 11)*(x^2 - 4)",
+    });
+    assert.equal(dropParam2.ok, true);
+    assert.equal(dropParam2.passed, false);
+    assert.equal(dropParam2.reason, "below_structural_threshold");
+    assert.equal(dropParam2.distance, 0.2667);
+
+    const dropParam2Renamed = cli.checkVariant({
+      original: "z + (2*x + 3)*(x^2 - 1)",
+      candidate: "5 + (7*x + 11)*(x^2 - 4)",
+    });
+    assert.equal(dropParam2Renamed.distance, dropParam2.distance, "distance must be variable-renaming invariant");
+
+    const dropTwoParams = cli.checkVariant({
+      original: "a + b + sin(x^2 + 1) + cos(y)",
+      candidate: "sin(t^2 + 1) + cos(u)",
+    });
+    const dropTwoParamsRev = cli.checkVariant({
+      original: "sin(t^2 + 1) + cos(u)",
+      candidate: "a + b + sin(x^2 + 1) + cos(y)",
+    });
+    assert.equal(dropTwoParams.ok, true);
+    assert.equal(dropTwoParams.distance, dropTwoParamsRev.distance);
+    assert.equal(dropTwoParams.passed, false);
 
     // Non-isomorphic but tiny structural edit below threshold.
     const minorTweak = cli.checkVariant({
@@ -407,5 +491,79 @@ for (const [label, cli] of [
     const help = cli.runCommand(["--help"]);
     assert.equal(help.ok, false);
     assert.equal(help.error, "missing_command");
+
+    const subHelp = cli.runCommand(["variant", "--help"]);
+    assert.equal(subHelp.ok, false);
+    assert.equal(subHelp.error, "help_requested");
+    assert.equal(cli.exitCodeFor(subHelp), 2);
+
+    const unknownMinDist = cli.runCommand([
+      "variant",
+      "--original",
+      "x+1",
+      "--candidate",
+      "sin(x)",
+      "--minDistance",
+      "0.9",
+    ]);
+    assert.equal(unknownMinDist.ok, false);
+    assert.equal(unknownMinDist.error, "unknown_flag");
+    assert.equal(unknownMinDist.flag, "minDistance");
+    assert.equal(cli.exitCodeFor(unknownMinDist), 2);
+
+    const unknownClaimed = cli.runCommand(["chain", "--chain", "2+2=4", "--claimedAnswer", "999"]);
+    assert.equal(unknownClaimed.ok, false);
+    assert.equal(unknownClaimed.error, "unknown_flag");
+    assert.equal(unknownClaimed.flag, "claimedAnswer");
+
+    const extraPositional = cli.runCommand(["variant", "--original", "x+1", "--candidate", "sin(x)", "stray"]);
+    assert.equal(extraPositional.ok, false);
+    assert.equal(extraPositional.error, "unexpected_argument");
+
+    const doubleNegFlagVal = cli.runCommand(["variant", "--original", "--x", "--candidate", "sin(x)"]);
+    assert.equal(doubleNegFlagVal.ok, true);
+    assert.equal(doubleNegFlagVal.passed, true);
+
+    const conflictChainSteps = cli.runCommand([
+      "chain",
+      "--json",
+      JSON.stringify({ steps: ["x=1", "2*x=2"] }),
+      "--chain",
+      "1 = 2",
+    ]);
+    assert.equal(conflictChainSteps.ok, false);
+    assert.equal(conflictChainSteps.error, "conflicting_chain_and_steps");
+
+    const deepParens = cli.checkVariant({
+      original: "(".repeat(200) + "x" + ")".repeat(200),
+      candidate: "sin(x)",
+    });
+    assert.equal(deepParens.ok, false);
+    assert.equal(deepParens.error, "unparseable_expression");
   });
 }
+
+test("bundled CLI enforces bounded stdin size and handles single-quoted heredoc LaTeX safely", () => {
+  const oversized = runNodeCli(BUNDLED_SCRIPT, ["piles"], { input: " ".repeat(2 * 1024 * 1024 + 128) });
+  assert.equal(oversized.status, 2);
+  assert.equal(oversized.json.ok, false);
+  assert.equal(oversized.json.error, "input_too_large");
+
+  const subHelp = runNodeCli(BUNDLED_SCRIPT, ["variant", "--help"]);
+  assert.equal(subHelp.status, 2);
+  assert.equal(subHelp.json.ok, false);
+  assert.equal(subHelp.json.error, "help_requested");
+
+  const shellCheck = spawnSync(
+    "/bin/sh",
+    [
+      "-c",
+      `"${process.execPath}" "${BUNDLED_SCRIPT}" chain <<'EOF'\n{"steps":["$x^2 - 1$","$(x-1)(x+1)$"]}\nEOF`,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(shellCheck.status, 0, shellCheck.stderr || shellCheck.stdout);
+  const parsed = JSON.parse(shellCheck.stdout);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.passed, true);
+});

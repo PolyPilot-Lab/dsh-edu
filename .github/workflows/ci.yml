@@ -72,6 +72,7 @@ jobs:
         run: |
           node sdk/edu-skill/sync.mjs --check
           node --test runtime/tests/dsh-edu-ledger.test.mjs
+          node --test runtime/tests/dsh-edu-finals-check.test.mjs
       - name: Run DSH-EDU backend optimization and anti-benchmaxxing tests
         run: |
           node --test runtime/tests/dsh-edu-opt.test.mjs
@@ -141,12 +142,14 @@ jobs:
             test/companion/companion_voice_boundaries_test.dart \
             test/ui_config/schema_sync_test.dart \
             test/ui_config/edu_skill_install_test.dart \
+            test/ui_config/edu_finals_skill_test.dart \
             test/ui_config/skill_install_test.dart \
             test/arch/social_boundary_test.dart \
             test/arch/import_direction_test.dart
       - name: Run aligned upstream UI regression suites (non-golden)
         run: |
-          flutter test --no-pub --concurrency=4 --name '^(?!goldens \()' \
+          flutter test --no-pub --concurrency=4 --name '^(?!goldens \(|golden:)' \
+            test/chat/composer_mention_test.dart \
             test/drawer/drawer_flows_test.dart \
             test/drawer/drawer_geometry_test.dart \
             test/session/conversation_panel_test.dart \
