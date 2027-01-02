@@ -663,9 +663,11 @@ void main() {
     test('P1-7: prefetch breaks out of chunk loop immediately on stop() or setPlaybackRate()', () async {
       final mp3 = [0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB];
       final longMarkdown =
-          '第一段先写出已知条件和目标函数，再把边界点全部标出来。'
-          '第二段把原函数拆成两个可微部分，分别求导并检查符号，不要遗漏内层导数。'
-          '第三段代入临界点比较单调性变化，最后核对区间端点的取值并写出完整结论。';
+          '第一段先写出已知条件和目标函数，再把边界点全部标出来，逐项核对参数取值范围、单调区间划分与端点连续性，确保推导起点清晰准确，'
+          '随后把原函数按求导与运算法则展开并整理各项系数与符号变化，把核心变形步骤完整交代清楚，再对照题目条件复核边界约束、特殊点取值与几何含义，'
+          '把整段开篇分析彻底讲透并做好衔接准备再推进到下一环节，不遗漏任何前提条件。'
+          '第二段代入临界点比较单调性变化，最后核对区间端点的取值并写出完整结论。';
+      expect(chunkForSpeakerOut(longMarkdown).length, greaterThanOrEqualTo(2));
 
       // Case 1: stop() during chunk 1 aborts loop before chunk 2.
       var connectCalls1 = 0;
@@ -746,7 +748,10 @@ void main() {
         };
       });
 
-      const chunk1 = '第一句先完整检查已知边界条件、定义域与区间限制。';
+      const chunk1 =
+          '第一句先完整检查已知边界条件、定义域与区间限制，逐项核对已知前提、参数取值范围、单调区间划分与端点连续性，确保推导起点清晰准确，'
+          '随后把原函数按求导与运算法则展开并整理各项系数与符号变化，把核心变形步骤完整交代清楚，再对照题目条件复核边界约束、特殊点取值与几何含义，'
+          '把整段开篇分析彻底讲透并做好衔接准备再推进到下一环节，不遗漏任何前提条件。';
       const chunk2 = '第二句把符号再核对一遍。';
       const fullText = '$chunk1$chunk2';
       expect(chunkForSpeakerOut(fullText), [chunk1, chunk2]);
@@ -1153,11 +1158,11 @@ void main() {
       }, _LoopbackHttpOverrides());
     });
 
-    test('non-403 errors (timeout, DNS/socket, non-403 HTTP status, incidental "403" text) never trip breaker', () async {
+    test('non-403 errors (single timeout, single socket, non-403 HTTP status, incidental "403" text) never trip breaker', () async {
       final now = DateTime.utc(2027, 1, 1, 14, 20, 0);
       setEdgeTtsCircuitBreakerClock(() => now);
 
-      // Timeout must not trip breaker.
+      // A single transient connect timeout must not trip the circuit breaker.
       await expectLater(
         fetchEdgeTtsWithTimings(
           '超时测试',
@@ -1169,9 +1174,23 @@ void main() {
       );
       expect(isEdgeTtsCircuitOpen(now), isFalse);
 
-      // Non-403 errors (including incidental "403" / "Forbidden" strings) must not trip breaker.
+      // A single transient SocketException (even mentioning "403") must not trip the breaker.
+      resetEdgeTtsCircuitBreaker();
+      setEdgeTtsCircuitBreakerClock(() => now);
+      await expectLater(
+        fetchEdgeTtsWithTimings(
+          '单次Socket异常',
+          useCache: false,
+          connect: (_, _) async => throw const SocketException(
+            "Failed host lookup: '403.speech.bing.com' (OS Error: errno = 403)",
+          ),
+        ),
+        throwsA(isA<CompanionVoiceError>()),
+      );
+      expect(isEdgeTtsCircuitOpen(now), isFalse);
+
+      // Non-403 non-socket errors (including incidental "403" / "Forbidden" strings) never trip breaker.
       final non403Errors = <Object>[
-        const SocketException("Failed host lookup: '403.speech.bing.com' (OS Error: errno = 403)"),
         const HandshakeException('TLS handshake error 403 Forbidden'),
         StateError('text mentions 403 Forbidden'),
         const WebSocketException(
@@ -1207,6 +1226,241 @@ void main() {
         throwsA(isA<CompanionVoiceError>()),
       );
       expect(isEdgeTtsCircuitOpen(now), isFalse);
+    });
+
+    test('connect timeout is split from synthesis stream timeout (default 2.5s <= 3s) and closes late sockets', () async {
+      expect(edgeTtsDefaultConnectTimeout, const Duration(milliseconds: 2500));
+      expect(edgeTtsDefaultConnectTimeout, lessThanOrEqualTo(const Duration(seconds: 3)));
+
+      // 1. Stalled handshake times out at connectTimeout (30ms), NOT the 20s stream timeout.
+      final connectGate = Completer<EdgeTtsSocket>();
+      final lateSocket = _FakeEdgeSocket(const [], autoClose: false);
+      final sw = Stopwatch()..start();
+      await expectLater(
+        fetchEdgeTtsWithTimings(
+          '握手超时拆分',
+          useCache: false,
+          timeout: const Duration(seconds: 20),
+          connectTimeout: const Duration(milliseconds: 30),
+          connect: (_, _) => connectGate.future,
+        ),
+        throwsA(isA<CompanionVoiceError>().having((e) => e.reason, 'reason', 'edge-tts timeout')),
+      );
+      sw.stop();
+      expect(sw.elapsedMilliseconds, lessThan(2000));
+      connectGate.complete(lateSocket);
+      await Future<void>.delayed(Duration.zero);
+      expect(lateSocket.closed, isTrue);
+
+      // 2. Fast handshake (< connectTimeout) followed by slower stream (> connectTimeout, < timeout) succeeds!
+      final mp3 = [0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB];
+      final slowStreamSocket = _FakeEdgeSocket(const [], autoClose: false);
+      final resFuture = fetchEdgeTtsWithTimings(
+        '流式预算独立',
+        useCache: false,
+        timeout: const Duration(seconds: 2),
+        connectTimeout: const Duration(milliseconds: 35),
+        connect: (_, _) async {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+          return slowStreamSocket;
+        },
+      );
+      // Wait well past connectTimeout (35ms) before delivering audio + turn.end.
+      await Future<void>.delayed(const Duration(milliseconds: 70));
+      slowStreamSocket._ctrl
+        ..add(_audioFrame('X-RequestId:1\r\nPath:audio\r\n', mp3))
+        ..add('X-RequestId:1\r\nPath:turn.end\r\n\r\n');
+      unawaited(slowStreamSocket._ctrl.close());
+      final result = await resFuture;
+      expect(result.audio.bytes, Uint8List.fromList(mp3));
+    });
+
+    test('consecutive SocketException / connect-timeout failures trip 60s network cooldown and auto-recover at +60s', () async {
+      var now = DateTime.utc(2027, 1, 1, 15, 0, 0);
+      setEdgeTtsCircuitBreakerClock(() => now);
+      var connectCalls = 0;
+
+      // Failure 1: connect timeout -> streak = 1, breaker remains closed.
+      await expectLater(
+        fetchEdgeTtsWithTimings(
+          '网络抖动1',
+          useCache: false,
+          timeout: const Duration(seconds: 20),
+          connectTimeout: const Duration(milliseconds: 20),
+          connect: (_, _) {
+            connectCalls++;
+            return Completer<EdgeTtsSocket>().future;
+          },
+        ),
+        throwsA(isA<CompanionVoiceError>().having((e) => e.reason, 'reason', 'edge-tts timeout')),
+      );
+      expect(connectCalls, 1);
+      expect(isEdgeTtsCircuitOpen(now), isFalse);
+
+      // Failure 2 (within 60s): SocketException -> streak = 2, opens 60s network cooldown.
+      now = now.add(const Duration(seconds: 3));
+      await expectLater(
+        fetchEdgeTtsWithTimings(
+          '网络断连2',
+          useCache: false,
+          connect: (_, _) async {
+            connectCalls++;
+            throw const SocketException('Network is unreachable');
+          },
+        ),
+        throwsA(isA<CompanionVoiceError>()),
+      );
+      expect(connectCalls, 2);
+      expect(isEdgeTtsCircuitOpen(now), isTrue);
+      expect(isEdgeTtsNetworkFailure('edge-tts network cooldown'), isTrue);
+
+      // Subsequent fetch & prefetch fail fast in 0ms without opening any socket.
+      now = now.add(const Duration(seconds: 10));
+      await expectLater(
+        fetchEdgeTtsWithTimings(
+          '熔断快速失败',
+          useCache: false,
+          connect: (_, _) async {
+            connectCalls++;
+            throw StateError('should fail fast during 60s network cooldown');
+          },
+        ),
+        throwsA(
+          isA<CompanionVoiceError>().having((e) => e.reason, 'reason', 'edge-tts network cooldown'),
+        ),
+      );
+      expect(await prefetchEdgeTts('预热快速跳过', connect: (_, _) => throw StateError('no socket')), isNull);
+      expect(connectCalls, 2);
+
+      // Still blocked at +59s from trip time (15:00:03 + 59s = 15:01:02).
+      now = DateTime.utc(2027, 1, 1, 15, 1, 2);
+      expect(isEdgeTtsCircuitOpen(now), isTrue);
+
+      // Auto-recovers at exactly +60s (15:01:03), NOT 5 minutes.
+      final mp3 = [0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB];
+      now = DateTime.utc(2027, 1, 1, 15, 1, 3);
+      expect(isEdgeTtsCircuitOpen(now), isFalse);
+      final recovered = await fetchEdgeTtsWithTimings(
+        '六十秒后恢复',
+        useCache: false,
+        connect: (_, _) async {
+          connectCalls++;
+          return _FakeEdgeSocket([
+            _audioFrame('X-RequestId:1\r\nPath:audio\r\n', mp3),
+            'X-RequestId:1\r\nPath:turn.end\r\n\r\n',
+          ]);
+        },
+      );
+      expect(connectCalls, 3);
+      expect(recovered.audio.bytes, Uint8List.fromList(mp3));
+      expect(isEdgeTtsCircuitOpen(now), isFalse);
+    });
+
+    test('network cooldown guards: cancels, spaced failures, success resets, late pre-trip success, and 403 precedence', () async {
+      final mp3 = [0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB];
+      var now = DateTime.utc(2027, 1, 1, 15, 10, 0);
+      setEdgeTtsCircuitBreakerClock(() => now);
+
+      // 1. User cancellation during connect NEVER counts toward network failure streak.
+      for (var i = 0; i < 3; i++) {
+        final cancel = Completer<void>();
+        final req = fetchEdgeTtsWithTimings(
+          '用户取消$i',
+          useCache: false,
+          cancel: cancel.future,
+          connect: (_, _) => Completer<EdgeTtsSocket>().future,
+        );
+        cancel.complete();
+        await expectLater(req, throwsA(isA<CompanionVoiceError>().having((e) => e.reason, 'reason', 'cancelled')));
+      }
+      expect(isEdgeTtsCircuitOpen(now), isFalse);
+
+      // 2. Two SocketExceptions separated by >60s do NOT trip the breaker.
+      await expectLater(
+        fetchEdgeTtsWithTimings('间隔失败1', useCache: false, connect: (_, _) async => throw const SocketException('blip')),
+        throwsA(isA<CompanionVoiceError>()),
+      );
+      now = now.add(const Duration(seconds: 61));
+      await expectLater(
+        fetchEdgeTtsWithTimings('间隔失败2', useCache: false, connect: (_, _) async => throw const SocketException('blip')),
+        throwsA(isA<CompanionVoiceError>()),
+      );
+      expect(isEdgeTtsCircuitOpen(now), isFalse);
+
+      // 3. A successful synthesis resets the streak so a subsequent single failure does not trip.
+      await fetchEdgeTtsWithTimings(
+        '中间成功',
+        useCache: false,
+        connect: (_, _) async => _FakeEdgeSocket([
+          _audioFrame('X-RequestId:1\r\nPath:audio\r\n', mp3),
+          'X-RequestId:1\r\nPath:turn.end\r\n\r\n',
+        ]),
+      );
+      await expectLater(
+        fetchEdgeTtsWithTimings('成功后单次失败', useCache: false, connect: (_, _) async => throw const SocketException('blip')),
+        throwsA(isA<CompanionVoiceError>()),
+      );
+      expect(isEdgeTtsCircuitOpen(now), isFalse);
+
+      // 4. Late pre-trip concurrent success cannot clear a newly opened 60s network cooldown;
+      //    only a post-trip bypassCircuitBreaker probe clears it.
+      resetEdgeTtsCircuitBreaker();
+      setEdgeTtsCircuitBreakerClock(() => now);
+      final earlyGate = Completer<EdgeTtsSocket>();
+      final earlyReq = fetchEdgeTtsWithTimings('早发并发', useCache: false, connect: (_, _) => earlyGate.future);
+      now = now.add(const Duration(seconds: 1));
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          fetchEdgeTtsWithTimings('连续断网$i', useCache: false, connect: (_, _) async => throw const SocketException('offline')),
+          throwsA(isA<CompanionVoiceError>()),
+        );
+      }
+      expect(isEdgeTtsCircuitOpen(now), isTrue);
+      earlyGate.complete(
+        _FakeEdgeSocket([
+          _audioFrame('X-RequestId:e\r\nPath:audio\r\n', mp3),
+          'X-RequestId:e\r\nPath:turn.end\r\n\r\n',
+        ]),
+      );
+      await earlyReq;
+      expect(isEdgeTtsCircuitOpen(now), isTrue);
+
+      await fetchEdgeTtsWithTimings(
+        '探测恢复',
+        useCache: false,
+        bypassCircuitBreaker: true,
+        connect: (_, _) async => _FakeEdgeSocket([
+          _audioFrame('X-RequestId:p\r\nPath:audio\r\n', mp3),
+          'X-RequestId:p\r\nPath:turn.end\r\n\r\n',
+        ]),
+      );
+      expect(isEdgeTtsCircuitOpen(now), isFalse);
+
+      // 5. Active 5-minute 403 cooldown is never downgraded to a 60s network cooldown by preview SocketExceptions.
+      resetEdgeTtsCircuitBreaker();
+      setEdgeTtsCircuitBreakerClock(() => now);
+      await expectLater(
+        fetchEdgeTtsWithTimings('先403', useCache: false, connect: (_, _) async => throw const EdgeTtsHttpException(403)),
+        throwsA(isA<CompanionVoiceError>()),
+      );
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          fetchEdgeTtsWithTimings(
+            '预览断网$i',
+            useCache: false,
+            bypassCircuitBreaker: true,
+            connect: (_, _) async => throw const SocketException('offline'),
+          ),
+          throwsA(isA<CompanionVoiceError>()),
+        );
+      }
+      // At +2 minutes, 403 cooldown must STILL be open with 'edge-tts 403 cooldown' (not expired at +60s).
+      now = now.add(const Duration(minutes: 2));
+      expect(isEdgeTtsCircuitOpen(now), isTrue);
+      await expectLater(
+        fetchEdgeTtsWithTimings('保持403冷却', useCache: false, connect: (_, _) => throw StateError('blocked')),
+        throwsA(isA<CompanionVoiceError>().having((e) => e.reason, 'reason', 'edge-tts 403 cooldown')),
+      );
     });
 
     test('concurrent request started before a 403 trip completing late does not clear the new cooldown window', () async {
@@ -1343,9 +1597,22 @@ void main() {
       );
       addTearDown(container.dispose);
 
+      const longStep1 =
+          '第一句先完整讲解切线斜率的几何意义与割线极限过程，逐项核对已知前提、参数取值范围、单调区间划分与端点连续性，确保推导起点清晰准确，'
+          '随后把原函数按求导与运算法则展开并整理各项系数与符号变化，把核心变形步骤完整交代清楚，再对照题目条件复核边界约束、特殊点取值与几何含义，'
+          '把整段开篇分析彻底讲透并做好衔接准备再推进到下一环节，不遗漏任何前提条件。第二句再看导数的定义与单调性判定。';
+      const longStep2 =
+          '第二步骤先列出导数为零的方程并找出全部临界点位置，逐项核对已知前提、参数取值范围、单调区间划分与端点连续性，确保推导起点清晰准确，'
+          '随后把原函数按求导与运算法则展开并整理各项系数与符号变化，把核心变形步骤完整交代清楚，再对照题目条件复核边界约束、特殊点取值与几何含义，'
+          '把整段开篇分析彻底讲透并做好衔接准备再推进到下一环节，不遗漏任何前提条件。再代入区间端点比较最大值与最小值。';
+      const longStep3 =
+          '切回上一步重新仔细检查每一项的正负号与边界条件，逐项核对已知前提、参数取值范围、单调区间划分与端点连续性，确保推导起点清晰准确，'
+          '随后把原函数按求导与运算法则展开并整理各项系数与符号变化，把核心变形步骤完整交代清楚，再对照题目条件复核边界约束、特殊点取值与几何含义，'
+          '把整段开篇分析彻底讲透并做好衔接准备再推进到下一环节，不遗漏任何前提条件。确认区间端点取值没有遗漏。';
+
       final ctrl = container.read(readAloudProvider.notifier);
       ctrl.setPlaybackRate(1.5);
-      await ctrl.toggle('step-1', '第一句先完整讲解切线斜率的几何意义与割线极限过程。第二句再看导数的定义与单调性判定。');
+      await ctrl.toggle('step-1', longStep1);
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
       expect(speakCalls.length, greaterThanOrEqualTo(2));
@@ -1363,7 +1630,7 @@ void main() {
 
       // Starting a fresh utterance after natural completion still flushes only its first chunk.
       final beforeSecond = speakCalls.length;
-      await ctrl.toggle('step-2', '第二步骤先列出导数为零的方程并找出全部临界点位置。再代入区间端点比较最大值与最小值。');
+      await ctrl.toggle('step-2', longStep2);
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
       expect(speakCalls.length, greaterThanOrEqualTo(beforeSecond + 2));
@@ -1374,7 +1641,7 @@ void main() {
 
       // Interrupting mid-utterance also sends flush=true on the replacement's first chunk only.
       final beforeThird = speakCalls.length;
-      await ctrl.toggle('step-3', '切回上一步重新仔细检查每一项的正负号与边界条件。确认区间端点取值没有遗漏。');
+      await ctrl.toggle('step-3', longStep3);
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
       expect(speakCalls.length, greaterThanOrEqualTo(beforeThird + 2));
@@ -1442,7 +1709,12 @@ void main() {
 
       final ctrl = container.read(readAloudProvider.notifier);
       ctrl.setPlaybackRate(1.25);
-      await ctrl.toggle('edge-403-step', '第一句先完整讲解切线斜率的几何意义与割线极限过程。第二句再看导数的定义与单调性判定。');
+      await ctrl.toggle(
+        'edge-403-step',
+        '第一句先完整讲解切线斜率的几何意义与割线极限过程，逐项核对已知前提、参数取值范围、单调区间划分与端点连续性，确保推导起点清晰准确，'
+        '随后把原函数按求导与运算法则展开并整理各项系数与符号变化，把核心变形步骤完整交代清楚，再对照题目条件复核边界约束、特殊点取值与几何含义，'
+        '把整段开篇分析彻底讲透并做好衔接准备再推进到下一环节，不遗漏任何前提条件。第二句再看导数的定义与单调性判定。',
+      );
 
       final wait = Stopwatch()..start();
       while (speakCalls.length < 2 && wait.elapsed < const Duration(seconds: 2)) {
@@ -1455,6 +1727,76 @@ void main() {
       expect(speakCalls[0]['rate'], closeTo(1.25, 1e-6));
       expect(speakCalls[1]['flush'], isFalse);
       expect(speakCalls[1]['rate'], closeTo(1.25, 1e-6));
+    });
+
+    test('open Edge TTS 60s network cooldown triggers instant system TTS fallback without stalling', () async {
+      SharedPreferences.setMockInitialValues({});
+      const channel = MethodChannel('dsh/companion_voice');
+      final speakCalls = <Map<Object?, Object?>>[];
+      final tempDir = await Directory.systemTemp.createTemp('dsh-edge-net-fallback-');
+      addTearDown(() async {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'speak') {
+          final args = Map<Object?, Object?>.from(call.arguments as Map);
+          speakCalls.add(args);
+          scheduleMicrotask(() async {
+            await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.handlePlatformMessage(
+              channel.name,
+              const StandardMethodCodec().encodeMethodCall(MethodCall('event', {'type': 'start', 'id': args['id']})),
+              (_) {},
+            );
+            await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.handlePlatformMessage(
+              channel.name,
+              const StandardMethodCodec().encodeMethodCall(MethodCall('event', {'type': 'done', 'id': args['id']})),
+              (_) {},
+            );
+          });
+        }
+        return switch (call.method) {
+          'ready' || 'speak' || 'play' => true,
+          _ => null,
+        };
+      });
+
+      final now = DateTime.utc(2027, 1, 1, 16, 15, 0);
+      setEdgeTtsCircuitBreakerClock(() => now);
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          fetchEdgeTtsWithTimings(
+            '触发网络熔断$i',
+            useCache: false,
+            connect: (_, _) async => throw const SocketException('Network is unreachable'),
+          ),
+          throwsA(isA<CompanionVoiceError>()),
+        );
+      }
+      expect(isEdgeTtsCircuitOpen(now), isTrue);
+
+      final container = ProviderContainer(
+        overrides: [
+          companionVoiceFolderProvider.overrideWithValue(() async => tempDir),
+          speechVoiceSettingsProvider.overrideWith(
+            () => _FixedSpeechVoiceSettings(const CompanionVoiceSettings(source: CompanionVoiceSource.edge)),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final sw = Stopwatch()..start();
+      await container.read(readAloudProvider.notifier).toggle('edge-net-step', '网络冷却期间直接回退系统朗读。');
+      while (speakCalls.isEmpty && sw.elapsed < const Duration(seconds: 2)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      sw.stop();
+
+      expect(sw.elapsedMilliseconds, lessThan(1000));
+      expect(container.read(speechSpeakerProvider).lastError, 'edge-tts network cooldown');
+      expect(speakCalls, hasLength(1));
+      expect(speakCalls.single['flush'], isTrue);
     });
 
     test('ReadAloudController persists playbackRate under speech_read_aloud_rate_v1 and restores on restart', () async {

@@ -355,11 +355,13 @@ class SpeechChunker {
   ///
   /// Streaming voice calls (`streaming: true`) keep a short comma-breakable
   /// first piece (`first: 8`) for low first-token latency; full-text read-aloud
-  /// (`streaming: false`) avoids splitting an opening sentence at a short comma
-  /// pause so playback stays continuous while matching prefetched cache keys 1:1.
+  /// (`streaming: false`) keeps typical 50–150 char board steps in a single
+  /// clip (`first: 160, target: 160, max: 200`) so playback gets instant exact
+  /// `audioDurationMs` calibration with zero mid-step MediaPlayer teardown gap,
+  /// while matching prefetched cache keys 1:1.
   factory SpeechChunker.forSpeakerOut({bool streaming = false}) => streaming
       ? SpeechChunker(first: 8, target: 60, max: 200, splitFirstOnPause: true)
-      : SpeechChunker(first: 24, target: 60, max: 200, splitFirstOnPause: false);
+      : SpeechChunker(first: 160, target: 160, max: 200, splitFirstOnPause: false);
 
   final int first;
   final int target;

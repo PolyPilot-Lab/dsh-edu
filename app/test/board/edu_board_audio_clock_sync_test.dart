@@ -229,7 +229,10 @@ void main() {
           );
 
       final mp3 = Uint8List.fromList([0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB]);
-      const chunk1 = '第一句先完整写出目标函数、定义域与全部边界条件。';
+      const chunk1 =
+          '第一句先完整写出目标函数、定义域与全部边界条件，逐项核对已知前提、参数取值范围、单调区间划分与端点连续性，确保推导起点清晰准确，'
+          '随后把原函数按求导与运算法则展开并整理各项系数与符号变化，把核心变形步骤完整交代清楚，再对照题目条件复核边界约束、特殊点取值与几何含义，'
+          '把整段开篇分析彻底讲透并做好衔接准备再推进到下一环节，不遗漏任何前提条件。';
       const chunk2 = '第二句把结论写完整。';
       const msg2Text = '切换后的新内容。';
       expect(chunkForSpeakerOut('$chunk1$chunk2'), [chunk1, chunk2]);
@@ -344,6 +347,88 @@ void main() {
       expect(stopped.audioDurationMs, isNull);
       expect(stopped.boundariesComplete, isFalse);
       expect(stopped.playbackBoundaries, isEmpty);
+    });
+
+    test('typical 50-150 char multi-sentence board step stays singleClip with instant audioDurationMs calibration', () async {
+      const channel = MethodChannel('dsh/companion_voice');
+      final tempDir = Directory.systemTemp.createTempSync('read-aloud-single-clip-');
+      final playedIds = <String>[];
+      final firstPlayed = Completer<String>();
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'play') {
+          final id = (call.arguments as Map)['id'] as String?;
+          if (id != null) {
+            playedIds.add(id);
+            if (!firstPlayed.isCompleted) firstPlayed.complete(id);
+          }
+        }
+        return switch (call.method) {
+          'ready' || 'play' || 'speak' => true,
+          _ => null,
+        };
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      Future<void> emitNative(String type, String id) =>
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.handlePlatformMessage(
+            channel.name,
+            const StandardMethodCodec().encodeMethodCall(MethodCall('event', {'type': type, 'id': id})),
+            (_) {},
+          );
+
+      // 114-char multi-sentence board step (previously split into 2-3 clips causing AV drift).
+      const boardStepText =
+          '第一步先完整写出目标函数与定义域范围，并标注端点是否取等。'
+          '第二步利用幂函数与链式求导法则展开求导，特别注意内外层导数的符号变化。'
+          '第三步令一阶导数为零求驻点，并结合单调区间比较端点取值写出结论。';
+      expect(boardStepText.length, inInclusiveRange(50, 150));
+      expect(chunkForSpeakerOut(boardStepText), [boardStepText]);
+
+      final mp3 = Uint8List.fromList([0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB]);
+      edgeTtsCache.put(
+        EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: boardStepText),
+        EdgeTtsSynthesisResult(
+          audio: CompanionVoiceAudio(mp3, 'mp3', durationMs: 6300),
+          boundaries: const [
+            EdgeWordBoundary(offsetMs: 0, durationMs: 1200, text: '第一步'),
+            EdgeWordBoundary(offsetMs: 2400, durationMs: 1500, text: '第二步'),
+            EdgeWordBoundary(offsetMs: 5100, durationMs: 1200, text: '结论'),
+          ],
+        ),
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          companionVoiceClientProvider.overrideWithValue(
+            () => MockClient((_) async => throw StateError('unexpected HTTP')),
+          ),
+          companionVoiceFolderProvider.overrideWithValue(() async => tempDir),
+          speechVoiceSettingsProvider.overrideWith(
+            () => _FixedVoiceSettings(const CompanionVoiceSettings(source: CompanionVoiceSource.edge)),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ctrl = container.read(readAloudProvider.notifier);
+      ctrl.setPlaybackRate(1.0);
+      await ctrl.toggle('board-step-1', boardStepText, onError: (e) => fail('unexpected error: $e'));
+
+      final id1 = await firstPlayed.future.timeout(const Duration(seconds: 5));
+      await emitNative('start', id1);
+      await Future<void>.delayed(Duration.zero);
+
+      final playing = container.read(readAloudProvider);
+      expect(playedIds, hasLength(1), reason: 'zero mid-step MediaPlayer split or teardown gap');
+      expect(playing.phase, ReadAloudPhase.playing);
+      expect(playing.boundariesComplete, isTrue);
+      expect(playing.audioDurationMs, 6300);
+
+      ctrl.stop();
     });
   });
 

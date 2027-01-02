@@ -221,6 +221,35 @@ print('不读');
       chunker.add('……\n好。');
       expect(chunker.take(final_: true), ['好。']);
     });
+
+    test('forSpeakerOut(streaming: false) keeps typical 50-150 char board steps in one clip', () {
+      const boardStep =
+          '第一步先写出目标函数的定义域与区间端点。'
+          '第二步对原函数按幂函数与链式求导法则展开，注意负号不要遗漏。'
+          '第三步把驻点代入检验单调性并写出最终结论。';
+      expect(boardStep.length, inInclusiveRange(50, 150));
+      expect(chunkForSpeakerOut(boardStep), [boardStep]);
+
+      // Longer multi-sentence text exceeding 160..200 still splits cleanly at sentence boundaries.
+      const longStep =
+          '第一句先完整写出目标函数、定义域与全部边界条件，逐项核对已知前提、参数取值范围、单调区间划分与端点连续性，确保推导起点清晰准确，'
+          '随后把原函数按求导与运算法则展开并整理各项系数与符号变化，把核心变形步骤完整交代清楚，再对照题目条件复核边界约束、特殊点取值与几何含义，'
+          '把整段开篇分析彻底讲透并做好衔接准备再推进到下一环节，不遗漏任何前提条件。'
+          '第二句代入切点坐标核验最终斜率结论。';
+      final chunks = chunkForSpeakerOut(longStep);
+      expect(chunks, hasLength(2));
+      expect(chunks.first, endsWith('。'));
+      expect(chunks.first.length, lessThanOrEqualTo(200));
+      expect(chunks.join(), longStep);
+    });
+
+    test('forSpeakerOut(streaming: true) preserves fast first:8 comma splitting for voice calls', () {
+      final streaming = SpeechChunker.forSpeakerOut(streaming: true);
+      expect(streaming.first, 8);
+      expect(streaming.splitFirstOnPause, isTrue);
+      streaming.add('好的，这周末北京以晴为主，周六最高二十度');
+      expect(streaming.take(), ['好的，这周末北京以晴为主，']);
+    });
   });
 
   group('DeepSeekOut', () {
@@ -350,8 +379,12 @@ print('不读');
 
       out
         ..add(
-          '第一句先完整写出目标函数、定义域与全部边界条件。'
-          '第二句仔细检查求导过程中的负号变化，把复合函数外层导数和内层导数逐项展开并化简分子分母的公共因子，确认各项符号都没有遗漏。'
+          '第一句先完整写出目标函数、定义域与全部边界条件，逐项核对已知前提、参数取值范围、单调区间划分与端点连续性，确保推导起点清晰准确，'
+          '随后把原函数按求导与运算法则展开并整理各项系数与符号变化，把核心变形步骤完整交代清楚，再对照题目条件复核边界约束、特殊点取值与几何含义，'
+          '把整段开篇分析彻底讲透并做好衔接准备再推进到下一环节，不遗漏任何前提条件。'
+          '第二句仔细检查求导过程中的负号变化，把复合函数外层导数和内层导数逐项展开并化简分子分母的公共因子，确认各项符号都没有遗漏，'
+          '接着列出全部驻点与不可导点并划分单调子区间，逐一判断一阶导数在每个区间内的正负号变化方向，同时结合端点函数值与变化趋势核对极值形态，'
+          '把这一整段推导过程完整梳理清楚再准备衔接最后的结论验证环节，确保每步推导都严谨可靠。'
           '第三句最后代入切点坐标核验最终斜率结论。',
         )
         ..finish();
