@@ -7,6 +7,7 @@ import 'package:dsh_app/desktop/ui/desktop_bits.dart' show DesktopHover;
 import 'package:dsh_app/desktop/ui/window_controls.dart';
 import 'package:dsh_app/desktop/window.dart';
 import 'package:dsh_app/state/edu_desk_theme.dart';
+import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
 import 'package:dsh_app/ui/shell/page_frame.dart';
 import 'package:dsh_app/ui/chat/model_sheet.dart' show ModelChip;
@@ -26,7 +27,9 @@ import 'support.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('desk search fills the space before model and board and opens search', (tester) async {
+  testWidgets('desk search fills the space before model and opens search, and active sessions restore board', (
+    tester,
+  ) async {
     useDesktop(tester, DesktopWindow.minimumSize);
     freezeClocks();
     addTearDown(thawClocks);
@@ -45,13 +48,12 @@ void main() {
       expect(search, findsOneWidget);
       final field = tester.getRect(search);
       final model = tester.getRect(find.byType(ModelChip).first);
-      final board = tester.getRect(find.byKey(const ValueKey('chat-edu-board')));
+      // Desktop Home Desk already renders the whiteboard card, so the header omits the duplicate board button.
+      expect(find.byKey(const ValueKey('chat-edu-board')), findsNothing);
       expect(field.height, 44);
-      expect(field.top, board.top);
-      expect(field.bottom, board.bottom);
       expect(field.top, model.top);
       expect(field.bottom, model.bottom);
-      expect(model.left - field.right, closeTo(board.left - model.right, 0.1));
+      expect(model.left - field.right, greaterThan(0));
       return field.width;
     }
 
@@ -73,6 +75,16 @@ void main() {
     await tester.tap(search);
     await settleFrames();
     expect(find.byType(SessionSearchPage), findsOneWidget);
+
+    // Popping search and entering an active session restores the header whiteboard button aligned with ModelChip.
+    Navigator.of(tester.element(find.byType(SessionSearchPage))).pop();
+    await settleFrames();
+    container.read(currentSessionProvider.notifier).select('a');
+    await settleFrames();
+    final model = tester.getRect(find.byType(ModelChip).first);
+    final board = tester.getRect(find.byKey(const ValueKey('chat-edu-board')));
+    expect(board.top, model.top);
+    expect(board.bottom, model.bottom);
   });
 
   testWidgets('macOS uses one transparent toolbar with traffic lights clear of root navigation', (tester) async {

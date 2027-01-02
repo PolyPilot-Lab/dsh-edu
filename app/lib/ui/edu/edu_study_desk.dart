@@ -417,16 +417,17 @@ class EduStudyDesk extends StatelessWidget {
             children: [
               if (statusStrip != null) ...[enter(statusStrip), SizedBox(height: isRail ? 12 : (isPhone ? 14 : 18))],
               if (isRail) ...[
-                enter(
-                  _CompactImportTile(
-                    key: importCardKey,
-                    palette: palette,
-                    enabled: connected && onImportMaterial != null,
-                    onTap: onImportMaterial,
+                if (!hideImportCard)
+                  enter(
+                    _CompactImportTile(
+                      key: importCardKey,
+                      palette: palette,
+                      enabled: connected && onImportMaterial != null,
+                      onTap: onImportMaterial,
+                    ),
                   ),
-                ),
                 if (showShelf) ...[
-                  const SizedBox(height: 12),
+                  if (!hideImportCard) const SizedBox(height: 12),
                   enter(
                     _SubjectNotebookShelf(
                       subjects: subjects,
@@ -437,7 +438,7 @@ class EduStudyDesk extends StatelessWidget {
                     ),
                   ),
                 ],
-                const SizedBox(height: 12),
+                if (!hideImportCard || showShelf) const SizedBox(height: 12),
                 enter(
                   _FocusedStartersBlock(
                     palette: palette,
@@ -452,15 +453,17 @@ class EduStudyDesk extends StatelessWidget {
                 ),
                 buildOnboardingFooter(12),
               ] else if (isPhone) ...[
-                enter(
-                  _PhoneImportPrimaryAction(
-                    key: importPrimaryKey,
-                    palette: palette,
-                    enabled: connected && onImportMaterial != null,
-                    onTap: onImportMaterial,
+                if (!hideImportCard) ...[
+                  enter(
+                    _PhoneImportPrimaryAction(
+                      key: importPrimaryKey,
+                      palette: palette,
+                      enabled: connected && onImportMaterial != null,
+                      onTap: onImportMaterial,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 12),
+                  const SizedBox(height: 12),
+                ],
                 enter(
                   _CompactBoardHeroCard(
                     key: compactBoardCardKey,
@@ -865,7 +868,7 @@ class _ResumeStudyPill extends StatelessWidget {
     return Semantics(
       button: true,
       enabled: tap != null,
-      label: label,
+      label: '$label，${item.status.badge}',
       excludeSemantics: true,
       onTap: tap,
       child: Pressable(
@@ -1343,15 +1346,6 @@ class _CompactBoardHeroCard extends StatelessWidget {
                                       ),
                                     ),
                                   ],
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Flexible(
-                                child: Text(
-                                  boardPalette.isDark ? '护眼黑板' : '暖白板',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.labelSmall?.copyWith(color: boardPalette.inkMuted),
                                 ),
                               ),
                             ],

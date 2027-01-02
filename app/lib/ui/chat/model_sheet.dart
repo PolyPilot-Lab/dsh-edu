@@ -13,6 +13,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
+import '../../state/edu_edition.dart';
 import '../../state/models_state.dart';
 import '../../state/settings_state.dart';
 import '../common/app_sheet.dart';
@@ -69,7 +70,10 @@ String effortLabel(String id, [String? fallback]) => switch (id) {
   _ => fallback ?? id,
 };
 
-bool _showsEffortChipSuffix(String? effort) => effort != null && effort != 'off' && effort != 'none';
+bool _showsEffortChipSuffix(String? effort) {
+  final normalized = effort?.trim().toLowerCase();
+  return normalized != null && normalized.isNotEmpty && normalized != 'off' && normalized != 'none';
+}
 
 /// The model in a phone's open composer: a plain pill beside the +, the same weight as
 /// it, saying what this message goes out with and a tap from changing it.
@@ -187,8 +191,9 @@ class ModelChip extends ConsumerWidget {
     final theme = Theme.of(context);
     final catalog = ref.watch(currentModelCatalogProvider);
     final effective = selection ?? catalog?.defaultSelection;
+    final edu = theme.extension<EduStudioPalette>() != null || ref.watch(eduEditionProvider);
     final effort = effective?.reasoningEffort;
-    final visibleEffort = _showsEffortChipSuffix(effort) ? effort : null;
+    final visibleEffort = (!edu || _showsEffortChipSuffix(effort)) ? effort : null;
     final separator = theme.extension<EduStudioPalette>() != null ? '  ' : ' · ';
     final label = modelShortName(effective, catalog);
     final quick = AppMotion.of(context, AppMotion.quick);

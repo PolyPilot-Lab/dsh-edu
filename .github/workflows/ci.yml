@@ -134,6 +134,7 @@ jobs:
             test/shell/shell_logic_test.dart \
             test/shell/root_gate_autostart_test.dart \
             test/desktop/desktop_render_perf_test.dart \
+            test/desktop/macos_native_test.dart \
             test/desktop/quit_agents_test.dart \
             test/speech/edge_tts_test.dart \
             test/companion/companion_voice_test.dart \

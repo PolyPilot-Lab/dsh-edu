@@ -364,7 +364,14 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
                                           ),
                                           _ => const SizedBox.shrink(),
                                         },
-                                      ),
+                                      )
+                                      else if (widget.status.spoken case final spoken?)
+                                        Semantics(
+                                          container: true,
+                                          liveRegion: true,
+                                          label: spoken,
+                                          child: const SizedBox.shrink(),
+                                        ),
                                     ],
                                   ),
                                 ),
@@ -551,7 +558,6 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
 
   bool get _showsStatusLine =>
       !widget.hideIdleStatus ||
-      widget.status.spoken != null ||
       widget.status.tone != StatusTone.ok ||
       widget.sessionStatus != null ||
       widget.detail != null;
