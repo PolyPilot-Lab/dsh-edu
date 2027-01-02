@@ -196,7 +196,11 @@ class EngineVoiceCloud implements VoiceCloud {
 final callRecognizerProvider = Provider<Future<VoiceCloud?> Function()>((ref) {
   return () async {
     final settings = ref.read(voiceSettingsProvider.notifier);
-    final mode = await settings.ready();
+    final raw = await settings.ready();
+    if (!ref.mounted) return null;
+    final mode = ref.read(eduEditionProvider) && ref.read(activeHostProvider).kind != HostKind.relay
+        ? voiceModeInEdu(raw)
+        : raw;
     final cloud = ref.read(voiceCloudProvider);
     Future<VoiceCloud?> engine() async {
       final client = ref.read(activeConnectionProvider).value?.client;
