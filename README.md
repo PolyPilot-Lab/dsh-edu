@@ -37,10 +37,10 @@
 
 | 期末复习卡点 | 普通 AI 对话 | DSH-EDU |
 | --- | --- | --- |
-| 看完解析以为自己会了 | 对话翻过即忘，容易假懂 | 看过提示或答案会留在「待独立过」，闭卷换题独立答对才算过 |
+| 看完解析以为自己会了 | 对话翻过即忘，容易假懂 | 看过提示或答案即落盘「待独立过」，闭卷换题独立答对才消账 |
 | 追问某一步把推导冲走 | 长文本来回翻页，思路断裂 | 原生 2D 无限白板旁侧拉出支线栏，不覆写原有板书与手写笔迹 |
-| 课件原答案直接露出来 | 粘贴整页易剧透，失去试做机会 | 离线拆题逐题遮挡参考答案，需要时点出处标签就能回看原页 |
-| 算错步骤靠 AI 凭感觉批 | 容易误判代数等价或口胡纠正 | 本机精确校验数学等价（`verify-math`）+ 手写演算纸圈出第一处错误 |
+| 课件原答案直接露出来 | 粘贴整页易剧透，失去试做机会 | 离线拆题逐题遮挡参考答案，需要时可点出处徽章回看原页 |
+| 算错步骤靠 AI 凭感觉批 | 容易误判代数等价或口胡纠正 | 本机精确数学等价核验（`verify-math`）+ 手写演算纸圈选首诊 |
 
 ### 界面预览
 
@@ -94,7 +94,7 @@
 - **离线拆题、原页对照与考前定时冲刺**（[app/lib/edu/](app/lib/edu/)、[edu_material_intake_sheet.dart](app/lib/ui/edu/edu_material_intake_sheet.dart)、[edu_source_viewer_sheet.dart](app/lib/ui/edu/edu_source_viewer_sheet.dart)、[edu_sprint_bar.dart](app/lib/ui/edu/edu_sprint_bar.dart)）：
   - 纯 Dart 离线提取 `TXT / MD / CSV / DOCX / PPTX / XLSX / PDF` 页码正文（[edu_material_parser.dart](app/lib/edu/edu_material_parser.dart)，内置 ZIP 炸弹、路径穿越、XXE 与提示词注入防线），自动拆题并默认遮挡参考答案与解析（[edu_exam_splitter.dart](app/lib/edu/edu_exam_splitter.dart)），通过统一工作台桥接层（[edu_workspace_bridge.dart](app/lib/edu/edu_workspace_bridge.dart)）持久化至离线科目书架；
   - 点击出处标签随时打开原页查看器高亮核对原文、按题展开原卷参考答案或一键「送上白板细讲」；
-  - 可选 15/25 分钟考前定时冲刺（`EduSprintController` + `EduSprintBar`），按「受助/错题优先 → 新题 → 已过题」排好顺序，一键「稍后再看」，结束时生成不剧透答案的复习单。
+  - 考前复习可选 30 分钟、2 小时、6 小时、1 天、2 天或 1 周（`EduSprintController` + `EduSprintBar`）。优先练习受助题和错题，遇到卡点可选「稍后再看」，结束时生成不含答案的复习单。
 - **闭卷换题复测与免 Key Edge TTS**（[study_ledger_state.dart](app/lib/state/study_ledger_state.dart)、[edu_closed_book_gate.dart](app/lib/ui/board/edu_closed_book_gate.dart)、[SKILL.md](app/assets/skills/dsh-edu/SKILL.md)、[edge_tts.dart](app/lib/speech/edge_tts.dart)）：
   - **3 条学习规则**：
     1. **真懂才算过**：答题前看过提示或答案会由本机原子写入器（`StudyLedgerLocalWriter` 与零依赖 [ledger.mjs](app/assets/skills/dsh-edu/ledger.mjs) 共用锁与格式协议）记录为 `assisted` / `viewed`，原题不能直接升级为 `independent_pass`；需在「闭卷复测」面板（`EduClosedBookGatePanel`）不看提示独立答对换结构新题（内置 `EduMathVerifier` / `verify-math` 本机精确有理数与代数等价校验，如 `2(x-1)+1 == 2x-1`、`12/32 == 3/8 == 0.375`）后，原题才算过关，并按 `1d → 3d → 7d → 14d` 安排可选间隔复测；论述题仅记录自核，不冒充掌握。
