@@ -510,5 +510,37 @@ void main() {
         }
       }
     });
+
+    test('edu tip pool stays distinct, study-focused, and isolated from non-edu pools', () {
+      expect(tipPhrasesFor(null, edu: true), equals(eduTipPhrases));
+      expect(tipPhrasesFor('android', edu: true), equals(eduTipPhrases));
+      expect(tipPhrasesFor(null, desktop: true, edu: true), equals(eduTipPhrases));
+      expect(eduTipPhrases.toSet().length, eduTipPhrases.length);
+      expect(eduTipPhrases, contains('看过提示的题会留在待复测里，换道新题独立做对才算过'));
+      for (final tip in eduTipPhrases) {
+        expect(tip.trim(), isNotEmpty);
+        expect(tip, isNot(contains('受助')));
+      }
+
+      final start = rareStart(rare: false);
+      final eduActivity = model(ActivityKind.thinking, turnStart: start);
+      final seenEduTips = <String>{};
+      String? prevTip;
+      for (var tipIndex = 0; tipIndex < 24; tipIndex++) {
+        final slot = 1 + tipIndex * 3;
+        final flavor = activityFlavor(eduActivity, eduActivity.since!.add(phraseWindow * slot), edu: true)!;
+        expect(flavor.source, FlavorSource.tip);
+        expect(eduTipPhrases, contains(flavor.text));
+        if (prevTip != null) {
+          expect(flavor.text, isNot(prevTip), reason: 'consecutive edu tips at slot $slot');
+        }
+        prevTip = flavor.text;
+        seenEduTips.add(flavor.text);
+      }
+      expect(seenEduTips.length, greaterThan(1));
+
+      // Non-EDU default pool stays unaffected by EDU-only copy.
+      expect(tipPhrasesFor(null, edu: false).toSet().intersection(eduTipPhrases.toSet()), isEmpty);
+    });
   });
 }

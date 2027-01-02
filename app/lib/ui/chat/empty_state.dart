@@ -112,7 +112,7 @@ const eduDefaultSuggestions = <ChatSuggestion>[
 List<String> eduDefaultTips() => const [
   '学习中可随时发送新问题，当前草稿会自动保留',
   '点击输入框左下角可拍照或上传讲义',
-  '查看提示的题目可重新换题验证',
+  '看过提示或答案的题会留在待复测里，点「换题重测」独立做对才算过',
   '在左侧书架可按科目整理资料与待复习题目',
 ];
 

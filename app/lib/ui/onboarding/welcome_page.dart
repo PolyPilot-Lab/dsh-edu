@@ -190,7 +190,7 @@ class _EduStudioHighlights extends StatelessWidget {
         : const [
             (AppIcons.write, 0, '互动白板边写边讲', '概念直觉与公式推导逐步板书，随时圈画追问'),
             (AppIcons.document, 1, '原卷导入遮答案', '贴题或拍讲义先留思考位，查完原页随时可走'),
-            (AppIcons.verified, 2, '防自欺独立复测', '如实区分受助与真会，换结构新题零提示过关'),
+            (AppIcons.verified, 2, '闭卷换题复测', '看过提示的不凑数，换一道新题独立做对才算过'),
           ];
 
     return DecoratedBox(
