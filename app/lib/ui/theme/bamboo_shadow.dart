@@ -13,7 +13,7 @@ abstract final class BambooShadow {
   static const _cropHeight = 292;
   static const _maxCacheEntries = 4;
 
-  static final _staticCache = <(int, int), _CachedBambooCorners>{};
+  static final _staticCache = <_CachedBambooCorners>[];
   static final _drawPaint = Paint()..filterQuality = FilterQuality.low;
 
   /// Total number of static corner pairs baked into offscreen [Image]s (tests).
@@ -24,24 +24,19 @@ abstract final class BambooShadow {
   @visibleForTesting
   static int get cachedEntryCount => _staticCache.length;
 
-  /// Removes and disposes cached static sprites derived from [photo].
+  /// Removes and disposes cached static sprites derived from [photo] or any clone of it.
   static void evict(Image photo) {
-    final photoId = identityHashCode(photo);
-    final toRemove = <(int, int)>[];
-    for (final entry in _staticCache.entries) {
-      final target = entry.value.photoRef.target;
-      if (entry.key.$2 == photoId || target == null || identical(target, photo)) {
-        toRemove.add(entry.key);
+    for (var i = _staticCache.length - 1; i >= 0; i--) {
+      final entry = _staticCache[i];
+      if (identical(entry.photoClone, photo) || entry.photoClone.isCloneOf(photo)) {
+        _staticCache.removeAt(i).dispose();
       }
-    }
-    for (final key in toRemove) {
-      _staticCache.remove(key)?.dispose();
     }
   }
 
   /// Disposes and clears all cached static corner sprites.
   static void clearCache() {
-    for (final entry in _staticCache.values) {
+    for (final entry in _staticCache) {
       entry.dispose();
     }
     _staticCache.clear();
@@ -135,25 +130,41 @@ abstract final class BambooShadow {
   }
 
   static _CachedBambooCorners _resolveStatic(Image photo, Color light) {
-    final key = (light.toARGB32(), identityHashCode(photo));
-    final existing = _staticCache.remove(key);
-    if (existing != null && identical(existing.photoRef.target, photo)) {
-      _staticCache[key] = existing;
-      return existing;
+    final argb = light.toARGB32();
+    for (var i = 0; i < _staticCache.length; i++) {
+      final existing = _staticCache[i];
+      if (existing.lightArgb == argb &&
+          (identical(existing.photoClone, photo) || existing.photoClone.isCloneOf(photo))) {
+        if (i != _staticCache.length - 1) {
+          _staticCache.removeAt(i);
+          _staticCache.add(existing);
+        }
+        return existing;
+      }
     }
-    existing?.dispose();
     if (_staticCache.length >= _maxCacheEntries) {
-      _staticCache.remove(_staticCache.keys.first)?.dispose();
+      _staticCache.removeAt(0).dispose();
     }
     final paint = _tintedPaint(light);
-    final entry = _CachedBambooCorners(
-      photoRef: WeakReference<Image>(photo),
-      topRight: _bakeCorner(photo, paint, opacity: 1.0, start: 0),
-      bottomLeft: _bakeCorner(photo, paint, opacity: 0.65, start: 120),
-    );
-    _staticCache[key] = entry;
-    bakedCount++;
-    return entry;
+    final photoClone = photo.clone();
+    Image? topRight;
+    try {
+      topRight = _bakeCorner(photo, paint, opacity: 1.0, start: 0);
+      final bottomLeft = _bakeCorner(photo, paint, opacity: 0.65, start: 120);
+      final entry = _CachedBambooCorners(
+        lightArgb: argb,
+        photoClone: photoClone,
+        topRight: topRight,
+        bottomLeft: bottomLeft,
+      );
+      _staticCache.add(entry);
+      bakedCount++;
+      return entry;
+    } catch (_) {
+      topRight?.dispose();
+      photoClone.dispose();
+      rethrow;
+    }
   }
 
   static Image _bakeCorner(Image photo, Paint tintedPaint, {required double opacity, required double start}) {
@@ -184,13 +195,20 @@ abstract final class BambooShadow {
 }
 
 class _CachedBambooCorners {
-  _CachedBambooCorners({required this.photoRef, required this.topRight, required this.bottomLeft});
+  _CachedBambooCorners({
+    required this.lightArgb,
+    required this.photoClone,
+    required this.topRight,
+    required this.bottomLeft,
+  });
 
-  final WeakReference<Image> photoRef;
+  final int lightArgb;
+  final Image photoClone;
   final Image topRight;
   final Image bottomLeft;
 
   void dispose() {
+    photoClone.dispose();
     topRight.dispose();
     bottomLeft.dispose();
   }

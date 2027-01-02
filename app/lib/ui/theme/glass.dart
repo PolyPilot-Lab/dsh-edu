@@ -227,9 +227,6 @@ class GlassSurface extends StatelessWidget {
   /// glass crisp while cutting wide-kernel GPU bandwidth.
   static const double skiaMaxBlurSigma = 10.0;
 
-  /// Compatibility alias for [skiaMaxBlurSigma].
-  static const double desktopSkiaMaxBlurSigma = skiaMaxBlurSigma;
-
   static bool get _useSkiaFastPath => !ui.ImageFilter.isShaderFilterSupported;
 
   static final _filters = <(double, double, bool), ImageFilterConfig>{};

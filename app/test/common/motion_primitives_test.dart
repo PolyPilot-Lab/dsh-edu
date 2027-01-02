@@ -91,7 +91,7 @@ void main() {
       expect(find.descendant(of: find.byType(ProgressiveBlur), matching: find.byType(DecoratedBox)), findsOneWidget);
     });
 
-    testWidgets('actually blurs sharp backdrop stripes inside the progressive band', (tester) async {
+    testWidgets('applies eased Skia soft-veil attenuation inside the progressive band', (tester) async {
       final shotKey = GlobalKey();
       Widget stripeScene({required bool blurOn}) => _harness(
         progressiveBlur: true,
@@ -161,10 +161,25 @@ void main() {
         reason: 'outer progressive edge must ease in softly from near-zero without an abrupt blur cliff',
       );
       expect(blurredInner, greaterThan(blurredOuter + 15));
-      expect(ProgressiveBlur.layerSigma(0, 7, 8), lessThan(0.15));
     });
 
-    testWidgets('degrades to zero BackdropFilter across all gate conditions', (tester) async {
+    testWidgets('degrades to zero BackdropFilter and zero soft veil across all gate conditions', (tester) async {
+      await tester.pumpWidget(
+        _harness(
+          progressiveBlur: true,
+          child: const SizedBox(
+            width: 300,
+            height: 200,
+            child: ProgressiveBlur(
+              direction: AxisDirection.down,
+              height: 48,
+              child: Text('passthrough'),
+            ),
+          ),
+        ),
+      );
+      expect(find.descendant(of: find.byType(ProgressiveBlur), matching: find.byType(DecoratedBox)), findsOneWidget);
+
       Future<void> expectZeroBlur({
         bool enabled = true,
         bool scopeFlag = true,
@@ -192,6 +207,7 @@ void main() {
         );
         expect(find.text('passthrough'), findsOneWidget);
         expect(find.byType(BackdropFilter), findsNothing);
+        expect(find.descendant(of: find.byType(ProgressiveBlur), matching: find.byType(DecoratedBox)), findsNothing);
       }
 
       await expectZeroBlur(enabled: false);

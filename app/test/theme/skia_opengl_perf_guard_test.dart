@@ -262,7 +262,6 @@ void main() {
 
   group('Zero-idle-ticker dark desk & RefreshRateService PassiveMotionHandle', () {
     test('applyEduStudioTheme enables hover-ready animateGlow on non-classic dark variants while keeping classic off', () {
-      expect(ui.ImageFilter.isShaderFilterSupported, isFalse);
       final darkBase = buildDarkTheme();
       for (final variant in EduDeskTheme.values) {
         final theme = applyEduStudioTheme(darkBase, variant: variant);
@@ -554,6 +553,20 @@ void main() {
       expect(counter2.saveLayerCount, 0);
       expect(counter2.drawImageCount, 1, reason: 'top veil region overlaps top-right corner only');
 
+      // Cloned Image handles (delivered by ImageStreamCompleter across stacked routes) must hit the same cache entry.
+      final clonedPhoto = photo.clone();
+      addTearDown(clonedPhoto.dispose);
+      expect(identical(photo, clonedPhoto), isFalse);
+      final recClone = ui.PictureRecorder();
+      final counterClone = _CountingCanvas(Canvas(recClone, Offset.zero & size));
+      BambooShadow.paint(counterClone, size, clonedPhoto, light, null, null);
+      recClone.endRecording().dispose();
+
+      expect(BambooShadow.bakedCount, 1, reason: 'cloned Image handles across routes must reuse baked sprites');
+      expect(BambooShadow.cachedEntryCount, 1);
+      expect(counterClone.saveLayerCount, 0);
+      expect(counterClone.drawImageCount, 2);
+
       // Pixel equivalence against the uncached dual-radial dstIn reference implementation.
       final refRec = ui.PictureRecorder();
       final refCanvas = Canvas(refRec, Offset.zero & size);
@@ -582,9 +595,44 @@ void main() {
       expect(nonZeroPixels, greaterThan(1000), reason: 'bamboo shadow actually painted visible corner pixels');
       expect(maxDelta, lessThanOrEqualTo(1), reason: 'cached static bamboo sprites must match uncached math');
 
-      // Eviction disposes entries cleanly.
-      BambooShadow.evict(photo);
+      // Eviction by a cloned handle disposes all matching entries cleanly.
+      BambooShadow.evict(clonedPhoto);
       expect(BambooShadow.cachedEntryCount, 0);
+
+      // LRU bound holds at most 4 entries and keeps recently-used lights cached.
+      const lights = <Color>[
+        Color(0xFF80F3B5),
+        Color(0xFFA2D6FF),
+        Color(0xFFC8F2A5),
+        Color(0xFFE0C8FF),
+        Color(0xFFFFD8A8),
+      ];
+      final bakesBefore = BambooShadow.bakedCount;
+      for (var i = 0; i < 4; i++) {
+        final rec = ui.PictureRecorder();
+        BambooShadow.paint(Canvas(rec, Offset.zero & size), size, photo, lights[i], null, null);
+        rec.endRecording().dispose();
+      }
+      expect(BambooShadow.cachedEntryCount, 4);
+      expect(BambooShadow.bakedCount, bakesBefore + 4);
+
+      // Touch lights[0] so lights[1] becomes least-recently-used.
+      final touchRec = ui.PictureRecorder();
+      BambooShadow.paint(Canvas(touchRec, Offset.zero & size), size, clonedPhoto, lights[0], null, null);
+      touchRec.endRecording().dispose();
+      expect(BambooShadow.bakedCount, bakesBefore + 4);
+
+      // Adding a 5th light evicts lights[1], keeping lights[0] cached.
+      final fifthRec = ui.PictureRecorder();
+      BambooShadow.paint(Canvas(fifthRec, Offset.zero & size), size, photo, lights[4], null, null);
+      fifthRec.endRecording().dispose();
+      expect(BambooShadow.cachedEntryCount, 4);
+      expect(BambooShadow.bakedCount, bakesBefore + 5);
+
+      final revisitZero = ui.PictureRecorder();
+      BambooShadow.paint(Canvas(revisitZero, Offset.zero & size), size, photo, lights[0], null, null);
+      revisitZero.endRecording().dispose();
+      expect(BambooShadow.bakedCount, bakesBefore + 5, reason: 'lights[0] remained MRU and must stay cached');
     });
   });
 }

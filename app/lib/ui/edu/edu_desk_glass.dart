@@ -103,6 +103,7 @@ class _EduDeskGlassState extends State<EduDeskGlass> with SingleTickerProviderSt
       painter: _DeskGlassPainter(
         board: widget.board,
         motion: _motion,
+        enabled: _motion.isEnabled,
         variant: theme.extension<EduStudioPalette>()?.variant,
         density: MediaQuery.devicePixelRatioOf(context),
         base: theme.colorScheme.surfaceContainer.withValues(alpha: blur ? 0.62 : 1),
@@ -110,8 +111,8 @@ class _EduDeskGlassState extends State<EduDeskGlass> with SingleTickerProviderSt
       ),
       child: GlowMotion.track(_motion.isEnabled ? _motion : null, RepaintBoundary(child: widget.child)),
     );
-    if (blur) {
-      panel = BackdropFilter(filter: _blurFilter, child: panel);
+    if (ui.ImageFilter.isShaderFilterSupported) {
+      panel = BackdropFilter(enabled: blur, filter: _blurFilter, child: panel);
     }
     return ClipRRect(borderRadius: AppShape.radiusMd, child: panel);
   }
@@ -124,10 +125,12 @@ class _DeskGlassPainter extends CustomPainter {
     required this.base,
     required this.accent,
     required this.motion,
+    required this.enabled,
     required this.variant,
   }) : super(repaint: motion.clock);
 
   final GlowMotion motion;
+  final bool enabled;
   final EduDeskTheme? variant;
   bool get soft => variant != EduDeskTheme.neon;
 
@@ -218,6 +221,7 @@ class _DeskGlassPainter extends CustomPainter {
   bool shouldRepaint(_DeskGlassPainter old) =>
       variant != old.variant ||
       board != old.board ||
+      enabled != old.enabled ||
       base != old.base ||
       accent != old.accent ||
       density != old.density;

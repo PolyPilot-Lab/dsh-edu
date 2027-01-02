@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -68,7 +67,6 @@ class ProgressiveBlur extends StatelessWidget {
   final Widget? child;
 
   static const _shaderAsset = 'shaders/fx/progressive_blur.frag';
-  static const _rampExponent = 2.2;
   static final ValueNotifier<ui.FragmentProgram?> _shaderProgram = ValueNotifier<ui.FragmentProgram?>(null);
   static bool _shaderRequested = false;
 
@@ -83,19 +81,6 @@ class ProgressiveBlur extends StatelessWidget {
           .then<void>((program) => _shaderProgram.value = program, onError: (Object _) {}),
     );
   }
-
-  /// 计算按 `t^2.2` 缓入曲线分段时第 [index] 段（0 到 [count]-1）的参考等效增量模糊 σ，
-  /// 使逐段叠加后的等效半径 `sqrt(Σ σ_k²)` 从近零平滑缓入至 [maxSigma]（供曲线校验测试使用）。
-  @visibleForTesting
-  static double layerSigma(int index, int count, double maxSigma) {
-    final prevTarget = index == 0 ? 0.0 : maxSigma * math.pow(index / count, _rampExponent).toDouble();
-    final nextTarget = maxSigma * math.pow((index + 1) / count, _rampExponent).toDouble();
-    return math.sqrt(math.max(0.0, nextTarget * nextTarget - prevTarget * prevTarget));
-  }
-
-  /// 计算第 [index] 层占整条模糊带的长度比例（1.0 递减至 1/[count]）。
-  @visibleForTesting
-  static double layerFraction(int index, int count) => 1.0 - (index / count);
 
   @override
   Widget build(BuildContext context) {
@@ -191,7 +176,7 @@ class ProgressiveBlur extends StatelessWidget {
         gradient: LinearGradient(
           begin: begin,
           end: end,
-          // Follows the same t^2.2 ease-in curve as the shader/stepped ramp so
+          // Follows the same t^2.2 ease-in curve as the shader ramp so
           // scrolling text dissolves into the bar without a hard boundary.
           colors: [
             base.withValues(alpha: 0),

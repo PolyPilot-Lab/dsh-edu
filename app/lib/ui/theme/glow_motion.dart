@@ -38,9 +38,6 @@ class GlowMotion {
   /// Whether glow motion is enabled for ambient drift and/or pointer hover.
   bool get isEnabled => _enabled;
 
-  /// Whether ambient drift ticks continuously even without an active hover pointer.
-  bool get ambientDrift => _ambientDrift;
-
   void setActive(bool active, {bool? ambientDrift}) {
     final nextDrift = ambientDrift ?? _ambientDrift;
     if (active == _enabled && nextDrift == _ambientDrift) return;
@@ -56,6 +53,7 @@ class GlowMotion {
     if (_ambientDrift || _target != null || _weight > _settleEpsilon) {
       _startClock();
     } else {
+      _weight = 0;
       if (clock.isAnimating) clock.stop();
       _passive.setActive(false);
     }
@@ -124,7 +122,11 @@ class GlowMotion {
 
         return MouseRegion(
           opaque: false,
-          onExit: motion == null ? null : (_) => motion._clearHoverTarget(),
+          onExit: motion == null
+              ? null
+              : (event) {
+                  if (event.kind == PointerDeviceKind.mouse) motion._clearHoverTarget();
+                },
           child: Listener(
             behavior: HitTestBehavior.translucent,
             onPointerHover: motion == null

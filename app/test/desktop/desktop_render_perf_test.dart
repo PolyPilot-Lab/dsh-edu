@@ -88,8 +88,8 @@ void main() {
     });
   });
 
-  group('GlassSurface desktop Skia blur and shadow fast paths', () {
-    testWidgets('desktop Skia resolves a single shared unbounded blur config capped at desktopSkiaMaxBlurSigma', (
+  group('GlassSurface Skia blur and shadow fast paths', () {
+    testWidgets('desktop Skia resolves a single shared unbounded blur config capped at skiaMaxBlurSigma', (
       tester,
     ) async {
       debugDesktop = true;
@@ -103,7 +103,7 @@ void main() {
         fallbackFill: Color(0xF5FFFFFF),
         hairline: Color(0x14000000),
         rim: Color(0xD9FFFFFF),
-        blurSigma: GlassSurface.desktopSkiaMaxBlurSigma,
+        blurSigma: GlassSurface.skiaMaxBlurSigma,
         saturation: 1.0,
       );
 

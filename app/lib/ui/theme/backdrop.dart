@@ -70,7 +70,7 @@ class _AppBackdropState extends State<AppBackdrop> with SingleTickerProviderStat
   ImageInfo? _bamboo;
   late final _bambooListener = ImageStreamListener((image, synchronous) {
     final previous = _bamboo?.image;
-    if (previous != null) BambooShadow.evict(previous);
+    if (previous != null && !image.image.isCloneOf(previous)) BambooShadow.evict(previous);
     _bamboo?.dispose();
     _bamboo = image;
     if (!synchronous) setState(() {});
@@ -84,8 +84,6 @@ class _AppBackdropState extends State<AppBackdrop> with SingleTickerProviderStat
     } else if (!enabled && _bambooStream != null) {
       _bambooStream!.removeListener(_bambooListener);
       _bambooStream = null;
-      final previous = _bamboo?.image;
-      if (previous != null) BambooShadow.evict(previous);
       _bamboo?.dispose();
       _bamboo = null;
       _bambooConsumers = math.max(0, _bambooConsumers - 1);
