@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'connection_state.dart';
+import 'edu_edition.dart';
 import 'hosts_state.dart';
 import 'read_list_cache.dart';
 import 'read_list_identity.dart';
@@ -47,6 +48,7 @@ final modelCatalogProvider = FutureProvider<ModelCatalog?>((ref) async {
   final identity = ref.watch(readListIdentityProvider);
   final cache = ref.read(readListCacheProvider);
   final officialKey = ref.watch(_officialSnapshotKeyProvider);
+  final isEdu = ref.watch(eduEditionProvider);
   ref.watch(settingsProvider.select((s) => s.apiKey));
   final sub = conn.client.hostEvents.listen((event) {
     if (event is HostReadyEvent || event is UnknownHostEvent && event.event == 'llm/adapters-updated') {
@@ -61,7 +63,7 @@ final modelCatalogProvider = FutureProvider<ModelCatalog?>((ref) async {
     if (refresh && ref.mounted) ref.invalidateSelf();
   });
   ref.onDispose(() => unawaited(sub.cancel()));
-  final catalog = await conn.client.listModels();
+  final catalog = applyEduDefaultEffort(await conn.client.listModels(), edu: isEdu);
   if (ref.mounted) {
     cache.stamp(catalog, identity, conn.client);
     cache.put(readListKey(identity, ReadListKind.models), catalog, () => CachedModels(catalog));
@@ -180,14 +182,46 @@ bool isValidModelSelection(ModelCatalog? catalog, ModelSelection? selection) {
   return effort == null || model.efforts.any((entry) => entry.id == effort);
 }
 
-/// The effort [model] starts at when it is picked: the engine's own default
-/// when the model names one (DeepSeek: 高), else 中, else its lowest level
-/// that thinks, else the first. A custom provider's models name no default
-/// (the adapter only knows a route-wide one), and the engine runs a selection
-/// without an effort as not thinking: so picking one must say which.
-String? startingEffort(ModelInfo model) {
+/// Applies DSH-EDU's default reasoning effort (`off` when supported) to
+/// [catalog.defaultSelection] when no reasoning effort was explicitly persisted.
+///
+/// Non-EDU builds and explicit persisted efforts are returned untouched.
+ModelCatalog applyEduDefaultEffort(ModelCatalog catalog, {required bool edu}) {
+  if (!edu) return catalog;
+  final selection = catalog.defaultSelection;
+  if (selection == null || selection.reasoningEffort != null) return catalog;
+  final model = findModel(catalog, selection);
+  if (model == null) return catalog;
+  final effort = startingEffort(model, edu: true);
+  if (effort == null) return catalog;
+  return ModelCatalog(
+    defaultSelection: ModelSelection(
+      provider: selection.provider,
+      model: selection.model,
+      reasoningEffort: effort,
+    ),
+    routableProviders: catalog.routableProviders,
+    groups: catalog.groups,
+    failures: catalog.failures,
+  );
+}
+
+/// The effort [model] starts at when it is picked.
+///
+/// In student EDU builds ([edu] == true), when no explicit user choice is
+/// supplied ([explicitEffort] is null or unsupported), models offering `'off'`
+/// or `'none'` start with thinking disabled to avoid hidden-CoT opening
+/// latency. Non-EDU builds preserve the upstream fallback: the engine's own
+/// default when the model names one (DeepSeek: 高), else 中, else its lowest
+/// level that thinks, else the first.
+String? startingEffort(ModelInfo model, {bool edu = eduEdition, String? explicitEffort}) {
   final ids = [for (final e in model.efforts) e.id];
   if (ids.isEmpty) return null;
+  if (explicitEffort != null && ids.contains(explicitEffort)) return explicitEffort;
+  if (edu) {
+    if (ids.contains('off')) return 'off';
+    if (ids.contains('none')) return 'none';
+  }
   if (model.defaultEffort case final effort? when ids.contains(effort)) return effort;
   if (ids.contains('medium')) return 'medium';
   for (final id in ids) {
@@ -196,19 +230,38 @@ String? startingEffort(ModelInfo model) {
   return ids.first;
 }
 
+/// Starting reasoning effort for [model] under the active [eduEditionProvider].
+final startingEffortProvider = Provider.autoDispose.family<String?, ModelInfo>(
+  (ref, model) => startingEffort(model, edu: ref.watch(eduEditionProvider)),
+);
+
+/// Effective default reasoning effort for the active host's default model.
+///
+/// Preserves any explicitly persisted effort on [ModelCatalog.defaultSelection]
+/// and otherwise delegates to [startingEffort] under [eduEditionProvider].
+final defaultReasoningEffortProvider = Provider<String?>((ref) {
+  final catalog = ref.watch(currentModelCatalogProvider);
+  final selection = catalog?.defaultSelection;
+  if (selection == null) return null;
+  if (selection.reasoningEffort case final explicit?) return explicit;
+  final model = findModel(catalog, selection);
+  if (model == null) return null;
+  return startingEffort(model, edu: ref.watch(eduEditionProvider));
+});
+
 /// The DeepSeek account's route. The Host lists its models from the account's
 /// own listing, fetched with the signed-in account's credential.
 const deepSeekAccountRoute = 'deepseek-account';
 
 /// [selection]'s model on the DeepSeek account route, keeping its effort
 /// where the account offers it; null when the catalog lists no such model.
-ModelSelection? accountRouteFor(ModelCatalog? catalog, ModelSelection selection) {
+ModelSelection? accountRouteFor(ModelCatalog? catalog, ModelSelection selection, {bool edu = eduEdition}) {
   final model = findModel(catalog, ModelSelection(provider: deepSeekAccountRoute, model: selection.model));
   if (model == null) return null;
   final keep = selection.reasoningEffort;
   return ModelSelection(
     provider: model.provider,
     model: model.id,
-    reasoningEffort: model.efforts.any((e) => e.id == keep) ? keep : startingEffort(model),
+    reasoningEffort: model.efforts.any((e) => e.id == keep) ? keep : startingEffort(model, edu: edu),
   );
 }
