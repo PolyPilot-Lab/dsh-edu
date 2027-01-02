@@ -47,6 +47,7 @@ final LinkedHashMap<String, List<EduBoardFence>> _fenceCache = LinkedHashMap<Str
 void clearEduBoardFenceCache() => _fenceCache.clear();
 
 final _candidate = RegExp(r'(```|~{3})[ \t]*(dsh-board(?:-stream)?)(?=[ \t]*\r?$)', multiLine: true);
+final _listFence = RegExp(r'(?:[-+*]|[0-9]{1,9}[.)])[ \t][^\n]*(?:```|~~~)');
 final _html = MarkdownHtml.defaults.extend(const {
   'details': HtmlTagSyntax.blockContent,
   'summary': HtmlTagSyntax.blockContent,
@@ -88,7 +89,7 @@ List<EduBoardFence> extractEduBoardFences(String text) {
 ///
 /// Returns `null` to fall back to [extractEduBoardFencesViaPlusparse] whenever
 /// [text] contains CRLF, blockquotes, HTML blocks, footnote definitions,
-/// indented code blocks, indented fences, or >=4-char `dsh-board` fences that
+/// list-item fences, indented code blocks or fences, or >=4-char `dsh-board` fences that
 /// require full Markdown container parsing for exact parity.
 List<EduBoardFence>? _tryFastScanTopLevelFences(String text) {
   final len = text.length;
@@ -134,6 +135,9 @@ List<EduBoardFence>? _tryFastScanTopLevelFences(String text) {
         // Blockquotes (`>`), HTML blocks (`<`), or footnote defs (`[^`) need Plusparse.
         if (first == 0x3E || first == 0x3C) return null;
         if (first == 0x5B && p + 1 < lineEnd && text.codeUnitAt(p + 1) == 0x5E) return null;
+        // A list marker can share the opening line. While streaming there may
+        // be no indented closing fence yet to trigger the container fallback.
+        if (_listFence.matchAsPrefix(text, p) != null) return null;
 
         if (first == 0x60 || first == 0x7E) {
           var q = p;

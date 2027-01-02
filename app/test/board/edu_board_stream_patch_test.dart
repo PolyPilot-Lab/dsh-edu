@@ -1083,6 +1083,19 @@ void main() {
       }
     });
 
+    test('a list item starting with an open board fence keeps its streaming preview', () {
+      for (final marker in ['- ', '* ', '+ ', '1. ', '12) ']) {
+        final indent = ' ' * marker.length;
+        const payload = r'{"steps":[{"body":"求 $x$ 的值"},';
+        final source = '$marker```dsh-board\n$indent$payload';
+        final fences = extractEduBoardFences(source);
+        expect(fences, hasLength(1), reason: marker);
+        expect(fences.single.payload, payload);
+        expect(fences.single.isClosed, isFalse);
+        expect(parseStreamingEduBoard(source)?.doc.steps.single.body, r'求 $x$ 的值');
+      }
+    });
+
     test('extractEduBoardFences fast path matches Plusparse AST output identically across Markdown edge cases', () {
       const cases = <String>[
         '普通开场\n```dsh-board\n{"title":"T","steps":[{"body":"a"}]}\n```\n后续文字',
