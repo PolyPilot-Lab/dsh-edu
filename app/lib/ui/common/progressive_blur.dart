@@ -36,7 +36,7 @@ class ProgressiveBlur extends StatelessWidget {
     this.child,
   });
 
-  /// Skia/OHOS 回退路径最多叠加的阶梯 [BackdropFilter] 层数（保持与既有 7 层渐进曲线一致）。
+  /// 兼容保留的参考分级数常量（与片段着色器 / 单 Pass 软遮罩共用 `t^2.2` 缓入曲线）。
   static const maxFallbackLayers = 7;
 
   /// 模糊增强的方向：
@@ -51,7 +51,7 @@ class ProgressiveBlur extends StatelessWidget {
   /// 最贴边处叠加后的目标等效模糊半径 σ（逻辑像素）。
   final double maxSigma;
 
-  /// Skia 回退路径的阶梯模糊层数（默认 7 层，受 [maxFallbackLayers] 封顶，与着色器共用 `t^2.2` 缓入曲线）。
+  /// 兼容保留的层级参数（需 > 0 才激活；Skia 路径统一使用单 Pass 软遮罩，不再堆叠多层模糊）。
   final int layers;
 
   /// 模糊强度（0..1），供滚动状态平滑驱动，避免外包 `Opacity` 切断背景采样。
@@ -84,8 +84,8 @@ class ProgressiveBlur extends StatelessWidget {
     );
   }
 
-  /// 计算 Skia 回退路径中第 [index] 层（从最宽最浅的 0 到最窄最深的 [count]-1）的增量模糊 σ，
-  /// 使逐层叠加后的等效半径 `sqrt(Σ σ_k²)` 按 `t^2.2` 从近零平滑缓入至 [maxSigma]。
+  /// 计算按 `t^2.2` 缓入曲线分段时第 [index] 段（0 到 [count]-1）的参考等效增量模糊 σ，
+  /// 使逐段叠加后的等效半径 `sqrt(Σ σ_k²)` 从近零平滑缓入至 [maxSigma]（供曲线校验测试使用）。
   @visibleForTesting
   static double layerSigma(int index, int count, double maxSigma) {
     final prevTarget = index == 0 ? 0.0 : maxSigma * math.pow(index / count, _rampExponent).toDouble();

@@ -261,13 +261,17 @@ void main() {
   });
 
   group('Zero-idle-ticker dark desk & RefreshRateService PassiveMotionHandle', () {
-    test('applyEduStudioTheme disables infinite animateGlow on Skia while preserving dark bamboo lighting', () {
+    test('applyEduStudioTheme enables hover-ready animateGlow on non-classic dark variants while keeping classic off', () {
       expect(ui.ImageFilter.isShaderFilterSupported, isFalse);
       final darkBase = buildDarkTheme();
       for (final variant in EduDeskTheme.values) {
         final theme = applyEduStudioTheme(darkBase, variant: variant);
         final style = theme.extension<DshThemeStyle>()!;
-        expect(style.animateGlow, isFalse, reason: 'variant=${variant.name} must not spin infinite Skia glow loop');
+        expect(
+          style.animateGlow,
+          variant != EduDeskTheme.classic,
+          reason: 'variant=${variant.name} enables hover-only glow tracking on non-classic dark themes',
+        );
         if (variant == EduDeskTheme.classic) {
           expect(style.bambooLight, isNull);
         } else {
@@ -332,6 +336,20 @@ void main() {
       expect(motion.clock.isAnimating, isFalse);
       expect(tester.binding.hasScheduledFrame, isFalse);
       expect(service.passiveTickerCount, 0);
+
+      // Stylus / Magic-Pencil hover must NEVER wake GlowMotion or pin passive tickers.
+      for (final kind in const [PointerDeviceKind.stylus, PointerDeviceKind.invertedStylus]) {
+        final stylus = await tester.createGesture(kind: kind);
+        await stylus.addPointer(location: Offset.zero);
+        addTearDown(stylus.removePointer);
+        await stylus.moveTo(tester.getCenter(find.byType(SizedBox).first));
+        await tester.pump();
+        expect(motion.clock.isAnimating, isFalse, reason: '$kind hover must not wake hover-only GlowMotion');
+        expect(service.passiveTickerCount, 0, reason: '$kind hover must not register a ticker');
+        expect(tester.binding.hasScheduledFrame, isFalse, reason: '$kind hover must schedule zero frames');
+        await stylus.moveTo(Offset.zero);
+        await tester.pump();
+      }
 
       // Mouse hover wakes pointer-follow under PassiveMotionHandle.
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
@@ -405,20 +423,13 @@ void main() {
       expect(service.passiveTickerCount, 0);
     });
 
-    testWidgets('AppBackdrop with explicit animateGlow stays idle on non-desktop and respects TickerMode', (
+    testWidgets('AppBackdrop with applyEduStudioTheme stays 0Hz idle on Skia, ignores stylus hover, wakes on mouse hover, and respects TickerMode', (
       tester,
     ) async {
       debugDesktop = false;
       final service = RefreshRateService.instance;
-      final base = buildDarkTheme();
-      final style = (base.extension<DshThemeStyle>() ?? const DshThemeStyle()).copyWith(animateGlow: true);
-      final theme = base.copyWith(
-        extensions: [
-          for (final ext in base.extensions.values)
-            if (ext is! DshThemeStyle) ext,
-          style,
-        ],
-      );
+      final theme = applyEduStudioTheme(buildDarkTheme(), variant: EduDeskTheme.neon);
+      expect(theme.extension<DshThemeStyle>()!.animateGlow, isTrue);
       final ticking = ValueNotifier(true);
       addTearDown(ticking.dispose);
 
@@ -436,11 +447,20 @@ void main() {
       );
       await tester.pump();
 
-      // Zero idle frames on touch/non-desktop even when a theme requests animateGlow.
+      // Zero idle frames on Skia even though applyEduStudioTheme sets animateGlow: true.
       expect(tester.binding.hasScheduledFrame, isFalse);
       expect(service.passiveTickerCount, 0);
 
-      // Hover wakes under PassiveMotionHandle; disabling TickerMode immediately releases it.
+      // Stylus hover over dark desk must NOT wake AppBackdrop glow drift.
+      final stylus = await tester.createGesture(kind: PointerDeviceKind.stylus);
+      await stylus.addPointer(location: Offset.zero);
+      addTearDown(stylus.removePointer);
+      await stylus.moveTo(const Offset(200, 200));
+      await tester.pump();
+      expect(service.passiveTickerCount, 0);
+      expect(tester.binding.hasScheduledFrame, isFalse);
+
+      // True mouse hover wakes under PassiveMotionHandle; disabling TickerMode immediately releases it.
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await mouse.addPointer(location: Offset.zero);
       addTearDown(mouse.removePointer);

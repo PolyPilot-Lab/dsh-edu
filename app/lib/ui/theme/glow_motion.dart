@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 
 import '../../performance/refresh_rate.dart';
@@ -121,7 +122,13 @@ class GlowMotion {
           onExit: motion == null ? null : (_) => motion._clearHoverTarget(),
           child: Listener(
             behavior: HitTestBehavior.translucent,
-            onPointerHover: motion == null ? null : (event) => hover(event.localPosition),
+            onPointerHover: motion == null
+                ? null
+                : (event) {
+                    // Only track true mouse hover; stylus/Magic-Pencil hover on tablets must
+                    // never wake ambient glow tickers or bypass BambooShadow's static cache.
+                    if (event.kind == PointerDeviceKind.mouse) hover(event.localPosition);
+                  },
             child: child,
           ),
         );

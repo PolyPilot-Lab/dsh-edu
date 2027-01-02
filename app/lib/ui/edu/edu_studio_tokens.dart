@@ -5,8 +5,6 @@
 // midnight blue / vivid green in dark mode) while preserving all upstream
 // DshColors, DshSurfaces, and DshThemeStyle extensions.
 
-import 'dart:ui' as ui;
-
 import 'package:flutter/material.dart';
 
 import '../../state/edu_desk_theme.dart';
@@ -691,7 +689,7 @@ ThemeData applyEduStudioTheme(
 
   final existingStyle = base.extension<DshThemeStyle>() ?? const DshThemeStyle();
   final studioStyle = existingStyle.copyWith(
-    animateGlow: isDark && !classic && ui.ImageFilter.isShaderFilterSupported,
+    animateGlow: isDark && !classic,
     bambooLight: isDark && !classic
         ? (bamboo
               ? const Color(0xFFC8F2A5)

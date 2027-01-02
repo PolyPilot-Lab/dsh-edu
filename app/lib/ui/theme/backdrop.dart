@@ -78,9 +78,9 @@ class _AppBackdropState extends State<AppBackdrop> with SingleTickerProviderStat
 
   void _syncPhoto(bool enabled) {
     if (enabled && _bambooStream == null) {
-      _bambooConsumers++;
       _bambooStream = const ExactAssetImage('assets/desk/bamboo.jpg').resolve(createLocalImageConfiguration(context))
         ..addListener(_bambooListener);
+      _bambooConsumers++;
     } else if (!enabled && _bambooStream != null) {
       _bambooStream!.removeListener(_bambooListener);
       _bambooStream = null;
@@ -1477,7 +1477,6 @@ class _VeilPainter extends CustomPainter {
     }
 
     canvas.saveLayer(rect, Paint());
-    if (f <= 0) canvas.clipRect(rect);
     // Paint only the veil band of the backdrop so live animated blurs filter the strip, not the whole screen.
     backdrop.paintRegion(canvas, size, rect);
     // Cover the entire subpass (including any rounded-out fractional edge) with
