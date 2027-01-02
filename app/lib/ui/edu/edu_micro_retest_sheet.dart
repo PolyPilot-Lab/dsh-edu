@@ -17,6 +17,10 @@ import '../theme/theme.dart';
 import 'edu_dictation_mic_button.dart';
 import 'edu_studio_tokens.dart';
 
+/// A null answer means an explicit reveal. Return an error to withhold
+/// feedback and keep the current attempt open for a retry.
+typedef EduMicroRetestRecorder = Future<String?> Function(EduMicroRetestItem item, String? answer, bool passed);
+
 /// Opens [EduMicroRetestSheet] in a distraction-free Academic Studio container:
 /// a centered study modal dialog on tablet/desktop widths (`>= 720`) and a tall
 /// warm-paper bottom sheet on phone widths.
@@ -29,11 +33,33 @@ Future<EduMicroRetestSummary?> showEduMicroRetestSheet(
   String? focusSubject,
   DateTime? now,
   bool enableCountdownTimer = true,
+  EduMicroRetestVerifier? verifyAnswer,
+  EduMicroRetestRecorder? onRecord,
+  Widget Function(Widget sheet)? wrap,
   ValueChanged<EduMicroRetestSummary>? onCompleted,
   ValueChanged<String>? onSendWeaknessToTutor,
 }) {
   final size = MediaQuery.sizeOf(context);
   final reduced = AppMotion.reduced(context);
+
+  Widget panel(BuildContext routeContext) {
+    final sheet = EduMicroRetestSheet(
+      items: items,
+      autoBuildQueue: autoBuildQueue,
+      maxItems: maxItems,
+      timeBudget: timeBudget,
+      focusSubject: focusSubject,
+      now: now,
+      enableCountdownTimer: enableCountdownTimer,
+      isModalContainer: true,
+      verifyAnswer: verifyAnswer,
+      onRecord: onRecord,
+      onCompleted: onCompleted,
+      onSendWeaknessToTutor: onSendWeaknessToTutor,
+      onClose: () => Navigator.of(routeContext).maybePop(),
+    );
+    return wrap?.call(sheet) ?? sheet;
+  }
 
   if (size.width >= 720) {
     final dialogWidth = math.min(680.0, size.width - 48);
@@ -45,23 +71,7 @@ Future<EduMicroRetestSummary?> showEduMicroRetestSheet(
       barrierColor: Colors.black.withValues(alpha: 0.36),
       transitionDuration: reduced ? Duration.zero : AppMotion.emphasized,
       pageBuilder: (dialogContext, _, _) => Center(
-        child: SizedBox(
-          width: dialogWidth,
-          height: dialogHeight,
-          child: EduMicroRetestSheet(
-            items: items,
-            autoBuildQueue: autoBuildQueue,
-            maxItems: maxItems,
-            timeBudget: timeBudget,
-            focusSubject: focusSubject,
-            now: now,
-            enableCountdownTimer: enableCountdownTimer,
-            isModalContainer: true,
-            onCompleted: onCompleted,
-            onSendWeaknessToTutor: onSendWeaknessToTutor,
-            onClose: () => Navigator.of(dialogContext).maybePop(),
-          ),
-        ),
+        child: SizedBox(width: dialogWidth, height: dialogHeight, child: panel(dialogContext)),
       ),
       transitionBuilder: (dialogContext, animation, _, child) {
         if (reduced) return child;
@@ -93,22 +103,7 @@ Future<EduMicroRetestSummary?> showEduMicroRetestSheet(
             curve: AppMotion.sheetRise,
             reverseCurve: AppMotion.sheetFall,
           ),
-    builder: (sheetContext) => FractionallySizedBox(
-      heightFactor: 0.92,
-      child: EduMicroRetestSheet(
-        items: items,
-        autoBuildQueue: autoBuildQueue,
-        maxItems: maxItems,
-        timeBudget: timeBudget,
-        focusSubject: focusSubject,
-        now: now,
-        enableCountdownTimer: enableCountdownTimer,
-        isModalContainer: true,
-        onCompleted: onCompleted,
-        onSendWeaknessToTutor: onSendWeaknessToTutor,
-        onClose: () => Navigator.of(sheetContext).maybePop(),
-      ),
-    ),
+    builder: (sheetContext) => FractionallySizedBox(heightFactor: 0.92, child: panel(sheetContext)),
   );
 }
 
@@ -125,6 +120,8 @@ class EduMicroRetestSheet extends StatefulWidget {
     this.now,
     this.enableCountdownTimer = true,
     this.isModalContainer = false,
+    this.verifyAnswer,
+    this.onRecord,
     this.onCompleted,
     this.onSendWeaknessToTutor,
     this.onClose,
@@ -134,6 +131,7 @@ class EduMicroRetestSheet extends StatefulWidget {
   static const Key submitButtonKey = ValueKey<String>('edu_micro_retest_submit_button');
   static const Key revealButtonKey = ValueKey<String>('edu_micro_retest_reveal_button');
   static const Key nextButtonKey = ValueKey<String>('edu_micro_retest_next_button');
+  static const Key passBannerKey = ValueKey<String>('edu_micro_retest_pass_banner');
   static const Key summaryCardKey = ValueKey<String>('edu_micro_retest_summary_card');
   static const Key sendToTutorButtonKey = ValueKey<String>('edu_micro_retest_send_to_tutor');
   static const Key countdownPillKey = ValueKey<String>('edu_micro_retest_countdown_pill');
@@ -162,6 +160,12 @@ class EduMicroRetestSheet extends StatefulWidget {
   /// Adds rounded modal container chrome when hosted inside a sheet/dialog.
   final bool isModalContainer;
 
+  /// Optional authoritative grader shared by pre-record checks and session scoring.
+  final EduMicroRetestVerifier? verifyAnswer;
+
+  /// When provided, persist the first verdict before displaying feedback.
+  final EduMicroRetestRecorder? onRecord;
+
   /// Invoked once when the final card is committed and the summary card opens.
   final ValueChanged<EduMicroRetestSummary>? onCompleted;
 
@@ -188,6 +192,8 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
   EduMicroRetestSummary? _summary;
   bool _completedNotified = false;
   bool _blockedByRevealBanner = false;
+  bool _saving = false;
+  String? _saveError;
 
   @override
   void initState() {
@@ -233,18 +239,25 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
     );
   }
 
+  EduAnswerVerification _verifyAnswer(EduMicroRetestItem item, String answer) =>
+      widget.verifyAnswer?.call(item, answer) ??
+      verifyMicroRetestAnswer(item.expectedAnswer, answer, acceptedAliases: item.acceptedAliases);
+
   void _initSession(List<EduMicroRetestItem> queue, {EduMicroRetestSession? previousRun}) {
     _session = EduMicroRetestSession(
       queue: queue,
       timeBudget: widget.timeBudget,
       startedAt: widget.now,
       previousRun: previousRun,
+      verifyAnswer: _verifyAnswer,
     );
     _totalElapsedSeconds = 0;
     _cardElapsedSeconds = 0;
     _summary = null;
     _completedNotified = false;
     _blockedByRevealBanner = false;
+    _saving = false;
+    _saveError = null;
     _answerController.clear();
     _startTickerIfNeeded();
   }
@@ -272,22 +285,49 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
     super.dispose();
   }
 
-  void _handleSubmitAnswer() {
+  Future<void> _check(String? answer) async {
     if (EduDictationArbiter.isBusy(_answerController)) return;
-    final text = _answerController.text.trim();
-    if (text.isEmpty || _session.isCompleted) return;
-    final outcome = _session.submitAnswer(text);
-    setState(() {
-      _blockedByRevealBanner = outcome.blockedByReveal;
-    });
-  }
+    final session = _session;
+    final item = session.currentItem;
+    if (_saving || item == null || session.isCurrentIndependentPass || answer == '') return;
+    if (answer == null && session.hasSubmittedOrRevealed) return;
 
-  void _handleRevealAnswer() {
-    if (EduDictationArbiter.isBusy(_answerController)) return;
-    if (_session.isCompleted) return;
-    _session.revealAnswer();
+    final record = widget.onRecord;
+    if (record != null && !session.hasSubmittedOrRevealed) {
+      // Mutating the live session before the await would expose feedback on
+      // the next timer tick, even if the ledger write eventually fails.
+      final verification = answer == null ? null : session.evaluateAnswer(item, answer);
+      if (verification != null && verification.isCorrect == null) {
+        setState(() => _saveError = verification.detail);
+        return;
+      }
+      final passed = verification?.isCorrect == true;
+      setState(() {
+        _saving = true;
+        _saveError = null;
+      });
+      String? error;
+      try {
+        error = await record(item, answer, passed);
+      } catch (_) {
+        error = '复测记录未保存，请重试。';
+      }
+      if (!mounted || session != _session) return;
+      _saving = false;
+      if (error != null) {
+        setState(() => _saveError = error);
+        return;
+      }
+    }
+
     setState(() {
-      _blockedByRevealBanner = false;
+      _saveError = null;
+      if (answer == null) {
+        session.revealAnswer();
+        _blockedByRevealBanner = false;
+      } else {
+        _blockedByRevealBanner = session.submitAnswer(answer).blockedByReveal;
+      }
     });
   }
 
@@ -758,6 +798,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
                 EduDictationMicButton(
                   controller: _answerController,
                   scopeKey: (_session, _session.currentIndex, item.id),
+                  enabled: !_saving,
                   compact: true,
                   iconColor: palette.inkSecondary,
                   activeColor: palette.accent,
@@ -773,17 +814,25 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
             key: EduMicroRetestSheet.answerFieldKey,
             controller: _answerController,
             focusNode: _answerFocusNode,
-            enabled: !lockedPassed,
+            enabled: !lockedPassed && !_saving,
             textInputAction: TextInputAction.done,
             onChanged: (_) => setState(() {}),
-            onSubmitted: (_) => _handleSubmitAnswer(),
+            onSubmitted: (text) => _check(text.trim()),
             decoration: InputDecoration(
-              hintText: item.expectedAnswer != null ? '输入最终结果或等价表达式（如 (x-1)(x+1)）' : '写下你的核心结论或第一步切入思路…',
+              hintText: widget.onRecord != null
+                  ? '输入选项字母、数值或判断结果'
+                  : item.expectedAnswer != null
+                  ? '输入最终结果或等价表达式（如 (x-1)(x+1)）'
+                  : '写下你的核心结论或第一步切入思路…',
               filled: true,
               fillColor: palette.surfaceLow,
               contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             ),
           ),
+          if (_saveError case final error?) ...[
+            const SizedBox(height: AppSpace.sm),
+            Text(error, style: theme.textTheme.bodySmall?.copyWith(color: palette.onTeacherRedContainer)),
+          ],
           const SizedBox(height: AppSpace.md),
           Wrap(
             spacing: 10,
@@ -793,13 +842,13 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
             children: [
               FilledButton.icon(
                 key: EduMicroRetestSheet.submitButtonKey,
-                onPressed: (!lockedPassed && hasText) ? _handleSubmitAnswer : null,
+                onPressed: !lockedPassed && hasText && !_saving ? () => _check(_answerController.text.trim()) : null,
                 icon: const Icon(AppIcons.verified, size: 16),
                 label: const Text('提交答案'),
               ),
               OutlinedButton.icon(
                 key: EduMicroRetestSheet.revealButtonKey,
-                onPressed: !_session.hasSubmittedOrRevealed ? _handleRevealAnswer : null,
+                onPressed: !_session.hasSubmittedOrRevealed && !_saving ? () => _check(null) : null,
                 style: OutlinedButton.styleFrom(
                   foregroundColor: palette.isDark ? palette.amber : palette.onAmberContainer,
                   side: BorderSide(color: palette.amber.withValues(alpha: palette.isDark ? 0.55 : 0.45)),
@@ -878,6 +927,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Container(
+            key: isIndependentPass ? EduMicroRetestSheet.passBannerKey : null,
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(color: bannerBg, borderRadius: AppShape.radiusMd),
             child: Row(
@@ -901,7 +951,9 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
               ],
             ),
           ),
-          if (item.hasReference) ...[
+          // A successful scheduled retest must remain eligible for the next
+          // interval, so do not expose a fresh solution after a saved pass.
+          if (item.hasReference && (!isIndependentPass || widget.onRecord == null)) ...[
             const SizedBox(height: AppSpace.md),
             Container(
               padding: const EdgeInsets.all(12),
