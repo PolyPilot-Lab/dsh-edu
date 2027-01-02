@@ -40,6 +40,8 @@ import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/widgets/attachments.dart';
 import 'package:dsh_app/ui/edu/edu_mastery_tier_selector.dart';
 import 'package:dsh_app/ui/edu/edu_material_intake_sheet.dart';
+import 'package:dsh_app/ui/edu/edu_source_search_sheet.dart';
+import 'package:dsh_app/ui/edu/edu_sprint_setup_sheet.dart';
 import 'package:dsh_app/ui/edu/edu_study_desk.dart';
 import 'package:dsh_app/ui/shell/home_shell.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
@@ -981,9 +983,7 @@ void main() {
       expect(chip, findsNothing);
     });
 
-    testWidgets('split-screen EDU empty state routes resume and step-hint natively without composer inserts', (
-      tester,
-    ) async {
+    testWidgets('split-screen EDU starters and resume use native actions without replacing the draft', (tester) async {
       _useTabletView(tester);
       const item = StudyLedgerItem(
         key: '高数/期末卷-3',
@@ -1006,11 +1006,23 @@ void main() {
       container.read(eduBoardChatRailCollapsedProvider.notifier).set(false);
       await pumpFrames(tester);
 
-      // Tapping 「请给我一步提示」 activates the native chip and leaves composer empty.
-      await tester.tap(find.text('请给我一步提示'));
+      final composer = find.byType(TextField).first;
+      await tester.enterText(composer, '未发出的草稿');
+      await pumpFrames(tester);
+      for (final (label, sheet) in [('查找讲义原文', EduSourceSearchSheet), ('考前复习', EduSprintSetupSheet)]) {
+        await tester.tap(find.text(label));
+        await pumpFrames(tester);
+        expect(find.byType(sheet), findsOneWidget);
+        Navigator.of(tester.element(find.byType(sheet))).pop();
+        await pumpFrames(tester);
+        expect(tester.widget<TextField>(composer).controller!.text, '未发出的草稿');
+        expect(container.read(composerInsertProvider), isNull);
+      }
+
+      await tester.tap(find.text('解题提示'));
       await pumpFrames(tester);
       expect(find.byType(EduStepHintDraftChip), findsOneWidget);
-      expect(tester.widget<TextField>(find.byType(TextField).first).controller!.text, isEmpty);
+      expect(tester.widget<TextField>(composer).controller!.text, '未发出的草稿');
       expect(container.read(composerInsertProvider), isNull);
 
       // Tapping 「继续上次」 opens native flow instead of pushing a resume prompt into composerInsertProvider.

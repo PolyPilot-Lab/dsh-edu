@@ -22,18 +22,28 @@ import '../theme/theme.dart';
 import 'empty_actions.dart';
 import 'widgets/stream_row.dart' show StreamChevron;
 
-/// 一条建议:一枚带色底的线性小图标 + 标题 + 一行说明,点了把 [prompt] 填进输入条。
+enum EduSuggestionAction { stepHint, sourceSearch, examReview, boardTutorial }
+
+/// Suggestions without a native action fill the composer with [ChatSuggestion.prompt].
 class ChatSuggestion {
-  const ChatSuggestion(this.icon, String label, String prompt, {this._detail, this.tint = SuggestionTint.blue})
-    : _label = label,
-      _prompt = prompt,
-      _defaultIndex = null;
+  const ChatSuggestion(
+    this.icon,
+    String label,
+    String prompt, {
+    this._detail,
+    this.tint = SuggestionTint.blue,
+    this.eduAction,
+  }) : _label = label,
+       _prompt = prompt,
+       _defaultIndex = null;
 
   const ChatSuggestion._default(this.icon, this._defaultIndex, this.tint)
     : _label = null,
       _prompt = null,
-      _detail = null;
+      _detail = null,
+      eduAction = null;
 
+  final EduSuggestionAction? eduAction;
   final IconData icon;
   final SuggestionTint tint;
   final String? _label;
@@ -77,7 +87,6 @@ const defaultSuggestions = <ChatSuggestion>[
   ChatSuggestion._default(AppIcons.tip, 3, SuggestionTint.blue),
 ];
 
-/// Label matched in chat_screen so tapping opens the starter whiteboard directly.
 const eduBoardTutorialLabel = '交互白板教程';
 
 /// Minimal study starter cards shown in DSH-EDU empty chat state.
@@ -87,24 +96,28 @@ const eduDefaultSuggestions = <ChatSuggestion>[
     '解题提示',
     '只提示下一步，暂不显示完整解答。题目：',
     tint: SuggestionTint.teal,
+    eduAction: EduSuggestionAction.stepHint,
   ),
   ChatSuggestion(
     AppIcons.folderOpen,
     '查找讲义原文',
     '请查找讲义中的相关原文，并标明出处和页码。查询内容：',
     tint: SuggestionTint.blue,
+    eduAction: EduSuggestionAction.sourceSearch,
   ),
   ChatSuggestion(
     AppIcons.code,
     '考前复习',
     '请按考前复习安排薄弱题目的练习顺序。',
     tint: SuggestionTint.amber,
+    eduAction: EduSuggestionAction.examReview,
   ),
   ChatSuggestion(
     AppIcons.edit,
     eduBoardTutorialLabel,
     '打开交互白板示例，体验拖动、手写与圈画提问。',
     tint: SuggestionTint.violet,
+    eduAction: EduSuggestionAction.boardTutorial,
   ),
 ];
 
@@ -613,7 +626,7 @@ class ChatEmptyState extends StatelessWidget {
   }
 
   Widget _suggestionsBlock(int order, List<String> tipList, bool editorial) {
-    final tutorialSuggestion = suggestions.where((s) => s.label == eduBoardTutorialLabel).firstOrNull;
+    final tutorialSuggestion = suggestions.where((s) => s.eduAction == EduSuggestionAction.boardTutorial).firstOrNull;
     final mayShowHero = !compactRail && connected && (onOpenBoard != null || tutorialSuggestion != null);
 
     Widget buildPlainSuggestions(List<ChatSuggestion> list, int firstIdx) => Column(
@@ -660,7 +673,7 @@ class ChatEmptyState extends StatelessWidget {
             final startLecture = onStartBoardLecture ?? openBoard;
             final quickCards = [
               for (final s in suggestions)
-                if (s.label != eduBoardTutorialLabel) s,
+                if (s.eduAction != EduSuggestionAction.boardTutorial) s,
             ];
             final gap = isDesktop ? SuggestionCardMetrics.desktopGap : SuggestionCardMetrics.gap;
             final threeAcross = quickCards.length == 3 && constraints.maxWidth >= 540;
