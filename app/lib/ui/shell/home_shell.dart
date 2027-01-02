@@ -31,6 +31,7 @@ import '../chat/agent_chat_screen.dart';
 import '../chat/chat_screen.dart';
 import '../chat/composer_toast.dart' show composerToastGap;
 import '../companion/social/social_invite_host.dart';
+import '../../state/edu_desk_theme.dart';
 import '../edu/edu_studio_tokens.dart' show EduStudioPalette, applyEduStudioTheme;
 import '../engine/engine_screen.dart';
 import '../engine/reset_outcome.dart';
@@ -125,14 +126,20 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
   // widget tests) without DshApp already applying EduStudioPalette.
   ThemeData? _studioBaseTheme;
   ThemeData? _studioTheme;
+  EduDeskTheme? _deskTheme;
+  EduPaper? _paper;
 
   Widget _wrapStudioTheme(BuildContext context, bool edu, Widget child) {
     if (!edu) return child;
     final baseTheme = Theme.of(context);
     if (baseTheme.extension<EduStudioPalette>() != null) return child;
-    if (!identical(_studioBaseTheme, baseTheme) && _studioBaseTheme != baseTheme) {
+    final variant = ref.watch(eduDeskThemeProvider);
+    final paper = ref.watch(eduPaperProvider);
+    if (_paper != paper || _deskTheme != variant || _studioBaseTheme != baseTheme) {
+      _paper = paper;
+      _deskTheme = variant;
       _studioBaseTheme = baseTheme;
-      _studioTheme = applyEduStudioTheme(baseTheme);
+      _studioTheme = applyEduStudioTheme(baseTheme, variant: variant, paper: paper);
     }
     return Theme(data: _studioTheme!, child: child);
   }
@@ -405,6 +412,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
                     children: [
                       ..._backgroundHosts(suppressFloatingNotices: splitActive),
                       DesktopFrame(
+                        searchInHeader: edu && !external && !splitActive && sessionId == null,
                         chat: chat,
                         panel: splitActive || edu
                             ? null

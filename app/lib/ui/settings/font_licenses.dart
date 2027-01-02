@@ -1,6 +1,6 @@
 import 'package:flutter/foundation.dart';
 
-/// Registers the SIL Open Font License for the bundled fonts: JetBrains Mono,
+/// Registers the SIL Open Font License for the bundled fonts: Outfit, JetBrains Mono,
 /// the Whale Island card's Noto Serif SC and Cormorant Garamond subsets, and
 /// the whiteboard handwriting fonts Edu Hand CN and Caveat.
 ///
@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 /// notices (`registerThirdPartyLicenses()`).
 void registerFontLicenses() {
   for (final (font, copyright) in const [
+    ('Outfit', 'Copyright 2021 The Outfit Project Authors (https://github.com/Outfitio/Outfit-Fonts)'),
     (
       'JetBrains Mono',
       'Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)',

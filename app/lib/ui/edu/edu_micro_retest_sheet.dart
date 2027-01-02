@@ -400,7 +400,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
                 ),
                 const SizedBox(height: AppSpace.lg),
                 Text(
-                  '今日暂无到期微复测题目',
+                  '今天没有待复测的题目',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.titleMedium?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
                 ),
@@ -778,7 +778,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
                 key: EduMicroRetestSheet.submitButtonKey,
                 onPressed: (!lockedPassed && hasText) ? _handleSubmitAnswer : null,
                 icon: const Icon(AppIcons.verified, size: 16),
-                label: const Text('交卷核验'),
+                label: const Text('提交答案'),
               ),
               OutlinedButton.icon(
                 key: EduMicroRetestSheet.revealButtonKey,
@@ -814,22 +814,22 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
       bannerBg = palette.masteryContainer;
       bannerFg = palette.onMasteryContainer;
       bannerIcon = AppIcons.success;
-      bannerTitle = '独立过关 · 记忆已巩固';
+      bannerTitle = '独立答对';
       bannerSubtitle = verification?.detail ?? '闭卷核验通过，计入独立掌握。';
     } else if (isRevealed) {
       bannerBg = palette.amberContainer;
       bannerFg = palette.onAmberContainer;
       bannerIcon = AppIcons.warning;
-      bannerTitle = _blockedByRevealBanner ? '已查看解析 · 本题不计入独立过关' : '已展开解析（记为提示）';
+      bannerTitle = _blockedByRevealBanner ? '已看解析，本题不计入独立过关' : '已查看解析，记为提示';
       bannerSubtitle = _blockedByRevealBanner
-          ? '防自欺保护已生效：查看解析后的正确输入仅作跟练记录，请标出错因待下次独立复测。'
-          : '防自欺保护：本题不计入独立过关，请诚实标记卡住的错因标签。';
+          ? '请选择错因，下次再独立作答。'
+          : '本题只记为练习，请选择错因。';
     } else {
       bannerBg = palette.teacherRedContainer;
       bannerFg = palette.onTeacherRedContainer;
       bannerIcon = AppIcons.error;
-      bannerTitle = '核验有偏差 · 定位根因更值钱';
-      bannerSubtitle = verification?.detail ?? '请对照参考解答，勾选最贴近本次失误的错因标签。';
+      bannerTitle = '答案有误';
+      bannerSubtitle = verification?.detail ?? '对照解析，选择错因。';
     }
 
     return Container(
@@ -907,7 +907,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    '标出本次错因标签（必选）',
+                    '选择错因（必选）',
                     style: theme.textTheme.labelLarge?.copyWith(color: palette.ink, fontWeight: FontWeight.w700),
                   ),
                 ),
@@ -1019,7 +1019,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      '3 分钟微复测 · 复盘战报',
+                      '复测结果',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleMedium?.copyWith(color: palette.ink, fontWeight: FontWeight.w700),

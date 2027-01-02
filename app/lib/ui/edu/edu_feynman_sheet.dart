@@ -1,5 +1,5 @@
 // Academic Studio Feynman Reverse Teach-Back modal sheet & slide-over drawer
-// ("费曼讲题 · 换你当老师").
+// ("费曼讲题").
 //
 // Hides the teacher's board explanation behind an anti-self-deception peek
 // guardrail, guides the student through each checkpoint in their own words,
@@ -299,10 +299,10 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
     final guardrailInk = assisted ? palette.onAmberContainer : palette.onMasteryContainer;
     final guardrailIcon = assisted ? AppIcons.warning : AppIcons.verified;
     final guardrailText = switch (cpState) {
-      EduFeynmanCheckpointState(peeked: true) => '本步已偷看板书 · 取消独立分',
-      EduFeynmanCheckpointState(hasBoundaryHint: true) => '本步已获条件提示 · 取消独立分',
-      EduFeynmanCheckpointState(hasConceptHint: true) => '本步已获概念提示 · 取消独立分',
-      _ => compact ? '盲讲独立计分' : '防自欺护栏开启 · 盲讲独立计分',
+      EduFeynmanCheckpointState(peeked: true) => '已查看板书，本步取消独立分',
+      EduFeynmanCheckpointState(hasBoundaryHint: true) => '已用条件提示，本步取消独立分',
+      EduFeynmanCheckpointState(hasConceptHint: true) => '已用概念提示，本步取消独立分',
+      _ => compact ? '独立讲解计分' : '不看板书和提示可得独立分',
     };
 
     return Padding(
@@ -329,7 +329,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '费曼讲题 · 换你当老师',
+                      '费曼讲题',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.titleMedium?.copyWith(color: palette.ink, fontWeight: FontWeight.w700),
@@ -528,7 +528,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
     bool refExpanded,
   ) {
     final textTheme = Theme.of(context).textTheme;
-    final peekToggleLabel = refExpanded ? '收起原板书（本步已记为偷看）' : (cpState.peeked ? '重新展开原板书（本步已记为偷看）' : '偷看原板书（将取消本步独立分）');
+    final peekToggleLabel = refExpanded ? '收起原板书' : (cpState.peeked ? '再次查看原板书' : '查看原板书（取消本步独立分）');
 
     return Container(
       decoration: BoxDecoration(
@@ -593,7 +593,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        refExpanded ? '原板书已展开（防自欺护栏：本步不再计入独立讲透）' : '老师原板书已隐藏 — 请先合书用自己的话讲一遍',
+                        refExpanded ? '原板书' : '请用自己的话讲解这一步',
                         style: textTheme.labelMedium?.copyWith(
                           color: refExpanded ? palette.onAmberContainer : palette.inkSecondary,
                           fontWeight: FontWeight.w600,
@@ -775,8 +775,8 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
     final badgeInk = passed ? palette.onMasteryContainer : palette.onAmberContainer;
     final statusLabel = switch (score) {
       EduFeynmanRubricScore(passedIndependently: true) => '独立讲透',
-      _ when score.flags.contains(EduFeynmanDiagnosticFlag.peekedReference) => '已偷看 · 非独立',
-      _ when score.flags.any((flag) => flag.isHint) => '已获提示 · 非独立',
+      _ when score.flags.contains(EduFeynmanDiagnosticFlag.peekedReference) => '已看板书，不计独立分',
+      _ when score.flags.any((flag) => flag.isHint) => '已用提示，不计独立分',
       _ => '待补强',
     };
     final challengePrompt = score.buildAiStudentChallengePrompt(boardTitle: _session.title);
@@ -816,7 +816,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                 border: badgeInk.withValues(alpha: 0.25),
                 foreground: badgeInk,
                 icon: passed ? AppIcons.success : AppIcons.warning,
-                label: '${score.weightedScore} 分 · $statusLabel',
+                label: '${score.weightedScore} 分，$statusLabel',
               ),
             ],
           ),
@@ -940,7 +940,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                 children: [
                   Icon(isMaster ? AppIcons.verified : AppIcons.school, size: 20, color: bannerInk),
                   Text(
-                    '费曼讲题总评 · ${report.masteryTier.label}',
+                    '讲题总评  ${report.masteryTier.label}',
                     style: textTheme.titleMedium?.copyWith(color: bannerInk, fontWeight: FontWeight.w700),
                   ),
                   _StudioPill(
@@ -968,7 +968,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                     border: report.peekedCount > 0 ? palette.amber : palette.hairline,
                     foreground: report.peekedCount > 0 ? palette.onAmberContainer : palette.inkSecondary,
                     icon: report.peekedCount > 0 ? AppIcons.warning : AppIcons.lock,
-                    label: '偷看板书 ${report.peekedCount} 关',
+                    label: '查看板书 ${report.peekedCount} 关',
                   ),
                 ],
               ),

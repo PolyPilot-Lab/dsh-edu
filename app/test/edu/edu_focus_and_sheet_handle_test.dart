@@ -109,9 +109,8 @@ void main() {
       );
       expect(searchField.focusNode?.hasFocus, isTrue);
       expect(tester.testTextInput.isVisible, isTrue);
-      // Concise EDU empty state without duplicating the placeholder or wrapping a widow char.
-      expect(find.text('搜索学习记录'), findsOneWidget);
-      expect(find.text('按课题标题与讲解内容查找'), findsOneWidget);
+      expect(searchField.decoration?.hintText, '搜索科目、课题与历史记录');
+      expect(find.byType(SearchResultTile), findsWidgets);
 
       await tester.tap(find.byTooltip(appL10n.commonBack));
       await tester.pumpAndSettle();

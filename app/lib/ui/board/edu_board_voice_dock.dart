@@ -374,9 +374,9 @@ class _EduBoardVoiceDockState extends ConsumerState<EduBoardVoiceDock> {
     final scheme = theme.colorScheme;
     final colors = theme.extension<DshColors>() ?? DshColors.of(context);
     final bg = widget.chalk
-        ? const Color(0xFF1F332B).withValues(alpha: 0.95)
+        ? scheme.surfaceContainerLow.withValues(alpha: 0.95)
         : scheme.surface.withValues(alpha: 0.95);
-    final border = widget.chalk ? const Color(0xFF45665A) : scheme.outlineVariant;
+    final border = scheme.outlineVariant;
     final fg = widget.chalk ? const Color(0xFFEEF5F0) : scheme.onSurface;
     final subFg = widget.chalk ? const Color(0xFFAEC5BA) : colors.textTertiary;
     final accent = widget.chalk ? const Color(0xFF7CC4FF) : scheme.primary;
