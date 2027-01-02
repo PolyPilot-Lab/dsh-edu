@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../board/edu_board_model.dart';
+import '../edu/edu_dictation_mic_button.dart';
 import '../theme/app_icons.dart';
 import 'edu_board_motion.dart';
 
@@ -41,6 +42,7 @@ class EduBoardFollowUpBox extends StatefulWidget {
     required this.onSubmit,
     required this.onCancel,
     this.submitting = false,
+    this.dictationControllerFactory,
   });
 
   final List<EduBoardStep> steps;
@@ -55,6 +57,7 @@ class EduBoardFollowUpBox extends StatefulWidget {
   final ValueChanged<String> onSubmit;
   final VoidCallback onCancel;
   final bool submitting;
+  final EduDictationControllerFactory? dictationControllerFactory;
 
   @override
   State<EduBoardFollowUpBox> createState() => _EduBoardFollowUpBoxState();
@@ -212,7 +215,19 @@ class _EduBoardFollowUpBoxState extends State<EduBoardFollowUpBox> with SingleTi
                           ),
                         ),
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 6),
+                      EduDictationMicButton(
+                        controller: _controller,
+                        scopeKey: _targetSummary,
+                        enabled: !widget.submitting,
+                        compact: true,
+                        controllerFactory: widget.dictationControllerFactory,
+                        iconColor: widget.subFg,
+                        activeColor: widget.accent,
+                        surfaceColor: inputBg,
+                        borderColor: widget.border.withValues(alpha: 0.7),
+                      ),
+                      const SizedBox(width: 6),
                       FilledButton.icon(
                         key: const ValueKey('edu-board-followup-submit'),
                         style: FilledButton.styleFrom(

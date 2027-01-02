@@ -13,6 +13,7 @@ import 'package:flutter/material.dart';
 import '../../board/edu_board_ink.dart';
 import '../../board/edu_math_expr.dart' show EduMathExpr;
 import '../../feel/feel.dart';
+import '../edu/edu_dictation_mic_button.dart';
 import '../theme/app_icons.dart';
 import 'edu_board_hero_tile.dart';
 
@@ -460,6 +461,7 @@ class EduClosedBookGatePanel extends StatefulWidget {
     this.initiallyWrongChoice = false,
     this.hintText,
     this.mistakeTags = defaultMistakeTags,
+    this.dictationControllerFactory,
   });
 
   static const List<String> mathSymbols = ['√', 'π', '^2', '/', '−'];
@@ -500,6 +502,7 @@ class EduClosedBookGatePanel extends StatefulWidget {
 
   /// Mistake diagnostic tags shown after an incorrect attempt.
   final List<String> mistakeTags;
+  final EduDictationControllerFactory? dictationControllerFactory;
 
   @override
   State<EduClosedBookGatePanel> createState() => _EduClosedBookGatePanelState();
@@ -1329,12 +1332,33 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          _essayUnlocked ? '你刚才闭卷写下的要点' : '先闭卷写下关键要点，再解锁对照原页要点',
-          style: theme.textTheme.labelMedium?.copyWith(
-            color: palette.inkSecondary,
-            fontWeight: FontWeight.w600,
-          ),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                _essayUnlocked ? '你刚才闭卷写下的要点' : '先闭卷写下关键要点，再解锁对照原页要点',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: palette.inkSecondary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            if (!_essayUnlocked) ...[
+              const SizedBox(width: 8),
+              EduDictationMicButton(
+                controller: _inputController,
+                scopeKey: widget.task.variantKey,
+                enabled: !_essayUnlocked,
+                compact: true,
+                controllerFactory: widget.dictationControllerFactory,
+                iconColor: palette.inkSecondary,
+                activeColor: palette.accent,
+                surfaceColor: palette.stageBg,
+                borderColor: palette.frameBorder,
+                onTextChanged: (_) => setState(() {}),
+              ),
+            ],
+          ],
         ),
         const SizedBox(height: 8),
         TextField(

@@ -14,6 +14,7 @@ import 'package:flutter/material.dart';
 import '../../edu/edu_micro_retest_queue.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'edu_dictation_mic_button.dart';
 import 'edu_studio_tokens.dart';
 
 /// Opens [EduMicroRetestSheet] in a distraction-free Academic Studio container:
@@ -30,6 +31,7 @@ Future<EduMicroRetestSummary?> showEduMicroRetestSheet(
   bool enableCountdownTimer = true,
   ValueChanged<EduMicroRetestSummary>? onCompleted,
   ValueChanged<String>? onSendWeaknessToTutor,
+  EduDictationControllerFactory? dictationControllerFactory,
 }) {
   final size = MediaQuery.sizeOf(context);
   final reduced = AppMotion.reduced(context);
@@ -58,6 +60,7 @@ Future<EduMicroRetestSummary?> showEduMicroRetestSheet(
             isModalContainer: true,
             onCompleted: onCompleted,
             onSendWeaknessToTutor: onSendWeaknessToTutor,
+            dictationControllerFactory: dictationControllerFactory,
             onClose: () => Navigator.of(dialogContext).maybePop(),
           ),
         ),
@@ -104,6 +107,7 @@ Future<EduMicroRetestSummary?> showEduMicroRetestSheet(
         isModalContainer: true,
         onCompleted: onCompleted,
         onSendWeaknessToTutor: onSendWeaknessToTutor,
+        dictationControllerFactory: dictationControllerFactory,
         onClose: () => Navigator.of(sheetContext).maybePop(),
       ),
     ),
@@ -126,6 +130,7 @@ class EduMicroRetestSheet extends StatefulWidget {
     this.onCompleted,
     this.onSendWeaknessToTutor,
     this.onClose,
+    this.dictationControllerFactory,
   });
 
   static const Key answerFieldKey = ValueKey<String>('edu_micro_retest_answer_field');
@@ -168,6 +173,7 @@ class EduMicroRetestSheet extends StatefulWidget {
 
   /// Optional close handler; falls back to [Navigator.maybePop].
   final VoidCallback? onClose;
+  final EduDictationControllerFactory? dictationControllerFactory;
 
   @override
   State<EduMicroRetestSheet> createState() => _EduMicroRetestSheetState();
@@ -748,6 +754,21 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
+              if (item.expectedAnswer == null && !lockedPassed) ...[
+                const SizedBox(width: 8),
+                EduDictationMicButton(
+                  controller: _answerController,
+                  scopeKey: item.id,
+                  enabled: !lockedPassed,
+                  compact: true,
+                  controllerFactory: widget.dictationControllerFactory,
+                  iconColor: palette.inkSecondary,
+                  activeColor: palette.accent,
+                  surfaceColor: palette.surfaceLow,
+                  borderColor: palette.hairline,
+                  onTextChanged: (_) => setState(() {}),
+                ),
+              ],
             ],
           ),
           const SizedBox(height: AppSpace.sm),

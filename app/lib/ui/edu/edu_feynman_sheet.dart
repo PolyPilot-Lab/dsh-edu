@@ -14,6 +14,7 @@ import '../../board/edu_board_model.dart';
 import '../../edu/edu_feynman_session.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'edu_dictation_mic_button.dart';
 import 'edu_studio_tokens.dart';
 
 /// Quick structural starters inserted into the student's Feynman explanation box.
@@ -32,6 +33,7 @@ Future<EduFeynmanReport?> showEduFeynmanSheet(
   EduFeynmanSession? initialSession,
   ValueChanged<String>? onSendToAiStudent,
   ValueChanged<EduFeynmanReport>? onCompleted,
+  EduDictationControllerFactory? dictationControllerFactory,
 }) {
   assert(boardDoc != null || initialSession != null, 'Provide either boardDoc or initialSession.');
   final size = MediaQuery.sizeOf(context);
@@ -57,6 +59,7 @@ Future<EduFeynmanReport?> showEduFeynmanSheet(
             isSideDrawer: true,
             onSendToAiStudent: onSendToAiStudent,
             onCompleted: onCompleted,
+            dictationControllerFactory: dictationControllerFactory,
           ),
         ),
       ),
@@ -93,6 +96,7 @@ Future<EduFeynmanReport?> showEduFeynmanSheet(
         isSideDrawer: false,
         onSendToAiStudent: onSendToAiStudent,
         onCompleted: onCompleted,
+        dictationControllerFactory: dictationControllerFactory,
       ),
     ),
   );
@@ -108,6 +112,7 @@ class EduFeynmanSheet extends StatefulWidget {
     this.isSideDrawer = false,
     this.onSendToAiStudent,
     this.onCompleted,
+    this.dictationControllerFactory,
   }) : assert(boardDoc != null || initialSession != null, 'Provide either boardDoc or initialSession.');
 
   final EduBoardDoc? boardDoc;
@@ -115,6 +120,7 @@ class EduFeynmanSheet extends StatefulWidget {
   final bool isSideDrawer;
   final ValueChanged<String>? onSendToAiStudent;
   final ValueChanged<EduFeynmanReport>? onCompleted;
+  final EduDictationControllerFactory? dictationControllerFactory;
 
   @override
   State<EduFeynmanSheet> createState() => _EduFeynmanSheetState();
@@ -662,6 +668,21 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                 ),
               ),
               Text('$charCount 字', style: textTheme.labelSmall?.copyWith(color: palette.inkTertiary)),
+              const SizedBox(width: 8),
+              EduDictationMicButton(
+                controller: _controller,
+                scopeKey: _session.currentCheckpoint.stepId,
+                compact: true,
+                controllerFactory: widget.dictationControllerFactory,
+                iconColor: palette.inkSecondary,
+                activeColor: palette.accent,
+                surfaceColor: palette.surfaceLow,
+                borderColor: palette.hairline,
+                onTextChanged: (value) {
+                  _drafts[_session.currentCheckpoint.stepId] = value;
+                  setState(() {});
+                },
+              ),
             ],
           ),
           const SizedBox(height: AppSpace.sm),
