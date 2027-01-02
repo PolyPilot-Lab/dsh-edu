@@ -146,7 +146,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     ({int epoch, int run, String id, String text, int limit, double rate}),
     ({Completer<void> cancel, Future<void> done})
   >{};
-  final _handoffPrefetchCancels = <int, List<({String text, Completer<void> cancel})>>{};
+  final _handoffPrefetchCancels = <int, List<({String id, String text, Completer<void> cancel})>>{};
 
   static double _clampPlaybackRate(double rate) =>
       rate.isFinite ? rate.clamp(0.75, 1.5).toDouble() : 1.0;
@@ -252,11 +252,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     final changed = state.playbackRate != clamped;
     if (changed) {
       state = state.copyWith(playbackRate: clamped);
-      _prefetchEpoch++;
-      for (final task in _prefetchInFlight.values) {
-        _completeCancel(task.cancel);
-      }
-      _prefetchInFlight.clear();
+      _cancelAllPrefetchTasks(bumpEpoch: true);
     }
     if (changed || firstOverride) {
       _queuePersistPlaybackRate(clamped);
@@ -282,7 +278,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
 
   void _detachPrefetchesForHandoff(String preserveText, {required int ownerRun}) {
     _prefetchEpoch++;
-    final preserved = <({String text, Completer<void> cancel})>[];
+    final preserved = <({String id, String text, Completer<void> cancel})>[];
     for (final entries in _handoffPrefetchCancels.values) {
       for (final entry in entries) {
         if (entry.text == preserveText && !entry.cancel.isCompleted) {
@@ -295,7 +291,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     _handoffPrefetchCancels.clear();
     _prefetchInFlight.removeWhere((key, task) {
       if (key.text == preserveText && !task.cancel.isCompleted) {
-        preserved.add((text: key.text, cancel: task.cancel));
+        preserved.add((id: key.id, text: key.text, cancel: task.cancel));
       } else {
         _completeCancel(task.cancel);
       }
@@ -377,6 +373,11 @@ class ReadAloudController extends Notifier<ReadAloudState> {
 
   /// Withdraw only this consumer of a potentially shared Edge synthesis.
   void cancelPrefetch(String messageId) {
+    for (final entries in _handoffPrefetchCancels.values) {
+      for (final entry in entries) {
+        if (entry.id == messageId) _completeCancel(entry.cancel);
+      }
+    }
     _prefetchInFlight.removeWhere((key, task) {
       if (key.id != messageId) return false;
       _completeCancel(task.cancel);

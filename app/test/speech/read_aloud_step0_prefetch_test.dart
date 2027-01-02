@@ -68,6 +68,23 @@ class _FixedVoiceSettings extends SpeechVoiceSettingsController {
   Future<CompanionVoiceSettings> ready() async => _settings;
 }
 
+class _HeldPlaybackSettings extends _FixedVoiceSettings {
+  _HeldPlaybackSettings() : super(const CompanionVoiceSettings(source: CompanionVoiceSource.edge));
+
+  final waiting = Completer<void>();
+  final release = Completer<void>();
+  int reads = 0;
+
+  @override
+  Future<CompanionVoiceSettings> ready() async {
+    if (++reads == 2) {
+      waiting.complete();
+      await release.future;
+    }
+    return super.ready();
+  }
+}
+
 class _DelayedPrefsStore extends InMemorySharedPreferencesStore {
   _DelayedPrefsStore(super.data, this.loadGate) : super.withData();
 
@@ -250,6 +267,45 @@ void main() {
 
       ctrl.stop();
     });
+
+    for (final changeRate in [false, true]) {
+      test('handoff drops late audio after ${changeRate ? 'rate change' : 'targeted cancellation'}', () async {
+        final started = Completer<void>();
+        final gate = Completer<EdgeTtsSocket>();
+        final settings = _HeldPlaybackSettings();
+        final container = ProviderContainer(overrides: [
+          companionVoiceFolderProvider.overrideWithValue(() async => tempDir),
+          speechVoiceSettingsProvider.overrideWith(() => settings),
+          edgeTtsPrefetchConnectorProvider.overrideWithValue((_, _) {
+            started.complete();
+            return gate.future;
+          }),
+        ]);
+        addTearDown(container.dispose);
+        final ctrl = container.read(readAloudProvider.notifier);
+        const text = '等待播放交接。';
+        final pending = ctrl.prefetch('original', text);
+        await started.future;
+        final playback = ctrl.toggle('playing', text);
+        await settings.waiting.future;
+        if (changeRate) {
+          ctrl.setPlaybackRate(1.25);
+        } else {
+          ctrl.cancelPrefetch('original');
+        }
+        await Future<void>.delayed(Duration.zero);
+        final socket = _FakeEdgeSocket([_audioFrame(_mp3), 'X-RequestId:1\r\nPath:turn.end\r\n\r\n']);
+        gate.complete(socket);
+        await pending;
+        await Future<void>.delayed(Duration.zero);
+        ctrl.stop();
+        settings.release.complete();
+        await playback;
+        expect(socket.closed, isTrue);
+        expect(socket.sent, isEmpty);
+        expect(edgeTtsCache.isEmpty, isTrue);
+      });
+    }
 
     test('stop(), step switch to different text, and rate change cancel stale Step-0 prefetches and keep cache clean', () async {
       // Case 1: stop() while Step-0 prefetch is in flight closes late socket and prevents cache write.
