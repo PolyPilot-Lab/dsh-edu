@@ -271,6 +271,7 @@ class EduBookshelfDrawerBody extends StatefulWidget {
     this.onOpenBoard,
     this.onOpenLedgerItem,
     this.onStartRetest,
+    this.onStartMicroRetest,
     this.initialExpandedSubjectIds,
     this.showStudioHeader = true,
   });
@@ -314,6 +315,10 @@ class EduBookshelfDrawerBody extends StatefulWidget {
   final ValueChanged<EduDrawerBoardItem>? onOpenBoard;
   final ValueChanged<StudyLedgerItem>? onOpenLedgerItem;
   final ValueChanged<EduDrawerSubjectGroup>? onStartRetest;
+
+  /// Optional 1-tap launcher for the offline 3-minute closed-book micro-retest
+  /// queue directly from the 「待独立过」 tab.
+  final VoidCallback? onStartMicroRetest;
 
   /// Which subject notebooks start expanded. When null, the first subject starts
   /// expanded so the active desk reveals its contents right away.
@@ -758,14 +763,26 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
     if (groups.isEmpty) {
       return const _PendingAllClearView();
     }
+    final showMicroRetestBanner = widget.onStartMicroRetest != null;
+    final totalPending = groups.fold<int>(0, (sum, g) => sum + g.pendingCount);
+    final totalDue = groups.fold<int>(0, (sum, g) => sum + g.dueRetestCount);
+    final itemCount = groups.length + (showMicroRetestBanner ? 1 : 0);
+
     return ListView.separated(
       key: const ValueKey('edu-pending-list'),
       physics: AppMotion.scrollPhysics(context),
       padding: const EdgeInsets.fromLTRB(10, 2, 10, 16),
-      itemCount: groups.length,
+      itemCount: itemCount,
       separatorBuilder: (_, _) => const SizedBox(height: 10),
       itemBuilder: (context, index) {
-        final subject = groups[index];
+        if (showMicroRetestBanner && index == 0) {
+          return _PendingMicroRetestBanner(
+            totalPending: totalPending,
+            totalDue: totalDue,
+            onTap: widget.onStartMicroRetest!,
+          );
+        }
+        final subject = groups[showMicroRetestBanner ? index - 1 : index];
         return _PendingSubjectSection(
           subject: subject,
           onOpenLedgerItem: widget.onOpenLedgerItem,
@@ -2332,6 +2349,93 @@ class _LedgerItemRow extends StatelessWidget {
 }
 
 // ── 「待独立过」 Tab: zero-clutter pending / due-retest view ───────────────────
+
+class _PendingMicroRetestBanner extends StatelessWidget {
+  const _PendingMicroRetestBanner({
+    required this.totalPending,
+    required this.totalDue,
+    required this.onTap,
+  });
+
+  final int totalPending;
+  final int totalDue;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final subtitle = totalDue > 0
+        ? '$totalDue 题到期复测 · 共 $totalPending 题待独立过'
+        : '共 $totalPending 题待独立过 · 遮答案本地核对';
+
+    return Material(
+      color: scheme.primaryContainer.withValues(alpha: dark ? 0.32 : 0.48),
+      shape: AppShape.outlined(
+        scheme.primary.withValues(alpha: dark ? 0.45 : 0.35),
+        radius: AppShape.md,
+        width: 0.8,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: const ValueKey('edu-pending-micro-retest-cta'),
+        onTap: () {
+          Feel.tick();
+          onTap();
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          child: Row(
+            children: [
+              Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: scheme.primary.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                alignment: Alignment.center,
+                child: Icon(AppIcons.play, size: 16, color: scheme.primary),
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '闭卷复测',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontSize: 11.5,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(AppIcons.disclosure, size: 15, color: scheme.primary),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 class _PendingSubjectSection extends StatelessWidget {
   const _PendingSubjectSection({

@@ -17,6 +17,8 @@ import '../../board/edu_board_model.dart';
 import '../../edu/edu_bookshelf_batch_import.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
+import '../../edu/edu_exam_splitter.dart';
+import '../../edu/edu_micro_retest_queue.dart';
 import '../../edu/edu_source_redaction.dart';
 import '../../edu/edu_workspace_bridge.dart';
 import '../../feel/feel.dart';
@@ -65,6 +67,7 @@ import '../edu/edu_bookshelf_material_actions.dart';
 import '../edu/edu_bookshelf_views.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_media_source_picker.dart';
+import '../edu/edu_micro_retest_sheet.dart';
 import '../edu/edu_source_viewer_sheet.dart';
 import '../engine/file_sharing_actions.dart';
 import '../engine/root_maintenance_banner.dart';
@@ -2126,12 +2129,107 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         if (item.isDueForRetest(effectiveNow)) item.key,
     ];
     final targetNote = dueKeys.isNotEmpty ? '（待复测：${dueKeys.take(5).join('、')}）' : '';
-    final prompt = '开始「${subject.name}」脱稿盲测复测$targetNote。请遮挡原答案，先出第 1 题换结构变式，等我独立给出思路后再核验。';
+    final prompt = '闭卷复测（科目：${subject.name}$targetNote）：请遮挡原答案，先给出第 1 题换结构新题，待提交思路后再核验。';
     ref.read(currentSessionProvider.notifier).select(null);
     ref.read(composerInsertProvider.notifier).request(
       ComposerInsert(token: prompt, sessionId: null),
     );
     widget.onClose();
+  }
+
+  Future<void> _startPendingMicroRetest(
+    EduBookshelfState bookshelf,
+    StudyLedger ledger,
+    DateTime effectiveNow,
+  ) async {
+    final archivedNorms = <String>{
+      for (final book in bookshelf.archivedBooks) ...[
+        book.normalizedName,
+        if (book.ledgerSubject != null) normalizeEduSubjectName(book.effectiveLedgerSubject),
+      ],
+    }..removeWhere((n) => n.isEmpty);
+
+    final questionByKey = <String, ({EduParsedQuestion question, String displaySubject})>{};
+    for (final book in bookshelf.activeBooks) {
+      final ledgerSubject = book.effectiveLedgerSubject;
+      for (final q in eduSprintQuestionsForBook(book)) {
+        final key = eduLedgerKeyForQuestion(subject: ledgerSubject, question: q);
+        questionByKey.putIfAbsent(key, () => (question: q, displaySubject: book.name));
+      }
+    }
+
+    final items = <EduMicroRetestItem>[];
+    final seen = <String>{};
+    for (final item in ledger.pendingItems) {
+      if (archivedNorms.contains(normalizeEduSubjectName(item.subject))) continue;
+      if (!seen.add(item.key)) continue;
+
+      final matched = questionByKey[item.key];
+      final displaySubject =
+          matched?.displaySubject ?? bookshelf.bookByNameOrLedgerSubject(item.subject)?.name ?? item.subject;
+      final parsedDueAt = item.nextReviewAt == null ? null : DateTime.tryParse(item.nextReviewAt!);
+      final effectiveDueAt = parsedDueAt ?? effectiveNow.subtract(const Duration(hours: 1));
+      final isWeak = item.assisted ||
+          item.seenAnswer ||
+          item.status == StudyItemStatus.assistedOrGap ||
+          item.status == StudyItemStatus.needsReview;
+
+      if (matched != null) {
+        final q = matched.question;
+        items.add(
+          EduMicroRetestItem(
+            id: item.key,
+            subject: displaySubject,
+            topic: q.topic.trim().isNotEmpty ? q.topic.trim() : q.pageLabel,
+            prompt: q.buildStudentPrompt(),
+            expectedAnswer: q.hasVerifiedAnswer ? q.maskedAnswer : null,
+            solutionSteps: q.maskedExplanation?.trim() ?? '',
+            sourceRef: '${q.sourceFile} · ${q.pageLabel} · 第 ${q.numberLabel} 题',
+            estimatedSeconds: (estimateQuestionMinutes(q) * 60).clamp(20, 180),
+            dueAt: effectiveDueAt,
+            pastAttempts: 1,
+            pastMistakes: isWeak ? 2 : 0,
+            masteryScore: isWeak ? 0.25 : 0.4,
+          ),
+        );
+      } else {
+        final noteSuffix = item.note != null && item.note!.trim().isNotEmpty ? '\n薄弱备注：${item.note!.trim()}' : '';
+        items.add(
+          EduMicroRetestItem(
+            id: item.key,
+            subject: displaySubject,
+            topic: item.title,
+            prompt: '闭卷复述与求解：${item.title}$noteSuffix',
+            sourceRef: item.sourceRef ?? item.source,
+            estimatedSeconds: 45,
+            dueAt: effectiveDueAt,
+            pastAttempts: 1,
+            pastMistakes: isWeak ? 2 : 0,
+            masteryScore: isWeak ? 0.25 : 0.4,
+          ),
+        );
+      }
+    }
+
+    if (items.isEmpty || !mounted) return;
+    String? tutorFollowup;
+    final useRootNavigator = MediaQuery.sizeOf(context).width >= 720;
+    await showEduMicroRetestSheet(
+      context,
+      items: items,
+      now: effectiveNow,
+      onSendWeaknessToTutor: (prompt) {
+        tutorFollowup = prompt;
+        Navigator.of(context, rootNavigator: useRootNavigator).maybePop();
+      },
+    );
+    if (tutorFollowup != null && mounted) {
+      ref.read(currentSessionProvider.notifier).select(null);
+      ref.read(composerInsertProvider.notifier).request(
+        ComposerInsert(token: tutorFollowup!, sessionId: null),
+      );
+      widget.onClose();
+    }
   }
 
   @override
@@ -2227,6 +2325,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         widget.onClose();
       },
       onStartRetest: (subject) => _startRetest(subject, effectiveNow),
+      onStartMicroRetest: () => unawaited(_startPendingMicroRetest(bookshelf, ledger, effectiveNow)),
     );
   }
 }

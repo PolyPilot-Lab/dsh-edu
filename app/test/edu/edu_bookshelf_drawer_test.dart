@@ -144,6 +144,7 @@ Future<void> _pumpDrawer(
   ValueChanged<EduDrawerBoardItem>? onOpenBoard,
   ValueChanged<StudyLedgerItem>? onOpenLedgerItem,
   ValueChanged<EduDrawerSubjectGroup>? onStartRetest,
+  VoidCallback? onStartMicroRetest,
   Set<String>? initialExpandedSubjectIds,
   Widget? chatsFallback,
 }) async {
@@ -180,6 +181,7 @@ Future<void> _pumpDrawer(
             onOpenBoard: onOpenBoard,
             onOpenLedgerItem: onOpenLedgerItem,
             onStartRetest: onStartRetest,
+            onStartMicroRetest: onStartMicroRetest,
             initialExpandedSubjectIds: initialExpandedSubjectIds,
             chatsFallback: chatsFallback ??
                 const Center(
@@ -481,6 +483,7 @@ void main() {
           onOpenBoard: (_) {},
           onOpenLedgerItem: (_) {},
           onStartRetest: (_) {},
+          onStartMicroRetest: () {},
         );
         expect(tester.takeException(), isNull, reason: 'bookshelf overflow at $width ($brightness)');
 
@@ -506,5 +509,34 @@ void main() {
       );
       expect(tester.takeException(), isNull, reason: 'empty state overflow at 280 ($brightness)');
     }
+  });
+
+  testWidgets('待独立过 tab shows 闭卷复测 CTA banner when wired and fires callback on tap', (tester) async {
+    var microRetestTaps = 0;
+
+    await _pumpDrawer(
+      tester,
+      subjects: _sampleSubjects,
+      initialTab: EduDrawerTab.pending,
+      onStartMicroRetest: () => microRetestTaps++,
+    );
+
+    final cta = find.byKey(const ValueKey('edu-pending-micro-retest-cta'));
+    expect(cta, findsOneWidget);
+    expect(find.text('闭卷复测'), findsOneWidget);
+    expect(find.textContaining('2 题到期复测'), findsOneWidget);
+
+    await tester.tap(cta);
+    await tester.pump();
+    expect(microRetestTaps, 1);
+
+    // Hidden when no pending work remains.
+    await _pumpDrawer(
+      tester,
+      subjects: const [],
+      initialTab: EduDrawerTab.pending,
+      onStartMicroRetest: () => microRetestTaps++,
+    );
+    expect(find.byKey(const ValueKey('edu-pending-micro-retest-cta')), findsNothing);
   });
 }
