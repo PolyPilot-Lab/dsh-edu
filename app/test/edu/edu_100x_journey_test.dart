@@ -1118,7 +1118,11 @@ void main() {
         await tester.tap(find.text(savedTxtFileName));
         await tester.pumpAndSettle();
         expect(find.byType(EduSourceViewerSheet), findsOneWidget);
-        expect(find.text('$savedTxtFileName · 第 1 页'), findsOneWidget);
+        expect(
+          find.descendant(of: find.byType(EduSourceViewerSheet), matching: find.text(savedTxtFileName)),
+          findsOneWidget,
+        );
+        expect(find.text('第 1 页'), findsOneWidget);
         expect(find.textContaining('已定位 1 处'), findsOneWidget);
 
         // Masked reference answer stays hidden until student explicitly reveals it.

@@ -7,6 +7,7 @@ import 'package:dsh_app/ui/edu/edu_source_viewer_sheet.dart';
 import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Widget _wrapApp(Widget home, {ThemeData? theme}) => MaterialApp(
@@ -86,7 +87,8 @@ void main() {
 
       expect(tester.widget<BottomSheet>(find.byType(BottomSheet)).showDragHandle, isFalse);
       expect(find.text('忠实原页 · 仅展示可读原文'), findsNothing);
-      expect(find.text('高等数学期末真题卷.pdf · P.14'), findsOneWidget);
+      expect(find.text(sampleSnippet.fileName), findsOneWidget);
+      expect(find.text(sampleSnippet.pageLabel), findsOneWidget);
 
       await tester.tap(find.text('看参考答案'));
       await tester.pumpAndSettle();
@@ -132,7 +134,8 @@ void main() {
 
       // Provenance, subject, and highlight count (engineering slogan & duplicate footer close removed).
       expect(find.text('忠实原页 · 仅展示可读原文'), findsNothing);
-      expect(find.text('高等数学期末真题卷.pdf · P.14'), findsOneWidget);
+      expect(find.text(sampleSnippet.fileName), findsOneWidget);
+      expect(find.text(sampleSnippet.pageLabel), findsOneWidget);
       expect(find.text('高数'), findsOneWidget);
       expect(find.text('已定位 2 处'), findsOneWidget);
 
@@ -207,6 +210,7 @@ void main() {
       final sheetRect = tester.getRect(find.byType(EduSourceViewerSheet));
       expect(sheetRect.right, closeTo(1024, 1));
       expect(sheetRect.width, lessThanOrEqualTo(541));
+      expect(find.textContaining('受助'), findsNothing);
       expect(tester.takeException(), isNull);
 
       await tester.tap(find.byTooltip('关闭'));
@@ -240,28 +244,60 @@ void main() {
       await tester.tap(find.text('打开公式原页'));
       await tester.pumpAndSettle();
 
-      expect(find.text('微积分讲义.pptx · P.7'), findsOneWidget);
+      expect(find.text(formulaSnippet.fileName), findsOneWidget);
+      expect(find.text(formulaSnippet.pageLabel), findsOneWidget);
       expect(find.text('已定位 2 处'), findsOneWidget);
       expect(find.text('看参考答案'), findsNothing);
       expect(tester.takeException(), isNull);
     });
+
+    const q1 = EduParsedQuestion(
+      id: 'q-1',
+      numberLabel: '1',
+      stem: '求函数 f(x) = x^2 的导数。',
+      maskedAnswer: '2x',
+      sourceFile: '单题小测.pdf',
+      pageLabel: 'P.1',
+      topic: '高等数学',
+      difficulty: 2,
+      answerStatus: EduAnswerStatus.verified,
+    );
+
+    for (final width in [260.0, 320.0]) {
+      testWidgets('long filename leaves the only page label readable at ${width}dp and 1.35x', (tester) async {
+        await _setViewport(tester, Size(width, 700));
+        tester.platformDispatcher.textScaleFactorTestValue = 1.35;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await tester.pumpWidget(
+          _wrapApp(
+            Scaffold(
+              body: EduSourceViewerSheet(
+                snippet: const EduSourceSnippet(
+                  fileName: '高等数学期末考试真题与模拟题汇编第一学期复习材料完整版.pdf',
+                  pageLabel: 'P.1',
+                  pageText: '求导',
+                  subject: '高等数学',
+                ),
+                material: (questions: const [q1], recordView: (_) async => true),
+                onDeleteMaterial: ({required onError, required onDeleted}) async {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final page = find.textContaining(q1.pageLabel);
+        expect(page, findsOneWidget);
+        expect(tester.renderObject<RenderParagraph>(page).didExceedMaxLines, isFalse);
+        expect(tester.getRect(page).right, lessThanOrEqualTo(tester.getRect(find.byTooltip('更多')).left));
+        expect(tester.takeException(), isNull);
+      });
+    }
 
     testWidgets('single-question phone sheet hugs content, uses dark chalk-slate palette, hides duplicate page label, and nests delete in overflow menu', (
       tester,
     ) async {
       await _setViewport(tester, const Size(390, 844));
       var deleteTriggered = 0;
-      const q1 = EduParsedQuestion(
-        id: 'q-1',
-        numberLabel: '1',
-        stem: '求函数 f(x) = x^2 的导数。',
-        maskedAnswer: '2x',
-        sourceFile: '单题小测.pdf',
-        pageLabel: 'P.1',
-        topic: '高等数学',
-        difficulty: 2,
-        answerStatus: EduAnswerStatus.verified,
-      );
 
       await tester.pumpWidget(
         _wrapApp(
@@ -300,9 +336,10 @@ void main() {
       );
       expect(sheetMaterial.color, EduStudioPalette.dark.canvas);
 
-      // Header has '单题小测.pdf · P.1'; card must not duplicate standalone 'P.1'.
-      expect(find.text('单题小测.pdf · P.1'), findsOneWidget);
-      expect(find.text('P.1'), findsNothing);
+      expect(find.text('单题小测.pdf'), findsOneWidget);
+      expect(find.text('P.1'), findsOneWidget);
+      expect(find.textContaining('已看').hitTestable(), findsOneWidget);
+      expect(find.text('2x'), findsNothing);
 
       // Delete is tucked inside the overflow menu rather than exposed beside close.
       expect(find.byKey(const ValueKey('edu-source-viewer-more')), findsOneWidget);
@@ -368,7 +405,8 @@ void main() {
 
       final sheetRect = tester.getRect(find.byType(EduSourceViewerSheet));
       expect(sheetRect.height, lessThanOrEqualTo(844 * 0.88 + 1));
-      expect(find.text('期末真题.pdf · P.1 – P.15'), findsOneWidget);
+      expect(find.text('期末真题.pdf'), findsOneWidget);
+      expect(find.text('P.1 – P.15'), findsOneWidget);
       expect(find.text('P.1'), findsOneWidget);
 
       final revealQ15 = find.text('查看第 15 题答案');

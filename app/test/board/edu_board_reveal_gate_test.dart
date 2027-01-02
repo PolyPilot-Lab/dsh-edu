@@ -579,6 +579,7 @@ void main() {
     await tester.ensureVisible(find.text('重新遮挡'));
     await tester.tap(find.text('重新遮挡'));
     await tester.pumpAndSettle();
+    expect(find.textContaining('受助'), findsNothing);
     for (final id in ['B', 'A']) {
       study = _Study(owner: original.container, sessionId: id);
       await open(tester, sourceBoard);
@@ -607,6 +608,8 @@ void main() {
   testWidgets('the current source sheet reveals its answer only after the ledger write', (tester) async {
     await openSource(tester);
     await tester.ensureVisible(revealSource);
+    expect(find.textContaining('受助').hitTestable(), findsOneWidget);
+    expect(study.requests, isEmpty);
     await tester.tap(revealSource);
     await tester.pump();
     expect(study.requests, ['q']);

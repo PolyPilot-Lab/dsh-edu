@@ -79,7 +79,11 @@ void main() {
       EduSourcePageRecord(pageNumber: 3, label: '第 3 页', text: '2. 若 x + 7 = 19，求 x 的值。\n答案：x = 12'),
     ]);
     expect(find.text(_missing), findsOneWidget);
-    expect(find.text('数与式 · 练习.pdf · 第 1 页 – 第 3 页'), findsOneWidget);
+    expect(
+      find.descendant(of: find.byType(EduSourceViewerSheet), matching: find.text('数与式 · 练习.pdf')),
+      findsOneWidget,
+    );
+    expect(find.text('第 1 页 – 第 3 页'), findsOneWidget);
     expect(find.text('查看第 1 题答案'), findsOneWidget);
     expect(find.text('第 3 页'), findsOneWidget);
     expect(find.textContaining('37.5%'), findsNothing);
@@ -111,7 +115,7 @@ void main() {
       EduSourcePageRecord(pageNumber: 1, text: '第一部分'),
       EduSourcePageRecord(pageNumber: 2, text: '第二部分'),
     ], warning: null);
-    expect(find.text('数与式 · 练习.pdf · P.1 · 共 2 页'), findsOneWidget);
+    expect(find.text('P.1 · 共 2 页'), findsOneWidget);
     expect(find.text(_missing), findsNothing);
   });
 

@@ -609,9 +609,8 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
   Widget _buildHeader(BuildContext context, _SourcePaperPalette palette, bool hasSubject) {
     final theme = Theme.of(context);
     final snippet = widget.snippet;
-    final provenance = snippet.pageLabel.trim().isEmpty
-        ? snippet.fileName
-        : '${snippet.fileName} · ${snippet.pageLabel}';
+    final pageLabel = snippet.pageLabel.trim();
+    final metadataStyle = theme.textTheme.labelSmall?.copyWith(color: palette.mutedInk, fontWeight: FontWeight.w500);
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -630,7 +629,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  provenance,
+                  snippet.fileName,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.titleMedium?.copyWith(
@@ -639,16 +638,20 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
                     height: 1.3,
                   ),
                 ),
-                if (hasSubject) ...[
+                if (pageLabel.isNotEmpty || hasSubject) ...[
                   const SizedBox(height: 2),
-                  Text(
-                    snippet.subject!.trim(),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: palette.mutedInk,
-                      fontWeight: FontWeight.w500,
-                    ),
+                  Wrap(
+                    spacing: AppSpace.sm,
+                    children: [
+                      if (pageLabel.isNotEmpty) Text(pageLabel, style: metadataStyle),
+                      if (hasSubject)
+                        Text(
+                          snippet.subject!.trim(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: metadataStyle,
+                        ),
+                    ],
                   ),
                 ],
               ],
@@ -763,6 +766,13 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
     final theme = Theme.of(context);
     final revealed = _visible == _single;
     final material = widget.material;
+    final l10n = context.l10n;
+    final notice = switch (material) {
+      _ when _failed == _single => l10n.eduSourceSaveFailed,
+      null when widget.onRevealMaskedAnswer == null || _logged.contains(_single) => null,
+      null => l10n.localeName == 'en' ? 'Viewing counts as assisted.' : '查看后本题算受助。',
+      _ => material.questions.isEmpty ? l10n.eduSourceFileNotice : l10n.eduSourceGroupNotice,
+    };
 
     return Container(
       decoration: ShapeDecoration(
@@ -823,13 +833,9 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
           ),
           const SizedBox(height: AppSpace.sm),
           if (!revealed) ...[
-            if (_failed == _single || material != null) ...[
+            if (notice != null) ...[
               Text(
-                _failed == _single
-                    ? context.l10n.eduSourceSaveFailed
-                    : material!.questions.isEmpty
-                    ? context.l10n.eduSourceFileNotice
-                    : context.l10n.eduSourceGroupNotice,
+                notice,
                 style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk, height: 1.5),
               ),
               const SizedBox(height: AppSpace.md),

@@ -57,6 +57,13 @@ class _SourceQuestionCard extends StatelessWidget {
                 style: text.bodyMedium?.copyWith(color: palette.highlightInk, height: 1.6),
               ),
             ],
+            if (!viewed && !failed) ...[
+              const SizedBox(height: AppSpace.sm),
+              Text(
+                l10n.localeName == 'en' ? 'Only this question will count as viewed.' : '查看后只有本题算已看。',
+                style: text.bodySmall?.copyWith(color: palette.mutedInk),
+              ),
+            ],
             if (failed)
               Semantics(
                 liveRegion: true,
