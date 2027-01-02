@@ -9,7 +9,7 @@
 3. **跨层联动必查清单**：
    - **新页面 / 设置项**：页面放 `app/lib/ui/` 对应域目录并用 `AppPage`（`app/lib/ui/shell/page_frame.dart`）；跨页状态放 `app/lib/state/`；入口至少接一处：`app/lib/ui/shell/home_shell.dart`（抽屉 `_openDestination`）/ `app/lib/ui/settings/index/spots.dart` + `app/lib/ui/settings/index/settings_pages.dart` / `app/lib/ui/features/feature_catalog.dart`；可深链则补 `app/lib/links/page_links.dart`（必要时在 `app/lib/main.dart` 注册）。
    - **新平台通道（`dsh/*`）**：同步核对 Android `DshFlutterEngine.kt`、iOS `DshPlugin.swift` + `tooling/ios/CHANNEL_COVERAGE.md`、OHOS `EntryAbility.ets`，并跑 `python3 -B tooling/ios/test-channel-contract.py`。
-   - **白板手写笔**：`EduStylusHardware` 仅在 Android (`MainActivity.kt`) 和 iOS (`DshPlugin.swift`) 订阅 `dsh/stylus/events`；鸿蒙和桌面端使用 Flutter 指针手势。
+   - **白板手写笔**：`EduStylusHardware` 仅在 Android（`DshFlutterEngine` 注册 `StylusPlugin`，`MainActivity` 转发按键）和 iOS (`DshPlugin.swift`) 订阅 `dsh/stylus/events`；鸿蒙和桌面端使用 Flutter 指针手势。
    - **改协议 / Bridge / 补丁 / 文案 / 指南**：按 **§4** 执行双端对齐与对应生成链；绝不手改生成物。
 4. **完工反哺与护栏**：跑通 §3 对应最小验证；若改动顶层目录、核心入口、通道归属或新增/合并 `docs/design/` 文档，同步更新本文对应行，并运行 `python3 tooling/check_docs_hygiene.py`。
 

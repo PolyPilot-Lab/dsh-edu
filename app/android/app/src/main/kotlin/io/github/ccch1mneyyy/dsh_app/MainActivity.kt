@@ -24,7 +24,6 @@ import android.view.ViewGroup
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
-import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import io.github.ccch1mneyyy.dsh_app.companion.CompanionAssistant
 import io.github.ccch1mneyyy.dsh_app.launch.LaunchScreen
@@ -39,9 +38,7 @@ import java.util.TimeZone
 
 class MainActivity : FlutterActivity() {
     private var appChannel: MethodChannel? = null
-    private var stylusChannel: EventChannel? = null
-    private var stylusSink: EventChannel.EventSink? = null
-    private var lastStylusPrimaryUpMs: Long = 0L
+    private var stylus: StylusPlugin? = null
     private val assistantMain = Handler(Looper.getMainLooper())
     private var assistantYield: MethodChannel.Result? = null
     private val assistantYieldTimeout = Runnable { finishAssistantYield(false) }
@@ -226,19 +223,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         textActions = CachedTextActions.install(flutterEngine)
-        stylusChannel = EventChannel(flutterEngine.dartExecutor.binaryMessenger, "dsh/stylus/events").apply {
-            setStreamHandler(object : EventChannel.StreamHandler {
-                override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
-                    stylusSink = events
-                    lastStylusPrimaryUpMs = 0L
-                }
-
-                override fun onCancel(arguments: Any?) {
-                    stylusSink = null
-                    lastStylusPrimaryUpMs = 0L
-                }
-            })
-        }
+        stylus = flutterEngine.plugins.get(StylusPlugin::class.java) as? StylusPlugin
         appChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dsh/app")
         appChannel!!.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -307,10 +292,8 @@ class MainActivity : FlutterActivity() {
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         finishAssistantYield(false)
-        stylusChannel?.setStreamHandler(null)
-        stylusChannel = null
-        stylusSink = null
-        lastStylusPrimaryUpMs = 0L
+        stylus?.resetPress()
+        stylus = null
         appChannel?.setMethodCallHandler(null)
         appChannel = null
         textActions = null
@@ -320,41 +303,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val sink = stylusSink
-        if (sink != null && event.repeatCount == 0 && !event.isCanceled) {
-            when (event.keyCode) {
-                // Android 14+ / OEM stylus hardware codes: tail and secondary barrel buttons
-                // (commonly emitted by Huawei/Xiaomi/Honor pens on barrel double-tap).
-                KEYCODE_STYLUS_BUTTON_TAIL, KEYCODE_STYLUS_BUTTON_SECONDARY -> {
-                    if (event.action == KeyEvent.ACTION_DOWN) return true
-                    if (event.action == KeyEvent.ACTION_UP) {
-                        sink.success(mapOf(
-                            "event" to "doubleTap",
-                            "source" to "android_stylus_key",
-                            "keyCode" to event.keyCode,
-                        ))
-                        return true
-                    }
-                }
-                // Primary barrel button: require a double-press within 450ms so gripping
-                // the pen or pressing once for OS actions never accidentally toggles tools.
-                KEYCODE_STYLUS_BUTTON_PRIMARY -> {
-                    if (event.action == KeyEvent.ACTION_UP) {
-                        val now = event.eventTime
-                        if (lastStylusPrimaryUpMs > 0L && now >= lastStylusPrimaryUpMs && now - lastStylusPrimaryUpMs <= 450L) {
-                            lastStylusPrimaryUpMs = 0L
-                            sink.success(mapOf(
-                                "event" to "doubleTap",
-                                "source" to "android_stylus_key",
-                                "keyCode" to event.keyCode,
-                            ))
-                            return true
-                        }
-                        lastStylusPrimaryUpMs = now
-                    }
-                }
-            }
-        }
+        if (event.repeatCount == 0 && !event.isCanceled &&
+            stylus?.dispatch(event.keyCode, event.action, event.eventTime) == true
+        ) return true
         return super.dispatchKeyEvent(event)
     }
 
@@ -368,9 +319,6 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val ENGINE_ID = "dsh-main"
         private const val CALENDAR_PERMISSION_REQUEST = 441
-        private const val KEYCODE_STYLUS_BUTTON_PRIMARY = 308
-        private const val KEYCODE_STYLUS_BUTTON_SECONDARY = 309
-        private const val KEYCODE_STYLUS_BUTTON_TAIL = 311
 
         /** 设置 › 性能 › 刷新率; the Flutter side owns the stored choice. */
         private var refreshMode = "auto"
