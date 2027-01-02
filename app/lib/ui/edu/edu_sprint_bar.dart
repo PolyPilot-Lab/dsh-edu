@@ -215,18 +215,24 @@ class EduSprintBar extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                     child: Row(
                       children: [
-                        Flexible(
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: _QuietTimerReadout(state: state, palette: palette, compact: true),
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: _QuietTimerReadout(state: state, palette: palette, compact: true),
+                            ),
                           ),
                         ),
-                        if (onCancel != null) _buildCancelButton(palette, compact: true),
+                        if (onCancel != null) ...[
+                          const SizedBox(width: 6),
+                          _buildCancelButton(palette, compact: true),
+                        ],
                       ],
                     ),
                   );
                 }
-                final wide = constraints.maxWidth >= 720 * textScale;
+                final wide = constraints.maxWidth >= (onCancel != null ? 780 : 720) * textScale;
                 return Padding(
                   padding: EdgeInsets.symmetric(
                     horizontal: wide ? 14 : 12,
@@ -283,10 +289,12 @@ class EduSprintBar extends StatelessWidget {
                   ),
                   if (state.independentPassed > 0 || state.assistedCount > 0) ...[
                     const SizedBox(width: 10),
-                    _MasteryTally(
-                      independentPassed: state.independentPassed,
-                      assistedCount: state.assistedCount,
-                      palette: palette,
+                    Flexible(
+                      child: _MasteryTally(
+                        independentPassed: state.independentPassed,
+                        assistedCount: state.assistedCount,
+                        palette: palette,
+                      ),
                     ),
                   ],
                 ],
@@ -502,27 +510,27 @@ class EduSprintBar extends StatelessWidget {
       onCancel!();
     }
 
-    final size = compact ? 30.0 : 34.0;
+    final size = compact ? 36.0 : 38.0;
     return Tooltip(
       message: '取消倒计时',
       excludeFromSemantics: true,
-      child: Semantics(
-        container: true,
-        button: true,
-        label: '取消倒计时',
-        excludeSemantics: true,
-        onTap: cancel,
-        child: Material(
-          color: Colors.transparent,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            key: const ValueKey('edu-sprint-bar-cancel'),
-            onTap: cancel,
-            child: SizedBox(
-              width: size,
-              height: size,
-              child: Icon(AppIcons.close, size: compact ? 15 : 16, color: palette.inkMuted),
+      child: MergeSemantics(
+        child: Semantics(
+          button: true,
+          enabled: true,
+          label: '取消倒计时',
+          child: Material(
+            color: Colors.transparent,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              key: const ValueKey('edu-sprint-bar-cancel'),
+              onTap: cancel,
+              child: SizedBox(
+                width: size,
+                height: size,
+                child: Icon(AppIcons.close, size: compact ? 15 : 16, color: palette.inkMuted),
+              ),
             ),
           ),
         ),

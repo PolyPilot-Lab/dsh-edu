@@ -219,6 +219,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   bool _currentSplitCapable = false;
   Timer? _sprintTimer;
   int _sprintRevision = 0;
+  (Object, bool Function())? _sprintInFlight;
 
   EduBoardStreamSnapshot? _latestUnseenEduBoard(String sessionId, List<ChatItem> items) {
     for (var i = items.length - 1; i >= 0; i--) {
@@ -820,7 +821,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // A create, and its failure, belong to their host, and another host may
     // keep the client (an unknown SSH host falls back to this one).
     ref.listenManual(activeHostProvider, (previous, next) {
-      if (previous == next || (_creating == null && _localError == null)) return;
+      if (previous == next) return;
+      // A -> B -> A host switches may coalesce before derived host scope reads.
+      _sprintRevision++;
+      if (_creating == null && _localError == null) return;
       setState(() {
         _creating = null;
         _localError = null;
@@ -1925,85 +1929,127 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     );
   }
 
+  bool Function() _captureSprintDraft({List<EduParsedQuestion>? runningQueue}) {
+    final revision = ++_sprintRevision;
+    final origin = ComposeOrigin.capture(ref);
+    final scope = _draftScope;
+    final host = ref.read(eduHostScopeProvider);
+    final client = ref.read(activeConnectionProvider).value?.client;
+    final generation = client?.mux.generation;
+    final readyNumber = client?.mux.lastReadyGenerationNumber;
+    final text = _input.text;
+    final drafts = _drafts;
+    return () =>
+        mounted &&
+        _sprintRevision == revision &&
+        identical(_draftScope, scope) &&
+        origin.isCurrent(ref) &&
+        ref.read(eduHostScopeProvider) == host &&
+        identical(ref.read(activeConnectionProvider).value?.client, client) &&
+        identical(client?.mux.generation, generation) &&
+        client?.mux.lastReadyGenerationNumber == readyNumber &&
+        identical(ref.read(eduSprintControllerProvider)?.queue, runningQueue) &&
+        _input.text == text &&
+        identical(_drafts, drafts);
+  }
+
   Future<void> _startQuickSprint({int? minutes}) async {
-    final bookshelf = ref.read(eduBookshelfProvider);
-    final ledger = await ref.read(studyLedgerProvider.future);
-    if (!mounted) return;
-
-    EduSubjectBook? chosenBook = bookshelf.activeSubject;
-    if (chosenBook == null || chosenBook.archived || chosenBook.materials.isEmpty) {
-      chosenBook = bookshelf.activeBooks.where((b) => b.materials.isNotEmpty).firstOrNull;
-    }
-
-    final parsedQuestions = <EduParsedQuestion>[];
-    var sprintSubject = chosenBook?.effectiveLedgerSubject ?? '';
-    var sprintDisplaySubject = chosenBook?.name ?? '';
-
-    if (chosenBook != null && chosenBook.materials.isNotEmpty) {
-      parsedQuestions.addAll(eduSprintQuestionsForBook(chosenBook));
-    }
-
-    if (parsedQuestions.isEmpty) {
-      final archivedNorms = _archivedEduSubjectNorms(bookshelf);
-      final pending = ledger.pendingItems
-          .where((item) => !archivedNorms.contains(normalizeEduSubjectName(item.subject)))
-          .toList();
-      if (pending.isNotEmpty) {
-        sprintSubject = pending.first.subject;
-        sprintDisplaySubject = bookshelf.bookByNameOrLedgerSubject(sprintSubject)?.name ?? sprintSubject;
-        for (var i = 0; i < pending.length; i++) {
-          final item = pending[i];
-          final qId = item.key;
-          if (item.subject != sprintSubject) continue;
-          parsedQuestions.add(
-            EduParsedQuestion(
-              id: qId,
-              ledgerKey: item.key,
-              numberLabel: '${i + 1}',
-              stem: '闭卷复测：${item.key}${item.note != null ? '（薄弱记录：${item.note}）' : ''}',
-              sourceFile: item.source ?? item.subject,
-              pageLabel: item.sourceRef ?? '学习账本',
-              topic: item.subject,
-              difficulty: 2,
-              answerStatus: EduAnswerStatus.missingSource,
-            ),
-          );
-        }
-      }
-    }
-
-    if (parsedQuestions.isEmpty) {
-      _compose(
-        '我想开启一段 30 分钟考前时间盒冲刺，先按薄弱科目帮我挑出这轮最该独立过的题（自动遮答案、一题一练）：',
-        quoteChip: false,
-      );
-      _composerToast('导入试卷或贴一道题后即可开启时间盒冲刺');
+    if (_sprintInFlight case (_, final activeCurrent) when activeCurrent()) {
       return;
     }
+    final runningQueue = ref.read(eduSprintControllerProvider)?.queue;
+    final current = _captureSprintDraft(runningQueue: runningQueue);
+    final token = Object();
+    _sprintInFlight = (token, current);
+    try {
+      final ledger = await ref
+          .read(studyLedgerProvider.future)
+          .then<StudyLedger?>((value) => value, onError: (_) => null);
+      if (!current()) return;
+      if (ledger == null) {
+        _composerToast('学习账本暂时无法读取，请稍后重试');
+        return;
+      }
 
-    final resolvedSubject = sprintSubject.isEmpty ? '考前冲刺' : sprintSubject;
-    final pickerSubject = sprintDisplaySubject.isEmpty ? resolvedSubject : sprintDisplaySubject;
-    var selectedMinutes = minutes;
-    if (selectedMinutes == null) {
-      if (!mounted) return;
-      selectedMinutes = await _pickSprintDuration(
-        subject: pickerSubject,
-        questionCount: parsedQuestions.length,
+      final bookshelf = ref.read(eduBookshelfProvider);
+      EduSubjectBook? chosenBook = bookshelf.activeSubject;
+      if (chosenBook == null || chosenBook.archived || chosenBook.materials.isEmpty) {
+        chosenBook = bookshelf.activeBooks.where((b) => b.materials.isNotEmpty).firstOrNull;
+      }
+
+      final parsedQuestions = <EduParsedQuestion>[];
+      var sprintSubject = chosenBook?.effectiveLedgerSubject ?? '';
+      var sprintDisplaySubject = chosenBook?.name ?? '';
+
+      if (chosenBook != null && chosenBook.materials.isNotEmpty) {
+        parsedQuestions.addAll(eduSprintQuestionsForBook(chosenBook));
+      }
+
+      if (parsedQuestions.isEmpty) {
+        final archivedNorms = _archivedEduSubjectNorms(bookshelf);
+        final pending = ledger.pendingItems
+            .where((item) => !archivedNorms.contains(normalizeEduSubjectName(item.subject)))
+            .toList();
+        if (pending.isNotEmpty) {
+          sprintSubject = pending.first.subject;
+          sprintDisplaySubject = bookshelf.bookByNameOrLedgerSubject(sprintSubject)?.name ?? sprintSubject;
+          for (var i = 0; i < pending.length; i++) {
+            final item = pending[i];
+            final qId = item.key;
+            if (item.subject != sprintSubject) continue;
+            parsedQuestions.add(
+              EduParsedQuestion(
+                id: qId,
+                ledgerKey: item.key,
+                numberLabel: '${i + 1}',
+                stem: '闭卷复测：${item.key}${item.note != null ? '（薄弱记录：${item.note}）' : ''}',
+                sourceFile: item.source ?? item.subject,
+                pageLabel: item.sourceRef ?? '学习账本',
+                topic: item.subject,
+                difficulty: 2,
+                answerStatus: EduAnswerStatus.missingSource,
+              ),
+            );
+          }
+        }
+      }
+
+      if (parsedQuestions.isEmpty) {
+        _compose(
+          '我想开启一段 30 分钟考前时间盒冲刺，先按薄弱科目帮我挑出这轮最该独立过的题（自动遮答案、一题一练）：',
+          quoteChip: false,
+        );
+        _composerToast('导入试卷或贴一道题后即可开启时间盒冲刺');
+        return;
+      }
+
+      final resolvedSubject = sprintSubject.isEmpty ? '考前冲刺' : sprintSubject;
+      final pickerSubject = sprintDisplaySubject.isEmpty ? resolvedSubject : sprintDisplaySubject;
+      var selectedMinutes = minutes;
+      if (selectedMinutes == null) {
+        selectedMinutes = await _pickSprintDuration(
+          subject: pickerSubject,
+          questionCount: parsedQuestions.length,
+        );
+        if (selectedMinutes == null || !current()) return;
+      }
+
+      final ctrl = ref.read(eduSprintControllerProvider.notifier);
+      ctrl.start(
+        subject: resolvedSubject,
+        allQuestions: parsedQuestions,
+        minutes: selectedMinutes,
+        ledger: ledger,
+        sessionId: ref.read(currentSessionProvider),
       );
-      if (selectedMinutes == null || !mounted) return;
-    }
-
-    final ctrl = ref.read(eduSprintControllerProvider.notifier);
-    ctrl.start(
-      subject: resolvedSubject,
-      allQuestions: parsedQuestions,
-      minutes: selectedMinutes,
-      ledger: ledger,
-      sessionId: ref.read(currentSessionProvider),
-    );
-    final started = ref.read(eduSprintControllerProvider);
-    if (started != null) {
-      _loadSprintQuestionPrompt(started, toast: '已开启 ${started.totalMinutes} 分钟考前冲刺（共 ${started.totalQuestions} 题）');
+      final started = ref.read(eduSprintControllerProvider);
+      if (started != null) {
+        _loadSprintQuestionPrompt(started, toast: '已开启 ${started.totalMinutes} 分钟考前冲刺（共 ${started.totalQuestions} 题）');
+      }
+    } finally {
+      if (identical(_sprintInFlight?.$1, token)) {
+        _sprintInFlight = null;
+      }
     }
   }
 
@@ -2022,39 +2068,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (toast != null && mounted) {
       _composerToast(toast);
     }
-  }
-
-  // A replacement must not outlive the countdown it would replace.
-  Future<void> _requestSprint() async {
-    final running = ref.read(eduSprintControllerProvider);
-    if (running != null && ref.read(studyLedgerProvider).isLoading) {
-      final revision = ++_sprintRevision;
-      final origin = ComposeOrigin.capture(ref);
-      final scope = _draftScope;
-      final mux = ref.read(activeConnectionProvider).value?.client.mux;
-      final generation = mux?.generation;
-      final ready = mux?.lastReadyGenerationNumber;
-      final text = _input.text;
-      final drafts = _drafts;
-      final ledger = await ref.read(studyLedgerProvider.future).then<StudyLedger?>((value) => value, onError: (_) => null);
-      if (!mounted ||
-          revision != _sprintRevision ||
-          !origin.isCurrent(ref) ||
-          !identical(mux, ref.read(activeConnectionProvider).value?.client.mux) ||
-          !identical(generation, mux?.generation) ||
-          ready != mux?.lastReadyGenerationNumber ||
-          !identical(scope, _draftScope) ||
-          !identical(ref.read(eduSprintControllerProvider)?.queue, running.queue) ||
-          _input.text != text ||
-          !identical(drafts, _drafts)) {
-        return;
-      }
-      if (ledger == null) {
-        _composerToast('学习账本暂时无法读取，请稍后重试');
-        return;
-      }
-    }
-    await _startQuickSprint();
   }
 
   void _cancelSprint() {
@@ -3646,8 +3659,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               edu: edu,
             );
             final headerHeight = ChatChrome.headerHeightOf(railContext, typing: typing);
-            final sprintTextScale = MediaQuery.textScalerOf(railContext).scale(1.0);
-            final sprintTopInset = activeSprint != null ? (116.0 * sprintTextScale).clamp(116.0, 156.0) : 0.0;
             final chatHeader = ChatHeader(
               scrolledUnder: sessionId == null ? null : _edges.scrolledUnder,
               title: title,
@@ -3687,7 +3698,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             final keyboard = MediaQuery.viewInsetsOf(railContext).bottom;
             final compactSprint = activeSprint != null &&
                 keyboard > 0 &&
-                MediaQuery.sizeOf(railContext).height - keyboard < headerHeight + sprintTopInset + 160;
+                MediaQuery.sizeOf(railContext).height - keyboard <
+                    ChatHeader.heightOf(railContext) +
+                        ((narrow ? 156.0 : 116.0) * MediaQuery.textScalerOf(railContext).scale(1.0)).clamp(116.0, 210.0) +
+                        160;
             final bodyInset = activeSprint != null && !typing ? AppSpace.sm : headerHeight;
             final headerWidget = activeSprint == null
                 ? chatHeader
@@ -3790,7 +3804,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                       onOpenBoard: () => _openEduBoard(sessionId),
                                       onStartBoardLecture: () => _openEduBoard(sessionId, autoStartLecture: true),
                                       onImportMaterial: () => unawaited(_openMaterialIntake()),
-                                      onStartSprint: () => unawaited(_requestSprint()),
+                                      onStartSprint: () => unawaited(_startQuickSprint()),
                                       onResumeLast: (item) => resumeStudyLedgerItem(ref, item),
                                       onOpenSubject: _openDeskSubject,
                                       onQuickPrompt: (prompt) => _compose(prompt, quoteChip: false),
