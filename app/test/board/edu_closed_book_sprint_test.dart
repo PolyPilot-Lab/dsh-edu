@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/edu/edu_bookshelf_model.dart';
@@ -12,6 +14,7 @@ import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/board/edu_closed_book_gate.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/edu/edu_sprint_bar.dart';
+import 'package:dsh_app/ui/edu/edu_study_desk.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -802,12 +805,20 @@ void main() {
       await tester.pump();
       expect(cancels, 1);
       expect(find.byType(AlertDialog), findsNothing);
+
+      tester.semantics.tap(find.semantics.byLabel('取消倒计时'));
+      await tester.pump();
+      expect(cancels, 2);
     });
 
-    testWidgets('ChatScreen cancels active sprint countdown immediately and stops timer cleanly', (tester) async {
+    Future<ProviderContainer> pumpActiveSprint(
+      WidgetTester tester, {
+      Future<StudyLedger>? ledger,
+      Size size = const Size(1280, 818),
+    }) async {
       SharedPreferences.setMockInitialValues({});
       tester.view.devicePixelRatio = 1.0;
-      tester.view.physicalSize = const Size(1280, 818);
+      tester.view.physicalSize = size;
       addTearDown(tester.view.reset);
       mockClipboard(tester);
 
@@ -819,7 +830,7 @@ void main() {
             ...harness.overrides,
             eduEditionProvider.overrideWithValue(true),
             eduBookshelfRepoProvider.overrideWithValue(_MemoryBookshelfRepo()),
-            studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
+            studyLedgerProvider.overrideWith((ref) => ledger ?? StudyLedger.empty),
           ],
         ),
       );
@@ -828,24 +839,103 @@ void main() {
       final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
       container.read(eduSprintControllerProvider.notifier).start(
         subject: '高等数学期末冲刺',
-        allQuestions: const [
-          EduParsedQuestion(
-            id: 'q1',
-            numberLabel: '1',
-            stem: '求 f(x)=x^2 的导数',
-            maskedAnswer: '2x',
-            sourceFile: '高数卷.pdf',
-            pageLabel: 'P.1',
-            topic: '高等数学',
-            difficulty: 2,
-            answerStatus: EduAnswerStatus.verified,
-          ),
+        allQuestions: [
+          for (var i = 1; i <= 3; i++)
+            EduParsedQuestion(
+              id: 'q$i',
+              numberLabel: '$i',
+              stem: '求 f(x)=x^$i 的导数',
+              sourceFile: '高数卷.pdf',
+              pageLabel: 'P.1',
+              topic: '高等数学',
+              difficulty: 2,
+              answerStatus: EduAnswerStatus.missingSource,
+            ),
         ],
         minutes: 25,
         sessionId: 'sess-old',
       );
       await pumpFrames(tester, 4);
+      return container;
+    }
 
+    testWidgets('cancel discards a pending ledger read but allows a fresh sprint request', (tester) async {
+      final ledger = Completer<StudyLedger>();
+      final container = await pumpActiveSprint(tester, ledger: ledger.future);
+      void requestSprint() => tester.widget<EduStudyDesk>(find.byType(EduStudyDesk)).onStartSprint!();
+      final duration = find.byKey(const ValueKey('edu-sprint-duration-30'));
+
+      requestSprint();
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-sprint-bar-cancel')));
+      await tester.pump();
+      ledger.complete(StudyLedger.parse('{"v":1,"items":[{"key":"数学/导数","status":"assisted_or_gap"}]}'));
+      await pumpFrames(tester);
+      expect(duration, findsNothing);
+      expect(container.read(eduSprintControllerProvider), isNull);
+      expect(find.byType(EduSprintBar), findsNothing);
+
+      requestSprint();
+      await pumpFrames(tester);
+      expect(duration, findsOneWidget);
+      await tester.tap(duration);
+      await pumpFrames(tester);
+      expect(container.read(eduSprintControllerProvider)?.totalMinutes, 30);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('320px at 1.3 text scale keeps the desk below the sprint preview and tally', (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final container = await pumpActiveSprint(tester, size: const Size(320, 720));
+      container.read(eduSprintControllerProvider.notifier)
+        ..markPassed('q1')
+        ..nextQuestion()
+        ..markAssisted('q2');
+      await pumpFrames(tester);
+      expect(find.textContaining('下一题预告：'), findsOneWidget);
+      expect(find.text('✓ 1 独立 · 1 辅助'), findsOneWidget);
+      final bar = tester.getRect(find.byType(EduSprintBar));
+      final desk = tester.getRect(find.byType(EduStudyDesk));
+      expect(desk.top, closeTo(bar.bottom + AppSpace.sm, 0.01), reason: 'bar=$bar, desk=$desk');
+
+      tester.semantics.tap(find.semantics.byLabel('取消倒计时'));
+      await pumpFrames(tester);
+      expect(find.byType(EduSprintBar), findsNothing);
+      expect(tester.getTopLeft(find.byType(EduStudyDesk)).dy, lessThan(bar.top + AppSpace.sm));
+    });
+
+    testWidgets('tall keyboard leaves room for the desk and a reachable sprint cancel action', (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final container = await pumpActiveSprint(tester, size: const Size(320, 568));
+      tester.view.padding = const FakeViewPadding(top: 24);
+      tester.view.viewPadding = const FakeViewPadding(top: 24);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+      await pumpFrames(tester, 20);
+      final cancel = find.byKey(const ValueKey('edu-sprint-bar-cancel'));
+      final desk = find.byType(EduStudyDesk);
+      expect(tester.getSize(desk).height, greaterThan(0));
+      expect(cancel.hitTestable(), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-sprint-bar-timer')), findsOneWidget);
+      expect(find.textContaining('下一题预告：'), findsNothing);
+
+      tester.view.physicalSize = const Size(568, 320);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 142);
+      await pumpFrames(tester, 20);
+      expect(tester.getSize(desk).height, greaterThan(0));
+      expect(cancel.hitTestable(), findsNothing);
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await pumpFrames(tester, 20);
+      expect(find.textContaining('下一题预告：'), findsOneWidget);
+      await tester.tap(cancel);
+      await pumpFrames(tester);
+      expect(container.read(eduSprintControllerProvider), isNull);
+    });
+
+    testWidgets('ChatScreen cancels active sprint countdown immediately and stops timer cleanly', (tester) async {
+      final container = await pumpActiveSprint(tester);
       expect(find.byType(EduSprintBar), findsOneWidget);
       expect(find.byKey(const ValueKey('edu-sprint-bar-cancel')), findsOneWidget);
 

@@ -133,6 +133,7 @@ class EduSprintBar extends StatelessWidget {
     this.onNext,
     this.onViewSummary,
     this.onCancel,
+    this.timerOnly = false,
     this.surface,
     this.nextLabel,
   });
@@ -159,6 +160,7 @@ class EduSprintBar extends StatelessWidget {
 
   /// Optional override for the primary advance button label.
   final String? nextLabel;
+  final bool timerOnly;
 
   @override
   Widget build(BuildContext context) {
@@ -208,6 +210,22 @@ class EduSprintBar extends StatelessWidget {
             LayoutBuilder(
               builder: (context, constraints) {
                 final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+                if (timerOnly) {
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    child: Row(
+                      children: [
+                        Flexible(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: _QuietTimerReadout(state: state, palette: palette, compact: true),
+                          ),
+                        ),
+                        if (onCancel != null) _buildCancelButton(palette, compact: true),
+                      ],
+                    ),
+                  );
+                }
                 final wide = constraints.maxWidth >= 720 * textScale;
                 return Padding(
                   padding: EdgeInsets.symmetric(
@@ -479,23 +497,28 @@ class EduSprintBar extends StatelessWidget {
   );
 
   Widget _buildCancelButton(EduBoardTilePalette palette, {required bool compact}) {
+    void cancel() {
+      Feel.tick();
+      onCancel!();
+    }
+
     final size = compact ? 30.0 : 34.0;
     return Tooltip(
       message: '取消倒计时',
+      excludeFromSemantics: true,
       child: Semantics(
+        container: true,
         button: true,
         label: '取消倒计时',
         excludeSemantics: true,
+        onTap: cancel,
         child: Material(
           color: Colors.transparent,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             key: const ValueKey('edu-sprint-bar-cancel'),
-            onTap: () {
-              Feel.tick();
-              onCancel!();
-            },
+            onTap: cancel,
             child: SizedBox(
               width: size,
               height: size,

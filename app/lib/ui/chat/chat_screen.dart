@@ -218,6 +218,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   final Set<String> _seenBoardDocIds = {};
   bool _currentSplitCapable = false;
   Timer? _sprintTimer;
+  int _sprintRevision = 0;
 
   EduBoardStreamSnapshot? _latestUnseenEduBoard(String sessionId, List<ChatItem> items) {
     for (var i = items.length - 1; i >= 0; i--) {
@@ -2023,7 +2024,41 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
+  // A replacement must not outlive the countdown it would replace.
+  Future<void> _requestSprint() async {
+    final running = ref.read(eduSprintControllerProvider);
+    if (running != null && ref.read(studyLedgerProvider).isLoading) {
+      final revision = ++_sprintRevision;
+      final origin = ComposeOrigin.capture(ref);
+      final scope = _draftScope;
+      final mux = ref.read(activeConnectionProvider).value?.client.mux;
+      final generation = mux?.generation;
+      final ready = mux?.lastReadyGenerationNumber;
+      final text = _input.text;
+      final drafts = _drafts;
+      final ledger = await ref.read(studyLedgerProvider.future).then<StudyLedger?>((value) => value, onError: (_) => null);
+      if (!mounted ||
+          revision != _sprintRevision ||
+          !origin.isCurrent(ref) ||
+          !identical(mux, ref.read(activeConnectionProvider).value?.client.mux) ||
+          !identical(generation, mux?.generation) ||
+          ready != mux?.lastReadyGenerationNumber ||
+          !identical(scope, _draftScope) ||
+          !identical(ref.read(eduSprintControllerProvider)?.queue, running.queue) ||
+          _input.text != text ||
+          !identical(drafts, _drafts)) {
+        return;
+      }
+      if (ledger == null) {
+        _composerToast('学习账本暂时无法读取，请稍后重试');
+        return;
+      }
+    }
+    await _startQuickSprint();
+  }
+
   void _cancelSprint() {
+    _sprintRevision++;
     _sprintTimer?.cancel();
     _sprintTimer = null;
     ref.read(eduSprintControllerProvider.notifier).end();
@@ -3648,6 +3683,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       grouped: true,
                     ),
             );
+            // Estimate only to decide when to fold. ChatLayout reserves the actual header height.
+            final keyboard = MediaQuery.viewInsetsOf(railContext).bottom;
+            final compactSprint = activeSprint != null &&
+                keyboard > 0 &&
+                MediaQuery.sizeOf(railContext).height - keyboard < headerHeight + sprintTopInset + 160;
+            final bodyInset = activeSprint != null && !typing ? AppSpace.sm : headerHeight;
             final headerWidget = activeSprint == null
                 ? chatHeader
                 : Column(
@@ -3661,6 +3702,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                           child: ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: AppSpace.floatingWidth),
                             child: EduSprintBar(
+                              timerOnly: compactSprint,
                               state: EduSprintSessionState(
                                 subject: activeSprint.subject,
                                 totalMinutes: activeSprint.totalMinutes,
@@ -3719,11 +3761,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                         edges: _edges,
                         veiled: sessionId != null && !idleBlank,
                         aside: typing,
+                        reserveHeader: activeSprint != null,
                         body: sessionId == null || idleBlank
                             ? showEduDesk
                                 ? Padding(
                                     padding: EdgeInsets.only(
-                                      top: headerHeight + sprintTopInset,
+                                      top: bodyInset,
                                       bottom: ChatLayout.overlap,
                                     ),
                                     child: EduStudyDesk(
@@ -3747,7 +3790,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                       onOpenBoard: () => _openEduBoard(sessionId),
                                       onStartBoardLecture: () => _openEduBoard(sessionId, autoStartLecture: true),
                                       onImportMaterial: () => unawaited(_openMaterialIntake()),
-                                      onStartSprint: () => unawaited(_startQuickSprint()),
+                                      onStartSprint: () => unawaited(_requestSprint()),
                                       onResumeLast: (item) => resumeStudyLedgerItem(ref, item),
                                       onOpenSubject: _openDeskSubject,
                                       onQuickPrompt: (prompt) => _compose(prompt, quoteChip: false),
@@ -3766,7 +3809,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                   )
                                 : Padding(
                                     padding: EdgeInsets.only(
-                                      top: headerHeight + sprintTopInset,
+                                      top: bodyInset,
                                       bottom: ChatLayout.overlap,
                                     ),
                                     child: Align(
@@ -3864,7 +3907,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                           key: ValueKey((hostScope, sessionId)),
                                           sessionId: sessionId,
                                           toTop: _toTop,
-                                          topInset: headerHeight + sprintTopInset,
+                                          topInset: bodyInset,
                                           bottomInset: ChatLayout.overlap,
                                           scrolledUnder: _edges.scrolledUnder,
                                           onWithdraw: (prompt) => _withdraw(hostScope, sessionId, prompt),
