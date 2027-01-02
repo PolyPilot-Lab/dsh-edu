@@ -1062,6 +1062,7 @@ class CurrentSessionController extends Notifier<String?> {
 
   void select(String? sessionId) {
     _selectionRevision++;
+    ref.read(currentSessionRevisionProvider.notifier).bump();
     _touched = true;
     final host = ref.read(activeHostProvider);
     ref.read(pendingSessionFolderProvider.notifier).select(null);
@@ -1082,3 +1083,16 @@ class CurrentSessionController extends Notifier<String?> {
 }
 
 final currentSessionProvider = NotifierProvider<CurrentSessionController, String?>(CurrentSessionController.new);
+
+class _CurrentSessionRevisionController extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void bump() => state++;
+}
+
+/// Incremented on every explicit [CurrentSessionController.select], including
+/// `null -> null`, so modal observers retire even when the session ID stays null.
+final currentSessionRevisionProvider = NotifierProvider<_CurrentSessionRevisionController, int>(
+  _CurrentSessionRevisionController.new,
+);

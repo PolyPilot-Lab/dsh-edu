@@ -63,6 +63,7 @@ final class EngineSkills {
     "edu-practice",
     "edu-board",
     "edu-source",
+    "edu-finals",
     "dsh-go-visual",
   ]
   private static let maxFiles = 64

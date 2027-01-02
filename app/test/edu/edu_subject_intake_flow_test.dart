@@ -15,6 +15,7 @@ import 'package:dsh_app/state/composer_insert.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/draft_store.dart';
 import 'package:dsh_app/state/compose_inbox.dart';
+import 'package:dsh_app/state/edu_desk_theme.dart';
 import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
@@ -23,6 +24,7 @@ import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/mention/mention_chip.dart';
 import 'package:dsh_app/ui/chat/mention/mention_syntax.dart';
 import 'package:dsh_app/ui/edu/edu_material_intake_sheet.dart';
+import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
 import 'package:dsh_app/ui/edu/edu_study_desk.dart';
 import 'package:dsh_app/ui/shell/sessions_drawer.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
@@ -164,10 +166,9 @@ void main() {
   ) async {
     final (:container, :closed) = await tapNewSubject(tester, _InMemoryBookshelfRepo());
 
-    // Opens the unified EduMaterialIntakeSheet with upload entry (NOT plain text alert dialog).
+    // Opens the compact EduMaterialIntakeSheet with optional upload toggle collapsed by default.
     expect(find.byType(EduMaterialIntakeSheet), findsOneWidget);
-    expect(find.text('文件'), findsOneWidget);
-    expect(find.text('图片'), findsOneWidget);
+    expect(find.byKey(const ValueKey('edu_intake_toggle_optional_upload')), findsOneWidget);
 
     await tester.enterText(find.byKey(const ValueKey('edu_intake_custom_subject_field')), '离散数学');
     await tester.pumpAndSettle();
@@ -224,11 +225,13 @@ void main() {
     await tester.pumpAndSettle();
 
     // Pick file directly from the unified Create Subject sheet.
-    await tester.tap(find.text('选择试卷或讲义'));
+    await tester.tap(find.byKey(const ValueKey('edu_intake_toggle_optional_upload')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('选择文件'));
     await tester.pumpAndSettle();
     expect(find.text('高数真题.txt'), findsOneWidget);
 
-    await tester.tap(find.text('隐藏答案练习'));
+    await tester.tap(find.text('开始试做'));
     await tester.pumpAndSettle();
     return (container: container, closed: () => closed, showChat: () => showChat.value = true);
   }
@@ -423,9 +426,9 @@ void main() {
     harness.picker.files = [file];
     tester.widget<EduStudyDesk>(find.byType(EduStudyDesk)).onImportMaterial!();
     await pumpFrames(tester);
-    await tester.tap(find.text('选择试卷或讲义'));
+    await tester.tap(find.text('选择文件'));
     await pumpFrames(tester);
-    await tester.tap(find.text('隐藏答案练习'));
+    await tester.tap(find.text('开始试做'));
     await pumpFrames(tester, 8);
   }
 
@@ -468,7 +471,7 @@ void main() {
     final container = await mountChat(tester, ChatHarness(picker: _BudgetRefusal()));
     tester.widget<EduStudyDesk>(find.byType(EduStudyDesk)).onImportMaterial!();
     await pumpFrames(tester);
-    await tester.tap(find.text('选择试卷或讲义'));
+    await tester.tap(find.text('选择文件'));
     await pumpFrames(tester);
     expect(find.text(appL10n.stateAttachmentTotalLimit), findsOneWidget);
     expect(container.read(draftStoreProvider).drafts['new'], isNull);
@@ -488,7 +491,7 @@ void main() {
         await pumpFrames(tester);
         await tester.enterText(find.byKey(const ValueKey('edu_intake_paste_field')), material);
         await pumpFrames(tester);
-        await tester.tap(find.text('隐藏答案练习'));
+        await tester.tap(find.text('开始试做'));
         await pumpFrames(tester, 8);
       } else {
         await importFile(tester, harness, DraftAttachment.sniff(name, Uint8List.fromList(utf8.encode(material))));
@@ -590,5 +593,136 @@ void main() {
       expect(upload.name, name);
       expect(upload.bytes, same(bytes));
     }
+  });
+
+  testWidgets('createSubject fits above tablet keyboard with dark chalk-slate palette and status-bar clearance', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final theme = applyEduStudioTheme(buildDarkTheme(), variant: EduDeskTheme.classic);
+    final classic = EduStudioPalette.resolve(Brightness.dark, EduDeskTheme.classic);
+    expect(classic.card, isNot(theme.colorScheme.surfaceContainer));
+
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(
+          size: Size(1280, 800),
+          padding: EdgeInsets.only(top: 28),
+          viewPadding: EdgeInsets.only(top: 28, bottom: 20),
+          viewInsets: EdgeInsets.only(bottom: 380),
+        ),
+        child: MaterialApp(
+          theme: theme,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () => showEduMaterialIntakeSheet(
+                  context,
+                  intent: EduIntakeIntent.createSubject,
+                  existingSubjects: const ['高数'],
+                ),
+                child: const Text('打开新建科目'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('打开新建科目'));
+    await tester.pumpAndSettle();
+
+    final sheetFinder = find.byType(EduMaterialIntakeSheet);
+    expect(sheetFinder, findsOneWidget);
+    final sheetRect = tester.getRect(sheetFinder);
+    expect(sheetRect.top, greaterThanOrEqualTo(28));
+    expect(sheetRect.bottom, lessThanOrEqualTo(800 - 380));
+
+    final scrollRect = tester.getRect(find.descendant(of: sheetFinder, matching: find.byType(SingleChildScrollView)));
+    expect(scrollRect.height, greaterThan(100));
+    final fieldFinder = find.byKey(const ValueKey('edu_intake_custom_subject_field'));
+    expect(fieldFinder.hitTestable(), findsOneWidget);
+    expect(find.byKey(const ValueKey('edu_intake_create_subject_only')).hitTestable(), findsOneWidget);
+
+    final sheetMaterial = tester.widget<Material>(
+      find.descendant(of: sheetFinder, matching: find.byType(Material)).first,
+    );
+    expect(sheetMaterial.color, classic.canvas);
+    // Input card uses EduStudioPalette.card rather than ColorScheme.surfaceContainer.
+    expect(tester.widget<TextField>(fieldFinder).decoration!.fillColor, classic.card);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('importMaterial uses dark studio palette, showDragHandle: false, progressive disclosure, and no auto-popup on tab switch', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final theme = applyEduStudioTheme(buildDarkTheme());
+    expect(EduStudioPalette.dark.surfaceContainer, isNot(theme.colorScheme.surfaceContainerHigh));
+
+    var photoPickerCalls = 0;
+    var filePickerCalls = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => ElevatedButton(
+              onPressed: () => showEduMaterialIntakeSheet(
+                context,
+                onPickFile: () async {
+                  filePickerCalls++;
+                  return null;
+                },
+                onPickPhoto: () async {
+                  photoPickerCalls++;
+                  return null;
+                },
+              ),
+              child: const Text('打开导入资料'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('打开导入资料'));
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<BottomSheet>(find.byType(BottomSheet)).showDragHandle, isFalse);
+    final sheetFinder = find.byType(EduMaterialIntakeSheet);
+    final sheetMaterial = tester.widget<Material>(
+      find.descendant(of: sheetFinder, matching: find.byType(Material)).first,
+    );
+    expect(sheetMaterial.color, EduStudioPalette.dark.canvas);
+    // Input-mode well uses EduStudioPalette.surfaceContainer rather than ColorScheme.surfaceContainerHigh.
+    final modeBarWell = tester
+        .widgetList<Container>(find.ancestor(of: find.text('文件'), matching: find.byType(Container)))
+        .firstWhere((c) => c.decoration is ShapeDecoration);
+    expect((modeBarWell.decoration! as ShapeDecoration).color, EduStudioPalette.dark.surfaceContainer);
+
+    // Progressive disclosure: preview, mastery tier, and launch buttons stay hidden before input.
+    expect(find.byKey(const ValueKey('edu_mastery_tier_selector')), findsNothing);
+    expect(find.byKey(const ValueKey('edu_intake_action_practice')), findsNothing);
+    expect(find.byKey(const ValueKey('edu_intake_action_board')), findsNothing);
+    expect(find.byKey(const ValueKey('edu_intake_action_source')), findsNothing);
+
+    // Switching tabs must never auto-open a stacked picker modal.
+    await tester.tap(find.text('图片'));
+    await tester.pumpAndSettle();
+    expect(photoPickerCalls, 0);
+    expect(find.byKey(const ValueKey('edu_intake_pick_photo')), findsOneWidget);
+
+    await tester.tap(find.text('文件'));
+    await tester.pumpAndSettle();
+    expect(filePickerCalls, 0);
+    expect(find.byKey(const ValueKey('edu_intake_pick_file')), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

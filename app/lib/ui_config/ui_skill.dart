@@ -66,11 +66,13 @@ const visualSkillName = 'dsh-go-visual';
 /// The DSH-EDU teaching & review skill (SKILL.md + scripts/ledger.mjs + ui-preset.json).
 const eduSkillName = 'dsh-edu';
 
-/// Concrete DSH-EDU workflow skills invoked by material-intake launch modes:
-/// masked-answer practice, direct whiteboard lecture, and original-page lookup.
+/// Concrete DSH-EDU workflow skills invoked by material-intake launch modes
+/// and opt-in finals cramming: masked-answer practice, direct whiteboard
+/// lecture, original-page lookup, and deterministic finals review.
 const eduPracticeSkillName = 'edu-practice';
 const eduBoardSkillName = 'edu-board';
 const eduSourceSkillName = 'edu-source';
+const eduFinalsSkillName = 'edu-finals';
 
 /// The managed line inside SKILL.md's front matter.
 const uiSkillManagedMarker = '# dsh-go:managed';
@@ -204,6 +206,7 @@ final extraSkillLoadersProvider = Provider<List<UiSkillBundleLoader>>((ref) {
       () => loadUiSkillBundle(null, eduPracticeSkillName),
       () => loadUiSkillBundle(null, eduBoardSkillName),
       () => loadUiSkillBundle(null, eduSourceSkillName),
+      () => loadUiSkillBundle(null, eduFinalsSkillName),
     ],
     () => loadUiSkillBundle(null, visualSkillName),
     // A name outside the native allowlist retires the whole batch.

@@ -87,13 +87,13 @@ class EduDrawerBoardItem {
   /// Number of steps revealed so far (0 or >= [stepCount] means full / untracked).
   final int revealedCount;
 
-  /// Concise explanation summary of what this whiteboard covers.
+  /// Retained for view-model compatibility; intentionally omitted from drawer UI & semantics.
   final String? summary;
 
-  /// Interactive lab labels present on this board (e.g. `切线可动实验`).
+  /// Retained for view-model compatibility; intentionally omitted from drawer UI & semantics.
   final List<String> labLabels;
 
-  /// Optional linked source file/image name (e.g. `高数期末卷A.pdf`).
+  /// Retained for view-model compatibility; intentionally omitted from drawer UI & semantics.
   final String? sourceFileName;
 
   /// Optional relative timestamp string (e.g. `刚刚`, `12分钟前`, `昨天`).
@@ -271,6 +271,7 @@ class EduBookshelfDrawerBody extends StatefulWidget {
     this.onOpenBoard,
     this.onOpenLedgerItem,
     this.onStartRetest,
+    this.onStartMicroRetest,
     this.initialExpandedSubjectIds,
     this.showStudioHeader = true,
   });
@@ -314,6 +315,9 @@ class EduBookshelfDrawerBody extends StatefulWidget {
   final ValueChanged<EduDrawerBoardItem>? onOpenBoard;
   final ValueChanged<StudyLedgerItem>? onOpenLedgerItem;
   final ValueChanged<EduDrawerSubjectGroup>? onStartRetest;
+
+  /// Start a local check or draft a request for a fresh variant.
+  final VoidCallback? onStartMicroRetest;
 
   /// Which subject notebooks start expanded. When null, the first subject starts
   /// expanded so the active desk reveals its contents right away.
@@ -753,14 +757,26 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
     if (groups.isEmpty) {
       return const _PendingAllClearView();
     }
+    final showMicroRetestBanner = widget.onStartMicroRetest != null;
+    final totalPending = groups.fold<int>(0, (sum, g) => sum + g.pendingCount);
+    final totalDue = groups.fold<int>(0, (sum, g) => sum + g.dueRetestCount);
+    final itemCount = groups.length + (showMicroRetestBanner ? 1 : 0);
+
     return ListView.separated(
       key: const ValueKey('edu-pending-list'),
       physics: AppMotion.scrollPhysics(context),
       padding: const EdgeInsets.fromLTRB(10, 2, 10, 16),
-      itemCount: groups.length,
+      itemCount: itemCount,
       separatorBuilder: (_, _) => const SizedBox(height: 10),
       itemBuilder: (context, index) {
-        final subject = groups[index];
+        if (showMicroRetestBanner && index == 0) {
+          return _PendingMicroRetestBanner(
+            totalPending: totalPending,
+            totalDue: totalDue,
+            onTap: widget.onStartMicroRetest!,
+          );
+        }
+        final subject = groups[showMicroRetestBanner ? index - 1 : index];
         return _PendingSubjectSection(
           subject: subject,
           onOpenLedgerItem: widget.onOpenLedgerItem,
@@ -1557,7 +1573,7 @@ class _SubjectSummaryLabel extends StatelessWidget {
     } else if (subject.materials.isNotEmpty || subject.boards.isNotEmpty) {
       final parts = <String>[
         if (subject.materials.isNotEmpty) '${subject.materials.length} 份资料',
-        if (subject.boards.isNotEmpty) '${subject.boards.length} 块白板',
+        if (subject.boards.isNotEmpty) '${subject.boards.length} 条白板笔记',
       ];
       text = parts.join(' · ');
       color = colors.textTertiary;
@@ -1778,8 +1794,11 @@ class _SectionEyebrow extends StatelessWidget {
               ),
             ),
           ),
+          const SizedBox(width: 6),
           Text(
             '$count',
+            maxLines: 1,
+            softWrap: false,
             style: AppType.tabular(theme.textTheme.labelSmall!.copyWith(fontSize: 12, color: colors.textTertiary)),
           ),
         ],
@@ -1829,16 +1848,6 @@ class _BoardSnapshotRow extends StatelessWidget {
   final Color spineColor;
   final VoidCallback? onTap;
 
-  static String? _sourceExt(String? fileName) {
-    if (fileName == null) return null;
-    final base = fileName.trim().split(RegExp(r'[/\\]')).last;
-    final dot = base.lastIndexOf('.');
-    if (dot <= 0 || dot >= base.length - 1) return null;
-    final ext = base.substring(dot + 1).trim();
-    if (ext.isEmpty || ext.length > 5) return null;
-    return ext.toUpperCase();
-  }
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -1846,23 +1855,34 @@ class _BoardSnapshotRow extends StatelessWidget {
     final colors = _dshColors(context);
     final dark = theme.brightness == Brightness.dark;
     final tap = feelTap(onTap);
-    final summary = board.summary?.trim();
-    final hasSummary = summary != null && summary.isNotEmpty;
-    final sourceFile = board.sourceFileName?.trim();
-    final hasSource = sourceFile != null && sourceFile.isNotEmpty;
     final timeLabel = board.updatedAtLabel?.trim();
     final hasTime = timeLabel != null && timeLabel.isNotEmpty;
-    final hasRichMeta = hasSummary || hasSource || board.labLabels.isNotEmpty || board.hasPartialProgress || hasTime;
+    // Stack partial progress onto its own line even without a timestamp so narrow sidebars keep '已讲 X/Y步' legible.
+    final hasStackedMeta = hasTime || board.hasPartialProgress;
     final stepLabel = board.hasPartialProgress
         ? '已讲 ${board.revealedCount}/${board.stepCount}步'
         : '${board.stepCount}步';
+    final progressText = Text(
+      stepLabel,
+      key: ValueKey('edu-board-progress-${board.rowKey}'),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: AppType.tabular(theme.textTheme.labelSmall!.copyWith(fontSize: 12, color: colors.textTertiary)),
+    );
+    final inkPill = board.inkCount > 0
+        ? _BoardMetaPill(
+            key: ValueKey('edu-board-ink-${board.rowKey}'),
+            icon: AppIcons.edit,
+            label: '${board.inkCount}笔',
+            bg: spineColor.withValues(alpha: dark ? 0.20 : 0.12),
+            fg: spineColor,
+            bold: true,
+          )
+        : null;
     final semanticParts = <String>[
       board.title,
-      if (hasSummary) summary,
       stepLabel,
       if (board.inkCount > 0) '${board.inkCount} 笔手写',
-      if (board.labLabels.isNotEmpty) board.labLabels.first,
-      if (hasSource) sourceFile,
       if (hasTime) timeLabel,
     ];
 
@@ -1884,14 +1904,14 @@ class _BoardSnapshotRow extends StatelessWidget {
               onTap: tap,
               customBorder: Squircle.border(AppShape.sm),
               child: ConstrainedBox(
-                constraints: BoxConstraints(minHeight: hasRichMeta ? 46 : 38),
+                constraints: BoxConstraints(minHeight: hasStackedMeta ? 42 : 36),
                 child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 6, vertical: hasRichMeta ? 7 : 6),
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
                   child: Row(
-                    crossAxisAlignment: hasRichMeta ? CrossAxisAlignment.start : CrossAxisAlignment.center,
+                    crossAxisAlignment: hasStackedMeta ? CrossAxisAlignment.start : CrossAxisAlignment.center,
                     children: [
                       Padding(
-                        padding: EdgeInsets.only(top: hasRichMeta ? 1.5 : 0),
+                        padding: EdgeInsets.only(top: hasStackedMeta ? 1.5 : 0),
                         child: Container(
                           width: 22,
                           height: 22,
@@ -1904,7 +1924,7 @@ class _BoardSnapshotRow extends StatelessWidget {
                       ),
                       const SizedBox(width: 8),
                       Expanded(
-                        child: hasRichMeta
+                        child: hasStackedMeta
                             ? Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 mainAxisSize: MainAxisSize.min,
@@ -1941,59 +1961,12 @@ class _BoardSnapshotRow extends StatelessWidget {
                                       ],
                                     ],
                                   ),
-                                  if (hasSummary) ...[
-                                    const SizedBox(height: 2.5),
-                                    Text(
-                                      summary,
-                                      key: ValueKey('edu-board-summary-${board.rowKey}'),
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: theme.textTheme.bodySmall?.copyWith(
-                                        fontSize: 12,
-                                        height: 1.32,
-                                        color: scheme.onSurfaceVariant,
-                                      ),
-                                    ),
-                                  ],
-                                  const SizedBox(height: 4.5),
+                                  const SizedBox(height: 3),
                                   Wrap(
-                                    spacing: 5,
+                                    spacing: 6,
                                     runSpacing: 4,
                                     crossAxisAlignment: WrapCrossAlignment.center,
-                                    children: [
-                                      _BoardMetaPill(
-                                        key: ValueKey('edu-board-progress-${board.rowKey}'),
-                                        label: stepLabel,
-                                        bg: dark
-                                            ? Colors.white.withValues(alpha: 0.08)
-                                            : scheme.onSurface.withValues(alpha: 0.06),
-                                        fg: colors.textTertiary,
-                                      ),
-                                      if (board.inkCount > 0)
-                                        _BoardMetaPill(
-                                          key: ValueKey('edu-board-ink-${board.rowKey}'),
-                                          icon: AppIcons.edit,
-                                          label: '${board.inkCount}笔',
-                                          bg: spineColor.withValues(alpha: dark ? 0.20 : 0.12),
-                                          fg: spineColor,
-                                          bold: true,
-                                        ),
-                                      if (board.labLabels.isNotEmpty)
-                                        _BoardMetaPill(
-                                          key: ValueKey('edu-board-lab-${board.rowKey}'),
-                                          icon: AppIcons.featured,
-                                          label: board.labLabels.first,
-                                          bg: colors.infoContainer.withValues(alpha: dark ? 0.55 : 0.85),
-                                          fg: colors.onInfoContainer,
-                                        ),
-                                      if (hasSource)
-                                        _BoardSourceBadge(
-                                          key: ValueKey('edu-board-source-${board.rowKey}'),
-                                          fileName: sourceFile,
-                                          ext: _sourceExt(sourceFile),
-                                          spineColor: spineColor,
-                                        ),
-                                    ],
+                                    children: [progressText, ?inkPill],
                                   ),
                                 ],
                               )
@@ -2015,35 +1988,12 @@ class _BoardSnapshotRow extends StatelessWidget {
                                   const SizedBox(width: 6),
                                   Flexible(
                                     flex: 2,
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      mainAxisAlignment: MainAxisAlignment.end,
-                                      children: [
-                                        Flexible(
-                                          child: Text(
-                                            stepLabel,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: AppType.tabular(
-                                              theme.textTheme.labelSmall!.copyWith(
-                                                fontSize: 12,
-                                                color: colors.textTertiary,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                        if (board.inkCount > 0) ...[
-                                          const SizedBox(width: 5),
-                                          _BoardMetaPill(
-                                            key: ValueKey('edu-board-ink-${board.rowKey}'),
-                                            icon: AppIcons.edit,
-                                            label: '${board.inkCount}笔',
-                                            bg: spineColor.withValues(alpha: dark ? 0.20 : 0.12),
-                                            fg: spineColor,
-                                            bold: true,
-                                          ),
-                                        ],
-                                      ],
+                                    child: Wrap(
+                                      spacing: 5,
+                                      runSpacing: 2,
+                                      alignment: WrapAlignment.end,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                      children: [progressText, ?inkPill],
                                     ),
                                   ),
                                 ],
@@ -2103,66 +2053,6 @@ class _BoardMetaPill extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _BoardSourceBadge extends StatelessWidget {
-  const _BoardSourceBadge({super.key, required this.fileName, required this.ext, required this.spineColor});
-
-  final String fileName;
-  final String? ext;
-  final Color spineColor;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final dark = theme.brightness == Brightness.dark;
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 168),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-        decoration: ShapeDecoration(
-          color: dark ? Colors.white.withValues(alpha: 0.07) : scheme.onSurface.withValues(alpha: 0.055),
-          shape: const StadiumBorder(),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(_materialIconFor(fileName), size: 10.5, color: spineColor),
-            if (ext != null) ...[
-              const SizedBox(width: 2.5),
-              Text(
-                ext!,
-                maxLines: 1,
-                softWrap: false,
-                style: AppType.tabular(
-                  theme.textTheme.labelSmall!.copyWith(
-                    fontSize: 9.5,
-                    height: 1.1,
-                    fontWeight: FontWeight.w700,
-                    color: spineColor,
-                  ),
-                ),
-              ),
-            ],
-            const SizedBox(width: 3),
-            Flexible(
-              child: Text(
-                fileName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  fontSize: 10.5,
-                  height: 1.15,
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -2258,6 +2148,95 @@ class _LedgerItemRow extends StatelessWidget {
 
 // ── 「待练习」 Tab: zero-clutter pending / due-retest view ───────────────────
 
+class _PendingMicroRetestBanner extends StatelessWidget {
+  const _PendingMicroRetestBanner({
+    required this.totalPending,
+    required this.totalDue,
+    required this.onTap,
+  });
+
+  final int totalPending;
+  final int totalDue;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final subtitle = [
+      if (totalDue > 0) '$totalDue 题到期复测',
+      if (totalPending > 0) '$totalPending 题待练习',
+      '可核验题本地练，其余拟换题草稿',
+    ].join(' · ');
+
+    return Material(
+      color: scheme.primaryContainer.withValues(alpha: dark ? 0.32 : 0.48),
+      shape: AppShape.outlined(
+        scheme.primary.withValues(alpha: dark ? 0.45 : 0.35),
+        radius: AppShape.md,
+        width: 0.8,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: const ValueKey('edu-pending-micro-retest-cta'),
+        onTap: () {
+          Feel.tick();
+          onTap();
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          child: Row(
+            children: [
+              Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: scheme.primary.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                alignment: Alignment.center,
+                child: Icon(AppIcons.play, size: 16, color: scheme.primary),
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '闭卷复测',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontSize: 11.5,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(AppIcons.disclosure, size: 15, color: scheme.primary),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _PendingSubjectSection extends StatelessWidget {
   const _PendingSubjectSection({required this.subject, required this.onOpenLedgerItem, required this.onStartRetest});
 
@@ -2329,7 +2308,7 @@ class _PendingSubjectSection extends StatelessWidget {
                 ],
               ),
             ),
-            if (subject.dueRetestCount > 0)
+            if (subject.dueRetestCount > 0 || onStartRetest != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(6, 2, 6, 4),
                 child: _PendingRetestRow(
@@ -2364,7 +2343,7 @@ class _PendingRetestRow extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = _dshColors(context);
     final tap = feelTap(onTap);
-    final label = '${subject.dueRetestCount} 题待复测';
+    final label = subject.dueRetestCount > 0 ? '${subject.dueRetestCount} 题待复测 · 拟换题草稿' : '拟换结构复测草稿';
 
     return Material(
       color: colors.warningContainer,
