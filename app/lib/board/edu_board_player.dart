@@ -499,6 +499,17 @@ final class EduBoardPlayer {
     _syncVisualOwnership();
   }
 
+  /// A live form may commit a keyboard or picker edit without a contact.
+  bool onLiveEdit(String stepId) {
+    const target = EduBoardVisualTarget.embeddedUi;
+    if (_disposed || stepId != currentStepId || _visuals[target]?.usable != true || !_allowsEdit(target.name)) {
+      return false;
+    }
+    if (!_heldComponents.add(target.name)) return false;
+    _syncVisualOwnership();
+    return true;
+  }
+
   bool _allowsEdit(String componentId) =>
       componentId == 'scratchpad' ||
       _visuals.values.any((visual) => visual.target.name == componentId && visual.manipulable && !predictionLocked);
@@ -527,7 +538,7 @@ final class EduBoardPlayer {
   }
 
   void _advanceVisuals(int dt) {
-    if (dt <= 0 || predictionLocked || _voiceLoadHoldActive) return;
+    if (dt <= 0 || predictionLocked) return;
     for (final clock in _visuals.values) {
       clock.advance(dt);
     }
@@ -1384,12 +1395,17 @@ final class EduBoardPlayer {
     // A position stream can stop emitting entirely while buffering. Vsync,
     // pause and completion callbacks must not advance beyond the last sample.
     if (_voiceStarted && !_voiceEnded && _lastAudioClockMs != null) return 0;
-    _advanceVisuals(dt);
-    _stepElapsedMs += dt;
-    if (_voiceStarted && !_voiceEnded) _voiceElapsedMs += dt;
-    if (_advanceArmed) {
+    // A delayed tick can straddle the loading deadline. Only its silent
+    // fallback portion advances the demo, even if writing already finished.
+    final loadWait = _voiceLoadHoldActive ? maxVoiceLoadWaitMs - _voiceLoadElapsedMs : 0;
+    // If the gap opened on the previous tick while a demo was still
+    // staging, its first rendered frame is only available after this tick.
+    if (_advanceArmed && !_visuals.values.any((clock) => !clock.frozen && !clock.usable && clock.progress < 1)) {
       _advanceElapsedMs += dt;
     }
+    _advanceVisuals(dt - loadWait);
+    _stepElapsedMs += dt;
+    if (_voiceStarted && !_voiceEnded) _voiceElapsedMs += dt;
     if (_writingStarted && !_writingCompleted) {
       final remaining = math.max(0, _writeDurationMs - _writeElapsedMs);
       final writingDt = math.min(dt, remaining);
@@ -1460,7 +1476,9 @@ final class EduBoardPlayer {
         _visualDelayMs = math.max(_visualDelayMs, delay);
       }
       _advanceTargetMs = math.max(_visualDelayMs, _pauseMsAfter(step));
-      _advanceElapsedMs = overflowDt;
+      // A stage that only becomes visible on this tick has not yet had a
+      // chance to render. Do not spend its whole viewing interval at once.
+      _advanceElapsedMs = _visuals.values.any((clock) => !clock.usable) ? 0 : overflowDt;
     }
     final ready = advanceNow && !advancementInhibited && _advanceElapsedMs >= _advanceTargetMs;
     if (startingGap || ready) effects.addAll(_flushRemainingCues(step));

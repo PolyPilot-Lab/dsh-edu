@@ -959,14 +959,26 @@ class _LiveEditObserver extends StatefulWidget {
 class _LiveEditObserverState extends State<_LiveEditObserver> {
   Listenable? _changes;
 
-  void _edited() => EduBoardGestureLock.edited(context, componentId: EduBoardVisualTarget.embeddedUi.name);
+  late VoidCallback _edited;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _changes?.removeListener(_edited);
-    _changes = Listenable.merge([PluginControlsScope.maybeOf(context), DshUiQuizState.maybeOf(context)])
-      ..addListener(_edited);
+    final controls = PluginControlsScope.maybeOf(context);
+    final quiz = DshUiQuizState.maybeOf(context);
+    var drafts = controls?.draftValues;
+    var picks = quiz?.picks;
+    _edited = () {
+      // Validation, busy status and delayed acknowledgements also notify.
+      final nextDrafts = controls?.draftValues;
+      final nextPicks = quiz?.picks;
+      if (mapEquals(drafts, nextDrafts) && mapEquals(picks, nextPicks)) return;
+      drafts = nextDrafts;
+      picks = nextPicks;
+      EduBoardGestureLock.edited(context, componentId: EduBoardVisualTarget.embeddedUi.name);
+    };
+    _changes = Listenable.merge([controls, quiz])..addListener(_edited);
   }
 
   @override

@@ -83,6 +83,7 @@ class EduBoardCanvas extends StatefulWidget {
     this.anchorVersion = 0,
     this.onInteractiveTouch,
     this.onInteractionContact,
+    this.onLiveEdit,
     this.onVisualUsable,
     this.branchLinks = const [],
     this.cueOverlayListenable,
@@ -131,6 +132,7 @@ class EduBoardCanvas extends StatefulWidget {
   /// Fired when the user begins interacting with an embedded lab/slider control.
   final VoidCallback? onInteractiveTouch;
   final EduBoardContactCallback? onInteractionContact;
+  final ValueChanged<String>? onLiveEdit;
   final EduVisualUsabilityCallback? onVisualUsable;
 
   /// Spatial side-branch connectors drawn as curved dashed arrows with label pills.
@@ -259,6 +261,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     _deferredInk = null;
     _activeStylusPointer = null;
     _controlPointer = null;
+    _routedPointer = null;
     _activeTipWorld = null;
     _drawing = false;
     _pointers.clear();
@@ -451,7 +454,11 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   // the canvas. Ink commits in its own listener and supplies its pointer.
   void _onChildEdit(String stepId, String componentId, int? pointerId) {
     final pointer = pointerId ?? _routedPointer;
-    if (pointer == null) return;
+    if (pointer == null) {
+      // Keyboard and picker edits arrive after the original gesture has ended.
+      if (componentId == EduBoardVisualTarget.embeddedUi.name) widget.onLiveEdit?.call(stepId);
+      return;
+    }
     final contact = EduBoardInteractionContact(stepId: stepId, componentId: componentId, pointerId: pointer);
     if (_contacts.containsKey(contact)) _edits.add(contact);
   }
@@ -530,8 +537,15 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     }
   }
 
+  // Recognizers run synchronously after the raw listener. A later keyboard
+  // edit is independent even if a finger is still touching the canvas.
+  void _routePointer(int pointer) {
+    if (_routedPointer == null) scheduleMicrotask(() => _routedPointer = null);
+    _routedPointer = pointer;
+  }
+
   void _handlePointerDown(PointerDownEvent e) {
-    _routedPointer = e.pointer;
+    _routePointer(e.pointer);
     final isStylus = e.kind == PointerDeviceKind.stylus || e.kind == PointerDeviceKind.invertedStylus;
     // Android can report just the barrel button bits on pen contact.
     if (!isStylus && e.buttons != 0 && (e.buttons & kPrimaryButton) == 0) return;
@@ -709,7 +723,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   }
 
   void _handlePointerMove(PointerMoveEvent e) {
-    _routedPointer = e.pointer;
+    _routePointer(e.pointer);
     if (_controlPointer == e.pointer) return;
     final pen = _pendingPen;
     if (pen != null && pen.down.pointer == e.pointer) {
@@ -799,7 +813,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   }
 
   void _handlePointerUpOrCancel(PointerEvent e, {required bool cancelled}) {
-    _routedPointer = e.pointer;
+    _routePointer(e.pointer);
     if (_pendingPen?.down.pointer == e.pointer) {
       if (!cancelled) {
         // Flutter sweeps unresolved taps after the up event has been routed.

@@ -90,19 +90,22 @@ Future<void> _canvas(
 
 void main() {
   test('last millisecond, nested zones and two pointers cannot release one another', () {
-    final player = _player()..onVoiceEnded('s', nowMs: 1);
-    expect(player.tick(2500), isEmpty);
+    final player = _player()
+      ..tick(320)
+      ..setVisualUsable('s', EduBoardVisualTarget.lab, true)
+      ..onVoiceEnded('s', nowMs: 320);
+    expect(player.tick(2819), isEmpty);
     player
       ..onInteractionContact(_first, EduBoardContactPhase.down)
       ..onInteractionContact(_first, EduBoardContactPhase.down)
       ..onInteractionContact(_second, EduBoardContactPhase.down)
       ..onInteractionContact(_first, EduBoardContactPhase.up)
       ..onInteractionContact(_second, EduBoardContactPhase.cancel);
-    expect(player.tick(2501), isEmpty);
+    expect(player.tick(2820), isEmpty);
     expect(player.visualFrames.single.frozenByLearner, isTrue);
     expect(player.interactionHeld, isFalse);
     player.onInteractionContact(_first, EduBoardContactPhase.up);
-    expect(player.tick(2502).single, isA<EduPlayerAdvanceEffect>());
+    expect(player.tick(2821).single, isA<EduPlayerAdvanceEffect>());
     player.onInteractionContact(_first, EduBoardContactPhase.down);
     expect(player.advancementInhibited, isFalse);
   });

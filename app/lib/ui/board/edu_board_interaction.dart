@@ -168,22 +168,29 @@ class _EduBoardVisualStageState extends State<EduBoardVisualStage> {
   }
 
   @override
-  Widget build(BuildContext context) => IgnorePointer(
-    ignoring: !_usable,
-    child: ExcludeSemantics(
-      excluding: !_usable,
-      child: Opacity(
-        opacity: (widget.progress * 4).clamp(0.0, 1.0),
-        child: DecoratedBox(
-          position: DecorationPosition.foreground,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.55 * widget.emphasis),
-              width: 2,
+  Widget build(BuildContext context) => GestureDetector(
+    // A tap on a visible, still staging control must not select its card.
+    behavior: HitTestBehavior.opaque,
+    excludeFromSemantics: true,
+    // Keep the recognizer alive if the stage finishes between down and up.
+    onTap: () {},
+    child: IgnorePointer(
+      ignoring: !_usable,
+      child: ExcludeSemantics(
+        excluding: !_usable,
+        child: Opacity(
+          opacity: (widget.progress * 4).clamp(0.0, 1.0),
+          child: DecoratedBox(
+            position: DecorationPosition.foreground,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.55 * widget.emphasis),
+                width: 2,
+              ),
             ),
+            child: widget.child,
           ),
-          child: widget.child,
         ),
       ),
     ),

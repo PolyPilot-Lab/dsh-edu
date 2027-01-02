@@ -85,8 +85,8 @@ class _Speech extends ReadAloudController {
   void finish() => state = ReadAloudState(completedId: state.id!);
 }
 
-Future<_Speech> _open(WidgetTester tester, Map<String, Object?> fields) async {
-  SharedPreferences.setMockInitialValues({});
+Future<_Speech> _open(WidgetTester tester, Map<String, Object?> fields, {bool stepByStep = false}) async {
+  SharedPreferences.setMockInitialValues({if (stepByStep) 'edu_board.advance_mode.v1': 'stepByStep'});
   tester.view.physicalSize = const Size(1280, 900);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -151,6 +151,148 @@ void main() {
       expect(player.tick(5000 + delay).whereType<EduPlayerAdvanceEffect>().single.pauseMs, delay);
     });
   }
+
+  for (final mode in EduLectureAdvanceMode.values) {
+    test('a coarse tick across loading timeout cannot skip an unseen lab in $mode', () {
+      final player = EduBoardPlayer(doc: _doc({'lab': _lab}), pace: EduBoardWritePace.upstream, advanceMode: mode)
+        ..start()
+        ..onVoiceLoadingChanged('s', loading: true, nowMs: 0)
+        ..tick(1500);
+      expect(player.visualElapsedMs, 0);
+      player.tick(7000);
+      expect(player.currentStepId, 's');
+      expect(player.phase, EduPlayerPhase.speaking);
+      expect(player.visualElapsedMs, 2500);
+      player.setVisualUsable('s', EduBoardVisualTarget.lab, true);
+      expect(player.tick(9499), isEmpty);
+      expect(
+        player.tick(9500).single,
+        mode.pausesAfterStep ? isA<EduPlayerStepPausedEffect>() : isA<EduPlayerAdvanceEffect>(),
+      );
+    });
+  }
+
+  test('a tick ending exactly at timeout cannot spend the next frame before the lab is visible', () {
+    final player = EduBoardPlayer(doc: _doc({'lab': _lab}), pace: EduBoardWritePace.upstream)
+      ..start()
+      ..onVoiceLoadingChanged('s', loading: true, nowMs: 0)
+      ..tick(1500)
+      ..tick(4500);
+    expect(player.visualElapsedMs, 0);
+    expect(player.tick(7000), isEmpty);
+    expect(player.visualProgress, 1);
+    player.setVisualUsable('s', EduBoardVisualTarget.lab, true);
+    expect(player.tick(9499), isEmpty);
+    expect(player.tick(9500).single, isA<EduPlayerAdvanceEffect>());
+  });
+
+  test('a delayed live edit must belong to the current, disclosed and usable form', () {
+    const target = EduBoardVisualTarget.embeddedUi;
+    final player = EduBoardPlayer(doc: _doc({'ui': _live}))
+      ..start()
+      ..onVoiceStarted('s', nowMs: 0)
+      ..tick(400);
+    expect(player.onLiveEdit('s'), isFalse);
+    player.setVisualUsable('s', target, true);
+    expect(player.onLiveEdit('other'), isFalse);
+    expect(player.interactionHeld, isFalse);
+    expect(player.onLiveEdit('s'), isTrue);
+    expect(player.onLiveEdit('s'), isFalse);
+    player.continueFromInteractionHold(nowMs: 500);
+    player.setVisualUsable('s', target, false);
+    expect(player.onLiveEdit('s'), isFalse);
+    expect(player.interactionHeld, isFalse);
+  });
+
+  testWidgets('tapping a staged lab does not skip ink on the surrounding card', (tester) async {
+    final speech = await _open(tester, {'lab': _lab});
+    speech.play(100);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    final stage = find.byType(EduBoardVisualStage);
+    expect(tester.widget<EduBoardVisualStage>(stage).progress, inExclusiveRange(0, 1));
+    final slider = find.descendant(of: stage, matching: find.byType(Slider));
+    final card = find.byType(EduBoardCard);
+    final before = tester.widget<EduBoardCard>(card).writeProgress;
+    expect(before, lessThan(1));
+    await tester.tapAt(tester.getCenter(slider));
+    await tester.pump();
+    expect(tester.widget<EduBoardCard>(card).writeProgress, before);
+    expect(tester.widget<EduBoardCard>(card).readingPhase, ReadAloudPhase.playing);
+    final gesture = await tester.startGesture(tester.getCenter(slider));
+    speech.play(400);
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+    expect(tester.widget<EduBoardCard>(card).writeProgress, lessThan(1));
+    expect(find.text('试完继续'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a step pause survives trying to continue while an experiment is held', (tester) async {
+    final speech = await _open(tester, {'lab': _lab}, stepByStep: true);
+    speech.play(500);
+    await tester.pump();
+    speech.play(10000);
+    await tester.pump();
+    speech.finish();
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump();
+    expect(find.text('继续下一段'), findsOneWidget);
+    final slider = find.descendant(of: find.byType(EduBoardVisualStage), matching: find.byType(Slider));
+    await tester.drag(slider, const Offset(75, 0));
+    await tester.pump();
+    expect(find.text('试完继续'), findsOneWidget);
+    final advance = find.byKey(const ValueKey('edu-board-autoplay'));
+    await tester.tap(advance);
+    await tester.pump();
+    expect(find.text('继续下一段'), findsOneWidget);
+    await tester.tap(find.text('试完继续'));
+    await tester.pump();
+    await tester.tap(advance);
+    await tester.pump();
+    await tester.pump();
+    expect(tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas)).activeStepId, 'next');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('live text edits after pointer up hold the lecture, focus alone does not', (tester) async {
+    final speech = await _open(tester, {
+      'ui': {
+        'v': 2,
+        'type': 'stack',
+        'data': {'note': ''},
+        'children': [
+          {'type': 'textField', 'label': '观察结果', 'bind': 'note'},
+        ],
+      },
+    });
+    speech.play(500);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    final field = find.byKey(const ValueKey('input:view.children[0]'));
+    await tester.tap(field);
+    await tester.pump();
+    expect(find.text('试完继续'), findsNothing);
+    await tester.enterText(field, '切点右移');
+    await tester.pump();
+    expect(find.text('试完继续'), findsOneWidget);
+    await tester.tap(find.text('试完继续'));
+    await tester.pump();
+    expect(find.text('试完继续'), findsNothing);
+
+    // A finger resting elsewhere on the canvas cannot own the next keystroke.
+    final finger = await tester.startGesture(tester.getTopLeft(find.byType(EduBoardCard)) + const Offset(24, 24));
+    await tester.pump();
+    await finger.moveBy(const Offset(2, 1));
+    await tester.pump();
+    await tester.enterText(field, '切点左移');
+    await tester.pump();
+    await finger.cancel();
+    await tester.pump();
+    expect(find.text('试完继续'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   test('late voice after a silent writing fallback starts the visual clock at zero', () {
     final player = EduBoardPlayer(doc: _doc({'lab': _lab}), gateMs: 100)

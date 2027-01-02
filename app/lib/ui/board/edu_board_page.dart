@@ -2659,7 +2659,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (_awaitingLedger ||
         player == null ||
         player.isDisposed ||
-        player.phase != EduPlayerPhase.stepPaused) {
+        player.phase != EduPlayerPhase.stepPaused ||
+        player.advancementInhibited) {
       return;
     }
     player.setAdvanceMode(_currentAdvanceMode());
@@ -3638,6 +3639,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             stepAnchors: _measuredAnchors,
             anchorVersion: _anchorVersion,
             onInteractionContact: _onInteractionContact,
+            onLiveEdit: (stepId) {
+              final player = _player;
+              if (player == null || !player.onLiveEdit(stepId)) return;
+              _syncPlayerWriteProgress();
+              setState(() {});
+            },
             onVisualUsable: _player?.setVisualUsable,
             onInteractiveTouch: () {
               if (_player == null) _finishWritingNow();
