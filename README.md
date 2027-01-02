@@ -27,6 +27,11 @@
   <a href="ASSETS.md"><img alt="Brand Assets" src="https://img.shields.io/badge/Brand-Original%20DSH--EDU-2F8F83?style=flat-square"></a>
 </p>
 
+<p align="center">
+  <img src="docs/assets/banner.png" width="100%">
+</p>
+
+
 ## 从课件里挑一道题
 
 - 导入 PPTX、带文字层的 PDF 或直接粘贴题目，默认遮挡参考答案开始试做。
@@ -190,7 +195,14 @@ bash tooling/desktop/macos/build-client.sh
 ```
 
 > 启用原始完整版界面对照测试时，可传入 `--dart-define=DSH_EDU_EDITION=false`。
-> 
+
+## 安装与使用限制
+
+- 安装预发布版前先备份学习记录，用 `SHA256SUMS.txt` 核对下载文件。Android 测试包使用调试签名，签名不同不能覆盖安装；macOS 包使用本地 ad-hoc 签名，未经 Apple 公证。
+- Android 需侧载 APK，iOS 需自行签名，鸿蒙需侧载 HAP。
+- 资料解析和学习账本在本机运行。AI 讲解、批改和出题会把你发送的内容交给所选模型服务，可能产生费用。Edge TTS 需要联网，不可用时会切换到系统朗读。
+- DSH-EDU 是社区项目，与 DeepSeek 无官方关联。AI 解答可能有误，请以课程资料和教师要求为准。
+
 ## 致谢与开源许可
 
 DSH-EDU 的诞生离不开以下优秀的开源项目与社区贡献者，特此致谢：
