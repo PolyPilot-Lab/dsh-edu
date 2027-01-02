@@ -83,7 +83,7 @@ void main() {
     expect(find.text('查看第 1 题答案'), findsOneWidget);
     expect(find.text('第 3 页'), findsOneWidget);
     expect(find.textContaining('37.5%'), findsNothing);
-    await tester.tap(find.text('送上白板细讲'));
+    await tester.tap(find.text('白板讲解'));
     await pumpFrames(tester);
     final prompt = container.read(composerInsertProvider)!.token;
     expect(prompt, contains('百分数'));
@@ -119,7 +119,7 @@ void main() {
     final container = await _reopen(tester, const [], warning: kEduPdfScannedWarning);
     expect(find.text(kEduPdfScannedWarning, findRichText: true), findsOneWidget);
     expect(find.text('当前原页暂无可提取的文字内容。'), findsNothing);
-    await tester.tap(find.text('送上白板细讲'));
+    await tester.tap(find.text('白板讲解'));
     await pumpFrames(tester);
     expect(container.read(composerInsertProvider)!.token, isNot(contains(kEduPdfScannedWarning)));
   });

@@ -511,6 +511,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('拍照/选图'));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('拍照或选图'));
+      await tester.pumpAndSettle();
 
       expect(find.text('sheet_q1.png'), findsOneWidget);
       expect(find.byKey(const ValueKey('edu_intake_crop_photo')), findsOneWidget);
@@ -538,7 +540,7 @@ void main() {
       expect(analyzedPayloads, hasLength(2));
       expect(analyzedPayloads.last.name, 'sheet_q1.jpg');
 
-      await tester.tap(find.text('遮答案先试做'));
+      await tester.tap(find.text('开始试做'));
       await tester.pumpAndSettle();
 
       expect(intakeResult, isNotNull);

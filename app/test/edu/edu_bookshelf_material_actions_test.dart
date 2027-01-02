@@ -180,7 +180,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('edu-material-action-view')));
     await tester.pumpAndSettle();
     expect(find.byType(EduSourceViewerSheet), findsOneWidget);
-    await tester.tap(find.text('关闭'));
+    await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
     expect(find.byType(EduSourceViewerSheet), findsNothing);
 
@@ -257,7 +257,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const ValueKey('edu_intake_paste_field')), '1. 求 2+3 的结果？');
     await tester.pumpAndSettle();
-    await tester.tap(find.text('遮答案先试做'));
+    await tester.tap(find.text('开始试做'));
     await pumpFrames(tester, 8);
 
     expect(find.byType(EduBookshelfDrawerHost), findsNothing);
@@ -442,6 +442,8 @@ void main() {
     expect(viewer.snippet.fileName, _mat3.fileName);
     expect(viewer.snippet.subject, law.name);
 
+    await tester.tap(find.byKey(const ValueKey('edu-source-viewer-more')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('edu-source-viewer-delete')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('edu-material-delete-confirm')));
@@ -510,12 +512,14 @@ void main() {
       repo.failSave = true;
       await tester.tap(find.byKey(const ValueKey('edu-material-mat-1')));
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-source-viewer-more')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('edu-source-viewer-delete')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('edu-material-delete-confirm')));
       await tester.pumpAndSettle();
       expect(repo.saveCalls, 1);
-      await tester.tap(find.text('关闭'));
+      await tester.tap(find.byTooltip('关闭'));
       await tester.pumpAndSettle();
       expect(find.byType(EduSourceViewerSheet), findsNothing);
       write.complete();
@@ -535,9 +539,11 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('edu-material-mat-1')));
       await tester.pumpAndSettle();
       expect(find.byType(EduSourceViewerSheet), findsOneWidget);
-      expect(find.byKey(const ValueKey('edu-source-viewer-delete')), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-source-viewer-more')), findsOneWidget);
 
       // 1. Cancel keeps viewer open & material intact.
+      await tester.tap(find.byKey(const ValueKey('edu-source-viewer-more')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('edu-source-viewer-delete')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('edu-material-delete-dialog')), findsOneWidget);
@@ -551,6 +557,8 @@ void main() {
 
       // 2. A snackbar on the underlying scaffold would be hidden by the phone sheet.
       repo.failSave = true;
+      await tester.tap(find.byKey(const ValueKey('edu-source-viewer-more')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('edu-source-viewer-delete')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('edu-material-delete-confirm')));
@@ -568,6 +576,8 @@ void main() {
       // 3. Succeeding save closes viewer, removes material, and Undo restores it.
       repo.failSave = false;
       final write = repo.holdSave = Completer<void>();
+      await tester.tap(find.byKey(const ValueKey('edu-source-viewer-more')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('edu-source-viewer-delete')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('edu-material-delete-confirm')));

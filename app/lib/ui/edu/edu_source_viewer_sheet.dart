@@ -3,8 +3,9 @@
 // Self-contained warm-paper modal sheet (narrow) / right-edge slide-over drawer
 // (wide) that faithfully displays verbatim textbook, slide, or exam pages with
 // soft-amber evidence highlighting, an anti-self-deception masked-answer reveal
-// guardrail, and a one-tap "送上白板细讲" handoff.
+// guardrail, and a one-tap "白板讲解" handoff.
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -14,6 +15,7 @@ import '../../edu/edu_source_redaction.dart';
 import '../../l10n/l10n.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'edu_studio_tokens.dart';
 
 part 'edu_source_question_card.dart';
 
@@ -279,6 +281,7 @@ Future<void> showEduSourceViewerSheet(
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
+    showDragHandle: false,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
     elevation: 0,
@@ -290,8 +293,8 @@ Future<void> showEduSourceViewerSheet(
             curve: AppMotion.sheetRise,
             reverseCurve: AppMotion.sheetFall,
           ),
-    builder: (sheetContext) => FractionallySizedBox(
-      heightFactor: 0.88,
+    builder: (sheetContext) => ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.88),
       child: EduSourceViewerSheet(
         snippet: snippet,
         extractionWarning: extractionWarning,
@@ -474,6 +477,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
         left: false,
         bottom: true,
         child: Column(
+          mainAxisSize: widget.isSideDrawer ? MainAxisSize.max : MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (!widget.isSideDrawer)
@@ -501,28 +505,22 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
                 ),
               ),
             Divider(height: 1, thickness: 1, color: palette.hairline),
-            Expanded(
+            Flexible(
+              fit: widget.isSideDrawer ? FlexFit.tight : FlexFit.loose,
               child: structured
                   ? ListView.builder(
-                      padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.xl),
-                      itemCount: questions.length + 1,
+                      shrinkWrap: !widget.isSideDrawer && questions.length <= 8,
+                      padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.sm, AppSpace.lg, AppSpace.xl),
+                      itemCount: questions.length + (warning != null ? 1 : 0),
                       itemBuilder: (context, index) {
-                        if (index == 0) {
-                          return Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              ?warning,
-                              Text(
-                                context.l10n.eduSourceOneNotice,
-                                style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk),
-                              ),
-                            ],
-                          );
-                        }
-                        final q = questions[index - 1];
+                        if (warning != null && index == 0) return warning;
+                        final q = questions[index - (warning != null ? 1 : 0)];
                         final visible = _visible == q.id;
+                        final showPageLabel =
+                            q.pageLabel.trim().isNotEmpty && q.pageLabel.trim() != snippet.pageLabel.trim();
                         return _SourceQuestionCard(
                           question: q,
+                          showPageLabel: showPageLabel,
                           visible: visible,
                           viewed: _logged.contains(q.id),
                           failed: _failed == q.id,
@@ -620,104 +618,70 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
         AppSpace.lg,
         widget.isSideDrawer ? AppSpace.lg : AppSpace.sm,
         AppSpace.sm,
-        AppSpace.md,
+        AppSpace.sm,
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Wrap(
-                    spacing: AppSpace.sm,
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: ShapeDecoration(
-                          color: palette.faithfulBg,
-                          shape: AppShape.outlined(palette.faithfulBorder, radius: AppShape.sm),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(AppIcons.verified, size: 14, color: palette.faithfulInk),
-                            const SizedBox(width: 5),
-                            Flexible(
-                              child: Text(
-                                '忠实原页 · 仅展示可读原文',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: palette.faithfulInk,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (hasSubject)
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                          decoration: ShapeDecoration(
-                            color: palette.wellBg,
-                            shape: AppShape.outlined(palette.hairline, radius: AppShape.sm),
-                          ),
-                          child: Text(
-                            snippet.subject!.trim(),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: palette.mutedInk,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                    ],
+          Icon(_fileIcon(snippet.fileName), size: 18, color: palette.accentInk),
+          const SizedBox(width: AppSpace.sm),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  provenance,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: palette.ink,
+                    fontWeight: FontWeight.w600,
+                    height: 1.3,
                   ),
                 ),
-              ),
-              if (widget.onDeleteMaterial != null)
-                IconButton(
-                  key: const ValueKey('edu-source-viewer-delete'),
-                  tooltip: '从书架移除',
-                  onPressed: _deleting ? null : _handleDeleteMaterial,
-                  icon: Icon(AppIcons.delete, size: 18, color: theme.colorScheme.error),
-                ),
-              IconButton(
-                tooltip: '关闭',
-                onPressed: _handleClose,
-                icon: Icon(AppIcons.close, size: 18, color: palette.mutedInk),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpace.sm),
-          Padding(
-            padding: const EdgeInsets.only(right: AppSpace.sm),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Icon(_fileIcon(snippet.fileName), size: 18, color: palette.accentInk),
-                const SizedBox(width: AppSpace.sm),
-                Expanded(
-                  child: Text(
-                    provenance,
-                    maxLines: 2,
+                if (hasSubject) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    snippet.subject!.trim(),
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      color: palette.ink,
-                      fontWeight: FontWeight.w600,
-                      height: 1.3,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: palette.mutedInk,
+                      fontWeight: FontWeight.w500,
                     ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (widget.onDeleteMaterial != null)
+            PopupMenuButton<String>(
+              key: const ValueKey('edu-source-viewer-more'),
+              tooltip: '更多',
+              enabled: !_deleting,
+              icon: Icon(AppIcons.more, size: 18, color: palette.mutedInk),
+              onSelected: (action) {
+                if (action == 'delete') unawaited(_handleDeleteMaterial());
+              },
+              itemBuilder: (context) => [
+                PopupMenuItem<String>(
+                  key: const ValueKey('edu-source-viewer-delete'),
+                  value: 'delete',
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(AppIcons.delete, size: 16, color: theme.colorScheme.error),
+                      const SizedBox(width: 8),
+                      Text('从书架移除', style: TextStyle(color: theme.colorScheme.error)),
+                    ],
                   ),
                 ),
               ],
             ),
+          IconButton(
+            tooltip: '关闭',
+            onPressed: _handleClose,
+            icon: Icon(AppIcons.close, size: 18, color: palette.mutedInk),
           ),
         ],
       ),
@@ -782,44 +746,16 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
         color: palette.pageBg,
         shape: AppShape.outlined(palette.pageBorder, radius: AppShape.lg),
       ),
-      padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.lg),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Icon(AppIcons.skill, size: 14, color: palette.mutedInk),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  '原页正文摘录',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppType.eyebrow(color: palette.mutedInk),
-                ),
-              ),
-              if (snippet.pageLabel.trim().isNotEmpty)
-                Text(
-                  snippet.pageLabel.trim(),
-                  style: AppType.monoLabel(color: palette.mutedInk),
-                ),
-            ],
-          ),
-          const SizedBox(height: AppSpace.md),
-          Divider(height: 1, thickness: 1, color: palette.hairline),
-          const SizedBox(height: AppSpace.md),
-          if (isEmpty)
-            Text(
+      padding: const EdgeInsets.all(AppSpace.lg),
+      child: isEmpty
+          ? Text(
               '当前原页暂无可提取的文字内容。',
               style: theme.textTheme.bodyMedium?.copyWith(color: palette.mutedInk),
             )
-          else
-            SelectableText.rich(
+          : SelectableText.rich(
               TextSpan(children: spans),
               textAlign: TextAlign.start,
             ),
-        ],
-      ),
     );
   }
 
@@ -887,23 +823,24 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
           ),
           const SizedBox(height: AppSpace.sm),
           if (!revealed) ...[
-            Text(
-              _failed == _single
-                  ? context.l10n.eduSourceSaveFailed
-                  : material == null
-                  ? '为防止看懂答案误以为会做，本题参考答案默认遮挡。查看后会在学习记录中标为「已看参考答案」。'
-                  : material.questions.isEmpty
-                  ? context.l10n.eduSourceFileNotice
-                  : context.l10n.eduSourceGroupNotice,
-              style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk, height: 1.5),
-            ),
-            const SizedBox(height: AppSpace.md),
+            if (_failed == _single || material != null) ...[
+              Text(
+                _failed == _single
+                    ? context.l10n.eduSourceSaveFailed
+                    : material!.questions.isEmpty
+                    ? context.l10n.eduSourceFileNotice
+                    : context.l10n.eduSourceGroupNotice,
+                style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk, height: 1.5),
+              ),
+              const SizedBox(height: AppSpace.md),
+            ],
             Align(
               alignment: Alignment.centerLeft,
               child: OutlinedButton.icon(
+                key: const ValueKey('edu-source-reveal-answer'),
                 onPressed: _saving != null ? null : _handleRevealAnswer,
                 icon: const Icon(AppIcons.showSecret, size: 16),
-                label: const Text('查看原卷参考答案（记为已看）'),
+                label: const Text('看参考答案'),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: palette.highlightInk,
                   backgroundColor: palette.highlightBannerBg,
@@ -947,37 +884,24 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
   Widget _buildFooter(BuildContext context, _SourcePaperPalette palette, ColorScheme scheme) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.md),
-      child: Row(
-        children: [
-          OutlinedButton(
-            onPressed: _handleClose,
-            style: OutlinedButton.styleFrom(
-              foregroundColor: palette.mutedInk,
-              side: BorderSide(color: palette.hairline),
-              shape: const SquircleBorder(borderRadius: AppShape.radiusMd),
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-            ),
-            child: const Text('关闭'),
+      child: SizedBox(
+        width: double.infinity,
+        child: FilledButton.icon(
+          key: const ValueKey('edu-source-send-board'),
+          onPressed: _handleSendToBoard,
+          icon: const Icon(AppIcons.write, size: 17),
+          label: const Text(
+            '白板讲解',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
-          const SizedBox(width: AppSpace.md),
-          Expanded(
-            child: FilledButton.icon(
-              onPressed: _handleSendToBoard,
-              icon: const Icon(AppIcons.write, size: 17),
-              label: const Text(
-                '送上白板细讲',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              style: FilledButton.styleFrom(
-                backgroundColor: scheme.primary,
-                foregroundColor: scheme.onPrimary,
-                shape: const SquircleBorder(borderRadius: AppShape.radiusMd),
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              ),
-            ),
+          style: FilledButton.styleFrom(
+            backgroundColor: scheme.primary,
+            foregroundColor: scheme.onPrimary,
+            shape: const SquircleBorder(borderRadius: AppShape.radiusMd),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           ),
-        ],
+        ),
       ),
     );
   }
@@ -997,9 +921,6 @@ final class _SourcePaperPalette {
     required this.highlightInk,
     required this.highlightBannerBg,
     required this.highlightBannerBorder,
-    required this.faithfulBg,
-    required this.faithfulBorder,
-    required this.faithfulInk,
     required this.badgeFill,
     required this.badgeBorder,
     required this.badgeInk,
@@ -1018,9 +939,6 @@ final class _SourcePaperPalette {
   final Color highlightInk;
   final Color highlightBannerBg;
   final Color highlightBannerBorder;
-  final Color faithfulBg;
-  final Color faithfulBorder;
-  final Color faithfulInk;
   final Color badgeFill;
   final Color badgeBorder;
   final Color badgeInk;
@@ -1029,51 +947,45 @@ final class _SourcePaperPalette {
   static _SourcePaperPalette of(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final dsh = theme.extension<DshColors>() ?? (isDark ? DshColors.dark : DshColors.light);
+    final studio = EduStudioPalette.of(context);
 
     if (isDark) {
       return _SourcePaperPalette(
-        deskBg: const Color(0xFF1F1D19),
-        pageBg: const Color(0xFF282520),
-        pageBorder: const Color(0xFF3E382F),
-        wellBg: const Color(0xFF2E2A23),
-        hairline: const Color(0xFF3D382F),
-        ink: const Color(0xFFEEE8DC),
-        mutedInk: const Color(0xFFB3AB9C),
+        deskBg: studio.canvas,
+        pageBg: studio.card,
+        pageBorder: studio.hairline,
+        wellBg: studio.surfaceContainer,
+        hairline: studio.hairline,
+        ink: studio.ink,
+        mutedInk: studio.inkSecondary,
         accentInk: theme.colorScheme.primary,
         highlightBg: const Color(0xFF5D481A),
         highlightInk: const Color(0xFFFDE6A5),
         highlightBannerBg: const Color(0xFF3D311A),
         highlightBannerBorder: const Color(0xFF6B5529),
-        faithfulBg: dsh.successContainer,
-        faithfulBorder: dsh.success.withValues(alpha: 0.35),
-        faithfulInk: dsh.onSuccessContainer,
-        badgeFill: const Color(0xFF2D2921),
-        badgeBorder: const Color(0xFF4C4435),
-        badgeInk: const Color(0xFFEBD9B3),
-        answerRevealedBg: const Color(0xFF322B1E),
+        badgeFill: studio.surfaceContainer,
+        badgeBorder: studio.hairline,
+        badgeInk: studio.ink,
+        answerRevealedBg: studio.surfaceHigh,
       );
     }
 
     return _SourcePaperPalette(
-      deskBg: const Color(0xFFFBF8F1),
-      pageBg: const Color(0xFFFFFDF8),
-      pageBorder: const Color(0xFFE5DCC8),
-      wellBg: const Color(0xFFF4EFE3),
-      hairline: const Color(0xFFE6DEC9),
-      ink: const Color(0xFF25221C),
-      mutedInk: const Color(0xFF665E4F),
+      deskBg: studio.canvas,
+      pageBg: studio.card,
+      pageBorder: studio.hairline,
+      wellBg: studio.surfaceContainer,
+      hairline: studio.hairline,
+      ink: studio.ink,
+      mutedInk: studio.inkSecondary,
       accentInk: theme.colorScheme.primary,
       highlightBg: const Color(0xFFFDE7A6),
       highlightInk: const Color(0xFF4E3300),
       highlightBannerBg: const Color(0xFFFDF3D7),
       highlightBannerBorder: const Color(0xFFE8CE8B),
-      faithfulBg: dsh.successContainer,
-      faithfulBorder: dsh.success.withValues(alpha: 0.28),
-      faithfulInk: dsh.onSuccessContainer,
-      badgeFill: const Color(0xFFFBF4E3),
-      badgeBorder: const Color(0xFFE2D3AF),
-      badgeInk: const Color(0xFF5B4318),
+      badgeFill: studio.surfaceLow,
+      badgeBorder: studio.hairline,
+      badgeInk: studio.inkSecondary,
       answerRevealedBg: const Color(0xFFFDF7E8),
     );
   }

@@ -715,7 +715,6 @@ Future<EduSubjectAction?> showEduSubjectActionSheet(
                 key: const ValueKey('edu-subject-action-rename'),
                 leading: const Icon(AppIcons.rename),
                 title: const Text('重命名科目'),
-                subtitle: const Text(kEduSubjectRenameBoundaryNote),
                 onTap: () => Navigator.pop(sheet, EduSubjectAction.rename),
               ),
             if (canBatchImport)
@@ -723,7 +722,6 @@ Future<EduSubjectAction?> showEduSubjectActionSheet(
                 key: const ValueKey('edu-subject-action-batch-import'),
                 leading: const Icon(AppIcons.fileNew),
                 title: const Text('批量导入到此科目'),
-                subtitle: const Text('逐份离线解析入书架，不自动发给模型'),
                 onTap: () => Navigator.pop(sheet, EduSubjectAction.batchImport),
               ),
             if (canArchive)
@@ -731,7 +729,6 @@ Future<EduSubjectAction?> showEduSubjectActionSheet(
                 key: const ValueKey('edu-subject-action-archive'),
                 leading: const Icon(AppIcons.archive),
                 title: const Text('归档科目'),
-                subtitle: const Text('收纳到底部「已归档科目」，可随时一键恢复'),
                 onTap: () => Navigator.pop(sheet, EduSubjectAction.archive),
               ),
           ],
@@ -894,23 +891,15 @@ class _BatchImportSubjectDialogState extends State<_BatchImportSubjectDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors =
-        theme.extension<DshColors>() ?? (theme.brightness == Brightness.dark ? DshColors.dark : DshColors.light);
     return AlertDialog(
       key: const ValueKey('edu-batch-import-subject-dialog'),
-      title: const Text('批量导入资料'),
+      title: const Text('批量导入'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              '逐份离线解析并收进书架，不会自动发给模型。',
-              style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary, height: 1.4),
-            ),
             if (widget.activeSubjects.isNotEmpty) ...[
-              const SizedBox(height: 10),
               Wrap(
                 spacing: 6,
                 runSpacing: 6,
@@ -926,15 +915,15 @@ class _BatchImportSubjectDialogState extends State<_BatchImportSubjectDialog> {
                     ),
                 ],
               ),
+              const SizedBox(height: 10),
             ],
-            const SizedBox(height: 10),
             TextField(
               key: const ValueKey('edu-batch-import-subject-field'),
               controller: _controller,
               maxLength: 48,
               decoration: InputDecoration(
                 labelText: '目标科目',
-                hintText: '例如：高等数学、商法学',
+                hintText: '输入或选择科目',
                 counterText: '',
                 errorText: _error,
               ),

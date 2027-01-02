@@ -514,8 +514,8 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  final revealSource = find.text('查看原卷参考答案（记为已看）');
-  final sendSource = find.text('送上白板细讲');
+  final revealSource = find.text('看参考答案');
+  final sendSource = find.text('白板讲解');
 
   testWidgets('a source quote cannot enter another session with the same document', (tester) async {
     final first = <String>[];

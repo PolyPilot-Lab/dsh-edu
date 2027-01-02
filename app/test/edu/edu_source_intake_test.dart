@@ -1,8 +1,10 @@
 import 'dart:typed_data';
 
+import 'package:dsh_app/edu/edu_exam_splitter.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/ui/edu/edu_material_intake_sheet.dart';
 import 'package:dsh_app/ui/edu/edu_source_viewer_sheet.dart';
+import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,8 +18,9 @@ Widget _wrapApp(Widget home, {ThemeData? theme}) => MaterialApp(
 );
 
 Future<void> _setViewport(WidgetTester tester, Size size) async {
-  await tester.binding.setSurfaceSize(size);
-  addTearDown(() => tester.binding.setSurfaceSize(null));
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.reset);
 }
 
 void main() {
@@ -81,18 +84,19 @@ void main() {
       await tester.tap(find.text('P.14 讲义原页'));
       await tester.pumpAndSettle();
 
-      expect(find.text('忠实原页 · 仅展示可读原文'), findsOneWidget);
+      expect(tester.widget<BottomSheet>(find.byType(BottomSheet)).showDragHandle, isFalse);
+      expect(find.text('忠实原页 · 仅展示可读原文'), findsNothing);
       expect(find.text('高等数学期末真题卷.pdf · P.14'), findsOneWidget);
 
-      await tester.tap(find.text('查看原卷参考答案（记为已看）'));
+      await tester.tap(find.text('看参考答案'));
       await tester.pumpAndSettle();
       expect(revealed, 1);
 
-      await tester.tap(find.text('送上白板细讲'));
+      await tester.tap(find.text('白板讲解'));
       await tester.pumpAndSettle();
       expect(sent!.pageText, sampleSnippet.pageText);
       expect(sent!.maskedAnswer, isNull);
-      expect(find.text('忠实原页 · 仅展示可读原文'), findsNothing);
+      expect(find.byType(EduSourceViewerSheet), findsNothing);
     });
   });
 
@@ -126,8 +130,8 @@ void main() {
       await tester.tap(find.text('打开原页'));
       await tester.pumpAndSettle();
 
-      // Header badge, provenance, subject, and highlight count.
-      expect(find.text('忠实原页 · 仅展示可读原文'), findsOneWidget);
+      // Provenance, subject, and highlight count (engineering slogan & duplicate footer close removed).
+      expect(find.text('忠实原页 · 仅展示可读原文'), findsNothing);
       expect(find.text('高等数学期末真题卷.pdf · P.14'), findsOneWidget);
       expect(find.text('高数'), findsOneWidget);
       expect(find.text('已定位 2 处'), findsOneWidget);
@@ -145,8 +149,8 @@ void main() {
       expect(revealCount, 0);
 
       // Scroll to reveal CTA if needed and tap to trigger guardrail callback.
-      await tester.ensureVisible(find.text('查看原卷参考答案（记为已看）'));
-      await tester.tap(find.text('查看原卷参考答案（记为已看）'));
+      await tester.ensureVisible(find.text('看参考答案'));
+      await tester.tap(find.text('看参考答案'));
       await tester.pumpAndSettle();
 
       expect(revealCount, 1);
@@ -159,17 +163,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('辅助函数构造'), findsNothing);
 
-      await tester.ensureVisible(find.text('查看原卷参考答案（记为已看）'));
-      await tester.tap(find.text('查看原卷参考答案（记为已看）'));
+      await tester.ensureVisible(find.text('看参考答案'));
+      await tester.tap(find.text('看参考答案'));
       await tester.pumpAndSettle();
       expect(revealCount, 1);
 
       // Send to board closes sheet and delivers snippet.
-      await tester.tap(find.text('送上白板细讲'));
+      await tester.tap(find.text('白板讲解'));
       await tester.pumpAndSettle();
       expect(boardSnippet!.pageText, sampleSnippet.pageText);
       expect(boardSnippet!.maskedAnswer, isNull);
-      expect(find.text('忠实原页 · 仅展示可读原文'), findsNothing);
+      expect(find.byType(EduSourceViewerSheet), findsNothing);
       expect(tester.takeException(), isNull);
     });
 
@@ -198,15 +202,16 @@ void main() {
       await tester.tap(find.text('打开宽屏原页'));
       await tester.pumpAndSettle();
 
-      expect(find.text('忠实原页 · 仅展示可读原文'), findsOneWidget);
+      expect(find.byType(EduSourceViewerSheet), findsOneWidget);
+      expect(find.text('忠实原页 · 仅展示可读原文'), findsNothing);
       final sheetRect = tester.getRect(find.byType(EduSourceViewerSheet));
       expect(sheetRect.right, closeTo(1024, 1));
       expect(sheetRect.width, lessThanOrEqualTo(541));
       expect(tester.takeException(), isNull);
 
-      await tester.tap(find.text('关闭'));
+      await tester.tap(find.byTooltip('关闭'));
       await tester.pumpAndSettle();
-      expect(find.text('忠实原页 · 仅展示可读原文'), findsNothing);
+      expect(find.byType(EduSourceViewerSheet), findsNothing);
       expect(sent, isNull);
     });
 
@@ -237,7 +242,149 @@ void main() {
 
       expect(find.text('微积分讲义.pptx · P.7'), findsOneWidget);
       expect(find.text('已定位 2 处'), findsOneWidget);
-      expect(find.text('查看原卷参考答案（记为已看）'), findsNothing);
+      expect(find.text('看参考答案'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('single-question phone sheet hugs content, uses dark chalk-slate palette, hides duplicate page label, and nests delete in overflow menu', (
+      tester,
+    ) async {
+      await _setViewport(tester, const Size(390, 844));
+      var deleteTriggered = 0;
+      const q1 = EduParsedQuestion(
+        id: 'q-1',
+        numberLabel: '1',
+        stem: '求函数 f(x) = x^2 的导数。',
+        maskedAnswer: '2x',
+        sourceFile: '单题小测.pdf',
+        pageLabel: 'P.1',
+        topic: '高等数学',
+        difficulty: 2,
+        answerStatus: EduAnswerStatus.verified,
+      );
+
+      await tester.pumpWidget(
+        _wrapApp(
+          theme: applyEduStudioTheme(buildDarkTheme()),
+          Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () => showEduSourceViewerSheet(
+                  context,
+                  snippet: const EduSourceSnippet(
+                    fileName: '单题小测.pdf',
+                    pageLabel: 'P.1',
+                    pageText: '求函数 f(x) = x^2 的导数。',
+                    subject: '高等数学',
+                  ),
+                  material: (questions: const [q1], recordView: (_) async => true),
+                  onDeleteMaterial: ({required onError, required onDeleted}) async {
+                    deleteTriggered += 1;
+                  },
+                ),
+                child: const Text('打开单题原页'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('打开单题原页'));
+      await tester.pumpAndSettle();
+
+      expect(tester.widget<BottomSheet>(find.byType(BottomSheet)).showDragHandle, isFalse);
+      final sheetRect = tester.getRect(find.byType(EduSourceViewerSheet));
+      expect(sheetRect.height, lessThan(844 * 0.7));
+      final sheetMaterial = tester.widget<Material>(
+        find.descendant(of: find.byType(EduSourceViewerSheet), matching: find.byType(Material)).first,
+      );
+      expect(sheetMaterial.color, EduStudioPalette.dark.canvas);
+
+      // Header has '单题小测.pdf · P.1'; card must not duplicate standalone 'P.1'.
+      expect(find.text('单题小测.pdf · P.1'), findsOneWidget);
+      expect(find.text('P.1'), findsNothing);
+
+      // Delete is tucked inside the overflow menu rather than exposed beside close.
+      expect(find.byKey(const ValueKey('edu-source-viewer-more')), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-source-viewer-delete')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('edu-source-viewer-more')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-source-viewer-delete')));
+      await tester.pumpAndSettle();
+      expect(deleteTriggered, 1);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('multi-question structured PDF caps height, scrolls lazily to bottom question, and shows distinct page labels', (
+      tester,
+    ) async {
+      await _setViewport(tester, const Size(390, 844));
+      final viewedIds = <String>[];
+      final questions = List<EduParsedQuestion>.generate(
+        15,
+        (i) => EduParsedQuestion(
+          id: 'q-${i + 1}',
+          numberLabel: '${i + 1}',
+          stem: '第 ${i + 1} 题题干内容：请推导并化简表达式 E_${i + 1}(x)。',
+          maskedAnswer: '答案_${i + 1}',
+          sourceFile: '期末真题.pdf',
+          pageLabel: 'P.${i + 1}',
+          topic: '高等数学',
+          difficulty: 2,
+          answerStatus: EduAnswerStatus.verified,
+        ),
+      );
+
+      await tester.pumpWidget(
+        _wrapApp(
+          Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () => showEduSourceViewerSheet(
+                  context,
+                  snippet: const EduSourceSnippet(
+                    fileName: '期末真题.pdf',
+                    pageLabel: 'P.1 – P.15',
+                    pageText: '多题真题',
+                    subject: '高等数学',
+                  ),
+                  material: (
+                    questions: questions,
+                    recordView: (q) async {
+                      if (q != null) viewedIds.add(q.id);
+                      return true;
+                    },
+                  ),
+                ),
+                child: const Text('打开多题原页'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('打开多题原页'));
+      await tester.pumpAndSettle();
+
+      final sheetRect = tester.getRect(find.byType(EduSourceViewerSheet));
+      expect(sheetRect.height, lessThanOrEqualTo(844 * 0.88 + 1));
+      expect(find.text('期末真题.pdf · P.1 – P.15'), findsOneWidget);
+      expect(find.text('P.1'), findsOneWidget);
+
+      final revealQ15 = find.text('查看第 15 题答案');
+      await tester.scrollUntilVisible(
+        revealQ15,
+        240,
+        scrollable: find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)).first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('P.15'), findsOneWidget);
+      expect(find.textContaining('答案_15'), findsNothing);
+
+      await tester.tap(revealQ15);
+      await tester.pumpAndSettle();
+      expect(viewedIds, ['q-15']);
+      expect(find.textContaining('答案_15'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });
@@ -280,9 +427,12 @@ void main() {
       await tester.tap(find.text('导入资料'));
       await tester.pumpAndSettle();
 
+      expect(tester.widget<BottomSheet>(find.byType(BottomSheet)).showDragHandle, isFalse);
       expect(find.text('卷子/课件'), findsOneWidget);
       expect(find.text('拍照/选图'), findsOneWidget);
       expect(find.text('粘贴题目'), findsOneWidget);
+      // Progressive disclosure: action buttons stay hidden until input is provided.
+      expect(find.text('开始试做'), findsNothing);
       expect(tester.takeException(), isNull);
 
       // Switch to paste tab and paste a question.
@@ -307,7 +457,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Launch masked practice mode.
-      await tester.tap(find.text('遮答案先试做'));
+      await tester.tap(find.text('开始试做'));
       await tester.pumpAndSettle();
 
       expect(result, isNotNull);
@@ -352,7 +502,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Trigger file pick.
-      await tester.tap(find.text('点击选择试卷或课件文件'));
+      await tester.tap(find.text('选择文件'));
       await tester.pumpAndSettle();
 
       expect(find.text('公司法案例讲义.pdf'), findsOneWidget);
@@ -361,14 +511,14 @@ void main() {
       expect(find.textContaining('甲公司股东抽逃出资'), findsOneWidget);
 
       // Add a brand-new custom subject.
-      await tester.tap(find.text('新建学科'));
+      await tester.tap(find.text('新建科目'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byKey(const ValueKey('edu_intake_custom_subject_field')), '公司法');
       await tester.tap(find.text('确定'));
       await tester.pumpAndSettle();
 
       // Launch whiteboard lecture mode.
-      await tester.tap(find.text('直接上白板讲'));
+      await tester.tap(find.text('白板讲解'));
       await tester.pumpAndSettle();
 
       expect(result, isNotNull);
@@ -406,14 +556,18 @@ void main() {
       await tester.tap(find.text('拍题导入'));
       await tester.pumpAndSettle();
 
-      // Tapping 拍照/选图 immediately triggers onPickPhoto when no photo is attached yet.
+      // Switching to 拍照/选图 shows the clean photo card without auto-popping a stacked modal.
       await tester.tap(find.text('拍照/选图'));
+      await tester.pumpAndSettle();
+      expect(find.text('exam_q1.jpg'), findsNothing);
+
+      await tester.tap(find.text('拍照或选图'));
       await tester.pumpAndSettle();
 
       expect(find.text('exam_q1.jpg'), findsOneWidget);
       expect(find.text('答案已自动遮挡'), findsOneWidget);
 
-      await tester.tap(find.text('只查原页'));
+      await tester.tap(find.text('查原页'));
       await tester.pumpAndSettle();
 
       expect(result, isNotNull);
@@ -492,11 +646,9 @@ void main() {
       await tester.tap(find.text('深色导入'));
       await tester.pumpAndSettle();
 
-      // Launch button should be disabled when no file/photo/text is provided.
-      final practiceBtn = tester.widget<FilledButton>(
-        find.ancestor(of: find.text('遮答案先试做'), matching: find.byType(FilledButton)),
-      );
-      expect(practiceBtn.onPressed, isNull);
+      // Launch actions stay hidden (progressive disclosure) when no input is provided.
+      expect(find.text('开始试做'), findsNothing);
+      expect(find.text('白板讲解'), findsNothing);
       expect(result, isNull);
       expect(tester.takeException(), isNull);
     });
@@ -529,11 +681,10 @@ void main() {
       await tester.tap(find.text('新建科目入口'));
       await tester.pumpAndSettle();
 
-      // Same unified upload tabs are immediately available on the Create Subject sheet.
+      // Create Subject starts compact without expanding upload tabs under the keyboard.
       expect(find.text('新建科目'), findsOneWidget);
-      expect(find.text('卷子/课件'), findsOneWidget);
-      expect(find.text('拍照/选图'), findsOneWidget);
-      expect(find.text('粘贴题目'), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu_intake_toggle_optional_upload')), findsOneWidget);
+      expect(find.text('卷子/课件'), findsNothing);
 
       // Primary action is disabled until a subject name is entered.
       final disabledBtn = tester.widget<FilledButton>(find.byKey(const ValueKey('edu_intake_create_subject_only')));
@@ -598,14 +749,16 @@ void main() {
       await tester.enterText(find.byKey(const ValueKey('edu_intake_custom_subject_field')), '大学物理');
       await tester.pumpAndSettle();
 
-      // Upload a file directly inside the Create Subject sheet.
-      await tester.tap(find.text('点击选择试卷或课件文件'));
+      // Expand optional first-material upload and attach a file inside Create Subject.
+      await tester.tap(find.byKey(const ValueKey('edu_intake_toggle_optional_upload')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('选择文件'));
       await tester.pumpAndSettle();
 
       expect(find.text('电磁学期末卷.pdf'), findsOneWidget);
       expect(find.text('共 6 页 · 识别 5 题'), findsOneWidget);
-      expect(find.text('遮答案先试做'), findsOneWidget);
-      expect(find.text('直接上白板讲'), findsOneWidget);
+      expect(find.text('开始试做'), findsOneWidget);
+      expect(find.text('白板讲解'), findsOneWidget);
 
       // Removing the uploaded file switches the action bar cleanly back to 创建科目.
       await tester.tap(find.text('移除'));
@@ -613,9 +766,9 @@ void main() {
       expect(find.byKey(const ValueKey('edu_intake_create_subject_only')), findsOneWidget);
 
       // Re-attach and launch whiteboard lecture.
-      await tester.tap(find.text('点击选择试卷或课件文件'));
+      await tester.tap(find.text('选择文件'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('直接上白板讲'));
+      await tester.tap(find.text('白板讲解'));
       await tester.pumpAndSettle();
 
       expect(result, isNotNull);

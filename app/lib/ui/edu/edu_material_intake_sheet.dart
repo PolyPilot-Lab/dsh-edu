@@ -23,6 +23,7 @@ import '../theme/theme.dart';
 import 'edu_image_crop_sheet.dart';
 import 'edu_mastery_tier_selector.dart';
 import 'edu_pdf_page_picker.dart';
+import 'edu_studio_tokens.dart';
 
 /// Concrete managed skills invoked via space-delimited `/<skill> ` badges on
 /// material intake so both the composer badge and DSH Host's `dsh-tool-skill`
@@ -326,8 +327,6 @@ Future<EduIntakeResult?> showEduMaterialIntakeSheet(
   final reduced = AppMotion.reduced(context);
 
   if (size.width >= 760) {
-    final dialogWidth = math.min(640.0, size.width - 48);
-    final maxDialogHeight = math.min(760.0, size.height - 48);
     final barrierLabel = MaterialLocalizations.of(context).modalBarrierDismissLabel;
     return showGeneralDialog<EduIntakeResult>(
       context: context,
@@ -335,24 +334,33 @@ Future<EduIntakeResult?> showEduMaterialIntakeSheet(
       barrierLabel: barrierLabel,
       barrierColor: Colors.black.withValues(alpha: 0.34),
       transitionDuration: reduced ? Duration.zero : AppMotion.standard,
-      pageBuilder: (dialogContext, _, _) => Center(
-        child: Padding(
-          padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(dialogContext).bottom),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: dialogWidth, maxHeight: maxDialogHeight),
-            child: EduMaterialIntakeSheet(
-              isDialog: true,
-              intent: intent,
-              initialSubject: initialSubject,
-              existingSubjects: existingSubjects,
-              onAnalyzePreview: onAnalyzePreview,
-              onPickFile: onPickFile,
-              onPickPhoto: onPickPhoto,
-              onPickPdfPage: onPickPdfPage,
+      pageBuilder: (dialogContext, _, _) {
+        final dialogSize = MediaQuery.sizeOf(dialogContext);
+        final insetBottom = MediaQuery.viewInsetsOf(dialogContext).bottom;
+        final dialogWidth = math.min(640.0, math.max(280.0, dialogSize.width - 48));
+        final maxDialogHeight = math.min(760.0, math.max(160.0, dialogSize.height - 48));
+        return Padding(
+          padding: EdgeInsets.only(bottom: insetBottom),
+          child: SafeArea(
+            minimum: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: dialogWidth, maxHeight: maxDialogHeight),
+                child: EduMaterialIntakeSheet(
+                  isDialog: true,
+                  intent: intent,
+                  initialSubject: initialSubject,
+                  existingSubjects: existingSubjects,
+                  onAnalyzePreview: onAnalyzePreview,
+                  onPickFile: onPickFile,
+                  onPickPhoto: onPickPhoto,
+                  onPickPdfPage: onPickPdfPage,
+                ),
+              ),
             ),
           ),
-        ),
-      ),
+        );
+      },
       transitionBuilder: (dialogContext, animation, _, child) {
         if (reduced) return child;
         final curved = CurvedAnimation(parent: animation, curve: AppMotion.enter, reverseCurve: AppMotion.exit);
@@ -367,6 +375,7 @@ Future<EduIntakeResult?> showEduMaterialIntakeSheet(
   return showModalBottomSheet<EduIntakeResult>(
     context: context,
     isScrollControlled: true,
+    showDragHandle: false,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
     elevation: 0,
@@ -447,6 +456,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
   late final List<String> _subjects;
   late String _selectedSubject;
   bool _addingSubject = false;
+  bool _showOptionalUpload = false;
   final TextEditingController _customSubjectController = TextEditingController();
   final FocusNode _customSubjectFocus = FocusNode();
 
@@ -586,22 +596,12 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
 
   Future<void> _selectTab(_IntakeTab tab) async {
     final changed = _activeTab != tab;
+    if (!changed) return;
     setState(() {
       _activeTab = tab;
       _pickerNotice = null;
     });
-
-    if (tab == _IntakeTab.file && _fileBytes == null && widget.onPickFile != null) {
-      await _triggerPickFile();
-      return;
-    }
-    if (tab == _IntakeTab.photo && _photoBytes == null && widget.onPickPhoto != null) {
-      await _triggerPickPhoto();
-      return;
-    }
-    if (changed) {
-      await _analyzeCurrentInput();
-    }
+    await _analyzeCurrentInput();
   }
 
   Future<void> _triggerPickFile() async {
@@ -1120,7 +1120,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
       clipBehavior: Clip.antiAlias,
       child: SafeArea(
         top: false,
-        bottom: true,
+        bottom: !widget.isDialog,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1149,15 +1149,33 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                   children: [
                     if (_isCreateSubject) ...[
                       _buildCreateSubjectSection(context, theme, palette),
-                      const SizedBox(height: AppSpace.lg),
-                      _buildOptionalUploadHeader(context, theme, palette),
-                      const SizedBox(height: AppSpace.sm),
-                      _buildInputModeBar(context, theme, palette),
                       const SizedBox(height: AppSpace.md),
-                      _buildInputArea(context, theme, palette),
-                      if (_hasActiveInput) ...[
+                      if (!_showOptionalUpload && !_hasActiveInput)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: TextButton.icon(
+                            key: const ValueKey('edu_intake_toggle_optional_upload'),
+                            onPressed: () {
+                              _customSubjectFocus.unfocus();
+                              setState(() => _showOptionalUpload = true);
+                            },
+                            icon: const Icon(AppIcons.add, size: 15),
+                            label: const Text('附带首份资料'),
+                            style: TextButton.styleFrom(
+                              foregroundColor: palette.accent,
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          ),
+                        )
+                      else ...[
+                        _buildInputModeBar(context, theme, palette),
                         const SizedBox(height: AppSpace.md),
-                        _buildPreviewSection(context, theme, palette),
+                        _buildInputArea(context, theme, palette),
+                        if (_hasActiveInput) ...[
+                          const SizedBox(height: AppSpace.md),
+                          _buildPreviewSection(context, theme, palette),
+                        ],
                       ],
                     ] else ...[
                       _buildInputModeBar(context, theme, palette),
@@ -1165,20 +1183,24 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                       _buildInputArea(context, theme, palette),
                       const SizedBox(height: AppSpace.lg),
                       _buildSubjectSection(context, theme, palette),
-                      const SizedBox(height: AppSpace.lg),
-                      _buildPreviewSection(context, theme, palette),
-                      const SizedBox(height: AppSpace.md),
-                      EduMasteryTierSelector(
-                        selected: _selectedMasteryTier,
-                        onChanged: (tier) => setState(() => _selectedMasteryTier = tier),
-                      ),
+                      if (_hasActiveInput) ...[
+                        const SizedBox(height: AppSpace.lg),
+                        _buildPreviewSection(context, theme, palette),
+                        const SizedBox(height: AppSpace.md),
+                        EduMasteryTierSelector(
+                          selected: _selectedMasteryTier,
+                          onChanged: (tier) => setState(() => _selectedMasteryTier = tier),
+                        ),
+                      ],
                     ],
                   ],
                 ),
               ),
             ),
-            Divider(height: 1, thickness: 1, color: palette.hairline),
-            _buildActionBar(context, theme, palette),
+            if (_isCreateSubject || _hasActiveInput) ...[
+              Divider(height: 1, thickness: 1, color: palette.hairline),
+              _buildActionBar(context, theme, palette),
+            ],
           ],
         ),
       ),
@@ -1187,44 +1209,32 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
 
   Widget _buildHeader(BuildContext context, ThemeData theme, _IntakeStudioPalette palette) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.sm, AppSpace.md),
+      padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.sm, AppSpace.sm, AppSpace.sm),
       child: Row(
         children: [
           Container(
-            width: 36,
-            height: 36,
+            width: 34,
+            height: 34,
             decoration: ShapeDecoration(
               color: palette.accentSoft,
               shape: AppShape.outlined(palette.accentBorder, radius: AppShape.sm),
             ),
             child: Icon(
               _isCreateSubject ? AppIcons.newFolder : AppIcons.school,
-              size: 19,
+              size: 18,
               color: palette.accent,
             ),
           ),
           const SizedBox(width: AppSpace.md),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  _isCreateSubject ? '新建科目' : '导入原题与讲义',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    color: palette.ink,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  _isCreateSubject ? '命名新科目，可顺手上传首份卷子、课件或拍题' : '原卷、课件或手拍题目，自动遮挡参考答案',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk),
-                ),
-              ],
+            child: Text(
+              _isCreateSubject ? '新建科目' : '导入资料',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleMedium?.copyWith(
+                color: palette.ink,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
           IconButton(
@@ -1248,26 +1258,16 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Text('科目名称', style: AppType.eyebrow(color: palette.mutedInk)),
-            const Spacer(),
-            if (_typedMatchesExistingSubject)
-              Text(
-                '已在书架中，将归入该科目',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: palette.accent,
-                  fontWeight: FontWeight.w600,
-                ),
-              )
-            else
-              Text(
-                '必填',
-                style: theme.textTheme.labelSmall?.copyWith(color: palette.mutedInk),
-              ),
-          ],
-        ),
-        const SizedBox(height: AppSpace.sm),
+        if (_typedMatchesExistingSubject) ...[
+          Text(
+            '已在书架中，将归入该科目',
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: palette.accent,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: AppSpace.xs),
+        ],
         TextField(
           key: const ValueKey('edu_intake_custom_subject_field'),
           controller: _customSubjectController,
@@ -1285,7 +1285,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
             isDense: true,
             filled: true,
             fillColor: palette.cardBg,
-            hintText: '例如：高等数学、概率论、商法',
+            hintText: '输入科目名称',
             hintStyle: theme.textTheme.bodyMedium?.copyWith(color: palette.mutedInk.withValues(alpha: 0.72)),
             contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
             suffixIcon: typed.isEmpty
@@ -1336,35 +1336,6 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
             ],
           ),
         ],
-      ],
-    );
-  }
-
-  Widget _buildOptionalUploadHeader(BuildContext context, ThemeData theme, _IntakeStudioPalette palette) {
-    return Row(
-      children: [
-        Text('首份资料', style: AppType.eyebrow(color: palette.mutedInk)),
-        const SizedBox(width: 6),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-          decoration: ShapeDecoration(
-            color: palette.wellBg,
-            shape: AppShape.outlined(palette.hairline, radius: AppShape.sm),
-          ),
-          child: Text(
-            '选填',
-            style: theme.textTheme.labelSmall?.copyWith(color: palette.mutedInk, fontSize: 11),
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            '可顺手上传卷子、课件或拍题',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk),
-          ),
-        ),
       ],
     );
   }
@@ -1445,61 +1416,32 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
         shape: AppShape.outlined(palette.hairline, radius: AppShape.lg),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
+          key: const ValueKey('edu_intake_pick_file'),
           onTap: _triggerPickFile,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg, vertical: AppSpace.lg),
             child: Column(
               children: [
                 Container(
-                  width: 44,
-                  height: 44,
+                  width: 42,
+                  height: 42,
                   decoration: ShapeDecoration(
                     color: palette.accentSoft,
                     shape: AppShape.outlined(palette.accentBorder, radius: AppShape.md),
                   ),
-                  child: Icon(AppIcons.files, size: 22, color: palette.accent),
+                  child: Icon(AppIcons.files, size: 20, color: palette.accent),
                 ),
                 const SizedBox(height: AppSpace.sm),
                 Text(
-                  _picking ? '正在打开文件选择器…' : '点击选择试卷或课件文件',
+                  _picking ? '正在打开文件选择器…' : '选择文件',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.titleSmall?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
                 ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  alignment: WrapAlignment.center,
-                  children: [
-                    for (final fmt in const ['PDF', 'PPTX', 'DOCX', 'TXT'])
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                        decoration: ShapeDecoration(
-                          color: palette.wellBg,
-                          shape: AppShape.outlined(palette.hairline, radius: AppShape.sm),
-                        ),
-                        child: Text(
-                          fmt,
-                          style: AppType.monoLabel(color: palette.mutedInk).copyWith(fontSize: 10.5),
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(AppIcons.redacted, size: 13, color: palette.maskedInk),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        '自动遮挡参考答案 · 原页忠实留存',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelSmall?.copyWith(color: palette.mutedInk),
-                      ),
-                    ),
-                  ],
+                const SizedBox(height: 4),
+                Text(
+                  'PDF · PPTX · DOCX · TXT',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk),
                 ),
                 if (_pickerNotice != null) ...[
                   const SizedBox(height: AppSpace.sm),
@@ -1648,31 +1590,26 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
         shape: AppShape.outlined(palette.hairline, radius: AppShape.lg),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
+          key: const ValueKey('edu_intake_pick_photo'),
           onTap: _triggerPickPhoto,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg, vertical: AppSpace.lg),
             child: Column(
               children: [
                 Container(
-                  width: 44,
-                  height: 44,
+                  width: 42,
+                  height: 42,
                   decoration: ShapeDecoration(
                     color: palette.accentSoft,
                     shape: AppShape.outlined(palette.accentBorder, radius: AppShape.md),
                   ),
-                  child: Icon(AppIcons.camera, size: 22, color: palette.accent),
+                  child: Icon(AppIcons.camera, size: 20, color: palette.accent),
                 ),
                 const SizedBox(height: AppSpace.sm),
                 Text(
-                  _picking ? '正在打开相机或相册…' : '拍一道题，或从相册选图',
+                  _picking ? '正在打开相机或相册…' : '拍照或选图',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.titleSmall?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  '教材例题 · 练习册 · 板书截图 · 自动遮挡答案',
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk),
                 ),
                 if (_pickerNotice != null) ...[
                   const SizedBox(height: AppSpace.sm),
@@ -1815,7 +1752,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
             decoration: InputDecoration(
               border: InputBorder.none,
               isDense: true,
-              hintText: '直接粘贴题目、例题或讲义段落…\n即使连同答案一起粘贴，也会自动遮挡答案。',
+              hintText: '粘贴题目或讲义…',
               hintStyle: theme.textTheme.bodyMedium?.copyWith(color: palette.mutedInk.withValues(alpha: 0.72)),
             ),
             onChanged: (_) => _analyzeCurrentInput(),
@@ -1845,7 +1782,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('归属学科', style: AppType.eyebrow(color: palette.mutedInk)),
+        Text('科目', style: AppType.eyebrow(color: palette.mutedInk)),
         const SizedBox(height: AppSpace.sm),
         Wrap(
           spacing: AppSpace.sm,
@@ -1887,7 +1824,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                       Icon(AppIcons.add, size: 14, color: palette.accent),
                       const SizedBox(width: 4),
                       Text(
-                        '新建学科',
+                        '新建科目',
                         style: theme.textTheme.labelMedium?.copyWith(
                           color: palette.accent,
                           fontWeight: FontWeight.w600,
@@ -1916,7 +1853,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                     isDense: true,
                     filled: true,
                     fillColor: palette.cardBg,
-                    hintText: '输入学科名，如 高数 / 概率论 / 商法',
+                    hintText: '输入科目名',
                     hintStyle: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk),
                     contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                     border: OutlineInputBorder(
@@ -1988,29 +1925,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
   }
 
   Widget _buildPreviewSection(BuildContext context, ThemeData theme, _IntakeStudioPalette palette) {
-    if (!_hasActiveInput) {
-      return Container(
-        padding: const EdgeInsets.all(AppSpace.md),
-        decoration: ShapeDecoration(
-          color: palette.wellBg,
-          shape: AppShape.outlined(palette.hairline, radius: AppShape.lg),
-        ),
-        child: Row(
-          children: [
-            Icon(AppIcons.redacted, size: 18, color: palette.maskedInk),
-            const SizedBox(width: AppSpace.sm),
-            Expanded(
-              child: Text(
-                _isCreateSubject
-                    ? '选填：放入试卷、课件或题目图片后将在这里预览第 1 题题干并保持「答案已自动遮挡」；不上传也可直接创建科目。'
-                    : '放入资料后将在这里预览第 1 题题干，并保持「答案已自动遮挡」。',
-                style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk, height: 1.45),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
+    if (!_hasActiveInput) return const SizedBox.shrink();
 
     if (_analyzing) {
       return Container(
@@ -2220,47 +2135,27 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
 
     if (_isCreateSubject && !_hasActiveInput) {
       final createEnabled = _hasValidSubject && !_picking;
-      return LayoutBuilder(
-        builder: (context, constraints) {
-          final wide = constraints.maxWidth >= 520;
-          final createBtn = buildPrimaryBtn(
-            key: const ValueKey('edu_intake_create_subject_only'),
-            onPressed: createEnabled ? _launchCreateSubjectOnly : null,
-            icon: AppIcons.add,
-            label: '创建科目',
-            filled: true,
-          );
-          if (wide) {
-            return Padding(
-              padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.md),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '上传资料后可立即遮答案试做或上白板精讲',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk),
-                    ),
-                  ),
-                  const SizedBox(width: AppSpace.md),
-                  createBtn,
-                ],
-              ),
-            );
-          }
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.md),
-            child: SizedBox(width: double.infinity, child: createBtn),
-          );
-        },
+      final createBtn = buildPrimaryBtn(
+        key: const ValueKey('edu_intake_create_subject_only'),
+        onPressed: createEnabled ? _launchCreateSubjectOnly : null,
+        icon: AppIcons.add,
+        label: '创建科目',
+        filled: true,
+      );
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.md),
+        child: Align(
+          alignment: Alignment.centerRight,
+          child: createBtn,
+        ),
       );
     }
 
     final quickRefButton = TextButton.icon(
+      key: const ValueKey('edu_intake_action_source'),
       onPressed: enabled ? () => _launch(EduIntakeMode.quickReference) : null,
       icon: const Icon(AppIcons.document, size: 15),
-      label: const Text('只查原页'),
+      label: const Text('查原页'),
       style: TextButton.styleFrom(
         foregroundColor: palette.mutedInk,
         visualDensity: VisualDensity.compact,
@@ -2278,16 +2173,18 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                 quickRefButton,
                 const Spacer(),
                 buildPrimaryBtn(
+                  key: const ValueKey('edu_intake_action_board'),
                   onPressed: enabled ? () => _launch(EduIntakeMode.whiteboardLecture) : null,
                   icon: AppIcons.write,
-                  label: '直接上白板讲',
+                  label: '白板讲解',
                   filled: false,
                 ),
                 const SizedBox(width: AppSpace.sm),
                 buildPrimaryBtn(
+                  key: const ValueKey('edu_intake_action_practice'),
                   onPressed: enabled ? () => _launch(EduIntakeMode.practiceMasked) : null,
                   icon: AppIcons.lock,
-                  label: '遮答案先试做',
+                  label: '开始试做',
                   filled: true,
                 ),
               ],
@@ -2305,18 +2202,20 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                 children: [
                   Expanded(
                     child: buildPrimaryBtn(
+                      key: const ValueKey('edu_intake_action_practice'),
                       onPressed: enabled ? () => _launch(EduIntakeMode.practiceMasked) : null,
                       icon: AppIcons.lock,
-                      label: '遮答案先试做',
+                      label: '开始试做',
                       filled: true,
                     ),
                   ),
                   const SizedBox(width: AppSpace.sm),
                   Expanded(
                     child: buildPrimaryBtn(
+                      key: const ValueKey('edu_intake_action_board'),
                       onPressed: enabled ? () => _launch(EduIntakeMode.whiteboardLecture) : null,
                       icon: AppIcons.write,
-                      label: '直接上白板讲',
+                      label: '白板讲解',
                       filled: false,
                     ),
                   ),
@@ -2374,44 +2273,24 @@ final class _IntakeStudioPalette {
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     final dsh = theme.extension<DshColors>() ?? (isDark ? DshColors.dark : DshColors.light);
-
-    if (isDark) {
-      return _IntakeStudioPalette(
-        studioBg: const Color(0xFF1F1D19),
-        cardBg: const Color(0xFF282520),
-        wellBg: const Color(0xFF2F2B24),
-        hairline: const Color(0xFF3E382F),
-        ink: const Color(0xFFEEE8DC),
-        mutedInk: const Color(0xFFB3AB9C),
-        accent: scheme.primary,
-        onAccent: scheme.onPrimary,
-        accentSoft: scheme.primary.withValues(alpha: 0.16),
-        accentBorder: scheme.primary.withValues(alpha: 0.42),
-        maskedBg: dsh.successContainer,
-        maskedBorder: dsh.success.withValues(alpha: 0.35),
-        maskedInk: dsh.onSuccessContainer,
-        warningBg: dsh.warningContainer,
-        warningBorder: dsh.warning.withValues(alpha: 0.4),
-        warningInk: dsh.onWarningContainer,
-      );
-    }
+    final studio = EduStudioPalette.of(context);
 
     return _IntakeStudioPalette(
-      studioBg: const Color(0xFFFBF8F1),
-      cardBg: const Color(0xFFFFFDF8),
-      wellBg: const Color(0xFFF4EFE3),
-      hairline: const Color(0xFFE5DCC8),
-      ink: const Color(0xFF25221C),
-      mutedInk: const Color(0xFF665E4F),
+      studioBg: studio.canvas,
+      cardBg: studio.card,
+      wellBg: studio.surfaceContainer,
+      hairline: studio.hairline,
+      ink: studio.ink,
+      mutedInk: studio.inkSecondary,
       accent: scheme.primary,
       onAccent: scheme.onPrimary,
-      accentSoft: scheme.primary.withValues(alpha: 0.10),
-      accentBorder: scheme.primary.withValues(alpha: 0.32),
+      accentSoft: scheme.primary.withValues(alpha: isDark ? 0.16 : 0.10),
+      accentBorder: scheme.primary.withValues(alpha: isDark ? 0.42 : 0.32),
       maskedBg: dsh.successContainer,
-      maskedBorder: dsh.success.withValues(alpha: 0.28),
+      maskedBorder: dsh.success.withValues(alpha: isDark ? 0.35 : 0.28),
       maskedInk: dsh.onSuccessContainer,
       warningBg: dsh.warningContainer,
-      warningBorder: dsh.warning.withValues(alpha: 0.35),
+      warningBorder: dsh.warning.withValues(alpha: isDark ? 0.4 : 0.35),
       warningInk: dsh.onWarningContainer,
     );
   }
