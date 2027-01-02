@@ -18,6 +18,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../l10n/l10n.dart';
 import '../state/android_features.dart';
+import '../state/edu_edition.dart';
 import '../ui/companion/companion_page.dart';
 import '../ui/features/feature_catalog.dart';
 import '../ui/settings/index/settings_pages.dart';
@@ -89,15 +90,19 @@ typedef PageResolver = Widget? Function(String id, String? sessionId);
 /// iOS has none of Android's own but what it has too ([SettingSpot.iosToo]).
 final pageLinkResolverProvider = Provider<PageResolver>((ref) {
   final os = ref.watch(operatingSystemProvider);
+  final edu = ref.watch(eduEditionProvider);
   if (os == 'ohos') {
     return (id, sessionId) {
       final target = SettingsIndex.ohosLink(id);
+      if (edu && target == 'engine') return null;
       return SettingsIndex.androidOnlyLink(target) ? null : pageForId(target, sessionId);
     };
   }
   final android = ref.watch(androidSystemFeaturesProvider);
   return (id, sessionId) =>
-      SettingsIndex.ohosOnlyLink(id) || (!android && SettingsIndex.androidOnlyLink(id, ios: os == 'ios'))
+      (edu && id == 'engine') ||
+          SettingsIndex.ohosOnlyLink(id) ||
+          (!android && SettingsIndex.androidOnlyLink(id, ios: os == 'ios'))
       ? null
       : pageForId(id, sessionId);
 });

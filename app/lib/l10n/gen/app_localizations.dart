@@ -28206,6 +28206,36 @@ abstract class L10n {
   /// **'隐私与分享'**
   String get hubPrivacy;
 
+  /// No description provided for @eduPrivacyTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'隐私'**
+  String get eduPrivacyTitle;
+
+  /// No description provided for @eduPrivacyEmptyTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'学习数据保存在本机'**
+  String get eduPrivacyEmptyTitle;
+
+  /// No description provided for @eduPrivacyEmptyMessage.
+  ///
+  /// In zh, this message translates to:
+  /// **'不收集匿名使用统计。除你主动发送给模型、联网语音识别或微软 Edge 朗读服务的内容外，学习账本、白板存档与密钥均保存在本机。'**
+  String get eduPrivacyEmptyMessage;
+
+  /// No description provided for @eduPrivacyFootnoteWithLog.
+  ///
+  /// In zh, this message translates to:
+  /// **'不收集匿名使用统计；除上方开关与你主动发送给模型、联网语音识别或微软 Edge 朗读服务的内容外，学习账本与白板存档均保存在本机。'**
+  String get eduPrivacyFootnoteWithLog;
+
+  /// No description provided for @eduPrivacyFootnote.
+  ///
+  /// In zh, this message translates to:
+  /// **'不收集匿名使用统计；除你主动发送给模型、联网语音识别或微软 Edge 朗读服务的内容外，学习账本与白板存档均保存在本机。'**
+  String get eduPrivacyFootnote;
+
   /// No description provided for @hubPrivacySharing.
   ///
   /// In zh, this message translates to:
@@ -50682,6 +50712,102 @@ abstract class L10n {
   /// **'连不上微软 Edge 朗读接口，请检查网络；正式朗读时会自动回退到手机系统朗读'**
   String get eduEdgeTtsOffline;
 
+  /// No description provided for @eduReadingVoiceSection.
+  ///
+  /// In zh, this message translates to:
+  /// **'朗读音色'**
+  String get eduReadingVoiceSection;
+
+  /// No description provided for @eduEdgeTtsFooter.
+  ///
+  /// In zh, this message translates to:
+  /// **'免填 API Key、无需注册；依赖微软 Edge 朗读接口，需联网。断网或限流时自动回退到手机系统朗读。'**
+  String get eduEdgeTtsFooter;
+
+  /// No description provided for @eduVoiceDefault.
+  ///
+  /// In zh, this message translates to:
+  /// **'默认'**
+  String get eduVoiceDefault;
+
+  /// No description provided for @eduVoiceSystemSubtitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'使用本机自带朗读声音，离线可用'**
+  String get eduVoiceSystemSubtitle;
+
+  /// No description provided for @eduVoiceCustomSubtitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'当前已配置的朗读声音'**
+  String get eduVoiceCustomSubtitle;
+
+  /// No description provided for @eduVoiceConfiguredOnline.
+  ///
+  /// In zh, this message translates to:
+  /// **'已配置的在线音色'**
+  String get eduVoiceConfiguredOnline;
+
+  /// No description provided for @eduEdgeVoiceXiaoxiaoName.
+  ///
+  /// In zh, this message translates to:
+  /// **'晓晓'**
+  String get eduEdgeVoiceXiaoxiaoName;
+
+  /// No description provided for @eduEdgeVoiceXiaoxiaoDesc.
+  ///
+  /// In zh, this message translates to:
+  /// **'中文女声'**
+  String get eduEdgeVoiceXiaoxiaoDesc;
+
+  /// No description provided for @eduEdgeVoiceYunxiName.
+  ///
+  /// In zh, this message translates to:
+  /// **'云希'**
+  String get eduEdgeVoiceYunxiName;
+
+  /// No description provided for @eduEdgeVoiceYunxiDesc.
+  ///
+  /// In zh, this message translates to:
+  /// **'中文男声'**
+  String get eduEdgeVoiceYunxiDesc;
+
+  /// No description provided for @eduEdgeVoiceXiaoyiName.
+  ///
+  /// In zh, this message translates to:
+  /// **'晓伊'**
+  String get eduEdgeVoiceXiaoyiName;
+
+  /// No description provided for @eduEdgeVoiceXiaoyiDesc.
+  ///
+  /// In zh, this message translates to:
+  /// **'中文女声'**
+  String get eduEdgeVoiceXiaoyiDesc;
+
+  /// No description provided for @eduEdgeVoiceYunjianName.
+  ///
+  /// In zh, this message translates to:
+  /// **'云健'**
+  String get eduEdgeVoiceYunjianName;
+
+  /// No description provided for @eduEdgeVoiceYunjianDesc.
+  ///
+  /// In zh, this message translates to:
+  /// **'中文沉稳男声'**
+  String get eduEdgeVoiceYunjianDesc;
+
+  /// No description provided for @eduEdgeVoiceAriaName.
+  ///
+  /// In zh, this message translates to:
+  /// **'Aria'**
+  String get eduEdgeVoiceAriaName;
+
+  /// No description provided for @eduEdgeVoiceAriaDesc.
+  ///
+  /// In zh, this message translates to:
+  /// **'英语女声'**
+  String get eduEdgeVoiceAriaDesc;
+
   /// No description provided for @speechVoiceTitle.
   ///
   /// In zh, this message translates to:
@@ -65323,6 +65449,12 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'有 DeepSeek 账号或 API Key 时用 DeepSeek，否则用语音模型或系统识别'**
   String get voiceModeAutoHint;
+
+  /// No description provided for @eduVoiceModeAutoHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'优先使用高准确度语音识别，离线时自动回退到系统识别'**
+  String get eduVoiceModeAutoHint;
 
   /// No description provided for @voiceModeSystemHint.
   ///
