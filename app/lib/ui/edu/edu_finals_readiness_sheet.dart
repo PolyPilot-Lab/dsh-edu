@@ -25,6 +25,7 @@ import 'edu_studio_tokens.dart';
 List<EduMicroRetestItem> buildMicroRetestItemsFromFsrs(
   List<EduFsrsCardState> cards, {
   Map<String, EduFsrsRecord> records = const {},
+  Map<String, DateTime> subjectExamDates = const {},
   DateTime? now,
 }) {
   final effectiveNow = (now ?? DateTime.now()).toUtc();
@@ -46,7 +47,11 @@ List<EduMicroRetestItem> buildMicroRetestItemsFromFsrs(
           subject: card.subject,
           topic: card.title,
           prompt: '请闭卷复现「${card.subject} · ${card.title}」的核心推导与关键边界条件，独立完成后再核验。',
-          dueAt: card.nextDueAt(),
+          dueAt: recommendedReviewBeforeExam(
+            card,
+            now: effectiveNow,
+            examDate: subjectExamDates[card.subject],
+          ),
           lastReviewedAt: card.lastReviewedAt,
           pastAttempts: card.reps,
           pastMistakes: math.max(card.lapses, record?.recentWrongs ?? 0),
@@ -148,12 +153,18 @@ class EduFinalsReadinessSheet extends ConsumerWidget {
   void _launchMicroRetest(
     List<EduFsrsCardState> targets,
     Map<String, EduFsrsRecord> records,
+    Map<String, DateTime> subjectExamDates,
     DateTime effectiveNow,
   ) {
     if (targets.isEmpty) return;
     onStartMicroRetest?.call(targets);
     onStartMicroRetestItems?.call(
-      buildMicroRetestItemsFromFsrs(targets, records: records, now: effectiveNow),
+      buildMicroRetestItemsFromFsrs(
+        targets,
+        records: records,
+        subjectExamDates: subjectExamDates,
+        now: effectiveNow,
+      ),
     );
   }
 
@@ -169,7 +180,7 @@ class EduFinalsReadinessSheet extends ConsumerWidget {
       initialExamDateIso: subject.examDateIso,
       now: effectiveNow,
     );
-    if (picked == null) return;
+    if (picked == null || !context.mounted) return;
     final normalized = picked.trim().isEmpty ? null : picked.trim();
     if (onExamDateChanged != null) {
       await onExamDateChanged!(subject.subjectId ?? subject.subjectName, subject.subjectName, normalized);
@@ -194,11 +205,16 @@ class EduFinalsReadinessSheet extends ConsumerWidget {
     final fsrsState = ref.watch(eduFsrsStateProvider);
     final notifier = ref.read(eduFsrsStateProvider.notifier);
     final effectiveNow = now ?? ref.read(eduFsrsClockProvider)();
-    final readiness = now != null ? notifier.overallFinalsRadar(now: effectiveNow) : fsrsState.overallReadiness;
+    final readiness = notifier.overallFinalsRadar(now: effectiveNow);
 
     final theme = Theme.of(context);
     final palette = EduStudioPalette.of(context);
     final targets = _prioritizedTargets(readiness);
+    final subjectExamDates = <String, DateTime>{
+      ...fsrsState.subjectExamDates,
+      for (final s in readiness.subjects)
+        if (s.examInstantUtc != null) s.subjectName: s.examInstantUtc!,
+    };
 
     return SafeArea(
       key: sheetKey,
@@ -303,6 +319,7 @@ class EduFinalsReadinessSheet extends ConsumerWidget {
                           palette,
                           readiness.subjects[i],
                           fsrsState.records,
+                          subjectExamDates,
                           effectiveNow,
                         ),
                       ],
@@ -315,7 +332,7 @@ class EduFinalsReadinessSheet extends ConsumerWidget {
               color: palette.card,
               border: Border(top: BorderSide(color: palette.hairline, width: 0.8)),
             ),
-            child: _buildPrimaryCta(theme, palette, targets, fsrsState.records, effectiveNow),
+            child: _buildPrimaryCta(theme, palette, targets, fsrsState.records, subjectExamDates, effectiveNow),
           ),
         ],
       ),
@@ -323,10 +340,10 @@ class EduFinalsReadinessSheet extends ConsumerWidget {
   }
 
   Widget _buildEmptyState(ThemeData theme, EduStudioPalette palette) {
-    return Center(
+    return SingleChildScrollView(
       key: emptyStateKey,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+      child: Center(
         child: Container(
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
@@ -626,6 +643,7 @@ class EduFinalsReadinessSheet extends ConsumerWidget {
     EduStudioPalette palette,
     EduSubjectFinalsReadiness subject,
     Map<String, EduFsrsRecord> records,
+    Map<String, DateTime> subjectExamDates,
     DateTime effectiveNow,
   ) {
     final keyToken = subject.subjectId ?? subject.subjectName;
@@ -633,12 +651,19 @@ class EduFinalsReadinessSheet extends ConsumerWidget {
         ? eduSubjectSpineColor(subject.accentIndex!, dark: palette.isDark)
         : eduSubjectSpineColorFor(subject.subjectName, dark: palette.isDark);
     final countdownText = formatEduExamCountdownLabel(subject.daysUntilExam);
-    final isUrgentCountdown = subject.daysUntilExam != null && subject.daysUntilExam! >= 0 && subject.daysUntilExam! <= 7;
+    final isUrgentCountdown = subject.hasUpcomingExam && subject.daysUntilExam != null && subject.daysUntilExam! <= 7;
     final gaugeValue = subject.avgExamRetention ?? subject.currentRetention;
     final gaugeTone = subject.totalItems > 0 ? _toneForRetention(gaugeValue, palette) : palette.inkDisabled;
-    final subjectTargets = subject.radar.urgentCards.isNotEmpty
-        ? subject.radar.urgentCards
-        : [for (final item in subject.radar.reviewQueue.take(4)) item.card];
+    final subjectTargetSeen = <String>{};
+    final subjectTargets = <EduFsrsCardState>[
+      for (final slip in subject.escalatedSlips)
+        if (subjectTargetSeen.add(slip.key)) slip.toCardState(subjectOverride: subject.subjectName),
+      for (final card in subject.radar.urgentCards)
+        if (subjectTargetSeen.add(card.key)) card,
+      if (subjectTargetSeen.isEmpty)
+        for (final item in subject.radar.reviewQueue.take(4))
+          if (subjectTargetSeen.add(item.card.key)) item.card,
+    ];
 
     return Container(
       key: subjectCardKey(keyToken),
@@ -742,6 +767,8 @@ class EduFinalsReadinessSheet extends ConsumerWidget {
                       ? '待首次闭卷测评'
                       : (subject.avgExamRetention != null
                           ? '考前留存 R(t_exam) ${(subject.avgExamRetention! * 100).round()}%'
+                          : subject.isExamPast
+                          ? '当前留存 ${(subject.currentRetention * 100).round()}% · 考试已过'
                           : '当前留存 ${(subject.currentRetention * 100).round()}% · 未设考期'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -753,7 +780,8 @@ class EduFinalsReadinessSheet extends ConsumerWidget {
                   ),
                 ),
               ),
-              if (subject.examDateIso != null && subject.examDateIso!.isNotEmpty)
+              if (subject.examDateIso != null && subject.examDateIso!.isNotEmpty) ...[
+                const SizedBox(width: 8),
                 Text(
                   subject.examDateIso!,
                   style: theme.textTheme.labelSmall?.copyWith(
@@ -762,6 +790,7 @@ class EduFinalsReadinessSheet extends ConsumerWidget {
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
+              ],
             ],
           ),
           const SizedBox(height: 6),
@@ -806,7 +835,7 @@ class EduFinalsReadinessSheet extends ConsumerWidget {
                   clipBehavior: Clip.antiAlias,
                   child: InkWell(
                     key: subjectRetestButtonKey(keyToken),
-                    onTap: () => _launchMicroRetest(subjectTargets, records, effectiveNow),
+                    onTap: () => _launchMicroRetest(subjectTargets, records, subjectExamDates, effectiveNow),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       child: Row(
@@ -839,6 +868,7 @@ class EduFinalsReadinessSheet extends ConsumerWidget {
     EduStudioPalette palette,
     List<EduFsrsCardState> targets,
     Map<String, EduFsrsRecord> records,
+    Map<String, DateTime> subjectExamDates,
     DateTime effectiveNow,
   ) {
     final enabled = _hasMicroRetestHandler && targets.isNotEmpty;
@@ -848,7 +878,7 @@ class EduFinalsReadinessSheet extends ConsumerWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         key: startMicroRetestCtaKey,
-        onTap: enabled ? () => _launchMicroRetest(targets, records, effectiveNow) : null,
+        onTap: enabled ? () => _launchMicroRetest(targets, records, subjectExamDates, effectiveNow) : null,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           child: Row(

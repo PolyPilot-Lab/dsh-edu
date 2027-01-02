@@ -5,6 +5,7 @@
 // Kept free of lib/ui/ imports to satisfy test/arch/import_direction_test.dart.
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -24,6 +25,11 @@ final eduFsrsClockProvider = Provider<DateTime Function()>((ref) => DateTime.now
 
 /// FSRS-5 scheduler provider; overridable in tests.
 final eduFsrsSchedulerProvider = Provider<EduFsrsScheduler>((ref) => const EduFsrsScheduler());
+
+/// Optional host-scoped remote study ledger feed (e.g. synced from an SSH/Relay
+/// host). Defaults to `null` so remote hosts never read the local device's
+/// [studyLedgerProvider] unless an explicit remote-host feed is bound.
+final eduFsrsRemoteLedgerProvider = Provider.family<AsyncValue<StudyLedger>?, String>((ref, hostScope) => null);
 
 /// Honest mastery bucket for one tracked concept/item.
 enum _ItemMasteryBucket { independentPass, viewedOnly, needsConsolidation }
@@ -46,6 +52,7 @@ final class EduSubjectFinalsReadiness {
     required this.needsConsolidationCount,
     required this.escalatedSlips,
     required this.radar,
+    this.examInstantHasPassed = false,
   });
 
   /// Owning [EduSubjectBook.id], or `null` for ledger/FSRS-only subjects.
@@ -57,6 +64,7 @@ final class EduSubjectFinalsReadiness {
   /// Whole calendar days until exam (`0` today, `< 0` past, `null` unset).
   final int? daysUntilExam;
   final DateTime? examInstantUtc;
+  final bool examInstantHasPassed;
 
   /// Difficulty-weighted current retention `R(now)` in `[0.0, 1.0]`.
   final double currentRetention;
@@ -72,8 +80,8 @@ final class EduSubjectFinalsReadiness {
   final List<EduFsrsRecord> escalatedSlips;
   final EduFsrsRadarSnapshot radar;
 
-  bool get hasUpcomingExam => daysUntilExam != null && daysUntilExam! >= 0;
-  bool get isExamPast => daysUntilExam != null && daysUntilExam! < 0;
+  bool get hasUpcomingExam => daysUntilExam != null && daysUntilExam! >= 0 && !examInstantHasPassed;
+  bool get isExamPast => (daysUntilExam != null && daysUntilExam! < 0) || examInstantHasPassed;
   int get escalatedCount => escalatedSlips.length;
 }
 
@@ -225,17 +233,29 @@ class EduFsrsNotifier extends Notifier<EduFsrsState> {
     _activeScope = hostScope;
     _appliedDiskRevision = -1;
     _records = EduFsrsStoreSnapshot.empty;
-    final ledger = _ledger = _localLedgerScopes.contains(hostScope)
+    final isLocalScope = _localLedgerScopes.contains(hostScope);
+    final initialRemoteLedger = isLocalScope ? null : ref.read(eduFsrsRemoteLedgerProvider(hostScope));
+    final ledger = _ledger = isLocalScope
         ? _ScopeLedger(ref.read(studyLedgerProvider).asData?.value)
-        : null;
+        : (initialRemoteLedger != null ? _ScopeLedger(initialRemoteLedger.asData?.value) : null);
     _bookshelf = ref.read(eduBookshelfProvider);
 
-    if (ledger != null) {
+    if (isLocalScope && ledger != null) {
       ref.listen<AsyncValue<StudyLedger>>(studyLedgerProvider, (_, next) {
         if (!ref.mounted || _scopeEpoch != loadEpoch) return;
         final value = next.asData?.value;
         if (value == null || identical(value, ledger.value)) return;
         ledger.value = value;
+        state = _computeState(hostScope: hostScope, loaded: state.loaded, epoch: _epoch);
+      });
+    } else if (!isLocalScope) {
+      ref.listen<AsyncValue<StudyLedger>?>(eduFsrsRemoteLedgerProvider(hostScope), (_, next) {
+        if (!ref.mounted || _scopeEpoch != loadEpoch) return;
+        final value = next?.asData?.value;
+        if (value == null) return;
+        final target = _ledger ??= _ScopeLedger(null);
+        if (identical(value, target.value)) return;
+        target.value = value;
         state = _computeState(hostScope: hostScope, loaded: state.loaded, epoch: _epoch);
       });
     }
@@ -302,17 +322,25 @@ class EduFsrsNotifier extends Notifier<EduFsrsState> {
 
     late EduFsrsRecordReviewOutcome outcome;
     final persisted = await store.update(hostScope, (current) {
-      final existing = current.recordByKey(trimmedKey) ??
-          _seedRecordFromLedgerIfPresent(
-            // Use a late initial load without blocking this turn or a queued clear.
-            ledgerItem: (submittedLedger ?? scopeLedger?.value)?.findByKey(trimmedKey),
-            key: trimmedKey,
-            subject: resolvedSubject,
-            title: cleanTitle,
-            sourceKind: sourceKind,
-            now: effectiveNow,
-            scheduler: scheduler,
-          );
+      final ledgerItem = (submittedLedger ?? scopeLedger?.value)?.findByKey(trimmedKey);
+      final diskExisting = current.recordByKey(trimmedKey);
+      final existing = diskExisting != null
+          ? _reconcileRecordWithLaterLedgerDowngrade(
+              record: diskExisting,
+              ledgerItem: ledgerItem,
+              now: effectiveNow,
+              scheduler: scheduler,
+            )
+          : _seedRecordFromLedgerIfPresent(
+              // Use a late initial load without blocking this turn or a queued clear.
+              ledgerItem: ledgerItem,
+              key: trimmedKey,
+              subject: resolvedSubject,
+              title: cleanTitle,
+              sourceKind: sourceKind,
+              now: effectiveNow,
+              scheduler: scheduler,
+            );
       final normalizedExisting = existing.copyWith(
         subject: resolvedSubject,
         title: cleanTitle,
@@ -551,7 +579,7 @@ class EduFsrsNotifier extends Notifier<EduFsrsState> {
       );
     }
     final card = EduFsrsCardState.fromLedgerEntry(ledgerItem, fallbackNow: now, scheduler: scheduler);
-    final wasAssisted = ledgerItem.assisted || ledgerItem.seenAnswer || ledgerItem.status == StudyItemStatus.viewed;
+    final wasAssisted = _isLedgerAssistedOrViewed(ledgerItem);
     final passed = _bucketForLedgerOnly(ledgerItem) == _ItemMasteryBucket.independentPass;
     return EduFsrsRecord.fromCardState(
       card.copyWith(subject: subject, title: title),
@@ -559,6 +587,31 @@ class EduFsrsNotifier extends Notifier<EduFsrsState> {
       everAssisted: wasAssisted,
       lastReviewWasAssisted: wasAssisted,
       independentPassCount: passed ? 1 : 0,
+    );
+  }
+
+  static bool _isLedgerAssistedOrViewed(StudyLedgerItem item) =>
+      item.assisted ||
+      item.seenAnswer ||
+      item.status == StudyItemStatus.viewed ||
+      item.status == StudyItemStatus.assistedOrGap;
+
+  static EduFsrsRecord _reconcileRecordWithLaterLedgerDowngrade({
+    required EduFsrsRecord record,
+    required StudyLedgerItem? ledgerItem,
+    required DateTime now,
+    required EduFsrsScheduler scheduler,
+  }) {
+    if (!_didLedgerDowngradeAfterRecord(ledgerItem, record)) return record;
+    final l = ledgerItem!;
+    final ledgerCard = EduFsrsCardState.fromLedgerEntry(l, fallbackNow: now, scheduler: scheduler);
+    final assistedOrViewed = _isLedgerAssistedOrViewed(l);
+    return record.copyWith(
+      stability: math.min(record.stability, ledgerCard.stabilityDays),
+      difficulty: math.max(record.difficulty, ledgerCard.difficulty),
+      lapses: math.max(record.lapses, ledgerCard.lapses),
+      everAssisted: record.everAssisted || assistedOrViewed,
+      lastReviewWasAssisted: assistedOrViewed ? true : record.lastReviewWasAssisted,
     );
   }
 
@@ -651,11 +704,13 @@ class EduFsrsNotifier extends Notifier<EduFsrsState> {
       if (record != null) {
         final ledgerDowngradedLater = _didLedgerDowngradeAfterRecord(ledgerItem, record);
         final _ItemMasteryBucket bucket;
-        if (ledgerDowngradedLater) {
+        if (record.repeatSlipEscalated || record.lastRating == EduFsrsRating.again) {
+          bucket = _ItemMasteryBucket.needsConsolidation;
+        } else if (ledgerDowngradedLater) {
           final l = ledgerItem!;
-          bucket = (l.status == StudyItemStatus.viewed || l.status == StudyItemStatus.assistedOrGap || l.assisted || l.seenAnswer)
-              ? _ItemMasteryBucket.viewedOnly
-              : _ItemMasteryBucket.needsConsolidation;
+          bucket = (l.status == StudyItemStatus.needsReview || record.independentPassCount > 0)
+              ? _ItemMasteryBucket.needsConsolidation
+              : _ItemMasteryBucket.viewedOnly;
         } else if (record.isCurrentlyIndependentPass) {
           bucket = _ItemMasteryBucket.independentPass;
         } else if (record.isViewedOrAssistedOnly) {
@@ -663,11 +718,26 @@ class EduFsrsNotifier extends Notifier<EduFsrsState> {
         } else {
           bucket = _ItemMasteryBucket.needsConsolidation;
         }
+        var card = record.toCardState(subjectOverride: canonical);
+        if (ledgerDowngradedLater) {
+          final ledgerCard = EduFsrsCardState.fromLedgerEntry(
+            ledgerItem!,
+            fallbackNow: now,
+            scheduler: scheduler,
+          ).copyWith(subject: canonical);
+          card = card.copyWith(
+            stabilityDays: math.min(card.stabilityDays, ledgerCard.stabilityDays),
+            difficulty: math.max(card.difficulty, ledgerCard.difficulty),
+            lapses: math.max(card.lapses, ledgerCard.lapses),
+            lastReviewedAt: ledgerCard.lastReviewedAt ?? card.lastReviewedAt,
+            lastRating: ledgerCard.lastRating ?? card.lastRating,
+          );
+        }
         out.add(
           _MergedItem(
             key: key,
             canonicalSubject: canonical,
-            card: record.toCardState(subjectOverride: canonical),
+            card: card,
             bucket: bucket,
             record: record,
           ),
@@ -782,7 +852,9 @@ class EduFsrsNotifier extends Notifier<EduFsrsState> {
       final subjectEscalated = <EduFsrsRecord>[];
       var examWeightedSum = 0.0;
       var examWeightTotal = 0.0;
-      final hasUpcomingExam = spec.daysUntilExam != null && spec.daysUntilExam! >= 0 && spec.examInstantUtc != null;
+      final examInstantHasPassed = spec.examInstantUtc != null && spec.examInstantUtc!.isBefore(utcNow);
+      final hasUpcomingExam =
+          spec.daysUntilExam != null && spec.daysUntilExam! >= 0 && spec.examInstantUtc != null && !examInstantHasPassed;
 
       for (final item in subjectItems) {
         switch (item.bucket) {
@@ -828,6 +900,7 @@ class EduFsrsNotifier extends Notifier<EduFsrsState> {
           examDateIso: spec.examDateIso,
           daysUntilExam: spec.daysUntilExam,
           examInstantUtc: spec.examInstantUtc,
+          examInstantHasPassed: examInstantHasPassed,
           currentRetention: subjectRadar.overallRetention,
           avgExamRetention: subjectExamRetention,
           totalItems: subjectItems.length,

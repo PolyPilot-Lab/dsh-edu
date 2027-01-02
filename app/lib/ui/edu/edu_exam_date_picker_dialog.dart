@@ -80,9 +80,11 @@ class EduExamDatePickerDialog extends StatelessWidget {
   DateTime? _parseInitialLocalDate() {
     final raw = initialExamDateIso?.trim();
     if (raw == null || raw.isEmpty) return null;
+    if (calendarDaysUntilExam(raw, DateTime.utc(2000, 1, 1)) == null) return null;
     final parsed = DateTime.tryParse(raw);
     if (parsed == null) return null;
-    return DateTime(parsed.year, parsed.month, parsed.day);
+    final local = parsed.isUtc ? parsed.toLocal() : parsed;
+    return DateTime(local.year, local.month, local.day);
   }
 
   String _shortMonthDay(DateTime date) => '${date.month}月${date.day}日';
@@ -95,7 +97,7 @@ class EduExamDatePickerDialog extends StatelessWidget {
     if (parsedInitial != null && !parsedInitial.isBefore(firstDate) && !parsedInitial.isAfter(lastDate)) {
       initialDate = parsedInitial;
     } else {
-      initialDate = firstDate.add(const Duration(days: 7));
+      initialDate = DateTime(firstDate.year, firstDate.month, firstDate.day + 7);
     }
 
     final picked = await showDatePicker(
@@ -122,10 +124,10 @@ class EduExamDatePickerDialog extends StatelessWidget {
     final initialDays = cleanInitial.isEmpty ? null : calendarDaysUntilExam(cleanInitial, baseNow);
 
     final presets = <({Key key, String label, int days, DateTime date})>[
-      (key: presetTomorrowKey, label: '明天', days: 1, date: today.add(const Duration(days: 1))),
-      (key: preset3DaysKey, label: '3 天后', days: 3, date: today.add(const Duration(days: 3))),
-      (key: preset1WeekKey, label: '1 周后', days: 7, date: today.add(const Duration(days: 7))),
-      (key: preset2WeeksKey, label: '2 周后', days: 14, date: today.add(const Duration(days: 14))),
+      (key: presetTomorrowKey, label: '明天', days: 1, date: DateTime(today.year, today.month, today.day + 1)),
+      (key: preset3DaysKey, label: '3 天后', days: 3, date: DateTime(today.year, today.month, today.day + 3)),
+      (key: preset1WeekKey, label: '1 周后', days: 7, date: DateTime(today.year, today.month, today.day + 7)),
+      (key: preset2WeeksKey, label: '2 周后', days: 14, date: DateTime(today.year, today.month, today.day + 14)),
     ];
 
     return Dialog(
@@ -334,7 +336,7 @@ class _ExamPresetTile extends StatelessWidget {
                       ),
                     ),
                   ),
-                  if (selected) Icon(AppIcons.done, size: 14, color: palette.accent),
+                  if (selected) Icon(AppIcons.done, size: 14, color: palette.onAccentContainer),
                 ],
               ),
               const SizedBox(height: 2),

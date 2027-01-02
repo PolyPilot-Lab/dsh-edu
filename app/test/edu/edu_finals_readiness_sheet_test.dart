@@ -427,12 +427,19 @@ void main() {
         expect(laY, lessThan(mathY));
         expect(mathY, lessThan(probY));
 
-        // Verify honest breakdown & repeat-slip spotlight.
+        // Verify honest breakdown & repeat-slip spotlight with exact rendered counts.
         expect(find.byKey(EduFinalsReadinessSheet.repeatSlipSpotlightKey), findsOneWidget);
         expect(find.textContaining('反复错题警戒'), findsOneWidget);
         expect(find.textContaining('已过新题 1/2'), findsOneWidget);
-        expect(find.textContaining('闭卷独立过'), findsWidgets);
-        expect(find.textContaining('仅听过/看过'), findsWidgets);
+        final summaryStrip = find.byKey(EduFinalsReadinessSheet.summaryStripKey);
+        final mathCard = find.byKey(EduFinalsReadinessSheet.subjectCardKey('subj_math'));
+        final probCard = find.byKey(EduFinalsReadinessSheet.subjectCardKey('subj_prob'));
+        final laCard = find.byKey(EduFinalsReadinessSheet.subjectCardKey('subj_la'));
+        expect(find.descendant(of: summaryStrip, matching: find.text('闭卷独立过 1')), findsOneWidget);
+        expect(find.descendant(of: summaryStrip, matching: find.text('仅听过/看过 1')), findsOneWidget);
+        expect(find.descendant(of: mathCard, matching: find.text('闭卷独立过 1')), findsOneWidget);
+        expect(find.descendant(of: probCard, matching: find.text('仅听过/看过 1')), findsOneWidget);
+        expect(find.descendant(of: laCard, matching: find.text('反复错 1 处')), findsOneWidget);
         expect(find.textContaining('R(t_exam)'), findsWidgets);
         expect(find.text('2 天后考'), findsOneWidget);
         expect(find.text('10 天后考'), findsOneWidget);
@@ -543,6 +550,191 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.byKey(EduFinalsReadinessSheet.emptyStateKey), findsOneWidget);
       expect(find.text('暂无期末追踪记录'), findsOneWidget);
+    });
+
+    testWidgets('EduExamDatePickerDialog presets advance exact calendar days across DST fall-back', (tester) async {
+      _setViewport(tester, const Size(420, 760));
+      // 2026-11-01 is US autumn DST fall-back day (25-hour local day in America/New_York).
+      final dstFallBackDay = DateTime(2026, 11, 1, 0, 30);
+
+      for (final (presetKey, expectedIso) in [
+        (EduExamDatePickerDialog.presetTomorrowKey, '2026-11-02'),
+        (EduExamDatePickerDialog.preset3DaysKey, '2026-11-04'),
+        (EduExamDatePickerDialog.preset1WeekKey, '2026-11-08'),
+        (EduExamDatePickerDialog.preset2WeeksKey, '2026-11-15'),
+      ]) {
+        String? picked;
+        await tester.pumpWidget(
+          _wrapStudio(
+            Builder(
+              builder: (context) => Center(
+                child: FilledButton(
+                  onPressed: () async {
+                    picked = await showEduExamDatePickerDialog(
+                      context,
+                      subjectName: '微积分',
+                      now: dstFallBackDay,
+                    );
+                  },
+                  child: const Text('选考期'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('选考期'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(presetKey));
+        await tester.pumpAndSettle();
+        expect(picked, expectedIso, reason: 'preset $presetKey must not shift back on DST fall-back');
+      }
+    });
+
+    testWidgets('confirming exam date after underlying sheet unmounts does not throw StateError', (tester) async {
+      _setViewport(tester, const Size(412, 900));
+      final overrides = buildSeededOverrides();
+      final showSheet = ValueNotifier<bool>(true);
+      addTearDown(showSheet.dispose);
+
+      await tester.pumpWidget(
+        _wrapStudio(
+          ValueListenableBuilder<bool>(
+            valueListenable: showSheet,
+            builder: (context, visible, _) => visible
+                ? const EduFinalsReadinessSheet()
+                : const SizedBox.shrink(),
+          ),
+          overrides: overrides,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final setBtn = find.byKey(EduFinalsReadinessSheet.setExamDateButtonKey('subj_prob'));
+      await tester.ensureVisible(setBtn);
+      await tester.tap(setBtn);
+      await tester.pumpAndSettle();
+      expect(find.byKey(EduExamDatePickerDialog.dialogKey), findsOneWidget);
+
+      // Unmount EduFinalsReadinessSheet while the root dialog is still open.
+      showSheet.value = false;
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(EduExamDatePickerDialog.presetTomorrowKey));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('default now==null path refreshes countdown across midnight and renders honest past-exam copy & compressed dueAt', (
+      tester,
+    ) async {
+      _setViewport(tester, const Size(412, 900));
+      var currentClock = DateTime.utc(2027, 1, 10, 22, 0);
+      final shelfRepo = _InMemoryBookshelfRepository(
+        EduBookshelfState(
+          books: [
+            EduSubjectBook(
+              id: 'subj_upcoming',
+              name: '高等数学',
+              accentIndex: 0,
+              examDateIso: '2027-01-12',
+              updatedAt: currentClock.toIso8601String(),
+            ),
+            EduSubjectBook(
+              id: 'subj_past',
+              name: '大学物理',
+              accentIndex: 1,
+              examDateIso: '2027-01-05',
+              updatedAt: currentClock.toIso8601String(),
+            ),
+          ],
+        ),
+      );
+      final mathCard = EduFsrsRecord(
+        key: '高数/泰勒展开',
+        subject: '高等数学',
+        title: '泰勒展开',
+        stability: 1.5,
+        difficulty: 5.0,
+        reps: 2,
+        lapses: 0,
+        lastReviewedAt: currentClock,
+        lastRating: EduFsrsRating.good,
+        independentPassCount: 2,
+      );
+      final pastCard = EduFsrsRecord.initial(key: '物理/动量', subject: '大学物理', title: '动量')
+          .applyReview(rating: EduFsrsRating.good, now: currentClock.subtract(const Duration(days: 1)))
+          .record;
+      final store = _InMemoryFsrsStore({
+        'test-host': EduFsrsStoreSnapshot(records: {mathCard.key: mathCard, pastCard.key: pastCard}),
+      });
+      final container = ProviderContainer(
+        overrides: [
+          eduHostScopeProvider.overrideWithValue('test-host'),
+          eduFsrsStoreProvider.overrideWithValue(store),
+          eduFsrsClockProvider.overrideWithValue(() => currentClock),
+          eduBookshelfRepoProvider.overrideWithValue(shelfRepo),
+          studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      List<EduMicroRetestItem>? retestItems;
+      Widget buildHost(Key key) => UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          key: key,
+          theme: applyEduStudioTheme(ThemeData.light(useMaterial3: true)),
+          home: Scaffold(
+            body: EduFinalsReadinessSheet(
+              onStartMicroRetestItems: (items) => retestItems = items,
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(buildHost(const ValueKey('day1')));
+      await tester.pumpAndSettle();
+
+      // Day 1 (2027-01-10 22:00): 2027-01-12 is 2 days away; past exam never shows '未设考期'.
+      expect(find.text('2 天后考'), findsOneWidget);
+      expect(find.text('考试已过'), findsOneWidget);
+      expect(find.textContaining('当前留存'), findsOneWidget);
+      expect(find.textContaining('未设考期'), findsNothing);
+
+      // Advance clock across midnight (Day 2 2027-01-11 10:00) WITHOUT any FSRS/bookshelf mutation.
+      currentClock = DateTime.utc(2027, 1, 11, 10, 0);
+      await tester.pumpWidget(buildHost(const ValueKey('day2')));
+      await tester.pumpAndSettle();
+      expect(find.text('明天考试'), findsOneWidget);
+      expect(find.text('2 天后考'), findsNothing);
+
+      // Verify pre-exam compression via buildMicroRetestItemsFromFsrs:
+      // card with S=3.0d reviewed at currentClock has normalDue=+3d, while exam=+4d
+      // leaves R(4d, 3d) < 0.90 and compresses dueAt to +2d (< +3d).
+      final compressibleCard = EduFsrsCardState(
+        key: '高数/泰勒展开',
+        subject: '高等数学',
+        title: '泰勒展开',
+        stabilityDays: 3.0,
+        difficulty: 5.0,
+        reps: 2,
+        lastReviewedAt: currentClock,
+        lastRating: EduFsrsRating.good,
+      );
+      final compressedItems = buildMicroRetestItemsFromFsrs(
+        [compressibleCard],
+        records: {mathCard.key: mathCard},
+        subjectExamDates: {'高等数学': currentClock.add(const Duration(days: 4))},
+        now: currentClock,
+      );
+      expect(compressedItems.single.dueAt, isNotNull);
+      expect(compressedItems.single.dueAt!.isBefore(compressibleCard.nextDueAt()!), isTrue);
+      expect(compressedItems.single.dueAt, currentClock.add(const Duration(days: 2)));
+
+      await tester.tap(find.byKey(EduFinalsReadinessSheet.startMicroRetestCtaKey));
+      await tester.pumpAndSettle();
+      expect(retestItems, isNotNull);
+      expect(retestItems, isNotEmpty);
     });
   });
 }

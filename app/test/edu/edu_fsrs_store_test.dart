@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:dsh_app/edu/edu_bookshelf_model.dart';
 import 'package:dsh_app/edu/edu_bookshelf_store.dart';
@@ -276,6 +277,36 @@ void main() {
       );
       expect(assistedAgain.effectiveRating, EduFsrsRating.again);
       expect(assistedAgain.ratingWasCapped, isFalse);
+
+      // Anti-self-deception: retrying the SAME key unassisted right after an
+      // assisted/peeked attempt cannot promote to independentPass without a
+      // structurally distinct fresh variant.
+      final freshAssisted = EduFsrsRecord.initial(
+        key: '高数/洛必达法则',
+        subject: '高等数学',
+        title: '洛必达法则',
+      ).applyReview(rating: EduFsrsRating.good, now: baseTime, peeked: true).record;
+      expect(freshAssisted.independentPassCount, 0);
+      expect(freshAssisted.isViewedOrAssistedOnly, isTrue);
+
+      final sameKeyRetry = freshAssisted.applyReview(
+        rating: EduFsrsRating.easy,
+        now: baseTime.add(const Duration(hours: 2)),
+      );
+      expect(sameKeyRetry.effectiveRating, EduFsrsRating.hard);
+      expect(sameKeyRetry.record.independentPassCount, 0);
+      expect(sameKeyRetry.record.isCurrentlyIndependentPass, isFalse);
+      expect(sameKeyRetry.record.isViewedOrAssistedOnly, isTrue);
+
+      // Passing a distinct fresh variant independently DOES earn independentPass.
+      final freshVariantPass = sameKeyRetry.record.applyReview(
+        rating: EduFsrsRating.good,
+        now: baseTime.add(const Duration(days: 1)),
+        freshQuestionId: '高数/洛必达法则-v1',
+      );
+      expect(freshVariantPass.effectiveRating, EduFsrsRating.good);
+      expect(freshVariantPass.record.independentPassCount, 1);
+      expect(freshVariantPass.record.isCurrentlyIndependentPass, isTrue);
     });
   });
 
@@ -874,6 +905,341 @@ void main() {
       await container.read(eduBookshelfProvider.notifier).setExamDate('subj_prob', '2027-01-24');
       final riskWithExam = notifier.forgettingRiskMap(subjectId: 'subj_prob')['概率/贝叶斯公式']!;
       expect(riskWithExam, greaterThan(riskBeforeExam));
+
+      // Independent mathematical FSRS-5 R(t_exam) oracle verification for 线性代数 (2 days out).
+      final laRecords = [
+        st.recordByKey('线代/正交对角化')!.toCardState(subjectOverride: '线性代数'),
+        st.recordByKey('线代/秩不等式')!.toCardState(subjectOverride: '线性代数'),
+      ];
+      final examInstantLa = baseTime.add(const Duration(days: 2));
+      var expectedWeighted = 0.0;
+      var expectedWeightSum = 0.0;
+      for (final card in laRecords) {
+        final dtDays = examInstantLa.difference(card.lastReviewedAt!).inMicroseconds / Duration.microsecondsPerDay;
+        final expectedR = math.pow(1.0 + (19.0 / 81.0) * dtDays / card.stabilityDays, -0.5).toDouble();
+        expectedWeighted += expectedR * card.difficulty;
+        expectedWeightSum += card.difficulty;
+      }
+      expect(la.avgExamRetention!, closeTo(expectedWeighted / expectedWeightSum, 1e-9));
+    });
+
+    test('reconciles later ledger downgrades (assisted_or_gap/needs_review/viewed/seenAnswer) without false mastery or inflated stability', () async {
+      for (final scenario in [
+        (name: 'assisted_or_gap', status: StudyItemStatus.assistedOrGap, assisted: true, seenAnswer: false),
+        (name: 'needs_review', status: StudyItemStatus.needsReview, assisted: false, seenAnswer: false),
+        (name: 'viewed', status: StudyItemStatus.viewed, assisted: false, seenAnswer: false),
+        (name: 'seenAnswer', status: StudyItemStatus.independentPass, assisted: false, seenAnswer: true),
+      ]) {
+        final subDir = Directory('${tempDir.path}/downgrade_${scenario.name}');
+        final store = EduFsrsStore(rootDir: () async => subDir);
+        final shelfRepo = EduBookshelfRepository(rootDir: () async => Directory('${subDir.path}_shelf'));
+        await shelfRepo.save(
+          EduBookshelfState(
+            books: [
+              EduSubjectBook(
+                id: 'subj_calc',
+                name: '高数',
+                examDateIso: '2027-01-15',
+                updatedAt: baseTime.toIso8601String(),
+              ),
+            ],
+          ),
+        );
+
+        final ledgerState = NotifierProvider<_TestLedgerNotifier, StudyLedger>(
+          () => _TestLedgerNotifier(StudyLedger.empty),
+        );
+        final container = ProviderContainer(
+          overrides: [
+            eduHostScopeProvider.overrideWithValue(local),
+            eduFsrsStoreProvider.overrideWithValue(store),
+            eduFsrsClockProvider.overrideWithValue(() => baseTime),
+            eduBookshelfRepoProvider.overrideWithValue(shelfRepo),
+            studyLedgerProvider.overrideWith((ref) async => ref.watch(ledgerState)),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        container.listen(eduFsrsStateProvider, (_, _) {});
+        await container.read(eduBookshelfProvider.notifier).ready;
+        await container.read(studyLedgerProvider.future);
+        final notifier = container.read(eduFsrsStateProvider.notifier);
+        await notifier.ready;
+
+        // First earn a clean independent pass in FSRS with high stability (easy at T - 2d).
+        await notifier.recordReview(
+          key: '高数/泰勒展开',
+          subject: '高数',
+          title: '泰勒展开',
+          rating: EduFsrsRating.easy,
+          now: baseTime.subtract(const Duration(days: 2)),
+        );
+        final before = container.read(eduFsrsStateProvider);
+        expect(before.independentPassCount, 1, reason: scenario.name);
+        final beforeRisk = notifier.forgettingRiskMap()['高数/泰勒展开']!;
+
+        // Later (T - 1d > T - 2d), ledger records a downgrade on the same key.
+        container.read(ledgerState.notifier).setLedger(
+          StudyLedger(
+            items: [
+              StudyLedgerItem(
+                key: '高数/泰勒展开',
+                subject: '高数',
+                title: '泰勒展开',
+                sessionId: 's1',
+                status: scenario.status,
+                assisted: scenario.assisted,
+                seenAnswer: scenario.seenAnswer,
+                updatedAt: baseTime.subtract(const Duration(days: 1)).toIso8601String(),
+              ),
+            ],
+          ),
+        );
+        await container.read(studyLedgerProvider.future);
+        await Future<void>.delayed(Duration.zero);
+
+        final after = container.read(eduFsrsStateProvider);
+        expect(after.independentPassCount, 0, reason: '${scenario.name} must never report false mastery');
+        expect(after.needsConsolidationCount, 1, reason: '${scenario.name} must move previously passed item to needsConsolidation');
+        final afterRisk = notifier.forgettingRiskMap()['高数/泰勒展开']!;
+        expect(afterRisk, greaterThan(beforeRisk), reason: '${scenario.name} must downgrade FSRS stability/retention');
+
+        // For viewed/assisted/seenAnswer downgrades, an unassisted same-key review cannot immediately reclaim independentPass.
+        if (scenario.status != StudyItemStatus.needsReview) {
+          await notifier.recordReview(
+            key: '高数/泰勒展开',
+            subject: '高数',
+            title: '泰勒展开',
+            rating: EduFsrsRating.good,
+            now: baseTime,
+          );
+          final afterRetry = container.read(eduFsrsStateProvider);
+          expect(afterRetry.recordByKey('高数/泰勒展开')!.isCurrentlyIndependentPass, isFalse, reason: scenario.name);
+        }
+      }
+    });
+
+    test('assistedOrGap ledger seeding preserves everAssisted and escalated/lapsed records are never downgraded to viewedOnly', () async {
+      final store = EduFsrsStore(rootDir: () async => Directory('${tempDir.path}/order'));
+      final ledgerState = NotifierProvider<_TestLedgerNotifier, StudyLedger>(
+        () => _TestLedgerNotifier(
+          StudyLedger(
+            items: [
+              StudyLedgerItem(
+                key: '高数/级数判别',
+                subject: '高数',
+                title: '级数判别',
+                sessionId: 's1',
+                status: StudyItemStatus.assistedOrGap,
+                assisted: false,
+                seenAnswer: false,
+                updatedAt: baseTime.subtract(const Duration(days: 3)).toIso8601String(),
+              ),
+            ],
+          ),
+        ),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          eduHostScopeProvider.overrideWithValue(local),
+          eduFsrsStoreProvider.overrideWithValue(store),
+          eduFsrsClockProvider.overrideWithValue(() => baseTime),
+          eduBookshelfRepoProvider.overrideWithValue(EduBookshelfRepository(rootDir: () async => tempDir)),
+          studyLedgerProvider.overrideWith((ref) async => ref.watch(ledgerState)),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      container.listen(eduFsrsStateProvider, (_, _) {});
+      await container.read(eduBookshelfProvider.notifier).ready;
+      await container.read(studyLedgerProvider.future);
+      final notifier = container.read(eduFsrsStateProvider.notifier);
+      await notifier.ready;
+
+      // 1st + 2nd lapse on assistedOrGap-seeded item -> preserves everAssisted AND escalates repeat-slip.
+      await notifier.recordFeynmanGap(
+        key: '高数/级数判别',
+        subject: '高数',
+        title: '级数判别',
+        now: baseTime.subtract(const Duration(days: 2)),
+      );
+      final escalated = await notifier.recordFeynmanGap(
+        key: '高数/级数判别',
+        subject: '高数',
+        title: '级数判别',
+        now: baseTime.subtract(const Duration(days: 1)),
+      );
+      expect(escalated.record.everAssisted, isTrue);
+      expect(escalated.record.repeatSlipEscalated, isTrue);
+
+      // Later (T > T - 1d), student opens the answer in chat -> ledger marks viewed + seenAnswer.
+      container.read(ledgerState.notifier).setLedger(
+        StudyLedger(
+          items: [
+            StudyLedgerItem(
+              key: '高数/级数判别',
+              subject: '高数',
+              title: '级数判别',
+              sessionId: 's2',
+              status: StudyItemStatus.viewed,
+              assisted: false,
+              seenAnswer: true,
+              updatedAt: baseTime.toIso8601String(),
+            ),
+          ],
+        ),
+      );
+      await container.read(studyLedgerProvider.future);
+      await Future<void>.delayed(Duration.zero);
+
+      final st = container.read(eduFsrsStateProvider);
+      expect(st.escalatedCount, 1);
+      expect(st.needsConsolidationCount, 1);
+      expect(st.viewedOnlyCount, 0);
+      expect(st.independentPassCount, 0);
+    });
+
+    test('same-day past full-timestamp exam is treated as past across readiness, radar, and forgettingRiskMap', () async {
+      final afternoon = DateTime.utc(2027, 1, 10, 15, 0);
+      final store = EduFsrsStore(rootDir: () async => Directory('${tempDir.path}/past_exam'));
+      final shelfRepo = EduBookshelfRepository(rootDir: () async => Directory('${tempDir.path}/past_shelf'));
+      await shelfRepo.save(
+        EduBookshelfState(
+          books: [
+            EduSubjectBook(
+              id: 'subj_morning',
+              name: '早场高数',
+              examDateIso: '2027-01-10T09:00:00Z',
+              updatedAt: afternoon.toIso8601String(),
+            ),
+          ],
+        ),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          eduHostScopeProvider.overrideWithValue(local),
+          eduFsrsStoreProvider.overrideWithValue(store),
+          eduFsrsClockProvider.overrideWithValue(() => afternoon),
+          eduBookshelfRepoProvider.overrideWithValue(shelfRepo),
+          studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      container.listen(eduFsrsStateProvider, (_, _) {});
+      await container.read(eduBookshelfProvider.notifier).ready;
+      final notifier = container.read(eduFsrsStateProvider.notifier);
+      await notifier.ready;
+
+      // Reviewed at 12:00 (after the 09:00 exam!): must NOT clamp negative elapsed time to R(t_exam) = 1.0.
+      await notifier.recordReview(
+        key: '早场高数/微积分',
+        subject: '早场高数',
+        title: '微积分',
+        rating: EduFsrsRating.good,
+        now: DateTime.utc(2027, 1, 10, 12, 0),
+      );
+
+      final readiness = notifier.overallFinalsRadar();
+      final subj = readiness.subjects.single;
+      expect(subj.isExamPast, isTrue);
+      expect(subj.hasUpcomingExam, isFalse);
+      expect(subj.avgExamRetention, isNull);
+      expect(readiness.avgExamRetention, isNull);
+      expect(notifier.radarForSubject('subj_morning').subjects.single.examDaysRemaining, isNull);
+      final expectedRiskNow = 1.0 - container.read(eduFsrsStateProvider).recordByKey('早场高数/微积分')!.toCardState().retrievabilityAt(afternoon);
+      expect(notifier.forgettingRiskMap()['早场高数/微积分']!, closeTo(expectedRiskNow, 1e-9));
+    });
+
+    test('remote-mode host-scoped ledger feed syncs downgrades for that remote scope without leaking local ledger', () async {
+      final store = EduFsrsStore(rootDir: () async => Directory('${tempDir.path}/remote_sync'));
+      final remoteA = eduHostScopeOf(const HostRef.relay('host-a'), null);
+      final remoteB = eduHostScopeOf(const HostRef.relay('host-b'), null);
+      final activeScope = NotifierProvider<_TestHostScopeNotifier, String>(() => _TestHostScopeNotifier(remoteA));
+      final remoteALedger = NotifierProvider<_TestLedgerNotifier, StudyLedger>(
+        () => _TestLedgerNotifier(StudyLedger.empty),
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          eduHostScopeProvider.overrideWith((ref) => ref.watch(activeScope)),
+          eduFsrsStoreProvider.overrideWithValue(store),
+          eduFsrsClockProvider.overrideWithValue(() => baseTime),
+          eduBookshelfRepoProvider.overrideWithValue(EduBookshelfRepository(rootDir: () async => tempDir)),
+          studyLedgerProvider.overrideWith(
+            (ref) async => StudyLedger(
+              items: [
+                StudyLedgerItem(
+                  key: '本地/私有题',
+                  subject: '本地',
+                  title: '私有题',
+                  sessionId: 'local-1',
+                  status: StudyItemStatus.independentPass,
+                  assisted: false,
+                  updatedAt: baseTime.toIso8601String(),
+                ),
+              ],
+            ),
+          ),
+          eduFsrsRemoteLedgerProvider.overrideWith((ref, scopeArg) {
+            if (scopeArg == remoteA) return AsyncData(ref.watch(remoteALedger));
+            return null;
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      container.listen(eduFsrsStateProvider, (_, _) {});
+      final notifier = container.read(eduFsrsStateProvider.notifier);
+      await notifier.ready;
+
+      // Remote A never sees local studyLedgerProvider items.
+      expect(container.read(eduFsrsStateProvider).totalTrackedCount, 0);
+
+      // Pass item on remote A, then remote A ledger records seenAnswer downgrade.
+      await notifier.recordReview(
+        key: '远端/矩阵分解',
+        subject: '线代',
+        title: '矩阵分解',
+        rating: EduFsrsRating.easy,
+        now: baseTime.subtract(const Duration(days: 2)),
+      );
+      expect(container.read(eduFsrsStateProvider).independentPassCount, 1);
+
+      container.read(remoteALedger.notifier).setLedger(
+        StudyLedger(
+          items: [
+            StudyLedgerItem(
+              key: '远端/矩阵分解',
+              subject: '线代',
+              title: '矩阵分解',
+              sessionId: 'rem-1',
+              status: StudyItemStatus.viewed,
+              assisted: false,
+              seenAnswer: true,
+              updatedAt: baseTime.subtract(const Duration(days: 1)).toIso8601String(),
+            ),
+          ],
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(eduFsrsStateProvider).independentPassCount, 0);
+      expect(container.read(eduFsrsStateProvider).needsConsolidationCount, 1);
+
+      // Switching to remote B isolates from both remote A and local ledgers.
+      container.read(activeScope.notifier).switchTo(remoteB);
+      await container.read(eduFsrsStateProvider.notifier).ready;
+      expect(container.read(eduFsrsStateProvider).totalTrackedCount, 0);
     });
   });
+}
+
+class _TestLedgerNotifier extends Notifier<StudyLedger> {
+  _TestLedgerNotifier(this._initial);
+  final StudyLedger _initial;
+
+  @override
+  StudyLedger build() => _initial;
+
+  void setLedger(StudyLedger next) => state = next;
 }

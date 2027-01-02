@@ -210,16 +210,27 @@ final class EduFsrsRecord {
     EduFsrsScheduler scheduler = const EduFsrsScheduler(),
   }) {
     final wasAssisted = assisted || peeked;
+    final cleanFreshId = freshQuestionId?.trim() ?? '';
+    final isDistinctFreshVariant = cleanFreshId.isNotEmpty && cleanFreshId != key.trim();
+    final blockedSameKeyAfterAssist =
+        !wasAssisted &&
+        rating != EduFsrsRating.again &&
+        (lastReviewWasAssisted || (everAssisted && independentPassCount == 0)) &&
+        !isDistinctFreshVariant;
     final effectiveRating =
-        (wasAssisted && (rating == EduFsrsRating.good || rating == EduFsrsRating.easy))
+        ((wasAssisted || blockedSameKeyAfterAssist) &&
+                (rating == EduFsrsRating.good || rating == EduFsrsRating.easy))
             ? EduFsrsRating.hard
             : rating;
+    final safeDesiredRetention = desiredRetention.isFinite
+        ? desiredRetention
+        : EduFsrsScheduler.defaultDesiredRetention;
 
     final reviewResult = scheduler.review(
       toCardState(),
       effectiveRating,
       now: now,
-      desiredRetention: desiredRetention,
+      desiredRetention: safeDesiredRetention,
     );
 
     final nextMistakes = Map<String, int>.of(mistakeCounts);
@@ -228,13 +239,11 @@ final class EduFsrsRecord {
       nextMistakes[cleanTag] = (nextMistakes[cleanTag] ?? 0) + 1;
     }
 
-    final cleanFreshId = freshQuestionId?.trim() ?? '';
-    final isDistinctFreshVariant = cleanFreshId.isNotEmpty && cleanFreshId != key.trim();
-
     late final int nextRecentWrongs;
     late final bool nextEscalated;
     late final List<String> nextSettled;
     late final int nextIndependentPasses;
+    late final bool nextLastReviewWasAssisted;
 
     if (effectiveRating == EduFsrsRating.again) {
       nextRecentWrongs = recentWrongs + 1;
@@ -242,14 +251,19 @@ final class EduFsrsRecord {
       // A wrong attempt resets the consecutive independent fresh-variant streak.
       nextSettled = const <String>[];
       nextIndependentPasses = independentPassCount;
-    } else if (wasAssisted) {
-      // Assisted/peeked attempts never earn fresh-variant credit or clear slips.
+      nextLastReviewWasAssisted = wasAssisted;
+    } else if (wasAssisted || blockedSameKeyAfterAssist) {
+      // Assisted/peeked attempts (and same-key retries after an assisted/viewed
+      // attempt without a structurally distinct fresh variant) never earn
+      // independent-pass or fresh-variant credit.
       nextRecentWrongs = recentWrongs;
       nextEscalated = repeatSlipEscalated;
       nextSettled = settledFreshQuestionIds;
       nextIndependentPasses = independentPassCount;
+      nextLastReviewWasAssisted = true;
     } else {
       nextIndependentPasses = independentPassCount + 1;
+      nextLastReviewWasAssisted = false;
       if (repeatSlipEscalated) {
         final updatedSettled = <String>[
           ...settledFreshQuestionIds,
@@ -288,7 +302,7 @@ final class EduFsrsRecord {
       repeatSlipEscalated: nextEscalated,
       sourceKind: sourceKind ?? this.sourceKind,
       everAssisted: everAssisted || wasAssisted,
-      lastReviewWasAssisted: wasAssisted,
+      lastReviewWasAssisted: nextLastReviewWasAssisted,
       independentPassCount: nextIndependentPasses,
     );
 
@@ -795,14 +809,17 @@ DateTime? recommendedReviewBeforeExam(
 }) {
   final utcNow = now.toUtc();
   if (!card.isReviewed) return utcNow;
-  final normalDue = card.nextDueAt(desiredRetention: desiredRetention, scheduler: scheduler);
+  final safeDesiredRetention = desiredRetention.isFinite
+      ? desiredRetention
+      : EduFsrsScheduler.defaultDesiredRetention;
+  final normalDue = card.nextDueAt(desiredRetention: safeDesiredRetention, scheduler: scheduler);
   if (normalDue == null || examDate == null) return normalDue;
 
   final utcExam = examDate.toUtc();
   if (!utcExam.isAfter(utcNow)) return normalDue;
 
   final rAtExam = card.retrievabilityAt(utcExam, scheduler: scheduler);
-  if (rAtExam >= desiredRetention) return normalDue;
+  if (rAtExam >= safeDesiredRetention) return normalDue;
 
   // Compress so at least one pre-exam reinforcement lands before the exam
   // when normal scheduling would leave R(t_exam) below target.
