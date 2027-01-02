@@ -49,15 +49,6 @@ Future<ProviderContainer> _pump(WidgetTester tester, ChatHarness harness) async 
 
 TextEditingController _field(WidgetTester tester) => tester.widget<TextField>(find.byType(TextField)).controller!;
 
-void _setConnection(WidgetTester tester, ProviderContainer container, HostConnection? connection) {
-  final overrides = tester.widget<ProviderScope>(find.byType(ProviderScope).first).overrides;
-  container.updateOverrides([
-    for (final override in overrides)
-      if (override.origin != activeConnectionProvider) override,
-    activeConnectionProvider.overrideWithValue(AsyncData<HostConnection?>(connection)),
-  ]);
-}
-
 bool _focused(WidgetTester tester) => tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus;
 
 void main() {
@@ -546,6 +537,15 @@ void main() {
     expect(find.byType(EngineFailureCard), findsNothing);
     expect(find.byType(eduEdition ? EduStudyDesk : ChatEmptyState), findsOneWidget);
   });
+}
+
+void _setConnection(WidgetTester tester, ProviderContainer container, HostConnection? connection) {
+  final overrides = tester.widget<ProviderScope>(find.byType(ProviderScope).first).overrides;
+  container.updateOverrides([
+    for (final override in overrides)
+      if (override.origin != activeConnectionProvider) override,
+    activeConnectionProvider.overrideWithValue(AsyncData<HostConnection?>(connection)),
+  ]);
 }
 
 class _FixedHost extends ActiveHostController {
