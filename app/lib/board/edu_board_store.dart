@@ -211,4 +211,35 @@ abstract final class EduBoardStore {
       await prefs.setInt(_key('reveal', boardId, sessionId, hostScope), count);
     } catch (_) {}
   }
+
+  static const _penCasePosKey = 'edu_board.pencase_pos.v1';
+
+  /// Loads persisted normalized pen-case coordinates `(dx, dy)` in `[0.0, 1.0]`.
+  static Future<({double dx, double dy})?> loadPenCasePosition() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_penCasePosKey);
+      if (raw == null || raw.isEmpty) return null;
+      final parts = raw.split(',');
+      if (parts.length != 2) return null;
+      final dx = double.tryParse(parts[0]);
+      final dy = double.tryParse(parts[1]);
+      if (dx == null || dy == null || !dx.isFinite || !dy.isFinite) return null;
+      return (dx: dx.clamp(0.0, 1.0), dy: dy.clamp(0.0, 1.0));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Persists normalized pen-case coordinates `(dx, dy)` in `[0.0, 1.0]`.
+  static Future<void> savePenCasePosition(double dx, double dy) async {
+    if (!dx.isFinite || !dy.isFinite) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _penCasePosKey,
+        '${dx.clamp(0.0, 1.0).toStringAsFixed(4)},${dy.clamp(0.0, 1.0).toStringAsFixed(4)}',
+      );
+    } catch (_) {}
+  }
 }

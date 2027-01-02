@@ -359,8 +359,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   EduStrokeShape _strokeShape = EduStrokeShape.freehand;
   bool _stylusOnly = false;
   GlobalKey _voiceDockKey = GlobalKey();
-  bool _penCaseOnRight = false;
+  final GlobalKey _penCaseKey = GlobalKey();
+  // Normalized pen-case position in [0..1] × [0..1]; default is right-edge center on all screens.
+  Offset _penCaseFrac = const Offset(1.0, 0.5);
+  bool _penCaseDragging = false;
+  bool _penCasePosEdited = false;
+  Offset? _penCaseDragStartPx;
+  Offset _penCaseDragDelta = Offset.zero;
   bool _voiceCallActive = false;
+
+  bool get _penCaseDockedLeft => _penCaseFrac.dx <= 0.15;
+  bool get _penCaseDockedRight => _penCaseFrac.dx >= 0.85;
+  bool get _penCaseOnRight => _penCaseFrac.dx >= 0.5;
   Set<String> _circledStepIds = const {};
   EduLassoRegionHit? _activeLassoRegion;
   List<EduBoardStep>? _followUpTargetSteps;
@@ -495,7 +505,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     return topPad + (hasSub ? 84 : 78);
   }
 
-  double get _focusBottomInset => 64.0;
+  double get _focusBottomInset => 64.0 + MediaQuery.paddingOf(context).bottom;
 
   EduBoardLayout get _layout => EduBoardLayout.compute(
     _doc,
@@ -508,8 +518,26 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     super.initState();
     _writingNotifier.addListener(_mirrorStandaloneWriteProgress);
     _readAloud = ref.read(readAloudProvider.notifier);
+    unawaited(_hydratePenCasePosition());
     _restoration = _restoreState();
     _scheduleInitialPresentation();
+  }
+
+  Future<void> _hydratePenCasePosition() async {
+    final saved = await EduBoardStore.loadPenCasePosition();
+    if (!mounted || saved == null || _penCasePosEdited) return;
+    final next = Offset(saved.dx, saved.dy);
+    if ((next - _penCaseFrac).distance < 0.001) return;
+    final prevLeft = _penCaseDockedLeft;
+    final prevRight = _penCaseDockedRight;
+    setState(() => _penCaseFrac = next);
+    if (prevLeft != _penCaseDockedLeft || prevRight != _penCaseDockedRight) {
+      if (_overview) {
+        _fitOverview();
+      } else if (!_detached) {
+        _focusStep(_activeIndex, instant: true);
+      }
+    }
   }
 
   void _notifySurfaceChangedPostFrame(EduBoardSurface surface) {
@@ -1656,11 +1684,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _animateTo(_clearPenCase(target, targetRect), instant: instant);
   }
 
-  // Keep the existing framing on wide screens. On phones the dock occupies
-  // 56 logical pixels on one side, so fit the focused card beside it.
+  // Keep the existing framing on wide screens. When the floating pen case is
+  // docked to either edge, fit the focused card beside it; when freely dragged
+  // into the canvas, leave the card centered instead of shrinking it.
   EduBoardCamera _clearPenCase(EduBoardCamera camera, Rect rect) {
-    final left = _penCaseOnRight ? 8.0 : 64.0;
-    final right = _viewport.width - (_penCaseOnRight ? 64.0 : 8.0);
+    if (!_penCaseDockedLeft && !_penCaseDockedRight) return camera;
+    final left = _penCaseDockedRight ? 8.0 : 64.0;
+    final right = _viewport.width - (_penCaseDockedRight ? 64.0 : 8.0);
     if (right <= left || rect.isEmpty) return camera;
     final width = rect.width * camera.zoom;
     final fitted = width > right - left
@@ -1672,6 +1702,75 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final x = fitted.worldToScreen(rect.topLeft).dx;
     final maxX = math.max(left, right - rect.width * fitted.zoom);
     return fitted.translateBy(Offset(x.clamp(left, maxX) - x, 0));
+  }
+
+  void _flipPenCaseSide() {
+    Feel.tick();
+    _penCasePosEdited = true;
+    final targetX = _penCaseOnRight ? 0.0 : 1.0;
+    setState(() => _penCaseFrac = Offset(targetX, _penCaseFrac.dy));
+    unawaited(EduBoardStore.savePenCasePosition(_penCaseFrac.dx, _penCaseFrac.dy));
+    if (_overview) {
+      _fitOverview();
+    } else if (!_detached) {
+      _focusStep(_activeIndex);
+    }
+  }
+
+  void _startPenCaseDrag(Offset currentPx) {
+    _penCasePosEdited = true;
+    _penCaseDragStartPx = currentPx;
+    _penCaseDragDelta = Offset.zero;
+    if (!_penCaseDragging) {
+      setState(() => _penCaseDragging = true);
+    }
+  }
+
+  void _updatePenCaseDrag(
+    Offset delta, {
+    required double minX,
+    required double maxX,
+    required double minY,
+    required double maxY,
+  }) {
+    final origin = _penCaseDragStartPx;
+    if (origin == null) return;
+    _penCaseDragDelta += delta;
+    final nextX = (origin.dx + _penCaseDragDelta.dx).clamp(minX, maxX);
+    final nextY = (origin.dy + _penCaseDragDelta.dy).clamp(minY, maxY);
+    final fx = maxX > minX ? ((nextX - minX) / (maxX - minX)).clamp(0.0, 1.0) : 1.0;
+    final fy = maxY > minY ? ((nextY - minY) / (maxY - minY)).clamp(0.0, 1.0) : 0.5;
+    setState(() => _penCaseFrac = Offset(fx, fy));
+  }
+
+  void _endPenCaseDrag({
+    required double minX,
+    required double maxX,
+    required bool hadLeftDock,
+    required bool hadRightDock,
+  }) {
+    const snapMargin = 16.0;
+    final px = minX + (maxX - minX) * _penCaseFrac.dx;
+    var fx = _penCaseFrac.dx;
+    if (px - minX <= snapMargin) {
+      fx = 0.0;
+    } else if (maxX - px <= snapMargin) {
+      fx = 1.0;
+    }
+    _penCaseDragStartPx = null;
+    _penCaseDragDelta = Offset.zero;
+    setState(() {
+      _penCaseDragging = false;
+      _penCaseFrac = Offset(fx, _penCaseFrac.dy);
+    });
+    unawaited(EduBoardStore.savePenCasePosition(_penCaseFrac.dx, _penCaseFrac.dy));
+    if (hadLeftDock != _penCaseDockedLeft || hadRightDock != _penCaseDockedRight) {
+      if (_overview) {
+        _fitOverview();
+      } else if (!_detached) {
+        _focusStep(_activeIndex);
+      }
+    }
   }
 
   void _toggleOverview() {
@@ -4301,172 +4400,278 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             ),
           ),
 
-          // 2.5 Default Left-Edge Floating Pen Case (flippable to right edge for left-handed writing)
-          AnimatedPositioned(
-            duration: EduBoardMotion.of(context, EduBoardMotion.penCaseFlip),
-            curve: EduBoardMotion.penCaseFlipCurve,
-            left: _penCaseOnRight ? math.max(10.0, width - 56.0) : 10.0,
-            top: topPad + (_voiceCallActive ? 80 : 54),
-            bottom: bottomPad + 60,
-            child: Center(
-              child: Container(
-                key: const ValueKey('edu-board-side-pencase'),
-                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 6),
-                decoration: BoxDecoration(
-                  color: chromeBg,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: chromeBorder),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.10),
-                      blurRadius: 14,
-                      offset: const Offset(0, 4),
+          // 2.5 Default Right-Edge Floating Pen Case (freely draggable anywhere on screen, flippable left <-> right)
+          Builder(
+            builder: (context) {
+              const penMargin = 10.0;
+              // Reserve a stable top clearance above both the main top bar and any transient
+              // second-row status chips (streaming / closed-book / clear-cues) so the pen case
+              // never hops vertically when cues appear or fade out.
+              final penTopMin = topPad + (_voiceCallActive ? 80.0 : 74.0);
+              final penBottomReserve = bottomPad + 60.0;
+              final penAvailW = math.max(0.0, width - penMargin * 2);
+              final penAvailH = math.max(48.0, constraints.maxHeight - penTopMin - penBottomReserve);
+              var dragStartLeftDock = _penCaseDockedLeft;
+              var dragStartRightDock = _penCaseDockedRight;
+
+              ({double maxX, double maxY}) dragSpan() {
+                final penBox = _penCaseKey.currentContext?.findRenderObject() as RenderBox?;
+                final penW = (penBox != null && penBox.hasSize) ? penBox.size.width : 46.0;
+                final penH = (penBox != null && penBox.hasSize) ? penBox.size.height : penAvailH;
+                return (
+                  maxX: math.max(0.0, penAvailW - penW),
+                  maxY: math.max(0.0, penAvailH - penH),
+                );
+              }
+
+              void beginDrag() {
+                dragStartLeftDock = _penCaseDockedLeft;
+                dragStartRightDock = _penCaseDockedRight;
+                final span = dragSpan();
+                _startPenCaseDrag(
+                  Offset(
+                    span.maxX * _penCaseFrac.dx.clamp(0.0, 1.0),
+                    span.maxY * _penCaseFrac.dy.clamp(0.0, 1.0),
+                  ),
+                );
+              }
+
+              void updateDrag(Offset delta) {
+                final span = dragSpan();
+                _updatePenCaseDrag(
+                  delta,
+                  minX: 0.0,
+                  maxX: span.maxX,
+                  minY: 0.0,
+                  maxY: span.maxY,
+                );
+              }
+
+              void finishDrag() {
+                final span = dragSpan();
+                _endPenCaseDrag(
+                  minX: 0.0,
+                  maxX: span.maxX,
+                  hadLeftDock: dragStartLeftDock,
+                  hadRightDock: dragStartRightDock,
+                );
+              }
+
+              return Positioned(
+                left: penMargin,
+                right: penMargin,
+                top: penTopMin,
+                bottom: penBottomReserve,
+                child: AnimatedAlign(
+                  duration: _penCaseDragging
+                      ? Duration.zero
+                      : EduBoardMotion.of(context, EduBoardMotion.penCaseFlip),
+                  curve: EduBoardMotion.penCaseFlipCurve,
+                  alignment: Alignment(
+                    _penCaseFrac.dx.clamp(0.0, 1.0) * 2.0 - 1.0,
+                    _penCaseFrac.dy.clamp(0.0, 1.0) * 2.0 - 1.0,
+                  ),
+                  child: KeyedSubtree(
+                    key: _penCaseKey,
+                    child: Container(
+                      key: const ValueKey('edu-board-side-pencase'),
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: chromeBg,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(
+                          color: _penCaseDragging ? chromeAccent.withValues(alpha: 0.7) : chromeBorder,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: _penCaseDragging ? 0.18 : 0.10),
+                            blurRadius: _penCaseDragging ? 20 : 14,
+                            offset: Offset(0, _penCaseDragging ? 8 : 4),
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Tooltip(
+                            message: '拖动调整笔盒位置',
+                            child: MouseRegion(
+                              cursor: _penCaseDragging
+                                  ? SystemMouseCursors.grabbing
+                                  : SystemMouseCursors.grab,
+                              child: GestureDetector(
+                                key: const ValueKey('side-pencase-drag-handle'),
+                                behavior: HitTestBehavior.opaque,
+                                onPanStart: (_) => beginDrag(),
+                                onPanUpdate: (d) => updateDrag(d.delta),
+                                onPanEnd: (_) => finishDrag(),
+                                onPanCancel: finishDrag,
+                                child: SizedBox(
+                                  width: 34,
+                                  height: 16,
+                                  child: Center(
+                                    child: Container(
+                                      width: 18,
+                                      height: 3.5,
+                                      decoration: BoxDecoration(
+                                        color: chromeSubFg.withValues(alpha: 0.45),
+                                        borderRadius: BorderRadius.circular(999),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Flexible(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.translucent,
+                              onHorizontalDragStart: (_) => beginDrag(),
+                              onHorizontalDragUpdate: (d) => updateDrag(d.delta),
+                              onHorizontalDragEnd: (_) => finishDrag(),
+                              onHorizontalDragCancel: finishDrag,
+                              child: SingleChildScrollView(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    _SideToolIcon(
+                                      key: const ValueKey('tool-pan'),
+                                      icon: AppIcons.phoneControl,
+                                      tooltip: '拖动白板',
+                                      selected: _tool == EduBoardTool.pan,
+                                      defaultFg: chromeFg,
+                                      onTap: () => _selectTool(EduBoardTool.pan),
+                                    ),
+                                    _SideToolIcon(
+                                      key: const ValueKey('tool-blue'),
+                                      icon: AppIcons.edit,
+                                      tooltip: chalk ? '蓝粉笔' : '蓝笔',
+                                      tint: chalk ? const Color(0xFF7FD0FF) : const Color(0xFF2754C9),
+                                      selected: _tool == EduBoardTool.bluePen,
+                                      defaultFg: chromeFg,
+                                      onTap: () => _selectTool(EduBoardTool.bluePen),
+                                    ),
+                                    _SideToolIcon(
+                                      key: const ValueKey('tool-red'),
+                                      icon: AppIcons.edit,
+                                      tooltip: chalk ? '红粉笔' : '红笔',
+                                      tint: chalk ? const Color(0xFFFF9080) : const Color(0xFFDB4B37),
+                                      selected: _tool == EduBoardTool.redPen,
+                                      defaultFg: chromeFg,
+                                      onTap: () => _selectTool(EduBoardTool.redPen),
+                                    ),
+                                    _SideToolIcon(
+                                      key: const ValueKey('tool-highlighter'),
+                                      icon: AppIcons.tip,
+                                      tooltip: '荧光笔',
+                                      tint: const Color(0xFFD97706),
+                                      selected: _tool == EduBoardTool.highlighter,
+                                      defaultFg: chromeFg,
+                                      onTap: () => _selectTool(EduBoardTool.highlighter),
+                                    ),
+                                    _SideToolIcon(
+                                      key: const ValueKey('tool-laser'),
+                                      icon: AppIcons.featured,
+                                      tooltip: '激光笔',
+                                      tint: const Color(0xFFFF3B30),
+                                      selected: _tool == EduBoardTool.laser,
+                                      defaultFg: chromeFg,
+                                      onTap: () => _selectTool(EduBoardTool.laser),
+                                    ),
+                                    _SideToolIcon(
+                                      key: const ValueKey('tool-eraser'),
+                                      icon: AppIcons.clearAll,
+                                      tooltip: '橡皮',
+                                      selected: _tool == EduBoardTool.eraser,
+                                      defaultFg: chromeFg,
+                                      onTap: () => _selectTool(EduBoardTool.eraser),
+                                    ),
+                                    _SideToolIcon(
+                                      key: const ValueKey('tool-lasso'),
+                                      icon: AppIcons.quote,
+                                      tooltip: '圈选追问',
+                                      selected: _tool == EduBoardTool.lasso,
+                                      defaultFg: chromeFg,
+                                      onTap: () => _selectTool(EduBoardTool.lasso),
+                                    ),
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(vertical: 4),
+                                      child: Container(width: 20, height: 1, color: chromeBorder),
+                                    ),
+                                    _SideToolIcon(
+                                      key: const ValueKey('tool-undo'),
+                                      icon: AppIcons.skipBack,
+                                      tooltip: '撤销',
+                                      selected: false,
+                                      defaultFg: _ink.canUndo ? chromeFg : chromeFg.withValues(alpha: 0.28),
+                                      onTap: _ink.canUndo
+                                          ? () {
+                                              if (_ink.undo()) {
+                                                setState(() {
+                                                  _inkVersion++;
+                                                  _reconcileCircledInk();
+                                                });
+                                                unawaited(_persistInk());
+                                              }
+                                            }
+                                          : null,
+                                    ),
+                                    _SideToolIcon(
+                                      key: const ValueKey('tool-redo'),
+                                      icon: AppIcons.skipForward,
+                                      tooltip: '重做',
+                                      selected: false,
+                                      defaultFg: _ink.canRedo ? chromeFg : chromeFg.withValues(alpha: 0.28),
+                                      onTap: _ink.canRedo
+                                          ? () {
+                                              if (_ink.redo()) {
+                                                setState(() {
+                                                  _inkVersion++;
+                                                  _reconcileCircledInk();
+                                                });
+                                                unawaited(_persistInk());
+                                              }
+                                            }
+                                          : null,
+                                    ),
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(vertical: 4),
+                                      child: Container(width: 20, height: 1, color: chromeBorder),
+                                    ),
+                                    _SideToolIcon(
+                                      key: const ValueKey('tool-fit'),
+                                      icon: AppIcons.fullscreen,
+                                      tooltip: '全览白板',
+                                      selected: _overview,
+                                      defaultFg: chromeFg,
+                                      onTap: _toggleOverview,
+                                    ),
+                                    _SideToolIcon(
+                                      key: const ValueKey('side-dock-flip'),
+                                      icon: AppIcons.swap,
+                                      tooltip: _penCaseOnRight ? '笔盒移至左侧' : '笔盒移至右侧',
+                                      selected: false,
+                                      defaultFg: chromeSubFg,
+                                      onTap: _flipPenCaseSide,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ],
-                ),
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _SideToolIcon(
-                        key: const ValueKey('tool-pan'),
-                        icon: AppIcons.phoneControl,
-                        tooltip: '拖动白板',
-                        selected: _tool == EduBoardTool.pan,
-                        defaultFg: chromeFg,
-                        onTap: () => _selectTool(EduBoardTool.pan),
-                      ),
-                      _SideToolIcon(
-                        key: const ValueKey('tool-blue'),
-                        icon: AppIcons.edit,
-                        tooltip: chalk ? '蓝粉笔' : '蓝笔',
-                        tint: chalk ? const Color(0xFF7FD0FF) : const Color(0xFF2754C9),
-                        selected: _tool == EduBoardTool.bluePen,
-                        defaultFg: chromeFg,
-                        onTap: () => _selectTool(EduBoardTool.bluePen),
-                      ),
-                      _SideToolIcon(
-                        key: const ValueKey('tool-red'),
-                        icon: AppIcons.edit,
-                        tooltip: chalk ? '红粉笔' : '红笔',
-                        tint: chalk ? const Color(0xFFFF9080) : const Color(0xFFDB4B37),
-                        selected: _tool == EduBoardTool.redPen,
-                        defaultFg: chromeFg,
-                        onTap: () => _selectTool(EduBoardTool.redPen),
-                      ),
-                      _SideToolIcon(
-                        key: const ValueKey('tool-highlighter'),
-                        icon: AppIcons.tip,
-                        tooltip: '荧光笔',
-                        tint: const Color(0xFFD97706),
-                        selected: _tool == EduBoardTool.highlighter,
-                        defaultFg: chromeFg,
-                        onTap: () => _selectTool(EduBoardTool.highlighter),
-                      ),
-                      _SideToolIcon(
-                        key: const ValueKey('tool-laser'),
-                        icon: AppIcons.featured,
-                        tooltip: '激光笔',
-                        tint: const Color(0xFFFF3B30),
-                        selected: _tool == EduBoardTool.laser,
-                        defaultFg: chromeFg,
-                        onTap: () => _selectTool(EduBoardTool.laser),
-                      ),
-                      _SideToolIcon(
-                        key: const ValueKey('tool-eraser'),
-                        icon: AppIcons.clearAll,
-                        tooltip: '橡皮',
-                        selected: _tool == EduBoardTool.eraser,
-                        defaultFg: chromeFg,
-                        onTap: () => _selectTool(EduBoardTool.eraser),
-                      ),
-                      _SideToolIcon(
-                        key: const ValueKey('tool-lasso'),
-                        icon: AppIcons.quote,
-                        tooltip: '圈选追问',
-                        selected: _tool == EduBoardTool.lasso,
-                        defaultFg: chromeFg,
-                        onTap: () => _selectTool(EduBoardTool.lasso),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: Container(width: 20, height: 1, color: chromeBorder),
-                      ),
-                      _SideToolIcon(
-                        key: const ValueKey('tool-undo'),
-                        icon: AppIcons.skipBack,
-                        tooltip: '撤销',
-                        selected: false,
-                        defaultFg: _ink.canUndo ? chromeFg : chromeFg.withValues(alpha: 0.28),
-                        onTap: _ink.canUndo
-                            ? () {
-                                if (_ink.undo()) {
-                                  setState(() {
-                                    _inkVersion++;
-                                    _reconcileCircledInk();
-                                  });
-                                  unawaited(_persistInk());
-                                }
-                              }
-                            : null,
-                      ),
-                      _SideToolIcon(
-                        key: const ValueKey('tool-redo'),
-                        icon: AppIcons.skipForward,
-                        tooltip: '重做',
-                        selected: false,
-                        defaultFg: _ink.canRedo ? chromeFg : chromeFg.withValues(alpha: 0.28),
-                        onTap: _ink.canRedo
-                            ? () {
-                                if (_ink.redo()) {
-                                  setState(() {
-                                    _inkVersion++;
-                                    _reconcileCircledInk();
-                                  });
-                                  unawaited(_persistInk());
-                                }
-                              }
-                            : null,
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: Container(width: 20, height: 1, color: chromeBorder),
-                      ),
-                      _SideToolIcon(
-                        key: const ValueKey('tool-fit'),
-                        icon: AppIcons.fullscreen,
-                        tooltip: '全览白板',
-                        selected: _overview,
-                        defaultFg: chromeFg,
-                        onTap: _toggleOverview,
-                      ),
-                      _SideToolIcon(
-                        key: const ValueKey('side-dock-flip'),
-                        icon: AppIcons.swap,
-                        tooltip: _penCaseOnRight ? '笔盒移至左侧' : '笔盒移至右侧',
-                        selected: false,
-                        defaultFg: chromeSubFg,
-                        onTap: () {
-                          Feel.tick();
-                          setState(() => _penCaseOnRight = !_penCaseOnRight);
-                          if (_overview) {
-                            _fitOverview();
-                          } else if (!_detached) {
-                            _focusStep(_activeIndex);
-                          }
-                        },
-                      ),
-                    ],
                   ),
                 ),
-              ),
-            ),
+              );
+            },
           ),
 
           // 3. Floating Circle-to-Ask bar & Back-to-step pill
           Positioned(
-            left: !_penCaseOnRight ? 66 : 10,
-            right: _penCaseOnRight ? 66 : 10,
+            left: _penCaseDockedLeft ? 66 : 10,
+            right: _penCaseDockedRight ? 66 : 10,
             bottom: bottomPad + 64,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.end,
@@ -4668,8 +4873,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
           // 4. Minimal centered bottom capsule (contextual ink bar while drawing; compact playback pill otherwise)
           Positioned(
-            left: !_penCaseOnRight ? 64 : 12,
-            right: _penCaseOnRight ? 64 : 12,
+            left: _penCaseDockedLeft ? 64 : 12,
+            right: _penCaseDockedRight ? 64 : 12,
             bottom: bottomPad + 10,
             child: Column(
               mainAxisSize: MainAxisSize.min,

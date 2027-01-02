@@ -1032,14 +1032,14 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('tool-fit')));
     await tester.pumpAndSettle();
-    for (final right in [false, true]) {
+    for (final right in [true, false]) {
       final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
       final camera = canvas.cameraListenable!.value;
       expect(canvas.layout.columns, hasLength(5));
       expect(camera.zoom, closeTo(EduBoardMetrics.minZoom, 0.001));
       expect(camera.worldToScreen(canvas.layout.bounds.topLeft).dx, greaterThanOrEqualTo(-0.001));
       expect(camera.worldToScreen(canvas.layout.bounds.topRight).dx, lessThanOrEqualTo(320.001));
-      if (!right) {
+      if (right) {
         await tester.tap(find.byKey(const ValueKey('side-dock-flip')));
         await tester.pumpAndSettle();
       }
@@ -1068,9 +1068,9 @@ void main() {
     tester.view.physicalSize = const Size(390, 1000);
     await tester.pumpAndSettle();
     expect(canvas().layout.steps['s4']!.rect.topLeft, origin);
-    // The default dock needs an 8px gap to the card, plus 8px at the opposite edge.
+    // The default right dock needs an 8px gap to the card, plus 8px at the opposite edge.
     final dock = tester.getRect(find.byKey(const ValueKey('edu-board-side-pencase')));
-    final clearWidth = tester.view.physicalSize.width - dock.right - 16;
+    final clearWidth = dock.left - 16;
     expect(canvas().cameraListenable!.value.zoom, closeTo(clearWidth / EduBoardMetrics.columnWidth, 0.001));
     await tester.pumpWidget(const SizedBox.shrink());
     final saved = archive.boards[doc.id]!;

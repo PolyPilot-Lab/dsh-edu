@@ -133,7 +133,7 @@ extension on WidgetTester {
     final archive = EduBoardArchive(rootDir: () async => throw StateError('No platform storage'));
     await pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive, onQuote: (_) {})));
     await pumpAndSettle();
-    if (rightSide) {
+    if (!rightSide) {
       await tapTool('side-dock-flip');
       await pumpAndSettle();
     }

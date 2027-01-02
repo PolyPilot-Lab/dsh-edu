@@ -1567,12 +1567,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      guard.checkpoint(tester, '896x818 left pencase initial');
+      guard.checkpoint(tester, '896x818 right pencase initial');
 
-      // Pen case is mounted on the LEFT edge by default without any mode toggle.
+      // Pen case is mounted on the RIGHT edge by default without any mode toggle.
       final penCase = find.byKey(const ValueKey('edu-board-side-pencase'));
       expect(penCase, findsOneWidget);
-      expect(tester.getTopLeft(penCase).dx, lessThan(24.0));
+      expect(tester.getTopLeft(penCase).dx, greaterThan(800.0));
 
       await tester.tap(find.byKey(const ValueKey('tool-red')));
       await tester.pump();
@@ -1583,8 +1583,8 @@ void main() {
       await tester.pump();
       await tester.tap(find.byKey(const ValueKey('side-dock-flip')));
       await tester.pumpAndSettle();
-      expect(tester.getTopLeft(penCase).dx, greaterThan(800.0));
-      guard.checkpoint(tester, '896x818 side pencase flipped right');
+      expect(tester.getTopLeft(penCase).dx, lessThan(24.0));
+      guard.checkpoint(tester, '896x818 side pencase flipped left');
 
       await tester.tap(find.byKey(const ValueKey('edu-board-next')));
       await tester.pumpAndSettle();

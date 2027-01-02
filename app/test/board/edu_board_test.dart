@@ -562,11 +562,11 @@ void main() {
       await tester.pumpWidget(_wrap(EduBoardPage(doc: eduSampleBoard(), onQuote: (_) {})));
       await tester.pumpAndSettle();
 
-      // 1. Floating pen case is mounted on the LEFT edge by default without any mode toggle.
+      // 1. Floating pen case is mounted on the RIGHT edge by default without any mode toggle.
       final penCase = find.byKey(const ValueKey('edu-board-side-pencase'));
       expect(penCase, findsOneWidget);
-      final leftEdge = tester.getTopLeft(penCase).dx;
-      expect(leftEdge, lessThan(24.0));
+      final rightEdge = tester.getTopLeft(penCase).dx;
+      expect(rightEdge, greaterThan(1180.0));
 
       // 2. Removed clutter (handwrite toggle, chapter strip, minimap, zoom stepper, idle speed/speak) is gone.
       expect(find.byKey(const ValueKey('edu-board-tablet-handwrite')), findsNothing);
@@ -577,13 +577,13 @@ void main() {
       expect(find.byKey(const ValueKey('edu-board-playback-speed')), findsNothing);
       expect(find.byKey(const ValueKey('edu-board-advance-mode')), findsNothing);
 
-      // 3. Flipping side-dock-flip moves pen case to the right edge and back to the left edge.
-      await tester.tap(find.byKey(const ValueKey('side-dock-flip')));
-      await tester.pumpAndSettle();
-      expect(tester.getTopLeft(penCase).dx, greaterThan(1180.0));
+      // 3. Flipping side-dock-flip moves pen case to the left edge and back to the right edge.
       await tester.tap(find.byKey(const ValueKey('side-dock-flip')));
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(penCase).dx, lessThan(24.0));
+      await tester.tap(find.byKey(const ValueKey('side-dock-flip')));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(penCase).dx, greaterThan(1180.0));
 
       // 4. Picking a pen swaps the bottom capsule into the compact contextual ink bar; 完成 restores playback capsule.
       await tester.tap(find.byKey(const ValueKey('tool-blue')));
@@ -979,17 +979,17 @@ void main() {
       expect(find.byKey(const ValueKey('edu-board-voice-live')), findsOneWidget);
       expect(find.textContaining('全双工聆听'), findsOneWidget);
 
-      // 2. Side pen case is ALREADY mounted on the LEFT edge by default while voice call is LIVE.
-      // Flipping left <-> right & cycling surface must NOT hang up or reset the live call!
+      // 2. Side pen case is ALREADY mounted on the RIGHT edge by default while voice call is LIVE.
+      // Flipping right <-> left & cycling surface must NOT hang up or reset the live call!
       expect(find.byKey(const ValueKey('edu-board-side-pencase')), findsOneWidget);
       expect(find.byKey(const ValueKey('edu-board-voice-live')), findsOneWidget);
 
-      final leftBefore = tester.getTopLeft(find.byKey(const ValueKey('edu-board-side-pencase'))).dx;
-      expect(leftBefore, lessThan(24.0));
+      final rightBefore = tester.getTopLeft(find.byKey(const ValueKey('edu-board-side-pencase'))).dx;
+      expect(rightBefore, greaterThan(1080.0));
       await tester.tap(find.byKey(const ValueKey('side-dock-flip')));
       await tester.pumpAndSettle();
       final leftAfter = tester.getTopLeft(find.byKey(const ValueKey('edu-board-side-pencase'))).dx;
-      expect(leftAfter, greaterThan(leftBefore + 500));
+      expect(leftAfter, lessThan(rightBefore - 500));
       await tester.tap(find.byKey(const ValueKey('side-dock-flip')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('edu-board-surface')));
