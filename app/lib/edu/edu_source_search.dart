@@ -1,4 +1,4 @@
-// Pure-Dart offline source lookup and micro-retest item builders for DSH-EDU
+// Pure-Dart offline source lookup for DSH-EDU
 // Home Desk native actions.
 //
 // Zero Flutter or lib/ui/ imports to obey test/arch/import_direction_test.dart.
@@ -9,8 +9,6 @@ import 'dart:math' as math;
 
 import '../state/study_ledger_state.dart';
 import 'edu_bookshelf_model.dart';
-import 'edu_exam_splitter.dart';
-import 'edu_micro_retest_queue.dart';
 import 'edu_source_redaction.dart';
 import 'edu_workspace_bridge.dart' show eduLedgerKeyForQuestion;
 
@@ -54,9 +52,16 @@ List<EduSourceSearchHit> searchEduBookshelfSources(
       final parsedQuestions = eduQuestionsFromRecord(material);
       final titleLower = material.fileName.toLowerCase();
       final subjectLower = book.name.toLowerCase();
+      // Answer sections span pages. Index only chunks emitted by the same
+      // whole-document pass that the source viewer uses.
+      final safePages = <String, List<String>>{};
+      final redacted = redactMaterialPages(
+        material.pages,
+        parsedQuestions,
+        onSafePage: trimmedQuery.isEmpty ? null : (label, text) => (safePages[label] ??= []).add(text),
+      );
 
       if (trimmedQuery.isEmpty) {
-        final redacted = redactMaterialPages(material.pages, parsedQuestions);
         final pageLabel = switch (material.pages.length) {
           0 => '原件',
           1 => material.pages.first.displayLabel,
@@ -78,12 +83,8 @@ List<EduSourceSearchHit> searchEduBookshelfSources(
 
       var matchedPage = false;
       for (final page in material.pages) {
-        final pageQuestions = [
-          for (final q in parsedQuestions)
-            if (q.pageLabel == page.displayLabel) q,
-        ];
-        final redacted = redactMaterialPages([page], pageQuestions);
-        final safeText = redacted.safePageText;
+        final safeText = safePages[page.displayLabel]?.join('\n\n');
+        if (safeText == null) continue;
         final score = _scoreText(
           queryLower: trimmedQuery.toLowerCase(),
           tokens: tokens,
@@ -115,7 +116,6 @@ List<EduSourceSearchHit> searchEduBookshelfSources(
           subjectLower: subjectLower,
         );
         if (titleScore > 0) {
-          final redacted = redactMaterialPages(material.pages, parsedQuestions);
           final pageLabel = switch (material.pages.length) {
             0 => '原件',
             1 => material.pages.first.displayLabel,
@@ -148,106 +148,16 @@ List<EduSourceSearchHit> searchEduBookshelfSources(
 ) {
   final source = item.source?.trim() ?? '';
   if (source.isEmpty) return null;
-  final sourceLower = source.toLowerCase();
-  final subjectNorm = normalizeEduSubjectName(item.subject);
-
-  ({EduSubjectBook book, EduMaterialRecord material})? fallback;
-  for (final book in bookshelf.activeBooks) {
-    final sameSubject =
-        normalizeEduSubjectName(book.name) == subjectNorm ||
-        normalizeEduSubjectName(book.effectiveLedgerSubject) == subjectNorm;
-    for (final material in book.materials.reversed) {
-      final nameLower = material.fileName.toLowerCase();
-      final matchesName =
-          nameLower == sourceLower || nameLower.contains(sourceLower) || sourceLower.contains(nameLower);
-      if (!matchesName) continue;
-      if (sameSubject) return (book: book, material: material);
-      fallback ??= (book: book, material: material);
-    }
-  }
-  return fallback;
-}
-
-/// Builds answer-masked [EduMicroRetestItem] cards from [ledgerItems], enriching
-/// stems and machine-checkable answers from matching bookshelf materials without
-/// ever leaking reference answers into [EduMicroRetestItem.prompt].
-List<EduMicroRetestItem> buildMicroRetestItemsForLedger({
-  required List<StudyLedgerItem> ledgerItems,
-  required EduBookshelfState bookshelf,
-  String? subjectFilter,
-  DateTime? now,
-}) {
-  final effectiveNow = now ?? DateTime.now();
-  final filterNorm = subjectFilter == null || subjectFilter.trim().isEmpty
-      ? null
-      : normalizeEduSubjectName(subjectFilter);
-
-  // Build quick lookup of parsed questions by canonical ledger key across active books.
-  final questionByKey = <String, ({EduParsedQuestion question, String subjectName})>{};
-  for (final book in bookshelf.activeBooks) {
-    final ledgerSubject = book.effectiveLedgerSubject;
-    for (final material in book.materials) {
-      for (final q in eduQuestionsFromRecord(material)) {
-        final key = eduLedgerKeyForQuestion(subject: ledgerSubject, question: q);
-        questionByKey[key] = (question: q, subjectName: book.name);
-      }
-    }
-  }
-
-  final results = <EduMicroRetestItem>[];
-  final seenIds = <String>{};
-  for (final item in ledgerItems) {
-    final book = bookshelf.bookByNameOrLedgerSubject(item.subject);
-    if (book != null && book.archived) continue;
-    final displaySubject = book?.name ?? (item.subject.trim().isEmpty ? '通用' : item.subject.trim());
-    if (filterNorm != null &&
-        normalizeEduSubjectName(displaySubject) != filterNorm &&
-        normalizeEduSubjectName(item.subject) != filterNorm) {
-      continue;
-    }
-    if (!seenIds.add(item.key)) continue;
-
-    final matched = questionByKey[item.key];
-    final q = matched?.question;
-    final stem = q != null
-        ? q.buildStudentPrompt().trim()
-        : _fallbackStemForLedgerItem(item, displaySubject);
-    final solution = q?.maskedExplanation?.trim().isNotEmpty == true
-        ? q!.maskedExplanation!.trim()
-        : (q?.maskedAnswer?.trim() ?? '');
-    final expected = q?.maskedAnswer?.trim();
-    final sourceRef = [
-      if (item.source?.trim().isNotEmpty == true) item.source!.trim(),
-      if (item.sourceRef?.trim().isNotEmpty == true) item.sourceRef!.trim(),
-    ].join(' · ');
-
-    results.add(
-      EduMicroRetestItem(
-        id: item.key,
-        subject: displaySubject,
-        topic: q?.topic.trim().isNotEmpty == true ? q!.topic.trim() : displaySubject,
-        prompt: stem,
-        expectedAnswer: expected != null && expected.isNotEmpty ? expected : null,
-        solutionSteps: solution,
-        sourceRef: sourceRef.isEmpty ? null : sourceRef,
-        dueAt: (item.nextReviewAt != null ? DateTime.tryParse(item.nextReviewAt!) : null) ?? effectiveNow,
-        lastReviewedAt: DateTime.tryParse(item.updatedAt),
-        pastAttempts: math.max(1, item.reviewStage + 1),
-        pastMistakes: item.status == StudyItemStatus.independentPass ? 0 : 1,
-        masteryScore: item.status == StudyItemStatus.independentPass ? 0.72 : 0.30,
-      ),
-    );
-  }
-  return results;
-}
-
-String _fallbackStemForLedgerItem(StudyLedgerItem item, String displaySubject) {
-  final parts = <String>[
-    '重新独立完成这道题：$displaySubject · ${item.title}',
-    if (item.source?.trim().isNotEmpty == true) '来源：《${item.source!.trim()}》',
-    '先不看提示，写下你的思路和结果。',
-  ];
-  return parts.join('\n');
+  final book = bookshelf.bookByNameOrLedgerSubject(item.subject);
+  if (book == null || book.archived) return null;
+  final matches = book.materials.where((m) => m.fileName.trim() == source).toList();
+  if (matches.length == 1 && !matches.single.scopedKeys) return (book: book, material: matches.single);
+  final scoped = matches.where((material) =>
+      item.key == '${book.effectiveLedgerSubject}/$source·${material.paperTag}' ||
+      eduQuestionsFromRecord(material).any((q) =>
+          eduLedgerKeyForQuestion(subject: book.effectiveLedgerSubject, question: q) == item.key));
+  final unique = scoped.singleOrNull;
+  return unique == null ? null : (book: book, material: unique);
 }
 
 List<String> _tokenizeQuery(String query) {

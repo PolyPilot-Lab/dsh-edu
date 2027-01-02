@@ -49,11 +49,13 @@ Future<void> showEduSourceSearchSheet(
               isDialog: true,
               onClose: () => Navigator.of(dialogCtx).maybePop(),
               onImportMaterial: () {
-                Navigator.of(dialogCtx).maybePop();
+                if (ModalRoute.isCurrentOf(dialogCtx) != true) return;
+                Navigator.of(dialogCtx).pop();
                 onImportMaterial();
               },
               onOpenHit: (hit, query) async {
-                Navigator.of(dialogCtx).maybePop();
+                if (ModalRoute.isCurrentOf(dialogCtx) != true) return;
+                Navigator.of(dialogCtx).pop();
                 await onOpenHit(hit, query);
               },
             ),
@@ -77,11 +79,13 @@ Future<void> showEduSourceSearchSheet(
         isDialog: false,
         onClose: () => Navigator.of(sheetCtx).maybePop(),
         onImportMaterial: () {
-          Navigator.of(sheetCtx).maybePop();
+          if (ModalRoute.isCurrentOf(sheetCtx) != true) return;
+          Navigator.of(sheetCtx).pop();
           onImportMaterial();
         },
         onOpenHit: (hit, query) async {
-          Navigator.of(sheetCtx).maybePop();
+          if (ModalRoute.isCurrentOf(sheetCtx) != true) return;
+          Navigator.of(sheetCtx).pop();
           await onOpenHit(hit, query);
         },
       ),
@@ -367,7 +371,7 @@ class _EduSourceSearchSheetState extends State<EduSourceSearchSheet> {
                                         ),
                                       ),
                                       const SizedBox(width: 8),
-                                      Container(
+                                      Flexible(child: Container(
                                         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                                         decoration: BoxDecoration(
                                           color: studio.accentContainer,
@@ -375,12 +379,14 @@ class _EduSourceSearchSheetState extends State<EduSourceSearchSheet> {
                                         ),
                                         child: Text(
                                           '${hit.book.name} · ${hit.pageLabel}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
                                           style: theme.textTheme.labelSmall?.copyWith(
                                             color: studio.onAccentContainer,
                                             fontWeight: FontWeight.w600,
                                           ),
                                         ),
-                                      ),
+                                      )),
                                     ],
                                   ),
                                   const SizedBox(height: 6),

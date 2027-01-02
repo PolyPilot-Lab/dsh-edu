@@ -46,7 +46,9 @@ import 'first_run.dart';
 import 'right_click.dart';
 
 class DesktopFrame extends ConsumerStatefulWidget {
-  const DesktopFrame({super.key, required this.chat, required this.panel});
+  const DesktopFrame({super.key, required this.chat, required this.panel, this.searchInHeader = false});
+
+  final bool searchInHeader;
 
   /// The conversation (DSH's or an agent's).
   final Widget chat;
@@ -170,8 +172,9 @@ class DesktopFrameState extends ConsumerState<DesktopFrame> with SingleTickerPro
     _syncFold(layout);
     final theme = Theme.of(context);
     _syncThemes(theme);
+    final inlineSearch = widget.searchInHeader && section == DesktopSection.chat && !firstRun;
     return _FrameContent(
-      chat: widget.chat,
+      chat: DeskSearchSlot(onSearch: inlineSearch ? _search : null, child: widget.chat),
       panel: widget.panel,
       section: section,
       onChatShown: _showChat,
@@ -213,6 +216,7 @@ class DesktopFrameState extends ConsumerState<DesktopFrame> with SingleTickerPro
                       child: DesktopTitleBar(
                         folded: layout.folded,
                         bare: firstRun,
+                        searchInHeader: inlineSearch,
                         onFold: _toggleFold,
                         onSearch: _search,
                         searchKeys: commandKeys('K'),
@@ -227,10 +231,7 @@ class DesktopFrameState extends ConsumerState<DesktopFrame> with SingleTickerPro
                                 key: const ValueKey('first-run'),
                                 onDone: () => unawaited(ref.read(desktopFirstRunDoneProvider.notifier).finish()),
                               )
-                            : KeyedSubtree(
-                                key: const ValueKey('frame'),
-                                child: _columns(context, layout, section),
-                              ),
+                            : KeyedSubtree(key: const ValueKey('frame'), child: _columns(context, layout, section)),
                       ),
                     ),
                   ],
@@ -280,10 +281,8 @@ class DesktopFrameState extends ConsumerState<DesktopFrame> with SingleTickerPro
         AnimatedBuilder(
           animation: _fold,
           child: sidebar,
-          builder: (context, child) => SizedBox(
-            width: lerpDouble(layout.sidebarWidth, DesktopLayout.foldedWidth, _fold.value)!,
-            child: child,
-          ),
+          builder: (context, child) =>
+              SizedBox(width: lerpDouble(layout.sidebarWidth, DesktopLayout.foldedWidth, _fold.value)!, child: child),
         ),
         _Edge(folded: layout.folded),
         Expanded(

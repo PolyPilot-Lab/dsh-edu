@@ -36,6 +36,7 @@ import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/widgets/attachments.dart';
 import 'package:dsh_app/ui/edu/edu_mastery_tier_selector.dart';
 import 'package:dsh_app/ui/edu/edu_material_intake_sheet.dart';
+import 'package:dsh_app/ui/edu/edu_study_desk.dart';
 import 'package:dsh_app/ui/shell/home_shell.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
@@ -412,14 +413,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('从直觉讲起'), findsNothing);
 
-      // Re-select zeroBase, attach photo, then tap 只查原页: quickReference must drop masteryTier.
+      // Re-select zeroBase, attach photo, then tap 查看原页: quickReference must drop masteryTier.
       await tester.tap(find.byKey(const ValueKey('edu_mastery_tier_zeroBase')));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('拍照/选图'));
+      await tester.ensureVisible(find.text('图片'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('拍照/选图'));
+      await tester.tap(find.text('图片'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('只查原页'));
+      await tester.tap(find.text('查看原页'));
       await tester.pumpAndSettle();
 
       expect(result, isNotNull);
@@ -461,11 +462,11 @@ void main() {
 
       await tester.enterText(find.byKey(const ValueKey('edu_intake_custom_subject_field')), '高等数学');
       await tester.pumpAndSettle();
-      await tester.tap(find.text('点击选择试卷或课件文件'));
+      await tester.tap(find.text('选择试卷或讲义'));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('edu_mastery_tier_selector')), findsNothing);
 
-      await tester.tap(find.text('遮答案先试做'));
+      await tester.tap(find.text('隐藏答案练习'));
       await tester.pumpAndSettle();
       expect(result!.mode, EduIntakeMode.practiceMasked);
       expect(result!.masteryTier, isNull);
@@ -852,14 +853,65 @@ void main() {
       expect(s1Chat.sent.last, isNot(contains('本课节奏偏好')));
     });
 
+    testWidgets('withdrawing across a round trip between chats does not reactivate hints', (tester) async {
+      _useTabletView(tester);
+      final queued = PendingPrompt(
+        requestId: 'hint',
+        text: composeEduOutgoingMessage('先想一步', stepHintOnly: true),
+        time: DateTime(2027),
+        mode: SendMode.steer,
+        inboxId: 'inbox',
+        slot: InboxSlot.nextTurn,
+      );
+      final harness = ChatHarness(session: 's1', states: {
+        's1': ChatState(loading: false, pending: [queued]),
+        's2': const ChatState(loading: false),
+      });
+      await _pumpShell(tester, harness: harness);
+      final sessions = _container(tester).read(currentSessionProvider.notifier);
+      tester.widget<ChatList>(find.byType(ChatList)).onWithdraw!(queued);
+      expect(harness.controllers['s1']!.withdrawn, ['hint']);
+      sessions.select('s2');
+      sessions.select('s1');
+      await pumpFrames(tester);
+      expect(find.byType(EduStepHintDraftChip), findsNothing);
+      expect(tester.widget<TextField>(find.byType(TextField).first).controller!.text, '先想一步');
+    });
+
+    testWidgets('a failed send restores the hint chip only for the original draft', (tester) async {
+      _useTabletView(tester);
+      final harness = ChatHarness(created: 'sent');
+      await _pumpShell(tester, harness: harness);
+      final hint = find.byKey(EduStudyDesk.starterHintKey);
+      await tester.ensureVisible(hint);
+      await tester.tap(hint);
+      await pumpFrames(tester);
+      final chip = find.byType(EduStepHintDraftChip);
+      expect(chip, findsOneWidget);
+      await tester.enterText(find.byType(TextField).first, '你好');
+      await pumpFrames(tester);
+      final container = _container(tester);
+      container.read(chatProvider('sent').notifier);
+      final chat = harness.controllers['sent']!..sendResult = Future.value(false);
+      await tester.tap(find.byIcon(AppIcons.send).first);
+      await pumpFrames(tester);
+      expect(hasEduStepHintOnlyNote(chat.sent.single), isTrue);
+      expect(chip, findsOneWidget);
+      chat.sendResult = Future.value(true);
+      await tester.tap(find.byIcon(AppIcons.send).first);
+      await pumpFrames(tester);
+      expect(chat.sent, [chat.sent.first, chat.sent.first]);
+      expect(chip, findsNothing);
+    });
+
     testWidgets(
-      'queued sendNow unknown outcome and withdraw restore masteryTier so retry keeps identical prompt body',
+      'queued sendNow unknown outcome and withdraw restore masteryTier and hints for identical retries',
       (tester) async {
         _useTabletView(tester);
         final file = DraftAttachment.sniff('notes.pdf', _scannedPdf);
         final queuedZero = PendingPrompt(
           requestId: 'req-sendnow-1',
-          text: composeEduOutgoingMessage('/edu-practice', masteryTier: EduMasteryTier.zeroBase),
+          text: composeEduOutgoingMessage('/edu-practice', masteryTier: EduMasteryTier.zeroBase, stepHintOnly: true),
           time: DateTime(2027),
           mode: SendMode.steer,
           attachments: [file],
@@ -868,7 +920,7 @@ void main() {
         );
         final queuedSprint = PendingPrompt(
           requestId: 'req-withdraw-1',
-          text: composeEduOutgoingMessage('/edu-practice', masteryTier: EduMasteryTier.sprint),
+          text: composeEduOutgoingMessage('/edu-practice', masteryTier: EduMasteryTier.sprint, stepHintOnly: true),
           time: DateTime(2027),
           mode: SendMode.steer,
           attachments: [file],
