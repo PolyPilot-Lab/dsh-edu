@@ -479,6 +479,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _scheduleInteraction();
     } else {
       _sendToolbar = null;
+      _dismissCornerToast();
       _endInteraction?.call();
       _endInteraction = null;
     }
@@ -782,12 +783,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _boardTurn = null;
       ref.read(eduBoardAutoPromptProvider.notifier).clear();
       ref.read(eduBoardChatRailUnreadProvider.notifier).clear();
+      _dismissCornerToast();
       _switchDraft(next);
     });
     // Repointing an SSH profile can keep both the client and the session ID.
     void retireConnection() {
       _dropPreparedPhoneSkill();
       _draftScope = Object();
+      _dismissCornerToast();
       _sendingLessons.clear();
       _declinedBoardTurns.clear();
       _boardTurn = null;
@@ -822,13 +825,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // keep the client (an unknown SSH host falls back to this one).
     ref.listenManual(activeHostProvider, (previous, next) {
       if (previous == next) return;
-      // A → B → A may coalesce before the derived host scope is read.
+      // A -> B -> A may coalesce before the derived host scope updates.
       _sprintRevision++;
+      _dismissCornerToast();
       if (_creating == null && _localError == null) return;
       setState(() {
         _creating = null;
         _localError = null;
       });
+    });
+    ref.listenManual(eduBoardChatRailCollapsedProvider, (previous, next) {
+      if (next && previous != true) _dismissCornerToast();
+    });
+    ref.listenManual(eduBoardSplitOpenProvider, (previous, next) {
+      if (previous != next) _dismissCornerToast();
     });
     // Saved drafts arrive a moment after launch.
     ref.listenManual(draftStoreProvider.select((s) => s.loaded), (_, loaded) {
@@ -1005,8 +1015,124 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (insert.skill case final name?) _rememberSkill(name);
     _input.value = insertComposerToken(_input.value, insert.token);
     _saveDraft();
+    _revealBoardComposer();
     _focus.requestFocus();
-    _composerToast(composerInsertedText);
+    _composerCornerToast(composerInsertedText);
+  }
+
+  ComposerCornerNoticeHandle? _cornerToastHandle;
+  int _cornerToastToken = 0;
+  VoidCallback? _cornerToastRailListener;
+  final _cornerToastHeader = GlobalKey();
+  final _cornerToastChatSlot = GlobalKey();
+
+  void _clearCornerToastRailWait() {
+    final listener = _cornerToastRailListener;
+    if (listener == null) return;
+    _cornerToastRailListener = null;
+    _railCollapseAnim.removeListener(listener);
+  }
+
+  void _dismissCornerToast() {
+    _cornerToastToken++;
+    _clearCornerToastRailWait();
+    _cornerToastHandle?.dismiss();
+    _cornerToastHandle = null;
+  }
+
+  bool _isSplitRailCollapsed() =>
+      _currentSplitCapable &&
+      ref.read(eduBoardSplitOpenProvider) &&
+      ref.read(eduBoardChatRailCollapsedProvider);
+
+  /// Shows a compact top-right confirmation popup tinted to the active
+  /// environment rather than a full-width bottom SnackBar banner.
+  void _composerCornerToast(String message) {
+    _clearCornerToastRailWait();
+    final token = ++_cornerToastToken;
+    final scope = _draftScope;
+    final origin = ComposeOrigin.capture(ref);
+    // A reconnect can keep both the selected client and its draft.
+    final mux = ref.read(activeConnectionProvider).value?.client.mux;
+    final generation = mux?.generation;
+    final readyNumber = mux?.lastReadyGenerationNumber;
+    bool generationChanged() =>
+        !identical(generation, mux?.generation) || mux?.lastReadyGenerationNumber != readyNumber;
+    bool stillValid() =>
+        mounted &&
+        token == _cornerToastToken &&
+        _routeCurrent &&
+        (_interactionRoute?.isCurrent ?? true) &&
+        identical(scope, _draftScope) &&
+        origin.isCurrent(ref) &&
+        !generationChanged() &&
+        !_isSplitRailCollapsed();
+
+    void scheduleShow({required bool allowRailWait}) {
+      WidgetsBinding.instance
+        ..addPostFrameCallback((_) {
+          if (!stillValid()) return;
+          if (_currentSplitCapable && ref.read(eduBoardSplitOpenProvider) && _railCollapseAnim.value > 0.05) {
+            if (!allowRailWait) return;
+            void onRailTick() {
+              if (!stillValid()) {
+                _clearCornerToastRailWait();
+                return;
+              }
+              if (_railCollapseAnim.value > 0.05) return;
+              _clearCornerToastRailWait();
+              scheduleShow(allowRailWait: false);
+            }
+
+            _cornerToastRailListener = onRailTick;
+            _railCollapseAnim.addListener(onRailTick);
+            return;
+          }
+          final headerContext = _cornerToastHeader.currentContext;
+          if (headerContext == null) return;
+          final header = headerContext.findRenderObject();
+          if (header is! RenderBox || !header.hasSize) return;
+          final overlayState = Overlay.maybeOf(context);
+          final overlay = overlayState?.context.findRenderObject();
+          if (overlay is! RenderBox || !overlay.hasSize) return;
+          final slotRender = _cornerToastChatSlot.currentContext?.findRenderObject();
+          final slotBox = slotRender is RenderBox && slotRender.hasSize ? slotRender : header;
+          final slotLeft = slotBox.localToGlobal(Offset.zero, ancestor: overlay).dx.clamp(0.0, overlay.size.width);
+          final slotRight = slotBox
+              .localToGlobal(Offset(slotBox.size.width, 0), ancestor: overlay)
+              .dx
+              .clamp(0.0, overlay.size.width);
+          final visibleWidth = slotRight - slotLeft;
+          if (visibleWidth < 140.0) return;
+
+          final headerPadding = MediaQuery.maybePaddingOf(headerContext) ?? EdgeInsets.zero;
+          final overlayPadding = MediaQuery.maybePaddingOf(overlayState!.context) ?? EdgeInsets.zero;
+          // Anchor horizontally to the chat column's measured right edge inside
+          // the overlay so wide detail panels and stripped landscape cutouts stay clear.
+          final edgeGap = math.max(0.0, overlay.size.width - slotRight);
+          final rightInset = math.max(edgeGap + headerPadding.right, overlayPadding.right);
+          final usableWidth = math.max(0.0, visibleWidth - headerPadding.left - headerPadding.right);
+          final maxPopupWidth = math.max(140.0, math.min(280.0, usableWidth - 32.0));
+          final typingTop = ChatChrome.headerHeightOf(context, typing: true) + composerToastGap;
+          // The sprint bar can wrap in a narrow rail. Measure the whole header in overlay coordinates.
+          final top = ChatChrome.typingOf(context)
+              ? typingTop
+              : header.localToGlobal(Offset(0, header.size.height), ancestor: overlay).dy + composerToastGap;
+          _cornerToastHandle = showComposerCornerToast(
+            context,
+            message,
+            topOffset: top,
+            typingTopOffset: typingTop,
+            rightOffset: rightInset + 16.0,
+            maxWidth: maxPopupWidth,
+            theme: Theme.of(headerContext),
+            dismissOn: mux?.states.where((_) => generationChanged()),
+          );
+        })
+        ..ensureVisualUpdate();
+    }
+
+    scheduleShow(allowRailWait: true);
   }
 
   /// A toast about the composer (a fork's 「返回原对话」, an inserted skill): above
@@ -1046,6 +1172,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   @override
   void dispose() {
+    _dismissCornerToast();
     _toTop?.dispose();
     _sprintTimer?.cancel();
     _sprintTimer = null;
@@ -3811,7 +3938,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                 ),
                               ),
                         pluginOverlay: _ZeroInsetPluginOverlay(sessionId: sessionId),
-                        header: headerWidget,
+                        header: KeyedSubtree(key: _cornerToastHeader, child: headerWidget),
                         palette: ListenableBuilder(
                           listenable: Listenable.merge([_slashDraft, _mentions]),
                           builder: (paletteContext, _) {
@@ -4392,6 +4519,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       child: ExcludeSemantics(
                         excluding: railHidden,
                         child: ClipRect(
+                          key: _cornerToastChatSlot,
                           child: OverflowBox(
                             alignment: Alignment.centerLeft,
                             minWidth: layoutChatW,
