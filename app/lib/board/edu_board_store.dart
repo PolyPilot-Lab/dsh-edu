@@ -10,14 +10,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// The fastest preset ([upstream]) disables artificial stroke throttling so each
 /// step reveals immediately at the upstream LLM's output speed.
 enum EduBoardWritePace {
-  /// Calm, deliberate chalk/pen writing (~5 chars/s).
-  slow(label: '偏慢', charsPerSecond: 5, minMs: 1800, maxMs: 24000),
+  /// Calm, deliberate chalk/pen writing (~7 chars/s).
+  slow(label: '偏慢', charsPerSecond: 7, minMs: 1400, maxMs: 18000),
 
-  /// Default balanced pace (~8 chars/s — stays genuinely 8 chars/s even on 120-char steps).
-  normal(label: '适中', charsPerSecond: 8, minMs: 1200, maxMs: 16000),
+  /// Default reading-pace reveal (~12 chars/s, matching natural Chinese reading speed).
+  normal(label: '适中', charsPerSecond: 12, minMs: 900, maxMs: 12000),
 
-  /// Brisk review pace (~14 chars/s).
-  fast(label: '较快', charsPerSecond: 14, minMs: 700, maxMs: 6500),
+  /// Brisk review pace (~18 chars/s).
+  fast(label: '较快', charsPerSecond: 18, minMs: 550, maxMs: 5500),
 
   /// Fastest mode: follows upstream LLM generation speed without artificial delay.
   upstream(label: '最快', charsPerSecond: 0, minMs: 0, maxMs: 0);
@@ -40,9 +40,9 @@ enum EduBoardWritePace {
   /// Human-readable description for Settings, always noting that the fastest
   /// setting matches the upstream LLM's output speed.
   String get description => switch (this) {
-    EduBoardWritePace.slow => '从容逐笔板书（约 5 字/秒），适合边听边记；最快档为上游大模型速度',
-    EduBoardWritePace.normal => '自然手写节奏（约 8 字/秒，默认偏慢更跟眼）；最快档为上游大模型速度',
-    EduBoardWritePace.fast => '较快板书节奏（约 14 字/秒）；最快档为上游大模型速度',
+    EduBoardWritePace.slow => '从容逐笔板书（约 7 字/秒），适合边听边记；最快档为上游大模型速度',
+    EduBoardWritePace.normal => '自然阅读节奏（约 12 字/秒，约等于阅读速度）；最快档为上游大模型速度',
+    EduBoardWritePace.fast => '较快板书节奏（约 18 字/秒）；最快档为上游大模型速度',
     EduBoardWritePace.upstream => '最快速度即为上游大模型输出速度，收到内容即刻落板，不额外限速',
   };
 

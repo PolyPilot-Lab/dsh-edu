@@ -641,6 +641,35 @@ void main() {
       out.stop();
       await tester.pump();
     });
+
+    testWidgets('reports event.durationMs on playbackPosition when word boundaries are absent', (tester) async {
+      final speaker = _FakeSpeaker();
+      final out = SpeakerOut(speaker);
+      final positions = <SpeechPlaybackPosition>[];
+      out.playbackPosition.listen(positions.add);
+      addTearDown(() {
+        out.stop();
+        speaker.dispose();
+      });
+
+      out
+        ..add('无词级边界的 MP3 朗读。')
+        ..finish();
+      final lineId = speaker.spoken.single.$1;
+      speaker.emit(CompanionVoiceEvent(CompanionVoiceEventType.start, lineId, durationMs: 3600));
+      await tester.pump();
+
+      expect(positions, isNotEmpty);
+      expect(positions.last.durationMs, 3600);
+
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(positions.last.positionMs, greaterThanOrEqualTo(450));
+      expect(positions.last.durationMs, 3600);
+
+      speaker.emit(CompanionVoiceEvent(CompanionVoiceEventType.done, lineId));
+      await tester.pump();
+      expect(positions.last, const SpeechPlaybackPosition(positionMs: 3600, durationMs: 3600));
+    });
   });
 
   group('DeepSeekOut playback position & duration', () {

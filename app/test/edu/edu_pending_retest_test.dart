@@ -422,7 +422,7 @@ void main() {
       testWidgets('single-choice accepts valid format "$input" and records independent pass', (tester) async {
         final shelf = shelfForCsv('题目,A,B,答案,解析\n哪项是奇数？,三,四,A,秘密选项解析');
         final container = await open(tester, [_row()], shelf: shelf);
-        expect(find.textContaining('1 题待练习'), findsOneWidget);
+        expect(find.descendant(of: find.byKey(_start), matching: find.textContaining('1 题待练习')), findsOneWidget);
         await _tap(tester, _start);
         // Out-of-range letter is rejected without leaking the answer or writing ledger.
         await _submit(tester, 'D');

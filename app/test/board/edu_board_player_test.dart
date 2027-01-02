@@ -1,3 +1,4 @@
+import 'package:dsh_app/board/edu_board_choreography.dart';
 import 'package:dsh_app/board/edu_board_cue.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_board_player.dart';
@@ -60,6 +61,131 @@ void main() {
     expect(player.doc, same(full));
     player.dispose();
     expect(player.followStream(full), isFalse);
+  });
+
+  group('Prediction advancement barrier', () {
+    EduBoardDoc prediction({bool last = false, bool explicitCue = true, String question = '先猜'}) =>
+        parseEduBoardMap({
+          'id': 'prediction',
+          'title': '问题',
+          'steps': [
+            {
+              'id': 'p',
+              'body': '答案',
+              'say': '解释答案',
+              'predict': {
+                'question': question,
+                'options': ['甲', '乙'],
+              },
+              if (explicitCue)
+                'cues': [
+                  {'kind': 'circle', 'note': '答案', 'word': '答案'},
+                ],
+            },
+            if (!last) {'id': 'next', 'body': '下一步'},
+          ],
+        })!;
+
+    for (final mode in EduLectureAdvanceMode.values) {
+      for (final withVoice in [true, false]) {
+        for (final pace in [EduBoardWritePace.normal, EduBoardWritePace.upstream]) {
+          test('$mode, $pace, voice=$withVoice waits through clock jumps and releases only on commit', () {
+            final player = EduBoardPlayer(
+              doc: prediction(explicitCue: withVoice),
+              pace: pace,
+              advanceMode: mode,
+              gapMs: 0,
+              fallbackCues: (_) => const [EduBoardCue(id: 'auto', kind: EduCueKind.circle)],
+            )..start();
+            expect(player.segment, EduStepNarrationSegment.prompt);
+            final effects = <EduBoardPlayerEffect>[
+              if (withVoice) ...[
+                ...player.onVoiceStarted('p', nowMs: 0),
+                ...player.onWordBoundaries('p', const [
+                  EdgeWordBoundary(offsetMs: 100, durationMs: 400, text: '答案'),
+                ], elapsedMs: 60000, nowMs: 60000, boundariesComplete: true),
+                ...player.tickAudioClock('p', elapsedMs: 60000, nowMs: 60000),
+                ...player.finishWritingNow(nowMs: 60000),
+                ...player.onVoiceEnded('p', nowMs: 60000),
+              ] else
+                ...player.tick(60000),
+              ...player.tick(120000),
+              ...player.onVoiceEnded('p', nowMs: 120000),
+              ...player.onCueProgress(120000),
+            ];
+            expect(effects.single, isA<EduPlayerAwaitInteractionEffect>());
+            expect(player.phase, EduPlayerPhase.awaitingInteraction);
+            expect(player.currentStepId, 'p');
+            expect(player.pausedNextIndex, isNull);
+            expect(player.emittedCueIds, isEmpty);
+            expect(player.onPredictionCommitted('p', nowMs: 120000).single, isA<EduPlayerStartExplanationEffect>());
+            expect(player.onPredictionCommitted('p', nowMs: 120000), isEmpty);
+            expect(player.currentElapsedMs, 0);
+            expect(player.currentProgress, 0);
+            expect(player.segment, EduStepNarrationSegment.explanation);
+            final released = [
+              ...player.tick(125000),
+              ...player.tick(185000),
+            ];
+            expect(released.whereType<EduPlayerCueEffect>(), hasLength(1));
+            expect(
+              released.last,
+              mode.pausesAfterStep ? isA<EduPlayerStepPausedEffect>() : isA<EduPlayerAdvanceEffect>(),
+            );
+          });
+        }
+      }
+    }
+
+    test('a silent final prompt can survive nested interruptions, reset, then finish exactly once', () {
+      final player = EduBoardPlayer(doc: prediction(last: true, question: r'$$$$'))..start();
+      expect(player.phase, EduPlayerPhase.awaitingInteraction);
+      player.onInterrupt(nowMs: 100);
+      player.onInterrupt(nowMs: 200);
+      expect(player.breakStack.first.previousPhase, EduPlayerPhase.awaitingInteraction);
+      player.onInterruptAnswered(nowMs: 60000, voiceStopped: true);
+      expect(player.phase, EduPlayerPhase.interrupted);
+      player.onInterruptAnswered(nowMs: 90000, voiceStopped: true);
+      expect(player.phase, EduPlayerPhase.awaitingInteraction);
+      expect(player.currentElapsedMs, 0);
+      expect(player.tick(150000), isEmpty);
+
+      player.onPredictionCommitted('p', nowMs: 150000);
+      player.onVoiceStarted('p', nowMs: 150000);
+      player.onWordBoundaries('p', const [], nowMs: 150000, boundariesComplete: true);
+      player.tickAudioClock('p', elapsedMs: 6000);
+      expect(player.emittedCueIds, isNotEmpty);
+      expect(player.onPredictionReset('p', nowMs: 156000).single, isA<EduPlayerAwaitInteractionEffect>());
+      expect(player.emittedCueIds, isEmpty);
+      expect(player.onVoiceEnded('p', nowMs: 156001), isEmpty);
+      expect(player.tick(216000), isEmpty);
+      expect(player.phase, EduPlayerPhase.awaitingInteraction);
+      player.onPredictionCommitted('p', nowMs: 216000);
+      player.tick(221000);
+      expect(player.tick(281000).whereType<EduPlayerCompleteEffect>(), hasLength(1));
+      expect(player.phase, EduPlayerPhase.done);
+    });
+
+    test('a loading timeout and an append preserve the waiting cursor across LIFO changes', () {
+      final player = EduBoardPlayer(doc: prediction(last: true))..start();
+      player.onVoiceLoadingChanged('p', loading: true, nowMs: 0);
+      player.tick(1600);
+      expect(player.tick(60000).single, isA<EduPlayerAwaitInteractionEffect>());
+      expect(player.followStream(prediction()), isTrue);
+      expect(player.tick(120000), isEmpty);
+      expect(player.currentStepId, 'p');
+      player.onInterrupt(nowMs: 120000);
+      player.onInterrupt(nowMs: 120001);
+      expect(player.onPredictionCommitted('p', nowMs: 120002), isEmpty);
+      expect(player.onInterruptAnswered(nowMs: 120003), isEmpty);
+      expect(player.onInterruptAnswered(nowMs: 120004).single, isA<EduPlayerStartExplanationEffect>());
+      player.onVoiceStarted('p', nowMs: 120005);
+      player.onInterrupt(nowMs: 120100);
+      player.onPredictionReset('p', nowMs: 120101);
+      expect(player.onInterruptAnswered(nowMs: 120102).single, isA<EduPlayerAwaitInteractionEffect>());
+      expect(player.tick(180102), isEmpty);
+      expect(player.emittedCueIds, isEmpty);
+    });
   });
 
   group('Voice gating & write duration', () {
@@ -674,22 +800,22 @@ void main() {
 
   group('Audio-clock calibration & single-clock sync', () {
     test('calibrates write duration to ~88% of audioDurationMs with pace bounds and preserves upstream 0ms', () {
-      final shortStep = _makeStep(id: 'short', body: 'x=2'); // 3 chars -> normal base = 1200ms
-      final mediumStep = _makeStep(id: 'mid', body: '导' * 40); // 40 chars -> normal base = 5000ms
-      final longStep = _makeStep(id: 'long', body: '字' * 100); // 100 chars -> normal base = 12500ms
+      final shortStep = _makeStep(id: 'short', body: 'x=2'); // 3 chars -> normal base = 900ms
+      final mediumStep = _makeStep(id: 'mid', body: '导' * 40); // 40 chars -> normal base = 3333ms
+      final longStep = _makeStep(id: 'long', body: '字' * 100); // 100 chars -> normal base = 8333ms
 
       final normalPlayer = EduBoardPlayer(doc: _makeDoc([shortStep, mediumStep, longStep]), pace: EduBoardWritePace.normal);
       // Medium step with 7000ms voice -> exact 88% = 6160ms.
       expect(normalPlayer.computeWriteDurationMs(mediumStep, audioDurationMs: 7000), 6160);
-      // Long step (base 12500ms) with shorter 6000ms voice -> tightens to 88% = 5280ms.
+      // Long step (base 8333ms) with shorter 6000ms voice -> tightens to 88% = 5280ms.
       expect(normalPlayer.computeWriteDurationMs(longStep, audioDurationMs: 6000), 5280);
-      // Short step (base 1200ms) with 10s monologue -> capped at 2*base (2400ms) so it does not crawl.
-      expect(normalPlayer.computeWriteDurationMs(shortStep, audioDurationMs: 10000), 2400);
+      // Short step (base 900ms) with 10s monologue -> capped at 2*base (1800ms) so it does not crawl.
+      expect(normalPlayer.computeWriteDurationMs(shortStep, audioDurationMs: 10000), 1800);
       // Tiny utterance respects pace minMs floor.
       expect(normalPlayer.computeWriteDurationMs(mediumStep, audioDurationMs: 500), EduBoardWritePace.normal.minMs);
       // Null / non-positive audioDurationMs leaves pace-based duration untouched.
-      expect(normalPlayer.computeWriteDurationMs(mediumStep, audioDurationMs: null), 5000);
-      expect(normalPlayer.computeWriteDurationMs(mediumStep, audioDurationMs: 0), 5000);
+      expect(normalPlayer.computeWriteDurationMs(mediumStep, audioDurationMs: null), 3333);
+      expect(normalPlayer.computeWriteDurationMs(mediumStep, audioDurationMs: 0), 3333);
 
       // Upstream fastest tier stays 0ms regardless of audioDurationMs.
       final upstreamPlayer = EduBoardPlayer(doc: _makeDoc([mediumStep]), pace: EduBoardWritePace.upstream);
@@ -865,7 +991,7 @@ void main() {
     });
 
     test('mid-write audioDurationMs recalibration stays strictly monotonic and preserves checkpoint resume', () {
-      final step = _makeStep(id: 's1', body: '导' * 20); // 20 chars -> normal base = 2500ms
+      final step = _makeStep(id: 's1', body: '导' * 30); // 30 chars -> normal base = 2500ms
       final player = EduBoardPlayer(doc: _makeDoc([step]), pace: EduBoardWritePace.normal);
 
       player.start(nowMs: 0);

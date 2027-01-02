@@ -23,6 +23,7 @@ import '../common/fade_in.dart';
 import '../common/pressable.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import '../edu/edu_studio_tokens.dart';
 import 'empty_state.dart' show ChatSuggestion;
 
 /// The sizes every empty-state control shares (measured in
@@ -315,8 +316,9 @@ class SuggestionCard extends StatelessWidget {
     final scheme = theme.colorScheme;
     final themeStyle = DshThemeStyle.of(context);
     final cardVariant = themeStyle.components.suggestionCardStyle;
-    final tint = suggestionTintColor(context, suggestion.tint);
-    final detail = suggestion.detail;
+    final studio = theme.extension<EduStudioPalette>();
+    final tint = studio?.mastery ?? suggestionTintColor(context, suggestion.tint);
+    final detail = studio == null ? suggestion.detail : null;
     // The pack's card radius, when it names one, replaces each variant's own step.
     OutlinedBorder themed(Color color, double step, double width) => themeStyle.shapeFor(
       BorderRadius.all(Radius.circular(themeStyle.shapes.cardRadius ?? themeStyle.scaleRadius(step))),
@@ -363,7 +365,7 @@ class SuggestionCard extends StatelessWidget {
         detailMaxLines: detailMaxLines,
         tint: tint,
         iconColor: iconColor,
-        radius: themeStyle.pack == null
+        radius: studio != null ? AppShape.radiusMd : themeStyle.pack == null
             ? AppShape.radiusLg
             : BorderRadius.all(Radius.circular(themeStyle.shapes.cardRadius ?? themeStyle.scaleRadius(AppShape.lg))),
         onTap: tap,
@@ -534,7 +536,9 @@ class _DesktopGlassSuggestionCardState extends State<_DesktopGlassSuggestionCard
                   ),
                   child: Row(
                     children: [
-                      DecoratedBox(
+                      if (theme.extension<EduStudioPalette>() != null)
+                        Icon(widget.suggestion.icon, size: SuggestionCardMetrics.glyph, color: widget.iconColor)
+                      else DecoratedBox(
                         decoration: ShapeDecoration(
                           color: widget.tint.withValues(alpha: dark ? 0.18 : 0.12),
                           shape: SquircleBorder(

@@ -68,13 +68,16 @@ int inlineDollarCloser(String text, int open) {
 }
 
 final _whitespace = RegExp(r'\s');
+// In Chinese prose the next formula can follow a price without whitespace,
+// e.g. 单价$5，求$x+1$. Keep numeric lists such as $1，2$ as maths.
+final _priceBeforeChineseProse = RegExp(r'^\d+(?:\.\d+)?[，。；：！？、][\u3400-\u9fff]+$');
 final _mathChars = RegExp(r'[\\^_{}=+<>]');
 
 /// `5 and 10` between two dollars (`$5 and 10$`): an amount followed by words
 /// and nothing a formula would contain.
 bool _readsAsPrices(String body) {
   if (body.isEmpty || !_isDigit(body.codeUnitAt(0))) return false;
-  if (!body.contains(_whitespace)) return false;
+  if (!body.contains(_whitespace)) return _priceBeforeChineseProse.hasMatch(body);
   return !body.contains(_mathChars);
 }
 

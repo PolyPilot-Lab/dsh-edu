@@ -335,6 +335,18 @@ class DocsHygieneTest(_TempRepoMixin, unittest.TestCase):
         self.write(root, "README.en.md", '[中文](./README.md#intro)\n')
         self.assertEqual(hygiene.check_readme_parity(root), [])
 
+    def test_live_changelog_uses_release_locale_headings(self):
+        # releaseNotesFor in app/lib/update/release.dart splits on these exact labels.
+        changelog = (REPO_ROOT / "docs/changelog.md").read_text(encoding="utf-8")
+        releases = changelog.split("\n## ")[1:]
+        self.assertTrue(releases)
+        for release in releases:
+            title, *lines = release.splitlines()
+            headings = [line for line in lines if line.startswith("### ")]
+            with self.subTest(release=title):
+                self.assertIn("### 中文", headings)
+                self.assertIn("### English", headings)
+
     def test_live_agents_and_skills_pass_registry_and_entry_checks(self):
         # Verify the real repository's AGENTS.md, READMEs, and .agents/skills/ stay healthy.
         self.assertEqual(hygiene.check_skill_registry(REPO_ROOT), [])

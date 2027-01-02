@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.Display
+import android.view.KeyEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -37,6 +38,7 @@ import java.util.TimeZone
 
 class MainActivity : FlutterActivity() {
     private var appChannel: MethodChannel? = null
+    private var stylus: StylusPlugin? = null
     private val assistantMain = Handler(Looper.getMainLooper())
     private var assistantYield: MethodChannel.Result? = null
     private val assistantYieldTimeout = Runnable { finishAssistantYield(false) }
@@ -221,6 +223,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         textActions = CachedTextActions.install(flutterEngine)
+        stylus = flutterEngine.plugins.get(StylusPlugin::class.java) as? StylusPlugin
         appChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dsh/app")
         appChannel!!.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -289,12 +292,21 @@ class MainActivity : FlutterActivity() {
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         finishAssistantYield(false)
+        stylus?.resetPress()
+        stylus = null
         appChannel?.setMethodCallHandler(null)
         appChannel = null
         textActions = null
         votedView = null
         cachedMaxMode = null
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.repeatCount == 0 &&
+            stylus?.dispatch(event.keyCode, event.action, event.eventTime, event.isCanceled) == true
+        ) return true
+        return super.dispatchKeyEvent(event)
     }
 
     // Back on the home screen sends the app to the background instead of finishing the activity

@@ -21,7 +21,6 @@ import '../../board/edu_board_patch.dart';
 import '../../board/edu_board_stream.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
-import '../../edu/edu_exam_splitter.dart';
 import '../../edu/edu_mastery_tier.dart';
 import '../../edu/edu_onboarding_profile.dart';
 import '../../edu/edu_workspace_bridge.dart';
@@ -29,15 +28,18 @@ import '../../speech/call/chat_call.dart';
 import '../../speech/call/voice_call.dart' show CallConversation;
 import '../board/edu_board_followup_box.dart';
 import '../board/edu_board_hero_tile.dart';
+import '../edu/edu_studio_tokens.dart';
 import '../board/edu_board_page.dart';
 import '../board/edu_board_study.dart';
 import '../common/app_sheet.dart';
+import '../common/focus_hygiene.dart';
 import '../edu/edu_chat_selection_actions.dart';
 import '../edu/edu_image_crop_sheet.dart';
 import '../edu/edu_mastery_tier_selector.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_media_source_picker.dart';
 import '../edu/edu_sprint_bar.dart';
+import '../edu/edu_sprint_setup_sheet.dart';
 import '../edu/edu_study_desk.dart';
 import '../onboarding/edu_onboarding_launch.dart';
 import '../onboarding/edu_onboarding_wizard.dart';
@@ -218,6 +220,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   final Set<String> _seenBoardDocIds = {};
   bool _currentSplitCapable = false;
   Timer? _sprintTimer;
+  int _sprintRevision = 0;
 
   EduBoardStreamSnapshot? _latestUnseenEduBoard(String sessionId, List<ChatItem> items) {
     for (var i = items.length - 1; i >= 0; i--) {
@@ -477,6 +480,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _scheduleInteraction();
     } else {
       _sendToolbar = null;
+      _dismissCornerToast();
       _endInteraction?.call();
       _endInteraction = null;
     }
@@ -780,12 +784,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _boardTurn = null;
       ref.read(eduBoardAutoPromptProvider.notifier).clear();
       ref.read(eduBoardChatRailUnreadProvider.notifier).clear();
+      _dismissCornerToast();
       _switchDraft(next);
     });
     // Repointing an SSH profile can keep both the client and the session ID.
     void retireConnection() {
       _dropPreparedPhoneSkill();
       _draftScope = Object();
+      _dismissCornerToast();
       _sendingLessons.clear();
       _declinedBoardTurns.clear();
       _boardTurn = null;
@@ -819,11 +825,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // A create, and its failure, belong to their host, and another host may
     // keep the client (an unknown SSH host falls back to this one).
     ref.listenManual(activeHostProvider, (previous, next) {
-      if (previous == next || (_creating == null && _localError == null)) return;
+      if (previous == next) return;
+      // A -> B -> A may coalesce before the derived host scope updates.
+      _sprintRevision++;
+      _dismissCornerToast();
+      if (_creating == null && _localError == null) return;
       setState(() {
         _creating = null;
         _localError = null;
       });
+    });
+    ref.listenManual(eduBoardChatRailCollapsedProvider, (previous, next) {
+      if (next && previous != true) _dismissCornerToast();
+    });
+    ref.listenManual(eduBoardSplitOpenProvider, (previous, next) {
+      if (previous != next) _dismissCornerToast();
     });
     // Saved drafts arrive a moment after launch.
     ref.listenManual(draftStoreProvider.select((s) => s.loaded), (_, loaded) {
@@ -921,6 +937,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final origin = ComposeOrigin.capture(ref);
     final hostScope = ref.read(eduHostScopeProvider);
     EduOnboardingStarterLesson? pendingStarter;
+    dismissEditableFocus();
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (routeCtx) => EduOnboardingWizard(
@@ -1000,8 +1017,124 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (insert.skill case final name?) _rememberSkill(name);
     _input.value = insertComposerToken(_input.value, insert.token);
     _saveDraft();
+    _revealBoardComposer();
     _focus.requestFocus();
-    _composerToast(composerInsertedText);
+    _composerCornerToast(composerInsertedText);
+  }
+
+  ComposerCornerNoticeHandle? _cornerToastHandle;
+  int _cornerToastToken = 0;
+  VoidCallback? _cornerToastRailListener;
+  final _cornerToastHeader = GlobalKey();
+  final _cornerToastChatSlot = GlobalKey();
+
+  void _clearCornerToastRailWait() {
+    final listener = _cornerToastRailListener;
+    if (listener == null) return;
+    _cornerToastRailListener = null;
+    _railCollapseAnim.removeListener(listener);
+  }
+
+  void _dismissCornerToast() {
+    _cornerToastToken++;
+    _clearCornerToastRailWait();
+    _cornerToastHandle?.dismiss();
+    _cornerToastHandle = null;
+  }
+
+  bool _isSplitRailCollapsed() =>
+      _currentSplitCapable &&
+      ref.read(eduBoardSplitOpenProvider) &&
+      ref.read(eduBoardChatRailCollapsedProvider);
+
+  /// Shows a compact top-right confirmation popup tinted to the active
+  /// environment rather than a full-width bottom SnackBar banner.
+  void _composerCornerToast(String message) {
+    _clearCornerToastRailWait();
+    final token = ++_cornerToastToken;
+    final scope = _draftScope;
+    final origin = ComposeOrigin.capture(ref);
+    // A reconnect can keep both the selected client and its draft.
+    final mux = ref.read(activeConnectionProvider).value?.client.mux;
+    final generation = mux?.generation;
+    final readyNumber = mux?.lastReadyGenerationNumber;
+    bool generationChanged() =>
+        !identical(generation, mux?.generation) || mux?.lastReadyGenerationNumber != readyNumber;
+    bool stillValid() =>
+        mounted &&
+        token == _cornerToastToken &&
+        _routeCurrent &&
+        (_interactionRoute?.isCurrent ?? true) &&
+        identical(scope, _draftScope) &&
+        origin.isCurrent(ref) &&
+        !generationChanged() &&
+        !_isSplitRailCollapsed();
+
+    void scheduleShow({required bool allowRailWait}) {
+      WidgetsBinding.instance
+        ..addPostFrameCallback((_) {
+          if (!stillValid()) return;
+          if (_currentSplitCapable && ref.read(eduBoardSplitOpenProvider) && _railCollapseAnim.value > 0.05) {
+            if (!allowRailWait) return;
+            void onRailTick() {
+              if (!stillValid()) {
+                _clearCornerToastRailWait();
+                return;
+              }
+              if (_railCollapseAnim.value > 0.05) return;
+              _clearCornerToastRailWait();
+              scheduleShow(allowRailWait: false);
+            }
+
+            _cornerToastRailListener = onRailTick;
+            _railCollapseAnim.addListener(onRailTick);
+            return;
+          }
+          final headerContext = _cornerToastHeader.currentContext;
+          if (headerContext == null) return;
+          final header = headerContext.findRenderObject();
+          if (header is! RenderBox || !header.hasSize) return;
+          final overlayState = Overlay.maybeOf(context);
+          final overlay = overlayState?.context.findRenderObject();
+          if (overlay is! RenderBox || !overlay.hasSize) return;
+          final slotRender = _cornerToastChatSlot.currentContext?.findRenderObject();
+          final slotBox = slotRender is RenderBox && slotRender.hasSize ? slotRender : header;
+          final slotLeft = slotBox.localToGlobal(Offset.zero, ancestor: overlay).dx.clamp(0.0, overlay.size.width);
+          final slotRight = slotBox
+              .localToGlobal(Offset(slotBox.size.width, 0), ancestor: overlay)
+              .dx
+              .clamp(0.0, overlay.size.width);
+          final visibleWidth = slotRight - slotLeft;
+          if (visibleWidth < 140.0) return;
+
+          final headerPadding = MediaQuery.maybePaddingOf(headerContext) ?? EdgeInsets.zero;
+          final overlayPadding = MediaQuery.maybePaddingOf(overlayState!.context) ?? EdgeInsets.zero;
+          // Anchor horizontally to the chat column's measured right edge inside
+          // the overlay so wide detail panels and stripped landscape cutouts stay clear.
+          final edgeGap = math.max(0.0, overlay.size.width - slotRight);
+          final rightInset = math.max(edgeGap + headerPadding.right, overlayPadding.right);
+          final usableWidth = math.max(0.0, visibleWidth - headerPadding.left - headerPadding.right);
+          final maxPopupWidth = math.max(140.0, math.min(280.0, usableWidth - 32.0));
+          final typingTop = ChatChrome.headerHeightOf(context, typing: true) + composerToastGap;
+          // The sprint bar can wrap in a narrow rail. Measure the whole header in overlay coordinates.
+          final top = ChatChrome.typingOf(context)
+              ? typingTop
+              : header.localToGlobal(Offset(0, header.size.height), ancestor: overlay).dy + composerToastGap;
+          _cornerToastHandle = showComposerCornerToast(
+            context,
+            message,
+            topOffset: top,
+            typingTopOffset: typingTop,
+            rightOffset: rightInset + 16.0,
+            maxWidth: maxPopupWidth,
+            theme: Theme.of(headerContext),
+            dismissOn: mux?.states.where((_) => generationChanged()),
+          );
+        })
+        ..ensureVisualUpdate();
+    }
+
+    scheduleShow(allowRailWait: true);
   }
 
   /// A toast about the composer (a fork's 「返回原对话」, an inserted skill): above
@@ -1041,6 +1174,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   @override
   void dispose() {
+    _dismissCornerToast();
     _toTop?.dispose();
     _sprintTimer?.cancel();
     _sprintTimer = null;
@@ -1165,9 +1299,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _draftKey = sessionId;
       _saveDraft();
       if (!ownsCreation() || _draftKey != sessionId) return null;
+      ref.read(eduSprintControllerProvider.notifier).bindNewSession(sessionId);
       ref.read(currentSessionProvider.notifier).select(sessionId);
       if (!ownsCreation() || _draftKey != sessionId || ref.read(currentSessionProvider) != sessionId) return null;
-      ref.read(eduSprintControllerProvider.notifier).bindNewSession(sessionId);
       onCreated?.call(sessionId);
       ref.read(composerQuoteProvider.notifier).move('new', sessionId);
       ref.read(generateModeProvider.notifier).move('new', sessionId);
@@ -1801,7 +1935,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (due.isEmpty) {
       _compose(
         eduDeskPromptWithTutorStyle(
-          '我想开始今日到期复测，请先挑一道待复测的题出换结构新题，不要提示也不要泄底。',
+          '到期复测：请从待独立过题目中选取一题，生成换结构新题进行闭卷练习，暂不提供提示与答案。',
           onboardingState,
           closedBook: true,
         ),
@@ -1813,7 +1947,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final more = due.length > 5 ? ' 等 ${due.length} 题' : '';
     _compose(
       eduDeskPromptWithTutorStyle(
-        '今日有 ${due.length} 道到期复测题（$preview$more）。请先为第 1 道「${due.first.key}」出一道换结构新题，不要给提示也不要泄底，等我闭卷作答。',
+        '到期复测（共 ${due.length} 题：$preview$more）：请先为第 1 题「${due.first.key}」生成换结构新题，暂不提供提示与答案，待提交作答后再核验。',
         onboardingState,
         closedBook: true,
       ),
@@ -1821,201 +1955,97 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     );
   }
 
-  Future<int?> _pickSprintDuration({
-    required String subject,
-    required int questionCount,
-  }) {
-    const presets = <(int minutes, String title, String subtitle)>[
-      (15, '15 分钟极速补漏', '先攻受助与薄弱题，快速找回手感'),
-      (30, '30 分钟常规冲刺', '推荐节奏 · 一题一练自动遮答案，平衡效率与复盘'),
-      (60, '60 分钟考前整轮', '整卷深度模拟 · 留足推导与闭卷复测缓冲'),
-    ];
-    return showAppSheet<int>(
-      context,
-      isScrollControlled: true,
-      builder: (sheetCtx) {
-        final theme = Theme.of(sheetCtx);
-        final dsh = DshColors.of(sheetCtx);
-        return SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheetCtx).height * 0.72),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(AppIcons.commandTimeout, size: 18, color: theme.colorScheme.primary),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            '$subject · 选择冲刺时长',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: '关闭',
-                          onPressed: () => Navigator.of(sheetCtx).pop(),
-                          icon: const Icon(AppIcons.close, size: 18),
-                        ),
-                      ],
-                    ),
-                    Text(
-                      '共 $questionCount 题 · 自动遮答案，优先安排受助与待巩固题',
-                      style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
-                    ),
-                    const SizedBox(height: 12),
-                    for (final (mins, title, subtitle) in presets) ...[
-                      Material(
-                        color: theme.colorScheme.surfaceContainerLow,
-                        shape: AppShape.outlined(
-                          theme.colorScheme.outlineVariant.withValues(alpha: 0.7),
-                          radius: AppShape.md,
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: InkWell(
-                          key: ValueKey('edu-sprint-duration-$mins'),
-                          onTap: () {
-                            Feel.tick();
-                            Navigator.of(sheetCtx).pop(mins);
-                          },
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        title,
-                                        style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        subtitle,
-                                        style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Icon(AppIcons.disclosure, size: 16, color: dsh.textTertiary),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          ),
-        );
-      },
-    );
+  bool Function() _captureSprintDraft() {
+    final revision = ++_sprintRevision;
+    final origin = ComposeOrigin.capture(ref);
+    final scope = _draftScope;
+    final host = ref.read(eduHostScopeProvider);
+    final client = ref.read(activeConnectionProvider).value?.client;
+    final generation = client?.mux.generation;
+    final readyNumber = client?.mux.lastReadyGenerationNumber;
+    final text = _input.text;
+    final drafts = _drafts;
+    return () =>
+        mounted &&
+        _sprintRevision == revision &&
+        identical(_draftScope, scope) &&
+        origin.isCurrent(ref) &&
+        ref.read(eduHostScopeProvider) == host &&
+        identical(ref.read(activeConnectionProvider).value?.client, client) &&
+        identical(client?.mux.generation, generation) &&
+        client?.mux.lastReadyGenerationNumber == readyNumber &&
+        _input.text == text &&
+        identical(_drafts, drafts);
   }
 
   Future<void> _startQuickSprint({int? minutes}) async {
-    final bookshelf = ref.read(eduBookshelfProvider);
+    final current = _captureSprintDraft();
     final ledger = await ref.read(studyLedgerProvider.future);
-    if (!mounted) return;
+    if (!mounted || !current()) return;
 
-    EduSubjectBook? chosenBook = bookshelf.activeSubject;
-    if (chosenBook == null || chosenBook.archived || chosenBook.materials.isEmpty) {
-      chosenBook = bookshelf.activeBooks.where((b) => b.materials.isNotEmpty).firstOrNull;
+    final bookshelf = ref.read(eduBookshelfProvider);
+    final options = buildEduSprintSubjectOptions(bookshelf: bookshelf, ledger: ledger);
+
+    EduSprintSubjectOption? chosenOption = options.firstOrNull;
+    var selectedMinutes = minutes;
+    if (selectedMinutes == null) {
+      final choice = await showEduSprintSetupSheet(
+        context,
+        options: options,
+        initialSubjectId: bookshelf.activeSubjectId,
+      );
+      if (choice == null || !current()) return;
+      chosenOption = choice.subject;
+      selectedMinutes = choice.minutes;
     }
 
-    final parsedQuestions = <EduParsedQuestion>[];
-    var sprintSubject = chosenBook?.effectiveLedgerSubject ?? '';
-    var sprintDisplaySubject = chosenBook?.name ?? '';
-
-    if (chosenBook != null && chosenBook.materials.isNotEmpty) {
-      parsedQuestions.addAll(eduSprintQuestionsForBook(chosenBook));
-    }
-
-    if (parsedQuestions.isEmpty) {
-      final archivedNorms = _archivedEduSubjectNorms(bookshelf);
-      final pending = ledger.pendingItems
-          .where((item) => !archivedNorms.contains(normalizeEduSubjectName(item.subject)))
-          .toList();
-      if (pending.isNotEmpty) {
-        sprintSubject = pending.first.subject;
-        sprintDisplaySubject = bookshelf.bookByNameOrLedgerSubject(sprintSubject)?.name ?? sprintSubject;
-        for (var i = 0; i < pending.length; i++) {
-          final item = pending[i];
-          final qId = item.key;
-          if (item.subject != sprintSubject) continue;
-          parsedQuestions.add(
-            EduParsedQuestion(
-              id: qId,
-              ledgerKey: item.key,
-              numberLabel: '${i + 1}',
-              stem: '闭卷复测：${item.key}${item.note != null ? '（薄弱记录：${item.note}）' : ''}',
-              sourceFile: item.source ?? item.subject,
-              pageLabel: item.sourceRef ?? '学习账本',
-              topic: item.subject,
-              difficulty: 2,
-              answerStatus: EduAnswerStatus.missingSource,
-            ),
-          );
-        }
-      }
-    }
-
-    if (parsedQuestions.isEmpty) {
+    if (chosenOption == null || !chosenOption.hasQuestions) {
+      ref.read(eduSprintControllerProvider.notifier).end();
       _compose(
-        '我想开启一段 30 分钟考前时间盒冲刺，先按薄弱科目帮我挑出这轮最该独立过的题（自动遮答案、一题一练）：',
+        buildEduReviewFallbackPrompt(
+          subjectName: chosenOption?.displayName,
+          minutes: selectedMinutes,
+        ),
         quoteChip: false,
       );
-      _composerToast('导入试卷或贴一道题后即可开启时间盒冲刺');
+      _composerToast('当前暂无已拆出题目，已填入考前复习请求');
       return;
     }
 
-    final resolvedSubject = sprintSubject.isEmpty ? '考前冲刺' : sprintSubject;
-    final pickerSubject = sprintDisplaySubject.isEmpty ? resolvedSubject : sprintDisplaySubject;
-    var selectedMinutes = minutes;
-    if (selectedMinutes == null) {
-      if (!mounted) return;
-      selectedMinutes = await _pickSprintDuration(
-        subject: pickerSubject,
-        questionCount: parsedQuestions.length,
-      );
-      if (selectedMinutes == null || !mounted) return;
-    }
-
+    final resolvedSubject = chosenOption.ledgerSubject.isEmpty ? '考前复习' : chosenOption.ledgerSubject;
     final ctrl = ref.read(eduSprintControllerProvider.notifier);
     ctrl.start(
       subject: resolvedSubject,
-      allQuestions: parsedQuestions,
+      allQuestions: chosenOption.questions,
       minutes: selectedMinutes,
       ledger: ledger,
       sessionId: ref.read(currentSessionProvider),
     );
     final started = ref.read(eduSprintControllerProvider);
     if (started != null) {
-      _loadSprintQuestionPrompt(started, toast: '已开启 ${started.totalMinutes} 分钟考前冲刺（共 ${started.totalQuestions} 题）');
+      final durationLabel = formatEduReviewDurationLabel(started.totalMinutes);
+      final spanText = started.totalMinutes >= 1440 ? '$durationLabel复习周期' : durationLabel;
+      _loadSprintQuestionPrompt(started, toast: '已开始考前复习（$spanText，共 ${started.totalQuestions} 题）');
     }
   }
 
   void _loadSprintQuestionPrompt(EduActiveSprint sprint, {String? toast}) {
     final q = sprint.currentQuestion;
     if (q != null) {
-      final prompt = EduMaterialIntakePipeline.buildQuestionPrompt(
-        subject: sprint.subject,
-        question: q,
-        questionIndex: sprint.currentIndex,
-        totalQuestions: sprint.totalQuestions,
-        sprintMinutes: sprint.totalMinutes,
-      );
+      // A ledger entry has no source question for the learner to answer yet.
+      final prompt = switch (q.ledgerKey) {
+        final key? =>
+          '闭卷复测 · 科目：${sprint.subject}（${formatEduReviewDurationLabel(sprint.totalMinutes)}）\n'
+              '进度：第 ${sprint.displayIndex} / ${sprint.totalQuestions} 题\n'
+              '本题白板的 ledgerKey 请原样填写「$key」。\n${q.studentStem}',
+        null => EduMaterialIntakePipeline.buildQuestionPrompt(
+          subject: sprint.subject,
+          question: q,
+          questionIndex: sprint.currentIndex,
+          totalQuestions: sprint.totalQuestions,
+          sprintMinutes: sprint.totalMinutes,
+        ),
+      };
       _compose(prompt, quoteChip: false);
     }
     if (toast != null && mounted) {
@@ -2024,9 +2054,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Future<void> _showSprintSummary(BuildContext railContext, EduActiveSprint sprint) async {
+    if (!mounted || !identical(ref.read(eduSprintControllerProvider)?.queue, sprint.queue)) return;
     final summary = sprint.summaryMarkdown();
     ref.read(eduSprintControllerProvider.notifier).end();
-    if (!mounted) return;
+    final current = _captureSprintDraft();
     final insertToComposer = await showAppSheet<bool>(
       railContext,
       isScrollControlled: true,
@@ -2048,7 +2079,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          '${sprint.subject} · 冲刺复习单',
+                          '${sprint.subject} · 复习单',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
@@ -2093,9 +2124,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         );
       },
     );
-    if (insertToComposer == true && mounted) {
-      _compose('$summary\n\n请基于上面这份冲刺复习单，优先针对「受助或有漏」的第 1 题帮我出换结构闭卷复测题。', quoteChip: false);
-    }
+    if (insertToComposer != true || !current()) return;
+    final target = sprint.assistedQuestions.isNotEmpty
+        ? '优先针对「受助或有漏」中的第一道题'
+        : sprint.deferredQuestions.isNotEmpty
+        ? '优先针对「稍后再看」中的第一道题'
+        : sprint.notReachedQuestions.isNotEmpty
+        ? '优先针对「未及作答」中的第一道题'
+        : '按间隔复习计划';
+    _compose('$summary\n\n请基于以上复习单，$target生成换结构闭卷复测题，暂不提供提示与答案。', quoteChip: false);
   }
 
   void _openEduBoard(
@@ -2111,6 +2148,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final isClosingToggle =
         splitCapable && toggle && doc == null && !autoStartLecture && ref.read(eduBoardSplitOpenProvider);
     if (!isClosingToggle) {
+      dismissEditableFocus();
       _markEduOnboardingMilestone(EduFirstDayMilestone.tryInteractiveBoard);
     }
     if (splitCapable) {
@@ -2665,6 +2703,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// mode once a service is set up.
   Future<void> _configureMedia({GenerateKind? kind, bool edit = false}) async {
     final key = _draftKey;
+    dismissEditableFocus();
     await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const MediaSettingsPage()));
     if (!mounted || _draftKey != key || !ref.read(mediaCatalogProvider).configured) return;
     _enterGenerate(kind: kind, edit: edit);
@@ -2876,8 +2915,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           case 'model':
             await _showModelSheet();
           case 'features':
+            dismissEditableFocus();
             await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const AllFeaturesPage()));
           case 'terminal':
+            dismissEditableFocus();
             await openTerminal(context, ref, sessionId: ref.read(currentSessionProvider));
           case 'export':
             final sessionId = ref.read(currentSessionProvider);
@@ -2885,6 +2926,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               _toast(appL10n.chatOpenChatFirst);
               return;
             }
+            dismissEditableFocus();
             await Navigator.of(context)
                 .push(MaterialPageRoute<void>(builder: (_) => SessionExportPage(sessionId: sessionId)));
         }
@@ -3476,8 +3518,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         ? resolveEduBoardSurface(ref.watch(eduBoardActiveSurfaceProvider), baseTheme.brightness)
         : EduBoardSurface.whiteboard;
     final railTheme = splitVisual ? eduBoardRailTheme(baseTheme, activeSurface) : baseTheme;
-    final splitDividerColor = eduBoardSurfaceHairline(activeSurface);
-    final boardSurfaceBg = eduBoardSurfaceCanvasColor(activeSurface);
+    final studio = railTheme.extension<EduStudioPalette>();
+    final splitDividerColor = studio?.hairline ?? eduBoardSurfaceHairline(activeSurface);
+    final boardSurfaceBg = studio?.boardPaper ?? eduBoardSurfaceCanvasColor(activeSurface);
     final quickExitPrompt = edu && !splitVisual ? ref.watch(eduBoardQuickExitPromptProvider) : null;
     final rawAutoPrompt = edu && !splitVisual && sessionId != null ? ref.watch(eduBoardAutoPromptProvider) : null;
     final autoPrompt =
@@ -3604,9 +3647,31 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               edu: edu,
             );
             final headerHeight = ChatChrome.headerHeightOf(railContext, typing: typing);
-            final sprintTextScale = MediaQuery.textScalerOf(railContext).scale(1.0);
-            final sprintTopInset = activeSprint != null ? (116.0 * sprintTextScale).clamp(116.0, 156.0) : 0.0;
+            final sprintState = activeSprint == null
+                ? null
+                : EduSprintSessionState(
+                    subject: activeSprint.subject,
+                    totalMinutes: activeSprint.totalMinutes,
+                    remainingSeconds: activeSprint.remainingSeconds,
+                    currentIndex: activeSprint.currentIndex,
+                    totalQuestions: activeSprint.totalQuestions,
+                    independentPassed: activeSprint.passedIds.length,
+                    assistedCount: activeSprint.assistedIds.length,
+                    paused: activeSprint.paused,
+                    nextQuestionPreview: activeSprint.nextQuestionPreview,
+                  );
+            final sprintTopInset = sprintState == null
+                ? 0.0
+                : EduSprintBar.estimatedTopInset(
+                    state: sprintState,
+                    barOuterWidth: splitActive
+                        ? 384.0
+                        : math.min(math.max(0.0, MediaQuery.sizeOf(railContext).width - 24.0), AppSpace.floatingWidth),
+                    textScale: MediaQuery.textScalerOf(railContext).scale(1.0),
+                    showEarlySummary: !sprintState.isLastQuestion,
+                  );
             final chatHeader = ChatHeader(
+              hideDeskTitle: edu && sessionId == null && connected && !failureCard,
               scrolledUnder: sessionId == null ? null : _edges.scrolledUnder,
               title: title,
               status: status,
@@ -3641,7 +3706,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       grouped: true,
                     ),
             );
-            final headerWidget = activeSprint == null
+            final headerWidget = activeSprint == null || sprintState == null
                 ? chatHeader
                 : Column(
                     mainAxisSize: MainAxisSize.min,
@@ -3654,17 +3719,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                           child: ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: AppSpace.floatingWidth),
                             child: EduSprintBar(
-                              state: EduSprintSessionState(
-                                subject: activeSprint.subject,
-                                totalMinutes: activeSprint.totalMinutes,
-                                remainingSeconds: activeSprint.remainingSeconds,
-                                currentIndex: activeSprint.currentIndex,
-                                totalQuestions: activeSprint.totalQuestions,
-                                independentPassed: activeSprint.passedIds.length,
-                                assistedCount: activeSprint.assistedIds.length,
-                                paused: activeSprint.paused,
-                                nextQuestionPreview: activeSprint.nextQuestionPreview,
-                              ),
+                              state: sprintState,
                               surface: splitVisual ? activeSurface : null,
                               onTogglePause: () => ref.read(eduSprintControllerProvider.notifier).togglePause(),
                               onDefer: () {
@@ -3773,7 +3828,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                               const EngineFailureCard(padding: EdgeInsets.fromLTRB(16, 0, 16, 20)),
                                             ChatEmptyState(
                                               connected: connected,
-                                              subtitle: edu && connected ? '拍题、放讲义，或直接打开互动白板桌' : null,
+                                              subtitle: edu && connected ? '' : null,
                                               suggestions: ref.watch(settingsProvider.select((s) => s.chatSuggestions))
                                                   ? (edu ? eduDefaultSuggestions : defaultSuggestions)
                                                   : const [],
@@ -3817,11 +3872,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                                   ? null
                                                   : () => showWorkspaceSheet(
                                                     railContext,
-                                                    onManage: () => Navigator.of(
-                                                      railContext,
-                                                    ).push(
-                                                      MaterialPageRoute<void>(builder: (_) => const WorkspacesPage()),
-                                                    ),
+                                                    onManage: () {
+                                                      dismissEditableFocus();
+                                                      Navigator.of(railContext).push(
+                                                        MaterialPageRoute<void>(
+                                                          builder: (_) => const WorkspacesPage(),
+                                                        ),
+                                                      );
+                                                    },
                                                   ),
                                             ),
                                           ],
@@ -3890,7 +3948,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                 ),
                               ),
                         pluginOverlay: _ZeroInsetPluginOverlay(sessionId: sessionId),
-                        header: headerWidget,
+                        header: KeyedSubtree(key: _cornerToastHeader, child: headerWidget),
                         palette: ListenableBuilder(
                           listenable: Listenable.merge([_slashDraft, _mentions]),
                           builder: (paletteContext, _) {
@@ -4252,7 +4310,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                             ? l10n.mediaHintVideo
                                             : l10n.mediaHintImage)
                                       : edu
-                                      ? '拍题、粘讲义，或直接问卡住的那一步…'
+                                      ? (baseTheme.brightness == Brightness.dark ? '输入问题…' : '输入问题，或粘贴题目和讲义…')
                                       : null,
                                   onSend: _send,
                                   onSendOptions: chat?.controlReady ?? true ? _sendOptions : null,
@@ -4471,6 +4529,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       child: ExcludeSemantics(
                         excluding: railHidden,
                         child: ClipRect(
+                          key: _cornerToastChatSlot,
                           child: OverflowBox(
                             alignment: Alignment.centerLeft,
                             minWidth: layoutChatW,

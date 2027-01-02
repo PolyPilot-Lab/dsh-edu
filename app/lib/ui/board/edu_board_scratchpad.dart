@@ -26,7 +26,7 @@ import '../theme/motion.dart';
 import '../theme/typography.dart';
 import 'edu_board_hero_tile.dart';
 import 'edu_board_ink_renderer.dart';
-import 'edu_board_labs.dart';
+import 'edu_board_interaction.dart';
 import 'edu_board_motion.dart';
 
 /// Tactile ruled/grid student scratchpad ("我的演算纸") designed to sit right
@@ -165,7 +165,8 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
     _ink.cancel();
   }
 
-  void _notifyInkChanged() {
+  void _notifyInkChanged({int? pointerId}) {
+    EduBoardGestureLock.edited(context, componentId: 'scratchpad', pointerId: pointerId);
     final encoded = _ink.encodeJson();
     _lastSyncedJson = encoded;
     widget.onInkChanged?.call(encoded);
@@ -218,7 +219,8 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
   }
 
   double? _stylusPressure(PointerEvent e) {
-    if (e.kind == PointerDeviceKind.stylus && e.pressureMax > e.pressureMin) {
+    final stylus = e.kind == PointerDeviceKind.stylus || e.kind == PointerDeviceKind.invertedStylus;
+    if (stylus && e.pressureMax > e.pressureMin) {
       return ((e.pressure - e.pressureMin) / (e.pressureMax - e.pressureMin)).clamp(0.0, 1.0);
     }
     return null;
@@ -259,6 +261,7 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
       _drawing = true;
       _activeTip = local;
       _hoverPos = null;
+      _hoverIsInvertedStylus = false;
       _inkVersion++;
     });
   }
@@ -266,12 +269,14 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
   void _onPointerMove(PointerMoveEvent e) {
     if (!_drawing || e.pointer != _activePointer) return;
     final local = _clampLocal(e.localPosition);
+    final prevEraseRadius = _ink.isErasing ? _ink.activeEraseRadius : null;
     final changed = _ink.move(
       local,
       pressure: _stylusPressure(e),
       timestampMicros: e.timeStamp.inMicroseconds,
     );
-    if (changed || _activeTip != local) {
+    final nextEraseRadius = _ink.isErasing ? _ink.activeEraseRadius : null;
+    if (changed || _activeTip != local || prevEraseRadius != nextEraseRadius) {
       setState(() {
         _activeTip = local;
         if (changed) _inkVersion++;
@@ -290,7 +295,7 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
       _inkVersion++;
     });
     if (committed) {
-      _notifyInkChanged();
+      _notifyInkChanged(pointerId: e.pointer);
     }
   }
 
@@ -315,7 +320,7 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
   }
 
   void _onPointerExit(PointerExitEvent _) {
-    if (_hoverPos == null) return;
+    if (_hoverPos == null && !_hoverIsInvertedStylus) return;
     setState(() {
       _hoverPos = null;
       _hoverIsInvertedStylus = false;
@@ -327,7 +332,7 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
 
   @override
   Widget build(BuildContext context) {
-    final palette = EduBoardTilePalette.of(widget.surface);
+    final palette = EduBoardTilePalette.forContext(context, widget.surface);
     final disableAnimations = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final controls = StylusControlScope.maybeOf(context);
     final content = Listener(
@@ -341,6 +346,7 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
     );
 
     return EduBoardInteractiveZone(
+      componentId: 'scratchpad',
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: palette.boardBg,
@@ -477,8 +483,11 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
                                   ink: _ink,
                                   version: _inkVersion,
                                   showMarginLine: widget.showMarginLine,
-                                  activeTool: _hoverIsInvertedStylus ? EduBoardTool.eraser : _tool,
+                                  activeTool: (_ink.isErasing || (_activeTip == null && _hoverIsInvertedStylus))
+                                      ? EduBoardTool.eraser
+                                      : _tool,
                                   activeTip: _activeTip,
+                                  activeEraseRadius: _ink.isErasing ? _ink.activeEraseRadius : null,
                                   hoverPos: _hoverPos,
                                   blueInk: _blueInkColor(palette.isDark),
                                   redInk: _redInkColor(palette.isDark),
@@ -922,6 +931,7 @@ class _ScratchpadPainter extends CustomPainter {
     required this.showMarginLine,
     required this.activeTool,
     required this.activeTip,
+    required this.activeEraseRadius,
     required this.hoverPos,
     required this.blueInk,
     required this.redInk,
@@ -934,6 +944,7 @@ class _ScratchpadPainter extends CustomPainter {
   final bool showMarginLine;
   final EduBoardTool activeTool;
   final Offset? activeTip;
+  final double? activeEraseRadius;
   final Offset? hoverPos;
   final Color blueInk;
   final Color redInk;
@@ -995,7 +1006,7 @@ class _ScratchpadPainter extends CustomPainter {
     final pos = activeTip ?? hoverPos;
     if (pos == null) return;
     if (activeTool == EduBoardTool.eraser) {
-      final r = activeTip != null ? ink.activeEraseRadius : 16.0;
+      final r = activeEraseRadius ?? 16.0;
       canvas.drawCircle(pos, r, Paint()..color = redInk.withValues(alpha: 0.10));
       canvas.drawCircle(
         pos,
@@ -1040,5 +1051,6 @@ class _ScratchpadPainter extends CustomPainter {
       old.showMarginLine != showMarginLine ||
       old.activeTool != activeTool ||
       old.activeTip != activeTip ||
+      old.activeEraseRadius != activeEraseRadius ||
       old.hoverPos != hoverPos;
 }

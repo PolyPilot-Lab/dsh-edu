@@ -52,6 +52,7 @@ import 'package:dsh_app/ui/edu/edu_bookshelf_drawer.dart';
 import 'package:dsh_app/ui/edu/edu_source_viewer_sheet.dart';
 import 'package:dsh_app/ui/edu/edu_sprint_bar.dart';
 import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
+import 'package:dsh_app/ui/theme/theme.dart' show contrastRatio;
 import 'package:dsh_app/ui/edu/edu_study_desk.dart';
 import 'package:dsh_app/ui/shell/home_shell.dart';
 import 'package:dsh_client/dsh_client.dart';
@@ -1273,17 +1274,17 @@ void main() {
             // Theme polarity & surface contrast verification.
             final scaffold = tester.widget<Scaffold>(find.byType(Scaffold).first);
             final boardTheme = Theme.of(tester.element(find.byType(EduBoardCard).first));
+            final studio = boardTheme.extension<EduStudioPalette>()!;
+            expect(scaffold.backgroundColor, studio.boardPaper);
+            expect(contrastRatio(boardTheme.colorScheme.onSurface, studio.boardPaper), greaterThanOrEqualTo(7));
             switch (surface) {
               case EduBoardSurface.chalkboard:
-                expect(scaffold.backgroundColor, const Color(0xFF182822));
                 expect(boardTheme.brightness, Brightness.dark);
                 expect(boardTheme.colorScheme.onSurface.computeLuminance(), greaterThan(0.7));
               case EduBoardSurface.whiteboard:
-                expect(scaffold.backgroundColor, const Color(0xFFFAF9F5));
                 expect(boardTheme.brightness, Brightness.light);
                 expect(boardTheme.colorScheme.onSurface.computeLuminance(), lessThan(0.25));
               case EduBoardSurface.gridPaper:
-                expect(scaffold.backgroundColor, const Color(0xFFF6F9FC));
                 expect(boardTheme.brightness, Brightness.light);
                 expect(boardTheme.colorScheme.onSurface.computeLuminance(), lessThan(0.25));
             }
@@ -1543,7 +1544,7 @@ void main() {
         await tester.tap(revealBtn);
         await tester.pumpAndSettle();
         guard.checkpoint(tester, '${vp.label} source viewer masked answer revealed');
-        expect(find.text('已记为已看'), findsOneWidget);
+        expect(find.text('已看'), findsOneWidget);
 
         await tester.tap(find.text('关闭'));
         await tester.pumpAndSettle();

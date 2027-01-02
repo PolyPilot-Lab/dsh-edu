@@ -198,7 +198,7 @@ Future<void> _pumpDrawer(
 }
 
 void main() {
-  testWidgets('switches cleanly between 书架 / 待独立过 / 对话 tabs', (tester) async {
+  testWidgets('switches cleanly between 书架 / 待练习 / 对话 tabs', (tester) async {
     final tabChanges = <EduDrawerTab>[];
     await _pumpDrawer(
       tester,
@@ -209,7 +209,7 @@ void main() {
     // Top studio switch renders 3 tabs with pending count (2 math + 1 law = 3).
     expect(find.text('我的书桌 · 科目书架'), findsOneWidget);
     expect(find.text('书架'), findsOneWidget);
-    expect(find.text('待独立过 (3)'), findsOneWidget);
+    expect(find.text('待练习 (3)'), findsOneWidget);
     expect(find.text('对话'), findsOneWidget);
 
     // Starts on 书架: subject books and top action bar are visible; chatsFallback hidden.
@@ -217,7 +217,7 @@ void main() {
     expect(find.byKey(const ValueKey('edu-subject-card-subj-math')), findsOneWidget);
     expect(find.byKey(const ValueKey('fallback-chats-list')), findsNothing);
 
-    // Switch to 待独立过: ONLY pending items & due-retest indicators grouped by subject.
+    // Switch to 待练习: ONLY pending items & due-retest indicators grouped by subject.
     await tester.tap(find.byKey(const ValueKey('edu-drawer-tab-pending')));
     await tester.pumpAndSettle();
     expect(tabChanges, [EduDrawerTab.pending]);
@@ -264,12 +264,12 @@ void main() {
     expect(find.text('3 天后考'), findsOneWidget);
     expect(find.byKey(const ValueKey('edu-subject-retest-subj-math')), findsOneWidget);
     expect(find.text('2 题待复测'), findsOneWidget);
-    expect(find.text('2 题待独立过'), findsOneWidget);
+    expect(find.text('2 题待练习'), findsOneWidget);
 
     expect(find.byKey(const ValueKey('edu-subject-exam-subj-law')), findsOneWidget);
     expect(find.text('14 天后考'), findsOneWidget);
     expect(find.byKey(const ValueKey('edu-subject-retest-subj-law')), findsNothing);
-    expect(find.text('1 题待独立过'), findsOneWidget);
+    expect(find.text('1 题待练习'), findsOneWidget);
 
     // First subject is expanded by default; second subject is collapsed.
     expect(find.byKey(const ValueKey('edu-material-mat-math-1')), findsOneWidget);
@@ -349,7 +349,7 @@ void main() {
     await tester.pump();
     expect(openedLedger, _mathLedger[1]);
 
-    // Also verify tapping a ledger item from the 待独立过 tab triggers onOpenLedgerItem.
+    // Also verify tapping a ledger item from the 待练习 tab triggers onOpenLedgerItem.
     await tester.tap(find.byKey(const ValueKey('edu-drawer-tab-pending')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('edu-pending-item-高数/期末卷-T3')));
@@ -369,7 +369,10 @@ void main() {
     );
 
     expect(find.byKey(const ValueKey('edu-bookshelf-empty')), findsOneWidget);
-    expect(find.text('把今天要学的摆上书桌'), findsOneWidget);
+    expect(find.text('摆上书桌'), findsOneWidget);
+    expect(find.text('导入试卷或课件，分科收录，逐题过关'), findsOneWidget);
+    expect(find.text('导入资料'), findsWidgets);
+    expect(find.text('示例白板'), findsOneWidget);
     expect(find.textContaining('没有对话'), findsNothing);
 
     await tester.tap(find.byKey(const ValueKey('edu-empty-import-cta')));
@@ -384,10 +387,10 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('edu-drawer-tab-pending')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('edu-pending-empty')), findsOneWidget);
-    expect(find.text('没有待独立过的题'), findsOneWidget);
+    expect(find.text('暂无待练习的题目'), findsOneWidget);
   });
 
-  testWidgets('shows due-retest-only subject in 待独立过 tab even when ledger has 0 pending items', (tester) async {
+  testWidgets('shows due-retest-only subject in 待练习 tab even when ledger has 0 pending items', (tester) async {
     EduDrawerSubjectGroup? retested;
     const subjects = [
       EduDrawerSubjectGroup(
@@ -417,8 +420,8 @@ void main() {
 
     expect(find.text('今日考试'), findsOneWidget);
     expect(find.text('4 题待复测'), findsOneWidget);
-    expect(find.text('✓ 已全部独立过'), findsOneWidget);
-    expect(find.text('待独立过 (4)'), findsOneWidget);
+    expect(find.text('✓ 已全部独立完成'), findsOneWidget);
+    expect(find.text('待练习 (4)'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('edu-drawer-tab-pending')));
     await tester.pumpAndSettle();
@@ -548,4 +551,79 @@ void main() {
     );
     expect(find.byKey(const ValueKey('edu-pending-micro-retest-cta')), findsNothing);
   });
+
+  testWidgets(
+    'board section eyebrow avoids duplicate prefix and narrow 232dp board rows stay aligned without overflow',
+    (tester) async {
+      const subjects = [
+        EduDrawerSubjectGroup(
+          id: 'subj-boards',
+          name: '高等数学',
+          boards: [
+            EduDrawerBoardItem(
+              id: 'brd-timed',
+              title: '导数与切线直觉',
+              stepCount: 5,
+              revealedCount: 2,
+              inkCount: 8,
+              updatedAtLabel: '5分钟前',
+            ),
+            EduDrawerBoardItem(
+              id: 'brd-timeless-partial',
+              title: '泰勒展开余项估计',
+              stepCount: 5,
+              revealedCount: 2,
+              inkCount: 128,
+            ),
+            EduDrawerBoardItem(
+              id: 'brd-timeless-full',
+              title: '格林公式边界条件讨论',
+              stepCount: 14,
+              inkCount: 128,
+            ),
+          ],
+        ),
+      ];
+
+      for (final brightness in Brightness.values) {
+        for (final width in [232.0, 260.0]) {
+          await _pumpDrawer(
+            tester,
+            subjects: subjects,
+            width: width,
+            brightness: brightness,
+            textScale: 1.35,
+            onOpenBoard: (_) {},
+          );
+          expect(tester.takeException(), isNull, reason: 'overflow at ${width}dp ($brightness)');
+
+          // Subject summary keeps '3 条白板笔记', while the '白板笔记' eyebrow shows numeric '3' only.
+          expect(find.text('3 条白板笔记'), findsOneWidget);
+          expect(tester.widget<Text>(find.byKey(const ValueKey('edu-subject-pending-subj-boards'))).data, '3 条白板笔记');
+          final eyebrowRow = find.ancestor(of: find.text('白板笔记'), matching: find.byType(Row)).first;
+          final eyebrowCount = find.descendant(of: eyebrowRow, matching: find.text('3'));
+          expect(eyebrowCount, findsOneWidget);
+          expect(find.descendant(of: eyebrowRow, matching: find.textContaining('条白板笔记')), findsNothing);
+          expect(
+            tester.getRect(find.text('白板笔记')).right,
+            lessThanOrEqualTo(tester.getRect(eyebrowCount).left - 5.5),
+          );
+
+          // Step progress uses unified 12dp font size in both stacked and single-line layouts.
+          final timedProgress = find.byKey(const ValueKey('edu-board-progress-brd-timed'));
+          final partialProgress = find.byKey(const ValueKey('edu-board-progress-brd-timeless-partial'));
+          final fullProgress = find.byKey(const ValueKey('edu-board-progress-brd-timeless-full'));
+          expect(tester.widget<Text>(timedProgress).style?.fontSize, 12);
+          expect(tester.widget<Text>(partialProgress).style?.fontSize, 12);
+          expect(tester.widget<Text>(fullProgress).style?.fontSize, 12);
+
+          // Timeless board with partial progress stacks metadata beneath its title so '已讲 2/5步' has full width.
+          expect(
+            tester.getRect(partialProgress).top,
+            greaterThanOrEqualTo(tester.getRect(find.text('泰勒展开余项估计')).bottom),
+          );
+        }
+      }
+    },
+  );
 }

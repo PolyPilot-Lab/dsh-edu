@@ -24,13 +24,16 @@ import '../../board/edu_board_lasso.dart';
 import '../../board/edu_board_layout.dart';
 import '../../board/edu_board_model.dart';
 import '../../board/edu_board_patch.dart' show EduBoardBranchLink;
+import '../../board/edu_board_visual_frame.dart';
 import '../../feel/feel.dart';
 import '../common/stylus_slider.dart';
 import '../theme/typography.dart';
 import 'edu_board_card.dart' show EduBoardCardAnchors;
+import '../edu/edu_studio_tokens.dart';
 import 'edu_board_ink_renderer.dart';
-import 'edu_board_labs.dart';
+import 'edu_board_interaction.dart';
 import 'edu_board_motion.dart';
+import 'edu_stylus_hardware.dart';
 
 /// Animated render state of one AI teacher dynamic annotation on the whiteboard.
 final class EduTeacherCueState {
@@ -81,6 +84,9 @@ class EduBoardCanvas extends StatefulWidget {
     this.stepAnchors = const {},
     this.anchorVersion = 0,
     this.onInteractiveTouch,
+    this.onInteractionContact,
+    this.onLiveEdit,
+    this.onVisualUsable,
     this.branchLinks = const [],
     this.cueOverlayListenable,
     this.teacherCuesGetter,
@@ -127,6 +133,9 @@ class EduBoardCanvas extends StatefulWidget {
 
   /// Fired when the user begins interacting with an embedded lab/slider control.
   final VoidCallback? onInteractiveTouch;
+  final EduBoardContactCallback? onInteractionContact;
+  final ValueChanged<String>? onLiveEdit;
+  final EduVisualUsabilityCallback? onVisualUsable;
 
   /// Spatial side-branch connectors drawn as curved dashed arrows with label pills.
   final List<EduBoardBranchLink> branchLinks;
@@ -211,7 +220,10 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   Rect? _lassoMorphRect;
   String? _lassoMorphStepId;
 
-  bool _childLocked = false;
+  bool get _childLocked => _contacts.isNotEmpty;
+  int? _routedPointer;
+  final _contacts = <EduBoardInteractionContact, int>{};
+  final _edits = <EduBoardInteractionContact>{};
   bool _panning = false;
   bool _drawing = false;
   bool _lasering = false;
@@ -226,16 +238,80 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   Offset? _activeTipWorld;
   Offset? _hoverWorld;
   bool _hoverIsStylus = false;
+  bool _hoverIsInvertedStylus = false;
+  int _lastHoverStylusButtons = 0;
+  ({int button, int ms})? _lastHoverBarrelTap;
+  Timer? _barrelPairWindow;
+  ({EduStylusHardwareAction button, bool hover})? _lastBarrelEvent;
+  StreamSubscription<EduStylusHardwareAction>? _stylusHardwareSub;
+  bool _isCurrentRoute = true;
   List<Offset> _lassoPoints = const [];
   Size _lastViewport = Size.zero;
 
   static const _laserLifetimeMs = 1100;
+  static const _barrelDoubleTapWindowMs = 450;
 
   int get _nowMs => clock.now().millisecondsSinceEpoch;
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final isCurrent = ModalRoute.isCurrentOf(context) ?? true;
+    if (_isCurrentRoute != isCurrent || _stylusHardwareSub == null) {
+      _isCurrentRoute = isCurrent;
+      _syncStylusHardwareSubscription();
+    }
+  }
+
+  void _syncStylusHardwareSubscription() {
+    if (!_isCurrentRoute || widget.onEditShortcut == null) {
+      unawaited(_stylusHardwareSub?.cancel());
+      _stylusHardwareSub = null;
+      _lastHoverStylusButtons = 0;
+      _lastHoverBarrelTap = null;
+      _barrelPairWindow?.cancel();
+      _barrelPairWindow = null;
+      _lastBarrelEvent = null;
+      return;
+    }
+    _stylusHardwareSub ??= EduStylusHardware.events.listen(
+      _handleStylusHardwareAction,
+      onError: (_, _) {},
+    );
+  }
+
+  void _handleStylusHardwareAction(EduStylusHardwareAction action, {bool hover = false}) {
+    if (!mounted || !_isCurrentRoute) return;
+    final cb = widget.onEditShortcut;
+    if (cb == null) return;
+    if (action != EduStylusHardwareAction.toggleEraser) {
+      // Pair one hover barrel release with its Android key release, never two same-source events.
+      _barrelPairWindow?.cancel();
+      _barrelPairWindow = null;
+      if (_lastBarrelEvent == (button: action, hover: !hover)) {
+        _lastBarrelEvent = null;
+        return;
+      }
+      _lastBarrelEvent = (button: action, hover: hover);
+      _barrelPairWindow = Timer(const Duration(milliseconds: 150), () => _lastBarrelEvent = null);
+    }
+    // Cancel any pending single-tap preview so a hardware double-tap never leaves a stray dot.
+    if (_deferredInk != null || _tapTimer != null) {
+      _deferredInk = null;
+      _tapTimer?.cancel();
+      _tapTimer = null;
+      _gestureTracker.clearPendingStylusTap();
+      if (widget.ink.cancel()) widget.onInkChanged();
+    }
+    cb(EduBoardEditShortcut.toggleEraser);
+  }
+
+  @override
   void didUpdateWidget(covariant EduBoardCanvas oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if ((oldWidget.onEditShortcut == null) != (widget.onEditShortcut == null)) {
+      _syncStylusHardwareSubscription();
+    }
     if (oldWidget.doc.id != widget.doc.id || oldWidget.ink != widget.ink) {
       _resetInput(oldWidget.ink);
     }
@@ -245,12 +321,19 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   }
 
   void _resetInput(EduInkController ink) {
+    _cancelContacts();
     _cancelPendingPen();
     if (_tapTimer != null || _drawing) ink.cancel();
     _deferredInk = null;
     _activeStylusPointer = null;
     _controlPointer = null;
+    _routedPointer = null;
     _activeTipWorld = null;
+    _lastHoverStylusButtons = 0;
+    _lastHoverBarrelTap = null;
+    _barrelPairWindow?.cancel();
+    _barrelPairWindow = null;
+    _lastBarrelEvent = null;
     _drawing = false;
     _pointers.clear();
     _gestureTracker.reset();
@@ -258,6 +341,8 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
 
   @override
   void dispose() {
+    unawaited(_stylusHardwareSub?.cancel());
+    _stylusHardwareSub = null;
     _resetInput(widget.ink);
     _boardGesture.dispose();
     _fxTicker.dispose();
@@ -384,7 +469,8 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
       widget.tool == EduBoardTool.eraser;
 
   double? _stylusPressure(PointerEvent e) {
-    if (e.kind == PointerDeviceKind.stylus && e.pressureMax > e.pressureMin) {
+    final stylus = e.kind == PointerDeviceKind.stylus || e.kind == PointerDeviceKind.invertedStylus;
+    if (stylus && e.pressureMax > e.pressureMin) {
       return ((e.pressure - e.pressureMin) / (e.pressureMax - e.pressureMin)).clamp(0.0, 1.0);
     }
     return null;
@@ -433,8 +519,62 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     pen?.entry.resolve(GestureDisposition.rejected);
   }
 
+  bool _acceptsContact(PointerDownEvent event) =>
+      _activeStylusPointer == null &&
+      (event.kind == PointerDeviceKind.stylus || event.kind == PointerDeviceKind.invertedStylus ||
+          event.buttons == 0 || event.buttons & kPrimaryButton != 0);
+
+  // Gesture recognizers report the edit after the raw event has traversed
+  // the canvas. Ink commits in its own listener and supplies its pointer.
+  void _onChildEdit(String stepId, String componentId, int? pointerId) {
+    final pointer = pointerId ?? _routedPointer;
+    if (pointer == null) {
+      // Keyboard and picker edits arrive after the original gesture has ended.
+      if (componentId == EduBoardVisualTarget.embeddedUi.name) widget.onLiveEdit?.call(stepId);
+      return;
+    }
+    final contact = EduBoardInteractionContact(stepId: stepId, componentId: componentId, pointerId: pointer);
+    if (_contacts.containsKey(contact)) _edits.add(contact);
+  }
+
+  void _onContact(EduBoardInteractionContact contact, EduBoardContactPhase phase) {
+    if (phase == EduBoardContactPhase.down) {
+      _contacts.update(contact, (count) => count + 1, ifAbsent: () => 1);
+      widget.onInteractionContact?.call(contact, phase);
+    } else if (phase == EduBoardContactPhase.up) {
+      // Flutter resolves tap/drag callbacks after routing the raw pointer up.
+      // Keep the inhibitor until the winning control can report its edit.
+      scheduleMicrotask(() => _releaseContact(contact, cancelled: false));
+    } else {
+      _releaseContact(contact, cancelled: true);
+    }
+  }
+
+  void _releaseContact(EduBoardInteractionContact contact, {required bool cancelled}) {
+    final count = _contacts[contact];
+    if (count == null) return;
+    final edited = count == 1 && _edits.remove(contact);
+    if (count == 1) {
+      _contacts.remove(contact);
+    } else {
+      _contacts[contact] = count - 1;
+    }
+    widget.onInteractionContact?.call(
+      contact,
+      cancelled ? EduBoardContactPhase.cancel : edited ? EduBoardContactPhase.edited : EduBoardContactPhase.up,
+    );
+  }
+
+  void _cancelContacts({int? exceptPointer}) {
+    for (final entry in _contacts.entries.toList()) {
+      if (entry.key.pointerId == exceptPointer) continue;
+      for (var i = 0; i < entry.value; i++) {
+        _releaseContact(entry.key, cancelled: true);
+      }
+    }
+  }
+
   void _onChildLock(bool locked) {
-    _childLocked = locked;
     if (locked) {
       widget.onInteractiveTouch?.call();
       if (_panning) {
@@ -446,14 +586,47 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   }
 
   void _handlePointerHover(PointerHoverEvent e) {
-    final isStylus = e.kind == PointerDeviceKind.stylus || e.kind == PointerDeviceKind.invertedStylus;
+    final isInverted = e.kind == PointerDeviceKind.invertedStylus;
+    final isStylus = e.kind == PointerDeviceKind.stylus || isInverted;
+    const barrelMask = kPrimaryStylusButton | kSecondaryStylusButton;
+    if (e.kind == PointerDeviceKind.stylus && widget.onEditShortcut != null) {
+      final pressed = e.buttons & barrelMask;
+      final released = _lastHoverStylusButtons & ~pressed;
+      _lastHoverStylusButtons = pressed;
+      if (released == kPrimaryStylusButton || released == kSecondaryStylusButton) {
+        final nowMs = e.timeStamp.inMilliseconds;
+        final prev = _lastHoverBarrelTap;
+        if (prev != null &&
+            prev.button == released &&
+            nowMs >= prev.ms &&
+            nowMs - prev.ms <= _barrelDoubleTapWindowMs) {
+          _lastHoverBarrelTap = null;
+          _handleStylusHardwareAction(
+            released == kPrimaryStylusButton
+                ? EduStylusHardwareAction.primaryBarrel
+                : EduStylusHardwareAction.secondaryBarrel,
+            hover: true,
+          );
+        } else {
+          _lastHoverBarrelTap = (button: released, ms: nowMs);
+        }
+      }
+    } else {
+      _lastHoverStylusButtons = 0;
+    }
     if (!isStylus && !_isInkTool && widget.tool != EduBoardTool.laser) {
-      if (_hoverWorld != null) setState(() => _hoverWorld = null);
+      if (_hoverWorld != null || _hoverIsInvertedStylus) {
+        setState(() {
+          _hoverWorld = null;
+          _hoverIsInvertedStylus = false;
+        });
+      }
       return;
     }
     setState(() {
       _hoverWorld = _liveCamera.screenToWorld(e.localPosition);
       _hoverIsStylus = isStylus;
+      _hoverIsInvertedStylus = isInverted;
     });
   }
 
@@ -471,7 +644,15 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     }
   }
 
+  // Recognizers run synchronously after the raw listener. A later keyboard
+  // edit is independent even if a finger is still touching the canvas.
+  void _routePointer(int pointer) {
+    if (_routedPointer == null) scheduleMicrotask(() => _routedPointer = null);
+    _routedPointer = pointer;
+  }
+
   void _handlePointerDown(PointerDownEvent e) {
+    _routePointer(e.pointer);
     final isStylus = e.kind == PointerDeviceKind.stylus || e.kind == PointerDeviceKind.invertedStylus;
     // Android can report just the barrel button bits on pen contact.
     if (!isStylus && e.buttons != 0 && (e.buttons & kPrimaryButton) == 0) return;
@@ -500,6 +681,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
 
     // Preempt a resting palm, including any tentative touch stroke or pinch.
     if (isStylus) {
+      _cancelContacts(exceptPointer: e.pointer);
       _pointers.clear();
       _cancelTouchInk();
       _panning = false;
@@ -511,7 +693,14 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
       _pinchStartCam = null;
       _pinchMovedNotified = false;
       _activeStylusPointer = e.pointer;
-      if (_hoverWorld != null) setState(() => _hoverWorld = null);
+      _lastHoverStylusButtons = 0;
+      _lastHoverBarrelTap = null;
+      if (_hoverWorld != null || _hoverIsInvertedStylus) {
+        setState(() {
+          _hoverWorld = null;
+          _hoverIsInvertedStylus = false;
+        });
+      }
       if (_controlPointer == e.pointer) return;
       if (widget.stylusOnly && widget.tool != EduBoardTool.pan) {
         if (_isInkTool && e.kind == PointerDeviceKind.stylus && e.buttons == kPrimaryButton) {
@@ -523,6 +712,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     } else {
       _pointers[e.pointer] = e.localPosition;
       _hoverWorld = null;
+      _hoverIsInvertedStylus = false;
 
       // A resting palm between taps must not resolve the first tap. Keep
       // tracking fingers so intentional pinch and undo/redo still work.
@@ -648,6 +838,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   }
 
   void _handlePointerMove(PointerMoveEvent e) {
+    _routePointer(e.pointer);
     if (_controlPointer == e.pointer) return;
     final pen = _pendingPen;
     if (pen != null && pen.down.pointer == e.pointer) {
@@ -678,6 +869,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
         if (!_gestureTracker.isPinching) return;
         if (!_pinchMovedNotified) {
           _pinchMovedNotified = true;
+          _cancelContacts();
           widget.onUserMoved();
         }
         final pts = _pointers.values.toList();
@@ -731,11 +923,14 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     if (widget.ink.lastErasedStrokes.isNotEmpty) {
       _spawnErasedGhosts(widget.ink.lastErasedStrokes);
     }
+    final moved = _activeTipWorld != world;
     setState(() => _activeTipWorld = world);
+    if (!changed && moved) _bumpInkFx();
     if (changed) widget.onInkChanged();
   }
 
   void _handlePointerUpOrCancel(PointerEvent e, {required bool cancelled}) {
+    _routePointer(e.pointer);
     if (_pendingPen?.down.pointer == e.pointer) {
       if (!cancelled) {
         // Flutter sweeps unresolved taps after the up event has been routed.
@@ -927,14 +1122,16 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     final chalk = widget.surface == EduBoardSurface.chalkboard;
     final darkBoard = chalk;
 
-    final paperColor = switch (widget.surface) {
+    final desk = theme.extension<EduStudioPalette>();
+    final studio = desk?.isDark == chalk ? desk : null;
+    final paperColor = studio?.boardPaper ?? switch (widget.surface) {
       EduBoardSurface.chalkboard => const Color(0xFF182822),
       EduBoardSurface.gridPaper => const Color(0xFFF6F9FC),
       EduBoardSurface.whiteboard => const Color(0xFFFAF9F5),
     };
-    final accentColor = chalk ? const Color(0xFF7CC4FF) : scheme.primary;
-    final headerTextColor = chalk ? const Color(0xFFEAF4EE) : scheme.onSurface;
-    final dividerColor = chalk ? const Color(0xFF3A574B) : scheme.outlineVariant.withValues(alpha: 0.72);
+    final accentColor = studio?.accent ?? (chalk ? const Color(0xFF7CC4FF) : scheme.primary);
+    final headerTextColor = studio?.ink ?? (chalk ? const Color(0xFFEAF4EE) : scheme.onSurface);
+    final dividerColor = studio?.hairline ?? (chalk ? const Color(0xFF3A574B) : scheme.outlineVariant.withValues(alpha: 0.72));
     final drawingMode =
         ((_isInkTool || widget.tool == EduBoardTool.laser) && !widget.stylusOnly) || widget.tool == EduBoardTool.lasso;
 
@@ -980,10 +1177,18 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
           width: placed.rect.width,
           child: _MeasureHeight(
             onHeight: (h) => widget.onCardMeasured(placed.step.id, h),
-            child: widget.cardBuilder(
-              context,
-              placed.step,
-              placed.step.id == widget.activeStepId,
+            child: EduBoardGestureLock(
+              stepId: placed.step.id,
+              onLockChanged: _onChildLock,
+              acceptsPointer: _acceptsContact,
+              onContact: _onContact,
+              onVisualUsable: drawingMode ? null : widget.onVisualUsable,
+              onEdit: _onChildEdit,
+              child: widget.cardBuilder(
+                context,
+                placed.step,
+                placed.step.id == widget.activeStepId,
+              ),
             ),
           ),
         ),
@@ -1005,6 +1210,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
                 camera: cam,
                 surface: widget.surface,
                 systemDark: darkBoard,
+                grid: studio?.boardGrid,
               ),
             ),
           ),
@@ -1136,7 +1342,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
                       stepRects: stepRects,
                       columnTopStepRects: columnTopStepRects,
                       accentColor: accentColor,
-                      pillBg: chalk ? const Color(0xFF1F362E) : paperColor,
+                      pillBg: studio?.surfaceContainer ?? (chalk ? const Color(0xFF1F362E) : paperColor),
                       textColor: chalk ? const Color(0xFFE7F5EE) : scheme.onSurface,
                       labelStyle: theme.textTheme.labelSmall!,
                     ),
@@ -1193,8 +1399,10 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
                     quickStylusTool: widget.quickStylusTool,
                     inkWeight: widget.inkWeight,
                     activeTipGetter: () => _activeTipWorld,
+                    activeEraseRadius: widget.ink.isErasing ? widget.ink.activeEraseRadius : null,
                     hoverWorld: _hoverWorld,
                     hoverIsStylus: _hoverIsStylus,
+                    hoverIsInvertedStylus: _hoverIsInvertedStylus,
                     repaint: _inkFxTick,
                   ),
                 ),
@@ -1244,7 +1452,13 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
           color: paperColor,
           child: MouseRegion(
             onExit: (_) {
-              if (_hoverWorld != null) setState(() => _hoverWorld = null);
+              _lastHoverStylusButtons = 0;
+              if (_hoverWorld != null || _hoverIsInvertedStylus) {
+                setState(() {
+                  _hoverWorld = null;
+                  _hoverIsInvertedStylus = false;
+                });
+              }
             },
             child: Listener(
               behavior: HitTestBehavior.opaque,
@@ -1255,18 +1469,15 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
               onPointerCancel: (e) => _handlePointerUpOrCancel(e, cancelled: true),
               onPointerSignal: _handlePointerSignal,
               child: ClipRect(
-                child: EduBoardGestureLock(
-                  onLockChanged: _onChildLock,
-                  child: StylusControlScope(
-                    claim: _claimControl,
-                    penWrites: widget.stylusOnly && _isInkTool,
-                    child: widget.cameraListenable != null
-                        ? ValueListenableBuilder<EduBoardCamera>(
-                            valueListenable: widget.cameraListenable!,
-                            builder: (_, cam, _) => buildViewportStack(viewport, cam),
-                          )
-                        : buildViewportStack(viewport, widget.camera),
-                  ),
+                child: StylusControlScope(
+                  claim: _claimControl,
+                  penWrites: widget.stylusOnly && _isInkTool,
+                  child: widget.cameraListenable != null
+                      ? ValueListenableBuilder<EduBoardCamera>(
+                          valueListenable: widget.cameraListenable!,
+                          builder: (_, cam, _) => buildViewportStack(viewport, cam),
+                        )
+                      : buildViewportStack(viewport, widget.camera),
                 ),
               ),
             ),
@@ -1282,11 +1493,13 @@ class _BoardSurfacePainter extends CustomPainter {
     required this.camera,
     required this.surface,
     required this.systemDark,
+    required this.grid,
   });
 
   final EduBoardCamera camera;
   final EduBoardSurface surface;
   final bool systemDark;
+  final Color? grid;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1295,8 +1508,8 @@ class _BoardSurfacePainter extends CustomPainter {
     final oy = camera.y % step;
 
     if (surface == EduBoardSurface.gridPaper) {
-      final minorColor = systemDark ? const Color(0xFF1F2D3D) : const Color(0xFFE3ECF6);
-      final majorColor = systemDark ? const Color(0xFF2A3E54) : const Color(0xFFC8D9EC);
+      final minorColor = grid?.withValues(alpha: 0.5) ?? (systemDark ? const Color(0xFF1F2D3D) : const Color(0xFFE3ECF6));
+      final majorColor = grid ?? (systemDark ? const Color(0xFF2A3E54) : const Color(0xFFC8D9EC));
       final minorPaint = Paint()
         ..color = minorColor
         ..strokeWidth = 0.85;
@@ -1322,7 +1535,7 @@ class _BoardSurfacePainter extends CustomPainter {
       return;
     }
 
-    final dotColor = switch (surface) {
+    final dotColor = grid ?? switch (surface) {
       EduBoardSurface.chalkboard => const Color(0xFF2E473E),
       EduBoardSurface.whiteboard => systemDark ? const Color(0xFF2B3A4C) : const Color(0xFFD5DCE5),
       EduBoardSurface.gridPaper => const Color(0xFFD5DCE5),
@@ -1342,7 +1555,7 @@ class _BoardSurfacePainter extends CustomPainter {
       old.camera.y != camera.y ||
       old.camera.zoom != camera.zoom ||
       old.surface != surface ||
-      old.systemDark != systemDark;
+      old.grid != grid || old.systemDark != systemDark;
 }
 
 class _MarkerUnderlinePainter extends CustomPainter {
@@ -1590,8 +1803,10 @@ class _WorldInkPainter extends CustomPainter {
     required this.quickStylusTool,
     required this.inkWeight,
     required this.activeTipGetter,
+    required this.activeEraseRadius,
     required this.hoverWorld,
     required this.hoverIsStylus,
+    required this.hoverIsInvertedStylus,
     super.repaint,
   });
 
@@ -1616,8 +1831,10 @@ class _WorldInkPainter extends CustomPainter {
   final EduBoardTool quickStylusTool;
   final EduInkWeight inkWeight;
   final Offset? Function() activeTipGetter;
+  final double? activeEraseRadius;
   final Offset? hoverWorld;
   final bool hoverIsStylus;
+  final bool hoverIsInvertedStylus;
 
   EduInkRenderStyle get _inkStyle => EduInkRenderStyle.forSurface(surface, darkBoard: darkBoard);
 
@@ -1688,21 +1905,35 @@ class _WorldInkPainter extends CustomPainter {
     // 2. Fading glowing laser pointer comet trail
     _drawFadingLaserTrail(canvas, laserTrail, nowMs);
 
-    // 3. Live tactile nib / eraser / Apple Pencil hover preview ring
+    // 3. Live tactile nib / pressure-scaled eraser / Apple Pencil hover preview ring
     final cursorWorld = activeTipWorld ?? hoverWorld;
     if (cursorWorld != null) {
-      final previewTool = hoverIsStylus && activeTool == EduBoardTool.pan ? quickStylusTool : activeTool;
+      final erasingActive = activeTipWorld != null && activeEraseRadius != null;
+      final previewTool = erasingActive || (activeTipWorld == null && hoverIsInvertedStylus)
+          ? EduBoardTool.eraser
+          : (hoverIsStylus && activeTool == EduBoardTool.pan ? quickStylusTool : activeTool);
       if (previewTool == EduBoardTool.eraser) {
-        final r = activeTipWorld != null ? ink.activeEraseRadius : 16.0 / camera.zoom.clamp(0.3, 4.0);
-        canvas.drawCircle(cursorWorld, r, Paint()..color = const Color(0xFFDB4B37).withValues(alpha: 0.10));
+        final r = activeEraseRadius ?? 16.0 / camera.zoom.clamp(0.3, 4.0);
+        canvas.drawCircle(
+          cursorWorld,
+          r,
+          Paint()..color = const Color(0xFFDB4B37).withValues(alpha: erasingActive ? 0.14 : 0.10),
+        );
         canvas.drawCircle(
           cursorWorld,
           r,
           Paint()
-            ..color = const Color(0xFFDB4B37).withValues(alpha: 0.72)
+            ..color = const Color(0xFFDB4B37).withValues(alpha: erasingActive ? 0.85 : 0.72)
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.4 / camera.zoom.clamp(0.4, 2.5),
+            ..strokeWidth = (erasingActive ? 1.7 : 1.4) / camera.zoom.clamp(0.4, 2.5),
         );
+        if (erasingActive) {
+          canvas.drawCircle(
+            cursorWorld,
+            2.2 / camera.zoom.clamp(0.4, 2.5),
+            Paint()..color = const Color(0xFFDB4B37).withValues(alpha: 0.75),
+          );
+        }
       } else if (previewTool == EduBoardTool.laser) {
         final r = 5.0 / camera.zoom.clamp(0.4, 2.5);
         canvas.drawCircle(cursorWorld, r * 1.8, Paint()..color = const Color(0xFFFF3B30).withValues(alpha: 0.25));
@@ -1862,6 +2093,10 @@ class _WorldInkPainter extends CustomPainter {
       old.chalk != chalk ||
       old.reducedMotion != reducedMotion ||
       old.hoverWorld != hoverWorld ||
+      old.hoverIsStylus != hoverIsStylus ||
+      old.hoverIsInvertedStylus != hoverIsInvertedStylus ||
+      old.activeTool != activeTool ||
+      old.activeEraseRadius != activeEraseRadius ||
       old.lassoPoints.length != lassoPoints.length ||
       !identical(old.activeLassoPolygon, activeLassoPolygon) ||
       old.activeLassoHighlightRect != activeLassoHighlightRect ||

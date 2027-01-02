@@ -34,6 +34,7 @@ Future<void> showEduFocusControlSheet(BuildContext context, {required EduFocusTi
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
+    showDragHandle: false,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
     builder: (sheetContext) {
