@@ -29,6 +29,7 @@ import '../../state/sessions_state.dart' show currentSessionProvider;
 import '../chat/dsh_ui/dsh_ui_scope.dart';
 import '../chat/render/code_block.dart';
 import '../chat/render/math_syntax.dart' show normalizeMath;
+import '../common/focus_hygiene.dart';
 import '../common/pressable.dart';
 import '../onboarding/edu_onboarding_launch.dart' show eduShouldTrackOnboardingMilestones;
 import '../shell/adaptive/adaptive_layout.dart' show WindowClass;
@@ -248,6 +249,7 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
         (container.read(eduHostScopeProvider) != origin.host || container.read(currentSessionProvider) != scope?.sessionId)) {
       return;
     }
+    dismissEditableFocus();
     container?.read(eduBoardExpandPolicyProvider.notifier).recordManualExpand(doc.id);
 
     final shellWindow = AdaptiveChrome.maybeOf(context)?.layout.window ?? MediaQuery.sizeOf(context);

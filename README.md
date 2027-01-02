@@ -17,7 +17,8 @@
   <b><a href="https://polypilot-lab.github.io/dsh-edu-site/#practice">在线试做一道题</a></b> ·
   <a href="https://github.com/PolyPilot-Lab/dsh-edu/releases"><b>下载 macOS / Android 客户端</b></a> ·
   <a href="docs/guide/zh/02-models.md">配置模型</a> ·
-  <a href="https://polypilot-lab.github.io/dsh-edu-site/">官网</a>（<a href="https://github.com/PolyPilot-Lab/dsh-edu-site">源码</a>）
+  <a href="https://polypilot-lab.github.io/dsh-edu-site/">官网</a>（<a href="https://github.com/PolyPilot-Lab/dsh-edu-site">源码</a>） ·
+  <a href="#体验群与反馈">体验群</a>
 </p>
 
 <p align="center">
@@ -127,6 +128,16 @@
 | `runtime/` | 上游 DSH 本机运行时装配、补丁链与测试（含 `runtime/tests/dsh-edu-ledger.test.mjs`、`runtime/tests/dsh-edu-opt.test.mjs`） |
 | `legacy/web-plugin/` | 早期 DSH Web 互动白板插件归档（`dsh-polypilot-edu`，MIT 许可） |
 | `ASSETS.md` / `NOTICE` / `THIRD_PARTY_NOTICES.md` | 原创素材说明、上游致谢与第三方许可声明 |
+
+## 体验群与反馈
+
+欢迎扫码加入 **DSH-EDU QQ 体验群**，交流使用体验、获取预发布更新；提交 Bug、功能建议或课件解析/白板反馈，请直接 [提 Issue](https://github.com/PolyPilot-Lab/dsh-edu/issues/new/choose)（详见 [CONTRIBUTING.md](CONTRIBUTING.md)）。
+
+<p align="center">
+  <img src="docs/assets/edu-qq-group-qr.png" alt="DSH-EDU QQ 体验群二维码" width="220">
+  <br>
+  <sub>使用手机 QQ 扫码加入「DSH-EDU体验群」</sub>
+</p>
 
 ## 本地开发与验证
 

@@ -17,7 +17,8 @@
   <b><a href="https://polypilot-lab.github.io/dsh-edu-site/#practice">Try a Live Problem Online</a></b> ·
   <a href="https://github.com/PolyPilot-Lab/dsh-edu/releases"><b>Download for macOS / Android</b></a> ·
   <a href="docs/guide/en/02-models.md">Set up a model</a> ·
-  <a href="https://polypilot-lab.github.io/dsh-edu-site/">Website</a> (<a href="https://github.com/PolyPilot-Lab/dsh-edu-site">source</a>)
+  <a href="https://polypilot-lab.github.io/dsh-edu-site/">Website</a> (<a href="https://github.com/PolyPilot-Lab/dsh-edu-site">source</a>) ·
+  <a href="#community-and-feedback">Community</a>
 </p>
 
 <p align="center">
@@ -125,6 +126,16 @@ The preview below automatically adapts to GitHub's light and dark themes:
 | `runtime/` | Upstream DSH local runtime assembly, patch chain, and tests (including `runtime/tests/dsh-edu-ledger.test.mjs` and `runtime/tests/dsh-edu-opt.test.mjs`) |
 | `legacy/web-plugin/` | Archived early DSH Web interactive whiteboard plugin (`dsh-polypilot-edu`, MIT licensed) |
 | `ASSETS.md` / `NOTICE` / `THIRD_PARTY_NOTICES.md` | Original asset catalog, upstream attributions, and third-party license notices |
+
+## Community and Feedback
+
+Scan the QR code below with QQ to join the **DSH-EDU QQ Beta Group** (Chinese) for release updates and study-workflow discussion, or [open a GitHub Issue](https://github.com/PolyPilot-Lab/dsh-edu/issues/new/choose) for bug reports, feature requests, and courseware/whiteboard feedback (see [CONTRIBUTING.en.md](CONTRIBUTING.en.md)).
+
+<p align="center">
+  <img src="docs/assets/edu-qq-group-qr.png" alt="DSH-EDU QQ beta group QR code" width="220">
+  <br>
+  <sub>Scan with QQ to join the "DSH-EDU体验群" group</sub>
+</p>
 
 ## Verification
 
