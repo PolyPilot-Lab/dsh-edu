@@ -33,9 +33,13 @@ List<String> _captureClipboard(WidgetTester tester) {
   return copied;
 }
 
-Widget _wrapStudio(Widget child, {Brightness brightness = Brightness.light}) => MaterialApp(
+Widget _wrapStudio(Widget child, {Brightness brightness = Brightness.light, double textScale = 1.0}) => MaterialApp(
   debugShowCheckedModeBanner: false,
   theme: applyEduStudioTheme(testTheme(brightness)),
+  builder: (context, inner) => MediaQuery(
+    data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)),
+    child: inner!,
+  ),
   home: Scaffold(body: child),
 );
 
@@ -602,23 +606,23 @@ void main() {
       for (final (size, scale, brightness, clozeOn) in cases) {
         _setViewport(tester, size);
         await tester.pumpWidget(
-          MediaQuery(
-            data: MediaQueryData(size: size, textScaler: TextScaler.linear(scale)),
-            child: _wrapStudio(
-              EduCheatSheetSheet(
-                entries: longSubjectEntries,
-                initialClozeEnabled: clozeOn,
-                options: const EduCheatSheetOptions(
-                  firstStepHints: ['先判型再变形'],
-                  examTrapWarnings: ['检查积分上下限与符号'],
-                ),
-                onSaveExport: (_, _, _) async => '已保存',
+          _wrapStudio(
+            EduCheatSheetSheet(
+              entries: longSubjectEntries,
+              initialClozeEnabled: clozeOn,
+              options: const EduCheatSheetOptions(
+                firstStepHints: ['先判型再变形'],
+                examTrapWarnings: ['检查积分上下限与符号'],
               ),
-              brightness: brightness,
+              onSaveExport: (_, _, _) async => '已保存',
             ),
+            brightness: brightness,
+            textScale: scale,
           ),
         );
         await tester.pumpAndSettle();
+        final appliedScale = MediaQuery.textScalerOf(tester.element(find.byType(EduCheatSheetSheet))).scale(10);
+        expect(appliedScale, closeTo(scale * 10, 0.01));
         expect(tester.takeException(), isNull, reason: 'Overflow on $size / ${scale}x / $brightness / cloze=$clozeOn');
       }
     });
