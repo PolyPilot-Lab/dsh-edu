@@ -87,7 +87,24 @@ void main() {
       expect(isEduSuppressedReasoning(_englishCot), isTrue);
       expect(isEduSuppressedReasoning('**Thinking Process:**\n1. 先分析题目'), isTrue);
       expect(isEduSuppressedReasoning(_internalProtocolCot), isTrue);
+      for (final leaked in const [
+        '先构思讲解结构，再输出 dsh-board 块给学生看。',
+        '用 `dsh-board` 展示第一步推导过程。',
+        '这一步只发一个 dsh-board-patch 局部更新即可。',
+        '用 `dsh-board-patch` 补画辅助线。',
+        '插入 dsh-board-cue 引导视线聚焦到顶点。',
+        '用 `dsh-board-cue` 高亮关键等式。',
+        '这里改用 dsh-ui 卡片或者 `dsh-ui` 表格呈现。',
+        '把隐藏提示写进 <dsh-note> 或 `dsh-note` 中。',
+        '不要在移动端调用 ledger.mjs 或 `ledger.mjs` 记录。',
+      ]) {
+        expect(isEduSuppressedReasoning(leaked), isTrue, reason: leaked);
+        expect(thinkingPreview(leaked, edu: true), isEmpty, reason: leaked);
+      }
+      const pureChineseMath = '先设方程两根为 x₁、x₂，由韦达定理得 x₁ + x₂ = 5，再代入判别式验证。';
       expect(isEduSuppressedReasoning('先理清已知条件，再分步推导结论。'), isFalse);
+      expect(isEduSuppressedReasoning(pureChineseMath), isFalse);
+      expect(thinkingPreview(pureChineseMath, edu: true), pureChineseMath);
 
       expect(thinkingPreview(_englishCot, edu: true), isEmpty);
       expect(thinkingPreview(_internalProtocolCot, edu: true), isEmpty);

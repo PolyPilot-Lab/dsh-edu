@@ -92,7 +92,7 @@ class ThinkingPill extends StatefulWidget {
 /// Internal protocol or skill tokens that must not leak into student-facing
 /// thinking previews even when surrounded by Chinese prose.
 final _eduInternalCotMarker = RegExp(
-  r'```?\s*dsh-(?:board|ui|note)\b|<dsh-note\b|\bledgerKey\b|\b(?:edu-board|edu-practice|edu-source|dsh-edu)\b|\bSKILL\.md\b',
+  r'\bdsh-(?:board(?:-(?:patch|cue))?|ui|note)\b|\bledgerKey\b|\bledger\.mjs\b|\b(?:edu-board|edu-practice|edu-source|dsh-edu)\b|\bSKILL\.md\b',
   caseSensitive: false,
 );
 
