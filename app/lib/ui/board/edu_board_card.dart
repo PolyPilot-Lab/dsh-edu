@@ -156,6 +156,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
   final GlobalKey _whyKey = GlobalKey();
   final GlobalKey _labKey = GlobalKey();
   final GlobalKey _embeddedUiKey = GlobalKey();
+  final _carriedVisuals = <EduBoardVisualTarget>{};
   ({bool title, bool formula, bool body, bool why, bool lab, bool embeddedUi})? _revealed;
   EduBoardCardAnchors _lastAnchors = EduBoardCardAnchors(const {});
   bool _anchorMeasureScheduled = false;
@@ -179,9 +180,20 @@ class _EduBoardCardState extends State<EduBoardCard> {
     final newScope = oldWidget.step.id != widget.step.id ||
         oldWidget.boardId != widget.boardId ||
         oldWidget.contentRevision != widget.contentRevision;
+    final frames = widget.visualFrames;
+    if (newScope || oldWidget.visualFrames != frames || oldWidget.explainingPrediction != widget.explainingPrediction) {
+      _carriedVisuals.clear();
+      // A lecture starting under a finger freezes its new clock at zero.
+      // Keep that already usable control visible through the first resume.
+      if (!newScope && oldWidget.visualFrames == null && frames != null) {
+        for (final frame in frames.value) {
+          if (frame.stepId == widget.step.id && frame.frozenByLearner) _carriedVisuals.add(frame.target);
+        }
+      }
+    }
     if (newScope ||
         uiChanged ||
-        (oldWidget.onVisualAnchorsMeasured == null) != (widget.onVisualAnchorsMeasured == null) ||
+        oldWidget.onVisualAnchorsMeasured != widget.onVisualAnchorsMeasured ||
         oldWidget.step.formula != widget.step.formula ||
         oldWidget.step.title != widget.step.title ||
         oldWidget.step.body != widget.step.body ||
@@ -419,6 +431,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
     final labFrame = frames?.where((frame) => frame.target == EduBoardVisualTarget.lab).firstOrNull;
     final uiFrame = frames?.where((frame) => frame.target == EduBoardVisualTarget.embeddedUi).firstOrNull;
     double progressFor(EduBoardVisualFrame? frame) {
+      if (frame != null && _carriedVisuals.contains(frame.target)) return 1.0;
       final progress = frame?.revealProgress ?? wp;
       return disableAnim && progress > 0 ? 1.0 : progress;
     }
@@ -931,6 +944,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
     // explanation. Other voice-held cards retain only their layout geometry.
     final visible = rawProgress > 0 ||
         widget.explainingPrediction ||
+        _carriedVisuals.isNotEmpty ||
         (hasInteractive && (frames?.any((frame) => frame.revealProgress > 0) ?? false));
     if (widget.onVisualAnchorsMeasured != null) {
       final revealed = (

@@ -1597,7 +1597,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     );
   }
 
-  bool get _canFollow => !_detached && !_overview && !_ink.hasActive && !(_player?.advancementInhibited ?? false);
+  bool get _interactionInProgress =>
+      _ink.hasActive || (_player?.advancementInhibited ?? _activeFollow.standaloneInhibited);
+  bool get _canFollow => !_detached && !_overview && !_interactionInProgress;
 
   EduBoardVisualFollow get _activeFollow {
     final scope = (docId: _doc.id, contentRevision: _contentRevision, stepId: _doc.steps[_activeIndex].id);
@@ -1637,6 +1639,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   void _returnToActiveStep() {
+    if (_interactionInProgress || _viewport.isEmpty || _revealedCount == 0) return;
     _reattach();
     _focusStep(_activeIndex);
   }
@@ -2007,9 +2010,22 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
   }
 
+  void _holdStandaloneEdit(String stepId) {
+    final follow = _activeFollow;
+    if (stepId != follow.scope.stepId || follow.standaloneHeld) return;
+    final step = _doc.steps[_activeIndex];
+    if (_locked(step) || ref.read(readAloudProvider).phaseOf(_readIdFor(step)) == ReadAloudPhase.idle) return;
+    _cameraNotifier.stopGlide();
+    setState(() => follow.standaloneHeld = true);
+  }
+
   void _onInteractionContact(EduBoardInteractionContact contact, EduBoardContactPhase phase) {
+    final edited = _activeFollow.recordContact(contact, phase);
     final player = _player;
-    if (player == null) return;
+    if (player == null) {
+      if (edited) _holdStandaloneEdit(contact.stepId);
+      return;
+    }
     final held = player.interactionHeld;
     player.onInteractionContact(contact, phase);
     if (phase == EduBoardContactPhase.cancel) {
@@ -2025,7 +2041,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   void _continueFromInteractionHold() {
     final player = _player;
-    if (player == null) return;
+    if (player == null) {
+      setState(() => _activeFollow.standaloneHeld = false);
+      return;
+    }
     _handlePlayerEffects(player.continueFromInteractionHold(nowMs: _playerNowMs()));
     _syncPlayerWriteProgress();
     setState(() {});
@@ -2353,6 +2372,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   void _onReadAloudChanged(ReadAloudState? prev, ReadAloudState next) {
     if (!mounted || _doc.steps.isEmpty) return;
+    if (prev?.id != next.id || next.phase == ReadAloudPhase.idle) _visualFollow?.standaloneHeld = false;
     if (next.phase != ReadAloudPhase.idle) {
       _pendingSwitchPlayback = _ManualSwitchPlayback.none;
       if (_awaitingLedger && _isPlayerRunning) _interruptLectureForQuestion();
@@ -2531,7 +2551,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _pendingSwitchPlayback = _ManualSwitchPlayback.none;
     // Only a toolbar restart may wrap from the last card back to the first.
     final prevIndex = fromIndex ?? _activeIndex;
-    final startIdx = startIndex ?? (_activeIndex >= _doc.steps.length - 1 && _doc.steps.length > 1 ? 0 : _activeIndex);
+    // A drag belongs to the visible card. Wrapping now would unmount it and
+    // hand the pointer to a player that rejects the old step's edit event.
+    final wrap = _activeIndex >= _doc.steps.length - 1 && _doc.steps.length > 1 && !_activeFollow.hasActiveContact;
+    final startIdx = startIndex ?? (wrap ? 0 : _activeIndex);
     final paceCtrl = ref.read(eduBoardWritePaceProvider.notifier);
     final advanceCtrl = ref.read(eduBoardAdvanceModeProvider.notifier);
     if (!paceCtrl.isLoaded || !advanceCtrl.isLoaded) {
@@ -2556,7 +2579,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             }
             return;
           }
-          _startLectureWalkthrough(glideCamera: glideCamera, startIndex: startIdx, fromIndex: prevIndex);
+          _startLectureWalkthrough(glideCamera: glideCamera, startIndex: startIndex, fromIndex: prevIndex);
         }),
       );
       return;
@@ -2576,6 +2599,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       fallbackCues: _cuesForStep,
       committedPredictions: _unlockedPredictStepIds,
     )..start(fromIndex: startIdx, nowMs: 0);
+    _activeFollow.handOffToLecture(player.onInteractionContact);
     _player = player;
     _syncPlayerWriteProgress();
     _writingNotifier.finishNow();
@@ -3670,11 +3694,17 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             showTeacherCues: _cueOverlay.showCues,
             stepAnchors: _measuredAnchors,
             anchorVersion: _anchorVersion,
-            onInteractionContact: _onInteractionContact,
+            onInteractionContact: (contact, phase) {
+              if (mounted && revision == _contentRevision) _onInteractionContact(contact, phase);
+            },
             onLiveEdit: (stepId) {
               if (!mounted || revision != _contentRevision) return;
               final player = _player;
-              if (player == null || !player.onLiveEdit(stepId)) return;
+              if (player == null) {
+                _holdStandaloneEdit(stepId);
+                return;
+              }
+              if (!player.onLiveEdit(stepId)) return;
               // Keyboard edits have no pointer-down event to interrupt a pan.
               _cameraNotifier.stopGlide();
               _syncPlayerWriteProgress();
@@ -5021,7 +5051,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                       ),
                     ),
                   ),
-                if (_player?.interactionHeld ?? false)
+                if (_player?.interactionHeld ?? follow.standaloneHeld)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
                     child: ActionChip(

@@ -25,6 +25,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 const _phone = Size(360, 640);
 const _lab = {'type': 'tangent', 'at': 1, 'label': '切线实验'};
 const _ui = {'type': 'metric', 'label': '斜率', 'value': '2'};
+const _input = {
+  'v': 2,
+  'type': 'stack',
+  'data': {'note': ''},
+  'children': [
+    {'type': 'textField', 'label': '观察结果', 'bind': 'note'},
+  ],
+};
 const _lateLab = (
   title: null,
   formula: null,
@@ -34,23 +42,28 @@ const _lateLab = (
   embeddedUi: null,
 );
 
-EduBoardDoc _doc({String id = 'demo', String title = '观察切线', Map<String, Object?> fields = const {}}) =>
-    parseEduBoardMap({
-      'id': id,
-      'title': '切线与斜率',
-      'steps': [
-        {
-          'id': 's',
-          'title': title,
-          'formula': 'y=x^2',
-          'body': List.filled(14, '在曲线上选择一点，观察切线的方向。').join('\n\n'),
-          'say': '先观察，代入公式，然后观察切线。',
-          'blockPhrases': {'formula': '代入公式', 'lab': '观察切线'},
-          'lab': _lab,
-          ...fields,
-        },
-      ],
-    })!;
+EduBoardDoc _doc({
+  String id = 'demo',
+  String title = '观察切线',
+  Map<String, Object?> fields = const {},
+  bool twoSteps = false,
+}) => parseEduBoardMap({
+  'id': id,
+  'title': '切线与斜率',
+  'steps': [
+    for (final stepId in ['s', if (twoSteps) 'next'])
+      {
+        'id': stepId,
+        'title': stepId == 's' ? title : '观察第二条切线',
+        'formula': 'y=x^2',
+        'body': List.filled(14, '在曲线上选择一点，观察切线的方向。').join('\n\n'),
+        'say': '先观察，代入公式，然后观察切线。',
+        'blockPhrases': {'formula': '代入公式', 'lab': '观察切线'},
+        'lab': _lab,
+        ...fields,
+      },
+  ],
+})!;
 
 class _Pace extends EduBoardWritePaceController {
   @override
@@ -85,23 +98,40 @@ class _Speech extends ReadAloudController {
       boundariesComplete: true,
     );
   }
+
+  void finish() => state = ReadAloudState(completedId: _messageId);
 }
 
 EduBoardCanvas _canvas(WidgetTester tester) => tester.widget(find.byType(EduBoardCanvas));
 EduBoardCard _card(WidgetTester tester) => tester.widget(find.byType(EduBoardCard));
 EduBoardCameraNotifier _camera(WidgetTester tester) => _canvas(tester).cameraListenable! as EduBoardCameraNotifier;
 
+void _focus(WidgetTester tester, String stepId, EduCueTarget target) {
+  tester.widget<EduBoardVoiceDock>(find.byType(EduBoardVoiceDock)).onCues([
+    EduBoardCue(id: 'focus', kind: EduCueKind.focus, stepId: stepId, target: target),
+  ]);
+}
+
+void _expectVisible(WidgetTester tester, String stepId, EduCueTarget target) {
+  final canvas = _canvas(tester);
+  final rect = canvas.stepAnchors[stepId]![target]!.shift(canvas.layout.steps[stepId]!.rect.topLeft);
+  final camera = _camera(tester).value;
+  expect(camera.worldToScreen(rect.topLeft).dy, greaterThanOrEqualTo(57.99));
+  expect(camera.worldToScreen(rect.bottomRight).dy, lessThanOrEqualTo(514.01));
+}
+
 Future<({ValueNotifier<EduBoardDoc> doc, _Speech speech})> _open(
   WidgetTester tester, {
   bool reduced = false,
   bool lecture = false,
+  bool twoSteps = false,
   Map<String, Object?> fields = const {},
 }) async {
   SharedPreferences.setMockInitialValues({});
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = _phone;
   addTearDown(tester.view.reset);
-  final doc = ValueNotifier(_doc(fields: fields));
+  final doc = ValueNotifier(_doc(fields: fields, twoSteps: twoSteps));
   addTearDown(doc.dispose);
   final archive = EduBoardArchive(rootDir: () async => throw StateError('memory'));
   final speech = _Speech();
@@ -219,13 +249,13 @@ void main() {
 
     // Place the native lab exactly above the dock with the later UI clipped.
     final current = EduBoardCamera(y: 514 - lab.bottom * 0.8, zoom: 0.8);
-    EduBoardCamera? resolve() => follow.resolve(
-      current: current,
+    EduBoardCamera? resolve({EduBoardCamera? from, bool locked = false}) => follow.resolve(
+      current: from ?? current,
       viewport: _phone,
       topInset: 58,
       bottomInset: 126,
       origin: origin,
-      predictionLocked: false,
+      predictionLocked: locked,
     );
     final both = resolve()!;
     expect(both.worldToScreen(ui.bottomRight).dy, closeTo(514, 0.01));
@@ -233,6 +263,11 @@ void main() {
     follow.cue(EduCueTarget.lab);
     await tester.pump();
     expect(resolve(), isNull);
+
+    // A late full measurement must not pull even a nearby formula into view.
+    final locked = resolve(from: const EduBoardCamera(y: 600, zoom: 0.8), locked: true)!;
+    final title = legacy[EduCueTarget.title]!.shift(origin);
+    expect(locked.worldToScreen(title.bottomRight).dy, closeTo(514, 0.01));
   });
 
   testWidgets('early reveal, formula beat and visual emphasis move the phone camera without changing zoom', (
@@ -275,9 +310,7 @@ void main() {
     await tester.pump();
     expect(camera.isGliding, isTrue);
     final before = camera.value;
-    tester.widget<EduBoardVoiceDock>(find.byType(EduBoardVoiceDock)).onCues(const [
-      EduBoardCue(id: 'title', kind: EduCueKind.focus, stepId: 's', target: EduCueTarget.title),
-    ]);
+    _focus(tester, 's', EduCueTarget.title);
     await tester.pump();
     expect(camera.isGliding, isFalse);
     await tester.pump(const Duration(milliseconds: 650));
@@ -319,9 +352,7 @@ void main() {
     final atLab = camera.value;
     final canvas = _canvas(tester);
     Future<void> cue(EduCueTarget target) async {
-      tester.widget<EduBoardVoiceDock>(find.byType(EduBoardVoiceDock)).onCues([
-        EduBoardCue(id: 'focus', kind: EduCueKind.focus, stepId: 's', target: target),
-      ]);
+      _focus(tester, 's', target);
       await tester.pump();
     }
 
@@ -354,21 +385,7 @@ void main() {
   });
 
   testWidgets('a keyboard edit interrupts a pending pan even after the initiating pointer has lifted', (tester) async {
-    final (:speech, doc: _) = await _open(
-      tester,
-      lecture: true,
-      fields: {
-        'lab': null,
-        'ui': {
-          'v': 2,
-          'type': 'stack',
-          'data': {'note': ''},
-          'children': [
-            {'type': 'textField', 'label': '观察结果', 'bind': 'note'},
-          ],
-        },
-      },
-    );
+    final (:speech, doc: _) = await _open(tester, lecture: true, fields: {'lab': null, 'ui': _input});
     speech.play(500);
     await tester.pump();
     await tester.pump();
@@ -378,9 +395,7 @@ void main() {
     await tester.pump();
     final camera = _camera(tester);
     final before = camera.value;
-    tester.widget<EduBoardVoiceDock>(find.byType(EduBoardVoiceDock)).onCues(const [
-      EduBoardCue(id: 'title', kind: EduCueKind.focus, stepId: 's', target: EduCueTarget.title),
-    ]);
+    _focus(tester, 's', EduCueTarget.title);
     await tester.pump();
     expect(camera.isGliding, isTrue);
     await tester.enterText(field, '切点右移');
@@ -422,6 +437,269 @@ void main() {
     await tester.pump(const Duration(milliseconds: 650));
     expect(back, findsNothing);
     expect(camera.value.y, isNot(dragged.y));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final detached in [false, true]) {
+    testWidgets('same-ID replacement of a tall lab with short text respects detached=$detached', (tester) async {
+      final (:doc, speech: _) = await _open(tester, reduced: true);
+      final camera = _camera(tester);
+      if (detached) {
+        await tester.dragFrom(const Offset(16, 240), const Offset(0, 80));
+        await tester.pump();
+      }
+      final before = camera.value;
+      expect(tester.getBottomRight(find.text('观察切线')).dy, lessThan(0));
+      doc.value = _doc(title: '修订结论', fields: {'lab': null, 'formula': null, 'body': '斜率为二。'});
+      await tester.pump();
+      await tester.pump();
+      if (detached) {
+        expect(camera.value, same(before));
+        await tester.tap(find.byKey(const ValueKey('edu-board-return-live')));
+        await tester.pump();
+      }
+      expect(tester.getTopLeft(find.text('修订结论')).dy, greaterThanOrEqualTo(58));
+      expect(tester.getBottomRight(find.byType(EduBoardCard)).dy, lessThanOrEqualTo(514.01));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('same-ID locked prediction brings only the public heading and question back into view', (tester) async {
+    final (:doc, speech: _) = await _open(tester, reduced: true);
+    expect(tester.getBottomRight(find.text('观察切线')).dy, lessThan(0));
+    doc.value = _doc(
+      title: '预测斜率',
+      fields: {
+        'lab': null,
+        'formula': null,
+        'body': '隐藏答案',
+        'predict': {
+          'question': '斜率如何变化？',
+          'options': ['变大', '变小'],
+        },
+      },
+    );
+    await tester.pump();
+    await tester.pump();
+    _expectVisible(tester, 's', EduCueTarget.title);
+    expect(find.text('斜率如何变化？').hitTestable(), findsOneWidget);
+    expect(find.textContaining('隐藏答案', skipOffstage: false), findsNothing);
+    final before = _camera(tester).value;
+    _focus(tester, 's', EduCueTarget.body);
+    await tester.pump();
+    expect(_camera(tester).value, same(before));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final target in [EduCueTarget.title, EduCueTarget.formula]) {
+    testWidgets('cross-step $target wins over the first lab measurement', (tester) async {
+      final reduced = target == EduCueTarget.title;
+      await _open(tester, reduced: reduced, twoSteps: true);
+      _focus(tester, 'next', target);
+      await tester.pump();
+      await tester.pump();
+      if (!reduced) {
+        await tester.pump(const Duration(milliseconds: 650));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 650));
+      }
+      expect(_canvas(tester).activeStepId, 'next');
+      _expectVisible(tester, 'next', target);
+      _focus(tester, 'next', EduCueTarget.lab);
+      await tester.pump();
+      await tester.pump();
+      if (!reduced) await tester.pump(const Duration(milliseconds: 650));
+      _expectVisible(tester, 'next', EduCueTarget.lab);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('same-frame A to B to A rebinds measurements on the still-active card', (tester) async {
+    await _open(tester, reduced: true, twoSteps: true);
+    _focus(tester, 'next', EduCueTarget.title);
+    _focus(tester, 's', EduCueTarget.lab);
+    await tester.pump();
+    await tester.pump();
+    expect(_canvas(tester).activeStepId, 's');
+    _expectVisible(tester, 's', EduCueTarget.lab);
+    _focus(tester, 's', EduCueTarget.title);
+    await tester.pump();
+    await tester.pump();
+    _expectVisible(tester, 's', EduCueTarget.title);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final keyboard in [false, true]) {
+    testWidgets('standalone word cues respect a learner edit with keyboard=$keyboard', (tester) async {
+      final (:speech, doc: _) = await _open(
+        tester,
+        reduced: true,
+        fields: {
+          if (keyboard) ...{'lab': null, 'ui': _input},
+          'cues': [
+            {'kind': 'focus', 'target': 'title', 'atPhrase': '代入公式'},
+          ],
+        },
+      );
+      _card(tester).onReadStep();
+      speech.play(500);
+      await tester.pump();
+      final camera = _camera(tester);
+      final before = camera.value;
+      expect(tester.getBottomRight(find.text('观察切线')).dy, lessThan(0));
+      if (keyboard) {
+        final field = find.byKey(const ValueKey('input:view.children[0]'));
+        await tester.tap(field);
+        await tester.pump();
+        await tester.enterText(field, '切点左移');
+      } else {
+        final drag = await tester.startGesture(tester.getCenter(find.byType(Slider)));
+        await drag.moveBy(const Offset(52, 0));
+        _focus(tester, 's', EduCueTarget.title);
+        await tester.pump();
+        expect(camera.value, same(before));
+        await drag.up();
+      }
+      await tester.pump();
+      expect(find.text('试完继续'), findsOneWidget);
+      speech.play(3100);
+      await tester.pump();
+      expect(camera.value, same(before));
+      await tester.tap(find.text('试完继续'));
+      await tester.pump();
+      expect(find.text('试完继续'), findsNothing);
+      _focus(tester, 's', EduCueTarget.title);
+      await tester.pump();
+      expect(camera.value.y, greaterThan(before.y));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('starting a lecture while dragging on the last card does not wrap or discard the edit', (tester) async {
+    final (:speech, doc: _) = await _open(tester, reduced: true, twoSteps: true);
+    _focus(tester, 'next', EduCueTarget.lab);
+    await tester.pump();
+    await tester.pump();
+    final last = find.byWidgetPredicate((widget) => widget is EduBoardCard && widget.step.id == 'next');
+    tester.widget<EduBoardCard>(last).onReadStep();
+    speech.play(500);
+    await tester.pump();
+    _focus(tester, 'next', EduCueTarget.lab);
+    await tester.pump();
+    await tester.pump();
+    final slider = find.descendant(of: last, matching: find.byType(Slider));
+    expect(slider.hitTestable(), findsOneWidget);
+    final drag = await tester.startGesture(tester.getCenter(slider));
+    await drag.moveBy(const Offset(52, 0));
+    await tester.pump();
+    final edited = tester.widget<Slider>(slider).value;
+    expect(edited, isNot(1));
+    final before = _camera(tester).value;
+    await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+    await tester.pump();
+    await tester.pump();
+    expect(_canvas(tester).activeStepId, 'next');
+    expect(tester.widget<EduBoardCard>(last).visualFrames, isNotNull);
+    expect(_camera(tester).value, same(before));
+    await drag.up();
+    await tester.pump();
+    expect(find.text('试完继续'), findsOneWidget);
+    expect(tester.widget<Slider>(slider).value, edited);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('starting a lecture during a standalone drag keeps the camera and the edit', (tester) async {
+    final (:speech, doc: _) = await _open(tester, reduced: true);
+    _card(tester).onReadStep();
+    speech.play(500);
+    await tester.pump();
+    final camera = _camera(tester);
+    final before = camera.value;
+    final slider = find.byType(Slider);
+    final drag = await tester.startGesture(tester.getCenter(slider));
+    await drag.moveBy(const Offset(52, 0));
+    await tester.pump();
+    final edited = tester.widget<Slider>(slider).value;
+    expect(edited, isNot(1));
+    await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+    await tester.pump();
+    await tester.pump();
+    expect(_card(tester).visualFrames, isNotNull);
+    expect(camera.value, same(before));
+    expect(slider.hitTestable(), findsOneWidget);
+    await drag.up();
+    await tester.pump();
+    expect(find.text('试完继续'), findsOneWidget);
+    speech.play(3100);
+    await tester.pump();
+    expect(camera.value, same(before));
+    expect(tester.widget<Slider>(slider).value, edited);
+    await tester.tap(find.text('试完继续'));
+    await tester.pump();
+    expect(slider.hitTestable(), findsOneWidget);
+    _focus(tester, 's', EduCueTarget.title);
+    await tester.pump();
+    expect(camera.value.y, greaterThan(before.y));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('standalone cancellation and read completion release their own camera holds', (tester) async {
+    final (:speech, doc: _) = await _open(tester, reduced: true);
+    _card(tester).onReadStep();
+    speech.play(500);
+    await tester.pump();
+    final contact = _canvas(tester).onInteractionContact!;
+    const pointer = EduBoardInteractionContact(stepId: 's', componentId: 'lab', pointerId: 7);
+    final camera = _camera(tester);
+    final before = camera.value;
+    contact(pointer, EduBoardContactPhase.down);
+    contact(pointer, EduBoardContactPhase.down);
+    contact(pointer, EduBoardContactPhase.up);
+    _focus(tester, 's', EduCueTarget.title);
+    await tester.pump();
+    expect(camera.value, same(before));
+    contact(pointer, EduBoardContactPhase.cancel);
+    _focus(tester, 's', EduCueTarget.title);
+    await tester.pump();
+    expect(camera.value.y, greaterThan(before.y));
+    expect(find.text('试完继续'), findsNothing);
+    contact(pointer, EduBoardContactPhase.down);
+    contact(pointer, EduBoardContactPhase.edited);
+    await tester.pump();
+    expect(find.text('试完继续'), findsOneWidget);
+    speech.finish();
+    await tester.pump();
+    expect(find.text('试完继续'), findsNothing);
+    _focus(tester, 's', EduCueTarget.lab);
+    await tester.pump();
+    _expectVisible(tester, 's', EduCueTarget.lab);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('return while a lecture edit is held keeps the manual view and return action', (tester) async {
+    final (:speech, doc: _) = await _open(tester, lecture: true, reduced: true);
+    speech.play(500);
+    await tester.pump();
+    await tester.pump();
+    await tester.drag(find.byType(Slider), const Offset(52, 0));
+    await tester.pump();
+    expect(find.text('试完继续'), findsOneWidget);
+    await tester.dragFrom(const Offset(16, 240), const Offset(0, 90));
+    await tester.pump();
+    final camera = _camera(tester);
+    final before = camera.value;
+    final back = find.byKey(const ValueKey('edu-board-return-live'));
+    await tester.tap(back);
+    await tester.pump();
+    expect(camera.value, same(before));
+    expect(back, findsOneWidget);
+    await tester.tap(find.text('试完继续'));
+    await tester.pump();
+    expect(camera.value, same(before));
+    await tester.tap(back);
+    await tester.pump();
+    expect(back, findsNothing);
+    expect(camera.value.y, isNot(before.y));
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

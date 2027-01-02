@@ -24,13 +24,44 @@ final class EduBoardVisualFollow {
   EduBoardVisualAnchors? _anchors;
   EduBoardBeatSlot? _target;
   EduBoardBeatSlot? _lastBeat;
+  bool _targetFromCue = false;
   EduBoardVisualTarget _visual = EduBoardVisualTarget.lab;
   bool _scheduled = false;
+
+  // Nested zones can report the same contact more than once. A gesture can
+  // also outlive the handoff between single-step reading and a lecture.
+  final _contacts = <EduBoardInteractionContact>[];
+  bool standaloneHeld = false;
+  bool get hasActiveContact => _contacts.isNotEmpty;
+  bool get standaloneInhibited => hasActiveContact || standaloneHeld;
+
+  bool recordContact(EduBoardInteractionContact contact, EduBoardContactPhase phase) {
+    if (contact.stepId != scope.stepId) return false;
+    if (phase == EduBoardContactPhase.down) {
+      _contacts.add(contact);
+      return false;
+    }
+    return _contacts.remove(contact) && phase == EduBoardContactPhase.edited;
+  }
+
+  void handOffToLecture(EduBoardContactCallback onContact) {
+    standaloneHeld = false;
+    // The player needs each matching down to accept the eventual edit or cancel.
+    for (final contact in _contacts) {
+      onContact(contact, EduBoardContactPhase.down);
+    }
+  }
 
   void measure(EduBoardVisualAnchors anchors) {
     if (_anchors == anchors) return;
     final previous = _anchors;
     _anchors = anchors;
+    // A cue can precede even the first nonempty measurement. Geometry
+    // refines that target until a later cue or beat changes it.
+    if (_targetFromCue) {
+      request();
+      return;
+    }
     // The embedded view follows the native lab in reading order. If both
     // mount at once the lower one can still be hidden behind the dock.
     if (anchors.embeddedUi != null && previous?.embeddedUi == null) {
@@ -39,11 +70,16 @@ final class EduBoardVisualFollow {
     } else if (anchors.lab != null && previous?.lab == null) {
       _visual = EduBoardVisualTarget.lab;
       _target = EduBoardBeatSlot.lab;
+    } else if (anchors.title != null) {
+      // A replacement can reuse the step ID but have no visual or cue at
+      // all. Its heading may be far above the previous experiment's camera.
+      _target ??= EduBoardBeatSlot.title;
     }
     request();
   }
 
   void cue(EduCueTarget target) {
+    if (target != EduCueTarget.card) _targetFromCue = true;
     // Match the legacy overlay, which points to the native lab on mixed cards.
     if (target == EduCueTarget.lab) _visual = EduBoardVisualTarget.lab;
     _target = switch (target) {
@@ -65,6 +101,7 @@ final class EduBoardVisualFollow {
         .where((slot) => timeline.windows[slot]!.startRatio < progress)
         .firstOrNull;
     if (slot == null || _lastBeat == slot) return;
+    _targetFromCue = false;
     _lastBeat = _target = slot;
     request();
   }
@@ -102,14 +139,16 @@ final class EduBoardVisualFollow {
     required bool predictionLocked,
   }) {
     final anchors = _anchors;
-    if (anchors == null || predictionLocked) return null;
+    if (anchors == null) return null;
+    // Until disclosure only the heading is safe, even as a companion.
+    final slot = predictionLocked ? EduBoardBeatSlot.title : _target;
     final primary = visualWorldRect(_visual, origin);
     final other = visualWorldRect(
       _visual == EduBoardVisualTarget.lab ? EduBoardVisualTarget.embeddedUi : EduBoardVisualTarget.lab,
       origin,
     );
-    final formula = anchors.formula?.shift(origin);
-    final target = switch (_target) {
+    final formula = predictionLocked ? null : anchors.formula?.shift(origin);
+    final target = switch (slot) {
       EduBoardBeatSlot.title => anchors.title?.shift(origin),
       EduBoardBeatSlot.formula => formula,
       EduBoardBeatSlot.body => anchors.body?.shift(origin),
@@ -124,7 +163,7 @@ final class EduBoardVisualFollow {
       topInset: topInset,
       bottomInset: bottomInset,
       targetWorldRect: target,
-      companionWorldRect: _target == EduBoardBeatSlot.lab && primary != null ? other ?? formula : formula,
+      companionWorldRect: slot == EduBoardBeatSlot.lab && primary != null ? other ?? formula : formula,
     );
   }
 }
