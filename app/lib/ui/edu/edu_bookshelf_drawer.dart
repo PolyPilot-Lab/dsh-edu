@@ -273,6 +273,8 @@ class EduBookshelfDrawerBody extends StatefulWidget {
     this.onStartRetest,
     this.onStartMicroRetest,
     this.initialExpandedSubjectIds,
+    this.focusedSubjectId,
+    this.focusedSubjectSeq = 0,
     this.showStudioHeader = true,
   });
 
@@ -322,6 +324,10 @@ class EduBookshelfDrawerBody extends StatefulWidget {
   /// Which subject notebooks start expanded. When null, the first subject starts
   /// expanded so the active desk reveals its contents right away.
   final Set<String>? initialExpandedSubjectIds;
+
+  /// Optional external subject focus signal (from tapping a Home Desk subject).
+  final String? focusedSubjectId;
+  final int focusedSubjectSeq;
 
   /// Whether to render the compact 「我的书桌 · 科目书架」 studio eyebrow above the tabs.
   final bool showStudioHeader;
@@ -547,7 +553,11 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
   void initState() {
     super.initState();
     _tab = widget.selectedTab ?? widget.initialTab;
-    if (widget.initialExpandedSubjectIds != null) {
+    final focused = widget.focusedSubjectId;
+    if (focused != null && widget.subjects.any((subject) => subject.id == focused)) {
+      _expandedIds = {focused};
+      _userTouchedExpansion = true;
+    } else if (widget.initialExpandedSubjectIds != null) {
       _expandedIds = {...widget.initialExpandedSubjectIds!};
     } else if (widget.subjects.isNotEmpty) {
       _expandedIds = {widget.subjects.first.id};
@@ -572,7 +582,12 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
     final validIds = {for (final s in widget.subjects) s.id};
     _expandedIds.removeWhere((id) => !validIds.contains(id));
     _pruneMaterialSelection();
-    if (!_userTouchedExpansion) {
+    if (widget.focusedSubjectId != null &&
+        widget.focusedSubjectSeq != oldWidget.focusedSubjectSeq &&
+        validIds.contains(widget.focusedSubjectId)) {
+      _expandedIds = {widget.focusedSubjectId!};
+      _userTouchedExpansion = true;
+    } else if (!_userTouchedExpansion) {
       if (widget.initialExpandedSubjectIds != null) {
         _expandedIds = {
           for (final id in widget.initialExpandedSubjectIds!)
@@ -2343,7 +2358,7 @@ class _PendingRetestRow extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = _dshColors(context);
     final tap = feelTap(onTap);
-    final label = subject.dueRetestCount > 0 ? '${subject.dueRetestCount} 题待复测 · 拟换题草稿' : '拟换结构复测草稿';
+    final label = subject.dueRetestCount > 0 ? '${subject.dueRetestCount} 题待复测 · 开始复测' : '开始本科目复测';
 
     return Material(
       color: colors.warningContainer,
