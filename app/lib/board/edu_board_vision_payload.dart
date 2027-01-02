@@ -13,6 +13,7 @@ import 'edu_board_cue.dart';
 import 'edu_board_ink.dart';
 import 'edu_board_lasso.dart';
 import 'edu_board_model.dart';
+import 'edu_board_visual_frame.dart';
 import 'edu_lab_humanities_spec.dart' show EduPredictChallenge;
 
 /// Cropped world-space handwriting region + step context ready for VLM grading.
@@ -36,26 +37,42 @@ final class EduInkRegionCapture {
   String? get primaryStepId => steps.isEmpty ? null : steps.first.id;
 }
 
-/// Returns a copy of [doc] strictly trimmed to the steps currently visible to
-/// the student, preventing unrevealed steps or 0-progress voice-gated
-/// placeholders from leaking into VLM prompts, snapshot headers, or cue IDs.
-///
-/// A step is included iff `step.order < revealedCount` and its write progress
-/// in [stepWriteProgress] (defaulting to `1.0` when omitted) is `> 0.0`.
-/// For a step still mid-writing (`0 < progress < 0.999`), unrevealed `body`,
-/// `why`, and `say` are omitted (and `formula` is kept only once its writing
-/// slice has begun), so only publicly visible content is exposed.
-/// Only UI accepted by the card renderer can move a prompt outside its gate.
+/// The active card can keep its question visible while answer ink restarts,
+/// and each visual can finish before or after the handwriting clock.
+final class EduBoardLiveReveal {
+  const EduBoardLiveReveal({
+    required this.stepId,
+    required this.writeProgress,
+    required this.explainingPrediction,
+    required this.visualProgress,
+  });
+
+  final String stepId;
+  final double writeProgress;
+  final bool explainingPrediction;
+  final Map<EduBoardVisualTarget, double> visualProgress;
+
+  bool get visible => explainingPrediction || writeProgress > 0 || visualProgress.values.any((p) => p > 0);
+  bool get visualsReady => visualProgress.values.every((p) => p >= 1);
+  bool get cuesVisible => visualsReady && (!explainingPrediction || writeProgress >= 0.999);
+}
+
+/// Trim to the student's visible cards. [liveReveal] overrides the ordinary
+/// writing progress for the active step only. An absent visual clock follows
+/// handwriting, as on standalone replay. Unverified UI never promotes a
+/// protected body to a public prompt.
 EduBoardDoc visibleBoardForVision(
   EduBoardDoc doc, {
   required int revealedCount,
   Map<String, double> stepWriteProgress = const {},
+  EduBoardLiveReveal? liveReveal,
   Set<String> unlockedPredictStepIds = const {},
   bool Function(String json)? canRenderUi,
 }) => visibleBoardSnapshot(
   doc,
   revealedCount: revealedCount,
   stepWriteProgress: stepWriteProgress,
+  liveReveal: liveReveal,
   unlockedPredictStepIds: unlockedPredictStepIds,
   canRenderUi: canRenderUi,
   forStudySheet: false,
@@ -67,6 +84,7 @@ EduBoardDoc visibleBoardSnapshot(
   EduBoardDoc doc, {
   required int revealedCount,
   required Map<String, double> stepWriteProgress,
+  EduBoardLiveReveal? liveReveal,
   required Set<String>? unlockedPredictStepIds,
   required bool Function(String json)? canRenderUi,
   required bool forStudySheet,
@@ -76,26 +94,33 @@ EduBoardDoc visibleBoardSnapshot(
   final visibleIdSet = <String>{};
   for (final step in doc.steps) {
     if (step.order >= limit) continue;
-    final progress = stepWriteProgress[step.id] ?? 1.0;
-    if (!progress.isFinite || progress <= 0.0) continue;
+    if (liveReveal != null && liveReveal.stepId == step.id) {
+      if (!liveReveal.visible) continue;
+    } else {
+      final progress = stepWriteProgress[step.id] ?? 1.0;
+      if (!progress.isFinite || progress <= 0.0) continue;
+    }
     visibleIdSet.add(step.id);
   }
 
   final cueTargets = {
     for (final step in doc.steps)
-      if (visibleIdSet.contains(step.id) && !step.predictionLocked(unlockedPredictStepIds?.contains(step.id) ?? true))
+      if (visibleIdSet.contains(step.id) &&
+          !step.predictionLocked(unlockedPredictStepIds?.contains(step.id) ?? true) &&
+          (liveReveal == null || liveReveal.stepId != step.id || liveReveal.cuesVisible))
         step.id,
   };
   final visibleById = <String, EduBoardStep>{};
   final visibleSteps = <EduBoardStep>[];
   for (final step in doc.steps) {
     if (!visibleIdSet.contains(step.id)) continue;
-    final progress = stepWriteProgress[step.id] ?? 1.0;
+    final live = liveReveal?.stepId == step.id ? liveReveal : null;
     final sanitized = _sanitizeVisibleStep(
       doc,
       step,
       visibleIdSet: cueTargets,
-      writeProgress: progress,
+      writeProgress: live?.writeProgress ?? stepWriteProgress[step.id] ?? 1.0,
+      live: live,
       predictUnlocked: unlockedPredictStepIds?.contains(step.id) ?? true,
       hasUi: step.uiJson != null && (unlockedPredictStepIds == null || canRenderUi?.call(step.uiJson!) == true),
       forStudySheet: forStudySheet,
@@ -447,6 +472,7 @@ EduBoardStep _sanitizeVisibleStep(
   EduBoardStep step, {
   required Set<String> visibleIdSet,
   required double writeProgress,
+  required EduBoardLiveReveal? live,
   required bool predictUnlocked,
   required bool hasUi,
   required bool forStudySheet,
@@ -455,7 +481,11 @@ EduBoardStep _sanitizeVisibleStep(
   final fullyRevealed = writeProgress >= 0.999;
   final predictLocked = step.predict != null && !predictUnlocked;
   final locked = step.predictionLocked(predictUnlocked);
-  final complete = fullyRevealed && !predictLocked;
+  final complete = fullyRevealed && !predictLocked && (live?.visualsReady ?? true);
+  final explaining = live?.explainingPrediction ?? false;
+  // A lab-local gate restarts only the lab. Its ordinary prose, formula
+  // and reason stay on the board while the explanation loads.
+  final publicWriting = explaining && step.predict == null;
   final hasFormula = step.formula != null && step.formula!.trim().isNotEmpty;
   final predictHasMedia = step.predictionWrapsMedia(hasUi: hasUi);
   final windows = fullyRevealed
@@ -466,18 +496,26 @@ EduBoardStep _sanitizeVisibleStep(
 
   // Vision accepts a started formula or public prompt, but omits ordinary
   // prose until card completion. A sheet can also keep finished prose blocks.
-  final formulaVisible = !predictLocked && hasFormula && (fullyRevealed || started(EduBoardBeatSlot.formula));
+  final formulaVisible =
+      !predictLocked && hasFormula && (publicWriting || fullyRevealed || started(EduBoardBeatSlot.formula));
   final bodyVisible =
       (!predictLocked || predictHasMedia) &&
-      (fullyRevealed ||
-          (predictHasMedia && started(EduBoardBeatSlot.body)) ||
+      (publicWriting ||
+          fullyRevealed ||
+          (predictHasMedia && (explaining || started(EduBoardBeatSlot.body))) ||
           (forStudySheet && finished(EduBoardBeatSlot.body)));
-  final whyVisible = !predictLocked && (fullyRevealed || (forStudySheet && finished(EduBoardBeatSlot.why)));
-  final lab = complete && !locked ? step.lab : null;
-  final uiJson = complete && hasUi ? step.uiJson : null;
+  final whyVisible =
+      !predictLocked && (publicWriting || fullyRevealed || (forStudySheet && finished(EduBoardBeatSlot.why)));
+  bool ready(EduBoardVisualTarget target) {
+    final progress = live?.visualProgress[target];
+    return progress == null ? fullyRevealed : progress >= 1;
+  }
+
+  final lab = !locked && ready(EduBoardVisualTarget.lab) ? step.lab : null;
+  final uiJson = !predictLocked && hasUi && ready(EduBoardVisualTarget.embeddedUi) ? step.uiJson : null;
   final visibleCues = <EduBoardCue>[];
   var cuesChanged = false;
-  for (final cue in locked ? const <EduBoardCue>[] : step.cues) {
+  for (final cue in visibleIdSet.contains(step.id) ? step.cues : const <EduBoardCue>[]) {
     final resolved = _visibleCue(fullDoc, cue, step, visibleIdSet, forStudySheet: forStudySheet);
     if (resolved != null) visibleCues.add(resolved);
     if (!identical(resolved, cue)) cuesChanged = true;
@@ -486,10 +524,15 @@ EduBoardStep _sanitizeVisibleStep(
     for (final cue in visibleCues) cue.id: ?step.cuePhrases[cue.id],
   };
   final predict = complete ? step.predict : null;
-  final feedback = predict ?? lab?.predict;
-  final body = feedback != null && formatPredictionBody != null
-      ? formatPredictionBody(step.body, feedback)
-      : (bodyVisible ? step.body : '');
+  final feedback = complete ? predict ?? lab?.predict : null;
+  // A live prediction keeps its question while answer-bearing fields wait.
+  final question = live != null && (locked || (explaining && !complete)) ? step.activePrediction?.question : null;
+  var body = bodyVisible ? step.body : '';
+  if (feedback != null && formatPredictionBody != null) {
+    body = formatPredictionBody(body, feedback);
+  } else if (question != null && question != body) {
+    body = [if (body.isNotEmpty) body, question].join('\n');
+  }
   if (complete &&
       !locked &&
       lab == step.lab &&
@@ -504,7 +547,7 @@ EduBoardStep _sanitizeVisibleStep(
     columnIndex: step.columnIndex,
     order: step.order,
     kind: step.kind,
-    title: step.title,
+    title: explaining || writeProgress > 0 ? step.title : '',
     body: body,
     formula: formulaVisible ? step.formula : null,
     why: whyVisible ? step.why : null,

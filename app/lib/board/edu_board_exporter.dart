@@ -50,6 +50,7 @@ EduBoardDoc visibleBoardForExport(
   EduBoardDoc doc,
   int revealedCount, {
   Map<String, double> stepWriteProgress = const {},
+  EduBoardLiveReveal? liveReveal,
   Set<String>? unlockedPredictStepIds,
   bool Function(String json)? canRenderUi,
 }) {
@@ -57,6 +58,7 @@ EduBoardDoc visibleBoardForExport(
     doc,
     revealedCount: revealedCount,
     stepWriteProgress: stepWriteProgress,
+    liveReveal: liveReveal,
     unlockedPredictStepIds: unlockedPredictStepIds,
     canRenderUi: canRenderUi,
     forStudySheet: true,

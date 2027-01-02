@@ -4,11 +4,13 @@ import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_board_store.dart';
 import 'package:dsh_app/board/edu_board_vision_payload.dart';
+import 'package:dsh_app/board/edu_board_visual_frame.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/speech/read_aloud.dart';
 import 'package:dsh_app/state/edu_board_split_state.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
 import 'package:dsh_app/ui/board/edu_board_card.dart';
+import 'package:dsh_app/ui/board/edu_board_interaction.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/chat/dsh_ui/dsh_ui_model.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
@@ -55,11 +57,14 @@ bool _canRenderUi(String source) => parseDshUi(source) is DshUiParsed;
 List<String> _sheets(EduBoardDoc doc) => [exportBoardToMarkdown(doc), exportBoardToHtml(doc)];
 
 class _Pace extends EduBoardWritePaceController {
+  _Pace(this.pace);
+  final EduBoardWritePace pace;
+
   @override
   bool get isLoaded => true;
 
   @override
-  EduBoardWritePace build() => EduBoardWritePace.normal;
+  EduBoardWritePace build() => pace;
 }
 
 class _LoadingSpeech extends ReadAloudController {
@@ -381,6 +386,44 @@ void main() {
     }
   });
 
+  test('a lab-local explanation retains public writing and gates each visual by its own frame', () {
+    final doc = parseEduBoardMap({
+      'steps': [
+        {..._media, 'lab': _labs['concept_map'], 'ui': _ui},
+      ],
+    })!;
+    const live = EduBoardLiveReveal(
+      stepId: 'media',
+      writeProgress: 0,
+      explainingPrediction: true,
+      visualProgress: {EduBoardVisualTarget.lab: 0.5, EduBoardVisualTarget.embeddedUi: 1},
+    );
+    const unlocked = {'media'};
+    for (final visible in [
+      visibleBoardForVision(
+        doc,
+        revealedCount: 1,
+        liveReveal: live,
+        unlockedPredictStepIds: unlocked,
+        canRenderUi: _canRenderUi,
+      ),
+      visibleBoardForExport(doc, 1, liveReveal: live, unlockedPredictStepIds: unlocked, canRenderUi: _canRenderUi),
+    ]) {
+      final step = visible.steps.single;
+      expect(step.body, contains('Public prompt'));
+      expect(step.formula, 'AnswerFormula');
+      expect(step.why, 'AnswerWhy');
+      expect(step.lab, isNull);
+      expect(step.uiJson, contains('AnswerUI'));
+      expect(step.say, isNull);
+      for (final sheet in _sheets(visible)) {
+        expect(sheet, contains('AnswerUI'));
+        expect(sheet, isNot(contains('SecretLab')));
+        expect(sheet, isNot(contains('AnswerExplanation')));
+      }
+    }
+  });
+
   test('pruning hidden cue targets keeps valid links, cue timing, formula tags and beats', () {
     final doc = parseEduBoard('''
       {"columns":[
@@ -411,6 +454,7 @@ void main() {
   Future<void> openBoard(
     WidgetTester tester, {
     bool lecture = false,
+    EduBoardWritePace pace = EduBoardWritePace.normal,
     List<Map<String, Object>>? steps,
     EduBoardArchive? archive,
     ValueChanged<String>? onQuote,
@@ -432,7 +476,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
-          eduBoardWritePaceProvider.overrideWith(_Pace.new),
+          eduBoardWritePaceProvider.overrideWith(() => _Pace(pace)),
           readAloudProvider.overrideWith(_LoadingSpeech.new),
         ],
         child: MaterialApp(
@@ -460,7 +504,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<String> copy(WidgetTester tester, {bool html = false}) async {
+  Future<String> copy(WidgetTester tester, {bool html = false, bool playing = false}) async {
     final messenger = tester.binding.defaultBinaryMessenger;
     String? copied;
     messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
@@ -468,12 +512,96 @@ void main() {
       return null;
     });
     try {
-      await tap(tester, 'edu-board-export');
-      await tap(tester, html ? 'edu-export-copy-html' : 'edu-export-copy-md');
+      for (final key in ['edu-board-export', html ? 'edu-export-copy-html' : 'edu-export-copy-md']) {
+        if (playing) {
+          // Settle the sheet animation without advancing the whole lecture.
+          await tester.tap(find.byKey(ValueKey(key)));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 400));
+        } else {
+          await tap(tester, key);
+        }
+      }
       return copied!;
     } finally {
       messenger.setMockMethodCallHandler(SystemChannels.platform, null);
     }
+  }
+
+  for (final lab in [true, false]) {
+    testWidgets('instant writing waits for the independent ${lab ? "lab" : "UI"} frame before export', (tester) async {
+      await openBoard(
+        tester,
+        lecture: true,
+        pace: EduBoardWritePace.upstream,
+        steps: [
+          {
+            'id': 'one',
+            'title': 'Visible title',
+            'body': 'Visible prose',
+            if (lab) 'lab': {'type': 'tangent', 'at': 1} else 'ui': _ui,
+          },
+        ],
+      );
+      await tester.pump(const Duration(milliseconds: 1600));
+      final card = tester.widget<EduBoardCard>(find.byType(EduBoardCard));
+      expect(card.readingPhase, ReadAloudPhase.loading);
+      expect(card.writeProgress, 1);
+      double stage() => tester.widget<EduBoardVisualStage>(find.byType(EduBoardVisualStage)).progress;
+      expect(stage(), 0);
+      final secret = lab ? '切线斜率' : 'AnswerUI';
+      final before = await copy(tester, html: !lab, playing: true);
+      expect(before, contains('Visible prose'));
+      expect(before, isNot(contains(secret)));
+      await tester.pump(const Duration(seconds: 3));
+      expect(stage(), 1);
+      expect(await copy(tester, html: !lab, playing: true), contains(secret));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final media in [false, true]) {
+    testWidgets('asking about a visible prediction during explanation loading, media=$media', (tester) async {
+      final quotes = <String>[];
+      await openBoard(
+        tester,
+        lecture: true,
+        onQuote: quotes.add,
+        steps: [
+          {
+            'id': 'one',
+            'title': 'Question',
+            'body': media ? 'Public prompt' : 'AnswerBody',
+            if (media) 'formula': 'AnswerFormula',
+            'predict': _predict,
+            'cues': [
+              {'kind': 'circle', 'note': 'AnswerCue'},
+            ],
+          },
+        ],
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+      final prompt = await copy(tester, playing: true);
+      await tester.tap(find.byKey(const ValueKey('predict-option-1')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      final card = tester.widget<EduBoardCard>(find.byType(EduBoardCard));
+      expect(card.explainingPrediction, isTrue);
+      expect(card.readingPhase, ReadAloudPhase.loading);
+      expect(card.writeProgress, 0);
+      expect(find.text('Which option?'), findsWidgets);
+      await tester.tap(find.byKey(const ValueKey('edu-card-ask-one')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(const ValueKey('edu-board-followup-submit')), findsOneWidget);
+      await tap(tester, 'edu-board-followup-submit');
+      for (final output in [prompt, quotes.single, await copy(tester)]) {
+        expect(output, contains('Which option?'));
+        if (media) expect(output, contains('Public prompt'));
+        expect(output, isNot(contains('Answer')));
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
   }
 
   for (final valid in [false, true]) {

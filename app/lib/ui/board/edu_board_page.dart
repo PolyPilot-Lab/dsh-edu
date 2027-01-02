@@ -2792,26 +2792,38 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
   }
 
-  Map<String, double> _visionWriteProgressMap() {
-    final activeId = _player?.currentStepId ?? _writingNotifier.activeStepId;
-    if (activeId == null) return const {};
-    final raw = _currentWriteProgressFor(activeId);
-    if (raw <= 0.0) return {activeId: 0.0};
-    if (EduBoardMotion.reduced(context)) return {activeId: 1.0};
+  EduBoardLiveReveal? _liveReveal() {
+    final playerId = _player?.currentStepId;
+    final activeId = playerId ?? _writingNotifier.activeStepId;
+    if (activeId == null) return null;
+    final raw = _cardWriteProgress[activeId]?.value ?? _currentWriteProgressFor(activeId);
+    final reduced = EduBoardMotion.reduced(context);
     final beat = _beatTimeline;
-    if (activeId == _playerWriteStepId && beat != null && raw < 1.0) {
-      if ((beat.progressFor(EduBoardBeatSlot.title, raw) ?? 0.0) <= 0.001) return {activeId: 0.0};
-      // The vision filter expects the card's default slice coordinates. Clamp
-      // below its completion threshold until all spoken slots have finished.
-      return {activeId: math.min(0.998, resolveBeatRevealProgress(raw, beat))};
+    var writing = reduced && raw > 0 ? 1.0 : raw;
+    if (activeId == _playerWriteStepId && beat != null && writing < 1.0) {
+      // Only handwriting uses the beat timeline. The prompt stays visible
+      // across a segment change and visuals have their own staging clocks.
+      writing = (beat.progressFor(EduBoardBeatSlot.title, raw) ?? 0.0) <= 0.001
+          ? 0.0
+          : math.min(0.998, resolveBeatRevealProgress(raw, beat));
     }
-    return raw < 0.999 ? {activeId: raw} : const {};
+    return EduBoardLiveReveal(
+      stepId: activeId,
+      writeProgress: writing,
+      explainingPrediction: playerId != null && _player?.segment == EduStepNarrationSegment.explanation,
+      visualProgress: {
+        for (final frame in _visualFrames.value)
+          if (frame.stepId == playerId)
+            frame.target: reduced && frame.revealProgress > 0 ? 1.0 : frame.revealProgress,
+      },
+    );
   }
 
   bool _isStepVisibleForInteraction(String stepId) {
     for (final step in _doc.steps) {
       if (step.id == stepId) {
-        return step.order < _revealedCount && (_visionWriteProgressMap()[stepId] ?? 1.0) > 0.0;
+        final live = _liveReveal();
+        return step.order < _revealedCount && (live == null || live.stepId != stepId || live.visible);
       }
     }
     return false;
@@ -2825,7 +2837,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final visibleDoc = visibleBoardForVision(
       _doc,
       revealedCount: _revealedCount,
-      stepWriteProgress: _visionWriteProgressMap(),
+      liveReveal: _liveReveal(),
       unlockedPredictStepIds: _unlockedPredictStepIds,
       canRenderUi: _canRenderUi,
     );
@@ -3118,7 +3130,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final visibleDoc = visibleBoardForExport(
       doc,
       _revealedCount,
-      stepWriteProgress: _visionWriteProgressMap(),
+      liveReveal: _liveReveal(),
       unlockedPredictStepIds: _unlockedPredictStepIds,
       canRenderUi: _canRenderUi,
     );
