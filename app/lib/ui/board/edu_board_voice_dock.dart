@@ -55,6 +55,8 @@ class EduBoardVoiceDock extends ConsumerStatefulWidget {
     this.onPlaybackSpeedChanged,
     this.chalk = false,
     this.compact = false,
+    this.showSpeedWhenIdle = true,
+    this.iconOnlyWhenIdle = false,
   });
 
   final String boardTitle;
@@ -69,6 +71,8 @@ class EduBoardVoiceDock extends ConsumerStatefulWidget {
   final ValueChanged<double>? onPlaybackSpeedChanged;
   final bool chalk;
   final bool compact;
+  final bool showSpeedWhenIdle;
+  final bool iconOnlyWhenIdle;
 
   @override
   ConsumerState<EduBoardVoiceDock> createState() => _EduBoardVoiceDockState();
@@ -633,10 +637,12 @@ class _EduBoardVoiceDockState extends ConsumerState<EduBoardVoiceDock> {
     );
 
     final Widget idleControls;
-    if (widget.onPlaybackSpeedChanged case final onSpeed?) {
+    if (widget.showSpeedWhenIdle && widget.onPlaybackSpeedChanged != null) {
+      final onSpeed = widget.onPlaybackSpeedChanged!;
       idleControls = LayoutBuilder(
         builder: (context, constraints) {
-          final hideLabel = widget.compact || (constraints.maxWidth.isFinite && constraints.maxWidth < 165);
+          final hideLabel =
+              widget.iconOnlyWhenIdle || widget.compact || (constraints.maxWidth.isFinite && constraints.maxWidth < 165);
           return Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -655,7 +661,7 @@ class _EduBoardVoiceDockState extends ConsumerState<EduBoardVoiceDock> {
         },
       );
     } else {
-      idleControls = buildLaunchButton(hideLabel: widget.compact);
+      idleControls = buildLaunchButton(hideLabel: widget.iconOnlyWhenIdle || widget.compact);
     }
 
     return wrapTheme(

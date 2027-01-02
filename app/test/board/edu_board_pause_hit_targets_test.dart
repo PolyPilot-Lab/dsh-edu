@@ -399,14 +399,12 @@ void main() {
     await tester.tap(rail);
     await tester.pumpAndSettle();
     expect(tester.getSize(find.byType(EduBoardPage)).width, 840);
-    await tester.tap(find.byKey(const ValueKey('edu-board-tablet-handwrite')));
-    await tester.pumpAndSettle();
     expect(find.text('清批注(1)'), findsOneWidget);
     final flip = find.byKey(const ValueKey('side-dock-flip'));
     await tester.ensureVisible(flip);
     await tester.tap(flip);
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.byKey(const ValueKey('side-tool-blue')));
+    await tester.ensureVisible(find.byKey(const ValueKey('tool-blue')));
     await board.start(tester);
     expect(board.call.phase, CallPhase.listening);
     expect(tester.takeException(), isNull, reason: 'full-width tablet');
@@ -442,14 +440,12 @@ void main() {
     final board = _VoiceBoard();
     await tester.pumpWidget(_wrapApp(board.page()));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('edu-board-tablet-handwrite')));
-    await tester.pumpAndSettle();
     final flip = find.byKey(const ValueKey('side-dock-flip'));
     await tester.ensureVisible(flip);
     await tester.tap(flip);
     await tester.pumpAndSettle();
     final pen = find.byKey(const ValueKey('edu-board-side-pencase'));
-    await tester.ensureVisible(find.byKey(const ValueKey('side-tool-blue')));
+    await tester.ensureVisible(find.byKey(const ValueKey('tool-blue')));
     await board.start(tester);
     final hangup = tester.getRect(find.byKey(const ValueKey('voice-hangup')));
     expect(tester.getRect(pen).left, greaterThan(600));
@@ -843,9 +839,7 @@ void main() {
       await tester.pumpWidget(buildApp());
       await tester.pumpAndSettle();
 
-      // Enter tablet handwrite mode (which also keeps 1 cue pill), move pen case to right, and start active speaking call.
-      await tester.tap(find.byKey(const ValueKey('edu-board-tablet-handwrite')));
-      await tester.pumpAndSettle();
+      // Flip the default left pen case to the right edge and start an active speaking call.
       final flip = find.byKey(const ValueKey('side-dock-flip'));
       await tester.ensureVisible(flip);
       await tester.tap(flip);

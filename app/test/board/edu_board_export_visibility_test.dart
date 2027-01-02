@@ -468,6 +468,7 @@ void main() {
       return null;
     });
     try {
+      await tap(tester, 'edu-board-more');
       await tap(tester, 'edu-board-export');
       await tap(tester, html ? 'edu-export-copy-html' : 'edu-export-copy-md');
       return copied!;
@@ -602,6 +603,9 @@ void main() {
       ..begin(const Offset(5, 5), EduBoardTool.bluePen, 1)
       ..end();
     expect(ink.strokes.map((s) => s.cardId), ['one', null]);
+    await tester.tap(find.byKey(const ValueKey('edu-board-more')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.byKey(const ValueKey('edu-board-export')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));

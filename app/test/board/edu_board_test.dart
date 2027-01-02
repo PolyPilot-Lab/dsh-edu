@@ -348,7 +348,8 @@ void main() {
         ..end();
       canvas().onInkChanged();
       await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('tool-zoom-in')));
+      final cam = canvas().cameraListenable!.value;
+      canvas().onCameraChanged(cam.zoomAround(const Offset(640, 400), cam.zoom * 1.25));
       await tester.pumpAndSettle();
 
       for (final size in const [Size(760, 800), Size(800, 1280), Size(1280, 800)]) {
@@ -532,14 +533,69 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // The chapter strip's bottom edge is the bottom of the two-row top chrome.
-      final chromeBottom = tester.getBottomLeft(find.byKey(const ValueKey('edu-board-chapters'))).dy;
+      // The top chrome's bottom edge must clear the first column header cleanly.
+      final chromeBottom = tester.getBottomLeft(find.byKey(const ValueKey('edu-board-top-chrome'))).dy;
       final header = find.descendant(
         of: find.byType(EduBoardCanvas),
         matching: find.text('1. 导数与切线斜率'),
       );
       expect(header, findsOneWidget);
       expect(tester.getTopLeft(header).dy, greaterThanOrEqualTo(chromeBottom));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('minimalist chrome mounts pen case on the left by default, removes clutter, and routes secondary utilities to overflow menu', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: eduSampleBoard(), onQuote: (_) {})));
+      await tester.pumpAndSettle();
+
+      // 1. Floating pen case is mounted on the LEFT edge by default without any mode toggle.
+      final penCase = find.byKey(const ValueKey('edu-board-side-pencase'));
+      expect(penCase, findsOneWidget);
+      final leftEdge = tester.getTopLeft(penCase).dx;
+      expect(leftEdge, lessThan(24.0));
+
+      // 2. Removed clutter (handwrite toggle, chapter strip, minimap, zoom stepper, idle speed/speak) is gone.
+      expect(find.byKey(const ValueKey('edu-board-tablet-handwrite')), findsNothing);
+      expect(find.byKey(const ValueKey('edu-board-chapters')), findsNothing);
+      expect(find.byKey(const ValueKey('tool-zoom-in')), findsNothing);
+      expect(find.byKey(const ValueKey('tool-zoom-out')), findsNothing);
+      expect(find.byKey(const ValueKey('edu-board-speak')), findsNothing);
+      expect(find.byKey(const ValueKey('edu-board-playback-speed')), findsNothing);
+      expect(find.byKey(const ValueKey('edu-board-advance-mode')), findsNothing);
+
+      // 3. Flipping side-dock-flip moves pen case to the right edge and back to the left edge.
+      await tester.tap(find.byKey(const ValueKey('side-dock-flip')));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(penCase).dx, greaterThan(1180.0));
+      await tester.tap(find.byKey(const ValueKey('side-dock-flip')));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(penCase).dx, lessThan(24.0));
+
+      // 4. Picking a pen swaps the bottom capsule into the compact contextual ink bar; 完成 restores playback capsule.
+      await tester.tap(find.byKey(const ValueKey('tool-blue')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-board-tool-hint')), findsOneWidget);
+      expect(find.byKey(const ValueKey('tool-stylus-only')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('tool-finish-ink')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-board-tool-hint')), findsNothing);
+      expect(find.byKey(const ValueKey('edu-board-autoplay')), findsOneWidget);
+
+      // 5. Overflow menu exposes export, replay, pacing, and playback speed cleanly.
+      await tester.tap(find.byKey(const ValueKey('edu-board-more')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-board-export')), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-board-replay')), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-board-advance-mode')), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-board-playback-speed')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('edu-board-playback-speed')));
+      await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     });
 
@@ -666,13 +722,16 @@ void main() {
       // Synthetic fallback red circle cue remains visible and clearable.
       expect(find.byKey(const ValueKey('edu-board-clear-cues')), findsOneWidget);
 
-      // Clear cues, then tap 重播板书 to replay progressive writing + synthetic cues.
+      // Clear cues, then tap 重播当前步 in overflow menu to replay progressive writing + synthetic cues.
       await tester.tap(find.byKey(const ValueKey('edu-board-clear-cues')));
       await tester.pump();
       expect(find.byKey(const ValueKey('edu-board-clear-cues')), findsNothing);
 
+      await tester.tap(find.byKey(const ValueKey('edu-board-more')));
+      await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('edu-board-replay')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('edu-board-replay')));
+      await tester.pump();
       await tester.pump(const Duration(milliseconds: 180));
       expect(tester.widget<EduBoardCard>(find.byType(EduBoardCard).first).writingActive, isTrue);
       await tester.pumpAndSettle();
@@ -702,17 +761,11 @@ void main() {
       await tester.pumpWidget(_wrap(EduBoardPage(doc: eduSampleBoard(), onQuote: (_) {})));
       await tester.pumpAndSettle(const Duration(milliseconds: 400));
 
-      // Jump directly to column 4 (world x > 1300dp, well beyond 390px phone width) via chapter strip.
-      await tester.scrollUntilVisible(
-        find.byKey(const ValueKey('edu-board-chapter-3')),
-        120,
-        scrollable: find.descendant(
-          of: find.byKey(const ValueKey('edu-board-chapters')),
-          matching: find.byType(Scrollable),
-        ),
-      );
-      await tester.tap(find.byKey(const ValueKey('edu-board-chapter-3')));
-      await tester.pumpAndSettle(const Duration(milliseconds: 500));
+      // Step forward to column 4 (world x > 1300dp, well beyond 390px phone width).
+      for (var i = 0; i < 3; i++) {
+        await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+        await tester.pumpAndSettle(const Duration(milliseconds: 300));
+      }
 
       expect(find.text('阻尼正弦波参数实验'), findsOneWidget);
       // Dragging the live slider inside column 4 must hit-test cleanly without warning or exception.
@@ -918,36 +971,34 @@ void main() {
       expect(find.byKey(const ValueKey('edu-board-voice-live')), findsOneWidget);
       expect(find.textContaining('全双工聆听'), findsOneWidget);
 
-      // 2. Toggle Tablet Handwriting Focus Mode while voice call is LIVE.
-      // Voice call must NOT hang up or reset across mode switch!
-      await tester.tap(find.byKey(const ValueKey('edu-board-tablet-handwrite')));
-      await tester.pumpAndSettle();
+      // 2. Side pen case is ALREADY mounted on the LEFT edge by default while voice call is LIVE.
+      // Flipping left <-> right & cycling surface must NOT hang up or reset the live call!
       expect(find.byKey(const ValueKey('edu-board-side-pencase')), findsOneWidget);
       expect(find.byKey(const ValueKey('edu-board-voice-live')), findsOneWidget);
-      expect(find.byKey(const ValueKey('edu-board-next')), findsNothing); // bottom dock hidden for ~92% canvas
-      expect(find.byKey(const ValueKey('edu-board-handwrite-stepper')), findsOneWidget);
 
-      // Flip floating pen case left <-> right (left/right-handed support) and cycle surface inside Handwriting Mode.
       final leftBefore = tester.getTopLeft(find.byKey(const ValueKey('edu-board-side-pencase'))).dx;
+      expect(leftBefore, lessThan(24.0));
       await tester.tap(find.byKey(const ValueKey('side-dock-flip')));
       await tester.pumpAndSettle();
       final leftAfter = tester.getTopLeft(find.byKey(const ValueKey('edu-board-side-pencase'))).dx;
       expect(leftAfter, greaterThan(leftBefore + 500));
       await tester.tap(find.byKey(const ValueKey('side-dock-flip')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('side-surface')));
+      await tester.tap(find.byKey(const ValueKey('edu-board-surface')));
       await tester.pumpAndSettle();
 
-      // Step forward via in-mode mini stepper without leaving Handwriting Mode.
-      await tester.tap(find.byKey(const ValueKey('handwrite-next')));
+      // Step forward via compact bottom capsule while call stays live.
+      await tester.tap(find.byKey(const ValueKey('edu-board-next')));
       await tester.pumpAndSettle();
       expect(find.text('求导提示'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('handwrite-prev')));
+      await tester.tap(find.byKey(const ValueKey('edu-board-prev')));
       await tester.pumpAndSettle();
 
       // 3. Test resting palm + simultaneous Apple Pencil stroke (hardware-grade palm rejection),
-      // plus fading laser pointer & hover cursor in Tablet Handwriting Mode.
-      await tester.tap(find.byKey(const ValueKey('side-tool-blue')));
+      // plus fading laser pointer & hover cursor from the left pen case.
+      await tester.tap(find.byKey(const ValueKey('tool-blue')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('tool-stylus-only')));
       await tester.pump();
       final palm = await tester.createGesture(kind: PointerDeviceKind.touch);
       await palm.down(const Offset(900, 620));
@@ -958,14 +1009,14 @@ void main() {
       await pencil.up(); // pencil lifts while palm STILL rests -> stroke commits cleanly!
       await tester.pump();
       // Undo + Redo must both work on the committed stroke while palm was resting!
-      await tester.tap(find.byKey(const ValueKey('side-tool-undo')));
+      await tester.tap(find.byKey(const ValueKey('tool-undo')));
       await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('side-tool-redo')));
+      await tester.tap(find.byKey(const ValueKey('tool-redo')));
       await tester.pump();
       await palm.up();
       await pencil.removePointer();
 
-      await tester.tap(find.byKey(const ValueKey('side-tool-laser')));
+      await tester.tap(find.byKey(const ValueKey('tool-laser')));
       await tester.pump();
       final stylusHover = await tester.createGesture(kind: PointerDeviceKind.stylus);
       await stylusHover.addPointer(location: const Offset(420, 320));

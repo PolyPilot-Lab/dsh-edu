@@ -34,10 +34,12 @@ Future<void> _openBoard(WidgetTester tester, {bool scratchpad = false, EduBoardD
     ),
   );
   await tester.pumpAndSettle();
-  await tester.tap(find.byKey(const ValueKey('edu-board-tablet-handwrite')));
+  await tester.tap(find.byKey(const ValueKey('tool-blue')));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const ValueKey('tool-stylus-only')));
   await tester.pumpAndSettle();
   if (doc == null) {
-    await tester.tap(find.byKey(const ValueKey('handwrite-next')));
+    await tester.tap(find.byKey(const ValueKey('edu-board-next')));
     await tester.pumpAndSettle();
     expect(_canvas(tester).activeStepId, 's2_integral');
   }
@@ -286,7 +288,7 @@ void main() {
   testWidgets('embedded live sliders also own the stylus for the whole drag', (tester) async {
     await _openBoard(tester);
     for (var i = 0; i < 2; i++) {
-      await tester.tap(find.byKey(const ValueKey('handwrite-next')));
+      await tester.tap(find.byKey(const ValueKey('edu-board-next')));
       await tester.pumpAndSettle();
     }
     final slider = find

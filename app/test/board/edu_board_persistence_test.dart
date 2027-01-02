@@ -905,6 +905,8 @@ void main() {
     archive.boards['A'] = EduBoardSnapshot.fromDoc(doc, inkJson: ink.encodeJson(), revealedCount: 1);
     await tester.pumpWidget(_page(doc, archive));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('edu-board-more')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('edu-board-export')));
     await tester.pumpAndSettle();
     expect(find.text('Board A · 1 步 · 2 笔手写批注'), findsOneWidget);

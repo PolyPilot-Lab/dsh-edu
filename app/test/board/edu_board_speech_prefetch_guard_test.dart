@@ -320,7 +320,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // User explicitly reads step 0 ('q'): step 0 speaks, unauthorized step 1 ('h') MUST NOT prefetch.
-      await tester.tap(find.byKey(const ValueKey('edu-board-speak')));
+      await tester.tap(find.descendant(of: find.byKey(const ValueKey('board-card-q')), matching: find.text('朗读')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
 
@@ -333,8 +333,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
       expect(rig.prefetchedSsml, isEmpty);
 
-      // Stopping playback via edu-board-speak also must not trigger any prefetch.
-      await tester.tap(find.byKey(const ValueKey('edu-board-speak')));
+      // Stopping playback via card read-aloud button also must not trigger any prefetch.
+      await tester.tap(find.descendant(of: find.byKey(const ValueKey('board-card-q')), matching: find.text('停止朗读')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
       expect(rig.prefetchedSsml, isEmpty);
@@ -347,7 +347,7 @@ void main() {
       study.writes.single.complete(true);
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('edu-board-speak')));
+      await tester.tap(find.descendant(of: find.byKey(const ValueKey('board-card-h')), matching: find.text('朗读')));
       await flushPrefetch(tester);
       expect(rig.prefetchedSsml.join(), contains('授权后允许预取的下一步推导内容'));
 
@@ -418,13 +418,13 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
 
-      // 2. Interactive read-aloud tap path (autoStartLecture: false -> user clicks edu-board-speak).
+      // 2. Interactive read-aloud tap path (autoStartLecture: false -> user clicks card 朗读).
       edgeTtsCache.clear();
       final interactiveRig = await mountBoard(tester, doc: doc, autoStartLecture: false);
       await tester.pumpAndSettle();
       expect(interactiveRig.prefetchedSsml, isEmpty);
 
-      await tester.tap(find.byKey(const ValueKey('edu-board-speak')));
+      await tester.tap(find.descendant(of: find.byKey(const ValueKey('board-card-s1')), matching: find.text('朗读')));
       await flushPrefetch(tester);
       await flushPrefetch(tester);
 

@@ -249,27 +249,24 @@ void main() {
     expect(study.credited, ['a']);
   });
 
-  for (final control in ['edu-board-chapter-1', 'edu-board-reveal-all']) {
-    testWidgets('$control waits for every crossed hint and result and shares pending writes', (tester) async {
-      await open(tester, doc);
-      final button = find.byKey(ValueKey(control));
-      await tester.tap(button);
-      await tester.tap(button);
-      await tester.pump();
-      expect(study.requests, ['h']);
-      expect(canvas(tester).layout.steps.keys, ['q']);
-      expect(canvas(tester).activeStepId, 'q');
-      study.writes.single.complete(true);
-      await tester.pump();
-      expect(study.requests, ['h', 'a']);
-      expect(canvas(tester).layout.steps.keys, isNot(contains('a')));
-      study.writes.last.complete(true);
-      await tester.pumpAndSettle();
-      expect(canvas(tester).layout.steps.keys, ['q', 'h', 'a', 'end']);
-      expect(study.credited, ['h', 'a']);
-      if (control == 'edu-board-chapter-1') expect(canvas(tester).activeStepId, 'end');
-    });
-  }
+  testWidgets('edu-board-reveal-all waits for every crossed hint and result and shares pending writes', (tester) async {
+    await open(tester, doc);
+    final button = find.byKey(const ValueKey('edu-board-reveal-all'));
+    await tester.tap(button);
+    await tester.tap(button);
+    await tester.pump();
+    expect(study.requests, ['h']);
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    expect(canvas(tester).activeStepId, 'q');
+    study.writes.single.complete(true);
+    await tester.pump();
+    expect(study.requests, ['h', 'a']);
+    expect(canvas(tester).layout.steps.keys, isNot(contains('a')));
+    study.writes.last.complete(true);
+    await tester.pumpAndSettle();
+    expect(canvas(tester).layout.steps.keys, ['q', 'h', 'a', 'end']);
+    expect(study.credited, ['h', 'a']);
+  });
 
   testWidgets('a rejected jump cannot credit an invisible hint or write it twice on retry', (tester) async {
     await open(tester, doc);
