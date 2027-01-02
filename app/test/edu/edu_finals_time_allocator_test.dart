@@ -297,6 +297,99 @@ void main() {
       expect(rankDay, 1);
     });
 
+    test('left-shifts higher-ROI scheduled prerequisites off full late days so lower-ROI dependents never falsely overload', () {
+      const scheduler = EduFsrsScheduler();
+      final s0Good = scheduler.initialStability(EduFsrsRating.good);
+
+      // Test both 2-day and 5-day horizons where studyBudgetPerDay == cost(A) == cost(B) == 60m.
+      for (final horizonDays in [2, 5]) {
+        final examDate = start.add(Duration(days: horizonDays));
+        final subj = EduAllocatorSubject(
+          id: 'calc',
+          name: '高等数学',
+          examDate: examDate,
+          topics: [
+            // Higher standalone ROI prerequisite A (25 pts, 60m) wins Iteration 1 onto latest day!
+            EduAllocatorTopic(
+              id: 'A',
+              title: '基础导数与微分',
+              points: 25,
+              stabilityDays: 0.0,
+              costMinutes: 60,
+            ),
+            // Lower standalone ROI dependent B (20 pts, 60m, prereq: [A]) arrives in Iteration 2.
+            EduAllocatorTopic(
+              id: 'B',
+              title: '中值定理综合证明',
+              points: 20,
+              stabilityDays: 0.0,
+              costMinutes: 60,
+              prerequisites: const ['A'],
+            ),
+          ],
+        );
+
+        final plan = allocateFinalsWeekBudget(
+          subjects: [subj],
+          dailyMinutes: 75, // 60m study + 15m (20%) practice reserve
+          startDate: start,
+        );
+
+        expect(plan.isOverloaded, isFalse, reason: 'horizon=$horizonDays should never falsely overload');
+        expect(plan.overloadWarnings, isEmpty);
+        final summary = plan.subjectById('calc')!;
+        expect(summary.scheduledTopicIds, unorderedEquals(['A', 'B']));
+        expect(summary.deferredTopicIds, isEmpty);
+
+        EduAllocatedBlock? blockA;
+        EduAllocatedBlock? blockB;
+        for (final day in plan.days) {
+          expect(day.allocatedStudyMinutes, lessThanOrEqualTo(day.studyBudgetMinutes));
+          for (final b in day.blocks) {
+            if (b.topicId == 'A') blockA = b;
+            if (b.topicId == 'B') blockB = b;
+          }
+        }
+        expect(blockA, isNotNull);
+        expect(blockB, isNotNull);
+        expect(blockA!.dayIndex, lessThan(blockB!.dayIndex));
+        expect(blockB.dayIndex, horizonDays - 1);
+        expect(blockA.dayIndex, horizonDays - 2);
+        expect(blockA.dayDate.isBefore(examDate), isTrue);
+        expect(blockB.dayDate.isBefore(examDate), isTrue);
+
+        // Verify A's relocated block & subject summary use exact FSRS-5 retention for A's shifted day (2d before exam).
+        final expectedRA = scheduler.retrievability(elapsedDays: 2.0, stabilityDays: s0Good);
+        final expectedRB = scheduler.retrievability(elapsedDays: 1.0, stabilityDays: s0Good);
+        expect(blockA.afterRetention, closeTo(expectedRA, 1e-9));
+        expect(blockB.afterRetention, closeTo(expectedRB, 1e-9));
+        expect(summary.afterExpectedRetainedPoints, closeTo(25 * expectedRA + 20 * expectedRB, 1e-9));
+      }
+
+      // Also verify transitive 3-node chain A (30pts) -> B (25pts) -> C (20pts) across 5 days packs cleanly onto Days 2, 3, 4!
+      final chainSubj = EduAllocatorSubject(
+        id: 'chain',
+        name: '信号与系统',
+        examDate: start.add(const Duration(days: 5)),
+        topics: [
+          EduAllocatorTopic(id: 'A', title: '卷积基础', points: 30, stabilityDays: 0, costMinutes: 60),
+          EduAllocatorTopic(id: 'B', title: '傅里叶变换', points: 25, stabilityDays: 0, costMinutes: 60, prerequisites: const ['A']),
+          EduAllocatorTopic(id: 'C', title: '拉普拉斯综合', points: 20, stabilityDays: 0, costMinutes: 60, prerequisites: const ['B']),
+        ],
+      );
+      final chainPlan = allocateFinalsWeekBudget(
+        subjects: [chainSubj],
+        dailyMinutes: 75,
+        startDate: start,
+      );
+      expect(chainPlan.isOverloaded, isFalse);
+      final dayByTopic = <String, int>{
+        for (final d in chainPlan.days)
+          for (final b in d.blocks) b.topicId: d.dayIndex,
+      };
+      expect(dayByTopic, {'A': 2, 'B': 3, 'C': 4});
+    });
+
     test('handles cyclic prerequisites gracefully without infinite recursion', () {
       final cyclic = EduAllocatorSubject(
         id: 'algo',
