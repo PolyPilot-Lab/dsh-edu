@@ -144,7 +144,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Tap the "新科目" button on the bookshelf drawer action bar.
+    // Tap "新建科目" inside the bookshelf drawer `⋯` overflow menu.
+    await tester.tap(find.byKey(const ValueKey('edu-drawer-more-actions')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('edu-drawer-add-subject')));
     await tester.pumpAndSettle();
     return (container: container, closed: () => closed);
@@ -218,6 +220,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     final container = ProviderScope.containerOf(tester.element(find.byType(EduBookshelfDrawerHost)));
+    await tester.tap(find.byKey(const ValueKey('edu-drawer-more-actions')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('edu-drawer-add-subject')));
     await tester.pumpAndSettle();
 

@@ -345,12 +345,27 @@ void main() {
         expect(find.text('2 科'), findsOneWidget);
         expect(find.byKey(EduStudyDesk.importCardKey), findsOneWidget);
 
-        // Entering an active session brings back the header board toggle button.
+        // Entering an active session brings back the header board toggle button,
+        // and sidebar subject headers can expand AND collapse again without sticking.
         container.read(currentSessionProvider.notifier).select('s1');
         await pumpFrames(tester, 8);
 
         expect(find.byType(EduStudyDesk), findsNothing);
         expect(find.byKey(const ValueKey('chat-edu-board')), findsOneWidget);
+
+        await container.read(layoutPrefsProvider.notifier).setSidebarOpen(true);
+        await pumpFrames(tester, 8);
+        final mathHeader = find.byKey(const ValueKey('edu-subject-header-subj-math'));
+        final mathSemantics = find.ancestor(of: mathHeader, matching: find.byType(Semantics)).first;
+        await tester.ensureVisible(mathHeader);
+        expect(tester.widget<Semantics>(mathSemantics).properties.expanded, isFalse);
+        await tester.tap(mathHeader);
+        await pumpFrames(tester, 4);
+        expect(container.read(eduBookshelfProvider).activeSubjectId, 'subj-la');
+        expect(tester.widget<Semantics>(mathSemantics).properties.expanded, isTrue);
+        await tester.tap(mathHeader);
+        await pumpFrames(tester, 4);
+        expect(tester.widget<Semantics>(mathSemantics).properties.expanded, isFalse);
       },
     );
 
@@ -456,8 +471,9 @@ void main() {
         expect(find.byKey(EduStudyDesk.importCardKey), findsNothing);
         expect(find.byKey(EduStudyDesk.importPrimaryKey), findsNothing);
 
-        // Both subjects start expanded (both have ledger items); tapping the
-        // already-expanded inactive subject activates it on a single tap.
+        // Only the active subject starts expanded (#158); tapping the inactive subject
+        // expands and triggers selection, and a second tap while the first write is still
+        // pending re-triggers selection without collapsing it.
         final laHeader = find.byKey(const ValueKey('edu-subject-header-subj-la'));
         await tester.ensureVisible(laHeader);
         await tester.tap(laHeader);

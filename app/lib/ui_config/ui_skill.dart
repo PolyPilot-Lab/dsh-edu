@@ -411,9 +411,13 @@ abstract interface class UiSkillRemoteInstaller {
 final uiSkillRemoteInstallerProvider = Provider<UiSkillRemoteInstaller?>((ref) => null);
 
 /// A POSIX `sh` script that writes [bundle] to
-/// `${DSH_HOME:-$HOME/.dsh}/skills/dsh-go-ui/` (leaving a folder the person
+/// `${DSH_HOME:-$HOME/.dsh}/skills/<name>/` (leaving a folder the person
 /// took over alone) and prints `DSHAPP skill=installed` or
 /// `DSHAPP skill=user-owned`.
+///
+/// Feed this script over stdin (`sh -s`) rather than passing it as a single
+/// `-c` argv string because managed skill bundles (up to 512 KiB/file) can
+/// exceed Linux's 128 KiB `MAX_ARG_STRLEN` limit.
 String uiSkillShellScript(UiSkillBundle bundle) {
   final out = StringBuffer()
     ..writeln('set -e')

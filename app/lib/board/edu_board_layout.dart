@@ -299,10 +299,13 @@ final class EduBoardCamera {
     Rect project(Rect world) =>
         Rect.fromPoints(current.worldToScreen(world.topLeft), current.worldToScreen(world.bottomRight));
     var target = project(targetWorldRect);
-    if (target.left >= safe.left &&
-        target.top >= safe.top &&
-        target.right <= safe.right &&
-        target.bottom <= safe.bottom) {
+    // Reprojecting a just-aligned edge at fractional zoom can miss by a few
+    // floating-point units. Do not start a second pan or pull in a companion.
+    final visible = safe.inflate(1e-10);
+    if (target.left >= visible.left &&
+        target.top >= visible.top &&
+        target.right <= visible.right &&
+        target.bottom <= visible.bottom) {
       return null;
     }
     if (companionWorldRect != null && _isFiniteRect(companionWorldRect) && !companionWorldRect.isEmpty) {

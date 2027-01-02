@@ -6,6 +6,7 @@ import '../../l10n/l10n.dart';
 import '../../state/agent_backend_state.dart';
 import '../../state/attachments.dart' show splitUploadedFiles;
 import '../../state/chat_state.dart' show CommandNotice, PendingPrompt, SendMode;
+import '../../state/edu_edition.dart';
 import '../../state/settings_state.dart';
 import '../common/bleed.dart';
 import '../features/feature_format.dart' show formatWhen;
@@ -250,8 +251,11 @@ class _AgentChatListState extends ConsumerState<AgentChatList> {
     );
   }
 
+  bool _edu = false;
+
   @override
   Widget build(BuildContext context) {
+    _edu = ref.watch(eduEditionProvider);
     final rows = _rowsFor(
       fold: ref.watch(settingsProvider.select((s) => s.foldCompletedTurns)),
       fluid: AppMotion.fluid(context),
@@ -324,7 +328,7 @@ class _AgentChatListState extends ConsumerState<AgentChatList> {
           widget.readOnly || widget.running || !identical(widget.items.whereType<AssistantChatItem>().lastOrNull, item)
           ? null
           : widget.onSecondLook,
-      footnote: footnote == null ? null : TurnFootnote(trace: footnote, onTap: widget.onOpenTurn),
+      footnote: _edu || footnote == null ? null : TurnFootnote(trace: footnote, onTap: widget.onOpenTurn),
       onTap: stamp == null ? null : () => _toggleStamp(item.key),
       stamp: stamp == null ? null : MessageStampLine(id: item.key, open: _stamp, label: stamp),
     );
@@ -364,13 +368,15 @@ class _AgentChatListState extends ConsumerState<AgentChatList> {
         _reply(item, showActions: showActions, footnote: footnote),
         item.rowKey ?? item.id,
       ),
-      TurnFootnoteRow(:final trace) => Bleed(
-        horizontal: 8,
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: TurnFootnote(trace: trace, onTap: widget.onOpenTurn),
-        ),
-      ),
+      TurnFootnoteRow(:final trace) => _edu
+          ? const SizedBox.shrink()
+          : Bleed(
+              horizontal: 8,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: TurnFootnote(trace: trace, onTap: widget.onOpenTurn),
+              ),
+            ),
       ToolCallRow(:final item, :final card) => _withImages(
         ToolRow(
           item: item,

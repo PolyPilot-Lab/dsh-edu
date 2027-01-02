@@ -309,22 +309,28 @@ class SessionsDrawer extends ConsumerWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (edu && !selecting) ...[
-              SafeModeBanner(
-                padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
-                onDetails: () => onOpen(DrawerDestination.engine),
+              const SafeModeBanner(
+                padding: EdgeInsets.fromLTRB(10, 8, 10, 4),
               ),
-              RootMaintenanceBanner(
-                padding: const EdgeInsets.fromLTRB(10, 0, 10, 4),
-                onDetails: () => onOpen(DrawerDestination.engine),
+              const RootMaintenanceBanner(
+                padding: EdgeInsets.fromLTRB(10, 0, 10, 4),
               ),
               AccountNoticeCard(padding: const EdgeInsets.fromLTRB(10, 0, 10, 4), onLeave: onClose),
               Expanded(
-                child: EduBookshelfDrawerHost(
-                  onClose: onClose,
-                  now: now,
-                  onGoDesk: () {
-                    ref.read(currentSessionProvider.notifier).select(null);
-                    onClose();
+                child: Consumer(
+                  builder: (context, ref, _) {
+                    final onHomeDesk = ref.watch(currentSessionProvider.select((id) => id == null));
+                    return EduBookshelfDrawerHost(
+                      onClose: onClose,
+                      now: now,
+                      showStudioHeader: !onHomeDesk,
+                      onGoDesk: onHomeDesk
+                          ? null
+                          : () {
+                              ref.read(currentSessionProvider.notifier).select(null);
+                              onClose();
+                            },
+                    );
                   },
                 ),
               ),
@@ -358,7 +364,7 @@ class SessionsDrawer extends ConsumerWidget {
                         excluding: selecting,
                         child: IdentityBar(
                           onHost: () => showHostSheet(context, onManage: () => onOpen(DrawerDestination.remote)),
-                          onLocalDetails: () => onOpen(DrawerDestination.engine),
+                          onLocalDetails: edu ? null : () => onOpen(DrawerDestination.engine),
                           onFeatures: () => onOpen(DrawerDestination.features),
                           onSettings: () => onOpen(DrawerDestination.settings),
                           onSettingsHold: () => onOpen(DrawerDestination.settingsSearch),
@@ -1182,27 +1188,26 @@ class IdentityBar extends ConsumerWidget {
     final edu = ref.watch(eduEditionProvider);
     final tint = hostKindTint(host.kind);
     if (edu) {
-      final eduStatusLabel = view.tone == StatusTone.ok ? '学伴已就绪' : statusLabel;
+      final showStatus = view.tone != StatusTone.ok;
       return Padding(
         padding: const EdgeInsets.fromLTRB(10, 9, 10, 13),
         child: Row(
           children: [
-            const SizedBox(width: 10),
-            StatusDot(tone: view.tone, size: 7),
-            const SizedBox(width: 8),
-            Expanded(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: onLocalDetails,
+            if (showStatus) ...[
+              const SizedBox(width: 10),
+              StatusDot(tone: view.tone, size: 7),
+              const SizedBox(width: 8),
+              Expanded(
                 child: Text(
-                  eduStatusLabel,
+                  statusLabel,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
                 ),
               ),
-            ),
-            const SizedBox(width: 8),
+              const SizedBox(width: 8),
+            ] else
+              const Spacer(),
             _RoundButton(
               icon: AppIcons.settings,
               tooltip: l10n.commonSettings,
@@ -1616,6 +1621,14 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         _selectedTab = EduDrawerTab.bookshelf;
       });
       ref.read(eduBookshelfFocusSubjectProvider.notifier).markConsumed(next.seq);
+    });
+    // Clear any already-consumed one-shot focus request once activeSubjectId
+    // advances externally (import, new subject, archive fallback).
+    ref.listenManual(eduBookshelfProvider.select((s) => s.activeSubjectId), (previous, next) {
+      if (previous == next) return;
+      if (ref.read(eduBookshelfFocusSubjectProvider)?.consumed == true) {
+        ref.read(eduBookshelfFocusSubjectProvider.notifier).clear();
+      }
     });
   }
 
@@ -2307,11 +2320,13 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         (subjects.isEmpty && archivedSubjects.isEmpty && hasExistingChats
             ? EduDrawerTab.chats
             : EduDrawerTab.bookshelf);
+    final activeSubjectInList =
+        bookshelf.activeSubjectId != null && subjects.any((s) => s.id == bookshelf.activeSubjectId);
     final initialExpanded = <String>{
-      if (bookshelf.activeSubjectId != null) bookshelf.activeSubjectId!,
-      if (subjects.isNotEmpty) subjects.first.id,
-      for (final s in subjects)
-        if (s.ledgerItems.isNotEmpty) s.id,
+      if (activeSubjectInList)
+        bookshelf.activeSubjectId!
+      else if (subjects.isNotEmpty)
+        subjects.first.id,
     };
 
     // In the 「对话」 tab, whenever any study subjects/ledger records exist (or
@@ -2347,6 +2362,13 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       ],
     );
 
+    final canSelectDeskSubject =
+        ref.watch(currentSessionProvider.select((id) => id == null)) &&
+        ref.watch(activeAgentBackendProvider.select((b) => b == null)) &&
+        (isDesktop
+            ? !ref.watch(desktopLayoutProvider.select((l) => l.folded))
+            : AdaptiveChrome.maybeOf(context)?.layout.left == LeftPane.sidebar);
+
     return EduBookshelfDrawerBody(
       subjects: subjects,
       archivedSubjects: archivedSubjects,
@@ -2364,7 +2386,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       focusedSubjectId: _focusedSubjectId,
       focusedSubjectSeq: _focusedSubjectSeq,
       activeSubjectId: bookshelf.activeSubjectId,
-      onExpandSubject: (id) => unawaited(_selectDeskSubject(id)),
+      onExpandSubject: canSelectDeskSubject ? (id) => unawaited(_selectDeskSubject(id)) : null,
       chatsFallback: chatsFallback,
       onImportMaterial: () => unawaited(_importMaterial()),
       onBatchImport: () => unawaited(_batchImportFromTopBar()),

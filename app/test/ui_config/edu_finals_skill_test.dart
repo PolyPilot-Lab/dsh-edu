@@ -96,12 +96,19 @@ void main() {
     addTearDown(() => home.deleteSync(recursive: true));
     final env = {'DSH_HOME': '${home.path}/dsh', 'PATH': '/usr/bin:/bin'};
 
-    final first = await Process.run(
-      '/bin/sh',
-      ['-c', uiSkillShellScript(bundle)],
-      environment: env,
-      includeParentEnvironment: false,
-    );
+    Future<ProcessResult> runShellScript(String script) {
+      // Execute from a file rather than `/bin/sh -c <argv>`: managed skill
+      // bundles allow up to 512 KiB/file, exceeding Linux's 128 KiB MAX_ARG_STRLEN.
+      final runner = File('${home.path}/install-edu-finals.sh')..writeAsStringSync(script);
+      return Process.run(
+        '/bin/sh',
+        [runner.path],
+        environment: env,
+        includeParentEnvironment: false,
+      );
+    }
+
+    final first = await runShellScript(uiSkillShellScript(bundle));
     expect(first.exitCode, 0, reason: '${first.stderr}');
     expect(first.stdout, contains('DSHAPP skill=installed'));
     final installedDir = Directory('${home.path}/dsh/skills/$eduFinalsSkillName');
@@ -118,12 +125,7 @@ void main() {
     final scriptFile = File('${installedDir.path}/scripts/finals-check.mjs');
     scriptFile.writeAsStringSync('// user custom');
 
-    final second = await Process.run(
-      '/bin/sh',
-      ['-c', uiSkillShellScript(bundle)],
-      environment: env,
-      includeParentEnvironment: false,
-    );
+    final second = await runShellScript(uiSkillShellScript(bundle));
     expect(second.exitCode, 0, reason: '${second.stderr}');
     expect(second.stdout, contains('DSHAPP skill=user-owned'));
     expect(scriptFile.readAsStringSync(), '// user custom');

@@ -326,7 +326,7 @@ class _EduStudioAboutCard extends StatelessWidget {
         : const [
             (AppIcons.write, 0, '互动白板边写边讲', '逐步板书与动态批注，随时手写圈选追问'),
             (AppIcons.document, 1, '原卷导入遮答案', '先留独立思考位，只查讲义原页也可随时离开'),
-            (AppIcons.verified, 2, '防自欺独立复测', '本机学习账本如实记受助，换结构新题零提示过关'),
+            (AppIcons.verified, 2, '闭卷换题复测', '看过提示的题自动留档，换一道新题独立做对才算过'),
           ];
 
     return Padding(

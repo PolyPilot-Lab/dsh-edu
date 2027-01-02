@@ -885,19 +885,20 @@ void main() {
           expect(tester.takeException(), isNull);
           expect(find.byType(ExprCalculusLabWidget), findsOneWidget);
 
-          // Toggle overview / traverse all 3 chapter columns so viewport-culled cards
-          // mount and render cleanly on this surface.
-          await tester.tap(find.byKey(const ValueKey('edu-board-chapter-0')));
-          await tester.pumpAndSettle();
+          // Step through all 3 columns so viewport-culled cards mount and render cleanly on this surface.
           expect(find.byType(ExprCalculusLabWidget), findsOneWidget);
           expect(find.byType(SignalWaveLabWidget), findsOneWidget);
 
-          await tester.tap(find.byKey(const ValueKey('edu-board-chapter-1')));
+          await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('edu-board-next')));
           await tester.pumpAndSettle();
           expect(find.byType(ProbabilityLabWidget), findsOneWidget);
           expect(find.byType(MatrixStepsLabWidget), findsOneWidget);
 
-          await tester.tap(find.byKey(const ValueKey('edu-board-chapter-2')));
+          await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('edu-board-next')));
           await tester.pumpAndSettle();
           expect(find.byType(ConceptMapLabWidget), findsOneWidget);
           expect(find.byType(ClozeRecallLabWidget), findsOneWidget);
@@ -1355,7 +1356,7 @@ void main() {
         );
         expect(blockedEvent, isNotNull);
         expect(blockedEvent!.tone, EduStudyEventTone.alert);
-        expect(blockedEvent.title, contains('本轮受助不可直记独立过'));
+        expect(blockedEvent.title, contains('看过提示或答案后需换题重做'));
 
         final verifyEvent = parseEduStudyToolEvent(
           toolName: 'bash',
@@ -1390,7 +1391,7 @@ void main() {
         expect(passEvent, isNotNull);
         expect(passEvent!.kind, EduStudyEventKind.check);
         expect(passEvent.tone, EduStudyEventTone.success);
-        expect(passEvent.title, '✓ 已记独立通过 · $variantKey');
+        expect(passEvent.title, '✓ 已过关 · $variantKey');
 
         await tester.pumpWidget(
           _wrapStudioApp(
@@ -1412,7 +1413,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         expect(find.text('✓ 符号核验通过'), findsOneWidget);
-        expect(find.text('✓ 已记独立通过 · $variantKey'), findsOneWidget);
+        expect(find.text('✓ 已过关 · $variantKey'), findsOneWidget);
 
         // Tap the verify-math pill to verify both summary detail and raw output expand cleanly.
         await tester.tap(find.text('✓ 符号核验通过'));

@@ -179,6 +179,7 @@ class _SettingsSearchPageState extends ConsumerState<SettingsSearchPage> {
     final query = _field.text;
     ref.watch(_pluginSpotsProvider); // alive between searches, as before the index
     final desktop = isDesktop;
+    final ohos = ref.watch(operatingSystemProvider) == 'ohos';
     final androidFeatures = !desktop && ref.watch(androidSystemFeaturesProvider);
     final edu = ref.watch(eduEditionProvider);
     List<SearchHit> search({required bool androidFeatures}) => ref
@@ -192,6 +193,7 @@ class _SettingsSearchPageState extends ConsumerState<SettingsSearchPage> {
         )
         .search(query);
     const hiddenEduPages = {
+      SettingsPageId.engine,
       SettingsPageId.phone,
       SettingsPageId.phoneAppRules,
       SettingsPageId.phoneAlwaysAllow,
@@ -248,6 +250,9 @@ class _SettingsSearchPageState extends ConsumerState<SettingsSearchPage> {
       if (spot == null) return true;
       if (hiddenEduPages.contains(spot.page) || hiddenEduSpots.contains(spot)) return false;
       if (spot.opens != null && hiddenEduPages.contains(spot.opens)) return false;
+      if (!ohos && (spot.page == SettingsPageId.voiceReading || spot.opens == SettingsPageId.voiceReading)) {
+        return false;
+      }
       return true;
     }
     final hits = query.trim().isEmpty

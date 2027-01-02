@@ -795,7 +795,10 @@ void main() {
       expect(midOfflineProgress, greaterThan(0.0));
       expect(midOfflineProgress, lessThan(1.0));
 
-      // Standalone visual replay (重播板书) stops lecture player and replays smoothly via writing notifier without audio.
+      // Standalone visual replay (重播当前步 in overflow menu) stops lecture player and replays smoothly via writing notifier without audio.
+      await tester.tap(find.byKey(const ValueKey('edu-board-more')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
       await tester.tap(find.byKey(const ValueKey('edu-board-replay')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));

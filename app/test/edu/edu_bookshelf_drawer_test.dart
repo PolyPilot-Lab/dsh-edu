@@ -206,10 +206,11 @@ void main() {
       onTabChanged: tabChanges.add,
     );
 
-    // Top studio switch renders 3 tabs with pending count (2 math + 1 law = 3).
+    // Top studio switch renders 3 tabs with combined work count (3 pending + 2 due retest = 5).
     expect(find.text('我的书桌 · 科目书架'), findsOneWidget);
     expect(find.text('书架'), findsOneWidget);
-    expect(find.text('待练习 (3)'), findsOneWidget);
+    expect(find.text('待练 (5)'), findsOneWidget);
+    expect(find.bySemanticsLabel('待练，3 题待练，2 题待复测'), findsOneWidget);
     expect(find.text('对话'), findsOneWidget);
 
     // Starts on 书架: subject books and top action bar are visible; chatsFallback hidden.
@@ -232,7 +233,7 @@ void main() {
 
     expect(find.byKey(const ValueKey('edu-pending-item-高数/期末卷-T1')), findsNothing);
     expect(find.byKey(const ValueKey('edu-pending-item-商法/第2页-案例1')), findsNothing);
-    expect(find.text('✓ 独立过'), findsNothing);
+    expect(find.text('✓ 已过关'), findsNothing);
     expect(find.text('已自核'), findsNothing);
     expect(find.byKey(const ValueKey('edu-material-mat-math-1')), findsNothing);
     expect(find.byKey(const ValueKey('edu-board-brd-math-1')), findsNothing);
@@ -264,12 +265,12 @@ void main() {
     expect(find.text('3 天后考'), findsOneWidget);
     expect(find.byKey(const ValueKey('edu-subject-retest-subj-math')), findsOneWidget);
     expect(find.text('2 题待复测'), findsOneWidget);
-    expect(find.text('2 题待练习'), findsOneWidget);
+    expect(find.text('2 题待过'), findsOneWidget);
 
     expect(find.byKey(const ValueKey('edu-subject-exam-subj-law')), findsOneWidget);
     expect(find.text('14 天后考'), findsOneWidget);
     expect(find.byKey(const ValueKey('edu-subject-retest-subj-law')), findsNothing);
-    expect(find.text('1 题待练习'), findsOneWidget);
+    expect(find.text('1 题待过'), findsOneWidget);
 
     // First subject is expanded by default; second subject is collapsed.
     expect(find.byKey(const ValueKey('edu-material-mat-math-1')), findsOneWidget);
@@ -291,12 +292,13 @@ void main() {
     expect(find.byKey(const ValueKey('edu-ledger-item-商法/第2页-案例1')), findsOneWidget);
     expect(find.byKey(const ValueKey('edu-ledger-item-商法/第4章')), findsOneWidget);
 
-    // All five minimal ledger status badges match study_ledger_state.dart verbatim.
-    expect(find.text('✓ 独立过'), findsOneWidget);
-    expect(find.text('◐ 受助或有漏'), findsOneWidget);
-    expect(find.text('○ 未做'), findsOneWidget);
+    // Plain Chinese ledger status labels render cleanly in the sidebar.
+    expect(find.text('✓ 已过关'), findsOneWidget);
+    expect(find.text('需再练'), findsOneWidget);
+    expect(find.text('未做'), findsOneWidget);
     expect(find.text('已自核'), findsOneWidget);
-    expect(find.text('？ 缺资料'), findsOneWidget);
+    expect(find.text('缺资料'), findsOneWidget);
+    expect(find.text('◐ 受助或有漏'), findsNothing);
 
     // Collapse first subject (高等数学).
     await tester.tap(find.byKey(const ValueKey('edu-subject-header-subj-math')));
@@ -329,8 +331,10 @@ void main() {
     await tester.pump();
     expect(imports, 1);
 
+    await tester.tap(find.byKey(const ValueKey('edu-drawer-more-actions')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('edu-drawer-add-subject')));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(addSubjects, 1);
 
     await tester.tap(find.byKey(const ValueKey('edu-subject-retest-subj-math')));
@@ -383,11 +387,78 @@ void main() {
     await tester.pump();
     expect(samples, 1);
 
-    // Pending tab shows calm all-clear state when there are no pending items.
+    // Pending tab shows neutral empty copy when there are zero ledger records.
     await tester.tap(find.byKey(const ValueKey('edu-drawer-tab-pending')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('edu-pending-empty')), findsOneWidget);
-    expect(find.text('暂无待练习的题目'), findsOneWidget);
+    expect(find.text('暂无待练题目'), findsOneWidget);
+    expect(find.text('导入资料或开始做题后，待练与待复测题目会汇总在这里。'), findsOneWidget);
+    expect(find.text('全部已过关'), findsNothing);
+    expect(find.text('当前没有待复测的题目。'), findsNothing);
+  });
+
+  testWidgets('pending tab shows 全部已过关 when all ledger items passed and sums pending + due counts cleanly', (
+    tester,
+  ) async {
+    const allPassedSubjects = [
+      EduDrawerSubjectGroup(
+        id: 'subj-math',
+        name: '高等数学',
+        ledgerItems: [
+          StudyLedgerItem(
+            key: '高数/T1',
+            subject: '高等数学',
+            title: 'T1',
+            sessionId: 's1',
+            status: StudyItemStatus.independentPass,
+            assisted: false,
+            updatedAt: '2026-12-31T08:00:00Z',
+          ),
+        ],
+      ),
+    ];
+    await _pumpDrawer(tester, subjects: allPassedSubjects);
+    await tester.tap(find.byKey(const ValueKey('edu-drawer-tab-pending')));
+    await tester.pumpAndSettle();
+    expect(find.text('全部已过关'), findsOneWidget);
+    expect(find.text('当前没有待练或待复测的题目。'), findsOneWidget);
+
+    const mixedSubjects = [
+      EduDrawerSubjectGroup(
+        id: 'subj-math',
+        name: '高等数学',
+        ledgerItems: [
+          StudyLedgerItem(
+            key: '高数/T1',
+            subject: '高等数学',
+            title: 'T1',
+            sessionId: 's1',
+            status: StudyItemStatus.needsReview,
+            assisted: false,
+            updatedAt: '2026-12-31T08:00:00Z',
+          ),
+        ],
+      ),
+      EduDrawerSubjectGroup(
+        id: 'subj-phys',
+        name: '大学物理',
+        dueRetestCount: 4,
+        ledgerItems: [
+          StudyLedgerItem(
+            key: '物理/T1',
+            subject: '大学物理',
+            title: 'T1',
+            sessionId: 's2',
+            status: StudyItemStatus.independentPass,
+            assisted: false,
+            updatedAt: '2026-12-31T08:00:00Z',
+          ),
+        ],
+      ),
+    ];
+    await _pumpDrawer(tester, subjects: mixedSubjects);
+    expect(find.text('待练 (5)'), findsOneWidget);
+    expect(find.bySemanticsLabel('待练，1 题待练，4 题待复测'), findsOneWidget);
   });
 
   testWidgets('shows due-retest-only subject in 待练习 tab even when ledger has 0 pending items', (tester) async {
@@ -420,8 +491,8 @@ void main() {
 
     expect(find.text('今日考试'), findsOneWidget);
     expect(find.text('4 题待复测'), findsOneWidget);
-    expect(find.text('✓ 已全部独立完成'), findsOneWidget);
-    expect(find.text('待练习 (4)'), findsOneWidget);
+    expect(find.text('✓ 全部过关'), findsOneWidget);
+    expect(find.text('待复测 (4)'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('edu-drawer-tab-pending')));
     await tester.pumpAndSettle();

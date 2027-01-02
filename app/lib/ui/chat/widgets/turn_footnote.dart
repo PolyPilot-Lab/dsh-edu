@@ -24,14 +24,14 @@ class TurnFootnote extends StatelessWidget {
   /// What plugins say about this turn (`turn.note`): the first thing to go when it doesn't fit.
   final NativeTurnNotes? notes;
 
-  /// DSH-EDU mode: show calm duration only, hiding raw cost / token telemetry.
+  /// DSH-EDU mode: hide developer timing / token telemetry footnote completely.
   final bool edu;
 
   /// 从全到简的几种写法(第一种放得下就用它)。
   static List<String> variants(TurnTrace trace, {String? note, bool edu = false}) {
+    if (edu) return const [];
     final duration = trace.duration;
     final time = duration == null ? appL10n.commonInProgress : formatSpan(duration);
-    if (edu) return [time];
     final steps = trace.steps > 0 ? appL10n.chatTurnSteps(trace.steps) : null;
     final cost = turnCostLabel(trace);
     final tokens = trace.usage.isEmpty ? null : '${formatTokens(trace.usage.total)} tokens';
@@ -49,14 +49,15 @@ class TurnFootnote extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (edu) return const SizedBox.shrink();
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final dsh = DshColors.of(context);
     final style = AppType.tabular(
       theme.textTheme.labelSmall!.copyWith(fontSize: 12, color: dsh.textTertiary, height: 1.3),
     );
-    final notes = edu ? null : this.notes;
-    final options = variants(trace, note: notes?.text, edu: edu);
+    final notes = this.notes;
+    final options = variants(trace, note: notes?.text);
     return Semantics(
       button: onTap != null,
       label: l10n.chatTurnFootnoteSemantics(options.first),

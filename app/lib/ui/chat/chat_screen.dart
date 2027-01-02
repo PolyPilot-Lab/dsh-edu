@@ -1257,20 +1257,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     try {
       final String sessionId;
       try {
-        sessionId = await ref
-            .read(sessionsProvider.notifier)
-            .create(
-              agentPreset: preset,
-              onPresetFallback: (missing, used) {
-                if (!ownsCreation()) return;
-                final name = presets?.where((p) => p.id == used).firstOrNull?.name ?? used;
-                _toast(
-                  missing == null
-                      ? appL10n.chatPresetFallbackNoDefault(name)
-                      : appL10n.chatPresetFallback(missing, name),
-                );
-              },
-            );
+        sessionId = await SessionsController.withCreateCurrentCheck(
+          ownsCreation,
+          () => ref
+              .read(sessionsProvider.notifier)
+              .create(
+                agentPreset: preset,
+                onPresetFallback: (missing, used) {
+                  if (!ownsCreation()) return;
+                  final name = presets?.where((p) => p.id == used).firstOrNull?.name ?? used;
+                  _toast(
+                    missing == null
+                        ? appL10n.chatPresetFallbackNoDefault(name)
+                        : appL10n.chatPresetFallback(missing, name),
+                  );
+                },
+              ),
+        );
       } catch (e) {
         if (ownsCreation()) {
           // Like a failed send: the kind and Host code only, never its message.
@@ -2049,6 +2052,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           context,
           options: options,
           initialSubjectId: bookshelf.activeSubjectId,
+          isCurrent: current,
         );
         if (choice == null || !current()) return;
         chosenOption = choice.subject;
@@ -2074,13 +2078,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         subject: resolvedSubject,
         allQuestions: chosenOption.questions,
         minutes: selectedMinutes,
+        examRoute: chosenOption.examRoute,
         ledger: ledger,
         sessionId: ref.read(currentSessionProvider),
       );
       final started = ref.read(eduSprintControllerProvider);
       if (started != null) {
-        final durationLabel = formatEduReviewDurationLabel(started.totalMinutes);
-        final spanText = started.totalMinutes >= 1440 ? '$durationLabel复习周期' : durationLabel;
+        final displayMinutes = selectedMinutes >= 1 ? selectedMinutes : started.totalMinutes;
+        final durationLabel = formatEduReviewDurationLabel(displayMinutes);
+        final spanText = displayMinutes >= 1440 ? '$durationLabel复习周期' : durationLabel;
         _loadSprintQuestionPrompt(started, toast: '已开始考前复习（$spanText，共 ${started.totalQuestions} 题）');
       }
     } finally {
@@ -3012,6 +3018,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             dismissEditableFocus();
             await openTerminal(context, ref, sessionId: ref.read(currentSessionProvider));
           case 'export':
+            if (ref.read(eduEditionProvider)) return;
             final sessionId = ref.read(currentSessionProvider);
             if (sessionId == null) {
               _toast(appL10n.chatOpenChatFirst);
@@ -4180,7 +4187,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                       padding: const EdgeInsets.only(bottom: 8),
                                       child: ErrorBanner(
                                         message: error!,
-                                        details: errorDetail,
+                                        details: edu ? null : errorDetail,
                                         onDismiss: () {
                                           if (sessionId == null) {
                                             setState(() => _localError = null);

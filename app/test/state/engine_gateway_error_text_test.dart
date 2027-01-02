@@ -84,7 +84,6 @@ void main() {
     'gateway/input-invalid',
     'gateway/protocol',
     'gateway/future-code',
-    'gateway/internal',
   ]) {
     test('$code keeps the neutral page fallback without exposing raw details', () {
       final error = DshRemoteException(code, 'unclassified private-value');
@@ -93,6 +92,13 @@ void main() {
       expect(describeSettingsError(error), appL10n.stateSettingsRejected);
     });
   }
+
+  test('gateway/internal gives student-friendly chat recovery without changing engineErrorReason', () {
+    const error = DshRemoteException('gateway/internal', 'unclassified private-value');
+    expect(engineErrorReason(error), isNull);
+    expect(chatErrorText(error, action: '提交失败'), '提交失败：服务内部暂时出错，请稍后重试');
+    expect(describeSettingsError(error), appL10n.stateSettingsRejected);
+  });
 
   test('existing settings and credential validation remains useful', () {
     expect(

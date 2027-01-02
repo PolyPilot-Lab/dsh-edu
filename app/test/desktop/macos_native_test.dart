@@ -7,6 +7,7 @@ import 'package:dsh_app/desktop/ui/desktop_bits.dart' show DesktopHover;
 import 'package:dsh_app/desktop/ui/window_controls.dart';
 import 'package:dsh_app/desktop/window.dart';
 import 'package:dsh_app/state/edu_desk_theme.dart';
+import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
 import 'package:dsh_app/ui/shell/page_frame.dart';
@@ -35,7 +36,9 @@ void main() {
     addTearDown(thawClocks);
     mockClipboard(tester);
     SharedPreferences.setMockInitialValues({});
-    await tester.pumpWidget(desktopApp(overrides: desktopOverrides(session: null)));
+    await tester.pumpWidget(
+      desktopApp(overrides: [...desktopOverrides(session: null), eduEditionProvider.overrideWithValue(true)]),
+    );
     Future<void> settleFrames() async {
       for (var i = 0; i < 12; i++) {
         await tester.pump(const Duration(milliseconds: 48));
