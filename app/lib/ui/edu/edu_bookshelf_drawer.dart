@@ -1598,7 +1598,7 @@ class _SubjectSummaryLabel extends StatelessWidget {
     } else if (subject.materials.isNotEmpty || subject.boards.isNotEmpty) {
       final parts = <String>[
         if (subject.materials.isNotEmpty) '${subject.materials.length} 份资料',
-        if (subject.boards.isNotEmpty) '已讲 ${subject.boards.length} 题',
+        if (subject.boards.isNotEmpty) '${subject.boards.length} 条白板笔记',
       ];
       text = parts.join(' · ');
       color = colors.textTertiary;
@@ -1767,7 +1767,7 @@ class _SubjectCardBody extends StatelessWidget {
                   icon: AppIcons.write,
                   label: '白板笔记',
                   count: subject.boards.length,
-                  countLabel: '已讲 ${subject.boards.length} 题',
+                  countLabel: '${subject.boards.length} 条白板笔记',
                 ),
                 const SizedBox(height: 3),
                 for (final board in subject.boards)

@@ -427,6 +427,14 @@ void main() {
               updatedAtLabel: '5分钟前',
               sessionId: 's1',
             ),
+            // Two boards can explain the same question in one session.
+            const EduDrawerBoardItem(
+              id: 'b-alternative',
+              title: '导数与切线直觉',
+              stepCount: 3,
+              inkCount: 0,
+              sessionId: 's1',
+            ),
           ],
         ),
       ];
@@ -476,7 +484,9 @@ void main() {
           expect(find.bySemanticsLabel(RegExp('观察切线斜率变化|答案 x=4|切线可动实验|高数期末模拟卷A')), findsNothing);
 
           // Compact metadata remains cleanly visible.
-          expect(find.text('已讲 1 题'), findsNWidgets(2));
+          expect(find.text('导数与切线直觉'), findsNWidgets(2));
+          expect(find.text('2 条白板笔记'), findsNWidgets(2));
+          expect(find.text('已讲 2 题'), findsNothing);
           expect(find.byKey(const ValueKey('edu-board-progress-2:s1:b-rich')), findsOneWidget);
           expect(find.text('已讲 2/5步'), findsOneWidget);
           expect(find.byKey(const ValueKey('edu-board-ink-2:s1:b-rich')), findsOneWidget);
