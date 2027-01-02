@@ -19,6 +19,8 @@ final class EduCheatSheetEntry {
     this.formula,
     required this.keyIdea,
     this.trapWarning,
+    this.firstStepHints = const [],
+    this.examTrapWarnings = const [],
     required this.masteryScore,
     this.sourceRef,
     this.boardId,
@@ -31,6 +33,12 @@ final class EduCheatSheetEntry {
   final String keyIdea;
   final String? trapWarning;
 
+  /// High-priority "第一步触发词" cues showing how to start solving immediately.
+  final List<String> firstStepHints;
+
+  /// Structured "易错陷阱" warnings merged with legacy [trapWarning] on export.
+  final List<String> examTrapWarnings;
+
   /// Mastery score in `0.0..1.0` (`< 0.85` is treated as weak / needs review).
   final double masteryScore;
   final String? sourceRef;
@@ -41,12 +49,33 @@ final class EduCheatSheetEntry {
 
   bool get isWeak => clampedMastery < EduCheatSheetOptions.defaultWeakThreshold;
 
+  /// Deduplicated non-empty first-step cues ready for display or export.
+  List<String> get effectiveFirstStepHints => _dedupeStrings(firstStepHints);
+
+  /// Deduplicated union of [trapWarning] and [examTrapWarnings].
+  List<String> get effectiveTrapWarnings {
+    final structured = _dedupeStrings(examTrapWarnings);
+    final legacy = trapWarning?.trim();
+    if (legacy == null || legacy.isEmpty) return structured;
+    if (structured.isEmpty) return [legacy];
+    if (structured.join('；') == legacy) return structured;
+    return _dedupeStrings([legacy, ...structured]);
+  }
+
+  bool get hasFormula => formula != null && formula!.trim().isNotEmpty;
+
+  bool get hasFirstStepHint => effectiveFirstStepHints.isNotEmpty;
+
+  bool get hasTrapWarning => effectiveTrapWarnings.isNotEmpty;
+
   EduCheatSheetEntry copyWith({
     String? subject,
     String? title,
     String? formula,
     String? keyIdea,
     String? trapWarning,
+    List<String>? firstStepHints,
+    List<String>? examTrapWarnings,
     double? masteryScore,
     String? sourceRef,
     String? boardId,
@@ -57,6 +86,8 @@ final class EduCheatSheetEntry {
     formula: formula ?? this.formula,
     keyIdea: keyIdea ?? this.keyIdea,
     trapWarning: trapWarning ?? this.trapWarning,
+    firstStepHints: firstStepHints == null ? this.firstStepHints : List.unmodifiable(firstStepHints),
+    examTrapWarnings: examTrapWarnings == null ? this.examTrapWarnings : List.unmodifiable(examTrapWarnings),
     masteryScore: masteryScore ?? this.masteryScore,
     sourceRef: sourceRef ?? this.sourceRef,
     boardId: boardId ?? this.boardId,
@@ -72,6 +103,8 @@ final class EduCheatSheetEntry {
           formula == other.formula &&
           keyIdea == other.keyIdea &&
           trapWarning == other.trapWarning &&
+          _listEquals(firstStepHints, other.firstStepHints) &&
+          _listEquals(examTrapWarnings, other.examTrapWarnings) &&
           masteryScore == other.masteryScore &&
           sourceRef == other.sourceRef &&
           boardId == other.boardId &&
@@ -84,6 +117,8 @@ final class EduCheatSheetEntry {
     formula,
     keyIdea,
     trapWarning,
+    Object.hashAll(firstStepHints),
+    Object.hashAll(examTrapWarnings),
     masteryScore,
     sourceRef,
     boardId,
@@ -106,6 +141,8 @@ final class EduCheatSheetOptions {
     this.includeSourceRefs = true,
     this.examTitle = '考前急救单页 · 错题与核心公式速查',
     this.generatedAtLabel,
+    this.firstStepHints = const [],
+    this.examTrapWarnings = const [],
   });
 
   static const double defaultWeakThreshold = 0.85;
@@ -131,6 +168,12 @@ final class EduCheatSheetOptions {
   /// Optional deterministic timestamp/note printed in the header.
   final String? generatedAtLabel;
 
+  /// Optional sheet-level high-priority "第一步触发词" reminders.
+  final List<String> firstStepHints;
+
+  /// Optional sheet-level high-priority "易错陷阱" reminders.
+  final List<String> examTrapWarnings;
+
   EduCheatSheetOptions copyWith({
     bool? onlyWeakItems,
     double? weakThreshold,
@@ -141,6 +184,8 @@ final class EduCheatSheetOptions {
     bool? includeSourceRefs,
     String? examTitle,
     String? generatedAtLabel,
+    List<String>? firstStepHints,
+    List<String>? examTrapWarnings,
   }) => EduCheatSheetOptions(
     onlyWeakItems: onlyWeakItems ?? this.onlyWeakItems,
     weakThreshold: weakThreshold ?? this.weakThreshold,
@@ -149,6 +194,8 @@ final class EduCheatSheetOptions {
     includeSourceRefs: includeSourceRefs ?? this.includeSourceRefs,
     examTitle: examTitle ?? this.examTitle,
     generatedAtLabel: generatedAtLabel ?? this.generatedAtLabel,
+    firstStepHints: firstStepHints == null ? this.firstStepHints : List.unmodifiable(firstStepHints),
+    examTrapWarnings: examTrapWarnings == null ? this.examTrapWarnings : List.unmodifiable(examTrapWarnings),
   );
 }
 
@@ -225,14 +272,12 @@ abstract final class EduCheatSheetExporter {
       ];
       final keyIdea = ideaParts.isEmpty ? '${item.label}（${item.status.badge}，建议闭卷重做）' : ideaParts.join('；');
 
-      final trapParts = <String>[
+      final trapParts = _dedupeStrings([
         if (item.mistake != null && item.mistake!.trim().isNotEmpty) item.mistake!.trim(),
-        if (extracted?.trapWarning != null &&
-            extracted!.trapWarning!.isNotEmpty &&
-            (item.mistake == null || !item.mistake!.contains(extracted.trapWarning!)))
-          extracted.trapWarning!,
-      ];
+        if (extracted != null) ...extracted.trapWarnings,
+      ]);
       final trapWarning = trapParts.isEmpty ? null : trapParts.join('；');
+      final firstSteps = extracted == null ? const <String>[] : extracted.firstStepHints;
 
       final sourceRef = _firstNonEmpty([item.sourceRef, extracted?.sourceRef, item.source]);
       final tags = _dedupeStrings([
@@ -251,6 +296,8 @@ abstract final class EduCheatSheetExporter {
           formula: extracted?.formula,
           keyIdea: keyIdea,
           trapWarning: trapWarning,
+          firstStepHints: List.unmodifiable(firstSteps),
+          examTrapWarnings: List.unmodifiable(trapParts),
           masteryScore: estimateMasteryScore(item),
           sourceRef: sourceRef,
           boardId: item.boardId ?? board?.id,
@@ -270,6 +317,7 @@ abstract final class EduCheatSheetExporter {
         '白板',
         if (extracted.trapWarning != null) '易错点',
         if (extracted.formula != null) '公式',
+        if (extracted.firstStepHints.isNotEmpty) '第一步',
       ]);
       entries.add(
         EduCheatSheetEntry(
@@ -278,6 +326,8 @@ abstract final class EduCheatSheetExporter {
           formula: extracted.formula,
           keyIdea: extracted.keyIdea.isEmpty ? board.summaryLine : extracted.keyIdea,
           trapWarning: extracted.trapWarning,
+          firstStepHints: List.unmodifiable(extracted.firstStepHints),
+          examTrapWarnings: List.unmodifiable(extracted.trapWarnings),
           masteryScore: extracted.trapWarning != null ? 0.45 : 0.55,
           sourceRef: extracted.sourceRef,
           boardId: board.id,
@@ -372,6 +422,28 @@ abstract final class EduCheatSheetExporter {
       ..writeln('> ${metaParts.join(' · ')}')
       ..writeln();
 
+    final globalFirstSteps = _dedupeStrings(options.firstStepHints);
+    if (globalFirstSteps.isNotEmpty) {
+      buf
+        ..writeln('## 第一步触发词速览')
+        ..writeln();
+      for (final hint in globalFirstSteps) {
+        buf.writeln('- $hint');
+      }
+      buf.writeln();
+    }
+
+    final globalTraps = _dedupeStrings(options.examTrapWarnings);
+    if (globalTraps.isNotEmpty) {
+      buf
+        ..writeln('## 考场易错陷阱总览')
+        ..writeln();
+      for (final trap in globalTraps) {
+        buf.writeln('> ⚠ $trap');
+      }
+      buf.writeln();
+    }
+
     if (selected.isEmpty) {
       buf.writeln('_当前筛选条件下暂无待巩固条目，保持良好状态！_');
       return buf.toString();
@@ -397,16 +469,23 @@ abstract final class EduCheatSheetExporter {
             ..writeln();
         }
 
+        final firstSteps = entry.effectiveFirstStepHints;
+        if (firstSteps.isNotEmpty) {
+          buf
+            ..writeln('**第一步触发词**：${firstSteps.join('；')}')
+            ..writeln();
+        }
+
         if (entry.keyIdea.trim().isNotEmpty) {
           buf
             ..writeln('**核心思路**：${entry.keyIdea.trim()}')
             ..writeln();
         }
 
-        final trap = entry.trapWarning?.trim();
-        if (trap != null && trap.isNotEmpty) {
+        final traps = entry.effectiveTrapWarnings;
+        if (traps.isNotEmpty) {
           buf
-            ..writeln('> ⚠ 易错提醒：$trap')
+            ..writeln('> ⚠ 易错提醒：${traps.join('；')}')
             ..writeln();
         }
 
@@ -470,6 +549,37 @@ abstract final class EduCheatSheetExporter {
       ..writeln('      </div>')
       ..writeln('    </header>');
 
+    final globalFirstSteps = _dedupeStrings(options.firstStepHints);
+    final globalTraps = _dedupeStrings(options.examTrapWarnings);
+    if (globalFirstSteps.isNotEmpty || globalTraps.isNotEmpty) {
+      buf.writeln('    <section class="cram-highlights">');
+      if (globalFirstSteps.isNotEmpty) {
+        buf
+          ..writeln('      <div class="highlight-box highlight-first-steps">')
+          ..writeln('        <h2>第一步触发词速览</h2>')
+          ..writeln('        <ul>');
+        for (final hint in globalFirstSteps) {
+          buf.writeln('          <li>${escapeHtml(hint).replaceAll('\n', '<br>')}</li>');
+        }
+        buf
+          ..writeln('        </ul>')
+          ..writeln('      </div>');
+      }
+      if (globalTraps.isNotEmpty) {
+        buf
+          ..writeln('      <div class="highlight-box highlight-traps">')
+          ..writeln('        <h2>考场易错陷阱总览</h2>')
+          ..writeln('        <ul>');
+        for (final trap in globalTraps) {
+          buf.writeln('          <li>⚠ ${escapeHtml(trap).replaceAll('\n', '<br>')}</li>');
+        }
+        buf
+          ..writeln('        </ul>')
+          ..writeln('      </div>');
+      }
+      buf.writeln('    </section>');
+    }
+
     if (selected.isEmpty) {
       buf
         ..writeln('    <section class="empty-state">')
@@ -500,16 +610,23 @@ abstract final class EduCheatSheetExporter {
             buf.writeln('          <pre class="formula-box"><code>${escapeHtml(formula)}</code></pre>');
           }
 
+          final firstSteps = entry.effectiveFirstStepHints;
+          if (firstSteps.isNotEmpty) {
+            buf.writeln(
+              '          <div class="first-step-callout"><strong>第一步触发词：</strong>${escapeHtml(firstSteps.join('；')).replaceAll('\n', '<br>')}</div>',
+            );
+          }
+
           if (entry.keyIdea.trim().isNotEmpty) {
             buf.writeln(
               '          <p class="key-idea">${escapeHtml(entry.keyIdea.trim()).replaceAll('\n', '<br>')}</p>',
             );
           }
 
-          final trap = entry.trapWarning?.trim();
-          if (trap != null && trap.isNotEmpty) {
+          final traps = entry.effectiveTrapWarnings;
+          if (traps.isNotEmpty) {
             buf.writeln(
-              '          <div class="trap-callout"><strong>⚠ 易错提醒：</strong>${escapeHtml(trap).replaceAll('\n', '<br>')}</div>',
+              '          <div class="trap-callout"><strong>⚠ 易错提醒：</strong>${escapeHtml(traps.join('；')).replaceAll('\n', '<br>')}</div>',
             );
           }
 
@@ -587,14 +704,18 @@ abstract final class EduCheatSheetExporter {
       if (formula != null && formula.isNotEmpty) {
         backParts.add('<code>${_sanitizeAnkiHtmlCell(formula)}</code>');
       }
+      final firstSteps = entry.effectiveFirstStepHints;
+      if (firstSteps.isNotEmpty) {
+        backParts.add('<b>第一步：</b>${_sanitizeAnkiHtmlCell(firstSteps.join('；'))}');
+      }
       if (entry.keyIdea.trim().isNotEmpty) {
         backParts.add(_sanitizeAnkiHtmlCell(entry.keyIdea.trim()));
       }
       final back = backParts.join('<br>');
 
       // Column 3: Trap
-      final rawTrap = entry.trapWarning?.trim();
-      final trap = (rawTrap == null || rawTrap.isEmpty) ? '' : '⚠ ${_sanitizeAnkiHtmlCell(rawTrap)}';
+      final traps = entry.effectiveTrapWarnings;
+      final trap = traps.isEmpty ? '' : '⚠ ${_sanitizeAnkiHtmlCell(traps.join('；'))}';
 
       // Column 4: Tags (space-separated, zero tabs/newlines/internal spaces)
       final tagTokens = _dedupeStrings([
@@ -613,11 +734,20 @@ abstract final class EduCheatSheetExporter {
 }
 
 final class _BoardDigest {
-  const _BoardDigest({this.formula, required this.keyIdea, this.trapWarning, this.sourceRef});
+  const _BoardDigest({
+    this.formula,
+    required this.keyIdea,
+    this.trapWarning,
+    this.firstStepHints = const [],
+    this.trapWarnings = const [],
+    this.sourceRef,
+  });
 
   final String? formula;
   final String keyIdea;
   final String? trapWarning;
+  final List<String> firstStepHints;
+  final List<String> trapWarnings;
   final String? sourceRef;
 }
 
@@ -625,6 +755,7 @@ _BoardDigest _extractBoardDigest(EduBoardDoc board) {
   String? bestFormula;
   var bestFormulaPriority = -1;
   final ideaParts = <String>[];
+  final firstStepParts = <String>[];
   final trapParts = <String>[];
   String? firstSourceRef;
 
@@ -653,6 +784,12 @@ _BoardDigest _extractBoardDigest(EduBoardDoc board) {
         if (step.body.trim().isNotEmpty) step.body.trim(),
       ].join('：');
       if (piece.isNotEmpty) trapParts.add(piece);
+    } else if (step.kind == EduStepKind.hint) {
+      final piece = [
+        if (step.title.trim().isNotEmpty) step.title.trim(),
+        if (step.body.trim().isNotEmpty) step.body.trim(),
+      ].join('：');
+      if (piece.isNotEmpty) firstStepParts.add(piece);
     } else if (step.kind == EduStepKind.concept ||
         step.kind == EduStepKind.result ||
         step.kind == EduStepKind.derivation) {
@@ -673,10 +810,13 @@ _BoardDigest _extractBoardDigest(EduBoardDoc board) {
     if (fallback.isNotEmpty) ideaParts.add(fallback);
   }
 
+  final dedupedTraps = _dedupeStrings(trapParts);
   return _BoardDigest(
     formula: bestFormula,
     keyIdea: _dedupeStrings(ideaParts).join('；'),
-    trapWarning: trapParts.isEmpty ? null : _dedupeStrings(trapParts).join('；'),
+    trapWarning: dedupedTraps.isEmpty ? null : dedupedTraps.join('；'),
+    firstStepHints: _dedupeStrings(firstStepParts),
+    trapWarnings: dedupedTraps,
     sourceRef: firstSourceRef,
   );
 }
@@ -868,6 +1008,50 @@ html, body {
 .key-idea {
   margin: 0 0 6px;
   font-size: 13px;
+  color: var(--ink);
+}
+.cram-highlights {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.highlight-box {
+  background: var(--card);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  padding: 10px 12px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+.highlight-first-steps {
+  border-left: 3px solid var(--accent);
+}
+.highlight-traps {
+  border-left: 3px solid var(--red);
+}
+.highlight-box h2 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.highlight-first-steps h2 { color: var(--accent); }
+.highlight-traps h2 { color: var(--red); }
+.highlight-box ul {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12.5px;
+}
+.highlight-box li {
+  margin-bottom: 3px;
+}
+.first-step-callout {
+  margin: 6px 0;
+  padding: 6px 8px;
+  background: var(--accent-soft);
+  border-left: 3px solid var(--accent);
+  border-radius: 4px;
+  font-size: 12.5px;
   color: var(--ink);
 }
 .trap-callout {
