@@ -40,6 +40,7 @@ class _EdgeVoiceSettings extends SpeechVoiceSettingsController {
 class _FakeSpeaker extends Fake implements CompanionSpeaker {
   final _events = StreamController<CompanionVoiceEvent>.broadcast();
   final spoken = <({String id, String text, bool flush})>[];
+  void Function(String text)? onSpeak;
 
   @override
   double speechRate = 1.0;
@@ -56,6 +57,7 @@ class _FakeSpeaker extends Fake implements CompanionSpeaker {
   @override
   void speak(String id, String text, {bool flush = false}) {
     spoken.add((id: id, text: text, flush: flush));
+    onSpeak?.call(text);
   }
 
   @override
@@ -444,6 +446,67 @@ void main() {
   });
 
   group('Delayed TTS & EduBoardPlayer gate safety', () {
+    for (final count in [2, 3]) {
+      testWidgets('step B can join its delayed prefetch when a $count-step lecture advances', (tester) async {
+        const lines = ['第一步讲解。', '第二步讲解。', '第三步讲解。'];
+        final doc = parseEduBoardMap({
+          'id': 'delayed-handoff',
+          'steps': [
+            for (var i = 0; i < count; i++)
+              {'id': 's$i', 'kind': 'derivation', 'body': lines[i], 'say': lines[i]},
+          ],
+        })!;
+        final handshakes = <Completer<EdgeTtsSocket>>[];
+        final rig = await mountBoard(
+          tester,
+          doc: doc,
+          autoStartLecture: true,
+          connector: (_, _) {
+            final handshake = Completer<EdgeTtsSocket>();
+            handshakes.add(handshake);
+            return handshake.future;
+          },
+        );
+        await flushPrefetch(tester);
+        expect(rig.speaker.spoken.single.text, lines.first);
+        final key = EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: lines[1]);
+        final original = edgeTtsCache.inFlight(key);
+        expect(original, isNotNull);
+        Future<EdgeTtsSynthesisResult>? atPlayback;
+        rig.speaker.onSpeak = (text) {
+          if (text == lines[1]) atPlayback = edgeTtsCache.inFlight(key);
+        };
+        rig.speaker.emit(CompanionVoiceEventType.start);
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+        rig.speaker.emit(CompanionVoiceEventType.done);
+        await tester.pump();
+        for (var i = 0; i < 20 && rig.speaker.spoken.length == 1; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(rig.speaker.spoken.last.text, lines[1]);
+        expect(atPlayback, same(original));
+        expect(handshakes, hasLength(count - 1));
+
+        // A manual switch must still revoke both requests while the provider lives.
+        if (count == 3) {
+          await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+          await tester.pump();
+          expect(rig.speaker.spoken.last.text, lines[2]);
+        } else {
+          await tester.pumpWidget(const SizedBox.shrink());
+        }
+        final sent = <String>[];
+        for (final handshake in handshakes) {
+          handshake.complete(_FakeEdgeSocket([], onSsml: sent.add));
+        }
+        await tester.pump();
+        expect(sent, isEmpty);
+        expect(edgeTtsCache.inFlight(key), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
+
     test('delayed first-chunk audio arriving before or after gateMs never causes premature advance', () {
       const s1 = EduBoardStep(
         id: 's1',
