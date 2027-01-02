@@ -517,7 +517,7 @@ void main() {
         ),
       ),
     );
-    final reveal = find.text('查看原卷参考答案（记为已看）');
+    final reveal = find.text('看参考答案');
     await tester.tap(reveal);
     await tester.pumpAndSettle();
     expect(find.text('已看'), findsNothing);
@@ -599,7 +599,7 @@ void main() {
       ),
     );
     expect(find.textContaining('这份资料里已识别的题目都会标为已看'), findsOneWidget);
-    final reveal = find.text('查看原卷参考答案（记为已看）');
+    final reveal = find.text('看参考答案');
     await tester.tap(reveal);
     await tester.pumpAndSettle();
     expect(find.text('全卷答案'), findsNothing);

@@ -157,7 +157,7 @@ void main() {
       unorderedEquals(['数学/试卷.csv·第2题', '数学/试卷.csv·第1题']),
     );
 
-    await tap('送上白板细讲');
+    await tap('白板讲解');
     final prompt = container.read(composerInsertProvider)!.token;
     expect(prompt, contains('加上十'));
     expect(prompt, isNot(contains('秘密解析')));
