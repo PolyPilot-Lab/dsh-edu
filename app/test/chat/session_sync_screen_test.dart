@@ -214,7 +214,7 @@ void main() {
       h.chat.reportError('synthetic late action error');
       await pumpFrames(tester);
       expect(h.state.error, 'synthetic late action error');
-      expect(find.text('对话同步中断'), findsOneWidget);
+      expect(find.text('对话同步中断：服务内部暂时出错，请稍后重试'), findsOneWidget);
       expect(find.text('synthetic late action error'), findsNothing);
       expect(tester.widget<Composer>(find.byType(Composer)).sessionReady, isFalse);
       expect(_writes(h), isEmpty);
@@ -261,9 +261,10 @@ void main() {
       await _pumpUntil(tester, () => accepted != null);
       await pumpFrames(tester);
       expect(accepted, isFalse);
-      expect(h.state.error, appL10n.stateChatModelSwitchFailed);
+      const expectedModelError = '切换模型失败：服务内部暂时出错，请稍后重试';
+      expect(h.state.error, expectedModelError);
       expect(find.text(reason), findsOneWidget);
-      expect(find.text(appL10n.stateChatModelSwitchFailed), findsNothing);
+      expect(find.text(expectedModelError), findsNothing);
       expect(tester.takeException(), isNull);
     } finally {
       if (!release.isCompleted) release.complete();

@@ -203,6 +203,8 @@ void main() {
                 onStartBoardLecture: () {},
                 onImportMaterial: () {},
                 onStartSprint: () {},
+                onToggleStepHint: () {},
+                onSearchSource: () {},
                 onResumeLast: (_) {},
                 onOpenSubject: (_) {},
                 onQuickPrompt: (_) {},
@@ -220,10 +222,9 @@ void main() {
           expect(find.text('继续上次：高数·第3题'), findsOneWidget);
           expect(find.text('今日到期复测 (2)'), findsOneWidget);
           expect(find.text('高等数学'), findsOneWidget);
-          expect(find.text('限时练习'), findsOneWidget);
-          for (final label in ['只给一步提示', '查讲义原页']) {
-            expect(find.text(label), vp.compactRail ? findsOneWidget : findsNothing);
-          }
+          expect(find.text('解题提示'), findsOneWidget);
+          expect(find.text('查找讲义原文'), findsOneWidget);
+          expect(find.text('考前复习'), findsOneWidget);
 
           if (vp.compactRail) {
             expect(find.byType(EduBoardHeroTile), findsNothing);
@@ -351,6 +352,8 @@ void main() {
       var boardLectures = 0;
       var imports = 0;
       var sprints = 0;
+      var hints = 0;
+      var searches = 0;
       var dueRetests = 0;
 
       await tester.pumpWidget(
@@ -363,6 +366,8 @@ void main() {
             onStartBoardLecture: () => boardLectures++,
             onImportMaterial: () => imports++,
             onStartSprint: () => sprints++,
+            onToggleStepHint: () => hints++,
+            onSearchSource: () => searches++,
             onResumeLast: (item) => resumed = item,
             onOpenSubject: (id) => openedSubject = id,
             onQuickPrompt: prompts.add,
@@ -406,8 +411,18 @@ void main() {
       await tester.pump();
       expect(openedSubject, 'linear');
 
+      // 3 focused study starter pills
+      await tester.tap(find.byKey(EduStudyDesk.starterHintKey));
+      await tester.pump();
+      await tester.tap(find.byKey(EduStudyDesk.starterSourceKey));
+      await tester.pump();
+      expect(hints, 1);
+      expect(searches, 1);
       expect(prompts, isEmpty);
-      expect(sprints, 0);
+
+      await tester.tap(find.byKey(EduStudyDesk.starterSprintKey));
+      await tester.pump();
+      expect(sprints, 1);
     });
 
     testWidgets('wires phone primary import CTA and compact board card actions', (tester) async {
@@ -454,7 +469,7 @@ void main() {
       await tester.pump();
       expect(boardOpens, 1);
 
-      for (final label in ['只给一步提示', '查讲义原页', '限时练习']) {
+      for (final label in ['解题提示', '查找讲义原文', '考前复习']) {
         expect(find.text(label), findsNothing);
       }
       expect(fallbackSprintPrompt, isNull);
@@ -582,7 +597,7 @@ void main() {
       expect(dueRetests, 1);
       expect(imports, 1);
       expect(subjectId, 'calc');
-      expect(quickPrompt, contains('只给一步提示'));
+      expect(quickPrompt, contains('只提示下一步'));
       expect(sprints, 1);
     });
 

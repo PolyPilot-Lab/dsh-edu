@@ -104,6 +104,7 @@ internal class ManagedSkillRequest private constructor(
             "edu-practice",
             "edu-board",
             "edu-source",
+            "edu-finals",
             "dsh-go-visual",
         )
         private val path = Regex("^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$")

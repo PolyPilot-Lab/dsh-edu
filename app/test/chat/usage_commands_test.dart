@@ -8,6 +8,7 @@ import 'package:dsh_app/state/android_features.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/balance_state.dart';
 import 'package:dsh_app/state/commands_state.dart';
+import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/state/usage_state.dart';
 import 'package:dsh_app/ui/chat/balance_widgets.dart';
@@ -32,6 +33,7 @@ void main() {
       String palette(String os) {
         final container = ProviderContainer(
           overrides: [
+            eduEditionProvider.overrideWithValue(false),
             operatingSystemProvider.overrideWithValue(os),
             activeConnectionProvider.overrideWithValue(const AsyncData<HostConnection?>(null)),
           ],

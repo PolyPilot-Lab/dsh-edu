@@ -221,6 +221,44 @@ print('不读');
       chunker.add('……\n好。');
       expect(chunker.take(final_: true), ['好。']);
     });
+
+    test('forSpeakerOut scopes single-clip <=160 chars to preferSingleClip while keeping chat chunking fast', () {
+      const boardStep =
+          '第一步先写出目标函数的定义域与区间端点。'
+          '第二步对原函数按幂函数与链式求导法则展开，注意负号不要遗漏。'
+          '第三步把驻点代入检验单调性并写出最终结论。';
+      expect(boardStep.length, inInclusiveRange(50, 150));
+      // Default non-board read-aloud (chat / tavern / non-EDU) keeps first: 24, target: 60 for low TTFA.
+      final defaultChunks = chunkForSpeakerOut(boardStep);
+      expect(defaultChunks.length, greaterThan(1));
+      expect(defaultChunks.first.length, lessThan(80));
+      expect(defaultChunks.join(), boardStep);
+
+      // Board playback (preferSingleClip: true) keeps <=160 char steps as one single clip.
+      expect(chunkForSpeakerOut(boardStep, preferSingleClip: true), [boardStep]);
+
+      // Board steps longer than 160 chars fall back to normal first: 24 / target: 60 chunks (safe for 0.75x watchdog).
+      const longStep =
+          '第一步先完整写出目标函数的定义域与全部边界条件，确认端点连续性与参数取值范围，确保推导起点清晰无误。'
+          '第二步按复合函数链式法则展开求导，逐项核对正负号并化简分子分母的公共因子，避免漏掉内层导数。'
+          '第三步列出全部驻点与不可导点并划分单调子区间，逐一比较一阶导数符号变化与单调趋势。'
+          '第四步将驻点与端点取值代入原式比较大小，写出完整的极值与最值证明结论。';
+      expect(longStep.length, greaterThan(160));
+      final longChunks = chunkForSpeakerOut(longStep, preferSingleClip: true);
+      expect(longChunks.length, greaterThanOrEqualTo(2));
+      expect(longChunks.first, endsWith('。'));
+      expect(longChunks.first.length, lessThan(100));
+      expect(longChunks.every((c) => c.length <= 200), isTrue);
+      expect(longChunks.join(), longStep);
+    });
+
+    test('forSpeakerOut(streaming: true) preserves fast first:8 comma splitting for voice calls', () {
+      final streaming = SpeechChunker.forSpeakerOut(streaming: true);
+      expect(streaming.first, 8);
+      expect(streaming.splitFirstOnPause, isTrue);
+      streaming.add('好的，这周末北京以晴为主，周六最高二十度');
+      expect(streaming.take(), ['好的，这周末北京以晴为主，']);
+    });
   });
 
   group('DeepSeekOut', () {

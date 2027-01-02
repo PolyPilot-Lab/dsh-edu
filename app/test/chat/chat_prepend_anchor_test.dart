@@ -1,4 +1,5 @@
 import 'package:dsh_app/state/chat_state.dart';
+import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/ui/chat/chat_list.dart';
 import 'package:dsh_app/ui/chat/chat_rows.dart';
 import 'package:dsh_app/ui/chat/widgets/assistant_message.dart';
@@ -193,7 +194,11 @@ void main() {
             final initialRows = deriveRows(items: initial.items, turns: initial.turns, running: true, foldTurns: true);
             expect(initialRows.first, stablePrefix ? isA<UserRow>() : isA<ToolCallRow>());
             expect(initialRows[stablePrefix ? 1 : 0], isA<ToolCallRow>());
-            final harness = ChatHarness(session: 's1', states: {'s1': initial});
+            final harness = ChatHarness(
+              session: 's1',
+              states: {'s1': initial},
+              extra: [eduEditionProvider.overrideWithValue(false)],
+            );
             await tester.pumpWidget(
               testApp(
                 Scaffold(
