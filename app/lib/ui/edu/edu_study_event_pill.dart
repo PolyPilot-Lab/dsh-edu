@@ -319,16 +319,16 @@ EduStudyToolEvent? _buildLedgerEvent({
       return EduStudyToolEvent(
         kind: EduStudyEventKind.assist,
         title: running
-            ? withKey('正在记入学习账本', '（受助）')
+            ? withKey('正在保存进度')
             : effectiveFailed
-            ? withKey('学习账本暂未保存')
-            : withKey('◐ 已记入学习账本', '（受助）'),
+            ? withKey('学习记录暂未保存')
+            : withKey('◐ 看过提示'),
         detail: effectiveFailed
-            ? errorMsg ?? '本次受助状态未能写入学习账本'
+            ? errorMsg ?? '进度暂时未能保存'
             : joinDetails([
                 if (note != null) '备注：$note',
                 if (source != null) '出处：$source',
-                if (note == null && source == null) '本轮已记录求助，后续独立换新题通过后可升为独立过',
+                if (note == null && source == null) '看过提示后，换道新题独立做对就算过关',
               ]),
         tone: running
             ? EduStudyEventTone.neutral
@@ -346,16 +346,16 @@ EduStudyToolEvent? _buildLedgerEvent({
       return EduStudyToolEvent(
         kind: EduStudyEventKind.view,
         title: running
-            ? withKey('正在记录查看原页')
+            ? withKey('正在保存进度')
             : effectiveFailed
-            ? withKey('学习账本暂未保存')
-            : withKey('◐ 已记录查看原页'),
+            ? withKey('学习记录暂未保存')
+            : withKey('◐ 已看原页'),
         detail: effectiveFailed
-            ? errorMsg ?? '查看原页记录未能写入学习账本'
+            ? errorMsg ?? '查看记录暂时未能保存'
             : joinDetails([
                 if (source != null) '原页：$source',
                 if (note != null) '备注：$note',
-                if (source == null && note == null) '已记录直查原页或答案，可随时离开或稍后换新题检验',
+                if (source == null && note == null) '已看原页或答案，稍后可换新题自测',
               ]),
         tone: running
             ? EduStudyEventTone.neutral
@@ -373,16 +373,16 @@ EduStudyToolEvent? _buildLedgerEvent({
       return EduStudyToolEvent(
         kind: EduStudyEventKind.pass,
         title: running
-            ? withKey('正在登记独立通过')
+            ? withKey('正在保存结果')
             : isBlocked
-            ? withKey('本轮受助不可直记独立过')
+            ? withKey('看过提示后需换题重做')
             : effectiveFailed
-            ? withKey('学习账本暂未保存')
-            : withKey('✓ 已记独立通过'),
+            ? withKey('学习记录暂未保存')
+            : withKey('✓ 已过关'),
         detail: effectiveFailed
-            ? errorMsg ?? '未能写入独立通过状态'
+            ? errorMsg ?? '未能保存过关结果'
             : joinDetails([
-                if (variantOf != null) '换结构复测清零原题：$variantOf',
+                if (variantOf != null) '变式过关，已消除原题：$variantOf',
                 if (structure != null) '结构：$structure',
                 if (note != null) '备注：$note',
               ]),
@@ -412,28 +412,28 @@ EduStudyToolEvent? _buildLedgerEvent({
       final String title;
       final EduStudyEventTone tone;
       if (running) {
-        title = withKey('正在更新学习账本');
+        title = withKey('正在更新进度');
         tone = EduStudyEventTone.neutral;
       } else if (isBlocked) {
-        title = withKey('本轮受助不可直记独立过');
+        title = withKey('看过提示后需换题重做');
         tone = EduStudyEventTone.alert;
       } else if (effectiveFailed) {
-        title = withKey('学习账本暂未保存');
+        title = withKey('学习记录暂未保存');
         tone = EduStudyEventTone.alert;
       } else if (resolvedStatus == 'independent_pass') {
-        title = withKey('✓ 已记独立通过');
+        title = withKey('✓ 已过关');
         tone = EduStudyEventTone.success;
       } else if (resolvedStatus == 'self_checked') {
-        title = withKey('✓ 已记自核完成');
+        title = withKey('✓ 已自核');
         tone = EduStudyEventTone.success;
       } else if (resolvedStatus == 'assisted_or_gap') {
-        title = withKey('◐ 已记入学习账本', '（受助）');
+        title = withKey('◐ 看过提示');
         tone = EduStudyEventTone.warm;
       } else if (resolvedStatus == 'needs_review') {
-        title = withKey('◐ 已标有漏待复测');
+        title = withKey('◐ 待复测');
         tone = EduStudyEventTone.warm;
       } else {
-        title = withKey('✓ 已更新学习账本');
+        title = withKey('✓ 记录已更新');
         tone = EduStudyEventTone.neutral;
       }
 
@@ -461,14 +461,14 @@ EduStudyToolEvent? _buildLedgerEvent({
       return EduStudyToolEvent(
         kind: EduStudyEventKind.retest,
         title: running
-            ? withKey('正在登记独立复测')
+            ? withKey('正在保存复测结果')
             : isBlocked
-            ? withKey('复测未通过防自欺校验')
+            ? withKey('看过提示后需换题重做')
             : effectiveFailed
             ? withKey('复测记录暂未保存')
             : retestGap
-            ? withKey('◐ 复测仍有待巩固处')
-            : withKey('✓ 已登记独立复测'),
+            ? withKey('◐ 还有漏点，待巩固')
+            : withKey('✓ 复测通过'),
         detail: effectiveFailed
             ? errorMsg ?? '复测结果未能写入学习账本'
             : joinDetails([
@@ -498,8 +498,8 @@ EduStudyToolEvent? _buildLedgerEvent({
             : effectiveFailed
             ? withKey('缺参考记录暂未保存')
             : key == null
-            ? '？ 已标缺参考 · 留草稿待核对'
-            : '？ 已标缺参考 · $key · 留草稿待核对',
+            ? '？ 缺少参考 · 留草稿待核对'
+            : '？ 缺少参考 · $key · 留草稿待核对',
         detail: effectiveFailed
             ? errorMsg ?? '缺参考状态未能写入学习账本'
             : joinDetails([
@@ -526,13 +526,13 @@ EduStudyToolEvent? _buildLedgerEvent({
       final scope = subject == null ? '学习账本' : '$subject账本';
       final String title;
       if (running) {
-        title = subject == null ? '正在翻阅学习账本' : '正在翻阅$subject学习账本';
+        title = subject == null ? '正在查看学习记录' : '正在查看$subject记录';
       } else if (effectiveFailed) {
-        title = '读取学习账本失败';
+        title = '读取学习记录失败';
       } else if (pendingOnly) {
-        title = count == null ? '已核对待独立过清单' : '已核对$scope · $count 题待独立过';
+        title = count == null ? '已查看待复测清单' : '已查看$scope · $count 题待复测';
       } else {
-        title = count == null ? '已核对$scope' : '已核对$scope · 共 $count 题';
+        title = count == null ? '已查看$scope' : '已查看$scope · 共 $count 题';
       }
       return EduStudyToolEvent(
         kind: EduStudyEventKind.list,

@@ -19,7 +19,7 @@ enum EduStudyStage {
   postgrad(
     labelZh: '考研冲刺',
     labelEn: 'Graduate Entrance',
-    taglineZh: '高数线代概统 + 错题闭卷防自欺',
+    taglineZh: '高数线代概统 + 错题闭卷重做',
     taglineEn: 'Calculus, linear algebra & closed-book retests',
     defaultSubjects: ['高等数学', '线性代数', '概率统计', '英语'],
     recommendedExamDays: 120,
@@ -115,7 +115,7 @@ enum EduTutorStyle {
   strictClosedBook(
     labelZh: '严师闭卷把关',
     labelEn: 'Strict Closed-Book',
-    badgeZh: '防自欺',
+    badgeZh: '严格闭卷',
     badgeEn: 'No Shortcuts',
     subtitleZh: '必须无提示独立做出变式题，并能用自己的话讲清边界才算过关',
     subtitleEn: 'Requires an unassisted variant pass and Feynman teach-back',
@@ -511,13 +511,13 @@ EduOnboardingStarterLesson eduStarterLessonFor({
   return EduOnboardingStarterLesson(
     id: 'starter-general-active-recall',
     subject: fallbackSubject,
-    title: '首节互动课：$fallbackSubject 拆题与防自欺闭环',
-    tagline: '三步建立「直觉拆解 → 边界预警 → 独立复测」的私人学习节拍',
+    title: '首节互动课：$fallbackSubject 拆题与闭卷复测',
+    tagline: '三步体验「先讲直觉 → 找易错点 → 闭卷换题」的学习节奏',
     sampleFormula: r'\text{理解} = \text{直觉骨架} + \text{边界条件} + \text{无提示复现}',
     promptToTutor: '我想开启我的第一节「$fallbackSubject」互动白板课：先帮我梳理最核心的 1 个高频概念，列出常见易错边界，再出一道小检题验证我真懂。$directive',
     boardJson: jsonEncode({
       'id': boardId('starter-general-active-recall', '综合自习'),
-      'title': '首节互动课：$fallbackSubject 拆题与防自欺闭环',
+      'title': '首节互动课：$fallbackSubject 拆题与闭卷复测',
       'subject': fallbackSubject,
       'ledgerKey': '综合自习::拆题与防自欺闭环',
       'reveal': 'step',
@@ -550,9 +550,9 @@ EduOnboardingStarterLesson eduStarterLessonFor({
               'id': 's3',
               'kind': 'check',
               'title': '自检：哪种情况算真正独立掌握？',
-              'body': '在不看提示与答案的前提下，选出唯一可记为「独立过关」的条件。',
+              'body': '不看提示和答案，选出哪种情况才算真正独立过关。',
               'closedBook': {
-                'stem': '在防自欺学习规则下，以下哪种做法才记为「独立过关」？',
+                'stem': '下面哪种情况才算真正独立过关？',
                 'kind': 'choice',
                 'options': [
                   '先看完整解答，再照着抄一遍',

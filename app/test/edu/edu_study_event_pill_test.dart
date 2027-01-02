@@ -44,7 +44,7 @@ void main() {
       );
       expect(done, isNotNull);
       expect(done!.kind, EduStudyEventKind.assist);
-      expect(done.title, '◐ 已记入学习账本 · 高数/第3题（受助）');
+      expect(done.title, '◐ 看过提示 · 高数/第3题');
       expect(done.detail, contains('分部积分卡住'));
       expect(done.tone, EduStudyEventTone.warm);
       expect(done.itemKey, '高数/第3题');
@@ -82,7 +82,7 @@ void main() {
       );
       expect(event, isNotNull);
       expect(event!.kind, EduStudyEventKind.view);
-      expect(event.title, '◐ 已记录查看原页 · 商法/要约辨析');
+      expect(event.title, '◐ 已看原页 · 商法/要约辨析');
       expect(event.detail, contains('讲义P18'));
       expect(event.tone, EduStudyEventTone.neutral);
     });
@@ -97,7 +97,7 @@ void main() {
       );
       expect(pass, isNotNull);
       expect(pass!.kind, EduStudyEventKind.check);
-      expect(pass.title, '✓ 已记独立通过 · 高数/第3题v2');
+      expect(pass.title, '✓ 已过关 · 高数/第3题v2');
       expect(pass.tone, EduStudyEventTone.success);
       expect(pass.detail, contains('高数/第3题'));
       expect(pass.detail, contains('换元积分'));
@@ -109,7 +109,7 @@ void main() {
         running: false,
       );
       expect(selfChecked, isNotNull);
-      expect(selfChecked!.title, '✓ 已记自核完成 · 商法/要约辨析');
+      expect(selfChecked!.title, '✓ 已自核 · 商法/要约辨析');
       expect(selfChecked.tone, EduStudyEventTone.success);
 
       final assistedSelfCheck = parseEduStudyToolEvent(
@@ -119,7 +119,7 @@ void main() {
         running: false,
       );
       expect(assistedSelfCheck, isNotNull);
-      expect(assistedSelfCheck!.title, '◐ 已记入学习账本 · 商法/要约辨析（受助）');
+      expect(assistedSelfCheck!.title, '◐ 看过提示 · 商法/要约辨析');
       expect(assistedSelfCheck.tone, EduStudyEventTone.warm);
 
       final needsReview = parseEduStudyToolEvent(
@@ -129,7 +129,7 @@ void main() {
         running: false,
       );
       expect(needsReview, isNotNull);
-      expect(needsReview!.title, '◐ 已标有漏待复测 · 商法/要约辨析');
+      expect(needsReview!.title, '◐ 待复测 · 商法/要约辨析');
       expect(needsReview.tone, EduStudyEventTone.warm);
 
       final blocked = parseEduStudyToolEvent(
@@ -141,7 +141,7 @@ void main() {
       expect(blocked, isNotNull);
       expect(blocked!.failed, isTrue);
       expect(blocked.tone, EduStudyEventTone.alert);
-      expect(blocked.title, '本轮受助不可直记独立过 · 高数/第3题');
+      expect(blocked.title, '看过提示后需换题重做 · 高数/第3题');
       expect(blocked.detail, contains('不能直接记独立过'));
     });
 
@@ -154,7 +154,7 @@ void main() {
       );
       expect(pass, isNotNull);
       expect(pass!.kind, EduStudyEventKind.pass);
-      expect(pass.title, '✓ 已记独立通过 · 线代/变式2');
+      expect(pass.title, '✓ 已过关 · 线代/变式2');
       expect(pass.tone, EduStudyEventTone.success);
       expect(pass.detail, contains('线代/第2题'));
 
@@ -166,7 +166,7 @@ void main() {
       );
       expect(retestOk, isNotNull);
       expect(retestOk!.kind, EduStudyEventKind.retest);
-      expect(retestOk.title, '✓ 已登记独立复测 · 概率/第5题v2');
+      expect(retestOk.title, '✓ 复测通过 · 概率/第5题v2');
       expect(retestOk.tone, EduStudyEventTone.success);
 
       final retestGap = parseEduStudyToolEvent(
@@ -188,7 +188,7 @@ void main() {
       );
       expect(missingNoKey, isNotNull);
       expect(missingNoKey!.kind, EduStudyEventKind.missing);
-      expect(missingNoKey.title, '？ 已标缺参考 · 留草稿待核对');
+      expect(missingNoKey.title, '？ 缺少参考 · 留草稿待核对');
       expect(missingNoKey.tone, EduStudyEventTone.warm);
 
       final missingWithKey = parseEduStudyToolEvent(
@@ -198,7 +198,7 @@ void main() {
         running: false,
       );
       expect(missingWithKey, isNotNull);
-      expect(missingWithKey!.title, '？ 已标缺参考 · 线代/第7题 · 留草稿待核对');
+      expect(missingWithKey!.title, '？ 缺少参考 · 线代/第7题 · 留草稿待核对');
       expect(missingWithKey.detail, contains('讲义图片缺失'));
 
       final listPending = parseEduStudyToolEvent(
@@ -209,7 +209,7 @@ void main() {
       );
       expect(listPending, isNotNull);
       expect(listPending!.kind, EduStudyEventKind.list);
-      expect(listPending.title, '已核对高数账本 · 4 题待独立过');
+      expect(listPending.title, '已查看高数账本 · 4 题待复测');
       expect(listPending.tone, EduStudyEventTone.neutral);
     });
 
@@ -356,24 +356,24 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('◐ 已记入学习账本 · 高数/第3题（受助）'), findsOneWidget);
+        expect(find.text('◐ 看过提示 · 高数/第3题'), findsOneWidget);
         expect(find.text('✓ 符号核验通过'), findsOneWidget);
-        expect(find.text('？ 已标缺参考 · 留草稿待核对'), findsOneWidget);
+        expect(find.text('？ 缺少参考 · 留草稿待核对'), findsOneWidget);
         expect(find.text('正在符号核验'), findsOneWidget);
-        expect(find.text('本轮受助不可直记独立过 · 高数/第3题'), findsOneWidget);
+        expect(find.text('看过提示后需换题重做 · 高数/第3题'), findsOneWidget);
 
         // Collapsed by default: no developer terminal details visible.
         expect(find.textContaining('node ledger.mjs assist'), findsNothing);
         expect(find.textContaining('分部积分 u 与 dv 选反'), findsNothing);
 
         // Tapping reveals the note & raw details calmly.
-        await tester.tap(find.text('◐ 已记入学习账本 · 高数/第3题（受助）'));
+        await tester.tap(find.text('◐ 看过提示 · 高数/第3题'));
         await tester.pumpAndSettle();
         expect(find.text('备注：分部积分 u 与 dv 选反'), findsOneWidget);
         expect(find.textContaining('node ledger.mjs assist'), findsOneWidget);
 
         // Tapping again collapses cleanly.
-        await tester.tap(find.text('◐ 已记入学习账本 · 高数/第3题（受助）'));
+        await tester.tap(find.text('◐ 看过提示 · 高数/第3题'));
         await tester.pumpAndSettle();
         expect(find.textContaining('node ledger.mjs assist'), findsNothing);
         expect(tester.takeException(), isNull);
@@ -478,7 +478,7 @@ void main() {
       expect(find.text('私人互动自习室'), findsOneWidget);
       expect(find.text('互动白板边写边讲'), findsOneWidget);
       expect(find.text('原卷导入遮答案'), findsOneWidget);
-      expect(find.text('防自欺独立复测'), findsOneWidget);
+      expect(find.text('闭卷换题复测'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       // Upstream full edition (eduEdition == false) stays untouched.
@@ -531,7 +531,7 @@ void main() {
           expect(find.text('私人互动自习室'), findsOneWidget);
           expect(find.text('互动白板边写边讲'), findsOneWidget);
           expect(find.text('原卷导入遮答案'), findsOneWidget);
-          expect(find.text('防自欺独立复测'), findsOneWidget);
+          expect(find.text('闭卷换题复测'), findsOneWidget);
         } else {
           expect(find.text('Personal Study Studio'), findsOneWidget);
           expect(find.text('Interactive whiteboard tutoring'), findsOneWidget);
