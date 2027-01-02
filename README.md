@@ -93,7 +93,7 @@
   - 支持在公式或实验前挂载「先猜后看」（`EduPredictGateCard`）直觉小测，并兼容步骤内嵌入 `dsh-ui` v2 交互图表。
 - **离线拆题、原页对照与考前定时冲刺**（[app/lib/edu/](app/lib/edu/)、[edu_material_intake_sheet.dart](app/lib/ui/edu/edu_material_intake_sheet.dart)、[edu_source_viewer_sheet.dart](app/lib/ui/edu/edu_source_viewer_sheet.dart)、[edu_sprint_bar.dart](app/lib/ui/edu/edu_sprint_bar.dart)）：
   - 纯 Dart 离线提取 `TXT / MD / CSV / DOCX / PPTX / XLSX / PDF` 页码正文（[edu_material_parser.dart](app/lib/edu/edu_material_parser.dart)，内置 ZIP 炸弹、路径穿越、XXE 与提示词注入防线），自动拆题并默认遮挡参考答案与解析（[edu_exam_splitter.dart](app/lib/edu/edu_exam_splitter.dart)），通过统一工作台桥接层（[edu_workspace_bridge.dart](app/lib/edu/edu_workspace_bridge.dart)）持久化至离线科目书架；
-  - 点击出处标签随时打开原页查看器高亮核对原文、按题展开原卷参考答案或一键「送上白板细讲」；
+  - 点击出处标签可对照高亮原文，逐题查看参考答案，或点「白板讲解」填好讲解请求；
   - 考前复习可选 30 分钟、2 小时、6 小时、1 天、2 天或 1 周（`EduSprintController` + `EduSprintBar`）。优先练习受助题和错题，遇到卡点可选「稍后再看」，结束时生成不含答案的复习单。
 - **闭卷换题复测与免 Key Edge TTS**（[study_ledger_state.dart](app/lib/state/study_ledger_state.dart)、[edu_closed_book_gate.dart](app/lib/ui/board/edu_closed_book_gate.dart)、[SKILL.md](app/assets/skills/dsh-edu/SKILL.md)、[edge_tts.dart](app/lib/speech/edge_tts.dart)）：
   - **3 条学习规则**：
