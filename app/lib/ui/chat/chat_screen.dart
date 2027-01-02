@@ -218,6 +218,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   final Set<String> _seenBoardDocIds = {};
   bool _currentSplitCapable = false;
   Timer? _sprintTimer;
+  int _sprintRevision = 0;
 
   EduBoardStreamSnapshot? _latestUnseenEduBoard(String sessionId, List<ChatItem> items) {
     for (var i = items.length - 1; i >= 0; i--) {
@@ -819,7 +820,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // A create, and its failure, belong to their host, and another host may
     // keep the client (an unknown SSH host falls back to this one).
     ref.listenManual(activeHostProvider, (previous, next) {
-      if (previous == next || (_creating == null && _localError == null)) return;
+      if (previous == next) return;
+      // A → B → A may coalesce before the derived host scope is read.
+      _sprintRevision++;
+      if (_creating == null && _localError == null) return;
       setState(() {
         _creating = null;
         _localError = null;
@@ -1165,9 +1169,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _draftKey = sessionId;
       _saveDraft();
       if (!ownsCreation() || _draftKey != sessionId) return null;
+      ref.read(eduSprintControllerProvider.notifier).bindNewSession(sessionId);
       ref.read(currentSessionProvider.notifier).select(sessionId);
       if (!ownsCreation() || _draftKey != sessionId || ref.read(currentSessionProvider) != sessionId) return null;
-      ref.read(eduSprintControllerProvider.notifier).bindNewSession(sessionId);
       onCreated?.call(sessionId);
       ref.read(composerQuoteProvider.notifier).move('new', sessionId);
       ref.read(generateModeProvider.notifier).move('new', sessionId);
@@ -1821,11 +1825,35 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     );
   }
 
-  Future<void> _startQuickSprint({int? minutes}) async {
-    final bookshelf = ref.read(eduBookshelfProvider);
-    final ledger = await ref.read(studyLedgerProvider.future);
-    if (!mounted) return;
+  bool Function() _captureSprintDraft() {
+    final revision = ++_sprintRevision;
+    final origin = ComposeOrigin.capture(ref);
+    final scope = _draftScope;
+    final host = ref.read(eduHostScopeProvider);
+    final client = ref.read(activeConnectionProvider).value?.client;
+    final generation = client?.mux.generation;
+    final readyNumber = client?.mux.lastReadyGenerationNumber;
+    final text = _input.text;
+    final drafts = _drafts;
+    return () =>
+        mounted &&
+        _sprintRevision == revision &&
+        identical(_draftScope, scope) &&
+        origin.isCurrent(ref) &&
+        ref.read(eduHostScopeProvider) == host &&
+        identical(ref.read(activeConnectionProvider).value?.client, client) &&
+        identical(client?.mux.generation, generation) &&
+        client?.mux.lastReadyGenerationNumber == readyNumber &&
+        _input.text == text &&
+        identical(_drafts, drafts);
+  }
 
+  Future<void> _startQuickSprint({int? minutes}) async {
+    final current = _captureSprintDraft();
+    final ledger = await ref.read(studyLedgerProvider.future);
+    if (!mounted || !current()) return;
+
+    final bookshelf = ref.read(eduBookshelfProvider);
     final options = buildEduSprintSubjectOptions(bookshelf: bookshelf, ledger: ledger);
 
     EduSprintSubjectOption? chosenOption = options.firstOrNull;
@@ -1836,12 +1864,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         options: options,
         initialSubjectId: bookshelf.activeSubjectId,
       );
-      if (choice == null || !mounted) return;
+      if (choice == null || !current()) return;
       chosenOption = choice.subject;
       selectedMinutes = choice.minutes;
     }
 
     if (chosenOption == null || !chosenOption.hasQuestions) {
+      ref.read(eduSprintControllerProvider.notifier).end();
       _compose(
         buildEduReviewFallbackPrompt(
           subjectName: chosenOption?.displayName,
@@ -1873,13 +1902,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   void _loadSprintQuestionPrompt(EduActiveSprint sprint, {String? toast}) {
     final q = sprint.currentQuestion;
     if (q != null) {
-      final prompt = EduMaterialIntakePipeline.buildQuestionPrompt(
-        subject: sprint.subject,
-        question: q,
-        questionIndex: sprint.currentIndex,
-        totalQuestions: sprint.totalQuestions,
-        sprintMinutes: sprint.totalMinutes,
-      );
+      // A ledger entry has no source question for the learner to answer yet.
+      final prompt = switch (q.ledgerKey) {
+        final key? =>
+          '闭卷复测 · 科目：${sprint.subject}（${formatEduReviewDurationLabel(sprint.totalMinutes)}）\n'
+              '进度：第 ${sprint.displayIndex} / ${sprint.totalQuestions} 题\n'
+              '本题白板的 ledgerKey 请原样填写「$key」。\n${q.studentStem}',
+        null => EduMaterialIntakePipeline.buildQuestionPrompt(
+          subject: sprint.subject,
+          question: q,
+          questionIndex: sprint.currentIndex,
+          totalQuestions: sprint.totalQuestions,
+          sprintMinutes: sprint.totalMinutes,
+        ),
+      };
       _compose(prompt, quoteChip: false);
     }
     if (toast != null && mounted) {
@@ -1888,9 +1924,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Future<void> _showSprintSummary(BuildContext railContext, EduActiveSprint sprint) async {
+    if (!mounted || !identical(ref.read(eduSprintControllerProvider)?.queue, sprint.queue)) return;
     final summary = sprint.summaryMarkdown();
     ref.read(eduSprintControllerProvider.notifier).end();
-    if (!mounted) return;
+    final current = _captureSprintDraft();
     final insertToComposer = await showAppSheet<bool>(
       railContext,
       isScrollControlled: true,
@@ -1957,9 +1994,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         );
       },
     );
-    if (insertToComposer == true && mounted) {
-      _compose('$summary\n\n请基于以上复习单，优先针对「受助或有漏」的第 1 题生成换结构闭卷复测题，暂不提供提示与答案。', quoteChip: false);
-    }
+    if (insertToComposer != true || !current()) return;
+    final target = sprint.assistedQuestions.isNotEmpty
+        ? '优先针对「受助或有漏」中的第一道题'
+        : sprint.deferredQuestions.isNotEmpty
+        ? '优先针对「稍后再看」中的第一道题'
+        : sprint.notReachedQuestions.isNotEmpty
+        ? '优先针对「未及作答」中的第一道题'
+        : '按间隔复习计划';
+    _compose('$summary\n\n请基于以上复习单，$target生成换结构闭卷复测题，暂不提供提示与答案。', quoteChip: false);
   }
 
   void _openEduBoard(

@@ -81,7 +81,12 @@ String formatEduReviewDurationLabel(int minutes) {
   if (minutes >= 1440) {
     final days = minutes ~/ 1440;
     final remHours = (minutes % 1440) ~/ 60;
-    return remHours > 0 ? '$days 天 $remHours 小时' : '$days 天';
+    final remMins = minutes % 60;
+    return [
+      '$days 天',
+      if (remHours > 0) '$remHours 小时',
+      if (remMins > 0) '$remMins 分钟',
+    ].join(' ');
   }
   if (minutes >= 60) {
     final hours = minutes ~/ 60;
@@ -102,9 +107,9 @@ String buildEduReviewFallbackPrompt({
   final isCycle = minutes >= 1440;
   final subjectPart = cleanSubject.isEmpty ? '' : '科目：$cleanSubject，';
   if (isCycle) {
-    return '考前复习（$subjectPart计划周期：$duration，分阶段推进）：请先按重点章节与薄弱题型规划复习顺序，先出第 1 题闭卷练习，暂不提供答案。';
+    return '考前复习（$subjectPart计划周期：$duration，分阶段推进）：请先按重点章节与薄弱题型规划复习顺序，先出第 1 题闭卷复测，暂不提供答案。';
   }
-  return '考前复习（$subjectPart计划时长：$duration）：请先围绕核心考点与薄弱题型逐题闭卷练习，先出第 1 题，暂不提供答案。';
+  return '考前复习（$subjectPart计划时长：$duration）：请先围绕核心考点与薄弱题型逐题闭卷复测，先出第 1 题，暂不提供答案。';
 }
 
 /// Candidate subject shown inside [EduSprintSetupSheet].
@@ -199,9 +204,10 @@ List<EduParsedQuestion> _fallbackQuestionsFromPending(List<StudyLedgerItem> pend
       id: pending[i].key,
       ledgerKey: pending[i].key,
       numberLabel: '${i + 1}',
-      stem: '闭卷复测：${pending[i].key}${pending[i].note != null ? '（薄弱记录：${pending[i].note}）' : ''}',
-      sourceFile: pending[i].source ?? pending[i].subject,
-      pageLabel: pending[i].sourceRef ?? '学习账本',
+      // Free-form notes and source references may contain the worked answer.
+      stem: '请围绕「${pending[i].key}」出一道换结构新题，暂不提供提示与答案，等我闭卷作答后再核验。',
+      sourceFile: '学习账本',
+      pageLabel: '待独立过',
       topic: pending[i].subject,
       difficulty: 2,
       answerStatus: EduAnswerStatus.missingSource,
