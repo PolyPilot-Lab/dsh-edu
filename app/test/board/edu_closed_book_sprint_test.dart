@@ -772,5 +772,126 @@ void main() {
       expect(find.text('00:00'), findsOneWidget);
       expect(find.text('· 到点可收尾'), findsOneWidget);
     });
+
+    testWidgets('uses single-row layout at 696px tablet column width and exposes early 复习单 action', (tester) async {
+      var summaryTaps = 0;
+      await tester.binding.setSurfaceSize(const Size(696, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        _wrap(
+          EduSprintBar(
+            state: sampleState.copyWith(clearNextQuestionPreview: true),
+            onTogglePause: () {},
+            onDefer: () {},
+            onNext: () {},
+            onViewSummary: () => summaryTaps++,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Single-row layout keeps question label and action buttons aligned vertically and trims redundant minute suffix.
+      final qRect = tester.getRect(find.text('第 3 / 8 题'));
+      final nextRect = tester.getRect(find.byKey(const ValueKey('edu-sprint-bar-next')));
+      expect((qRect.center.dy - nextRect.center.dy).abs(), lessThan(8.0));
+      expect(find.text('24:00'), findsOneWidget);
+      expect(find.text('· 剩余 24 分钟'), findsNothing);
+
+      // Early-finish 「复习单」 button fires immediately with zero confirmation dialog.
+      final summaryBtn = find.byKey(const ValueKey('edu-sprint-bar-summary'));
+      expect(summaryBtn, findsOneWidget);
+      await tester.tap(summaryBtn);
+      await tester.pump();
+      expect(summaryTaps, 1);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('does not duplicate 复习单 button on final question and stays overflow-free across widths & text scales', (
+      tester,
+    ) async {
+      final finalState = sampleState.copyWith(currentIndex: 7, clearNextQuestionPreview: true);
+      await tester.pumpWidget(
+        _wrap(
+          EduSprintBar(
+            state: finalState,
+            onTogglePause: () {},
+            onDefer: () {},
+            onNext: () {},
+            onViewSummary: () {},
+          ),
+        ),
+      );
+      expect(find.byKey(const ValueKey('edu-sprint-bar-summary')), findsNothing);
+      expect(find.text('看复习单'), findsOneWidget);
+
+      for (final width in [320.0, 390.0, 600.0, 696.0, 900.0]) {
+        for (final scale in [1.0, 1.3]) {
+          await tester.binding.setSurfaceSize(Size(width, 720));
+          for (final paused in [false, true]) {
+            await tester.pumpWidget(
+              MediaQuery(
+                data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+                child: _wrap(
+                  EduSprintBar(
+                    state: sampleState.copyWith(paused: paused),
+                    onTogglePause: () {},
+                    onDefer: () {},
+                    onNext: () {},
+                    onViewSummary: () {},
+                  ),
+                ),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(tester.takeException(), isNull, reason: 'Overflow at width=$width scale=$scale paused=$paused');
+          }
+        }
+      }
+      await tester.binding.setSurfaceSize(null);
+    });
+
+    testWidgets('formats multi-hour, day, and week review cycles naturally without marathon hour clocks', (
+      tester,
+    ) async {
+      // 2 hours: tabular clock + natural hour description on wide surface.
+      await tester.pumpWidget(
+        _wrap(
+          EduSprintBar(
+            state: sampleState.copyWith(totalMinutes: 120, remainingSeconds: 120 * 60),
+            onNext: () {},
+          ),
+        ),
+      );
+      expect(find.text('2:00:00'), findsOneWidget);
+      expect(find.text('· 剩余 2 小时'), findsOneWidget);
+      expect(find.textContaining('120 分钟'), findsNothing);
+
+      // 1 day / 2 days / 1 week: calm review-cycle display (never 168:00:00 or 10080 分钟).
+      for (final (minutes, expectedLabel) in const [
+        (1440, '剩余 1 天'),
+        (2880, '剩余 2 天'),
+        (10080, '剩余 1 周'),
+      ]) {
+        await tester.pumpWidget(
+          _wrap(
+            EduSprintBar(
+              state: sampleState.copyWith(totalMinutes: minutes, remainingSeconds: minutes * 60),
+              onTogglePause: () {},
+              onDefer: () {},
+              onNext: () {},
+              onViewSummary: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(expectedLabel), findsOneWidget);
+        expect(find.text('· 分阶段复习'), findsOneWidget);
+        expect(find.textContaining('168:00:00'), findsNothing);
+        expect(find.textContaining('10080'), findsNothing);
+        expect(tester.takeException(), isNull);
+      }
+    });
   });
 }
