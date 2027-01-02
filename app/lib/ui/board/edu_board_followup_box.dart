@@ -42,7 +42,6 @@ class EduBoardFollowUpBox extends StatefulWidget {
     required this.onSubmit,
     required this.onCancel,
     this.submitting = false,
-    this.dictationControllerFactory,
   });
 
   final List<EduBoardStep> steps;
@@ -57,7 +56,6 @@ class EduBoardFollowUpBox extends StatefulWidget {
   final ValueChanged<String> onSubmit;
   final VoidCallback onCancel;
   final bool submitting;
-  final EduDictationControllerFactory? dictationControllerFactory;
 
   Object get _target => (steps.map((step) => step.id).join('\n'), regionLabel);
 
@@ -68,7 +66,8 @@ class EduBoardFollowUpBox extends StatefulWidget {
 class _EduBoardFollowUpBoxState extends State<EduBoardFollowUpBox> with SingleTickerProviderStateMixin {
   final TextEditingController _controller = TextEditingController();
   TextEditingValue _beforeSpeech = TextEditingValue.empty;
-  ({String text, TextRange range, TextEditingValue rollback})? _partial;
+  ({TextEditingValue value, int start, int end})? _speechBase;
+  ({String text, TextRange range, String original, TextEditingValue rollback})? _partial;
   final FocusNode _focusNode = FocusNode();
   late final AnimationController _enter = AnimationController(
     vsync: this,
@@ -78,6 +77,7 @@ class _EduBoardFollowUpBoxState extends State<EduBoardFollowUpBox> with SingleTi
   @override
   void initState() {
     super.initState();
+    _controller.addListener(_onControllerChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (EduBoardMotion.reduced(context)) {
@@ -89,13 +89,105 @@ class _EduBoardFollowUpBoxState extends State<EduBoardFollowUpBox> with SingleTi
     });
   }
 
+  static bool _isAsciiWord(int u) =>
+      (u >= 0x30 && u <= 0x39) || (u >= 0x41 && u <= 0x5A) || (u >= 0x61 && u <= 0x7A);
+
+  static ({int start, int end, TextRange range})? _resolveSpeechRange(
+    TextEditingValue base,
+    String text,
+    TextSelection liveSelection,
+  ) {
+    final baseText = base.text;
+    final sel = liveSelection.isValid && liveSelection.isCollapsed ? liveSelection.baseOffset : -1;
+
+    bool matchesSelection(int rangeStart, int rangeEnd) {
+      if (sel < 0) return true;
+      if (sel == rangeEnd) return true;
+      return sel == rangeEnd - 1 && rangeEnd > rangeStart && text.codeUnitAt(rangeEnd - 1) == 0x20;
+    }
+
+    final anchor = base.selection.isValid ? base.selection : TextRange.collapsed(baseText.length);
+    if (anchor.start >= 0 && anchor.start <= anchor.end && anchor.end <= baseText.length) {
+      final rangeEnd = anchor.end + text.length - baseText.length;
+      if (anchor.start <= rangeEnd &&
+          rangeEnd <= text.length &&
+          text.startsWith(baseText.substring(0, anchor.start)) &&
+          text.endsWith(baseText.substring(anchor.end)) &&
+          matchesSelection(anchor.start, rangeEnd)) {
+        return (start: anchor.start, end: anchor.end, range: TextRange(start: anchor.start, end: rangeEnd));
+      }
+    }
+
+    if (sel >= 0 && sel <= text.length) {
+      var rangeEnd = sel;
+      if (sel < text.length &&
+          text.codeUnitAt(sel) == 0x20 &&
+          sel + 1 < text.length &&
+          _isAsciiWord(text.codeUnitAt(sel + 1)) &&
+          baseText.endsWith(text.substring(sel + 1))) {
+        rangeEnd = sel + 1;
+      }
+      final afterLen = text.length - rangeEnd;
+      final anchorEnd = baseText.length - afterLen;
+      if (anchorEnd >= 0 && anchorEnd <= baseText.length && text.endsWith(baseText.substring(anchorEnd))) {
+        final maxPrefix = anchorEnd < rangeEnd ? anchorEnd : rangeEnd;
+        var anchorStart = 0;
+        while (anchorStart < maxPrefix && baseText.codeUnitAt(anchorStart) == text.codeUnitAt(anchorStart)) {
+          anchorStart++;
+        }
+        if (anchorStart <= rangeEnd && rangeEnd <= text.length) {
+          return (start: anchorStart, end: anchorEnd, range: TextRange(start: anchorStart, end: rangeEnd));
+        }
+      }
+    }
+    return null;
+  }
+
+  void _onControllerChanged() {
+    if (!EduDictationArbiter.isBusy(_controller) || _partial != null) return;
+    // TextField.onChanged tracks text edits; keep selection-only moves in sync
+    // without clobbering _beforeSpeech when VoiceInputController writes text.
+    if (_controller.text == _beforeSpeech.text) {
+      _beforeSpeech = _controller.value;
+    }
+  }
+
   void _onSpeech(String text) {
-    final base = _beforeSpeech;
-    // The recognizer replaces the original selection, including any spacing
-    // it adds between words. Each partial replaces the same interval.
-    final anchor = base.selection.isValid ? base.selection : TextRange.collapsed(base.text.length);
-    final range = TextRange(start: anchor.start, end: anchor.end + text.length - base.text.length);
-    _partial = (text: text, range: range, rollback: base);
+    final existingBase = _speechBase;
+    if (existingBase != null) {
+      final baseText = existingBase.value.text;
+      final rangeEnd = existingBase.end + text.length - baseText.length;
+      if (existingBase.start >= 0 &&
+          existingBase.start <= rangeEnd &&
+          rangeEnd <= text.length &&
+          text.startsWith(baseText.substring(0, existingBase.start)) &&
+          text.endsWith(baseText.substring(existingBase.end))) {
+        _partial = (
+          text: text,
+          range: TextRange(start: existingBase.start, end: rangeEnd),
+          original: baseText.substring(existingBase.start, existingBase.end),
+          rollback: existingBase.value,
+        );
+        return;
+      }
+      _partial = null;
+      _speechBase = null;
+      return;
+    }
+
+    final resolved = _resolveSpeechRange(_beforeSpeech, text, _controller.selection);
+    if (resolved == null) {
+      _partial = null;
+      return;
+    }
+    final baseText = _beforeSpeech.text;
+    final original = baseText.substring(resolved.start, resolved.end);
+    final rollback = TextEditingValue(
+      text: baseText,
+      selection: TextSelection(baseOffset: resolved.start, extentOffset: resolved.end),
+    );
+    _speechBase = (value: rollback, start: resolved.start, end: resolved.end);
+    _partial = (text: text, range: resolved.range, original: original, rollback: rollback);
   }
 
   void _onEdit(String text) {
@@ -107,6 +199,10 @@ class _EduBoardFollowUpBoxState extends State<EduBoardFollowUpBox> with SingleTi
       return;
     }
     var range = partial.range;
+    if (range.start < 0 || range.end < range.start || range.end > partial.text.length) {
+      _partial = null;
+      return;
+    }
     if (!text.startsWith(partial.text.substring(0, range.end))) {
       if (!text.endsWith(partial.text.substring(range.start))) {
         // An edit inside the transcript makes it the student's own text.
@@ -116,9 +212,16 @@ class _EduBoardFollowUpBoxState extends State<EduBoardFollowUpBox> with SingleTi
       final shift = text.length - partial.text.length;
       range = TextRange(start: range.start + shift, end: range.end + shift);
     }
-    final base = _beforeSpeech;
-    final original = base.selection.isValid ? base.selection.textInside(base.text) : '';
-    _partial = (text: text, range: range, rollback: _controller.value.replaced(range, original));
+    if (range.start < 0 || range.end < range.start || range.end > text.length) {
+      _partial = null;
+      return;
+    }
+    _partial = (
+      text: text,
+      range: range,
+      original: partial.original,
+      rollback: _controller.value.replaced(range, partial.original),
+    );
   }
 
   @override
@@ -130,11 +233,13 @@ class _EduBoardFollowUpBoxState extends State<EduBoardFollowUpBox> with SingleTi
       _controller.value = partial.rollback;
     }
     _partial = null;
+    _speechBase = null;
     _beforeSpeech = TextEditingValue.empty;
   }
 
   @override
   void dispose() {
+    _controller.removeListener(_onControllerChanged);
     _enter.dispose();
     _focusNode.dispose();
     _controller.dispose();
@@ -271,12 +376,12 @@ class _EduBoardFollowUpBoxState extends State<EduBoardFollowUpBox> with SingleTi
                         scopeKey: widget._target,
                         onBeforeStart: () {
                           _beforeSpeech = _controller.value;
+                          _speechBase = null;
                           _partial = null;
                         },
                         onTextChanged: _onSpeech,
                         enabled: !widget.submitting,
                         compact: true,
-                        controllerFactory: widget.dictationControllerFactory,
                         iconColor: widget.subFg,
                         activeColor: widget.accent,
                         surfaceColor: inputBg,

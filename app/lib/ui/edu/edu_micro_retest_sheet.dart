@@ -31,7 +31,6 @@ Future<EduMicroRetestSummary?> showEduMicroRetestSheet(
   bool enableCountdownTimer = true,
   ValueChanged<EduMicroRetestSummary>? onCompleted,
   ValueChanged<String>? onSendWeaknessToTutor,
-  EduDictationControllerFactory? dictationControllerFactory,
 }) {
   final size = MediaQuery.sizeOf(context);
   final reduced = AppMotion.reduced(context);
@@ -60,7 +59,6 @@ Future<EduMicroRetestSummary?> showEduMicroRetestSheet(
             isModalContainer: true,
             onCompleted: onCompleted,
             onSendWeaknessToTutor: onSendWeaknessToTutor,
-            dictationControllerFactory: dictationControllerFactory,
             onClose: () => Navigator.of(dialogContext).maybePop(),
           ),
         ),
@@ -107,7 +105,6 @@ Future<EduMicroRetestSummary?> showEduMicroRetestSheet(
         isModalContainer: true,
         onCompleted: onCompleted,
         onSendWeaknessToTutor: onSendWeaknessToTutor,
-        dictationControllerFactory: dictationControllerFactory,
         onClose: () => Navigator.of(sheetContext).maybePop(),
       ),
     ),
@@ -130,7 +127,6 @@ class EduMicroRetestSheet extends StatefulWidget {
     this.onCompleted,
     this.onSendWeaknessToTutor,
     this.onClose,
-    this.dictationControllerFactory,
   });
 
   static const Key answerFieldKey = ValueKey<String>('edu_micro_retest_answer_field');
@@ -173,7 +169,6 @@ class EduMicroRetestSheet extends StatefulWidget {
 
   /// Optional close handler; falls back to [Navigator.maybePop].
   final VoidCallback? onClose;
-  final EduDictationControllerFactory? dictationControllerFactory;
 
   @override
   State<EduMicroRetestSheet> createState() => _EduMicroRetestSheetState();
@@ -308,6 +303,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
   }
 
   void _handleCommitAndAdvance(EduMicroRetestSession session, int index) {
+    if (EduDictationArbiter.isBusy(_answerController)) return;
     if (!mounted || session != _session || index != session.currentIndex || !session.canCommitCurrent) return;
     final cardSeconds = math.max(1, _cardElapsedSeconds);
     _session.commitCurrentItem(elapsedSeconds: cardSeconds, now: widget.now);
@@ -760,10 +756,8 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
                 const SizedBox(width: 8),
                 EduDictationMicButton(
                   controller: _answerController,
-                  scopeKey: (_session, item.id),
-                  enabled: !lockedPassed,
+                  scopeKey: (_session, _session.currentIndex, item.id),
                   compact: true,
-                  controllerFactory: widget.dictationControllerFactory,
                   iconColor: palette.inkSecondary,
                   activeColor: palette.accent,
                   surfaceColor: palette.surfaceLow,

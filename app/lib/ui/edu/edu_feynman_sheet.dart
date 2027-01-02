@@ -33,7 +33,6 @@ Future<EduFeynmanReport?> showEduFeynmanSheet(
   EduFeynmanSession? initialSession,
   ValueChanged<String>? onSendToAiStudent,
   ValueChanged<EduFeynmanReport>? onCompleted,
-  EduDictationControllerFactory? dictationControllerFactory,
 }) {
   assert(boardDoc != null || initialSession != null, 'Provide either boardDoc or initialSession.');
   final size = MediaQuery.sizeOf(context);
@@ -59,7 +58,6 @@ Future<EduFeynmanReport?> showEduFeynmanSheet(
             isSideDrawer: true,
             onSendToAiStudent: onSendToAiStudent,
             onCompleted: onCompleted,
-            dictationControllerFactory: dictationControllerFactory,
           ),
         ),
       ),
@@ -96,7 +94,6 @@ Future<EduFeynmanReport?> showEduFeynmanSheet(
         isSideDrawer: false,
         onSendToAiStudent: onSendToAiStudent,
         onCompleted: onCompleted,
-        dictationControllerFactory: dictationControllerFactory,
       ),
     ),
   );
@@ -112,7 +109,6 @@ class EduFeynmanSheet extends StatefulWidget {
     this.isSideDrawer = false,
     this.onSendToAiStudent,
     this.onCompleted,
-    this.dictationControllerFactory,
   }) : assert(boardDoc != null || initialSession != null, 'Provide either boardDoc or initialSession.');
 
   final EduBoardDoc? boardDoc;
@@ -120,7 +116,6 @@ class EduFeynmanSheet extends StatefulWidget {
   final bool isSideDrawer;
   final ValueChanged<String>? onSendToAiStudent;
   final ValueChanged<EduFeynmanReport>? onCompleted;
-  final EduDictationControllerFactory? dictationControllerFactory;
 
   @override
   State<EduFeynmanSheet> createState() => _EduFeynmanSheetState();
@@ -131,6 +126,8 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
   late final TextEditingController _controller;
   final Map<String, String> _drafts = <String, String>{};
   final Set<String> _expandedReferences = <String>{};
+  String? _confirmedDraftBeforeSpeech;
+  bool _hasProvisionalSpeech = false;
   bool _showingReport = false;
   bool _completionReported = false;
 
@@ -158,7 +155,13 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
 
   void _switchCheckpoint(int index) {
     final currentId = _session.currentCheckpoint.stepId;
-    _drafts[currentId] = _controller.text;
+    final textToSave =
+        EduDictationArbiter.isBusy(_controller) && _hasProvisionalSpeech && _confirmedDraftBeforeSpeech != null
+        ? _confirmedDraftBeforeSpeech!
+        : _controller.text;
+    _drafts[currentId] = textToSave;
+    _confirmedDraftBeforeSpeech = null;
+    _hasProvisionalSpeech = false;
     final nextSession = _session.selectCheckpoint(index);
     final nextId = nextSession.currentCheckpoint.stepId;
     final nextDraft = _drafts[nextId] ?? nextSession.stateFor(nextId).latestExplanation;
@@ -173,6 +176,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
   }
 
   void _insertStarter(String starter) {
+    if (EduDictationArbiter.isBusy(_controller)) return;
     final current = _controller.text;
     final prefix = current.isEmpty || current.endsWith('\n') || current.endsWith(' ') ? '' : '\n';
     final nextText = '$current$prefix$starter';
@@ -675,12 +679,16 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                 controller: _controller,
                 scopeKey: _session.currentCheckpoint.stepId,
                 compact: true,
-                controllerFactory: widget.dictationControllerFactory,
                 iconColor: palette.inkSecondary,
                 activeColor: palette.accent,
                 surfaceColor: palette.surfaceLow,
                 borderColor: palette.hairline,
+                onBeforeStart: () {
+                  _confirmedDraftBeforeSpeech = _controller.text;
+                  _hasProvisionalSpeech = false;
+                },
                 onTextChanged: (value) {
+                  _hasProvisionalSpeech = true;
                   _drafts[_session.currentCheckpoint.stepId] = value;
                   setState(() {});
                 },
@@ -711,6 +719,10 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
             minLines: compact ? 4 : 5,
             maxLines: 8,
             onChanged: (value) {
+              if (EduDictationArbiter.isBusy(_controller)) {
+                _confirmedDraftBeforeSpeech = value;
+                _hasProvisionalSpeech = false;
+              }
               _drafts[_session.currentCheckpoint.stepId] = value;
               setState(() {});
             },

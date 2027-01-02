@@ -461,7 +461,6 @@ class EduClosedBookGatePanel extends StatefulWidget {
     this.initiallyWrongChoice = false,
     this.hintText,
     this.mistakeTags = defaultMistakeTags,
-    this.dictationControllerFactory,
   });
 
   static const List<String> mathSymbols = ['√', 'π', '^2', '/', '−'];
@@ -502,7 +501,6 @@ class EduClosedBookGatePanel extends StatefulWidget {
 
   /// Mistake diagnostic tags shown after an incorrect attempt.
   final List<String> mistakeTags;
-  final EduDictationControllerFactory? dictationControllerFactory;
 
   @override
   State<EduClosedBookGatePanel> createState() => _EduClosedBookGatePanelState();
@@ -544,7 +542,10 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   @override
   void didUpdateWidget(covariant EduClosedBookGatePanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.task.variantKey != widget.task.variantKey || oldWidget.task.kind != widget.task.kind) {
+    if (oldWidget.task.originalKey != widget.task.originalKey ||
+        oldWidget.task.variantKey != widget.task.variantKey ||
+        oldWidget.task.stem != widget.task.stem ||
+        oldWidget.task.kind != widget.task.kind) {
       _resetState();
     } else if (widget.initiallyPeeked && !_peekedHint) {
       _peekedHint = true;
@@ -610,7 +611,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _handleSkip() {
-    if (_phase == _GatePhase.completed) return;
+    if (_phase == _GatePhase.completed || EduDictationArbiter.isBusy(_inputController)) return;
     Feel.tick();
     final result = EduClosedBookResult(
       variantKey: widget.task.variantKey,
@@ -1349,9 +1350,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
               EduDictationMicButton(
                 controller: _inputController,
                 scopeKey: (widget.task.originalKey, widget.task.variantKey, widget.task.stem),
-                enabled: !_essayUnlocked,
                 compact: true,
-                controllerFactory: widget.dictationControllerFactory,
                 iconColor: palette.inkSecondary,
                 activeColor: palette.accent,
                 surfaceColor: palette.stageBg,
