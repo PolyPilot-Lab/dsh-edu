@@ -351,6 +351,19 @@ void main() {
       }
     }
 
+    Future<void> waitForPrewritten(File file, int expectedLength) async {
+      final sw = Stopwatch()..start();
+      while (sw.elapsed < const Duration(seconds: 2)) {
+        try {
+          // Wait for writeAsBytes to finish writing bytes, not merely open(O_CREAT).
+          if (file.existsSync() && file.lengthSync() == expectedLength) return;
+        } on FileSystemException {
+          // File may still be opening/flushing on Dart's IO thread.
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    }
+
     test('prewrites next queued clip while line 1 plays, hands off immediately, and deletes all temp files', () async {
       const text1 = '第一句预写测试';
       const text2 = '第二句预写测试';
@@ -399,10 +412,7 @@ void main() {
 
       // While line-1 is STILL playing (before done), line-2 must already be written to disk.
       final prewritten = File('${tempDir.path}/companion-voice-line-2.mp3');
-      final sw = Stopwatch()..start();
-      while (!prewritten.existsSync() && sw.elapsed < const Duration(seconds: 2)) {
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-      }
+      await waitForPrewritten(prewritten, bytes2.length);
       expect(prewritten.existsSync(), isTrue);
       expect(prewritten.readAsBytesSync(), bytes2);
       expect(played.map((p) => p.id), ['line-1']);
@@ -458,10 +468,7 @@ void main() {
       await line1Playing.future.timeout(const Duration(seconds: 2));
 
       final prewritten = File('${tempDir.path}/companion-voice-line-2.mp3');
-      final sw = Stopwatch()..start();
-      while (!prewritten.existsSync() && sw.elapsed < const Duration(seconds: 2)) {
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-      }
+      await waitForPrewritten(prewritten, mp3.length);
       expect(prewritten.existsSync(), isTrue);
 
       // Generation switch via flush=true immediately stops line-1 and purges prewritten line-2.
@@ -526,10 +533,7 @@ void main() {
       await line1Playing.future.timeout(const Duration(seconds: 2));
 
       final prewritten = File('${tempDir.path}/companion-voice-line-2.mp3');
-      final sw = Stopwatch()..start();
-      while (!prewritten.existsSync() && sw.elapsed < const Duration(seconds: 2)) {
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-      }
+      await waitForPrewritten(prewritten, mp3.length);
       expect(prewritten.existsSync(), isTrue);
 
       await emitNative('done', 'line-1');
