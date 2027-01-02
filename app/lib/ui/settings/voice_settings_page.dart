@@ -18,6 +18,7 @@ import '../../state/streaming_asr_state.dart' show SystemAsrReadiness, ohosStrea
 import '../../state/voice_model_state.dart';
 import '../../state/voice_settings.dart';
 import '../../state/voice_state.dart';
+export '../../state/voice_settings.dart' show eduVoiceModes, voiceModeInEdu;
 import '../common/app_dialog.dart';
 import '../companion/companion_voice_page.dart';
 import '../providers/provider_widgets.dart';
@@ -36,12 +37,6 @@ String voiceModeLabel(L10n l10n, VoiceMode mode) => switch (mode) {
   VoiceMode.engine => l10n.voiceModeEngine,
   VoiceMode.cloud => l10n.voiceModeCloud,
 };
-
-/// Student-facing recognition modes in EDU edition: Automatic vs System.
-const eduVoiceModes = <VoiceMode>[VoiceMode.auto, VoiceMode.system];
-
-/// Maps any persisted Pro/Dev recognition mode onto EDU's two clear choices.
-VoiceMode voiceModeInEdu(VoiceMode mode) => mode == VoiceMode.system ? VoiceMode.system : VoiceMode.auto;
 
 /// The 朗读 voice in a few words, for its row.
 String speechVoiceLabel(L10n l10n, CompanionVoiceSettings? voice, {bool edu = false}) => switch (voice) {

@@ -13,6 +13,8 @@ import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/speech/edge_tts.dart';
 import 'package:dsh_app/speech/speech_settings.dart';
+import 'package:dsh_app/speech/voice_cloud.dart';
+import 'package:dsh_app/state/account_state.dart';
 import 'package:dsh_app/state/android_features.dart';
 import 'package:dsh_app/state/credential_recovery.dart';
 import 'package:dsh_app/state/edu_edition.dart';
@@ -21,9 +23,14 @@ import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/state/voice_settings.dart';
 import 'package:dsh_app/state/voice_state.dart';
+import 'package:dsh_app/ui/chat/voice/chat_voice.dart';
+import 'package:dsh_app/ui/chat/voice/voice_bridge.dart';
+import 'package:dsh_app/ui/chat/voice/voice_controller.dart';
 import 'package:dsh_app/ui/common/overview_card.dart';
 import 'package:dsh_app/ui/engine/engine_screen.dart';
+import 'package:dsh_app/ui/features/feature_catalog.dart';
 import 'package:dsh_app/ui/settings/privacy_page.dart';
+import 'package:dsh_app/ui/settings/search/settings_search.dart';
 import 'package:dsh_app/ui/settings/settings_screen.dart';
 import 'package:dsh_app/ui/settings/settings_widgets.dart';
 import 'package:dsh_app/ui/settings/voice_settings_page.dart';
@@ -35,11 +42,55 @@ import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../account/support.dart' show FixedAccount;
 import '../chat/support/composer_fakes.dart' show FakeVoiceBridge;
 import '../chat/support/harness.dart';
 import '../engine_settings/support.dart' as engine;
 import '../phone/support.dart' show FixedActiveHost, FixedHosts;
 import '../shell/golden_harness.dart';
+
+class _FixedCloudAsr extends CloudAsrController {
+  _FixedCloudAsr(this.initial);
+
+  final CloudAsrSettings initial;
+
+  @override
+  CloudAsrSettings build() => initial;
+
+  @override
+  Future<CloudAsrSettings> ready() async => initial;
+}
+
+class _ChatVoiceHarness extends ConsumerStatefulWidget {
+  const _ChatVoiceHarness({required this.onReady});
+
+  final void Function(VoiceInputController controller) onReady;
+
+  @override
+  ConsumerState<_ChatVoiceHarness> createState() => _ChatVoiceHarnessState();
+}
+
+class _ChatVoiceHarnessState extends ConsumerState<_ChatVoiceHarness> {
+  final _input = TextEditingController();
+  late final VoiceInputController _voice;
+
+  @override
+  void initState() {
+    super.initState();
+    _voice = chatVoiceInput(ref, _input, () => mounted);
+    widget.onReady(_voice);
+  }
+
+  @override
+  void dispose() {
+    _voice.dispose();
+    _input.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
+}
 
 class _TestSpeechVoice extends SpeechVoiceSettingsController {
   _TestSpeechVoice([this.initial = const CompanionVoiceSettings(source: CompanionVoiceSource.edge)]);
@@ -418,5 +469,166 @@ void main() {
         expect(tester.takeException(), isNull);
       });
     }
+  });
+
+  group('Runtime ASR normalization in EDU (!remote)', () {
+    Future<List<VoiceMode>> startChatDictation(
+      WidgetTester tester, {
+      required String persistedMode,
+      required bool edu,
+      HostRef host = HostRef.local,
+    }) async {
+      SharedPreferences.setMockInitialValues({VoiceSettingsController.preferenceKey: persistedMode});
+      final observed = <VoiceMode>[];
+      late VoiceInputController controller;
+      await tester.pumpWidget(
+        testApp(
+          _ChatVoiceHarness(onReady: (c) => controller = c),
+          overrides: [
+            operatingSystemProvider.overrideWithValue('android'),
+            activeHostProvider.overrideWith(() => FixedActiveHost(host)),
+            hostsProvider.overrideWith(FixedHosts.new),
+            localRuntimeProvider.overrideWith(
+              () => FakeRuntime(const LocalRuntimeState(loaded: true, status: runningStatus)),
+            ),
+            settingsProvider.overrideWith(() => FakeSettings(const AppSettings(loaded: true))),
+            eduEditionProvider.overrideWithValue(edu),
+            voiceBridgeProvider.overrideWithValue(
+              FakeVoiceBridge(caps: const VoiceCapabilities(recognizer: true, recorder: true)),
+            ),
+            voiceCloudProvider.overrideWithValue((mode) async {
+              observed.add(mode);
+              return null;
+            }),
+          ],
+        ),
+      );
+      await tester.pump();
+      await controller.start();
+      await controller.cancel();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      return observed;
+    }
+
+    for (final legacy in const ['cloud', 'deepseek', 'engine']) {
+      testWidgets('chatVoiceInput normalizes persisted "$legacy" to VoiceMode.auto in EDU (!remote)', (tester) async {
+        final observed = await startChatDictation(tester, persistedMode: legacy, edu: true);
+        expect(observed, [VoiceMode.auto]);
+      });
+    }
+
+    testWidgets('chatVoiceInput preserves VoiceMode.system in EDU (!remote)', (tester) async {
+      final observed = await startChatDictation(tester, persistedMode: 'system', edu: true);
+      expect(observed, isEmpty);
+    });
+
+    testWidgets('chatVoiceInput preserves raw persisted modes when !edu', (tester) async {
+      expect(await startChatDictation(tester, persistedMode: 'cloud', edu: false), [VoiceMode.cloud]);
+      expect(await startChatDictation(tester, persistedMode: 'deepseek', edu: false), [VoiceMode.deepseek]);
+      expect(await startChatDictation(tester, persistedMode: 'engine', edu: false), isEmpty);
+    });
+
+    test('voiceCloudLikelyProvider normalizes legacy modes in EDU (!remote) and keeps raw modes when !edu', () async {
+      const configuredCloud = CloudAsrSettings(base: 'https://api.example.com/v1', key: 'sk-test', model: 'whisper-1');
+
+      Future<bool> check({
+        required String persistedMode,
+        required bool edu,
+        HostRef host = HostRef.local,
+        String apiKey = '',
+        AccountPhase phase = AccountPhase.signedOut,
+      }) async {
+        SharedPreferences.setMockInitialValues({VoiceSettingsController.preferenceKey: persistedMode});
+        final container = ProviderContainer(
+          overrides: [
+            eduEditionProvider.overrideWithValue(edu),
+            activeHostProvider.overrideWith(() => FixedActiveHost(host)),
+            hostsProvider.overrideWith(FixedHosts.new),
+            settingsProvider.overrideWith(() => FakeSettings(AppSettings(loaded: true, apiKey: apiKey))),
+            accountProvider.overrideWith(() => FixedAccount(AccountState(phase: phase))),
+            cloudAsrProvider.overrideWith(() => _FixedCloudAsr(configuredCloud)),
+          ],
+        );
+        addTearDown(container.dispose);
+        await container.read(voiceSettingsProvider.notifier).ready();
+        return container.read(voiceCloudLikelyProvider)();
+      }
+
+      // Persisted 'cloud' (configured) without DeepSeek creds: normalized to auto (false) in EDU, true when !edu.
+      expect(await check(persistedMode: 'cloud', edu: true), isFalse);
+      expect(await check(persistedMode: 'cloud', edu: false), isTrue);
+
+      // Persisted 'deepseek' without creds: normalized to auto (false) in EDU, true when !edu or relay host.
+      expect(await check(persistedMode: 'deepseek', edu: true), isFalse);
+      expect(await check(persistedMode: 'deepseek', edu: false), isTrue);
+      expect(await check(persistedMode: 'deepseek', edu: true, host: const HostRef.relay('pc')), isTrue);
+
+      // Persisted 'engine' with DeepSeek API key: normalized to auto (true) in EDU, false when !edu.
+      expect(await check(persistedMode: 'engine', edu: true, apiKey: 'sk-ds'), isTrue);
+      expect(await check(persistedMode: 'engine', edu: false, apiKey: 'sk-ds'), isFalse);
+
+      // Persisted 'system' with API key stays system (false) in both EDU and !edu.
+      expect(await check(persistedMode: 'system', edu: true, apiKey: 'sk-ds'), isFalse);
+      expect(await check(persistedMode: 'system', edu: false, apiKey: 'sk-ds'), isFalse);
+    });
+  });
+
+  group('SettingsSearchIndex EDU EngineScreen block & Privacy title unification', () {
+    final zh = lookupL10n(AppLocale.zhCN);
+    final en = lookupL10n(AppLocale.en);
+
+    test('EDU mobile search blocks all EngineScreen spots and unifies Privacy title', () {
+      final index = SettingsSearchIndex(
+        spots: SettingsIndex.spots,
+        features: featureSections,
+        zh: zh,
+        en: en,
+        androidFeatures: true,
+        ios: false,
+        desktop: false,
+        edu: true,
+      );
+
+      for (final query in const ['本机引擎', '安全模式', '重置']) {
+        final engineHits = [
+          for (final hit in index.search(query))
+            if (hit.spot?.page == SettingsPageId.engine || hit.spot?.opens == SettingsPageId.engine) hit.spot!.id,
+        ];
+        expect(engineHits, isEmpty, reason: 'Query "$query" must not surface EngineScreen spots in EDU');
+      }
+
+      final privacyHits = index.search('隐私');
+      final privacyEntry = privacyHits.where((h) => h.spot == SettingsIndex.entry(SettingsPageId.privacy)).single;
+      expect(privacyEntry.spot!.titleOn(harmony: false, edu: true)(zh), '隐私');
+      expect(privacyEntry.spot!.titleOn(harmony: false, edu: true)(en), 'Privacy');
+      expect(SettingsIndex.path(Spots.chatLogUpload, zh, edu: true), contains('隐私'));
+      expect(SettingsIndex.path(Spots.chatLogUpload, zh, edu: true), isNot(contains(zh.hubPrivacy)));
+    });
+
+    test('non-EDU mobile search preserves EngineScreen spots and upstream Privacy title', () {
+      final index = SettingsSearchIndex(
+        spots: SettingsIndex.spots,
+        features: featureSections,
+        zh: zh,
+        en: en,
+        androidFeatures: true,
+        ios: false,
+        desktop: false,
+        edu: false,
+      );
+
+      for (final query in const ['本机引擎', '安全模式', '重置']) {
+        final engineHits = [
+          for (final hit in index.search(query))
+            if (hit.spot?.page == SettingsPageId.engine || hit.spot?.opens == SettingsPageId.engine) hit.spot!.id,
+        ];
+        expect(engineHits, isNotEmpty, reason: 'Query "$query" should preserve EngineScreen spots when !edu');
+      }
+
+      final privacyHits = index.search('隐私');
+      final privacyEntry = privacyHits.where((h) => h.spot == SettingsIndex.entry(SettingsPageId.privacy)).single;
+      expect(privacyEntry.spot!.titleOn(harmony: false, edu: false)(zh), zh.hubPrivacy);
+    });
   });
 }

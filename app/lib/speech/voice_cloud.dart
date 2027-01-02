@@ -14,6 +14,8 @@ import 'package:http/http.dart' as http;
 
 import '../state/account_state.dart';
 import '../state/connection_state.dart';
+import '../state/edu_edition.dart';
+import '../state/hosts_state.dart' show HostKind, activeHostProvider;
 import '../state/settings_state.dart';
 import '../state/voice_settings.dart';
 import 'deepseek_speech.dart';
@@ -148,15 +150,20 @@ final voiceCloudProvider = Provider<VoiceCloudResolver>((ref) {
 /// composer's microphone shows on phones with no other way to listen.
 /// (Starting still asks; a wrong guess ends in a notice, not a silent failure.)
 final voiceCloudLikelyProvider = Provider<bool Function()>(
-  (ref) =>
-      () => switch (ref.read(voiceSettingsProvider)) {
-        VoiceMode.deepseek => true,
-        VoiceMode.cloud => ref.read(cloudAsrProvider).configured,
-        VoiceMode.auto =>
-          ref.read(settingsProvider).apiKey.trim().isNotEmpty ||
-              ref.read(accountProvider).phase == AccountPhase.signedIn,
-        VoiceMode.system || VoiceMode.engine => false,
-      },
+  (ref) => () {
+    final raw = ref.read(voiceSettingsProvider);
+    final mode = ref.read(eduEditionProvider) && ref.read(activeHostProvider).kind != HostKind.relay
+        ? voiceModeInEdu(raw)
+        : raw;
+    return switch (mode) {
+      VoiceMode.deepseek => true,
+      VoiceMode.cloud => ref.read(cloudAsrProvider).configured,
+      VoiceMode.auto =>
+        ref.read(settingsProvider).apiKey.trim().isNotEmpty ||
+            ref.read(accountProvider).phase == AccountPhase.signedIn,
+      VoiceMode.system || VoiceMode.engine => false,
+    };
+  },
 );
 
 /// The selected Host recognizer. A long call can outlive that selection.

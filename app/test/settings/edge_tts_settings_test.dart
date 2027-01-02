@@ -97,7 +97,11 @@ void main() {
   });
 
   testWidgets('voice settings shows the Edge block first with five voices and fallback note', (tester) async {
-    await _pump(tester, const VoiceSettingsPage());
+    await _pump(
+      tester,
+      const VoiceSettingsPage(),
+      overrides: [eduEditionProvider.overrideWithValue(true)],
+    );
     final container = ProviderScope.containerOf(tester.element(find.byType(VoiceSettingsPage)));
     await tester.pump();
 
@@ -204,7 +208,10 @@ void main() {
       await _pump(
         tester,
         const CompanionVoicePage(shared: true),
-        overrides: [speechSpeakerProvider.overrideWithValue(_FailingSpeaker(raw))],
+        overrides: [
+          eduEditionProvider.overrideWithValue(true),
+          speechSpeakerProvider.overrideWithValue(_FailingSpeaker(raw)),
+        ],
       );
       await tapPreview(tester, zh.companionVoicePreview);
       expect(find.text(zh.eduEdgeTtsOffline), findsOneWidget);
