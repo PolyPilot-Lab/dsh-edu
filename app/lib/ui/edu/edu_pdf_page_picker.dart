@@ -474,6 +474,13 @@ class _EduPdfPagePickerSheetState extends State<_EduPdfPagePickerSheet> {
     }
   }
 
+  Uint8List? _readHdBytes(int index) {
+    final bytes = _hdBytes.remove(index);
+    if (bytes == null || bytes.isEmpty) return null;
+    _hdBytes[index] = bytes;
+    return bytes;
+  }
+
   void _storeHdBytes(int index, Uint8List bytes) {
     _hdBytes.remove(index);
     _hdBytes[index] = bytes;
@@ -483,8 +490,8 @@ class _EduPdfPagePickerSheetState extends State<_EduPdfPagePickerSheet> {
   }
 
   Future<Uint8List> _renderHdPage(_EduPdfRenderSession session, List<({int width, int height})> pages, int index) async {
-    final cached = _hdBytes[index];
-    if (cached != null && cached.isNotEmpty) return cached;
+    final cached = _readHdBytes(index);
+    if (cached != null) return cached;
     final page = pages[index];
     final renderWidth = computeEduPdfRenderWidth(
       pageWidth: page.width,
@@ -533,7 +540,7 @@ class _EduPdfPagePickerSheetState extends State<_EduPdfPagePickerSheet> {
           pageCount: pages.length,
           initialIndex: index,
           thumbnailFor: (i) => _thumbImages[i],
-          cachedHdFor: (i) => _hdBytes[i],
+          cachedHdFor: _readHdBytes,
           renderHdPage: (i) => _renderHdPage(session, pages, i),
           onUnsupported: () {
             if (!mounted) return;
@@ -564,7 +571,9 @@ class _EduPdfPagePickerSheetState extends State<_EduPdfPagePickerSheet> {
     if (session == null || pages == null || index < 0 || index >= pages.length) return;
     if (_renderingPageIndex != null || _launchingCrop || _previewingPage) return;
 
-    final existingHd = (preRenderedBytes != null && preRenderedBytes.isNotEmpty) ? preRenderedBytes : _hdBytes[index];
+    final existingHd = (preRenderedBytes != null && preRenderedBytes.isNotEmpty)
+        ? preRenderedBytes
+        : _readHdBytes(index);
 
     if (existingHd == null) {
       setState(() {
@@ -1126,7 +1135,6 @@ class _PdfPageTileState extends State<_PdfPageTile> {
   }
 }
 
-
 class _EduPdfPageZoomPreviewDialog extends StatefulWidget {
   const _EduPdfPageZoomPreviewDialog({
     required this.fileName,
@@ -1175,16 +1183,16 @@ class _EduPdfPageZoomPreviewDialogState extends State<_EduPdfPageZoomPreviewDial
   void initState() {
     super.initState();
     _transformController.addListener(_onTransformChanged);
-    unawaited(_loadPage(_pageIndex));
+    unawaited(_loadPage(_pageIndex, notifySync: false));
   }
 
   @override
   void dispose() {
     _evictHdImage();
-    _transformController.removeListener(_onTransformChanged);
-    _transformController.dispose();
     _animController.removeListener(_onAnimTick);
     _animController.dispose();
+    _transformController.removeListener(_onTransformChanged);
+    _transformController.dispose();
     super.dispose();
   }
 
@@ -1282,7 +1290,7 @@ class _EduPdfPageZoomPreviewDialogState extends State<_EduPdfPageZoomPreviewDial
     _animateToMatrix(_clampedFocalMatrix(targetScale: _kPreviewDoubleTapZoom, focalPoint: focal));
   }
 
-  Future<void> _loadPage(int index) async {
+  Future<void> _loadPage(int index, {bool notifySync = true}) async {
     final gen = ++_loadGeneration;
     _animController.stop();
     _transformController.value = Matrix4.identity();
@@ -1293,24 +1301,32 @@ class _EduPdfPageZoomPreviewDialogState extends State<_EduPdfPageZoomPreviewDial
       _evictHdImage();
       _hdBytes = cached;
       _hdImage = MemoryImage(cached);
-      if (mounted) {
+      if (notifySync && mounted) {
         setState(() {
           _pageIndex = index;
           _loadingHd = false;
           _errorMessage = null;
         });
+      } else {
+        _pageIndex = index;
+        _loadingHd = false;
+        _errorMessage = null;
       }
       return;
     }
 
     _evictHdImage();
     _hdBytes = null;
-    if (mounted) {
+    if (notifySync && mounted) {
       setState(() {
         _pageIndex = index;
         _loadingHd = true;
         _errorMessage = null;
       });
+    } else {
+      _pageIndex = index;
+      _loadingHd = true;
+      _errorMessage = null;
     }
 
     try {
@@ -1438,6 +1454,10 @@ class _EduPdfPageZoomPreviewDialogState extends State<_EduPdfPageZoomPreviewDial
                                       image: displayImage,
                                       fit: BoxFit.contain,
                                       gaplessPlayback: true,
+                                      semanticLabel: '第 $pageNum 页预览',
+                                      errorBuilder: (_, _, _) => const Center(
+                                        child: Icon(AppIcons.imageBroken, size: 32, color: Colors.white70),
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -1603,18 +1623,25 @@ class _EduPdfPageZoomPreviewDialogState extends State<_EduPdfPageZoomPreviewDial
                             color: _currentScale > 1.01 ? Colors.white : Colors.white38,
                           ),
                         ),
-                        InkWell(
-                          key: const ValueKey('edu_pdf_preview_zoom_reset'),
-                          borderRadius: BorderRadius.circular(999),
-                          onTap: _currentScale > 1.01 ? _resetZoom : null,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                            child: Text(
-                              '${(_currentScale * 100).round()}%',
-                              style: AppType.tabular(
-                                (theme.textTheme.labelMedium ?? const TextStyle(fontSize: 12)).copyWith(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w600,
+                        Tooltip(
+                          message: '重置缩放为 100%',
+                          child: Semantics(
+                            button: true,
+                            label: '重置缩放为 100%',
+                            child: InkWell(
+                              key: const ValueKey('edu_pdf_preview_zoom_reset'),
+                              borderRadius: BorderRadius.circular(999),
+                              onTap: _currentScale > 1.01 ? _resetZoom : null,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                                child: Text(
+                                  '${(_currentScale * 100).round()}%',
+                                  style: AppType.tabular(
+                                    (theme.textTheme.labelMedium ?? const TextStyle(fontSize: 12)).copyWith(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),

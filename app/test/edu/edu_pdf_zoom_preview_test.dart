@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -6,6 +7,7 @@ import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/artifacts.dart';
 import 'package:dsh_app/ui/edu/edu_pdf_page_picker.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -29,12 +31,14 @@ class _PreviewFakePdfChannel extends FilesChannel {
   _PreviewFakePdfChannel({
     required this.pages,
     this.failFirstHdForPage,
-    this.delayByPage = const <int, Duration>{},
+    this.hdStartCompleters = const <int, Completer<void>>{},
+    this.hdReleaseCompleters = const <int, Completer<void>>{},
   });
 
   final List<({int width, int height})> pages;
   final int? failFirstHdForPage;
-  final Map<int, Duration> delayByPage;
+  final Map<int, Completer<void>> hdStartCompleters;
+  final Map<int, Completer<void>> hdReleaseCompleters;
 
   final List<({int page, int width})> pageCalls = <({int page, int width})>[];
   int closeCount = 0;
@@ -42,11 +46,11 @@ class _PreviewFakePdfChannel extends FilesChannel {
   int maxConcurrentCalls = 0;
   bool _failedOnce = false;
 
-  Future<T> _track<T>(Future<T> Function() work, {Duration delay = const Duration(milliseconds: 2)}) async {
+  Future<T> _track<T>(Future<T> Function() work) async {
     _inFlight++;
     maxConcurrentCalls = math.max(maxConcurrentCalls, _inFlight);
     try {
-      await Future<void>.delayed(delay);
+      await Future<void>.delayed(const Duration(milliseconds: 2));
       return await work();
     } finally {
       _inFlight--;
@@ -57,18 +61,25 @@ class _PreviewFakePdfChannel extends FilesChannel {
   Future<List<({int width, int height})>> pdfInfo(String hostPath) => _track(() async => pages);
 
   @override
-  Future<Uint8List> pdfPage(String hostPath, int page, int width) => _track(
-    () async {
-      pageCalls.add((page: page, width: width));
-      final isHd = width > kEduPdfThumbnailWidthPx;
-      if (isHd && failFirstHdForPage == page && !_failedOnce) {
-        _failedOnce = true;
-        throw PlatformException(code: 'render_failed', message: 'transient error');
+  Future<Uint8List> pdfPage(String hostPath, int page, int width) => _track(() async {
+    pageCalls.add((page: page, width: width));
+    final isHd = width > kEduPdfThumbnailWidthPx;
+    if (isHd) {
+      final started = hdStartCompleters[page];
+      if (started != null && !started.isCompleted) {
+        started.complete();
       }
-      return _syntheticPagePng(pageIndex: page, width: isHd ? 200 : 80, height: isHd ? 280 : 112);
-    },
-    delay: delayByPage[page] ?? const Duration(milliseconds: 2),
-  );
+      final release = hdReleaseCompleters[page];
+      if (release != null) {
+        await release.future;
+      }
+    }
+    if (isHd && failFirstHdForPage == page && !_failedOnce) {
+      _failedOnce = true;
+      throw PlatformException(code: 'render_failed', message: 'transient error');
+    }
+    return _syntheticPagePng(pageIndex: page, width: isHd ? 200 : 80, height: isHd ? 280 : 112);
+  });
 
   @override
   Future<void> pdfClose() => _track(() async {
@@ -251,6 +262,7 @@ void main() {
 
     expect(picked, isNotNull);
     expect(picked!.name, '庄子集释A4-P2.png');
+    expect(listEquals(picked!.bytes, _syntheticPagePng(pageIndex: 1, width: 200, height: 280)), isTrue);
     final hdCallsAfterSelect = channel.pageCalls.where((c) => c.page == 1 && c.width > kEduPdfThumbnailWidthPx).length;
     expect(hdCallsAfterSelect, 1);
     expect(channel.maxConcurrentCalls, 1);
@@ -334,80 +346,258 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  for (final returnToFirst in [false, true]) {
-    testWidgets(
-      returnToFirst
-          ? 'shares pending HD render when navigating back'
-          : 'ignores stale slow HD render results after switching to another page',
-      (tester) async {
-        await tester.binding.setSurfaceSize(const Size(430, 860));
-        addTearDown(() => tester.binding.setSurfaceSize(null));
-
-        final channel = _PreviewFakePdfChannel(
-          pages: const [(width: 595, height: 842), (width: 595, height: 842)],
-          delayByPage: const {0: Duration(milliseconds: 60), 1: Duration(milliseconds: 2)},
-        );
-
-        var pickerDone = false;
-        await tester.pumpWidget(
-          _wrapApp(
-            (context) => ElevatedButton(
-              onPressed: () async {
-                await showEduPdfPagePicker(
-                  context,
-                  fileName: '慢渲染测试.pdf',
-                  pdfBytes: _minimalPdfBytes(),
-                  filesChannel: channel,
-                  tempDirectoryProvider: () async => tempDir,
-                  desktopOverride: false,
-                );
-                pickerDone = true;
-              },
-              child: const Text('打开翻页测试'),
-            ),
-          ),
-        );
-
-        await tester.tap(find.text('打开翻页测试'));
-        await tester.pump();
-        await _pumpUntil(tester, () => find.byKey(const ValueKey('edu_pdf_preview_page_0')).evaluate().isNotEmpty);
-
-        // Open preview on slow page 0, then immediately switch to fast page 1 before page 0 finishes.
-        await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_page_0')));
-        await tester.pump();
-        await _pumpUntil(tester, () => find.byKey(const ValueKey('edu_pdf_preview_next_page')).evaluate().isNotEmpty);
-        await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_next_page')));
-        await tester.pump();
-        if (returnToFirst) {
-          await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_prev_page')));
-          await tester.pump();
-        }
-        final selected = returnToFirst ? 0 : 1;
-        await _pumpUntil(
-          tester,
-          () => find.byKey(ValueKey('edu_pdf_preview_image_${selected}_hd')).evaluate().isNotEmpty,
-        );
-        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 90)));
-        await tester.pumpAndSettle();
-        expect(find.byKey(ValueKey('edu_pdf_preview_image_${selected}_hd')), findsOneWidget);
-        expect(find.byKey(ValueKey('edu_pdf_preview_image_${1 - selected}_hd')), findsNothing);
-        expect(channel.pageCalls.where((c) => c.page == 0 && c.width > kEduPdfThumbnailWidthPx), hasLength(1));
-
-        final close = tester.widget<IconButton>(find.byKey(const ValueKey('edu_pdf_preview_close'))).onPressed!;
-        // Two callbacks can arrive before the outgoing route is unmounted.
-        close();
-        close();
-        await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('edu_pdf_picker_cancel')), findsOneWidget);
-        await tester.tap(find.byKey(const ValueKey('edu_pdf_picker_cancel')));
-        await tester.pump();
-        await _pumpUntil(tester, () => pickerDone && tempDir.listSync().isEmpty);
-        await tester.pumpAndSettle();
-        expect(pickerDone, isTrue);
-        expect(channel.closeCount, 1);
-        expect(tempDir.listSync(), isEmpty);
-        expect(tester.takeException(), isNull);
-      },
-    );
+  Uint8List readDisplayedPreviewBytes(WidgetTester tester, int pageIndex) {
+    final image = tester.widget<Image>(find.byKey(ValueKey('edu_pdf_preview_image_${pageIndex}_hd')));
+    return (image.image as MemoryImage).bytes;
   }
+
+  testWidgets('ignores stale slow HD render results completing after switching to a cached page', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(430, 860));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final page0Started = Completer<void>();
+    final page0Release = Completer<void>();
+    final expectedPage0Hd = _syntheticPagePng(pageIndex: 0, width: 200, height: 280);
+    final expectedPage1Hd = _syntheticPagePng(pageIndex: 1, width: 200, height: 280);
+    expect(listEquals(expectedPage0Hd, expectedPage1Hd), isFalse);
+
+    final channel = _PreviewFakePdfChannel(
+      pages: const [(width: 595, height: 842), (width: 595, height: 842)],
+      hdStartCompleters: {0: page0Started},
+      hdReleaseCompleters: {0: page0Release},
+    );
+
+    ({String name, Uint8List bytes})? picked;
+    var pickerDone = false;
+    await tester.pumpWidget(
+      _wrapApp(
+        (context) => ElevatedButton(
+          onPressed: () async {
+            picked = await showEduPdfPagePicker(
+              context,
+              fileName: '慢渲染测试.pdf',
+              pdfBytes: _minimalPdfBytes(),
+              filesChannel: channel,
+              tempDirectoryProvider: () async => tempDir,
+              desktopOverride: false,
+            );
+            pickerDone = true;
+          },
+          child: const Text('打开翻页测试'),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('打开翻页测试'));
+    await tester.pump();
+    await _pumpUntil(tester, () => find.byKey(const ValueKey('edu_pdf_preview_page_1')).evaluate().isNotEmpty);
+
+    // Pre-cache page 1 HD so switching back to page 1 completes before slow page 0 resolves.
+    await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_page_1')));
+    await tester.pump();
+    await _pumpUntil(tester, () => find.byKey(const ValueKey('edu_pdf_preview_image_1_hd')).evaluate().isNotEmpty);
+    expect(listEquals(readDisplayedPreviewBytes(tester, 1), expectedPage1Hd), isTrue);
+
+    // Switch to uncached page 0 and hold its HD render in-flight.
+    await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_prev_page')));
+    await tester.pump();
+    await _pumpUntil(tester, () => page0Started.isCompleted);
+    expect(find.byKey(const ValueKey('edu_pdf_preview_image_0_hd')), findsNothing);
+
+    // Switch back to cached page 1 while page 0's HD render is still pending.
+    await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_next_page')));
+    await tester.pump();
+    await _pumpUntil(tester, () => find.byKey(const ValueKey('edu_pdf_preview_image_1_hd')).evaluate().isNotEmpty);
+    expect(page0Release.isCompleted, isFalse);
+
+    // Release slow page 0 strictly after page 1 is displayed; stale bytes must not clobber page 1.
+    page0Release.complete();
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('edu_pdf_preview_image_1_hd')), findsOneWidget);
+    expect(find.byKey(const ValueKey('edu_pdf_preview_image_0_hd')), findsNothing);
+    expect(listEquals(readDisplayedPreviewBytes(tester, 1), expectedPage1Hd), isTrue);
+    expect(listEquals(readDisplayedPreviewBytes(tester, 1), expectedPage0Hd), isFalse);
+    expect(channel.pageCalls.where((c) => c.page == 0 && c.width > kEduPdfThumbnailWidthPx), hasLength(1));
+
+    await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_full_page')));
+    await tester.pump();
+    await _pumpUntil(tester, () => pickerDone && tempDir.listSync().isEmpty);
+    await tester.pumpAndSettle();
+    expect(picked?.name, '慢渲染测试-P2.png');
+    expect(listEquals(picked?.bytes, expectedPage1Hd), isTrue);
+    expect(channel.closeCount, 1);
+    expect(tempDir.listSync(), isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('shares pending HD render when navigating back before completion', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(430, 860));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final page0Started = Completer<void>();
+    final page0Release = Completer<void>();
+    final expectedPage0Hd = _syntheticPagePng(pageIndex: 0, width: 200, height: 280);
+
+    final channel = _PreviewFakePdfChannel(
+      pages: const [(width: 595, height: 842), (width: 595, height: 842)],
+      hdStartCompleters: {0: page0Started},
+      hdReleaseCompleters: {0: page0Release},
+    );
+
+    var pickerDone = false;
+    await tester.pumpWidget(
+      _wrapApp(
+        (context) => ElevatedButton(
+          onPressed: () async {
+            await showEduPdfPagePicker(
+              context,
+              fileName: '共享渲染测试.pdf',
+              pdfBytes: _minimalPdfBytes(),
+              filesChannel: channel,
+              tempDirectoryProvider: () async => tempDir,
+              desktopOverride: false,
+            );
+            pickerDone = true;
+          },
+          child: const Text('打开翻页测试'),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('打开翻页测试'));
+    await tester.pump();
+    await _pumpUntil(tester, () => find.byKey(const ValueKey('edu_pdf_preview_page_0')).evaluate().isNotEmpty);
+
+    // Open preview on page 0 and hold its HD render in-flight.
+    await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_page_0')));
+    await tester.pump();
+    await _pumpUntil(tester, () => page0Started.isCompleted);
+    expect(find.byKey(const ValueKey('edu_pdf_preview_image_0_hd')), findsNothing);
+    expect(channel.pageCalls.where((c) => c.page == 0 && c.width > kEduPdfThumbnailWidthPx), hasLength(1));
+
+    // Switch away to page 1 and back to page 0 while page 0's render is still pending.
+    await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_next_page')));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_prev_page')));
+    await tester.pump();
+    expect(page0Release.isCompleted, isFalse);
+    expect(find.byKey(const ValueKey('edu_pdf_preview_image_0_hd')), findsNothing);
+
+    // Release the single in-flight render and verify zero duplicate native calls.
+    page0Release.complete();
+    await _pumpUntil(tester, () => find.byKey(const ValueKey('edu_pdf_preview_image_0_hd')).evaluate().isNotEmpty);
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('edu_pdf_preview_image_0_hd')), findsOneWidget);
+    expect(find.byKey(const ValueKey('edu_pdf_preview_image_1_hd')), findsNothing);
+    expect(listEquals(readDisplayedPreviewBytes(tester, 0), expectedPage0Hd), isTrue);
+    expect(channel.pageCalls.where((c) => c.page == 0 && c.width > kEduPdfThumbnailWidthPx), hasLength(1));
+
+    final close = tester.widget<IconButton>(find.byKey(const ValueKey('edu_pdf_preview_close'))).onPressed!;
+    // Two callbacks can arrive before the outgoing route is unmounted.
+    close();
+    close();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('edu_pdf_picker_cancel')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('edu_pdf_picker_cancel')));
+    await tester.pump();
+    await _pumpUntil(tester, () => pickerDone && tempDir.listSync().isEmpty);
+    await tester.pumpAndSettle();
+    expect(pickerDone, isTrue);
+    expect(channel.closeCount, 1);
+    expect(tempDir.listSync(), isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('evicts least-recently-used HD page cache entries after revisiting a cached page', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(430, 860));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final channel = _PreviewFakePdfChannel(pages: List.filled(5, (width: 595, height: 842)));
+    var pickerDone = false;
+
+    await tester.pumpWidget(
+      _wrapApp(
+        (context) => ElevatedButton(
+          onPressed: () async {
+            await showEduPdfPagePicker(
+              context,
+              fileName: '五页缓存测试.pdf',
+              pdfBytes: _minimalPdfBytes(),
+              filesChannel: channel,
+              tempDirectoryProvider: () async => tempDir,
+              desktopOverride: false,
+            );
+            pickerDone = true;
+          },
+          child: const Text('打开缓存测试'),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('打开缓存测试'));
+    await tester.pump();
+    await _pumpUntil(tester, () => find.byKey(const ValueKey('edu_pdf_preview_page_0')).evaluate().isNotEmpty);
+
+    int hdCallsFor(int page) => channel.pageCalls.where((c) => c.page == page && c.width > kEduPdfThumbnailWidthPx).length;
+
+    // Fill the 4-entry HD cache in order: 0 -> 1 -> 2 -> 3.
+    await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_page_0')));
+    await tester.pump();
+    await _pumpUntil(tester, () => find.byKey(const ValueKey('edu_pdf_preview_image_0_hd')).evaluate().isNotEmpty);
+    for (var page = 1; page <= 3; page++) {
+      await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_next_page')));
+      await tester.pump();
+      await _pumpUntil(tester, () => find.byKey(ValueKey('edu_pdf_preview_image_${page}_hd')).evaluate().isNotEmpty);
+    }
+    await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_close')));
+    await tester.pumpAndSettle();
+
+    // Revisit page 0 directly from the grid so page 0 becomes MRU and page 1 becomes LRU.
+    await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_page_0')));
+    await tester.pump();
+    await _pumpUntil(tester, () => find.byKey(const ValueKey('edu_pdf_preview_image_0_hd')).evaluate().isNotEmpty);
+    expect(hdCallsFor(0), 1);
+    await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_close')));
+    await tester.pumpAndSettle();
+
+    // Scroll to page 4 and preview it -> must evict page 1 (LRU), not page 0 (FIFO).
+    final grid = find.byKey(const ValueKey('edu_pdf_page_grid'));
+    await tester.drag(grid, const Offset(0, -600));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_page_4')));
+    await tester.pump();
+    await _pumpUntil(tester, () => find.byKey(const ValueKey('edu_pdf_preview_image_4_hd')).evaluate().isNotEmpty);
+    await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_close')));
+    await tester.pumpAndSettle();
+
+    // Scroll back to top: page 0 must still be a cache hit, while page 1 must re-render.
+    await tester.drag(grid, const Offset(0, 600));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_page_0')));
+    await tester.pump();
+    await _pumpUntil(tester, () => find.byKey(const ValueKey('edu_pdf_preview_image_0_hd')).evaluate().isNotEmpty);
+    expect(hdCallsFor(0), 1);
+    await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_close')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_page_1')));
+    await tester.pump();
+    await _pumpUntil(tester, () => find.byKey(const ValueKey('edu_pdf_preview_image_1_hd')).evaluate().isNotEmpty);
+    expect(hdCallsFor(1), 2);
+    await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_close')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('edu_pdf_picker_cancel')));
+    await tester.pump();
+    await _pumpUntil(tester, () => pickerDone && tempDir.listSync().isEmpty);
+    await tester.pumpAndSettle();
+    expect(pickerDone, isTrue);
+    expect(channel.closeCount, 1);
+    expect(tempDir.listSync(), isEmpty);
+    expect(tester.takeException(), isNull);
+  });
 }
