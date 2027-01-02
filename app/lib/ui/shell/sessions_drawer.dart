@@ -1788,10 +1788,12 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
               },
               study: EduBoardStudy(container, effectiveSessionId),
               onSubmitInkVision: (snapshot, prompt) {
+                if (container.read(eduBoardArchiveProvider) != archive) return;
+                if (container.read(currentSessionProvider) != activeSessionId) return;
                 container.read(composerInsertProvider.notifier).request(
                   ComposerInsert(
                     token: prompt,
-                    sessionId: container.read(currentSessionProvider),
+                    sessionId: activeSessionId,
                     attachment: snapshot,
                   ),
                 );

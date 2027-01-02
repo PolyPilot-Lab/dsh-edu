@@ -103,6 +103,7 @@ class EduBoardPage extends ConsumerStatefulWidget {
     this.showChatRailHint = false,
     this.onDismissChatRailHint,
     this.onSubmitInkVision,
+    this.inkAttachmentBuilder,
     this.onClosedBookResult,
     this.branchLinks = const [],
     this.isStreaming = false,
@@ -170,6 +171,20 @@ class EduBoardPage extends ConsumerStatefulWidget {
 
   /// Delivers a high-contrast cropped handwriting PNG attachment + surgical grading prompt to chat.
   final void Function(DraftAttachment snapshot, String prompt)? onSubmitInkVision;
+
+  /// Test seam for suspending asynchronous ink screenshot rendering across
+  /// session or document switches. Defaults to [buildInkDraftAttachment].
+  @visibleForTesting
+  final Future<DraftAttachment> Function({
+    required Rect worldRect,
+    required List<EduInkStroke> strokes,
+    required List<({EduBoardStep step, Rect rect})> stepHeaders,
+    required List<Offset> lassoPolygon,
+    required EduLassoGesture? lassoGesture,
+    required double? lassoZoom,
+    required EduBoardSurface surface,
+    required String? stepId,
+  })? inkAttachmentBuilder;
 
   /// Reports honest mastery verification outcomes from [EduClosedBookGatePanel].
   final void Function(EduClosedBookResult result)? onClosedBookResult;
@@ -473,6 +488,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   static int _nextAttempt = 0;
   int _speechAttempt = ++_nextAttempt;
+  int _inkVisionEpoch = 0;
   String? _prefetchId;
 
   bool _locked(EduBoardStep step) => step.predictionLocked(_unlockedPredictions.containsKey(step.id));
@@ -871,6 +887,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (ownerChanged ||
         (!identical(oldWidget.doc, widget.doc) &&
             (_doc.id != widget.doc.id || _doc.effectiveLedgerKey != widget.doc.effectiveLedgerKey))) {
+      _inkVisionEpoch++;
       final startFreshFollowUp =
           !ownerChanged && !_predictionOwnsLecture && _awaitingFollowUpLecture && widget.doc.steps.isNotEmpty;
       _awaitingFollowUpLecture = false;
@@ -3110,8 +3127,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     bool fromLasso = false,
     String? customQuestion,
   }) async {
-    final onVision = widget.onSubmitInkVision;
-    if (onVision == null) return;
+    if (widget.onSubmitInkVision == null) return;
+    final epoch = ++_inkVisionEpoch;
+    final originDocId = _doc.id;
+    final originLedgerKey = _doc.effectiveLedgerKey;
+    final originSessionId = widget.study?.sessionId;
+    final originArchive = widget.archive;
+    final originHost = widget.archive == null ? _restoreHost : null;
     Feel.tick();
 
     final scope = _visibleVisionScope();
@@ -3188,7 +3210,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       hasLassoOverlay: overlayPolygon.isNotEmpty,
     );
 
-    final attachment = await buildInkDraftAttachment(
+    final buildAttachment = widget.inkAttachmentBuilder ?? buildInkDraftAttachment;
+    final attachment = await buildAttachment(
       worldRect: worldRect,
       strokes: strokes,
       stepHeaders: stepHeaders,
@@ -3198,8 +3221,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       surface: _surface,
       stepId: steps.isNotEmpty ? steps.first.id : null,
     );
-    if (!mounted) return;
-    onVision(attachment, prompt);
+    if (!mounted ||
+        epoch != _inkVisionEpoch ||
+        _doc.id != originDocId ||
+        _doc.effectiveLedgerKey != originLedgerKey ||
+        widget.study?.sessionId != originSessionId ||
+        widget.archive != originArchive ||
+        (originHost != null && _owner.read(activeHostProvider) != originHost)) {
+      return;
+    }
+    final currentOnVision = widget.onSubmitInkVision;
+    if (currentOnVision == null) return;
+    currentOnVision(attachment, prompt);
 
     if (!mounted) return;
     if (_circledStepIds.isNotEmpty || _circledInkStrokes.isNotEmpty || _activeLassoPolygon.isNotEmpty) {
