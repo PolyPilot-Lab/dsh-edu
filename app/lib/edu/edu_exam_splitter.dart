@@ -40,6 +40,7 @@ class EduParsedQuestion {
     this.diagnosticNote,
     this.ledgerKey,
     this.ledgerTag,
+    this.hadParenthesizedChoiceAnswer = false,
   });
 
   /// Deterministic unique identifier for this parsed question.
@@ -57,6 +58,10 @@ class EduParsedQuestion {
 
   /// Question stem strictly free of reference answers and explanations.
   final String stem;
+
+  /// Retests must distinguish a clean prompt from a table cell whose answer
+  /// was removed, even when a separate answer column supplies the grading key.
+  final bool hadParenthesizedChoiceAnswer;
 
   /// Choice option texts (ordered A..H, without letter prefixes). Empty for non-choice items.
   final List<String> options;
@@ -514,6 +519,7 @@ class _DraftQuestion {
   String? hint;
   String? tail; // 'answer' | 'why' | 'hint'
   bool hadBlankLine = false;
+  bool hadParenthesizedChoiceAnswer = false;
   String? ambiguousReason;
 }
 
@@ -776,8 +782,10 @@ List<EduParsedQuestion> _splitSegments(
     var row = rawRow;
     // Extract parenthesized inline answer such as `（答案：B）`, `（答案 B）`, `（ B ）`,
     // or `（答案：sin(x)）` without leaving dangling brackets or hijacking subsequent choice lines.
+    final choiceTable = table?.optionCols.isNotEmpty == true;
     final parenAns = _extractParenthesizedInlineAnswer(row);
     if (parenAns != null) {
+      if (choiceTable) target.hadParenthesizedChoiceAnswer = true;
       final before = row.substring(0, parenAns.start).trim();
       final after = row.substring(parenAns.end).trim();
       final extracted = parenAns.answer;
@@ -810,7 +818,6 @@ List<EduParsedQuestion> _splitSegments(
       return;
     }
 
-    final choiceTable = table?.optionCols.isNotEmpty == true;
     final keyStart = choiceTable ? _kChoiceTableInstruction.matchAsPrefix(row)?.end ?? 0 : 0;
     final ansMarker = _kAnswerLabel.allMatches(row, keyStart).firstOrNull;
     if (ansMarker != null) {
@@ -1313,6 +1320,7 @@ EduParsedQuestion _finalizeQuestion(
     return EduParsedQuestion(
       id: id,
       ledgerTag: ledgerTag,
+      hadParenthesizedChoiceAnswer: draft.hadParenthesizedChoiceAnswer,
       numberLabel: numberLabel,
       stem: stem,
       options: options,
@@ -1334,6 +1342,7 @@ EduParsedQuestion _finalizeQuestion(
     return EduParsedQuestion(
       id: id,
       ledgerTag: ledgerTag,
+      hadParenthesizedChoiceAnswer: draft.hadParenthesizedChoiceAnswer,
       numberLabel: numberLabel,
       stem: stem,
       options: options,
@@ -1367,6 +1376,7 @@ EduParsedQuestion _finalizeQuestion(
       return EduParsedQuestion(
         id: id,
         ledgerTag: ledgerTag,
+        hadParenthesizedChoiceAnswer: draft.hadParenthesizedChoiceAnswer,
         numberLabel: numberLabel,
         stem: stem,
         options: options,
@@ -1398,6 +1408,7 @@ EduParsedQuestion _finalizeQuestion(
           return EduParsedQuestion(
             id: id,
             ledgerTag: ledgerTag,
+            hadParenthesizedChoiceAnswer: draft.hadParenthesizedChoiceAnswer,
             numberLabel: numberLabel,
             stem: stem,
             options: options,
@@ -1431,6 +1442,7 @@ EduParsedQuestion _finalizeQuestion(
         return EduParsedQuestion(
           id: id,
           ledgerTag: ledgerTag,
+          hadParenthesizedChoiceAnswer: draft.hadParenthesizedChoiceAnswer,
           numberLabel: numberLabel,
           stem: stem,
           options: options,
@@ -1460,6 +1472,7 @@ EduParsedQuestion _finalizeQuestion(
       return EduParsedQuestion(
         id: id,
         ledgerTag: ledgerTag,
+        hadParenthesizedChoiceAnswer: draft.hadParenthesizedChoiceAnswer,
         numberLabel: numberLabel,
         stem: stem,
         options: options,
@@ -1485,6 +1498,7 @@ EduParsedQuestion _finalizeQuestion(
     return EduParsedQuestion(
       id: id,
       ledgerTag: ledgerTag,
+      hadParenthesizedChoiceAnswer: draft.hadParenthesizedChoiceAnswer,
       numberLabel: numberLabel,
       stem: stem,
       options: options,
@@ -1505,6 +1519,7 @@ EduParsedQuestion _finalizeQuestion(
   return EduParsedQuestion(
     id: id,
     ledgerTag: ledgerTag,
+    hadParenthesizedChoiceAnswer: draft.hadParenthesizedChoiceAnswer,
     numberLabel: numberLabel,
     stem: stem,
     options: options,

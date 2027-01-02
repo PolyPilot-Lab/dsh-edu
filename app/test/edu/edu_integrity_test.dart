@@ -149,6 +149,24 @@ void main() {
     expect(question.checkAnswer('B'), isTrue);
   });
 
+  test('choice tables preserve prior answer exposure without showing it in the prompt', () {
+    for (final delimiter in [',', '\t']) {
+      const source =
+          '题目,A,B,答案\n'
+          '下列正确（答案：B）？,错,对,B\n'
+          '下列正确？,错,对,B\n'
+          '比较 det(A) 与 det(B)（单位相同）？,相等,不同,A\n'
+          '哪个数更大？（答案 A）,1,2,B';
+      final questions = EduMaterialIntakePipeline.analyze(
+        fileName: delimiter == ',' ? '练习.csv' : '练习.tsv',
+        rawText: source.replaceAll(',', delimiter),
+      ).questions;
+      expect(questions.map((q) => q.hadParenthesizedChoiceAnswer), [true, false, false, true]);
+      expect(questions.first.buildStudentPrompt(), isNot(contains('答案')));
+      expect(questions.last.checkAnswer('B'), isTrue);
+    }
+  });
+
   test('choice tables prioritize answer columns and preserve ordinary parentheses in the stem', () {
     for (final delimiter in [',', '\t']) {
       const source =
