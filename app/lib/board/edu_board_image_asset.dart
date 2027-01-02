@@ -3,7 +3,7 @@
 // Kept outside lib/ui/ to obey test/arch/import_direction_test.dart.
 
 import 'dart:math' as math;
-import 'dart:ui' show Rect;
+import 'dart:ui' show Offset, Rect, Size;
 
 final _safeAssetIdRe = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$');
 const _allowedImageMimeTypes = <String>{'image/jpeg', 'image/png', 'image/webp'};
@@ -248,6 +248,173 @@ Rect resolveImageSpotlightRect({
     fitted.top + norm.top * fitted.height,
     fitted.left + norm.right * fitted.width,
     fitted.top + norm.bottom * fitted.height,
+  );
+}
+
+/// Immutable 2D pan/zoom transform (`scale`, `translation`) in viewport space
+/// matching Flutter's `Matrix4` layout `screen = scale * child + translation`.
+final class EduBoardImageViewportTransform {
+  const EduBoardImageViewportTransform({this.scale = 1.0, this.translation = Offset.zero});
+
+  static const identity = EduBoardImageViewportTransform();
+
+  final double scale;
+  final Offset translation;
+
+  /// True whenever the viewport is meaningfully magnified beyond `1.0x`.
+  bool get isZoomed => scale > 1.01;
+
+  static EduBoardImageViewportTransform lerp(
+    EduBoardImageViewportTransform a,
+    EduBoardImageViewportTransform b,
+    double t,
+  ) {
+    final clampedT = t.clamp(0.0, 1.0).toDouble();
+    return EduBoardImageViewportTransform(
+      scale: a.scale + (b.scale - a.scale) * clampedT,
+      translation: Offset(
+        a.translation.dx + (b.translation.dx - a.translation.dx) * clampedT,
+        a.translation.dy + (b.translation.dy - a.translation.dy) * clampedT,
+      ),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is EduBoardImageViewportTransform && scale == other.scale && translation == other.translation;
+
+  @override
+  int get hashCode => Object.hash(scale, translation);
+
+  @override
+  String toString() => 'EduBoardImageViewportTransform(scale: $scale, translation: $translation)';
+}
+
+/// Clamps [scale] and [translation] so the scaled child strictly covers
+/// [viewportSize] without exposing blank margin outside the image frame.
+EduBoardImageViewportTransform clampEduImageViewportTransform({
+  required Size viewportSize,
+  required double scale,
+  required Offset translation,
+  double minScale = 1.0,
+  double maxScale = 5.0,
+}) {
+  if (!viewportSize.width.isFinite ||
+      !viewportSize.height.isFinite ||
+      viewportSize.width <= 0 ||
+      viewportSize.height <= 0) {
+    return EduBoardImageViewportTransform.identity;
+  }
+  final safeMin = minScale.isFinite && minScale > 0 ? minScale : 1.0;
+  final safeMax = maxScale.isFinite && maxScale >= safeMin ? maxScale : safeMin;
+  final safeScale = scale.isFinite ? scale.clamp(safeMin, safeMax).toDouble() : safeMin;
+  final minTx = math.min(0.0, viewportSize.width - viewportSize.width * safeScale);
+  final minTy = math.min(0.0, viewportSize.height - viewportSize.height * safeScale);
+  final tx = translation.dx.isFinite ? translation.dx.clamp(minTx, 0.0).toDouble() : 0.0;
+  final ty = translation.dy.isFinite ? translation.dy.clamp(minTy, 0.0).toDouble() : 0.0;
+  return EduBoardImageViewportTransform(scale: safeScale, translation: Offset(tx, ty));
+}
+
+/// Computes an automatic pan/zoom transform that frames [spotlight] at a
+/// comfortable reading scale inside [viewportSize] when new content or a new
+/// highlight is written onto a dense PDF page or diagram.
+///
+/// Uses tighter horizontal padding (`5%` per side) than vertical padding
+/// (`14%` per side) so even full-column lines on an A4 page zoom past paper
+/// margins while keeping surrounding context lines visible above and below.
+EduBoardImageViewportTransform computeEduImageAutoFocusTransform({
+  required Size viewportSize,
+  required double imageWidth,
+  required double imageHeight,
+  EduBoardImageSpotlight? spotlight,
+  double minScale = 1.0,
+  double maxScale = 3.2,
+  double horizontalPaddingFraction = 0.05,
+  double verticalPaddingFraction = 0.14,
+  double minEffectiveZoom = 1.08,
+}) {
+  if (spotlight == null) return EduBoardImageViewportTransform.identity;
+  if (!viewportSize.width.isFinite ||
+      !viewportSize.height.isFinite ||
+      viewportSize.width <= 0 ||
+      viewportSize.height <= 0) {
+    return EduBoardImageViewportTransform.identity;
+  }
+  final spotRect = resolveImageSpotlightRect(
+    containerRect: Offset.zero & viewportSize,
+    imageWidth: imageWidth,
+    imageHeight: imageHeight,
+    spotlight: spotlight,
+  );
+  if (spotRect.isEmpty || !spotRect.isFinite) return EduBoardImageViewportTransform.identity;
+
+  final hPad = horizontalPaddingFraction.isFinite ? horizontalPaddingFraction.clamp(0.0, 0.4).toDouble() : 0.05;
+  final vPad = verticalPaddingFraction.isFinite ? verticalPaddingFraction.clamp(0.0, 0.4).toDouble() : 0.14;
+  final usableW = viewportSize.width * (1.0 - 2.0 * hPad);
+  final usableH = viewportSize.height * (1.0 - 2.0 * vPad);
+  if (usableW <= 0 || usableH <= 0) return EduBoardImageViewportTransform.identity;
+
+  final rawScale = math.min(usableW / spotRect.width, usableH / spotRect.height);
+  if (!rawScale.isFinite || rawScale < minEffectiveZoom) {
+    return EduBoardImageViewportTransform.identity;
+  }
+
+  final safeMin = minScale.isFinite && minScale > 0 ? minScale : 1.0;
+  final safeMax = maxScale.isFinite && maxScale >= safeMin ? maxScale : safeMin;
+  final targetScale = rawScale.clamp(safeMin, safeMax).toDouble();
+  final tx = viewportSize.width * 0.5 - spotRect.center.dx * targetScale;
+  final ty = viewportSize.height * 0.5 - spotRect.center.dy * targetScale;
+  return clampEduImageViewportTransform(
+    viewportSize: viewportSize,
+    scale: targetScale,
+    translation: Offset(tx, ty),
+    minScale: safeMin,
+    maxScale: safeMax,
+  );
+}
+
+/// Computes a clamped viewport transform when zooming from [current] to
+/// [targetScale] while anchoring [focalPoint] (in viewport coordinates) under
+/// the user's tap or cursor.
+EduBoardImageViewportTransform computeEduImageFocalZoomTransform({
+  required Size viewportSize,
+  required EduBoardImageViewportTransform current,
+  required double targetScale,
+  required Offset focalPoint,
+  double minScale = 1.0,
+  double maxScale = 5.0,
+}) {
+  if (!viewportSize.width.isFinite ||
+      !viewportSize.height.isFinite ||
+      viewportSize.width <= 0 ||
+      viewportSize.height <= 0) {
+    return EduBoardImageViewportTransform.identity;
+  }
+  final safeMin = minScale.isFinite && minScale > 0 ? minScale : 1.0;
+  final safeMax = maxScale.isFinite && maxScale >= safeMin ? maxScale : safeMin;
+  final clampedTarget = targetScale.isFinite ? targetScale.clamp(safeMin, safeMax).toDouble() : safeMin;
+  if (clampedTarget <= safeMin + 0.001) {
+    return EduBoardImageViewportTransform.identity;
+  }
+
+  final curScale = current.scale.isFinite && current.scale > 0 ? current.scale : 1.0;
+  final curTx = current.translation.dx.isFinite ? current.translation.dx : 0.0;
+  final curTy = current.translation.dy.isFinite ? current.translation.dy : 0.0;
+  final focalX = focalPoint.dx.isFinite ? focalPoint.dx.clamp(0.0, viewportSize.width).toDouble() : viewportSize.width * 0.5;
+  final focalY = focalPoint.dy.isFinite ? focalPoint.dy.clamp(0.0, viewportSize.height).toDouble() : viewportSize.height * 0.5;
+
+  final childX = (focalX - curTx) / curScale;
+  final childY = (focalY - curTy) / curScale;
+  final newTx = focalX - childX * clampedTarget;
+  final newTy = focalY - childY * clampedTarget;
+
+  return clampEduImageViewportTransform(
+    viewportSize: viewportSize,
+    scale: clampedTarget,
+    translation: Offset(newTx, newTy),
+    minScale: safeMin,
+    maxScale: safeMax,
   );
 }
 

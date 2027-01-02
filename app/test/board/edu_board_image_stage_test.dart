@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:dsh_app/board/edu_board_image_asset.dart';
 import 'package:dsh_app/edu/edu_board_asset_store.dart';
 import 'package:dsh_app/ui/board/edu_board_image_stage.dart';
+import 'package:dsh_app/ui/board/edu_board_interaction.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -365,6 +366,339 @@ void main() {
         final missingBox = tester.getSize(find.byType(EduBoardImageStage));
         expect(missingBox.height, closeTo(renderedBox.height, 0.5));
       }
+    });
+  });
+
+  group('Auto-focus & focal zoom pure-Dart geometry', () {
+    test('auto-focus zooms dense A4 PDF lines past paper margins and clamps within viewport', () {
+      const viewport = Size(360, 509);
+      // Full text column on an A4 page (12% margins on each side).
+      const lineSpot = EduBoardImageSpotlight(x: 0.12, y: 0.36, width: 0.76, height: 0.06);
+      final lineTransform = computeEduImageAutoFocusTransform(
+        viewportSize: viewport,
+        imageWidth: 1440,
+        imageHeight: 2036,
+        spotlight: lineSpot,
+      );
+      expect(lineTransform.scale, greaterThan(1.15));
+      expect(lineTransform.scale, lessThanOrEqualTo(3.2));
+      expect(lineTransform.translation.dx, inInclusiveRange(viewport.width * (1 - lineTransform.scale), 0.0));
+      expect(lineTransform.translation.dy, inInclusiveRange(viewport.height * (1 - lineTransform.scale), 0.0));
+
+      // Narrow clause magnifies more strongly and centers smoothly.
+      const clauseSpot = EduBoardImageSpotlight(x: 0.20, y: 0.65, width: 0.35, height: 0.08);
+      final clauseTransform = computeEduImageAutoFocusTransform(
+        viewportSize: viewport,
+        imageWidth: 1440,
+        imageHeight: 2036,
+        spotlight: clauseSpot,
+      );
+      expect(clauseTransform.scale, closeTo(0.90 / 0.35, 0.05));
+      expect(clauseTransform.translation.dy, lessThan(lineTransform.translation.dy));
+
+      // Tiny phrase clamps cleanly at maxScale (3.2x).
+      const tinySpot = EduBoardImageSpotlight(x: 0.42, y: 0.50, width: 0.08, height: 0.03);
+      final tinyTransform = computeEduImageAutoFocusTransform(
+        viewportSize: viewport,
+        imageWidth: 1440,
+        imageHeight: 2036,
+        spotlight: tinySpot,
+      );
+      expect(tinyTransform.scale, closeTo(3.2, 1e-6));
+
+      // Edge spotlight never pans outside [0, viewport].
+      const cornerSpot = EduBoardImageSpotlight(x: 0.0, y: 0.0, width: 0.30, height: 0.20);
+      final cornerTransform = computeEduImageAutoFocusTransform(
+        viewportSize: viewport,
+        imageWidth: 1440,
+        imageHeight: 2036,
+        spotlight: cornerSpot,
+      );
+      expect(cornerTransform.scale, greaterThan(2.5));
+      expect(cornerTransform.translation.dx, closeTo(0.0, 1e-6));
+      expect(cornerTransform.translation.dy, closeTo(0.0, 1e-6));
+
+      // Whole-page or null spotlight returns identity.
+      expect(
+        computeEduImageAutoFocusTransform(
+          viewportSize: viewport,
+          imageWidth: 1440,
+          imageHeight: 2036,
+          spotlight: null,
+        ),
+        EduBoardImageViewportTransform.identity,
+      );
+      expect(
+        computeEduImageAutoFocusTransform(
+          viewportSize: viewport,
+          imageWidth: 1440,
+          imageHeight: 2036,
+          spotlight: const EduBoardImageSpotlight(x: 0.02, y: 0.02, width: 0.96, height: 0.96),
+        ),
+        EduBoardImageViewportTransform.identity,
+      );
+    });
+
+    test('focal zoom preserves the child point under the tap focal point and clamps bounds', () {
+      const viewport = Size(360, 240);
+      const focal = Offset(180, 120);
+      final zoomed = computeEduImageFocalZoomTransform(
+        viewportSize: viewport,
+        current: EduBoardImageViewportTransform.identity,
+        targetScale: 2.5,
+        focalPoint: focal,
+      );
+      expect(zoomed.scale, closeTo(2.5, 1e-6));
+      // Child point (180, 120) maps back to screen (180, 120): 2.5 * 180 + tx = 180 -> tx = -270.
+      expect(zoomed.translation.dx, closeTo(-270.0, 1e-6));
+      expect(zoomed.translation.dy, closeTo(-180.0, 1e-6));
+
+      // Corner focal zoom clamps translation at 0.
+      final cornerZoomed = computeEduImageFocalZoomTransform(
+        viewportSize: viewport,
+        current: EduBoardImageViewportTransform.identity,
+        targetScale: 2.5,
+        focalPoint: Offset.zero,
+      );
+      expect(cornerZoomed.translation, Offset.zero);
+    });
+  });
+
+  group('EduBoardImageStage interactive zoom & auto-focus', () {
+    double readViewerScale(WidgetTester tester, String assetId) {
+      final viewer = tester.widget<InteractiveViewer>(find.byKey(ValueKey('edu-board-image-viewer-$assetId')));
+      return viewer.transformationController!.value.getMaxScaleOnAxis();
+    }
+
+    Offset readViewerTranslation(WidgetTester tester, String assetId) {
+      final viewer = tester.widget<InteractiveViewer>(find.byKey(ValueKey('edu-board-image-viewer-$assetId')));
+      final storage = viewer.transformationController!.value.storage;
+      return Offset(storage[12], storage[13]);
+    }
+
+    Future<void> precachePng(WidgetTester tester, Uint8List png) async {
+      await tester.runAsync(() async {
+        await precacheImage(MemoryImage(png), tester.element(find.byType(EduBoardImageStage)));
+      });
+      await tester.pump();
+    }
+
+    testWidgets('auto-zooms onto newly written spotlights, glides on updates, and resets when cleared', (tester) async {
+      final png = _makeSyntheticPng(width: 280, height: 400);
+      const asset = EduBoardImageAsset(
+        assetId: 'pdf_page_36',
+        width: 1400,
+        height: 2000,
+        mimeType: 'image/png',
+        caption: '《庄子集释》第 36 页',
+      );
+      const spotTop = EduBoardImageSpotlight(x: 0.15, y: 0.15, width: 0.35, height: 0.08, label: '前句');
+      const spotBottom = EduBoardImageSpotlight(x: 0.45, y: 0.72, width: 0.35, height: 0.08, label: '后句');
+
+      Widget buildHost({EduBoardImageSpotlight? spotlight, bool reducedMotion = false}) => MaterialApp(
+        theme: buildLightTheme(),
+        home: MediaQuery(
+          data: MediaQueryData(disableAnimations: reducedMotion),
+          child: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 320,
+                child: EduBoardImageStage(
+                  asset: asset,
+                  imageBytes: png,
+                  activeSpotlight: spotlight,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // Starts unzoomed when no spotlight is active.
+      await tester.pumpWidget(buildHost(spotlight: null));
+      await precachePng(tester, png);
+      expect(readViewerScale(tester, asset.assetId), closeTo(1.0, 0.01));
+
+      // Writing first spotlight triggers auto-zoom to frame it cleanly.
+      await tester.pumpWidget(buildHost(spotlight: spotTop));
+      await tester.pumpAndSettle();
+      final scale1 = readViewerScale(tester, asset.assetId);
+      final trans1 = readViewerTranslation(tester, asset.assetId);
+      expect(scale1, greaterThan(2.0));
+
+      // Writing a new spotlight lower on the page shifts translation downward.
+      await tester.pumpWidget(buildHost(spotlight: spotBottom));
+      await tester.pumpAndSettle();
+      final trans2 = readViewerTranslation(tester, asset.assetId);
+      expect(readViewerScale(tester, asset.assetId), greaterThan(2.0));
+      expect(trans2.dy, lessThan(trans1.dy - 40));
+
+      // Clearing spotlight smoothly returns to 1.0x full-page view.
+      await tester.pumpWidget(buildHost(spotlight: null));
+      await tester.pumpAndSettle();
+      expect(readViewerScale(tester, asset.assetId), closeTo(1.0, 0.01));
+      expect(readViewerTranslation(tester, asset.assetId).distance, lessThan(1.0));
+
+      // Reduced motion jumps instantly on the very next frame.
+      await tester.pumpWidget(buildHost(spotlight: spotTop, reducedMotion: true));
+      await tester.pump();
+      expect(readViewerScale(tester, asset.assetId), greaterThan(2.0));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('preserves manual user zoom when new spotlight arrives and refocuses on tap', (tester) async {
+      final png = _makeSyntheticPng(width: 280, height: 400);
+      const asset = EduBoardImageAsset(
+        assetId: 'pdf_manual_guard',
+        width: 1400,
+        height: 2000,
+        mimeType: 'image/png',
+      );
+      const spot1 = EduBoardImageSpotlight(x: 0.15, y: 0.20, width: 0.40, height: 0.08, label: '第一处');
+      const spot2 = EduBoardImageSpotlight(x: 0.45, y: 0.78, width: 0.30, height: 0.08, label: '新批注');
+
+      Widget buildHost(EduBoardImageSpotlight? spotlight, {EduBoardImageAsset? overrideAsset}) => MaterialApp(
+        theme: buildLightTheme(),
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 320,
+              child: EduBoardImageStage(
+                asset: overrideAsset ?? asset,
+                imageBytes: png,
+                activeSpotlight: spotlight,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(buildHost(spot1));
+      await precachePng(tester, png);
+      await tester.pumpAndSettle();
+      expect(readViewerScale(tester, asset.assetId), greaterThan(1.8));
+
+      // User manually resets to 100% full page to inspect context.
+      await tester.tap(find.byKey(ValueKey('edu-board-image-zoom-reset-${asset.assetId}')));
+      await tester.pumpAndSettle();
+      expect(readViewerScale(tester, asset.assetId), closeTo(1.0, 0.02));
+      expect(find.text('回到聚焦'), findsOneWidget);
+
+      // A new spotlight arrives while detached -> does NOT yank user's 100% view; shows '聚焦新内容'.
+      await tester.pumpWidget(buildHost(spot2));
+      await tester.pumpAndSettle();
+      expect(readViewerScale(tester, asset.assetId), closeTo(1.0, 0.02));
+      expect(find.text('聚焦新内容'), findsOneWidget);
+
+      // Tapping the refocus pill smoothly zooms right onto spot2.
+      await tester.tap(find.byKey(ValueKey('edu-board-image-refocus-${asset.assetId}')));
+      await tester.pumpAndSettle();
+      expect(readViewerScale(tester, asset.assetId), greaterThan(2.5));
+      expect(find.byKey(ValueKey('edu-board-image-refocus-${asset.assetId}')), findsNothing);
+
+      // A brand-new PDF page replaces the asset and resets detachment cleanly.
+      await tester.tap(find.byKey(ValueKey('edu-board-image-zoom-reset-${asset.assetId}')));
+      await tester.pumpAndSettle();
+      const nextAsset = EduBoardImageAsset(
+        assetId: 'pdf_page_37',
+        width: 1400,
+        height: 2000,
+        mimeType: 'image/png',
+      );
+      await tester.pumpWidget(buildHost(spot2, overrideAsset: nextAsset));
+      await precachePng(tester, png);
+      await tester.pumpAndSettle();
+      expect(readViewerScale(tester, nextAsset.assetId), greaterThan(2.5));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('supports double-tap zoom, toolbar +/- controls, fullscreen lightbox, and conditional board lock', (
+      tester,
+    ) async {
+      final png = _makeSyntheticPng(width: 320, height: 220);
+      const asset = EduBoardImageAsset(
+        assetId: 'pdf_gesture_lock',
+        width: 1600,
+        height: 1100,
+        mimeType: 'image/png',
+        caption: '例题原图',
+      );
+      const spot = EduBoardImageSpotlight(x: 0.25, y: 0.25, width: 0.30, height: 0.20, label: '关键区');
+
+      final lockEvents = <bool>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildLightTheme(),
+          home: Scaffold(
+            body: Center(
+              child: EduBoardGestureLock(
+                stepId: 's1',
+                onLockChanged: lockEvents.add,
+                child: SizedBox(
+                  width: 340,
+                  child: EduBoardImageStage(
+                    asset: asset,
+                    imageBytes: png,
+                    activeSpotlight: spot,
+                    autoFocusSpotlight: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await precachePng(tester, png);
+      expect(readViewerScale(tester, asset.assetId), closeTo(1.0, 0.01));
+
+      // At 1.0x overview, touching the image does NOT lock the parent whiteboard canvas.
+      final viewerCenter = tester.getCenter(find.byKey(ValueKey('edu-board-image-viewer-${asset.assetId}')));
+      final g1 = await tester.startGesture(viewerCenter);
+      await tester.pump();
+      expect(lockEvents, isEmpty);
+      await g1.up();
+      await tester.pump();
+
+      // Double-tap zooms in to ~2.4x.
+      await tester.tapAt(viewerCenter);
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tapAt(viewerCenter);
+      await tester.pumpAndSettle();
+      expect(readViewerScale(tester, asset.assetId), greaterThan(2.1));
+
+      // While zoomed in (> 1.01x), dragging the PDF engages and cleanly releases the board canvas lock.
+      lockEvents.clear();
+      final g2 = await tester.startGesture(viewerCenter);
+      await tester.pump();
+      expect(lockEvents, [true]);
+      await g2.moveBy(const Offset(-40, -25));
+      await tester.pump();
+      await g2.up();
+      await tester.pump();
+      expect(lockEvents, [true, false]);
+
+      // Toolbar zoom-in / zoom-out work cleanly.
+      final beforeZoomIn = readViewerScale(tester, asset.assetId);
+      await tester.tap(find.byKey(ValueKey('edu-board-image-zoom-in-${asset.assetId}')));
+      await tester.pumpAndSettle();
+      expect(readViewerScale(tester, asset.assetId), greaterThan(beforeZoomIn));
+
+      await tester.tap(find.byKey(ValueKey('edu-board-image-zoom-out-${asset.assetId}')));
+      await tester.pumpAndSettle();
+      expect(readViewerScale(tester, asset.assetId), lessThan(beforeZoomIn * 1.1));
+
+      // Fullscreen lightbox opens, zooms, and closes cleanly.
+      await tester.tap(find.byKey(ValueKey('edu-board-image-fullscreen-${asset.assetId}')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(ValueKey('edu-board-lightbox-${asset.assetId}')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('edu-board-lightbox-zoom-in')));
+      await tester.pumpAndSettle();
+      final lbViewer = tester.widget<InteractiveViewer>(find.byKey(const ValueKey('edu-board-lightbox-viewer')));
+      expect(lbViewer.transformationController!.value.getMaxScaleOnAxis(), greaterThan(1.2));
+      await tester.tap(find.byKey(const ValueKey('edu-board-lightbox-close')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(ValueKey('edu-board-lightbox-${asset.assetId}')), findsNothing);
+      expect(tester.takeException(), isNull);
     });
   });
 }
