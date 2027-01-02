@@ -795,13 +795,41 @@ String? cleanEduBoardFormulaPreview(String? formula) {
     r'\:': ' ',
     r'\!': '',
     r'\ ': ' ',
-    r'\{': '{',
-    r'\}': '}',
+    r'\longleftarrow': '←',
+    r'\longrightarrow': '→',
+    r'\longleftrightarrow': '↔',
+    r'\Longleftarrow': '⇐',
+    r'\Longrightarrow': '⇒',
+    r'\Longleftrightarrow': '⇔',
     r'\leftarrow': '←',
+    r'\Leftarrow': '⇐',
     r'\mp': '∓',
     r'\Rightarrow': '⇒',
     r'\rightarrow': '→',
     r'\leftrightarrow': '↔',
+    r'\Leftrightarrow': '⇔',
+    r'\implies': '⇒',
+    r'\iff': '⇔',
+    r'\mapsto': '↦',
+    r'\partial': '∂',
+    r'\nabla': '∇',
+    r'\propto': '∝',
+    r'\equiv': '≡',
+    r'\sim': '∼',
+    r'\simeq': '≃',
+    r'\cong': '≅',
+    r'\perp': '⊥',
+    r'\parallel': '∥',
+    r'\forall': '∀',
+    r'\exists': '∃',
+    r'\subset': '⊂',
+    r'\subseteq': '⊆',
+    r'\cup': '∪',
+    r'\cap': '∩',
+    r'\emptyset': '∅',
+    r'\therefore': '∴',
+    r'\because': '∵',
+    r'\angle': '∠',
     r'\approx': '≈',
     r'\infty': '∞',
     r'\times': '×',
@@ -851,6 +879,11 @@ String? cleanEduBoardFormulaPreview(String? formula) {
     out = out.replaceAllMapped(wrapperRe, (m) => m[1]!);
   }
 
+  // Format extensible labeled arrows such as \xrightarrow{h \to 0} or
+  // \xleftarrow[inv]{f^{-1}} (supporting nested braces) into compact arrows.
+  // Keep escaped braces distinct from argument delimiters until after parsing.
+  out = _replaceLabeledArrows(out).replaceAll(r'\{', '{').replaceAll(r'\}', '}');
+
   // Convert nested-free \frac{a}{b} expressions into readable a/b form after
   // replacing symbols so single-glyph denominators like \pi become 2/π.
   final fracRe = RegExp(r'\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}');
@@ -897,6 +930,81 @@ String? cleanEduBoardFormulaPreview(String? formula) {
 
   final cleaned = out.replaceAll(RegExp(r'\s+'), ' ').trim();
   return cleaned.isEmpty ? null : cleaned;
+}
+
+int _findBalancedGroup(String s, int openIndex, String openChar, String closeChar) {
+  var depth = 0;
+  for (var i = openIndex; i < s.length; i++) {
+    final ch = s[i];
+    if (ch == r'\') {
+      i++;
+    } else if (openChar == '[' && ch == '{') {
+      // Interval brackets inside a TeX group don't delimit the optional label.
+      i = _findBalancedGroup(s, i, '{', '}');
+      if (i < 0) return -1;
+    } else if (ch == openChar) {
+      depth++;
+    } else if (ch == closeChar) {
+      depth--;
+      if (depth == 0) return i;
+    }
+  }
+  return -1;
+}
+
+String _replaceLabeledArrows(String input) {
+  final prefixRe = RegExp(r'\\x(right|left|Right|Left|leftright|Leftright)arrow');
+  int skipSpaces(int offset) {
+    while (offset < input.length && input[offset].trim().isEmpty) {
+      offset++;
+    }
+    return offset;
+  }
+
+  final buf = StringBuffer();
+  var index = 0;
+  while (index < input.length) {
+    final m = prefixRe.firstMatch(input.substring(index));
+    if (m == null) {
+      buf.write(input.substring(index));
+      break;
+    }
+    final start = index + m.start;
+    buf.write(input.substring(index, start));
+    var cursor = skipSpaces(index + m.end);
+    String? below;
+    if (cursor < input.length && input[cursor] == '[') {
+      final closeBracket = _findBalancedGroup(input, cursor, '[', ']');
+      if (closeBracket != -1) {
+        below = input.substring(cursor + 1, closeBracket).trim();
+        cursor = skipSpaces(closeBracket + 1);
+      }
+    }
+    if (cursor < input.length && input[cursor] == '{') {
+      final closeBrace = _findBalancedGroup(input, cursor, '{', '}');
+      if (closeBrace != -1) {
+        final above = input.substring(cursor + 1, closeBrace).trim();
+        final arrow = switch (m[1]) {
+          'left' => '←',
+          'Right' => '⇒',
+          'Left' => '⇐',
+          'leftright' => '↔',
+          'Leftright' => '⇔',
+          _ => '→',
+        };
+        final label = [
+          if (above.isNotEmpty) above,
+          if (below != null && below.isNotEmpty) below,
+        ].join(', ');
+        buf.write(label.isEmpty ? ' $arrow ' : ' $arrow($label) ');
+        index = closeBrace + 1;
+        continue;
+      }
+    }
+    buf.write(input.substring(start, index + m.end));
+    index = index + m.end;
+  }
+  return buf.toString();
 }
 
 /// Compact pill rendered in chat for ```dsh-board-cue fences so teacher
