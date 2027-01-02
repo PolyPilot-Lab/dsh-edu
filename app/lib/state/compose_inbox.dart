@@ -19,6 +19,7 @@ import '../links/share_intake.dart';
 import 'attachments.dart';
 import 'connection_state.dart';
 import 'draft_store.dart';
+import 'edu_host_scope.dart';
 import 'hosts_state.dart';
 import 'sessions_state.dart';
 
@@ -32,26 +33,30 @@ String get sharedTextFileName => appL10n.fileSharedText;
 /// A host-bound handoff expires on any new selection, including A → B → A.
 /// A startup restore can also change the host or session without a selection.
 final class ComposeOrigin {
-  const ComposeOrigin._(this.host, this.sessionId, this.revision);
+  const ComposeOrigin._(this.host, this.sessionId, this.revision, this._hostScope);
 
   factory ComposeOrigin.capture(WidgetRef ref) => ComposeOrigin._(
     ref.read(activeHostProvider),
     ref.read(currentSessionProvider),
     ref.read(currentSessionProvider.notifier).selectionRevision,
+    ref.read(eduHostScopeProvider),
   );
 
   final HostRef host;
   final String? sessionId;
   final int revision;
+  // SSH profiles can change endpoint while retaining their HostRef.
+  final String _hostScope;
 
   bool isCurrent(WidgetRef ref) =>
       ref.read(activeHostProvider) == host &&
+      ref.read(eduHostScopeProvider) == _hostScope &&
       ref.read(currentSessionProvider) == sessionId &&
       ref.read(currentSessionProvider.notifier).selectionRevision == revision;
 
   // select(null) counts even when the new chat is already open. Bind to
   // that one intentional transition, never to a later selection.
-  ComposeOrigin get afterSelectingNewChat => ComposeOrigin._(host, null, revision + 1);
+  ComposeOrigin get afterSelectingNewChat => ComposeOrigin._(host, null, revision + 1, _hostScope);
 }
 
 /// One fill of the new-chat composer.

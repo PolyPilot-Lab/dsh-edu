@@ -17,8 +17,8 @@ import '../../board/edu_board_model.dart';
 import '../../edu/edu_bookshelf_batch_import.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
-import '../../edu/edu_exam_splitter.dart';
 import '../../edu/edu_micro_retest_queue.dart';
+import '../../edu/edu_pending_retest.dart';
 import '../../edu/edu_source_redaction.dart';
 import '../../edu/edu_workspace_bridge.dart';
 import '../../feel/feel.dart';
@@ -36,6 +36,7 @@ import '../../state/composer_insert.dart';
 import '../../state/connection_state.dart';
 import '../../state/edu_board_split_state.dart';
 import '../../state/edu_edition.dart';
+import '../../state/edu_host_scope.dart';
 import '../../state/engine_control.dart';
 import '../../state/hosts_state.dart';
 import '../../state/drawer_view_state.dart';
@@ -1565,6 +1566,7 @@ class EduBookshelfDrawerHost extends ConsumerStatefulWidget {
 class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost> {
   EduDrawerTab? _selectedTab;
   bool _batchImporting = false;
+  bool _retesting = false;
 
   Future<EduIntakePreview> _analyzeIntakePreview(String name, Uint8List? bytes, String? text) async =>
       previewEduIntakeMaterial(name, bytes, text);
@@ -2123,112 +2125,95 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     ],
   );
 
-  void _startRetest(EduDrawerSubjectGroup subject, DateTime effectiveNow) {
-    final dueKeys = [
-      for (final item in subject.ledgerItems)
-        if (item.isDueForRetest(effectiveNow)) item.key,
-    ];
-    final targetNote = dueKeys.isNotEmpty ? '（待复测：${dueKeys.take(5).join('、')}）' : '';
-    final prompt = '闭卷复测（科目：${subject.name}$targetNote）：请遮挡原答案，先给出第 1 题换结构新题，待提交思路后再核验。';
+  void _draftRetest(String prompt) {
+    final target = ComposeOrigin.capture(ref).afterSelectingNewChat;
+    final host = ref.read(eduHostScopeProvider);
+    bool current() => mounted && target.isCurrent(ref) && host == ref.read(eduHostScopeProvider);
     ref.read(currentSessionProvider.notifier).select(null);
-    ref.read(composerInsertProvider.notifier).request(
-      ComposerInsert(token: prompt, sessionId: null),
-    );
-    widget.onClose();
+    if (!current()) return;
+    ref.read(composeInboxProvider.notifier).push(ComposeRequest(text: prompt, origin: target));
+    if (current()) widget.onClose();
   }
 
   Future<void> _startPendingMicroRetest(
     EduBookshelfState bookshelf,
     StudyLedger ledger,
+    List<StudyLedgerItem> targets,
     DateTime effectiveNow,
   ) async {
-    final archivedNorms = <String>{
-      for (final book in bookshelf.archivedBooks) ...[
-        book.normalizedName,
-        if (book.ledgerSubject != null) normalizeEduSubjectName(book.effectiveLedgerSubject),
-      ],
-    }..removeWhere((n) => n.isEmpty);
+    if (_retesting) return;
+    final origin = ComposeOrigin.capture(ref);
+    final host = ref.read(eduHostScopeProvider);
+    bool current() =>
+        mounted &&
+        origin.isCurrent(ref) &&
+        host == ref.read(eduHostScopeProvider) &&
+        identical(bookshelf, ref.read(eduBookshelfProvider));
 
-    final questionByKey = <String, ({EduParsedQuestion question, String displaySubject})>{};
-    for (final book in bookshelf.activeBooks) {
-      final ledgerSubject = book.effectiveLedgerSubject;
-      for (final q in eduSprintQuestionsForBook(book)) {
-        final key = eduLedgerKeyForQuestion(subject: ledgerSubject, question: q);
-        questionByKey.putIfAbsent(key, () => (question: q, displaySubject: book.name));
-      }
+    final cards = eduPendingRetestCards(bookshelf: bookshelf, ledger: ledger, targets: targets);
+    final queue = EduMicroRetestQueue.buildQueue([for (final entry in cards.values) entry.card], now: effectiveNow);
+    if (queue.isEmpty) {
+      _draftRetest(eduRetestVariantDraft(ledger, targets.first));
+      return;
     }
 
-    final items = <EduMicroRetestItem>[];
-    final seen = <String>{};
-    for (final item in ledger.pendingItems) {
-      if (archivedNorms.contains(normalizeEduSubjectName(item.subject))) continue;
-      if (!seen.add(item.key)) continue;
-
-      final matched = questionByKey[item.key];
-      final displaySubject =
-          matched?.displaySubject ?? bookshelf.bookByNameOrLedgerSubject(item.subject)?.name ?? item.subject;
-      final parsedDueAt = item.nextReviewAt == null ? null : DateTime.tryParse(item.nextReviewAt!);
-      final effectiveDueAt = parsedDueAt ?? effectiveNow.subtract(const Duration(hours: 1));
-      final isWeak = item.assisted ||
-          item.seenAnswer ||
-          item.status == StudyItemStatus.assistedOrGap ||
-          item.status == StudyItemStatus.needsReview;
-
-      if (matched != null) {
-        final q = matched.question;
-        items.add(
-          EduMicroRetestItem(
-            id: item.key,
-            subject: displaySubject,
-            topic: q.topic.trim().isNotEmpty ? q.topic.trim() : q.pageLabel,
-            prompt: q.buildStudentPrompt(),
-            expectedAnswer: q.hasVerifiedAnswer ? q.maskedAnswer : null,
-            solutionSteps: q.maskedExplanation?.trim() ?? '',
-            sourceRef: '${q.sourceFile} · ${q.pageLabel} · 第 ${q.numberLabel} 题',
-            estimatedSeconds: (estimateQuestionMinutes(q) * 60).clamp(20, 180),
-            dueAt: effectiveDueAt,
-            pastAttempts: 1,
-            pastMistakes: isWeak ? 2 : 0,
-            masteryScore: isWeak ? 0.25 : 0.4,
-          ),
-        );
-      } else {
-        final noteSuffix = item.note != null && item.note!.trim().isNotEmpty ? '\n薄弱备注：${item.note!.trim()}' : '';
-        items.add(
-          EduMicroRetestItem(
-            id: item.key,
-            subject: displaySubject,
-            topic: item.title,
-            prompt: '闭卷复述与求解：${item.title}$noteSuffix',
-            sourceRef: item.sourceRef ?? item.source,
-            estimatedSeconds: 45,
-            dueAt: effectiveDueAt,
-            pastAttempts: 1,
-            pastMistakes: isWeak ? 2 : 0,
-            masteryScore: isWeak ? 0.25 : 0.4,
-          ),
-        );
-      }
-    }
-
-    if (items.isEmpty || !mounted) return;
-    String? tutorFollowup;
-    final useRootNavigator = MediaQuery.sizeOf(context).width >= 720;
-    await showEduMicroRetestSheet(
-      context,
-      items: items,
-      now: effectiveNow,
-      onSendWeaknessToTutor: (prompt) {
-        tutorFollowup = prompt;
-        Navigator.of(context, rootNavigator: useRootNavigator).maybePop();
-      },
-    );
-    if (tutorFollowup != null && mounted) {
-      ref.read(currentSessionProvider.notifier).select(null);
-      ref.read(composerInsertProvider.notifier).request(
-        ComposerInsert(token: tutorFollowup!, sessionId: null),
+    final writer = ref.read(studyLedgerWriterProvider);
+    final navigator = Navigator.of(context, rootNavigator: MediaQuery.sizeOf(context).width >= 720);
+    String? followup;
+    _retesting = true;
+    try {
+      await showEduMicroRetestSheet(
+        context,
+        items: queue,
+        autoBuildQueue: false,
+        now: effectiveNow,
+        // The modal lives on its own route. Retire it with its owner even
+        // when the drawer itself has already rebuilt for the next session.
+        wrap: (sheet) => Consumer(
+          builder: (context, owner, _) {
+            owner.watch(eduHostScopeProvider);
+            owner.watch(currentSessionProvider);
+            if (current()) return sheet;
+            return Material(
+              child: Center(
+                child: TextButton(
+                  onPressed: () => Navigator.of(context).maybePop(),
+                  child: const Text('复测来源已变更，点击关闭'),
+                ),
+              ),
+            );
+          },
+        ),
+        onRecord: (item, answer, passed) async {
+          const stale = '主机、会话或题目已变更，请重新打开复测。';
+          if (!current()) return stale;
+          final entry = cards[item.id]!;
+          if (answer != null && entry.question.checkAnswer(answer) != passed) {
+            return entry.question.isChoice ? '请填写选项字母。' : '暂时无法核验，请填写数值、分数或判断结果。';
+          }
+          final result = await writer.recordPendingRetest(
+            original: entry.original,
+            passed: passed,
+            samePromptKeys: entry.samePromptKeys,
+            isCurrent: current,
+            now: widget.now,
+          );
+          if (!current()) return stale;
+          if (result.blocked != null) {
+            bumpStudyLedger(ref);
+            return stale;
+          }
+          return result.ok ? null : '复测记录未保存，请重试。';
+        },
+        onSendWeaknessToTutor: (prompt) {
+          if (!current() || followup != null || !navigator.mounted) return;
+          followup = prompt;
+          navigator.maybePop();
+        },
       );
-      widget.onClose();
+      if (current() && followup != null) _draftRetest(followup!);
+    } finally {
+      _retesting = false;
     }
   }
 
@@ -2248,6 +2233,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       now: effectiveNow,
     );
     final subjects = sections.active;
+    final retestTargets = eduRetestTargets(subjects.expand((s) => s.ledgerItems), effectiveNow);
     final archivedSubjects = sections.archived;
 
     final effectiveTab = _selectedTab ??
@@ -2324,8 +2310,13 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         resumeStudyLedgerItem(ref, item);
         widget.onClose();
       },
-      onStartRetest: (subject) => _startRetest(subject, effectiveNow),
-      onStartMicroRetest: () => unawaited(_startPendingMicroRetest(bookshelf, ledger, effectiveNow)),
+      onStartRetest: (subject) {
+        final target = eduRetestTargets(subject.ledgerItems, effectiveNow).firstOrNull;
+        if (target != null) _draftRetest(eduRetestVariantDraft(ledger, target));
+      },
+      onStartMicroRetest: retestTargets.isEmpty
+          ? null
+          : () => unawaited(_startPendingMicroRetest(bookshelf, ledger, retestTargets, effectiveNow)),
     );
   }
 }

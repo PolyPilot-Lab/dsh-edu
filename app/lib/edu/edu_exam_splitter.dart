@@ -273,6 +273,21 @@ final RegExp _kBareChoiceLetterOnly = RegExp(r'^[A-H]$');
 
 final RegExp _kAsciiIdentChar = RegExp(r'[A-Za-z0-9_]');
 
+/// A filled choice blank can reveal the answer in the stem. In the options,
+/// a bare letter can instead be a unit such as 安培(A), so require a label.
+bool hasParenthesizedInlineAnswer(EduParsedQuestion question) {
+  bool containsAnswer(String text, {required bool allowBare}) {
+    for (final line in text.split(RegExp(r'\r\n?|\n'))) {
+      final match = _extractParenthesizedInlineAnswer(line);
+      if (match != null && (allowBare || !match.isBareLetter)) return true;
+    }
+    return false;
+  }
+
+  return containsAnswer(question.studentStem, allowBare: true) ||
+      question.options.any((option) => containsAnswer(option, allowBare: false));
+}
+
 /// Finds the first parenthesized inline answer in [row], supporting:
 /// - keyword markers with or without a colon (`（答案：B）`, `（答案 B）`, `(Answer: x+1)`)
 /// - balanced nested parentheses (`（答案：sin(x)）`, `(Answer: f(g(x)))`)

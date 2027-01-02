@@ -316,8 +316,7 @@ class EduBookshelfDrawerBody extends StatefulWidget {
   final ValueChanged<StudyLedgerItem>? onOpenLedgerItem;
   final ValueChanged<EduDrawerSubjectGroup>? onStartRetest;
 
-  /// Optional 1-tap launcher for the offline 3-minute closed-book micro-retest
-  /// queue directly from the 「待独立过」 tab.
+  /// Start a local check or draft a request for a fresh variant.
   final VoidCallback? onStartMicroRetest;
 
   /// Which subject notebooks start expanded. When null, the first subject starts
@@ -2366,9 +2365,11 @@ class _PendingMicroRetestBanner extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final dark = theme.brightness == Brightness.dark;
-    final subtitle = totalDue > 0
-        ? '$totalDue 题到期复测 · 共 $totalPending 题待独立过'
-        : '共 $totalPending 题待独立过 · 遮答案本地核对';
+    final subtitle = [
+      if (totalDue > 0) '$totalDue 题到期复测',
+      if (totalPending > 0) '$totalPending 题待独立过',
+      '可核验题本地练，其余拟换题草稿',
+    ].join(' · ');
 
     return Material(
       color: scheme.primaryContainer.withValues(alpha: dark ? 0.32 : 0.48),
@@ -2514,7 +2515,7 @@ class _PendingSubjectSection extends StatelessWidget {
                 ],
               ),
             ),
-            if (subject.dueRetestCount > 0)
+            if (subject.dueRetestCount > 0 || onStartRetest != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(6, 2, 6, 4),
                 child: _PendingRetestRow(
@@ -2549,7 +2550,7 @@ class _PendingRetestRow extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = _dshColors(context);
     final tap = feelTap(onTap);
-    final label = '${subject.dueRetestCount} 题待复测';
+    final label = subject.dueRetestCount > 0 ? '${subject.dueRetestCount} 题待复测 · 拟换题草稿' : '拟换结构复测草稿';
 
     return Material(
       color: colors.warningContainer,
