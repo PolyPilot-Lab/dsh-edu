@@ -1,0 +1,7 @@
+{
+  "name": "edu-finals",
+  "files": {
+    "SKILL.md": "SKILL.md",
+    "finals-check.mjs": "scripts/finals-check.mjs"
+  }
+}

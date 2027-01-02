@@ -242,6 +242,7 @@ flutter:
     - assets/skills/edu-practice/
     - assets/skills/edu-board/
     - assets/skills/edu-source/
+    - assets/skills/edu-finals/
 
 
   # To add assets to your application, add an assets section, like this:

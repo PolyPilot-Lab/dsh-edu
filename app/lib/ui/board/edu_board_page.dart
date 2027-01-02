@@ -39,6 +39,7 @@ import '../../board/edu_board_vision_payload.dart';
 import '../../board/edu_board_visual_frame.dart';
 import '../../board/edu_math_expr.dart' show EduMathVerifier;
 import '../../edu/edu_bookshelf_store.dart' show eduBookshelfProvider;
+import '../../edu/edu_cheatsheet_exporter.dart';
 import '../../edu/edu_workspace_bridge.dart' show bumpEduBoardArchive, eduBoardArchiveProvider;
 import '../../feel/feel.dart';
 import '../../speech/call/voice_call.dart';
@@ -57,7 +58,9 @@ import '../edu/edu_studio_tokens.dart';
 import 'edu_board_canvas.dart';
 import 'edu_board_card.dart';
 import 'edu_board_controllers.dart';
+import 'edu_board_curtain.dart';
 import 'edu_board_followup_box.dart';
+import 'edu_board_hero_tile.dart' show EduBoardTilePalette;
 import 'edu_board_ink_snapshot.dart';
 import 'edu_board_minimap.dart';
 import 'edu_board_motion.dart';
@@ -254,6 +257,24 @@ class EduBoardPage extends ConsumerStatefulWidget {
 
 enum _ManualSwitchPlayback { none, speak, autoPlay }
 
+final class _CurtainedClosedBookGate {
+  const _CurtainedClosedBookGate({
+    required this.step,
+    required this.variantKey,
+    required this.originalKey,
+    required this.binding,
+    required this.restoreGeneration,
+    required this.isCurrent,
+  });
+
+  final EduBoardStep step;
+  final String variantKey;
+  final String originalKey;
+  final EduBoardCurtainGateBinding? binding;
+  final int restoreGeneration;
+  final bool Function() isCurrent;
+}
+
 class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProviderStateMixin {
   final EduInkController _ink = EduInkController();
   // A later check can leave the visible prefix during replay, then remount.
@@ -274,7 +295,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   int _furthestReveal = 0;
   int _cueRevision = 0;
   final Set<String> _peekedVariantKeys = {};
+  final Set<String> _peekedBoardVariantKeys = {};
   final Set<String> _missedChoiceKeys = {};
+  _CurtainedClosedBookGate? _curtainedGate;
+  bool _closedBookModalOpen = false;
   int _inkVersion = 0;
   (EduBoardDoc, int)? _inkPlacement;
   int _restoreGeneration = 0;
@@ -582,16 +606,16 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
   }
 
-  // A source sheet can outlive the card, and the active chat can change
+  // A modal sheet can outlive the card, and the active chat can change
   // before an embedded board is rebuilt. Bind both owners at the tap.
-  void _openSource(EduBoardStep step, EduSourceSnippet snippet) {
+  bool Function() _captureSheetOwner() {
     final doc = _doc;
     final generation = _restoreGeneration;
     final session = widget.study?.sessionId;
     final host = ref.read(activeHostProvider);
     final selected = ref.read(currentSessionProvider);
     final revision = ref.read(currentSessionProvider.notifier).selectionRevision;
-    bool current() =>
+    return () =>
         mounted &&
         generation == _restoreGeneration &&
         identical(doc, _doc) &&
@@ -599,6 +623,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         host == ref.read(activeHostProvider) &&
         selected == ref.read(currentSessionProvider) &&
         revision == ref.read(currentSessionProvider.notifier).selectionRevision;
+  }
+
+  void _openSource(EduBoardStep step, EduSourceSnippet snippet) {
+    final doc = _doc;
+    final current = _captureSheetOwner();
 
     unawaited(showEduSourceViewerSheet(
       context,
@@ -966,7 +995,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _measuredHeights.clear();
     _resetAssistAuthorization();
     _peekedVariantKeys.clear();
+    _peekedBoardVariantKeys.clear();
     _missedChoiceKeys.clear();
+    _curtainedGate = null;
     _clearLassoSelection();
     _lastFocusedIndex = null;
     _ink.loadJson('[]');
@@ -3062,17 +3093,71 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     return null;
   }
 
+  void _recordBoardPeek({required String variantKey, required String originalKey}) {
+    _peekedVariantKeys.add(variantKey);
+    if (_peekedBoardVariantKeys.add(variantKey)) {
+      widget.onClosedBookResult?.call(
+        EduClosedBookResult(
+          variantKey: variantKey,
+          originalKey: originalKey,
+          outcome: EduGateOutcome.peekedHint,
+        ),
+      );
+    }
+  }
+
+  void _releaseBoardCurtainFor(String variantKey) {
+    if (_curtainedGate?.variantKey != variantKey) return;
+    if (mounted) {
+      setState(() {
+        if (_curtainedGate?.variantKey == variantKey) _curtainedGate = null;
+      });
+    } else {
+      _curtainedGate = null;
+    }
+  }
+
+  Future<bool> _authorizeLiveCurtainPeek(_CurtainedClosedBookGate curtained) async {
+    if (!mounted || !curtained.isCurrent()) return false;
+    final saved = await curtained.binding?.onPeekBoard(reason: '闭卷跳过后查看白板推导') ?? true;
+    if (!saved || !mounted || !curtained.isCurrent()) return false;
+    _recordBoardPeek(variantKey: curtained.variantKey, originalKey: curtained.originalKey);
+    _releaseBoardCurtainFor(curtained.variantKey);
+    return true;
+  }
+
   Future<void> _openClosedBook(EduBoardStep step) async {
-    final task = _closedBookTaskFor(step);
+    if (_closedBookModalOpen) return;
+    // Stopping playback clears writing progress. Freeze the same public slices
+    // as export before that happens, including the prediction locks.
+    final visibleDoc = _visibleStudySheet();
+    final visibleStep = visibleDoc.steps.where((s) => s.id == step.id).firstOrNull;
+    if (visibleStep == null) return;
+    final task = _closedBookTaskFor(visibleStep);
     if (task == null || !mounted) return;
     Feel.tick();
     _stopAutoPlay(stopSpeech: true);
 
-    final board = _doc;
+    final ownsSheet = _captureSheetOwner();
     final gen = _restoreGeneration;
-    bool current() => mounted && _ownsRestore(gen) && identical(board, _doc);
+    bool current() => ownsSheet() && _ownsRestore(gen);
     if (!current()) return;
-    final save = widget.study?.openGate(_archiveDoc);
+    final existingCurtain = _curtainedGate;
+    final binding = (existingCurtain != null &&
+            existingCurtain.variantKey == task.variantKey &&
+            existingCurtain.restoreGeneration == gen &&
+            existingCurtain.binding != null)
+        ? existingCurtain.binding
+        : widget.study?.openTrackedGate(_archiveDoc, variantKey: task.variantKey);
+    Future<String?> save(EduClosedBookResult result) async {
+      if (!current()) return '白板已切换，请重新打开复测。';
+      final error = await binding?.saveOutcome(result);
+      if (error == null && mounted && current() && result.outcome != EduGateOutcome.skipped) {
+        _releaseBoardCurtainFor(task.variantKey);
+      }
+      return error;
+    }
+
     final anonymous = step.closedBook?.anonymousKeyFor(task.originalKey) == task.variantKey;
     if (anonymous) await _restoration;
     if (!current()) return;
@@ -3084,85 +3169,159 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       return;
     }
     if (!current()) return;
-    final ledger = anonymous || save != null
+    final ledger = anonymous || binding != null
         ? await _owner.read(studyLedgerProvider.future)
         : _owner.read(studyLedgerProvider).value;
-    if (!mounted || !current()) return;
+    if (!mounted || !current() || _closedBookModalOpen) return;
     final existing = ledger?.findByKey(task.variantKey);
     final initiallyWrong = task.kind == EduVariantKind.choice &&
         (_missedChoiceKeys.contains(task.variantKey) || existing?.status == StudyItemStatus.needsReview);
-    final initiallyPeeked = _peekedVariantKeys.contains(task.variantKey) ||
+    final initiallyPeekedBoard = _peekedBoardVariantKeys.contains(task.variantKey) ||
+        (existing != null && existing.assisted && (existing.mistake?.contains('白板') ?? false));
+    final initiallyPeeked = initiallyPeekedBoard ||
+        _peekedVariantKeys.contains(task.variantKey) ||
         (!initiallyWrong && existing != null &&
             (existing.assisted || existing.seenAnswer || existing.status == StudyItemStatus.viewed));
+    final durablyResolved = existing != null &&
+        (existing.assisted ||
+            existing.seenAnswer ||
+            existing.status == StudyItemStatus.viewed ||
+            existing.status == StudyItemStatus.needsReview ||
+            existing.status == StudyItemStatus.independentPass ||
+            existing.status == StudyItemStatus.selfChecked);
+    final needsBoardCurtain =
+        !durablyResolved && !(binding == null && (initiallyPeeked || initiallyWrong));
 
     Future<void> reportExposure(EduClosedBookResult result) async {
       if (!current()) return;
       widget.onClosedBookResult?.call(result);
-      final error = await save?.call(result);
+      final error = await save(result);
       if (mounted && current() && error != null) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(error)));
       }
     }
 
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: false,
-      useSafeArea: true,
-      backgroundColor: Colors.transparent,
-      constraints: const BoxConstraints(maxWidth: 640),
-      builder: (sheetCtx) => Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(sheetCtx).bottom),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 20),
-          child: EduClosedBookGatePanel(
-            task: task,
-            surface: _surface,
-            initiallyPeeked: initiallyPeeked,
-            initiallyWrongChoice: initiallyWrong,
-            verifier: (expected, actual) => EduMathVerifier.checkEquivalence(expected, actual).equivalent,
-            onSave: save,
-            onAttemptEvaluated: (result) {
-              if (!current()) return;
-              if (task.kind != EduVariantKind.choice || result.outcome != EduGateOutcome.needsReview ||
-                  !_missedChoiceKeys.add(task.variantKey)) {
-                return;
-              }
-              unawaited(reportExposure(result));
-            },
-            onPeekHint: () {
-              if (!current()) return;
-              _peekedVariantKeys.add(task.variantKey);
-              final result = EduClosedBookResult(
-                variantKey: task.variantKey,
-                originalKey: task.originalKey,
-                outcome: EduGateOutcome.peekedHint,
-              );
-              unawaited(reportExposure(result));
-            },
-            onCompleted: (result) {
-              if (!current()) return;
-              if (result.outcome == EduGateOutcome.peekedHint) {
-                _peekedVariantKeys.add(task.variantKey);
-              } else if (result.outcome == EduGateOutcome.needsReview) {
-                if (task.kind == EduVariantKind.choice) {
-                  _missedChoiceKeys.add(task.variantKey);
-                } else {
-                  _peekedVariantKeys.add(task.variantKey);
+    final preview = [
+      for (final s in visibleDoc.steps)
+        [s.title, s.formula, s.body, s.why]
+            .nonNulls
+            .map((text) => text.trim())
+            .where((text) => text.isNotEmpty)
+            .join('\n'),
+    ].where((section) => section.isNotEmpty).join('\n\n');
+    // The global ledger can contain notes from other boards or sessions.
+    final entries = EduCheatSheetExporter.fromBoardDocsAndLedger(boards: [visibleDoc]);
+    final peekResult = EduClosedBookResult(
+      variantKey: task.variantKey,
+      originalKey: task.originalKey,
+      outcome: EduGateOutcome.peekedHint,
+    );
+    setState(() {
+      _closedBookModalOpen = true;
+      if (needsBoardCurtain) {
+        _curtainedGate = _CurtainedClosedBookGate(
+          step: step,
+          variantKey: task.variantKey,
+          originalKey: task.originalKey,
+          binding: binding,
+          restoreGeneration: gen,
+          isCurrent: current,
+        );
+      }
+    });
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        useRootNavigator: true,
+        // A drag or barrier tap would expose the live board before recording exposure.
+        barrierColor: Theme.of(context).colorScheme.surface.withAlpha(255),
+        sheetAnimationStyle: AnimationStyle.noAnimation,
+        isDismissible: false,
+        enableDrag: false,
+        showDragHandle: false,
+        isScrollControlled: true,
+        useSafeArea: true,
+        backgroundColor: Colors.transparent,
+        constraints: const BoxConstraints(maxWidth: 640),
+        builder: (sheetCtx) => Padding(
+          padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(sheetCtx).bottom),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 20),
+            child: EduClosedBookGatePanel(
+              task: task,
+              isCurrent: current,
+              surface: _surface,
+              initiallyPeeked: initiallyPeeked,
+              initiallyPeekedBoard: initiallyPeekedBoard,
+              initiallyWrongChoice: initiallyWrong,
+              verifier: (expected, actual) => EduMathVerifier.checkEquivalence(expected, actual).equivalent,
+              onSave: binding == null ? null : save,
+              boardPreview: preview.isEmpty
+                  ? null
+                  : Text(preview, style: TextStyle(color: EduBoardTilePalette.of(_surface).inkPrimary)),
+              beforePeekBoard: () async {
+                if (!current()) return false;
+                final saved = await binding?.onPeekBoard() ?? true;
+                if (saved && mounted && current()) {
+                  _recordBoardPeek(variantKey: task.variantKey, originalKey: task.originalKey);
+                  _releaseBoardCurtainFor(task.variantKey);
                 }
-              }
-              widget.onClosedBookResult?.call(result);
-            },
-            onReviewLecture: () {
-              Navigator.of(sheetCtx).maybePop();
-            },
-            onClose: () {
-              Navigator.of(sheetCtx).maybePop();
-            },
+                return saved && current() && sheetCtx.mounted && ModalRoute.of(sheetCtx)?.isCurrent == true;
+              },
+              onPeekBoard: () {
+                if (!current()) return;
+                _recordBoardPeek(variantKey: task.variantKey, originalKey: task.originalKey);
+                if (binding == null) _releaseBoardCurtainFor(task.variantKey);
+              },
+              cheatSheetEntries: entries,
+              onAttemptEvaluated: (result) {
+                if (!current()) return;
+                if (task.kind != EduVariantKind.choice || result.outcome != EduGateOutcome.needsReview ||
+                    !_missedChoiceKeys.add(task.variantKey)) {
+                  return;
+                }
+                if (binding == null) _releaseBoardCurtainFor(task.variantKey);
+                unawaited(reportExposure(result));
+              },
+              onPeekHint: () {
+                if (!current()) return;
+                _peekedVariantKeys.add(task.variantKey);
+                if (binding == null) _releaseBoardCurtainFor(task.variantKey);
+                unawaited(reportExposure(peekResult));
+              },
+              onCompleted: (result) {
+                if (!current()) return;
+                if (result.outcome == EduGateOutcome.peekedHint) {
+                  _peekedVariantKeys.add(task.variantKey);
+                } else if (result.outcome == EduGateOutcome.needsReview) {
+                  if (task.kind == EduVariantKind.choice) {
+                    _missedChoiceKeys.add(task.variantKey);
+                  } else {
+                    _peekedVariantKeys.add(task.variantKey);
+                  }
+                }
+                if (binding == null && result.outcome != EduGateOutcome.skipped) {
+                  _releaseBoardCurtainFor(task.variantKey);
+                }
+                widget.onClosedBookResult?.call(result);
+              },
+              onReviewLecture: () {
+                Navigator.of(sheetCtx).maybePop();
+              },
+              onClose: () {
+                Navigator.of(sheetCtx).maybePop();
+              },
+            ),
           ),
         ),
-      ),
-    );
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _closedBookModalOpen = false);
+      } else {
+        _closedBookModalOpen = false;
+      }
+    }
   }
 
   static String _safeExportTempStem(String rawId) {
@@ -3186,17 +3345,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     return '$stem.$ext';
   }
 
+  EduBoardDoc _visibleStudySheet() => visibleBoardForExport(
+    _doc.copyWith(inkCardHeights: Map.unmodifiable(_measuredHeights)),
+    _revealedCount,
+    stepWriteProgress: _visionWriteProgressMap(),
+    unlockedPredictStepIds: _unlockedPredictStepIds,
+    canRenderUi: _canRenderUi,
+  );
+
   Future<void> _showExportSheet(BuildContext context) async {
     Feel.tick();
     final theme = Theme.of(context);
-    final doc = _doc.copyWith(inkCardHeights: Map.unmodifiable(_measuredHeights));
-    final visibleDoc = visibleBoardForExport(
-      doc,
-      _revealedCount,
-      stepWriteProgress: _visionWriteProgressMap(),
-      unlockedPredictStepIds: _unlockedPredictStepIds,
-      canRenderUi: _canRenderUi,
-    );
+    final visibleDoc = _visibleStudySheet();
     // Freeze geometry and ink at the same reveal boundary as the exported text.
     final strokes = _showInk ? visibleInkStrokesForDoc(_ink.strokes, visibleDoc) : const <EduInkStroke>[];
     final surface = _surface;
@@ -3712,13 +3872,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final primaryPillBg = scheme.primary;
     final primaryPillFg = scheme.onPrimary;
 
-    return Scaffold(
-      backgroundColor: studio?.boardPaper ?? switch (_surface) {
-        EduBoardSurface.chalkboard => const Color(0xFF182822),
-        EduBoardSurface.gridPaper => const Color(0xFFF6F9FC),
-        EduBoardSurface.whiteboard => const Color(0xFFFAF9F5),
-      },
-      body: Stack(
+    final curtained = _curtainedGate;
+    final hideBoardForCurtain = curtained != null;
+    final boardStack = Stack(
         fit: StackFit.expand,
         children: [
           // 1. 2D Infinite Canvas
@@ -5838,6 +5994,65 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                   onCancel: _closeFollowUpBox,
                   submitting: _submittingFollowUp,
                 ),
+              ),
+            ),
+        ],
+      );
+
+    return Scaffold(
+      backgroundColor: studio?.boardPaper ?? switch (_surface) {
+        EduBoardSurface.chalkboard => const Color(0xFF182822),
+        EduBoardSurface.gridPaper => const Color(0xFFF6F9FC),
+        EduBoardSurface.whiteboard => const Color(0xFFFAF9F5),
+      },
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          Offstage(
+            offstage: hideBoardForCurtain,
+            child: ExcludeSemantics(
+              excluding: hideBoardForCurtain,
+              child: IgnorePointer(
+                ignoring: hideBoardForCurtain,
+                child: boardStack,
+              ),
+            ),
+          ),
+          if (curtained != null && !_closedBookModalOpen)
+            Positioned.fill(
+              child: SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: EduBoardCurtain(
+                    key: ValueKey(('edu-board-live-curtain', curtained.variantKey, curtained.restoreGeneration)),
+                    covered: true,
+                    surface: _surface,
+                    title: '闭卷复测尚未完成 · 白板推导已遮盖',
+                    subtitle: '跳过或暂离闭卷题后白板保持遮盖；可继续闭卷作答，或查看白板（将诚实记入辅助）。',
+                    secondaryActionKey: const ValueKey('edu-board-closed-book'),
+                    secondaryActionLabel: '继续闭卷复测',
+                    onSecondaryAction: () => unawaited(_openClosedBook(curtained.step)),
+                    beforePeek: () => _authorizeLiveCurtainPeek(curtained),
+                    child: const SizedBox.expand(),
+                  ),
+                ),
+              ),
+            ),
+          if (curtained != null &&
+              !_closedBookModalOpen &&
+              ((widget.embedded && widget.onClose != null) || (!widget.embedded && Navigator.canPop(context))))
+            Positioned(
+              top: topPad + 10,
+              left: 14,
+              child: _CircleGlassKey(
+                key: const ValueKey('edu-board-close'),
+                icon: widget.embedded ? AppIcons.close : AppIcons.back,
+                tooltip: _closeTooltip,
+                size: 38,
+                bg: chromeBg,
+                border: chromeBorder,
+                fg: chromeFg,
+                onTap: _handleClose,
               ),
             ),
         ],

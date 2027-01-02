@@ -226,7 +226,7 @@ String _sanitizeQuestionPrompt(EduParsedQuestion question) {
 
   final safePageText = safePageChunks.isNotEmpty
       ? safePageChunks.join('\n\n')
-      : (maskedAnswer != null ? '（本页为原卷参考答案，已自动遮挡；如需核对请点击下方「查看原卷参考答案」）' : '');
+      : (maskedAnswer != null ? '（本页为原卷参考答案，已自动遮挡；如需核对请点击下方「看参考答案」）' : '');
 
   return (safePageText: safePageText, maskedAnswer: maskedAnswer);
 }

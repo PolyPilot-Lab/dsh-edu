@@ -33,8 +33,8 @@ Future<EduMicroRetestSummary?> showEduMicroRetestSheet(
   String? focusSubject,
   DateTime? now,
   bool enableCountdownTimer = true,
+  EduMicroRetestVerifier? verifyAnswer,
   EduMicroRetestRecorder? onRecord,
-  EduMicroRetestAnswerVerifier? verifyAnswer,
   Widget Function(Widget sheet)? wrap,
   ValueChanged<EduMicroRetestSummary>? onCompleted,
   ValueChanged<String>? onSendWeaknessToTutor,
@@ -52,8 +52,8 @@ Future<EduMicroRetestSummary?> showEduMicroRetestSheet(
       now: now,
       enableCountdownTimer: enableCountdownTimer,
       isModalContainer: true,
-      onRecord: onRecord,
       verifyAnswer: verifyAnswer,
+      onRecord: onRecord,
       onCompleted: onCompleted,
       onSendWeaknessToTutor: onSendWeaknessToTutor,
       onClose: () => Navigator.of(routeContext).maybePop(),
@@ -120,8 +120,8 @@ class EduMicroRetestSheet extends StatefulWidget {
     this.now,
     this.enableCountdownTimer = true,
     this.isModalContainer = false,
-    this.onRecord,
     this.verifyAnswer,
+    this.onRecord,
     this.onCompleted,
     this.onSendWeaknessToTutor,
     this.onClose,
@@ -131,6 +131,7 @@ class EduMicroRetestSheet extends StatefulWidget {
   static const Key submitButtonKey = ValueKey<String>('edu_micro_retest_submit_button');
   static const Key revealButtonKey = ValueKey<String>('edu_micro_retest_reveal_button');
   static const Key nextButtonKey = ValueKey<String>('edu_micro_retest_next_button');
+  static const Key passBannerKey = ValueKey<String>('edu_micro_retest_pass_banner');
   static const Key summaryCardKey = ValueKey<String>('edu_micro_retest_summary_card');
   static const Key sendToTutorButtonKey = ValueKey<String>('edu_micro_retest_send_to_tutor');
   static const Key countdownPillKey = ValueKey<String>('edu_micro_retest_countdown_pill');
@@ -159,11 +160,11 @@ class EduMicroRetestSheet extends StatefulWidget {
   /// Adds rounded modal container chrome when hosted inside a sheet/dialog.
   final bool isModalContainer;
 
+  /// Optional authoritative grader shared by pre-record checks and session scoring.
+  final EduMicroRetestVerifier? verifyAnswer;
+
   /// When provided, persist the first verdict before displaying feedback.
   final EduMicroRetestRecorder? onRecord;
-
-  /// Optional authoritative answer verifier shared with [onRecord].
-  final EduMicroRetestAnswerVerifier? verifyAnswer;
 
   /// Invoked once when the final card is committed and the summary card opens.
   final ValueChanged<EduMicroRetestSummary>? onCompleted;
@@ -238,13 +239,17 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
     );
   }
 
+  EduAnswerVerification _verifyAnswer(EduMicroRetestItem item, String answer) =>
+      widget.verifyAnswer?.call(item, answer) ??
+      verifyMicroRetestAnswer(item.expectedAnswer, answer, acceptedAliases: item.acceptedAliases);
+
   void _initSession(List<EduMicroRetestItem> queue, {EduMicroRetestSession? previousRun}) {
     _session = EduMicroRetestSession(
       queue: queue,
       timeBudget: widget.timeBudget,
       startedAt: widget.now,
       previousRun: previousRun,
-      verifyAnswer: widget.verifyAnswer,
+      verifyAnswer: _verifyAnswer,
     );
     _totalElapsedSeconds = 0;
     _cardElapsedSeconds = 0;
@@ -291,10 +296,11 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
     if (record != null && !session.hasSubmittedOrRevealed) {
       // Mutating the live session before the await would expose feedback on
       // the next timer tick, even if the ledger write eventually fails.
-      final verification = answer == null
-          ? null
-          : (widget.verifyAnswer?.call(item, answer) ??
-                verifyMicroRetestAnswer(item.expectedAnswer, answer, acceptedAliases: item.acceptedAliases));
+      final verification = answer == null ? null : session.evaluateAnswer(item, answer);
+      if (verification != null && verification.isCorrect == null) {
+        setState(() => _saveError = verification.detail);
+        return;
+      }
       final passed = verification?.isCorrect == true;
       setState(() {
         _saving = true;
@@ -315,6 +321,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
     }
 
     setState(() {
+      _saveError = null;
       if (answer == null) {
         session.revealAnswer();
         _blockedByRevealBanner = false;
@@ -920,6 +927,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Container(
+            key: isIndependentPass ? EduMicroRetestSheet.passBannerKey : null,
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(color: bannerBg, borderRadius: AppShape.radiusMd),
             child: Row(

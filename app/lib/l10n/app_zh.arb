@@ -6825,6 +6825,7 @@
     }
   },
   "eduSourceOneNotice": "查看答案只会把这道题标为已看，其他题的答案仍会遮挡。",
+  "eduSourceAssistedNotice": "查看后本题算受助。",
   "eduSourceGroupNotice": "这组答案无法按题分开。查看后，这份资料里已识别的题目都会标为已看。",
   "eduSourceFileNotice": "这组答案无法按题分开，查看后这份资料会算已看。",
   "eduSourceSaved": "已看",

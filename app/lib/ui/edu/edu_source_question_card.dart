@@ -3,6 +3,7 @@ part of 'edu_source_viewer_sheet.dart';
 class _SourceQuestionCard extends StatelessWidget {
   const _SourceQuestionCard({
     required this.question,
+    required this.showPageLabel,
     required this.visible,
     required this.viewed,
     required this.failed,
@@ -10,6 +11,7 @@ class _SourceQuestionCard extends StatelessWidget {
   });
 
   final EduParsedQuestion question;
+  final bool showPageLabel;
   final bool visible;
   final bool viewed;
   final bool failed;
@@ -35,7 +37,7 @@ class _SourceQuestionCard extends StatelessWidget {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(l10n.eduSourceTitle(question.numberLabel), style: text.titleSmall?.copyWith(color: palette.ink)),
-              Text(question.pageLabel, style: text.labelSmall?.copyWith(color: palette.mutedInk)),
+              if (showPageLabel) Text(question.pageLabel, style: text.labelSmall?.copyWith(color: palette.mutedInk)),
               if (viewed) Text(l10n.eduSourceSaved, style: text.labelSmall?.copyWith(color: palette.highlightInk)),
             ],
           ),

@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import '../../edu/edu_mastery_tier.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'edu_studio_tokens.dart';
 
 /// Compact optional 3-tier pill row for [EduMaterialIntakeSheet].
 ///
@@ -26,11 +27,13 @@ class EduMasteryTierSelector extends StatelessWidget {
 
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final cardBg = scheme.surfaceContainer;
-    final wellBg = scheme.surfaceContainerHigh;
-    final hairline = scheme.outlineVariant;
-    final ink = scheme.onSurface;
-    final mutedInk = scheme.onSurfaceVariant;
+    final isDark = theme.brightness == Brightness.dark;
+    final studio = theme.extension<EduStudioPalette>();
+    final dsh = theme.extension<DshColors>() ?? (isDark ? DshColors.dark : DshColors.light);
+    final cardBg = studio?.card ?? (isDark ? scheme.surfaceContainer : scheme.surfaceContainerLowest);
+    final hairline = studio?.hairline ?? scheme.outlineVariant;
+    final ink = studio?.ink ?? scheme.onSurface;
+    final mutedInk = studio?.inkTertiary ?? dsh.textTertiary;
 
     return Column(
       key: const ValueKey('edu_mastery_tier_selector'),
@@ -39,28 +42,21 @@ class EduMasteryTierSelector extends StatelessWidget {
         Row(
           children: [
             Text('本课节奏', style: AppType.eyebrow(color: mutedInk)),
-            const SizedBox(width: 6),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-              decoration: ShapeDecoration(
-                color: wellBg,
-                shape: AppShape.outlined(hairline, radius: AppShape.sm),
-              ),
-              child: Text('选填', style: theme.textTheme.labelSmall?.copyWith(color: mutedInk, fontSize: 10.5)),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                selected == null ? '仅对试做/白板生效，可不选' : '${selected!.shortHint} · 再点取消',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.right,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: selected == null ? mutedInk : scheme.onPrimaryContainer,
-                  fontWeight: selected == null ? FontWeight.w400 : FontWeight.w600,
+            if (selected != null) ...[
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  selected!.shortHint,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: isDark ? scheme.primary : scheme.onPrimaryContainer,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
-            ),
+            ],
           ],
         ),
         const SizedBox(height: AppSpace.sm),

@@ -15,23 +15,27 @@
 import { createHash } from "node:crypto";
 import { verifyLectureTurn } from "./verify.mjs";
 
-function deepFreeze(obj) {
-  if (obj && typeof obj === "object") {
+export function deepFreeze(obj) {
+  if (obj && typeof obj === "object" && !Object.isFrozen(obj)) {
     Object.freeze(obj);
     for (const val of Object.values(obj)) deepFreeze(val);
   }
   return obj;
 }
 
-function canonicalJson(value) {
+export function canonicalJson(value) {
   if (value === null || typeof value !== "object") return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
   const keys = Object.keys(value).sort();
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
 }
 
+export function sha256Canonical(value) {
+  return createHash("sha256").update(canonicalJson(value)).digest("hex");
+}
+
 function sha256Policy(policy) {
-  return createHash("sha256").update(canonicalJson(policy)).digest("hex");
+  return sha256Canonical(policy);
 }
 
 // ---------------------------------------------------------------------------
