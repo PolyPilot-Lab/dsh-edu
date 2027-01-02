@@ -55,6 +55,7 @@ DetailPresentation openAdaptiveDetail(
       controller.setPanelOpen(!fold);
       return DetailPresentation.panel;
     case DetailPresentation.page:
+      FocusManager.instance.primaryFocus?.unfocus();
       navigator.push(MaterialPageRoute<void>(builder: page));
       return DetailPresentation.page;
     case DetailPresentation.sheet || DetailPresentation.panel:

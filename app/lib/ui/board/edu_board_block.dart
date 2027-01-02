@@ -248,6 +248,7 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
         (container.read(eduHostScopeProvider) != origin.host || container.read(currentSessionProvider) != scope?.sessionId)) {
       return;
     }
+    FocusManager.instance.primaryFocus?.unfocus();
     container?.read(eduBoardExpandPolicyProvider.notifier).recordManualExpand(doc.id);
 
     final shellWindow = AdaptiveChrome.maybeOf(context)?.layout.window ?? MediaQuery.sizeOf(context);

@@ -162,6 +162,7 @@ class SessionsDrawer extends ConsumerWidget {
     }
 
     void manageWorkspaces() {
+      FocusManager.instance.primaryFocus?.unfocus();
       Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const WorkspacesPage()));
       // Close once the page covers us, so "back" lands on the chat.
       Future<void>.delayed(AppMotion.slow, onClose);
@@ -259,6 +260,7 @@ class SessionsDrawer extends ConsumerWidget {
       if (companion)
         CompanionDrawerRow(
           onTap: () {
+            FocusManager.instance.primaryFocus?.unfocus();
             Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const CompanionPage(sections: true)));
             // Close once the page covers us, so "back" lands on the chat.
             Future<void>.delayed(AppMotion.slow, onClose);
@@ -648,6 +650,7 @@ class DrawerSessionList extends ConsumerWidget {
           ? DsBotDrawerRow(
               running: scope.bots.any((s) => s.running),
               onTap: () {
+                FocusManager.instance.primaryFocus?.unfocus();
                 Navigator.of(context).push(BotsPage.route());
                 // Close once the page covers us, so "back" lands on the chat.
                 Future<void>.delayed(AppMotion.slow, onClose);
@@ -1647,6 +1650,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
   }
 
   void _openBoardDoc(EduBoardDoc doc, {EduBoardSnapshot? snapshot}) {
+    FocusManager.instance.primaryFocus?.unfocus();
     final shellWindow = AdaptiveChrome.layoutOf(context)?.window ?? MediaQuery.sizeOf(context);
     final splitCapable = WindowClass.ofSize(shellWindow) == WindowClass.expanded;
     final activeSessionId = ref.read(currentSessionProvider);

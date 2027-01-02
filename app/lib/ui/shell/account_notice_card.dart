@@ -76,6 +76,7 @@ class _NoticeState extends ConsumerState<_Notice> {
         notices.dismissed(widget.notice.id);
       case AccountNotificationTarget.account:
         notices.acted(widget.notice.id);
+        FocusManager.instance.primaryFocus?.unfocus();
         Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const AccountPage()));
         Future<void>.delayed(AppMotion.slow, widget.onLeave);
     }
