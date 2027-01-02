@@ -524,6 +524,165 @@ void main() {
       expect(sameDay.milestones.single.label, '今日冲刺');
       expect(sameDay.milestones.single.askBackTopicIds, hasLength(2));
     });
+
+    test('mixed-case topics merge into one pile with unique IDs and zero dropped questions', () {
+      final questions = [
+        _question(id: 'q1', number: '1', sourceFile: '2024.pdf', topic: 'Linear Algebra', stem: '求特征值', points: 10),
+        _question(id: 'q2', number: '2', sourceFile: '2025.pdf', topic: 'linear algebra', stem: '求矩阵秩', points: 10),
+        _question(id: 'q3', number: '3', sourceFile: '2025.pdf', topic: 'PCA', stem: '主成分分析', points: 8),
+        _question(id: 'q4', number: '4', sourceFile: '2024.pdf', topic: 'pca', stem: '协方差矩阵', points: 8),
+        _question(id: 'q5', number: '5', sourceFile: '2025.pdf', topic: 'DP', stem: '状态转移方程', points: 12),
+      ];
+
+      final summary = countTopicPilesFromQuestions(questions);
+      expect(summary.piles, hasLength(3));
+      final linPile = summary.piles.firstWhere((p) => p.topic.toLowerCase() == 'linear algebra');
+      final pcaPile = summary.piles.firstWhere((p) => p.topic.toLowerCase() == 'pca');
+      expect(linPile.questionCount, 2);
+      expect(linPile.isHighFrequency, isTrue);
+      expect(pcaPile.questionCount, 2);
+      expect(pcaPile.isHighFrequency, isTrue);
+
+      // Moving DP into differently-cased "LINEAR ALGEBRA" merges into the existing pile cleanly.
+      final moved = moveQuestionBetweenPiles(
+        summary,
+        questionId: 'q5',
+        fromTopic: 'dp',
+        targetTopic: 'LINEAR ALGEBRA',
+      );
+      expect(moved.piles, hasLength(2));
+      final mergedLin = moved.piles.firstWhere((p) => p.topic.toLowerCase() == 'linear algebra');
+      expect(mergedLin.questionCount, 3);
+      expect(mergedLin.questionIds, containsAll(['q1', 'q2', 'q5']));
+
+      final blocks = buildGaugeBlocksFromPiles(moved);
+      expect(blocks.map((b) => b.id).toSet(), hasLength(blocks.length));
+      final eval = evaluateGaugeWithPrereqSkip(blocks: blocks);
+      final route = planDeadlineCramRoute(
+        blocks: eval.blocks,
+        totalBudgetMinutes: 120,
+        now: DateTime.utc(2027, 1, 2),
+      );
+      expect(route.prioritizedQuestionIds, containsAll(['q1', 'q2', 'q3', 'q4', 'q5']));
+    });
+
+    test('single-session duration tiers stay single-day milestones even when exam is days away', () {
+      final blocks = [
+        for (var i = 1; i <= 6; i++)
+          EduGaugeBlock(
+            id: 'b$i',
+            topic: '考点$i',
+            points: 10,
+            paperCount: 2,
+            firstStepPrompt: 'p$i',
+            firstStepHint: 'h$i',
+            status: EduGaugeStatus.kept,
+            questionIds: ['q$i'],
+          ),
+      ];
+
+      for (final singleTier in [30, 120, 360]) {
+        final plan = planDeadlineCramRoute(
+          blocks: blocks,
+          totalBudgetMinutes: singleTier,
+          durationTierMinutes: singleTier,
+          examDateIso: '2027-01-07',
+          now: DateTime.utc(2027, 1, 2),
+        );
+        expect(plan.milestones, hasLength(1), reason: 'tier=$singleTier must not split across days');
+        expect(plan.milestones.single.label, '今日冲刺');
+        expect(plan.milestones.single.dateIso, '2027-01-02');
+      }
+
+      final oneDay = planDeadlineCramRoute(
+        blocks: blocks,
+        totalBudgetMinutes: 240,
+        durationTierMinutes: 1440,
+        examDateIso: '2027-01-07',
+        now: DateTime.utc(2027, 1, 2),
+      );
+      expect(oneDay.milestones, hasLength(1));
+
+      final twoDays = planDeadlineCramRoute(
+        blocks: blocks,
+        totalBudgetMinutes: 480,
+        durationTierMinutes: 2880,
+        examDateIso: '2027-01-07',
+        now: DateTime.utc(2027, 1, 2),
+      );
+      expect(twoDays.milestones, hasLength(2));
+
+      final oneWeek = planDeadlineCramRoute(
+        blocks: blocks,
+        totalBudgetMinutes: 1050,
+        durationTierMinutes: 10080,
+        examDateIso: '2027-01-07',
+        now: DateTime.utc(2027, 1, 2),
+      );
+      expect(oneWeek.milestones, hasLength(5));
+    });
+
+    test('local early-morning wall clock preserves local calendar milestone date without UTC shift', () {
+      final blocks = [
+        for (var i = 1; i <= 4; i++)
+          EduGaugeBlock(
+            id: 'b$i',
+            topic: '考点$i',
+            points: 10,
+            paperCount: 1,
+            firstStepPrompt: 'p$i',
+            firstStepHint: 'h$i',
+            status: EduGaugeStatus.kept,
+            questionIds: ['q$i'],
+          ),
+      ];
+
+      final localEarlyMorning = DateTime(2027, 1, 2, 1, 30);
+      final tomorrowExam = planDeadlineCramRoute(
+        blocks: blocks,
+        totalBudgetMinutes: 60,
+        examDateIso: '2027-01-03',
+        now: localEarlyMorning,
+      );
+      expect(tomorrowExam.milestones, hasLength(1));
+      expect(tomorrowExam.milestones.single.dateIso, '2027-01-02');
+      expect(tomorrowExam.milestones.single.label, '今日冲刺');
+
+      final twoDaysAhead = planDeadlineCramRoute(
+        blocks: blocks,
+        totalBudgetMinutes: 60,
+        examDateIso: '2027-01-04',
+        now: localEarlyMorning,
+      );
+      expect(twoDaysAhead.milestones.map((m) => m.dateIso).toList(), ['2027-01-02', '2027-01-03']);
+    });
+
+    test('EduCramRoutePlan equality and JSON round-trip cover roiByBlockId', () {
+      final base = EduCramRoutePlan(
+        totalBudgetMinutes: 60,
+        reviewBudgetMinutes: 48,
+        selfTestReserveMinutes: 12,
+        usedReviewMinutes: 12,
+        zeroBaseMode: false,
+        includedBlocks: const [],
+        deferredBlocks: const [],
+        milestones: const [],
+        roiByBlockId: const {'b1': 2.5},
+      );
+      final altered = EduCramRoutePlan(
+        totalBudgetMinutes: 60,
+        reviewBudgetMinutes: 48,
+        selfTestReserveMinutes: 12,
+        usedReviewMinutes: 12,
+        zeroBaseMode: false,
+        includedBlocks: const [],
+        deferredBlocks: const [],
+        milestones: const [],
+        roiByBlockId: const {'b1': 9.0},
+      );
+      expect(base, isNot(altered));
+      expect(EduCramRoutePlan.tryFromJson(base.toJson()), base);
+    });
   });
 
   group('EduExamPlanStore & EduExamPlanController persistence & race guards', () {
@@ -839,6 +998,112 @@ void main() {
 
       expect(container.read(eduExamPlanProvider).planFor('math'), isNull);
       expect(await store.loadAll('scope-clear-race'), isEmpty);
+    });
+
+    test('confirmPlan with seed == null never leaks into a newly switched host scope (including A -> B -> A)', () async {
+      final gate = Completer<void>();
+      final started = Completer<void>();
+      final store = _DelayedLoadExamPlanStore(rootDir: () async => tempDir, gateByScope: {})
+        ..updateGate = gate
+        ..updateStarted = started;
+      final scopeNotifier = ValueNotifier<String>('scope-A');
+      final container = ProviderContainer(
+        overrides: [
+          eduExamPlanStoreProvider.overrideWithValue(store),
+          eduExamPlanClockProvider.overrideWithValue(() => DateTime.utc(2027, 1, 2)),
+          eduHostScopeProvider.overrideWith((ref) {
+            void listener() => ref.invalidateSelf();
+            scopeNotifier.addListener(listener);
+            ref.onDispose(() => scopeNotifier.removeListener(listener));
+            return scopeNotifier.value;
+          }),
+        ],
+      );
+      addTearDown(() {
+        container.dispose();
+        scopeNotifier.dispose();
+      });
+
+      final ctrl = container.read(eduExamPlanProvider.notifier);
+      await ctrl.ready;
+
+      final pending = ctrl.confirmPlan(
+        samplePlan(subjectId: 'subj-math', subjectName: '主机A计划'),
+        seed: null,
+        isCurrent: () => true,
+      );
+      await started.future;
+
+      // Switch A -> B while confirmPlan write is in flight.
+      scopeNotifier.value = 'scope-B';
+      await container.read(eduExamPlanProvider.notifier).ready;
+      gate.complete();
+
+      expect(await pending, isNull);
+      expect(container.read(eduExamPlanProvider).hostScope, 'scope-B');
+      expect(container.read(eduExamPlanProvider).planFor('subj-math'), isNull);
+      expect(await store.loadAll('scope-A'), isEmpty);
+      expect(await store.loadAll('scope-B'), isEmpty);
+
+      // Repeat with A -> B -> A bounce before the write settles.
+      final gate2 = Completer<void>();
+      final started2 = Completer<void>();
+      store
+        ..updateGate = gate2
+        ..updateStarted = started2;
+      scopeNotifier.value = 'scope-A';
+      await container.read(eduExamPlanProvider.notifier).ready;
+
+      final pendingBounce = container.read(eduExamPlanProvider.notifier).confirmPlan(
+        samplePlan(subjectId: 'subj-math', subjectName: '过期回弹计划'),
+        seed: null,
+        isCurrent: () => true,
+      );
+      await started2.future;
+      scopeNotifier.value = 'scope-B';
+      await container.read(eduExamPlanProvider.notifier).ready;
+      scopeNotifier.value = 'scope-A';
+      await container.read(eduExamPlanProvider.notifier).ready;
+      gate2.complete();
+
+      expect(await pendingBounce, isNull);
+      expect(container.read(eduExamPlanProvider).planFor('subj-math'), isNull);
+      expect(await store.loadAll('scope-A'), isEmpty);
+    });
+
+    test('answerGaugeBlock and initializeFromQuestions recompute an existing route instead of leaving it stale', () async {
+      final store = EduExamPlanStore(rootDir: () async => tempDir);
+      final container = ProviderContainer(
+        overrides: [
+          eduExamPlanStoreProvider.overrideWithValue(store),
+          eduExamPlanClockProvider.overrideWithValue(() => DateTime.utc(2027, 1, 2)),
+          eduHostScopeProvider.overrideWithValue('scope-route-sync'),
+        ],
+      );
+      addTearDown(container.dispose);
+      final ctrl = container.read(eduExamPlanProvider.notifier);
+      await ctrl.ready;
+
+      final qs = [
+        _question(id: 'q1', number: '1', sourceFile: '2024.pdf', topic: '极限', stem: '求极限', points: 10),
+        _question(id: 'q2', number: '2', sourceFile: '2025.pdf', topic: '导数', stem: '求导数', points: 12),
+      ];
+      final init = await ctrl.initializeFromQuestions(subjectId: 'math', subjectName: '高数', questions: qs);
+      final routed = await ctrl.recomputeRoute(subjectId: 'math', totalBudgetMinutes: 60);
+      expect(routed!.route!.includedBlocks, hasLength(2));
+
+      final limitId = init.blocks.firstWhere((b) => b.topic == '极限').id;
+      final afterOut = await ctrl.answerGaugeBlock(subjectId: 'math', blockId: limitId, status: EduGaugeStatus.out);
+      expect(afterOut!.route!.includedBlocks.map((b) => b.topic).toList(), ['导数']);
+      expect(afterOut.route!.excludedOutBlocks.map((b) => b.topic).toList(), ['极限']);
+
+      // Re-initializing with only a new topic removes stale topics from the persisted route too.
+      final refreshed = await ctrl.initializeFromQuestions(
+        subjectId: 'math',
+        subjectName: '高数',
+        questions: [_question(id: 'q3', number: '3', sourceFile: '2026.pdf', topic: '积分', stem: '求积分', points: 15)],
+      );
+      expect(refreshed.route!.includedBlocks.map((b) => b.topic).toList(), ['积分']);
     });
   });
 }

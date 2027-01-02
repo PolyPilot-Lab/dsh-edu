@@ -1028,7 +1028,10 @@ class EduSprintController extends Notifier<EduActiveSprint?> {
     // self-test time. Ledger triage would reorder and budget it a second time.
     if (examRoute != null) {
       final queue = examRoute.reviewQueue(allQuestions);
-      if (queue.isEmpty) return;
+      if (queue.isEmpty) {
+        end();
+        return;
+      }
       _sessionId = sessionId;
       _startQueue(subject, queue, examRoute.totalBudgetMinutes, examRoute.selfTestReserveMinutes);
       return;

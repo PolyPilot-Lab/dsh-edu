@@ -479,9 +479,7 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
 
   EduTopicPileSummary _pileSummaryFor(EduSprintSubjectOption option) => _pileSummariesBySubjectId.putIfAbsent(
     option.id,
-    () => option.materials.isNotEmpty
-        ? countPastPaperTopicPiles(option.materials)
-        : countTopicPilesFromQuestions(option.questions),
+    () => countExamTopicPiles(materials: option.materials, questions: option.questions),
   );
 
   ProviderContainer? _maybeContainer() {
@@ -518,9 +516,22 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
       examDateIso: rawOption.examDateIso,
       now: container?.read(eduExamPlanClockProvider)(),
     );
-    if (result == null || !current() || rawOption.applyExamPlan(result).questions.isEmpty) return;
-    final saved = await _save(rawOption, result, seedPlan, current);
-    if (saved == null || !current()) return;
+    if (result == null || !current()) return;
+    if (rawOption.applyExamPlan(result).questions.isEmpty) {
+      await _showPlanNotice(
+        title: '路线未匹配到可练题目',
+        content: '当前路线未匹配到可练题目，请调整考点归类或重新摸底。',
+      );
+      return;
+    }
+    final outcome = await _save(rawOption, result, seedPlan, current);
+    if (!current()) return;
+    if (outcome.conflicted) {
+      await _handleRevisionConflict(rawOption.id);
+      return;
+    }
+    final saved = outcome.saved;
+    if (saved == null) return;
 
     setState(() {
       _savedPlans[rawOption.id] = saved;
@@ -529,7 +540,7 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
     });
   }
 
-  Future<EduExamPlan?> _save(
+  Future<({EduExamPlan? saved, bool conflicted})> _save(
     EduSprintSubjectOption option,
     EduExamPlanResult result,
     EduExamPlan? seed,
@@ -547,14 +558,16 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
       updatedAt: '',
     );
     final controller = _container?.read(eduExamPlanProvider.notifier);
-    if (controller == null) return plan;
+    if (controller == null) return (saved: plan, conflicted: false);
     _saving = true;
     try {
       while (current()) {
         try {
-          return await controller.confirmPlan(plan, seed: seed, isCurrent: current);
+          final committed = await controller.confirmPlan(plan, seed: seed, isCurrent: current);
+          if (committed != null) return (saved: committed, conflicted: false);
+          return (saved: null, conflicted: current());
         } on Exception {
-          if (!mounted || !current()) return null;
+          if (!mounted || !current()) return (saved: null, conflicted: false);
           final retry = await showAppDialog<bool>(
             context: context,
             builder: (dialog) => AlertDialog(
@@ -566,13 +579,43 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
               ],
             ),
           );
-          if (retry != true) return null;
+          if (retry != true) return (saved: null, conflicted: false);
         }
       }
-      return null;
+      return (saved: null, conflicted: false);
     } finally {
       _saving = false;
     }
+  }
+
+  Future<void> _handleRevisionConflict(String subjectId) async {
+    if (!mounted) return;
+    setState(() {
+      _appliedPlansBySubjectId.remove(subjectId);
+      _savedPlans.remove(subjectId);
+    });
+    await _showPlanNotice(
+      title: '复习计划已更新',
+      content: '复习计划已在其他位置更新，请重新确认路线或直接选择时长。',
+    );
+  }
+
+  Future<void> _showPlanNotice({required String title, required String content}) async {
+    if (!mounted) return;
+    await showAppDialog<void>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(title),
+        content: Text(content),
+        actions: [
+          FilledButton(
+            key: const ValueKey('edu-sprint-plan-notice-ok'),
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
   }
 
   String _examLabel(int days) => switch (days) {
@@ -793,14 +836,22 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
     final plan = choice.examPlan;
     if (plan != null) {
       final option = choice.subject!;
-      final seed = _savedPlans[option.id]!;
+      final seed = _savedPlans[option.id];
       bool current() => request == _request && _originCurrent();
-      if (_container != null && !identical(_container.read(eduExamPlanProvider).planFor(option.id), seed)) {
+      if (_container != null &&
+          (seed == null || !identical(_container.read(eduExamPlanProvider).planFor(option.id), seed))) {
+        await _handleRevisionConflict(option.id);
         return;
       }
-      if (plan.route != seed.route) {
-        final saved = await _save(option, plan, seed, current);
-        if (saved == null || !current()) return;
+      if (seed != null && plan.route != seed.route) {
+        final outcome = await _save(option, plan, seed, current);
+        if (!current()) return;
+        if (outcome.conflicted) {
+          await _handleRevisionConflict(option.id);
+          return;
+        }
+        final saved = outcome.saved;
+        if (saved == null) return;
         _savedPlans[option.id] = saved;
       }
     }
@@ -866,7 +917,7 @@ class _ExamGaugeEntryStrip extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall?.copyWith(
-                        color: applied != null ? scheme.primary : dsh.textTertiary,
+                        color: applied != null ? scheme.onPrimaryContainer : dsh.textTertiary,
                         fontWeight: applied != null ? FontWeight.w600 : FontWeight.w400,
                       ),
                     ),

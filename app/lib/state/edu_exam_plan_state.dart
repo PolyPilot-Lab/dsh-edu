@@ -52,6 +52,7 @@ final class EduExamPlanState {
 /// mutations or another host's plans.
 class EduExamPlanController extends Notifier<EduExamPlanState> {
   String _hostScope = '';
+  int _buildGen = 0;
   int _epoch = 0;
   final Map<(String, String), int> _writeSeq = <(String, String), int>{};
   final Set<String> _mutatedSubjects = <String>{};
@@ -66,6 +67,7 @@ class EduExamPlanController extends Notifier<EduExamPlanState> {
   EduExamPlanState build() {
     final nextScope = ref.watch(eduHostScopeProvider);
     _hostScope = nextScope;
+    _buildGen++;
     final loadEpoch = ++_epoch;
     _mutatedSubjects.clear();
     _removedSubjects.clear();
@@ -129,11 +131,15 @@ class EduExamPlanController extends Notifier<EduExamPlanState> {
   }) async {
     final owner = ref;
     final scope = _hostScope;
+    final buildGen = _buildGen;
     final store = ref.read(eduExamPlanStoreProvider);
     final key = (scope, plan.subjectId);
     final seq = _writeSeq[key];
     bool valid() =>
         owner.mounted &&
+        _buildGen == buildGen &&
+        _hostScope == scope &&
+        state.hostScope == scope &&
         isCurrent() &&
         _writeSeq[key] == seq &&
         identical(state.planFor(plan.subjectId), seed);
@@ -148,8 +154,17 @@ class EduExamPlanController extends Notifier<EduExamPlanState> {
         isCurrent: valid,
       );
       if (!valid()) return null;
+      final committedSeq = ++_epoch;
+      _writeSeq[key] = committedSeq;
       final plans = Map.of(state.plansBySubject)..remove(plan.subjectId);
-      if (committed != null) plans[plan.subjectId] = committed;
+      if (committed != null) {
+        plans[plan.subjectId] = committed;
+        _mutatedSubjects.add(plan.subjectId);
+        _removedSubjects.remove(plan.subjectId);
+      } else {
+        _mutatedSubjects.remove(plan.subjectId);
+        _removedSubjects.add(plan.subjectId);
+      }
       state = state.copyWith(plansBySubject: plans);
       return identical(committed, next) ? next : null;
     });
@@ -211,13 +226,24 @@ class EduExamPlanController extends Notifier<EduExamPlanState> {
       firstStepHintsByTopic: firstStepHintsByTopic,
       existingBlocks: existing?.blocks ?? const [],
     );
+    final activeRoute = existing?.route;
+    final effectiveExamDate = examDateIso ?? existing?.examDateIso;
+    final nextRoute = activeRoute == null
+        ? null
+        : planDeadlineCramRoute(
+            blocks: blocks,
+            totalBudgetMinutes: activeRoute.totalBudgetMinutes,
+            examDateIso: effectiveExamDate ?? activeRoute.examDateIso,
+            now: ref.read(eduExamPlanClockProvider)(),
+            zeroBaseMode: activeRoute.zeroBaseMode,
+          );
     final next = EduExamPlan(
       subjectId: subjectId,
       subjectName: subjectName,
-      examDateIso: examDateIso ?? existing?.examDateIso,
+      examDateIso: effectiveExamDate,
       topicPiles: piles,
       blocks: blocks,
-      route: existing?.route,
+      route: nextRoute,
       completedBlockIds: existing?.completedBlockIds ?? const {},
       planRevision: (existing?.planRevision ?? 0) + 1,
       updatedAt: _nowIso(),
@@ -327,9 +353,20 @@ class EduExamPlanController extends Notifier<EduExamPlanState> {
       blocks: existing.blocks,
       answers: {blockId: status},
     );
+    final activeRoute = existing.route;
+    final nextRoute = activeRoute == null
+        ? null
+        : planDeadlineCramRoute(
+            blocks: eval.blocks,
+            totalBudgetMinutes: activeRoute.totalBudgetMinutes,
+            examDateIso: existing.examDateIso ?? activeRoute.examDateIso,
+            now: ref.read(eduExamPlanClockProvider)(),
+            zeroBaseMode: activeRoute.zeroBaseMode,
+          );
     return savePlan(
       existing.copyWith(
         blocks: eval.blocks,
+        route: nextRoute,
         updatedAt: _nowIso(),
       ),
     );

@@ -5,6 +5,7 @@ import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_board_intent.dart';
 import 'package:dsh_app/edu/edu_bookshelf_model.dart';
 import 'package:dsh_app/edu/edu_bookshelf_store.dart';
+import 'package:dsh_app/edu/edu_exam_splitter.dart';
 import 'package:dsh_app/edu/edu_workspace_bridge.dart';
 import 'package:dsh_app/pets/pet_overlay_bridge.dart';
 import 'package:dsh_app/state/attachments.dart';
@@ -584,9 +585,23 @@ void main() {
   testWidgets('desk launches the selected route without ledger retriage or the ordinary two-thirds cap', (tester) async {
     file.writeAsStringSync(
       '{"v":1,"items":[{"key":"数学/试卷.csv·第1题","status":"independent_pass"},'
-      '{"key":"数学/试卷.csv·第6题","assisted":true,"status":"assisted_or_gap"}]}',
+      '{"key":"数学/试卷.csv·第12题","assisted":true,"status":"assisted_or_gap"}]}',
     );
-    final container = await pump(tester, chat: true);
+    // 12 two-minute questions = 24m total, exceeding the ordinary 20m (2/3 of 30m) cap
+    // while fitting inside the 24m (80% of 30m) route review budget.
+    final twelveQuestionPaper = EduMaterialRecord(
+      id: 'test-12',
+      fileName: '试卷.csv',
+      format: 'csv',
+      importedAt: '2026-12-31',
+      pages: [
+        EduSourcePageRecord(
+          pageNumber: 1,
+          text: ['题目,答案,解析', for (int i = 1; i <= 12; i++) '计算 $i 加上十的结果是多少？,${10 + i},秘密解析$i'].join('\n'),
+        ),
+      ],
+    );
+    final container = await pump(tester, chat: true, paper: twelveQuestionPaper);
     await openSetup(tester);
     for (final key in [
       'edu-sprint-gauge-entry-strip',
@@ -606,6 +621,8 @@ void main() {
     final sprint = container.read(eduSprintControllerProvider)!;
     expect(route.reviewBudgetMinutes, 24);
     expect(sprint.selfTestReserveMinutes, 6);
+    expect(sprint.queue, hasLength(12));
+    expect(sprint.queue.fold<int>(0, (sum, q) => sum + estimateQuestionMinutes(q)), 24);
     expect(sprint.queue.map((q) => q.id), route.prioritizedQuestionIds);
     expect(sprint.currentQuestion!.numberLabel, '1');
     await tester.pumpWidget(const SizedBox.shrink());

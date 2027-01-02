@@ -449,6 +449,36 @@ EduTopicPileSummary countTopicPilesFromQuestions(
   );
 }
 
+/// Counts deterministic topic piles from imported [materials], falling back to
+/// already-extracted [questions] whenever [materials] contain no parsed questions
+/// (e.g., scanned PDFs or lecture notes alongside pending ledger items).
+EduTopicPileSummary countExamTopicPiles({
+  List<EduMaterialRecord> materials = const [],
+  List<EduParsedQuestion> questions = const [],
+  Map<String, List<String>>? topicAssignmentsByQuestionId,
+  Map<String, String>? manualTopicOverrides,
+  bool highFrequencyOnly = false,
+}) {
+  if (materials.isNotEmpty) {
+    final fromMaterials = countPastPaperTopicPiles(
+      materials,
+      topicAssignmentsByQuestionId: topicAssignmentsByQuestionId,
+      manualTopicOverrides: manualTopicOverrides,
+      highFrequencyOnly: highFrequencyOnly,
+    );
+    if (fromMaterials.piles.isNotEmpty) return fromMaterials;
+  }
+  if (questions.isNotEmpty) {
+    return countTopicPilesFromQuestions(
+      questions,
+      topicAssignmentsByQuestionId: topicAssignmentsByQuestionId,
+      manualTopicOverrides: manualTopicOverrides,
+      highFrequencyOnly: highFrequencyOnly,
+    );
+  }
+  return EduTopicPileSummary.empty;
+}
+
 EduTopicPileSummary _countTopicPilesInternal(
   List<({String paperId, EduParsedQuestion question})> tagged, {
   Map<String, List<String>>? topicAssignmentsByQuestionId,
@@ -457,7 +487,8 @@ EduTopicPileSummary _countTopicPilesInternal(
 }) {
   if (tagged.isEmpty) return EduTopicPileSummary.empty;
 
-  final refsByTopic = <String, List<EduTopicQuestionRef>>{};
+  final refsByKey = <String, List<EduTopicQuestionRef>>{};
+  final labelByKey = <String, String>{};
   final assignedIds = <String>{};
   final allPapers = <String>{};
 
@@ -466,14 +497,17 @@ EduTopicPileSummary _countTopicPilesInternal(
     allPapers.add(entry.paperId);
 
     final topics = <String>[];
+    final seenTopicKeys = <String>{};
     final override = manualTopicOverrides?[q.id]?.trim();
     if (override != null && override.isNotEmpty) {
       topics.add(override);
+      seenTopicKeys.add(_topicKeyOf(override));
     } else if (topicAssignmentsByQuestionId != null) {
       final rawTopics = topicAssignmentsByQuestionId[q.id] ?? const <String>[];
       for (final raw in rawTopics) {
         final clean = raw.trim();
-        if (clean.isNotEmpty && !topics.contains(clean)) {
+        final key = _topicKeyOf(clean);
+        if (clean.isNotEmpty && seenTopicKeys.add(key)) {
           topics.add(clean);
           if (topics.length >= 2) break;
         }
@@ -498,7 +532,9 @@ EduTopicPileSummary _countTopicPilesInternal(
     );
 
     for (final topic in topics) {
-      final bucket = refsByTopic.putIfAbsent(topic, () => <EduTopicQuestionRef>[]);
+      final key = _topicKeyOf(topic);
+      labelByKey.putIfAbsent(key, () => topic);
+      final bucket = refsByKey.putIfAbsent(key, () => <EduTopicQuestionRef>[]);
       if (bucket.every((existing) => existing.questionId != ref.questionId)) {
         bucket.add(ref);
       }
@@ -506,8 +542,8 @@ EduTopicPileSummary _countTopicPilesInternal(
   }
 
   final piles = _sortedPiles([
-    for (final entry in refsByTopic.entries)
-      _buildPileFromRefs(id: _topicIdOf(entry.key), topic: entry.key, refs: entry.value),
+    for (final entry in refsByKey.entries)
+      _buildPileFromRefs(id: _topicIdOf(entry.key), topic: labelByKey[entry.key]!, refs: entry.value),
   ]);
 
   final loose = List<String>.unmodifiable([
@@ -536,11 +572,13 @@ EduTopicPileSummary moveQuestionBetweenPiles(
   final cleanTarget = targetTopic.trim();
   final cleanFrom = fromTopic?.trim();
   if (cleanTarget.isEmpty || questionId.trim().isEmpty) return summary;
-  if (cleanFrom != null && cleanFrom == cleanTarget) return summary;
+  final targetKey = _topicKeyOf(cleanTarget);
+  final fromKey = cleanFrom == null || cleanFrom.isEmpty ? null : _topicKeyOf(cleanFrom);
+  if (fromKey != null && fromKey == targetKey) return summary;
 
   EduTopicQuestionRef? movedRef;
   for (final pile in summary.piles) {
-    if (cleanFrom != null && cleanFrom.isNotEmpty && pile.topic != cleanFrom) continue;
+    if (fromKey != null && _topicKeyOf(pile.topic) != fromKey) continue;
     for (final ref in pile.questionRefs) {
       if (ref.questionId == questionId) {
         movedRef = ref;
@@ -551,25 +589,34 @@ EduTopicPileSummary moveQuestionBetweenPiles(
   }
   if (movedRef == null) return summary;
 
-  final updatedRefsByTopic = <String, List<EduTopicQuestionRef>>{};
+  final updatedRefsByKey = <String, List<EduTopicQuestionRef>>{};
+  final labelByKey = <String, String>{};
   for (final pile in summary.piles) {
-    final shouldRemove = cleanFrom == null || cleanFrom.isEmpty || pile.topic == cleanFrom;
+    final pileKey = _topicKeyOf(pile.topic);
+    final shouldRemove = fromKey == null || pileKey == fromKey;
     final kept = shouldRemove
         ? [for (final ref in pile.questionRefs) if (ref.questionId != questionId) ref]
         : List<EduTopicQuestionRef>.of(pile.questionRefs);
     if (kept.isNotEmpty) {
-      updatedRefsByTopic[pile.topic] = kept;
+      labelByKey.putIfAbsent(pileKey, () => pile.topic);
+      final bucket = updatedRefsByKey.putIfAbsent(pileKey, () => <EduTopicQuestionRef>[]);
+      for (final ref in kept) {
+        if (bucket.every((existing) => existing.questionId != ref.questionId)) {
+          bucket.add(ref);
+        }
+      }
     }
   }
 
-  final targetBucket = updatedRefsByTopic.putIfAbsent(cleanTarget, () => <EduTopicQuestionRef>[]);
+  labelByKey.putIfAbsent(targetKey, () => cleanTarget);
+  final targetBucket = updatedRefsByKey.putIfAbsent(targetKey, () => <EduTopicQuestionRef>[]);
   if (targetBucket.every((existing) => existing.questionId != movedRef!.questionId)) {
     targetBucket.add(movedRef);
   }
 
   final nextPiles = _sortedPiles([
-    for (final entry in updatedRefsByTopic.entries)
-      _buildPileFromRefs(id: _topicIdOf(entry.key), topic: entry.key, refs: entry.value),
+    for (final entry in updatedRefsByKey.entries)
+      _buildPileFromRefs(id: _topicIdOf(entry.key), topic: labelByKey[entry.key]!, refs: entry.value),
   ]);
   final nextLoose = List<String>.unmodifiable([
     for (final id in summary.looseQuestionIds)
@@ -626,8 +673,10 @@ List<EduTopicPile> _sortedPiles(List<EduTopicPile> piles) {
   return copy;
 }
 
+String _topicKeyOf(String topic) => topic.trim().toLowerCase();
+
 String _topicIdOf(String topic) {
-  final normalized = topic.trim().toLowerCase();
+  final normalized = _topicKeyOf(topic);
   final digest = sha256.convert(utf8.encode(normalized)).toString().substring(0, 12);
   return 'topic_$digest';
 }
@@ -837,24 +886,62 @@ List<EduGaugeBlock> buildGaugeBlocksFromPiles(
   Map<String, String> firstStepHintsByTopic = const {},
   List<EduGaugeBlock> existingBlocks = const [],
 }) {
-  final idByTopic = <String, String>{
-    for (final pile in summary.piles) pile.topic: pile.id,
+  // Collapse any duplicate-key piles (e.g. legacy persisted snapshots with
+  // mixed-case topics) so every gauge block has a unique normalized ID.
+  final mergedPiles = <EduTopicPile>[];
+  final refsByKey = <String, List<EduTopicQuestionRef>>{};
+  final labelByKey = <String, String>{};
+  final idByKey = <String, String>{};
+  final keyOrder = <String>[];
+  for (final pile in summary.piles) {
+    final key = _topicKeyOf(pile.topic);
+    if (!refsByKey.containsKey(key)) {
+      keyOrder.add(key);
+      labelByKey[key] = pile.topic;
+      idByKey[key] = pile.id.trim().isNotEmpty ? pile.id : _topicIdOf(key);
+      refsByKey[key] = <EduTopicQuestionRef>[];
+    }
+    final bucket = refsByKey[key]!;
+    for (final ref in pile.questionRefs) {
+      if (bucket.every((existing) => existing.questionId != ref.questionId)) {
+        bucket.add(ref);
+      }
+    }
+  }
+  for (final key in keyOrder) {
+    mergedPiles.add(_buildPileFromRefs(id: idByKey[key]!, topic: labelByKey[key]!, refs: refsByKey[key]!));
+  }
+
+  final idByTopicKey = <String, String>{
+    for (final pile in mergedPiles) _topicKeyOf(pile.topic): pile.id,
   };
   final existingById = {for (final b in existingBlocks) b.id: b};
-  final existingByTopic = {for (final b in existingBlocks) b.topic: b};
+  final existingByTopicKey = {for (final b in existingBlocks) _topicKeyOf(b.topic): b};
+  final prereqsByKey = <String, List<String>>{
+    for (final entry in prerequisitesByTopic.entries) _topicKeyOf(entry.key): entry.value,
+  };
+  final hintsByKey = <String, String>{
+    for (final entry in firstStepHintsByTopic.entries) _topicKeyOf(entry.key): entry.value,
+  };
 
   return List<EduGaugeBlock>.unmodifiable([
-    for (final pile in summary.piles)
+    for (final pile in mergedPiles)
       () {
-        final prior = existingById[pile.id] ?? existingByTopic[pile.topic];
+        final topicKey = _topicKeyOf(pile.topic);
+        final prior = existingById[pile.id] ?? existingByTopicKey[topicKey];
         final hasExplicitPrereqs =
-            prerequisitesByTopic.containsKey(pile.topic) || prerequisitesByTopic.containsKey(pile.id);
+            prerequisitesByTopic.containsKey(pile.topic) ||
+            prerequisitesByTopic.containsKey(pile.id) ||
+            prereqsByKey.containsKey(topicKey);
         final rawPrereqs = hasExplicitPrereqs
-            ? (prerequisitesByTopic[pile.topic] ?? prerequisitesByTopic[pile.id] ?? const <String>[])
+            ? (prerequisitesByTopic[pile.topic] ??
+                  prerequisitesByTopic[pile.id] ??
+                  prereqsByKey[topicKey] ??
+                  const <String>[])
             : (prior?.prerequisites ?? const <String>[]);
         final resolvedPrereqs = <String>[];
         for (final p in rawPrereqs) {
-          final resolved = idByTopic[p] ?? p;
+          final resolved = idByTopicKey[_topicKeyOf(p)] ?? p;
           if (resolved != pile.id && !resolvedPrereqs.contains(resolved)) {
             resolvedPrereqs.add(resolved);
           }
@@ -870,6 +957,7 @@ List<EduGaugeBlock> buildGaugeBlocksFromPiles(
         final hint =
             firstStepHintsByTopic[pile.topic]?.trim() ??
             firstStepHintsByTopic[pile.id]?.trim() ??
+            hintsByKey[topicKey]?.trim() ??
             sourceHint ??
             prior?.firstStepHint ??
             buildEduDefaultFirstStepHint(pile.topic);
@@ -1331,21 +1419,26 @@ final class EduCramRoutePlan {
           _listEquals(includedBlocks, other.includedBlocks) &&
           _listEquals(deferredBlocks, other.deferredBlocks) &&
           _listEquals(excludedOutBlocks, other.excludedOutBlocks) &&
-          _listEquals(milestones, other.milestones);
+          _listEquals(milestones, other.milestones) &&
+          _doubleMapEquals(roiByBlockId, other.roiByBlockId);
 
   @override
-  int get hashCode => Object.hash(
-    totalBudgetMinutes,
-    reviewBudgetMinutes,
-    selfTestReserveMinutes,
-    usedReviewMinutes,
-    zeroBaseMode,
-    examDateIso,
-    Object.hashAll(includedBlocks),
-    Object.hashAll(deferredBlocks),
-    Object.hashAll(excludedOutBlocks),
-    Object.hashAll(milestones),
-  );
+  int get hashCode {
+    final roiKeys = roiByBlockId.keys.toList()..sort();
+    return Object.hash(
+      totalBudgetMinutes,
+      reviewBudgetMinutes,
+      selfTestReserveMinutes,
+      usedReviewMinutes,
+      zeroBaseMode,
+      examDateIso,
+      Object.hashAll(includedBlocks),
+      Object.hashAll(deferredBlocks),
+      Object.hashAll(excludedOutBlocks),
+      Object.hashAll(milestones),
+      Object.hashAll([for (final k in roiKeys) Object.hash(k, roiByBlockId[k])]),
+    );
+  }
 }
 
 /// Packs dependency-closed topic clusters greedily by ROI per minute within
@@ -1367,7 +1460,7 @@ EduCramRoutePlan planDeadlineCramRoute({
   final effectiveTotal = math.max(0, totalBudgetMinutes);
   final reviewBudget = (effectiveTotal * 0.8).floor();
   final selfTestReserve = effectiveTotal - reviewBudget;
-  final effectiveNow = (now ?? DateTime.now()).toUtc();
+  final effectiveNow = now ?? DateTime.now();
 
   final excludedOut = <EduGaugeBlock>[];
   final candidates = <EduGaugeBlock>[];
@@ -1381,13 +1474,22 @@ EduCramRoutePlan planDeadlineCramRoute({
     }
   }
 
+  final riskByKey = <String, double>{
+    for (final entry in forgettingRiskByTopic.entries) _topicKeyOf(entry.key): entry.value,
+  };
+  final slipKeys = <String>{
+    for (final topic in repeatSlipTopics) _topicKeyOf(topic),
+  };
+
   int costOf(EduGaugeBlock b) => b.costMinutes(zeroBaseMode: zeroBaseMode);
 
   double effectiveGainOf(EduGaugeBlock b) {
     final baseGain = (b.status ?? EduGaugeStatus.rusty).gain;
-    final rawRisk = forgettingRiskByTopic[b.topic] ?? forgettingRiskByTopic[b.id] ?? 0.0;
+    final topicKey = _topicKeyOf(b.topic);
+    final rawRisk = forgettingRiskByTopic[b.topic] ?? forgettingRiskByTopic[b.id] ?? riskByKey[topicKey] ?? 0.0;
     final risk = rawRisk.isFinite ? rawRisk.clamp(0.0, 1.0) : 0.0;
-    final isRepeatSlip = repeatSlipTopics.contains(b.topic) || repeatSlipTopics.contains(b.id);
+    final isRepeatSlip =
+        repeatSlipTopics.contains(b.topic) || repeatSlipTopics.contains(b.id) || slipKeys.contains(topicKey);
     return baseGain * (1.0 + 0.5 * risk) * (isRepeatSlip ? 1.35 : 1.0);
   }
 
@@ -1496,7 +1598,7 @@ EduCramRoutePlan planDeadlineCramRoute({
     usedReviewMinutes: usedReviewMinutes,
     selfTestReserveMinutes: selfTestReserve,
     examDateIso: examDateIso,
-    nowUtc: effectiveNow,
+    now: effectiveNow,
     durationTierMinutes: durationTierMinutes,
   );
 
@@ -1521,18 +1623,20 @@ List<EduCramDayMilestone> _buildMilestones({
   required int usedReviewMinutes,
   required int selfTestReserveMinutes,
   required String? examDateIso,
-  required DateTime nowUtc,
+  required DateTime now,
   required int? durationTierMinutes,
 }) {
   if (includedBlocks.isEmpty) return const [];
 
-  final todayUtc = DateTime.utc(nowUtc.year, nowUtc.month, nowUtc.day);
+  final todayUtc = DateTime.utc(now.year, now.month, now.day);
   final examDayUtc = _parseIsoCalendarDateUtc(examDateIso);
   final int? daysUntilExam = examDayUtc?.difference(todayUtc).inDays;
 
-  final int? tierDays = durationTierMinutes != null && durationTierMinutes >= 1440
+  final int? tierDays = durationTierMinutes == null
+      ? null
+      : durationTierMinutes >= 1440
       ? (durationTierMinutes / 1440).round().clamp(1, 14)
-      : null;
+      : 1;
 
   final int desiredDays;
   if (daysUntilExam != null) {
@@ -2035,3 +2139,12 @@ bool _listEquals<T>(List<T> a, List<T> b) {
 }
 
 bool _setEquals<T>(Set<T> a, Set<T> b) => a.length == b.length && a.containsAll(b);
+
+bool _doubleMapEquals(Map<String, double> a, Map<String, double> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (final entry in a.entries) {
+    if (!b.containsKey(entry.key) || b[entry.key] != entry.value) return false;
+  }
+  return true;
+}

@@ -26,6 +26,8 @@ class EduExamPlanResult {
     required this.route,
     required this.selectedBudgetMinutes,
     required this.zeroBaseMode,
+    this.forgettingRiskByTopic = const {},
+    this.repeatSlipTopics = const {},
   });
 
   final EduTopicPileSummary topicPiles;
@@ -33,6 +35,8 @@ class EduExamPlanResult {
   final EduCramRoutePlan route;
   final int selectedBudgetMinutes;
   final bool zeroBaseMode;
+  final Map<String, double> forgettingRiskByTopic;
+  final Set<String> repeatSlipTopics;
 
   List<String> get prioritizedQuestionIds => route.prioritizedQuestionIds;
 
@@ -40,7 +44,7 @@ class EduExamPlanResult {
 
   EduExamPlanResult forDuration(int minutes, {DateTime? now}) {
     final budget = recommendedStudyBudgetMinutesForTier(minutes);
-    if (budget == selectedBudgetMinutes && minutes < 1440) return this;
+    if (budget == selectedBudgetMinutes && minutes < 1440 && route.milestones.length <= 1) return this;
     return EduExamPlanResult(
       topicPiles: topicPiles,
       blocks: blocks,
@@ -51,9 +55,13 @@ class EduExamPlanResult {
         examDateIso: route.examDateIso,
         zeroBaseMode: zeroBaseMode,
         now: now,
+        forgettingRiskByTopic: forgettingRiskByTopic,
+        repeatSlipTopics: repeatSlipTopics,
       ),
       selectedBudgetMinutes: budget,
       zeroBaseMode: zeroBaseMode,
+      forgettingRiskByTopic: forgettingRiskByTopic,
+      repeatSlipTopics: repeatSlipTopics,
     );
   }
 }
@@ -150,6 +158,7 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
   final Set<String> _expandedPileIds = <String>{};
 
   late List<EduGaugeBlock> _blocks;
+  final Map<String, EduGaugeBlock> _gaugedById = <String, EduGaugeBlock>{};
   late EduGaugeEvaluation _evaluation;
   bool _showFirstStepHint = false;
   String? _autoSkipNotice;
@@ -171,15 +180,18 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
           for (final pile in initialPlan.topicPiles.piles)
             for (final ref in pile.questionRefs) ref.questionId: pile.topic,
         };
-        final fresh = widget.materials.isNotEmpty
-            ? countPastPaperTopicPiles(widget.materials, manualTopicOverrides: manualOverrides)
-            : countTopicPilesFromQuestions(widget.questions, manualTopicOverrides: manualOverrides);
+        final fresh = countExamTopicPiles(
+          materials: widget.materials,
+          questions: widget.questions,
+          manualTopicOverrides: manualOverrides,
+        );
         _summary = fresh.piles.isNotEmpty ? fresh : initialPlan.topicPiles;
       }
-    } else if (widget.materials.isNotEmpty) {
-      _summary = countPastPaperTopicPiles(widget.materials);
     } else {
-      _summary = countTopicPilesFromQuestions(widget.questions);
+      _summary = countExamTopicPiles(
+        materials: widget.materials,
+        questions: widget.questions,
+      );
     }
 
     _budgetMinutes = widget.initialBudgetMinutes > 0
@@ -188,6 +200,9 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
     _zeroBaseMode = initialPlan?.route?.zeroBaseMode ?? widget.initialZeroBaseMode;
 
     final seedBlocks = initialPlan?.blocks ?? const <EduGaugeBlock>[];
+    for (final b in seedBlocks) {
+      _gaugedById[b.id] = b;
+    }
     _blocks = buildGaugeBlocksFromPiles(
       _summary,
       prerequisitesByTopic: widget.prerequisitesByTopic,
@@ -196,6 +211,9 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
     );
     _evaluation = evaluateGaugeWithPrereqSkip(blocks: _blocks);
     _blocks = _evaluation.blocks;
+    for (final b in _blocks) {
+      _gaugedById[b.id] = b;
+    }
     _route = _computeRoute();
   }
 
@@ -215,21 +233,34 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
     repeatSlipTopics: widget.repeatSlipTopics,
   );
 
+  void _recordGaugedBlocks(List<EduGaugeBlock> blocks) {
+    for (final b in blocks) {
+      _gaugedById[b.id] = b;
+    }
+  }
+
   void _syncBlocksFromVisiblePiles() {
+    _recordGaugedBlocks(_blocks);
+    final mergedExisting = <String, EduGaugeBlock>{
+      ..._gaugedById,
+      for (final b in _blocks) b.id: b,
+    };
     final nextBlocks = buildGaugeBlocksFromPiles(
       _visibleSummary,
       prerequisitesByTopic: widget.prerequisitesByTopic,
       firstStepHintsByTopic: widget.firstStepHintsByTopic,
-      existingBlocks: _blocks,
+      existingBlocks: mergedExisting.values.toList(),
     );
     final eval = evaluateGaugeWithPrereqSkip(blocks: nextBlocks);
     _blocks = eval.blocks;
+    _recordGaugedBlocks(_blocks);
     _evaluation = eval;
     _showFirstStepHint = false;
     _route = _computeRoute();
   }
 
   void _enterStep(int nextStep) {
+    if (nextStep > 0 && _visibleSummary.piles.isEmpty) return;
     Feel.tick();
     setState(() {
       if (nextStep == 1) {
@@ -253,6 +284,7 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
     setState(() {
       _evaluation = nextEval;
       _blocks = nextEval.blocks;
+      _recordGaugedBlocks(_blocks);
       _showFirstStepHint = false;
       if (newlySkipped.isNotEmpty) {
         _autoSkipNotice = '前置考点「${block.topic}」忘光了，已自动跳过 ${newlySkipped.length} 个后续依赖块（点标签可手动改回）';
@@ -268,72 +300,14 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
       for (final p in _summary.piles)
         if (p.topic != sourcePile.topic) p.topic,
     ];
-    final controller = TextEditingController();
     final chosen = await showDialog<String>(
       context: context,
-      builder: (dialogCtx) {
-        final theme = Theme.of(dialogCtx);
-        return AlertDialog(
-          title: Text('移动第 ${ref.numberLabel} 题到其他考点摞', style: theme.textTheme.titleMedium),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  '当前所属：${sourcePile.topic}',
-                  style: theme.textTheme.bodySmall?.copyWith(color: DshColors.of(dialogCtx).textTertiary),
-                ),
-                if (otherTopics.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final topic in otherTopics)
-                        ActionChip(
-                          key: ValueKey('edu-move-target-$topic'),
-                          label: Text(topic),
-                          onPressed: () => Navigator.of(dialogCtx).pop(topic),
-                        ),
-                    ],
-                  ),
-                ],
-                const SizedBox(height: 12),
-                TextField(
-                  key: const ValueKey('edu-move-custom-topic-field'),
-                  controller: controller,
-                  decoration: const InputDecoration(
-                    labelText: '或输入新考点名称',
-                    hintText: '例如：中值定理证明',
-                    isDense: true,
-                    border: OutlineInputBorder(),
-                  ),
-                  onSubmitted: (value) {
-                    if (value.trim().isNotEmpty) Navigator.of(dialogCtx).pop(value.trim());
-                  },
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogCtx).pop(),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              key: const ValueKey('edu-move-confirm-btn'),
-              onPressed: () {
-                final text = controller.text.trim();
-                if (text.isNotEmpty) Navigator.of(dialogCtx).pop(text);
-              },
-              child: const Text('确定移动'),
-            ),
-          ],
-        );
-      },
+      builder: (_) => _MoveQuestionDialog(
+        sourceTopic: sourcePile.topic,
+        numberLabel: ref.numberLabel,
+        otherTopics: otherTopics,
+      ),
     );
-    controller.dispose();
     if (!mounted || chosen == null || chosen.trim().isEmpty) return;
 
     Feel.tick();
@@ -355,22 +329,24 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
         final theme = Theme.of(dialogCtx);
         return AlertDialog(
           title: Text('调整「${block.topic}」摸底归类', style: theme.textTheme.titleMedium),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final status in EduGaugeStatus.values)
-                ListTile(
-                  key: ValueKey('edu-reclassify-${status.name}'),
-                  dense: true,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 6),
-                  title: Text(_statusChoiceLabel(status)),
-                  trailing: block.status == status
-                      ? Icon(AppIcons.selected, size: 16, color: theme.colorScheme.primary)
-                      : null,
-                  onTap: () => Navigator.of(dialogCtx).pop(status),
-                ),
-            ],
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final status in EduGaugeStatus.values)
+                  ListTile(
+                    key: ValueKey('edu-reclassify-${status.name}'),
+                    dense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                    title: Text(_statusChoiceLabel(status)),
+                    trailing: block.status == status
+                        ? Icon(AppIcons.selected, size: 16, color: theme.colorScheme.primary)
+                        : null,
+                    onTap: () => Navigator.of(dialogCtx).pop(status),
+                  ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -386,6 +362,7 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
     setState(() {
       _evaluation = reclassifyBlock(_blocks, blockId: block.id, status: picked);
       _blocks = _evaluation.blocks;
+      _recordGaugedBlocks(_blocks);
       _route = _computeRoute();
       if (_evaluation.autoSkippedIds.isEmpty) _autoSkipNotice = null;
     });
@@ -437,6 +414,7 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
               const SizedBox(height: 6),
               _StepTabs(
                 currentStep: _step,
+                canEnterPlanningSteps: _visibleSummary.piles.isNotEmpty,
                 onSelectStep: _enterStep,
               ),
               const SizedBox(height: 12),
@@ -682,7 +660,7 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
                   '花 15 秒在脑中过一下起手步骤即可，不用硬算到底。',
                   style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
                 ),
-                if (pending.prerequisites.isNotEmpty) ...[
+                if (_prerequisiteLabels(pending).isNotEmpty) ...[
                   const SizedBox(height: 6),
                   Text(
                     '前置考点：${_prerequisiteLabels(pending).join('、')}',
@@ -727,7 +705,7 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
                     final choices = [
                       (
                         status: EduGaugeStatus.kept,
-                        title: '还记得 2m',
+                        title: '${EduGaugeStatus.kept.label} ${EduGaugeStatus.kept.costMinutes(zeroBaseMode: _zeroBaseMode)}m',
                         sub: '起手很顺，快速过一遍',
                         accent: palette.mastery,
                         bg: palette.masteryContainer,
@@ -735,7 +713,7 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
                       ),
                       (
                         status: EduGaugeStatus.rusty,
-                        title: '有点忘 6m',
+                        title: '${EduGaugeStatus.rusty.label} ${EduGaugeStatus.rusty.costMinutes(zeroBaseMode: _zeroBaseMode)}m',
                         sub: '记得思路，需要补细节',
                         accent: palette.amber,
                         bg: palette.amberContainer,
@@ -743,7 +721,7 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
                       ),
                       (
                         status: EduGaugeStatus.lost,
-                        title: '忘光了 ${_zeroBaseMode ? 18 : 12}m',
+                        title: '${EduGaugeStatus.lost.label} ${EduGaugeStatus.lost.costMinutes(zeroBaseMode: _zeroBaseMode)}m',
                         sub: '需要从头补第一步',
                         accent: palette.teacherRed,
                         bg: palette.teacherRedContainer,
@@ -751,7 +729,7 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
                       ),
                       (
                         status: EduGaugeStatus.out,
-                        title: '不考',
+                        title: EduGaugeStatus.out.label,
                         sub: '移出本次复习路线',
                         accent: scheme.outline,
                         bg: scheme.surfaceContainerHighest,
@@ -1056,7 +1034,9 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
                   borderRadius: BorderRadius.circular(AppShape.md),
                 ),
                 child: Text(
-                  route.deferredBlocks.isEmpty
+                  _blocks.isEmpty
+                      ? '暂无可规划考点，请返回第一步取消高频筛选或导入题目。'
+                      : route.deferredBlocks.isEmpty
                       ? '全部考点已标为「不考」，请调整摸底结果。'
                       : '当前预算偏紧，可提高复习预算或关闭「零基础细过」以纳入核心考点。',
                   style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
@@ -1125,6 +1105,8 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
                       route: _route,
                       selectedBudgetMinutes: _budgetMinutes,
                       zeroBaseMode: _zeroBaseMode,
+                      forgettingRiskByTopic: widget.forgettingRiskByTopic,
+                      repeatSlipTopics: widget.repeatSlipTopics,
                     ),
                   );
                 },
@@ -1139,8 +1121,15 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
   }
 
   List<String> _prerequisiteLabels(EduGaugeBlock block) {
-    final byId = {for (final b in _blocks) b.id: b.topic};
-    return [for (final id in block.prerequisites) byId[id] ?? id];
+    final byId = <String, String>{
+      if (widget.initialPlan != null)
+        for (final b in widget.initialPlan!.blocks) b.id: b.topic,
+      for (final p in _summary.piles) p.id: p.topic,
+      for (final b in _blocks) b.id: b.topic,
+    };
+    return [
+      for (final id in block.prerequisites) ?byId[id],
+    ];
   }
 
   String _shortStatusText(EduGaugeBlock block) {
@@ -1172,10 +1161,103 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
   }
 }
 
+class _MoveQuestionDialog extends StatefulWidget {
+  const _MoveQuestionDialog({
+    required this.sourceTopic,
+    required this.numberLabel,
+    required this.otherTopics,
+  });
+
+  final String sourceTopic;
+  final String numberLabel;
+  final List<String> otherTopics;
+
+  @override
+  State<_MoveQuestionDialog> createState() => _MoveQuestionDialogState();
+}
+
+class _MoveQuestionDialogState extends State<_MoveQuestionDialog> {
+  final TextEditingController _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isNotEmpty) Navigator.of(context).pop(trimmed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AlertDialog(
+      title: Text('移动第 ${widget.numberLabel} 题到其他考点摞', style: theme.textTheme.titleMedium),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '当前所属：${widget.sourceTopic}',
+              style: theme.textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary),
+            ),
+            if (widget.otherTopics.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final topic in widget.otherTopics)
+                    ActionChip(
+                      key: ValueKey('edu-move-target-$topic'),
+                      label: Text(topic),
+                      onPressed: () => Navigator.of(context).pop(topic),
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey('edu-move-custom-topic-field'),
+              controller: _controller,
+              decoration: const InputDecoration(
+                labelText: '或输入新考点名称',
+                hintText: '例如：中值定理证明',
+                isDense: true,
+                border: OutlineInputBorder(),
+              ),
+              onSubmitted: _submit,
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const ValueKey('edu-move-confirm-btn'),
+          onPressed: () => _submit(_controller.text),
+          child: const Text('确定移动'),
+        ),
+      ],
+    );
+  }
+}
+
 class _StepTabs extends StatelessWidget {
-  const _StepTabs({required this.currentStep, required this.onSelectStep});
+  const _StepTabs({
+    required this.currentStep,
+    required this.canEnterPlanningSteps,
+    required this.onSelectStep,
+  });
 
   final int currentStep;
+  final bool canEnterPlanningSteps;
   final ValueChanged<int> onSelectStep;
 
   static const _labels = ['1. 往年考点摞', '2. 15秒摸底', '3. 提分路线'];
@@ -1189,27 +1271,36 @@ class _StepTabs extends StatelessWidget {
         for (var i = 0; i < _labels.length; i++) ...[
           if (i > 0) const SizedBox(width: 6),
           Expanded(
-            child: Material(
-              color: i == currentStep ? scheme.primaryContainer : scheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(AppShape.sm),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                key: ValueKey('edu-gauge-step-tab-$i'),
-                onTap: () => onSelectStep(i),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
-                  child: Text(
-                    _labels[i],
-                    textAlign: TextAlign.center,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: i == currentStep ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
-                      fontWeight: i == currentStep ? FontWeight.w700 : FontWeight.w500,
+            child: Builder(
+              builder: (context) {
+                final enabled = i == 0 || canEnterPlanningSteps;
+                return Material(
+                  color: i == currentStep ? scheme.primaryContainer : scheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(AppShape.sm),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    key: ValueKey('edu-gauge-step-tab-$i'),
+                    onTap: enabled ? () => onSelectStep(i) : null,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+                      child: Text(
+                        _labels[i],
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: !enabled
+                              ? scheme.onSurfaceVariant.withValues(alpha: 0.45)
+                              : i == currentStep
+                              ? scheme.onPrimaryContainer
+                              : scheme.onSurfaceVariant,
+                          fontWeight: i == currentStep ? FontWeight.w700 : FontWeight.w500,
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ),
+                );
+              },
             ),
           ),
         ],
