@@ -59,6 +59,7 @@ class _FakeSessionHost extends DshCarrier {
   _FakeSessionHost(this.catalogJson);
 
   Map<String, Object?> catalogJson;
+  VoidCallback? onCreate;
   final List<(String, Map<String, Object?>)> calls = [];
 
   List<Map<String, Object?>> selectModelRequests() => [
@@ -79,6 +80,7 @@ class _FakeSessionHost extends DshCarrier {
       case 'models/catalog':
         return RpcOk(catalogJson);
       case 'session/create':
+        onCreate?.call();
         return const RpcOk({'sessionId': 'fresh-edu-1'});
       case 'session/selectModel':
         final req = (args['request']! as Map).cast<String, Object?>();
@@ -241,6 +243,7 @@ void main() {
       String? persistedEffort,
       List<Map<String, Object?>>? efforts,
       ModelSelection? pendingModel,
+      bool replaceDraft = false,
     }) async {
       final host = _FakeSessionHost(_hostCatalogJson(persistedEffort: persistedEffort, efforts: efforts));
       final client = DshClient.withCarrier(host);
@@ -266,6 +269,9 @@ void main() {
       if (pendingModel != null) {
         container.read(pendingModelProvider.notifier).select(pendingModel);
       }
+      if (replaceDraft) {
+        host.onCreate = () => container.read(currentSessionProvider.notifier).select(null);
+      }
       final id = await container.read(sessionsProvider.notifier).createForConnection(conn, isCurrent: () => true);
       expect(id, 'fresh-edu-1');
       return host;
@@ -281,6 +287,11 @@ void main() {
           'reasoningEffort': 'off',
         },
       ]);
+    });
+
+    test('a new draft supersedes the automatic model write even when both selections are null', () async {
+      final host = await createSession(edu: true, replaceDraft: true);
+      expect(host.selectModelRequests(), isEmpty);
     });
 
     test('skips session/selectModel when non-EDU', () async {

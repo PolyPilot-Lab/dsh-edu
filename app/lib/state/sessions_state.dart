@@ -699,6 +699,11 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     }
 
     checkCurrent();
+    // A second new-chat choice also has a null ID. selectModel may persist a
+    // Host default, so an abandoned creation must not issue that write.
+    final selectionRevision = ref.read(eduEditionProvider)
+        ? ref.read(currentSessionProvider.notifier).selectionRevision
+        : null;
     // Remote hosts: the working directory configured for that host, else the
     // workspace used last (as the official client does), else the remote DSH's
     // own default.
@@ -734,7 +739,11 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     // reasoning effort default to thinking=off on the Host so Turn 1 streams
     // without hidden-CoT latency.
     final sameHost = identical(ref.read(activeConnectionProvider).value?.client, conn.client);
-    if (sameHost && ref.read(eduEditionProvider) && ref.read(pendingModelProvider) == null) {
+    if (sameHost &&
+        selectionRevision != null &&
+        ref.read(eduEditionProvider) &&
+        ref.read(currentSessionProvider.notifier).selectionRevision == selectionRevision &&
+        ref.read(pendingModelProvider) == null) {
       final eduOff = eduDefaultOffSelection(ref.read(currentModelCatalogProvider));
       if (eduOff != null) {
         try {
