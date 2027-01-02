@@ -5,6 +5,7 @@
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/edu_edition.dart';
+import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/models_state.dart';
 import 'package:dsh_app/state/read_list_identity.dart';
 import 'package:dsh_app/state/sessions_state.dart';
@@ -16,6 +17,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../chat/support/harness.dart';
+import '../phone/support.dart' show FixedActiveHost;
 import '../plugins/support/fake_plugin_host.dart' show FakeMuxLink;
 
 const _off = ReasoningEffort('off', 'Off', null);
@@ -244,12 +246,21 @@ void main() {
       List<Map<String, Object?>>? efforts,
       ModelSelection? pendingModel,
       bool replaceDraft = false,
+      HostRef target = HostRef.local,
+      bool replaceScope = false,
     }) async {
       final host = _FakeSessionHost(_hostCatalogJson(persistedEffort: persistedEffort, efforts: efforts));
       final client = DshClient.withCarrier(host);
-      final conn = HostConnection(client: client, isLocal: true);
+      final conn = HostConnection(
+        client: client,
+        isLocal: target.isLocal,
+        kind: target.kind,
+        hostId: target.isLocal ? null : target.id,
+        workingDirectory: target.isLocal ? null : '/workspace',
+      );
       final container = ProviderContainer(
         overrides: [
+          activeHostProvider.overrideWith(() => FixedActiveHost(target)),
           eduEditionProvider.overrideWithValue(edu),
           activeConnectionProvider.overrideWithValue(AsyncData<HostConnection?>(conn)),
           readListLiveConnectionProvider.overrideWithValue(conn),
@@ -272,6 +283,10 @@ void main() {
       if (replaceDraft) {
         host.onCreate = () => container.read(currentSessionProvider.notifier).select(null);
       }
+      if (replaceScope) {
+        container.read(modelSelectionScopeProvider);
+        host.onCreate = () => container.invalidate(modelSelectionScopeProvider);
+      }
       final id = await container.read(sessionsProvider.notifier).createForConnection(conn, isCurrent: () => true);
       expect(id, 'fresh-edu-1');
       return host;
@@ -291,6 +306,18 @@ void main() {
 
     test('a new draft supersedes the automatic model write even when both selections are null', () async {
       final host = await createSession(edu: true, replaceDraft: true);
+      expect(host.selectModelRequests(), isEmpty);
+    });
+
+    for (final target in const [HostRef.ssh('ssh'), HostRef.relay('relay')]) {
+      test('never writes an automatic EDU default to ${target.kind}', () async {
+        final host = await createSession(edu: true, target: target);
+        expect(host.selectModelRequests(), isEmpty);
+      });
+    }
+
+    test('a replaced model selection scope retires the automatic write', () async {
+      final host = await createSession(edu: true, replaceScope: true);
       expect(host.selectModelRequests(), isEmpty);
     });
 

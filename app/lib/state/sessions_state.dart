@@ -701,9 +701,17 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     checkCurrent();
     // A second new-chat choice also has a null ID. selectModel may persist a
     // Host default, so an abandoned creation must not issue that write.
-    final selectionRevision = ref.read(eduEditionProvider)
-        ? ref.read(currentSessionProvider.notifier).selectionRevision
+    final modelScope = conn.isLocal && ref.read(eduEditionProvider) && ref.read(activeHostProvider).isLocal
+        ? ref.read(modelSelectionScopeProvider)
         : null;
+    final generation = modelScope == null ? null : conn.client.mux.generation;
+    final selectionRevision = modelScope == null ? null : ref.read(currentSessionProvider.notifier).selectionRevision;
+    bool ownsModelScope() =>
+        modelScope != null &&
+        owner.mounted &&
+        identical(ref.read(activeConnectionProvider).value?.client, conn.client) &&
+        identical(conn.client.mux.generation, generation) &&
+        identical(ref.read(modelSelectionScopeProvider), modelScope);
     // Remote hosts: the working directory configured for that host, else the
     // workspace used last (as the official client does), else the remote DSH's
     // own default.
@@ -738,9 +746,7 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     // Fresh EDU sessions without an explicit pending model pick or persisted
     // reasoning effort default to thinking=off on the Host so Turn 1 streams
     // without hidden-CoT latency.
-    final sameHost = identical(ref.read(activeConnectionProvider).value?.client, conn.client);
-    if (sameHost &&
-        selectionRevision != null &&
+    if (ownsModelScope() &&
         ref.read(eduEditionProvider) &&
         ref.read(currentSessionProvider.notifier).selectionRevision == selectionRevision &&
         ref.read(pendingModelProvider) == null) {
@@ -753,7 +759,7 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
             model: eduOff.model,
             reasoningEffort: eduOff.reasoningEffort,
           );
-          if (owner.mounted && identical(ref.read(activeConnectionProvider).value?.client, conn.client)) {
+          if (ownsModelScope()) {
             ref.invalidate(modelCatalogProvider);
           }
         } catch (_) {
