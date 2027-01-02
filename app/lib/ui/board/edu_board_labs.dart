@@ -72,12 +72,18 @@ class EduLabView extends StatelessWidget {
       ),
       final EduLabIntegral integral => IntegralLabWidget(spec: integral, drawProgress: p),
       final EduLabVectorPlane plane => VectorPlaneLabWidget(spec: plane, drawProgress: p),
+      // Calculus and wave controls commit edits at the value change. Their
+      // end-of-gesture observations can also report an unchanged value.
       EduLabExprCalculus(:final spec) => ExprCalculusLabWidget(
         spec: spec,
         drawProgress: p,
-        onInteractionReport: report,
+        onInteractionReport: onInteractionReport,
       ),
-      EduLabSignalWave(:final spec) => SignalWaveLabWidget(spec: spec, drawProgress: p, onInteractionReport: report),
+      EduLabSignalWave(:final spec) => SignalWaveLabWidget(
+        spec: spec,
+        drawProgress: p,
+        onInteractionReport: onInteractionReport,
+      ),
       EduLabProbability(:final spec) => ProbabilityLabWidget(spec: spec, drawProgress: p, onInteractionReport: report),
       EduLabMatrixSteps(:final spec) => MatrixStepsLabWidget(spec: spec, drawProgress: p, onInteractionReport: report),
       EduLabConceptMap(:final spec) => ConceptMapLabWidget(spec: spec, onInteractionReport: report),
