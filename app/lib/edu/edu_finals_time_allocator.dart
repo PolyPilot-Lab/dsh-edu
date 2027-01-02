@@ -8,6 +8,7 @@
 // Kept pure Dart (zero lib/ui/ imports) to obey test/arch/import_direction_test.dart.
 
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'edu_fsrs_scheduler.dart';
 
@@ -291,6 +292,7 @@ final class EduFinalsAllocationPlan {
 
 final class _TopicRuntime {
   _TopicRuntime({
+    required this.denseIndex,
     required this.subject,
     required this.topic,
     required this.examDateUtc,
@@ -299,8 +301,9 @@ final class _TopicRuntime {
     required this.beforeRetention,
     required this.bestDeltaR,
     required this.alreadyRetained,
-  });
+  }) : globalKey = '${subject.id}::${topic.id}';
 
+  final int denseIndex;
   final EduAllocatorSubject subject;
   final EduAllocatorTopic topic;
   final DateTime examDateUtc;
@@ -309,21 +312,76 @@ final class _TopicRuntime {
   final double beforeRetention;
   final double bestDeltaR;
   final bool alreadyRetained;
+  final String globalKey;
 
-  String get globalKey => '${subject.id}::${topic.id}';
   double get priorityWeight =>
       (topic.repeatSlipEscalated ? eduDefaultRepeatSlipWeight : 1.0) *
       (!topic.verifiedClosedBook ? eduDefaultUnverifiedWeight : 1.0);
+}
+
+final class _AllocatorWorkspace {
+  _AllocatorWorkspace({
+    required int topicCount,
+    required int horizonDays,
+    required this.topicCost,
+    required this.directPrereqIndices,
+    required this.sortedDirectPrereqIndices,
+    required this.transitiveAncestorIndices,
+    required this.allTopics,
+  }) : tempRem = Int32List(horizonDays),
+       tempScheduledDay = Int32List(topicCount),
+       inClosureMark = Int32List(topicCount),
+       closurePosByIndex = Int32List(topicCount),
+       ancestorsCostInClosure = Int32List(topicCount),
+       assignedDayByIndex = Int32List(topicCount),
+       visitMark = Int32List(topicCount),
+       inStackMark = Int32List(topicCount),
+       activeFlag = Uint8List(topicCount),
+       trailTopic = Int32List(maxShiftSteps + 1),
+       trailFromDay = Int32List(maxShiftSteps + 1),
+       trailToDay = Int32List(maxShiftSteps + 1),
+       afterRCacheByTopic = List<Float64List?>.filled(topicCount, null);
+
+  static const int maxShiftSteps = 256;
+
+  final Int32List topicCost;
+  final List<List<int>> directPrereqIndices;
+  final List<List<int>> sortedDirectPrereqIndices;
+  final List<List<int>> transitiveAncestorIndices;
+  final List<_TopicRuntime> allTopics;
+
+  final Int32List tempRem;
+  final Int32List tempScheduledDay;
+  final Int32List inClosureMark;
+  final Int32List closurePosByIndex;
+  final Int32List ancestorsCostInClosure;
+  final Int32List assignedDayByIndex;
+  final Int32List visitMark;
+  final Int32List inStackMark;
+  final Uint8List activeFlag;
+  final List<int> activeList = <int>[];
+  final List<int> ancScratch = <int>[];
+  final List<int> ancNonCoveringTmp = <int>[];
+  final Int32List trailTopic;
+  final Int32List trailFromDay;
+  final Int32List trailToDay;
+  final Set<String> infeasibleShiftMemo = <String>{};
+  final List<Float64List?> afterRCacheByTopic;
+
+  int closureGen = 0;
+  int visitGen = 0;
+  bool lastSingleMoveOrderCouldDiffer = false;
 }
 
 final class _ClusterPlacement {
   const _ClusterPlacement({
     required this.anchor,
     required this.orderedTopics,
-    required this.dayByGlobalKey,
-    required this.afterRetentionByGlobalKey,
-    required this.shiftedDayByGlobalKey,
-    required this.shiftedAfterRetentionByGlobalKey,
+    required this.assignedDays,
+    required this.afterRetentions,
+    required this.shiftedIndices,
+    required this.shiftedDays,
+    required this.shiftedAfterRetentions,
     required this.totalCost,
     required this.weightedGain,
     required this.rawPointsGain,
@@ -333,16 +391,22 @@ final class _ClusterPlacement {
 
   final _TopicRuntime anchor;
   final List<_TopicRuntime> orderedTopics;
-  final Map<String, int> dayByGlobalKey;
-  final Map<String, double> afterRetentionByGlobalKey;
-  final Map<String, int> shiftedDayByGlobalKey;
-  final Map<String, double> shiftedAfterRetentionByGlobalKey;
+  final Int32List assignedDays;
+  final Float64List afterRetentions;
+  final Int32List shiftedIndices;
+  final Int32List shiftedDays;
+  final Float64List shiftedAfterRetentions;
   final int totalCost;
   final double weightedGain;
   final double rawPointsGain;
   final double roi;
   final double scarcityAdjustedRoi;
+
+  bool get hasShifts => shiftedIndices.isNotEmpty;
 }
+
+final Int32List _emptyInt32List = Int32List(0);
+final Float64List _emptyFloat64List = Float64List(0);
 
 /// Allocates scarce pre-exam study minutes across multiple subjects using joint
 /// marginal-ROI water-filling under exact FSRS-5 power-law forgetting physics.
@@ -455,6 +519,7 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
           bestDeltaR < eduAlreadyRetainedMinDeltaR;
 
       final rt = _TopicRuntime(
+        denseIndex: allTopics.length,
         subject: subject,
         topic: topic,
         examDateUtc: examUtc,
@@ -470,22 +535,109 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
     topicsBySubject[subject.id] = map;
   }
 
-  final runtimeByGlobalKey = <String, _TopicRuntime>{
-    for (final rt in allTopics) rt.globalKey: rt,
-  };
+  final topicCount = allTopics.length;
   final horizonDays = maxEligibleDayIndex >= 0 ? maxEligibleDayIndex + 1 : 0;
-  final remainingCapacity = List<int>.filled(horizonDays, studyBudgetPerDay);
-  final scheduledDayByKey = <String, int>{};
-  final scheduledAfterRByKey = <String, double>{};
+  final remainingCapacity = Int32List(horizonDays)..fillRange(0, horizonDays, studyBudgetPerDay);
+  final scheduledDayByIndex = Int32List(topicCount)..fillRange(0, topicCount, -1);
+  final scheduledAfterRByIndex = Float64List(topicCount)..fillRange(0, topicCount, -1.0);
   final scheduledBlocksByDay = <int, List<EduAllocatedBlock>>{
     for (var d = 0; d < horizonDays; d++) d: <EduAllocatedBlock>[],
   };
 
+  // Precompute static per-topic costs and dependency adjacency lists once so
+  // backtracking never re-traverses static prerequisite DAGs or hashes strings.
+  final topicCost = Int32List(topicCount);
+  final directPrereqIndices = List<List<int>>.filled(topicCount, const <int>[]);
+  final sortedDirectPrereqIndices = List<List<int>>.filled(topicCount, const <int>[]);
+  for (var idx = 0; idx < topicCount; idx++) {
+    final rt = allTopics[idx];
+    topicCost[idx] = rt.topic.effectiveCostMinutes;
+    if (rt.topic.prerequisites.isEmpty) continue;
+    final subjectMap = topicsBySubject[rt.subject.id]!;
+    final seen = <int>{};
+    final direct = <int>[];
+    for (final pid in rt.topic.prerequisites) {
+      final prt = subjectMap[pid];
+      if (prt == null || prt.alreadyRetained) continue;
+      if (seen.add(prt.denseIndex)) {
+        direct.add(prt.denseIndex);
+      }
+    }
+    if (direct.isNotEmpty) {
+      directPrereqIndices[idx] = direct;
+      final sorted = List<int>.of(direct)
+        ..sort((a, b) => allTopics[a].topic.id.compareTo(allTopics[b].topic.id));
+      sortedDirectPrereqIndices[idx] = sorted;
+    }
+  }
+
+  // Precompute all transitive non-retained ancestors per topic, pre-sorted by
+  // (points asc, id asc) so scheduledAncestorsOnDay needs only a linear scan.
+  final transitiveAncestorIndices = List<List<int>>.filled(topicCount, const <int>[]);
+  final ancSeenMark = Int32List(topicCount);
+  var ancSeenGen = 0;
+  final ancStack = <int>[];
+  for (var idx = 0; idx < topicCount; idx++) {
+    final direct = directPrereqIndices[idx];
+    if (direct.isEmpty) continue;
+    ancSeenGen++;
+    ancSeenMark[idx] = ancSeenGen;
+    ancStack.addAll(direct);
+    final ancestors = <int>[];
+    while (ancStack.isNotEmpty) {
+      final pIdx = ancStack.removeLast();
+      if (ancSeenMark[pIdx] == ancSeenGen) continue;
+      ancSeenMark[pIdx] = ancSeenGen;
+      ancestors.add(pIdx);
+      final pDirect = directPrereqIndices[pIdx];
+      if (pDirect.isNotEmpty) {
+        ancStack.addAll(pDirect);
+      }
+    }
+    if (ancestors.isNotEmpty) {
+      ancestors.sort((a, b) {
+        final byPts = allTopics[a].topic.effectivePoints.compareTo(allTopics[b].topic.effectivePoints);
+        if (byPts != 0) return byPts;
+        return allTopics[a].topic.id.compareTo(allTopics[b].topic.id);
+      });
+      transitiveAncestorIndices[idx] = ancestors;
+    }
+  }
+
+  final workspace = _AllocatorWorkspace(
+    topicCount: topicCount,
+    horizonDays: horizonDays,
+    topicCost: topicCost,
+    directPrereqIndices: directPrereqIndices,
+    sortedDirectPrereqIndices: sortedDirectPrereqIndices,
+    transitiveAncestorIndices: transitiveAncestorIndices,
+    allTopics: allTopics,
+  );
+
+  double cachedAfterRetention(int topicIdx, int dayIndex) {
+    var row = workspace.afterRCacheByTopic[topicIdx];
+    if (row == null) {
+      row = Float64List(horizonDays)..fillRange(0, horizonDays, -1.0);
+      workspace.afterRCacheByTopic[topicIdx] = row;
+    }
+    final cached = row[dayIndex];
+    if (cached >= 0.0) return cached;
+    final rt = allTopics[topicIdx];
+    final computed = _computeAfterRetention(
+      topic: rt.topic,
+      subject: rt.subject,
+      studyUtc: studyInstantUtc(dayIndex),
+      examUtc: rt.examDateUtc,
+      scheduler: scheduler,
+    );
+    row[dayIndex] = computed;
+    return computed;
+  }
+
   // Iteratively pick the feasible unscheduled dependency-closed cluster with
   // the highest marginal expected exam-day score retention gain per minute.
-  final unschedulableKeys = <String>{};
+  final unschedulableByIndex = Uint8List(topicCount);
   while (horizonDays > 0 && studyBudgetPerDay > 0) {
-    final scheduledKeys = scheduledDayByKey.keys.toSet();
     // Measure current pre-exam capacity scarcity per subject (urgent remaining
     // demand / remaining capacity before that subject's exam). Used purely as a
     // subtle deadline-protection tie/scarcity weight for high-ROI topics; NEVER
@@ -495,43 +647,43 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
       topicsBySubject: topicsBySubject,
       subjectDaysUntilExam: subjectDaysUntilExam,
       remainingCapacity: remainingCapacity,
-      scheduledKeys: scheduledKeys,
+      scheduledDayByIndex: scheduledDayByIndex,
     );
 
     _ClusterPlacement? best;
-    for (final anchor in allTopics) {
+    for (var anchorIdx = 0; anchorIdx < topicCount; anchorIdx++) {
+      final anchor = allTopics[anchorIdx];
       if (anchor.alreadyRetained) continue;
       if (anchor.lastEligibleDayIndex < 0) continue;
       if (anchor.topic.effectivePoints <= 0) continue;
-      if (scheduledKeys.contains(anchor.globalKey)) continue;
-      if (unschedulableKeys.contains(anchor.globalKey)) continue;
+      if (scheduledDayByIndex[anchorIdx] >= 0) continue;
+      if (unschedulableByIndex[anchorIdx] != 0) continue;
 
-      final subjectTopics = topicsBySubject[anchor.subject.id]!;
       final closure = _buildUnscheduledClosure(
         anchor: anchor,
-        subjectTopics: subjectTopics,
-        scheduledKeys: scheduledKeys,
+        workspace: workspace,
+        scheduledDayByIndex: scheduledDayByIndex,
       );
       if (closure.isEmpty) continue;
 
       _ClusterPlacement? tryPlacement({required bool preferSingleMove}) => _tryPlaceClusterLatestFeasible(
         anchor: anchor,
         closure: closure,
-        subjectTopics: subjectTopics,
-        runtimeByGlobalKey: runtimeByGlobalKey,
+        workspace: workspace,
         remainingCapacity: remainingCapacity,
-        scheduledDayByKey: scheduledDayByKey,
-        scheduledAfterRByKey: scheduledAfterRByKey,
-        studyInstantUtc: studyInstantUtc,
-        scheduler: scheduler,
+        scheduledDayByIndex: scheduledDayByIndex,
+        scheduledAfterRByIndex: scheduledAfterRByIndex,
+        cachedAfterRetention: cachedAfterRetention,
         scarcityFactor: scarcityBySubject[anchor.subject.id] ?? 1.0,
         preferSingleMove: preferSingleMove,
       );
 
       var placement = tryPlacement(preferSingleMove: true);
-      if (placement == null || placement.shiftedDayByGlobalKey.isNotEmpty) {
-        // Also try low-cost combination shifts whenever single-move fails or shifts
-        // existing prerequisites, keeping whichever positive-gain plan ranks higher.
+      if (workspace.lastSingleMoveOrderCouldDiffer &&
+          (placement == null || placement.hasShifts)) {
+        // Also try low-cost combination shifts whenever single-move ordering
+        // actually differed and single-move failed or shifted existing prereqs,
+        // keeping whichever positive-gain plan ranks higher.
         final alt = tryPlacement(preferSingleMove: false);
         if (alt != null && alt.weightedGain > 0) {
           if (placement == null || placement.weightedGain <= 0 || _isBetterPlacement(alt, placement)) {
@@ -540,7 +692,7 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
         }
       }
       if (placement == null || placement.weightedGain <= 0) {
-        unschedulableKeys.add(anchor.globalKey);
+        unschedulableByIndex[anchorIdx] = 1;
         continue;
       }
       if (best == null || _isBetterPlacement(placement, best)) {
@@ -550,26 +702,28 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
 
     if (best == null) break;
 
-    if (best.shiftedDayByGlobalKey.isNotEmpty) {
-      unschedulableKeys.clear();
+    if (best.hasShifts) {
+      unschedulableByIndex.fillRange(0, topicCount, 0);
     } else {
       // Scheduling any topic in a subject can shrink other topics' unscheduled
       // prerequisite closures in that subject, making them newly schedulable.
-      final subjectPrefix = '${best.anchor.subject.id}::';
-      unschedulableKeys.removeWhere((k) => k.startsWith(subjectPrefix));
+      final subjectId = best.anchor.subject.id;
+      for (final rt in topicsBySubject[subjectId]!.values) {
+        unschedulableByIndex[rt.denseIndex] = 0;
+      }
     }
 
     // Atomically relocate any blocking already-scheduled prerequisites that
     // were left-shifted to make room while preserving prerequisite ordering.
-    for (final entry in best.shiftedDayByGlobalKey.entries) {
-      final globalKey = entry.key;
-      final newDay = entry.value;
-      final oldDay = scheduledDayByKey[globalKey]!;
+    for (var s = 0; s < best.shiftedIndices.length; s++) {
+      final sIdx = best.shiftedIndices[s];
+      final newDay = best.shiftedDays[s];
+      final oldDay = scheduledDayByIndex[sIdx];
       if (oldDay == newDay) continue;
 
-      final rt = runtimeByGlobalKey[globalKey]!;
-      final cost = rt.topic.effectiveCostMinutes;
-      final newAfterR = best.shiftedAfterRetentionByGlobalKey[globalKey]!;
+      final rt = allTopics[sIdx];
+      final cost = topicCost[sIdx];
+      final newAfterR = best.shiftedAfterRetentions[s];
 
       final oldList = scheduledBlocksByDay[oldDay]!;
       final idx = oldList.indexWhere((b) => b.subjectId == rt.subject.id && b.topicId == rt.topic.id);
@@ -577,8 +731,8 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
 
       remainingCapacity[oldDay] += cost;
       remainingCapacity[newDay] -= cost;
-      scheduledDayByKey[globalKey] = newDay;
-      scheduledAfterRByKey[globalKey] = newAfterR;
+      scheduledDayByIndex[sIdx] = newDay;
+      scheduledAfterRByIndex[sIdx] = newAfterR;
 
       scheduledBlocksByDay[newDay]!.add(
         _makeAllocatedBlock(
@@ -592,14 +746,15 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
     }
 
     // Commit newly placed cluster blocks atomically.
-    for (final rt in best.orderedTopics) {
-      final assignedDay = best.dayByGlobalKey[rt.globalKey]!;
-      final afterR = best.afterRetentionByGlobalKey[rt.globalKey]!;
-      final cost = rt.topic.effectiveCostMinutes;
+    for (var i = 0; i < best.orderedTopics.length; i++) {
+      final rt = best.orderedTopics[i];
+      final assignedDay = best.assignedDays[i];
+      final afterR = best.afterRetentions[i];
+      final cost = topicCost[rt.denseIndex];
 
       remainingCapacity[assignedDay] -= cost;
-      scheduledDayByKey[rt.globalKey] = assignedDay;
-      scheduledAfterRByKey[rt.globalKey] = afterR;
+      scheduledDayByIndex[rt.denseIndex] = assignedDay;
+      scheduledAfterRByIndex[rt.denseIndex] = afterR;
 
       scheduledBlocksByDay[assignedDay]!.add(
         _makeAllocatedBlock(
@@ -607,7 +762,7 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
           dayIndex: assignedDay,
           dayDate: dayDateForIndex(assignedDay),
           afterRetention: afterR,
-          isPrerequisiteSupport: rt.globalKey != best.anchor.globalKey,
+          isPrerequisiteSupport: rt.denseIndex != best.anchor.denseIndex,
         ),
       );
     }
@@ -668,8 +823,8 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
       totalPts += pts;
       beforePts += pts * rt.beforeRetention;
 
-      if (scheduledAfterRByKey.containsKey(rt.globalKey)) {
-        final afterR = scheduledAfterRByKey[rt.globalKey]!;
+      if (scheduledDayByIndex[rt.denseIndex] >= 0) {
+        final afterR = scheduledAfterRByIndex[rt.denseIndex];
         afterPts += pts * afterR;
         allocMins += topic.effectiveCostMinutes;
         scheduledIds.add(topic.id);
@@ -811,8 +966,8 @@ Map<String, double> _computeSubjectScarcity({
   required List<EduAllocatorSubject> subjects,
   required Map<String, Map<String, _TopicRuntime>> topicsBySubject,
   required Map<String, int> subjectDaysUntilExam,
-  required List<int> remainingCapacity,
-  required Set<String> scheduledKeys,
+  required Int32List remainingCapacity,
+  required Int32List scheduledDayByIndex,
 }) {
   final out = <String, double>{};
   for (final subject in subjects) {
@@ -828,7 +983,7 @@ Map<String, double> _computeSubjectScarcity({
     }
     var demand = 0;
     for (final rt in topicsBySubject[subject.id]!.values) {
-      if (rt.alreadyRetained || scheduledKeys.contains(rt.globalKey)) continue;
+      if (rt.alreadyRetained || scheduledDayByIndex[rt.denseIndex] >= 0) continue;
       demand += rt.topic.effectiveCostMinutes;
     }
     if (avail <= 0 || demand <= 0) {
@@ -848,34 +1003,35 @@ Map<String, double> _computeSubjectScarcity({
 /// non-retained prerequisites ending with [anchor].
 List<_TopicRuntime> _buildUnscheduledClosure({
   required _TopicRuntime anchor,
-  required Map<String, _TopicRuntime> subjectTopics,
-  required Set<String> scheduledKeys,
+  required _AllocatorWorkspace workspace,
+  required Int32List scheduledDayByIndex,
 }) {
   final ordered = <_TopicRuntime>[];
-  final visited = <String>{};
-  final inStack = <String>{};
+  final gen = ++workspace.visitGen;
+  final visitMark = workspace.visitMark;
+  final inStackMark = workspace.inStackMark;
+  final sortedPrereqs = workspace.sortedDirectPrereqIndices;
+  final allTopics = workspace.allTopics;
 
-  void visit(_TopicRuntime node) {
-    if (visited.contains(node.topic.id)) return;
-    if (inStack.contains(node.topic.id)) return; // Cycle-safe break.
-    inStack.add(node.topic.id);
+  void visit(int idx) {
+    if (visitMark[idx] == gen || inStackMark[idx] == gen) return;
+    inStackMark[idx] = gen;
 
-    // Deterministic prerequisite visitation order.
-    final prereqIds = [...node.topic.prerequisites]..sort();
-    for (final prereqId in prereqIds) {
-      final prereq = subjectTopics[prereqId];
-      if (prereq == null) continue;
-      if (prereq.alreadyRetained || scheduledKeys.contains(prereq.globalKey)) continue;
-      visit(prereq);
+    final prereqs = sortedPrereqs[idx];
+    for (var i = 0; i < prereqs.length; i++) {
+      final pIdx = prereqs[i];
+      if (scheduledDayByIndex[pIdx] >= 0) continue;
+      visit(pIdx);
     }
 
-    inStack.remove(node.topic.id);
-    if (visited.add(node.topic.id)) {
-      ordered.add(node);
+    inStackMark[idx] = 0;
+    if (visitMark[idx] != gen) {
+      visitMark[idx] = gen;
+      ordered.add(allTopics[idx]);
     }
   }
 
-  visit(anchor);
+  visit(anchor.denseIndex);
   return ordered;
 }
 
@@ -891,42 +1047,61 @@ List<_TopicRuntime> _buildUnscheduledClosure({
 _ClusterPlacement? _tryPlaceClusterLatestFeasible({
   required _TopicRuntime anchor,
   required List<_TopicRuntime> closure,
-  required Map<String, _TopicRuntime> subjectTopics,
-  required Map<String, _TopicRuntime> runtimeByGlobalKey,
-  required List<int> remainingCapacity,
-  required Map<String, int> scheduledDayByKey,
-  required Map<String, double> scheduledAfterRByKey,
-  required DateTime Function(int dayIndex) studyInstantUtc,
-  required EduFsrsScheduler scheduler,
+  required _AllocatorWorkspace workspace,
+  required Int32List remainingCapacity,
+  required Int32List scheduledDayByIndex,
+  required Float64List scheduledAfterRByIndex,
+  required double Function(int topicIdx, int dayIndex) cachedAfterRetention,
   required double scarcityFactor,
   required bool preferSingleMove,
 }) {
-  final closureIds = {for (final rt in closure) rt.topic.id};
+  workspace.lastSingleMoveOrderCouldDiffer = false;
+
+  final closureGen = ++workspace.closureGen;
+  final inClosureMark = workspace.inClosureMark;
+  final closurePosByIndex = workspace.closurePosByIndex;
+  final ancestorsCostInClosure = workspace.ancestorsCostInClosure;
+  final assignedDayByIndex = workspace.assignedDayByIndex;
+  final topicCost = workspace.topicCost;
+  final directPrereqIndices = workspace.directPrereqIndices;
+  final transitiveAncestorIndices = workspace.transitiveAncestorIndices;
+  final allTopics = workspace.allTopics;
+
+  for (var i = 0; i < closure.length; i++) {
+    final idx = closure[i].denseIndex;
+    inClosureMark[idx] = closureGen;
+    closurePosByIndex[idx] = i;
+    assignedDayByIndex[idx] = -1;
+  }
 
   // Exact minimum free capacity needed in days 0..d when placing [rt] on day d:
   // sum of costs of [rt] plus all of its transitive ancestors inside [closure]
   // (all of which must be placed on days <= d). For the anchor (closure.last),
   // this equals the entire closure's total cost.
-  final ancestorsCostInClosure = <String, int>{};
-  for (final rt in closure) {
+  final visitMark = workspace.visitMark;
+  final stack = <int>[];
+  for (var i = 0; i < closure.length; i++) {
+    final rootIdx = closure[i].denseIndex;
+    final vGen = ++workspace.visitGen;
+    visitMark[rootIdx] = vGen;
+    stack.add(rootIdx);
     var sum = 0;
-    final seen = <String>{rt.topic.id};
-    final stack = <String>[rt.topic.id];
     while (stack.isNotEmpty) {
-      final tid = stack.removeLast();
-      final node = subjectTopics[tid];
-      if (node == null) continue;
-      sum += node.topic.effectiveCostMinutes;
-      for (final pid in node.topic.prerequisites) {
-        if (closureIds.contains(pid) && seen.add(pid)) {
-          stack.add(pid);
+      final tidx = stack.removeLast();
+      sum += topicCost[tidx];
+      final prereqs = directPrereqIndices[tidx];
+      for (var p = 0; p < prereqs.length; p++) {
+        final pIdx = prereqs[p];
+        if (inClosureMark[pIdx] == closureGen && visitMark[pIdx] != vGen) {
+          visitMark[pIdx] = vGen;
+          stack.add(pIdx);
         }
       }
     }
-    ancestorsCostInClosure[rt.topic.id] = sum;
+    ancestorsCostInClosure[rootIdx] = sum;
   }
 
-  // Exact O(d) feasibility pre-check BEFORE allocating mutable workspace copies:
+  // Exact O(d) feasibility pre-check BEFORE copying mutable workspace arrays:
   // left-shifting only redistributes blocks inside 0..anchorMaxDay, so total
   // free capacity in 0..anchorMaxDay cannot increase and must cover the closure.
   final anchorMaxDay = math.min(anchor.lastEligibleDayIndex, remainingCapacity.length - 1);
@@ -935,56 +1110,74 @@ _ClusterPlacement? _tryPlaceClusterLatestFeasible({
   for (var day = 0; day <= anchorMaxDay; day++) {
     initialFreeUpToAnchor += remainingCapacity[day];
   }
-  final totalClosureCost = ancestorsCostInClosure[anchor.topic.id]!;
+  final totalClosureCost = ancestorsCostInClosure[anchor.denseIndex];
   if (initialFreeUpToAnchor < totalClosureCost) return null;
 
-  var tempRem = List<int>.of(remainingCapacity);
-  var tempScheduledDay = Map<String, int>.of(scheduledDayByKey);
-  var shiftedKeys = <String>{};
+  final tempRem = workspace.tempRem..setAll(0, remainingCapacity);
+  final tempScheduledDay = workspace.tempScheduledDay..setAll(0, scheduledDayByIndex);
+  final activeFlag = workspace.activeFlag;
+  final activeList = workspace.activeList..clear();
+  final ancScratch = workspace.ancScratch..clear();
+  final ancNonCoveringTmp = workspace.ancNonCoveringTmp;
+  final trailTopic = workspace.trailTopic;
+  final trailFromDay = workspace.trailFromDay;
+  final trailToDay = workspace.trailToDay;
+  final infeasibleShiftMemo = workspace.infeasibleShiftMemo..clear();
+  var trailLen = 0;
 
   // Precompute direct dependents inside this closure so when placing backwards
   // (from anchor toward earliest prereqs), each prereq is bounded <= min day of
   // its dependents in the closure.
-  final dependentsInClosure = <String, List<String>>{
-    for (final rt in closure) rt.topic.id: <String>[],
-  };
-  for (final rt in closure) {
-    for (final prereqId in rt.topic.prerequisites) {
-      if (closureIds.contains(prereqId) && prereqId != rt.topic.id) {
-        dependentsInClosure[prereqId]!.add(rt.topic.id);
+  final dependentsInClosure = List<List<int>?>.filled(closure.length, null);
+  for (var i = 0; i < closure.length; i++) {
+    final rtIdx = closure[i].denseIndex;
+    final prereqs = directPrereqIndices[rtIdx];
+    for (var p = 0; p < prereqs.length; p++) {
+      final pIdx = prereqs[p];
+      if (pIdx != rtIdx && inClosureMark[pIdx] == closureGen) {
+        final pPos = closurePosByIndex[pIdx];
+        (dependentsInClosure[pPos] ??= <int>[]).add(rtIdx);
       }
     }
   }
 
-  // Collects all already-scheduled ancestor prerequisites of [node] within the
-  // same subject (cycle-safe, stopping at alreadyRetained boundaries just like
-  // _buildUnscheduledClosure) so blocking prereqs sitting on full days can be
-  // left-shifted out of the way.
-  List<_TopicRuntime> scheduledAncestorsOnDay(_TopicRuntime node, int day) {
-    final result = <_TopicRuntime>[];
-    final seen = <String>{node.topic.id};
-    final queue = <String>[...node.topic.prerequisites];
-    while (queue.isNotEmpty) {
-      final pid = queue.removeLast();
-      if (!seen.add(pid)) continue;
-      final prt = subjectTopics[pid];
-      if (prt == null || prt.alreadyRetained) continue;
-      if (tempScheduledDay[prt.globalKey] == day) {
-        result.add(prt);
+  // Appends pre-sorted already-scheduled transitive ancestors of [nodeIdx]
+  // currently placed on [day] onto [ancScratch] and returns the new length.
+  // Pre-sorting transitiveAncestorIndices by (points asc, id asc) avoids both
+  // repeated graph traversals and repeated sorts/allocations during backtracking.
+  int collectScheduledAncestorsOnDay(int nodeIdx, int day, int shortfall, {required bool excludeActive}) {
+    final allAncs = transitiveAncestorIndices[nodeIdx];
+    final startLen = ancScratch.length;
+    if (allAncs.isEmpty) return startLen;
+    if (!preferSingleMove) {
+      for (var i = 0; i < allAncs.length; i++) {
+        final ancIdx = allAncs[i];
+        if (tempScheduledDay[ancIdx] != day) continue;
+        if (excludeActive && activeFlag[ancIdx] != 0) continue;
+        ancScratch.add(ancIdx);
       }
-      queue.addAll(prt.topic.prerequisites);
+      return ancScratch.length;
     }
-    // A smaller move can consume the only earlier slot that fits a sufficient one.
-    final shortfall = node.topic.effectiveCostMinutes - tempRem[day];
-    result.sort((a, b) {
-      final aCovers = a.topic.effectiveCostMinutes >= shortfall;
-      final bCovers = b.topic.effectiveCostMinutes >= shortfall;
-      if (preferSingleMove && aCovers != bCovers) return aCovers ? -1 : 1;
-      final byPts = a.topic.effectivePoints.compareTo(b.topic.effectivePoints);
-      if (byPts != 0) return byPts;
-      return a.topic.id.compareTo(b.topic.id);
-    });
-    return result;
+    var coveringCount = 0;
+    ancNonCoveringTmp.clear();
+    for (var i = 0; i < allAncs.length; i++) {
+      final ancIdx = allAncs[i];
+      if (tempScheduledDay[ancIdx] != day) continue;
+      if (excludeActive && activeFlag[ancIdx] != 0) continue;
+      if (topicCost[ancIdx] >= shortfall) {
+        ancScratch.add(ancIdx);
+        coveringCount++;
+      } else {
+        ancNonCoveringTmp.add(ancIdx);
+      }
+    }
+    if (coveringCount > 0 && ancNonCoveringTmp.isNotEmpty) {
+      workspace.lastSingleMoveOrderCouldDiffer = true;
+    }
+    if (ancNonCoveringTmp.isNotEmpty) {
+      ancScratch.addAll(ancNonCoveringTmp);
+    }
+    return ancScratch.length;
   }
 
   int prefixFreeCapacity(int upToDay) {
@@ -995,94 +1188,124 @@ _ClusterPlacement? _tryPlaceClusterLatestFeasible({
     return total;
   }
 
-  // Memoize proven-infeasible (globalKey, maxDay, active) shift queries against
+  // Memoize proven-infeasible (topicIdx, maxDay, active) shift queries against
   // a strictly monotonic epoch ID (rolled-back epochs are never reused for new
   // mutations) plus a hard recursion budget to guarantee bounded execution even
   // on fragmented overloaded DAGs.
   var stateEpoch = 0;
   var nextEpoch = 1;
-  var remainingShiftSteps = 256;
-  final infeasibleShiftMemo = <String>{};
+  var remainingShiftSteps = _AllocatorWorkspace.maxShiftSteps;
+
+  void rollbackTo(int mark, int savedEpoch) {
+    while (trailLen > mark) {
+      trailLen--;
+      final tIdx = trailTopic[trailLen];
+      final fromDay = trailFromDay[trailLen];
+      final toDay = trailToDay[trailLen];
+      final c = topicCost[tIdx];
+      tempRem[toDay] += c;
+      tempRem[fromDay] -= c;
+      tempScheduledDay[tIdx] = fromDay;
+    }
+    stateEpoch = savedEpoch;
+  }
+
+  String buildMemoKey(int epoch, int topicIdx, int maxDay) {
+    if (activeList.isEmpty) return '$epoch|$topicIdx|$maxDay|';
+    final sorted = List<int>.of(activeList)..sort();
+    return '$epoch|$topicIdx|$maxDay|${sorted.join(',')}';
+  }
 
   // Recursively left-shifts an already-scheduled topic to some day <= [maxDay]
   // without breaking any already-scheduled dependents (moving earlier strictly
   // preserves `day(prereq) <= day(dependent)` for existing dependents) while
   // transitively left-shifting any of its own scheduled prerequisites as needed.
-  bool shiftScheduledToAtMost(String globalKey, int maxDay, Set<String> active) {
-    final curDay = tempScheduledDay[globalKey];
-    if (curDay == null) return true;
+  bool shiftScheduledToAtMost(int topicIdx, int maxDay) {
+    final curDay = tempScheduledDay[topicIdx];
+    if (curDay < 0) return true;
     if (curDay <= maxDay) return true;
     if (maxDay < 0 || remainingShiftSteps <= 0) return false;
+    if (activeFlag[topicIdx] != 0) return false;
 
-    final rt = runtimeByGlobalKey[globalKey]!;
-    final cost = rt.topic.effectiveCostMinutes;
+    final cost = topicCost[topicIdx];
     // Left-shifting only redistributes blocks inside 0..maxDay, so total free
     // capacity in 0..maxDay must be at least cost.
     if (prefixFreeCapacity(maxDay) < cost) return false;
 
-    final activeKey = active.isEmpty ? '' : (active.toList()..sort()).join(',');
-    final memoKey = '$stateEpoch|$globalKey|$maxDay|$activeKey';
-    if (infeasibleShiftMemo.contains(memoKey)) return false;
+    final entryEpoch = stateEpoch;
+    String? memoKey;
+    if (infeasibleShiftMemo.isNotEmpty) {
+      memoKey = buildMemoKey(entryEpoch, topicIdx, maxDay);
+      if (infeasibleShiftMemo.contains(memoKey)) return false;
+    }
 
-    if (!active.add(globalKey)) return false;
+    activeFlag[topicIdx] = 1;
+    activeList.add(topicIdx);
     remainingShiftSteps--;
 
     for (var targetDay = maxDay; targetDay >= 0; targetDay--) {
       if (prefixFreeCapacity(targetDay) < cost) break;
       if (remainingShiftSteps <= 0) break;
 
-      List<_TopicRuntime>? ancestors;
+      final ancStart = ancScratch.length;
+      var ancEnd = ancStart;
       var maxRecoverable = tempRem[targetDay];
       if (tempRem[targetDay] < cost) {
-        ancestors = scheduledAncestorsOnDay(rt, targetDay);
-        for (final anc in ancestors) {
-          if (!active.contains(anc.globalKey)) {
-            maxRecoverable += anc.topic.effectiveCostMinutes;
-          }
+        ancEnd = collectScheduledAncestorsOnDay(
+          topicIdx,
+          targetDay,
+          cost - tempRem[targetDay],
+          excludeActive: true,
+        );
+        for (var i = ancStart; i < ancEnd; i++) {
+          maxRecoverable += topicCost[ancScratch[i]];
         }
-        if (maxRecoverable < cost) continue;
+        if (maxRecoverable < cost) {
+          ancScratch.length = ancStart;
+          continue;
+        }
       }
 
-      final snapRem = List<int>.of(tempRem);
-      final snapSched = Map<String, int>.of(tempScheduledDay);
-      final snapShifted = Set<String>.of(shiftedKeys);
+      final trailMark = trailLen;
       final snapEpoch = stateEpoch;
 
       // If targetDay lacks room, try left-shifting this node's own scheduled
       // ancestors currently occupying targetDay.
-      if (ancestors != null) {
-        for (final anc in ancestors) {
+      if (ancEnd > ancStart) {
+        for (var i = ancStart; i < ancEnd; i++) {
           if (tempRem[targetDay] >= cost || maxRecoverable < cost || remainingShiftSteps <= 0) break;
-          if (active.contains(anc.globalKey)) continue;
-          if (!shiftScheduledToAtMost(anc.globalKey, targetDay - 1, active)) {
-            maxRecoverable -= anc.topic.effectiveCostMinutes;
+          final ancIdx = ancScratch[i];
+          if (activeFlag[ancIdx] != 0) continue;
+          if (!shiftScheduledToAtMost(ancIdx, targetDay - 1)) {
+            maxRecoverable -= topicCost[ancIdx];
           }
         }
+        ancScratch.length = ancStart;
       }
 
       if (tempRem[targetDay] < cost) {
-        tempRem = snapRem;
-        tempScheduledDay = snapSched;
-        shiftedKeys = snapShifted;
-        stateEpoch = snapEpoch;
+        rollbackTo(trailMark, snapEpoch);
         continue;
       }
 
-      // Move rt from curDay -> targetDay.
+      // Move topicIdx from curDay -> targetDay.
       tempRem[curDay] += cost;
       tempRem[targetDay] -= cost;
-      tempScheduledDay[globalKey] = targetDay;
-      shiftedKeys.add(globalKey);
+      tempScheduledDay[topicIdx] = targetDay;
+      trailTopic[trailLen] = topicIdx;
+      trailFromDay[trailLen] = curDay;
+      trailToDay[trailLen] = targetDay;
+      trailLen++;
       stateEpoch = nextEpoch++;
 
-      // Ensure all direct scheduled prerequisites of rt now sit at <= targetDay.
+      // Ensure all direct scheduled prerequisites of topicIdx now sit at <= targetDay.
       var prereqsOk = true;
-      for (final prereqId in rt.topic.prerequisites) {
-        final prt = subjectTopics[prereqId];
-        if (prt == null || prt.alreadyRetained) continue;
-        final pDay = tempScheduledDay[prt.globalKey];
-        if (pDay != null && pDay > targetDay) {
-          if (!shiftScheduledToAtMost(prt.globalKey, targetDay, active)) {
+      final directPrereqs = directPrereqIndices[topicIdx];
+      for (var p = 0; p < directPrereqs.length; p++) {
+        final pIdx = directPrereqs[p];
+        final pDay = tempScheduledDay[pIdx];
+        if (pDay >= 0 && pDay > targetDay) {
+          if (!shiftScheduledToAtMost(pIdx, targetDay)) {
             prereqsOk = false;
             break;
           }
@@ -1090,33 +1313,35 @@ _ClusterPlacement? _tryPlaceClusterLatestFeasible({
       }
 
       if (prereqsOk) {
-        active.remove(globalKey);
+        activeList.removeLast();
+        activeFlag[topicIdx] = 0;
         return true;
       }
 
-      tempRem = snapRem;
-      tempScheduledDay = snapSched;
-      shiftedKeys = snapShifted;
-      stateEpoch = snapEpoch;
+      rollbackTo(trailMark, snapEpoch);
     }
 
-    active.remove(globalKey);
+    activeList.removeLast();
+    activeFlag[topicIdx] = 0;
     if (remainingShiftSteps > 0) {
-      infeasibleShiftMemo.add(memoKey);
+      infeasibleShiftMemo.add(memoKey ?? buildMemoKey(entryEpoch, topicIdx, maxDay));
     }
     return false;
   }
 
-  final assignedDayByTopicId = <String, int>{};
   for (var i = closure.length - 1; i >= 0; i--) {
     final rt = closure[i];
-    final cost = rt.topic.effectiveCostMinutes;
-    final requiredPrefixCost = ancestorsCostInClosure[rt.topic.id]!;
+    final rtIdx = rt.denseIndex;
+    final cost = topicCost[rtIdx];
+    final requiredPrefixCost = ancestorsCostInClosure[rtIdx];
     var latestAllowed = math.min(rt.lastEligibleDayIndex, tempRem.length - 1);
-    for (final depId in dependentsInClosure[rt.topic.id]!) {
-      final depDay = assignedDayByTopicId[depId];
-      if (depDay != null && depDay < latestAllowed) {
-        latestAllowed = depDay;
+    final deps = dependentsInClosure[i];
+    if (deps != null) {
+      for (var j = 0; j < deps.length; j++) {
+        final depDay = assignedDayByIndex[deps[j]];
+        if (depDay >= 0 && depDay < latestAllowed) {
+          latestAllowed = depDay;
+        }
       }
     }
     if (latestAllowed < 0 || prefixFreeCapacity(latestAllowed) < requiredPrefixCost) {
@@ -1127,36 +1352,42 @@ _ClusterPlacement? _tryPlaceClusterLatestFeasible({
     for (var d = latestAllowed; d >= 0; d--) {
       if (prefixFreeCapacity(d) < requiredPrefixCost) break;
 
-      List<_TopicRuntime>? ancestors;
+      final ancStart = ancScratch.length;
+      var ancEnd = ancStart;
       var maxRecoverable = tempRem[d];
       if (tempRem[d] < cost) {
-        ancestors = scheduledAncestorsOnDay(rt, d);
-        for (final anc in ancestors) {
-          maxRecoverable += anc.topic.effectiveCostMinutes;
+        ancEnd = collectScheduledAncestorsOnDay(
+          rtIdx,
+          d,
+          cost - tempRem[d],
+          excludeActive: false,
+        );
+        for (var j = ancStart; j < ancEnd; j++) {
+          maxRecoverable += topicCost[ancScratch[j]];
         }
-        if (maxRecoverable < cost) continue;
+        if (maxRecoverable < cost) {
+          ancScratch.length = ancStart;
+          continue;
+        }
       }
 
-      final snapRem = List<int>.of(tempRem);
-      final snapSched = Map<String, int>.of(tempScheduledDay);
-      final snapShifted = Set<String>.of(shiftedKeys);
+      final trailMark = trailLen;
       final snapEpoch = stateEpoch;
 
       // If day d is full, try left-shifting blocking scheduled ancestors off day d.
-      if (ancestors != null) {
-        for (final anc in ancestors) {
+      if (ancEnd > ancStart) {
+        for (var j = ancStart; j < ancEnd; j++) {
           if (tempRem[d] >= cost || maxRecoverable < cost || remainingShiftSteps <= 0) break;
-          if (!shiftScheduledToAtMost(anc.globalKey, d - 1, <String>{})) {
-            maxRecoverable -= anc.topic.effectiveCostMinutes;
+          final ancIdx = ancScratch[j];
+          if (!shiftScheduledToAtMost(ancIdx, d - 1)) {
+            maxRecoverable -= topicCost[ancIdx];
           }
         }
+        ancScratch.length = ancStart;
       }
 
       if (tempRem[d] < cost) {
-        tempRem = snapRem;
-        tempScheduledDay = snapSched;
-        shiftedKeys = snapShifted;
-        stateEpoch = snapEpoch;
+        rollbackTo(trailMark, snapEpoch);
         continue;
       }
 
@@ -1164,12 +1395,12 @@ _ClusterPlacement? _tryPlaceClusterLatestFeasible({
       tempRem[d] -= cost;
       stateEpoch = nextEpoch++;
       var prereqsOk = true;
-      for (final prereqId in rt.topic.prerequisites) {
-        final prt = subjectTopics[prereqId];
-        if (prt == null || prt.alreadyRetained) continue;
-        final pDay = tempScheduledDay[prt.globalKey];
-        if (pDay != null && pDay > d) {
-          if (!shiftScheduledToAtMost(prt.globalKey, d, <String>{})) {
+      final directPrereqs = directPrereqIndices[rtIdx];
+      for (var p = 0; p < directPrereqs.length; p++) {
+        final pIdx = directPrereqs[p];
+        final pDay = tempScheduledDay[pIdx];
+        if (pDay >= 0 && pDay > d) {
+          if (!shiftScheduledToAtMost(pIdx, d)) {
             prereqsOk = false;
             break;
           }
@@ -1181,62 +1412,74 @@ _ClusterPlacement? _tryPlaceClusterLatestFeasible({
         break;
       }
 
-      tempRem = snapRem;
-      tempScheduledDay = snapSched;
-      shiftedKeys = snapShifted;
-      stateEpoch = snapEpoch;
+      tempRem[d] += cost;
+      rollbackTo(trailMark, snapEpoch);
     }
 
     if (chosenDay < 0) return null;
-    assignedDayByTopicId[rt.topic.id] = chosenDay;
+    assignedDayByIndex[rtIdx] = chosenDay;
   }
 
-  final dayByGlobalKey = <String, int>{};
-  final afterRByGlobalKey = <String, double>{};
-  final shiftedDayByGlobalKey = <String, int>{};
-  final shiftedAfterRByGlobalKey = <String, double>{};
+  final assignedDays = Int32List(closure.length);
+  final afterRetentions = Float64List(closure.length);
   var totalCost = 0;
   var rawPointsGain = 0.0;
   var weightedGain = 0.0;
 
-  for (final rt in closure) {
-    final d = assignedDayByTopicId[rt.topic.id]!;
-    final afterR = _computeAfterRetention(
-      topic: rt.topic,
-      subject: rt.subject,
-      studyUtc: studyInstantUtc(d),
-      examUtc: rt.examDateUtc,
-      scheduler: scheduler,
-    );
+  for (var i = 0; i < closure.length; i++) {
+    final rt = closure[i];
+    final rtIdx = rt.denseIndex;
+    final d = assignedDayByIndex[rtIdx];
+    final afterR = cachedAfterRetention(rtIdx, d);
     final deltaR = math.max(0.0, afterR - rt.beforeRetention);
     final ptsGain = rt.topic.effectivePoints * deltaR;
 
-    dayByGlobalKey[rt.globalKey] = d;
-    afterRByGlobalKey[rt.globalKey] = afterR;
-    totalCost += rt.topic.effectiveCostMinutes;
+    assignedDays[i] = d;
+    afterRetentions[i] = afterR;
+    totalCost += topicCost[rtIdx];
     rawPointsGain += ptsGain;
     weightedGain += ptsGain * rt.priorityWeight;
   }
 
   // Honestly account for the FSRS-5 retention delta of any left-shifted prereqs.
-  for (final sKey in shiftedKeys) {
-    final origDay = scheduledDayByKey[sKey]!;
-    final newDay = tempScheduledDay[sKey]!;
-    if (newDay == origDay) continue;
-    final sRt = runtimeByGlobalKey[sKey]!;
-    final oldAfterR = scheduledAfterRByKey[sKey]!;
-    final newAfterR = _computeAfterRetention(
-      topic: sRt.topic,
-      subject: sRt.subject,
-      studyUtc: studyInstantUtc(newDay),
-      examUtc: sRt.examDateUtc,
-      scheduler: scheduler,
-    );
-    final shiftPtsDelta = sRt.topic.effectivePoints * (newAfterR - oldAfterR);
-    shiftedDayByGlobalKey[sKey] = newDay;
-    shiftedAfterRByGlobalKey[sKey] = newAfterR;
-    rawPointsGain += shiftPtsDelta;
-    weightedGain += shiftPtsDelta * sRt.priorityWeight;
+  var shiftedIndices = _emptyInt32List;
+  var shiftedDays = _emptyInt32List;
+  var shiftedAfterRetentions = _emptyFloat64List;
+  if (trailLen > 0) {
+    final seenShiftedGen = ++workspace.visitGen;
+    var shiftedCount = 0;
+    for (var k = 0; k < trailLen; k++) {
+      final sIdx = trailTopic[k];
+      if (visitMark[sIdx] == seenShiftedGen) continue;
+      visitMark[sIdx] = seenShiftedGen;
+      if (tempScheduledDay[sIdx] != scheduledDayByIndex[sIdx]) {
+        shiftedCount++;
+      }
+    }
+    if (shiftedCount > 0) {
+      shiftedIndices = Int32List(shiftedCount);
+      shiftedDays = Int32List(shiftedCount);
+      shiftedAfterRetentions = Float64List(shiftedCount);
+      final emitGen = ++workspace.visitGen;
+      var out = 0;
+      for (var k = 0; k < trailLen; k++) {
+        final sIdx = trailTopic[k];
+        if (visitMark[sIdx] == emitGen) continue;
+        visitMark[sIdx] = emitGen;
+        final newDay = tempScheduledDay[sIdx];
+        if (newDay == scheduledDayByIndex[sIdx]) continue;
+        final sRt = allTopics[sIdx];
+        final oldAfterR = scheduledAfterRByIndex[sIdx];
+        final newAfterR = cachedAfterRetention(sIdx, newDay);
+        final shiftPtsDelta = sRt.topic.effectivePoints * (newAfterR - oldAfterR);
+        shiftedIndices[out] = sIdx;
+        shiftedDays[out] = newDay;
+        shiftedAfterRetentions[out] = newAfterR;
+        out++;
+        rawPointsGain += shiftPtsDelta;
+        weightedGain += shiftPtsDelta * sRt.priorityWeight;
+      }
+    }
   }
 
   if (totalCost <= 0) return null;
@@ -1244,10 +1487,11 @@ _ClusterPlacement? _tryPlaceClusterLatestFeasible({
   return _ClusterPlacement(
     anchor: anchor,
     orderedTopics: closure,
-    dayByGlobalKey: dayByGlobalKey,
-    afterRetentionByGlobalKey: afterRByGlobalKey,
-    shiftedDayByGlobalKey: shiftedDayByGlobalKey,
-    shiftedAfterRetentionByGlobalKey: shiftedAfterRByGlobalKey,
+    assignedDays: assignedDays,
+    afterRetentions: afterRetentions,
+    shiftedIndices: shiftedIndices,
+    shiftedDays: shiftedDays,
+    shiftedAfterRetentions: shiftedAfterRetentions,
     totalCost: totalCost,
     weightedGain: weightedGain,
     rawPointsGain: rawPointsGain,
