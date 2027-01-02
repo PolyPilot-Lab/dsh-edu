@@ -1605,7 +1605,8 @@ function auditWorkedChain(chainExpr, claimedAnswer = null) {
 function parseExprOrEquation(raw) {
   const norm = normalizeMathText(raw);
   if (!norm) return null;
-  const parts = norm.split("=").map((s) => s.trim()).filter(Boolean);
+  const parts = norm.split("=").map((s) => s.trim());
+  if (parts.some((part) => !part)) return null;
   if (parts.length === 1) return parseMathAst(parts[0]);
   if (parts.length === 2) {
     const l = parseMathAst(parts[0]);
@@ -1763,14 +1764,16 @@ function computeVariantStructuralDistance(origExpr, candExpr) {
   const b = canonicalizeStructure(rawB);
   const varsA = Array.from(collectVars(rawA)).sort();
   const varsB = Array.from(collectVars(rawB)).sort();
+  // Outside the exact bijection budget, alphabetical pairing can certify
+  // a pure rename as a new problem. Leave the variant unverified instead.
+  if (Math.max(varsA.length, varsB.length) > 4) return null;
 
   const mapA = new Map(varsA.map((v, idx) => [v, `V${idx}`]));
   const bagA = [];
   const skelA = serializeWithVarMap(a, mapA, bagA);
 
-  // Try optimal variable bijection (exact up to 4 variables; sorted fallback for > 4)
   const candidateMaps = [];
-  if (varsB.length > 0 && varsB.length <= 4) {
+  if (varsB.length > 0) {
     const labelPool = Array.from({ length: Math.max(varsA.length, varsB.length) }, (_, idx) => `V${idx}`);
     if (varsB.length === labelPool.length) {
       for (const perm of permutations(labelPool)) {

@@ -282,6 +282,17 @@ for (const [label, cli] of [
     assert.equal(badExpr.ok, false);
     assert.equal(badExpr.error, "unparseable_expression");
     assert.equal(cli.exitCodeFor(badExpr), 2);
+    for (const [original, candidate] of [
+      ["x", "sin(x)="],
+      ["x", "=sin(x)"],
+      ["x", "x==2"],
+      ["a/b/c/d/f", "f/d/c/b/a"],
+      ["a/b/c/d/f", "sin(x)"],
+    ]) {
+      const result = cli.checkVariant({ original, candidate });
+      assert.equal(result.ok, false, `${original} vs ${candidate} is not a verified variant`);
+      assert.equal(cli.exitCodeFor(result), 2);
+    }
 
     const badThreshold = cli.checkVariant({ original: "x + 1", candidate: "sin(x)", minDistance: 0 });
     assert.equal(badThreshold.ok, false);
