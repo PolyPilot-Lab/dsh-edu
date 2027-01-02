@@ -34,6 +34,25 @@ void main() {
       expect(cleanEduBoardFormulaPreview(r'\left(1+\rightleftarrows\right)'), r'(1+\rightleftarrows)');
     });
 
+    test('formats extensible labeled arrows and common math arrows cleanly', () {
+      expect(
+        cleanEduBoardFormulaPreview(r'\frac{(x+h)^2-x^2}{h}=\frac{2xh+h^2}{h}=2x+h \xrightarrow{h \to 0} 2x'),
+        '((x+h)^2-x^2)/h=(2xh+h^2)/h=2x+h →(h → 0) 2x',
+      );
+      expect(
+        cleanEduBoardFormulaPreview(r'A \xleftarrow[\text{inv}]{f^{-1}} B \xRightarrow{n \to \infty} C'),
+        'A ←(f^{-1}, inv) B ⇒(n → ∞) C',
+      );
+      expect(
+        cleanEduBoardFormulaPreview(r'x \mapsto x^2 \implies \partial f \equiv 2x'),
+        'x ↦ x^2 ⇒ ∂ f ≡ 2x',
+      );
+      expect(
+        cleanEduBoardFormulaPreview(r'x \xrightarrow{} y'),
+        'x → y',
+      );
+    });
+
     test('groups fractions across compound operands, products and powers', () {
       expect(cleanEduBoardFormulaPreview(r'\frac{1}{(2)+(3)}'), '1/((2)+(3))');
       expect(cleanEduBoardFormulaPreview(r'\frac{3\pm1}{2}'), '(3±1)/2');
