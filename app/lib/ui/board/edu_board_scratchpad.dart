@@ -219,7 +219,8 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
   }
 
   double? _stylusPressure(PointerEvent e) {
-    if (e.kind == PointerDeviceKind.stylus && e.pressureMax > e.pressureMin) {
+    final stylus = e.kind == PointerDeviceKind.stylus || e.kind == PointerDeviceKind.invertedStylus;
+    if (stylus && e.pressureMax > e.pressureMin) {
       return ((e.pressure - e.pressureMin) / (e.pressureMax - e.pressureMin)).clamp(0.0, 1.0);
     }
     return null;
@@ -479,7 +480,7 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
                                   ink: _ink,
                                   version: _inkVersion,
                                   showMarginLine: widget.showMarginLine,
-                                  activeTool: _hoverIsInvertedStylus ? EduBoardTool.eraser : _tool,
+                                  activeTool: (_ink.isErasing || _hoverIsInvertedStylus) ? EduBoardTool.eraser : _tool,
                                   activeTip: _activeTip,
                                   hoverPos: _hoverPos,
                                   blueInk: _blueInkColor(palette.isDark),
