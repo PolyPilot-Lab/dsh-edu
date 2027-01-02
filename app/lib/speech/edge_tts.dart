@@ -359,12 +359,36 @@ final class EdgeTtsHttpException implements HttpException {
   String toString() => 'EdgeTtsHttpException: HTTP status code: $statusCode ($message)';
 }
 
+/// Fast WebSocket connect timeout so offline, firewalled, or slow-handshake
+/// networks fail over cleanly in <=3s instead of blocking for the full
+/// synthesis stream budget.
+const Duration edgeTtsDefaultConnectTimeout = Duration(milliseconds: 2500);
+
+enum _EdgeTtsCircuitReason {
+  auth403,
+  network,
+}
+
 /// Cooldown after Microsoft's Edge endpoint rejects a WebSocket handshake with
 /// HTTP 403, so subsequent chunks fail fast (0ms) and fall back to system TTS.
 const Duration _edgeTtsAuthCooldown = Duration(minutes: 5);
+
+/// Cooldown after consecutive Edge TTS network (`SocketException` or
+/// connect-timeout) failures so subsequent chunks immediately fall back to
+/// system/alternate TTS instead of stalling on every step.
+const Duration _edgeTtsNetworkCooldown = Duration(seconds: 60);
+
+/// Consecutive `SocketException` / connect-timeout failures within
+/// [_edgeTtsNetworkCooldown] required to open the 60-second network cooldown.
+const int _edgeTtsNetworkFailureThreshold = 2;
+
 DateTime? _edgeTtsBlockedUntil;
 DateTime? _edgeTtsTrippedAt;
+_EdgeTtsCircuitReason? _edgeTtsCircuitReason;
 int _edgeTtsCircuitEpoch = 0;
+int _edgeTtsSuccessEpoch = 0;
+int _edgeTtsConsecutiveNetworkFailures = 0;
+DateTime? _edgeTtsLastNetworkFailureAt;
 DateTime Function() _edgeTtsCircuitClock = DateTime.now;
 
 final _wsHttpStatusRe = RegExp(r'(?:^|,\s*)HTTP status code:\s*(\d{3})\b');
@@ -390,55 +414,122 @@ int? _edgeTtsHandshakeStatusCode(Object err) {
 bool _isEdgeTtsAuthRejection(Object err) =>
     _edgeTtsHandshakeStatusCode(err) == HttpStatus.forbidden;
 
-void _tripEdgeTtsCircuitBreaker(DateTime failedAt) {
+void _openEdgeTtsCircuit({
+  required DateTime failedAt,
+  required Duration cooldown,
+  required _EdgeTtsCircuitReason reason,
+}) {
   final utc = failedAt.toUtc();
+  final until = utc.add(cooldown);
+  final upgradingReason =
+      reason == _EdgeTtsCircuitReason.auth403 && _edgeTtsCircuitReason == _EdgeTtsCircuitReason.network;
+  if (_edgeTtsBlockedUntil != null && !until.isAfter(_edgeTtsBlockedUntil!) && !upgradingReason) {
+    return;
+  }
   _edgeTtsCircuitEpoch++;
+  _edgeTtsConsecutiveNetworkFailures = 0;
+  _edgeTtsLastNetworkFailureAt = null;
   if (_edgeTtsTrippedAt == null || utc.isAfter(_edgeTtsTrippedAt!)) {
     _edgeTtsTrippedAt = utc;
   }
-  final until = utc.add(_edgeTtsAuthCooldown);
   if (_edgeTtsBlockedUntil == null || until.isAfter(_edgeTtsBlockedUntil!)) {
     _edgeTtsBlockedUntil = until;
   }
+  _edgeTtsCircuitReason = reason;
 }
 
-void _recordEdgeTtsSuccess({
+void _tripEdgeTtsCircuitBreaker(
+  DateTime failedAt, {
   required int circuitEpochAtStart,
-  required DateTime startedAt,
+  required int successEpochAtStart,
 }) {
-  if (_edgeTtsBlockedUntil == null) return;
-  // A concurrent request started before a newer 403 trip must not clear the
-  // newly opened cooldown window when it resolves late.
+  if (successEpochAtStart != _edgeTtsSuccessEpoch) return;
+  if (_edgeTtsCircuitReason == _EdgeTtsCircuitReason.auth403 &&
+      circuitEpochAtStart != _edgeTtsCircuitEpoch) {
+    return;
+  }
+  _openEdgeTtsCircuit(
+    failedAt: failedAt,
+    cooldown: _edgeTtsAuthCooldown,
+    reason: _EdgeTtsCircuitReason.auth403,
+  );
+}
+
+void _recordEdgeTtsNetworkFailure({
+  required DateTime failedAt,
+  required int circuitEpochAtStart,
+  required int successEpochAtStart,
+}) {
+  // Ignore stale failures from requests that started before a newer breaker
+  // trip or before a newer request already proved Edge connectivity recovered.
   if (circuitEpochAtStart != _edgeTtsCircuitEpoch) return;
-  final trippedAt = _edgeTtsTrippedAt;
-  if (trippedAt != null && startedAt.isBefore(trippedAt)) return;
+  if (successEpochAtStart != _edgeTtsSuccessEpoch) return;
+  final utc = failedAt.toUtc();
+  final last = _edgeTtsLastNetworkFailureAt;
+  if (last == null || utc.isBefore(last) || utc.difference(last) > _edgeTtsNetworkCooldown) {
+    _edgeTtsConsecutiveNetworkFailures = 1;
+  } else {
+    _edgeTtsConsecutiveNetworkFailures++;
+  }
+  _edgeTtsLastNetworkFailureAt = utc;
+  if (_edgeTtsConsecutiveNetworkFailures >= _edgeTtsNetworkFailureThreshold) {
+    _openEdgeTtsCircuit(
+      failedAt: utc,
+      cooldown: _edgeTtsNetworkCooldown,
+      reason: _EdgeTtsCircuitReason.network,
+    );
+  }
+}
+
+CompanionVoiceError _edgeTtsCircuitOpenError() =>
+    _edgeTtsCircuitReason == _EdgeTtsCircuitReason.network
+        ? const CompanionVoiceError('edge-tts network cooldown')
+        : const CompanionVoiceError('edge-tts 403 cooldown');
+
+void _recordEdgeTtsSuccess({required int circuitEpochAtStart}) {
+  // A concurrent request started before a newer breaker trip must not clear the
+  // newly opened cooldown window or reset its failure state when it resolves late.
+  if (circuitEpochAtStart != _edgeTtsCircuitEpoch) return;
+  _edgeTtsSuccessEpoch++;
+  _edgeTtsConsecutiveNetworkFailures = 0;
+  _edgeTtsLastNetworkFailureAt = null;
   _edgeTtsBlockedUntil = null;
   _edgeTtsTrippedAt = null;
+  _edgeTtsCircuitReason = null;
 }
 
-/// Returns whether the Edge TTS 403 circuit breaker is currently open at [now].
+/// Returns whether the Edge TTS circuit breaker (403 or network cooldown) is
+/// currently open at [now].
 bool isEdgeTtsCircuitOpen([DateTime? now]) {
   final until = _edgeTtsBlockedUntil;
   if (until == null) return false;
   final current = (now ?? _edgeTtsCircuitClock()).toUtc();
-  if (!current.isBefore(until)) {
+  final trippedAt = _edgeTtsTrippedAt;
+  if (!current.isBefore(until) || (trippedAt != null && current.isBefore(trippedAt))) {
     _edgeTtsBlockedUntil = null;
     _edgeTtsTrippedAt = null;
+    _edgeTtsCircuitReason = null;
+    _edgeTtsConsecutiveNetworkFailures = 0;
+    _edgeTtsLastNetworkFailureAt = null;
     return false;
   }
   return true;
 }
 
-/// Resets the Edge TTS 403 circuit breaker state and restores the default clock.
+/// Resets the Edge TTS circuit breaker state and restores the default clock.
 @visibleForTesting
 void resetEdgeTtsCircuitBreaker() {
   _edgeTtsBlockedUntil = null;
   _edgeTtsTrippedAt = null;
+  _edgeTtsCircuitReason = null;
   _edgeTtsCircuitEpoch = 0;
+  _edgeTtsSuccessEpoch = 0;
+  _edgeTtsConsecutiveNetworkFailures = 0;
+  _edgeTtsLastNetworkFailureAt = null;
   _edgeTtsCircuitClock = DateTime.now;
 }
 
-/// Overrides the default wall clock read by the Edge TTS 403 circuit breaker
+/// Overrides the default wall clock read by the Edge TTS circuit breaker
 /// when callers omit `clock`.
 @visibleForTesting
 void setEdgeTtsCircuitBreakerClock(DateTime Function()? clock) {
@@ -730,9 +821,10 @@ Future<EdgeTtsSynthesisResult> _awaitSharedInFlight(
 /// Synthesizes one sentence of [text] into MP3 bytes plus [EdgeWordBoundary]
 /// millisecond timings using Edge TTS.
 ///
-/// Enforces a single [timeout] budget across handshake and audio streaming,
-/// closes any late-completing socket on timeout/cancellation, rejects truncated
-/// streams that close before `Path:turn.end`, and hits [cache] (defaulting to
+/// Enforces a fast WebSocket handshake budget ([connectTimeout], clamped to
+/// [timeout]) separate from the overall synthesis stream [timeout], closes any
+/// late-completing socket on timeout/cancellation, rejects truncated streams
+/// that close before `Path:turn.end`, and hits [cache] (defaulting to
 /// [edgeTtsCache]) with 0ms latency when warm. Deduplicates in-flight requests
 /// even when [cancel] is provided, aborting the underlying connection only when
 /// every waiting caller cancels or times out.
@@ -741,6 +833,7 @@ Future<EdgeTtsSynthesisResult> fetchEdgeTtsWithTimings(
   String voice = edgeTtsDefaultVoice,
   String? rate,
   Duration timeout = const Duration(seconds: 20),
+  Duration connectTimeout = edgeTtsDefaultConnectTimeout,
   Future<void>? cancel,
   EdgeTtsConnector? connect,
   DateTime Function()? clock,
@@ -766,7 +859,7 @@ Future<EdgeTtsSynthesisResult> fetchEdgeTtsWithTimings(
     if (cached != null) return cached;
 
     if (!bypassCircuitBreaker && isEdgeTtsCircuitOpen(effectiveClock().toUtc())) {
-      throw const CompanionVoiceError('edge-tts 403 cooldown');
+      throw _edgeTtsCircuitOpenError();
     }
 
     final pending = activeCache.inFlight(cacheKey);
@@ -781,6 +874,7 @@ Future<EdgeTtsSynthesisResult> fetchEdgeTtsWithTimings(
       safeVoice: safeVoice,
       rate: effectiveRate,
       timeout: timeout,
+      connectTimeout: connectTimeout,
       abortSignal: signal,
       connect: connect,
       clock: effectiveClock,
@@ -791,7 +885,7 @@ Future<EdgeTtsSynthesisResult> fetchEdgeTtsWithTimings(
   }
 
   if (!bypassCircuitBreaker && isEdgeTtsCircuitOpen(effectiveClock().toUtc())) {
-    throw const CompanionVoiceError('edge-tts 403 cooldown');
+    throw _edgeTtsCircuitOpenError();
   }
 
   final signal = cancel == null ? null : _AbortSignal();
@@ -808,6 +902,7 @@ Future<EdgeTtsSynthesisResult> fetchEdgeTtsWithTimings(
     safeVoice: safeVoice,
     rate: effectiveRate,
     timeout: timeout,
+    connectTimeout: connectTimeout,
     abortSignal: signal,
     connect: connect,
     clock: effectiveClock,
@@ -820,6 +915,7 @@ Future<EdgeTtsSynthesisResult> _synthesizeEdgeTts(
   required String safeVoice,
   required String rate,
   required Duration timeout,
+  Duration connectTimeout = edgeTtsDefaultConnectTimeout,
   _AbortSignal? abortSignal,
   EdgeTtsConnector? connect,
   DateTime Function()? clock,
@@ -831,9 +927,16 @@ Future<EdgeTtsSynthesisResult> _synthesizeEdgeTts(
     return left.isNegative ? Duration.zero : left;
   }
 
+  Duration connectBudget() {
+    final left = remaining();
+    final effective = connectTimeout.isNegative ? Duration.zero : connectTimeout;
+    return effective < left ? effective : left;
+  }
+
   final effectiveClock = clock ?? _edgeTtsCircuitClock;
   final startedAt = effectiveClock().toUtc();
   final circuitEpochAtStart = _edgeTtsCircuitEpoch;
+  final successEpochAtStart = _edgeTtsSuccessEpoch;
   final nextId = idGenerator ?? _uuidHex32;
   final connId = nextId();
   final reqId = nextId();
@@ -850,6 +953,7 @@ Future<EdgeTtsSynthesisResult> _synthesizeEdgeTts(
 
   EdgeTtsSocket? socket;
   var aborted = false;
+  var connected = false;
   var sawTurnEnd = false;
   final audio = BytesBuilder(copy: false);
   final boundaries = <EdgeWordBoundary>[];
@@ -865,7 +969,9 @@ Future<EdgeTtsSynthesisResult> _synthesizeEdgeTts(
 
   try {
     if (aborted) throw const CompanionVoiceError('cancelled');
-    final connector = connect ?? _ioConnector(timeout, cancel: abort.future);
+    final handshakeTimeout = connectBudget();
+    if (handshakeTimeout <= Duration.zero) throw TimeoutException('edge-tts timeout');
+    final connector = connect ?? _ioConnector(handshakeTimeout, cancel: abort.future);
     final connectFuture = connector(uri, headers);
     // Prevent socket leaks if the handshake succeeds after timeout or cancellation.
     unawaited(
@@ -882,8 +988,9 @@ Future<EdgeTtsSynthesisResult> _synthesizeEdgeTts(
       if (abortSignal != null)
         abort.future.then<EdgeTtsSocket>((_) => throw const CompanionVoiceError('cancelled')),
     ];
-    socket = await Future.any(racers).timeout(remaining());
+    socket = await Future.any(racers).timeout(handshakeTimeout);
     if (aborted) throw const CompanionVoiceError('cancelled');
+    connected = true;
 
     final ts = _jsTimestamp(startedAt);
     socket.send(
@@ -954,15 +1061,36 @@ Future<EdgeTtsSynthesisResult> _synthesizeEdgeTts(
       await sub.cancel();
     }
   } on TimeoutException {
+    final wasAborted = aborted;
     triggerAbort();
+    if (wasAborted) throw const CompanionVoiceError('cancelled');
+    if (!connected) {
+      _recordEdgeTtsNetworkFailure(
+        failedAt: effectiveClock().toUtc(),
+        circuitEpochAtStart: circuitEpochAtStart,
+        successEpochAtStart: successEpochAtStart,
+      );
+    }
     throw const CompanionVoiceError('edge-tts timeout');
   } on CompanionVoiceError {
     aborted = true;
     rethrow;
   } on Object catch (err) {
+    final wasAborted = aborted;
     aborted = true;
+    if (wasAborted) throw const CompanionVoiceError('cancelled');
     if (_isEdgeTtsAuthRejection(err)) {
-      _tripEdgeTtsCircuitBreaker(effectiveClock().toUtc());
+      _tripEdgeTtsCircuitBreaker(
+        effectiveClock().toUtc(),
+        circuitEpochAtStart: circuitEpochAtStart,
+        successEpochAtStart: successEpochAtStart,
+      );
+    } else if (err is SocketException) {
+      _recordEdgeTtsNetworkFailure(
+        failedAt: effectiveClock().toUtc(),
+        circuitEpochAtStart: circuitEpochAtStart,
+        successEpochAtStart: successEpochAtStart,
+      );
     }
     throw CompanionVoiceError('edge-tts ${err.toString().split('\n').first}');
   } finally {
@@ -972,10 +1100,7 @@ Future<EdgeTtsSynthesisResult> _synthesizeEdgeTts(
 
   final bytes = audio.takeBytes();
   if (bytes.isEmpty) throw const CompanionVoiceError('edge-tts empty reply');
-  _recordEdgeTtsSuccess(
-    circuitEpochAtStart: circuitEpochAtStart,
-    startedAt: startedAt,
-  );
+  _recordEdgeTtsSuccess(circuitEpochAtStart: circuitEpochAtStart);
   var boundaryEndMs = 0;
   for (final b in boundaries) {
     if (b.endMs > boundaryEndMs) boundaryEndMs = b.endMs;
@@ -1000,6 +1125,7 @@ Future<CompanionVoiceAudio> fetchEdgeTts(
   String voice = edgeTtsDefaultVoice,
   String? rate,
   Duration timeout = const Duration(seconds: 20),
+  Duration connectTimeout = edgeTtsDefaultConnectTimeout,
   Future<void>? cancel,
   EdgeTtsConnector? connect,
   DateTime Function()? clock,
@@ -1013,6 +1139,7 @@ Future<CompanionVoiceAudio> fetchEdgeTts(
     voice: voice,
     rate: rate,
     timeout: timeout,
+    connectTimeout: connectTimeout,
     cancel: cancel,
     connect: connect,
     clock: clock,
@@ -1034,6 +1161,7 @@ Future<EdgeTtsSynthesisResult?> prefetchEdgeTts(
   String voice = edgeTtsDefaultVoice,
   String? rate,
   Duration timeout = const Duration(seconds: 20),
+  Duration connectTimeout = edgeTtsDefaultConnectTimeout,
   EdgeTtsConnector? connect,
   DateTime Function()? clock,
   String Function()? idGenerator,
@@ -1047,6 +1175,7 @@ Future<EdgeTtsSynthesisResult?> prefetchEdgeTts(
       voice: voice,
       rate: rate,
       timeout: timeout,
+      connectTimeout: connectTimeout,
       connect: connect,
       clock: clock,
       idGenerator: idGenerator,
@@ -1073,6 +1202,7 @@ bool isEdgeTtsNetworkFailure(String reason) {
     'Connection',
     'premature close',
     '403 cooldown',
+    'network cooldown',
   ];
   return markers.any(reason.contains);
 }

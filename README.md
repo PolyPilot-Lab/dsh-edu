@@ -17,7 +17,8 @@
   <b><a href="https://polypilot-lab.github.io/dsh-edu-site/#practice">在线试做一道题</a></b> ·
   <a href="https://github.com/PolyPilot-Lab/dsh-edu/releases"><b>下载 macOS / Android 客户端</b></a> ·
   <a href="docs/guide/zh/02-models.md">配置模型</a> ·
-  <a href="https://polypilot-lab.github.io/dsh-edu-site/">官网</a>（<a href="https://github.com/PolyPilot-Lab/dsh-edu-site">源码</a>）
+  <a href="https://polypilot-lab.github.io/dsh-edu-site/">官网</a>（<a href="https://github.com/PolyPilot-Lab/dsh-edu-site">源码</a>） ·
+  <a href="#体验群与反馈">体验群</a>
 </p>
 
 <p align="center">
@@ -26,6 +27,11 @@
   <a href="LICENSE"><img alt="License AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-1F5E7A?style=flat-square"></a>
   <a href="ASSETS.md"><img alt="Brand Assets" src="https://img.shields.io/badge/Brand-Original%20DSH--EDU-2F8F83?style=flat-square"></a>
 </p>
+
+<p align="center">
+  <img src="docs/assets/banner.png" width="100%">
+</p>
+
 
 ## 从课件里挑一道题
 
@@ -123,6 +129,16 @@
 | `legacy/web-plugin/` | 早期 DSH Web 互动白板插件归档（`dsh-polypilot-edu`，MIT 许可） |
 | `ASSETS.md` / `NOTICE` / `THIRD_PARTY_NOTICES.md` | 原创素材说明、上游致谢与第三方许可声明 |
 
+## 体验群与反馈
+
+欢迎扫码加入 **DSH-EDU QQ 体验群**，交流使用体验、获取预发布更新；提交 Bug、功能建议或课件解析/白板反馈，请直接 [提 Issue](https://github.com/PolyPilot-Lab/dsh-edu/issues/new/choose)（详见 [CONTRIBUTING.md](CONTRIBUTING.md)）。
+
+<p align="center">
+  <img src="docs/assets/edu-qq-group-qr.png" alt="DSH-EDU QQ 体验群二维码" width="220">
+  <br>
+  <sub>使用手机 QQ 扫码加入「DSH-EDU体验群」</sub>
+</p>
+
 ## 本地开发与验证
 
 需准备 Flutter `3.47.7`、Node `>= 20`（CI 与本机验证环境为 Node `22.24.0`）与 Python 3。运行 Flutter 组件测试前请确保 `DSH_TEST_FONT_DIR` 指向包含 `NotoSansCJK-{Light,Regular,Bold}.ttc` 的目录（Linux 默认 `/usr/share/fonts/noto-cjk`；macOS 可参考打包脚本设置 `export DSH_TEST_FONT_DIR="$HOME/Developer/dsh-test-fonts"`，未配置会因缺测试字体直接失败）。
@@ -190,7 +206,14 @@ bash tooling/desktop/macos/build-client.sh
 ```
 
 > 启用原始完整版界面对照测试时，可传入 `--dart-define=DSH_EDU_EDITION=false`。
-> 
+
+## 安装与使用限制
+
+- 安装预发布版前先备份学习记录，用 `SHA256SUMS.txt` 核对下载文件。Android 测试包使用调试签名，签名不同不能覆盖安装；macOS 包使用本地 ad-hoc 签名，未经 Apple 公证。
+- Android 需侧载 APK，iOS 需自行签名，鸿蒙需侧载 HAP。
+- 资料解析和学习账本在本机运行。AI 讲解、批改和出题会把你发送的内容交给所选模型服务，可能产生费用。Edge TTS 需要联网，不可用时会切换到系统朗读。
+- DSH-EDU 是社区项目，与 DeepSeek 无官方关联。AI 解答可能有误，请以课程资料和教师要求为准。
+
 ## 致谢与开源许可
 
 DSH-EDU 的诞生离不开以下优秀的开源项目与社区贡献者，特此致谢：

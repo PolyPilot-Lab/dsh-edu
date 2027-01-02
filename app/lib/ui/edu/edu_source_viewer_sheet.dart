@@ -8,20 +8,23 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../edu/edu_exam_splitter.dart';
+import '../../edu/edu_mock_exam_session.dart' show EduSourceMaterial, eduMockExamDraftRepoProvider;
 import '../../edu/edu_source_redaction.dart';
 import '../../l10n/l10n.dart';
+import '../../state/edu_host_scope.dart';
+import '../../state/study_ledger_state.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'edu_mock_exam_banner.dart';
+import 'edu_mock_exam_sheet.dart' show showEduMockExamSheet;
+
+export '../../edu/edu_mock_exam_session.dart' show EduSourceMaterial;
+export 'edu_mock_exam_banner.dart' show EduPaperMockExamBanner;
 
 part 'edu_source_question_card.dart';
-
-/// A null question denotes an unsplittable key covering the material.
-typedef EduSourceMaterial = ({
-  List<EduParsedQuestion> questions,
-  Future<bool> Function(EduParsedQuestion? question) recordView,
-});
 
 /// Immutable verbatim page snippet surfaced from a textbook, slide deck, or exam.
 @immutable
@@ -225,6 +228,56 @@ typedef EduSourceDelete = Future<void> Function({
   required Future<void> Function() onDeleted,
 });
 
+// Capture the material's owner before pushing a route: the navigator may be
+// above its ProviderScope, and the host can change while the viewer is open.
+ValueChanged<BuildContext> _mockExamLauncher(BuildContext context, EduSourceSnippet snippet, EduSourceMaterial material) {
+  final owner = context.findAncestorWidgetOfExactType<UncontrolledProviderScope>()?.container;
+  final scope = owner?.read(eduHostScopeProvider);
+  var opening = false;
+  return (modalContext) async {
+    if (opening || !context.mounted || owner?.read(eduHostScopeProvider) != scope) return;
+    opening = true;
+    final writer = owner?.read(studyLedgerWriterProvider);
+    var retired = false;
+    final subscription = owner?.listen(eduHostScopeProvider, (_, next) {
+      if (next != scope) retired = true;
+    });
+    bool current() =>
+        context.mounted && !retired && (subscription == null || (!subscription.closed && subscription.read() == scope));
+    try {
+      await showEduMockExamSheet(
+        modalContext,
+        paperTitle: snippet.fileName,
+        sourceMaterial: (
+          questions: material.questions,
+          recordView: (question) async {
+            if (!current()) return false;
+            final recorded = await Future<bool>.sync(() => material.recordView(question)).catchError((Object _) => false);
+            return recorded && current();
+          },
+        ),
+        subject: snippet.subject ?? '',
+        hostScope: scope ?? 'local',
+        draftRepository: owner?.read(eduMockExamDraftRepoProvider),
+        ledgerWriter: writer == null
+            ? null
+            : StudyLedgerLocalWriter.forFile(
+                // The shared writer resolves the active host anew for each item.
+                resolveFile: () async {
+                  if (!current()) return null;
+                  final file = await writer.resolveFile();
+                  return current() ? file : null;
+                },
+                onChanged: writer.onChanged,
+              ),
+      );
+    } finally {
+      subscription?.close();
+      opening = false;
+    }
+  };
+}
+
 /// Opens the 原页溯源层 overlay: a right-edge slide-over drawer on tablet/desktop
 /// widths (`>= 760`) and a warm-paper modal sheet on phone widths.
 Future<void> showEduSourceViewerSheet(
@@ -239,6 +292,7 @@ Future<void> showEduSourceViewerSheet(
 }) {
   final size = MediaQuery.sizeOf(context);
   final reduced = AppMotion.reduced(context);
+  final launchExam = material == null || material.questions.isEmpty ? null : _mockExamLauncher(context, snippet, material);
 
   if (size.width >= 760) {
     final drawerWidth = math.min(540.0, size.width * 0.56);
@@ -258,6 +312,7 @@ Future<void> showEduSourceViewerSheet(
             snippet: snippet,
             extractionWarning: extractionWarning,
             material: material,
+            onStartMockExam: launchExam,
             isSideDrawer: true,
             isCurrent: isCurrent,
             onRevealMaskedAnswer: onRevealMaskedAnswer,
@@ -296,6 +351,7 @@ Future<void> showEduSourceViewerSheet(
         snippet: snippet,
         extractionWarning: extractionWarning,
         material: material,
+        onStartMockExam: launchExam,
         isSideDrawer: false,
         isCurrent: isCurrent,
         onRevealMaskedAnswer: onRevealMaskedAnswer,
@@ -314,6 +370,7 @@ class EduSourceViewerSheet extends StatefulWidget {
     required this.snippet,
     this.extractionWarning,
     this.material,
+    this.onStartMockExam,
     this.isSideDrawer = false,
     this.isCurrent,
     this.onRevealMaskedAnswer,
@@ -325,6 +382,7 @@ class EduSourceViewerSheet extends StatefulWidget {
   // Kept out of the verbatim excerpt and any subsequent whiteboard prompt.
   final String? extractionWarning;
   final EduSourceMaterial? material;
+  final ValueChanged<BuildContext>? onStartMockExam;
   final bool isSideDrawer;
   final bool Function()? isCurrent;
   final Future<bool> Function()? onRevealMaskedAnswer;
@@ -345,6 +403,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
   String? _failed;
   bool _deleting = false;
   String? _deleteError;
+  ValueChanged<BuildContext>? _launchExam;
 
   bool get _isCurrent => widget.isCurrent?.call() ?? true;
 
@@ -353,6 +412,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
     super.didUpdateWidget(oldWidget);
     if (widget.snippet != oldWidget.snippet || widget.material?.questions != oldWidget.material?.questions) {
       _logged = {};
+      _launchExam = null;
       _visible = _saving = _failed = null;
     }
   }
@@ -454,9 +514,25 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
     final snippet = widget.snippet;
     final hasSubject = snippet.subject != null && snippet.subject!.trim().isNotEmpty;
     final hasAnswer = snippet.maskedAnswer != null && snippet.maskedAnswer!.trim().isNotEmpty;
-    final questions = widget.material?.questions;
+    final material = widget.material;
+    final questions = material?.questions;
     final structured = questions != null && questions.any((q) => q.hasMaskedSolution);
     final warning = _buildExtractionWarning(context, palette);
+    final launchExam = material != null && material.questions.isNotEmpty
+        ? widget.onStartMockExam ?? (_launchExam ??= _mockExamLauncher(context, snippet, material))
+        : null;
+    final mockBanner = (launchExam != null && questions != null)
+        ? EduPaperMockExamBanner(
+            paperTitle: snippet.fileName,
+            questions: questions,
+            subject: snippet.subject,
+            compact: true,
+            onStartMockExam: () {
+              if (!_isCurrent) return;
+              launchExam(context);
+            },
+          )
+        : null;
 
     final borderRadius = widget.isSideDrawer
         ? const BorderRadius.horizontal(left: Radius.circular(AppShape.xl))
@@ -512,6 +588,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               ?warning,
+                              ?mockBanner,
                               Text(
                                 context.l10n.eduSourceOneNotice,
                                 style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk),
@@ -532,7 +609,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
                         );
                       },
                     )
-                  : _buildPage(context, palette, hasAnswer, warning),
+                  : _buildPage(context, palette, hasAnswer, warning, mockBanner),
             ),
             Divider(height: 1, thickness: 1, color: palette.hairline),
             _buildFooter(context, palette, scheme),
@@ -565,7 +642,13 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
     );
   }
 
-  Widget _buildPage(BuildContext context, _SourcePaperPalette palette, bool hasAnswer, Widget? warning) {
+  Widget _buildPage(
+    BuildContext context,
+    _SourcePaperPalette palette,
+    bool hasAnswer,
+    Widget? warning,
+    Widget? mockBanner,
+  ) {
     final theme = Theme.of(context);
     final snippet = widget.snippet;
     final query = snippet.highlightQuery?.trim() ?? '';
@@ -593,6 +676,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           ?warning,
+          ?mockBanner,
           if (query.isNotEmpty) ...[
             _buildEvidenceBanner(context, palette, query, highlighted.matchCount),
             const SizedBox(height: AppSpace.md),

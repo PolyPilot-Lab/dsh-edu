@@ -54,6 +54,7 @@ class MentionChip extends StatelessWidget {
     'edu-practice' => AppIcons.lock,
     'edu-board' => AppIcons.write,
     'edu-source' => AppIcons.document,
+    'edu-finals' => AppIcons.commandTimeout,
     'dsh-edu' => AppIcons.school,
     'dsh-go-visual' => AppIcons.theme,
     'dsh-go-ui' => AppIcons.configure,
@@ -94,6 +95,10 @@ class MentionChip extends StatelessWidget {
       'edu-source' => (
         icon: dark ? const Color(0xFFA9A4F8) : const Color(0xFF4342AC),
         label: dark ? const Color(0xFFA5B4FC) : const Color(0xFF3F40A6),
+      ),
+      'edu-finals' => (
+        icon: dark ? const Color(0xFFF39C74) : const Color(0xFFB5471B),
+        label: dark ? const Color(0xFFF6B08E) : const Color(0xFF9F3B14),
       ),
       'dsh-edu' => (
         icon: dark ? const Color(0xFFE8B45A) : defaultLabel,

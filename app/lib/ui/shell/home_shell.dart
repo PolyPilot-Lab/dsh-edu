@@ -27,6 +27,7 @@ import '../../state/agent_backend_state.dart';
 import '../../state/sessions_state.dart' show currentSessionProvider;
 import '../bots/bot_alerts.dart';
 import '../common/fluid_bits.dart' show FluidFadeIn;
+import '../common/focus_hygiene.dart';
 import '../chat/agent_chat_screen.dart';
 import '../chat/chat_screen.dart';
 import '../chat/composer_toast.dart' show composerToastGap;
@@ -183,12 +184,19 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
   );
 
   void _slideOpen(AnimationController side) {
-    FocusManager.instance.primaryFocus?.unfocus();
+    dismissEditableFocus();
     side.animateTo(1, curve: AppMotion.glide, duration: AppMotion.of(context, AppMotion.emphasized));
   }
 
   void _slideClosed(AnimationController side) {
-    FocusManager.instance.primaryFocus?.unfocus();
+    if (!mounted) return;
+    // Delayed drawer closes from route pushes run after the new page is already
+    // on top: snap behind it instead of disturbing the pushed route's focus.
+    if (ModalRoute.of(context)?.isCurrent == false) {
+      side.value = 0;
+      return;
+    }
+    dismissEditableFocus();
     side.animateBack(0, curve: AppMotion.glide, duration: AppMotion.of(context, AppMotion.standard));
   }
 
@@ -234,7 +242,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
 
   void _onDragStart(AnimationController side) {
     side.stop();
-    FocusManager.instance.primaryFocus?.unfocus();
+    dismissEditableFocus();
   }
 
   /// [opening]: pixels towards fully open.
@@ -269,6 +277,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
   }
 
   void _openDestination(DrawerDestination destination) {
+    dismissEditableFocus();
     final page = switch (destination) {
       // The active host's DSH Web, as every other 网页版 entry opens it.
       DrawerDestination.web => null,
