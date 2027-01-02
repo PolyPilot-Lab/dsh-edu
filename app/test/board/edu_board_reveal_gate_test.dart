@@ -808,4 +808,58 @@ void main() {
     }
     expect(exportBoardToMarkdown(visibleBoardForExport(withCue, 4)), contains('Hidden cue'));
   });
+
+  testWidgets('streaming pill hides pendingStepTitle when a study ledger is attached', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      _wrap(
+        EduBoardPage(
+          doc: doc,
+          study: study,
+          archive: archive,
+          isStreaming: true,
+          pendingStepTitle: '隐藏提示：换元法',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('edu-board-streaming-pill')), findsOneWidget);
+    expect(find.text('正在边写边讲…'), findsOneWidget);
+    expect(find.textContaining('隐藏提示'), findsNothing);
+  });
+
+  testWidgets('non-study streaming pill bounds long pendingStepTitle with ellipsis on narrow viewports', (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    const longTitle = '这是一段很长的非学习模式步骤标题用于验证单行省略与最大宽度约束不会挤出芯片';
+    await tester.pumpWidget(
+      _wrap(
+        EduBoardPage(
+          doc: doc,
+          archive: archive,
+          isStreaming: true,
+          pendingStepTitle: longTitle,
+          initialCues: const [EduBoardCue(id: 'c1', kind: EduCueKind.circle, stepId: 'q')],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final pillFinder = find.byKey(const ValueKey('edu-board-streaming-pill'));
+    expect(pillFinder, findsOneWidget);
+    expect(tester.getRect(pillFinder).width, lessThanOrEqualTo(320.0 - 24.0 + 0.01));
+    final textWidget = tester.widget<Text>(
+      find.descendant(of: pillFinder, matching: find.byType(Text)),
+    );
+    expect(textWidget.data, '正在边写边讲… $longTitle');
+    expect(textWidget.maxLines, 1);
+    expect(textWidget.overflow, TextOverflow.ellipsis);
+    expect(tester.takeException(), isNull);
+  });
 }

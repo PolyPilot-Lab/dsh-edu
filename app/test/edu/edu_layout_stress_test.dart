@@ -1286,8 +1286,8 @@ void main() {
             expect(find.byKey(const ValueKey('predict-explanation')), findsOneWidget);
 
             // On short viewports (e.g. 520x600 split pane), unlocking predict grows the card
-            // so the scratchpad toggle sits under the bottom floating capsule; pan canvas from its
-            // open right margin (clear of the default left pen case) until toggle is comfortably above it.
+            // so the scratchpad toggle sits under the bottom floating capsule; pan canvas from the
+            // open left margin beside the 56px left pen case until toggle is comfortably above it.
             final scratchToggle = find.byKey(EduBoardScratchpad.toggleKey('s1'));
             for (var p = 0; p < 5 && tester.getCenter(scratchToggle).dy > vp.size.height - 150; p++) {
               await tester.dragFrom(Offset(62, vp.size.height * 0.5), const Offset(0, -140));
@@ -1538,7 +1538,7 @@ void main() {
       });
     }
 
-    testWidgets('desktop pane 896x818 (1.25x text, reduced motion): Default left pen case across all 3 surfaces', (
+    testWidgets('desktop pane 896x818 (1.25x text, reduced motion): Default right pen case across all 3 surfaces', (
       tester,
     ) async {
       final guard = _installErrorGuard();
@@ -1552,7 +1552,7 @@ void main() {
             doc: built.doc,
             branchLinks: built.branchLinks,
             isStreaming: true,
-            pendingStepTitle: '检验左侧笔盒与极简顶栏',
+            pendingStepTitle: '检验右侧笔盒与极简顶栏',
             initialSurface: EduBoardSurface.chalkboard,
             embedded: true,
             onClose: () {},
@@ -1603,7 +1603,7 @@ void main() {
       guard.checkpoint(tester, '896x818 ink bar exited to playback capsule');
       expect(find.byKey(const ValueKey('edu-board-autoplay')), findsOneWidget);
 
-      await _unmountAndVerifyCleanDispose(tester, guard, '896x818 default left pencase');
+      await _unmountAndVerifyCleanDispose(tester, guard, '896x818 default right pencase');
     });
   });
 }

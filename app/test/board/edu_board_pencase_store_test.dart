@@ -47,4 +47,19 @@ void main() {
     expect(inFlight, 1);
     expect(store.writes, 2);
   });
+
+  test('loadPenCasePosition rejects malformed/non-finite prefs and clamps out-of-range values', () async {
+    for (final bad in <Object>['', 'bad', '0.5', '0.1,0.2,0.3', 'NaN,0.5', 'Infinity,-1', true]) {
+      SharedPreferences.setMockInitialValues({'edu_board.pencase_pos.v1': bad});
+      expect(await EduBoardStore.loadPenCasePosition(), isNull, reason: 'bad=$bad');
+    }
+
+    SharedPreferences.setMockInitialValues({'edu_board.pencase_pos.v1': '-2.0,3.5'});
+    expect(await EduBoardStore.loadPenCasePosition(), (dx: 0.0, dy: 1.0));
+
+    SharedPreferences.setMockInitialValues({});
+    await EduBoardStore.savePenCasePosition(double.nan, 0.5);
+    await EduBoardStore.savePenCasePosition(0.5, double.infinity);
+    expect(await EduBoardStore.loadPenCasePosition(), isNull);
+  });
 }

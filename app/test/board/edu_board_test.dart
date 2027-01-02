@@ -8,6 +8,7 @@ import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/speech/call/edu_board_call.dart';
 import 'package:dsh_app/speech/call/voice_call.dart';
+import 'package:dsh_app/speech/read_aloud.dart';
 import 'package:dsh_app/speech/speech_audio.dart';
 import 'package:dsh_app/speech/speech_out.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
@@ -552,7 +553,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('minimalist chrome mounts pen case on the left by default, removes clutter, and routes secondary utilities to overflow menu', (
+    testWidgets('minimalist chrome mounts pen case on the right by default, removes clutter, and routes secondary utilities to overflow menu', (
       tester,
     ) async {
       tester.view.physicalSize = const Size(1280, 800);
@@ -596,15 +597,72 @@ void main() {
       expect(find.byKey(const ValueKey('edu-board-autoplay')), findsOneWidget);
 
       // 5. Overflow menu exposes export, replay, pacing, and playback speed cleanly.
+      final container = ProviderScope.containerOf(tester.element(find.byType(EduBoardPage)), listen: false);
       await tester.tap(find.byKey(const ValueKey('edu-board-more')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('edu-board-export')), findsOneWidget);
       expect(find.byKey(const ValueKey('edu-board-replay')), findsOneWidget);
       expect(find.byKey(const ValueKey('edu-board-advance-mode')), findsOneWidget);
       expect(find.byKey(const ValueKey('edu-board-playback-speed')), findsOneWidget);
+      expect(find.text('语速：1.0×'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('edu-board-playback-speed')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(container.read(readAloudProvider).playbackRate, closeTo(1.25, 1e-6));
+      expect(find.text('语速 1.25×'), findsOneWidget);
+
+      // Reopen menu to verify updated speed label, and confirm non-preset rates step forward monotonically.
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-board-more')));
+      await tester.pumpAndSettle();
+      expect(find.text('语速：1.25×'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      container.read(readAloudProvider.notifier).setPlaybackRate(1.1);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-board-more')));
+      await tester.pumpAndSettle();
+      expect(find.text('语速：1.1×'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('edu-board-playback-speed')));
       await tester.pumpAndSettle();
+      expect(container.read(readAloudProvider).playbackRate, closeTo(1.25, 1e-6));
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('overview viewport resize updates camera immediately in one frame without starting a glide', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(_wrap(EduBoardPage(doc: eduSampleBoard(), onQuote: (_) {})));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('tool-fit')));
+      await tester.pumpAndSettle();
+
+      final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+      final beforeResize = canvas.cameraListenable!.value;
+
+      tester.view.physicalSize = const Size(900, 620);
+      await tester.pump();
+      await tester.pump();
+      final afterResize = canvas.cameraListenable!.value;
+      expect(
+        (afterResize.zoom - beforeResize.zoom).abs() > 1e-4 ||
+            (afterResize.x - beforeResize.x).abs() > 1e-4 ||
+            (afterResize.y - beforeResize.y).abs() > 1e-4,
+        isTrue,
+        reason: 'resizing viewport in overview mode should immediately update the camera',
+      );
+
+      await tester.pump(const Duration(milliseconds: 250));
+      final later = canvas.cameraListenable!.value;
+      expect(later.zoom, closeTo(afterResize.zoom, 1e-6));
+      expect(later.x, closeTo(afterResize.x, 1e-6));
+      expect(later.y, closeTo(afterResize.y, 1e-6));
     });
 
     testWidgets('embedded EduBoardPage calls onClose and onQuote without popping, and switches docs on update', (
