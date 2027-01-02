@@ -63,6 +63,7 @@ class _FakeSessionHost extends DshCarrier {
   _FakeSessionHost(this.catalogJson);
 
   Map<String, Object?> catalogJson;
+  VoidCallback? onCatalog;
   VoidCallback? onCreate;
   Future<RpcResult> Function(Map<String, Object?> request)? onSelectModel;
   final List<(String, Map<String, Object?>)> calls = [];
@@ -85,6 +86,7 @@ class _FakeSessionHost extends DshCarrier {
     calls.add((endpoint, args));
     switch (endpoint) {
       case 'models/catalog':
+        onCatalog?.call();
         return RpcOk(catalogJson);
       case 'session/create':
         onCreate?.call();
@@ -289,10 +291,14 @@ void main() {
       bool suppressEduDefault = false,
       bool useCreate = false,
       bool Function()? isCurrent,
+      void Function(_FakeSessionHost host)? onHost,
+      VoidCallback? onCatalog,
       Future<RpcResult> Function(Map<String, Object?> request)? onSelectModel,
     }) async {
       final host = _FakeSessionHost(_hostCatalogJson(persistedEffort: persistedEffort, efforts: efforts))
+        ..onCatalog = onCatalog
         ..onSelectModel = onSelectModel;
+      onHost?.call(host);
       final client = DshClient.withCarrier(host);
       final conn = HostConnection(
         client: client,
@@ -393,9 +399,11 @@ void main() {
 
     test('superseded isCurrent during setModel does not invalidate modelCatalogProvider', () async {
       var alive = true;
+      late _FakeSessionHost host;
       await expectLater(
         () => createSession(
           edu: true,
+          onHost: (h) => host = h,
           isCurrent: () => alive,
           onSelectModel: (req) async {
             alive = false;
@@ -404,21 +412,36 @@ void main() {
         ),
         throwsA(isA<DshClosedException>()),
       );
+      // Let any listener-driven provider rebuild run while catalogSub is still active.
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(host.selectModelRequests(), hasLength(1));
+      expect(
+        host.callCount('models/catalog'),
+        1,
+        reason: 'superseded creation must not invalidate modelCatalogProvider',
+      );
     });
 
     test('withCreateCurrentCheck retires automatic model writes inside create()', () async {
       var alive = true;
+      late _FakeSessionHost host;
       await expectLater(
         () => createSession(
           edu: true,
           useCreate: true,
+          preloadCatalog: false,
+          onHost: (h) => host = h,
           isCurrent: () => alive,
-          onSelectModel: (req) async {
-            alive = false;
-            return RpcOk({'selected': req});
-          },
+          onCatalog: () => alive = false,
         ),
         throwsA(isA<DshClosedException>()),
+      );
+      expect(host.callCount('models/catalog'), 1);
+      expect(
+        host.selectModelRequests(),
+        isEmpty,
+        reason: 'retiring isCurrent before setModel must skip session/selectModel',
       );
     });
 
