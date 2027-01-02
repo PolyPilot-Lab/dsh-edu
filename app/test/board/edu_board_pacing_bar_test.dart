@@ -1,5 +1,6 @@
 import 'package:dsh_app/edu/edu_lesson_pacing.dart';
 import 'package:dsh_app/ui/board/edu_board_pacing_bar.dart';
+import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -87,7 +88,7 @@ void main() {
     expect(find.text('已排队 1'), findsOneWidget);
     expect(paceState.queuedCommands, hasLength(1));
 
-    // Reset returns to default state cleanly.
+    // Reset returns to default state cleanly and supersedes prior queued commands.
     await tester.tap(find.byKey(const ValueKey('edu-board-pacing-slower')));
     await tester.pumpAndSettle();
     expect(find.text('拆细讲'), findsOneWidget);
@@ -95,18 +96,24 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('重点过'), findsOneWidget);
     expect(paceState.isDefault, isTrue);
+    expect(paceState.queuedCommands.map((c) => c.action).toList(), [EduPaceAction.reset]);
   });
 
-  testWidgets('disabled state suppresses taps while busy state permits queuing', (tester) async {
+  testWidgets('disabled state suppresses taps (even when busy) while enabled busy state permits queuing', (tester) async {
     var tapped = 0;
+    var undone = 0;
+    final nonDefaultState = const EduLessonPaceState().slower().state;
+
     await tester.pumpWidget(
       MaterialApp(
         theme: withTestFonts(buildLightTheme()),
         home: Scaffold(
           body: EduBoardPacingBar(
-            state: const EduLessonPaceState(),
+            state: nonDefaultState,
+            busy: true,
             enabled: false,
             onPaceChanged: (_) => tapped++,
+            onUndo: () => undone++,
           ),
         ),
       ),
@@ -116,52 +123,122 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('edu-board-pacing-faster')));
     await tester.tap(find.byKey(const ValueKey('edu-board-pacing-slower')));
     await tester.tap(find.byKey(const ValueKey('edu-board-pacing-question')));
+    expect(find.byKey(const ValueKey('edu-board-pacing-undo')), findsNothing);
+    expect(find.byKey(const ValueKey('edu-board-pacing-reset')), findsNothing);
     await tester.pump();
     expect(tapped, 0);
+    expect(undone, 0);
+
+    // Enabled + busy queues directives cleanly without blocking.
+    EduPaceTransition? queuedTransition;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: withTestFonts(buildLightTheme()),
+        home: Scaffold(
+          body: EduBoardPacingBar(
+            state: nonDefaultState,
+            busy: true,
+            enabled: true,
+            onPaceChanged: (t) => queuedTransition = t,
+            onUndo: () => undone++,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('edu-board-pacing-question')));
+    await tester.pump();
+    expect(queuedTransition, isNotNull);
+    expect(queuedTransition!.state.queuedCommands.single.action, EduPaceAction.oneQuestion);
   });
 
-  testWidgets('stays overflow-free across compact phone and tablet widths, light & dark/chalk themes, and 1.3x text scale', (
+  testWidgets('chalk override switches surface palette independently of ambient theme brightness', (tester) async {
+    // chalk: true inside a LIGHT theme must resolve a dark chalk surface & light ink.
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: applyEduStudioTheme(withTestFonts(buildLightTheme())),
+        home: Scaffold(
+          body: EduBoardPacingBar(
+            state: const EduLessonPaceState(),
+            chalk: true,
+            onPaceChanged: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final chalkContainer = tester.widget<Container>(find.byKey(const ValueKey('edu-board-pacing-bar')));
+    final chalkBg = (chalkContainer.decoration! as BoxDecoration).color!;
+    expect(chalkBg.computeLuminance(), lessThan(0.15));
+
+    // chalk: false inside a DARK theme must resolve a light ivory surface & dark ink.
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: applyEduStudioTheme(withTestFonts(buildDarkTheme())),
+        home: Scaffold(
+          body: EduBoardPacingBar(
+            state: const EduLessonPaceState(),
+            chalk: false,
+            onPaceChanged: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final lightContainer = tester.widget<Container>(find.byKey(const ValueKey('edu-board-pacing-bar')));
+    final lightBg = (lightContainer.decoration! as BoxDecoration).color!;
+    expect(lightBg.computeLuminance(), greaterThan(0.70));
+  });
+
+  testWidgets('stays overflow-free across compact phone and tablet widths, light & dark/chalk themes, longest badges, and high text scale', (
     tester,
   ) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     final busyState = const EduLessonPaceState(activeStepIndex: 4)
+        .slower(queueIfBusy: true)
+        .state
+        .slower(queueIfBusy: true)
+        .state
         .slower(queueIfBusy: true)
         .state
         .requestOneQuestion(queueIfBusy: true)
         .state;
+    final wrapUpBusyNoQueue = const EduLessonPaceState(activeStepIndex: 2).faster().state.faster().state;
 
-    for (final brightness in Brightness.values) {
-      for (final width in [300.0, 360.0, 720.0]) {
-        await tester.binding.setSurfaceSize(Size(width, 640));
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: withTestFonts(buildLightTheme()),
-            darkTheme: withTestFonts(buildDarkTheme()),
-            themeMode: brightness == Brightness.dark ? ThemeMode.dark : ThemeMode.light,
-            builder: (context, child) => MediaQuery(
-              data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.3)),
-              child: child!,
-            ),
-            home: Scaffold(
-              body: Padding(
-                padding: const EdgeInsets.all(8),
-                child: EduBoardPacingBar(
-                  state: busyState,
-                  busy: true,
-                  onPaceChanged: (_) {},
-                  onUndo: () {},
+    for (final state in [busyState, wrapUpBusyNoQueue]) {
+      for (final brightness in Brightness.values) {
+        for (final width in [260.0, 300.0, 360.0, 720.0]) {
+          await tester.binding.setSurfaceSize(Size(width, 640));
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: applyEduStudioTheme(withTestFonts(buildLightTheme())),
+              darkTheme: applyEduStudioTheme(withTestFonts(buildDarkTheme())),
+              themeMode: brightness == Brightness.dark ? ThemeMode.dark : ThemeMode.light,
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.8)),
+                child: child!,
+              ),
+              home: Scaffold(
+                body: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: EduBoardPacingBar(
+                    state: state,
+                    busy: true,
+                    onPaceChanged: (_) {},
+                    onUndo: () {},
+                  ),
                 ),
               ),
             ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(
-          tester.takeException(),
-          isNull,
-          reason: 'RenderFlex overflow at width=$width brightness=$brightness',
-        );
+          );
+          await tester.pumpAndSettle();
+          expect(
+            tester.takeException(),
+            isNull,
+            reason: 'RenderFlex overflow at width=$width brightness=$brightness state=${state.depth.name}',
+          );
+        }
       }
     }
-    await tester.binding.setSurfaceSize(null);
   });
 }

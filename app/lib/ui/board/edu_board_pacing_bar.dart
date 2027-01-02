@@ -68,15 +68,18 @@ class EduBoardPacingBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final palette = EduStudioPalette.of(context);
     final isChalk = chalk ?? theme.brightness == Brightness.dark;
+    final targetBrightness = isChalk ? Brightness.dark : Brightness.light;
+    final palette = theme.brightness == targetBrightness
+        ? EduStudioPalette.of(context)
+        : EduStudioPalette.forBrightness(targetBrightness);
 
-    final surfaceBg = bg ?? (isChalk ? palette.card : scheme.surfaceContainerLow);
-    final surfaceBorder = border ?? (isChalk ? palette.hairline : scheme.outlineVariant.withValues(alpha: 0.75));
-    final primaryFg = fg ?? (isChalk ? palette.ink : scheme.onSurface);
-    final mutedFg = subFg ?? (isChalk ? palette.inkTertiary : scheme.onSurfaceVariant);
-    final primaryAccent = accent ?? scheme.primary;
+    final surfaceBg = bg ?? (isChalk ? palette.card : palette.surfaceLow);
+    final isDarkSurface = surfaceBg.computeLuminance() < 0.5;
+    final surfaceBorder = border ?? palette.hairline;
+    final primaryFg = fg ?? palette.ink;
+    final mutedFg = subFg ?? palette.inkTertiary;
+    final primaryAccent = accent ?? palette.accent;
 
     final (depthBg, depthFg) = switch (state.depth) {
       EduReviewDepth.kept => (palette.masteryContainer, palette.onMasteryContainer),
@@ -137,7 +140,7 @@ class EduBoardPacingBar extends StatelessWidget {
                 key: const ValueKey('edu-board-pacing-queued-badge'),
                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
                 decoration: BoxDecoration(
-                  color: primaryAccent.withValues(alpha: isChalk ? 0.22 : 0.12),
+                  color: primaryAccent.withValues(alpha: isDarkSurface ? 0.22 : 0.12),
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Row(
@@ -145,14 +148,16 @@ class EduBoardPacingBar extends StatelessWidget {
                   children: [
                     Icon(AppIcons.queued, size: 12, color: primaryAccent),
                     const SizedBox(width: 4),
-                    Text(
-                      queuedCount > 0 ? '已排队 $queuedCount' : '讲课中 · 可排队',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: primaryAccent,
-                        fontWeight: FontWeight.w600,
-                        fontFeatures: const [FontFeature.tabularFigures()],
+                    Flexible(
+                      child: Text(
+                        queuedCount > 0 ? '已排队 $queuedCount' : '讲课中 · 可排队',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: primaryAccent,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
                       ),
                     ),
                   ],
@@ -163,12 +168,12 @@ class EduBoardPacingBar extends StatelessWidget {
         final fasterChip = _PacingActionChip(
           key: const ValueKey('edu-board-pacing-faster'),
           icon: AppIcons.forward,
-          label: '快点',
+          label: EduPaceAction.compress.label,
           tooltip: state.depth == EduReviewDepth.kept ? '已是最简，点此直接精简收尾' : '加快节奏，压缩冗余推导',
           fg: primaryFg,
           border: surfaceBorder,
           accent: primaryAccent,
-          chalk: isChalk,
+          chalk: isDarkSurface,
           compact: isCompact,
           enabled: interactive,
           onTap: interactive ? () => _dispatch(state.faster(queueIfBusy: busy)) : null,
@@ -177,12 +182,12 @@ class EduBoardPacingBar extends StatelessWidget {
         final slowerChip = _PacingActionChip(
           key: const ValueKey('edu-board-pacing-slower'),
           icon: AppIcons.expand,
-          label: '慢点',
+          label: EduPaceAction.expand.label,
           tooltip: '放慢拆细，从当前第 ${state.activeStepIndex + 1} 步展开细讲',
           fg: primaryFg,
           border: surfaceBorder,
           accent: primaryAccent,
-          chalk: isChalk,
+          chalk: isDarkSurface,
           compact: isCompact,
           enabled: interactive,
           onTap: interactive ? () => _dispatch(state.slower(queueIfBusy: busy)) : null,
@@ -191,13 +196,15 @@ class EduBoardPacingBar extends StatelessWidget {
         final questionChip = _PacingActionChip(
           key: const ValueKey('edu-board-pacing-question'),
           icon: AppIcons.question,
-          label: state.pendingCheckCount > 0 ? '来一道 (${state.pendingCheckCount})' : '来一道',
+          label: state.pendingCheckCount > 0
+              ? '${EduPaceAction.oneQuestion.label} (${state.pendingCheckCount})'
+              : EduPaceAction.oneQuestion.label,
           tooltip: '立刻闭卷检验 1 题，保留当前讲课进度',
           fg: primaryAccent,
-          border: primaryAccent.withValues(alpha: isChalk ? 0.52 : 0.40),
+          border: primaryAccent.withValues(alpha: isDarkSurface ? 0.52 : 0.40),
           accent: primaryAccent,
-          fill: primaryAccent.withValues(alpha: isChalk ? 0.18 : 0.09),
-          chalk: isChalk,
+          fill: primaryAccent.withValues(alpha: isDarkSurface ? 0.18 : 0.09),
+          chalk: isDarkSurface,
           compact: isCompact,
           enabled: interactive,
           onTap: interactive ? () => _dispatch(state.requestOneQuestion(queueIfBusy: busy)) : null,
@@ -242,7 +249,7 @@ class EduBoardPacingBar extends StatelessWidget {
                 border: Border.all(color: surfaceBorder),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withValues(alpha: isChalk ? 0.28 : 0.08),
+                    color: Colors.black.withValues(alpha: isDarkSurface ? 0.28 : 0.08),
                     blurRadius: 14,
                     offset: const Offset(0, 4),
                   ),
@@ -350,14 +357,16 @@ class _PacingActionChip extends StatelessWidget {
               children: [
                 Icon(icon, size: 13, color: fg),
                 const SizedBox(width: 4),
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: fg,
-                    fontWeight: FontWeight.w700,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: fg,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
                 ),
               ],
