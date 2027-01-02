@@ -1,7 +1,7 @@
 // Verifies Step-0 / initial non-assisted speech prefetch in ReadAloudController:
 // - Non-assisted Step-0 warms single-clip Edge TTS audio & word timings cleanly,
 //   and seamless handoff to toggle() adopts the in-flight WebSocket with 0 extra handshakes.
-// - Assisted and spoiler-bearing steps are strictly blocked before ledger authorization.
+// - Assistance needs ledger authorization; unrevealed answers stay blocked independently.
 // - Monotonic epoch guards immediately cancel stale prefetches on stop(), rate change,
 //   cancelPrefetch(), cancelAllPrefetches(), or step switch to different text, closing
 //   sockets and preventing stale writes into edgeTtsCache.
@@ -161,6 +161,15 @@ void main() {
       await ctrl.prefetchInitial('step-hint', '未授权提示绝不能提前预取。', isAssisted: true);
       // Spoiler-bearing prediction step before ledger authorization -> 0 network calls.
       await ctrl.prefetchInitial('step-predict', '未揭示答案绝不能提前预取。', isAssisted: false, hasSpoiler: true);
+      for (final assisted in [false, true]) {
+        await ctrl.prefetchInitial(
+          'locked-$assisted',
+          '记录受助不等于揭晓预测答案。',
+          isAssisted: assisted,
+          ledgerAuthorized: true,
+          hasSpoiler: true,
+        );
+      }
       expect(connectCalls, 0);
       expect(edgeTtsCache.isEmpty, isTrue);
 

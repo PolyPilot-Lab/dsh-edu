@@ -317,9 +317,8 @@ class ReadAloudController extends Notifier<ReadAloudState> {
   /// Best-effort Step-0 / initial non-assisted speech prefetch before playback
   /// begins.
   ///
-  /// Enforces the assisted/spoiler ledger gate at the speech layer: assisted
-  /// steps (`isAssisted: true`) and spoiler-bearing steps (`hasSpoiler: true`)
-  /// are never prefetched externally unless [ledgerAuthorized] is `true`.
+  /// [ledgerAuthorized] permits assisted content, never an unrevealed answer.
+  /// Clear [hasSpoiler] only once the prediction has been revealed.
   /// Defaults to `maxChunks: 1` so single-clip opening steps warm in one request.
   Future<void> prefetchInitial(
     String messageId,
@@ -329,7 +328,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     bool hasSpoiler = false,
     int maxChunks = 1,
   }) async {
-    if ((isAssisted || hasSpoiler) && !ledgerAuthorized) return;
+    if (hasSpoiler || (isAssisted && !ledgerAuthorized)) return;
     await prefetch(messageId, markdown, maxChunks: maxChunks);
   }
 
