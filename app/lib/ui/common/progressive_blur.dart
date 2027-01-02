@@ -5,17 +5,18 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
-import '../../desktop/platform.dart';
 import '../theme/motion.dart';
 import '../theme/surfaces.dart';
 import 'ui_trace.dart';
 
 /// 边缘渐进模糊原语：
-/// - **Impeller 路径（Android / iOS 真机）**：使用单 Pass 逐像素变量模糊片段着色器
-///   （`shaders/fx/progressive_blur.frag` + `ui.ImageFilter.shader`）直接采样背景，
-///   在清晰外边缘处模糊半径数学上连续收敛至 `0.0`，彻底消除阶梯横线与硬边界。
-/// - **Skia / 测试回退路径**：使用 7 层 `t^2.2` 缓入阶梯裁剪 [BackdropFilter]（最外层
-///   起始 σ 仅约 `0.11dp`），同样不包 [ShaderMask] / 外层 [Opacity] 以免离屏隔离背景采样。
+/// - **Impeller 路径（支持 `ui.ImageFilter.isShaderFilterSupported`）**：使用单 Pass 逐像素变量模糊
+///   片段着色器（`shaders/fx/progressive_blur.frag` + `ui.ImageFilter.shader`）直接采样背景，
+///   在清晰外边缘处模糊半径数学上连续收敛至 `0.0`，彻底消除阶梯横线与硬边界；着色器冷启动加载期间
+///   以单 Pass 柔和渐变遮罩过渡，不触发多层离屏 [BackdropFilter]。
+/// - **Skia 路径（Android Skia OpenGL / 桌面 Skia / 测试）**：缺乏单 Pass 着色器背景滤波，
+///   改用按同款 `t^2.2` 曲线缓入的单 Pass 柔和渐变遮罩（0 个 [BackdropFilter] FBO Pass），
+///   避免 7–14 层全宽离屏模糊引发高分辨率平板 GPU 管线停顿。
 ///
 /// 性能与降级约定：
 /// - 滚动淡入通过 [intensity]（0..1）直接缩放模糊半径，不使用外层 `Opacity`；
@@ -68,11 +69,10 @@ class ProgressiveBlur extends StatelessWidget {
 
   static const _shaderAsset = 'shaders/fx/progressive_blur.frag';
   static const _rampExponent = 2.2;
-  static final Map<int, ui.ImageFilter> _filterCache = <int, ui.ImageFilter>{};
   static final ValueNotifier<ui.FragmentProgram?> _shaderProgram = ValueNotifier<ui.FragmentProgram?>(null);
   static bool _shaderRequested = false;
 
-  /// 启动阶段预热片段着色器，避免首次滚动才加载时短暂回退到多层 [BackdropFilter]。
+  /// 启动阶段预热片段着色器，避免首次滚动才加载时回退到静态遮罩。
   static void warmUp() => _ensureShaderLoaded();
 
   static void _ensureShaderLoaded() {
@@ -82,14 +82,6 @@ class ProgressiveBlur extends StatelessWidget {
       ui.FragmentProgram.fromAsset(_shaderAsset)
           .then<void>((program) => _shaderProgram.value = program, onError: (Object _) {}),
     );
-  }
-
-  static ui.ImageFilter _filterFor(double sigma) {
-    final key = (sigma * 100).round();
-    final cached = _filterCache[key];
-    if (cached != null) return cached;
-    if (_filterCache.length >= 64) _filterCache.clear();
-    return _filterCache[key] = ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma, tileMode: ui.TileMode.clamp);
   }
 
   /// 计算 Skia 回退路径中第 [index] 层（从最宽最浅的 0 到最窄最深的 [count]-1）的增量模糊 σ，
@@ -134,7 +126,7 @@ class ProgressiveBlur extends StatelessWidget {
       strip = ValueListenableBuilder<ui.FragmentProgram?>(
         valueListenable: _shaderProgram,
         builder: (context, program, _) {
-          if (program == null) return _buildSteppedStrip(effectiveSigma);
+          if (program == null) return _buildSoftVeil(context, clampedIntensity);
           return _ShaderProgressiveStrip(
             program: program,
             direction: direction,
@@ -144,13 +136,12 @@ class ProgressiveBlur extends StatelessWidget {
           );
         },
       );
-    } else if (isDesktop) {
-      // Desktop Skia lacks fragment-shader backdrop filters; stacking 7 full-width
-      // BackdropFilters per edge (14 passes across top + bottom) stalls scrolling.
-      // Use a single eased backdrop-tinted veil instead.
-      strip = _buildDesktopSoftVeil(context, clampedIntensity);
     } else {
-      strip = _buildSteppedStrip(effectiveSigma);
+      // Skia backends (Android Skia OpenGL, desktop Skia, tests) lack fragment-shader
+      // backdrop filters; stacking 7 full-width BackdropFilters per edge (up to 14 FBO
+      // passes across top + bottom) stalls scrolling and triggers HWUI GPU fence stalls.
+      // Use a single eased backdrop-tinted soft veil instead.
+      strip = _buildSoftVeil(context, clampedIntensity);
     }
 
     if (inner == null) {
@@ -176,32 +167,7 @@ class ProgressiveBlur extends StatelessWidget {
     );
   }
 
-  Widget _buildSteppedStrip(double effectiveSigma) {
-    final count = math.min(layers, maxFallbackLayers);
-    final trim = occludedEdge.clamp(0.0, height);
-    if (trim >= height) return const SizedBox.shrink();
-    final stack = Stack(
-      fit: StackFit.expand,
-      children: [
-        for (var i = 0; i < count; i++)
-          _positionLayer(
-            extent: height * layerFraction(i, count),
-            child: ClipRect(
-              child: BackdropFilter(
-                filter: _filterFor(layerSigma(i, count, effectiveSigma)),
-                child: const SizedBox.expand(),
-              ),
-            ),
-          ),
-      ],
-    );
-    return ClipRect(
-      clipper: trim > 0 ? _OccludedEdgeClipper(direction, trim) : null,
-      child: stack,
-    );
-  }
-
-  Widget _buildDesktopSoftVeil(BuildContext context, double clampedIntensity) {
+  Widget _buildSoftVeil(BuildContext context, double clampedIntensity) {
     final trim = occludedEdge.clamp(0.0, height);
     if (trim >= height) return const SizedBox.shrink();
     final surfaces = DshSurfaces.maybeOf(context);

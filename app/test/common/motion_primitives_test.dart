@@ -67,7 +67,10 @@ void main() {
   });
 
   group('ProgressiveBlur & BackdropVeil / TopFade', () {
-    testWidgets('mounts stepped BackdropFilters directly without ShaderMask saveLayer isolation', (tester) async {
+    testWidgets('mounts single-pass Skia soft veil directly without BackdropFilter or ShaderMask isolation', (
+      tester,
+    ) async {
+      expect(ui.ImageFilter.isShaderFilterSupported, isFalse);
       await tester.pumpWidget(
         _harness(
           progressiveBlur: true,
@@ -83,8 +86,9 @@ void main() {
           ),
         ),
       );
-      expect(find.byType(BackdropFilter), findsNWidgets(4));
+      expect(find.byType(BackdropFilter), findsNothing);
       expect(find.byType(ShaderMask), findsNothing);
+      expect(find.descendant(of: find.byType(ProgressiveBlur), matching: find.byType(DecoratedBox)), findsOneWidget);
     });
 
     testWidgets('actually blurs sharp backdrop stripes inside the progressive band', (tester) async {
@@ -222,9 +226,10 @@ void main() {
         ),
       );
       expect(find.byType(ProgressiveBlur), findsNWidgets(2));
-      expect(find.byType(BackdropFilter), findsNWidgets(ProgressiveBlur.maxFallbackLayers * 2));
+      expect(find.byType(BackdropFilter), findsNothing);
+      expect(find.descendant(of: find.byType(ProgressiveBlur), matching: find.byType(DecoratedBox)), findsNWidgets(2));
 
-      // Default progressiveBlur: false keeps zero BackdropFilter.
+      // Default progressiveBlur: false keeps zero ProgressiveBlur and zero BackdropFilter.
       await tester.pumpWidget(
         _harness(
           progressiveBlur: true,
@@ -240,10 +245,11 @@ void main() {
           ),
         ),
       );
+      expect(find.byType(ProgressiveBlur), findsNothing);
       expect(find.byType(BackdropFilter), findsNothing);
     });
 
-    testWidgets('ProgressiveBlur caps Skia fallback layers and clips occludedEdge', (tester) async {
+    testWidgets('ProgressiveBlur uses Skia soft veil and clips occludedEdge', (tester) async {
       await tester.pumpWidget(
         _harness(
           progressiveBlur: true,
@@ -259,7 +265,8 @@ void main() {
           ),
         ),
       );
-      expect(find.byType(BackdropFilter), findsNWidgets(ProgressiveBlur.maxFallbackLayers));
+      expect(find.byType(BackdropFilter), findsNothing);
+      expect(find.descendant(of: find.byType(ProgressiveBlur), matching: find.byType(DecoratedBox)), findsOneWidget);
 
       await tester.pumpWidget(
         _harness(
@@ -277,7 +284,8 @@ void main() {
           ),
         ),
       );
-      expect(find.byType(BackdropFilter), findsNWidgets(ProgressiveBlur.maxFallbackLayers));
+      expect(find.byType(BackdropFilter), findsNothing);
+      expect(find.descendant(of: find.byType(ProgressiveBlur), matching: find.byType(DecoratedBox)), findsOneWidget);
       final clipped = tester.widgetList<ClipRect>(find.byType(ClipRect)).where((w) => w.clipper != null).toList();
       expect(clipped, hasLength(1));
       expect(clipped.single.clipper!.getClip(const Size(240, 120)), const Rect.fromLTRB(0, 0, 240, 80));

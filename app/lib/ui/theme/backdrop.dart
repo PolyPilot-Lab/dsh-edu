@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../desktop/platform.dart';
 import '../../themes/theme_pack.dart';
 import '../../wallpaper/clip_texture.dart';
 import '../../wallpaper/wallpaper_frames.dart';
@@ -60,12 +61,16 @@ class AppBackdrop extends StatefulWidget {
 }
 
 class _AppBackdropState extends State<AppBackdrop> with SingleTickerProviderStateMixin {
+  static int _bambooConsumers = 0;
+
   // Drive the full canvas and its veils from the same phase. Only the painters
   // listen to this controller, so moving the light never rebuilds chat.
   GlowMotion? _drift;
   ImageStream? _bambooStream;
   ImageInfo? _bamboo;
   late final _bambooListener = ImageStreamListener((image, synchronous) {
+    final previous = _bamboo?.image;
+    if (previous != null) BambooShadow.evict(previous);
     _bamboo?.dispose();
     _bamboo = image;
     if (!synchronous) setState(() {});
@@ -73,13 +78,18 @@ class _AppBackdropState extends State<AppBackdrop> with SingleTickerProviderStat
 
   void _syncPhoto(bool enabled) {
     if (enabled && _bambooStream == null) {
+      _bambooConsumers++;
       _bambooStream = const ExactAssetImage('assets/desk/bamboo.jpg').resolve(createLocalImageConfiguration(context))
         ..addListener(_bambooListener);
     } else if (!enabled && _bambooStream != null) {
       _bambooStream!.removeListener(_bambooListener);
       _bambooStream = null;
+      final previous = _bamboo?.image;
+      if (previous != null) BambooShadow.evict(previous);
       _bamboo?.dispose();
       _bamboo = null;
+      _bambooConsumers = math.max(0, _bambooConsumers - 1);
+      if (_bambooConsumers == 0) BambooShadow.clearCache();
     }
   }
 
@@ -109,8 +119,12 @@ class _AppBackdropState extends State<AppBackdrop> with SingleTickerProviderStat
       _drift?.setActive(false);
       return;
     }
-    final drift = _drift ??= GlowMotion(vsync: this, seconds: 18);
-    drift.setActive(true);
+    // Keep continuous ambient drift limited to desktop Impeller; touch/stylus
+    // tablets and Skia backends stay idle until a pointer actually hovers,
+    // avoiding continuous 120 Hz full-screen backdrop repaints.
+    final ambientDrift = isDesktop && ui.ImageFilter.isShaderFilterSupported;
+    final drift = _drift ??= GlowMotion(vsync: this, seconds: 18, ambientDrift: ambientDrift);
+    drift.setActive(true, ambientDrift: ambientDrift);
   }
 
   /// The theme pack's picture as this page shows it, once a pack has had one.
@@ -153,7 +167,7 @@ class _AppBackdropState extends State<AppBackdrop> with SingleTickerProviderStat
       shown.show(key, key == null ? null : _container(), watched: key == null || TickerMode.valuesOf(context).enabled);
       pack = pack?.showing(shown);
     }
-    final drift = _drift?.clock.isAnimating == true ? _drift : null;
+    final drift = _drift?.isEnabled == true ? _drift : null;
     return _BackdropScope(
       bamboo: _bamboo?.image,
       drift: drift,
@@ -1435,6 +1449,13 @@ class _VeilPainter extends CustomPainter {
     final rect = fromTop
         ? Rect.fromLTWH(0, 0, size.width, band)
         : Rect.fromLTWH(0, size.height - band, size.width, band);
+    if (f <= 0) {
+      canvas.save();
+      canvas.clipRect(rect);
+      backdrop.paintRegion(canvas, size, rect);
+      canvas.restore();
+      return;
+    }
     final fade = (f / band).clamp(0.0, 1.0);
     // Eased ramp: a linear one reads as a crease at both ends.
     final samples = f > 16 ? 16 : 8;

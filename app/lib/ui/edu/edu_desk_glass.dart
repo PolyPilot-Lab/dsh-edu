@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+import '../../desktop/platform.dart';
 import '../../state/edu_desk_theme.dart';
 import '../theme/glow_motion.dart';
 import '../theme/theme.dart';
@@ -54,18 +55,21 @@ class EduDeskGlass extends StatefulWidget {
 }
 
 class _EduDeskGlassState extends State<EduDeskGlass> with SingleTickerProviderStateMixin {
-  late final _motion = GlowMotion(vsync: this, seconds: widget.board ? 9 : 11);
+  static final ui.ImageFilter _blurFilter = ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14);
+
+  late final _motion = GlowMotion(vsync: this, seconds: widget.board ? 9 : 11, ambientDrift: false);
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final animate =
+    final enabled =
         Theme.of(context).extension<EduStudioPalette>() != null &&
         !AppMotion.reduced(context) &&
         !MediaQuery.disableAnimationsOf(context) &&
         TickerMode.valuesOf(context).enabled &&
         !EduDeskGlass.classic(Theme.of(context));
-    _motion.setActive(animate);
+    final ambientDrift = isDesktop && ui.ImageFilter.isShaderFilterSupported;
+    _motion.setActive(enabled, ambientDrift: ambientDrift);
   }
 
   @override
@@ -88,25 +92,28 @@ class _EduDeskGlassState extends State<EduDeskGlass> with SingleTickerProviderSt
       );
     }
     final surfaces = DshSurfaces.maybeOf(context);
-    final blur = surfaces?.blurEnabled == true && !MediaQuery.highContrastOf(context);
-    return ClipRRect(
-      borderRadius: AppShape.radiusMd,
-      child: BackdropFilter(
-        enabled: blur,
-        filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-        child: CustomPaint(
-          painter: _DeskGlassPainter(
-            board: widget.board,
-            motion: _motion,
-            variant: theme.extension<EduStudioPalette>()?.variant,
-            density: MediaQuery.devicePixelRatioOf(context),
-            base: theme.colorScheme.surfaceContainer.withValues(alpha: blur ? 0.62 : 1),
-            accent: theme.colorScheme.primary,
-          ),
-          child: GlowMotion.track(_motion.clock.isAnimating ? _motion : null, RepaintBoundary(child: widget.child)),
-        ),
+    // Avoid live sigma=14 BackdropFilter FBO passes on Skia backends
+    // (Android Skia OpenGL / desktop Skia); render the rich opaque frosted
+    // gradient card fill directly instead.
+    final blur =
+        ui.ImageFilter.isShaderFilterSupported &&
+        surfaces?.blurEnabled == true &&
+        !MediaQuery.highContrastOf(context);
+    Widget panel = CustomPaint(
+      painter: _DeskGlassPainter(
+        board: widget.board,
+        motion: _motion,
+        variant: theme.extension<EduStudioPalette>()?.variant,
+        density: MediaQuery.devicePixelRatioOf(context),
+        base: theme.colorScheme.surfaceContainer.withValues(alpha: blur ? 0.62 : 1),
+        accent: theme.colorScheme.primary,
       ),
+      child: GlowMotion.track(_motion.isEnabled ? _motion : null, RepaintBoundary(child: widget.child)),
     );
+    if (blur) {
+      panel = BackdropFilter(filter: _blurFilter, child: panel);
+    }
+    return ClipRRect(borderRadius: AppShape.radiusMd, child: panel);
   }
 }
 

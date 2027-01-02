@@ -1,6 +1,6 @@
-// Regression tests for desktop Windows Skia render/GPU/fold/idle optimizations:
-// - ProgressiveBlur desktop Skia soft veil (0 BackdropFilters vs 7-layer mobile fallback)
-// - GlassSurface desktop Skia shared unbounded blur filter + RRect shadow/edge painting
+// Regression tests for Skia & desktop render/GPU/fold/idle optimizations:
+// - ProgressiveBlur Skia soft veil (0 BackdropFilters on both mobile & desktop Skia)
+// - GlassSurface Skia shared unbounded blur filter + RRect shadow/edge painting
 // - DesktopFrame sidebar fold & resize rebuild isolation (ChatViewport, Theme, Offstage tabs, _Chats preservation)
 // - DesktopHover / StatusDot RepaintBoundary isolation and desktop 15 Hz StatusDot pulse
 // (PetLayer/PetSprite tests removed in DSH-EDU after stripping non-AGPL mascot packs.)
@@ -41,8 +41,8 @@ void main() {
     thawClocks();
   });
 
-  group('ProgressiveBlur desktop Skia soft veil', () {
-    testWidgets('desktop Skia uses a gradient veil with zero BackdropFilters; mobile keeps stepped fallback', (
+  group('ProgressiveBlur Skia soft veil', () {
+    testWidgets('both mobile and desktop Skia use a gradient veil with zero BackdropFilters', (
       tester,
     ) async {
       // Test binding runs on Skia (!isShaderFilterSupported).
@@ -68,12 +68,13 @@ void main() {
         ),
       );
 
-      // Mobile / non-desktop Skia keeps 7-layer BackdropFilter fallback unchanged.
+      // Mobile / Android Skia uses the single-pass soft veil (0 BackdropFilters).
       debugDesktop = false;
       await tester.pumpWidget(harness(occludedEdge: 0));
-      expect(find.byType(BackdropFilter), findsNWidgets(ProgressiveBlur.maxFallbackLayers));
+      expect(find.byType(BackdropFilter), findsNothing);
+      expect(find.descendant(of: find.byType(ProgressiveBlur), matching: find.byType(DecoratedBox)), findsOneWidget);
 
-      // Desktop Skia replaces 7 stacked BackdropFilters with a single gradient veil.
+      // Desktop Skia likewise uses the single-pass soft veil (0 BackdropFilters).
       debugDesktop = true;
       addTearDown(() => debugDesktop = false);
       await tester.pumpWidget(harness(occludedEdge: 0));

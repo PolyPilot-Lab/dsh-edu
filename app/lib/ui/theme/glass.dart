@@ -3,7 +3,6 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
-import '../../desktop/platform.dart';
 import '../../feel/feel.dart';
 import '../common/pressable.dart';
 import '../common/ui_trace.dart';
@@ -223,25 +222,29 @@ class GlassSurface extends StatelessWidget {
     return ClipPath(clipper: ShapeBorderClipper(shape: shape), child: child);
   }
 
-  /// Maximum Gaussian blur sigma used on desktop Skia (20px physical radius at 2x DPR),
-  /// keeping frosted glass crisp while cutting wide-kernel GPU bandwidth.
-  static const double desktopSkiaMaxBlurSigma = 10.0;
+  /// Maximum Gaussian blur sigma used on Skia backends without fragment-shader
+  /// backdrop filters (Android Skia OpenGL and desktop Skia), keeping frosted
+  /// glass crisp while cutting wide-kernel GPU bandwidth.
+  static const double skiaMaxBlurSigma = 10.0;
 
-  static bool get _useDesktopSkiaFilter => isDesktop && !ui.ImageFilter.isShaderFilterSupported;
+  /// Compatibility alias for [skiaMaxBlurSigma].
+  static const double desktopSkiaMaxBlurSigma = skiaMaxBlurSigma;
+
+  static bool get _useSkiaFastPath => !ui.ImageFilter.isShaderFilterSupported;
 
   static final _filters = <(double, double, bool), ImageFilterConfig>{};
 
   static ImageFilterConfig _filterFor(double sigma, double saturation) {
-    final desktopSkia = _useDesktopSkiaFilter;
-    final effectiveSigma = desktopSkia ? math.min(sigma, desktopSkiaMaxBlurSigma) : sigma;
-    final effectiveSaturation = desktopSkia ? 1.0 : saturation;
-    final key = (effectiveSigma, effectiveSaturation, desktopSkia);
+    final skiaFastPath = _useSkiaFastPath;
+    final effectiveSigma = skiaFastPath ? math.min(sigma, skiaMaxBlurSigma) : sigma;
+    final effectiveSaturation = skiaFastPath ? 1.0 : saturation;
+    final key = (effectiveSigma, effectiveSaturation, skiaFastPath);
     final cached = _filters[key];
     if (cached != null) return cached;
     if (_filters.length >= 32) _filters.clear();
-    // On desktop Skia, bounded per-pill blurs prevent BackdropGroup pass sharing
-    // and the saturation ColorFilter adds a second offscreen FBO pass per surface.
-    final blur = desktopSkia
+    // On Skia (Android OpenGL & desktop), bounded per-pill blurs prevent BackdropGroup
+    // pass sharing and the saturation ColorFilter adds a second offscreen FBO pass per surface.
+    final blur = skiaFastPath
         ? ImageFilterConfig(
             ui.ImageFilter.blur(sigmaX: effectiveSigma, sigmaY: effectiveSigma, tileMode: ui.TileMode.clamp),
           )
@@ -360,8 +363,8 @@ class _GlassEdgePainter extends CustomPainter {
     final rect = Offset.zero & size;
     final width = math.max(hairlineWidth, 0.5);
     final insetRect = rect.deflate(width / 2);
-    final desktopSkia = GlassSurface._useDesktopSkiaFilter;
-    final exactRRect = desktopSkia ? _exactRRectFor(shape, insetRect, textDirection) : null;
+    final skiaFastPath = GlassSurface._useSkiaFastPath;
+    final exactRRect = skiaFastPath ? _exactRRectFor(shape, insetRect, textDirection) : null;
     final path = exactRRect == null ? _cachedOuterPath(shape, insetRect, textDirection) : null;
     if (hairline.a > 0) {
       final stroke = Paint()
@@ -378,7 +381,7 @@ class _GlassEdgePainter extends CustomPainter {
       final highlight = Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = math.max(width, 0.8)
-        ..shader = desktopSkia
+        ..shader = skiaFastPath
             ? ui.Gradient.linear(
                 Offset(0, rect.top),
                 Offset(0, rect.top + rect.height * 0.45),
@@ -423,8 +426,8 @@ class _GlassShadowPainter extends CustomPainter {
     for (final s in shadows) {
       extent = math.max(extent, s.blurRadius * 2 + s.spreadRadius.abs() + s.offset.distance);
     }
-    final desktopSkia = GlassSurface._useDesktopSkiaFilter;
-    final outside = desktopSkia
+    final skiaFastPath = GlassSurface._useSkiaFastPath;
+    final outside = skiaFastPath
         ? _cachedShadowClipPath(shape, rect, extent, textDirection)
         : (Path()
             ..fillType = PathFillType.evenOdd
@@ -435,7 +438,7 @@ class _GlassShadowPainter extends CustomPainter {
     for (final s in shadows) {
       final shadowRect = rect.shift(s.offset).inflate(s.spreadRadius);
       final paint = s.toPaint();
-      final rrect = desktopSkia ? _shadowRRectFor(shape, shadowRect, textDirection) : null;
+      final rrect = skiaFastPath ? _shadowRRectFor(shape, shadowRect, textDirection) : null;
       if (rrect != null) {
         canvas.drawRRect(rrect, paint);
       } else {
