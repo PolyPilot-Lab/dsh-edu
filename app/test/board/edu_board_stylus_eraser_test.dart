@@ -57,6 +57,20 @@ Future<void> _mountBoard(WidgetTester tester, {bool scratchpad = false}) async {
 EduBoardCanvas _canvas(WidgetTester tester) => tester.widget(find.byType(EduBoardCanvas));
 
 void main() {
+  testWidgets('desktop board never activates the mobile stylus channel', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const channel = 'dsh/stylus/events';
+    var calls = 0;
+    messenger.setMockMessageHandler(channel, (_) async {
+      calls++;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMessageHandler(channel, null));
+    await _mountBoard(tester);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(calls, 0);
+  });
+
   group('Pressure-sensitive eraser (EduInkController)', () {
     test('eraseRadiusScaleForPressure scales smoothly from 0.45x (light) to 2.4x (firm)', () {
       expect(EduInkController.eraseRadiusScaleForPressure(0.0), closeTo(0.45, 1e-6));

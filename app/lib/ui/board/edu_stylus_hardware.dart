@@ -3,9 +3,10 @@
 //   and Apple Pencil Pro squeeze (iOS 17.5+) delivered via `dsh/stylus/events`.
 // - Android: Stylus hardware barrel / tail keys (`KEYCODE_STYLUS_BUTTON_*`)
 //   delivered via the same `dsh/stylus/events` channel.
-// - Platforms without a native handler ignore `MissingPluginException` cleanly.
+// - Other hosts use pointer gestures only.
 
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -18,9 +19,11 @@ enum EduStylusHardwareAction { toggleEraser }
 abstract final class EduStylusHardware {
   static const EventChannel _channel = EventChannel('dsh/stylus/events');
 
-  static StreamController<EduStylusHardwareAction>? _controller;
-  static StreamSubscription<Object?>? _nativeSub;
-  static int _listenerCount = 0;
+  static final _nativeEvents = _channel
+      .receiveBroadcastStream()
+      .map(parseEvent)
+      .where((action) => action != null)
+      .cast<EduStylusHardwareAction>();
 
   /// Optional test hook to inject synthetic hardware stylus events without a channel.
   @visibleForTesting
@@ -32,11 +35,9 @@ abstract final class EduStylusHardware {
   static Stream<EduStylusHardwareAction> get events {
     final override = debugEventStream;
     if (override != null) return override;
-    _controller ??= StreamController<EduStylusHardwareAction>.broadcast(
-      onListen: _attachNative,
-      onCancel: _detachNative,
-    );
-    return _controller!.stream;
+    // EventChannel reports missing listen/cancel handlers via FlutterError, not stream errors.
+    if (kIsWeb || !(Platform.isIOS || Platform.isAndroid)) return const Stream.empty();
+    return _nativeEvents;
   }
 
   /// Parses a raw platform event payload into a semantic stylus action, or `null`
@@ -57,36 +58,5 @@ abstract final class EduStylusHardware {
       'doubleTap' || 'toggleEraser' || 'squeeze' => EduStylusHardwareAction.toggleEraser,
       _ => null,
     };
-  }
-
-  static void _attachNative() {
-    _listenerCount++;
-    if (_nativeSub != null) return;
-    try {
-      _nativeSub = _channel.receiveBroadcastStream().listen(
-        (raw) {
-          final action = parseEvent(raw);
-          if (action != null && (_controller?.hasListener ?? false)) {
-            _controller!.add(action);
-          }
-        },
-        onError: (_) {
-          // Platforms without `dsh/stylus/events` (desktop/web/unit tests) raise
-          // MissingPluginException here; swallow cleanly without disrupting board UI.
-        },
-      );
-    } on MissingPluginException {
-      // No native handler registered on this platform.
-    }
-  }
-
-  static void _detachNative() {
-    _listenerCount = _listenerCount > 0 ? _listenerCount - 1 : 0;
-    if (_listenerCount > 0) return;
-    final sub = _nativeSub;
-    _nativeSub = null;
-    if (sub != null) {
-      unawaited(sub.cancel().catchError((_) {}));
-    }
   }
 }
