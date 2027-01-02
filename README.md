@@ -17,7 +17,8 @@
   <b><a href="https://polypilot-lab.github.io/dsh-edu-site/#practice">在线试做一道题</a></b> ·
   <a href="https://github.com/PolyPilot-Lab/dsh-edu/releases"><b>下载 macOS / Android 客户端</b></a> ·
   <a href="docs/guide/zh/02-models.md">配置模型</a> ·
-  <a href="https://polypilot-lab.github.io/dsh-edu-site/">官网</a>（<a href="https://github.com/PolyPilot-Lab/dsh-edu-site">源码</a>）
+  <a href="https://polypilot-lab.github.io/dsh-edu-site/">官网</a>（<a href="https://github.com/PolyPilot-Lab/dsh-edu-site">源码</a>） ·
+  <a href="#体验群与反馈">体验群</a>
 </p>
 
 <p align="center">
@@ -197,6 +198,16 @@ bash tooling/desktop/macos/build-client.sh
 - DSH 引擎、资料提取、数学等价校验与学习账本在本机运行。**AI 讲解、手写批改与变式出题需要联网**，所选模型服务会收到你发送的内容，并可能按用量计费。
 - **Edge TTS 依赖外部接口**：Edge TTS 依赖微软非公开 Read Aloud WebSocket 接口，需联网且可能受限流或协议调整影响；异常时会自动降级至系统内置 TTS（词级同步自动退化为比例平滑节奏）。
 - **非官方声明**：DSH-EDU 为开源社区教育衍生项目，与 DeepSeek 无官方关联；AI 解题、变式出题与要点核对可能出错，考试与作业结果请以课程原文及教师要求为准。
+
+## 体验群与反馈
+
+欢迎扫码加入 **DSH-EDU QQ 体验群**，交流使用体验、获取预发布更新；提交 Bug、功能建议或课件解析/白板反馈，请直接 [提 Issue](https://github.com/PolyPilot-Lab/dsh-edu/issues/new/choose)（详见 [CONTRIBUTING.md](CONTRIBUTING.md)）。
+
+<p align="center">
+  <img src="docs/assets/edu-qq-group-qr.png" alt="DSH-EDU QQ 体验群二维码" width="220">
+  <br>
+  <sub>使用手机 QQ 扫码加入「DSH-EDU体验群」</sub>
+</p>
 
 ## 致谢与开源许可
 
