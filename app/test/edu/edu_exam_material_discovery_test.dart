@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:dsh_app/edu/edu_exam_material_discovery.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+const _pdfPrefix = [0x25, 0x50, 0x44, 0x46, 0x2D, 0x31, 0x2E, 0x37]; // %PDF-1.7
+
 void main() {
   group('buildExamDiscoveryQueries', () {
     test('rejects empty, whitespace-only, and control-character-only subjects cleanly', () {
@@ -37,6 +39,71 @@ void main() {
   });
 
   group('filterAndRankExamCandidates', () {
+    test('a non-PDF response overrides the .pdf path and declared exam role', () {
+      for (final type in ['text/html', ' Text/HTML; charset=utf-8', 'application/json']) {
+        final hit = filterAndRankExamCandidates([
+          EduExamDiscoveryCandidate(
+            title: 'Final exam',
+            url: 'https://example.edu/final.PDF',
+            contentType: type,
+            responsePrefix: _pdfPrefix,
+            declaredRole: EduDiscoveredMaterialRole.examPdf,
+          ),
+        ]).accepted.single;
+        expect(hit.isDirectPdfUrl, isFalse, reason: type);
+        expect(hit.role, EduDiscoveredMaterialRole.examWebpageLinkOnly);
+        expect(hit.role.canSplitExam, isFalse);
+        expect(hit.trustReason, contains('不可直接切题'));
+      }
+    });
+
+    test('a filename or MIME hint alone does not authorize splitting', () {
+      final hits = filterAndRankExamCandidates(const [
+        EduExamDiscoveryCandidate(title: 'Final exam', url: 'https://example.edu/final.pdf'),
+        EduExamDiscoveryCandidate(
+          title: 'Final exam',
+          url: 'https://example.edu/download',
+          contentType: 'application/pdf',
+          declaredRole: EduDiscoveredMaterialRole.examPdf,
+        ),
+      ]).accepted;
+      expect(hits, hasLength(2));
+      for (final hit in hits) {
+        expect(hit.isDirectPdfUrl, isFalse);
+        expect(hit.role.canSplitExam, isFalse);
+        expect(hit.trustReason, contains('不可直接切题'));
+      }
+    });
+
+    test('checks the supplied response prefix and distinguishes exam papers from other PDFs', () {
+      final hits = filterAndRankExamCandidates([
+        EduExamDiscoveryCandidate(
+          title: 'Final exam',
+          url: 'https://example.edu/login.pdf',
+          contentType: 'application/pdf',
+          responsePrefix: utf8.encode('<html>Login required</html>'),
+        ),
+        const EduExamDiscoveryCandidate(
+          title: 'Final exam',
+          url: 'https://example.edu/download',
+          contentType: ' Application/PDF; version=1.7',
+          responsePrefix: _pdfPrefix,
+        ),
+        const EduExamDiscoveryCandidate(
+          title: 'Lecture notes',
+          url: 'https://example.edu/notes.pdf',
+          responsePrefix: _pdfPrefix,
+        ),
+      ]).accepted;
+      expect(hits.map((hit) => hit.role), [
+        EduDiscoveredMaterialRole.examPdf,
+        EduDiscoveredMaterialRole.openTextbook,
+        EduDiscoveredMaterialRole.examWebpageLinkOnly,
+      ]);
+      expect(hits.first.candidate.url, endsWith('/download'));
+      expect(hits.last.isDirectPdfUrl, isFalse);
+    });
+
     test('blocks known paywall document mills via exact host/subdomain match without substring false positives', () {
       final candidates = <EduExamDiscoveryCandidate>[
         const EduExamDiscoveryCandidate(title: '百度文库真题', url: 'https://wenku.baidu.com/view/123.html'),
@@ -81,7 +148,7 @@ void main() {
         result.accepted.map((r) => r.host),
         containsAll(['notdoc88.edu.cn', 'math.tsinghua.edu.cn', 'wiki.mbalib.com']),
       );
-      // Official .edu.cn direct PDFs rank above non-academic wiki page.
+      // Official .edu.cn sources rank above the non-academic wiki page.
       expect(result.accepted.last.host, 'wiki.mbalib.com');
     });
 
@@ -99,6 +166,7 @@ void main() {
         const EduExamDiscoveryCandidate(
           title: 'MIT 18.06 Final Exam Past Paper',
           url: 'https://ocw.mit.edu/courses/18-06/final_exam_2023.pdf',
+          responsePrefix: _pdfPrefix,
           year: 2023,
         ),
         // Duplicate of MIT URL with uppercase host and trailing FQDN dot -> deduplicated.
@@ -109,6 +177,7 @@ void main() {
         const EduExamDiscoveryCandidate(
           title: 'Oxford Prelims Linear Algebra Exam',
           url: 'https://courses.maths.ox.ac.uk/papers/la_2024.pdf',
+          responsePrefix: _pdfPrefix,
           year: 2024,
         ),
         const EduExamDiscoveryCandidate(

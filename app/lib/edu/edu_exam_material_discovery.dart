@@ -72,6 +72,7 @@ final class EduExamDiscoveryCandidate {
     required this.url,
     this.snippet = '',
     this.contentType,
+    this.responsePrefix,
     this.declaredRole,
     this.year,
   });
@@ -80,6 +81,10 @@ final class EduExamDiscoveryCandidate {
   final String url;
   final String snippet;
   final String? contentType;
+
+  /// Leading bytes of this resource supplied by the caller, never fetched here.
+  /// A matching header does not validate the full document or its provenance.
+  final List<int>? responsePrefix;
   final EduDiscoveredMaterialRole? declaredRole;
   final int? year;
 }
@@ -364,13 +369,11 @@ bool isOfficialAcademicSource(Uri uri) {
   return false;
 }
 
-/// Returns `true` only when [uri]'s path ends with `.pdf` or [contentType]
-/// explicitly declares `application/pdf` (ignoring query-string `.pdf` noise).
-bool isDirectPdfResource(Uri uri, {String? contentType}) {
+/// Neither a URL suffix nor a MIME declaration proves the response is a PDF.
+bool isDirectPdfResource(Uri uri, {String? contentType, List<int>? responsePrefix}) {
   final mime = contentType?.toLowerCase().split(';').first.trim();
-  if (mime == 'application/pdf') return true;
-  final path = uri.path.toLowerCase();
-  return path.endsWith('.pdf');
+  final pdfHint = mime == null || mime.isEmpty ? uri.path.toLowerCase().endsWith('.pdf') : mime == 'application/pdf';
+  return pdfHint && responsePrefix != null && isValidPdfMagicBytes(responsePrefix);
 }
 
 /// Classifies a candidate honestly: HTML exam pages are NEVER labeled [EduDiscoveredMaterialRole.examPdf].
@@ -379,9 +382,10 @@ EduDiscoveredMaterialRole classifyDiscoveredMaterialRole({
   required String title,
   required String snippet,
   String? contentType,
+  List<int>? responsePrefix,
   EduDiscoveredMaterialRole? declaredRole,
 }) {
-  final directPdf = isDirectPdfResource(uri, contentType: contentType);
+  final directPdf = isDirectPdfResource(uri, contentType: contentType, responsePrefix: responsePrefix);
   if (declaredRole != null) {
     if (declaredRole == EduDiscoveredMaterialRole.examPdf && !directPdf) {
       return EduDiscoveredMaterialRole.examWebpageLinkOnly;
@@ -394,14 +398,9 @@ EduDiscoveredMaterialRole classifyDiscoveredMaterialRole({
   final looksSyllabus = _kSyllabusCueRe.hasMatch(combined);
   final looksTextbook = _kTextbookCueRe.hasMatch(combined);
 
-  if (directPdf) {
-    if (looksSyllabus && !looksExam) return EduDiscoveredMaterialRole.syllabusPage;
-    if (looksTextbook && !looksExam) return EduDiscoveredMaterialRole.openTextbook;
-    return EduDiscoveredMaterialRole.examPdf;
-  }
   if (looksSyllabus && !looksExam) return EduDiscoveredMaterialRole.syllabusPage;
   if (looksTextbook && !looksExam) return EduDiscoveredMaterialRole.openTextbook;
-  return EduDiscoveredMaterialRole.examWebpageLinkOnly;
+  return directPdf ? EduDiscoveredMaterialRole.examPdf : EduDiscoveredMaterialRole.examWebpageLinkOnly;
 }
 
 /// Filters paywalled document mills and invalid/non-HTTP URLs, deduplicates by
@@ -438,12 +437,17 @@ EduExamDiscoveryFilterResult filterAndRankExamCandidates(List<EduExamDiscoveryCa
     }
 
     final official = isOfficialAcademicSource(uri);
-    final directPdf = isDirectPdfResource(uri, contentType: candidate.contentType);
+    final directPdf = isDirectPdfResource(
+      uri,
+      contentType: candidate.contentType,
+      responsePrefix: candidate.responsePrefix,
+    );
     final role = classifyDiscoveredMaterialRole(
       uri: uri,
       title: candidate.title,
       snippet: candidate.snippet,
       contentType: candidate.contentType,
+      responsePrefix: candidate.responsePrefix,
       declaredRole: candidate.declaredRole,
     );
 
@@ -461,7 +465,7 @@ EduExamDiscoveryFilterResult filterAndRankExamCandidates(List<EduExamDiscoveryCa
 
     final reasons = <String>[
       if (official) '官方/高校学术域',
-      if (directPdf) '直连 PDF 文件' else '网页来源（不可直接切题）',
+      if (directPdf) 'PDF 文件头已匹配' else '未核实为 PDF（不可直接切题）',
     ];
 
     accepted.add(

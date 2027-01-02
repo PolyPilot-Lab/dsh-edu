@@ -53,6 +53,7 @@ List<EduExamDiscoveryCandidate> _sampleMixedCandidates() => const [
   EduExamDiscoveryCandidate(
     title: '清华大学 2024 高等数学期末真题 PDF',
     url: 'https://math.tsinghua.edu.cn/exams/calc_2024_final.pdf',
+    responsePrefix: [0x25, 0x50, 0x44, 0x46, 0x2D, 0x31, 0x2E, 0x37], // %PDF-1.7
     snippet: '包含极限、分部积分与微分方程完整题目。',
     year: 2024,
   ),
@@ -63,7 +64,9 @@ List<EduExamDiscoveryCandidate> _sampleMixedCandidates() => const [
   ),
   EduExamDiscoveryCandidate(
     title: '某个人博客整理的高数期末真题回忆版',
-    url: 'https://notes.example.org/calc-2024-final.html',
+    url: 'https://notes.example.org/calc-2024-final.pdf',
+    contentType: 'text/html',
+    declaredRole: EduDiscoveredMaterialRole.examPdf,
     snippet: '网页版回忆题，仅作参考外链。',
   ),
 ];
@@ -129,6 +132,7 @@ void main() {
       expect(find.text('考纲单页'), findsOneWidget);
       await tester.scrollUntilVisible(find.text('网页仅外链'), 200, scrollable: listFinder);
       expect(find.text('网页仅外链'), findsOneWidget);
+      expect(find.text('仅打开外链'), findsOneWidget);
 
       // Scroll back to top result (official .edu.cn direct PDF) and select it.
       await tester.scrollUntilVisible(
