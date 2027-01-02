@@ -11,6 +11,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../edu/edu_bookshelf_model.dart' show EduMaterialRecord;
 import '../../edu/edu_exam_splitter.dart' show containsAnswerTable, isStandaloneAnswerLine;
@@ -24,6 +25,33 @@ import '../theme/theme.dart';
 import 'edu_image_crop_sheet.dart';
 import 'edu_mastery_tier_selector.dart';
 import 'edu_pdf_page_picker.dart';
+
+// The bookshelf drawer and the desk can both be live while the shelf is loading.
+final eduMaterialIntakeGuardProvider = Provider((ref) => EduMaterialIntakeGuard());
+
+final class EduMaterialIntakeGuard {
+  bool _busy = false;
+  int _epoch = 0;
+
+  bool get busy => _busy;
+
+  // A pending file read cannot reopen intake after a newer dialog has closed.
+  bool Function() captureIdle() {
+    final epoch = _epoch;
+    return () => !_busy && epoch == _epoch;
+  }
+
+  Future<void> run(Future<void> Function() open) async {
+    if (_busy) return;
+    _busy = true;
+    _epoch++;
+    try {
+      await open();
+    } finally {
+      _busy = false;
+    }
+  }
+}
 
 /// Concrete managed skills invoked via space-delimited `/<skill> ` badges on
 /// material intake so both the composer badge and DSH Host's `dsh-tool-skill`

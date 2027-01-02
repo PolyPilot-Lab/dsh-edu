@@ -6,7 +6,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-import '../state/attachments.dart' show inlineImageType, maxFileBytes, maxImageBytes;
+import '../state/attachments.dart' show readDroppedAttachment;
 import 'platform.dart';
 
 /// Phase of a native desktop OS file drag-and-drop interaction.
@@ -46,9 +46,8 @@ final class DesktopDroppedFileResult {
 
 /// Validates and reads a single local file path dropped from the OS file manager,
 /// enforcing the same size ceilings as `AttachmentPicker` before loading bytes.
-Future<DesktopDroppedFileResult> readDroppedDesktopFile(String rawPath) async {
-  final path = rawPath.trim();
-  if (path.isEmpty) {
+Future<DesktopDroppedFileResult> readDroppedDesktopFile(String path, {int heldBytes = 0}) async {
+  if (path.trim().isEmpty) {
     return const DesktopDroppedFileResult.error('未识别到有效文件路径');
   }
   final name = _basename(path);
@@ -63,17 +62,11 @@ Future<DesktopDroppedFileResult> readDroppedDesktopFile(String rawPath) async {
     if (stat.size <= 0) {
       return DesktopDroppedFileResult.error('文件「$name」为空，无法导入');
     }
-    if (stat.size > maxFileBytes) {
-      return DesktopDroppedFileResult.error('文件「$name」超过 200 MB 上限，无法导入');
+    final result = await readDroppedAttachment(File(path), name: name, size: stat.size, heldBytes: heldBytes);
+    if (result.attachments.isEmpty) {
+      return DesktopDroppedFileResult.error(result.problem ?? '无法读取文件「$name」');
     }
-    final bytes = await File(path).readAsBytes();
-    if (bytes.isEmpty) {
-      return DesktopDroppedFileResult.error('文件「$name」为空，无法导入');
-    }
-    if (inlineImageType(bytes) != null && bytes.length > maxImageBytes) {
-      return DesktopDroppedFileResult.error('图片「$name」超过 20 MB 上限，无法导入');
-    }
-    return DesktopDroppedFileResult.ok(name, bytes);
+    return DesktopDroppedFileResult.ok(name, result.attachments.single.bytes);
   } on FileSystemException {
     return DesktopDroppedFileResult.error('无法读取文件「$name」，请检查文件权限后重试');
   } on Object {
@@ -82,7 +75,7 @@ Future<DesktopDroppedFileResult> readDroppedDesktopFile(String rawPath) async {
 }
 
 String _basename(String path) {
-  final normalized = path.replaceAll('\\', '/');
+  final normalized = Platform.isWindows ? path.replaceAll('\\', '/') : path;
   final idx = normalized.lastIndexOf('/');
   final base = idx >= 0 ? normalized.substring(idx + 1) : normalized;
   return base.isEmpty ? path : base;
@@ -95,9 +88,11 @@ final class DesktopDropTargetRegistration {
     required this.isEnabled,
     required this.onHoverChanged,
     required this.onPathsDropped,
+    this.hitTest,
   });
 
   final Rect? Function() rectProvider;
+  final bool Function(Offset position)? hitTest;
   final bool Function() isEnabled;
   final ValueChanged<bool> onHoverChanged;
   final ValueChanged<List<String>> onPathsDropped;
@@ -164,7 +159,7 @@ class DesktopFileDropService {
       if (rawPaths is List) {
         paths = [
           for (final item in rawPaths)
-            if (item is String && item.trim().isNotEmpty) item.trim(),
+            if (item is String && item.trim().isNotEmpty) item,
         ];
       }
     }
@@ -182,7 +177,7 @@ class DesktopFileDropService {
       case DesktopDropPhase.exited:
         _setHovered(null);
       case DesktopDropPhase.dropped:
-        final hit = _hitTest(event.position) ?? _hovered;
+        final hit = _hitTest(event.position);
         _setHovered(null);
         if (hit != null && hit.isEnabled() && event.paths.isNotEmpty) {
           hit.onPathsDropped(List.unmodifiable(event.paths));
@@ -191,12 +186,13 @@ class DesktopFileDropService {
   }
 
   DesktopDropTargetRegistration? _hitTest(Offset? position) {
+    if (position == null || !position.isFinite) return null;
     for (var i = _targets.length - 1; i >= 0; i--) {
       final target = _targets[i];
       if (!target.isEnabled()) continue;
       final rect = target.rectProvider();
       if (rect == null || rect.isEmpty) continue;
-      if (position == null || rect.contains(position)) {
+      if (rect.contains(position) && (target.hitTest?.call(position) ?? true)) {
         return target;
       }
     }

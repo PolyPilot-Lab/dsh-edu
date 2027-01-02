@@ -10,7 +10,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../../board/edu_board_ink.dart';
-import '../../desktop/desktop_file_drop.dart' show DesktopDroppedFileResult, readDroppedDesktopFile;
+import '../../desktop/desktop_file_drop.dart' show readDroppedDesktopFile;
 import '../../feel/feel.dart';
 import '../common/desktop_file_drop_zone.dart';
 import '../theme/app_icons.dart';
@@ -27,6 +27,7 @@ class EduHomeBlankBoardCard extends StatefulWidget {
     this.onImportMaterial,
     this.onDropFile,
     this.onDropError,
+    this.captureDropScope,
     this.onSubmitTopic,
     this.onOpenBoard,
     this.onReplayTutorial,
@@ -47,10 +48,11 @@ class EduHomeBlankBoardCard extends StatefulWidget {
   final VoidCallback? onImportMaterial;
   final ValueChanged<({String name, Uint8List bytes})>? onDropFile;
   final ValueChanged<String>? onDropError;
-  final ValueChanged<String>? onSubmitTopic;
+  final DesktopDropScope Function()? captureDropScope;
+  final bool Function(String topic)? onSubmitTopic;
   final VoidCallback? onOpenBoard;
   final VoidCallback? onReplayTutorial;
-  final Future<DesktopDroppedFileResult> Function(String path) fileReader;
+  final DesktopFileDropReader fileReader;
 
   @override
   State<EduHomeBlankBoardCard> createState() => _EduHomeBlankBoardCardState();
@@ -89,10 +91,10 @@ class _EduHomeBlankBoardCardState extends State<EduHomeBlankBoardCard> {
       _topicFocus.requestFocus();
       return;
     }
+    if (!handler(topic)) return;
     Feel.tick();
     _topicController.clear();
     _topicFocus.unfocus();
-    handler(topic);
   }
 
   void _handleUploadTap() {
@@ -174,6 +176,7 @@ class _EduHomeBlankBoardCardState extends State<EduHomeBlankBoardCard> {
                           enabled: widget.enabled,
                           onFileDropped: widget.onDropFile,
                           onDropError: widget.onDropError,
+                          captureDropScope: widget.captureDropScope,
                           fileReader: widget.fileReader,
                           builder: (context, isHovering) => _buildUnifiedComposer(
                             context,

@@ -17,12 +17,13 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../../board/edu_board_ink.dart';
-import '../../desktop/desktop_file_drop.dart' show DesktopDroppedFileResult, readDroppedDesktopFile;
+import '../../desktop/desktop_file_drop.dart' show readDroppedDesktopFile;
 import '../../edu/edu_onboarding_profile.dart';
 import '../../feel/feel.dart';
 import '../../state/study_ledger_state.dart';
 import '../board/edu_board_hero_tile.dart';
 import '../board/edu_home_blank_board_card.dart';
+import '../common/desktop_file_drop_zone.dart';
 import '../common/fade_in.dart';
 import '../common/pressable.dart';
 import '../theme/app_icons.dart';
@@ -215,6 +216,7 @@ class EduStudyDesk extends StatelessWidget {
     this.connected = true,
     this.connectionBanner,
     this.showBoardTutorial = true,
+    this.onBoardTutorialDisplayed,
     this.onOpenBoard,
     this.onStartBoardLecture,
     this.onDismissBoardTutorial,
@@ -222,6 +224,7 @@ class EduStudyDesk extends StatelessWidget {
     this.onImportMaterial,
     this.onDropFile,
     this.onDropFileError,
+    this.captureDropScope,
     this.onSubmitBoardTopic,
     this.dropFileReader = readDroppedDesktopFile,
     this.onStartSprint,
@@ -276,6 +279,7 @@ class EduStudyDesk extends StatelessWidget {
   /// blank whiteboard ("今天想学点什么？") with unified drop/click upload &
   /// topic input.
   final bool showBoardTutorial;
+  final VoidCallback? onBoardTutorialDisplayed;
 
   final VoidCallback? onOpenBoard;
   final VoidCallback? onStartBoardLecture;
@@ -284,8 +288,9 @@ class EduStudyDesk extends StatelessWidget {
   final VoidCallback? onImportMaterial;
   final ValueChanged<({String name, Uint8List bytes})>? onDropFile;
   final ValueChanged<String>? onDropFileError;
-  final ValueChanged<String>? onSubmitBoardTopic;
-  final Future<DesktopDroppedFileResult> Function(String path) dropFileReader;
+  final DesktopDropScope Function()? captureDropScope;
+  final bool Function(String topic)? onSubmitBoardTopic;
+  final DesktopFileDropReader dropFileReader;
   final VoidCallback? onStartSprint;
   final ValueChanged<StudyLedgerItem>? onResumeLast;
   final ValueChanged<String>? onOpenSubject;
@@ -455,13 +460,15 @@ class EduStudyDesk extends StatelessWidget {
                   ),
                   const SizedBox(height: 12),
                   enter(
-                    _CompactBoardHeroCard(
-                      key: compactBoardCardKey,
-                      surface: boardSurface,
-                      enabled: connected,
-                      onOpen: onOpenBoard,
-                      onStartLecture: onStartBoardLecture,
-                      onDismissTutorial: onDismissBoardTutorial,
+                    _observeTutorial(
+                      _CompactBoardHeroCard(
+                        key: compactBoardCardKey,
+                        surface: boardSurface,
+                        enabled: connected,
+                        onOpen: onOpenBoard,
+                        onStartLecture: onStartBoardLecture,
+                        onDismissTutorial: onDismissBoardTutorial,
+                      ),
                     ),
                   ),
                 ] else
@@ -616,10 +623,23 @@ class EduStudyDesk extends StatelessWidget {
     onImportMaterial: onImportMaterial,
     onDropFile: onDropFile,
     onDropError: onDropFileError,
-    onSubmitTopic: onSubmitBoardTopic ?? onQuickPrompt,
+    captureDropScope: captureDropScope,
+    onSubmitTopic:
+        onSubmitBoardTopic ??
+        (onQuickPrompt == null
+            ? null
+            : (topic) {
+                onQuickPrompt!(topic);
+                return true;
+              }),
     onReplayTutorial: onReplayBoardTutorial ?? onOpenBoard,
     fileReader: dropFileReader,
   );
+
+  Widget _observeTutorial(Widget card) {
+    final onDisplayed = onBoardTutorialDisplayed;
+    return onDisplayed == null ? card : _TutorialVisit(onDisplayed: onDisplayed, child: card);
+  }
 
   Widget _buildWideCenterpiece({required _DeskPalette palette, required bool diptych}) {
     if (!showBoardTutorial) {
@@ -630,13 +650,15 @@ class EduStudyDesk extends StatelessWidget {
     final startLecture = onStartBoardLecture ?? onOpenBoard ?? _noop;
     final boardEnabled = connected && (onOpenBoard != null || onStartBoardLecture != null);
 
-    final heroTile = EduBoardHeroTile(
-      key: boardHeroKey,
-      surface: boardSurface,
-      enabled: boardEnabled,
-      onOpen: openBoard,
-      onStartLecture: startLecture,
-      onDismissTutorial: onDismissBoardTutorial,
+    final heroTile = _observeTutorial(
+      EduBoardHeroTile(
+        key: boardHeroKey,
+        surface: boardSurface,
+        enabled: boardEnabled,
+        onOpen: openBoard,
+        onStartLecture: startLecture,
+        onDismissTutorial: onDismissBoardTutorial,
+      ),
     );
 
     final intakeCard = _MaterialIntakeCard(
@@ -671,6 +693,55 @@ class EduStudyDesk extends StatelessWidget {
   }
 
   static void _noop() {}
+}
+
+class _TutorialVisit extends StatefulWidget {
+  const _TutorialVisit({required this.onDisplayed, required this.child});
+
+  final VoidCallback onDisplayed;
+  final Widget child;
+
+  @override
+  State<_TutorialVisit> createState() => _TutorialVisitState();
+}
+
+class _TutorialVisitState extends State<_TutorialVisit> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback(_checkVisibility);
+  }
+
+  void _checkVisibility(Duration _) {
+    if (!mounted) return;
+    if (TickerMode.valuesOf(context).enabled && isForegroundRoute(context) && _visible()) {
+      widget.onDisplayed();
+      return;
+    }
+    // Scrolling or uncovering an Offstage subtree need not rebuild the card.
+    // Observe the next frame without requesting one, stopping on first exposure.
+    WidgetsBinding.instance.addPostFrameCallback(_checkVisibility);
+  }
+
+  bool _visible() {
+    final card = context.findRenderObject()! as RenderBox;
+    final view = View.of(context);
+    var visible = MatrixUtils.transformRect(card.getTransformTo(null), Offset.zero & card.size);
+    visible = visible.intersect(Offset.zero & (view.physicalSize / view.devicePixelRatio));
+    RenderObject child = card;
+    for (var parent = child.parent; parent != null; parent = child.parent) {
+      if (visible.isEmpty || !parent.paintsChild(child)) return false;
+      final clip = parent.describeApproximatePaintClip(child);
+      if (clip != null) {
+        visible = visible.intersect(MatrixUtils.transformRect(parent.getTransformTo(null), clip));
+      }
+      child = parent;
+    }
+    return visible.isFinite && !visible.isEmpty;
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 // ── Warm Academic Color Tokens ────────────────────────────────────────────────

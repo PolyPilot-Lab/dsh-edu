@@ -4,9 +4,11 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/gestures.dart' show HitTestResult;
 import 'package:flutter/material.dart';
 
 import '../../desktop/desktop_file_drop.dart';
+import '../../state/attachments.dart' show DraftAttachment, attachmentBudgetProblem, attachmentProblem;
 
 /// Typed in-app drag payload accepted by [DesktopFileDropZone]'s `DragTarget`.
 @immutable
@@ -21,7 +23,20 @@ final class EduDropFilePayload {
 }
 
 /// Callback for reading a dropped local path into memory; injectable in tests.
-typedef DesktopFileDropReader = Future<DesktopDroppedFileResult> Function(String path);
+typedef DesktopFileDropReader = Future<DesktopDroppedFileResult> Function(String path, {int heldBytes});
+
+/// Captured at drop time, before any asynchronous file access.
+typedef DesktopDropScope = ({int heldBytes, bool Function() isCurrent});
+
+/// A nested navigator can still report its own top route under a root dialog.
+bool isForegroundRoute(BuildContext context) {
+  var route = ModalRoute.of(context);
+  while (route != null) {
+    if (!route.isCurrent) return false;
+    route = ModalRoute.of(route.navigator!.context);
+  }
+  return true;
+}
 
 /// Wraps [builder] with both native desktop OS file drag-and-drop support and
 /// Flutter's [DragTarget], surfacing a unified `isHovering` flag.
@@ -32,6 +47,7 @@ class DesktopFileDropZone extends StatefulWidget {
     this.enabled = true,
     this.onFileDropped,
     this.onDropError,
+    this.captureDropScope,
     this.fileReader = readDroppedDesktopFile,
   });
 
@@ -39,6 +55,7 @@ class DesktopFileDropZone extends StatefulWidget {
   final bool enabled;
   final ValueChanged<({String name, Uint8List bytes})>? onFileDropped;
   final ValueChanged<String>? onDropError;
+  final DesktopDropScope Function()? captureDropScope;
   final DesktopFileDropReader fileReader;
 
   @override
@@ -51,19 +68,22 @@ class _DesktopFileDropZoneState extends State<DesktopFileDropZone> {
   bool _osHovering = false;
   bool _flutterHovering = false;
   int _dropEpoch = 0;
+  late Offset _hitPosition;
 
   bool get _isHovering => widget.enabled && (_osHovering || _flutterHovering);
+  bool get _canDrop => mounted && widget.enabled && widget.onFileDropped != null && isForegroundRoute(context);
 
   @override
   void initState() {
     super.initState();
     _registration = DesktopDropTargetRegistration(
       rectProvider: _resolveGlobalRect,
-      isEnabled: () =>
-          mounted &&
-          widget.enabled &&
-          widget.onFileDropped != null &&
-          (ModalRoute.of(context)?.isCurrent ?? true),
+      isEnabled: () => _canDrop,
+      hitTest: (position) {
+        if (!_hitsZone(position)) return false;
+        _hitPosition = position;
+        return true;
+      },
       onHoverChanged: _handleOsHoverChanged,
       onPathsDropped: _handleOsPathsDropped,
     );
@@ -96,21 +116,29 @@ class _DesktopFileDropZoneState extends State<DesktopFileDropZone> {
     return topLeft & box.size;
   }
 
+  bool _hitsZone(Offset position) {
+    final box = _zoneKey.currentContext?.findRenderObject();
+    if (box == null || !box.attached) return false;
+    final result = HitTestResult();
+    WidgetsBinding.instance.hitTestInView(result, position, View.of(context).viewId);
+    return result.path.any((entry) => identical(entry.target, box));
+  }
+
   void _handleOsHoverChanged(bool hovering) {
     if (!mounted || _osHovering == hovering) return;
     setState(() => _osHovering = hovering);
   }
 
   void _handleOsPathsDropped(List<String> paths) {
-    if (!mounted || !widget.enabled || paths.isEmpty) return;
-    final epoch = ++_dropEpoch;
-    unawaited(_readAndForwardFirstFile(paths.first, epoch));
+    if (!_canDrop || paths.isEmpty) return;
+    unawaited(_readAndForwardFirstFile(paths.first, ++_dropEpoch, _hitPosition));
   }
 
-  Future<void> _readAndForwardFirstFile(String path, int epoch) async {
-    final result = await widget.fileReader(path);
-    if (!mounted || !widget.enabled || epoch != _dropEpoch) return;
-    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+  Future<void> _readAndForwardFirstFile(String path, int epoch, Offset position) async {
+    final scope = widget.captureDropScope?.call();
+    if (scope?.isCurrent() == false) return;
+    final result = await widget.fileReader(path, heldBytes: scope?.heldBytes ?? 0);
+    if (!_canDrop || epoch != _dropEpoch || scope?.isCurrent() == false || !_hitsZone(position)) return;
     if (result.isOk) {
       widget.onFileDropped?.call((name: result.name!, bytes: result.bytes!));
     } else if (result.error case final err?) {
@@ -122,7 +150,7 @@ class _DesktopFileDropZoneState extends State<DesktopFileDropZone> {
   Widget build(BuildContext context) {
     return DragTarget<EduDropFilePayload>(
       onWillAcceptWithDetails: (details) {
-        final accept = widget.enabled && widget.onFileDropped != null && details.data.bytes.isNotEmpty;
+        final accept = _canDrop && details.data.bytes.isNotEmpty;
         if (accept && !_flutterHovering) {
           setState(() => _flutterHovering = true);
         }
@@ -137,16 +165,22 @@ class _DesktopFileDropZoneState extends State<DesktopFileDropZone> {
         if (_flutterHovering) {
           setState(() => _flutterHovering = false);
         }
-        if (!widget.enabled) return;
+        if (!_canDrop) return;
+        _dropEpoch++;
+        final scope = widget.captureDropScope?.call();
+        if (scope?.isCurrent() == false) return;
         final payload = details.data;
-        if (payload.bytes.isEmpty) {
-          widget.onDropError?.call('文件「${payload.name}」为空，无法导入');
+        final file = DraftAttachment.sniff(payload.name, payload.bytes);
+        final issue = attachmentProblem(file) ?? attachmentBudgetProblem(scope?.heldBytes ?? 0, file);
+        if (issue != null) {
+          widget.onDropError?.call(issue);
           return;
         }
         widget.onFileDropped?.call((name: payload.name, bytes: payload.bytes));
       },
-      builder: (context, candidateData, _) => KeyedSubtree(
+      builder: (context, candidateData, _) => Listener(
         key: _zoneKey,
+        behavior: HitTestBehavior.opaque,
         child: widget.builder(context, _isHovering || (widget.enabled && candidateData.isNotEmpty)),
       ),
     );

@@ -54,6 +54,7 @@ import '../companion/companion_drawer_row.dart';
 import '../companion/companion_page.dart';
 import '../common/app_dialog.dart';
 import '../common/app_sheet.dart';
+import '../common/desktop_file_drop_zone.dart' show isForegroundRoute;
 import '../common/empty_view.dart';
 import '../common/pressable.dart';
 import '../common/scroll_edge_fade.dart';
@@ -1570,7 +1571,10 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
 
   Future<void> _addSubject() => _openMaterialIntake(intent: EduIntakeIntent.createSubject);
 
-  Future<void> _openMaterialIntake({required EduIntakeIntent intent}) async {
+  Future<void> _openMaterialIntake({required EduIntakeIntent intent}) =>
+      ref.read(eduMaterialIntakeGuardProvider).run(() => _runMaterialIntake(intent));
+
+  Future<void> _runMaterialIntake(EduIntakeIntent intent) async {
     final origin = ComposeOrigin.capture(ref);
     bool current() => mounted && origin.isCurrent(ref);
     final picker = ref.read(attachmentPickerProvider);
@@ -1584,7 +1588,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       }
       return;
     }
-    if (!mounted || !current()) return;
+    if (!mounted || !current() || !isForegroundRoute(context)) return;
     final bookshelfState = ref.read(eduBookshelfProvider);
     final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
     final subjects = bookshelfState.selectableSubjectNames(ledger.subjects.map((s) => s.name));
