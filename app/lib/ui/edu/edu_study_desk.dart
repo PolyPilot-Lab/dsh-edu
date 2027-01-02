@@ -10,7 +10,7 @@
 //   surface-matched whiteboard card
 // - Narrow ~256dp split-rail mode (compactRail): calm vertical quick-ask desk
 // - Horizontal subject notebook shelf with exam countdown & pending badges
-// - 3-pill focused study starters (只给一步提示 / 查讲义原页 / 考前时间盒冲刺)
+// - 3-pill focused study starters (解题提示 / 查找讲义原文 / 考前复习)
 
 import 'dart:math' as math;
 
@@ -584,7 +584,7 @@ class EduStudyDesk extends StatelessWidget {
             key: starterSprintKey,
             onPressed: connected ? onStartSprint : null,
             icon: const Icon(AppIcons.commandTimeout, size: 16),
-            label: Text(Localizations.localeOf(context).languageCode == 'en' ? 'Timed practice' : '考前复习'),
+            label: Text(Localizations.localeOf(context).languageCode == 'en' ? 'Exam review' : '考前复习'),
           ),
       ],
     );

@@ -21,15 +21,6 @@ List<StudyLedgerItem> eduRetestTargets(Iterable<StudyLedgerItem> items, DateTime
   return [...due, ...pending];
 }
 
-/// A legacy key can contain the answer itself. Identify the record by its
-/// position in the ledger, without copying its title, notes or source.
-String eduRetestVariantDraft(StudyLedger ledger, StudyLedgerItem item) {
-  final index = ledger.items.indexWhere((entry) => entry.key == item.key);
-  final position = index < 0 ? '' : '原序第 ${index + 1} 条';
-  return '闭卷复测。请针对学习账本$position（${item.subject}）的考点出一道换结构新题，使用新题号关联原题。'
-      '只给题干，不给提示、答案或解析，等我独立作答后再核验。资料不足时先问我考点，核验前不要记录过关。';
-}
-
 typedef EduPendingRetestCard = ({
   StudyLedgerItem original,
   EduParsedQuestion question,
@@ -57,7 +48,9 @@ Map<String, EduPendingRetestCard> eduPendingRetestCards({
         prompt: question.buildStudentPrompt(),
         expectedAnswer: choice == null ? question.maskedAnswer : 'ABCDEFGH'[choice],
         solutionSteps: question.maskedExplanation ?? '',
-        estimatedSeconds: estimateQuestionMinutes(question) * 60,
+        // Use micro-retest flash pacing (30s / 45s) rather than full exam-sprint
+        // minutes so multi-item due queues fit inside the 3-minute budget.
+        estimatedSeconds: question.difficulty >= 3 ? 45 : 30,
       );
       keysByStem.putIfAbsent(card.normalizedStemKey, () => <String>{}).add(key);
       // Archived material may establish exposure, but cannot supply a card.
