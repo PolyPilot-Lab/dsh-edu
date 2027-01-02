@@ -478,9 +478,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     return merged;
   }
 
+  // Both an explicit retest (fallback hint) and a derived one (reference
+  // points) may contain the explanation hidden behind the prediction.
   bool _hasClosedBookFor(EduBoardStep step) =>
-      step.closedBook != null ||
-      (step.order == _doc.steps.length - 1 && _doc.ledgerKey != null && _doc.ledgerKey!.trim().isNotEmpty);
+      !_locked(step) &&
+      (step.closedBook != null || (step.order == _doc.steps.length - 1 && (_doc.ledgerKey?.trim().isNotEmpty ?? false)));
 
   void _onCueOverlayChanged() {
     final nextCount = _cueOverlay.length;
@@ -2948,6 +2950,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   EduClosedBookTask? _closedBookTaskFor(EduBoardStep step) {
+    if (!identical(_doc.steps.elementAtOrNull(step.order), step) || !_hasClosedBookFor(step)) return null;
     final canonicalOriginalKey = _doc.effectiveLedgerKey;
     if (step.closedBook case final spec?) {
       final kind = switch (spec.kind.trim().toLowerCase()) {
@@ -2968,24 +2971,21 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         hint: spec.hint ?? step.why,
       );
     }
-    if (step.order == _doc.steps.length - 1 && _doc.ledgerKey != null && _doc.ledgerKey!.trim().isNotEmpty) {
-      final key = canonicalOriginalKey;
-      final refParts = <String>[
-        if (step.formula != null && step.formula!.trim().isNotEmpty) '关键式子：${step.formula!.trim()}',
-        if (step.body.trim().isNotEmpty) step.body.trim(),
-        if (step.why != null && step.why!.trim().isNotEmpty) '易错点：${step.why!.trim()}',
-      ];
-      return EduClosedBookTask(
-        variantKey: '${key}_closed_book',
-        originalKey: key,
-        stem: '合上刚才的白板推导，请独立复述「${_doc.title}」的核心思路、关键条件与最终结论。',
-        kind: EduVariantKind.essay,
-        referencePoints: refParts.isEmpty ? null : refParts.join('\n'),
-        structureNote: '闭卷复述与迁移自检',
-        hint: step.why,
-      );
-    }
-    return null;
+    final key = canonicalOriginalKey;
+    final refParts = <String>[
+      if (step.formula != null && step.formula!.trim().isNotEmpty) '关键式子：${step.formula!.trim()}',
+      if (step.body.trim().isNotEmpty) step.body.trim(),
+      if (step.why != null && step.why!.trim().isNotEmpty) '易错点：${step.why!.trim()}',
+    ];
+    return EduClosedBookTask(
+      variantKey: '${key}_closed_book',
+      originalKey: key,
+      stem: '合上刚才的白板推导，请独立复述「${_doc.title}」的核心思路、关键条件与最终结论。',
+      kind: EduVariantKind.essay,
+      referencePoints: refParts.isEmpty ? null : refParts.join('\n'),
+      structureNote: '闭卷复述与迁移自检',
+      hint: step.why,
+    );
   }
 
   Future<void> _openClosedBook(EduBoardStep step) async {
@@ -2996,7 +2996,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
     final board = _doc;
     final gen = _restoreGeneration;
-    bool current() => mounted && _ownsRestore(gen) && identical(board, _doc);
+    bool current() => mounted && _ownsRestore(gen) && identical(board, _doc) && !_locked(step);
     if (!current()) return;
     final save = widget.study?.openGate(_archiveDoc);
     final anonymous = step.closedBook?.anonymousKeyFor(task.originalKey) == task.variantKey;

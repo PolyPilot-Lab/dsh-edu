@@ -10,6 +10,7 @@ import 'package:dsh_app/ui/board/edu_board_block.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
 import 'package:dsh_app/ui/board/edu_board_card.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
+import 'package:dsh_app/ui/board/edu_closed_book_gate.dart';
 import 'package:dsh_app/ui/edu/edu_source_viewer_sheet.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
@@ -118,8 +119,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
   }
 
-  EduBoardPage page(List<Map<String, Object?>> steps, {bool autoStart = true, bool streaming = false}) => EduBoardPage(
-    doc: parseEduBoardMap({'id': 'disclosure', 'title': '预测', 'reveal': 'all', 'steps': steps})!,
+  EduBoardPage page(List<Map<String, Object?>> steps, {
+    bool autoStart = true,
+    bool streaming = false,
+    String? ledgerKey,
+  }) => EduBoardPage(
+    doc: parseEduBoardMap({'id': 'disclosure', 'title': '预测', 'reveal': 'all', 'ledgerKey': ?ledgerKey, 'steps': steps})!,
     archive: archive,
     embedded: true,
     isStreaming: streaming,
@@ -135,6 +140,57 @@ void main() {
 
   EduBoardCard card(WidgetTester tester, String id) =>
       tester.widgetList<EduBoardCard>(find.byType(EduBoardCard)).singleWhere((c) => c.step.id == id);
+
+  for (final explicit in [false, true]) {
+    testWidgets('locked predictions gate closed-book answers before and after a retry (explicit=$explicit)', (
+      tester,
+    ) async {
+      final step = {
+        ..._prediction,
+        if (explicit) 'closedBook': {'variantKey': 'v', 'stem': '请独立推导', 'expectedAnswer': '2'},
+      };
+      await mount(tester, page([step], autoStart: false, ledgerKey: '数学/极限'));
+      final gate = find.byKey(const ValueKey('edu-board-closed-book'));
+      expect(skip, findsOneWidget);
+      expect(gate, findsNothing);
+      expect(card(tester, 'p').onOpenClosedBook, isNull);
+      await tester.tap(skip);
+      await tester.pump();
+      expect(gate, findsOneWidget);
+      final staleOpen = card(tester, 'p').onOpenClosedBook!;
+      await tester.tap(gate);
+      await tester.pumpAndSettle();
+      final panel = find.byType(EduClosedBookGatePanel);
+      final task = tester.widget<EduClosedBookGatePanel>(panel).task;
+      expect(task.hint, contains(_secret));
+      if (!explicit) expect(task.referencePoints, contains(_secret));
+      Navigator.of(tester.element(panel)).pop();
+      await tester.pumpAndSettle();
+      await tester.tap(reset);
+      await tester.pump();
+      expect(gate, findsNothing);
+      staleOpen();
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+    });
+  }
+
+  testWidgets('replacing the same step ID invalidates its previous closed-book callback', (tester) async {
+    final source = ValueNotifier(page([_prediction], autoStart: false, ledgerKey: '数学/极限'));
+    addTearDown(source.dispose);
+    await mount(tester, ValueListenableBuilder(valueListenable: source, builder: (_, child, _) => child));
+    await tester.tap(skip);
+    await tester.pump();
+    final oldOpen = card(tester, 'p').onOpenClosedBook!;
+    source.value = page([
+      {'id': 'p', 'body': '新的练习'},
+    ], autoStart: false, ledgerKey: '数学/极限');
+    await tester.pumpAndSettle();
+    expect(card(tester, 'p').onOpenClosedBook, isNotNull);
+    oldOpen();
+    await tester.pumpAndSettle();
+    expect(find.byType(EduClosedBookGatePanel), findsNothing);
+  });
 
   for (final playing in [false, true]) {
     testWidgets('switch to silent prompt retires an answer while playing=$playing', (tester) async {
