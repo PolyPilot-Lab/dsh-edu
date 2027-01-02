@@ -1544,7 +1544,7 @@ void main() {
         await tester.tap(revealBtn);
         await tester.pumpAndSettle();
         guard.checkpoint(tester, '${vp.label} source viewer masked answer revealed');
-        expect(find.text('已记为已看'), findsOneWidget);
+        expect(find.text('已看'), findsOneWidget);
 
         await tester.tap(find.text('关闭'));
         await tester.pumpAndSettle();

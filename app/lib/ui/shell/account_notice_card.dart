@@ -11,6 +11,7 @@ import '../../l10n/l10n.dart';
 import '../../state/account_notices_state.dart';
 import '../account/account_page.dart';
 import '../common/expand_reveal.dart';
+import '../common/focus_hygiene.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 
@@ -76,6 +77,7 @@ class _NoticeState extends ConsumerState<_Notice> {
         notices.dismissed(widget.notice.id);
       case AccountNotificationTarget.account:
         notices.acted(widget.notice.id);
+        dismissEditableFocus();
         Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const AccountPage()));
         Future<void>.delayed(AppMotion.slow, widget.onLeave);
     }

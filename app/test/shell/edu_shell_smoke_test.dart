@@ -112,8 +112,8 @@ void main() {
     final en = lookupL10n(AppLocale.en);
     expect(zh.eduAppSlogan, '先自己想一步，再把真懂带进考场');
     expect(en.eduAppSlogan, 'Think one step first. Carry real mastery into the exam.');
-    expect(zh.eduWelcomeTagline, '把防自欺学伴装进口袋');
-    expect(en.eduWelcomeTagline, 'Your pocket study companion, built against self-deception');
+    expect(zh.eduWelcomeTagline, '把互动白板学伴装进口袋');
+    expect(en.eduWelcomeTagline, 'Your pocket interactive study companion');
     expect(zh.eduSpeechReadFooter, '回复下方的朗读键和白板讲题都会用这个声音。');
     expect(en.eduSpeechReadFooter, 'Used by the read-aloud key under replies and whiteboard narration.');
     expect(zh.eduEdgeTtsOffline, contains('连不上微软 Edge 朗读接口'));

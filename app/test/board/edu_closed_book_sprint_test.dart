@@ -2,12 +2,13 @@ import 'dart:async';
 
 import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
-import 'package:dsh_app/desktop/platform.dart' show debugDesktop;
+import 'package:dsh_app/desktop/platform.dart';
 import 'package:dsh_app/edu/edu_bookshelf_model.dart';
 import 'package:dsh_app/edu/edu_bookshelf_store.dart';
 import 'package:dsh_app/edu/edu_exam_splitter.dart';
 import 'package:dsh_app/edu/edu_workspace_bridge.dart';
 import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
@@ -18,6 +19,7 @@ import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/edu/edu_sprint_bar.dart';
 import 'package:dsh_app/ui/edu/edu_study_desk.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
+import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
@@ -25,16 +27,28 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../chat/support/harness.dart';
+import '../support/test_fonts.dart';
 
-Widget _wrap(Widget child, {ThemeData? theme}) => MaterialApp(
+Widget _wrap(
+  Widget child, {
+  ThemeData? theme,
+  double? textScale,
+  EdgeInsetsGeometry padding = const EdgeInsets.all(12),
+}) => MaterialApp(
   localizationsDelegates: L10n.localizationsDelegates,
   supportedLocales: L10n.supportedLocales,
   locale: const Locale('zh'),
-  theme: theme ?? buildLightTheme(),
+  theme: withTestFonts(theme ?? buildLightTheme()),
+  builder: textScale == null
+      ? null
+      : (context, appChild) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)),
+          child: appChild!,
+        ),
   home: Scaffold(
     body: SafeArea(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(12),
+        padding: padding,
         child: child,
       ),
     ),
@@ -111,7 +125,7 @@ void main() {
       );
 
       expect(find.text('闭卷复测 · 讲解已收起'), findsOneWidget);
-      expect(find.text('无提示独立做对这道换结构新题，原题即标记为 ✓ 独立过'), findsOneWidget);
+      expect(find.text('不看提示独立做对这道新题，原题就算过关'), findsOneWidget);
       expect(find.textContaining('换结构说明：'), findsOneWidget);
 
       // Tap quick math symbol chips and verify clean insertion.
@@ -150,12 +164,16 @@ void main() {
         ),
       );
 
+      // Initial action row must warn upfront that peeking a hint forfeits independent pass.
+      expect(find.text('看一步提示（不算独立过）'), findsOneWidget);
+
       await tester.enterText(find.byKey(const ValueKey('edu-closed-book-calc-input')), '30/40');
       await tester.pump();
       await tester.tap(find.byKey(const ValueKey('edu-closed-book-submit')));
       await tester.pumpAndSettle();
 
       expect(find.text('✓ 独立过 · 已加入明日复测'), findsNothing);
+      expect(find.text('看一步提示（不算独立过）'), findsOneWidget);
       expect(find.text('公式记混'), findsOneWidget);
       expect(find.text('符号算错'), findsOneWidget);
       expect(find.text('题意看偏'), findsOneWidget);
@@ -224,7 +242,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('✓ 独立过 · 已加入明日复测'), findsNothing);
-      expect(find.text('已参考提示完成 · 不计入「独立过」'), findsOneWidget);
+      expect(find.text('看过提示 · 不算独立过'), findsOneWidget);
       expect(results, hasLength(1));
       expect(results.single.outcome, EduGateOutcome.peekedHint);
     });
@@ -333,6 +351,47 @@ void main() {
       expect(results.single.outcome, EduGateOutcome.selfChecked);
       expect(results.single.outcome, isNot(EduGateOutcome.independentPass));
       expect(find.text('✓ 独立过 · 已加入明日复测'), findsNothing);
+      expect(find.text('已自评写全'), findsOneWidget);
+      expect(find.text('已核对完成（自评不算独立过），后续可继续复习。'), findsOneWidget);
+      expect(find.textContaining('客观题'), findsNothing);
+    });
+
+    testWidgets('unverifiable objective self-check banner never mislabels task as subjective or implies independentPass', (
+      tester,
+    ) async {
+      const unverifiableCalc = EduClosedBookTask(
+        variantKey: 'calc-unverifiable-v1',
+        originalKey: 'calc-unverifiable-orig',
+        stem: '写出方程组 Ax = 0 的基础解系。',
+        kind: EduVariantKind.calculation,
+      );
+
+      final results = <EduClosedBookResult>[];
+      await tester.pumpWidget(
+        _wrap(
+          EduClosedBookGatePanel(
+            task: unverifiableCalc,
+            onCompleted: results.add,
+          ),
+        ),
+      );
+
+      await tester.enterText(find.byKey(const ValueKey('edu-closed-book-calc-input')), '(1, -1, 0)^T');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-submit')));
+      await tester.pumpAndSettle();
+
+      final completeBtn = find.byKey(const ValueKey('edu-closed-book-self-complete'));
+      await tester.ensureVisible(completeBtn);
+      await tester.tap(completeBtn);
+      await tester.pumpAndSettle();
+
+      expect(results, hasLength(1));
+      expect(results.single.outcome, EduGateOutcome.selfChecked);
+      expect(find.text('已自评写全'), findsOneWidget);
+      expect(find.text('已核对完成（自评不算独立过），后续可继续复习。'), findsOneWidget);
+      expect(find.textContaining('主观题'), findsNothing);
+      expect(find.textContaining('客观题'), findsNothing);
     });
 
     testWidgets('custom verifier callback overrides or falls back to built-in verifier on null', (tester) async {
@@ -512,7 +571,7 @@ void main() {
       expect(completed.single.outcome, isNot(EduGateOutcome.independentPass));
       expect(completed.single.outcome, EduGateOutcome.needsReview);
       expect(find.text('✓ 独立过 · 已加入明日复测'), findsNothing);
-      expect(find.text('已多次试错或看过提示，本题不计独立过，请换一道新变式检验'), findsOneWidget);
+      expect(find.text('试错多次或看过提示，本题不算独立过，请换一道新变式再测'), findsOneWidget);
     });
 
     testWidgets('QA-C P0-1 & QA-A P2-1: initiallyPeeked locks independentPass and onClose wires header × and 完成 · 回到白板', (
@@ -548,7 +607,7 @@ void main() {
 
       expect(results, hasLength(1));
       expect(results.single.outcome, EduGateOutcome.peekedHint);
-      expect(find.text('已多次试错或看过提示，本题不计独立过，请换一道新变式检验'), findsOneWidget);
+      expect(find.text('试错多次或看过提示，本题不算独立过，请换一道新变式再测'), findsOneWidget);
 
       // Completed banner exposes primary 完成 · 回到白板 button wired to onClose.
       final doneCloseFinder = find.byKey(const ValueKey('edu-closed-book-done-close'));
@@ -756,6 +815,7 @@ void main() {
     testWidgets('renders with zero RenderFlex overflow across phone, compact, and wide tablet layouts at 1.0x and 1.3x', (
       tester,
     ) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
       final denseState = sampleState.copyWith(
         subject: '高等数学（上）期末总复习冲刺专练',
         totalMinutes: 60,
@@ -765,21 +825,22 @@ void main() {
         independentPassed: 3,
         assistedCount: 2,
       );
+      // With 24dp scaffold padding + 2.1dp border, 3-button + cancel wide threshold is 644dp @ 1.0x (837.2dp @ 1.3x).
       final cases = <(double scale, Size size, bool expectWide)>[
         (1.0, const Size(320, 720), false),
         (1.0, const Size(384, 720), false),
         (1.0, const Size(390, 844), false),
         (1.0, const Size(666, 760), false),
-        (1.0, const Size(748, 700), false),
-        (1.0, const Size(808, 700), true),
+        (1.0, const Size(672, 700), true),
+        (1.0, const Size(748, 700), true),
         (1.0, const Size(900, 700), true),
         (1.3, const Size(320, 720), false),
         (1.3, const Size(390, 844), false),
         (1.3, const Size(492, 720), false),
         (1.3, const Size(666, 760), false),
-        (1.3, const Size(900, 700), false),
-        (1.3, const Size(964, 700), false),
-        (1.3, const Size(1042, 700), true),
+        (1.3, const Size(860, 700), false),
+        (1.3, const Size(866, 700), true),
+        (1.3, const Size(964, 700), true),
         (1.3, const Size(1100, 700), true),
       ];
       var wideIterations = 0;
@@ -789,17 +850,15 @@ void main() {
         for (final surface in EduBoardSurface.values) {
           await tester.pumpWidget(
             _wrap(
-              MediaQuery(
-                data: MediaQueryData(size: size, textScaler: TextScaler.linear(scale)),
-                child: EduSprintBar(
-                  state: denseState,
-                  surface: surface,
-                  onTogglePause: () {},
-                  onDefer: () {},
-                  onNext: () {},
-                  onCancel: () {},
-                ),
+              EduSprintBar(
+                state: denseState,
+                surface: surface,
+                onTogglePause: () {},
+                onDefer: () {},
+                onNext: () {},
+                onCancel: () {},
               ),
+              textScale: scale,
             ),
           );
           await tester.pumpAndSettle();
@@ -832,8 +891,7 @@ void main() {
           }
         }
       }
-      expect(wideIterations, equals(4 * EduBoardSurface.values.length));
-      await tester.binding.setSurfaceSize(null);
+      expect(wideIterations, equals(6 * EduBoardSurface.values.length));
     });
 
     testWidgets('fires one-tap cancel callback without dialog, preserves focus semantics, and hides when onCancel is null', (
@@ -1277,6 +1335,516 @@ void main() {
       );
       expect(find.text('00:00'), findsOneWidget);
       expect(find.text('· 到点可收尾'), findsOneWidget);
+    });
+
+    testWidgets('uses single-row layout at 696px tablet column width and exposes early 结束并总结 action', (tester) async {
+      var summaryTaps = 0;
+      await tester.binding.setSurfaceSize(const Size(AppSpace.floatingWidth, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        _wrap(
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: AppSpace.floatingWidth),
+            child: EduSprintBar(
+              state: sampleState.copyWith(clearNextQuestionPreview: true),
+              onTogglePause: () {},
+              onDefer: () {},
+              onNext: () {},
+              onViewSummary: () => summaryTaps++,
+            ),
+          ),
+          padding: EdgeInsets.zero,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Single-row layout keeps question label and action buttons aligned vertically and trims redundant minute suffix.
+      final qRect = tester.getRect(find.text('第 3 / 8 题'));
+      final nextRect = tester.getRect(find.byKey(const ValueKey('edu-sprint-bar-next')));
+      expect((qRect.center.dy - nextRect.center.dy).abs(), lessThan(8.0));
+      expect(find.text('24:00'), findsOneWidget);
+      expect(find.text('· 剩余 24 分钟'), findsNothing);
+
+      // The action ends the sprint immediately, so make that explicit before the tap.
+      final summaryBtn = find.byKey(const ValueKey('edu-sprint-bar-summary'));
+      expect(summaryBtn, findsOneWidget);
+      expect(find.descendant(of: summaryBtn, matching: find.text('结束并总结')), findsOneWidget);
+      await tester.tap(summaryBtn);
+      await tester.pump();
+      expect(summaryTaps, 1);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      // 6h clock, paused state, and time-up state with 2-digit questions and mastery tally
+      // stay single-row at 696dp without overflowing or collapsing the subject chip.
+      final twoDigit = sampleState.copyWith(
+        currentIndex: 9,
+        totalQuestions: 12,
+        independentPassed: 4,
+        assistedCount: 2,
+        clearNextQuestionPreview: true,
+      );
+      for (final variant in [
+        twoDigit.copyWith(totalMinutes: 360, remainingSeconds: 359 * 60 + 59),
+        twoDigit.copyWith(totalMinutes: 360, remainingSeconds: 359 * 60 + 59, paused: true),
+        twoDigit.copyWith(remainingSeconds: 0),
+      ]) {
+        await tester.pumpWidget(
+          _wrap(
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: AppSpace.floatingWidth),
+              child: EduSprintBar(
+                state: variant,
+                onTogglePause: () {},
+                onDefer: () {},
+                onNext: () {},
+                onViewSummary: () {},
+              ),
+            ),
+            padding: EdgeInsets.zero,
+          ),
+        );
+        await tester.pump();
+        final vqRect = tester.getRect(find.text('第 10 / 12 题'));
+        final vNextRect = tester.getRect(find.byKey(const ValueKey('edu-sprint-bar-next')));
+        final vSubjRect = tester.getRect(find.text(variant.subject));
+        expect((vqRect.center.dy - vNextRect.center.dy).abs(), lessThan(8.0));
+        expect(vSubjRect.width, greaterThanOrEqualTo(24.0));
+        expect(tester.takeException(), isNull);
+      }
+    });
+
+    testWidgets(
+      'does not duplicate 结束并总结 button on final question and stays overflow-free across exact boundary widths & text scales',
+      (tester) async {
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final finalState = sampleState.copyWith(currentIndex: 7, clearNextQuestionPreview: true);
+        await tester.pumpWidget(
+          _wrap(
+            EduSprintBar(
+              state: finalState,
+              onTogglePause: () {},
+              onDefer: () {},
+              onNext: () {},
+              onViewSummary: () {},
+            ),
+            padding: EdgeInsets.zero,
+          ),
+        );
+        expect(find.byKey(const ValueKey('edu-sprint-bar-summary')), findsNothing);
+        expect(find.text('看复习单'), findsOneWidget);
+
+        final twoDigitLong = sampleState.copyWith(
+          subject: '高等数学（上）期末总复习',
+          currentIndex: 9,
+          totalQuestions: 12,
+          independentPassed: 4,
+          assistedCount: 2,
+        );
+        final cases = <(String, EduSprintSessionState, bool, bool)>[
+          ('30m-running-4btn', twoDigitLong, true, false),
+          ('6h-running-4btn', twoDigitLong.copyWith(totalMinutes: 360, remainingSeconds: 359 * 60 + 59), true, false),
+          (
+            '6h-paused-4btn',
+            twoDigitLong.copyWith(totalMinutes: 360, remainingSeconds: 359 * 60 + 59, paused: true),
+            true,
+            false,
+          ),
+          ('30m-timeup-4btn', twoDigitLong.copyWith(remainingSeconds: 0), true, false),
+          ('6h-running-3btn', twoDigitLong.copyWith(totalMinutes: 360, remainingSeconds: 359 * 60 + 59), false, false),
+          ('30m-timeup-3btn', twoDigitLong.copyWith(remainingSeconds: 0), false, false),
+          ('30m-running-4btn-cancel', twoDigitLong, true, true),
+          (
+            '6h-running-4btn-cancel',
+            twoDigitLong.copyWith(totalMinutes: 360, remainingSeconds: 359 * 60 + 59),
+            true,
+            true,
+          ),
+          (
+            '6h-paused-4btn-cancel',
+            twoDigitLong.copyWith(totalMinutes: 360, remainingSeconds: 359 * 60 + 59, paused: true),
+            true,
+            true,
+          ),
+          ('30m-timeup-4btn-cancel', twoDigitLong.copyWith(remainingSeconds: 0), true, true),
+          (
+            '6h-running-3btn-cancel',
+            twoDigitLong.copyWith(totalMinutes: 360, remainingSeconds: 359 * 60 + 59),
+            false,
+            true,
+          ),
+          ('30m-timeup-3btn-cancel', twoDigitLong.copyWith(remainingSeconds: 0), false, true),
+        ];
+
+        const widths = [
+          320.0,
+          360.0,
+          390.0,
+          440.0,
+          462.0,
+          520.0,
+          600.0,
+          603.0,
+          622.0,
+          638.0,
+          646.0,
+          662.0,
+          666.0,
+          678.0,
+          682.0,
+          AppSpace.floatingWidth,
+          722.0,
+          740.0,
+          760.0,
+          782.0,
+          800.0,
+          820.0,
+          840.0,
+          900.0,
+          938.0,
+        ];
+
+        for (final width in widths) {
+          await tester.binding.setSurfaceSize(Size(width, 720));
+          for (final scale in [0.85, 1.0, 1.25, 1.3]) {
+            for (final (label, state, withSummary, withCancel) in cases) {
+              await tester.pumpWidget(
+                _wrap(
+                  SizedBox(
+                    width: width,
+                    child: EduSprintBar(
+                      state: state,
+                      onTogglePause: () {},
+                      onDefer: () {},
+                      onNext: () {},
+                      onViewSummary: withSummary ? () {} : null,
+                      onCancel: withCancel ? () {} : null,
+                    ),
+                  ),
+                  textScale: scale,
+                  padding: EdgeInsets.zero,
+                ),
+              );
+              await tester.pump();
+              expect(
+                tester.takeException(),
+                isNull,
+                reason: 'Overflow at width=$width scale=$scale case=$label',
+              );
+            }
+          }
+        }
+      },
+    );
+
+    testWidgets('paused review cycles keep the timer and all four actions readable', (tester) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      for (final width in [320.0, 390.0, 640.0, AppSpace.floatingWidth, 800.0]) {
+        await tester.binding.setSurfaceSize(Size(width, 720));
+        for (final scale in [0.85, 1.0, 1.3]) {
+          for (final withCancel in [false, true]) {
+            await tester.pumpWidget(
+              _wrap(
+                SizedBox(
+                  width: width,
+                  child: EduSprintBar(
+                    state: sampleState.copyWith(totalMinutes: 2880, remainingSeconds: 2879 * 60, paused: true),
+                    onTogglePause: () {},
+                    onDefer: () {},
+                    onNext: () {},
+                    onViewSummary: () {},
+                    onCancel: withCancel ? () {} : null,
+                  ),
+                ),
+                textScale: scale,
+                padding: EdgeInsets.zero,
+              ),
+            );
+            await tester.pump();
+            expect(tester.takeException(), isNull, reason: 'width=$width scale=$scale cancel=$withCancel');
+            expect(find.text('剩余 1 天 23 小时 59 分钟'), findsOneWidget);
+            expect(find.text('· 已暂停'), findsOneWidget);
+            expect(find.text('结束并总结'), findsOneWidget);
+            expect(find.text('第 3 / 8 题'), findsOneWidget);
+            if (withCancel) {
+              expect(find.byKey(const ValueKey('edu-sprint-bar-cancel')), findsOneWidget);
+            }
+          }
+        }
+      }
+    });
+
+    testWidgets('formats multi-hour, day, and week review cycles naturally within AppSpace.floatingWidth (696dp)', (
+      tester,
+    ) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(AppSpace.floatingWidth, 720));
+
+      // 2 hours (3-button / final question bar) shows natural hour suffix even inside the 696dp ChatScreen cap.
+      await tester.pumpWidget(
+        _wrap(
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: AppSpace.floatingWidth),
+            child: EduSprintBar(
+              state: sampleState.copyWith(totalMinutes: 120, remainingSeconds: 120 * 60),
+              onNext: () {},
+            ),
+          ),
+          padding: EdgeInsets.zero,
+        ),
+      );
+      expect(find.text('2:00:00'), findsOneWidget);
+      expect(find.text('· 剩余 2 小时'), findsOneWidget);
+      expect(find.textContaining('120 分钟'), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      // 1 day / 2 days / 1 week inside 696dp cap at both 1.0x and 1.3x: calm review-cycle readout + 分阶段复习.
+      for (final scale in [1.0, 1.3]) {
+        for (final (minutes, expectedLabel) in const [
+          (1440, '剩余 1 天'),
+          (1499, '剩余 1 天 59 分钟'),
+          (1501, '剩余 1 天 1 小时 1 分钟'),
+          (2880, '剩余 2 天'),
+          (10080, '剩余 1 周'),
+        ]) {
+          await tester.pumpWidget(
+            _wrap(
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: AppSpace.floatingWidth),
+                child: EduSprintBar(
+                  state: sampleState.copyWith(totalMinutes: minutes, remainingSeconds: minutes * 60),
+                  onTogglePause: () {},
+                  onDefer: () {},
+                  onNext: () {},
+                  onViewSummary: () {},
+                ),
+              ),
+              textScale: scale,
+              padding: EdgeInsets.zero,
+            ),
+          );
+          await tester.pump();
+          expect(find.text(expectedLabel), findsOneWidget);
+          expect(find.text('· 分阶段复习'), findsOneWidget);
+          expect(find.textContaining('168:00:00'), findsNothing);
+          expect(find.textContaining('10080'), findsNothing);
+          expect(tester.takeException(), isNull, reason: 'minutes=$minutes scale=$scale');
+        }
+      }
+
+      // Multi-day cycle reaching zero displays calm cycle-completion copy.
+      await tester.pumpWidget(
+        _wrap(
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: AppSpace.floatingWidth),
+            child: EduSprintBar(
+              state: sampleState.copyWith(totalMinutes: 2880, remainingSeconds: 0),
+              onTogglePause: () {},
+              onDefer: () {},
+              onNext: () {},
+              onViewSummary: () {},
+            ),
+          ),
+          padding: EdgeInsets.zero,
+        ),
+      );
+      await tester.pump();
+      expect(find.text('已到周期'), findsOneWidget);
+      expect(find.text('· 可查看复习单'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('mobile and tablet ChatScreen sprintTopInset clears multi-day cycle and 4-button bars', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      final prevDesktop = debugDesktop;
+      debugDesktop = false;
+      addTearDown(() {
+        debugDesktop = prevDesktop;
+        tester.view.reset();
+      });
+
+      const firstMessageText = '第一条复习题干：请证明函数在闭区间上的中值定理';
+      const sessionId = 'sprint-clearance-session';
+      final questions = [
+        for (var i = 1; i <= 4; i++)
+          EduParsedQuestion(
+            id: 'q$i',
+            numberLabel: '$i',
+            stem: '第 $i 题：请计算定积分并写出关键变形步骤',
+            maskedAnswer: '$i',
+            maskedExplanation: '解析 $i',
+            sourceFile: '高数期末卷.pdf',
+            pageLabel: '第 $i 页',
+            topic: '微积分',
+            difficulty: 2,
+            answerStatus: EduAnswerStatus.verified,
+          ),
+      ];
+
+      final scenarios = <({String name, Size size, double textScale, int minutes, bool paused, bool finalWithTally})>[
+        (
+          name: 'phone-390-30m-4btn',
+          size: const Size(390, 844),
+          textScale: 1.0,
+          minutes: 30,
+          paused: false,
+          finalWithTally: false,
+        ),
+        (
+          name: 'phone-390-2d-paused-cycle',
+          size: const Size(390, 844),
+          textScale: 1.0,
+          minutes: 2880,
+          paused: true,
+          finalWithTally: false,
+        ),
+        (
+          name: 'phone-390-1.3x-2d-paused-cycle',
+          size: const Size(390, 844),
+          textScale: 1.3,
+          minutes: 2880,
+          paused: true,
+          finalWithTally: false,
+        ),
+        (
+          name: 'phone-320-1.3x-2d-paused-cycle',
+          size: const Size(320, 720),
+          textScale: 1.3,
+          minutes: 2880,
+          paused: true,
+          finalWithTally: false,
+        ),
+        (
+          name: 'tablet-768-2d-cycle',
+          size: const Size(768, 1024),
+          textScale: 1.0,
+          minutes: 2880,
+          paused: false,
+          finalWithTally: false,
+        ),
+        (
+          name: 'tablet-768-tally-no-preview',
+          size: const Size(768, 1024),
+          textScale: 1.0,
+          minutes: 30,
+          paused: false,
+          finalWithTally: true,
+        ),
+        (
+          name: 'tablet-768-1.3x-compact',
+          size: const Size(768, 1024),
+          textScale: 1.3,
+          minutes: 30,
+          paused: false,
+          finalWithTally: false,
+        ),
+      ];
+
+      for (final s in scenarios) {
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = s.size;
+        tester.view.padding = const FakeViewPadding(top: 24, bottom: 16);
+        tester.view.viewPadding = const FakeViewPadding(top: 24, bottom: 16);
+
+        final harness = ChatHarness(
+          session: sessionId,
+          states: {
+            sessionId: ChatState(
+              loading: false,
+              items: [
+                UserChatItem(
+                  seq: 1,
+                  text: firstMessageText,
+                  time: DateTime(2027, 1, 2),
+                  images: const [],
+                  files: const [],
+                ),
+              ],
+            ),
+          },
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              ...harness.overrides,
+              eduEditionProvider.overrideWithValue(true),
+            ],
+            child: MaterialApp(
+              debugShowCheckedModeBanner: false,
+              theme: testTheme(Brightness.light),
+              locale: const Locale('zh', 'CN'),
+              supportedLocales: L10n.supportedLocales,
+              localizationsDelegates: L10n.localizationsDelegates,
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(s.textScale)),
+                child: child!,
+              ),
+              home: const ChatScreen(),
+            ),
+          ),
+        );
+        await pumpFrames(tester, 4);
+
+        final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+        final ctrl = container.read(eduSprintControllerProvider.notifier);
+        ctrl.start(
+          subject: '高等数学（上）期末冲刺',
+          allQuestions: questions,
+          minutes: s.minutes,
+          sessionId: sessionId,
+        );
+        if (s.paused) {
+          ctrl.tickSecond();
+          ctrl.togglePause();
+        }
+        if (s.finalWithTally) {
+          ctrl.markPassed(questions.first.id);
+          ctrl.nextQuestion();
+          ctrl.nextQuestion();
+          ctrl.nextQuestion();
+        }
+        await pumpFrames(tester, 4);
+
+        final barRect = tester.getRect(find.byType(EduSprintBar));
+        final msgRect = tester.getRect(find.text(firstMessageText));
+        final active = container.read(eduSprintControllerProvider)!;
+        final inset = EduSprintBar.estimatedTopInset(
+          state: EduSprintSessionState(
+            subject: active.subject,
+            totalMinutes: active.totalMinutes,
+            remainingSeconds: active.remainingSeconds,
+            currentIndex: active.currentIndex,
+            totalQuestions: active.totalQuestions,
+            independentPassed: active.passedIds.length,
+            assistedCount: active.assistedIds.length,
+            paused: active.paused,
+            nextQuestionPreview: active.nextQuestionPreview,
+          ),
+          barOuterWidth: (s.size.width - 24.0).clamp(0.0, AppSpace.floatingWidth),
+          textScale: s.textScale,
+          showEarlySummary: !active.isLastQuestion,
+          showCancel: true,
+        );
+        expect(
+          inset,
+          greaterThanOrEqualTo(barRect.height + 4.0),
+          reason: '${s.name}: estimatedTopInset ($inset) shorter than bar+gap (${barRect.height + 4.0})',
+        );
+        expect(
+          msgRect.top,
+          greaterThanOrEqualTo(barRect.bottom),
+          reason: '${s.name}: first message top (${msgRect.top}) occluded by EduSprintBar bottom (${barRect.bottom})',
+        );
+        expect(tester.takeException(), isNull, reason: '${s.name}: unexpected exception');
+
+        // Unmount before next scenario so sprint periodic timer disposes cleanly.
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      }
     });
   });
 }

@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../board/edu_board_model.dart';
+import '../edu/edu_dictation_mic_button.dart';
 import '../theme/app_icons.dart';
 import 'edu_board_motion.dart';
 
@@ -56,12 +57,17 @@ class EduBoardFollowUpBox extends StatefulWidget {
   final VoidCallback onCancel;
   final bool submitting;
 
+  Object get _target => (steps.map((step) => step.id).join('\n'), regionLabel);
+
   @override
   State<EduBoardFollowUpBox> createState() => _EduBoardFollowUpBoxState();
 }
 
 class _EduBoardFollowUpBoxState extends State<EduBoardFollowUpBox> with SingleTickerProviderStateMixin {
   final TextEditingController _controller = TextEditingController();
+  TextEditingValue _beforeSpeech = TextEditingValue.empty;
+  ({TextEditingValue value, int start, int end})? _speechBase;
+  ({String text, TextRange range, String original, TextEditingValue rollback})? _partial;
   final FocusNode _focusNode = FocusNode();
   late final AnimationController _enter = AnimationController(
     vsync: this,
@@ -71,6 +77,7 @@ class _EduBoardFollowUpBoxState extends State<EduBoardFollowUpBox> with SingleTi
   @override
   void initState() {
     super.initState();
+    _controller.addListener(_onControllerChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (EduBoardMotion.reduced(context)) {
@@ -82,8 +89,157 @@ class _EduBoardFollowUpBoxState extends State<EduBoardFollowUpBox> with SingleTi
     });
   }
 
+  static bool _isAsciiWord(int u) =>
+      (u >= 0x30 && u <= 0x39) || (u >= 0x41 && u <= 0x5A) || (u >= 0x61 && u <= 0x7A);
+
+  static ({int start, int end, TextRange range})? _resolveSpeechRange(
+    TextEditingValue base,
+    String text,
+    TextSelection liveSelection,
+  ) {
+    final baseText = base.text;
+    final sel = liveSelection.isValid && liveSelection.isCollapsed ? liveSelection.baseOffset : -1;
+
+    bool matchesSelection(int rangeStart, int rangeEnd) {
+      if (sel < 0) return true;
+      if (sel == rangeEnd) return true;
+      return sel == rangeEnd - 1 && rangeEnd > rangeStart && text.codeUnitAt(rangeEnd - 1) == 0x20;
+    }
+
+    final anchor = base.selection.isValid ? base.selection : TextRange.collapsed(baseText.length);
+    if (anchor.start >= 0 && anchor.start <= anchor.end && anchor.end <= baseText.length) {
+      final rangeEnd = anchor.end + text.length - baseText.length;
+      if (anchor.start <= rangeEnd &&
+          rangeEnd <= text.length &&
+          text.startsWith(baseText.substring(0, anchor.start)) &&
+          text.endsWith(baseText.substring(anchor.end)) &&
+          matchesSelection(anchor.start, rangeEnd)) {
+        return (start: anchor.start, end: anchor.end, range: TextRange(start: anchor.start, end: rangeEnd));
+      }
+    }
+
+    if (sel >= 0 && sel <= text.length) {
+      var rangeEnd = sel;
+      if (sel < text.length &&
+          text.codeUnitAt(sel) == 0x20 &&
+          sel + 1 < text.length &&
+          _isAsciiWord(text.codeUnitAt(sel + 1)) &&
+          baseText.endsWith(text.substring(sel + 1))) {
+        rangeEnd = sel + 1;
+      }
+      final afterLen = text.length - rangeEnd;
+      final anchorEnd = baseText.length - afterLen;
+      if (anchorEnd >= 0 && anchorEnd <= baseText.length && text.endsWith(baseText.substring(anchorEnd))) {
+        final maxPrefix = anchorEnd < rangeEnd ? anchorEnd : rangeEnd;
+        var anchorStart = 0;
+        while (anchorStart < maxPrefix && baseText.codeUnitAt(anchorStart) == text.codeUnitAt(anchorStart)) {
+          anchorStart++;
+        }
+        if (anchorStart <= rangeEnd && rangeEnd <= text.length) {
+          return (start: anchorStart, end: anchorEnd, range: TextRange(start: anchorStart, end: rangeEnd));
+        }
+      }
+    }
+    return null;
+  }
+
+  void _onControllerChanged() {
+    if (!EduDictationArbiter.isBusy(_controller) || _partial != null) return;
+    // TextField.onChanged tracks text edits; keep selection-only moves in sync
+    // without clobbering _beforeSpeech when VoiceInputController writes text.
+    if (_controller.text == _beforeSpeech.text) {
+      _beforeSpeech = _controller.value;
+    }
+  }
+
+  void _onSpeech(String text) {
+    final existingBase = _speechBase;
+    if (existingBase != null) {
+      final baseText = existingBase.value.text;
+      final rangeEnd = existingBase.end + text.length - baseText.length;
+      if (existingBase.start >= 0 &&
+          existingBase.start <= rangeEnd &&
+          rangeEnd <= text.length &&
+          text.startsWith(baseText.substring(0, existingBase.start)) &&
+          text.endsWith(baseText.substring(existingBase.end))) {
+        _partial = (
+          text: text,
+          range: TextRange(start: existingBase.start, end: rangeEnd),
+          original: baseText.substring(existingBase.start, existingBase.end),
+          rollback: existingBase.value,
+        );
+        return;
+      }
+      _partial = null;
+      _speechBase = null;
+      return;
+    }
+
+    final resolved = _resolveSpeechRange(_beforeSpeech, text, _controller.selection);
+    if (resolved == null) {
+      _partial = null;
+      return;
+    }
+    final baseText = _beforeSpeech.text;
+    final original = baseText.substring(resolved.start, resolved.end);
+    final rollback = TextEditingValue(
+      text: baseText,
+      selection: TextSelection(baseOffset: resolved.start, extentOffset: resolved.end),
+    );
+    _speechBase = (value: rollback, start: resolved.start, end: resolved.end);
+    _partial = (text: text, range: resolved.range, original: original, rollback: rollback);
+  }
+
+  void _onEdit(String text) {
+    if (!EduDictationArbiter.isBusy(_controller)) return;
+    final partial = _partial;
+    if (partial == null) {
+      // Input may change while the recognizer is still starting.
+      _beforeSpeech = _controller.value;
+      return;
+    }
+    var range = partial.range;
+    if (range.start < 0 || range.end < range.start || range.end > partial.text.length) {
+      _partial = null;
+      return;
+    }
+    if (!text.startsWith(partial.text.substring(0, range.end))) {
+      if (!text.endsWith(partial.text.substring(range.start))) {
+        // An edit inside the transcript makes it the student's own text.
+        _partial = null;
+        return;
+      }
+      final shift = text.length - partial.text.length;
+      range = TextRange(start: range.start + shift, end: range.end + shift);
+    }
+    if (range.start < 0 || range.end < range.start || range.end > text.length) {
+      _partial = null;
+      return;
+    }
+    _partial = (
+      text: text,
+      range: range,
+      original: partial.original,
+      rollback: _controller.value.replaced(range, partial.original),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant EduBoardFollowUpBox oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget._target == widget._target) return;
+    final partial = _partial;
+    if (partial != null && EduDictationArbiter.isBusy(_controller)) {
+      _controller.value = partial.rollback;
+    }
+    _partial = null;
+    _speechBase = null;
+    _beforeSpeech = TextEditingValue.empty;
+  }
+
   @override
   void dispose() {
+    _controller.removeListener(_onControllerChanged);
     _enter.dispose();
     _focusNode.dispose();
     _controller.dispose();
@@ -91,6 +247,7 @@ class _EduBoardFollowUpBoxState extends State<EduBoardFollowUpBox> with SingleTi
   }
 
   void _submit() {
+    if (widget.submitting || EduDictationArbiter.isBusy(_controller)) return;
     widget.onSubmit(_controller.text.trim());
   }
 
@@ -201,6 +358,7 @@ class _EduBoardFollowUpBoxState extends State<EduBoardFollowUpBox> with SingleTi
                             maxLines: 3,
                             textInputAction: TextInputAction.send,
                             onSubmitted: (_) => _submit(),
+                            onChanged: _onEdit,
                             style: theme.textTheme.bodyMedium?.copyWith(color: widget.fg, fontSize: 13.5),
                             decoration: InputDecoration(
                               isDense: true,
@@ -212,7 +370,24 @@ class _EduBoardFollowUpBoxState extends State<EduBoardFollowUpBox> with SingleTi
                           ),
                         ),
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 6),
+                      EduDictationMicButton(
+                        controller: _controller,
+                        scopeKey: widget._target,
+                        onBeforeStart: () {
+                          _beforeSpeech = _controller.value;
+                          _speechBase = null;
+                          _partial = null;
+                        },
+                        onTextChanged: _onSpeech,
+                        enabled: !widget.submitting,
+                        compact: true,
+                        iconColor: widget.subFg,
+                        activeColor: widget.accent,
+                        surfaceColor: inputBg,
+                        borderColor: widget.border.withValues(alpha: 0.7),
+                      ),
+                      const SizedBox(width: 6),
                       FilledButton.icon(
                         key: const ValueKey('edu-board-followup-submit'),
                         style: FilledButton.styleFrom(
