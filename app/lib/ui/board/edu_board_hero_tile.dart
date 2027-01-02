@@ -526,6 +526,7 @@ class EduBoardHeroTile extends StatefulWidget {
     super.key,
     required this.onOpen,
     required this.onStartLecture,
+    this.onDismissTutorial,
     this.surface,
     this.enabled = true,
     this.badgeLabel = '交互白板教程',
@@ -536,6 +537,9 @@ class EduBoardHeroTile extends StatefulWidget {
 
   /// Expands the whiteboard desk and triggers the choreographed lecture walkthrough.
   final VoidCallback onStartLecture;
+
+  /// Optional shortcut on first visit to skip the tutorial and enter the blank whiteboard.
+  final VoidCallback? onDismissTutorial;
 
   /// Optional active board surface; null follows current app brightness.
   final EduBoardSurface? surface;
@@ -756,7 +760,7 @@ class _EduBoardHeroTileState extends State<EduBoardHeroTile> with SingleTickerPr
             const SizedBox(height: 12),
           ],
           Text(
-            '互动白板',
+            widget.onDismissTutorial != null && EduDeskGlass.simplified(theme) ? widget.badgeLabel : '互动白板',
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.titleLarge?.copyWith(
@@ -820,6 +824,24 @@ class _EduBoardHeroTileState extends State<EduBoardHeroTile> with SingleTickerPr
             icon: const Icon(AppIcons.fullscreen, size: 14),
             label: const Text('打开白板'),
           ),
+          if (widget.onDismissTutorial != null)
+            TextButton(
+              key: const ValueKey('edu-board-hero-skip-tutorial'),
+              onPressed: widget.enabled
+                  ? () {
+                      Feel.tick();
+                      widget.onDismissTutorial!();
+                    }
+                  : null,
+              style: TextButton.styleFrom(
+                foregroundColor: palette.inkMuted,
+                minimumSize: const Size(0, 34),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                shape: const StadiumBorder(),
+                textStyle: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600, fontSize: 12.5),
+              ),
+              child: const Text('跳过'),
+            ),
         ],
       ),
     ],

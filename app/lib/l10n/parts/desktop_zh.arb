@@ -146,5 +146,62 @@
   "desktopFeelSoundsHint": "发送、回复完成或停下、等你确认、提问、出错和切换模式时的提示音",
   "desktopEnterSends": "按 Enter 发送",
   "desktopEnterSendsHint": "开启后，Enter 发送、Shift+Enter 换行；关闭后，Ctrl/⌘+Enter 发送。",
-  "desktopSoundsSection": "声音"
+  "desktopSoundsSection": "声音",
+  "desktopDropInvalidPath": "未识别到有效文件路径",
+  "desktopDropNotFound": "找不到文件「{name}」",
+  "@desktopDropNotFound": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopDropSymlinkUnsupported": "暂不支持直接拖入符号链接「{name}」，请拖入实际文件",
+  "@desktopDropSymlinkUnsupported": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopDropDirectoryUnsupported": "暂不支持直接拖入文件夹「{name}」，请拖入单个文件或图片",
+  "@desktopDropDirectoryUnsupported": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopDropUnsupportedType": "暂不支持直接拖入「{name}」，请拖入普通文件或图片",
+  "@desktopDropUnsupportedType": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopDropEmptyFile": "文件「{name}」为空，无法导入",
+  "@desktopDropEmptyFile": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopDropPermissionDenied": "无法读取文件「{name}」，请检查文件权限后重试",
+  "@desktopDropPermissionDenied": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopDropReadFailed": "读取文件「{name}」失败，请改用点击上传",
+  "@desktopDropReadFailed": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  }
 }

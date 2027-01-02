@@ -5,6 +5,7 @@
 // question preview, and direct launch into masked practice, whiteboard lecture,
 // or quick original-page reference.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -313,6 +314,7 @@ Future<EduIntakeResult?> showEduMaterialIntakeSheet(
   EduIntakeIntent intent = EduIntakeIntent.importMaterial,
   String? initialSubject,
   List<String> existingSubjects = const [],
+  ({String name, Uint8List bytes})? initialFile,
   Future<EduIntakePreview> Function(String name, Uint8List? bytes, String? text)? onAnalyzePreview,
   Future<({String name, Uint8List bytes})?> Function()? onPickFile,
   Future<({String name, Uint8List bytes})?> Function()? onPickPhoto,
@@ -349,6 +351,7 @@ Future<EduIntakeResult?> showEduMaterialIntakeSheet(
                     intent: intent,
                     initialSubject: initialSubject,
                     existingSubjects: existingSubjects,
+                    initialFile: initialFile,
                     onAnalyzePreview: onAnalyzePreview,
                     onPickFile: onPickFile,
                     onPickPhoto: onPickPhoto,
@@ -398,6 +401,7 @@ Future<EduIntakeResult?> showEduMaterialIntakeSheet(
             intent: intent,
             initialSubject: initialSubject,
             existingSubjects: existingSubjects,
+            initialFile: initialFile,
             onAnalyzePreview: onAnalyzePreview,
             onPickFile: onPickFile,
             onPickPhoto: onPickPhoto,
@@ -419,6 +423,7 @@ class EduMaterialIntakeSheet extends StatefulWidget {
     this.intent = EduIntakeIntent.importMaterial,
     this.initialSubject,
     this.existingSubjects = const [],
+    this.initialFile,
     this.onAnalyzePreview,
     this.onPickFile,
     this.onPickPhoto,
@@ -429,6 +434,7 @@ class EduMaterialIntakeSheet extends StatefulWidget {
   final EduIntakeIntent intent;
   final String? initialSubject;
   final List<String> existingSubjects;
+  final ({String name, Uint8List bytes})? initialFile;
   final Future<EduIntakePreview> Function(String name, Uint8List? bytes, String? text)? onAnalyzePreview;
   final Future<({String name, Uint8List bytes})?> Function()? onPickFile;
   final Future<({String name, Uint8List bytes})?> Function()? onPickPhoto;
@@ -507,6 +513,23 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
       } else {
         _selectedSubject = _subjects.first;
       }
+    }
+    final preloaded = widget.initialFile;
+    if (preloaded != null && preloaded.bytes.isNotEmpty) {
+      final name = preloaded.name.trim().isEmpty ? '学习资料' : preloaded.name.trim();
+      if (inlineImageType(preloaded.bytes) != null) {
+        _activeTab = _IntakeTab.photo;
+        _photoName = name;
+        _photoBytes = preloaded.bytes;
+      } else {
+        _activeTab = _IntakeTab.file;
+        _fileName = name;
+        _fileBytes = preloaded.bytes;
+        _decodedFileText = _tryDecodeTextFile(name, preloaded.bytes);
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_analyzeCurrentInput());
+      });
     }
   }
 
@@ -838,7 +861,11 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
     Navigator.of(context).pop(result);
   }
 
+  // Keep synchronous UTF-8 preview decoding bounded on the UI isolate.
+  static const int _maxTextPreviewBytes = 2 * 1024 * 1024;
+
   static String? _tryDecodeTextFile(String name, Uint8List bytes) {
+    if (bytes.length > _maxTextPreviewBytes) return null;
     final lower = name.toLowerCase();
     if (!lower.endsWith('.txt') && !lower.endsWith('.md') && !lower.endsWith('.csv')) {
       return null;

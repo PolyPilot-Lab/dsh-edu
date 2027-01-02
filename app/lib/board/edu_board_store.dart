@@ -79,6 +79,23 @@ abstract final class EduBoardStore {
   static const _expandPolicyKey = 'edu_board.expand_policy.v1';
   static const _expandStreakKey = 'edu_board.expand_streak.v1';
   static const _chatRailHintSeenKey = 'edu_board.chat_rail_hint_seen.v1';
+  static const _homeTutorialSeenKey = 'edu_board.home_tutorial_seen.v1';
+
+  static Future<bool> loadHomeTutorialSeen() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool(_homeTutorialSeenKey) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> saveHomeTutorialSeen({bool seen = true}) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_homeTutorialSeenKey, seen);
+    } catch (_) {}
+  }
 
   static Future<bool> loadChatRailHintSeen() async {
     try {

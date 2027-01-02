@@ -146,5 +146,62 @@
   "desktopFeelSoundsHint": "Short sounds when you send, when a reply finishes or stops, for approvals, questions, errors and switches",
   "desktopEnterSends": "Send with Enter",
   "desktopEnterSendsHint": "When on, Enter sends and Shift+Enter inserts a new line. When off, Ctrl/⌘+Enter sends.",
-  "desktopSoundsSection": "Sounds"
+  "desktopSoundsSection": "Sounds",
+  "desktopDropInvalidPath": "No valid file path detected",
+  "desktopDropNotFound": "File “{name}” not found",
+  "@desktopDropNotFound": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopDropSymlinkUnsupported": "Symbolic link “{name}” isn’t supported; drop the actual file instead",
+  "@desktopDropSymlinkUnsupported": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopDropDirectoryUnsupported": "Folders like “{name}” aren’t supported; drop a single file or image",
+  "@desktopDropDirectoryUnsupported": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopDropUnsupportedType": "“{name}” isn’t a regular file; drop a single file or image",
+  "@desktopDropUnsupportedType": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopDropEmptyFile": "File “{name}” is empty and can’t be imported",
+  "@desktopDropEmptyFile": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopDropPermissionDenied": "Couldn’t read “{name}”. Check file permissions and try again",
+  "@desktopDropPermissionDenied": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopDropReadFailed": "Couldn’t read “{name}”. Try clicking to upload instead",
+  "@desktopDropReadFailed": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  }
 }

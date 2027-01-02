@@ -91,22 +91,22 @@ Widget _wrapDesk(
 
 void main() {
   group('eduStudyDeskGreeting', () {
-    test('returns deterministic calm study headings across all times of day without generic chatbot copy', () {
+    test('returns deterministic concise study headings across all times of day without generic chatbot copy', () {
       final samples = <DateTime, String>{
-        DateTime(2026, 4, 12, 7, 30): '早安，先练一道题吧',
-        DateTime(2026, 4, 12, 10, 15): '上午好，今天想练哪道题？',
-        DateTime(2026, 4, 12, 12, 30): '午安，来复习一道错题吧',
-        DateTime(2026, 4, 12, 15, 0): '下午好，书桌已准备好',
-        DateTime(2026, 4, 12, 19, 45): '晚上好，想先学哪一道题？',
-        DateTime(2026, 4, 12, 23, 15): '夜深了，再看一道题吧',
-        DateTime(2026, 4, 13, 1, 10): '夜深了，再看一道题吧',
+        DateTime(2026, 4, 12, 7, 30): '早安',
+        DateTime(2026, 4, 12, 10, 15): '上午好',
+        DateTime(2026, 4, 12, 12, 30): '午安',
+        DateTime(2026, 4, 12, 15, 0): '下午好',
+        DateTime(2026, 4, 12, 19, 45): '晚上好',
+        DateTime(2026, 4, 12, 23, 15): '夜深了',
+        DateTime(2026, 4, 13, 1, 10): '夜深了',
       };
 
       for (final entry in samples.entries) {
         final greeting = eduStudyDeskGreeting(entry.key);
         expect(greeting.headline, entry.value);
         expect(greeting.headline, isNot(contains('今天想做点什么')));
-        expect(greeting.subtitle, isNot(contains('今天想做点什么')));
+        expect(greeting.subtitle, isEmpty);
         expect(greeting.compactHeadline, isNotEmpty);
         expect(greeting.eyebrow, isNotEmpty);
       }
@@ -139,6 +139,62 @@ void main() {
       expect(prompts, isEmpty);
     });
   }
+
+  for (final width in [390.0, 600.0, 1280.0]) {
+    testWidgets('empty desk with onStartSprint still renders 考前复习 starter at width $width', (tester) async {
+      _setViewport(tester, Size(width, 1200));
+      var starts = 0;
+      final prompts = <String>[];
+      await tester.pumpWidget(
+        _wrapDesk(
+          EduStudyDesk(
+            ledger: StudyLedger.empty,
+            subjects: const [],
+            onToggleStepHint: () {},
+            onSearchSource: () {},
+            onStartSprint: () => starts++,
+            onQuickPrompt: prompts.add,
+          ),
+          disableAnimations: true,
+        ),
+      );
+      final action = find.byKey(EduStudyDesk.starterSprintKey);
+      expect(action, findsOneWidget);
+      expect(find.text('考前复习'), findsOneWidget);
+      await tester.ensureVisible(action);
+      await tester.pumpAndSettle();
+      await tester.tap(action);
+      await tester.pump();
+      expect(starts, 1);
+      expect(prompts, isEmpty);
+    });
+  }
+
+  testWidgets('standalone English sprint button uses Exam review matching 考前复习', (tester) async {
+    _setViewport(tester, const Size(1024, 900));
+    var starts = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        locale: const Locale('en'),
+        theme: testTheme(Brightness.light),
+        home: Scaffold(
+          body: EduStudyDesk(
+            ledger: _sampleLedger,
+            subjects: _sampleSubjects,
+            onStartSprint: () => starts++,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(EduStudyDesk.starterSprintKey), findsOneWidget);
+    expect(find.text('Exam review'), findsOneWidget);
+    expect(find.text('Timed practice'), findsNothing);
+    await tester.tap(find.byKey(EduStudyDesk.starterSprintKey));
+    await tester.pump();
+    expect(starts, 1);
+  });
 
   for (final variant in [EduDeskTheme.soft, EduDeskTheme.bamboo]) {
     for (final width in [390.0, 1280.0]) {
@@ -219,7 +275,7 @@ void main() {
 
           expect(tester.takeException(), isNull);
           expect(find.text('今天想做点什么？'), findsNothing);
-          expect(find.text('下午好，书桌已准备好'), findsOneWidget);
+          expect(find.text('下午好'), findsOneWidget);
           expect(find.text('继续：高数·第3题'), findsOneWidget);
           expect(find.text('待复测 (2)'), findsOneWidget);
           expect(find.text('高等数学'), findsOneWidget);
@@ -269,7 +325,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
-      expect(find.text('夜深了，再看一道题吧'), findsOneWidget);
+      expect(find.text('夜深了'), findsOneWidget);
       expect(find.byKey(EduStudyDesk.importCardKey), findsOneWidget);
     });
 
@@ -456,7 +512,7 @@ void main() {
 
       // Empty subject shelf displays the subtle 1-line guidance copy.
       expect(find.byKey(EduStudyDesk.subjectShelfEmptyKey), findsOneWidget);
-      expect(find.text('导入的资料会按科目收在书架里。'), findsOneWidget);
+      expect(find.text('导入资料后按科目整理'), findsOneWidget);
 
       await tester.tap(find.byKey(EduStudyDesk.importPrimaryKey));
       await tester.pump();

@@ -47,16 +47,19 @@ Future<ProviderContainer> _pump(WidgetTester tester, ChatHarness harness) async 
   return ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
 }
 
-TextEditingController _field(WidgetTester tester) => tester.widget<TextField>(find.byType(TextField)).controller!;
+// The study desk can show a separate whiteboard topic field alongside the composer.
+Finder get _composerField => find.descendant(of: find.byType(Composer), matching: find.byType(TextField));
 
-bool _focused(WidgetTester tester) => tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus;
+TextEditingController _field(WidgetTester tester) => tester.widget<TextField>(_composerField).controller!;
+
+bool _focused(WidgetTester tester) => tester.widget<TextField>(_composerField).focusNode!.hasFocus;
 
 void main() {
   setUpAll(loadTestFonts);
 
   testWidgets('this conversation: at the caret, focused, confirmed', (tester) async {
     final container = await _pump(tester, ChatHarness(session: 's1', states: {'s1': const ChatState(loading: false)}));
-    await tester.enterText(find.byType(TextField), '总结这个文件');
+    await tester.enterText(_composerField, '总结这个文件');
     _field(tester).selection = const TextSelection.collapsed(offset: 2);
     FocusManager.instance.primaryFocus?.unfocus();
     await tester.pump();
@@ -377,7 +380,7 @@ void main() {
 
   testWidgets('a skill that adds lines: the top-right popup stays clear of the grown composer', (tester) async {
     final container = await _pump(tester, ChatHarness(session: 's1', states: {'s1': const ChatState(loading: false)}));
-    await tester.enterText(find.byType(TextField), '一段很长的话' * 12);
+    await tester.enterText(_composerField, '一段很长的话' * 12);
     await tester.pump();
     await pumpFrames(tester, 14);
     FocusManager.instance.primaryFocus?.unfocus();
@@ -402,7 +405,7 @@ void main() {
 
   testWidgets('a new conversation: the open one keeps its draft', (tester) async {
     final container = await _pump(tester, ChatHarness(session: 's1', states: {'s1': const ChatState(loading: false)}));
-    await tester.enterText(find.byType(TextField), '还没发的话');
+    await tester.enterText(_composerField, '还没发的话');
     await tester.pump();
 
     container.read(composerInsertProvider.notifier).request(ComposerInsert.skill('pdf', sessionId: null));
@@ -436,7 +439,7 @@ void main() {
       final container = await _pump(tester, harness);
       tester.view.physicalSize = const Size(780, 4200);
       await pumpFrames(tester, 3);
-      await tester.enterText(find.byType(TextField), 'Unsent note in the original chat');
+      await tester.enterText(_composerField, 'Unsent note in the original chat');
       FocusManager.instance.primaryFocus?.unfocus();
       await pumpFrames(tester, 3);
       final context = tester.element(find.byType(ChatScreen));

@@ -4,24 +4,27 @@
 // with a calm, tactile, studio-grade academic desk:
 // - Deterministic warm editorial time-of-day heading
 // - Gentle top status strip (resume last item + due spaced-retest warm amber pill)
-// - Tablet/Desktop centerpiece: live EduBoardHeroTile paired with a tactile
-//   "导入资料" dashed intake card
-// - Phone centerpiece: prominent "导入资料" primary CTA + compact
-//   surface-matched whiteboard card
+// - Centerpiece: first visit shows interactive whiteboard tutorial; subsequent
+//   visits enter a blank whiteboard ("今天想学点什么？") with unified click/drop
+//   file upload and topic input
 // - Narrow ~256dp split-rail mode (compactRail): calm vertical quick-ask desk
 // - Horizontal subject notebook shelf with exam countdown & pending badges
 // - 3-pill focused study starters (解题提示 / 查找讲义原文 / 考前复习)
 
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 
 import '../../board/edu_board_ink.dart';
+import '../../desktop/desktop_file_drop.dart' show readDroppedDesktopFile;
 import '../../edu/edu_onboarding_profile.dart';
 import '../../feel/feel.dart';
 import '../../state/study_ledger_state.dart';
 import '../board/edu_board_hero_tile.dart';
+import '../board/edu_home_blank_board_card.dart';
+import '../common/desktop_file_drop_zone.dart';
 import '../common/fade_in.dart';
 import '../common/pressable.dart';
 import '../theme/app_icons.dart';
@@ -105,49 +108,49 @@ EduDeskGreeting eduStudyDeskGreeting(DateTime now) {
   final h = now.hour;
   if (h >= 5 && h < 9) {
     return const EduDeskGreeting(
-      eyebrow: '晨间自习',
-      headline: '早安，先练一道题吧',
-      compactHeadline: '早安，挑一道卡住的题',
-      subtitle: '先试着自己做，遇到难点再看提示。',
+      eyebrow: '晨间',
+      headline: '早安',
+      compactHeadline: '早安',
+      subtitle: '',
     );
   }
   if (h >= 9 && h < 12) {
     return const EduDeskGreeting(
-      eyebrow: '上午自习',
-      headline: '上午好，今天想练哪道题？',
-      compactHeadline: '上午好，先理清卡住的一步',
-      subtitle: '输入题目，或对照讲义看白板推导。',
+      eyebrow: '上午',
+      headline: '上午好',
+      compactHeadline: '上午好',
+      subtitle: '',
     );
   }
   if (h >= 12 && h < 14) {
     return const EduDeskGreeting(
-      eyebrow: '午间自习',
-      headline: '午安，来复习一道错题吧',
-      compactHeadline: '午安，复习一道错题吧',
-      subtitle: '试着独立做一遍，再对照讲义核对思路。',
+      eyebrow: '午间',
+      headline: '午安',
+      compactHeadline: '午安',
+      subtitle: '',
     );
   }
   if (h >= 14 && h < 18) {
     return const EduDeskGreeting(
-      eyebrow: '午后自习',
-      headline: '下午好，书桌已准备好',
-      compactHeadline: '下午好，书桌已准备好',
-      subtitle: '导入试卷后，先隐藏答案试着做一遍。',
+      eyebrow: '午后',
+      headline: '下午好',
+      compactHeadline: '下午好',
+      subtitle: '',
     );
   }
   if (h >= 18 && h < 22) {
     return const EduDeskGreeting(
-      eyebrow: '晚间自习',
-      headline: '晚上好，想先学哪一道题？',
-      compactHeadline: '晚上好，挑一道题接着练',
-      subtitle: '把题目贴到下方，或打开白板一步步推导。',
+      eyebrow: '晚间',
+      headline: '晚上好',
+      compactHeadline: '晚上好',
+      subtitle: '',
     );
   }
   return const EduDeskGreeting(
-    eyebrow: '夜读自习',
-    headline: '夜深了，再看一道题吧',
-    compactHeadline: '夜深了，再看一道题吧',
-    subtitle: '不用急着做完，先弄懂卡住的那一步。',
+    eyebrow: '夜读',
+    headline: '夜深了',
+    compactHeadline: '夜深了',
+    subtitle: '',
   );
 }
 
@@ -216,9 +219,18 @@ class EduStudyDesk extends StatelessWidget {
     this.hideImportCard = false,
     this.connected = true,
     this.connectionBanner,
+    this.showBoardTutorial = true,
+    this.onBoardTutorialDisplayed,
     this.onOpenBoard,
     this.onStartBoardLecture,
+    this.onDismissBoardTutorial,
+    this.onReplayBoardTutorial,
     this.onImportMaterial,
+    this.onDropFile,
+    this.onDropFileError,
+    this.captureDropScope,
+    this.onSubmitBoardTopic,
+    this.dropFileReader = readDroppedDesktopFile,
     this.onStartSprint,
     this.onToggleStepHint,
     this.stepHintActive = false,
@@ -239,9 +251,11 @@ class EduStudyDesk extends StatelessWidget {
   static const resumePillKey = ValueKey('edu-desk-resume-pill');
   static const dueRetestPillKey = ValueKey('edu-desk-due-retest-pill');
   static const boardHeroKey = ValueKey('edu-board-hero-tile');
+  static const blankBoardCardKey = EduHomeBlankBoardCard.cardKey;
   static const compactBoardCardKey = ValueKey('edu-desk-board-compact');
   static const compactBoardOpenKey = ValueKey('edu-desk-board-compact-open');
   static const compactBoardLectureKey = ValueKey('edu-desk-board-compact-lecture');
+  static const compactBoardSkipTutorialKey = ValueKey('edu-desk-board-compact-skip-tutorial');
   static const importCardKey = ValueKey('edu-desk-import-card');
   static const importPrimaryKey = ValueKey('edu-desk-import-primary');
   static const subjectShelfEmptyKey = ValueKey('edu-desk-subjects-empty');
@@ -277,9 +291,23 @@ class EduStudyDesk extends StatelessWidget {
   /// Optional engine-starting / reconnect banner supplied by the host screen.
   final Widget? connectionBanner;
 
+  /// When `true` (first home visit), displays the interactive whiteboard
+  /// tutorial showcase. When `false` (subsequent visits), displays the calm
+  /// blank whiteboard ("今天想学点什么？") with unified drop/click upload &
+  /// topic input.
+  final bool showBoardTutorial;
+  final VoidCallback? onBoardTutorialDisplayed;
+
   final VoidCallback? onOpenBoard;
   final VoidCallback? onStartBoardLecture;
+  final VoidCallback? onDismissBoardTutorial;
+  final VoidCallback? onReplayBoardTutorial;
   final VoidCallback? onImportMaterial;
+  final ValueChanged<({String name, Uint8List bytes})>? onDropFile;
+  final ValueChanged<String>? onDropFileError;
+  final DesktopDropScope Function()? captureDropScope;
+  final bool Function(String topic)? onSubmitBoardTopic;
+  final DesktopFileDropReader dropFileReader;
   final VoidCallback? onStartSprint;
   final VoidCallback? onToggleStepHint;
   final bool stepHintActive;
@@ -350,7 +378,7 @@ class EduStudyDesk extends StatelessWidget {
           palette: palette,
           resumeItem: resumeItem,
           dueCount: dueCount,
-          showSprint:
+          showStandaloneSprint:
               !isRail &&
               onStartSprint != null &&
               (ledger.items.isNotEmpty ||
@@ -397,8 +425,10 @@ class EduStudyDesk extends StatelessWidget {
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                     child: Text(
-                      english ? 'Revisit studio setup' : '重新定制书桌偏好',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(color: palette.inkMuted),
+                      english ? 'Studio setup' : '书桌设置',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: palette.inkMuted,
+                      ),
                     ),
                   ),
                 ),
@@ -453,7 +483,7 @@ class EduStudyDesk extends StatelessWidget {
                 ),
                 buildOnboardingFooter(12),
               ] else if (isPhone) ...[
-                if (!hideImportCard) ...[
+                if (showBoardTutorial && !hideImportCard) ...[
                   enter(
                     _PhoneImportPrimaryAction(
                       key: importPrimaryKey,
@@ -464,15 +494,21 @@ class EduStudyDesk extends StatelessWidget {
                   ),
                   const SizedBox(height: 12),
                 ],
-                enter(
-                  _CompactBoardHeroCard(
-                    key: compactBoardCardKey,
-                    surface: boardSurface,
-                    enabled: connected,
-                    onOpen: onOpenBoard,
-                    onStartLecture: onStartBoardLecture,
-                  ),
-                ),
+                if (showBoardTutorial)
+                  enter(
+                    _observeTutorial(
+                      _CompactBoardHeroCard(
+                        key: compactBoardCardKey,
+                        surface: boardSurface,
+                        enabled: connected,
+                        onOpen: onOpenBoard,
+                        onStartLecture: onStartBoardLecture,
+                        onDismissTutorial: onDismissBoardTutorial,
+                      ),
+                    ),
+                  )
+                else
+                  enter(_buildBlankBoardCenterpiece(compact: true)),
                 if (showShelf) ...[
                   const SizedBox(height: 16),
                   enter(
@@ -557,10 +593,11 @@ class EduStudyDesk extends StatelessWidget {
     required _DeskPalette palette,
     required StudyLedgerItem? resumeItem,
     required int dueCount,
-    required bool showSprint,
+    required bool showStandaloneSprint,
     required bool compact,
   }) {
     final showActions = !compact && (onToggleStepHint != null || onSearchSource != null);
+    final showSprint = showStandaloneSprint || (showActions && onStartSprint != null);
     if (resumeItem == null && dueCount <= 0 && !showSprint && !showActions) return null;
     return Wrap(
       spacing: compact ? 6 : 8,
@@ -607,17 +644,51 @@ class EduStudyDesk extends StatelessWidget {
     );
   }
 
+  Widget _buildBlankBoardCenterpiece({required bool compact}) => EduHomeBlankBoardCard(
+    key: blankBoardCardKey,
+    surface: boardSurface,
+    enabled: connected,
+    compact: compact,
+    onImportMaterial: onImportMaterial,
+    onDropFile: onDropFile,
+    onDropError: onDropFileError,
+    captureDropScope: captureDropScope,
+    onSubmitTopic:
+        onSubmitBoardTopic ??
+        (onQuickPrompt == null
+            ? null
+            : (topic) {
+                onQuickPrompt!(topic);
+                return true;
+              }),
+    onOpenBoard: onOpenBoard,
+    onReplayTutorial: onReplayBoardTutorial,
+    fileReader: dropFileReader,
+  );
+
+  Widget _observeTutorial(Widget card) => _TutorialVisit(
+    onDisplayed: onBoardTutorialDisplayed,
+    child: card,
+  );
+
   Widget _buildWideCenterpiece({required _DeskPalette palette, required bool diptych}) {
+    if (!showBoardTutorial) {
+      return _buildBlankBoardCenterpiece(compact: false);
+    }
+
     final openBoard = onOpenBoard ?? onStartBoardLecture ?? _noop;
     final startLecture = onStartBoardLecture ?? onOpenBoard ?? _noop;
     final boardEnabled = connected && (onOpenBoard != null || onStartBoardLecture != null);
 
-    final heroTile = EduBoardHeroTile(
-      key: boardHeroKey,
-      surface: boardSurface,
-      enabled: boardEnabled,
-      onOpen: openBoard,
-      onStartLecture: startLecture,
+    final heroTile = _observeTutorial(
+      EduBoardHeroTile(
+        key: boardHeroKey,
+        surface: boardSurface,
+        enabled: boardEnabled,
+        onOpen: openBoard,
+        onStartLecture: startLecture,
+        onDismissTutorial: onDismissBoardTutorial,
+      ),
     );
 
     if (hideImportCard) {
@@ -652,6 +723,79 @@ class EduStudyDesk extends StatelessWidget {
   }
 
   static void _noop() {}
+}
+
+class _TutorialVisit extends StatefulWidget {
+  const _TutorialVisit({required this.onDisplayed, required this.child});
+
+  final VoidCallback? onDisplayed;
+  final Widget child;
+
+  @override
+  State<_TutorialVisit> createState() => _TutorialVisitState();
+}
+
+class _TutorialVisitState extends State<_TutorialVisit> {
+  bool _scheduled = false;
+  bool _reported = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleCheck();
+  }
+
+  @override
+  void didUpdateWidget(covariant _TutorialVisit oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onDisplayed == null) {
+      _reported = false;
+    } else if (!_reported) {
+      _scheduleCheck();
+    }
+  }
+
+  void _scheduleCheck() {
+    if (_scheduled || _reported || widget.onDisplayed == null) return;
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback(_checkVisibility);
+  }
+
+  void _checkVisibility(Duration _) {
+    _scheduled = false;
+    if (!mounted || _reported) return;
+    final onDisplayed = widget.onDisplayed;
+    if (onDisplayed == null) return;
+    if (TickerMode.valuesOf(context).enabled && isForegroundRoute(context) && _visible()) {
+      _reported = true;
+      onDisplayed();
+      return;
+    }
+    // Scrolling or uncovering an Offstage subtree need not rebuild the card.
+    // Observe the next frame without requesting one, stopping on first exposure.
+    _scheduleCheck();
+  }
+
+  bool _visible() {
+    final card = context.findRenderObject();
+    if (card is! RenderBox || !card.hasSize || !card.attached) return false;
+    final view = View.of(context);
+    var visible = MatrixUtils.transformRect(card.getTransformTo(null), Offset.zero & card.size);
+    visible = visible.intersect(Offset.zero & (view.physicalSize / view.devicePixelRatio));
+    RenderObject child = card;
+    for (var parent = child.parent; parent != null; parent = child.parent) {
+      if (visible.isEmpty || !parent.paintsChild(child)) return false;
+      final clip = parent.describeApproximatePaintClip(child);
+      if (clip != null) {
+        visible = visible.intersect(MatrixUtils.transformRect(parent.getTransformTo(null), clip));
+      }
+      child = parent;
+    }
+    return visible.isFinite && !visible.isEmpty;
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 // ── Warm Academic Color Tokens ────────────────────────────────────────────────
@@ -824,8 +968,8 @@ class _DisconnectedNotice extends StatelessWidget {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              compact ? '学习引擎连接中…' : '学习引擎正在准备中，连接完成后即可开始板书与解题',
-              maxLines: 2,
+              '引擎连接中…',
+              maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodySmall?.copyWith(color: palette.inkSecondary, height: 1.35),
             ),
@@ -1264,12 +1408,14 @@ class _CompactBoardHeroCard extends StatelessWidget {
     required this.enabled,
     required this.onOpen,
     required this.onStartLecture,
+    this.onDismissTutorial,
   });
 
   final EduBoardSurface? surface;
   final bool enabled;
   final VoidCallback? onOpen;
   final VoidCallback? onStartLecture;
+  final VoidCallback? onDismissTutorial;
 
   @override
   Widget build(BuildContext context) {
@@ -1353,7 +1499,7 @@ class _CompactBoardHeroCard extends StatelessWidget {
                           const SizedBox(height: 8),
                         ],
                         Text(
-                          EduDeskGlass.simplified(theme) ? '互动白板' : '边写边讲 · 手写验算',
+                          onDismissTutorial != null ? '交互白板教程' : (EduDeskGlass.simplified(theme) ? '互动白板' : '边写边讲 · 手写验算'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.titleMedium?.copyWith(color: cardInk, fontWeight: FontWeight.w700),
@@ -1401,6 +1547,24 @@ class _CompactBoardHeroCard extends StatelessWidget {
                               icon: const Icon(AppIcons.fullscreen, size: 13),
                               label: const Text('打开白板'),
                             ),
+                            if (onDismissTutorial != null)
+                              TextButton(
+                                key: EduStudyDesk.compactBoardSkipTutorialKey,
+                                onPressed: enabled
+                                    ? () {
+                                        Feel.tick();
+                                        onDismissTutorial!();
+                                      }
+                                    : null,
+                                style: TextButton.styleFrom(
+                                  foregroundColor: cardInk,
+                                  minimumSize: const Size(0, 34),
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                  shape: const StadiumBorder(),
+                                  textStyle: theme.textTheme.labelSmall?.copyWith(fontWeight: FontWeight.w600),
+                                ),
+                                child: const Text('跳过'),
+                              ),
                           ],
                         ),
                       ],
@@ -1547,7 +1711,7 @@ class _SubjectNotebookShelf extends StatelessWidget {
             const SizedBox(width: 7),
             Expanded(
               child: Text(
-                '导入的资料会按科目收在书架里。',
+                '导入资料后按科目整理',
                 maxLines: compact ? 2 : 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodySmall?.copyWith(

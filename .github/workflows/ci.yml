@@ -148,6 +148,7 @@ jobs:
             test/shell/shell_logic_test.dart \
             test/shell/root_gate_autostart_test.dart \
             test/desktop/desktop_render_perf_test.dart \
+            test/desktop/edu_desktop_drop_guard_test.dart \
             test/desktop/macos_native_test.dart \
             test/theme/skia_opengl_perf_guard_test.dart \
             test/common/motion_primitives_test.dart \
@@ -170,6 +171,8 @@ jobs:
             test/ui_config/skill_install_test.dart \
             test/arch/social_boundary_test.dart \
             test/arch/import_direction_test.dart
+          flutter test --no-pub --dart-define=DSH_EDU_EDITION=false \
+            test/desktop/edu_desktop_drop_guard_test.dart
       - name: Run aligned upstream UI regression suites (non-golden)
         run: |
           flutter test --no-pub --concurrency=4 --name '^(?!goldens \(|golden:)' \

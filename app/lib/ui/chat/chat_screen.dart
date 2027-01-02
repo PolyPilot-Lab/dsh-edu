@@ -32,6 +32,7 @@ import '../edu/edu_studio_tokens.dart';
 import '../board/edu_board_page.dart';
 import '../board/edu_board_study.dart';
 import '../common/app_sheet.dart';
+import '../common/desktop_file_drop_zone.dart';
 import '../common/focus_hygiene.dart';
 import '../edu/edu_chat_selection_actions.dart';
 import '../edu/edu_image_crop_sheet.dart';
@@ -77,6 +78,7 @@ import '../../state/drawer_view_state.dart';
 import '../../state/edu_board_split_state.dart';
 import '../../state/edu_edition.dart';
 import '../../state/edu_host_scope.dart';
+import '../../state/edu_material_intake_guard.dart';
 import '../../state/edu_onboarding_state.dart';
 import '../../state/engine_control.dart';
 import '../../state/engine_settings_state.dart' show engineSettingsProvider;
@@ -1238,7 +1240,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       return current;
     }
     if (_creating != null) return null;
-    final host = ref.read(activeHostProvider);
+    final origin = ComposeOrigin.capture(ref);
+    final host = origin.host;
     final pendingFolder = ref.read(pendingSessionFolderProvider);
     // What the chips show is what the session gets: a pick the Host no
     // longer offers falls back to the default, a Host default not offered
@@ -1250,6 +1253,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final hostScope = ref.read(eduHostScopeProvider);
     final attempt = Object();
     bool ownsCreation() => identical(_creating, attempt) && _matchesHostScope(hostScope) && isCurrent();
+    // A second select(null) retires this draft even though the key stays 'new'.
+    // Only check the original selection until we select the created session ourselves.
+    bool ownsNewChat() => ownsCreation() && origin.isCurrent(ref);
     setState(() {
       _creating = attempt;
       _localError = null;
@@ -1258,13 +1264,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       final String sessionId;
       try {
         sessionId = await SessionsController.withCreateCurrentCheck(
-          ownsCreation,
+          ownsNewChat,
           () => ref
               .read(sessionsProvider.notifier)
               .create(
                 agentPreset: preset,
                 onPresetFallback: (missing, used) {
-                  if (!ownsCreation()) return;
+                  if (!ownsNewChat()) return;
                   final name = presets?.where((p) => p.id == used).firstOrNull?.name ?? used;
                   _toast(
                     missing == null
@@ -1275,7 +1281,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               ),
         );
       } catch (e) {
-        if (ownsCreation()) {
+        if (ownsNewChat()) {
           // Like a failed send: the kind and Host code only, never its message.
           appErrorLog.record(
             AppErrorSource.session,
@@ -1288,7 +1294,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       }
       // A completed create may outlive its page, client or new-chat draft.
       // Check before any selection, migration, deletion or model side effect.
-      if (!ownsCreation() || _draftKey != 'new' || ref.read(currentSessionProvider) != null) return null;
+      if (!ownsNewChat() || _draftKey != 'new') return null;
       if (ref.read(pendingSessionFolderProvider) != pendingFolder) return null;
       if (pendingFolder != null) {
         await ref
@@ -1296,9 +1302,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             .moveSessions(
               [sessionId],
               pendingFolder,
-              isCurrent: () => ownsCreation() && ref.read(pendingSessionFolderProvider) == pendingFolder,
+              isCurrent: () => ownsNewChat() && ref.read(pendingSessionFolderProvider) == pendingFolder,
             );
-        if (!ownsCreation() || ref.read(pendingSessionFolderProvider) != pendingFolder) return null;
+        if (!ownsNewChat() || ref.read(pendingSessionFolderProvider) != pendingFolder) return null;
       }
       // Picked again while the session was being made: switched to after,
       // as any pick was before it went with the create.
@@ -1598,12 +1604,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       final awaitingReceipt = turn == null || _sendingLessons.remove(turn) != null;
       if (ok && awaitingReceipt) accept();
       // A generation request, counted on top of its turn.
-      if (ok && generate != null && mounted) ref.read(usageStatsProvider.notifier).count(UsageCount.gen);
+      if (ok && generate != null && ownsDraft()) ref.read(usageStatsProvider.notifier).count(UsageCount.gen);
     }
     // The send sound once it has really gone: not for a slash command, an @ pick, or a failed send.
-    if (ok) {
+    if (ok && ownsDraft()) {
       Feel.cue(Cue.send);
-      if (countsAsStudyQuestion && _sameHost(client, hostScope)) {
+      if (countsAsStudyQuestion) {
         _markEduOnboardingMilestone(EduFirstDayMilestone.importOrAskQuestion);
       }
     }
@@ -1874,17 +1880,48 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _composerToast('已截取手写板书附到输入框，核对后点击发送');
   }
 
-  Future<void> _openMaterialIntake() async {
+  bool Function() _materialOwner(ComposeOrigin origin) {
     final scope = _draftScope;
+    final client = ref.read(activeConnectionProvider).value?.client;
+    final generation = client?.mux.generation;
+    final readyNumber = client?.mux.lastReadyGenerationNumber;
+    return () =>
+        mounted &&
+        identical(scope, _draftScope) &&
+        origin.isCurrent(ref) &&
+        identical(ref.read(activeConnectionProvider).value?.client, client) &&
+        identical(client?.mux.generation, generation) &&
+        client?.mux.lastReadyGenerationNumber == readyNumber;
+  }
+
+  DesktopDropScope _captureMaterialDrop() {
+    final current = _materialOwner(ComposeOrigin.capture(ref));
+    final stillIdle = ref.read(eduMaterialIntakeGuardProvider).captureIdle();
+    final drafts = _drafts;
+    return (
+      heldBytes: totalAttachmentBytes(drafts),
+      isCurrent: () =>
+          current() &&
+          stillIdle() &&
+          identical(drafts, _drafts) &&
+          ref.read(currentSessionProvider) == null &&
+          ref.read(activeConnectionProvider).value?.hasDsh == true,
+    );
+  }
+
+  Future<void> _openMaterialIntake({({String name, Uint8List bytes})? initialFile}) =>
+      ref.read(eduMaterialIntakeGuardProvider).run(() => _runMaterialIntake(initialFile));
+
+  Future<void> _runMaterialIntake(({String name, Uint8List bytes})? initialFile) async {
     final origin = ComposeOrigin.capture(ref);
-    bool current() => mounted && identical(scope, _draftScope) && origin.isCurrent(ref);
+    final current = _materialOwner(origin);
     try {
       await ref.read(eduBookshelfProvider.notifier).ready;
     } on EduBookshelfReadException {
       if (current()) _composerToast('书架暂时无法读取，请稍后重试');
       return;
     }
-    if (!mounted || !current()) return;
+    if (!mounted || !current() || !isForegroundRoute(context)) return;
     final bookshelfState = ref.read(eduBookshelfProvider);
     final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
     final existingSubjects = bookshelfState.selectableSubjectNames(ledger.subjects.map((s) => s.name));
@@ -1893,6 +1930,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final result = await showEduMaterialIntakeSheet(
       context,
       existingSubjects: existingSubjects,
+      initialFile: initialFile,
       onAnalyzePreview: (name, bytes, text) async => previewEduIntakeMaterial(name, bytes, text),
       onPickFile: () => pickEduIntakeFile(picker, heldBytes: totalAttachmentBytes(_drafts)),
       onPickPhoto: () => pickEduIntakePhoto(context, picker),
@@ -1941,6 +1979,43 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _markEduOnboardingMilestone(EduFirstDayMilestone.importOrAskQuestion);
     }
     if (request != null) _applyCompose(request);
+  }
+
+  bool _submitHomeBoardTopic(String rawTopic) {
+    final topic = rawTopic.trim();
+    if (topic.isEmpty ||
+        !mounted ||
+        ref.read(currentSessionProvider) != null ||
+        _draftKey != 'new' ||
+        ref.read(activeConnectionProvider).value?.hasDsh != true) {
+      return false;
+    }
+    final store = ref.read(draftStoreProvider);
+    if (_creating != null || _syncWait != null || ref.read(eduMaterialIntakeGuardProvider).busy || !store.loaded) {
+      _composerToast('正在处理上一项操作，请稍后再开始白板讲解');
+      return false;
+    }
+    if (_voice.active || ref.read(generateModeProvider).byKey[_draftKey] != null) {
+      _composerToast(_voice.active ? '请先结束语音输入，再开始白板讲解' : '请先退出底部输入框的生成模式，再开始白板讲解');
+      return false;
+    }
+    if (_stepHintOnly) {
+      _composerToast('请先退出解题提示模式，再开始白板讲解');
+      return false;
+    }
+    if (_input.text.isNotEmpty ||
+        _drafts.isNotEmpty ||
+        _masteryTier != null ||
+        store.drafts[_draftKey]?.hasContentFor(_draftHostScope) == true ||
+        ref.read(composerQuoteProvider)[_draftKey] != null) {
+      _composerToast('请先发送或清空底部草稿、附件和引用，再开始白板讲解');
+      return false;
+    }
+    final onboardingState = ref.read(eduOnboardingProvider);
+    final prompt = eduDeskPromptWithTutorStyle('【白板分步精讲】$topic', onboardingState);
+    _compose(prompt, quoteChip: false, focus: false);
+    unawaited(_send());
+    return true;
   }
 
   void _toggleStepHintMode() {
@@ -3727,6 +3802,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         : StudyLedger.empty;
     final deskBookshelf = showEduDesk ? ref.watch(eduBookshelfProvider) : EduBookshelfState.empty;
     final deskOnboarding = showEduDesk ? ref.watch(eduOnboardingProvider) : const EduOnboardingState();
+    final deskBoardTutorial = showEduDesk
+        ? ref.watch(eduHomeBoardTutorialProvider)
+        : const EduHomeBoardTutorialState();
     final showFirstDayChecklist = showEduDesk && eduShouldShowDeskFirstDayChecklist(deskOnboarding);
     final showReplayOnboardingEntry = showEduDesk && eduShouldShowDeskReplayOnboarding(deskOnboarding);
 
@@ -3937,10 +4015,32 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                             idle: idle ?? (conn != null && !conn.hasDsh ? _noDshAction(host) : null),
                                           ),
                                           boardSurface: activeSurface,
+                                          showBoardTutorial: deskBoardTutorial.showTutorial,
+                                          onBoardTutorialDisplayed: connected && deskBoardTutorial.loaded
+                                              ? ref.read(eduHomeBoardTutorialProvider.notifier).markFirstVisitDisplayed
+                                              : null,
                                           dueRetestCount: deskLedger.dueRetestCount(),
-                                          onOpenBoard: () => _openEduBoard(sessionId),
-                                          onStartBoardLecture: () => _openEduBoard(sessionId, autoStartLecture: true),
+                                          onOpenBoard: () {
+                                            ref.read(eduHomeBoardTutorialProvider.notifier).markCompleted();
+                                            _openEduBoard(sessionId);
+                                          },
+                                          onStartBoardLecture: () {
+                                            ref.read(eduHomeBoardTutorialProvider.notifier).markCompleted();
+                                            _openEduBoard(sessionId, autoStartLecture: true);
+                                          },
+                                          onDismissBoardTutorial: () =>
+                                              ref.read(eduHomeBoardTutorialProvider.notifier).markCompleted(),
+                                          onReplayBoardTutorial: () => _openEduBoard(
+                                            sessionId,
+                                            doc: eduSampleBoard(id: 'edu-sample-board'),
+                                          ),
                                           onImportMaterial: () => unawaited(_openMaterialIntake()),
+                                          captureDropScope: _captureMaterialDrop,
+                                          onDropFile: deskBoardTutorial.loaded
+                                              ? (file) => unawaited(_openMaterialIntake(initialFile: file))
+                                              : null,
+                                          onDropFileError: _composerToast,
+                                          onSubmitBoardTopic: _submitHomeBoardTopic,
                                           onStartSprint: () => unawaited(_startQuickSprint()),
                                           onToggleStepHint: _toggleStepHintMode,
                                           stepHintActive: _stepHintOnly,

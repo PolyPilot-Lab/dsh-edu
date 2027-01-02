@@ -11021,6 +11021,44 @@ class L10nZh extends L10n {
   String get desktopSoundsSection => '声音';
 
   @override
+  String get desktopDropInvalidPath => '未识别到有效文件路径';
+
+  @override
+  String desktopDropNotFound(String name) {
+    return '找不到文件「$name」';
+  }
+
+  @override
+  String desktopDropSymlinkUnsupported(String name) {
+    return '暂不支持直接拖入符号链接「$name」，请拖入实际文件';
+  }
+
+  @override
+  String desktopDropDirectoryUnsupported(String name) {
+    return '暂不支持直接拖入文件夹「$name」，请拖入单个文件或图片';
+  }
+
+  @override
+  String desktopDropUnsupportedType(String name) {
+    return '暂不支持直接拖入「$name」，请拖入普通文件或图片';
+  }
+
+  @override
+  String desktopDropEmptyFile(String name) {
+    return '文件「$name」为空，无法导入';
+  }
+
+  @override
+  String desktopDropPermissionDenied(String name) {
+    return '无法读取文件「$name」，请检查文件权限后重试';
+  }
+
+  @override
+  String desktopDropReadFailed(String name) {
+    return '读取文件「$name」失败，请改用点击上传';
+  }
+
+  @override
   String get desktopWindowTrayOpen => '打开';
 
   @override

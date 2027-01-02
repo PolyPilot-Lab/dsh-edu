@@ -207,13 +207,16 @@ void main() {
     await tester.pumpWidget(testApp(const ChatScreen(), overrides: harness.overrides));
     await pumpFrames(tester);
     final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
-    await tester.enterText(find.byType(TextField), '你好');
+    // The study desk can also render an independent whiteboard topic field.
+    final composer = find.descendant(of: find.byType(Composer), matching: find.byType(TextField));
+    await tester.enterText(composer, '你好');
     await tester.pump();
     await tester.tap(find.byIcon(AppIcons.send));
     await pumpFrames(tester);
+    expect(harness.controllers['fresh']!.sent, ['你好']);
     container.read(currentSessionProvider.notifier).select(null);
     await tester.pump();
-    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
+    expect(tester.widget<TextField>(composer).controller!.text, isEmpty);
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(milliseconds: 500));
   });

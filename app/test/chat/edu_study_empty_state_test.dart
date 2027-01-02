@@ -84,9 +84,9 @@ void main() {
     expect(find.byKey(const ValueKey('edu-resume-last')), findsNothing);
     expect(find.textContaining('继续上次'), findsNothing);
     // Starter cards remain available.
-    expect(find.text('请给我一步提示'), findsOneWidget);
-    expect(find.text('查讲义原页'), findsOneWidget);
-    expect(find.text('按科目查看待练习题'), findsOneWidget);
+    expect(find.text('解题提示'), findsOneWidget);
+    expect(find.text('查找讲义原文'), findsOneWidget);
+    expect(find.text('考前复习'), findsOneWidget);
     expect(find.text('交互白板教程'), findsOneWidget);
   });
 
@@ -181,9 +181,9 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byKey(const ValueKey('edu-board-hero-tile')), findsOneWidget);
     expect(find.byType(EduBoardHeroTile), findsOneWidget);
-    expect(find.text('请给我一步提示'), findsOneWidget);
-    expect(find.text('查讲义原页'), findsOneWidget);
-    expect(find.text('按科目查看待练习题'), findsOneWidget);
+    expect(find.text('解题提示'), findsOneWidget);
+    expect(find.text('查找讲义原文'), findsOneWidget);
+    expect(find.text('考前复习'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('edu-board-hero-open')));
     await tester.pump();

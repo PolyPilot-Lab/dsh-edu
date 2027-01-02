@@ -271,6 +271,24 @@ class _AttachmentFileInput {
   final Stream<Uint8List> Function() readAsByteStream;
 }
 
+/// Native drag-and-drop should enforce the same streamed limits as the picker.
+Future<PickedAttachments> readDroppedAttachment(
+  File file, {
+  required String name,
+  required int size,
+  required int heldBytes,
+}) => _readAttachmentFiles(
+  [
+    _AttachmentFileInput(
+      name,
+      () => size,
+      () => file.openRead().map((chunk) => chunk is Uint8List ? chunk : Uint8List.fromList(chunk)),
+    ),
+  ],
+  limit: 1,
+  heldBytes: heldBytes,
+);
+
 Future<PickedAttachments> _readAttachmentFiles(
   Iterable<_AttachmentFileInput> picked, {
   required int limit,
