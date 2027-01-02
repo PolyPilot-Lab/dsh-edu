@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hasStemLab } from "../edu-opt/stem-contract.mjs";
 import { confirmEquation } from "../../sdk/edu-skill/real-equivalence.mjs";
 
 import {
@@ -510,7 +511,160 @@ test("retained lab steps match math cloze delimiters, coefficients and clamped i
   }
 });
 
-test("only recognized labs or wire UI maps can back visual cue sources and destinations", () => {
+// Wire cases from app/test/board/edu_board_stem_contract_test.dart.
+function checkStemLab(expected, labs) {
+  for (const lab of labs) assert.equal(hasStemLab(lab), expected, JSON.stringify(lab));
+}
+
+test("STEM defaults require a supported type, distinct from mode and kind aliases", () => {
+  const types = [
+    "algorithm", "algo", "sorting", "bubble_sort", "insertion_sort", "binary_search", "bfs", "bfs_grid", "shortest_path",
+    "physics_circuit", "physics", "inclined_plane", "force_vectors", "circuit", "dc_circuit", "rc_circuit",
+    "chemistry", "titration", "acid_base", "ph_titration", "equilibrium", "le_chatelier",
+    "geometry", "dynamic_geometry", "triangle", "euler_line", "geogebra",
+  ];
+  checkStemLab(true, types.map((type) => ({ type: ` ${type.toUpperCase()} ` })));
+  checkStemLab(false, [
+    null, [], "algorithm", {}, { kind: "algorithm" }, { label: "triangle" },
+    ...[123, {}, [], null, "", "graph_bfs", "binarySearch", "rc", "shift", "matrix"].map((type) => ({ type })),
+  ]);
+});
+
+test("algorithm aliases agree after parsing and integer arrays keep their supplied keys", () => {
+  checkStemLab(true, [
+    { type: "binary_search", target: "9223372036854775807", array: ["-9223372036854775808", 1] },
+    { type: "binary_search", array: [1, 1000], target: 1000 },
+    { type: "algo", kind: "binarySearch", name: "bsearch", algorithm: "binary_search", mode: "binary" },
+    { type: "sorting", kind: "bubbleSort", values: ["-1000", "0x10"], initialArray: [-1000, 16] },
+    { type: "insertion_sort", mode: "insertion", array: Array.from({ length: 14 }, (_, i) => i) },
+  ]);
+  checkStemLab(false, [
+    { type: "binary_search", target: "9223372036854775808" },
+    { type: "binary_search", target: "-9223372036854775809" },
+    { type: "binary_search", array: ["9007199254740992", "1"], values: ["9007199254740993", "1"] },
+    { type: "algorithm", algorithm: "quicksort" }, { type: "algorithm", name: "merge_sort" },
+    { type: "binary_search", kind: "bubble_sort" }, { type: "algorithm", kind: null },
+    { type: "algorithm", mode: 42 }, { type: "binary_search", target: 1.25 },
+    { type: "algorithm", array: [1, 2], values: [1, 3] },
+    ...[null, [], [1], [1, "bad", 2], [1, 3.5], [1, "3.0"], Array(15).fill(1)].map((array) => ({ type: "algorithm", array })),
+  ]);
+});
+
+test("custom grids allow omitted preset walls but reject invalid explicit coordinates or obstacles", () => {
+  checkStemLab(true, [
+    { type: "bfs_grid", rows: 4, cols: 3, walls: [[1, 2]] },
+    { type: "shortest_path", kind: "graph_bfs", gridRows: "3", cols: 3 },
+    { type: "algorithm", kind: "bfsGrid", start: { r: 1, c: "0" }, goal: [4, 5],
+      walls: [[1, 2]], obstacles: [{ row: "1", col: 2 }] },
+  ]);
+  checkStemLab(false, [
+    { rows: 9 }, { cols: 2 }, { gridCols: 5, cols: 4 }, { goal: { row: 2, r: 1, col: 0 } },
+    { start: [-1, 0] }, { start: [1, 1, 1] }, { start: [0, 0.5] }, { goal: [5, 0] },
+    { walls: [[0, 0]] }, { rows: 3, cols: 3, walls: [[2, 2]] }, { walls: [[0, 6]] },
+    { walls: [[1, 1], { r: 1, c: 1 }] }, { walls: [], obstacles: [[2, 3]] },
+  ].map((fields) => ({ type: "bfs", ...fields })));
+});
+
+test("physics accepts built-in topologies and preserves exact RC endpoints", () => {
+  checkStemLab(true, [
+    { type: "inclined_plane", mode: "inclinedPlane", mass: 20, mu: 0 },
+    { type: "physics_circuit", voltage: 9, r1: 220 },
+    { type: "physics", mode: "dcRcCircuit", topology: "parallel", circuitType: "dc_parallel", t: 5000 },
+    { type: "circuit", circuitType: "series" },
+    { type: "physics_circuit", mode: "circuit", topology: "rc_charging", r1: 1000, c: 2000, t: 10000 },
+    { type: "rc_circuit", r1: 220, c: 82, t: 90.2 },
+    { type: "rc_circuit", r1: 10, c: 10 },
+    { type: "rc_circuit", r1Ohm: 2000, cUf: "5000", timeMs: "5e4", topology: "rcCharging" },
+  ]);
+  checkStemLab(false, [
+    { type: "inclined_plane", mass: -1 }, { type: "force_vectors", mode: "dc" },
+    { type: "rc_circuit", topology: "series" }, { type: "rc_circuit", c: "bad" },
+    { type: "rc_circuit", t: 251 }, { type: "rc_circuit", r1: 220, c: 82, t: 90.21 },
+    { type: "circuit", topology: "parallel", t: 5001 },
+    ...[{ mode: "ac" }, { mode: "circuit", topology: "bridge" }, { components: [] }, { connections: null },
+      { topology: "series", r1Ohm: -1 }, { r1: 100, r1Ohm: 101 }, { t: null }, { t: "" }, { t: false },
+    ].map((fields) => ({ type: "physics_circuit", ...fields })),
+  ]);
+});
+
+test("chemistry validates concentration, titrant limits and equilibrium inputs", () => {
+  checkStemLab(true, [
+    { type: "titration", acidStrength: "strong", acid: "HCl", acidVolumeMl: 60, ca: 0.1, cb: 0.1, titrantVolumeMl: 60 },
+    { type: "acid_base", mode: "ph_titration", acid: "CH₃COOH", ka: "1.8e-5", vb: 0 },
+    { type: "chemistry", mode: "equilibrium", equation: "N₂O₄(g) ⇌ 2NO₂(g)", coeffB: 0, c: 2, deltaH: 57.2 },
+    { type: "le_chatelier", mode: "shift", temperatureK: 800, pressureAtm: 10, reactantFactor: 0.1 },
+  ]);
+  checkStemLab(false, [
+    { type: "chemistry", mode: "electrolysis" }, { type: "chemistry", mode: [] },
+    { type: "equilibrium", coeffB: 1.5 }, { type: "equilibrium", temperature: 900 },
+    { type: "equilibrium", equation: " " }, { type: "equilibrium", mode: "titration" },
+    ...[{ acidStrength: "unknown" }, { acidVolumeMl: 101 }, { vb: 60, maxTitrantMl: 50 }, { titrantVolumeMl: 101 },
+      { ca: 0.1, acidMolarity: 0.2 }, { acid: "weak", acidStrength: "strong" }, { ka: 0 },
+    ].map((fields) => ({ type: "titration", ...fields })),
+  ]);
+});
+
+test("geometry accepts one nondegenerate triangle, optional bounds and Dart boolean flags", () => {
+  const vertices = [[100, 100], [104, 100], [100, 103]];
+  checkStemLab(true, [
+    { type: "triangle", vertices, xMin: 90, xMax: 120 },
+    { type: "dynamic_geometry", points: vertices, yMin: "97", showOrthocenter: "0", showEulerLine: "True" },
+    { type: "geometry", shape: "Triangle", a: [0, 0], B: { x: "4", y: 0 }, c: [0, 3], showAltitudes: true },
+  ]);
+  checkStemLab(false, [
+    { shape: "square" }, { D: [0, 0] }, { xMin: "bad" }, { yMin: 5, yMax: 0 }, { xMin: null },
+    { showAltitudes: "sometimes" }, { showCircumcircle: 1 }, { a: [0, 1], b: [2, 3] },
+    { a: [0, 1], b: [2, 3], c: [0, "NaN"] }, { A: [0, 0], B: [1, 1], C: [2, 2] },
+    { vertices: null }, { vertices, points: vertices }, { vertices, a: [0, 0], b: [1, 0], c: [1, 1] },
+    { vertices: [[0, 0], [1, 0], [0, 0]] }, { points: [[0, 0], [1e-8, 0], [0, 1e5]] },
+    { vertices: [[0, 0], [1, 0], [1, 1], [0, 1]] },
+  ].map((fields) => ({ type: "geometry", ...fields })));
+});
+
+test("wrapped arrays and mixed sections match the initial live layout", () => {
+  const plot = { type: "plot", points: { item: { item: [[0, 1]] } } };
+  const metric = { type: "metric", label: "n", value: 0 };
+  const tabs = (...children) => ({ type: "tabs", items: [{ label: "A", children }] });
+  const verify = (ui) => checkBoard({ steps: [{ id: "picture", uiJson: JSON.stringify({ v: 2, ...ui }) }] },
+    [{ kind: "circle", target: "lab", stepId: "picture" }]);
+  for (const ui of [plot, metric, tabs({ type: "plot" }, metric),
+    { type: "chart", categories: ["A"], values: [1] }, { type: "chart", kind: "gauge", value: 10 }]) {
+    assertSynced(verify(ui));
+  }
+  for (const ui of [{ type: "metric" }, { type: "chart" }, tabs({ type: "plot" }),
+    { type: "callout" }, { type: "table" }, { type: "steps" }, { type: "options" },
+    { type: "plot", points: { item: { $: "data.xy" } }, data: { xy: [[0, 1]] } },
+    { type: "plot", points: { item: [[0, 1]], other: 2 } }]) {
+    assert.deepEqual(verify(ui).tier0Violations, ["H3_dangling_step_ref_picture"]);
+  }
+});
+
+test("embedded board UI retains IDs only for usable maps or encoded maps", () => {
+  const ui = { v: 2, type: "text", text: "坐标系" };
+  const link = { kind: "link", stepId: "from", toStepId: "picture", toTarget: "lab" };
+  const verify = (content) => checkBoard({ steps: [{ id: "from", body: "图示" }, { id: "picture", ...content }] }, [link]);
+  for (const content of [
+    { ui }, { ui: JSON.stringify(ui) }, { uiJson: ui }, { uiJson: JSON.stringify(ui) },
+    { ui: null, uiJson: ui }, { ui: { v: 2, type: "grid", children: [{ type: "unknown" }, ui] } },
+  ]) assertSynced(verify(content));
+  for (const content of [
+    { ui: {} }, { ui: "invalid" }, { uiJson: "[]" }, { ui: JSON.stringify(JSON.stringify(ui)) },
+    { ui: { type: "unknown" }, uiJson: ui }, { ui: { v: 2, type: "grid", children: [] } },
+    { ui: { v: 2, type: "stack", children: [{ type: "grid", children: [{ type: "plot" }] }] } },
+    { ui: { v: 2, type: "stack", children: [...Array(24).fill({ type: "unknown" }), ui] } },
+    { ui: { v: 2, type: "stack", children: [
+      ...Array(4).fill({ type: "grid", children: Array(19).fill({ type: "unknown" }) }), ui,
+    ] } },
+    { uiJson: JSON.stringify({ ...ui, text: "图".repeat(6000) }) },
+  ]) {
+    assert.deepEqual(verify(content).tier0Violations, ["H3_dangling_link_target_picture"]);
+    const retained = verify({ body: "正文仍在", ...content });
+    assert.deepEqual(retained.tier0Violations, []);
+    assert.ok(retained.warnings.includes("cue_missing_lab_visual"));
+  }
+});
+
+test("recognized experiments and embedded UI can back visual cue sources and destinations", () => {
   // From edu_board_test.dart and edu_board_stream_patch_test.dart.
   const tangent = { type: "tangent", coefficient: 1, power: 2, at: 1 };
   const vectors = { type: "vector_plane", vectors: [{ name: "u", x: 2, y: 1 }, { name: "v", x: 0, y: 2 }] };
@@ -527,10 +681,16 @@ test("only recognized labs or wire UI maps can back visual cue sources and desti
       tangent, vectors, { type: " Plane ", arrows: vectors.vectors }, { type: "taylor", fn: "exp(x)" },
       { type: "sampling" }, { type: "gaussian" }, { type: "rref", rows: [[1, 0], [0, 1]] },
       { type: "timeline", events: [{ title: "起点" }] }, { type: "recall", template: "{{term}}" },
+      { type: "binary_search", array: [1, 1000], target: 1000 },
+      { type: "rc_circuit", r1: 220, c: 82, t: 90.2 },
+      { type: "titration", va: 60, vb: 60, acid: "strong" },
+      { type: "triangle", vertices: [[100, 100], [104, 100], [100, 103]] },
     ]) {
       assertSynced(visual({ lab }, link));
     }
-    assertSynced(visual({ ui }, link));
+    for (const content of [{ ui }, { ui: JSON.stringify(ui) }, { uiJson: ui }, { uiJson: JSON.stringify(ui) }]) {
+      assertSynced(visual(content, link));
+    }
     for (const valid of [
       { v: 2, type: "plot", points: [[0, 1]] }, { v: 2, type: "plot", marks: [{ x: 1, y: 0 }] },
       { v: 2, type: "text", text: { "=": "1+1" } }, { v: 2, type: "plot", points: [[0, { "=": "1+1" }]] },
@@ -542,7 +702,9 @@ test("only recognized labs or wire UI maps can back visual cue sources and desti
       {}, { lab: {} }, { lab: [] }, { lab: { type: 123 } }, { lab: { type: " " } }, { lab: { type: "unknown" } },
       { lab: { type: "matrix", rows: [] } }, { lab: { type: "concept_map" } }, { lab: { type: "expr_calculus" } },
       { ui: { type: "text" } }, { ui: { type: "plot", points: [{ x: 1 }] } }, { ui: { type: "plot", marks: [[0, 1]] } },
-      { ui: {} }, { ui: { type: "plot" } }, { ui: { type: "unknown" } }, { ui: JSON.stringify(ui) }, { uiJson: ui }, { uiJson: JSON.stringify(ui) },
+      { ui: {} }, { ui: { type: "plot" } }, { ui: { type: "unknown" } }, { ui: "{" }, { uiJson: "null" },
+      { lab: { type: "algorithm", array: [1] } }, { lab: { type: "physics_circuit", components: [] } },
+      { lab: { type: "titration", acidStrength: "unknown" } }, { lab: { type: "geometry", shape: "square" } },
     ]) {
       const result = visual(content, link);
       assert.equal(result.ok, true);
