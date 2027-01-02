@@ -161,7 +161,7 @@ class _ThinkingPillState extends State<ThinkingPill> {
     super.dispose();
   }
 
-  Widget _buildHeader(BuildContext context, String preview) {
+  Widget _buildHeader(BuildContext context, String preview, {bool expandable = true}) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
@@ -206,11 +206,14 @@ class _ThinkingPillState extends State<ThinkingPill> {
           ),
         ] else
           const Spacer(),
-        const SizedBox(width: 4),
-        StreamChevron(open: _expanded),
+        if (expandable) ...[
+          const SizedBox(width: 4),
+          StreamChevron(open: _expanded),
+        ],
       ],
     );
 
+    if (!expandable) return StreamRowFrame(child: header);
     return Semantics(
       button: true,
       expanded: _expanded,
@@ -225,15 +228,18 @@ class _ThinkingPillState extends State<ThinkingPill> {
   Widget build(BuildContext context) {
     final active = widget.active;
     final edu = _isEduMode(context, widget.edu);
-    final suppressEduCot = edu && isEduSuppressedReasoning(widget.reasoning);
-    final open = _expanded || (active && !suppressEduCot);
     final localeName = context.l10n.localeName;
-    final zh = localeName.startsWith('zh');
-    final preview = _expanded
-        ? ''
-        : suppressEduCot
-        ? (active ? (zh ? '正在整理思路' : 'Organizing thoughts…') : (zh ? '思路已整理' : 'Thoughts ready'))
-        : (active ? '' : thinkingPreview(widget.reasoning));
+    if (edu && isEduSuppressedReasoning(widget.reasoning)) {
+      // ExpandReveal retains its body during collapse. Drop it immediately when a stream becomes restricted.
+      _expanded = false;
+      _body = null;
+      _headerInputs = null;
+      final zh = localeName.startsWith('zh');
+      final status = active ? (zh ? '正在整理思路' : 'Organizing thoughts…') : (zh ? '思路已整理' : 'Thoughts ready');
+      return _buildHeader(context, status, expandable: false);
+    }
+    final open = _expanded || active;
+    final preview = open ? '' : thinkingPreview(widget.reasoning);
     final heading = (active, _expanded, preview, widget.meta, localeName);
     if (heading != _headerInputs) {
       _headerInputs = heading;

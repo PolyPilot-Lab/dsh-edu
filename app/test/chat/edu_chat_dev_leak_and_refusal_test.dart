@@ -10,6 +10,8 @@ import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/engine_error_text.dart';
 import 'package:dsh_app/ui/chat/agent/agent_commands.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
+import 'package:dsh_app/ui/chat/render/markdown_body.dart';
+import 'package:dsh_app/ui/chat/widgets/stream_row.dart';
 import 'package:dsh_app/ui/chat/widgets/thinking_pill.dart';
 import 'package:dsh_app/ui/chat/widgets/turn_footnote.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
@@ -136,6 +138,34 @@ void main() {
       expect(find.byType(ThinkingTicker), findsNothing);
       expect(find.text('正在整理思路'), findsOneWidget);
       expect(find.text('思路已整理'), findsNWidgets(2));
+    });
+
+    testWidgets('EDU suppressed rows cannot be expanded or retain a previously open body', (tester) async {
+      Future<void> show(String text, {bool active = false}) => tester.pumpWidget(
+        testApp(Scaffold(body: ThinkingPill(reasoning: text, edu: true, active: active, streaming: active))),
+      );
+
+      await show(_englishCot);
+      await tester.tap(find.byType(ThinkingLabel));
+      await pumpFrames(tester, 6);
+      expect(find.byType(MarkdownBody), findsNothing);
+      expect(find.byType(StreamChevron), findsNothing);
+      expect(tester.widget<StreamRowFrame>(find.byType(StreamRowFrame)).onTap, isNull);
+
+      await show('先理清已知条件。');
+      await tester.tap(find.byType(ThinkingLabel));
+      await pumpFrames(tester, 6);
+      expect(find.byType(MarkdownBody), findsOneWidget);
+      await show(_internalProtocolCot);
+      expect(find.byType(MarkdownBody), findsNothing);
+      expect(find.byType(ThinkingTicker), findsNothing);
+      expect(find.text('思路已整理'), findsOneWidget);
+
+      await show('先规划解题步骤，', active: true);
+      expect(find.byType(ThinkingTicker), findsOneWidget);
+      await show(_internalProtocolCot, active: true);
+      expect(find.byType(ThinkingTicker), findsNothing);
+      expect(find.text('正在整理思路'), findsOneWidget);
     });
 
     testWidgets('EDU mode calm copy follows English locale', (tester) async {
