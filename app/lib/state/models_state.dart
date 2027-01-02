@@ -48,7 +48,6 @@ final modelCatalogProvider = FutureProvider<ModelCatalog?>((ref) async {
   final identity = ref.watch(readListIdentityProvider);
   final cache = ref.read(readListCacheProvider);
   final officialKey = ref.watch(_officialSnapshotKeyProvider);
-  final isEdu = ref.watch(eduEditionProvider);
   ref.watch(settingsProvider.select((s) => s.apiKey));
   final sub = conn.client.hostEvents.listen((event) {
     if (event is HostReadyEvent || event is UnknownHostEvent && event.event == 'llm/adapters-updated') {
@@ -63,7 +62,7 @@ final modelCatalogProvider = FutureProvider<ModelCatalog?>((ref) async {
     if (refresh && ref.mounted) ref.invalidateSelf();
   });
   ref.onDispose(() => unawaited(sub.cancel()));
-  final catalog = applyEduDefaultEffort(await conn.client.listModels(), edu: isEdu);
+  final catalog = await conn.client.listModels();
   if (ref.mounted) {
     cache.stamp(catalog, identity, conn.client);
     cache.put(readListKey(identity, ReadListKind.models), catalog, () => CachedModels(catalog));
@@ -182,28 +181,24 @@ bool isValidModelSelection(ModelCatalog? catalog, ModelSelection? selection) {
   return effort == null || model.efforts.any((entry) => entry.id == effort);
 }
 
-/// Applies DSH-EDU's default reasoning effort (`off` when supported) to
-/// [catalog.defaultSelection] when no reasoning effort was explicitly persisted.
-///
-/// Non-EDU builds and explicit persisted efforts are returned untouched.
-ModelCatalog applyEduDefaultEffort(ModelCatalog catalog, {required bool edu}) {
-  if (!edu) return catalog;
-  final selection = catalog.defaultSelection;
-  if (selection == null || selection.reasoningEffort != null) return catalog;
+/// Returns a `thinking=off` (or `'none'`) [ModelSelection] for [catalog]'s
+/// default model when the Host has no explicitly persisted reasoning effort
+/// (`defaultSelection.reasoningEffort == null`) and that model offers `'off'`
+/// or `'none'`. Returns `null` otherwise (including when an explicit effort is
+/// already persisted or the model does not support disabling thinking).
+ModelSelection? eduDefaultOffSelection(ModelCatalog? catalog) {
+  final selection = catalog?.defaultSelection;
+  if (selection == null || selection.reasoningEffort != null) return null;
   final model = findModel(catalog, selection);
-  if (model == null) return catalog;
-  final effort = startingEffort(model, edu: true);
-  if (effort == null) return catalog;
-  return ModelCatalog(
-    defaultSelection: ModelSelection(
-      provider: selection.provider,
-      model: selection.model,
-      reasoningEffort: effort,
-    ),
-    routableProviders: catalog.routableProviders,
-    groups: catalog.groups,
-    failures: catalog.failures,
-  );
+  if (model == null) return null;
+  final ids = [for (final e in model.efforts) e.id];
+  final off = ids.contains('off')
+      ? 'off'
+      : ids.contains('none')
+      ? 'none'
+      : null;
+  if (off == null) return null;
+  return ModelSelection(provider: selection.provider, model: selection.model, reasoningEffort: off);
 }
 
 /// The effort [model] starts at when it is picked.
@@ -229,25 +224,6 @@ String? startingEffort(ModelInfo model, {bool edu = eduEdition, String? explicit
   }
   return ids.first;
 }
-
-/// Starting reasoning effort for [model] under the active [eduEditionProvider].
-final startingEffortProvider = Provider.autoDispose.family<String?, ModelInfo>(
-  (ref, model) => startingEffort(model, edu: ref.watch(eduEditionProvider)),
-);
-
-/// Effective default reasoning effort for the active host's default model.
-///
-/// Preserves any explicitly persisted effort on [ModelCatalog.defaultSelection]
-/// and otherwise delegates to [startingEffort] under [eduEditionProvider].
-final defaultReasoningEffortProvider = Provider<String?>((ref) {
-  final catalog = ref.watch(currentModelCatalogProvider);
-  final selection = catalog?.defaultSelection;
-  if (selection == null) return null;
-  if (selection.reasoningEffort case final explicit?) return explicit;
-  final model = findModel(catalog, selection);
-  if (model == null) return null;
-  return startingEffort(model, edu: ref.watch(eduEditionProvider));
-});
 
 /// The DeepSeek account's route. The Host lists its models from the account's
 /// own listing, fetched with the signed-in account's credential.

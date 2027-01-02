@@ -1,14 +1,22 @@
-// Verifies DSH-EDU's default thinking=off reasoning effort policy in
-// models_state.dart while preserving non-EDU upstream defaults and any
-// explicitly persisted or selected user effort preference.
+// Verifies DSH-EDU's default thinking=off policy in models_state.dart and
+// SessionsController.createForConnection, preserving non-EDU upstream defaults,
+// explicit user selections, and raw ModelCatalog fidelity (no SegmentedPill lockout).
 
+import 'package:dsh_app/runtime/runtime_state.dart';
+import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/models_state.dart';
+import 'package:dsh_app/state/read_list_identity.dart';
+import 'package:dsh_app/state/sessions_state.dart';
+import 'package:dsh_app/state/settings_state.dart';
+import 'package:dsh_app/ui/chat/model_sheet.dart';
 import 'package:dsh_client/dsh_client.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../engine_settings/support.dart';
+import '../chat/support/harness.dart';
+import '../plugins/support/fake_plugin_host.dart' show FakeMuxLink;
 
 const _off = ReasoningEffort('off', 'Off', null);
 const _none = ReasoningEffort('none', 'None', null);
@@ -47,7 +55,59 @@ ModelCatalog _catalog({
   );
 }
 
-Map<String, Object?> _hostCatalogJson({String? persistedEffort}) => {
+class _FakeSessionHost extends DshCarrier {
+  _FakeSessionHost(this.catalogJson);
+
+  Map<String, Object?> catalogJson;
+  final List<(String, Map<String, Object?>)> calls = [];
+
+  List<Map<String, Object?>> selectModelRequests() => [
+    for (final (endpoint, args) in calls)
+      if (endpoint == 'session/selectModel') (args['request']! as Map).cast<String, Object?>(),
+  ];
+
+  @override
+  String get kind => 'fake-edu-session';
+
+  @override
+  DshTracer? get tracer => null;
+
+  @override
+  Future<RpcResult> call(String endpoint, Map<String, Object?> args, {Duration? timeout}) async {
+    calls.add((endpoint, args));
+    switch (endpoint) {
+      case 'models/catalog':
+        return RpcOk(catalogJson);
+      case 'session/create':
+        return const RpcOk({'sessionId': 'fresh-edu-1'});
+      case 'session/selectModel':
+        final req = (args['request']! as Map).cast<String, Object?>();
+        return RpcOk({
+          'selected': {
+            'provider': req['provider'],
+            'model': req['model'],
+            'reasoningEffort': ?req['reasoningEffort'],
+          },
+        });
+      case 'session/list':
+        return const RpcOk({'sessions': <Object?>[]});
+      case 'workspaces/list':
+        return const RpcOk({'workspaces': <Object?>[]});
+    }
+    return RpcError(DshRemoteException('gateway/method-not-found', 'no handler for $endpoint'));
+  }
+
+  @override
+  Future<DshMuxLink> openLink(MuxOptions options) async => FakeMuxLink();
+
+  @override
+  Future<void> close() async {}
+}
+
+Map<String, Object?> _hostCatalogJson({
+  String? persistedEffort,
+  List<Map<String, Object?>>? efforts,
+}) => {
   'default': {
     'provider': 'deepseek-official',
     'model': 'deepseek-flash',
@@ -64,12 +124,14 @@ Map<String, Object?> _hostCatalogJson({String? persistedEffort}) => {
           'name': 'DeepSeek-V4.1-Flash',
           'reasoning': {
             'defaultEffort': 'high',
-            'efforts': [
-              {'id': 'off', 'name': 'Off'},
-              {'id': 'low', 'name': 'Low'},
-              {'id': 'high', 'name': 'High'},
-              {'id': 'max', 'name': 'Max'},
-            ],
+            'efforts':
+                efforts ??
+                [
+                  {'id': 'off', 'name': 'Off'},
+                  {'id': 'low', 'name': 'Low'},
+                  {'id': 'high', 'name': 'High'},
+                  {'id': 'max', 'name': 'Max'},
+                ],
           },
         },
       ],
@@ -113,37 +175,37 @@ void main() {
     });
   });
 
-  group('applyEduDefaultEffort', () {
-    test('sets off on unpersisted default selection in EDU mode', () {
-      final raw = _catalog(
+  group('eduDefaultOffSelection', () {
+    test('returns off or none only when Host default has no persisted effort and model supports off/none', () {
+      final unpersistedOff = _catalog(
         defaultSelection: const ModelSelection(provider: 'deepseek-official', model: 'deepseek-flash'),
       );
-      final adjusted = applyEduDefaultEffort(raw, edu: true);
-      expect(adjusted.defaultSelection?.provider, 'deepseek-official');
-      expect(adjusted.defaultSelection?.model, 'deepseek-flash');
-      expect(adjusted.defaultSelection?.reasoningEffort, 'off');
-    });
+      expect(
+        eduDefaultOffSelection(unpersistedOff)?.toJson(),
+        {'provider': 'deepseek-official', 'model': 'deepseek-flash', 'reasoningEffort': 'off'},
+      );
 
-    test('preserves explicitly persisted reasoning effort in EDU mode', () {
-      final raw = _catalog(
+      final unpersistedNone = _catalog(
+        defaultSelection: const ModelSelection(provider: 'deepseek-official', model: 'deepseek-flash'),
+        models: [_model(const [_none, _low, _high], defaultEffort: 'high')],
+      );
+      expect(eduDefaultOffSelection(unpersistedNone)?.reasoningEffort, 'none');
+
+      final noOff = _catalog(
+        defaultSelection: const ModelSelection(provider: 'deepseek-official', model: 'deepseek-flash'),
+        models: [_model(const [_low, _high], defaultEffort: 'high')],
+      );
+      expect(eduDefaultOffSelection(noOff), isNull);
+
+      final persisted = _catalog(
         defaultSelection: const ModelSelection(
           provider: 'deepseek-official',
           model: 'deepseek-flash',
           reasoningEffort: 'high',
         ),
       );
-      final adjusted = applyEduDefaultEffort(raw, edu: true);
-      expect(identical(adjusted, raw), isTrue);
-      expect(adjusted.defaultSelection?.reasoningEffort, 'high');
-    });
-
-    test('leaves non-EDU catalogs untouched', () {
-      final raw = _catalog(
-        defaultSelection: const ModelSelection(provider: 'deepseek-official', model: 'deepseek-flash'),
-      );
-      final adjusted = applyEduDefaultEffort(raw, edu: false);
-      expect(identical(adjusted, raw), isTrue);
-      expect(adjusted.defaultSelection?.reasoningEffort, isNull);
+      expect(eduDefaultOffSelection(persisted), isNull);
+      expect(eduDefaultOffSelection(null), isNull);
     });
   });
 
@@ -173,78 +235,122 @@ void main() {
     });
   });
 
-  group('Riverpod providers with eduEditionProvider', () {
-    test('startingEffortProvider and defaultReasoningEffortProvider follow eduEditionProvider', () {
-      final flash = _model(const [_off, _low, _high, _max], defaultEffort: 'high');
-      final unpersisted = _catalog(
-        defaultSelection: const ModelSelection(provider: 'deepseek-official', model: 'deepseek-flash'),
-        models: [flash],
+  group('SessionsController.createForConnection EDU thinking=off propagation', () {
+    Future<_FakeSessionHost> createSession({
+      required bool edu,
+      String? persistedEffort,
+      List<Map<String, Object?>>? efforts,
+      ModelSelection? pendingModel,
+    }) async {
+      final host = _FakeSessionHost(_hostCatalogJson(persistedEffort: persistedEffort, efforts: efforts));
+      final client = DshClient.withCarrier(host);
+      final conn = HostConnection(client: client, isLocal: true);
+      final container = ProviderContainer(
+        overrides: [
+          eduEditionProvider.overrideWithValue(edu),
+          activeConnectionProvider.overrideWithValue(AsyncData<HostConnection?>(conn)),
+          readListLiveConnectionProvider.overrideWithValue(conn),
+          readListIdentityProvider.overrideWithValue(null),
+          localRuntimeProvider.overrideWith(StaticRuntime.new),
+          settingsProvider.overrideWith(() => TestSettings(const AppSettings(loaded: true))),
+        ],
       );
-      final persisted = _catalog(
-        defaultSelection: const ModelSelection(
+      addTearDown(() async {
+        container.dispose();
+        await client.close();
+      });
+      await client.mux.ready();
+      final catalogSub = container.listen(currentModelCatalogProvider, (_, _) {});
+      addTearDown(catalogSub.close);
+      await container.read(modelCatalogProvider.future);
+      if (pendingModel != null) {
+        container.read(pendingModelProvider.notifier).select(pendingModel);
+      }
+      final id = await container.read(sessionsProvider.notifier).createForConnection(conn, isCurrent: () => true);
+      expect(id, 'fresh-edu-1');
+      return host;
+    }
+
+    test('dispatches session/selectModel with reasoningEffort=off on fresh EDU session', () async {
+      final host = await createSession(edu: true);
+      expect(host.selectModelRequests(), [
+        {
+          'sessionId': 'fresh-edu-1',
+          'provider': 'deepseek-official',
+          'model': 'deepseek-flash',
+          'reasoningEffort': 'off',
+        },
+      ]);
+    });
+
+    test('skips session/selectModel when non-EDU', () async {
+      final host = await createSession(edu: false);
+      expect(host.selectModelRequests(), isEmpty);
+    });
+
+    test('skips session/selectModel when user picked a pending model', () async {
+      final host = await createSession(
+        edu: true,
+        pendingModel: const ModelSelection(
           provider: 'deepseek-official',
           model: 'deepseek-flash',
-          reasoningEffort: 'low',
+          reasoningEffort: 'high',
         ),
-        models: [flash],
       );
-
-      final eduContainer = ProviderContainer(
-        overrides: [
-          eduEditionProvider.overrideWithValue(true),
-          currentModelCatalogProvider.overrideWithValue(unpersisted),
-        ],
-      );
-      addTearDown(eduContainer.dispose);
-      expect(eduContainer.read(startingEffortProvider(flash)), 'off');
-      expect(eduContainer.read(defaultReasoningEffortProvider), 'off');
-
-      final eduPersisted = ProviderContainer(
-        overrides: [
-          eduEditionProvider.overrideWithValue(true),
-          currentModelCatalogProvider.overrideWithValue(persisted),
-        ],
-      );
-      addTearDown(eduPersisted.dispose);
-      expect(eduPersisted.read(defaultReasoningEffortProvider), 'low');
-
-      final nonEduContainer = ProviderContainer(
-        overrides: [
-          eduEditionProvider.overrideWithValue(false),
-          currentModelCatalogProvider.overrideWithValue(unpersisted),
-        ],
-      );
-      addTearDown(nonEduContainer.dispose);
-      expect(nonEduContainer.read(startingEffortProvider(flash)), 'high');
-      expect(nonEduContainer.read(defaultReasoningEffortProvider), 'high');
+      expect(host.selectModelRequests(), isEmpty);
     });
 
-    test('modelCatalogProvider applies off only in EDU when Host omits reasoningEffort', () async {
-      Future<ModelCatalog?> load({required bool edu, String? persistedEffort}) async {
-        final host = FakeSettingsHost()..modelCatalog = _hostCatalogJson(persistedEffort: persistedEffort);
-        final client = DshClient.withCarrier(host);
-        final container = ProviderContainer(
-          overrides: [
-            ...engineOverrides(client),
-            eduEditionProvider.overrideWithValue(edu),
-          ],
-        );
-        addTearDown(() async {
-          container.dispose();
-          await client.close();
-        });
-        await client.mux.ready();
-        return container.read(modelCatalogProvider.future);
-      }
-
-      final eduFresh = await load(edu: true);
-      expect(eduFresh?.defaultSelection?.reasoningEffort, 'off');
-
-      final eduExplicit = await load(edu: true, persistedEffort: 'high');
-      expect(eduExplicit?.defaultSelection?.reasoningEffort, 'high');
-
-      final nonEduFresh = await load(edu: false);
-      expect(nonEduFresh?.defaultSelection?.reasoningEffort, isNull);
+    test('skips session/selectModel when Host already persisted reasoningEffort', () async {
+      final host = await createSession(edu: true, persistedEffort: 'high');
+      expect(host.selectModelRequests(), isEmpty);
     });
+
+    test('skips session/selectModel when model lacks off and none', () async {
+      final host = await createSession(
+        edu: true,
+        efforts: [
+          {'id': 'low', 'name': 'Low'},
+          {'id': 'high', 'name': 'High'},
+        ],
+      );
+      expect(host.selectModelRequests(), isEmpty);
+    });
+  });
+
+  testWidgets('ModelSheet on unpersisted fresh Host lets user tap 不思考 without lockout', (tester) async {
+    final freshCatalog = _catalog(
+      defaultSelection: const ModelSelection(provider: 'deepseek-official', model: 'deepseek-flash'),
+      models: [_model(const [_off, _low, _high, _max], defaultEffort: 'high')],
+    );
+    ModelSelection? picked;
+    await tester.pumpWidget(
+      testApp(
+        Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => showModelSheet(
+                context,
+                current: freshCatalog.defaultSelection,
+                onSelected: (selection) => picked = selection,
+              ),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+        overrides: [
+          eduEditionProvider.overrideWithValue(true),
+          modelCatalogProvider.overrideWith((ref) async => freshCatalog),
+          modelSelectionScopeProvider.overrideWithValue(Object()),
+        ],
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('不思考'));
+    await tester.pump();
+    expect(picked?.provider, 'deepseek-official');
+    expect(picked?.model, 'deepseek-flash');
+    expect(picked?.reasoningEffort, 'off');
+    await tester.pumpAndSettle();
   });
 }

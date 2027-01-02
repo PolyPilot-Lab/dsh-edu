@@ -10,8 +10,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../companion/companion_state.dart';
 import '../runtime/runtime_state.dart';
 import 'connection_state.dart';
+import 'edu_edition.dart';
 import 'hosts_state.dart';
 import '../runtime/local_paths.dart';
+import 'models_state.dart';
 import 'read_list_cache.dart';
 import 'read_list_identity.dart';
 import 'reply_versions_state.dart';
@@ -725,6 +727,29 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
         await conn.client.setPermissionPreset(created.sessionId, 'danger-full-access');
       } catch (_) {
         // Keep the default preset if the command is unavailable.
+      }
+    }
+    checkCurrent();
+    // Fresh EDU sessions without an explicit pending model pick or persisted
+    // reasoning effort default to thinking=off on the Host so Turn 1 streams
+    // without hidden-CoT latency.
+    final sameHost = identical(ref.read(activeConnectionProvider).value?.client, conn.client);
+    if (sameHost && ref.read(eduEditionProvider) && ref.read(pendingModelProvider) == null) {
+      final eduOff = eduDefaultOffSelection(ref.read(currentModelCatalogProvider));
+      if (eduOff != null) {
+        try {
+          await conn.client.setModel(
+            created.sessionId,
+            provider: eduOff.provider,
+            model: eduOff.model,
+            reasoningEffort: eduOff.reasoningEffort,
+          );
+          if (owner.mounted && identical(ref.read(activeConnectionProvider).value?.client, conn.client)) {
+            ref.invalidate(modelCatalogProvider);
+          }
+        } catch (_) {
+          // Keep the Host default if selectModel fails or is unavailable.
+        }
       }
     }
     checkCurrent();
