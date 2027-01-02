@@ -13,6 +13,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../board/edu_board_choreography.dart';
 import '../../board/edu_board_cue.dart';
 import '../../board/edu_board_ink.dart';
 import '../../board/edu_board_intent.dart';
@@ -238,6 +239,41 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     return null;
   }
 
+  final Set<String> _prefetchedStep0BoardKeys = {};
+  static int _nextStep0Attempt = 0;
+  VoidCallback? _cancelStep0Prefetch;
+  bool _boardPrefsPrewarmed = false;
+
+  void _maybePrefetchBoardStep0(String sessionId, List<ChatItem> items) {
+    if (!mounted || !ref.read(eduEditionProvider)) return;
+    if (!ref.read(eduOnboardingProvider).profile.voiceLecturingEnabled) return;
+    if (ref.read(readAloudProvider).phase != ReadAloudPhase.idle) return;
+    final snap = _latestUnseenEduBoard(sessionId, items);
+    if (snap == null || snap.doc.steps.isEmpty) return;
+    final step0 = snap.doc.steps.first;
+    // Strict anti-self-deception & spoiler guardrail: never prefetch assisted
+    // hints/answers, prediction prompts, or closed-book check cards before reveal.
+    if (step0.kind.isAssistedReveal || step0.predict != null || step0.closedBook != null) return;
+    final spoken = step0.speechFor(EduStepNarrationSegment.full).trim();
+    if (spoken.isEmpty) return;
+    final dedupeKey = '${_boardTrackedHost ?? ''}|$sessionId|${snap.doc.id}|${step0.id}|$spoken';
+    if (!_prefetchedStep0BoardKeys.add(dedupeKey)) return;
+    if (_prefetchedStep0BoardKeys.length > 64) {
+      _prefetchedStep0BoardKeys.remove(_prefetchedStep0BoardKeys.first);
+    }
+    _revokeStep0Prefetch();
+    // Match board playback's chunking while keeping cancellation local to this attempt.
+    final prefetchId = 'prefetch:step0:${++_nextStep0Attempt}:edu_board:${snap.doc.id}:${step0.id}';
+    final voice = ref.read(readAloudProvider.notifier);
+    _cancelStep0Prefetch = () => voice.cancelPrefetch(prefetchId);
+    unawaited(voice.prefetch(prefetchId, spoken, maxChunks: 2));
+  }
+
+  void _revokeStep0Prefetch() {
+    _cancelStep0Prefetch?.call();
+    _cancelStep0Prefetch = null;
+  }
+
   void _tryHandleEduBoardArrival(String sessionId) {
     if (!mounted || !ref.read(eduEditionProvider) || sessionId != _boardTrackedSessionId || !_boardBaselineReady) {
       return;
@@ -251,9 +287,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     // Consume only the declined reply's boards, even when a later request
     // already owns the prompt. A queued receipt does not end the current turn.
+    final declinedRows = <String>{};
     _declinedBoardTurns.removeWhere((turn) {
       final rows = turn.inlineReply(state.items);
       if (rows.isEmpty) return false;
+      // A streaming row can become actionable before it has a closed board ID.
+      declinedRows.addAll(rows.map((row) => row.key));
       for (final doc in _allClosedEduBoards(sessionId, rows)) {
         if (_seenBoardDocIds.add(doc.id) && !ref.read(eduBoardSplitOpenProvider)) {
           ref.read(eduBoardExpandPolicyProvider.notifier).markBoardArrived(doc.id);
@@ -263,13 +302,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     });
     final rawPrompt = ref.read(eduBoardAutoPromptProvider);
     final activePrompt = rawPrompt != null && rawPrompt.sessionId == sessionId ? rawPrompt : null;
+    final items = activePrompt == null ? state.items : _boardTurn?.reply(state.items);
+    if (items == null) return;
+    final reply = declinedRows.isEmpty
+        ? items
+        : items.where((item) => item is! AssistantChatItem || !declinedRows.contains(item.key)).toList();
+
+    // Proactively prefetch step-0 Edge TTS audio as soon as step 1 closes in
+    // the stream — even during the 3s prompt countdown — unless the student
+    // explicitly chose to stay in chat.
+    if (reply.isNotEmpty && (activePrompt == null || !activePrompt.staysInChat)) {
+      _maybePrefetchBoardStep0(sessionId, reply);
+    }
 
     // While the 3s learning prompt is still counting down, hold auto-open so the
     // student has the full 3 seconds to choose while the LLM keeps decomposing.
     if (activePrompt != null && activePrompt.isAsking) return;
 
-    final reply = activePrompt == null ? state.items : _boardTurn?.reply(state.items);
-    if (reply == null) return;
     final splitOpen = ref.read(eduBoardSplitOpenProvider);
 
     if (activePrompt != null && activePrompt.wantsAutoOpen) {
@@ -312,9 +361,26 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       return;
     }
 
-    // Default path (no active learning prompt for this turn): preserve the
-    // existing adaptive 3-open auto-expand state machine on newly closed boards.
-    final boards = _allClosedEduBoards(sessionId, state.items);
+    // Default path (no active learning prompt for this turn): when auto-expand
+    // is already learned/confirmed, open as soon as step 1 closes while streaming
+    // instead of waiting for the entire board fence to finish.
+    final policy = ref.read(eduBoardExpandPolicyProvider);
+    if (_currentSplitCapable && !splitOpen && policy.autoExpands) {
+      final snap = _latestUnseenEduBoard(sessionId, reply);
+      if (snap == null) return;
+      _seenBoardDocIds.add(snap.doc.id);
+      final resolved = _resolveEduBoard(sessionId, reply);
+      ref.read(eduBoardSplitOpenProvider.notifier).openWith(
+            doc: snap.isComplete ? snap.doc : null,
+            cues: resolved.cues,
+            autoStartLecture: false,
+            sessionId: sessionId,
+            triggeredAutomatically: true,
+          );
+      return;
+    }
+
+    final boards = _allClosedEduBoards(sessionId, reply);
     EduBoardDoc? newlyClosed;
     for (final doc in boards) {
       if (_seenBoardDocIds.add(doc.id)) {
@@ -324,17 +390,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (newlyClosed == null || EduBoardExpandPolicyController.isTutorialBoardId(newlyClosed.id)) {
       return;
     }
-    final policy = ref.read(eduBoardExpandPolicyProvider);
-    if (_currentSplitCapable && !splitOpen && policy.autoExpands) {
-      final resolved = _resolveEduBoard(sessionId, state.items);
-      ref.read(eduBoardSplitOpenProvider.notifier).openWith(
-            doc: newlyClosed,
-            cues: resolved.cues,
-            autoStartLecture: false,
-            sessionId: sessionId,
-            triggeredAutomatically: true,
-          );
-    } else if (!splitOpen) {
+    if (!splitOpen) {
       ref.read(eduBoardExpandPolicyProvider.notifier).markBoardArrived(newlyClosed.id);
     }
   }
@@ -1190,6 +1246,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   void dispose() {
     _dismissCornerToast();
     _toTop?.dispose();
+    _revokeStep0Prefetch();
     _sprintTimer?.cancel();
     _sprintTimer = null;
     _splitAnim.dispose();
@@ -2509,6 +2566,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (!_ownsComposer(hostScope, sessionId)) return;
     final client = ref.read(activeConnectionProvider).value?.client;
     if (client == null) return;
+    final beforeWithdrawal = ref.read(chatProvider(sessionId));
     final generation = client.mux.generation;
     final readyNumber = client.mux.lastReadyGenerationNumber;
     final scope = _draftScope;
@@ -2524,6 +2582,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _sendingLessons.removeWhere((turn, _) => turn.owns(prompt));
       _declinedBoardTurns.removeWhere((turn) => turn.owns(prompt));
       if (_boardTurn?.owns(prompt) ?? false) {
+        // A late transcript may acquire its request ID after its first delta.
+        // Keep this withdrawn question inline across that row update.
+        _declinedBoardTurns.add(EduBoardTurn(prompt.text, beforeWithdrawal));
         _boardTurn = null;
         ref.read(eduBoardAutoPromptProvider.notifier).clear();
       }
@@ -3596,7 +3657,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _boardTrackedHost = hostScope;
       _boardTrackedSessionId = sessionId;
       _seenBoardDocIds.clear();
+      _prefetchedStep0BoardKeys.clear();
+      _revokeStep0Prefetch();
       _boardBaselineReady = false;
+      final shouldPrewarm = edu && !_boardPrefsPrewarmed;
+      if (shouldPrewarm) {
+        _boardPrefsPrewarmed = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          unawaited(ref.read(eduBoardWritePaceProvider.notifier).ensureLoaded());
+          unawaited(ref.read(eduBoardAdvanceModeProvider.notifier).ensureLoaded());
+          unawaited(ref.read(readAloudProvider.notifier).readyPlaybackRate());
+        });
+      }
       if (edu && sessionId != null) {
         final snapshot = ref.read(chatProvider(sessionId));
         if (!snapshot.loading) {
