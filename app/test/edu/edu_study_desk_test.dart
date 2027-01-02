@@ -149,6 +149,8 @@ void main() {
           EduStudyDesk(
             ledger: StudyLedger.empty,
             subjects: const [],
+            onToggleStepHint: () {},
+            onSearchSource: () {},
             onStartSprint: () => starts++,
             onQuickPrompt: prompts.add,
           ),
@@ -257,6 +259,8 @@ void main() {
                 onStartBoardLecture: () {},
                 onImportMaterial: () {},
                 onStartSprint: () {},
+                onToggleStepHint: () {},
+                onSearchSource: () {},
                 onResumeLast: (_) {},
                 onOpenSubject: (_) {},
                 onQuickPrompt: (_) {},
@@ -404,6 +408,8 @@ void main() {
       var boardLectures = 0;
       var imports = 0;
       var sprints = 0;
+      var hints = 0;
+      var searches = 0;
       var dueRetests = 0;
 
       await tester.pumpWidget(
@@ -416,6 +422,8 @@ void main() {
             onStartBoardLecture: () => boardLectures++,
             onImportMaterial: () => imports++,
             onStartSprint: () => sprints++,
+            onToggleStepHint: () => hints++,
+            onSearchSource: () => searches++,
             onResumeLast: (item) => resumed = item,
             onOpenSubject: (id) => openedSubject = id,
             onQuickPrompt: prompts.add,
@@ -464,11 +472,9 @@ void main() {
       await tester.pump();
       await tester.tap(find.byKey(EduStudyDesk.starterSourceKey));
       await tester.pump();
-      expect(prompts.length, 2);
-      expect(prompts[0], contains('只提示下一步'));
-      expect(prompts[0], contains('暂不显示完整解答'));
-      expect(prompts[1], contains('查找讲义中的相关原文'));
-      expect(prompts[1], contains('页码'));
+      expect(hints, 1);
+      expect(searches, 1);
+      expect(prompts, isEmpty);
 
       await tester.tap(find.byKey(EduStudyDesk.starterSprintKey));
       await tester.pump();
@@ -519,10 +525,10 @@ void main() {
       await tester.pump();
       expect(boardOpens, 1);
 
-      // When onStartSprint is null, tapping the sprint starter falls back to onQuickPrompt.
-      await tester.tap(find.byKey(EduStudyDesk.starterSprintKey));
-      await tester.pump();
-      expect(fallbackSprintPrompt, contains('考前复习'));
+      for (final label in ['解题提示', '查找讲义原文', '考前复习']) {
+        expect(find.text(label), findsNothing);
+      }
+      expect(fallbackSprintPrompt, isNull);
     });
 
     testWidgets('preserves connectionBanner when disconnected and blocks desk callbacks until connected', (

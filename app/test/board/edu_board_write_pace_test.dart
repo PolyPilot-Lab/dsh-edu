@@ -954,7 +954,10 @@ void main() {
 
     testWidgets('standalone reading defers a later word even if an earlier cue matches', (tester) async {
       final read = await mountDelayedBoard(tester, Completer<void>()..complete(), autoStartLecture: false);
-      await tester.tap(find.byKey(const ValueKey('edu-board-speak')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-board-clear-cues')));
+      await tester.pump();
+      await tester.tap(find.text('朗读').first);
       await tester.pump();
       final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
       Iterable<String?> words() => canvas.teacherCuesGetter!().map((entry) => entry.cue.word);

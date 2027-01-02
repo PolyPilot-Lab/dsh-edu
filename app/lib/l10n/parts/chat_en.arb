@@ -627,5 +627,7 @@
         "type": "String"
       }
     }
-  }
+  },
+  "chatEduThinkingActive": "Organizing thoughts…",
+  "chatEduThinkingReady": "Thoughts ready"
 }

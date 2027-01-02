@@ -230,6 +230,9 @@ class EduStudyDesk extends StatelessWidget {
     this.onSubmitBoardTopic,
     this.dropFileReader = readDroppedDesktopFile,
     this.onStartSprint,
+    this.onToggleStepHint,
+    this.stepHintActive = false,
+    this.onSearchSource,
     this.onResumeLast,
     this.onOpenSubject,
     this.onQuickPrompt,
@@ -294,6 +297,9 @@ class EduStudyDesk extends StatelessWidget {
   final bool Function(String topic)? onSubmitBoardTopic;
   final DesktopFileDropReader dropFileReader;
   final VoidCallback? onStartSprint;
+  final VoidCallback? onToggleStepHint;
+  final bool stepHintActive;
+  final VoidCallback? onSearchSource;
   final ValueChanged<StudyLedgerItem>? onResumeLast;
   final ValueChanged<String>? onOpenSubject;
   final ValueChanged<String>? onQuickPrompt;
@@ -357,7 +363,7 @@ class EduStudyDesk extends StatelessWidget {
           palette: palette,
           resumeItem: resumeItem,
           dueCount: dueCount,
-          showSprint:
+          showStandaloneSprint:
               !isRail &&
               onStartSprint != null &&
               (ledger.items.isNotEmpty ||
@@ -454,6 +460,9 @@ class EduStudyDesk extends StatelessWidget {
                     enabled: connected,
                     onQuickPrompt: onQuickPrompt,
                     onStartSprint: onStartSprint,
+                    onToggleStepHint: onToggleStepHint,
+                    stepHintActive: stepHintActive,
+                    onSearchSource: onSearchSource,
                   ),
                 ),
                 buildOnboardingFooter(12),
@@ -567,11 +576,12 @@ class EduStudyDesk extends StatelessWidget {
     required _DeskPalette palette,
     required StudyLedgerItem? resumeItem,
     required int dueCount,
-    required bool showSprint,
+    required bool showStandaloneSprint,
     required bool compact,
   }) {
-    final showStarters = !compact && onQuickPrompt != null;
-    if (resumeItem == null && dueCount <= 0 && !showSprint && !showStarters) return null;
+    final showActions = !compact && (onToggleStepHint != null || onSearchSource != null);
+    final showSprint = showStandaloneSprint || (showActions && onStartSprint != null);
+    if (resumeItem == null && dueCount <= 0 && !showSprint && !showActions) return null;
     return Wrap(
       spacing: compact ? 6 : 8,
       runSpacing: compact ? 6 : 8,
@@ -595,15 +605,18 @@ class EduStudyDesk extends StatelessWidget {
             enabled: connected && onOpenDueRetest != null,
             onTap: onOpenDueRetest,
           ),
-        if (showStarters)
+        if (showActions)
           _FocusedStartersBlock(
             palette: palette,
             stacked: false,
             enabled: connected,
-            onQuickPrompt: onQuickPrompt,
-            onStartSprint: onStartSprint,
+            onQuickPrompt: null,
+            onStartSprint: null,
+            onToggleStepHint: onToggleStepHint,
+            stepHintActive: stepHintActive,
+            onSearchSource: onSearchSource,
           ),
-        if (showSprint && !showStarters)
+        if (showSprint)
           TextButton.icon(
             key: starterSprintKey,
             onPressed: connected ? onStartSprint : null,
@@ -1946,6 +1959,9 @@ class _FocusedStartersBlock extends StatelessWidget {
     required this.enabled,
     required this.onQuickPrompt,
     required this.onStartSprint,
+    this.onToggleStepHint,
+    this.stepHintActive = false,
+    this.onSearchSource,
   });
 
   final _DeskPalette palette;
@@ -1953,9 +1969,18 @@ class _FocusedStartersBlock extends StatelessWidget {
   final bool enabled;
   final ValueChanged<String>? onQuickPrompt;
   final VoidCallback? onStartSprint;
+  final VoidCallback? onToggleStepHint;
+  final bool stepHintActive;
+  final VoidCallback? onSearchSource;
 
   VoidCallback? _handlerFor(EduDeskQuickStarter starter) {
+    if (starter.id == 'source' && onSearchSource != null) {
+      return onSearchSource;
+    }
     if (!enabled) return null;
+    if (starter.id == 'hint' && onToggleStepHint != null) {
+      return onToggleStepHint;
+    }
     if (starter.triggersSprint && onStartSprint != null) {
       return onStartSprint;
     }
@@ -1979,6 +2004,7 @@ class _FocusedStartersBlock extends StatelessWidget {
               starter: eduDeskQuickStarters[i],
               palette: palette,
               expand: true,
+              selected: eduDeskQuickStarters[i].id == 'hint' && stepHintActive,
               onTap: _handlerFor(eduDeskQuickStarters[i]),
             ),
           ],
@@ -1990,12 +2016,13 @@ class _FocusedStartersBlock extends StatelessWidget {
       spacing: 8,
       runSpacing: 8,
       children: [
-        for (final starter in eduDeskQuickStarters)
+        for (final starter in eduDeskQuickStarters.where((s) => !s.triggersSprint))
           _StarterPill(
             key: starter.key,
             starter: starter,
             palette: palette,
             expand: false,
+            selected: starter.id == 'hint' && stepHintActive,
             onTap: _handlerFor(starter),
           ),
       ],
@@ -2010,12 +2037,14 @@ class _StarterPill extends StatelessWidget {
     required this.palette,
     required this.expand,
     required this.onTap,
+    this.selected = false,
   });
 
   final EduDeskQuickStarter starter;
   final _DeskPalette palette;
   final bool expand;
   final VoidCallback? onTap;
+  final bool selected;
 
   @override
   Widget build(BuildContext context) {
@@ -2028,15 +2057,18 @@ class _StarterPill extends StatelessWidget {
             onTap!();
           };
 
+    final borderColor = selected ? fg.withValues(alpha: 0.72) : palette.hairline;
+    final fillColor = selected ? bg.withValues(alpha: palette.isDark ? 0.42 : 0.65) : palette.paperCard;
     final borderShape = expand
-        ? AppShape.outlined(palette.hairline, radius: AppShape.md, width: 0.85)
+        ? AppShape.outlined(borderColor, radius: AppShape.md, width: selected ? 1.15 : 0.85)
         : RoundedRectangleBorder(
             borderRadius: AppShape.radiusMd,
-            side: BorderSide(color: palette.hairline, width: 0.85),
+            side: BorderSide(color: borderColor, width: selected ? 1.15 : 0.85),
           );
 
     return Semantics(
       button: true,
+      selected: selected,
       enabled: tap != null,
       label: starter.label,
       excludeSemantics: true,
@@ -2044,7 +2076,7 @@ class _StarterPill extends StatelessWidget {
       child: Pressable(
         enabled: tap != null,
         child: Material(
-          color: palette.paperCard,
+          color: fillColor,
           shape: borderShape,
           clipBehavior: Clip.antiAlias,
           child: InkWell(

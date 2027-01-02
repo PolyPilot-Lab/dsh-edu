@@ -885,19 +885,20 @@ void main() {
           expect(tester.takeException(), isNull);
           expect(find.byType(ExprCalculusLabWidget), findsOneWidget);
 
-          // Toggle overview / traverse all 3 chapter columns so viewport-culled cards
-          // mount and render cleanly on this surface.
-          await tester.tap(find.byKey(const ValueKey('edu-board-chapter-0')));
-          await tester.pumpAndSettle();
+          // Step through all 3 columns so viewport-culled cards mount and render cleanly on this surface.
           expect(find.byType(ExprCalculusLabWidget), findsOneWidget);
           expect(find.byType(SignalWaveLabWidget), findsOneWidget);
 
-          await tester.tap(find.byKey(const ValueKey('edu-board-chapter-1')));
+          await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('edu-board-next')));
           await tester.pumpAndSettle();
           expect(find.byType(ProbabilityLabWidget), findsOneWidget);
           expect(find.byType(MatrixStepsLabWidget), findsOneWidget);
 
-          await tester.tap(find.byKey(const ValueKey('edu-board-chapter-2')));
+          await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('edu-board-next')));
           await tester.pumpAndSettle();
           expect(find.byType(ConceptMapLabWidget), findsOneWidget);
           expect(find.byType(ClozeRecallLabWidget), findsOneWidget);

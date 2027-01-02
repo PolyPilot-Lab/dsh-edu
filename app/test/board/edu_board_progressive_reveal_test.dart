@@ -325,7 +325,7 @@ void main() {
       expect(_canvas(tester).layout.steps.keys, ['s1']);
       expect(_canvas(tester).layout.columns, hasLength(1));
       expect(_canvas(tester).activeStepId, 's1');
-      expect(find.textContaining('第 1 / 4 步'), findsOneWidget);
+      expect(find.text('1/4'), findsOneWidget);
       expect(_card('s2'), findsNothing);
       expect(_card('s3'), findsNothing);
       expect(_card('s4'), findsNothing);
@@ -421,8 +421,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(_canvas(tester).layout.steps.keys, ['s1', 's2', 's3', 's4']);
       expect(_canvas(tester).activeStepId, 's4');
-      expect(find.textContaining('第 4 / 4 步'), findsOneWidget);
-      expect(find.text('第四步写出最终切线方程。'), findsOneWidget);
+      expect(find.text('4/4'), findsOneWidget);
+      expect(find.text('已是末步'), findsOneWidget);
       final camAtStep4 = _canvas(tester).cameraListenable!.value;
       expect((camAtStep4.x - camAtStep1.x).abs() + (camAtStep4.y - camAtStep1.y).abs(), greaterThan(20.0));
     }
@@ -469,7 +469,7 @@ void main() {
       expect(afterCam.x, closeTo(draggedCam.x, 1.0));
       expect(afterCam.y, closeTo(draggedCam.y, 1.0));
       expect(_canvas(tester).activeStepId, 's1');
-      expect(find.textContaining('第 1 / 4 步'), findsOneWidget);
+      expect(find.text('1/4'), findsOneWidget);
     });
 
     testWidgets('autoStartLecture hides unreached cards even on reveal=all boards and reveals each on its own turn', (
@@ -723,10 +723,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(_canvas(tester).layout.steps.keys, ['s1', 's2', 's3', 's4']);
 
+      expect(find.text('第一步先看二次函数。'), findsNothing);
       // User taps 开始讲解 while focused on step 1 -> unreached steps 2..4 hide immediately.
       await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('第一步先看二次函数。'), findsOneWidget);
       expect(_canvas(tester).layout.steps.keys, ['s1']);
       expect(_canvas(tester).layout.columns, hasLength(1));
       expect(_card('s2'), findsNothing);

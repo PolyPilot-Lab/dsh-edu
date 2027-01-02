@@ -1258,18 +1258,8 @@ void main() {
             expect(find.byKey(EduBoardScratchpad.toggleKey('s1')), findsOneWidget);
             expect(find.byKey(const ValueKey('edu-card-closed-book-s1')), findsOneWidget);
 
-            // Scroll the horizontal chapter strip to verify the closed-book pill renders cleanly.
-            await tester.scrollUntilVisible(
-              find.byKey(const ValueKey('edu-board-closed-book')),
-              160,
-              scrollable: find.descendant(
-                of: find.byKey(const ValueKey('edu-board-chapters')),
-                matching: find.byType(Scrollable),
-              ),
-            );
-            await tester.pumpAndSettle();
-            guard.checkpoint(tester, '${vp.label} ${surface.name} chapter strip scrolled to closed-book pill');
             expect(find.byKey(const ValueKey('edu-board-closed-book')), findsOneWidget);
+            guard.checkpoint(tester, '${vp.label} ${surface.name} closed-book pill visible');
 
             // Theme polarity & surface contrast verification.
             final scaffold = tester.widget<Scaffold>(find.byType(Scaffold).first);
@@ -1296,11 +1286,11 @@ void main() {
             expect(find.byKey(const ValueKey('predict-explanation')), findsOneWidget);
 
             // On short viewports (e.g. 520x600 split pane), unlocking predict grows the card
-            // so the scratchpad toggle sits under the bottom floating dock; pan canvas from its
-            // open left margin until the toggle is comfortably above the dock.
+            // so the scratchpad toggle sits under the bottom floating capsule; pan canvas from the
+            // open left margin beside the 56px left pen case until toggle is comfortably above it.
             final scratchToggle = find.byKey(EduBoardScratchpad.toggleKey('s1'));
             for (var p = 0; p < 5 && tester.getCenter(scratchToggle).dy > vp.size.height - 150; p++) {
-              await tester.dragFrom(Offset(14, vp.size.height * 0.5), const Offset(0, -140));
+              await tester.dragFrom(Offset(62, vp.size.height * 0.5), const Offset(0, -140));
               await tester.pumpAndSettle();
             }
             await tester.tap(scratchToggle);
@@ -1309,7 +1299,7 @@ void main() {
             expect(find.byKey(EduBoardScratchpad.canvasKey('s1')), findsOneWidget);
 
             for (var p = 0; p < 3 && tester.getCenter(scratchToggle).dy < 110; p++) {
-              await tester.dragFrom(Offset(14, vp.size.height * 0.5), const Offset(0, 120));
+              await tester.dragFrom(Offset(62, vp.size.height * 0.5), const Offset(0, 120));
               await tester.pumpAndSettle();
             }
             await tester.tap(scratchToggle);
@@ -1376,6 +1366,8 @@ void main() {
         await tester.pumpAndSettle();
         guard.checkpoint(tester, '${vp.label} 1.0x board initial');
 
+        await tester.tap(find.byKey(const ValueKey('edu-board-more')));
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('edu-board-export')));
         await tester.pumpAndSettle();
         guard.checkpoint(tester, '${vp.label} 1.0x export sheet open');
@@ -1420,6 +1412,8 @@ void main() {
         await tester.pumpAndSettle();
         guard.checkpoint(tester, '${vp.label} board initial');
 
+        await tester.tap(find.byKey(const ValueKey('edu-board-more')));
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('edu-board-export')));
         await tester.pumpAndSettle();
         guard.checkpoint(tester, '${vp.label} export sheet open');
@@ -1468,16 +1462,6 @@ void main() {
         await tester.pumpAndSettle();
         guard.checkpoint(tester, '${vp.label} board initial');
 
-        // Scroll the horizontal chapter strip so edu-board-closed-book is visible & hit-testable, then open it.
-        await tester.scrollUntilVisible(
-          find.byKey(const ValueKey('edu-board-closed-book')),
-          160,
-          scrollable: find.descendant(
-            of: find.byKey(const ValueKey('edu-board-chapters')),
-            matching: find.byType(Scrollable),
-          ),
-        );
-        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('edu-board-closed-book')));
         await tester.pumpAndSettle();
         guard.checkpoint(tester, '${vp.label} closed-book sheet open');
@@ -1554,7 +1538,7 @@ void main() {
       });
     }
 
-    testWidgets('desktop pane 896x818 (1.25x text, reduced motion): Tablet Handwriting Mode across all 3 surfaces', (
+    testWidgets('desktop pane 896x818 (1.25x text, reduced motion): Default right pen case across all 3 surfaces', (
       tester,
     ) async {
       final guard = _installErrorGuard();
@@ -1568,7 +1552,7 @@ void main() {
             doc: built.doc,
             branchLinks: built.branchLinks,
             isStreaming: true,
-            pendingStepTitle: '检验平板手写专注模式',
+            pendingStepTitle: '检验右侧笔盒与极简顶栏',
             initialSurface: EduBoardSurface.chalkboard,
             embedded: true,
             onClose: () {},
@@ -1583,43 +1567,43 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      guard.checkpoint(tester, '896x818 handwriting pre-open');
+      guard.checkpoint(tester, '896x818 right pencase initial');
 
-      await tester.tap(find.byKey(const ValueKey('edu-board-tablet-handwrite')));
-      await tester.pumpAndSettle();
-      guard.checkpoint(tester, '896x818 tablet handwriting mode open');
+      // Pen case is mounted on the RIGHT edge by default without any mode toggle.
+      final penCase = find.byKey(const ValueKey('edu-board-side-pencase'));
+      expect(penCase, findsOneWidget);
+      expect(tester.getTopLeft(penCase).dx, greaterThan(800.0));
 
-      expect(find.byKey(const ValueKey('edu-board-side-pencase')), findsOneWidget);
-      expect(find.byKey(const ValueKey('edu-board-handwrite-stepper')), findsOneWidget);
-
-      await tester.tap(find.byKey(const ValueKey('side-tool-red')));
+      await tester.tap(find.byKey(const ValueKey('tool-red')));
       await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('side-tool-highlighter')));
+      expect(find.byKey(const ValueKey('edu-board-tool-hint')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('tool-highlighter')));
       await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('side-stroke-shape')));
+      await tester.tap(find.byKey(const ValueKey('tool-stylus-only')));
       await tester.pump();
       await tester.tap(find.byKey(const ValueKey('side-dock-flip')));
       await tester.pumpAndSettle();
-      guard.checkpoint(tester, '896x818 handwriting side pencase flipped');
+      expect(tester.getTopLeft(penCase).dx, lessThan(24.0));
+      guard.checkpoint(tester, '896x818 side pencase flipped left');
 
-      await tester.tap(find.byKey(const ValueKey('handwrite-next')));
+      await tester.tap(find.byKey(const ValueKey('edu-board-next')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('handwrite-prev')));
+      await tester.tap(find.byKey(const ValueKey('edu-board-prev')));
       await tester.pumpAndSettle();
-      guard.checkpoint(tester, '896x818 handwriting stepper');
+      guard.checkpoint(tester, '896x818 ink bar stepper');
 
       for (var s = 0; s < 3; s++) {
-        await tester.tap(find.byKey(const ValueKey('side-surface')));
+        await tester.tap(find.byKey(const ValueKey('edu-board-surface')));
         await tester.pumpAndSettle();
-        guard.checkpoint(tester, '896x818 handwriting surface cycle #$s');
+        guard.checkpoint(tester, '896x818 surface cycle #$s');
       }
 
-      await tester.tap(find.byKey(const ValueKey('edu-board-tablet-handwrite')));
+      await tester.tap(find.byKey(const ValueKey('tool-finish-ink')));
       await tester.pumpAndSettle();
-      guard.checkpoint(tester, '896x818 tablet handwriting mode exited');
-      expect(find.byKey(const ValueKey('edu-board-side-pencase')), findsNothing);
+      guard.checkpoint(tester, '896x818 ink bar exited to playback capsule');
+      expect(find.byKey(const ValueKey('edu-board-autoplay')), findsOneWidget);
 
-      await _unmountAndVerifyCleanDispose(tester, guard, '896x818 tablet handwriting');
+      await _unmountAndVerifyCleanDispose(tester, guard, '896x818 default right pencase');
     });
   });
 }

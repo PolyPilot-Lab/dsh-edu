@@ -453,7 +453,7 @@ class EduMaterialChipShell extends StatelessWidget {
                   child: Semantics(
                     button: tap != null,
                     checked: selecting ? selected : null,
-                    label: '$fileName，$meta',
+                    label: meta.isEmpty ? fileName : '$fileName，$meta',
                     onTap: tap,
                     onLongPress: longPress,
                     excludeSemantics: true,
@@ -503,19 +503,21 @@ class EduMaterialChipShell extends StatelessWidget {
                                       color: scheme.onSurface,
                                     ),
                                   ),
-                                  const SizedBox(height: 1),
-                                  Text(
-                                    meta,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: AppType.tabular(
-                                      theme.textTheme.labelSmall!.copyWith(
-                                        fontSize: 10.5,
-                                        height: 1.2,
-                                        color: colors.textTertiary,
+                                  if (meta.isNotEmpty) ...[
+                                    const SizedBox(height: 1),
+                                    Text(
+                                      meta,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: AppType.tabular(
+                                        theme.textTheme.labelSmall!.copyWith(
+                                          fontSize: 10.5,
+                                          height: 1.2,
+                                          color: colors.textTertiary,
+                                        ),
                                       ),
                                     ),
-                                  ),
+                                  ],
                                 ],
                               ),
                             ),

@@ -5,6 +5,7 @@
 
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/cot_translation_state.dart';
+import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/ui/chat/widgets/thinking_pill.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
@@ -68,6 +69,7 @@ Widget _app(
   ),
   brightness: brightness,
   overrides: [
+    eduEditionProvider.overrideWithValue(false),
     currentSessionProvider.overrideWith(() => FixedSession('s1')),
     cotTranslationProvider.overrideWith((ref) async => limits),
     reasoningTranslatorProvider.overrideWithValue((translator ?? _Translator()).call),

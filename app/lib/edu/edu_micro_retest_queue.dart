@@ -1170,9 +1170,43 @@ List<EduMicroRetestItem> buildQueue(
   now: now,
 );
 
+final RegExp _kExpectedChoiceKeyRe = RegExp(r'^[A-H]$');
+final RegExp _kStudentChoiceInputRe = RegExp(
+  r'^(?:选(?:项|择)?\s*)?[（(【\[]?\s*([A-H])\s*[）)】\]]?$',
+  caseSensitive: false,
+);
+final RegExp _kAnswerPrefixRe = RegExp(r'^(?:答案?|ans(?:wer)?)\s*[:：]\s*', caseSensitive: false);
+final RegExp _kChoiceOrBoolTrailingPuncRe = RegExp(r'[。．.!！]+$');
+final RegExp _kTruthTrueRe = RegExp(r'^(?:正确|对|√|✓|true|是)$', caseSensitive: false);
+final RegExp _kTruthFalseRe = RegExp(r'^(?:错误|错|×|✗|false|否)$', caseSensitive: false);
+
+// Restrict choice-key detection to uppercase single letters `A`–`H` so
+// lowercase math constants such as Euler's `e` continue using EduMathVerifier.
+String? _parseExpectedChoiceKey(String candidate) {
+  final cleaned = _toHalfWidth(candidate).trim().replaceFirst(_kChoiceOrBoolTrailingPuncRe, '').trim();
+  return _kExpectedChoiceKeyRe.hasMatch(cleaned) ? cleaned : null;
+}
+
+String? _parseStudentChoiceKey(String rawStudent) {
+  var cleaned = _toHalfWidth(rawStudent).trim();
+  cleaned = cleaned.replaceFirst(_kAnswerPrefixRe, '');
+  cleaned = cleaned.replaceFirst(_kChoiceOrBoolTrailingPuncRe, '').trim();
+  final match = _kStudentChoiceInputRe.firstMatch(cleaned);
+  return match?.group(1)?.toUpperCase();
+}
+
+bool? _parseTruthAnswer(String input) {
+  var cleaned = _toHalfWidth(input).trim();
+  cleaned = cleaned.replaceFirst(_kAnswerPrefixRe, '');
+  cleaned = cleaned.replaceFirst(_kChoiceOrBoolTrailingPuncRe, '').trim();
+  if (_kTruthTrueRe.hasMatch(cleaned)) return true;
+  if (_kTruthFalseRe.hasMatch(cleaned)) return false;
+  return null;
+}
+
 /// Verifies [studentAnswer] against [expectedAnswer] (and optional
-/// [acceptedAliases]) locally using [EduMathVerifier.checkEquivalence] first
-/// and normalized text comparison as fallback for non-mathematical items.
+/// [acceptedAliases]) locally using objective choice/boolean normalization,
+/// [EduMathVerifier.checkEquivalence], and normalized text fallback.
 EduAnswerVerification verifyMicroRetestAnswer(
   String? expectedAnswer,
   String studentAnswer, {
@@ -1200,6 +1234,32 @@ EduAnswerVerification verifyMicroRetestAnswer(
   var sawMathMismatch = false;
 
   for (final candidate in candidates) {
+    final expectedChoice = _parseExpectedChoiceKey(candidate);
+    if (expectedChoice != null) {
+      final givenChoice = _parseStudentChoiceKey(rawStudent);
+      if (givenChoice != null && givenChoice == expectedChoice) {
+        return const EduAnswerVerification(
+          isCorrect: true,
+          method: EduAnswerMatchMethod.normalizedText,
+          detail: '选项匹配通过',
+        );
+      }
+      continue;
+    }
+
+    final expectedBool = _parseTruthAnswer(candidate);
+    if (expectedBool != null) {
+      final givenBool = _parseTruthAnswer(rawStudent);
+      if (givenBool != null && givenBool == expectedBool) {
+        return const EduAnswerVerification(
+          isCorrect: true,
+          method: EduAnswerMatchMethod.normalizedText,
+          detail: '判断结果匹配通过',
+        );
+      }
+      continue;
+    }
+
     final normMathExp = _preprocessMathInput(candidate);
     var normMathAct = _preprocessMathInput(rawStudent);
 
@@ -1282,6 +1342,7 @@ final class EduMicroRetestSession {
     Duration timeBudget = eduDefaultMicroRetestBudget,
     String? focusSubject,
     DateTime? now,
+    EduMicroRetestVerifier? verifyAnswer,
   }) {
     final clock = (now ?? DateTime.now()).toUtc();
     return EduMicroRetestSession(
@@ -1294,6 +1355,7 @@ final class EduMicroRetestSession {
       ),
       timeBudget: timeBudget,
       startedAt: clock,
+      verifyAnswer: verifyAnswer,
     );
   }
 
@@ -1675,8 +1737,9 @@ String _preprocessMathInput(String input) {
       .replaceAll('²', '^2')
       .replaceAll('³', '^3')
       .replaceAll('⁴', '^4');
-  // Strip benign Chinese answer prefixes like "答：" or "答案:".
-  s = s.replaceFirst(RegExp(r'^(?:答案?|ans(?:wer)?)\s*[:：]\s*', caseSensitive: false), '');
+  // Strip benign Chinese answer prefixes like "答：" or "答案:" and trailing
+  // Chinese sentence periods while leaving `!` intact for factorials (`5!`).
+  s = s.replaceFirst(_kAnswerPrefixRe, '').replaceFirst(RegExp(r'。+$'), '');
   return s.trim();
 }
 

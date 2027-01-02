@@ -147,15 +147,13 @@ class EduParsedQuestion {
       return null;
     }
     if (studentAnswer is! String || studentAnswer.trim().isEmpty) return null;
-    final expected = _stripTerminalPunctuation(maskedAnswer!);
-    final given = _stripTerminalPunctuation(studentAnswer);
-    final leftRat = _parseExactRational(expected);
-    final rightRat = _parseExactRational(given);
+    final leftRat = _parseExactRational(_stripNumericTerminalPunctuation(maskedAnswer!));
+    final rightRat = _parseExactRational(_stripNumericTerminalPunctuation(studentAnswer));
     if (leftRat != null && rightRat != null) {
       return leftRat.$1 * rightRat.$2 == rightRat.$1 * leftRat.$2;
     }
-    final expectedBool = _parseTruthValue(expected);
-    final givenBool = _parseTruthValue(given);
+    final expectedBool = _parseTruthValue(_stripTerminalPunctuation(maskedAnswer!));
+    final givenBool = _parseTruthValue(_stripTerminalPunctuation(studentAnswer));
     if (expectedBool != null && givenBool != null) {
       return expectedBool == givenBool;
     }
@@ -195,6 +193,7 @@ const String _kChoiceLetters = 'ABCDEFGH';
 final RegExp _kLeadingQuoteOrBullet = RegExp(r'^(?:>\s*|[-*+•]\s+)');
 final RegExp _kMarkdownBold = RegExp(r'\*\*([^*\n]{1,200})\*\*');
 final RegExp _kTerminalPunctuation = RegExp(r'[。．.!！]+$');
+final RegExp _kNumericTerminalPunctuation = RegExp(r'[。．.]+$');
 final RegExp _kKeyLetter = RegExp(r'^(?:选(?:项|择)?\s*)?[（(【\[]?\s*([A-H])\s*[）)】\]]?$', caseSensitive: false);
 
 final RegExp _kUnavailableKey = RegExp(
@@ -286,6 +285,35 @@ bool hasParenthesizedInlineAnswer(EduParsedQuestion question) {
 
   return containsAnswer(question.studentStem, allowBare: true) ||
       question.options.any((option) => containsAnswer(option, allowBare: false));
+}
+
+/// Strips parenthesized inline answers from [text], including colon-less
+/// markers (`（答案 B）`, `(ans 42)`), balanced nested expressions
+/// (`（答案：sin(x)）`), and optionally filled single-choice blanks (`（ B ）`).
+String stripParenthesizedInlineAnswers(
+  String text, {
+  bool allowBare = true,
+  List<String>? extracted,
+}) {
+  final lines = text.split(RegExp(r'\r\n?|\n'));
+  var anyChanged = false;
+  for (var idx = 0; idx < lines.length; idx++) {
+    var line = lines[idx];
+    var changed = false;
+    for (var guard = 0; guard < 16; guard++) {
+      final match = _extractParenthesizedInlineAnswer(line);
+      if (match == null || (!allowBare && match.isBareLetter)) break;
+      extracted?.add(match.answer);
+      final replacement = match.isBareLetter ? '（ ）' : '';
+      line = '${line.substring(0, match.start)}$replacement${line.substring(match.end)}';
+      changed = true;
+    }
+    if (changed) {
+      lines[idx] = line;
+      anyChanged = true;
+    }
+  }
+  return anyChanged ? lines.join('\n') : text;
 }
 
 /// Finds the first parenthesized inline answer in [row], supporting:
@@ -678,6 +706,11 @@ String _cleanLine(String line) => normalizeHalfWidth(line)
     .trim();
 
 String _stripTerminalPunctuation(String text) => text.trim().replaceFirst(_kTerminalPunctuation, '').trim();
+
+// Preserve trailing `!` / `！` for numeric inputs so factorials like `5!`
+// never collapse into plain integers.
+String _stripNumericTerminalPunctuation(String text) =>
+    text.trim().replaceFirst(_kNumericTerminalPunctuation, '').trim();
 
 List<EduParsedQuestion> _splitSegments(
   List<({String pageLabel, String text})> segments, {
@@ -1570,8 +1603,8 @@ int _estimateDifficulty(String text) {
 bool _answersAgree(String a, String b, {required bool isChoice}) {
   if (a == b) return true;
   if (isChoice) return false;
-  final ra = _parseExactRational(_stripTerminalPunctuation(a));
-  final rb = _parseExactRational(_stripTerminalPunctuation(b));
+  final ra = _parseExactRational(_stripNumericTerminalPunctuation(a));
+  final rb = _parseExactRational(_stripNumericTerminalPunctuation(b));
   if (ra != null && rb != null) return ra.$1 * rb.$2 == rb.$1 * ra.$2;
   final ta = _parseTruthValue(_stripTerminalPunctuation(a));
   final tb = _parseTruthValue(_stripTerminalPunctuation(b));
@@ -1609,8 +1642,8 @@ bool? _parseTruthValue(String text) {
 /// Returns `true` if [answer] is a concise objective numeric or boolean answer.
 bool isObjectiveShortAnswer(String? answer) {
   if (answer == null || answer.trim().isEmpty) return false;
-  final stopped = _stripTerminalPunctuation(answer);
-  return _parseExactRational(stopped) != null || _parseTruthValue(stopped) != null;
+  return _parseExactRational(_stripNumericTerminalPunctuation(answer)) != null ||
+      _parseTruthValue(_stripTerminalPunctuation(answer)) != null;
 }
 
 // ---------------------------------------------------------------------------

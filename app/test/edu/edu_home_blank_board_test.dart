@@ -442,7 +442,9 @@ void main() {
                     onDropFile: (_) {},
                     onSubmitBoardTopic: (_) => true,
                     onReplayBoardTutorial: () => replays++,
-                    onQuickPrompt: (_) {},
+                    onToggleStepHint: () {},
+                    onSearchSource: () {},
+                    onStartSprint: () {},
                   ),
                 ),
               ),
@@ -628,6 +630,12 @@ void main() {
         expect(find.textContaining(notice), findsOneWidget);
       }
 
+      final hint = find.byKey(EduStudyDesk.starterHintKey);
+      await tester.tap(hint);
+      await tryTopic('请先退出解题提示模式');
+      expect(composer.text, isEmpty);
+      await tester.tap(hint);
+      await tester.pump();
       composer.text = '尚未发送的内容';
       await tryTopic();
       expect(composer.text, '尚未发送的内容');

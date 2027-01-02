@@ -11,6 +11,7 @@ import 'package:dsh_app/companion/companion_voice_source.dart';
 import 'package:dsh_app/desktop/platform.dart' show debugDesktop;
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/links/page_links.dart';
+import 'package:dsh_app/runtime/runtime_bridge.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/speech/edge_tts.dart';
 import 'package:dsh_app/speech/speech_settings.dart';
@@ -243,6 +244,8 @@ void main() {
 
     testWidgets('EDU blocks EngineScreen via IdentityBar tap and dshgo://open/engine page links', (tester) async {
       var localDetailsTaps = 0;
+      var settingsTaps = 0;
+      const stopped = LocalRuntimeState(loaded: true, status: RuntimeStatus(phase: RuntimePhase.installed));
       await tester.pumpWidget(
         testApp(
           Scaffold(
@@ -250,17 +253,23 @@ void main() {
               onHost: () {},
               onLocalDetails: () => localDetailsTaps++,
               onFeatures: () {},
-              onSettings: () {},
+              onSettings: () => settingsTaps++,
             ),
           ),
-          overrides: baseSettingsOverrides(edu: true),
+          overrides: [
+            ...ChatHarness(connected: false, runtime: () => FakeRuntime(stopped)).overrides,
+            eduEditionProvider.overrideWithValue(true),
+          ],
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('学伴已就绪'), findsOneWidget);
-      await tester.tap(find.text('学伴已就绪'));
+      expect(find.text(appL10n.commonStopped), findsOneWidget);
+      await tester.tap(find.text(appL10n.commonStopped));
       await tester.pumpAndSettle();
       expect(localDetailsTaps, 0);
+      await tester.tap(find.byIcon(AppIcons.settings));
+      await tester.pumpAndSettle();
+      expect(settingsTaps, 1);
 
       for (final os in const ['android', 'ohos']) {
         final eduContainer = ProviderContainer(

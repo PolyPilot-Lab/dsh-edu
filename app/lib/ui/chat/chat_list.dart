@@ -1106,7 +1106,7 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
   Widget _buildRow(int index, {({BuildContext context, int slot})? forward}) {
     final row = _rows[index];
     final previous = index > 0 ? _rows[index - 1] : null;
-    final gap = _gapBefore(row, previous, _builtShapes);
+    final gap = _gapBefore(row, previous, _builtShapes, _builtEdu);
     final divided = _builtDivider != ThemeTurnDivider.none && previous != null && _isUser(row) && !_isUser(previous);
     final fresh = _fresh.remove(row.key);
     // A row's first appearance (fade in, settle) plays once: that build is
@@ -1173,14 +1173,19 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
 
   /// 换轮 24、同一轮 8、相邻过程行 0、卡片 12、脚注 4(全是 4 的倍数),
   /// 启用主题包时遵循主题声明的 [ThemeShapeSpec.turnGap] 与 [ThemeShapeSpec.inTurnGap]。
-  static double _gapBefore(ChatRow row, ChatRow? previous, [ThemeShapeSpec shapes = const ThemeShapeSpec()]) {
+  static double _gapBefore(
+    ChatRow row,
+    ChatRow? previous, [
+    ThemeShapeSpec shapes = const ThemeShapeSpec(),
+    bool edu = false,
+  ]) {
     if (previous == null) return 0;
     if (_isUser(row)) return _isUser(previous) ? shapes.inTurnGap : shapes.turnGap;
     if (_isProcess(row) && _isProcess(previous)) return 0;
     if (row is ApprovalRow || row is QuestionRow || row is ChangeCardRow || row is ArtifactCardRow) {
       return AppSpace.md;
     }
-    if (row is TurnFootnoteRow) return AppSpace.xs;
+    if (row is TurnFootnoteRow) return edu ? 0 : AppSpace.xs;
     return shapes.inTurnGap;
   }
 
@@ -1313,7 +1318,7 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
       onSecondLook: prompt == null || _hers || ref.read(secondLookProvider('dsh')).isEmpty
           ? null
           : () => _secondLook(chat),
-      footnote: footnote == null ? null : _footnote(footnote),
+      footnote: _builtEdu || footnote == null ? null : _footnote(footnote),
       onTap: stamp == null ? null : () => _toggleStamp(item.key),
       stamp: stamp == null ? null : MessageStampLine(id: item.key, open: _stamp, label: stamp),
     );
@@ -1516,7 +1521,7 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
         final model = rowRef.watch(chat.select((s) => s.model));
         if (model?.provider == deepSeekAccountRoute) return NoticeRow(item: notice, action: action, onAccount: true);
         final target = model?.provider == 'deepseek-official'
-            ? accountRouteFor(rowRef.watch(modelCatalogProvider).value, model!)
+            ? accountRouteFor(rowRef.watch(modelCatalogProvider).value, model!, edu: rowRef.watch(eduEditionProvider))
             : null;
         return NoticeRow(
           item: notice,
@@ -1697,10 +1702,12 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
       ),
       PendingRow(:final prompt) => _pendingBubble(prompt),
       AssistantRow(:final item, :final showActions, :final footnote) => _reply(item, showActions, footnote),
-      TurnFootnoteRow(:final trace) => Bleed(
-        horizontal: 8,
-        child: Align(alignment: Alignment.centerLeft, child: _footnote(trace)),
-      ),
+      TurnFootnoteRow(:final trace) => _builtEdu
+          ? const SizedBox.shrink()
+          : Bleed(
+              horizontal: 8,
+              child: Align(alignment: Alignment.centerLeft, child: _footnote(trace)),
+            ),
       ToolCallRow(:final item, :final card) => ToolRow(
         item: item,
         card: card,
@@ -1724,7 +1731,7 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
         row: row,
         settle: _settling.remove(row.key),
         buildRow: _rowWidget,
-        gapBefore: (r, prev) => _gapBefore(r, prev, _builtShapes),
+        gapBefore: (r, prev) => _gapBefore(r, prev, _builtShapes, _builtEdu),
         edu: _builtEdu,
       ),
       NoticeRowData(:final item) => _notice(item),

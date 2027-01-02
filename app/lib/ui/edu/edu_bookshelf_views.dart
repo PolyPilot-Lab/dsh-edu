@@ -117,58 +117,6 @@ class EduDrawerArchivedSubject {
   int get hashCode => Object.hash(id, name, materialCount, boardCount, spineColor);
 }
 
-/// Compact 34x34 top-bar button triggering bookshelf batch import.
-class EduBookshelfBatchImportButton extends StatelessWidget {
-  const EduBookshelfBatchImportButton({
-    super.key,
-    required this.onTap,
-  });
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final dark = theme.brightness == Brightness.dark;
-    final surfaces = DshSurfaces.maybeOf(context);
-    final fill = surfaces?.pill.fill ??
-        (dark ? Colors.white.withValues(alpha: 0.06) : Colors.white.withValues(alpha: 0.65));
-    final border = surfaces?.pill.hairline ?? scheme.onSurface.withValues(alpha: dark ? 0.09 : 0.08);
-    final tap = feelTap(onTap);
-
-    return Tooltip(
-      message: '批量导入',
-      child: Semantics(
-        button: true,
-        label: '批量导入',
-        onTap: tap,
-        excludeSemantics: true,
-        child: Pressable(
-          scale: 0.95,
-          behavior: HitTestBehavior.translucent,
-          child: Material(
-            color: fill,
-            shape: AppShape.outlined(border, radius: AppShape.sm, width: 0.6),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              key: const ValueKey('edu-drawer-batch-import'),
-              onTap: tap,
-              child: SizedBox(
-                width: 34,
-                height: 34,
-                child: Center(
-                  child: Icon(AppIcons.files, size: 17, color: scheme.onSurfaceVariant),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 /// Interactive wrapper for a subject notebook header adding right-click context
 /// menu, long-press action sheet builder, and compact trailing `⋯` trigger.
 class EduSubjectHeaderShell extends StatelessWidget {
@@ -266,71 +214,6 @@ class EduSubjectHeaderShell extends StatelessWidget {
               ),
             ),
         ],
-      ),
-    );
-  }
-}
-
-/// Compact 34x34 list/grid view toggle button placed in the bookshelf top action bar.
-class EduBookshelfViewToggleButton extends StatelessWidget {
-  const EduBookshelfViewToggleButton({
-    super.key,
-    required this.mode,
-    required this.onToggle,
-  });
-
-  final EduBookshelfViewMode mode;
-  final VoidCallback onToggle;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final dark = theme.brightness == Brightness.dark;
-    final surfaces = DshSurfaces.maybeOf(context);
-    final isGrid = mode == EduBookshelfViewMode.grid;
-    final label = isGrid ? '切换为列表视图' : '切换为图标视图';
-    final fill = isGrid
-        ? scheme.primary.withValues(alpha: dark ? 0.18 : 0.10)
-        : (surfaces?.pill.fill ??
-              (dark ? Colors.white.withValues(alpha: 0.06) : Colors.white.withValues(alpha: 0.65)));
-    final border = isGrid
-        ? scheme.primary.withValues(alpha: dark ? 0.34 : 0.24)
-        : (surfaces?.pill.hairline ?? scheme.onSurface.withValues(alpha: dark ? 0.09 : 0.08));
-    final tap = feelTap(onToggle);
-
-    return Tooltip(
-      message: label,
-      child: Semantics(
-        button: true,
-        toggled: isGrid,
-        label: label,
-        onTap: tap,
-        excludeSemantics: true,
-        child: Pressable(
-          scale: 0.95,
-          behavior: HitTestBehavior.translucent,
-          child: Material(
-            color: fill,
-            shape: AppShape.outlined(border, radius: AppShape.sm, width: 0.6),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              key: const ValueKey('edu-bookshelf-view-toggle'),
-              onTap: tap,
-              child: SizedBox(
-                width: 34,
-                height: 34,
-                child: Center(
-                  child: Icon(
-                    isGrid ? AppIcons.menu : AppIcons.panel,
-                    size: 17,
-                    color: isGrid ? scheme.primary : scheme.onSurfaceVariant,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
       ),
     );
   }
@@ -444,7 +327,7 @@ class EduMaterialGridTile extends StatelessWidget {
               Semantics(
                 button: tap != null,
                 checked: selecting ? selected : null,
-                label: '$fileName，${visual.badgeLabel}，$meta',
+                label: meta.isEmpty ? '$fileName，${visual.badgeLabel}' : '$fileName，${visual.badgeLabel}，$meta',
                 onTap: tap,
                 onLongPress: longPress,
                 excludeSemantics: true,
@@ -512,19 +395,21 @@ class EduMaterialGridTile extends StatelessWidget {
                             color: scheme.onSurface,
                           ),
                         ),
-                        const SizedBox(height: 3),
-                        Text(
-                          meta,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppType.tabular(
-                            theme.textTheme.labelSmall!.copyWith(
-                              fontSize: 10.5,
-                              height: 1.2,
-                              color: colors.textTertiary,
+                        if (meta.isNotEmpty) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            meta,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppType.tabular(
+                              theme.textTheme.labelSmall!.copyWith(
+                                fontSize: 10.5,
+                                height: 1.2,
+                                color: colors.textTertiary,
+                              ),
                             ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                   ),

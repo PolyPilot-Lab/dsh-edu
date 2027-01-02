@@ -16,6 +16,7 @@ import 'agent_transcript_cache.dart';
 import 'attachments.dart' show DraftAttachment, withUploadedFiles;
 import 'chat_state.dart' show PendingPrompt, SendMode;
 import 'connection_state.dart';
+import 'edu_edition.dart';
 import 'hosts_state.dart';
 import 'sessions_state.dart';
 import 'workspaces_state.dart';
@@ -1410,10 +1411,12 @@ class AgentChatController extends Notifier<AgentChatView> {
     _Problem.gone => appL10n.agentOpenGone,
     _Problem.ended => appL10n.agentSessionEnded,
     _Problem.unsure => appL10n.agentSubmitUnsure,
-    _Problem.other => switch (error) {
-      DshException(:final message) when message.isNotEmpty => message,
-      _ => '$error',
-    },
+    _Problem.other => ref.read(eduEditionProvider)
+        ? appL10n.stateUnexpectedError
+        : switch (error) {
+            DshException(:final message) when message.isNotEmpty => message,
+            _ => '$error',
+          },
   };
 }
 

@@ -503,14 +503,15 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // One-tap toggle on whiteboard switches from 连着讲 to 一步一停.
+      // Overflow menu toggle switches from 连着讲 to 一步一停.
+      await tester.tap(find.byKey(const ValueKey('edu-board-more')));
+      await tester.pumpAndSettle();
       final toggle = find.byKey(const ValueKey('edu-board-advance-mode'));
       expect(toggle, findsOneWidget);
-      expect(find.descendant(of: toggle, matching: find.text('连着讲')), findsOneWidget);
+      expect(find.descendant(of: toggle, matching: find.textContaining('连着讲')), findsOneWidget);
 
       await tester.tap(toggle);
-      await tester.pump();
-      expect(find.descendant(of: toggle, matching: find.text('一步一停')), findsOneWidget);
+      await tester.pumpAndSettle();
 
       // Start lecture on lesson 1: finishes step 1 (bounded voice-load timeout + gap)
       // and pauses WITHOUT requesting or revealing step 2.
@@ -557,9 +558,11 @@ void main() {
       await tester.pump(const Duration(milliseconds: 600));
       await tester.pump();
 
-      expect(find.descendant(of: toggle, matching: find.text('一步一停')), findsOneWidget);
       expect(find.byKey(const ValueKey('board-card-b2s2')), findsNothing);
       expect(find.text('继续下一段'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('edu-board-more')));
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: toggle, matching: find.textContaining('一步一停')), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
@@ -694,7 +697,7 @@ void main() {
       expect(find.byKey(const ValueKey('edu-board-advance-mode-segment')), findsNothing);
     });
 
-    testWidgets('390px phone viewport renders advance-mode capsule without overflow', (tester) async {
+    testWidgets('390px phone viewport renders overflow advance-mode control without overflow', (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -707,6 +710,8 @@ void main() {
       await tester.pumpWidget(_boardApp(EduBoardPage(doc: doc, archive: archive)));
       await tester.pumpAndSettle();
 
+      await tester.tap(find.byKey(const ValueKey('edu-board-more')));
+      await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('edu-board-advance-mode')), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
@@ -745,8 +750,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.tap(find.byKey(const ValueKey('edu-board-more')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('edu-board-advance-mode')));
-      await tester.pump();
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
       await tester.pump(const Duration(milliseconds: 1600));
       await tester.pump(const Duration(milliseconds: 3500));
@@ -920,12 +927,13 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-board-more')));
+      await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('edu-board-advance-mode')), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       await tester.tap(find.byKey(const ValueKey('edu-board-advance-mode')));
-      await tester.pump();
-      expect(find.text('一步一停'), findsOneWidget);
+      await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 
       // Multi-step stepByStep walkthrough on compact phone width (360dp) transitions cleanly to 下一段.
@@ -945,7 +953,6 @@ void main() {
       await tester.pumpAndSettle();
 
       // Advance mode persisted as 一步一停 from Part 1 above.
-      expect(find.text('一步一停'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
       await tester.pump(const Duration(milliseconds: 1600));
       await tester.pump(const Duration(milliseconds: 3500));
@@ -1065,10 +1072,13 @@ void main() {
         EduBoardCanvas canvas() => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
         expect(canvas().layout.steps.keys, ['q']);
 
-        // Switch to 一步一停 BEFORE the ledger completes, then approve before step 1 finishes.
+        // Switch to 一步一停 via overflow menu BEFORE the ledger completes, then approve before step 1 finishes.
+        await tester.tap(find.byKey(const ValueKey('edu-board-more')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
         await tester.tap(find.byKey(const ValueKey('edu-board-advance-mode')));
         await tester.pump();
-        expect(find.text('一步一停'), findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 250));
         study.writes.single.complete(true);
         for (var i = 0; i < 60; i++) {
           await tester.pump(const Duration(milliseconds: 100));

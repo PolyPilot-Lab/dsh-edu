@@ -562,6 +562,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.tap(find.byKey(const ValueKey('edu-drawer-more-actions')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('edu-drawer-add-subject')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('edu_intake_toggle_optional_upload')));

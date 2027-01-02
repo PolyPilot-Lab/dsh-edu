@@ -39,6 +39,8 @@ import '../edu/edu_image_crop_sheet.dart';
 import '../edu/edu_mastery_tier_selector.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_media_source_picker.dart';
+import '../edu/edu_native_retest.dart';
+import '../edu/edu_source_search_sheet.dart';
 import '../edu/edu_sprint_bar.dart';
 import '../edu/edu_sprint_setup_sheet.dart';
 import '../edu/edu_study_desk.dart';
@@ -121,7 +123,7 @@ import '../safe_mode/safe_mode_banner.dart';
 import '../session/exec_host_sheet.dart' show execHostLabel;
 import '../session/session_detail_page.dart';
 import '../settings/media_settings_page.dart' show MediaSettingsPage, showMediaInstallSheet, showMediaUnavailableSheet;
-import '../shell/adaptive/adaptive_layout.dart' show WindowClass;
+import '../shell/adaptive/adaptive_layout.dart' show LeftPane, WindowClass;
 import '../shell/adaptive/adaptive_scaffold.dart' show AdaptiveChrome, columnMedia;
 import '../shell/drawer/folder_sheets.dart';
 import '../terminal/terminal_open.dart';
@@ -620,6 +622,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   /// Optional single-lesson pacing preference for the unsent draft.
   EduMasteryTier? _masteryTier;
+
+  /// Ephemeral step-hint-only composer mode toggled by Home Desk 「解题提示」
+  /// without ever dumping canned prompt text into [_input].
+  bool _stepHintOnly = false;
   String _draftHostScope = '';
 
   /// Only this creation may own the composer's busy state.
@@ -752,6 +758,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _draftKey = key;
     _spoken = null;
     _editing = false;
+    _stepHintOnly = false;
     setState(() => _showDraft(ref.read(draftStoreProvider).drafts[key]));
   }
 
@@ -820,8 +827,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         _input.text,
         _drafts,
       );
-      if (_masteryTier != nextTier) {
-        setState(() => _masteryTier = nextTier);
+      if (_masteryTier != nextTier || _stepHintOnly) {
+        setState(() {
+          _masteryTier = nextTier;
+          _stepHintOnly = false;
+        });
       }
     });
     ref.listenManual(activeConnectionProvider.select((c) => c.value?.client), (_, _) => retireConnection());
@@ -829,13 +839,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // keep the client (an unknown SSH host falls back to this one).
     ref.listenManual(activeHostProvider, (previous, next) {
       if (previous == next) return;
-      // A -> B -> A host switches may coalesce before derived host scope updates.
+      // A → B → A may coalesce before the derived host scope is read, so
+      // rotate the draft scope too to invalidate any in-flight hint restore.
+      _draftScope = Object();
       _sprintRevision++;
       _dismissCornerToast();
-      if (_creating == null && _localError == null) return;
+      if (_creating == null && _localError == null && !_stepHintOnly) return;
       setState(() {
         _creating = null;
         _localError = null;
+        _stepHintOnly = false;
       });
     });
     ref.listenManual(eduBoardChatRailCollapsedProvider, (previous, next) {
@@ -929,7 +942,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       case EduFirstDayMilestone.passFirstClosedBook:
         final due = ref.read(studyLedgerProvider).value?.dueRetestItems().toList() ?? const <StudyLedgerItem>[];
         if (due.isNotEmpty) {
-          _openDueRetestPrompt();
+          unawaited(_openDueRetestPrompt());
         } else {
           _openStarterLessonBoard(profile);
         }
@@ -1249,20 +1262,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     try {
       final String sessionId;
       try {
-        sessionId = await ref
-            .read(sessionsProvider.notifier)
-            .create(
-              agentPreset: preset,
-              onPresetFallback: (missing, used) {
-                if (!ownsNewChat()) return;
-                final name = presets?.where((p) => p.id == used).firstOrNull?.name ?? used;
-                _toast(
-                  missing == null
-                      ? appL10n.chatPresetFallbackNoDefault(name)
-                      : appL10n.chatPresetFallback(missing, name),
-                );
-              },
-            );
+        sessionId = await SessionsController.withCreateCurrentCheck(
+          ownsNewChat,
+          () => ref
+              .read(sessionsProvider.notifier)
+              .create(
+                agentPreset: preset,
+                onPresetFallback: (missing, used) {
+                  if (!ownsNewChat()) return;
+                  final name = presets?.where((p) => p.id == used).firstOrNull?.name ?? used;
+                  _toast(
+                    missing == null
+                        ? appL10n.chatPresetFallbackNoDefault(name)
+                        : appL10n.chatPresetFallback(missing, name),
+                  );
+                },
+              ),
+        );
       } catch (e) {
         if (ownsNewChat()) {
           // Like a failed send: the kind and Host code only, never its message.
@@ -1390,6 +1406,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final typed = _input.text.trim();
     final drafts = _drafts;
     final masteryTier = _masteryTier;
+    final stepHintOnly = _stepHintOnly;
     if ((typed.isEmpty && drafts.isEmpty) || _creating != null || _syncWait != null) return;
     // Generation mode: an ordinary message whose first line is the
     // parameter header (media-generation §8, revision of 2026-10-28).
@@ -1452,6 +1469,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             _input.text.trim() != typed ||
             !identical(_drafts, drafts) ||
             _masteryTier != masteryTier ||
+            _stepHintOnly != stepHintOnly ||
             ref.read(composerQuoteProvider)[sessionId] != quote) {
           return;
         }
@@ -1466,6 +1484,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         _input.text.trim() != typed ||
         !identical(_drafts, drafts) ||
         _masteryTier != masteryTier ||
+        _stepHintOnly != stepHintOnly ||
         ref.read(composerQuoteProvider)[sessionId] != quote) {
       return;
     }
@@ -1474,6 +1493,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     setState(() {
       _drafts = const [];
       _masteryTier = null;
+      _stepHintOnly = false;
     });
     // A new message: the reply being read aloud is old news.
     ref.read(readAloudProvider.notifier).stop();
@@ -1532,6 +1552,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         text,
         boardTeachingNote: lecture ? eduBoardTeachingNote : null,
         masteryTier: activeMasteryTier,
+        stepHintOnly: edu && generate == null && stepHintOnly,
       );
       final declined = edu && !intent.isLearning && explicitlyDeclinesEduBoard(typed);
       final turn = intent.isLearning || declined ? EduBoardTurn(message, current) : null;
@@ -1600,6 +1621,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         quote: quote,
         handedSkills: handedSkills,
         masteryTier: masteryTier,
+        stepHintOnly: stepHintOnly && identical(_draftScope, scope) && sendSequence == _promptSendSequence,
       );
     }
   }
@@ -1631,6 +1653,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     String? quote,
     Set<DraftSkill> handedSkills = const {},
     EduMasteryTier? masteryTier,
+    bool stepHintOnly = false,
   }) {
     final quotes = ref.read(composerQuoteProvider.notifier);
     if (quote != null && ref.read(composerQuoteProvider)[sessionId] == null) {
@@ -1650,6 +1673,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         );
       }
       return;
+    }
+    if (stepHintOnly && _input.text.isEmpty && _drafts.isEmpty) {
+      setState(() => _stepHintOnly = true);
     }
     if (_drafts.isEmpty) setState(() => _drafts = attachments);
     if (_masteryTier == null && masteryTier != null && _input.text.isEmpty) {
@@ -1731,6 +1757,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     bool send = true,
   }) async {
     if (!_matchesHostScope(hostScope)) return;
+    final scope = _draftScope;
     if (send) {
       final client = ref.read(activeConnectionProvider).value?.client;
       if (client == null) return;
@@ -1739,8 +1766,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       if (ok || !_sameHost(client, hostScope)) return;
     }
     final (:quote, :body) = splitQuote(withoutAppNotes(text));
-    final masteryTier = isEduQuickReferencePrompt(body) ? null : extractEduMasteryTierFromPrompt(text);
-    _giveBack(sessionId, body, images, hostScope: hostScope, quote: quote, masteryTier: masteryTier);
+    final quickRef = isEduQuickReferencePrompt(body);
+    final masteryTier = quickRef ? null : extractEduMasteryTierFromPrompt(text);
+    _giveBack(
+      sessionId,
+      body,
+      images,
+      hostScope: hostScope,
+      quote: quote,
+      masteryTier: masteryTier,
+      stepHintOnly: !quickRef && identical(scope, _draftScope) && hasEduStepHintOnlyNote(text),
+    );
   }
 
   /// A selection sheet or board route can survive switching conversations.
@@ -1962,6 +1998,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _composerToast(_voice.active ? '请先结束语音输入，再开始白板讲解' : '请先退出底部输入框的生成模式，再开始白板讲解');
       return false;
     }
+    if (_stepHintOnly) {
+      _composerToast('请先退出解题提示模式，再开始白板讲解');
+      return false;
+    }
     if (_input.text.isNotEmpty ||
         _drafts.isNotEmpty ||
         _masteryTier != null ||
@@ -1977,54 +2017,61 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     return true;
   }
 
-  void _openDeskSubject(String subjectId) {
-    final bookshelf = ref.read(eduBookshelfProvider);
-    final onboardingState = ref.read(eduOnboardingProvider);
-    final book = bookshelf.bookById(subjectId);
-    if (book != null) {
-      unawaited(ref.read(eduBookshelfProvider.notifier).setActiveSubject(book.id));
-      final latestMaterial = book.materials.lastOrNull?.fileName;
-      final prompt = latestMaterial != null
-          ? '我想复习「${book.name}」（资料：《$latestMaterial》）：请先列出待独立过与到期复测题单，让我挑一道开始，不要直接给答案。'
-          : '我想复习「${book.name}」：请先按待独立过与到期复测帮我列出重点题单，让我挑一道开始，不要直接给答案。';
-      _compose(eduDeskPromptWithTutorStyle(prompt, onboardingState), quoteChip: false);
-      return;
+  void _toggleStepHintMode() {
+    Feel.tick();
+    final enabling = !_stepHintOnly;
+    setState(() => _stepHintOnly = enabling);
+    if (enabling) _focus.requestFocus();
+  }
+
+  Future<void> _openSourceSearch() async {
+    final hostScope = ref.read(eduHostScopeProvider);
+    try {
+      await ref.read(eduBookshelfProvider.notifier).ready;
+    } on EduBookshelfReadException {
+      // Proceed with whatever bookshelf state is already loaded in memory.
     }
-    final subjectName = subjectId.startsWith('ledger:') ? subjectId.substring('ledger:'.length) : subjectId;
-    if (subjectName.trim().isEmpty) return;
-    _compose(
-      eduDeskPromptWithTutorStyle(
-        '我想复习「${subjectName.trim()}」：先帮我列出待独立过的题单，让我挑一道开始。',
-        onboardingState,
+    if (!mounted || ref.read(eduHostScopeProvider) != hostScope) return;
+    final bookshelf = ref.read(eduBookshelfProvider);
+    await showEduSourceSearchSheet(
+      context,
+      bookshelf: bookshelf,
+      initialSubjectId: bookshelf.activeSubjectId,
+      onImportMaterial: () => unawaited(_openMaterialIntake()),
+      onOpenHit: (hit, query) => showEduMaterialSourceViewer(
+        context,
+        ref,
+        hit.book,
+        hit.material,
+        highlightQuery: query,
+        targetPageNumber: hit.pageNumber,
+        targetPageLabel: hit.pageLabel,
       ),
-      quoteChip: false,
     );
   }
 
-  void _openDueRetestPrompt() {
-    final due = ref.read(studyLedgerProvider).value?.dueRetestItems().toList() ?? const <StudyLedgerItem>[];
-    final onboardingState = ref.read(eduOnboardingProvider);
-    if (due.isEmpty) {
-      _compose(
-        eduDeskPromptWithTutorStyle(
-          '到期复测：请从待独立过题目中选取一题，生成换结构新题进行闭卷练习，暂不提供提示与答案。',
-          onboardingState,
-          closedBook: true,
-        ),
-        quoteChip: false,
-      );
-      return;
+  Future<void> _resumeDeskItem(StudyLedgerItem item) => openEduLedgerItemNative(context, ref, item);
+
+  void _openDeskSubject(String subjectId) {
+    final bookshelf = ref.read(eduBookshelfProvider);
+    final book = bookshelf.bookById(subjectId);
+    if (book != null) {
+      unawaited(ref.read(eduBookshelfProvider.notifier).setActiveSubject(book.id));
+      ref.read(eduBookshelfFocusSubjectProvider.notifier).focus(book.id);
+    } else {
+      ref.read(eduBookshelfFocusSubjectProvider.notifier).focus(subjectId);
     }
-    final preview = due.take(5).map((e) => e.key).join('、');
-    final more = due.length > 5 ? ' 等 ${due.length} 题' : '';
-    _compose(
-      eduDeskPromptWithTutorStyle(
-        '到期复测（共 ${due.length} 题：$preview$more）：请先为第 1 题「${due.first.key}」生成换结构新题，暂不提供提示与答案，待提交作答后再核验。',
-        onboardingState,
-        closedBook: true,
-      ),
-      quoteChip: false,
-    );
+    final layout = AdaptiveChrome.layoutOf(context);
+    if (layout?.left != LeftPane.sidebar) {
+      widget.onOpenDrawer?.call();
+    }
+  }
+
+  Future<void> _openDueRetestPrompt() async {
+    final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
+    final due = ledger.dueRetestItems().toList();
+    final target = due.isNotEmpty ? due : ledger.pendingItems.toList();
+    await showNativeLedgerRetest(context, ref, target);
   }
 
   bool Function() _captureSprintDraft({Object? runningQueue}) {
@@ -2443,6 +2490,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       drafts: _drafts,
       quote: ref.read(composerQuoteProvider)[sessionId],
       masteryTier: _masteryTier,
+      stepHintOnly: _stepHintOnly,
     );
   }
 
@@ -2457,6 +2505,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _input.text == intent.text &&
       identical(_drafts, intent.drafts) &&
       _masteryTier == intent.masteryTier &&
+      _stepHintOnly == intent.stepHintOnly &&
       ref.read(composerQuoteProvider)[intent.sessionId] == intent.quote;
 
   void _pickSendToolbarMode(SendMode mode) {
@@ -2503,20 +2552,30 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final client = ref.read(activeConnectionProvider).value?.client;
     if (client == null) return;
     final generation = client.mux.generation;
+    final scope = _draftScope;
     final lost = await ref.read(chatProvider(sessionId).notifier).sendNow(prompt);
     if (_matchesHostScope(hostScope) && _sameConnection(client, generation)) {
-      _giveBackLost(hostScope, sessionId, lost);
+      _giveBackLost(hostScope, sessionId, lost, scope);
     }
   }
 
   /// A waiting message taken out to go again did not make it back: into the
   /// composer, like any send that failed.
-  void _giveBackLost(String hostScope, String sessionId, List<PendingPrompt> lost) {
+  void _giveBackLost(String hostScope, String sessionId, List<PendingPrompt> lost, Object scope) {
     final prompt = lost.firstOrNull;
     if (prompt == null) return;
     final (:quote, :body) = splitQuote(withoutAppNotes(prompt.text));
-    final masteryTier = isEduQuickReferencePrompt(body) ? null : extractEduMasteryTierFromPrompt(prompt.text);
-    _giveBack(sessionId, body, prompt.attachments, hostScope: hostScope, quote: quote, masteryTier: masteryTier);
+    final quickRef = isEduQuickReferencePrompt(body);
+    final masteryTier = quickRef ? null : extractEduMasteryTierFromPrompt(prompt.text);
+    _giveBack(
+      sessionId,
+      body,
+      prompt.attachments,
+      hostScope: hostScope,
+      quote: quote,
+      masteryTier: masteryTier,
+      stepHintOnly: !quickRef && identical(scope, _draftScope) && hasEduStepHintOnlyNote(prompt.text),
+    );
   }
 
   /// "撤回" on a queued message: out of the inbox and back into the composer
@@ -2527,6 +2586,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (client == null) return;
     final generation = client.mux.generation;
     final readyNumber = client.mux.lastReadyGenerationNumber;
+    final scope = _draftScope;
     final ok = await ref.read(chatProvider(sessionId).notifier).withdrawQueued(prompt);
     if (!mounted ||
         !ok ||
@@ -2547,16 +2607,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       // The queue removal succeeded, but its text still belongs to that chat.
       // Preserve an existing draft as a whole, including its quote.
       if (ref.read(draftStoreProvider).drafts[sessionId]?.hasContentFor(hostScope) != true) {
-        _giveBackLost(hostScope, sessionId, [prompt]);
+        _giveBackLost(hostScope, sessionId, [prompt], scope);
       }
       return;
     }
     var restored = false;
     final text = withoutAppNotes(prompt.text);
     final (:quote, :body) = splitQuote(text);
-    final masteryTier = isEduQuickReferencePrompt(body) ? null : extractEduMasteryTierFromPrompt(prompt.text);
+    final quickRef = isEduQuickReferencePrompt(body);
+    final masteryTier = quickRef ? null : extractEduMasteryTierFromPrompt(prompt.text);
     final canRestoreText = _input.text.trim().isEmpty && text.isNotEmpty;
     final canRestoreAttachments = _drafts.isEmpty && prompt.attachments.isNotEmpty;
+    if (!quickRef &&
+        identical(scope, _draftScope) &&
+        _drafts.isEmpty &&
+        _input.text.trim().isEmpty &&
+        (canRestoreText || canRestoreAttachments) &&
+        hasEduStepHintOnlyNote(prompt.text)) {
+      setState(() => _stepHintOnly = true);
+    }
     if (_masteryTier == null &&
         masteryTier != null &&
         (canRestoreText || (canRestoreAttachments && _input.text.trim().isEmpty))) {
@@ -3023,6 +3092,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             dismissEditableFocus();
             await openTerminal(context, ref, sessionId: ref.read(currentSessionProvider));
           case 'export':
+            if (ref.read(eduEditionProvider)) return;
             final sessionId = ref.read(currentSessionProvider);
             if (sessionId == null) {
               _toast(appL10n.chatOpenChatFirst);
@@ -3116,9 +3186,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (client == null) return;
     final generation = client.mux.generation;
     final hostScope = ref.read(eduHostScopeProvider);
+    final scope = _draftScope;
     final lost = await ref.read(chatProvider(sessionId).notifier).cancel();
     if (_matchesHostScope(hostScope) && _sameConnection(client, generation)) {
-      _giveBackLost(hostScope, sessionId, lost);
+      _giveBackLost(hostScope, sessionId, lost, scope);
     }
   }
 
@@ -3133,9 +3204,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   void _onSuggestion(ChatSuggestion suggestion) {
-    if (ref.read(eduEditionProvider) && suggestion.label == eduBoardTutorialLabel) {
-      _openEduBoard(ref.read(currentSessionProvider));
-      return;
+    if (ref.read(eduEditionProvider)) {
+      switch (suggestion.label) {
+        case eduBoardTutorialLabel:
+          _openEduBoard(ref.read(currentSessionProvider));
+          return;
+        case '请给我一步提示':
+          _toggleStepHintMode();
+          return;
+        case '查讲义原页':
+          unawaited(_openSourceSearch());
+          return;
+        case '按科目查看待练习题':
+          unawaited(_openDueRetestPrompt());
+          return;
+      }
     }
     _input.value = TextEditingValue(
       text: suggestion.prompt,
@@ -3940,10 +4023,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                       onDropFileError: _composerToast,
                                       onSubmitBoardTopic: _submitHomeBoardTopic,
                                       onStartSprint: () => unawaited(_startQuickSprint()),
-                                      onResumeLast: (item) => resumeStudyLedgerItem(ref, item),
+                                      onToggleStepHint: _toggleStepHintMode,
+                                      stepHintActive: _stepHintOnly,
+                                      onSearchSource: () => unawaited(_openSourceSearch()),
+                                      onResumeLast: (item) => unawaited(_resumeDeskItem(item)),
                                       onOpenSubject: _openDeskSubject,
-                                      onQuickPrompt: (prompt) => _compose(prompt, quoteChip: false),
-                                      onOpenDueRetest: _openDueRetestPrompt,
+                                      onOpenDueRetest: () => unawaited(_openDueRetestPrompt()),
                                       onboardingProfile: showFirstDayChecklist ? deskOnboarding.profile : null,
                                       onTriggerMilestone: showFirstDayChecklist
                                           ? (milestone) => _handleFirstDayMilestone(milestone, deskOnboarding.profile)
@@ -3995,7 +4080,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                               onStartBoardLecture: edu && !splitActive
                                                   ? () => _openEduBoard(sessionId, autoStartLecture: true)
                                                   : null,
-                                              onResumeLast: edu ? (item) => resumeStudyLedgerItem(ref, item) : null,
+                                              onResumeLast: edu ? (item) => unawaited(_resumeDeskItem(item)) : null,
                                               options: edu
                                                   ? null
                                                   : NewChatOptions(
@@ -4181,7 +4266,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                       padding: const EdgeInsets.only(bottom: 8),
                                       child: ErrorBanner(
                                         message: error!,
-                                        details: errorDetail,
+                                        details: edu ? null : errorDetail,
                                         onDismiss: () {
                                           if (sessionId == null) {
                                             setState(() => _localError = null);
@@ -4455,7 +4540,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                             ? l10n.mediaHintVideo
                                             : l10n.mediaHintImage)
                                       : edu
-                                      ? (baseTheme.brightness == Brightness.dark ? '输入问题…' : '输入问题，或粘贴题目和讲义…')
+                                      ? (_stepHintOnly
+                                            ? '输入卡住的题，只给下一步提示…'
+                                            : baseTheme.brightness == Brightness.dark
+                                            ? '输入问题…'
+                                            : '输入问题，或粘贴题目和讲义…')
                                       : null,
                                   onSend: _send,
                                   onSendOptions: chat?.controlReady ?? true ? _sendOptions : null,
@@ -4493,18 +4582,31 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                       ),
                                       null => null,
                                     },
-                                    meta: !edu ||
-                                            generate != null ||
-                                            _masteryTier == null ||
-                                            isEduQuickReferencePrompt(_input.text)
+                                    meta: !edu || generate != null || isEduQuickReferencePrompt(_input.text)
                                         ? null
-                                        : EduMasteryTierDraftChip(
-                                            tier: _masteryTier!,
-                                            onRemove: () {
-                                              _dismissSendToolbar();
-                                              setState(() => _masteryTier = null);
-                                              _saveDraft();
-                                            },
+                                        : (_masteryTier == null && !_stepHintOnly)
+                                        ? null
+                                        : Wrap(
+                                            spacing: 6,
+                                            runSpacing: 6,
+                                            children: [
+                                              if (_stepHintOnly)
+                                                EduStepHintDraftChip(
+                                                  onRemove: () {
+                                                    _dismissSendToolbar();
+                                                    setState(() => _stepHintOnly = false);
+                                                  },
+                                                ),
+                                              if (_masteryTier != null)
+                                                EduMasteryTierDraftChip(
+                                                  tier: _masteryTier!,
+                                                  onRemove: () {
+                                                    _dismissSendToolbar();
+                                                    setState(() => _masteryTier = null);
+                                                    _saveDraft();
+                                                  },
+                                                ),
+                                            ],
                                           ),
                                     attachments: _drafts.isEmpty
                                         ? null
@@ -4886,6 +4988,7 @@ class _SendToolbarIntent {
     required this.text,
     required this.drafts,
     required this.quote,
+    required this.stepHintOnly,
     this.masteryTier,
   });
 
@@ -4897,6 +5000,7 @@ class _SendToolbarIntent {
   final String text;
   final List<DraftAttachment> drafts;
   final String? quote;
+  final bool stepHintOnly;
   final EduMasteryTier? masteryTier;
 }
 
@@ -4954,7 +5058,7 @@ List<EduDeskSubjectChip> _buildDeskSubjects(
     if (norm.isEmpty || archivedNorms.contains(norm) || !seenSubjects.add(norm)) continue;
     chips.add(
       EduDeskSubjectChip(
-        id: 'ledger:${subj.name}',
+        id: 'ledger-${subj.name}',
         name: subj.name,
         pendingCount: subj.pendingCount,
         dueRetestCount: subj.items.where((i) => i.isDueForRetest(now)).length,

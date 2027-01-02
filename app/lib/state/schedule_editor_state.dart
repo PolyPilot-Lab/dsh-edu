@@ -56,7 +56,7 @@ Future<String> startConversation(WidgetRef ref, ConversationPlan plan) async {
   if (conn == null) throw const DshClosedException('not connected');
   final String id;
   if (plan.workspaceId == null) {
-    id = await ref.read(sessionsProvider.notifier).create();
+    id = await SessionsController.withoutEduDefaultEffort(() => ref.read(sessionsProvider.notifier).create());
   } else {
     id = (await conn.client.createSession(workspaceId: plan.workspaceId)).sessionId;
     final safeMode = ref.read(localRuntimeProvider).status.inSafeMode;

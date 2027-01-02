@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'connection_state.dart';
+import 'edu_edition.dart';
 import 'hosts_state.dart';
 import 'read_list_cache.dart';
 import 'read_list_identity.dart';
@@ -180,14 +181,62 @@ bool isValidModelSelection(ModelCatalog? catalog, ModelSelection? selection) {
   return effort == null || model.efforts.any((entry) => entry.id == effort);
 }
 
-/// The effort [model] starts at when it is picked: the engine's own default
-/// when the model names one (DeepSeek: 高), else 中, else its lowest level
-/// that thinks, else the first. A custom provider's models name no default
-/// (the adapter only knows a route-wide one), and the engine runs a selection
-/// without an effort as not thinking: so picking one must say which.
-String? startingEffort(ModelInfo model) {
+String? _offEffortId(ModelInfo model) {
+  final ids = [for (final e in model.efforts) e.id];
+  if (ids.contains('off')) return 'off';
+  if (ids.contains('none')) return 'none';
+  return null;
+}
+
+/// Returns a `thinking=off` (or `'none'`) [ModelSelection] for [catalog]'s
+/// default model when the Host has no explicitly persisted reasoning effort
+/// (`defaultSelection.reasoningEffort == null`) and that model offers `'off'`
+/// or `'none'`. Returns `null` otherwise (including when an explicit effort is
+/// already persisted or the model does not support disabling thinking).
+ModelSelection? eduDefaultOffSelection(ModelCatalog? catalog) {
+  final selection = catalog?.defaultSelection;
+  if (selection == null || selection.reasoningEffort != null) return null;
+  final model = findModel(catalog, selection);
+  if (model == null) return null;
+  final off = _offEffortId(model);
+  if (off == null) return null;
+  return ModelSelection(provider: selection.provider, model: selection.model, reasoningEffort: off);
+}
+
+/// The selection shown by new-chat UI pills/chips before a session exists:
+/// an explicit [selection] wins; otherwise on a local EDU host with an
+/// unpersisted Host default, reflects the `thinking=off` effort Turn 1 will
+/// apply, falling back to [catalog]'s raw default selection.
+ModelSelection? effectiveNewChatSelection(
+  ModelSelection? selection,
+  ModelCatalog? catalog, {
+  required bool edu,
+  required bool isLocalHost,
+}) {
+  if (selection != null) return selection;
+  if (edu && isLocalHost) {
+    final eduOff = eduDefaultOffSelection(catalog);
+    if (eduOff != null) return eduOff;
+  }
+  return catalog?.defaultSelection;
+}
+
+/// The effort [model] starts at when it is picked.
+///
+/// In student EDU builds ([edu] == true), when no explicit user choice is
+/// supplied ([explicitEffort] is null or unsupported), models offering `'off'`
+/// or `'none'` start with thinking disabled to avoid hidden-CoT opening
+/// latency. Non-EDU builds preserve the upstream fallback: the engine's own
+/// default when the model names one (DeepSeek: 高), else 中, else its lowest
+/// level that thinks, else the first.
+String? startingEffort(ModelInfo model, {bool edu = eduEdition, String? explicitEffort}) {
   final ids = [for (final e in model.efforts) e.id];
   if (ids.isEmpty) return null;
+  if (explicitEffort != null && ids.contains(explicitEffort)) return explicitEffort;
+  if (edu) {
+    final off = _offEffortId(model);
+    if (off != null) return off;
+  }
   if (model.defaultEffort case final effort? when ids.contains(effort)) return effort;
   if (ids.contains('medium')) return 'medium';
   for (final id in ids) {
@@ -202,13 +251,12 @@ const deepSeekAccountRoute = 'deepseek-account';
 
 /// [selection]'s model on the DeepSeek account route, keeping its effort
 /// where the account offers it; null when the catalog lists no such model.
-ModelSelection? accountRouteFor(ModelCatalog? catalog, ModelSelection selection) {
+ModelSelection? accountRouteFor(ModelCatalog? catalog, ModelSelection selection, {bool edu = eduEdition}) {
   final model = findModel(catalog, ModelSelection(provider: deepSeekAccountRoute, model: selection.model));
   if (model == null) return null;
-  final keep = selection.reasoningEffort;
   return ModelSelection(
     provider: model.provider,
     model: model.id,
-    reasoningEffort: model.efforts.any((e) => e.id == keep) ? keep : startingEffort(model),
+    reasoningEffort: startingEffort(model, edu: edu, explicitEffort: selection.reasoningEffort),
   );
 }

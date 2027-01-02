@@ -600,6 +600,8 @@ void main() {
       addTearDown(tester.view.reset);
 
       final bridge = FakeVoiceBridge();
+      final records = <String?>[];
+      final firstSave = Completer<String?>();
       final openItem1 = EduMicroRetestItem(
         id: 'dup-open-id',
         subject: '人工智能',
@@ -631,6 +633,10 @@ void main() {
           Scaffold(
             body: EduMicroRetestSheet(
               items: [openItem1, openItem2],
+              onRecord: (item, answer, passed) {
+                records.add(answer);
+                return firstSave.future;
+              },
               autoBuildQueue: false,
               enableCountdownTimer: false,
             ),
@@ -657,10 +663,17 @@ void main() {
       await pumpFrames(tester);
       expect(find.textContaining('学习数据分布并生成新内容'), findsNothing);
 
+      expect(records, isEmpty);
+
       // Cancel dictation, then reveal item 1 and pick a mistake tag so '下一题' becomes enabled.
       await tester.tap(find.byKey(EduDictationMicButton.cancelButtonKey));
       await pumpFrames(tester);
       await tester.tap(find.byKey(EduMicroRetestSheet.revealButtonKey));
+      await pumpFrames(tester);
+      expect(records, [null]);
+      expect(find.textContaining('学习数据分布并生成新内容'), findsNothing);
+      expect(tester.widget<EduDictationMicButton>(find.byType(EduDictationMicButton)).enabled, isFalse);
+      firstSave.complete(null);
       await pumpFrames(tester);
       expect(find.textContaining('学习数据分布并生成新内容'), findsOneWidget);
       await tester.tap(find.byKey(EduMicroRetestSheet.mistakeChipKey(EduMistakeCategory.values.first)));
@@ -687,6 +700,13 @@ void main() {
       bridge.emit(const VoiceFinal('逐步加入高斯噪声'));
       await pumpFrames(tester);
       expect(tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.submitButtonKey)).onPressed, isNotNull);
+
+      await tester.tap(find.byKey(EduMicroRetestSheet.submitButtonKey));
+      await pumpFrames(tester);
+      // Dictation is scoped by index, but the shared ID was already revealed.
+      final field = tester.widget<TextField>(find.byKey(EduMicroRetestSheet.answerFieldKey));
+      expect(field.controller?.text, '逐步加入高斯噪声');
+      expect(records, [null]);
 
       // Exact math-expression retest item MUST NOT show the dictation mic button.
       await tester.pumpWidget(

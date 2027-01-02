@@ -228,4 +228,52 @@ abstract final class EduBoardStore {
       await prefs.setInt(_key('reveal', boardId, sessionId, hostScope), count);
     } catch (_) {}
   }
+
+  static const _penCasePosKey = 'edu_board.pencase_pos.v1';
+  static Future<void>? _penCaseWrites;
+  static int _penCaseRevision = 0;
+  static String? _pendingPenCasePosition;
+
+  /// Loads persisted normalized pen-case coordinates `(dx, dy)` in `[0.0, 1.0]`.
+  static Future<({double dx, double dy})?> loadPenCasePosition() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      // A newly mounted board can reopen before the previous drag reaches disk.
+      final raw = _pendingPenCasePosition ?? prefs.getString(_penCasePosKey);
+      if (raw == null || raw.isEmpty) return null;
+      final parts = raw.split(',');
+      if (parts.length != 2) return null;
+      final dx = double.tryParse(parts[0]);
+      final dy = double.tryParse(parts[1]);
+      if (dx == null || dy == null || !dx.isFinite || !dy.isFinite) return null;
+      return (dx: dx.clamp(0.0, 1.0), dy: dy.clamp(0.0, 1.0));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Persists normalized pen-case coordinates `(dx, dy)` in `[0.0, 1.0]`.
+  static Future<void> savePenCasePosition(double dx, double dy) {
+    if (!dx.isFinite || !dy.isFinite) return Future<void>.value();
+    final revision = ++_penCaseRevision;
+    final value = '${dx.clamp(0.0, 1.0).toStringAsFixed(4)},${dy.clamp(0.0, 1.0).toStringAsFixed(4)}';
+    _pendingPenCasePosition = value;
+    final previous = _penCaseWrites;
+    return _penCaseWrites = () async {
+      try {
+        if (previous != null) await previous;
+        if (revision != _penCaseRevision) return;
+        final prefs = await SharedPreferences.getInstance();
+        if (revision != _penCaseRevision) return;
+        await prefs.setString(_penCasePosKey, value);
+      } catch (_) {
+        // Layout preferences are best effort; keep later saves runnable.
+      } finally {
+        if (revision == _penCaseRevision) {
+          _pendingPenCasePosition = null;
+          _penCaseWrites = null;
+        }
+      }
+    }();
+  }
 }
