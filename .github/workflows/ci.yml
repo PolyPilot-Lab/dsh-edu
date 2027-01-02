@@ -144,6 +144,10 @@ jobs:
             test/chat/dock/dock_stack_test.dart \
             test/desktop/quit_agents_test.dart \
             test/speech/edge_tts_test.dart \
+            test/speech/edge_handoff_alignment_test.dart \
+            test/speech/read_aloud_prefetch_test.dart \
+            test/speech/speech_out_test.dart \
+            test/speech/speech_out_word_progress_test.dart \
             test/companion/companion_voice_test.dart \
             test/companion/companion_voice_source_test.dart \
             test/companion/companion_voice_boundaries_test.dart \
