@@ -362,7 +362,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   final GlobalKey _penCaseKey = GlobalKey();
   // Normalized pen-case position in [0..1] × [0..1]; default is right-edge center on all screens.
   Offset _penCaseFrac = const Offset(1.0, 0.5);
-  bool _penCaseDragging = false;
+  bool get _penCaseDragging => _penCaseDragStartPx != null;
+  late ({bool left, bool right}) _penCaseStartDock;
   bool _penCasePosEdited = false;
   Offset? _penCaseDragStartPx;
   Offset _penCaseDragDelta = Offset.zero;
@@ -370,6 +371,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   bool get _penCaseDockedLeft => _penCaseFrac.dx <= 0.15;
   bool get _penCaseDockedRight => _penCaseFrac.dx >= 0.85;
+  ({bool left, bool right}) get _penCaseDock => (left: _penCaseDockedLeft, right: _penCaseDockedRight);
   bool get _penCaseOnRight => _penCaseFrac.dx >= 0.5;
   Set<String> _circledStepIds = const {};
   EduLassoRegionHit? _activeLassoRegion;
@@ -1719,11 +1721,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   void _startPenCaseDrag(Offset currentPx) {
     _penCasePosEdited = true;
-    _penCaseDragStartPx = currentPx;
+    _penCaseStartDock = _penCaseDock;
     _penCaseDragDelta = Offset.zero;
-    if (!_penCaseDragging) {
-      setState(() => _penCaseDragging = true);
-    }
+    setState(() => _penCaseDragStartPx = currentPx);
   }
 
   void _updatePenCaseDrag(
@@ -1743,12 +1743,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     setState(() => _penCaseFrac = Offset(fx, fy));
   }
 
-  void _endPenCaseDrag({
-    required double minX,
-    required double maxX,
-    required bool hadLeftDock,
-    required bool hadRightDock,
-  }) {
+  void _endPenCaseDrag({required double minX, required double maxX}) {
+    if (!_penCaseDragging) return;
     const snapMargin = 16.0;
     final px = minX + (maxX - minX) * _penCaseFrac.dx;
     var fx = _penCaseFrac.dx;
@@ -1757,14 +1753,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     } else if (maxX - px <= snapMargin) {
       fx = 1.0;
     }
-    _penCaseDragStartPx = null;
     _penCaseDragDelta = Offset.zero;
     setState(() {
-      _penCaseDragging = false;
+      _penCaseDragStartPx = null;
       _penCaseFrac = Offset(fx, _penCaseFrac.dy);
     });
     unawaited(EduBoardStore.savePenCasePosition(_penCaseFrac.dx, _penCaseFrac.dy));
-    if (hadLeftDock != _penCaseDockedLeft || hadRightDock != _penCaseDockedRight) {
+    if (_penCaseStartDock != _penCaseDock) {
       if (_overview) {
         _fitOverview();
       } else if (!_detached) {
@@ -4411,8 +4406,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
               final penBottomReserve = bottomPad + 60.0;
               final penAvailW = math.max(0.0, width - penMargin * 2);
               final penAvailH = math.max(48.0, constraints.maxHeight - penTopMin - penBottomReserve);
-              var dragStartLeftDock = _penCaseDockedLeft;
-              var dragStartRightDock = _penCaseDockedRight;
 
               ({double maxX, double maxY}) dragSpan() {
                 final penBox = _penCaseKey.currentContext?.findRenderObject() as RenderBox?;
@@ -4425,8 +4418,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
               }
 
               void beginDrag() {
-                dragStartLeftDock = _penCaseDockedLeft;
-                dragStartRightDock = _penCaseDockedRight;
                 final span = dragSpan();
                 _startPenCaseDrag(
                   Offset(
@@ -4448,13 +4439,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
               }
 
               void finishDrag() {
-                final span = dragSpan();
-                _endPenCaseDrag(
-                  minX: 0.0,
-                  maxX: span.maxX,
-                  hadLeftDock: dragStartLeftDock,
-                  hadRightDock: dragStartRightDock,
-                );
+                _endPenCaseDrag(minX: 0.0, maxX: dragSpan().maxX);
               }
 
               return Positioned(

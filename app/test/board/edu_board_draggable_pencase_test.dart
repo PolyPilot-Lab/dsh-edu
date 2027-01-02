@@ -35,7 +35,7 @@ EduBoardDoc _sampleDoc() => parseEduBoard('''
 ''')!;
 
 void main() {
-  testWidgets('pen case defaults to the right edge on both phone and tablet viewports', (tester) async {
+  testWidgets('phone and tablet cards clear the default right dock and a multi-frame drag to the left', (tester) async {
     for (final size in [const Size(360, 740), const Size(1280, 840)]) {
       SharedPreferences.setMockInitialValues({});
       tester.view.physicalSize = size;
@@ -56,6 +56,22 @@ void main() {
       final card = tester.getRect(find.byType(EduBoardCard));
       expect(dock.right, closeTo(size.width - 10.0, 2.0));
       expect(card.overlaps(dock), isFalse, reason: 'size=$size card=$card dock=$dock');
+
+      // Rebuild between pointer moves, as on a real drag across the board.
+      final handle = find.byKey(const ValueKey('side-pencase-drag-handle'));
+      await tester.tap(handle);
+      await tester.pump();
+      expect(await EduBoardStore.loadPenCasePosition(), isNull);
+      final gesture = await tester.startGesture(tester.getCenter(handle));
+      await gesture.moveBy(const Offset(-40, 0));
+      await tester.pump();
+      await gesture.moveBy(Offset(-size.width, 0));
+      await tester.pump();
+      await gesture.up();
+      await tester.pumpAndSettle();
+      final left = tester.getRect(find.byKey(const ValueKey('edu-board-side-pencase')));
+      expect(left.left, closeTo(10, 2));
+      expect(tester.getRect(find.byType(EduBoardCard)).overlaps(left), isFalse, reason: 'size=$size');
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
