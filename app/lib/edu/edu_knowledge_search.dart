@@ -105,7 +105,7 @@ final class EduSearchDocument {
       subtitle: '抽取待复测和到期题目做 3 分钟闭卷自测',
       body: '开始 3 分钟闭卷小测，优先抽待复测和到期的题目。',
       shortcut: '⌘R',
-      tags: const ['闪击', '复测', '闭卷', '3分钟', 'retest', 'flash', '错题', '刷题'],
+      tags: const ['闪击', '复测', '待独立过', '闭卷', '3分钟', 'retest', 'flash', '错题', '刷题'],
     ),
     command(
       id: 'start_focus_timer',

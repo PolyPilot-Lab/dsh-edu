@@ -330,7 +330,11 @@ final class EduFeynmanRubricScore {
     final nextBullets = <String>[
       if (!flags.contains(EduFeynmanDiagnosticFlag.peekedReference))
         '这一步看过原板书，得分上限 69 分且不算独立讲透；建议合上板书换个例子重讲。',
-      ...feedbackBullets.where((b) => !b.startsWith('讲得很扎实')),
+      // Strip both current and pre-rename persisted independent-pass praise bullets
+      // so restored sessions cannot display contradictory mastery claims after a peek.
+      ...feedbackBullets.where(
+        (b) => !b.startsWith(_independentPassBulletPrefix) && !b.startsWith(_legacyIndependentPassBulletPrefix),
+      ),
     ];
     return EduFeynmanRubricScore(
       checkpointId: checkpointId,
@@ -1653,6 +1657,9 @@ bool _matchesBoundaryTrap(String explanation, String trap) {
 String? _namedConcepts(List<String> missed, int clarity, bool passed) =>
     !passed && clarity < 80 && missed.isNotEmpty ? missed.take(3).join('、') : null;
 
+const String _independentPassBulletPrefix = '讲得很扎实';
+const String _legacyIndependentPassBulletPrefix = '逻辑闭环扎实';
+
 List<String> _buildFeedbackBullets({
   required bool peekedReference,
   required EduFeynmanDiagnosticFlag? hint,
@@ -1685,7 +1692,7 @@ List<String> _buildFeedbackBullets({
     bullets.add('可进一步解释核心概念：$namedConcepts。');
   }
   if (passedIndependently) {
-    bullets.add('讲得很扎实！核心直觉、边界条件和推导过程都到位了，这一步独立讲透。');
+    bullets.add('$_independentPassBulletPrefix！核心直觉、边界条件和推导过程都到位了，这一步独立讲透。');
   }
   return bullets;
 }

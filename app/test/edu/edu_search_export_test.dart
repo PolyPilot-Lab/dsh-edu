@@ -448,6 +448,12 @@ void main() {
       expect(prefixHits, isNotEmpty);
       expect(prefixHits.first.document.id, 'material:mat_la_01:p14');
     });
+
+    test('defaultStudioCommands keeps search recall for 待独立过 alongside 待复测', () {
+      final index = EduKnowledgeSearchIndex(documents: EduSearchDocument.defaultStudioCommands());
+      expect(index.search('待复测').map((h) => h.document.id), contains('cmd:start_flash_retest'));
+      expect(index.search('待独立过').map((h) => h.document.id), contains('cmd:start_flash_retest'));
+    });
   });
 
   group('EduCheatSheetExporter', () {

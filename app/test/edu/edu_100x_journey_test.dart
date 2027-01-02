@@ -1351,7 +1351,7 @@ void main() {
         );
         expect(blockedEvent, isNotNull);
         expect(blockedEvent!.tone, EduStudyEventTone.alert);
-        expect(blockedEvent.title, contains('看过提示后需换题重做'));
+        expect(blockedEvent.title, contains('看过提示或答案后需换题重做'));
 
         final verifyEvent = parseEduStudyToolEvent(
           toolName: 'bash',

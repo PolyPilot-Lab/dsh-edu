@@ -115,12 +115,55 @@ void main() {
       final assistedSelfCheck = parseEduStudyToolEvent(
         toolName: 'bash',
         commandOrArgs: 'node ledger.mjs self-check --key "商法/要约辨析" --result ok',
-        output: '{"ok": true, "item": {"key": "商法/要约辨析", "status": "assisted_or_gap"}}',
+        output: '{"ok": true, "item": {"key": "商法/要约辨析", "status": "assisted_or_gap", "assisted": true}}',
         running: false,
       );
       expect(assistedSelfCheck, isNotNull);
       expect(assistedSelfCheck!.title, '◐ 看过提示 · 商法/要约辨析');
       expect(assistedSelfCheck.tone, EduStudyEventTone.warm);
+
+      final viewedSelfCheck = parseEduStudyToolEvent(
+        toolName: 'bash',
+        commandOrArgs: 'node ledger.mjs self-check --key "商法/要约辨析" --result ok',
+        output:
+            '{"ok": true, "item": {"key": "商法/要约辨析", "status": "assisted_or_gap", "assisted": false, "seenAnswer": true}}',
+        running: false,
+      );
+      expect(viewedSelfCheck, isNotNull);
+      expect(viewedSelfCheck!.title, '◐ 已看原页或答案 · 商法/要约辨析');
+      expect(viewedSelfCheck.tone, EduStudyEventTone.warm);
+
+      final viewedAndAssistedSelfCheck = parseEduStudyToolEvent(
+        toolName: 'bash',
+        commandOrArgs: 'node ledger.mjs self-check --key "商法/要约辨析" --result ok',
+        output:
+            '{"ok": true, "item": {"key": "商法/要约辨析", "status": "assisted_or_gap", "assisted": true, "seenAnswer": true}}',
+        running: false,
+      );
+      expect(viewedAndAssistedSelfCheck, isNotNull);
+      expect(viewedAndAssistedSelfCheck!.title, '◐ 看过提示和答案 · 商法/要约辨析');
+      expect(viewedAndAssistedSelfCheck.tone, EduStudyEventTone.warm);
+
+      final gapCheck = parseEduStudyToolEvent(
+        toolName: 'bash',
+        commandOrArgs: 'node ledger.mjs check --key "高数/第3题" --result assisted_or_gap',
+        output:
+            '{"ok": true, "item": {"key": "高数/第3题", "status": "assisted_or_gap", "assisted": false, "seenAnswer": false}}',
+        running: false,
+      );
+      expect(gapCheck, isNotNull);
+      expect(gapCheck!.title, '◐ 有漏待换题 · 高数/第3题');
+      expect(gapCheck.tone, EduStudyEventTone.warm);
+
+      final opaqueAssistedOrGap = parseEduStudyToolEvent(
+        toolName: 'bash',
+        commandOrArgs: 'node ledger.mjs self-check --key "商法/要约辨析" --result ok',
+        output: '{"ok": true, "item": {"key": "商法/要约辨析", "status": "assisted_or_gap"}}',
+        running: false,
+      );
+      expect(opaqueAssistedOrGap, isNotNull);
+      expect(opaqueAssistedOrGap!.title, '◐ 待换题重做 · 商法/要约辨析');
+      expect(opaqueAssistedOrGap.tone, EduStudyEventTone.warm);
 
       final needsReview = parseEduStudyToolEvent(
         toolName: 'bash',
@@ -141,7 +184,7 @@ void main() {
       expect(blocked, isNotNull);
       expect(blocked!.failed, isTrue);
       expect(blocked.tone, EduStudyEventTone.alert);
-      expect(blocked.title, '看过提示后需换题重做 · 高数/第3题');
+      expect(blocked.title, '看过提示或答案后需换题重做 · 高数/第3题');
       expect(blocked.detail, contains('不能直接记独立过'));
     });
 
@@ -176,7 +219,8 @@ void main() {
         running: false,
       );
       expect(retestGap, isNotNull);
-      expect(retestGap!.tone, EduStudyEventTone.warm);
+      expect(retestGap!.title, '◐ 还有漏点，待巩固 · 概率/第5题v2');
+      expect(retestGap.tone, EduStudyEventTone.warm);
     });
 
     test('blocked results describe the ledger reason without assuming a hint was used', () {
@@ -185,8 +229,21 @@ void main() {
         ('retest --result pass', 'not_independent_pass', '{"status":"needs_review"}', '请先独立过关再复测'),
         ('retest --result pass', 'assisted_attempt', '{"assisted":true}', '看过提示后需换题重做'),
         ('retest --result pass', 'assisted_attempt', '{"seenAnswer":true}', '看过原页或答案后需换题重做'),
+        ('retest --result pass', 'assisted_attempt', '{"status":" VIEWED "}', '看过原页或答案后需换题重做'),
+        ('retest --result pass', 'assisted_attempt', '{"assisted":true,"seenAnswer":true}', '看过提示和答案后需换题重做'),
+        (
+          'retest --result pass',
+          'assisted_attempt',
+          '{"status":"assisted_or_gap","assisted":false,"seenAnswer":false}',
+          '这道题需换新题独立重做',
+        ),
+        ('retest --result pass', 'assisted_attempt', 'null', '看过提示或答案后需换题重做'),
         ('pass', 'same_key_variant', 'null', '变式题号不能与原题相同'),
         ('check --result independent_pass', 'used_variant', '{"status":"self_checked"}', '这道变式已做过，请换题'),
+        ('check --result independent_pass', 'used_variant', '{"status":"viewed"}', '这道变式已有记录，请换题'),
+        ('check --result independent_pass', 'used_variant', '{"status":"missing_source"}', '这道变式已有记录，请换题'),
+        ('pass', 'unknown_reason', 'null', '学习记录暂未保存'),
+        ('check --result independent_pass', 'unknown_reason', 'null', '学习记录暂未保存'),
         ('retest --result pass', 'unknown_reason', 'null', '复测记录暂未保存'),
       ]) {
         final event = parseEduStudyToolEvent(
@@ -232,8 +289,29 @@ void main() {
       );
       expect(listPending, isNotNull);
       expect(listPending!.kind, EduStudyEventKind.list);
-      expect(listPending.title, '已查看高数账本 · 4 题待复测');
+      expect(listPending.title, '已查看高数记录 · 4 题待复测');
+      expect(listPending.detail, '科目筛选：高数 · 仅查看待复测题目');
       expect(listPending.tone, EduStudyEventTone.neutral);
+
+      final listFailed = parseEduStudyToolEvent(
+        toolName: 'bash',
+        commandOrArgs: 'node ledger.mjs list',
+        output: '{"ok": false}',
+        running: false,
+      );
+      expect(listFailed, isNotNull);
+      expect(listFailed!.title, '读取学习记录失败');
+      expect(listFailed.detail, '未能读取学习记录');
+      expect(listFailed.tone, EduStudyEventTone.alert);
+
+      final resetDone = parseEduStudyToolEvent(
+        toolName: 'bash',
+        commandOrArgs: 'node ledger.mjs reset --key "高数/第3题"',
+        output: '{"ok": true}',
+        running: false,
+      );
+      expect(resetDone, isNotNull);
+      expect(resetDone!.title, '已清理学习记录 · 高数/第3题');
     });
 
     test('parses verify-math via ledger subcommand, standalone script, and direct tool', () {
@@ -383,7 +461,7 @@ void main() {
         expect(find.text('✓ 符号核验通过'), findsOneWidget);
         expect(find.text('？ 缺少参考 · 留草稿待核对'), findsOneWidget);
         expect(find.text('正在符号核验'), findsOneWidget);
-        expect(find.text('看过提示后需换题重做 · 高数/第3题'), findsOneWidget);
+        expect(find.text('看过提示或答案后需换题重做 · 高数/第3题'), findsOneWidget);
 
         // Collapsed by default: no developer terminal details visible.
         expect(find.textContaining('node ledger.mjs assist'), findsNothing);

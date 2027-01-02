@@ -425,6 +425,26 @@ void main() {
       expect(peekedLater.stateFor('s1').passedIndependently, isFalse);
       expect(peekedLater.stateFor('s1').latestScore!.flags, contains(EduFeynmanDiagnosticFlag.peekedReference));
       expect(peekedLater.stateFor('s1').latestScore!.weightedScore, lessThan(75));
+      expect(peekedLater.stateFor('s1').latestScore!.feedbackBullets, isNot(anyElement(startsWith('讲得很扎实'))));
+      expect(peekedLater.stateFor('s1').latestScore!.feedbackBullets, anyElement(contains('看过原板书')));
+
+      // Case 3: Restored legacy session whose persisted independent-pass bullet
+      // still starts with '逻辑闭环扎实' must also drop that praise bullet on peek.
+      final legacyJson = passedFirst.toJson();
+      final legacyStates = legacyJson['states']! as List<Object?>;
+      final legacyS1 = legacyStates.first! as Map<String, Object?>;
+      final legacyLatest = Map<String, Object?>.from(legacyS1['latestScore']! as Map<Object?, Object?>);
+      legacyLatest['feedbackBullets'] = <String>[
+        '逻辑闭环扎实！核心直觉、边界前提与零套话推演全部达标，本步记为独立讲透。',
+      ];
+      legacyS1['latestScore'] = legacyLatest;
+      legacyS1['history'] = <Object?>[legacyLatest];
+      final restoredLegacy = EduFeynmanSession.fromJson(legacyJson);
+      final peekedLegacy = restoredLegacy.peekReference('s1');
+      final legacyBullets = peekedLegacy.stateFor('s1').latestScore!.feedbackBullets;
+      expect(legacyBullets, anyElement(contains('看过原板书')));
+      expect(legacyBullets, isNot(anyElement(startsWith('逻辑闭环扎实'))));
+      expect(legacyBullets, isNot(anyElement(startsWith('讲得很扎实'))));
     });
 
     test('passes high-quality causal explanations with boundary rigor cleanly (>= 80) and builds AI prompts', () {

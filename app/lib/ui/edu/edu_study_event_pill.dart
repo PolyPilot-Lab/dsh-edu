@@ -298,13 +298,20 @@ EduStudyToolEvent? _buildLedgerEvent({
   ]);
   final structure = _firstNonEmpty([opts['structure'], itemMap?['structure']?.toString()]);
   final subject = _firstNonEmpty([opts['subject']]);
+  final itemStatus = itemMap?['status']?.toString().trim().toLowerCase();
+  final seenAnswer = itemMap?['seenAnswer'] == true || itemStatus == 'viewed';
+  final assisted = itemMap?['assisted'] == true;
   final blocked = outputJson?['blocked']?.toString().trim();
   final isBlocked = !running && blocked != null && blocked.isNotEmpty;
   final blockedTitle = switch (blocked) {
     'not_independent_pass' => '请先独立过关再复测',
-    'assisted_attempt' when itemMap?['seenAnswer'] == true || itemMap?['status'] == 'viewed' => '看过原页或答案后需换题重做',
-    'assisted_attempt' => '看过提示后需换题重做',
+    'assisted_attempt' when seenAnswer && assisted => '看过提示和答案后需换题重做',
+    'assisted_attempt' when seenAnswer => '看过原页或答案后需换题重做',
+    'assisted_attempt' when assisted => '看过提示后需换题重做',
+    'assisted_attempt' when itemMap?['assisted'] == false => '这道题需换新题独立重做',
+    'assisted_attempt' => '看过提示或答案后需换题重做',
     'same_key_variant' => '变式题号不能与原题相同',
+    'used_variant' when itemStatus == 'viewed' || itemStatus == 'missing_source' => '这道变式已有记录，请换题',
     'used_variant' => '这道变式已做过，请换题',
     _ => null,
   };
@@ -412,8 +419,7 @@ EduStudyToolEvent? _buildLedgerEvent({
         'gap' => 'needs_review',
         _ => rawResult,
       };
-      final outputStatus = itemMap?['status']?.toString().trim().toLowerCase();
-      final resolvedStatus = outputStatus ?? mappedResult;
+      final resolvedStatus = itemStatus ?? mappedResult;
 
       final String title;
       final EduStudyEventTone tone;
@@ -430,7 +436,17 @@ EduStudyToolEvent? _buildLedgerEvent({
         title = withKey('✓ 已自核');
         tone = EduStudyEventTone.success;
       } else if (resolvedStatus == 'assisted_or_gap') {
-        title = withKey('◐ 看过提示');
+        if (seenAnswer && assisted) {
+          title = withKey('◐ 看过提示和答案');
+        } else if (seenAnswer) {
+          title = withKey('◐ 已看原页或答案');
+        } else if (assisted) {
+          title = withKey('◐ 看过提示');
+        } else if (itemMap?['assisted'] == false) {
+          title = withKey('◐ 有漏待换题');
+        } else {
+          title = withKey('◐ 待换题重做');
+        }
         tone = EduStudyEventTone.warm;
       } else if (resolvedStatus == 'needs_review') {
         title = withKey('◐ 待复测');
@@ -444,7 +460,7 @@ EduStudyToolEvent? _buildLedgerEvent({
         kind: EduStudyEventKind.check,
         title: title,
         detail: effectiveFailed
-            ? errorMsg ?? '本次核对结果未能写入学习账本'
+            ? errorMsg ?? '本次核对结果未能写入学习记录'
             : joinDetails([
                 if (variantOf != null) '对应原题：$variantOf',
                 if (structure != null) '结构：$structure',
@@ -459,8 +475,7 @@ EduStudyToolEvent? _buildLedgerEvent({
       );
 
     case 'retest':
-      final outputStatus = itemMap?['status']?.toString().trim().toLowerCase();
-      final retestGap = outputStatus == 'needs_review' || outputStatus == 'assisted_or_gap';
+      final retestGap = itemStatus == 'needs_review' || itemStatus == 'assisted_or_gap';
       return EduStudyToolEvent(
         kind: EduStudyEventKind.retest,
         title: running
@@ -471,7 +486,7 @@ EduStudyToolEvent? _buildLedgerEvent({
             ? withKey('◐ 还有漏点，待巩固')
             : withKey('✓ 复测通过'),
         detail: effectiveFailed
-            ? errorMsg ?? '复测结果未能写入学习账本'
+            ? errorMsg ?? '复测结果未能写入学习记录'
             : joinDetails([
                 if (variantOf != null) '对应原题：$variantOf',
                 if (structure != null) '变式结构：$structure',
@@ -502,7 +517,7 @@ EduStudyToolEvent? _buildLedgerEvent({
             ? '？ 缺少参考 · 留草稿待核对'
             : '？ 缺少参考 · $key · 留草稿待核对',
         detail: effectiveFailed
-            ? errorMsg ?? '缺参考状态未能写入学习账本'
+            ? errorMsg ?? '缺参考状态未能写入学习记录'
             : joinDetails([
                 if (note != null) '缺口说明：$note',
                 if (source != null) '出处：$source',
@@ -524,10 +539,10 @@ EduStudyToolEvent? _buildLedgerEvent({
       final pendingOnly = opts.containsKey('pending');
       final rawCount = outputJson?['count'];
       final count = rawCount is num ? rawCount.toInt() : null;
-      final scope = subject == null ? '学习账本' : '$subject账本';
+      final scope = subject == null ? '学习记录' : '$subject记录';
       final String title;
       if (running) {
-        title = subject == null ? '正在查看学习记录' : '正在查看$subject记录';
+        title = '正在查看$scope';
       } else if (effectiveFailed) {
         title = '读取学习记录失败';
       } else if (pendingOnly) {
@@ -539,10 +554,10 @@ EduStudyToolEvent? _buildLedgerEvent({
         kind: EduStudyEventKind.list,
         title: title,
         detail: effectiveFailed
-            ? errorMsg ?? '未能读取学习账本'
+            ? errorMsg ?? '未能读取学习记录'
             : joinDetails([
                 if (subject != null) '科目筛选：$subject',
-                if (pendingOnly) '仅查看待独立过题目',
+                if (pendingOnly) '仅查看待复测题目',
               ]),
         tone: effectiveFailed ? EduStudyEventTone.alert : EduStudyEventTone.neutral,
         running: running,
@@ -556,12 +571,12 @@ EduStudyToolEvent? _buildLedgerEvent({
       return EduStudyToolEvent(
         kind: EduStudyEventKind.reset,
         title: running
-            ? '正在清理学习账本记录'
+            ? '正在清理学习记录'
             : effectiveFailed
-            ? '清理学习账本失败'
+            ? '清理学习记录失败'
             : key == null
-            ? '已清理学习账本记录'
-            : '已清理学习账本 · $key',
+            ? '已清理学习记录'
+            : '已清理学习记录 · $key',
         detail: effectiveFailed ? errorMsg : null,
         tone: effectiveFailed ? EduStudyEventTone.alert : EduStudyEventTone.neutral,
         running: running,

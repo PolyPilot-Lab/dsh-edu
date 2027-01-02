@@ -124,6 +124,7 @@ jobs:
             test/chat/composer_insert_flow_test.dart \
             test/chat/draft_store_test.dart \
             test/chat/edu_chat_cleanup_test.dart \
+            test/chat/activity_copy_test.dart \
             test/drawer/edu_ledger_drawer_test.dart \
             test/settings/edge_tts_settings_test.dart \
             test/settings/privacy_edu_test.dart \
