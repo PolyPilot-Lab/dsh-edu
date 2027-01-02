@@ -38,6 +38,7 @@ final desktopNow = DateTime.fromMillisecondsSinceEpoch(hiveNow);
 /// The desktop's own sans (AppType.desktopFamily) from the test fonts, so a desktop test
 /// draws letters and not the test engine's boxes.
 Future<void> loadDesktopFonts() async {
+  await loadFontFromList(File('assets/fonts/Outfit-Latin.ttf').readAsBytesSync(), fontFamily: 'Outfit');
   final family = AppType.desktopFamily(Platform.operatingSystem);
   if (family == null) return;
   final folder = Platform.environment['DSH_TEST_FONT_DIR'] ?? '/usr/share/fonts/noto-cjk';

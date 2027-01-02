@@ -196,7 +196,7 @@ Future<void> _pumpDrawer(
 }
 
 void main() {
-  testWidgets('switches cleanly between 书架 / 待独立过 / 对话 tabs', (tester) async {
+  testWidgets('switches cleanly between 书架 / 待练习 / 对话 tabs', (tester) async {
     final tabChanges = <EduDrawerTab>[];
     await _pumpDrawer(
       tester,
@@ -215,7 +215,7 @@ void main() {
     expect(find.byKey(const ValueKey('edu-subject-card-subj-math')), findsOneWidget);
     expect(find.byKey(const ValueKey('fallback-chats-list')), findsNothing);
 
-    // Switch to 待独立过: ONLY pending items & due-retest indicators grouped by subject.
+    // Switch to 待练习: ONLY pending items & due-retest indicators grouped by subject.
     await tester.tap(find.byKey(const ValueKey('edu-drawer-tab-pending')));
     await tester.pumpAndSettle();
     expect(tabChanges, [EduDrawerTab.pending]);
@@ -350,7 +350,7 @@ void main() {
     await tester.pump();
     expect(openedLedger, _mathLedger[1]);
 
-    // Also verify tapping a ledger item from the 待独立过 tab triggers onOpenLedgerItem.
+    // Also verify tapping a ledger item from the 待练习 tab triggers onOpenLedgerItem.
     await tester.tap(find.byKey(const ValueKey('edu-drawer-tab-pending')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('edu-pending-item-高数/期末卷-T3')));
@@ -370,7 +370,10 @@ void main() {
     );
 
     expect(find.byKey(const ValueKey('edu-bookshelf-empty')), findsOneWidget);
-    expect(find.text('把今天要学的摆上书桌'), findsOneWidget);
+    expect(find.text('摆上书桌'), findsOneWidget);
+    expect(find.text('导入试卷或课件，分科收录，逐题过关'), findsOneWidget);
+    expect(find.text('导入资料'), findsWidgets);
+    expect(find.text('示例白板'), findsOneWidget);
     expect(find.textContaining('没有对话'), findsNothing);
 
     await tester.tap(find.byKey(const ValueKey('edu-empty-import-cta')));
@@ -388,7 +391,7 @@ void main() {
     expect(find.text('全部已过关'), findsOneWidget);
   });
 
-  testWidgets('shows due-retest-only subject in 待独立过 tab even when ledger has 0 pending items', (tester) async {
+  testWidgets('shows due-retest-only subject in 待练习 tab even when ledger has 0 pending items', (tester) async {
     EduDrawerSubjectGroup? retested;
     const subjects = [
       EduDrawerSubjectGroup(

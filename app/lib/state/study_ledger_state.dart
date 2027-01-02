@@ -177,6 +177,13 @@ class StudyLedgerItem {
 
   bool get pending => status.pending;
 
+  // Passing a variant clears the old flags, but does not unsee the original.
+  bool get canRetestOriginal =>
+      !assisted &&
+      !seenAnswer &&
+      clearedBy == null &&
+      (status == StudyItemStatus.unattempted || status == StudyItemStatus.independentPass);
+
   /// Whether [nextReviewAt] is set and due at or before [now] (defaults to `DateTime.now()`).
   bool isDueForRetest([DateTime? now]) {
     final raw = nextReviewAt;
@@ -788,8 +795,7 @@ class StudyLedgerLocalWriter {
       item['assisted'] = false;
       item.remove('seenAnswer');
       if (!wasIndependentPass || item['nextReviewAt'] is! String) {
-        item['reviewStage'] = 0;
-        item['nextReviewAt'] = _addDaysIso(utcNow, studyRetestIntervalDays[0]);
+        _scheduleReview(item, utcNow, 0);
       }
       if (trimmedVariantOf.isNotEmpty) item['variantOf'] = trimmedVariantOf;
       if (trimmedStructure.isNotEmpty) item['structure'] = trimmedStructure;
@@ -802,8 +808,7 @@ class StudyLedgerLocalWriter {
           orig['assisted'] = false;
           orig.remove('seenAnswer');
           orig['clearedBy'] = trimmedKey;
-          orig['reviewStage'] = 0;
-          orig['nextReviewAt'] = _addDaysIso(utcNow, studyRetestIntervalDays[0]);
+          _scheduleReview(orig, utcNow, 0);
           orig['updatedAt'] = nowIso;
         }
       }
@@ -881,6 +886,55 @@ class StudyLedgerLocalWriter {
     }, now: now);
   }
 
+  /// The drawer shows feedback immediately, even if the student closes the
+  /// sheet before rating the card. Persist that first verdict under the lock.
+  Future<StudyLedgerWriteResult> recordPendingRetest({
+    required StudyLedgerItem original,
+    required bool passed,
+    required bool Function() isCurrent,
+    Set<String> samePromptKeys = const {},
+    DateTime? now,
+  }) => _mutate((items, utcNow, nowIso) {
+    const stale = StudyLedgerWriteResult(ok: false, blocked: 'stale_retest');
+    if (!isCurrent() || !original.canRetestOriginal) return stale;
+    final item = _findItem(items, original.key);
+    if (item == null ||
+        item['status'] != original.status.wireValue ||
+        _trimOrNull(item['sessionId']) != _trimOrNull(original.sessionId) ||
+        (item['updatedAt'] ?? '') != original.updatedAt ||
+        _trimOrNull(item['nextReviewAt']) != original.nextReviewAt ||
+        (item['reviewStage'] ?? 0) != original.reviewStage ||
+        _hasViewedOrAssisted(item) ||
+        _trimOrNull(item['clearedBy']) != null) {
+      return stale;
+    }
+    for (final other in items) {
+      if (identical(other, item) || !samePromptKeys.contains(other['key'])) continue;
+      if (other['key'] == original.key || StudyLedgerItem.fromJson(other)?.canRetestOriginal != true) return stale;
+    }
+    final duePass = original.status == StudyItemStatus.independentPass;
+    if (duePass && !original.isDueForRetest(utcNow)) return stale;
+
+    item['updatedAt'] = nowIso;
+    if (passed) {
+      item['status'] = 'independent_pass';
+      _scheduleReview(item, utcNow, duePass ? original.reviewStage + 1 : 0);
+    } else {
+      // Both an explicit reveal and wrong-answer feedback show the solution.
+      item['seenAnswer'] = true;
+      item['status'] = 'needs_review';
+      item['reviewStage'] = 0;
+      item.remove('nextReviewAt');
+    }
+    return StudyLedgerWriteResult(ok: true, item: StudyLedgerItem.fromJson(item));
+  }, now: now);
+
+  static void _scheduleReview(Map<String, Object?> item, DateTime utcNow, int stage) {
+    final next = stage.clamp(0, studyRetestIntervalDays.length - 1);
+    item['reviewStage'] = next;
+    item['nextReviewAt'] = _addDaysIso(utcNow, studyRetestIntervalDays[next]);
+  }
+
   /// Advances spaced-retest stage (`1d -> 3d -> 7d -> 14d`) on pass, or resets to
   /// `needs_review` + stage 0 on fail. Passing requires existing unassisted `independent_pass`.
   Future<StudyLedgerWriteResult> recordRetest({
@@ -926,7 +980,6 @@ class StudyLedgerLocalWriter {
         final curStage = rawStage is num && rawStage.isFinite
             ? rawStage.floor().clamp(0, studyRetestIntervalDays.length - 1)
             : 0;
-        final nextStage = (curStage + 1).clamp(0, studyRetestIntervalDays.length - 1);
         existing['updatedAt'] = nowIso;
         _applyMetadata(
           existing,
@@ -937,8 +990,7 @@ class StudyLedgerLocalWriter {
           note: note,
           mistake: mistake,
         );
-        existing['reviewStage'] = nextStage;
-        existing['nextReviewAt'] = _addDaysIso(utcNow, studyRetestIntervalDays[nextStage]);
+        _scheduleReview(existing, utcNow, curStage + 1);
         return StudyLedgerWriteResult(ok: true, item: StudyLedgerItem.fromJson(existing));
       }
 

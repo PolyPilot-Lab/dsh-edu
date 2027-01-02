@@ -291,7 +291,7 @@ void main() {
         );
         await tester.tap(find.text('打开导入'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('拍照/选图'));
+        await tester.tap(find.text('图片'));
         await tester.pumpAndSettle();
         await tester.tap(find.text(source));
         await tester.pumpAndSettle();
@@ -393,7 +393,7 @@ void main() {
           ),
         ),
       );
-      for (final label in ['打开导入', '点击选择试卷或课件文件', '更换']) {
+      for (final label in ['打开导入', '选择试卷或讲义', '更换']) {
         await tester.tap(find.text(label));
         await tester.pumpAndSettle();
       }
@@ -402,7 +402,7 @@ void main() {
       await tester.tap(find.text('更换'));
       await tester.pumpAndSettle();
       expect(find.text('新文件超过大小限制'), findsNothing);
-      await tester.tap(find.text('遮答案先试做'));
+      await tester.tap(find.text('隐藏答案练习'));
       await tester.pumpAndSettle();
       expect(result?.sourceName, 'practice.txt');
       expect(tester.takeException(), isNull);
@@ -432,7 +432,7 @@ void main() {
 
       await tester.tap(find.text('打开导入'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('拍照/选图'));
+      await tester.tap(find.text('图片'));
       await tester.pumpAndSettle();
 
       expect(find.text('拍照'), findsOneWidget);
@@ -472,7 +472,7 @@ void main() {
       expect(find.text('worksheet_p3.png'), findsOneWidget);
       expect(picker.pickImagesLimits, [1, 1]);
 
-      await tester.tap(find.text('遮答案先试做'));
+      await tester.tap(find.text('隐藏答案练习'));
       await tester.pumpAndSettle();
 
       expect(intakeResult?.sourceName, 'worksheet_p3.png');
@@ -509,7 +509,7 @@ void main() {
 
       tester.widget<EduStudyDesk>(find.byType(EduStudyDesk)).onImportMaterial!();
       await pumpFrames(tester, 6);
-      await tester.tap(find.text('拍照/选图'));
+      await tester.tap(find.text('图片'));
       await pumpFrames(tester, 6);
 
       expect(find.text('拍照'), findsOneWidget);
@@ -560,7 +560,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('edu-drawer-add-subject')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('拍照/选图'));
+      await tester.tap(find.text('图片'));
       await tester.pumpAndSettle();
 
       expect(find.text('拍照'), findsOneWidget);

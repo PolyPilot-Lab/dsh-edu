@@ -22,7 +22,6 @@ import '../../board/edu_board_stream.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
 import '../../edu/edu_mastery_tier.dart';
-import '../../edu/edu_micro_retest_queue.dart';
 import '../../edu/edu_onboarding_profile.dart';
 import '../../edu/edu_source_redaction.dart';
 import '../../edu/edu_source_search.dart';
@@ -31,6 +30,7 @@ import '../../speech/call/chat_call.dart';
 import '../../speech/call/voice_call.dart' show CallConversation;
 import '../board/edu_board_followup_box.dart';
 import '../board/edu_board_hero_tile.dart';
+import '../edu/edu_studio_tokens.dart';
 import '../board/edu_board_page.dart';
 import '../board/edu_board_study.dart';
 import '../common/app_sheet.dart';
@@ -39,7 +39,7 @@ import '../edu/edu_image_crop_sheet.dart';
 import '../edu/edu_mastery_tier_selector.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_media_source_picker.dart';
-import '../edu/edu_micro_retest_sheet.dart';
+import '../edu/edu_native_retest.dart';
 import '../edu/edu_source_search_sheet.dart';
 import '../edu/edu_source_viewer_sheet.dart';
 import '../edu/edu_sprint_bar.dart';
@@ -837,10 +837,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       if (previous == next) return;
       // A → B → A may coalesce before the derived host scope is read.
       _sprintRevision++;
-      if (_creating == null && _localError == null) return;
+      if (_creating == null && _localError == null && !_stepHintOnly) return;
       setState(() {
         _creating = null;
         _localError = null;
+        _stepHintOnly = false;
       });
     });
     // Saved drafts arrive a moment after launch.
@@ -1482,6 +1483,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         quote: quote,
         handedSkills: handedSkills,
         masteryTier: masteryTier,
+        stepHintOnly: stepHintOnly && identical(_draftScope, scope) && sendSequence == _promptSendSequence,
       );
     }
   }
@@ -1513,6 +1515,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     String? quote,
     Set<DraftSkill> handedSkills = const {},
     EduMasteryTier? masteryTier,
+    bool stepHintOnly = false,
   }) {
     final quotes = ref.read(composerQuoteProvider.notifier);
     if (quote != null && ref.read(composerQuoteProvider)[sessionId] == null) {
@@ -1532,6 +1535,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         );
       }
       return;
+    }
+    if (stepHintOnly && _input.text.isEmpty && _drafts.isEmpty) {
+      setState(() => _stepHintOnly = true);
     }
     if (_drafts.isEmpty) setState(() => _drafts = attachments);
     if (_masteryTier == null && masteryTier != null && _input.text.isEmpty) {
@@ -1613,6 +1619,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     bool send = true,
   }) async {
     if (!_matchesHostScope(hostScope)) return;
+    final scope = _draftScope;
     if (send) {
       final client = ref.read(activeConnectionProvider).value?.client;
       if (client == null) return;
@@ -1622,7 +1629,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     final (:quote, :body) = splitQuote(withoutAppNotes(text));
     final masteryTier = isEduQuickReferencePrompt(body) ? null : extractEduMasteryTierFromPrompt(text);
-    _giveBack(sessionId, body, images, hostScope: hostScope, quote: quote, masteryTier: masteryTier);
+    _giveBack(
+      sessionId,
+      body,
+      images,
+      hostScope: hostScope,
+      quote: quote,
+      masteryTier: masteryTier,
+      stepHintOnly: identical(scope, _draftScope) && hasEduStepHintOnlyNote(text),
+    );
   }
 
   /// A selection sheet or board route can survive switching conversations.
@@ -1867,60 +1882,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     );
   }
 
-  Future<void> _recordMicroRetestSummary(EduMicroRetestSummary summary) async {
-    final writer = ref.read(studyLedgerWriterProvider);
-    final sessionId = ref.read(currentSessionProvider);
-    for (final attempt in summary.attempts) {
-      if (attempt.outcome == EduRetestOutcome.independentPass) {
-        final retest = await writer.recordRetest(
-          key: attempt.itemId,
-          passed: true,
-          sessionId: sessionId,
-          note: '闭卷复测独立过关',
-        );
-        if (!retest.ok) {
-          await writer.recordIndependentPass(
-            key: attempt.itemId,
-            sessionId: sessionId,
-            note: '闭卷复测独立过关',
-          );
-        }
-      } else if (attempt.outcome == EduRetestOutcome.revealedMiss ||
-          attempt.outcome == EduRetestOutcome.incorrectAttempt ||
-          attempt.outcome == EduRetestOutcome.selfReviewMiss) {
-        await writer.recordAssist(
-          key: attempt.itemId,
-          sessionId: sessionId,
-          mistake: attempt.mistakeCategory?.label,
-          note: '闭卷复测需继续巩固',
-        );
-      }
-    }
-  }
-
-  Future<void> _openMicroRetestForItems(
-    List<StudyLedgerItem> items, {
-    String? focusSubject,
-  }) async {
-    if (!mounted) return;
-    final bookshelf = ref.read(eduBookshelfProvider);
-    final retestItems = buildMicroRetestItemsForLedger(
-      ledgerItems: items,
-      bookshelf: bookshelf,
-      subjectFilter: focusSubject,
-    );
-    if (retestItems.isEmpty) {
-      await _startQuickSprint();
-      return;
-    }
-    await showEduMicroRetestSheet(
-      context,
-      items: retestItems,
-      focusSubject: focusSubject,
-      onCompleted: (summary) => unawaited(_recordMicroRetestSummary(summary)),
-    );
-  }
-
   Future<void> _resumeDeskItem(StudyLedgerItem item) async {
     final id = item.sessionId;
     final listed = id.isNotEmpty && (ref.read(sessionsProvider).value?.any((s) => s.sessionId == id) ?? false);
@@ -1934,7 +1895,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       await _openMaterialSourceViewer(matched.book, matched.material);
       return;
     }
-    await _openMicroRetestForItems([item], focusSubject: item.subject);
+    await showNativeLedgerRetest(context, ref, [item]);
   }
 
   void _openDeskSubject(String subjectId) {
@@ -1956,7 +1917,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
     final due = ledger.dueRetestItems().toList();
     final target = due.isNotEmpty ? due : ledger.pendingItems.toList();
-    await _openMicroRetestForItems(target);
+    await showNativeLedgerRetest(context, ref, target);
   }
 
   bool Function() _captureSprintDraft() {
@@ -2344,6 +2305,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       drafts: _drafts,
       quote: ref.read(composerQuoteProvider)[sessionId],
       masteryTier: _masteryTier,
+      stepHintOnly: _stepHintOnly,
     );
   }
 
@@ -2358,6 +2320,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _input.text == intent.text &&
       identical(_drafts, intent.drafts) &&
       _masteryTier == intent.masteryTier &&
+      _stepHintOnly == intent.stepHintOnly &&
       ref.read(composerQuoteProvider)[intent.sessionId] == intent.quote;
 
   void _pickSendToolbarMode(SendMode mode) {
@@ -2404,20 +2367,29 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final client = ref.read(activeConnectionProvider).value?.client;
     if (client == null) return;
     final generation = client.mux.generation;
+    final scope = _draftScope;
     final lost = await ref.read(chatProvider(sessionId).notifier).sendNow(prompt);
     if (_matchesHostScope(hostScope) && _sameConnection(client, generation)) {
-      _giveBackLost(hostScope, sessionId, lost);
+      _giveBackLost(hostScope, sessionId, lost, scope);
     }
   }
 
   /// A waiting message taken out to go again did not make it back: into the
   /// composer, like any send that failed.
-  void _giveBackLost(String hostScope, String sessionId, List<PendingPrompt> lost) {
+  void _giveBackLost(String hostScope, String sessionId, List<PendingPrompt> lost, Object scope) {
     final prompt = lost.firstOrNull;
     if (prompt == null) return;
     final (:quote, :body) = splitQuote(withoutAppNotes(prompt.text));
     final masteryTier = isEduQuickReferencePrompt(body) ? null : extractEduMasteryTierFromPrompt(prompt.text);
-    _giveBack(sessionId, body, prompt.attachments, hostScope: hostScope, quote: quote, masteryTier: masteryTier);
+    _giveBack(
+      sessionId,
+      body,
+      prompt.attachments,
+      hostScope: hostScope,
+      quote: quote,
+      masteryTier: masteryTier,
+      stepHintOnly: identical(scope, _draftScope) && hasEduStepHintOnlyNote(prompt.text),
+    );
   }
 
   /// "撤回" on a queued message: out of the inbox and back into the composer
@@ -2428,6 +2400,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (client == null) return;
     final generation = client.mux.generation;
     final readyNumber = client.mux.lastReadyGenerationNumber;
+    final scope = _draftScope;
     final ok = await ref.read(chatProvider(sessionId).notifier).withdrawQueued(prompt);
     if (!mounted ||
         !ok ||
@@ -2448,7 +2421,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       // The queue removal succeeded, but its text still belongs to that chat.
       // Preserve an existing draft as a whole, including its quote.
       if (ref.read(draftStoreProvider).drafts[sessionId]?.hasContentFor(hostScope) != true) {
-        _giveBackLost(hostScope, sessionId, [prompt]);
+        _giveBackLost(hostScope, sessionId, [prompt], scope);
       }
       return;
     }
@@ -2458,6 +2431,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final masteryTier = isEduQuickReferencePrompt(body) ? null : extractEduMasteryTierFromPrompt(prompt.text);
     final canRestoreText = _input.text.trim().isEmpty && text.isNotEmpty;
     final canRestoreAttachments = _drafts.isEmpty && prompt.attachments.isNotEmpty;
+    if (identical(scope, _draftScope) &&
+        _drafts.isEmpty &&
+        _input.text.trim().isEmpty &&
+        (canRestoreText || canRestoreAttachments) &&
+        hasEduStepHintOnlyNote(prompt.text)) {
+      setState(() => _stepHintOnly = true);
+    }
     if (_masteryTier == null &&
         masteryTier != null &&
         (canRestoreText || (canRestoreAttachments && _input.text.trim().isEmpty))) {
@@ -3013,9 +2993,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (client == null) return;
     final generation = client.mux.generation;
     final hostScope = ref.read(eduHostScopeProvider);
+    final scope = _draftScope;
     final lost = await ref.read(chatProvider(sessionId).notifier).cancel();
     if (_matchesHostScope(hostScope) && _sameConnection(client, generation)) {
-      _giveBackLost(hostScope, sessionId, lost);
+      _giveBackLost(hostScope, sessionId, lost, scope);
     }
   }
 
@@ -3517,8 +3498,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         ? resolveEduBoardSurface(ref.watch(eduBoardActiveSurfaceProvider), baseTheme.brightness)
         : EduBoardSurface.whiteboard;
     final railTheme = splitVisual ? eduBoardRailTheme(baseTheme, activeSurface) : baseTheme;
-    final splitDividerColor = eduBoardSurfaceHairline(activeSurface);
-    final boardSurfaceBg = eduBoardSurfaceCanvasColor(activeSurface);
+    final studio = railTheme.extension<EduStudioPalette>();
+    final splitDividerColor = studio?.hairline ?? eduBoardSurfaceHairline(activeSurface);
+    final boardSurfaceBg = studio?.boardPaper ?? eduBoardSurfaceCanvasColor(activeSurface);
     final quickExitPrompt = edu && !splitVisual ? ref.watch(eduBoardQuickExitPromptProvider) : null;
     final rawAutoPrompt = edu && !splitVisual && sessionId != null ? ref.watch(eduBoardAutoPromptProvider) : null;
     final autoPrompt =
@@ -3654,6 +3636,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 ? ((sprintHasPreview ? 96.0 : 72.0) * sprintTextScale).clamp(72.0, 128.0)
                 : ((sprintHasPreview ? 140.0 : 116.0) * sprintTextScale).clamp(116.0, 180.0);
             final chatHeader = ChatHeader(
+              hideDeskTitle: edu && sessionId == null && connected && !failureCard,
               scrolledUnder: sessionId == null ? null : _edges.scrolledUnder,
               title: title,
               status: status,
@@ -3822,7 +3805,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                               const EngineFailureCard(padding: EdgeInsets.fromLTRB(16, 0, 16, 20)),
                                             ChatEmptyState(
                                               connected: connected,
-                                              subtitle: edu && connected ? '拍题、放讲义，或直接打开互动白板桌' : null,
+                                              subtitle: edu && connected ? '' : null,
                                               suggestions: ref.watch(settingsProvider.select((s) => s.chatSuggestions))
                                                   ? (edu ? eduDefaultSuggestions : defaultSuggestions)
                                                   : const [],
@@ -4301,7 +4284,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                             ? l10n.mediaHintVideo
                                             : l10n.mediaHintImage)
                                       : edu
-                                      ? (_stepHintOnly ? '输入卡住的题，只给下一步提示…' : '拍题、拖入讲义，或直接提问…')
+                                      ? (_stepHintOnly
+                                            ? '输入卡住的题，只给下一步提示…'
+                                            : baseTheme.brightness == Brightness.dark
+                                            ? '输入问题…'
+                                            : '输入问题，或粘贴题目和讲义…')
                                       : null,
                                   onSend: _send,
                                   onSendOptions: chat?.controlReady ?? true ? _sendOptions : null,
@@ -4744,6 +4731,7 @@ class _SendToolbarIntent {
     required this.text,
     required this.drafts,
     required this.quote,
+    required this.stepHintOnly,
     this.masteryTier,
   });
 
@@ -4755,6 +4743,7 @@ class _SendToolbarIntent {
   final String text;
   final List<DraftAttachment> drafts;
   final String? quote;
+  final bool stepHintOnly;
   final EduMasteryTier? masteryTier;
 }
 
@@ -4812,7 +4801,7 @@ List<EduDeskSubjectChip> _buildDeskSubjects(
     if (norm.isEmpty || archivedNorms.contains(norm) || !seenSubjects.add(norm)) continue;
     chips.add(
       EduDeskSubjectChip(
-        id: 'ledger:${subj.name}',
+        id: 'ledger-${subj.name}',
         name: subj.name,
         pendingCount: subj.pendingCount,
         dueRetestCount: subj.items.where((i) => i.isDueForRetest(now)).length,

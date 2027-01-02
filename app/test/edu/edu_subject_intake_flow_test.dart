@@ -1,4 +1,4 @@
-// End-to-end verification that "新建科目" and "导入卷子/课件" share the exact same
+// End-to-end verification that "新建科目" and "导入试卷讲义" share the exact same
 // EduMaterialIntakeSheet Studio UI and hand off uploaded materials via the
 // space-delimited `/dsh-edu ` skill badge + attachment rather than raw prompt text.
 
@@ -168,8 +168,8 @@ void main() {
 
     // Opens the unified EduMaterialIntakeSheet with upload entry (NOT plain text alert dialog).
     expect(find.byType(EduMaterialIntakeSheet), findsOneWidget);
-    expect(find.text('卷子/课件'), findsOneWidget);
-    expect(find.text('拍照/选图'), findsOneWidget);
+    expect(find.text('文件'), findsOneWidget);
+    expect(find.text('图片'), findsOneWidget);
 
     await tester.enterText(find.byKey(const ValueKey('edu_intake_custom_subject_field')), '离散数学');
     await tester.pumpAndSettle();
@@ -228,11 +228,11 @@ void main() {
     await tester.pumpAndSettle();
 
     // Pick file directly from the unified Create Subject sheet.
-    await tester.tap(find.text('点击选择试卷或课件文件'));
+    await tester.tap(find.text('选择试卷或讲义'));
     await tester.pumpAndSettle();
     expect(find.text('高数真题.txt'), findsOneWidget);
 
-    await tester.tap(find.text('遮答案先试做'));
+    await tester.tap(find.text('隐藏答案练习'));
     await tester.pumpAndSettle();
     return (container: container, closed: () => closed, showChat: () => showChat.value = true);
   }
@@ -427,9 +427,9 @@ void main() {
     harness.picker.files = [file];
     tester.widget<EduStudyDesk>(find.byType(EduStudyDesk)).onImportMaterial!();
     await pumpFrames(tester);
-    await tester.tap(find.text('点击选择试卷或课件文件'));
+    await tester.tap(find.text('选择试卷或讲义'));
     await pumpFrames(tester);
-    await tester.tap(find.text('遮答案先试做'));
+    await tester.tap(find.text('隐藏答案练习'));
     await pumpFrames(tester, 8);
   }
 
@@ -472,7 +472,7 @@ void main() {
     final container = await mountChat(tester, ChatHarness(picker: _BudgetRefusal()));
     tester.widget<EduStudyDesk>(find.byType(EduStudyDesk)).onImportMaterial!();
     await pumpFrames(tester);
-    await tester.tap(find.text('点击选择试卷或课件文件'));
+    await tester.tap(find.text('选择试卷或讲义'));
     await pumpFrames(tester);
     expect(find.text(appL10n.stateAttachmentTotalLimit), findsOneWidget);
     expect(container.read(draftStoreProvider).drafts['new'], isNull);
@@ -492,7 +492,7 @@ void main() {
         await pumpFrames(tester);
         await tester.enterText(find.byKey(const ValueKey('edu_intake_paste_field')), material);
         await pumpFrames(tester);
-        await tester.tap(find.text('遮答案先试做'));
+        await tester.tap(find.text('隐藏答案练习'));
         await pumpFrames(tester, 8);
       } else {
         await importFile(tester, harness, DraftAttachment.sniff(name, Uint8List.fromList(utf8.encode(material))));

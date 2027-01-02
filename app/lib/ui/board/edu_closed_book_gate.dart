@@ -836,7 +836,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
 
   @override
   Widget build(BuildContext context) {
-    final palette = EduBoardTilePalette.of(widget.surface);
+    final palette = EduBoardTilePalette.forContext(context, widget.surface);
     final tokens = _GateSemanticColors.of(palette);
     final theme = Theme.of(context);
 
@@ -1950,13 +1950,13 @@ class _SelectablePill extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (selected) ...[
-              Icon(AppIcons.done, size: 12, color: palette.accent),
+              Icon(AppIcons.done, size: 12, color: palette.onAccentSoft),
               const SizedBox(width: 4),
             ],
             Text(
               label,
               style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                color: selected ? palette.accent : palette.inkSecondary,
+                color: selected ? palette.onAccentSoft : palette.inkSecondary,
                 fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
               ),
             ),
