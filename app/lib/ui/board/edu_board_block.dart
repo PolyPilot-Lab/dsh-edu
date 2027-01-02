@@ -10,6 +10,7 @@ import 'package:dsh_client/dsh_client.dart' show AssistantChatItem;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../board/edu_board_choreography.dart';
 import '../../board/edu_board_cue.dart';
 import '../../board/edu_board_fences.dart' show extractEduBoardFences;
 import '../../board/edu_board_model.dart';
@@ -375,7 +376,7 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
       }
 
       final liveDoc = streamSnap.doc;
-      final firstStep = liveDoc.steps.first;
+      final firstStep = _previewStep(liveDoc.steps.first);
       final previewLine = _previewSnippet(firstStep);
       // The pending card's kind is unknown until its JSON is complete.
       final statusLine = '老师正在边写边讲 · 已就绪 ${streamSnap.completedStepCount} 步';
@@ -517,7 +518,7 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
         if (s.lab case final lab?) lab.typeLabel,
       if (doc.steps.any((s) => s.uiJson != null)) '交互公式/图表',
     };
-    final firstStep = doc.steps.first;
+    final firstStep = _previewStep(doc.steps.first);
     final previewLine = _previewSnippet(firstStep);
     final formulaLine = firstStep.kind.isAssistedReveal ? null : cleanEduBoardFormulaPreview(firstStep.formula);
 
@@ -746,6 +747,20 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
       },
     );
   }
+}
+
+// Both streaming and finished previews must receive only public content.
+// Keep the disclosure decision independent of LaTeX formatting.
+EduBoardStep _previewStep(EduBoardStep step) {
+  if (step.predict == null) return step;
+  return EduBoardStep(
+    id: step.id,
+    columnIndex: step.columnIndex,
+    order: step.order,
+    kind: step.kind,
+    title: step.title,
+    body: step.captionFor(EduStepNarrationSegment.prompt),
+  );
 }
 
 String _previewSnippet(EduBoardStep step) {

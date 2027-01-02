@@ -166,6 +166,7 @@ void main() {
     required EduBoardDoc doc,
     bool autoStartLecture = false,
     EduBoardStudy? study,
+    EdgeTtsConnector? connector,
   }) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
@@ -180,7 +181,7 @@ void main() {
         overrides: [
           speechVoiceSettingsProvider.overrideWith(_EdgeVoiceSettings.new),
           speechSpeakerProvider.overrideWithValue(speaker),
-          edgeTtsPrefetchConnectorProvider.overrideWithValue((_, _) async {
+          edgeTtsPrefetchConnectorProvider.overrideWithValue(connector ?? (_, _) async {
             return _FakeEdgeSocket(
               [_audioFrame(_mp3), 'X-RequestId:1\r\nPath:turn.end\r\n\r\n'],
               onSsml: (frame) => prefetchedSsml.add(_extractSsmlText(frame)),
@@ -211,6 +212,60 @@ void main() {
   }
 
   group('Whiteboard P0 prefetch authorization, playback intent & secret masking', () {
+    testWidgets('reset withdraws pending Edge synthesis and retires both native callback IDs', (tester) async {
+      final doc = parseEduBoardMap({
+        'id': 'prediction-prefetch',
+        'steps': [
+          {
+            'id': 'p',
+            'title': '推导',
+            'body': 'AnswerSentinel713',
+            'say': 'AnswerSentinel713',
+            'predict': {
+              'question': '先猜一下',
+              'options': ['甲', '乙'],
+            },
+          },
+          {'id': 'next', 'body': '继续推导'},
+        ],
+      })!;
+      final handshake = Completer<EdgeTtsSocket>();
+      var requests = 0;
+      final rig = await mountBoard(tester, doc: doc, autoStartLecture: true, connector: (_, _) {
+        requests++;
+        return handshake.future;
+      });
+      await flushPrefetch(tester);
+      await tester.pump(const Duration(milliseconds: 500));
+      final prompt = rig.speaker.spoken.single;
+      expect(prompt.text, '先猜一下');
+      expect(requests, 0);
+      await tester.tap(find.byKey(const ValueKey('predict-option-0')));
+      await flushPrefetch(tester);
+      final answer = rig.speaker.spoken.last;
+      expect(answer.text, 'AnswerSentinel713');
+      expect(requests, 1);
+      rig.speaker.emit(CompanionVoiceEventType.start, prompt.id);
+      rig.speaker.emit(CompanionVoiceEventType.done, prompt.id);
+      rig.speaker.emit(CompanionVoiceEventType.start, answer.id);
+      await tester.pump();
+      final container = ProviderScope.containerOf(tester.element(find.byType(EduBoardPage)), listen: false);
+      expect(container.read(readAloudProvider).phase, ReadAloudPhase.playing);
+      await tester.tap(find.byKey(const ValueKey('predict-reset')));
+      await tester.pump();
+      expect(container.read(readAloudProvider).phase, ReadAloudPhase.idle);
+      final sent = <String>[];
+      handshake.complete(_FakeEdgeSocket([], onSsml: sent.add));
+      rig.speaker.emit(CompanionVoiceEventType.done, answer.id);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 60));
+      expect(sent, isEmpty);
+      expect(edgeTtsCache.isEmpty, isTrue);
+      expect(rig.speaker.spoken, hasLength(2));
+      expect(tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas)).activeStepId, 'p');
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets('opening board in preview (autoStartLecture: false) triggers 0 Edge TTS prefetches', (tester) async {
       final doc = parseEduBoard('''
       {
