@@ -21,7 +21,7 @@ DSH-EDU 衍生自 [ccch1mneyyy/dsh-go](https://github.com/ccch1mneyyy/dsh-go)（
 | DSH-EDU 翻开书本与微光图标 | `app/assets/brand/emblem.svg`、`app/assets/brand/dsh-edu-icon-1024.png`、`app/assets/brand/mac_tray.png`、`app/assets/agents/dsh.png`、`app/lib/ui/shell/brand_glyph.g.dart`、`app/windows/runner/resources/app_icon.ico`、Android/iOS/macOS/OHOS 启动与通知/组件图标 | DSH-EDU 原创极简几何标识与 AI 辅助生成的原创图标（含 Windows 多尺寸 ICO 16–256px），不含任何鲸鱼或上游吉祥物元素（AGPL-3.0） |
 | README 展示头图 | `docs/assets/hero-dsh-edu.jpg` | DSH-EDU 原创开源宣传头图（AGPL-3.0） |
 | README 互动白板预览图（浅 / 深） | `docs/assets/edu-board-showcase-light.png`、`docs/assets/edu-board-showcase-dark.png` | 基于内置微积分示例通过 Flutter 白板组件离屏渲染生成的 2x 原创展示图（暖白板 / 黑板双主题，无真实学生数据，AGPL-3.0） |
-| README 原页溯源与遮答案预览图（浅 / 深） | `docs/assets/edu-source-reveal-light.png`、`docs/assets/edu-source-reveal-dark.png` | 基于合成高等数学定积分示例通过 Flutter 原页溯源组件渲染生成的 2x 原创展示图（浅 / 深双主题，无真实学生数据，AGPL-3.0） |
+| README 原页对照与遮答案预览图（浅 / 深） | `docs/assets/edu-source-reveal-light.png`、`docs/assets/edu-source-reveal-dark.png` | 基于合成高等数学定积分示例通过 Flutter 原页查看组件渲染生成的 2x 原创展示图（浅 / 深双主题，无真实学生数据，AGPL-3.0） |
 | 纯矢量活动指示器 | `app/lib/ui/chat/widgets/whale_tail.dart` | 以 Canvas 三段极简脉动条替代原鲸尾位图精灵（AGPL-3.0） |
 
 ## 教学白板打包开源手写字体（SIL OFL 1.1）
