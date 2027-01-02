@@ -339,8 +339,12 @@ void main() {
         expect(find.byKey(ValueKey('edu_pdf_preview_image_${1 - selected}_hd')), findsNothing);
         expect(channel.pageCalls.where((c) => c.page == 0 && c.width > kEduPdfThumbnailWidthPx), hasLength(1));
 
-        await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_close')));
+        final close = tester.widget<IconButton>(find.byKey(const ValueKey('edu_pdf_preview_close'))).onPressed!;
+        // Two callbacks can arrive before the outgoing route is unmounted.
+        close();
+        close();
         await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('edu_pdf_picker_cancel')), findsOneWidget);
         await tester.tap(find.byKey(const ValueKey('edu_pdf_picker_cancel')));
         await tester.pump();
         await _pumpUntil(tester, () => pickerDone && tempDir.listSync().isEmpty);

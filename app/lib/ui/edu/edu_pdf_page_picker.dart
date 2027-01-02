@@ -554,7 +554,7 @@ class _EduPdfPagePickerSheetState extends State<_EduPdfPagePickerSheet> {
       }
     }
 
-    if (!mounted || action == null) return;
+    if (!mounted || action == null || ModalRoute.of(context)?.isCurrent != true) return;
     await _selectPage(action.pageIndex, openCrop: action.openCrop, preRenderedBytes: action.bytes);
   }
 
@@ -578,6 +578,10 @@ class _EduPdfPagePickerSheetState extends State<_EduPdfPagePickerSheet> {
     try {
       final hdBytes = existingHd ?? await _renderHdPage(session, pages, index);
       if (!mounted) return;
+      if (ModalRoute.of(context)?.isCurrent != true) {
+        setState(() => _renderingPageIndex = null);
+        return;
+      }
       if (hdBytes.isEmpty) {
         setState(() {
           _renderingPageIndex = null;
@@ -599,7 +603,7 @@ class _EduPdfPagePickerSheetState extends State<_EduPdfPagePickerSheet> {
       final cropped = await widget.cropSheetLauncher(context, name: pageName, bytes: hdBytes);
       if (!mounted) return;
       setState(() => _launchingCrop = false);
-      if (cropped != null) {
+      if (cropped != null && ModalRoute.of(context)?.isCurrent == true) {
         Navigator.of(context).pop(cropped);
       }
     } on MissingPluginException {
@@ -1339,7 +1343,7 @@ class _EduPdfPageZoomPreviewDialogState extends State<_EduPdfPageZoomPreviewDial
     } on MissingPluginException {
       if (!mounted || gen != _loadGeneration) return;
       widget.onUnsupported();
-      Navigator.of(context).pop();
+      _closePreview();
     } catch (_) {
       if (!mounted || gen != _loadGeneration) return;
       setState(() {
@@ -1349,8 +1353,10 @@ class _EduPdfPageZoomPreviewDialogState extends State<_EduPdfPageZoomPreviewDial
     }
   }
 
-  void _finishWithAction({required bool openCrop}) {
-    Navigator.of(context).pop((pageIndex: _pageIndex, openCrop: openCrop, bytes: _hdBytes));
+  void _closePreview({bool? openCrop}) {
+    // The outgoing dialog remains mounted until its reverse animation ends.
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    Navigator.of(context).pop(openCrop == null ? null : (pageIndex: _pageIndex, openCrop: openCrop, bytes: _hdBytes));
   }
 
   @override
@@ -1400,7 +1406,7 @@ class _EduPdfPageZoomPreviewDialogState extends State<_EduPdfPageZoomPreviewDial
                   IconButton(
                     key: const ValueKey('edu_pdf_preview_close'),
                     tooltip: '关闭预览',
-                    onPressed: () => Navigator.of(context).pop(),
+                    onPressed: _closePreview,
                     icon: const Icon(AppIcons.close, color: Colors.white, size: 20),
                   ),
                 ],
@@ -1642,7 +1648,7 @@ class _EduPdfPageZoomPreviewDialogState extends State<_EduPdfPageZoomPreviewDial
                   ),
                   FilledButton.icon(
                     key: const ValueKey('edu_pdf_preview_crop'),
-                    onPressed: _loadingHd ? null : () => _finishWithAction(openCrop: true),
+                    onPressed: _loadingHd ? null : () => _closePreview(openCrop: true),
                     style: FilledButton.styleFrom(
                       backgroundColor: palette.accent,
                       foregroundColor: Colors.white,
@@ -1653,7 +1659,7 @@ class _EduPdfPageZoomPreviewDialogState extends State<_EduPdfPageZoomPreviewDial
                   ),
                   OutlinedButton(
                     key: const ValueKey('edu_pdf_preview_full_page'),
-                    onPressed: _loadingHd ? null : () => _finishWithAction(openCrop: false),
+                    onPressed: _loadingHd ? null : () => _closePreview(openCrop: false),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: Colors.white,
                       side: BorderSide(color: Colors.white.withValues(alpha: 0.45)),
