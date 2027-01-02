@@ -1071,6 +1071,18 @@ void main() {
   });
 
   group('fast fence scanner & incremental streaming cache parity', () {
+    test('a complete JSON board retains branch links before the closing fence arrives', () {
+      const payload = '{"columns":[{"id":"root","steps":[{"id":"s1","body":"first"}]},'
+          '{"id":"branch","steps":[{"body":"other"}]}],"branchLinks":[{"from":"s1","to":"branch"}]}';
+      for (final tag in ['dsh-board', 'dsh-board-stream']) {
+        final open = parseStreamingEduBoard('```$tag\n$payload\n')!;
+        expect(open.isComplete, isFalse);
+        expect(open.doc.steps, hasLength(2));
+        expect(open.doc.branchLinks.single.fromStepId, 's1');
+        expect(open.doc.branchLinks.single.toColumnId, 'branch');
+      }
+    });
+
     test('extractEduBoardFences fast path matches Plusparse AST output identically across Markdown edge cases', () {
       const cases = <String>[
         '普通开场\n```dsh-board\n{"title":"T","steps":[{"body":"a"}]}\n```\n后续文字',

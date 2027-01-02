@@ -228,9 +228,9 @@ EduBoardStreamSnapshot? _parsePayload(
   final trimmed = rawPayload.trim();
   if (trimmed.isEmpty || trimmed.length > _maxBoardChars) return null;
 
-  // Fast path: full standard JSON already parses via parseEduBoard.
-  // Skip guaranteed-to-fail jsonDecode exceptions while a fenced stream is still open.
-  if (!hasFence || isFenceClosed) {
+  // The root can finish before the Markdown fence. Preserve full-document
+  // metadata without decoding every prefix that ends in a nested step.
+  if (!hasFence || isFenceClosed || (trimmed.endsWith('}') && _JsonCursor(trimmed).readBalancedBlock() == trimmed)) {
     final fullDoc = parseEduBoard(trimmed, fallbackId: fallbackId, legacyFallbackId: legacyFallbackId);
     if (fullDoc != null) {
       final complete = !hasFence || isFenceClosed;
