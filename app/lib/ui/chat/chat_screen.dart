@@ -1102,8 +1102,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   @override
   void dispose() {
-    _revokeStep0Prefetch();
     _toTop?.dispose();
+    _revokeStep0Prefetch();
     _sprintTimer?.cancel();
     _sprintTimer = null;
     _splitAnim.dispose();
