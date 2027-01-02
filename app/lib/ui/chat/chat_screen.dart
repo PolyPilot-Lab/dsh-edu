@@ -836,10 +836,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       if (previous == next) return;
       // A → B → A may coalesce before the derived host scope is read.
       _sprintRevision++;
-      if (_creating == null && _localError == null) return;
+      if (_creating == null && _localError == null && !_stepHintOnly) return;
       setState(() {
         _creating = null;
         _localError = null;
+        _stepHintOnly = false;
       });
     });
     // Saved drafts arrive a moment after launch.
@@ -1481,6 +1482,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         quote: quote,
         handedSkills: handedSkills,
         masteryTier: masteryTier,
+        stepHintOnly: stepHintOnly && identical(_draftScope, scope) && sendSequence == _promptSendSequence,
       );
     }
   }
@@ -1512,6 +1514,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     String? quote,
     Set<DraftSkill> handedSkills = const {},
     EduMasteryTier? masteryTier,
+    bool stepHintOnly = false,
   }) {
     final quotes = ref.read(composerQuoteProvider.notifier);
     if (quote != null && ref.read(composerQuoteProvider)[sessionId] == null) {
@@ -1531,6 +1534,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         );
       }
       return;
+    }
+    if (stepHintOnly && _input.text.isEmpty && _drafts.isEmpty) {
+      setState(() => _stepHintOnly = true);
     }
     if (_drafts.isEmpty) setState(() => _drafts = attachments);
     if (_masteryTier == null && masteryTier != null && _input.text.isEmpty) {
@@ -1612,6 +1618,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     bool send = true,
   }) async {
     if (!_matchesHostScope(hostScope)) return;
+    final scope = _draftScope;
     if (send) {
       final client = ref.read(activeConnectionProvider).value?.client;
       if (client == null) return;
@@ -1621,7 +1628,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     final (:quote, :body) = splitQuote(withoutAppNotes(text));
     final masteryTier = isEduQuickReferencePrompt(body) ? null : extractEduMasteryTierFromPrompt(text);
-    _giveBack(sessionId, body, images, hostScope: hostScope, quote: quote, masteryTier: masteryTier);
+    _giveBack(
+      sessionId,
+      body,
+      images,
+      hostScope: hostScope,
+      quote: quote,
+      masteryTier: masteryTier,
+      stepHintOnly: identical(scope, _draftScope) && hasEduStepHintOnlyNote(text),
+    );
   }
 
   /// A selection sheet or board route can survive switching conversations.
@@ -2289,6 +2304,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       drafts: _drafts,
       quote: ref.read(composerQuoteProvider)[sessionId],
       masteryTier: _masteryTier,
+      stepHintOnly: _stepHintOnly,
     );
   }
 
@@ -2303,6 +2319,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _input.text == intent.text &&
       identical(_drafts, intent.drafts) &&
       _masteryTier == intent.masteryTier &&
+      _stepHintOnly == intent.stepHintOnly &&
       ref.read(composerQuoteProvider)[intent.sessionId] == intent.quote;
 
   void _pickSendToolbarMode(SendMode mode) {
@@ -2349,20 +2366,29 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final client = ref.read(activeConnectionProvider).value?.client;
     if (client == null) return;
     final generation = client.mux.generation;
+    final scope = _draftScope;
     final lost = await ref.read(chatProvider(sessionId).notifier).sendNow(prompt);
     if (_matchesHostScope(hostScope) && _sameConnection(client, generation)) {
-      _giveBackLost(hostScope, sessionId, lost);
+      _giveBackLost(hostScope, sessionId, lost, scope);
     }
   }
 
   /// A waiting message taken out to go again did not make it back: into the
   /// composer, like any send that failed.
-  void _giveBackLost(String hostScope, String sessionId, List<PendingPrompt> lost) {
+  void _giveBackLost(String hostScope, String sessionId, List<PendingPrompt> lost, Object scope) {
     final prompt = lost.firstOrNull;
     if (prompt == null) return;
     final (:quote, :body) = splitQuote(withoutAppNotes(prompt.text));
     final masteryTier = isEduQuickReferencePrompt(body) ? null : extractEduMasteryTierFromPrompt(prompt.text);
-    _giveBack(sessionId, body, prompt.attachments, hostScope: hostScope, quote: quote, masteryTier: masteryTier);
+    _giveBack(
+      sessionId,
+      body,
+      prompt.attachments,
+      hostScope: hostScope,
+      quote: quote,
+      masteryTier: masteryTier,
+      stepHintOnly: identical(scope, _draftScope) && hasEduStepHintOnlyNote(prompt.text),
+    );
   }
 
   /// "撤回" on a queued message: out of the inbox and back into the composer
@@ -2373,6 +2399,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (client == null) return;
     final generation = client.mux.generation;
     final readyNumber = client.mux.lastReadyGenerationNumber;
+    final scope = _draftScope;
     final ok = await ref.read(chatProvider(sessionId).notifier).withdrawQueued(prompt);
     if (!mounted ||
         !ok ||
@@ -2393,7 +2420,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       // The queue removal succeeded, but its text still belongs to that chat.
       // Preserve an existing draft as a whole, including its quote.
       if (ref.read(draftStoreProvider).drafts[sessionId]?.hasContentFor(hostScope) != true) {
-        _giveBackLost(hostScope, sessionId, [prompt]);
+        _giveBackLost(hostScope, sessionId, [prompt], scope);
       }
       return;
     }
@@ -2403,6 +2430,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final masteryTier = isEduQuickReferencePrompt(body) ? null : extractEduMasteryTierFromPrompt(prompt.text);
     final canRestoreText = _input.text.trim().isEmpty && text.isNotEmpty;
     final canRestoreAttachments = _drafts.isEmpty && prompt.attachments.isNotEmpty;
+    if (identical(scope, _draftScope) &&
+        _drafts.isEmpty &&
+        _input.text.trim().isEmpty &&
+        (canRestoreText || canRestoreAttachments) &&
+        hasEduStepHintOnlyNote(prompt.text)) {
+      setState(() => _stepHintOnly = true);
+    }
     if (_masteryTier == null &&
         masteryTier != null &&
         (canRestoreText || (canRestoreAttachments && _input.text.trim().isEmpty))) {
@@ -2958,9 +2992,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (client == null) return;
     final generation = client.mux.generation;
     final hostScope = ref.read(eduHostScopeProvider);
+    final scope = _draftScope;
     final lost = await ref.read(chatProvider(sessionId).notifier).cancel();
     if (_matchesHostScope(hostScope) && _sameConnection(client, generation)) {
-      _giveBackLost(hostScope, sessionId, lost);
+      _giveBackLost(hostScope, sessionId, lost, scope);
     }
   }
 
@@ -4689,6 +4724,7 @@ class _SendToolbarIntent {
     required this.text,
     required this.drafts,
     required this.quote,
+    required this.stepHintOnly,
     this.masteryTier,
   });
 
@@ -4700,6 +4736,7 @@ class _SendToolbarIntent {
   final String text;
   final List<DraftAttachment> drafts;
   final String? quote;
+  final bool stepHintOnly;
   final EduMasteryTier? masteryTier;
 }
 
