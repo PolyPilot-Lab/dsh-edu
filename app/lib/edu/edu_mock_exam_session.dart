@@ -23,6 +23,12 @@ import 'edu_material_parser.dart' show EduExtractedMaterial, normalizeHalfWidth;
 import 'edu_micro_retest_queue.dart' show EduMistakeCategory;
 import 'edu_workspace_bridge.dart' show eduLedgerKeyForQuestion;
 
+/// A null question denotes an unsplittable key covering the whole material.
+typedef EduSourceMaterial = ({
+  List<EduParsedQuestion> questions,
+  Future<bool> Function(EduParsedQuestion? question) recordView,
+});
+
 /// Current persisted JSON schema version for mock exam drafts.
 const int eduMockExamSchemaVersion = 1;
 
@@ -34,51 +40,131 @@ const List<int> eduMockExamTargetPercentPresets = <int>[60, 75, 85, 90];
 
 const String _kChoiceLetters = 'ABCDEFGH';
 final RegExp _kHanCharRe = RegExp(r'\p{Script=Han}', unicode: true);
-final RegExp _kPlainEnglishWordRe = RegExp(r'^[A-Za-z]{4,}$');
+final RegExp _kPlainEnglishWordRe = RegExp(r'^[A-Za-z]{2,}$');
+final RegExp _kMathSignalRe = RegExp(r'[0-9+\-*/^=<>√π∫∑∞\\/]');
+const Set<String> _kTrueAnswerTokens = <String>{'t', 'true', 'yes', '正确', '对', '是', '√'};
+const Set<String> _kFalseAnswerTokens = <String>{'f', 'false', 'no', '错误', '错', '否', '×'};
+
+bool? _parseBooleanAnswer(String raw) {
+  final norm = normalizeHalfWidth(raw).replaceFirst(_kTerminalPuncRe, '').trim().toLowerCase();
+  if (_kTrueAnswerTokens.contains(norm)) return true;
+  if (_kFalseAnswerTokens.contains(norm)) return false;
+  return null;
+}
 final RegExp _kChoiceLetterRe = RegExp(
   r'^(?:选(?:项|择)?\s*)?[（(【\[]?([A-H])[）)】\]]?[。．.!！]*$',
   caseSensitive: false,
 );
 final RegExp _kTerminalPuncRe = RegExp(r'[。．.!！]+$');
-final RegExp _kInlineParenSpoilerRe = RegExp(
-  r'[（(【\[]\s*(?:参考答案|正确答案|标准答案|答案解析|参考解析|答案|解析|详解|解答|答|answer|ans|solution|explanation)\s*(?:[:：=]\s*|\s+)[^）)】\]]+[）)】\]]',
+final RegExp _kLineBreakRe = RegExp(r'\r\n?|\n');
+final RegExp _kKeepPunctRe = RegExp(r'[。；;，,?!？！）)\].]');
+final RegExp _kSubQuestionLeadRe = RegExp(r'^\s*(?:[（(]\s*[1-9一二三四五]|[1-9]\s*[.、)）])');
+final RegExp _kBalancedSpoilerInnerRe = RegExp(
+  r'^\s*(?:参考答案|正确答案|标准答案|答案解析|参考解析|答案|解析|详解|解答|答|answer|ans|solution|explanation)\s*(?:[:：=]\s*|\s+).+$',
   caseSensitive: false,
 );
 final RegExp _kInlineTrailingSpoilerRe = RegExp(
-  r'(?:^|[\s。；;，,?!？！）)\]]|(?=[【\[])|(?<=[0-9０-９])|(?=(?:参考|正确|标准)?答案))(?:'
-  r'[【\[](?:参考答案|正确答案|标准答案|答案解析|参考解析|答案|解析|详解|解答|答|解|answer|ans|solution|explanation)[】\]]\s*[:：]?'
-  r'|(?:参考答案|正确答案|标准答案|答案解析|参考解析|答案|解析|详解|解答|\banswer|\bans|\bsolution|\bexplanation|(?<![作回])答|(?<![求详图无理通])解)\s*[:：]'
-  r')',
+  r'(?:^|[\s。；;，,?!？！）)\]]|(?=[【\[])|(?<=[0-9０-９])|(?=(?:参考|正确|标准)?答案|(?:答案|参考)?解析|详解))(?:'
+  r'[【\[](?:参考答案|正确答案|标准答案|答案解析|参考解析|答案|解析|详解|解答|答|解|answer|ans|solution|explanation)[】\]]\s*[:：=]?'
+  r'|(?:参考答案|正确答案|标准答案|答案)\s*[:：=]'
+  r'|(?:答案解析|参考解析|解析|详解|解答|(?<![作回])答|(?<![求详图无理通])解)\s*[:：]'
+  r'|\b(?:answer|ans)\s*[:：=]'
+  r')'
+  r'|(?:^|[。；;?!？！）)\].]\s*)\b(?:solution|explanation)\s*[:：=]',
   caseSensitive: false,
 );
 
+/// Removes parenthesized/bracketed inline spoilers using balanced delimiter
+/// scanning so nested math expressions like `f(x) (Answer: f(x) + 1)`,
+/// `正确（参考答案：f(x) = x^2）`, `x > 0（答案：(0, 1) ∪ (2, 3)）`, and
+/// `（答案：[0, 1)）` are stripped completely without leaving trailing fragments.
+String _stripBalancedInlineSpoilers(String line) {
+  final buf = StringBuffer();
+  var i = 0;
+  while (i < line.length) {
+    final open = line.codeUnitAt(i);
+    final int? exactClose;
+    final int? altClose;
+    if (open == 0x28 /* ( */) {
+      exactClose = 0x29; // )
+      altClose = 0xFF09; // ）
+    } else if (open == 0xFF08 /* （ */) {
+      exactClose = 0xFF09; // ）
+      altClose = 0x29; // )
+    } else if (open == 0x5B /* [ */) {
+      exactClose = 0x5D; // ]
+      altClose = 0x3011; // 】
+    } else if (open == 0x3010 /* 【 */) {
+      exactClose = 0x3011; // 】
+      altClose = 0x5D; // ]
+    } else {
+      exactClose = null;
+      altClose = null;
+    }
+
+    if (exactClose != null) {
+      final closeIdx = _findBalancedDelimiterClose(line, i, open, exactClose) ??
+          _findBalancedDelimiterClose(line, i, open, altClose!);
+      if (closeIdx != null) {
+        final inner = line.substring(i + 1, closeIdx);
+        if (_kBalancedSpoilerInnerRe.hasMatch(inner)) {
+          i = closeIdx + 1;
+          continue;
+        }
+      }
+    }
+    buf.writeCharCode(open);
+    i++;
+  }
+  return buf.toString();
+}
+
+int? _findBalancedDelimiterClose(String text, int openIndex, int openCode, int closeCode) {
+  var depth = 1;
+  for (var j = openIndex + 1; j < text.length; j++) {
+    final ch = text.codeUnitAt(j);
+    if (ch == openCode) {
+      depth++;
+    } else if (ch == closeCode) {
+      depth--;
+      if (depth == 0) return j;
+    }
+  }
+  return null;
+}
+
 /// Strips legacy newline-appended or inline reference answers & explanations
-/// from student-facing option text (e.g. `"1\n答案：A"`, `"x=2\n解析：..."`,
-/// `"正确 （参考答案：C）"`) without mangling legitimate option prose.
+/// from student-facing option and stem text (e.g. `"1\n答案：A"`,
+/// `"x=2\n解析：..."`, `"f(x) (Answer: f(x) + 1)"`) without mangling legitimate
+/// math, chemistry (`"chemical solution:"`), or multi-part prompt lead-ins.
 String sanitizeMockOptionText(String rawOption) {
   if (rawOption.isEmpty) return rawOption;
-  final lines = rawOption.split(RegExp(r'\r\n?|\n'));
+  final lines = rawOption.split(_kLineBreakRe);
   final kept = <String>[];
   for (var i = 0; i < lines.length; i++) {
     final line = lines[i];
     if (isStandaloneAnswerLine(line)) {
-      if (i == 0 && kept.isEmpty) {
-        // Guard against an entire option line that is only a spoiler.
-        break;
-      }
       break;
     }
-    var clean = line.replaceAll(_kInlineParenSpoilerRe, '');
+    var clean = _stripBalancedInlineSpoilers(line);
     final trailing = _kInlineTrailingSpoilerRe.firstMatch(clean);
     if (trailing != null) {
-      // Preserve a leading sentence-ending punctuation mark before the spoiler.
-      final cutStart = trailing.start;
-      final prefix = clean.substring(0, cutStart);
-      final leadChar = cutStart < clean.length ? clean[cutStart] : '';
-      final keepPunct = RegExp(r'[。；;，,?!？！）)\]]').hasMatch(leadChar);
-      clean = (keepPunct ? '$prefix$leadChar' : prefix).trimRight();
-      if (clean.trim().isNotEmpty) kept.add(clean);
-      break;
+      // Do not truncate a question lead-in like `结合材料，解答：\n(1) 求极限`.
+      final matched = clean.substring(trailing.start, trailing.end);
+      final afterMatch = clean.substring(trailing.end).trim();
+      final nextLine = (i + 1 < lines.length) ? lines[i + 1] : '';
+      final isSubQuestionLeadIn =
+          matched.contains('解答') &&
+          ((afterMatch.isEmpty && _kSubQuestionLeadRe.hasMatch(nextLine)) || _kSubQuestionLeadRe.hasMatch(afterMatch));
+      if (!isSubQuestionLeadIn) {
+        final cutStart = trailing.start;
+        final prefix = clean.substring(0, cutStart);
+        final leadChar = cutStart < clean.length ? clean[cutStart] : '';
+        final keepPunct = _kKeepPunctRe.hasMatch(leadChar);
+        clean = (keepPunct ? '$prefix$leadChar' : prefix).trimRight();
+        if (clean.trim().isNotEmpty) kept.add(clean);
+        break;
+      }
     }
     kept.add(clean.trimRight());
   }
@@ -188,6 +274,7 @@ EduMockQuestionKind classifyMockQuestion(EduParsedQuestion question) {
 
   final answer = question.maskedAnswer!.trim();
   if (answer.isEmpty) return EduMockQuestionKind.openEnded;
+  if (_parseBooleanAnswer(answer) != null) return EduMockQuestionKind.calculation;
   if (isObjectiveShortAnswer(answer)) return EduMockQuestionKind.calculation;
   if (_looksLikeSymbolicMathAnswer(answer)) return EduMockQuestionKind.calculation;
   return EduMockQuestionKind.openEnded;
@@ -199,9 +286,9 @@ bool _looksLikeSymbolicMathAnswer(String raw) {
   if (_kHanCharRe.hasMatch(trimmed)) return false;
   final stripped = trimmed.replaceAll(RegExp(r'^[$\\(\[\s]+|[$\\)\]\s]+$'), '').trim();
   if (stripped.isEmpty) return false;
-  // Prevent plain English prose words (e.g. "photosynthesis") from being
-  // tokenized as implicit products of single-letter variables.
-  if (_kPlainEnglishWordRe.hasMatch(stripped)) return false;
+  // Prevent plain English words/acronyms (e.g. "DNA", "ATP", "photosynthesis")
+  // from being tokenized as implicit products of single-letter variables.
+  if (_kPlainEnglishWordRe.hasMatch(stripped) && !_kMathSignalRe.hasMatch(stripped)) return false;
   if (RegExp(r'[A-Za-z]{4,}\s+[A-Za-z]{3,}').hasMatch(stripped)) return false;
   return EduMathVerifier.checkEquivalence(trimmed, trimmed).equivalent == true;
 }
@@ -582,7 +669,7 @@ final class EduMockMissedHandoff {
     for (final q in missedQuestions) {
       final cat = mistakeCategoriesByQuestionId[q.id]?.label ?? EduMistakeCategory.conceptConfusion.label;
       final trapTag = highConfidenceTrapIds.contains(q.id) ? '【高置信错】' : '';
-      final stemPreview = _clipSingleLine(q.studentStem, 68);
+      final stemPreview = _clipSingleLine(sanitizeMockOptionText(q.studentStem), 68);
       buf.writeln('- 第 ${q.numberLabel} 题（${_normalizedTopic(q.topic)} · $cat）$trapTag：$stemPreview');
     }
     return buf.toString().trimRight();
@@ -616,6 +703,7 @@ final class EduMockExamReport {
     required this.totalElapsedSeconds,
     required this.targetScorePercent,
     required this.autoSubmittedByTimeout,
+    this.isSamePaperRetest = false,
     required List<EduMockQuestionGrade> grades,
     required List<EduMockTopicLoss> topicLosses,
     required List<String> overtimeQuestionIds,
@@ -629,6 +717,7 @@ final class EduMockExamReport {
   final int totalElapsedSeconds;
   final double targetScorePercent;
   final bool autoSubmittedByTimeout;
+  final bool isSamePaperRetest;
   final List<EduMockQuestionGrade> grades;
 
   /// Per-topic losses sorted descending by [EduMockTopicLoss.lostPoints].
@@ -753,12 +842,15 @@ final class EduMockExamReport {
   /// Writes missed/trap/peeked/unverified items to [ledgerWriter] while
   /// strictly honoring DSH-EDU's anti-self-deception invariant:
   /// - Peeked items use `recordAssist` so the original key stays tainted.
-  /// - Wrong/unanswered/trap/partial/unverified items use `recordNeedsReview`.
+  /// - Missed items whose reference answer/explanation was viewed also record
+  ///   `recordView` (`seenAnswer: true`) before `recordNeedsReview` so direct
+  ///   `recordIndependentPass` on the original key stays blocked.
   /// - Verified unpeeked 100% self-assessed essays use `recordSelfCheck(ok: true)`
   ///   (`self_checked`), never `independent_pass`.
   Future<EduMockLedgerSyncResult> syncMissedToStudyLedger({
     required StudyLedgerLocalWriter ledgerWriter,
     String? sessionId,
+    Set<String> revealedSolutionIds = const <String>{},
     DateTime? now,
   }) async {
     final handoff = buildMissedHandoff();
@@ -788,6 +880,23 @@ final class EduMockExamReport {
             now: now,
           );
         } else {
+          final sawSolution = g.response.solutionRevealed || revealedSolutionIds.contains(q.id);
+          if (sawSolution) {
+            final viewRes = await ledgerWriter.recordView(
+              key: key,
+              sessionId: sessionId,
+              source: q.sourceFile,
+              sourceRef: sourceRef,
+              mistake: category.label,
+              note: note,
+              now: now,
+            );
+            if (!viewRes.ok) {
+              resultsByKey[key] = viewRes;
+              failedKeys.add(key);
+              continue;
+            }
+          }
           res = await ledgerWriter.recordNeedsReview(
             key: key,
             sessionId: sessionId,
@@ -851,6 +960,7 @@ final class EduMockExamSession {
     required this.durationMinutes,
     required this.targetScorePercent,
     required this.practiceMode,
+    this.isSamePaperRetest = false,
     required this.status,
     required this.currentIndex,
     required this.remainingSeconds,
@@ -873,6 +983,7 @@ final class EduMockExamSession {
     int? durationMinutes,
     double targetScorePercent = 85.0,
     bool practiceMode = false,
+    bool isSamePaperRetest = false,
     String hostScope = 'local',
     String? examId,
     int initialEpoch = 1,
@@ -898,6 +1009,7 @@ final class EduMockExamSession {
       durationMinutes: effectiveDuration,
       targetScorePercent: effectiveTarget,
       practiceMode: practiceMode,
+      isSamePaperRetest: isSamePaperRetest,
       status: EduMockExamStatus.configuring,
       currentIndex: 0,
       remainingSeconds: effectiveDuration * 60,
@@ -957,7 +1069,8 @@ final class EduMockExamSession {
   }
 
   /// Creates a focused closed-book retest session containing ONLY the missed
-  /// questions from [handoff] ("只重刷丢分题").
+  /// questions from [handoff] ("只重刷丢分题"). Marks [isSamePaperRetest] so
+  /// re-solving identical previously seen questions never grants `independentPass`.
   factory EduMockExamSession.retestMissed(
     EduMockMissedHandoff handoff, {
     int? durationMinutes,
@@ -973,6 +1086,7 @@ final class EduMockExamSession {
       durationMinutes: durationMinutes ?? estimateMockExamMinutes(handoff.missedQuestions),
       targetScorePercent: targetScorePercent,
       practiceMode: false,
+      isSamePaperRetest: true,
       hostScope: hostScope,
       initialEpoch: initialEpoch,
       now: now,
@@ -991,6 +1105,10 @@ final class EduMockExamSession {
   /// is completely locked. When `true`, force-peeking is allowed but permanently
   /// taints that question as `peekedAnswer = true` with 0 independent-pass credit.
   final bool practiceMode;
+
+  /// `true` when created from [retestMissed] on the same original questions so
+  /// post-submit grading records correction credit without claiming `independentPass`.
+  final bool isSamePaperRetest;
 
   final EduMockExamStatus status;
   final int currentIndex;
@@ -1234,7 +1352,7 @@ final class EduMockExamSession {
     final q = _questionById(questionId);
     if (q == null) return this;
     final current = responseFor(questionId);
-    final grade = _gradeQuestion(q, current);
+    final grade = _gradeQuestion(q, current, isSamePaperRetest: isSamePaperRetest);
     if (!grade.isSelfAssessed || current.peekedAnswer) return this;
     final snapped = _snapSelfRating(ratio);
     if (snapped > 0.0 && (current.userAnswer.trim().isEmpty || !current.solutionRevealed)) {
@@ -1263,6 +1381,7 @@ final class EduMockExamSession {
       durationMinutes: durationMinutes,
       targetScorePercent: targetScorePercent,
       practiceMode: practiceMode,
+      isSamePaperRetest: isSamePaperRetest,
       status: status,
       currentIndex: currentIndex,
       remainingSeconds: remainingSeconds,
@@ -1296,7 +1415,7 @@ final class EduMockExamSession {
   /// Computes the deterministic score-gap, topic-loss, pacing, and trap report.
   EduMockExamReport buildReport() {
     final grades = <EduMockQuestionGrade>[
-      for (final q in questions) _gradeQuestion(q, responseFor(q.id)),
+      for (final q in questions) _gradeQuestion(q, responseFor(q.id), isSamePaperRetest: isSamePaperRetest),
     ];
 
     // Group per-topic losses and sort descending by recoverable lost points.
@@ -1357,6 +1476,7 @@ final class EduMockExamSession {
       totalElapsedSeconds: totalElapsedSeconds,
       targetScorePercent: targetScorePercent,
       autoSubmittedByTimeout: autoSubmittedByTimeout,
+      isSamePaperRetest: isSamePaperRetest,
       grades: grades,
       topicLosses: topicLosses,
       overtimeQuestionIds: [for (final item in overtime) item.id],
@@ -1375,6 +1495,7 @@ final class EduMockExamSession {
     durationMinutes: durationMinutes,
     targetScorePercent: targetScorePercent,
     practiceMode: practiceMode,
+    isSamePaperRetest: isSamePaperRetest,
     status: status,
     currentIndex: currentIndex,
     remainingSeconds: remainingSeconds,
@@ -1435,6 +1556,7 @@ final class EduMockExamSession {
       durationMinutes: safeDuration,
       targetScorePercent: draft.targetScorePercent.clamp(10.0, 100.0),
       practiceMode: draft.practiceMode,
+      isSamePaperRetest: isSamePaperRetest || draft.isSamePaperRetest,
       status: draft.status,
       currentIndex: safeIndex,
       remainingSeconds: safeRemaining,
@@ -1489,6 +1611,7 @@ final class EduMockExamSession {
     durationMinutes: durationMinutes ?? this.durationMinutes,
     targetScorePercent: targetScorePercent ?? this.targetScorePercent,
     practiceMode: practiceMode ?? this.practiceMode,
+    isSamePaperRetest: isSamePaperRetest,
     status: status ?? this.status,
     currentIndex: currentIndex ?? this.currentIndex,
     remainingSeconds: remainingSeconds ?? this.remainingSeconds,
@@ -1507,7 +1630,11 @@ final class EduMockExamSession {
 // Deterministic Grading Core
 // ---------------------------------------------------------------------------
 
-EduMockQuestionGrade _gradeQuestion(EduParsedQuestion question, EduMockQuestionResponse response) {
+EduMockQuestionGrade _gradeQuestion(
+  EduParsedQuestion question,
+  EduMockQuestionResponse response, {
+  bool isSamePaperRetest = false,
+}) {
   final kind = classifyMockQuestion(question);
   final maxPts = effectiveMockQuestionPoints(question);
   final highConfidence = response.confidence == EduMockConfidence.high;
@@ -1565,10 +1692,10 @@ EduMockQuestionGrade _gradeQuestion(EduParsedQuestion question, EduMockQuestionR
           earnedPoints: maxPts,
           maxPoints: maxPts,
           isSelfAssessed: false,
-          independentPass: true,
+          independentPass: !isSamePaperRetest,
           isHighConfidenceMiss: false,
           exactRational: false,
-          detail: '选项 $letter 匹配参考答案',
+          detail: isSamePaperRetest ? '选项 $letter 匹配参考答案（原题订正，不计独立过）' : '选项 $letter 匹配参考答案',
         );
       }
       final expectedLetter = correctIdx < _kChoiceLetters.length ? _kChoiceLetters[correctIdx] : '${correctIdx + 1}';
@@ -1609,10 +1736,31 @@ EduMockQuestionGrade _gradeQuestion(EduParsedQuestion question, EduMockQuestionR
       );
     }
     final expected = question.maskedAnswer!.trim();
-    final mathCheck = EduMathVerifier.checkEquivalence(
-      expected.replaceFirst(_kTerminalPuncRe, '').trim(),
-      given.replaceFirst(_kTerminalPuncRe, '').trim(),
-    );
+    final normExpected = expected.replaceFirst(_kTerminalPuncRe, '').trim();
+    final normGiven = given.replaceFirst(_kTerminalPuncRe, '').trim();
+    final expectedBool = _parseBooleanAnswer(normExpected);
+    if (expectedBool != null) {
+      final givenBool = _parseBooleanAnswer(normGiven);
+      if (givenBool != null) {
+        final matched = expectedBool == givenBool;
+        return EduMockQuestionGrade(
+          question: question,
+          kind: kind,
+          response: response,
+          verdict: matched ? EduMockGradeVerdict.correct : EduMockGradeVerdict.incorrect,
+          earnedPoints: matched ? maxPts : 0.0,
+          maxPoints: maxPts,
+          isSelfAssessed: false,
+          independentPass: matched && !isSamePaperRetest,
+          isHighConfidenceMiss: !matched && highConfidence,
+          exactRational: false,
+          detail: matched
+              ? (isSamePaperRetest ? '客观判定与参考答案一致（原题订正，不计独立过）' : '客观判定与参考答案一致')
+              : '客观判定与参考答案不符',
+        );
+      }
+    }
+    final mathCheck = EduMathVerifier.checkEquivalence(normExpected, normGiven);
     if (mathCheck.equivalent == true) {
       return EduMockQuestionGrade(
         question: question,
@@ -1622,10 +1770,12 @@ EduMockQuestionGrade _gradeQuestion(EduParsedQuestion question, EduMockQuestionR
         earnedPoints: maxPts,
         maxPoints: maxPts,
         isSelfAssessed: false,
-        independentPass: true,
+        independentPass: !isSamePaperRetest,
         isHighConfidenceMiss: false,
         exactRational: mathCheck.exactRational,
-        detail: mathCheck.exactRational ? '精确有理数等价匹配' : '代数/数值等价匹配',
+        detail: isSamePaperRetest
+            ? '原题订正匹配参考答案（不计独立过）'
+            : (mathCheck.exactRational ? '精确有理数等价匹配' : '代数/数值等价匹配'),
       );
     }
     if (mathCheck.equivalent == false) {
@@ -1654,10 +1804,10 @@ EduMockQuestionGrade _gradeQuestion(EduParsedQuestion question, EduMockQuestionR
         earnedPoints: maxPts,
         maxPoints: maxPts,
         isSelfAssessed: false,
-        independentPass: true,
+        independentPass: !isSamePaperRetest,
         isHighConfidenceMiss: false,
         exactRational: false,
-        detail: '客观判定与参考答案一致',
+        detail: isSamePaperRetest ? '客观判定与参考答案一致（原题订正，不计独立过）' : '客观判定与参考答案一致',
       );
     }
     if (fallback == false) {
@@ -1758,6 +1908,7 @@ final class EduMockExamDraftSnapshot {
     required this.durationMinutes,
     required this.targetScorePercent,
     required this.practiceMode,
+    this.isSamePaperRetest = false,
     required this.status,
     required this.currentIndex,
     required this.remainingSeconds,
@@ -1780,6 +1931,7 @@ final class EduMockExamDraftSnapshot {
   final int durationMinutes;
   final double targetScorePercent;
   final bool practiceMode;
+  final bool isSamePaperRetest;
   final EduMockExamStatus status;
   final int currentIndex;
   final int remainingSeconds;
@@ -1801,6 +1953,7 @@ final class EduMockExamDraftSnapshot {
     'durationMinutes': durationMinutes,
     'targetScorePercent': targetScorePercent,
     'practiceMode': practiceMode,
+    if (isSamePaperRetest) 'isSamePaperRetest': true,
     'status': status.wireValue,
     'currentIndex': currentIndex,
     'remainingSeconds': remainingSeconds,
@@ -1818,6 +1971,9 @@ final class EduMockExamDraftSnapshot {
 
   static EduMockExamDraftSnapshot? tryFromJson(Object? raw) {
     if (raw is! Map) return null;
+    if (raw.containsKey('v') && _nonNegInt(raw['v']) != eduMockExamSchemaVersion) {
+      return null;
+    }
     final examId = _nonEmptyString(raw['examId']);
     final hostScope = _nonEmptyString(raw['hostScope']);
     if (examId == null || hostScope == null) return null;
@@ -1845,6 +2001,7 @@ final class EduMockExamDraftSnapshot {
       durationMinutes: duration.clamp(5, 300),
       targetScorePercent: target,
       practiceMode: raw['practiceMode'] == true,
+      isSamePaperRetest: raw['isSamePaperRetest'] == true,
       status: EduMockExamStatus.tryParse(raw['status']),
       currentIndex: _nonNegInt(raw['currentIndex']) ?? 0,
       remainingSeconds: _nonNegInt(raw['remainingSeconds']) ?? (duration * 60),
@@ -1969,23 +2126,31 @@ class EduMockExamDraftRepository {
   });
 
   /// Deletes the persisted draft for [examId]. When [minEpoch] is supplied, a
-  /// stale clear cannot remove a draft written by a newer epoch.
-  Future<bool> clearDraft(String examId, {int? minEpoch}) => _withSlot(examId, (file, slot) async {
-    final onDisk = await _readFromDisk(file);
-    final diskEpoch = (onDisk != null && onDisk.hostScope == hostScope && onDisk.examId == examId) ? onDisk.epoch : 0;
-    final floorEpoch = math.max(slot.highestEpoch, diskEpoch);
-    if (minEpoch != null && minEpoch < floorEpoch) {
-      slot.highestEpoch = floorEpoch;
-      return false;
+  /// stale clear cannot remove a draft written by a newer epoch. When
+  /// [hostScope] is supplied, cross-host clear calls are rejected.
+  Future<bool> clearDraft(String examId, {int? minEpoch, String? hostScope}) {
+    if (hostScope != null && hostScope.trim() != this.hostScope) {
+      return Future<bool>.value(false);
     }
-    try {
-      await file.delete();
-    } on PathNotFoundException {
-      // Already absent.
-    }
-    slot.highestEpoch = math.max(floorEpoch, minEpoch ?? floorEpoch);
-    return true;
-  });
+    return _withSlot(examId, (file, slot) async {
+      final onDisk = await _readFromDisk(file);
+      final diskEpoch = (onDisk != null && onDisk.hostScope == this.hostScope && onDisk.examId == examId)
+          ? onDisk.epoch
+          : 0;
+      final floorEpoch = math.max(slot.highestEpoch, diskEpoch);
+      if (minEpoch != null && minEpoch < floorEpoch) {
+        slot.highestEpoch = floorEpoch;
+        return false;
+      }
+      try {
+        await file.delete();
+      } on PathNotFoundException {
+        // Already absent.
+      }
+      slot.highestEpoch = math.max(floorEpoch, minEpoch ?? floorEpoch);
+      return true;
+    });
+  }
 
   Future<T> _withSlot<T>(String examId, Future<T> Function(File file, _DraftFileSlot slot) action) async {
     final file = await draftFileFor(examId);
@@ -2070,9 +2235,6 @@ EduMistakeCategory _inferDefaultMistakeCategory(
   }
   if (grade.kind == EduMockQuestionKind.calculation) {
     return EduMistakeCategory.signOrArithmetic;
-  }
-  if (grade.isHighConfidenceMiss) {
-    return EduMistakeCategory.conceptConfusion;
   }
   return EduMistakeCategory.conceptConfusion;
 }

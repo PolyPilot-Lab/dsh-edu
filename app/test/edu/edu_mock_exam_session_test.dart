@@ -94,30 +94,53 @@ void main() {
       expect(classifyMockQuestion(qs[3]), EduMockQuestionKind.openEnded);
       expect(classifyMockQuestion(qs[4]), EduMockQuestionKind.openEnded);
 
-      // Plain English prose answer must not be misclassified as symbolic math.
-      const proseQ = EduParsedQuestion(
-        id: 'q_eng',
-        numberLabel: '6',
-        stem: 'What process converts light into chemical energy?',
-        maskedAnswer: 'photosynthesis',
-        sourceFile: 'bio.pdf',
-        pageLabel: 'P.1',
-        topic: 'Biology',
-        difficulty: 1,
-        answerStatus: EduAnswerStatus.verified,
-      );
-      expect(classifyMockQuestion(proseQ), EduMockQuestionKind.openEnded);
+      // Plain English prose words (including 2-3 letter acronyms like DNA/ATP)
+      // must not be misclassified as implicit products of single-letter variables.
+      for (final word in const ['photosynthesis', 'DNA', 'ATP', 'cat']) {
+        final proseQ = EduParsedQuestion(
+          id: 'q_eng_$word',
+          numberLabel: '6',
+          stem: 'Short answer term?',
+          maskedAnswer: word,
+          sourceFile: 'bio.pdf',
+          pageLabel: 'P.1',
+          topic: 'Biology',
+          difficulty: 1,
+          answerStatus: EduAnswerStatus.verified,
+        );
+        expect(classifyMockQuestion(proseQ), EduMockQuestionKind.openEnded, reason: word);
+      }
     });
 
-    test('sanitizeMockOptionText strips legacy newline and inline answer spoilers while preserving real prose', () {
+    test('sanitizeMockOptionText strips balanced nested-paren math spoilers and no-space explanations while preserving stems', () {
       expect(sanitizeMockOptionText('1\n答案：A'), '1');
       expect(sanitizeMockOptionText('1【答案】A'), '1');
       expect(sanitizeMockOptionText('1答案：A'), '1');
       expect(sanitizeMockOptionText('连续且可导答案：B'), '连续且可导');
       expect(sanitizeMockOptionText('x正确答案：A'), 'x');
       expect(sanitizeMockOptionText('x答案：A'), 'x');
+      expect(sanitizeMockOptionText('x答案=A'), 'x');
+      expect(sanitizeMockOptionText('连续且可导解析：可导必连续'), '连续且可导');
+      expect(sanitizeMockOptionText('x = a参考解析：代入即得'), 'x = a');
+      expect(sanitizeMockOptionText('正确详解：由定理得'), '正确');
+      // Balanced delimiter scanning for nested-parenthesis math spoilers:
+      expect(sanitizeMockOptionText('f(x) (Answer: f(x) + 1)'), 'f(x)');
+      expect(sanitizeMockOptionText('sin(x) （答案：cos(x)）'), 'sin(x)');
+      expect(sanitizeMockOptionText('正确（参考答案：f(x) = x^2）'), '正确');
+      expect(sanitizeMockOptionText('收敛（解析：由 lim(x->0) sin(x)/x = 1 可得选A）'), '收敛');
+      expect(sanitizeMockOptionText('x > 0（答案：(0, 1) ∪ (2, 3)）'), 'x > 0');
+      expect(sanitizeMockOptionText('区间（答案：[0, 1)）'), '区间');
+      // Legitimate prose, chemistry "solution:", and multi-part lead-ins must stay intact:
       expect(sanitizeMockOptionText('求解：微分方程'), '求解：微分方程');
       expect(sanitizeMockOptionText('请作答：求解微分方程'), '请作答：求解微分方程');
+      expect(
+        sanitizeMockOptionText('In a chemical solution: 2 mol NaCl is dissolved in 1 L water. Find the molarity.'),
+        'In a chemical solution: 2 mol NaCl is dissolved in 1 L water. Find the molarity.',
+      );
+      expect(
+        sanitizeMockOptionText('结合材料，解答：\n(1) 求极限\n(2) 求积分'),
+        '结合材料，解答：\n(1) 求极限\n(2) 求积分',
+      );
       expect(sanitizeMockOptionText('x = 2\n解析：代入原方程即可验证'), 'x = 2');
       expect(sanitizeMockOptionText('正确 （参考答案：C）'), '正确');
       expect(sanitizeMockOptionText('连续且可导。答案：B'), '连续且可导。');
@@ -399,6 +422,18 @@ void main() {
           answerStatus: EduAnswerStatus.verified,
           points: 5,
         ),
+        EduParsedQuestion(
+          id: 'eq_tf',
+          numberLabel: '4',
+          stem: 'True or False: Every differentiable function is continuous.',
+          maskedAnswer: 'T',
+          sourceFile: 'extra.txt',
+          pageLabel: 'P.1',
+          topic: '微积分',
+          difficulty: 1,
+          answerStatus: EduAnswerStatus.verified,
+          points: 5,
+        ),
       ];
 
       final report = EduMockExamSession.create(
@@ -410,11 +445,12 @@ void main() {
           .selectOption('eq_choice', 2, now: _fixedNow)
           .updateAnswerText('eq_math', '2x - 4 = 0', now: _fixedNow)
           .updateAnswerText('eq_bool', 'true', now: _fixedNow)
+          .updateAnswerText('eq_tf', 'true', now: _fixedNow)
           .submit(now: _fixedNow)
           .buildReport();
 
-      expect(report.earnedScore, closeTo(30.0, 1e-6));
-      expect(report.independentPassCount, 3);
+      expect(report.earnedScore, closeTo(35.0, 1e-6));
+      expect(report.independentPassCount, 4);
       expect(report.metTarget, isTrue);
       expect(report.scoreGapPoints, 0.0);
     });
@@ -465,19 +501,31 @@ void main() {
       expect(handoff.summaryMarkdown(), isNot(contains('3/8')));
       expect(handoff.summaryMarkdown(), isNot(contains('辅助函数')));
 
-      // Retest session builds a clean closed-book exam from missed items only.
-      final retest = EduMockExamSession.retestMissed(handoff, now: _fixedNow);
+      // Retest session builds a clean closed-book exam from missed items only
+      // and never claims independentPass on identical previously seen questions.
+      final retest = EduMockExamSession.retestMissed(handoff, now: _fixedNow)
+          .start(now: _fixedNow)
+          .updateAnswerText('q2', '3/8', now: _fixedNow)
+          .selectOption('q1', 1, now: _fixedNow)
+          .submit(now: _fixedNow);
       expect(retest.practiceMode, isFalse);
+      expect(retest.isSamePaperRetest, isTrue);
       expect(retest.questions.map((q) => q.id), handoff.missedQuestionIds);
+      final retestReport = retest.buildReport();
+      expect(retestReport.isSamePaperRetest, isTrue);
+      expect(retestReport.independentPassCount, 0);
+      expect(retestReport.gradeById('q2')!.verdict, EduMockGradeVerdict.correct);
 
-      // Sync to StudyLedgerLocalWriter and verify persisted statuses.
+      // Sync to StudyLedgerLocalWriter with q2 marked as having revealed solution:
+      // q2 must record seenAnswer=true before needs_review so original independent_pass is blocked.
       final sync = await report.syncMissedToStudyLedger(
         ledgerWriter: writer,
         sessionId: 'sess-mock-1',
+        revealedSolutionIds: const {'q2'},
         now: _fixedNow,
       );
       expect(sync.ok, isTrue);
-      expect(sync.writtenCount, 4); // q1 (assist), q2 (needs_review), q4 (self_checked), q5 (needs_review)
+      expect(sync.writtenCount, 4); // q1 (assist), q2 (view + needs_review), q4 (self_checked), q5 (needs_review)
 
       final ledgerFile = fs.file('${GuestFs.dshHome}/dsh-edu/ledger.json');
       final ledger = StudyLedger.parse(ledgerFile.readAsStringSync());
@@ -489,12 +537,34 @@ void main() {
 
       expect(ledger.findByKey(key1)?.assisted, isTrue);
       expect(ledger.findByKey(key1)?.status, StudyItemStatus.assistedOrGap);
-      // Confirm anti-self-deception blocks direct independent_pass on peeked Q1.
+      // Confirm anti-self-deception blocks direct independent_pass on peeked Q1 AND revealed Q2.
       expect((await writer.recordIndependentPass(key: key1)).blocked, 'assisted_attempt');
-
       expect(ledger.findByKey(key2)?.status, StudyItemStatus.needsReview);
+      expect(ledger.findByKey(key2)?.seenAnswer, isTrue);
+      expect((await writer.recordIndependentPass(key: key2)).blocked, 'assisted_attempt');
       expect(ledger.findByKey(key4)?.status, StudyItemStatus.selfChecked);
       expect(ledger.findByKey(key5)?.status, StudyItemStatus.needsReview);
+
+      // summaryMarkdown() must also sanitize legacy inline stem spoilers.
+      final leakyHandoff = EduMockExamSession.create(
+        paperTitle: '旧卷',
+        questions: const [
+          EduParsedQuestion(
+            id: 'leak_q',
+            numberLabel: '1',
+            stem: '求导数 f(x) (Answer: f(x) + 1)解析：秘密推导',
+            maskedAnswer: '2x',
+            sourceFile: 'old.pdf',
+            pageLabel: 'P.1',
+            topic: '导数',
+            difficulty: 1,
+            answerStatus: EduAnswerStatus.verified,
+          ),
+        ],
+        now: _fixedNow,
+      ).start(now: _fixedNow).submit(now: _fixedNow).buildReport().buildMissedHandoff();
+      expect(leakyHandoff.summaryMarkdown(), isNot(contains('f(x) + 1')));
+      expect(leakyHandoff.summaryMarkdown(), isNot(contains('秘密推导')));
     });
   });
 
@@ -585,9 +655,17 @@ void main() {
       expect(await repoA.saveDraft(s2.toDraftSnapshot()), isFalse);
       expect(await repoA.saveDraft(s1.toDraftSnapshot()), isFalse);
 
-      // Cross-scope write is rejected.
+      // Cross-scope write & cross-scope clearDraft are both rejected.
       expect(await repoB.saveDraft(s3.toDraftSnapshot()), isFalse);
       expect(await repoB.loadDraft(s3.examId), isNull);
+      expect(await repoA.clearDraft(s3.examId, minEpoch: s3.epoch + 10, hostScope: 'scope-b'), isFalse);
+      expect(await repoA.loadDraft(s3.examId), isNotNull);
+
+      // Incompatible future schema version is rejected cleanly.
+      expect(
+        EduMockExamDraftSnapshot.tryFromJson({'v': eduMockExamSchemaVersion + 1, 'examId': 'x', 'hostScope': 'scope-a'}),
+        isNull,
+      );
 
       final onDisk = await repoA.loadDraft(s3.examId);
       expect(onDisk?.epoch, s3.epoch);

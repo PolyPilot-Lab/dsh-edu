@@ -11,22 +11,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../edu/edu_exam_splitter.dart';
-import '../../edu/edu_mock_exam_session.dart' show eduMockExamDraftRepoProvider;
+import '../../edu/edu_mock_exam_session.dart' show EduSourceMaterial, eduMockExamDraftRepoProvider;
 import '../../edu/edu_source_redaction.dart';
 import '../../l10n/l10n.dart';
 import '../../state/edu_host_scope.dart';
 import '../../state/study_ledger_state.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'edu_mock_exam_banner.dart';
 import 'edu_mock_exam_sheet.dart' show showEduMockExamSheet;
 
-part 'edu_source_question_card.dart';
+export '../../edu/edu_mock_exam_session.dart' show EduSourceMaterial;
+export 'edu_mock_exam_banner.dart' show EduPaperMockExamBanner;
 
-/// A null question denotes an unsplittable key covering the material.
-typedef EduSourceMaterial = ({
-  List<EduParsedQuestion> questions,
-  Future<bool> Function(EduParsedQuestion? question) recordView,
-});
+part 'edu_source_question_card.dart';
 
 /// Immutable verbatim page snippet surfaced from a textbook, slide deck, or exam.
 @immutable
@@ -235,19 +233,29 @@ typedef EduSourceDelete = Future<void> Function({
 ValueChanged<BuildContext> _mockExamLauncher(BuildContext context, EduSourceSnippet snippet, EduSourceMaterial material) {
   final owner = context.findAncestorWidgetOfExactType<UncontrolledProviderScope>()?.container;
   final scope = owner?.read(eduHostScopeProvider);
+  var opening = false;
   return (modalContext) async {
-    if (!context.mounted || owner?.read(eduHostScopeProvider) != scope) return;
+    if (opening || !context.mounted || owner?.read(eduHostScopeProvider) != scope) return;
+    opening = true;
     final writer = owner?.read(studyLedgerWriterProvider);
     var retired = false;
     final subscription = owner?.listen(eduHostScopeProvider, (_, next) {
       if (next != scope) retired = true;
     });
-    bool current() => context.mounted && !retired && subscription?.closed == false && subscription?.read() == scope;
+    bool current() =>
+        context.mounted && !retired && (subscription == null || (!subscription.closed && subscription.read() == scope));
     try {
       await showEduMockExamSheet(
         modalContext,
         paperTitle: snippet.fileName,
-        sourceMaterial: material,
+        sourceMaterial: (
+          questions: material.questions,
+          recordView: (question) async {
+            if (!current()) return false;
+            final recorded = await Future<bool>.sync(() => material.recordView(question)).catchError((Object _) => false);
+            return recorded && current();
+          },
+        ),
         subject: snippet.subject ?? '',
         hostScope: scope ?? 'local',
         draftRepository: owner?.read(eduMockExamDraftRepoProvider),
@@ -265,6 +273,7 @@ ValueChanged<BuildContext> _mockExamLauncher(BuildContext context, EduSourceSnip
       );
     } finally {
       subscription?.close();
+      opening = false;
     }
   };
 }

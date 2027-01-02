@@ -10,16 +10,24 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../edu/edu_bookshelf_model.dart';
+import '../../edu/edu_bookshelf_store.dart' show EduPersistenceQueue;
 import '../../edu/edu_exam_splitter.dart';
 import '../../edu/edu_micro_retest_queue.dart' show EduMistakeCategory;
 import '../../edu/edu_mock_exam_session.dart';
+import '../../edu/edu_source_redaction.dart';
+import '../../edu/edu_workspace_bridge.dart' show eduLedgerKeyForQuestion;
+import '../../state/edu_host_scope.dart';
 import '../../state/study_ledger_state.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
-import 'edu_source_viewer_sheet.dart';
+import 'edu_mock_exam_banner.dart';
 import 'edu_studio_tokens.dart';
+
+export '../../edu/edu_mock_exam_session.dart' show EduSourceMaterial;
+export 'edu_mock_exam_banner.dart' show EduPaperMockExamBanner;
 
 /// Opens [EduMockExamSheet] as a wide centered modal dialog on tablet/desktop
 /// (`width >= 760`) and a full-height warm-paper modal sheet on phone widths.
@@ -39,6 +47,7 @@ Future<EduMockExamReport?> showEduMockExamSheet(
   String? sessionId,
   bool enableCountdownTimer = true,
   DateTime Function()? clock,
+  Future<bool> Function(EduParsedQuestion question)? onRecordSolutionView,
   ValueChanged<EduMockExamReport>? onSubmitted,
   ValueChanged<EduMockMissedHandoff>? onRetestMissed,
   Future<EduMockLedgerSyncResult> Function(EduMockMissedHandoff handoff)? onSyncMissedToLedger,
@@ -48,6 +57,8 @@ Future<EduMockExamReport?> showEduMockExamSheet(
     sourceMaterial: sourceMaterial,
     materialRecord: materialRecord,
   );
+  final effectiveRecordView =
+      onRecordSolutionView ?? (sourceMaterial == null ? null : (q) => sourceMaterial.recordView(q));
   final size = MediaQuery.sizeOf(context);
   final reduced = AppMotion.reduced(context);
 
@@ -65,6 +76,7 @@ Future<EduMockExamReport?> showEduMockExamSheet(
     enableCountdownTimer: enableCountdownTimer,
     clock: clock,
     isModalContainer: isModal,
+    onRecordSolutionView: effectiveRecordView,
     onSubmitted: onSubmitted,
     onRetestMissed: onRetestMissed,
     onSyncMissedToLedger: onSyncMissedToLedger,
@@ -106,6 +118,9 @@ Future<EduMockExamReport?> showEduMockExamSheet(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
+    isDismissible: false,
+    enableDrag: false,
+    showDragHandle: false,
     backgroundColor: Colors.transparent,
     elevation: 0,
     sheetAnimationStyle: reduced
@@ -116,9 +131,14 @@ Future<EduMockExamReport?> showEduMockExamSheet(
             curve: AppMotion.sheetRise,
             reverseCurve: AppMotion.sheetFall,
           ),
-    builder: (sheetContext) => FractionallySizedBox(
-      heightFactor: 0.94,
-      child: buildContent(sheetContext, isModal: true),
+    builder: (sheetContext) => AnimatedPadding(
+      duration: reduced ? Duration.zero : const Duration(milliseconds: 120),
+      curve: Curves.easeOut,
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(sheetContext).bottom),
+      child: FractionallySizedBox(
+        heightFactor: 0.94,
+        child: buildContent(sheetContext, isModal: true),
+      ),
     ),
   );
 }
@@ -133,7 +153,7 @@ class EduMockExamLaunchBanner extends StatelessWidget {
     this.materialRecord,
     this.subject = '',
     this.draftRepository,
-    this.hostScope = 'local',
+    this.hostScope,
     this.ledgerWriter,
     this.sessionId,
     this.compact = false,
@@ -147,7 +167,7 @@ class EduMockExamLaunchBanner extends StatelessWidget {
   final EduMaterialRecord? materialRecord;
   final String subject;
   final EduMockExamDraftRepository? draftRepository;
-  final String hostScope;
+  final String? hostScope;
   final StudyLedgerLocalWriter? ledgerWriter;
   final String? sessionId;
   final bool compact;
@@ -167,14 +187,19 @@ class EduMockExamLaunchBanner extends StatelessWidget {
       subject: subject,
       compact: compact,
       onStartMockExam: () {
+        final owner = context.findAncestorWidgetOfExactType<UncontrolledProviderScope>()?.container;
+        final resolvedScope = hostScope ?? owner?.read(eduHostScopeProvider) ?? 'local';
+        final resolvedRepo = draftRepository ?? owner?.read(eduMockExamDraftRepoProvider);
+        final resolvedWriter = ledgerWriter ?? owner?.read(studyLedgerWriterProvider);
         showEduMockExamSheet(
           context,
           paperTitle: paperTitle,
           questions: resolved,
+          sourceMaterial: sourceMaterial,
           subject: subject,
-          draftRepository: draftRepository,
-          hostScope: hostScope,
-          ledgerWriter: ledgerWriter,
+          draftRepository: resolvedRepo,
+          hostScope: resolvedScope,
+          ledgerWriter: resolvedWriter,
           sessionId: sessionId,
           onSubmitted: onSubmitted,
           onRetestMissed: onRetestMissed,
@@ -212,6 +237,7 @@ class EduMockExamSheet extends StatefulWidget {
     this.enableCountdownTimer = true,
     this.clock,
     this.isModalContainer = false,
+    this.onRecordSolutionView,
     this.onSubmitted,
     this.onRetestMissed,
     this.onSyncMissedToLedger,
@@ -244,6 +270,9 @@ class EduMockExamSheet extends StatefulWidget {
   static Key optionCardKey(int optionIndex) => ValueKey<String>('edu_mock_exam_option_$optionIndex');
   static Key confidenceChipKey(EduMockConfidence c) => ValueKey<String>('edu_mock_exam_confidence_${c.wireValue}');
   static Key revealSelfCheckKey(String questionId) => ValueKey<String>('edu_mock_exam_reveal_self_check_$questionId');
+  static Key revealReferenceKey(String questionId) => ValueKey<String>('edu_mock_exam_reveal_ref_$questionId');
+  static Key revealErrorKey(String questionId) => ValueKey<String>('edu_mock_exam_reveal_error_$questionId');
+  static Key practicePeekButtonKey(String questionId) => ValueKey<String>('edu_mock_exam_practice_peek_$questionId');
   static Key selfRateButtonKey(String questionId, int percent) =>
       ValueKey<String>('edu_mock_exam_self_rate_${questionId}_$percent');
   static Key reviewTileKey(String questionId) => ValueKey<String>('edu_mock_exam_review_$questionId');
@@ -261,6 +290,7 @@ class EduMockExamSheet extends StatefulWidget {
   final bool enableCountdownTimer;
   final DateTime Function()? clock;
   final bool isModalContainer;
+  final Future<bool> Function(EduParsedQuestion question)? onRecordSolutionView;
   final ValueChanged<EduMockExamReport>? onSubmitted;
   final ValueChanged<EduMockMissedHandoff>? onRetestMissed;
   final Future<EduMockLedgerSyncResult> Function(EduMockMissedHandoff handoff)? onSyncMissedToLedger;
@@ -274,9 +304,12 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
   late EduMockExamSession _session;
   late TextEditingController _answerController;
   Timer? _timer;
+  Timer? _textPersistDebounce;
   bool _syncingAnswerField = false;
   int _ticksSincePersist = 0;
 
+  final EduPersistenceQueue _draftWriteQueue = EduPersistenceQueue();
+  final Map<String, int> _latestQueuedDraftEpoch = <String, int>{};
   EduMockExamDraftSnapshot? _recoverableDraft;
   int _knownEpochFloor = 0;
   _DraftProbeToken? _activeProbe;
@@ -289,7 +322,15 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
   bool _ledgerSyncError = false;
   final Set<String> _expandedReviewIds = <String>{};
 
+  int _revealGen = 0;
+  String? _revealingQuestionId;
+  final Set<String> _persistedViewIds = <String>{};
+  final Set<String> _revealedObjectiveIds = <String>{};
+  final Set<String> _failedRevealIds = <String>{};
+
   DateTime _now() => (widget.clock ?? DateTime.now)();
+
+  bool get _hasDurableViewGate => widget.onRecordSolutionView != null || widget.ledgerWriter != null;
 
   @override
   void initState() {
@@ -317,13 +358,39 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
         widget.hostScope != oldWidget.hostScope ||
         widget.draftRepository != oldWidget.draftRepository ||
         !listEquals(widget.questions, oldWidget.questions)) {
-      _reconcileWallClockElapsed(persist: false);
-      _capturePendingExitIfMidProbe();
+      _textPersistDebounce?.cancel();
+      _textPersistDebounce = null;
       _timer?.cancel();
+      // Reconcile the OLD session's wall-clock elapsed time strictly against
+      // oldWidget.clock and oldWidget.draftRepository (never calling setState
+      // or touching the new widget's repository / callbacks).
+      var outgoing = _session;
+      if (outgoing.isInProgress && !outgoing.paused) {
+        final nowUtc = (oldWidget.clock ?? DateTime.now)().toUtc();
+        final anchor = _lastActiveClockAt;
+        if (anchor != null) {
+          final delta = nowUtc.difference(anchor).inSeconds;
+          if (delta > 0) {
+            outgoing = outgoing.tickSeconds(delta, now: nowUtc);
+          }
+        }
+      }
+      _lastActiveClockAt = null;
+      final probe = _activeProbe;
+      _activeProbe = null;
+      final oldRepo = oldWidget.draftRepository;
+      if (probe != null &&
+          (probe.catchUpLiveSession || outgoing.epoch != probe.initialEpoch) &&
+          (outgoing.isInProgress || outgoing.isSubmitted)) {
+        probe.pendingExitSession = outgoing;
+      } else if (oldRepo != null && outgoing.isInProgress) {
+        unawaited(_safeSaveDraft(oldRepo, outgoing));
+      } else if (oldRepo != null && outgoing.isSubmitted) {
+        unawaited(_safeClearDraft(oldRepo, outgoing.examId, minEpoch: outgoing.epoch, hostScope: outgoing.hostScope));
+      }
+
       _recoverableDraft = null;
       _knownEpochFloor = 0;
-      _activeProbe = null;
-      _lastActiveClockAt = null;
       _confirmingSubmit = false;
       _submittedNotified = false;
       _syncingLedger = false;
@@ -331,6 +398,11 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
       _ledgerSyncFeedback = null;
       _ledgerSyncError = false;
       _expandedReviewIds.clear();
+      _revealGen++;
+      _revealingQuestionId = null;
+      _persistedViewIds.clear();
+      _revealedObjectiveIds.clear();
+      _failedRevealIds.clear();
       _session = EduMockExamSession.create(
         paperTitle: widget.paperTitle,
         questions: widget.questions,
@@ -351,6 +423,8 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _textPersistDebounce?.cancel();
+    _textPersistDebounce = null;
     _timer?.cancel();
     if (_session.isInProgress && !_session.paused) {
       final nowUtc = _now().toUtc();
@@ -365,12 +439,15 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
     _lastActiveClockAt = null;
     final probe = _activeProbe;
     _activeProbe = null;
-    if (probe != null && _session.epoch != probe.initialEpoch && (_session.isInProgress || _session.isSubmitted)) {
+    final repo = widget.draftRepository;
+    if (probe != null &&
+        (probe.catchUpLiveSession || _session.epoch != probe.initialEpoch) &&
+        (_session.isInProgress || _session.isSubmitted)) {
       probe.pendingExitSession = _session;
-    } else if (_session.isInProgress) {
-      _persistDraftAsync(_session);
-    } else if (_session.isSubmitted && widget.draftRepository != null) {
-      unawaited(widget.draftRepository!.clearDraft(_session.examId, minEpoch: _session.epoch));
+    } else if (repo != null && _session.isInProgress) {
+      unawaited(_safeSaveDraft(repo, _session));
+    } else if (repo != null && _session.isSubmitted) {
+      unawaited(_safeClearDraft(repo, _session.examId, minEpoch: _session.epoch, hostScope: _session.hostScope));
     }
     _answerController.dispose();
     super.dispose();
@@ -384,6 +461,7 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
       case AppLifecycleState.paused:
       case AppLifecycleState.hidden:
       case AppLifecycleState.detached:
+        _flushPendingTextDraftPersist();
         // Deduct elapsed time up to backgrounding and flush crash-safe draft.
         // Keep _lastActiveClockAt anchored while unpaused so wall-clock time
         // elapsed while backgrounded is deducted cleanly on resume.
@@ -400,12 +478,78 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
 
   void _capturePendingExitIfMidProbe() {
     final probe = _activeProbe;
-    if (probe != null && _session.epoch != probe.initialEpoch && (_session.isInProgress || _session.isSubmitted)) {
+    if (probe != null &&
+        (probe.catchUpLiveSession || _session.epoch != probe.initialEpoch) &&
+        (_session.isInProgress || _session.isSubmitted)) {
       probe.pendingExitSession = _session;
     }
   }
 
-  Future<void> _probeExistingDraft() async {
+  String _draftQueueKey(EduMockExamDraftRepository repo, String examId) => '${identityHashCode(repo)}:$examId';
+
+  Future<bool> _safeSaveDraft(EduMockExamDraftRepository repo, EduMockExamSession snapshotSession) {
+    if (snapshotSession.isEmpty) return Future<bool>.value(false);
+    final snapshot = snapshotSession.toDraftSnapshot();
+    final key = _draftQueueKey(repo, snapshot.examId);
+    final prevQueued = _latestQueuedDraftEpoch[key] ?? 0;
+    if (snapshot.epoch > prevQueued) {
+      _latestQueuedDraftEpoch[key] = snapshot.epoch;
+    }
+    return _draftWriteQueue.run(() async {
+      // Skip superseded intermediate snapshots when a newer save/clear is already queued.
+      if ((_latestQueuedDraftEpoch[key] ?? 0) > snapshot.epoch) {
+        return false;
+      }
+      try {
+        return await repo.saveDraft(snapshot);
+      } on Object {
+        return false;
+      }
+    });
+  }
+
+  Future<bool> _safeClearDraft(
+    EduMockExamDraftRepository repo,
+    String examId, {
+    required int minEpoch,
+    required String hostScope,
+  }) {
+    final key = _draftQueueKey(repo, examId);
+    final prevQueued = _latestQueuedDraftEpoch[key] ?? 0;
+    if (minEpoch > prevQueued) {
+      _latestQueuedDraftEpoch[key] = minEpoch;
+    }
+    return _draftWriteQueue.run(() async {
+      try {
+        return await repo.clearDraft(examId, minEpoch: minEpoch, hostScope: hostScope);
+      } on Object {
+        return false;
+      }
+    });
+  }
+
+  void _scheduleTextDraftPersist() {
+    _textPersistDebounce?.cancel();
+    _textPersistDebounce = Timer(const Duration(milliseconds: 450), () {
+      _textPersistDebounce = null;
+      if (!mounted || !_session.isInProgress) return;
+      _ticksSincePersist = 0;
+      _persistDraftAsync(_session);
+    });
+  }
+
+  void _flushPendingTextDraftPersist() {
+    if (_textPersistDebounce != null) {
+      _textPersistDebounce?.cancel();
+      _textPersistDebounce = null;
+      if (_session.isInProgress) {
+        _ticksSincePersist = 0;
+        _persistDraftAsync(_session);
+      }
+    }
+  }
+
+  Future<void> _probeExistingDraft({bool catchUpLiveSession = false}) async {
     final repo = widget.draftRepository;
     if (repo == null || _session.isEmpty) return;
     final probeEpoch = _session.epoch;
@@ -415,22 +559,23 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
       examId: probeExamId,
       hostScope: probeScope,
       initialEpoch: probeEpoch,
+      catchUpLiveSession: catchUpLiveSession,
     );
     _activeProbe = token;
 
     final ({EduMockExamDraftSnapshot? draft, int epochFloor}) loaded;
     try {
       loaded = await repo.loadDraftWithFloor(probeExamId);
-    } catch (_) {
+    } on Object {
       if (identical(_activeProbe, token)) {
         _activeProbe = null;
       }
       final exitSession = token.pendingExitSession;
       if (exitSession != null) {
         if (exitSession.isInProgress) {
-          unawaited(repo.saveDraft(exitSession.toDraftSnapshot()));
+          unawaited(_safeSaveDraft(repo, exitSession));
         } else if (exitSession.isSubmitted) {
-          unawaited(repo.clearDraft(exitSession.examId, minEpoch: exitSession.epoch));
+          unawaited(_safeClearDraft(repo, exitSession.examId, minEpoch: exitSession.epoch, hostScope: exitSession.hostScope));
         }
       }
       return;
@@ -452,9 +597,9 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
             ? exitSession.withMinEpoch(epochFloor, now: exitSession.updatedAt)
             : exitSession;
         if (promoted.isInProgress) {
-          unawaited(repo.saveDraft(promoted.toDraftSnapshot()));
+          unawaited(_safeSaveDraft(repo, promoted));
         } else if (promoted.isSubmitted) {
-          unawaited(repo.clearDraft(promoted.examId, minEpoch: promoted.epoch));
+          unawaited(_safeClearDraft(repo, promoted.examId, minEpoch: promoted.epoch, hostScope: promoted.hostScope));
         }
       }
       return;
@@ -463,20 +608,21 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
     if (epochFloor > _knownEpochFloor) {
       _knownEpochFloor = epochFloor;
     }
-    if (_session.epoch != probeEpoch) {
-      // User already started/mutated/submitted while probe was in flight: never
-      // surface the stale draft banner, but advance the live session past the
-      // discovered watermark so subsequent saves or clears are never dropped.
-      if (_session.epoch <= _knownEpochFloor) {
-        final caughtUp = _session.withMinEpoch(_knownEpochFloor, now: _now());
+    if (catchUpLiveSession || _session.epoch != probeEpoch) {
+      // Either a live retest catching up to its own examId watermark, or the
+      // user already started/mutated/submitted while probe was in flight:
+      // advance past the discovered watermark and persist/clear cleanly.
+      var current = _session;
+      if (current.epoch <= _knownEpochFloor) {
+        current = current.withMinEpoch(_knownEpochFloor, now: _now());
         setState(() {
-          _session = caughtUp;
+          _session = current;
         });
-        if (caughtUp.isInProgress) {
-          _persistDraftAsync(caughtUp);
-        } else if (caughtUp.isSubmitted) {
-          unawaited(repo.clearDraft(caughtUp.examId, minEpoch: caughtUp.epoch));
-        }
+      }
+      if (current.isInProgress) {
+        _persistDraftAsync(current);
+      } else if (current.isSubmitted) {
+        unawaited(_safeClearDraft(repo, current.examId, minEpoch: current.epoch, hostScope: current.hostScope));
       }
       return;
     }
@@ -490,7 +636,7 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
   void _persistDraftAsync(EduMockExamSession snapshotSession) {
     final repo = widget.draftRepository;
     if (repo == null || snapshotSession.isEmpty) return;
-    unawaited(repo.saveDraft(snapshotSession.toDraftSnapshot()));
+    unawaited(_safeSaveDraft(repo, snapshotSession));
   }
 
   void _applySession(EduMockExamSession next, {bool persist = false, bool syncField = false}) {
@@ -516,6 +662,8 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
       _timer?.cancel();
     }
     if (persist && next.isInProgress) {
+      _textPersistDebounce?.cancel();
+      _textPersistDebounce = null;
       _ticksSincePersist = 0;
       _persistDraftAsync(next);
     }
@@ -525,10 +673,19 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
   }
 
   void _onExamSubmitted(EduMockExamSession submittedSession) {
+    _textPersistDebounce?.cancel();
+    _textPersistDebounce = null;
     _timer?.cancel();
     final repo = widget.draftRepository;
     if (repo != null) {
-      unawaited(repo.clearDraft(submittedSession.examId, minEpoch: submittedSession.epoch));
+      unawaited(
+        _safeClearDraft(
+          repo,
+          submittedSession.examId,
+          minEpoch: submittedSession.epoch,
+          hostScope: submittedSession.hostScope,
+        ),
+      );
     }
     final report = submittedSession.buildReport();
     // Auto-expand pending self-assessment items and missed traps for quick review.
@@ -610,6 +767,7 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
 
   void _handleTogglePause() {
     if (!_session.isInProgress) return;
+    _flushPendingTextDraftPersist();
     if (!_session.paused) {
       // Capture elapsed wall-clock time up to exact pause instant before freezing clock.
       _reconcileWallClockElapsed(persist: false);
@@ -655,12 +813,13 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
       }
     });
     if (repo != null) {
-      await repo.clearDraft(draft.examId, minEpoch: draft.epoch);
+      await _safeClearDraft(repo, draft.examId, minEpoch: draft.epoch, hostScope: draft.hostScope);
     }
   }
 
   void _handleRequestSubmit() {
     if (!_session.isInProgress) return;
+    _flushPendingTextDraftPersist();
     if (!_session.paused) {
       _reconcileWallClockElapsed(persist: false);
       if (!_session.isInProgress) return;
@@ -674,6 +833,7 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
 
   void _handleConfirmSubmit() {
     if (!_session.isInProgress) return;
+    _flushPendingTextDraftPersist();
     if (!_session.paused) {
       _reconcileWallClockElapsed(persist: false);
       if (!_session.isInProgress) return;
@@ -683,9 +843,116 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
 
   void _navigateToQuestion(int index) {
     if (!_session.isInProgress || _session.paused) return;
+    _flushPendingTextDraftPersist();
     _reconcileWallClockElapsed(persist: false);
     if (!_session.isInProgress || _session.paused) return;
     _applySession(_session.goToQuestion(index, now: _now()), persist: true, syncField: true);
+  }
+
+  String _effectiveLedgerSubject() {
+    final s = _session.subject.trim();
+    if (s.isNotEmpty) return s;
+    final t = _session.paperTitle.trim();
+    return t.isEmpty ? '往年卷模考' : t;
+  }
+
+  /// Durable write-before-reveal mastery gate: records `seenAnswer: true` via
+  /// `sourceMaterial.recordView` (preferred) or `ledgerWriter.recordView`
+  /// BEFORE any reference answer or explanation is displayed. Fails closed on
+  /// persistence errors so reference answers never leak unrecorded.
+  Future<bool> _persistSolutionViewBeforeReveal(
+    EduParsedQuestion question, {
+    bool isPracticePeek = false,
+  }) async {
+    if (_revealingQuestionId != null) return false;
+    if (!question.hasMaskedSolution) return true;
+    if (!_hasDurableViewGate) return true;
+    if (!isPracticePeek && _persistedViewIds.contains(question.id)) return true;
+
+    final gen = _revealGen;
+    setState(() {
+      _revealingQuestionId = question.id;
+      _failedRevealIds.remove(question.id);
+    });
+
+    var ok = false;
+    try {
+      final recordView = widget.onRecordSolutionView;
+      if (recordView != null) {
+        ok = await Future<bool>.sync(() => recordView(question)).catchError((Object _) => false);
+      } else if (widget.ledgerWriter case final writer?) {
+        final key = eduLedgerKeyForQuestion(subject: _effectiveLedgerSubject(), question: question);
+        final sourceRef = '${question.sourceFile} · ${question.pageLabel}';
+        final viewRes = await writer.recordView(
+          key: key,
+          sessionId: widget.sessionId,
+          source: question.sourceFile,
+          sourceRef: sourceRef,
+          note: isPracticePeek ? '练习模式考中查看参考答案' : '模考交卷后查看原卷参考答案',
+          now: _now(),
+        );
+        ok = viewRes.ok;
+        if (ok && isPracticePeek) {
+          final assistRes = await writer.recordAssist(
+            key: key,
+            sessionId: widget.sessionId,
+            source: question.sourceFile,
+            sourceRef: sourceRef,
+            note: '练习模式考中查看参考答案',
+            now: _now(),
+          );
+          ok = assistRes.ok;
+        }
+      }
+    } on Object {
+      ok = false;
+    }
+
+    if (!mounted || gen != _revealGen) return false;
+    setState(() {
+      _revealingQuestionId = null;
+      if (ok) {
+        _persistedViewIds.add(question.id);
+        _failedRevealIds.remove(question.id);
+      } else {
+        _failedRevealIds.add(question.id);
+      }
+    });
+    return ok;
+  }
+
+  Future<void> _handleRevealObjectiveReference(EduParsedQuestion question) async {
+    final recorded = await _persistSolutionViewBeforeReveal(question);
+    if (!mounted || !recorded) return;
+    setState(() {
+      _revealedObjectiveIds.add(question.id);
+    });
+  }
+
+  Future<void> _handleRevealSelfCheck(EduParsedQuestion question) async {
+    final recorded = await _persistSolutionViewBeforeReveal(question);
+    if (!mounted || !recorded) return;
+    _applySession(_session.revealSolutionForSelfCheck(question.id, now: _now()));
+  }
+
+  Future<void> _handleConcedeZeroAndReveal(EduParsedQuestion question) async {
+    final recorded = await _persistSolutionViewBeforeReveal(question);
+    if (!mounted || !recorded) return;
+    _applySession(_session.recordSelfRating(question.id, 0.0, now: _now()));
+  }
+
+  Future<void> _handlePracticePeek(EduParsedQuestion question) async {
+    if (!_session.practiceMode || !_session.isInProgress || _session.paused) return;
+    final gen = _revealGen;
+    final recorded = await _persistSolutionViewBeforeReveal(question, isPracticePeek: true);
+    if (!mounted || gen != _revealGen || !recorded) return;
+    final next = _session.peekAnswerInPracticeMode(question.id, now: _now());
+    final repo = widget.draftRepository;
+    if (repo != null) {
+      await _safeSaveDraft(repo, next);
+      if (!mounted || gen != _revealGen) return;
+    }
+    _applySession(next, persist: false);
   }
 
   Future<void> _handleSyncMissedToLedger(EduMockExamReport report) async {
@@ -708,6 +975,7 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
         result = await report.syncMissedToStudyLedger(
           ledgerWriter: widget.ledgerWriter!,
           sessionId: widget.sessionId,
+          revealedSolutionIds: {..._persistedViewIds, ..._revealedObjectiveIds},
           now: _now(),
         );
       } else {
@@ -728,7 +996,7 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
             ? '已将 ${result.writtenCount} 题写入待独立过账本（防自欺校验生效）'
             : '已写入 ${result.writtenCount} 题，${result.failedKeys.length} 题写入失败，请重试';
       });
-    } catch (_) {
+    } on Object {
       if (!mounted || syncGen != _ledgerSyncGen) return;
       setState(() {
         _syncingLedger = false;
@@ -745,14 +1013,19 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
       widget.onRetestMissed!(handoff);
       return;
     }
-    // Start a fresh in-place closed-book mock exam containing ONLY missed items.
+    // Start a fresh in-place closed-book mock exam containing ONLY missed items,
+    // and probe retest.examId's own epoch watermark so 2nd+ retests never stall.
+    _textPersistDebounce?.cancel();
+    _textPersistDebounce = null;
     _capturePendingExitIfMidProbe();
     _activeProbe = null;
     _timer?.cancel();
+    _knownEpochFloor = 0;
+    _recoverableDraft = null;
     final retest = EduMockExamSession.retestMissed(
       handoff,
       hostScope: widget.hostScope,
-      initialEpoch: math.max(_session.epoch, _knownEpochFloor) + 1,
+      initialEpoch: 1,
       now: _now(),
     ).start(now: _now());
     _submittedNotified = false;
@@ -760,9 +1033,17 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
     _ledgerSyncGen++;
     _ledgerSyncFeedback = null;
     _ledgerSyncError = false;
+    _revealGen++;
+    _revealingQuestionId = null;
+    _persistedViewIds.clear();
+    _revealedObjectiveIds.clear();
+    _failedRevealIds.clear();
     _lastActiveClockAt = _now().toUtc();
     _expandedReviewIds.clear();
-    _applySession(retest, persist: true, syncField: true);
+    _applySession(retest, persist: false, syncField: true);
+    if (widget.draftRepository != null) {
+      unawaited(_probeExistingDraft(catchUpLiveSession: true));
+    }
   }
 
   void _handleClose() {
@@ -1702,7 +1983,8 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
             ),
             onChanged: (value) {
               if (_syncingAnswerField) return;
-              _applySession(_session.updateAnswerText(q.id, value, now: _now()), persist: true);
+              _applySession(_session.updateAnswerText(q.id, value, now: _now()), persist: false);
+              _scheduleTextDraftPersist();
             },
           ),
         ],
@@ -1751,7 +2033,9 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
     EduParsedQuestion q,
     EduMockQuestionResponse resp,
   ) {
-    final revealed = _session.isPreSubmitAnswerVisible(q.id);
+    final revealed = _session.isPreSubmitAnswerVisible(q.id) && (!_hasDurableViewGate || _persistedViewIds.contains(q.id));
+    final saving = _revealingQuestionId == q.id;
+    final failed = _failedRevealIds.contains(q.id);
     return Container(
       padding: const EdgeInsets.all(AppSpace.md),
       decoration: ShapeDecoration(
@@ -1761,15 +2045,15 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (!revealed)
+          if (!revealed) ...[
             TextButton.icon(
-              onPressed: () {
-                _applySession(_session.peekAnswerInPracticeMode(q.id, now: _now()), persist: true);
-              },
+              key: EduMockExamSheet.practicePeekButtonKey(q.id),
+              onPressed: saving ? null : () => _handlePracticePeek(q),
               icon: const Icon(AppIcons.showSecret, size: 15),
-              label: const Text('练习模式强看参考答案（本题将记 0 分且不计独立过）'),
-            )
-          else ...[
+              label: Text(saving ? '正在写入账本…' : '练习模式强看参考答案（本题将记 0 分且不计独立过）'),
+            ),
+            if (failed) _buildRevealFailedNotice(theme, palette, q.id),
+          ] else ...[
             Text(
               '已偷看参考答案（本题已标记为失信，不计模考得分与独立过关）：',
               style: theme.textTheme.labelMedium?.copyWith(color: palette.onAmberContainer),
@@ -1916,10 +2200,10 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
                 children: [
                   Text('闭卷模考成绩', style: AppType.eyebrow(color: palette.inkTertiary)),
                   const SizedBox(height: 4),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.baseline,
-                    textBaseline: TextBaseline.alphabetic,
+                  Wrap(
+                    spacing: 4,
+                    runSpacing: 2,
+                    crossAxisAlignment: WrapCrossAlignment.end,
                     children: [
                       Text(
                         formatMockPoints(report.earnedScore),
@@ -1930,7 +2214,6 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
                           ),
                         ),
                       ),
-                      const SizedBox(width: 4),
                       Text(
                         '/ ${formatMockPoints(report.maxScore)} 分（${report.scorePercent.round()}%）',
                         style: AppType.tabular(
@@ -1961,9 +2244,11 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
                 fg: palette.inkSecondary,
               ),
               _StudioBadge(
-                label: '自动独立过 ${report.independentPassCount} 题',
-                bg: palette.masteryContainer,
-                fg: palette.onMasteryContainer,
+                label: report.isSamePaperRetest
+                    ? '原题订正通过 ${report.grades.where((g) => g.verdict == EduMockGradeVerdict.correct).length} 题（不计独立过）'
+                    : '自动独立过 ${report.independentPassCount} 题',
+                bg: report.isSamePaperRetest ? palette.accentContainer : palette.masteryContainer,
+                fg: report.isSamePaperRetest ? palette.onAccentContainer : palette.onMasteryContainer,
               ),
               _StudioBadge(
                 label: '待跟进 ${report.missedQuestionIds.length} 题',
@@ -2156,8 +2441,15 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
       badgeFg = palette.onTeacherRedContainer;
     }
 
-    final showReference =
-        !grade.isSelfAssessed || resp.solutionRevealed || resp.selfScoreRatio != null;
+    final canShowSelfCheckReference =
+        (resp.solutionRevealed || resp.selfScoreRatio != null) &&
+        (!_hasDurableViewGate || _persistedViewIds.contains(q.id) || !q.hasMaskedSolution);
+    final canShowObjectiveReference =
+        grade.independentPass ||
+        !q.hasMaskedSolution ||
+        (_revealedObjectiveIds.contains(q.id) && (!_hasDurableViewGate || _persistedViewIds.contains(q.id)));
+    final isRevealing = _revealingQuestionId == q.id;
+    final revealFailed = _failedRevealIds.contains(q.id);
 
     return Container(
       key: EduMockExamSheet.reviewTileKey(q.id),
@@ -2240,15 +2532,13 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
                   Text(grade.detail, style: theme.textTheme.bodySmall?.copyWith(color: palette.inkTertiary)),
                   const SizedBox(height: AppSpace.sm),
                   if (grade.isSelfAssessed && !resp.peekedAnswer) ...[
-                    if (!showReference) ...[
+                    if (!canShowSelfCheckReference) ...[
                       if (_session.canRevealPostSubmitSolution(q.id))
                         FilledButton.tonalIcon(
                           key: EduMockExamSheet.revealSelfCheckKey(q.id),
-                          onPressed: () {
-                            _applySession(_session.revealSolutionForSelfCheck(q.id, now: _now()));
-                          },
+                          onPressed: isRevealing ? null : () => _handleRevealSelfCheck(q),
                           icon: const Icon(AppIcons.showSecret, size: 15),
-                          label: const Text('已写要点 · 对照参考答案自评'),
+                          label: Text(isRevealing ? '正在写入账本…' : '已写要点 · 对照参考答案自评'),
                         )
                       else
                         Wrap(
@@ -2262,11 +2552,12 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
                             ),
                             OutlinedButton(
                               key: EduMockExamSheet.selfRateButtonKey(q.id, 0),
-                              onPressed: () => _applySession(_session.recordSelfRating(q.id, 0.0, now: _now())),
-                              child: const Text('记 0% 并看解析'),
+                              onPressed: isRevealing ? null : () => _handleConcedeZeroAndReveal(q),
+                              child: Text(isRevealing ? '正在写入账本…' : '记 0% 并看解析'),
                             ),
                           ],
                         ),
+                      if (revealFailed) _buildRevealFailedNotice(theme, palette, q.id),
                     ] else ...[
                       _buildReferenceBox(theme, palette, q),
                       const SizedBox(height: AppSpace.sm),
@@ -2297,8 +2588,17 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
                         ],
                       ),
                     ],
-                  ] else
+                  ] else if (canShowObjectiveReference) ...[
                     _buildReferenceBox(theme, palette, q),
+                  ] else ...[
+                    OutlinedButton.icon(
+                      key: EduMockExamSheet.revealReferenceKey(q.id),
+                      onPressed: isRevealing ? null : () => _handleRevealObjectiveReference(q),
+                      icon: const Icon(AppIcons.showSecret, size: 15),
+                      label: Text(isRevealing ? '正在写入账本…' : '记录已看并查看参考答案与解析'),
+                    ),
+                    if (revealFailed) _buildRevealFailedNotice(theme, palette, q.id),
+                  ],
                   if (grade.needsFollowUp) ...[
                     const SizedBox(height: AppSpace.sm),
                     Wrap(
@@ -2324,6 +2624,20 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
             ),
           ],
         ],
+      ),
+    );
+  }
+
+  Widget _buildRevealFailedNotice(ThemeData theme, EduStudioPalette palette, String questionId) {
+    return Padding(
+      padding: const EdgeInsets.only(top: AppSpace.xs),
+      child: Semantics(
+        liveRegion: true,
+        child: Text(
+          '写入学习账本失败，暂不展示参考答案，请重试。',
+          key: EduMockExamSheet.revealErrorKey(questionId),
+          style: theme.textTheme.bodySmall?.copyWith(color: palette.teacherRed),
+        ),
       ),
     );
   }
@@ -2408,11 +2722,13 @@ final class _DraftProbeToken {
     required this.examId,
     required this.hostScope,
     required this.initialEpoch,
+    this.catchUpLiveSession = false,
   });
 
   final String examId;
   final String hostScope;
   final int initialEpoch;
+  final bool catchUpLiveSession;
   EduMockExamSession? pendingExitSession;
 }
 
