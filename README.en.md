@@ -27,6 +27,10 @@
   <a href="ASSETS.md"><img alt="Brand Assets" src="https://img.shields.io/badge/Brand-Original%20DSH--EDU-2F8F83?style=flat-square"></a>
 </p>
 
+<p align="center">
+  <img src="docs/assets/banner.png" alt="The DSH-EDU study desk in four light and four dark themes" width="100%">
+</p>
+
 ## Start with one problem from class
 
 - Import a PPTX deck, a PDF with selectable text, or paste a problem directly — reference answers stay masked while you try first.
