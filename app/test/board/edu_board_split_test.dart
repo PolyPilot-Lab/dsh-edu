@@ -805,7 +805,7 @@ void main() {
     await tester.tap(summary);
     await pumpFrames(tester);
 
-    final title = find.text('数学 · 冲刺复习单');
+    final title = find.text('数学 · 复习单');
     final glass = find.ancestor(of: title, matching: find.byType(GlassSurface)).first;
     final fill = tester.widget<GlassSurface>(glass).resolveFinish(tester.element(glass)).fill;
     expect(fill.computeLuminance(), lessThan(0.15));

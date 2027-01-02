@@ -2,15 +2,19 @@ import 'dart:io';
 
 import 'package:dsh_app/board/edu_board_archive.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
+import 'package:dsh_app/board/edu_board_intent.dart';
 import 'package:dsh_app/edu/edu_bookshelf_model.dart';
 import 'package:dsh_app/edu/edu_bookshelf_store.dart';
 import 'package:dsh_app/edu/edu_workspace_bridge.dart';
+import 'package:dsh_app/pets/pet_overlay_bridge.dart';
 import 'package:dsh_app/state/attachments.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/composer_insert.dart';
 import 'package:dsh_app/state/composer_quote.dart';
+import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/draft_store.dart';
 import 'package:dsh_app/state/edu_board_split_state.dart';
+import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
@@ -21,6 +25,7 @@ import 'package:dsh_app/ui/edu/edu_source_viewer_sheet.dart';
 import 'package:dsh_app/ui/edu/edu_study_desk.dart';
 import 'package:dsh_app/ui/shell/home_shell.dart';
 import 'package:dsh_app/ui/shell/sessions_drawer.dart';
+import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -353,6 +358,226 @@ void main() {
     await tester.pump();
   });
 
+  Future<void> openSetup(WidgetTester tester) async {
+    tester.widget<EduStudyDesk>(find.byType(EduStudyDesk)).onStartSprint!();
+    await pumpFrames(tester);
+    expect(find.byKey(const ValueKey('edu-sprint-duration-30')), findsOneWidget);
+  }
+
+  Future<void> confirmSetup(WidgetTester tester) async {
+    await tester.tap(find.byKey(const ValueKey('edu-sprint-duration-30')));
+    await pumpFrames(tester);
+  }
+
+  testWidgets('sprint ledger read expires on a fresh selection even when the session stays null', (tester) async {
+    final container = await pump(tester, chat: true);
+    tester.widget<EduStudyDesk>(find.byType(EduStudyDesk)).onStartSprint!();
+    container.read(currentSessionProvider.notifier).select(null);
+    await pumpFrames(tester);
+    expect(find.byKey(const ValueKey('edu-sprint-duration-30')), findsNothing);
+    expect(container.read(eduSprintControllerProvider), isNull);
+  });
+
+  testWidgets('a host round trip on the same client retires both the active sprint and its open picker', (
+    tester,
+  ) async {
+    final container = await pump(tester, chat: true);
+    await openSetup(tester);
+    await confirmSetup(tester);
+    expect(container.read(eduSprintControllerProvider), isNotNull);
+    await openSetup(tester);
+    container.read(activeHostProvider.notifier)
+      ..select(const HostRef.relay('B'))
+      ..select(HostRef.local);
+    expect(container.read(eduSprintControllerProvider), isNull);
+    await confirmSetup(tester);
+    expect(container.read(eduSprintControllerProvider), isNull);
+  });
+
+  testWidgets('sprint picker expires after the same connection disappears and returns', (tester) async {
+    final container = await pump(tester, chat: true);
+    await openSetup(tester);
+    final overrides = tester.widget<ProviderScope>(find.byType(ProviderScope).first).overrides;
+    void connection(HostConnection? value) => container.updateOverrides([
+      for (final override in overrides)
+        if (override.origin != activeConnectionProvider) override,
+      activeConnectionProvider.overrideWithValue(AsyncData(value)),
+    ]);
+    connection(null);
+    await tester.pump();
+    connection(fakeConnection);
+    await tester.pump();
+    await confirmSetup(tester);
+    expect(container.read(eduSprintControllerProvider), isNull);
+    expect(container.read(draftStoreProvider).drafts['new']?.text ?? '', isEmpty);
+  });
+
+  testWidgets('sprint picker respects newer text in the same draft', (tester) async {
+    final container = await pump(tester, chat: true);
+    await openSetup(tester);
+    container.read(composerInsertProvider.notifier).request(const ComposerInsert(sessionId: null, token: '新草稿'));
+    await pumpFrames(tester);
+    await confirmSetup(tester);
+    expect(container.read(eduSprintControllerProvider), isNull);
+    expect(container.read(draftStoreProvider).drafts['new']?.text.trim(), '新草稿');
+  });
+
+  testWidgets('leaving chat cannot carry the old sprint into another session or host', (tester) async {
+    final showChat = ValueNotifier(true);
+    addTearDown(showChat.dispose);
+    final harness = ChatHarness(connected: true, session: null);
+    await tester.pumpWidget(
+      testApp(
+        ValueListenableBuilder<bool>(
+          valueListenable: showChat,
+          builder: (_, show, _) => show ? const ChatScreen() : const SizedBox.shrink(),
+        ),
+        overrides: [
+          ...harness.overrides,
+          studyLedgerFileProvider.overrideWith((_) => file),
+          eduBookshelfProvider.overrideWith(() => _Shelf(null)),
+          workspacesProvider.overrideWith(_Workspaces.new),
+        ],
+      ),
+    );
+    await pumpFrames(tester, 8);
+    final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+    // As in the app root, keep the overlay subscribed while ChatScreen is absent.
+    final overlay = container.listen(petOverlayBridgeProvider, (_, _) {});
+    addTearDown(overlay.close);
+    await openSetup(tester);
+    await confirmSetup(tester);
+    final queue = container.read(eduSprintControllerProvider)!.queue;
+    showChat.value = false;
+    await pumpFrames(tester);
+    expect(find.byType(ChatScreen), findsNothing);
+    container.read(currentSessionProvider.notifier).select('other');
+    expect(container.read(eduSprintControllerProvider), isNull);
+    container.read(eduSprintControllerProvider.notifier).start(
+      subject: '数学',
+      allQuestions: queue,
+      minutes: 15,
+      sessionId: 'other',
+    );
+    expect(container.read(eduSprintControllerProvider), isNotNull);
+    container.read(activeHostProvider.notifier).select(const HostRef.relay('B'));
+    expect(container.read(eduSprintControllerProvider), isNull);
+    // Reopen another existing conversation, as the desktop bookshelf does.
+    container.read(currentSessionProvider.notifier).select('other-host-session');
+    await pumpFrames(tester);
+    showChat.value = true;
+    await pumpFrames(tester);
+    expect(container.read(eduSprintControllerProvider), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('sprint survives first send, binds the created session and retires on a real switch', (tester) async {
+    final container = await pump(tester, chat: true);
+    await openSetup(tester);
+    await confirmSetup(tester);
+    final sprint = container.read(eduSprintControllerProvider)!;
+    final key = eduLedgerKeyForQuestion(subject: sprint.subject, question: sprint.currentQuestion!);
+    await tester.tap(find.byIcon(AppIcons.send));
+    await pumpFrames(tester);
+    expect(container.read(currentSessionProvider), 'new-session');
+    expect(container.read(eduSprintControllerProvider)?.queue, same(sprint.queue));
+    expect(container.read(eduSprintControllerProvider.notifier).bindQuestion(key, 'new-session'), isNotNull);
+    container.read(currentSessionProvider.notifier).select('other');
+    await pumpFrames(tester);
+    expect(container.read(eduSprintControllerProvider), isNull);
+  });
+
+  testWidgets('sprint switch to a subject without questions only ends the old queue on confirmation', (tester) async {
+    file.writeAsStringSync('{"v":1,"items":[{"key":"物理/力学","status":"needs_review"}]}');
+    final container = await pump(
+      tester,
+      chat: true,
+      paper: const EduMaterialRecord(
+        id: 'empty',
+        fileName: '空白.txt',
+        format: 'txt',
+        importedAt: '2026-12-31',
+        pages: [],
+      ),
+    );
+    await openSetup(tester);
+    await confirmSetup(tester);
+    final queue = container.read(eduSprintControllerProvider)!.queue;
+    final draft = container.read(draftStoreProvider).drafts['new']?.text;
+    final empty = find.byKey(const ValueKey('edu-sprint-subject-book'));
+    await openSetup(tester);
+    await tester.tap(empty);
+    await tester.pump();
+    await tester.tap(find.byTooltip('关闭').last);
+    await pumpFrames(tester);
+    expect(container.read(eduSprintControllerProvider)?.queue, same(queue));
+    expect(container.read(draftStoreProvider).drafts['new']?.text, draft);
+    await openSetup(tester);
+    await tester.tap(empty);
+    await tester.pump();
+    await confirmSetup(tester);
+    expect(container.read(eduSprintControllerProvider), isNull);
+    final fallback = container.read(draftStoreProvider).drafts['new']!.text;
+    expect(fallback, contains('科目：数学'));
+    expect(detectEduLearningIntent(fallback).isLearning, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('ledger sprint keeps notes out of the draft, preview and summary and asks for a fresh problem', (
+    tester,
+  ) async {
+    file.writeAsStringSync(
+      '{"v":1,"items":[{"key":"物理/力学","status":"needs_review","note":"秘密答案 42","sourceRef":"秘密解析"},'
+      '{"key":"物理/热学","status":"needs_review","note":"秘密提示","source":"秘密来源"}]}',
+    );
+    final container = await pump(tester, chat: true);
+    await openSetup(tester);
+    await tester.tap(find.byKey(const ValueKey('edu-sprint-subject-ledger:物理')));
+    await tester.pump();
+    await confirmSetup(tester);
+    final sprint = container.read(eduSprintControllerProvider)!;
+    final prompt = container.read(draftStoreProvider).drafts['new']!.text;
+    expect(prompt, contains('换结构新题'));
+    expect(prompt, contains('ledgerKey 请原样填写「物理/力学」'));
+    expect(prompt, isNot(contains('请先等我作答')));
+    expect(sprint.nextQuestionPreview, contains('换结构新题'));
+    expect(sprint.nextQuestionPreview, contains('物理/热学'));
+    expect(sprint.summaryMarkdown(), contains('物理/力学'));
+    expect(sprint.summaryMarkdown(), contains('物理/热学'));
+    expect(detectEduLearningIntent(prompt.replaceAll('力学', '求导')).isLearning, isFalse);
+    expect([prompt, sprint.nextQuestionPreview, sprint.summaryMarkdown()].join(), isNot(contains('秘密')));
+    container.read(eduSprintControllerProvider.notifier).nextQuestion();
+    await pumpFrames(tester);
+    await tester.tap(find.text('看复习单'));
+    await pumpFrames(tester);
+    await tester.tap(find.text('带入输入框继续复盘'));
+    await pumpFrames(tester);
+    final review = container.read(draftStoreProvider).drafts['new']!.text;
+    expect(review, contains('优先针对「未及作答」'));
+    expect(review, isNot(contains('优先针对「受助或有漏」')));
+    expect(review, isNot(contains('秘密')));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('sprint summary cannot overwrite another session draft', (tester) async {
+    final container = await pump(tester, chat: true);
+    container
+        .read(eduSprintControllerProvider.notifier)
+        .start(
+          subject: '数学',
+          minutes: 30,
+          allQuestions: eduSprintQuestionsForBook(container.read(eduBookshelfProvider).books.first).take(1).toList(),
+        );
+    await pumpFrames(tester);
+    await tester.tap(find.text('看复习单'));
+    await pumpFrames(tester);
+    container.read(composerInsertProvider.notifier).request(const ComposerInsert(sessionId: 'other', token: '另一个会话'));
+    await pumpFrames(tester);
+    await tester.tap(find.text('带入输入框继续复盘'));
+    await pumpFrames(tester);
+    expect(container.read(draftStoreProvider).drafts['other']?.text.trim(), '另一个会话');
+  });
+
   testWidgets('quick sprint on the desk joins the imported paper with ledger history', (tester) async {
     file.writeAsStringSync(
       '{"v":1,"items":[{"key":"数学/试卷.csv·第1题","status":"independent_pass"},'
@@ -361,10 +586,10 @@ void main() {
     final container = await pump(tester, chat: true);
     tester.widget<EduStudyDesk>(find.byType(EduStudyDesk)).onStartSprint!();
     await pumpFrames(tester);
-    await tester.tap(find.byKey(const ValueKey('edu-sprint-duration-15')));
+    await tester.tap(find.byKey(const ValueKey('edu-sprint-duration-30')));
     await pumpFrames(tester);
     final sprint = container.read(eduSprintControllerProvider)!;
-    expect(sprint.queue.map((q) => q.numberLabel), ['6', '2', '3', '4', '5']);
+    expect(sprint.queue.map((q) => q.numberLabel), ['6', '2', '3', '4', '5', '1']);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
