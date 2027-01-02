@@ -1,0 +1,12 @@
+{
+  "eduBoardImageAltFallback": "白板配图",
+  "eduBoardImageMissing": "本地配图暂不可用",
+  "eduBoardImageRefocusNew": "聚焦新内容",
+  "eduBoardImageRefocus": "回到聚焦",
+  "eduBoardImageLightboxTitleFallback": "原图预览",
+  "eduBoardImageFocusHighlight": "聚焦高亮",
+  "eduBoardImageZoomOut": "缩小",
+  "eduBoardImageZoomIn": "放大",
+  "eduBoardImageResetZoom": "重置缩放",
+  "eduBoardImageFullscreen": "全屏缩放查看"
+}

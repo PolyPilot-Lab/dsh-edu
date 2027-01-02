@@ -56,6 +56,7 @@ import '../companion/companion_page.dart';
 import '../common/app_dialog.dart';
 import '../common/app_sheet.dart';
 import '../common/empty_view.dart';
+import '../common/focus_hygiene.dart';
 import '../common/pressable.dart';
 import '../common/scroll_edge_fade.dart';
 import '../common/smooth_size.dart';
@@ -163,6 +164,7 @@ class SessionsDrawer extends ConsumerWidget {
     }
 
     void manageWorkspaces() {
+      dismissEditableFocus();
       Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const WorkspacesPage()));
       // Close once the page covers us, so "back" lands on the chat.
       Future<void>.delayed(AppMotion.slow, onClose);
@@ -260,6 +262,7 @@ class SessionsDrawer extends ConsumerWidget {
       if (companion)
         CompanionDrawerRow(
           onTap: () {
+            dismissEditableFocus();
             Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const CompanionPage(sections: true)));
             // Close once the page covers us, so "back" lands on the chat.
             Future<void>.delayed(AppMotion.slow, onClose);
@@ -659,6 +662,7 @@ class DrawerSessionList extends ConsumerWidget {
           ? DsBotDrawerRow(
               running: scope.bots.any((s) => s.running),
               onTap: () {
+                dismissEditableFocus();
                 Navigator.of(context).push(BotsPage.route());
                 // Close once the page covers us, so "back" lands on the chat.
                 Future<void>.delayed(AppMotion.slow, onClose);
@@ -1715,6 +1719,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
   }
 
   void _openBoardDoc(EduBoardDoc doc, {EduBoardSnapshot? snapshot}) {
+    dismissEditableFocus();
     final shellWindow = AdaptiveChrome.layoutOf(context)?.window ?? MediaQuery.sizeOf(context);
     final splitCapable = WindowClass.ofSize(shellWindow) == WindowClass.expanded;
     final activeSessionId = ref.read(currentSessionProvider);

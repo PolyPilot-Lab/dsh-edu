@@ -600,7 +600,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(study.requests, isEmpty);
     expect(study.credited, isEmpty);
-    expect(find.text('未能保存查看记录，答案仍然遮挡。请重试。'), findsOneWidget);
+    expect(find.text('记录没存上，答案先保持遮挡，请重试。'), findsOneWidget);
     expect(find.text('Answer A'), findsNothing);
   });
 

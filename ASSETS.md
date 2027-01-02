@@ -34,3 +34,7 @@ DSH-EDU 在教学白板书写表面随包分发以下 SIL Open Font License 1.1 
 | Caveat Medium / Bold（`EduHandLatin`） | `app/assets/fonts/Caveat-Medium.ttf`、`app/assets/fonts/Caveat-Bold.ttf` | SIL OFL 1.1（Copyright 2014 The Caveat Project Authors）；白板拉丁手写静态字重实例（w500 / w700，350 字形 / 203 码位） |
 
 第三方开源字体、语音模型与运行时组件的许可信息仍完整保留于 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+## 社区交流素材
+
+- `docs/assets/edu-qq-group-qr.png`：README 中的 QQ 体验群二维码卡片，由 QQ 客户端导出并裁剪圆角；卡片内含 DSH-EDU 图标，中央 QQ 企鹅标识归属腾讯，仅用于引导扫码加入体验群，不属于 AGPL-3.0 原创软件素材。

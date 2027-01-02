@@ -5,6 +5,7 @@
 // and the host, then the model's name down to ✦ ⌄. Measured with real fonts.
 
 import 'package:dsh_app/state/agents_state.dart';
+import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/ui/agents/header_agents.dart';
 import 'package:dsh_app/ui/chat/chat_header.dart';
 import 'package:dsh_app/ui/chat/model_sheet.dart';
@@ -25,6 +26,7 @@ Future<void> _pump(
   String? detail,
   bool chip = true,
   bool agents = false,
+  bool edu = true,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = Size(width, 800);
@@ -53,6 +55,7 @@ Future<void> _pump(
       ),
       overrides: [
         ...ChatHarness(session: agents ? 's1' : null).overrides,
+        eduEditionProvider.overrideWithValue(edu),
         if (agents) headerAgentsProvider.overrideWith((ref, id) => const HeaderAgents(children: 3, running: 1)),
       ],
     ),
@@ -143,6 +146,13 @@ void main() {
     }
   }
 
+  testWidgets('EDU keeps the model chip and hides the agents capsule even with running agents', (tester) async {
+    await _pump(tester, width: 360, scale: 1.5, agents: true);
+    expect(find.byType(HeaderAgentsKey), findsNothing);
+    expect(find.byType(ModelChip), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   group('crowded', () {
     const long = '修复登录页重复提交并补上连点测试';
     for (final width in [360.0, 390.0]) {
@@ -153,7 +163,7 @@ void main() {
                 '$width × $scale${agents ? ', agents' : ''}'
                 '${title == long ? ', long title' : ''}';
             testWidgets('gives way in order: $name', (tester) async {
-              await _pump(tester, width: width, scale: scale, title: title, status: '本机', agents: agents);
+              await _pump(tester, width: width, scale: scale, title: title, status: '本机', agents: agents, edu: !agents);
               expect(tester.takeException(), isNull);
               final pill = _rect(tester, 'chat-title-pill');
               final menu = _rect(tester, 'chat-menu');

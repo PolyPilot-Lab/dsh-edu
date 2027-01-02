@@ -345,6 +345,95 @@ void main() {
       expect(stopped.boundariesComplete, isFalse);
       expect(stopped.playbackBoundaries, isEmpty);
     });
+
+    test('typical 50-150 char multi-sentence board step stays singleClip with instant audioDurationMs calibration', () async {
+      const channel = MethodChannel('dsh/companion_voice');
+      final tempDir = Directory.systemTemp.createTempSync('read-aloud-single-clip-');
+      final playedIds = <String>[];
+      final firstPlayed = Completer<String>();
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'play') {
+          final id = (call.arguments as Map)['id'] as String?;
+          if (id != null) {
+            playedIds.add(id);
+            if (!firstPlayed.isCompleted) firstPlayed.complete(id);
+          }
+        }
+        return switch (call.method) {
+          'ready' || 'play' || 'speak' => true,
+          _ => null,
+        };
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      Future<void> emitNative(String type, String id) =>
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.handlePlatformMessage(
+            channel.name,
+            const StandardMethodCodec().encodeMethodCall(MethodCall('event', {'type': type, 'id': id})),
+            (_) {},
+          );
+
+      // 114-char multi-sentence board step stays single-clip ONLY for board playback,
+      // while non-board read-aloud preserves responsive multi-chunk splitting.
+      const boardStepText =
+          '第一步先完整写出目标函数与定义域范围，并标注端点是否取等。'
+          '第二步利用幂函数与链式求导法则展开求导，特别注意内外层导数的符号变化。'
+          '第三步令一阶导数为零求驻点，并结合单调区间比较端点取值写出结论。';
+      expect(boardStepText.length, inInclusiveRange(50, 150));
+      expect(chunkForSpeakerOut(boardStepText, preferSingleClip: true), [boardStepText]);
+      expect(chunkForSpeakerOut(boardStepText).length, greaterThan(1));
+
+      final mp3 = Uint8List.fromList([0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB]);
+      edgeTtsCache.put(
+        EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: boardStepText),
+        EdgeTtsSynthesisResult(
+          audio: CompanionVoiceAudio(mp3, 'mp3', durationMs: 6300),
+          boundaries: const [
+            EdgeWordBoundary(offsetMs: 0, durationMs: 1200, text: '第一步'),
+            EdgeWordBoundary(offsetMs: 2400, durationMs: 1500, text: '第二步'),
+            EdgeWordBoundary(offsetMs: 5100, durationMs: 1200, text: '结论'),
+          ],
+        ),
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          companionVoiceClientProvider.overrideWithValue(
+            () => MockClient((_) async => throw StateError('unexpected HTTP')),
+          ),
+          companionVoiceFolderProvider.overrideWithValue(() async => tempDir),
+          speechVoiceSettingsProvider.overrideWith(
+            () => _FixedVoiceSettings(const CompanionVoiceSettings(source: CompanionVoiceSource.edge)),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ctrl = container.read(readAloudProvider.notifier);
+      ctrl.setPlaybackRate(1.0);
+      await ctrl.toggle('edu_board:b1:step-1', boardStepText, onError: (e) => fail('unexpected error: $e'));
+
+      final id1 = await firstPlayed.future.timeout(const Duration(seconds: 5));
+      await emitNative('start', id1);
+      await Future<void>.delayed(Duration.zero);
+
+      final playing = container.read(readAloudProvider);
+      expect(playing.phase, ReadAloudPhase.playing);
+      expect(playing.boundariesComplete, isTrue);
+      expect(playing.audioDurationMs, 6300);
+
+      // Emit native done and verify natural completion with zero second clip played.
+      await emitNative('done', id1);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final finished = container.read(readAloudProvider);
+      expect(finished.phase, ReadAloudPhase.idle);
+      expect(finished.completedId, 'edu_board:b1:step-1');
+      expect(playedIds, hasLength(1), reason: 'zero mid-step MediaPlayer split or teardown gap');
+    });
   });
 
   group('EduBoardPage Single Master Audio Clock integration', () {
