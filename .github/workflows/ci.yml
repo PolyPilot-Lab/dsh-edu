@@ -74,7 +74,7 @@ jobs:
           node --test runtime/tests/dsh-edu-ledger.test.mjs
       - name: Run DSH-EDU backend optimization and anti-benchmaxxing tests
         run: |
-          node --test runtime/tests/dsh-edu-opt.test.mjs
+          node --test runtime/tests/dsh-edu-opt.test.mjs runtime/tests/dsh-edu-split-exam-layout.test.mjs
           node runtime/edu-opt/edu-opt-cli.mjs --verify-anti-benchmax
       - name: Validate dsh-edu UI preset
         run: node app/assets/skills/dsh-go-ui/check.mjs app/assets/skills/dsh-edu/ui-preset.json
@@ -124,6 +124,7 @@ jobs:
             test/chat/composer_insert_flow_test.dart \
             test/chat/draft_store_test.dart \
             test/chat/edu_chat_cleanup_test.dart \
+            test/chat/voice_continuation_test.dart \
             test/drawer/edu_ledger_drawer_test.dart \
             test/settings/edge_tts_settings_test.dart \
             test/settings/privacy_edu_test.dart \

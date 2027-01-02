@@ -1,7 +1,6 @@
 // Multi-subject exam-review setup sheet & 6-tier duration selector for DSH-EDU.
 // Supports subject switching, real exam-review durations (30 分钟 / 2 小时 / 6 小时 /
-// 1 天 / 2 天 / 1 周), clear review-cycle phrasing for multi-day tiers, and clean
-// handling for empty / 0-question subjects.
+// 1 天 / 2 天 / 1 周), and clean handling for empty / 0-question subjects.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -17,6 +16,7 @@ import '../../state/sessions_state.dart' show currentSessionProvider;
 import '../../state/study_ledger_state.dart';
 import '../common/app_dialog.dart';
 import '../common/app_sheet.dart';
+import '../common/edge_fade.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'edu_exam_gauge_sheet.dart';
@@ -27,57 +27,20 @@ class EduExamReviewDuration {
   const EduExamReviewDuration({
     required this.minutes,
     required this.label,
-    required this.subtitle,
-    required this.isCycle,
   });
 
   final int minutes;
   final String label;
-  final String subtitle;
-
-  /// True for multi-day / week review cycles (`>= 1 天`) where work is paced in
-  /// stages rather than continuous uninterrupted answering.
-  final bool isCycle;
 }
 
 /// The six real-value exam-review durations: 30 分钟, 2 小时, 6 小时, 1 天, 2 天, 1 周.
 const List<EduExamReviewDuration> kEduExamReviewDurations = [
-  EduExamReviewDuration(
-    minutes: 30,
-    label: '30 分钟',
-    subtitle: '单次集中练习，优先巩固薄弱题',
-    isCycle: false,
-  ),
-  EduExamReviewDuration(
-    minutes: 120,
-    label: '2 小时',
-    subtitle: '单元梳理与逐题闭卷练习',
-    isCycle: false,
-  ),
-  EduExamReviewDuration(
-    minutes: 360,
-    label: '6 小时',
-    subtitle: '分块推进，覆盖重点章节',
-    isCycle: false,
-  ),
-  EduExamReviewDuration(
-    minutes: 1440,
-    label: '1 天',
-    subtitle: '按日分段推进，可随时暂停',
-    isCycle: true,
-  ),
-  EduExamReviewDuration(
-    minutes: 2880,
-    label: '2 天',
-    subtitle: '分两天完成整轮练习与复盘',
-    isCycle: true,
-  ),
-  EduExamReviewDuration(
-    minutes: 10080,
-    label: '1 周',
-    subtitle: '按周统筹考前复习，间隔复测',
-    isCycle: true,
-  ),
+  EduExamReviewDuration(minutes: 30, label: '30 分钟'),
+  EduExamReviewDuration(minutes: 120, label: '2 小时'),
+  EduExamReviewDuration(minutes: 360, label: '6 小时'),
+  EduExamReviewDuration(minutes: 1440, label: '1 天'),
+  EduExamReviewDuration(minutes: 2880, label: '2 天'),
+  EduExamReviewDuration(minutes: 10080, label: '1 周'),
 ];
 
 /// Formats a positive review duration in minutes into concise written Chinese
@@ -628,7 +591,6 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final dsh = DshColors.of(context);
-    final scheme = theme.colorScheme;
     final selectedRaw = _selectedRaw;
     final selected = _selected;
     final appliedPlan = _selectedAppliedPlan;
@@ -636,19 +598,19 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
     final headerTitle = selected == null ? '考前复习' : '${selected.displayName} · 考前复习';
     final String subtitleText;
     if (selected == null) {
-      subtitleText = '当前暂无已导入题库，选择复习时长后可直接开始考前复习';
+      subtitleText = '暂无题库，选时长直接开始';
     } else if (!selected.hasQuestions) {
-      subtitleText = '当前科目暂无已拆出题目，选择复习时长后将按该科目制定复习安排';
+      subtitleText = '暂无题目，选时长直接开始';
+    } else if (appliedPlan != null) {
+      subtitleText = '当前路线 ${appliedPlan.selectedBudgetMinutes} 分钟 · ${selected.totalQuestions} 题';
     } else {
       final metaParts = <String>[
-        '共 ${selected.totalQuestions} 题',
-        if (selected.pendingCount > 0) '待独立过 ${selected.pendingCount} 题',
-        if (selected.dueRetestCount > 0) '到期复测 ${selected.dueRetestCount} 题',
+        '${selected.totalQuestions} 题',
+        if (selected.pendingCount > 0) '待练 ${selected.pendingCount}',
+        if (selected.dueRetestCount > 0) '到期 ${selected.dueRetestCount}',
         if (selected.daysUntilExam case final days?) _examLabel(days),
       ];
-      subtitleText = appliedPlan == null
-          ? '${metaParts.join(' · ')} · 遮答案逐题练习，优先安排薄弱题'
-          : '当前路线 ${appliedPlan.selectedBudgetMinutes} 分钟 · ${selected.totalQuestions} 题，按所选时长重新排题';
+      subtitleText = metaParts.join(' · ');
     }
 
     final now = appliedPlan == null ? null : _container?.read(eduExamPlanClockProvider)() ?? DateTime.now();
@@ -665,25 +627,40 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
 
     return SafeArea(
       top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.82),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.82),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.only(top: 4, bottom: 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: kSheetGutter),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(AppIcons.commandTimeout, size: 18, color: scheme.primary),
-                    const SizedBox(width: 8),
                     Expanded(
-                      child: Text(
-                        headerTitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            headerTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            subtitleText,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: dsh.textTertiary,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     IconButton(
@@ -693,14 +670,13 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
                     ),
                   ],
                 ),
-                Text(
-                  subtitleText,
-                  style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
-                ),
-                if (widget.options.length > 1) ...[
-                  const SizedBox(height: 12),
-                  SingleChildScrollView(
+              ),
+              if (widget.options.length > 1) ...[
+                const SizedBox(height: 12),
+                HorizontalEdgeFade(
+                  child: SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: kSheetGutter),
                     child: Row(
                       children: [
                         for (var i = 0; i < widget.options.length; i++) ...[
@@ -719,42 +695,16 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
                       ],
                     ),
                   ),
-                ],
-                if (selected == null || !selected.hasQuestions) ...[
-                  const SizedBox(height: 12),
-                  Container(
-                    key: const ValueKey('edu-sprint-empty-notice'),
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                    decoration: BoxDecoration(
-                      color: scheme.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(AppShape.md),
-                      border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.7)),
-                    ),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(AppIcons.school, size: 16, color: scheme.primary),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            selected == null
-                                ? '尚未导入试卷或讲义题库。可先选择复习时长开始规划，或在书架导入资料后自动排题。'
-                                : '「${selected.displayName}」暂无已拆出题目。选择下方时长后将直接生成该科目的考前复习安排。',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                              height: 1.4,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ] else if (selectedRaw != null && selectedRaw.hasQuestions) ...[
-                  const SizedBox(height: 12),
-                  _ExamGaugeEntryStrip(
+                ),
+              ],
+              if (selectedRaw != null && selectedRaw.hasQuestions) ...[
+                const SizedBox(height: 12),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: kSheetGutter),
+                  child: _ExamGaugeEntryStrip(
                     pileSummary: _pileSummaryFor(selectedRaw),
                     appliedPlan: appliedPlan,
-                    questionCount: selected.totalQuestions,
+                    questionCount: selected!.totalQuestions,
                     onOpen: () => _openGaugePlanner(selectedRaw),
                     onReset: appliedPlan == null
                         ? null
@@ -764,17 +714,12 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
                             setState(() => _appliedPlansBySubjectId.remove(selectedRaw.id));
                           },
                   ),
-                ],
-                const SizedBox(height: 14),
-                Text(
-                  '选择复习时长或复习周期',
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: dsh.textTertiary,
-                    fontWeight: FontWeight.w600,
-                  ),
                 ),
-                const SizedBox(height: 8),
-                LayoutBuilder(
+              ],
+              const SizedBox(height: 14),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: kSheetGutter),
+                child: LayoutBuilder(
                   builder: (context, constraints) {
                     final twoCol = constraints.maxWidth >= 340;
                     if (!twoCol) {
@@ -812,13 +757,8 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
                     );
                   },
                 ),
-                const SizedBox(height: 10),
-                Text(
-                  '说明：1 天、2 天、1 周按复习周期分阶段推进，可随时暂停与查看复习单，无需连续作答。',
-                  style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary, height: 1.35),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
@@ -964,9 +904,9 @@ class _SubjectPickerPill extends StatelessWidget {
     final scheme = theme.colorScheme;
     final dsh = DshColors.of(context);
     final badge = !option.hasQuestions
-        ? '暂无题'
+        ? '0 题'
         : option.pendingCount > 0
-        ? '待过 ${option.pendingCount}'
+        ? '待练 ${option.pendingCount}'
         : '${option.totalQuestions} 题';
 
     return Material(
@@ -1004,7 +944,7 @@ class _SubjectPickerPill extends StatelessWidget {
               Text(
                 badge,
                 style: theme.textTheme.labelSmall?.copyWith(
-                  color: selected ? scheme.primary : dsh.textTertiary,
+                  color: selected ? scheme.onPrimaryContainer : dsh.textTertiary,
                   fontWeight: FontWeight.w600,
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
@@ -1035,17 +975,13 @@ class _ReviewDurationCard extends StatelessWidget {
     final dsh = DshColors.of(context);
 
     final route = selectedSubject?.examRoute;
-    final String? planTag;
+    final String? countLabel;
     if (onTap == null) {
-      planTag = '暂无可排题目';
+      countLabel = '暂无可排题目';
     } else if (selectedSubject != null && selectedSubject!.hasQuestions) {
-      final planned = selectedSubject!.plannedQuestionCount(preset.minutes);
-      final weak = selectedSubject!.plannedWeakCount(preset.minutes);
-      planTag = weak > 0 ? '安排 $planned 题 · 含 $weak 薄弱' : '安排 $planned 题';
-    } else if (preset.isCycle) {
-      planTag = '复习周期';
+      countLabel = '${selectedSubject!.plannedQuestionCount(preset.minutes)} 题';
     } else {
-      planTag = null;
+      countLabel = null;
     }
 
     return Material(
@@ -1059,60 +995,34 @@ class _ReviewDurationCard extends StatelessWidget {
         key: ValueKey('edu-sprint-duration-${preset.minutes}'),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      preset.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                  if (preset.isCycle) ...[
-                    const SizedBox(width: 4),
-                    Text(
-                      '周期',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: scheme.primary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-              const SizedBox(height: 4),
               Text(
-                route != null
-                    ? '复习 ${route.reviewBudgetMinutes} 分钟 · 自测 ${route.selfTestReserveMinutes} 分钟'
-                    : preset.subtitle,
-                maxLines: 2,
+                preset.label,
+                maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary, height: 1.3),
+                style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
               ),
-              if (planTag != null) ...[
-                const SizedBox(height: 7),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: scheme.surfaceContainerHighest.withValues(alpha: 0.65),
-                    borderRadius: BorderRadius.circular(999),
+              if (countLabel != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  countLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: dsh.textTertiary,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
-                  child: Text(
-                    planTag,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w600,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
+                ),
+              ],
+              if (route != null && onTap != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  '复习 ${route.reviewBudgetMinutes} 分钟 · 自测 ${route.selfTestReserveMinutes} 分钟',
+                  style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
                 ),
               ],
             ],

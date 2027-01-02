@@ -11184,6 +11184,36 @@ class L10nZh extends L10n {
   String get systemImeMemory => '证据只放内存、重启即清，新采集会覆盖旧的。仅在手动「让 AI 看诊断」或导出 ZIP 时附带；清除不影响已导出的文件。';
 
   @override
+  String get eduBoardImageAltFallback => '白板配图';
+
+  @override
+  String get eduBoardImageMissing => '本地配图暂不可用';
+
+  @override
+  String get eduBoardImageRefocusNew => '聚焦新内容';
+
+  @override
+  String get eduBoardImageRefocus => '回到聚焦';
+
+  @override
+  String get eduBoardImageLightboxTitleFallback => '原图预览';
+
+  @override
+  String get eduBoardImageFocusHighlight => '聚焦高亮';
+
+  @override
+  String get eduBoardImageZoomOut => '缩小';
+
+  @override
+  String get eduBoardImageZoomIn => '放大';
+
+  @override
+  String get eduBoardImageResetZoom => '重置缩放';
+
+  @override
+  String get eduBoardImageFullscreen => '全屏缩放查看';
+
+  @override
   String eduSourceRevealOne(String number) {
     return '查看第 $number 题答案';
   }

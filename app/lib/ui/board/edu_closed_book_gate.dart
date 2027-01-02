@@ -13,6 +13,7 @@ import 'package:flutter/material.dart';
 import '../../board/edu_board_ink.dart';
 import '../../board/edu_math_expr.dart' show EduMathExpr;
 import '../../feel/feel.dart';
+import '../edu/edu_dictation_mic_button.dart';
 import '../theme/app_icons.dart';
 import 'edu_board_hero_tile.dart';
 
@@ -541,7 +542,10 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   @override
   void didUpdateWidget(covariant EduClosedBookGatePanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.task.variantKey != widget.task.variantKey || oldWidget.task.kind != widget.task.kind) {
+    if (oldWidget.task.originalKey != widget.task.originalKey ||
+        oldWidget.task.variantKey != widget.task.variantKey ||
+        oldWidget.task.stem != widget.task.stem ||
+        oldWidget.task.kind != widget.task.kind) {
       _resetState();
     } else if (widget.initiallyPeeked && !_peekedHint) {
       _peekedHint = true;
@@ -607,7 +611,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _handleSkip() {
-    if (_phase == _GatePhase.completed) return;
+    if (_phase == _GatePhase.completed || EduDictationArbiter.isBusy(_inputController)) return;
     Feel.tick();
     final result = EduClosedBookResult(
       variantKey: widget.task.variantKey,
@@ -791,6 +795,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _unlockEssayReference() {
+    if (EduDictationArbiter.isBusy(_inputController)) return;
     if (_inputController.text.trim().isEmpty) return;
     Feel.tick();
     setState(() {
@@ -836,7 +841,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
 
   @override
   Widget build(BuildContext context) {
-    final palette = EduBoardTilePalette.of(widget.surface);
+    final palette = EduBoardTilePalette.forContext(context, widget.surface);
     final tokens = _GateSemanticColors.of(palette);
     final theme = Theme.of(context);
 
@@ -1329,12 +1334,31 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          _essayUnlocked ? '你刚才闭卷写下的要点' : '先闭卷写下关键要点，再解锁对照原页要点',
-          style: theme.textTheme.labelMedium?.copyWith(
-            color: palette.inkSecondary,
-            fontWeight: FontWeight.w600,
-          ),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                _essayUnlocked ? '你刚才闭卷写下的要点' : '先闭卷写下关键要点，再解锁对照原页要点',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: palette.inkSecondary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            if (!_essayUnlocked) ...[
+              const SizedBox(width: 8),
+              EduDictationMicButton(
+                controller: _inputController,
+                scopeKey: (widget.task.originalKey, widget.task.variantKey, widget.task.stem),
+                compact: true,
+                iconColor: palette.inkSecondary,
+                activeColor: palette.accent,
+                surfaceColor: palette.stageBg,
+                borderColor: palette.frameBorder,
+                onTextChanged: (_) => setState(() {}),
+              ),
+            ],
+          ],
         ),
         const SizedBox(height: 8),
         TextField(
@@ -1950,13 +1974,13 @@ class _SelectablePill extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (selected) ...[
-              Icon(AppIcons.done, size: 12, color: palette.accent),
+              Icon(AppIcons.done, size: 12, color: palette.onAccentSoft),
               const SizedBox(width: 4),
             ],
             Text(
               label,
               style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                color: selected ? palette.accent : palette.inkSecondary,
+                color: selected ? palette.onAccentSoft : palette.inkSecondary,
                 fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
               ),
             ),

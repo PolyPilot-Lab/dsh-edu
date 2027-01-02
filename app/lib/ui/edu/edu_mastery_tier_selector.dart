@@ -14,12 +14,7 @@ import '../theme/theme.dart';
 /// Tapping the active pill again clears the selection back to `null`.
 /// Hidden when [visible] is false (e.g. quick-reference or create-subject flows).
 class EduMasteryTierSelector extends StatelessWidget {
-  const EduMasteryTierSelector({
-    super.key,
-    required this.selected,
-    required this.onChanged,
-    this.visible = true,
-  });
+  const EduMasteryTierSelector({super.key, required this.selected, required this.onChanged, this.visible = true});
 
   final EduMasteryTier? selected;
   final ValueChanged<EduMasteryTier?> onChanged;
@@ -31,12 +26,11 @@ class EduMasteryTierSelector extends StatelessWidget {
 
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF282520) : const Color(0xFFFFFDF8);
-    final wellBg = isDark ? const Color(0xFF2F2B24) : const Color(0xFFF4EFE3);
-    final hairline = isDark ? const Color(0xFF3E382F) : const Color(0xFFE5DCC8);
-    final ink = isDark ? const Color(0xFFEEE8DC) : const Color(0xFF25221C);
-    final mutedInk = isDark ? const Color(0xFFB3AB9C) : const Color(0xFF665E4F);
+    final cardBg = scheme.surfaceContainer;
+    final wellBg = scheme.surfaceContainerHigh;
+    final hairline = scheme.outlineVariant;
+    final ink = scheme.onSurface;
+    final mutedInk = scheme.onSurfaceVariant;
 
     return Column(
       key: const ValueKey('edu_mastery_tier_selector'),
@@ -52,10 +46,7 @@ class EduMasteryTierSelector extends StatelessWidget {
                 color: wellBg,
                 shape: AppShape.outlined(hairline, radius: AppShape.sm),
               ),
-              child: Text(
-                '选填',
-                style: theme.textTheme.labelSmall?.copyWith(color: mutedInk, fontSize: 10.5),
-              ),
+              child: Text('选填', style: theme.textTheme.labelSmall?.copyWith(color: mutedInk, fontSize: 10.5)),
             ),
             const SizedBox(width: 8),
             Expanded(
@@ -65,7 +56,7 @@ class EduMasteryTierSelector extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.right,
                 style: theme.textTheme.labelSmall?.copyWith(
-                  color: selected == null ? mutedInk : scheme.primary,
+                  color: selected == null ? mutedInk : scheme.onPrimaryContainer,
                   fontWeight: selected == null ? FontWeight.w400 : FontWeight.w600,
                 ),
               ),
@@ -136,10 +127,7 @@ class _TierPill extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (selected) ...[
-                  Icon(AppIcons.selected, size: 13, color: onAccent),
-                  const SizedBox(width: 4),
-                ],
+                if (selected) ...[Icon(AppIcons.selected, size: 13, color: onAccent), const SizedBox(width: 4)],
                 Text(
                   tier.label,
                   style: theme.textTheme.labelMedium?.copyWith(
@@ -159,11 +147,7 @@ class _TierPill extends StatelessWidget {
 /// Removable single-lesson mastery-tier pill displayed in the composer tray
 /// before sending, matching [QuoteChip]'s concentric capsule geometry.
 class EduMasteryTierDraftChip extends StatelessWidget {
-  const EduMasteryTierDraftChip({
-    super.key,
-    required this.tier,
-    required this.onRemove,
-  });
+  const EduMasteryTierDraftChip({super.key, required this.tier, required this.onRemove});
 
   final EduMasteryTier tier;
   final VoidCallback onRemove;
@@ -191,9 +175,7 @@ class EduMasteryTierDraftChip extends StatelessWidget {
         key: const ValueKey('edu_composer_mastery_tier_chip'),
         decoration: ShapeDecoration(
           color: colors.primary.withValues(alpha: 0.10),
-          shape: StadiumBorder(
-            side: BorderSide(color: colors.primary.withValues(alpha: 0.28)),
-          ),
+          shape: StadiumBorder(side: BorderSide(color: colors.primary.withValues(alpha: 0.28))),
         ),
         child: SizedBox(
           height: height,

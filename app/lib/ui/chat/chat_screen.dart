@@ -28,6 +28,7 @@ import '../../speech/call/chat_call.dart';
 import '../../speech/call/voice_call.dart' show CallConversation;
 import '../board/edu_board_followup_box.dart';
 import '../board/edu_board_hero_tile.dart';
+import '../edu/edu_studio_tokens.dart';
 import '../board/edu_board_page.dart';
 import '../board/edu_board_study.dart';
 import '../common/app_sheet.dart';
@@ -3385,8 +3386,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         ? resolveEduBoardSurface(ref.watch(eduBoardActiveSurfaceProvider), baseTheme.brightness)
         : EduBoardSurface.whiteboard;
     final railTheme = splitVisual ? eduBoardRailTheme(baseTheme, activeSurface) : baseTheme;
-    final splitDividerColor = eduBoardSurfaceHairline(activeSurface);
-    final boardSurfaceBg = eduBoardSurfaceCanvasColor(activeSurface);
+    final studio = railTheme.extension<EduStudioPalette>();
+    final splitDividerColor = studio?.hairline ?? eduBoardSurfaceHairline(activeSurface);
+    final boardSurfaceBg = studio?.boardPaper ?? eduBoardSurfaceCanvasColor(activeSurface);
     final quickExitPrompt = edu && !splitVisual ? ref.watch(eduBoardQuickExitPromptProvider) : null;
     final rawAutoPrompt = edu && !splitVisual && sessionId != null ? ref.watch(eduBoardAutoPromptProvider) : null;
     final autoPrompt =
@@ -3513,15 +3515,31 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               edu: edu,
             );
             final headerHeight = ChatChrome.headerHeightOf(railContext, typing: typing);
-            final sprintTextScale = MediaQuery.textScalerOf(railContext).scale(1.0);
-            final sprintHasPreview = (activeSprint?.nextQuestionPreview?.trim().isNotEmpty ?? false);
-            final sprintWideBar = !splitActive && MediaQuery.sizeOf(railContext).width >= 640 * sprintTextScale;
-            final sprintTopInset = activeSprint == null
+            final sprintState = activeSprint == null
+                ? null
+                : EduSprintSessionState(
+                    subject: activeSprint.subject,
+                    totalMinutes: activeSprint.totalMinutes,
+                    remainingSeconds: activeSprint.remainingSeconds,
+                    currentIndex: activeSprint.currentIndex,
+                    totalQuestions: activeSprint.totalQuestions,
+                    independentPassed: activeSprint.passedIds.length,
+                    assistedCount: activeSprint.assistedIds.length,
+                    paused: activeSprint.paused,
+                    nextQuestionPreview: activeSprint.nextQuestionPreview,
+                  );
+            final sprintTopInset = sprintState == null
                 ? 0.0
-                : sprintWideBar
-                ? ((sprintHasPreview ? 96.0 : 72.0) * sprintTextScale).clamp(72.0, 128.0)
-                : ((sprintHasPreview ? 140.0 : 116.0) * sprintTextScale).clamp(116.0, 180.0);
+                : EduSprintBar.estimatedTopInset(
+                    state: sprintState,
+                    barOuterWidth: splitActive
+                        ? 384.0
+                        : math.min(math.max(0.0, MediaQuery.sizeOf(railContext).width - 24.0), AppSpace.floatingWidth),
+                    textScale: MediaQuery.textScalerOf(railContext).scale(1.0),
+                    showEarlySummary: !sprintState.isLastQuestion,
+                  );
             final chatHeader = ChatHeader(
+              hideDeskTitle: edu && sessionId == null && connected && !failureCard,
               scrolledUnder: sessionId == null ? null : _edges.scrolledUnder,
               title: title,
               status: status,
@@ -3556,7 +3574,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       grouped: true,
                     ),
             );
-            final headerWidget = activeSprint == null
+            final headerWidget = activeSprint == null || sprintState == null
                 ? chatHeader
                 : Column(
                     mainAxisSize: MainAxisSize.min,
@@ -3569,17 +3587,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                           child: ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: AppSpace.floatingWidth),
                             child: EduSprintBar(
-                              state: EduSprintSessionState(
-                                subject: activeSprint.subject,
-                                totalMinutes: activeSprint.totalMinutes,
-                                remainingSeconds: activeSprint.remainingSeconds,
-                                currentIndex: activeSprint.currentIndex,
-                                totalQuestions: activeSprint.totalQuestions,
-                                independentPassed: activeSprint.passedIds.length,
-                                assistedCount: activeSprint.assistedIds.length,
-                                paused: activeSprint.paused,
-                                nextQuestionPreview: activeSprint.nextQuestionPreview,
-                              ),
+                              state: sprintState,
                               surface: splitVisual ? activeSurface : null,
                               onTogglePause: () => ref.read(eduSprintControllerProvider.notifier).togglePause(),
                               onDefer: () {
@@ -3688,7 +3696,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                               const EngineFailureCard(padding: EdgeInsets.fromLTRB(16, 0, 16, 20)),
                                             ChatEmptyState(
                                               connected: connected,
-                                              subtitle: edu && connected ? '拍题、放讲义，或直接打开互动白板桌' : null,
+                                              subtitle: edu && connected ? '' : null,
                                               suggestions: ref.watch(settingsProvider.select((s) => s.chatSuggestions))
                                                   ? (edu ? eduDefaultSuggestions : defaultSuggestions)
                                                   : const [],
@@ -4167,7 +4175,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                             ? l10n.mediaHintVideo
                                             : l10n.mediaHintImage)
                                       : edu
-                                      ? '拍题、粘讲义，或直接问卡住的那一步…'
+                                      ? (baseTheme.brightness == Brightness.dark ? '输入问题…' : '输入问题，或粘贴题目和讲义…')
                                       : null,
                                   onSend: _send,
                                   onSendOptions: chat?.controlReady ?? true ? _sendOptions : null,

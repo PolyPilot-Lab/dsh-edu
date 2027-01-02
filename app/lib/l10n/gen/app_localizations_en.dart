@@ -11742,6 +11742,36 @@ class L10nEn extends L10n {
       'Stored in memory only (cleared on restart; new captures overwrite old ones). Included only when you manually ask AI to diagnose or export a ZIP; clearing doesn’t remove exported files.';
 
   @override
+  String get eduBoardImageAltFallback => 'Whiteboard image';
+
+  @override
+  String get eduBoardImageMissing => 'Local image unavailable';
+
+  @override
+  String get eduBoardImageRefocusNew => 'Focus new area';
+
+  @override
+  String get eduBoardImageRefocus => 'Refocus';
+
+  @override
+  String get eduBoardImageLightboxTitleFallback => 'Image preview';
+
+  @override
+  String get eduBoardImageFocusHighlight => 'Focus highlight';
+
+  @override
+  String get eduBoardImageZoomOut => 'Zoom out';
+
+  @override
+  String get eduBoardImageZoomIn => 'Zoom in';
+
+  @override
+  String get eduBoardImageResetZoom => 'Reset zoom';
+
+  @override
+  String get eduBoardImageFullscreen => 'View fullscreen';
+
+  @override
   String eduSourceRevealOne(String number) {
     return 'Show answer to question $number';
   }
