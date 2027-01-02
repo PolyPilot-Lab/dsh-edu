@@ -95,7 +95,9 @@ class _ChatVoiceHarnessState extends ConsumerState<_ChatVoiceHarness> {
 class _TestSpeechVoice extends SpeechVoiceSettingsController {
   _TestSpeechVoice([this.initial = const CompanionVoiceSettings(source: CompanionVoiceSource.edge)]);
 
-  final CompanionVoiceSettings initial;
+  final CompanionVoiceSettings? initial;
+
+  void finishLoading(CompanionVoiceSettings saved) => state = saved;
 
   @override
   CompanionVoiceSettings? build() => initial;
@@ -322,7 +324,7 @@ void main() {
     Future<ProviderContainer> pumpVoice(
       WidgetTester tester, {
       required bool edu,
-      CompanionVoiceSettings initialVoice = const CompanionVoiceSettings(source: CompanionVoiceSource.edge),
+      CompanionVoiceSettings? initialVoice = const CompanionVoiceSettings(source: CompanionVoiceSource.edge),
       Brightness brightness = Brightness.light,
       Size size = const Size(390, 2200),
       double textScale = 1,
@@ -358,6 +360,28 @@ void main() {
       await tester.pumpAndSettle();
       return ProviderScope.containerOf(tester.element(find.byType(VoiceSettingsPage)));
     }
+
+    testWidgets('EDU voice choices wait for saved settings and preserve unrelated fields', (tester) async {
+      final container = await pumpVoice(tester, edu: true, initialVoice: null);
+      final system = find.byKey(const ValueKey('voice-tts-system'));
+      final edge = find.byKey(ValueKey('voice-edge-${edgeTtsVoices[1].id}'));
+      expect(tester.widget<SettingsTile>(system).onTap, isNull);
+      expect(tester.widget<SettingsTile>(edge).onTap, isNull);
+      expect(container.read(speechVoiceSettingsProvider), isNull);
+
+      final controller = container.read(speechVoiceSettingsProvider.notifier) as _TestSpeechVoice;
+      const saved = CompanionVoiceSettings(customHeaders: 'fixture', presetKeys: {'test': 'fixture'});
+      controller.finishLoading(saved);
+      await tester.pumpAndSettle();
+      for (final choice in [system, edge]) {
+        await tester.tap(choice);
+        await tester.pumpAndSettle();
+        final current = container.read(speechVoiceSettingsProvider)!;
+        expect(current.customHeaders, saved.customHeaders);
+        expect(current.presetKeys, saved.presetKeys);
+      }
+      expect(container.read(speechVoiceSettingsProvider)!.edgeVoice, edgeTtsVoices[1].id);
+    });
 
     testWidgets('EDU merges TTS into one friendly picker without raw neural IDs and simplifies ASR to 自动/系统', (
       tester,

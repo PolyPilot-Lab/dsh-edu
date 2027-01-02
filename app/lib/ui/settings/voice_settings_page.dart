@@ -172,6 +172,15 @@ class _VoiceSettingsPageState extends ConsumerState<VoiceSettingsPage> {
     final calls = ref.read(callSettingsProvider.notifier);
     final speechVoice = ref.watch(speechVoiceSettingsProvider);
     const edgeDefaults = CompanionVoiceSettings(source: CompanionVoiceSource.edge);
+    void selectVoice(CompanionVoiceSource source, {String? edgeVoice}) {
+      // The placeholder has none of the saved provider settings and must never be persisted.
+      final current = ref.read(speechVoiceSettingsProvider);
+      if (current == null) return;
+      unawaited(ref.read(speechVoiceSettingsProvider.notifier).update(
+        current.copyWith(source: source, edgeVoice: edgeVoice),
+      ));
+    }
+
     final mergedEduTts = edu && !ohos;
     final activeOtherVoice =
         speechVoice != null &&
@@ -186,6 +195,7 @@ class _VoiceSettingsPageState extends ConsumerState<VoiceSettingsPage> {
             title: l10n.speechReadSection,
             spot: SettingsIndex.entry(SettingsPageId.voiceReading),
             showRawIds: false,
+            enabled: speechVoice != null,
             settings: speechVoice ?? edgeDefaults,
             footer: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -200,14 +210,7 @@ class _VoiceSettingsPageState extends ConsumerState<VoiceSettingsPage> {
                 ),
               ],
             ),
-            onSelected: (id) {
-              final base = ref.read(speechVoiceSettingsProvider) ?? edgeDefaults;
-              unawaited(
-                ref
-                    .read(speechVoiceSettingsProvider.notifier)
-                    .update(base.copyWith(source: CompanionVoiceSource.edge, edgeVoice: id)),
-              );
-            },
+            onSelected: (id) => selectVoice(CompanionVoiceSource.edge, edgeVoice: id),
             extraChildren: [
               SettingsTile(
                 key: const ValueKey('voice-tts-system'),
@@ -217,14 +220,7 @@ class _VoiceSettingsPageState extends ConsumerState<VoiceSettingsPage> {
                 trailing: speechVoice?.source == CompanionVoiceSource.system
                     ? const Icon(AppIcons.selected, size: 20)
                     : null,
-                onTap: () {
-                  final base = ref.read(speechVoiceSettingsProvider) ?? edgeDefaults;
-                  unawaited(
-                    ref
-                        .read(speechVoiceSettingsProvider.notifier)
-                        .update(base.copyWith(source: CompanionVoiceSource.system)),
-                  );
-                },
+                onTap: speechVoice == null ? null : () => selectVoice(CompanionVoiceSource.system),
               ),
               if (activeOtherVoice)
                 SettingsTile(
@@ -313,15 +309,9 @@ class _VoiceSettingsPageState extends ConsumerState<VoiceSettingsPage> {
         // Non-EDU: keep the inline Edge TTS picker when Edge TTS is selected.
         if (!edu && !ohos && (speechVoice == null || speechVoice.source == CompanionVoiceSource.edge))
           EdgeTtsVoiceSection(
+            enabled: speechVoice != null,
             settings: speechVoice ?? edgeDefaults,
-            onSelected: (id) {
-              final base = ref.read(speechVoiceSettingsProvider) ?? edgeDefaults;
-              unawaited(
-                ref
-                    .read(speechVoiceSettingsProvider.notifier)
-                    .update(base.copyWith(source: CompanionVoiceSource.edge, edgeVoice: id)),
-              );
-            },
+            onSelected: (id) => selectVoice(CompanionVoiceSource.edge, edgeVoice: id),
           ),
         if (!studentSimpleAsr && !wordsForIos && selected == VoiceMode.cloud) const _CloudAsrForm(),
         if (remote)
