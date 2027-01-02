@@ -361,10 +361,10 @@ void main() {
     final container = await pump(tester, chat: true);
     tester.widget<EduStudyDesk>(find.byType(EduStudyDesk)).onStartSprint!();
     await pumpFrames(tester);
-    await tester.tap(find.byKey(const ValueKey('edu-sprint-duration-15')));
+    await tester.tap(find.byKey(const ValueKey('edu-sprint-duration-30')));
     await pumpFrames(tester);
     final sprint = container.read(eduSprintControllerProvider)!;
-    expect(sprint.queue.map((q) => q.numberLabel), ['6', '2', '3', '4', '5']);
+    expect(sprint.queue.map((q) => q.numberLabel), ['6', '2', '3', '4', '5', '1']);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });

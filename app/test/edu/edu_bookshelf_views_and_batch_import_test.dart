@@ -1351,7 +1351,7 @@ void main() {
         tester.widget<EduStudyDesk>(find.byType(EduStudyDesk)).onStartSprint!();
         await pumpFrames(tester, 6);
         expect(find.textContaining('微积分终版'), findsWidgets);
-        await tester.tap(find.byKey(const ValueKey('edu-sprint-duration-15')));
+        await tester.tap(find.byKey(const ValueKey('edu-sprint-duration-30')));
         await pumpFrames(tester, 8);
 
         final sprint = container.read(eduSprintControllerProvider);
