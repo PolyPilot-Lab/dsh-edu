@@ -825,7 +825,11 @@ class _EduBoardHeroTileState extends State<EduBoardHeroTile> with SingleTickerPr
               shape: const RoundedRectangleBorder(borderRadius: AppShape.radiusMd),
               textStyle: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600, fontSize: 14),
             ),
-            icon: Icon(AppIcons.fullscreen, size: 14, color: palette.inkSecondary),
+            icon: Icon(
+              AppIcons.fullscreen,
+              size: 14,
+              color: theme.brightness == Brightness.light && !palette.isDark ? null : palette.inkSecondary,
+            ),
             label: const Text('打开白板'),
           ),
         ],

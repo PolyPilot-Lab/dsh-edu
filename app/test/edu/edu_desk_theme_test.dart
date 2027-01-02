@@ -116,11 +116,12 @@ void main() {
       expect(surfaces.glowPrimary.a, 0);
       expect(surfaces.glowSecondary.a, 0);
       final scheme = theme.colorScheme;
-      expect(scheme.primary.toARGB32(), accent);
-      expect(theme.switchTheme.trackColor!.resolve({WidgetState.selected}), scheme.primary);
+      expect(theme.switchTheme.trackColor!.resolve({WidgetState.selected})!.toARGB32(), accent);
+      expect(contrastRatio(scheme.primary, scheme.surface), greaterThanOrEqualTo(4.5));
+      expect(contrastRatio(scheme.onPrimary, scheme.primary), greaterThanOrEqualTo(5));
+      expect(contrastRatio(scheme.onPrimaryContainer, scheme.primaryContainer), greaterThanOrEqualTo(6));
+      expect(contrastRatio(scheme.onSurface, scheme.surface), greaterThanOrEqualTo(8));
 
-      expect(contrastRatio(scheme.onPrimary, scheme.primary), greaterThanOrEqualTo(4.5));
-      expect(contrastRatio(scheme.onPrimaryContainer, scheme.primaryContainer), greaterThanOrEqualTo(4.5));
       expect(contrastRatio(scheme.onSurfaceVariant, scheme.surface), greaterThanOrEqualTo(4.5));
       expect(contrastRatio(theme.extension<DshColors>()!.textTertiary, scheme.surface), greaterThanOrEqualTo(4.5));
     }

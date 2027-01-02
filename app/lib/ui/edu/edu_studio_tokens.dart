@@ -267,18 +267,19 @@ class EduStudioPalette extends ThemeExtension<EduStudioPalette> {
     onUserBubble: Color(0xFFF0F6F7),
   );
 
-  // The only two inputs are the page and the active control. Use tonal
-  // variations for paper layers, ink, disabled controls and separators.
+  // Keep the sampled paper and switch colors. Solid actions need a darker
+  // shade of the same hue to carry light text, even on the blue and olive papers.
   static EduStudioPalette forPaper(EduPaper paper) {
     final bg = paper.background;
-    final accent = paper.accent;
+    final (ink, accent, onAccent, foreground) = switch (paper) {
+      EduPaper.amber => const (Color(0xFF443326), Color(0xFFAF3A03), Color(0xFFFFF6DA), Color(0xFF783415)),
+      EduPaper.lilac => const (Color(0xFF44374F), Color(0xFF76568F), Color(0xFFFFF8FF), Color(0xFF604174)),
+      EduPaper.blue => const (Color(0xFF303954), Color(0xFF475FC7), Color(0xFFF8FAFF), Color(0xFF344991)),
+      EduPaper.olive => const (Color(0xFF36412B), Color(0xFF5B700E), Color(0xFFFCFBE6), Color(0xFF465817)),
+    };
     Color shade(Color color, double amount) => Color.lerp(color, Colors.black, amount)!;
     final card = Color.lerp(bg, Colors.white, 0.39)!;
-    final ink = shade(Color.lerp(bg, accent, 0.56)!, 0.79);
-    final strong = contrastRatio(accent, bg) >= 4.5 ? accent : shade(accent, 0.48);
-    final onAccent = contrastRatio(bg, accent) >= 4.5 ? bg : shade(accent, 0.91);
-    final container = Color.lerp(card, accent, 0.17)!;
-    final foreground = shade(accent, 0.62);
+    final container = Color.lerp(card, paper.accent, 0.17)!;
     final edge = Color.lerp(bg, ink, 0.13)!;
     return light.copyWith(
       paper: paper,
@@ -290,22 +291,22 @@ class EduStudioPalette extends ThemeExtension<EduStudioPalette> {
       surfaceHigh: shade(bg, 0.065),
       surfaceHighest: shade(bg, 0.11),
       ink: ink,
-      inkSecondary: Color.lerp(ink, bg, 0.19),
-      inkTertiary: Color.lerp(ink, bg, 0.29),
+      inkSecondary: Color.lerp(ink, bg, 0.13),
+      inkTertiary: Color.lerp(ink, bg, 0.18),
       inkDisabled: Color.lerp(ink, bg, 0.55),
       accent: accent,
       onAccent: onAccent,
       accentContainer: container,
       onAccentContainer: foreground,
-      mastery: strong,
+      mastery: accent,
       onMastery: card,
       masteryContainer: container,
       onMasteryContainer: foreground,
-      teacherRed: strong,
+      teacherRed: accent,
       onTeacherRed: card,
       teacherRedContainer: container,
       onTeacherRedContainer: foreground,
-      amber: strong,
+      amber: accent,
       onAmber: card,
       amberContainer: container,
       onAmberContainer: foreground,
@@ -896,7 +897,7 @@ ThemeData applyEduStudioTheme(
       trackColor: WidgetStateProperty.resolveWith((states) {
         final disabled = states.contains(WidgetState.disabled);
         if (states.contains(WidgetState.selected)) {
-          return scheme.primary.withValues(alpha: disabled ? 0.38 : 1);
+          return (isDark ? scheme.primary : paper.accent).withValues(alpha: disabled ? 0.38 : 1);
         }
         return scheme.onSurface.withValues(alpha: disabled ? 0.09 : 0.22);
       }),
