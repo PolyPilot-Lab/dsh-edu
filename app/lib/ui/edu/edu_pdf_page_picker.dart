@@ -333,6 +333,7 @@ class _EduPdfPagePickerSheetState extends State<_EduPdfPagePickerSheet> {
   final LinkedHashMap<int, Uint8List> _thumbBytes = LinkedHashMap<int, Uint8List>();
   final Map<int, MemoryImage> _thumbImages = <int, MemoryImage>{};
   final LinkedHashMap<int, Uint8List> _hdBytes = LinkedHashMap<int, Uint8List>();
+  final _pendingHd = <int, Future<Uint8List>>{};
   final Set<int> _loadingThumbs = <int>{};
   final Set<int> _failedThumbs = <int>{};
 
@@ -365,6 +366,7 @@ class _EduPdfPagePickerSheetState extends State<_EduPdfPagePickerSheet> {
     _thumbImages.clear();
     _thumbBytes.clear();
     _hdBytes.clear();
+    _pendingHd.clear();
     if (widget.session case final session?) {
       unawaited(session.close());
     }
@@ -490,11 +492,18 @@ class _EduPdfPagePickerSheetState extends State<_EduPdfPagePickerSheet> {
       targetWidth: kEduPdfRenderTargetWidthPx,
       maxLongEdge: kEduPdfRenderMaxLongEdgePx,
     );
-    final bytes = await session.renderPage(index, renderWidth);
-    if (bytes.isNotEmpty) {
-      _storeHdBytes(index, bytes);
-    }
-    return bytes;
+    // Revisiting a page can race its first render in the native queue.
+    return _pendingHd.putIfAbsent(index, () async {
+      try {
+        final bytes = await session.renderPage(index, renderWidth);
+        if (mounted && identical(session, widget.session) && bytes.isNotEmpty) {
+          _storeHdBytes(index, bytes);
+        }
+        return bytes;
+      } finally {
+        _pendingHd.remove(index);
+      }
+    });
   }
 
   Future<void> _openPagePreview(int index) async {
