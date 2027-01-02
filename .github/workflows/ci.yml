@@ -76,7 +76,9 @@ jobs:
       - name: Run DSH-EDU backend optimization and anti-benchmaxxing tests
         run: |
           node --test runtime/tests/dsh-edu-opt.test.mjs runtime/tests/dsh-edu-split-exam-layout.test.mjs
+          node --test runtime/tests/dsh-edu-finals-benchmark.test.mjs
           node runtime/edu-opt/edu-opt-cli.mjs --verify-anti-benchmax
+          node runtime/edu-opt/edu-opt-cli.mjs --finals-benchmark --offline-self-check --summary >/dev/null
       - name: Validate dsh-edu UI preset
         run: node app/assets/skills/dsh-go-ui/check.mjs app/assets/skills/dsh-edu/ui-preset.json
       - name: Verify l10n parts are in sync
