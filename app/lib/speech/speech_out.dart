@@ -349,24 +349,33 @@ class SpeechChunker {
     this.target = 120,
     this.max = 300,
     this.splitFirstOnPause = true,
+    this.singleClipMax = 0,
   });
 
   /// Single shared chunker strategy for [SpeakerOut] and [ReadAloudController].
   ///
   /// Streaming voice calls (`streaming: true`) keep a short comma-breakable
-  /// first piece (`first: 8`) for low first-token latency; full-text read-aloud
-  /// (`streaming: false`) keeps typical 50–150 char board steps in a single
-  /// clip (`first: 160, target: 160, max: 200`) so playback gets instant exact
-  /// `audioDurationMs` calibration with zero mid-step MediaPlayer teardown gap,
-  /// while matching prefetched cache keys 1:1.
-  factory SpeechChunker.forSpeakerOut({bool streaming = false}) => streaming
+  /// first piece (`first: 8`) for low first-token latency; general full-text
+  /// read-aloud (`streaming: false`, `preferSingleClip: false`) keeps responsive
+  /// sentence-level chunking (`first: 24, target: 60, max: 200`); board-step
+  /// playback (`preferSingleClip: true`) preserves utterances up to 160 chars as
+  /// one clip for instant exact `audioDurationMs` calibration while splitting
+  /// longer steps at normal sentence boundaries.
+  factory SpeechChunker.forSpeakerOut({bool streaming = false, bool preferSingleClip = false}) => streaming
       ? SpeechChunker(first: 8, target: 60, max: 200, splitFirstOnPause: true)
-      : SpeechChunker(first: 160, target: 160, max: 200, splitFirstOnPause: false);
+      : SpeechChunker(
+          first: 24,
+          target: 60,
+          max: 200,
+          splitFirstOnPause: false,
+          singleClipMax: preferSingleClip ? 160 : 0,
+        );
 
   final int first;
   final int target;
   final int max;
   final bool splitFirstOnPause;
+  final int singleClipMax;
   final _buffer = StringBuffer();
   int _given = 0;
 
@@ -376,6 +385,16 @@ class SpeechChunker {
   List<String> take({bool final_ = false}) {
     final out = <String>[];
     var rest = _buffer.toString();
+    if (_given == 0 && singleClipMax > 0 && rest.length <= singleClipMax) {
+      if (!final_) return out;
+      final piece = rest.trim();
+      _buffer.clear();
+      if (piece.isNotEmpty && RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(piece)) {
+        out.add(piece);
+        _given++;
+      }
+      return out;
+    }
     while (rest.isNotEmpty) {
       final want = _given == 0 ? first : target;
       // The first sentence end once there is enough to say.
@@ -411,8 +430,8 @@ class SpeechChunker {
 
 /// Splits complete [text] with the exact same chunker used by [SpeakerOut] so
 /// prefetching and playback always share identical cache keys.
-List<String> chunkForSpeakerOut(String text, {bool streaming = false}) {
-  final chunker = SpeechChunker.forSpeakerOut(streaming: streaming)..add(text);
+List<String> chunkForSpeakerOut(String text, {bool streaming = false, bool preferSingleClip = false}) {
+  final chunker = SpeechChunker.forSpeakerOut(streaming: streaming, preferSingleClip: preferSingleClip)..add(text);
   return [...chunker.take(), ...chunker.take(final_: true)];
 }
 
@@ -781,8 +800,8 @@ int _lines = 0;
 /// Another voice (the phone's own, a preset service, an OpenAI-compatible or
 /// custom API) through [speaker], which the caller has set up with its settings.
 class SpeakerOut implements SpeechOut, SpeechOutProgressSource {
-  SpeakerOut(this._speaker, {this.onPlaying, bool streaming = false})
-    : _chunker = SpeechChunker.forSpeakerOut(streaming: streaming) {
+  SpeakerOut(this._speaker, {this.onPlaying, bool streaming = false, bool preferSingleClip = false})
+    : _chunker = SpeechChunker.forSpeakerOut(streaming: streaming, preferSingleClip: preferSingleClip) {
     _sub = _speaker.events.listen(_heard);
   }
 
@@ -1132,6 +1151,7 @@ SpeechOut speechOutFor(
   required CompanionSpeaker speaker,
   bool call = false,
   bool levels = false,
+  bool preferSingleClip = false,
   DeepSeekSpeechFailure Function()? gap,
 }) {
   if (Platform.operatingSystem == 'ohos' && settings is OhosSpeechVoiceSettings) {
@@ -1149,6 +1169,7 @@ SpeechOut speechOutFor(
     final out = _OhosSystemOut(
       speaker,
       streaming: call,
+      preferSingleClip: !call && preferSingleClip,
       onPlaying: call ? (on) => unawaited(audio.playing(on)) : null,
     );
     if (speaker is OhosSpeechSpeaker) speaker._attachSystemOut(out, call: call);
@@ -1157,6 +1178,7 @@ SpeechOut speechOutFor(
   return SpeakerOut(
     speaker,
     streaming: call,
+    preferSingleClip: !call && preferSingleClip,
     onPlaying: call ? (on) => unawaited(audio.playing(on)) : null,
   );
 }

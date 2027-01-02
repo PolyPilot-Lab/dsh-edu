@@ -427,6 +427,8 @@ void _openEdgeTtsCircuit({
     return;
   }
   _edgeTtsCircuitEpoch++;
+  _edgeTtsConsecutiveNetworkFailures = 0;
+  _edgeTtsLastNetworkFailureAt = null;
   if (_edgeTtsTrippedAt == null || utc.isAfter(_edgeTtsTrippedAt!)) {
     _edgeTtsTrippedAt = utc;
   }
@@ -436,7 +438,16 @@ void _openEdgeTtsCircuit({
   _edgeTtsCircuitReason = reason;
 }
 
-void _tripEdgeTtsCircuitBreaker(DateTime failedAt) {
+void _tripEdgeTtsCircuitBreaker(
+  DateTime failedAt, {
+  required int circuitEpochAtStart,
+  required int successEpochAtStart,
+}) {
+  if (successEpochAtStart != _edgeTtsSuccessEpoch) return;
+  if (_edgeTtsCircuitReason == _EdgeTtsCircuitReason.auth403 &&
+      circuitEpochAtStart != _edgeTtsCircuitEpoch) {
+    return;
+  }
   _openEdgeTtsCircuit(
     failedAt: failedAt,
     cooldown: _edgeTtsAuthCooldown,
@@ -475,15 +486,10 @@ CompanionVoiceError _edgeTtsCircuitOpenError() =>
         ? const CompanionVoiceError('edge-tts network cooldown')
         : const CompanionVoiceError('edge-tts 403 cooldown');
 
-void _recordEdgeTtsSuccess({
-  required int circuitEpochAtStart,
-  required DateTime startedAt,
-}) {
+void _recordEdgeTtsSuccess({required int circuitEpochAtStart}) {
   // A concurrent request started before a newer breaker trip must not clear the
   // newly opened cooldown window or reset its failure state when it resolves late.
   if (circuitEpochAtStart != _edgeTtsCircuitEpoch) return;
-  final trippedAt = _edgeTtsTrippedAt;
-  if (trippedAt != null && startedAt.isBefore(trippedAt)) return;
   _edgeTtsSuccessEpoch++;
   _edgeTtsConsecutiveNetworkFailures = 0;
   _edgeTtsLastNetworkFailureAt = null;
@@ -498,7 +504,8 @@ bool isEdgeTtsCircuitOpen([DateTime? now]) {
   final until = _edgeTtsBlockedUntil;
   if (until == null) return false;
   final current = (now ?? _edgeTtsCircuitClock()).toUtc();
-  if (!current.isBefore(until)) {
+  final trippedAt = _edgeTtsTrippedAt;
+  if (!current.isBefore(until) || (trippedAt != null && current.isBefore(trippedAt))) {
     _edgeTtsBlockedUntil = null;
     _edgeTtsTrippedAt = null;
     _edgeTtsCircuitReason = null;
@@ -522,7 +529,7 @@ void resetEdgeTtsCircuitBreaker() {
   _edgeTtsCircuitClock = DateTime.now;
 }
 
-/// Overrides the default wall clock read by the Edge TTS 403 circuit breaker
+/// Overrides the default wall clock read by the Edge TTS circuit breaker
 /// when callers omit `clock`.
 @visibleForTesting
 void setEdgeTtsCircuitBreakerClock(DateTime Function()? clock) {
@@ -1073,7 +1080,11 @@ Future<EdgeTtsSynthesisResult> _synthesizeEdgeTts(
     aborted = true;
     if (wasAborted) throw const CompanionVoiceError('cancelled');
     if (_isEdgeTtsAuthRejection(err)) {
-      _tripEdgeTtsCircuitBreaker(effectiveClock().toUtc());
+      _tripEdgeTtsCircuitBreaker(
+        effectiveClock().toUtc(),
+        circuitEpochAtStart: circuitEpochAtStart,
+        successEpochAtStart: successEpochAtStart,
+      );
     } else if (err is SocketException) {
       _recordEdgeTtsNetworkFailure(
         failedAt: effectiveClock().toUtc(),
@@ -1089,10 +1100,7 @@ Future<EdgeTtsSynthesisResult> _synthesizeEdgeTts(
 
   final bytes = audio.takeBytes();
   if (bytes.isEmpty) throw const CompanionVoiceError('edge-tts empty reply');
-  _recordEdgeTtsSuccess(
-    circuitEpochAtStart: circuitEpochAtStart,
-    startedAt: startedAt,
-  );
+  _recordEdgeTtsSuccess(circuitEpochAtStart: circuitEpochAtStart);
   var boundaryEndMs = 0;
   for (final b in boundaries) {
     if (b.endMs > boundaryEndMs) boundaryEndMs = b.endMs;

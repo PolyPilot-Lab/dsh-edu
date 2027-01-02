@@ -663,10 +663,9 @@ void main() {
     test('P1-7: prefetch breaks out of chunk loop immediately on stop() or setPlaybackRate()', () async {
       final mp3 = [0x49, 0x44, 0x33, 0x03, 0x00, 0xFF, 0xFB];
       final longMarkdown =
-          '第一段先写出已知条件和目标函数，再把边界点全部标出来，逐项核对参数取值范围、单调区间划分与端点连续性，确保推导起点清晰准确，'
-          '随后把原函数按求导与运算法则展开并整理各项系数与符号变化，把核心变形步骤完整交代清楚，再对照题目条件复核边界约束、特殊点取值与几何含义，'
-          '把整段开篇分析彻底讲透并做好衔接准备再推进到下一环节，不遗漏任何前提条件。'
-          '第二段代入临界点比较单调性变化，最后核对区间端点的取值并写出完整结论。';
+          '第一段先写出已知条件和目标函数，再把边界点全部标出来。'
+          '第二段把原函数拆成两个可微部分，分别求导并检查符号，不要遗漏内层导数。'
+          '第三段代入临界点比较单调性变化，最后核对区间端点的取值并写出完整结论。';
       expect(chunkForSpeakerOut(longMarkdown).length, greaterThanOrEqualTo(2));
 
       // Case 1: stop() during chunk 1 aborts loop before chunk 2.
@@ -748,10 +747,7 @@ void main() {
         };
       });
 
-      const chunk1 =
-          '第一句先完整检查已知边界条件、定义域与区间限制，逐项核对已知前提、参数取值范围、单调区间划分与端点连续性，确保推导起点清晰准确，'
-          '随后把原函数按求导与运算法则展开并整理各项系数与符号变化，把核心变形步骤完整交代清楚，再对照题目条件复核边界约束、特殊点取值与几何含义，'
-          '把整段开篇分析彻底讲透并做好衔接准备再推进到下一环节，不遗漏任何前提条件。';
+      const chunk1 = '第一句先完整检查已知边界条件、定义域与区间限制。';
       const chunk2 = '第二句把符号再核对一遍。';
       const fullText = '$chunk1$chunk2';
       expect(chunkForSpeakerOut(fullText), [chunk1, chunk2]);
@@ -1273,6 +1269,51 @@ void main() {
       unawaited(slowStreamSocket._ctrl.close());
       final result = await resFuture;
       expect(result.audio.bytes, Uint8List.fromList(mp3));
+
+      // 3. Cached production path (useCache: true) also forwards connectTimeout.
+      final cachedGate = Completer<EdgeTtsSocket>();
+      final swCached = Stopwatch()..start();
+      await expectLater(
+        fetchEdgeTtsWithTimings(
+          '缓存路径握手超时',
+          useCache: true,
+          timeout: const Duration(seconds: 20),
+          connectTimeout: const Duration(milliseconds: 30),
+          connect: (_, _) => cachedGate.future,
+        ),
+        throwsA(isA<CompanionVoiceError>().having((e) => e.reason, 'reason', 'edge-tts timeout')),
+      );
+      swCached.stop();
+      expect(swCached.elapsedMilliseconds, lessThan(2000));
+
+      // 4. Real loopback ServerSocket stalling HTTP upgrade aborts cleanly at connectTimeout.
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final accepted = <Socket>[];
+        final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        final sub = server.listen(accepted.add);
+        addTearDown(() async {
+          await sub.cancel();
+          for (final s in accepted) {
+            s.destroy();
+          }
+          await server.close();
+        });
+        final ioConnector = debugEdgeTtsIoConnector(const Duration(milliseconds: 60));
+        final swIo = Stopwatch()..start();
+        await expectLater(
+          fetchEdgeTtsWithTimings(
+            '真实环回握手超时',
+            useCache: false,
+            timeout: const Duration(seconds: 20),
+            connectTimeout: const Duration(milliseconds: 60),
+            connect: (_, headers) => ioConnector(Uri.parse('ws://127.0.0.1:${server.port}/edge'), headers),
+          ),
+          throwsA(isA<CompanionVoiceError>().having((e) => e.reason, 'reason', 'edge-tts timeout')),
+        );
+        swIo.stop();
+        expect(swIo.elapsedMilliseconds, lessThan(2000));
+        expect(accepted, isNotEmpty);
+      }, _LoopbackHttpOverrides());
     });
 
     test('consecutive SocketException / connect-timeout failures trip 60s network cooldown and auto-recover at +60s', () async {
@@ -1541,6 +1582,134 @@ void main() {
       );
       await probe403;
       expect(isEdgeTtsCircuitOpen(now), isFalse);
+
+      // 8. Concurrent stale network failures started BEFORE a newer request succeeded
+      //    must NOT trip the 60s cooldown (_edgeTtsSuccessEpoch guard).
+      resetEdgeTtsCircuitBreaker();
+      now = DateTime.utc(2027, 1, 1, 15, 35, 0);
+      setEdgeTtsCircuitBreakerClock(() => now);
+      final staleFail1 = Completer<EdgeTtsSocket>();
+      final staleFail2 = Completer<EdgeTtsSocket>();
+      final f1 = fetchEdgeTtsWithTimings('陈旧并发失败1', useCache: false, connect: (_, _) => staleFail1.future);
+      final f2 = fetchEdgeTtsWithTimings('陈旧并发失败2', useCache: false, connect: (_, _) => staleFail2.future);
+      // Newer request succeeds and advances _edgeTtsSuccessEpoch.
+      await fetchEdgeTtsWithTimings(
+        '更新成功请求',
+        useCache: false,
+        connect: (_, _) async => _FakeEdgeSocket([
+          _audioFrame('X-RequestId:ok\r\nPath:audio\r\n', mp3),
+          'X-RequestId:ok\r\nPath:turn.end\r\n\r\n',
+        ]),
+      );
+      staleFail1.completeError(const SocketException('stale 1'));
+      staleFail2.completeError(const SocketException('stale 2'));
+      await expectLater(f1, throwsA(isA<CompanionVoiceError>()));
+      await expectLater(f2, throwsA(isA<CompanionVoiceError>()));
+      expect(isEdgeTtsCircuitOpen(now), isFalse, reason: 'stale pre-success failures must not trip cooldown');
+
+      // 9. Post-handshake stream timeouts (connected == true) never trip the connect-failure breaker.
+      resetEdgeTtsCircuitBreaker();
+      setEdgeTtsCircuitBreakerClock(() => now);
+      for (var i = 0; i < 2; i++) {
+        final stalledStream = _FakeEdgeSocket(const [], autoClose: false);
+        await expectLater(
+          fetchEdgeTtsWithTimings(
+            '连接后流超时$i',
+            useCache: false,
+            timeout: const Duration(milliseconds: 35),
+            connectTimeout: const Duration(seconds: 2),
+            connect: (_, _) async => stalledStream,
+          ),
+          throwsA(isA<CompanionVoiceError>().having((e) => e.reason, 'reason', 'edge-tts timeout')),
+        );
+      }
+      expect(isEdgeTtsCircuitOpen(now), isFalse);
+
+      // 10. Cancel-induced SocketException (wasAborted == true) throws cancelled and never counts as network failure.
+      resetEdgeTtsCircuitBreaker();
+      setEdgeTtsCircuitBreakerClock(() => now);
+      for (var i = 0; i < 2; i++) {
+        final cancel = Completer<void>();
+        final sockGate = Completer<EdgeTtsSocket>();
+        final req = fetchEdgeTtsWithTimings(
+          '取消引发断连$i',
+          useCache: false,
+          cancel: cancel.future,
+          connect: (_, _) => sockGate.future,
+        );
+        cancel.complete();
+        sockGate.completeError(const SocketException('aborted by cancel'));
+        await expectLater(req, throwsA(isA<CompanionVoiceError>().having((e) => e.reason, 'reason', 'cancelled')));
+      }
+      expect(isEdgeTtsCircuitOpen(now), isFalse);
+
+      // 11. Single bypassCircuitBreaker failure during open network cooldown must NOT extend cooldown or block probe.
+      resetEdgeTtsCircuitBreaker();
+      now = DateTime.utc(2027, 1, 1, 15, 40, 0);
+      setEdgeTtsCircuitBreakerClock(() => now);
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          fetchEdgeTtsWithTimings('开冷却$i', useCache: false, connect: (_, _) async => throw const SocketException('down')),
+          throwsA(isA<CompanionVoiceError>()),
+        );
+      }
+      now = now.add(const Duration(seconds: 20));
+      final probeNetGate = Completer<EdgeTtsSocket>();
+      final probeNet = fetchEdgeTtsWithTimings(
+        '并发恢复探测',
+        useCache: false,
+        bypassCircuitBreaker: true,
+        connect: (_, _) => probeNetGate.future,
+      );
+      now = now.add(const Duration(seconds: 5));
+      await expectLater(
+        fetchEdgeTtsWithTimings(
+          '单次预览失败',
+          useCache: false,
+          bypassCircuitBreaker: true,
+          connect: (_, _) async => throw const SocketException('transient'),
+        ),
+        throwsA(isA<CompanionVoiceError>()),
+      );
+      probeNetGate.complete(
+        _FakeEdgeSocket([
+          _audioFrame('X-RequestId:pn\r\nPath:audio\r\n', mp3),
+          'X-RequestId:pn\r\nPath:turn.end\r\n\r\n',
+        ]),
+      );
+      await probeNet;
+      expect(isEdgeTtsCircuitOpen(now), isFalse);
+
+      // 12. Backward wall-clock jump clears wedged cooldown; stale pre-trip 403 after recovery does not re-open it.
+      resetEdgeTtsCircuitBreaker();
+      now = DateTime.utc(2027, 1, 1, 15, 50, 0);
+      setEdgeTtsCircuitBreakerClock(() => now);
+      final stale403Gate = Completer<EdgeTtsSocket>();
+      final stale403 = fetchEdgeTtsWithTimings('早发403', useCache: false, connect: (_, _) => stale403Gate.future);
+      await expectLater(
+        fetchEdgeTtsWithTimings('立即403', useCache: false, connect: (_, _) async => throw const EdgeTtsHttpException(403)),
+        throwsA(isA<CompanionVoiceError>()),
+      );
+      expect(isEdgeTtsCircuitOpen(now), isTrue);
+      // Backward NTP jump resets cooldown cleanly.
+      expect(isEdgeTtsCircuitOpen(now.subtract(const Duration(minutes: 10))), isFalse);
+      // Re-trip, recover with newer probe, then let stale pre-trip 403 settle -> must stay closed.
+      await expectLater(
+        fetchEdgeTtsWithTimings('再403', useCache: false, connect: (_, _) async => throw const EdgeTtsHttpException(403)),
+        throwsA(isA<CompanionVoiceError>()),
+      );
+      await fetchEdgeTtsWithTimings(
+        '403后恢复',
+        useCache: false,
+        bypassCircuitBreaker: true,
+        connect: (_, _) async => _FakeEdgeSocket([
+          _audioFrame('X-RequestId:r403\r\nPath:audio\r\n', mp3),
+          'X-RequestId:r403\r\nPath:turn.end\r\n\r\n',
+        ]),
+      );
+      stale403Gate.completeError(const EdgeTtsHttpException(403));
+      await expectLater(stale403, throwsA(isA<CompanionVoiceError>()));
+      expect(isEdgeTtsCircuitOpen(now), isFalse);
     });
 
     test('concurrent request started before a 403 trip completing late does not clear the new cooldown window', () async {
@@ -1677,18 +1846,9 @@ void main() {
       );
       addTearDown(container.dispose);
 
-      const longStep1 =
-          '第一句先完整讲解切线斜率的几何意义与割线极限过程，逐项核对已知前提、参数取值范围、单调区间划分与端点连续性，确保推导起点清晰准确，'
-          '随后把原函数按求导与运算法则展开并整理各项系数与符号变化，把核心变形步骤完整交代清楚，再对照题目条件复核边界约束、特殊点取值与几何含义，'
-          '把整段开篇分析彻底讲透并做好衔接准备再推进到下一环节，不遗漏任何前提条件。第二句再看导数的定义与单调性判定。';
-      const longStep2 =
-          '第二步骤先列出导数为零的方程并找出全部临界点位置，逐项核对已知前提、参数取值范围、单调区间划分与端点连续性，确保推导起点清晰准确，'
-          '随后把原函数按求导与运算法则展开并整理各项系数与符号变化，把核心变形步骤完整交代清楚，再对照题目条件复核边界约束、特殊点取值与几何含义，'
-          '把整段开篇分析彻底讲透并做好衔接准备再推进到下一环节，不遗漏任何前提条件。再代入区间端点比较最大值与最小值。';
-      const longStep3 =
-          '切回上一步重新仔细检查每一项的正负号与边界条件，逐项核对已知前提、参数取值范围、单调区间划分与端点连续性，确保推导起点清晰准确，'
-          '随后把原函数按求导与运算法则展开并整理各项系数与符号变化，把核心变形步骤完整交代清楚，再对照题目条件复核边界约束、特殊点取值与几何含义，'
-          '把整段开篇分析彻底讲透并做好衔接准备再推进到下一环节，不遗漏任何前提条件。确认区间端点取值没有遗漏。';
+      const longStep1 = '第一句先完整讲解切线斜率的几何意义与割线极限过程。第二句再看导数的定义与单调性判定。';
+      const longStep2 = '第二步骤先列出导数为零的方程并找出全部临界点位置。再代入区间端点比较最大值与最小值。';
+      const longStep3 = '切回上一步重新仔细检查每一项的正负号与边界条件。确认区间端点取值没有遗漏。';
 
       final ctrl = container.read(readAloudProvider.notifier);
       ctrl.setPlaybackRate(1.5);
@@ -1791,9 +1951,7 @@ void main() {
       ctrl.setPlaybackRate(1.25);
       await ctrl.toggle(
         'edge-403-step',
-        '第一句先完整讲解切线斜率的几何意义与割线极限过程，逐项核对已知前提、参数取值范围、单调区间划分与端点连续性，确保推导起点清晰准确，'
-        '随后把原函数按求导与运算法则展开并整理各项系数与符号变化，把核心变形步骤完整交代清楚，再对照题目条件复核边界约束、特殊点取值与几何含义，'
-        '把整段开篇分析彻底讲透并做好衔接准备再推进到下一环节，不遗漏任何前提条件。第二句再看导数的定义与单调性判定。',
+        '第一句先完整讲解切线斜率的几何意义与割线极限过程。第二句再看导数的定义与单调性判定。',
       );
 
       final wait = Stopwatch()..start();

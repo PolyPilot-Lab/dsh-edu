@@ -143,10 +143,15 @@ class ReadAloudController extends Notifier<ReadAloudState> {
   Future<void> _loadedRate = Future<void>.value();
   Future<void> _rateWriteChain = Future<void>.value();
   final _prefetchInFlight = <
-    ({int epoch, int run, String id, String text, int limit, double rate}),
+    ({int epoch, int run, String id, String text, int limit, bool singleClip}),
     ({Completer<void> cancel, Future<void> done})
   >{};
-  final _handoffPrefetchCancels = <int, List<({String id, String text, Completer<void> cancel})>>{};
+  final _handoffPrefetchCancels = <int, List<({String id, String text, bool singleClip, Completer<void> cancel})>>{};
+
+  /// Whether [messageId] belongs to whiteboard step playback or prefetch,
+  /// scoping single-clip chunking strictly to board narration.
+  static bool isBoardMessageId(String messageId) =>
+      messageId.startsWith('edu_board:') || messageId.contains(':edu_board:');
 
   static double _clampPlaybackRate(double rate) =>
       rate.isFinite ? rate.clamp(0.75, 1.5).toDouble() : 1.0;
@@ -276,12 +281,12 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     _handoffPrefetchCancels.clear();
   }
 
-  void _detachPrefetchesForHandoff(String preserveText, {required int ownerRun}) {
+  void _detachPrefetchesForHandoff(String preserveText, {required int ownerRun, required bool singleClip}) {
     _prefetchEpoch++;
-    final preserved = <({String id, String text, Completer<void> cancel})>[];
+    final preserved = <({String id, String text, bool singleClip, Completer<void> cancel})>[];
     for (final entries in _handoffPrefetchCancels.values) {
       for (final entry in entries) {
-        if (entry.text == preserveText && !entry.cancel.isCompleted) {
+        if (entry.text == preserveText && entry.singleClip == singleClip && !entry.cancel.isCompleted) {
           preserved.add(entry);
         } else {
           _completeCancel(entry.cancel);
@@ -290,8 +295,8 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     }
     _handoffPrefetchCancels.clear();
     _prefetchInFlight.removeWhere((key, task) {
-      if (key.text == preserveText && !task.cancel.isCompleted) {
-        preserved.add((id: key.id, text: key.text, cancel: task.cancel));
+      if (key.text == preserveText && key.singleClip == singleClip && !task.cancel.isCompleted) {
+        preserved.add((id: key.id, text: key.text, singleClip: key.singleClip, cancel: task.cancel));
       } else {
         _completeCancel(task.cancel);
       }
@@ -308,24 +313,6 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     for (final entry in entries) {
       _completeCancel(entry.cancel);
     }
-  }
-
-  /// Best-effort Step-0 / initial non-assisted speech prefetch before playback
-  /// begins.
-  ///
-  /// [ledgerAuthorized] permits assisted content, never an unrevealed answer.
-  /// Clear [hasSpoiler] only once the prediction has been revealed.
-  /// Defaults to `maxChunks: 1` so single-clip opening steps warm in one request.
-  Future<void> prefetchInitial(
-    String messageId,
-    String markdown, {
-    required bool isAssisted,
-    bool ledgerAuthorized = false,
-    bool hasSpoiler = false,
-    int maxChunks = 1,
-  }) async {
-    if (hasSpoiler || (isAssisted && !ledgerAuthorized)) return;
-    await prefetch(messageId, markdown, maxChunks: maxChunks);
   }
 
   /// Silently pre-synthesizes up to [maxChunks] chunks of [markdown] for
@@ -347,8 +334,8 @@ class ReadAloudController extends Notifier<ReadAloudState> {
 
     final epoch = _prefetchEpoch;
     final run = _run;
-    final rate = state.playbackRate;
-    final key = (epoch: epoch, run: run, id: messageId, text: text, limit: maxChunks, rate: rate);
+    final singleClip = isBoardMessageId(messageId);
+    final key = (epoch: epoch, run: run, id: messageId, text: text, limit: maxChunks, singleClip: singleClip);
     final existing = _prefetchInFlight[key];
     if (existing != null) return existing.done;
 
@@ -362,7 +349,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     // Register before waiting for preferences. A reset can revoke this
     // particular prefetch even after its parent utterance ended naturally.
     final cancel = Completer<void>();
-    final task = _prefetchChunks(text, maxChunks, run, epoch, cancel);
+    final task = _prefetchChunks(text, maxChunks, run, epoch, cancel, preferSingleClip: singleClip);
     _prefetchInFlight[key] = (cancel: cancel, done: task);
     try {
       await task;
@@ -373,11 +360,14 @@ class ReadAloudController extends Notifier<ReadAloudState> {
 
   /// Withdraw only this consumer of a potentially shared Edge synthesis.
   void cancelPrefetch(String messageId) {
-    for (final entries in _handoffPrefetchCancels.values) {
-      for (final entry in entries) {
-        if (entry.id == messageId) _completeCancel(entry.cancel);
-      }
-    }
+    _handoffPrefetchCancels.removeWhere((_, entries) {
+      entries.removeWhere((entry) {
+        if (entry.id != messageId) return false;
+        _completeCancel(entry.cancel);
+        return true;
+      });
+      return entries.isEmpty;
+    });
     _prefetchInFlight.removeWhere((key, task) {
       if (key.id != messageId) return false;
       _completeCancel(task.cancel);
@@ -385,17 +375,14 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     });
   }
 
-  /// Cancels every active in-flight prefetch and bumps the monotonic prefetch
-  /// epoch so stale prefetches cannot start additional chunks or pollute cache.
-  void cancelAllPrefetches() => _cancelAllPrefetchTasks(bumpEpoch: true);
-
   Future<void> _prefetchChunks(
     String text,
     int limit,
     int run,
     int epoch,
-    Completer<void> cancel,
-  ) async {
+    Completer<void> cancel, {
+    required bool preferSingleClip,
+  }) async {
     bool current() => !cancel.isCompleted && ref.mounted && _run == run && _prefetchEpoch == epoch;
     await _loadedRate;
     if (!current()) return;
@@ -404,7 +391,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       final settings = await ref.read(speechVoiceSettingsProvider.notifier).ready();
       if (!current() || settings.source != CompanionVoiceSource.edge) return;
       final connector = ref.read(edgeTtsPrefetchConnectorProvider);
-      for (final chunk in _chunkForEdge(text).take(limit)) {
+      for (final chunk in _chunkForEdge(text, preferSingleClip: preferSingleClip).take(limit)) {
         if (!current() || state.playbackRate != speed || isEdgeTtsCircuitOpen()) break;
         await fetchEdgeTtsWithTimings(
           chunk,
@@ -421,7 +408,11 @@ class ReadAloudController extends Notifier<ReadAloudState> {
 
   /// Reads [markdown] (the reply [messageId]) aloud, or stops it when it is
   /// the one being read. [onError] hears why it could not.
-  Future<void> toggle(String messageId, String markdown, {void Function(Object error)? onError}) async {
+  Future<void> toggle(
+    String messageId,
+    String markdown, {
+    void Function(Object error)? onError,
+  }) async {
     final reading = state.id;
     if (reading == messageId) {
       stop();
@@ -433,10 +424,11 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       onError?.call(const DeepSeekSpeechError(DeepSeekSpeechFailure.rejected));
       return;
     }
+    final singleClipPreferred = isBoardMessageId(messageId);
     // Preserve any in-flight prefetch for the exact same text across settings
     // awaits so SpeakerOut adopts its active Edge TTS WebSocket without opening
     // a duplicate handshake, while cancelling stale prefetches immediately.
-    final run = _stopPlayback(preservePrefetchText: text);
+    final run = _stopPlayback(preservePrefetchText: text, preserveSingleClip: singleClipPreferred);
     state = ReadAloudState(
       id: messageId,
       phase: ReadAloudPhase.loading,
@@ -463,7 +455,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       if (settings.source == CompanionVoiceSource.edge) {
         _modifiedEdgeDefaultSpeed = true;
         setEdgeTtsDefaultSpeed(utteranceRate);
-        _activeChunks = _chunkForEdge(text);
+        _activeChunks = _chunkForEdge(text, preferSingleClip: singleClipPreferred);
         _activeEdgeVoice = settings.edgeVoice;
         _activeEdgeRate = edgeTtsRateForSpeed(utteranceRate);
       } else {
@@ -479,13 +471,18 @@ class ReadAloudController extends Notifier<ReadAloudState> {
         speaker: speaker,
         // Native PCM ticks count heard samples, even when synthesis stalls.
         levels: settings.source == CompanionVoiceSource.deepseek,
+        preferSingleClip: singleClipPreferred,
         gap: ref.read(deepSeekSpeechGapProvider),
       );
       _out = out;
       // A position event's duration can describe only the current clip or the
       // PCM written so far. Multi-clip Edge totals use the final chunk's media position.
       final singleClip = settings.source != CompanionVoiceSource.deepseek &&
-          (settings.source == CompanionVoiceSource.edge ? _activeChunks : chunkForSpeakerOut(text)).length == 1;
+          (settings.source == CompanionVoiceSource.edge
+                  ? _activeChunks
+                  : chunkForSpeakerOut(text, preferSingleClip: singleClipPreferred))
+              .length ==
+              1;
       _positionSub = out.playbackPosition?.listen((sample) {
         if (!ref.mounted || !identical(_out, out) || state.phase != ReadAloudPhase.playing) return;
         final elapsed = sample.positionMs > state.elapsedMs ? sample.positionMs : state.elapsedMs;
@@ -520,7 +517,8 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     }
   }
 
-  static List<String> _chunkForEdge(String text) => chunkForSpeakerOut(text);
+  static List<String> _chunkForEdge(String text, {bool preferSingleClip = false}) =>
+      chunkForSpeakerOut(text, preferSingleClip: preferSingleClip);
 
   static bool _sameBoundaries(List<EdgeWordBoundary> a, List<EdgeWordBoundary> b) {
     if (identical(a, b)) return true;
@@ -688,12 +686,12 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     _stopPlayback();
   }
 
-  int _stopPlayback({String? preservePrefetchText}) {
+  int _stopPlayback({String? preservePrefetchText, bool preserveSingleClip = false}) {
     final run = ++_run;
     if (preservePrefetchText == null) {
       _cancelAllPrefetchTasks(bumpEpoch: true);
     } else {
-      _detachPrefetchesForHandoff(preservePrefetchText, ownerRun: run);
+      _detachPrefetchesForHandoff(preservePrefetchText, ownerRun: run, singleClip: preserveSingleClip);
     }
     _stopTicker();
     final out = _out;
