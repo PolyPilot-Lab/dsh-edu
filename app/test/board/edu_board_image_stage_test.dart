@@ -546,6 +546,48 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('lightbox retires with its asset without dismissing a newer dialog', (tester) async {
+      final png = _makeSyntheticPng();
+      final page = ValueNotifier<String?>('first');
+      addTearDown(page.dispose);
+      await tester.pumpWidget(MaterialApp(
+        theme: buildLightTheme(),
+        home: Scaffold(
+          body: ValueListenableBuilder<String?>(
+            valueListenable: page,
+            builder: (_, id, _) => id == null
+                ? const Text('closed')
+                : EduBoardImageStage(
+                    asset: EduBoardImageAsset(assetId: id, width: 160, height: 90, mimeType: 'image/png'),
+                    imageBytes: png,
+                  ),
+          ),
+        ),
+      ));
+      await precachePng(tester, png);
+      await tester.tap(find.byKey(const ValueKey('edu-board-image-fullscreen-first')));
+      await tester.pumpAndSettle();
+      final first = find.byKey(const ValueKey('edu-board-lightbox-first'));
+      expect(first, findsOneWidget);
+      page.value = 'second';
+      await tester.pumpAndSettle();
+      expect(first, findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('edu-board-image-fullscreen-second')));
+      await tester.pumpAndSettle();
+      final second = find.byKey(const ValueKey('edu-board-lightbox-second'));
+      final context = tester.element(second);
+      showDialog<void>(context: context, builder: (_) => const AlertDialog(title: Text('new dialog')));
+      await tester.pumpAndSettle();
+      page.value = null;
+      await tester.pumpAndSettle();
+      expect(find.text('new dialog'), findsOneWidget);
+      Navigator.of(tester.element(find.text('new dialog'))).pop();
+      await tester.pumpAndSettle();
+      expect(second, findsNothing);
+      expect(find.text('closed'), findsOneWidget);
+    });
+
     testWidgets('same-size page focuses when its image arrives after the spotlight', (tester) async {
       final png = _makeSyntheticPng(width: 280, height: 400);
       const spot = EduBoardImageSpotlight(x: 0.45, y: 0.78, width: 0.30, height: 0.08);

@@ -82,6 +82,7 @@ class _EduBoardImageStageState extends State<EduBoardImageStage> with SingleTick
   bool _pendingNewFocusWhileDetached = false;
   bool _appliedInitialFocus = false;
   Offset? _doubleTapDownLocal;
+  RawDialogRoute<void>? _lightbox;
 
   ImageProvider? get _resolvedProvider {
     if (widget.imageProvider != null) return widget.imageProvider;
@@ -114,6 +115,7 @@ class _EduBoardImageStageState extends State<EduBoardImageStage> with SingleTick
     final assetChanged = oldWidget.asset.assetId != widget.asset.assetId;
     if (providerChanged || assetChanged) {
       _decodeFailed = false;
+      if (assetChanged || _resolvedProvider != _lightboxProvider) _retireLightbox();
     }
 
     if (assetChanged) {
@@ -150,6 +152,7 @@ class _EduBoardImageStageState extends State<EduBoardImageStage> with SingleTick
 
   @override
   void dispose() {
+    _retireLightbox();
     _transformController.removeListener(_onTransformChanged);
     _transformController.dispose();
     _animController.removeListener(_onAnimationTick);
@@ -316,9 +319,24 @@ class _EduBoardImageStageState extends State<EduBoardImageStage> with SingleTick
     _animateTo(next, animate: true);
   }
 
-  void _openLightbox(ImageProvider provider) {
+  ImageProvider? _lightboxProvider;
+
+  void _retireLightbox() {
+    final route = _lightbox;
+    if (route == null) return;
+    _lightbox = null;
+    _lightboxProvider = null;
+    // Widget updates and disposal can run while the navigator is building.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final navigator = route.navigator;
+      if (navigator != null && navigator.mounted && route.isActive) navigator.removeRoute(route);
+    });
+  }
+
+  Future<void> _openLightbox(ImageProvider provider) async {
+    if (_lightbox != null) return;
     EduBoardGestureLock.edited(context, componentId: 'image');
-    showEduBoardImageLightbox(
+    final route = _imageLightboxRoute(
       context,
       asset: widget.asset,
       imageProvider: provider,
@@ -329,6 +347,16 @@ class _EduBoardImageStageState extends State<EduBoardImageStage> with SingleTick
       maxZoom: widget.maxZoom,
       autoFocusMaxZoom: widget.autoFocusMaxZoom,
     );
+    _lightbox = route;
+    _lightboxProvider = provider;
+    try {
+      await Navigator.of(context).push(route);
+    } finally {
+      if (identical(_lightbox, route)) {
+        _lightbox = null;
+        _lightboxProvider = null;
+      }
+    }
   }
 
   @override
@@ -544,12 +572,32 @@ Future<void> showEduBoardImageLightbox(
   bool autoFocusSpotlight = true,
   double maxZoom = 5.0,
   double autoFocusMaxZoom = 3.2,
+}) => Navigator.of(context).push(_imageLightboxRoute(
+  context,
+  asset: asset,
+  imageProvider: imageProvider,
+  activeSpotlight: activeSpotlight,
+  spotlightProgress: spotlightProgress,
+  chalk: chalk,
+  autoFocusSpotlight: autoFocusSpotlight,
+  maxZoom: maxZoom,
+  autoFocusMaxZoom: autoFocusMaxZoom,
+));
+
+RawDialogRoute<void> _imageLightboxRoute(
+  BuildContext context, {
+  required EduBoardImageAsset asset,
+  required ImageProvider imageProvider,
+  required EduBoardImageSpotlight? activeSpotlight,
+  required double spotlightProgress,
+  required bool chalk,
+  required bool autoFocusSpotlight,
+  required double maxZoom,
+  required double autoFocusMaxZoom,
 }) {
   final reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
   final barrierLabel = MaterialLocalizations.of(context).modalBarrierDismissLabel;
-  return showGeneralDialog<void>(
-    context: context,
-    useRootNavigator: false,
+  return RawDialogRoute<void>(
     barrierDismissible: true,
     barrierLabel: barrierLabel,
     barrierColor: Colors.black.withValues(alpha: 0.82),
@@ -566,7 +614,7 @@ Future<void> showEduBoardImageLightbox(
     ),
     transitionBuilder: (dialogContext, animation, _, child) {
       if (reduced) return child;
-      return FadeTransition(opacity: CurvedAnimation(parent: animation, curve: Curves.easeOutCubic), child: child);
+      return FadeTransition(opacity: animation.drive(CurveTween(curve: Curves.easeOutCubic)), child: child);
     },
   );
 }
