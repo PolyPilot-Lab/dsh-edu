@@ -8,11 +8,13 @@ import 'package:dsh_app/edu/edu_exam_splitter.dart';
 import 'package:dsh_app/edu/edu_mock_exam_session.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/share_code/guest_fs.dart';
+import 'package:dsh_app/state/edu_host_scope.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/ui/edu/edu_mock_exam_sheet.dart';
 import 'package:dsh_app/ui/edu/edu_source_viewer_sheet.dart';
 import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../chat/support/harness.dart';
@@ -426,6 +428,8 @@ void main() {
             '1\n答案：A',
             'x = 2\n解析：这是秘密解析不能泄露',
             '正确 （参考答案：C）',
+            '3【答案】A',
+            '4答案：A',
           ],
           maskedAnswer: 'A',
           sourceFile: 'legacy.pdf',
@@ -465,6 +469,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('答案：A'), findsNothing);
+      expect(find.textContaining('【答案】'), findsNothing);
       expect(find.textContaining('秘密解析'), findsNothing);
       expect(find.textContaining('参考答案：C'), findsNothing);
 
@@ -584,6 +589,7 @@ void main() {
 
       final gate = Completer<void>();
       final delayedRepo = _TrackingDraftRepo(hostScope: 'exit-host', rootDir: () async => dir, gate: gate);
+      var clockReads = 0;
 
       await tester.pumpWidget(
         _wrapStudio(
@@ -595,7 +601,10 @@ void main() {
             draftRepository: delayedRepo,
             hostScope: 'exit-host',
             enableCountdownTimer: false,
-            clock: () => _fixedNow,
+            clock: () {
+              clockReads++;
+              return _fixedNow;
+            },
           ),
         ),
       );
@@ -612,6 +621,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Now the delayed probe resolves -> pending exit mutation must still commit above stale epoch!
+      final readsAtExit = clockReads;
       gate.complete();
       await _drainUntil(tester, () {
         if (!delayedRepo.loaded.isCompleted || !draftFile.existsSync()) return false;
@@ -624,6 +634,7 @@ void main() {
       expect(finalOnDisk!.epoch, greaterThan(staleSeed.epoch));
       expect(finalOnDisk.responses['uq1']?.selectedOptionIndex, 2);
       expect(finalOnDisk.responses['uq1']?.flaggedForReview, isFalse);
+      expect(clockReads, readsAtExit, reason: 'A completed probe must not call the disposed sheet clock');
 
       // Second scenario: start -> submit -> close while a NEW delayed probe is in flight -> clears draft!
       final gate2 = Completer<void>();
@@ -659,6 +670,89 @@ void main() {
   });
 
   group('entry hooks & responsive layout', () {
+    testWidgets('source banner binds drafts and ledger to the original host across a mid-sync switch', (tester) async {
+      _setViewport(tester, const Size(900, 820));
+      final dir = Directory.systemTemp.createTempSync('edu-mock-banner-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      var host = 'host-a';
+      final repo = _TrackingDraftRepo(hostScope: host, rootDir: () async => dir);
+      final ledgerA = File('${dir.path}/a.json');
+      final ledgerB = File('${dir.path}/b.json');
+      final pendingFile = Completer<File?>();
+      var resolutions = 0;
+      final writer = StudyLedgerLocalWriter.forFile(
+        resolveFile: () async {
+          resolutions++;
+          if (resolutions == 2) return pendingFile.future;
+          return host == 'host-a' ? ledgerA : ledgerB;
+        },
+      );
+      final container = ProviderContainer(
+        overrides: [
+          eduHostScopeProvider.overrideWith((ref) => host),
+          eduMockExamDraftRepoProvider.overrideWithValue(repo),
+          studyLedgerWriterProvider.overrideWithValue(writer),
+        ],
+      );
+      addTearDown(container.dispose);
+      const sourceKey = ValueKey('mock-source');
+      await tester.pumpWidget(
+        _wrapStudio(UncontrolledProviderScope(container: container, child: const SizedBox(key: sourceKey))),
+      );
+      final questions = _uiQuestions();
+      unawaited(showEduSourceViewerSheet(
+        tester.element(find.byKey(sourceKey)),
+        snippet: const EduSourceSnippet(
+          fileName: '高数期末A卷.pdf',
+          pageLabel: '第 1 页',
+          pageText: '第 1 题 下列哪个极限等于 1？',
+          subject: '高等数学',
+        ),
+        material: (questions: questions, recordView: (_) async => true),
+      ));
+      await tester.pumpAndSettle();
+      final banner = find.byKey(EduPaperMockExamBanner.startButtonKey);
+      await tester.tap(banner);
+      await tester.pumpAndSettle();
+      final sheet = tester.widget<EduMockExamSheet>(find.byType(EduMockExamSheet));
+      expect(sheet.hostScope, host);
+      expect(sheet.draftRepository, same(repo));
+      await _drainUntil(tester, () => repo.loaded.isCompleted);
+      await tester.tap(find.byKey(EduMockExamSheet.startButtonKey));
+      await tester.pumpAndSettle();
+      final examId = computeMockExamId(paperTitle: sheet.paperTitle, subject: sheet.subject, questions: questions);
+      final draftFile = await repo.draftFileFor(examId);
+      await _drainUntil(tester, draftFile.existsSync);
+      final draft = EduMockExamDraftSnapshot.tryFromJsonString(draftFile.readAsStringSync());
+      expect(draft?.hostScope, host);
+      await tester.tap(find.byKey(EduMockExamSheet.submitButtonKey));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(EduMockExamSheet.confirmSubmitButtonKey));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(EduMockExamSheet.syncLedgerButtonKey));
+      await tester.pumpAndSettle();
+      expect(resolutions, 2);
+      expect(StudyLedger.parse(ledgerA.readAsStringSync()).items, hasLength(1));
+      // A round trip must not validate B's late file or resume the rest of the batch.
+      host = 'host-b';
+      expect(container.refresh(eduHostScopeProvider), host);
+      host = 'host-a';
+      expect(container.refresh(eduHostScopeProvider), host);
+      pendingFile.complete(ledgerB);
+      await tester.pumpAndSettle();
+      expect(ledgerB.existsSync(), isFalse);
+      expect(resolutions, 2);
+      host = 'host-b';
+      container.invalidate(eduHostScopeProvider);
+      Navigator.of(tester.element(find.byType(EduMockExamSheet))).pop();
+      await tester.pumpAndSettle();
+      await tester.tap(banner);
+      await tester.pumpAndSettle();
+      expect(find.byType(EduMockExamSheet), findsNothing);
+      await _drainUntil(tester, () => !draftFile.existsSync());
+      expect(draftFile.existsSync(), isFalse);
+    });
+
     testWidgets('EduSourceViewerSheet renders EduPaperMockExamBanner and launches EduMockExamSheet in 1 tap', (
       tester,
     ) async {

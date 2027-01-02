@@ -45,7 +45,7 @@ final RegExp _kInlineParenSpoilerRe = RegExp(
   caseSensitive: false,
 );
 final RegExp _kInlineTrailingSpoilerRe = RegExp(
-  r'(?:^|[\s。；;，,?!？！）)\]])(?:'
+  r'(?:^|[\s。；;，,?!？！）)\]]|(?=[【\[])|(?<=[0-9０-９])|(?=(?:参考|正确|标准)?答案))(?:'
   r'[【\[](?:参考答案|正确答案|标准答案|答案解析|参考解析|答案|解析|详解|解答|答|解|answer|ans|solution|explanation)[】\]]\s*[:：]?'
   r'|(?:参考答案|正确答案|标准答案|答案解析|参考解析|答案|解析|详解|解答|\banswer|\bans|\bsolution|\bexplanation|(?<![作回])答|(?<![求详图无理通])解)\s*[:：]'
   r')',

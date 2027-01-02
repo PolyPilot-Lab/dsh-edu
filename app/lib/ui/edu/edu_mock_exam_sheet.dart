@@ -449,7 +449,7 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
       final exitSession = token.pendingExitSession;
       if (exitSession != null && exitSession.examId == probeExamId && exitSession.hostScope == probeScope) {
         final promoted = exitSession.epoch <= epochFloor
-            ? exitSession.withMinEpoch(epochFloor, now: _now())
+            ? exitSession.withMinEpoch(epochFloor, now: exitSession.updatedAt)
             : exitSession;
         if (promoted.isInProgress) {
           unawaited(repo.saveDraft(promoted.toDraftSnapshot()));

@@ -8,10 +8,14 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../edu/edu_exam_splitter.dart';
+import '../../edu/edu_mock_exam_session.dart' show eduMockExamDraftRepoProvider;
 import '../../edu/edu_source_redaction.dart';
 import '../../l10n/l10n.dart';
+import '../../state/edu_host_scope.dart';
+import '../../state/study_ledger_state.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'edu_mock_exam_sheet.dart' show showEduMockExamSheet;
@@ -226,6 +230,45 @@ typedef EduSourceDelete = Future<void> Function({
   required Future<void> Function() onDeleted,
 });
 
+// Capture the material's owner before pushing a route: the navigator may be
+// above its ProviderScope, and the host can change while the viewer is open.
+ValueChanged<BuildContext> _mockExamLauncher(BuildContext context, EduSourceSnippet snippet, EduSourceMaterial material) {
+  final owner = context.findAncestorWidgetOfExactType<UncontrolledProviderScope>()?.container;
+  final scope = owner?.read(eduHostScopeProvider);
+  return (modalContext) async {
+    if (!context.mounted || owner?.read(eduHostScopeProvider) != scope) return;
+    final writer = owner?.read(studyLedgerWriterProvider);
+    var retired = false;
+    final subscription = owner?.listen(eduHostScopeProvider, (_, next) {
+      if (next != scope) retired = true;
+    });
+    bool current() => context.mounted && !retired && subscription?.closed == false && subscription?.read() == scope;
+    try {
+      await showEduMockExamSheet(
+        modalContext,
+        paperTitle: snippet.fileName,
+        sourceMaterial: material,
+        subject: snippet.subject ?? '',
+        hostScope: scope ?? 'local',
+        draftRepository: owner?.read(eduMockExamDraftRepoProvider),
+        ledgerWriter: writer == null
+            ? null
+            : StudyLedgerLocalWriter.forFile(
+                // The shared writer resolves the active host anew for each item.
+                resolveFile: () async {
+                  if (!current()) return null;
+                  final file = await writer.resolveFile();
+                  return current() ? file : null;
+                },
+                onChanged: writer.onChanged,
+              ),
+      );
+    } finally {
+      subscription?.close();
+    }
+  };
+}
+
 /// Opens the 原页溯源层 overlay: a right-edge slide-over drawer on tablet/desktop
 /// widths (`>= 760`) and a warm-paper modal sheet on phone widths.
 Future<void> showEduSourceViewerSheet(
@@ -240,6 +283,7 @@ Future<void> showEduSourceViewerSheet(
 }) {
   final size = MediaQuery.sizeOf(context);
   final reduced = AppMotion.reduced(context);
+  final launchExam = material == null || material.questions.isEmpty ? null : _mockExamLauncher(context, snippet, material);
 
   if (size.width >= 760) {
     final drawerWidth = math.min(540.0, size.width * 0.56);
@@ -259,6 +303,7 @@ Future<void> showEduSourceViewerSheet(
             snippet: snippet,
             extractionWarning: extractionWarning,
             material: material,
+            onStartMockExam: launchExam,
             isSideDrawer: true,
             isCurrent: isCurrent,
             onRevealMaskedAnswer: onRevealMaskedAnswer,
@@ -297,6 +342,7 @@ Future<void> showEduSourceViewerSheet(
         snippet: snippet,
         extractionWarning: extractionWarning,
         material: material,
+        onStartMockExam: launchExam,
         isSideDrawer: false,
         isCurrent: isCurrent,
         onRevealMaskedAnswer: onRevealMaskedAnswer,
@@ -315,6 +361,7 @@ class EduSourceViewerSheet extends StatefulWidget {
     required this.snippet,
     this.extractionWarning,
     this.material,
+    this.onStartMockExam,
     this.isSideDrawer = false,
     this.isCurrent,
     this.onRevealMaskedAnswer,
@@ -326,6 +373,7 @@ class EduSourceViewerSheet extends StatefulWidget {
   // Kept out of the verbatim excerpt and any subsequent whiteboard prompt.
   final String? extractionWarning;
   final EduSourceMaterial? material;
+  final ValueChanged<BuildContext>? onStartMockExam;
   final bool isSideDrawer;
   final bool Function()? isCurrent;
   final Future<bool> Function()? onRevealMaskedAnswer;
@@ -346,6 +394,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
   String? _failed;
   bool _deleting = false;
   String? _deleteError;
+  ValueChanged<BuildContext>? _launchExam;
 
   bool get _isCurrent => widget.isCurrent?.call() ?? true;
 
@@ -354,6 +403,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
     super.didUpdateWidget(oldWidget);
     if (widget.snippet != oldWidget.snippet || widget.material?.questions != oldWidget.material?.questions) {
       _logged = {};
+      _launchExam = null;
       _visible = _saving = _failed = null;
     }
   }
@@ -455,10 +505,14 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
     final snippet = widget.snippet;
     final hasSubject = snippet.subject != null && snippet.subject!.trim().isNotEmpty;
     final hasAnswer = snippet.maskedAnswer != null && snippet.maskedAnswer!.trim().isNotEmpty;
-    final questions = widget.material?.questions;
+    final material = widget.material;
+    final questions = material?.questions;
     final structured = questions != null && questions.any((q) => q.hasMaskedSolution);
     final warning = _buildExtractionWarning(context, palette);
-    final mockBanner = (questions != null && questions.isNotEmpty)
+    final launchExam = material != null && material.questions.isNotEmpty
+        ? widget.onStartMockExam ?? (_launchExam ??= _mockExamLauncher(context, snippet, material))
+        : null;
+    final mockBanner = (launchExam != null && questions != null)
         ? EduPaperMockExamBanner(
             paperTitle: snippet.fileName,
             questions: questions,
@@ -466,12 +520,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
             compact: true,
             onStartMockExam: () {
               if (!_isCurrent) return;
-              showEduMockExamSheet(
-                context,
-                paperTitle: snippet.fileName,
-                sourceMaterial: widget.material,
-                subject: snippet.subject ?? '',
-              );
+              launchExam(context);
             },
           )
         : null;

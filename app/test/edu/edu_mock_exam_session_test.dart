@@ -111,6 +111,13 @@ void main() {
 
     test('sanitizeMockOptionText strips legacy newline and inline answer spoilers while preserving real prose', () {
       expect(sanitizeMockOptionText('1\n答案：A'), '1');
+      expect(sanitizeMockOptionText('1【答案】A'), '1');
+      expect(sanitizeMockOptionText('1答案：A'), '1');
+      expect(sanitizeMockOptionText('连续且可导答案：B'), '连续且可导');
+      expect(sanitizeMockOptionText('x正确答案：A'), 'x');
+      expect(sanitizeMockOptionText('x答案：A'), 'x');
+      expect(sanitizeMockOptionText('求解：微分方程'), '求解：微分方程');
+      expect(sanitizeMockOptionText('请作答：求解微分方程'), '请作答：求解微分方程');
       expect(sanitizeMockOptionText('x = 2\n解析：代入原方程即可验证'), 'x = 2');
       expect(sanitizeMockOptionText('正确 （参考答案：C）'), '正确');
       expect(sanitizeMockOptionText('连续且可导。答案：B'), '连续且可导。');
