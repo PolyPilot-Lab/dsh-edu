@@ -122,7 +122,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
   Timer? _ticker;
   Stopwatch? _playClock;
   List<String> _activeChunks = const [];
-  final Map<int, ({int wall, int playback})> _chunkStartMs = {};
+  final Map<int, ({int wall, int playback, int? duration})> _chunkStartMs = {};
   final Set<int> _fallbackChunkIndices = {};
   final Set<int> _settledWithoutStartChunks = {};
   String? _activeEdgeVoice;
@@ -372,7 +372,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     );
     _out = out;
     // A position event's duration can describe only the current clip or the
-    // PCM written so far. Multi-clip Edge totals come from the final boundary.
+    // PCM written so far. Multi-clip Edge totals use the final chunk's media position.
     final singleClip = settings.source != CompanionVoiceSource.deepseek &&
         (settings.source == CompanionVoiceSource.edge ? _activeChunks : chunkForSpeakerOut(text)).length == 1;
     _positionSub = out.playbackPosition?.listen((sample) {
@@ -388,8 +388,8 @@ class ReadAloudController extends Notifier<ReadAloudState> {
         case SpeechOutStarted():
           // A system fallback applies only to its chunk. Later chunks may still play via Edge.
           _startTicker(messageId);
-        case SpeechOutChunkStarted(:final chunkIndex, :final fallback, :final positionMs):
-          _onChunkStarted(messageId, chunkIndex, fallback: fallback, positionMs: positionMs);
+        case SpeechOutChunkStarted(:final chunkIndex, :final fallback, :final positionMs, :final durationMs):
+          _onChunkStarted(messageId, chunkIndex, fallback: fallback, positionMs: positionMs, durationMs: durationMs);
         case SpeechOutChunkFallback(:final chunkIndex, :final settled):
           _onChunkFallback(messageId, chunkIndex, settled: settled);
         case SpeechOutDone(:final natural):
@@ -425,6 +425,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     final merged = <EdgeWordBoundary>[];
     final playback = <EdgeWordBoundary>[];
     var hasFinalBoundary = false;
+    int? finalClipEndMs;
     // Unstarted chunks have their own event. Only a cache miss needs a ticker retry.
     _waitingForBoundaryCache = false;
     for (var i = 0; i < _activeChunks.length; i++) {
@@ -434,12 +435,26 @@ class ReadAloudController extends Notifier<ReadAloudState> {
       final chunk = _activeChunks[i];
       final key = EdgeTtsCache.keyFor(voice: voice, rate: rate, text: chunk);
       final hit = edgeTtsCache.peek(key);
+      if (i == _activeChunks.length - 1) {
+        // Earlier clips can end early or disappear from the LRU. The actual
+        // media position at the final start already accounts for both.
+        hasFinalBoundary = hit?.boundaries.any((b) => b.endMs > 0) ?? false;
+        final duration = chunkShiftMs.duration ?? hit?.inferredDurationMs;
+        if (duration != null && duration > 0) finalClipEndMs = chunkShiftMs.playback + duration;
+      }
       if (hit == null) {
         _waitingForBoundaryCache = true;
         continue;
       }
-      if (i == _activeChunks.length - 1) hasFinalBoundary = hit.inferredDurationMs > 0;
+      // A failed or interrupted clip can leave unheard words in the cache.
+      // Never let them push the board timeline past the next media start.
+      var next = i + 1;
+      while (_settledWithoutStartChunks.contains(next)) {
+        next++;
+      }
+      final nextStart = _chunkStartMs[next]?.playback;
       for (final b in hit.boundaries) {
+        if (nextStart != null && chunkShiftMs.playback + b.endMs > nextStart) continue;
         EdgeWordBoundary shifted(int start) =>
             EdgeWordBoundary(offsetMs: b.offsetMs + start, durationMs: b.durationMs, text: b.text);
         merged.add(shifted(chunkShiftMs.wall));
@@ -448,8 +463,11 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     }
     final resolvedChunks = _chunkStartMs.length + _settledWithoutStartChunks.length;
     final complete = !_waitingForBoundaryCache && resolvedChunks == _activeChunks.length;
+    final clearDuration = _fallbackChunkIndices.contains(_activeChunks.length - 1);
     if (complete != state.boundariesComplete ||
         hasFinalBoundary != state.hasFinalBoundary ||
+        (finalClipEndMs != null && finalClipEndMs != state.audioDurationMs) ||
+        (clearDuration && state.audioDurationMs != null) ||
         !_sameBoundaries(merged, state.activeBoundaries) ||
         !_sameBoundaries(playback, state.playbackBoundaries)) {
       state = state.copyWith(
@@ -457,6 +475,8 @@ class ReadAloudController extends Notifier<ReadAloudState> {
         playbackBoundaries: List.unmodifiable(playback),
         hasFinalBoundary: hasFinalBoundary,
         boundariesComplete: complete,
+        audioDurationMs: finalClipEndMs,
+        clearAudioDuration: clearDuration,
       );
     }
   }
@@ -472,14 +492,20 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     if (_chunkStartMs.containsKey(chunkIndex)) _refreshBoundaries(messageId);
   }
 
-  void _onChunkStarted(String messageId, int chunkIndex, {bool fallback = false, int? positionMs}) {
+  void _onChunkStarted(
+    String messageId,
+    int chunkIndex, {
+    bool fallback = false,
+    int? positionMs,
+    int? durationMs,
+  }) {
     if (chunkIndex < 0 || chunkIndex >= _activeChunks.length) return;
     // The two streams are asynchronous. Anchor the chunk to its own native
     // start sample even if a later playback tick has already arrived.
     final wall = chunkIndex == 0 ? 0 : (_playClock?.elapsedMilliseconds ?? 0);
     final playback = positionMs ?? (_positionSub == null ? wall : state.elapsedMs);
     _settledWithoutStartChunks.remove(chunkIndex);
-    _chunkStartMs.putIfAbsent(chunkIndex, () => (wall: wall, playback: playback));
+    _chunkStartMs.putIfAbsent(chunkIndex, () => (wall: wall, playback: playback, duration: durationMs));
     if (fallback) _fallbackChunkIndices.add(chunkIndex);
     _refreshBoundaries(messageId);
   }
