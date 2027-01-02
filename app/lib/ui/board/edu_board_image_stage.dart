@@ -121,7 +121,8 @@ class _EduBoardImageStageState extends State<EduBoardImageStage> with SingleTick
       _userDetached = false;
       _pendingNewFocusWhileDetached = false;
       _appliedInitialFocus = false;
-      if (_viewportSize.width > 0 && _viewportSize.height > 0) {
+      // A placeholder has no image to focus. Let the first real layout apply it even at the same size.
+      if (_viewportSize.width > 0 && _viewportSize.height > 0 && _resolvedProvider != null) {
         _appliedInitialFocus = true;
         final target = widget.autoFocusSpotlight
             ? _autoFocusTargetFor(widget.activeSpotlight, _viewportSize)

@@ -546,6 +546,41 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('same-size page focuses when its image arrives after the spotlight', (tester) async {
+      final png = _makeSyntheticPng(width: 280, height: 400);
+      const spot = EduBoardImageSpotlight(x: 0.45, y: 0.78, width: 0.30, height: 0.08);
+      Widget page(String id, Uint8List? bytes) => MaterialApp(
+        theme: buildLightTheme(),
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 320,
+              child: EduBoardImageStage(
+                asset: EduBoardImageAsset(assetId: id, width: 1400, height: 2000, mimeType: 'image/png'),
+                imageBytes: bytes,
+                activeSpotlight: spot,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(page('first', png));
+      await precachePng(tester, png);
+      await tester.pumpAndSettle();
+      final scale = readViewerScale(tester, 'first');
+      final offset = readViewerTranslation(tester, 'first');
+      expect(scale, greaterThan(2.5));
+      expect(offset.dy, lessThan(0));
+
+      await tester.pumpWidget(page('second', null));
+      expect(find.byType(InteractiveViewer), findsNothing);
+      await tester.pumpWidget(page('second', png));
+      await tester.pumpAndSettle();
+      expect(readViewerScale(tester, 'second'), closeTo(scale, 0.01));
+      expect(readViewerTranslation(tester, 'second'), offset);
+    });
+
     testWidgets('preserves manual user zoom when new spotlight arrives and refocuses on tap', (tester) async {
       final png = _makeSyntheticPng(width: 280, height: 400);
       const asset = EduBoardImageAsset(
@@ -668,11 +703,17 @@ void main() {
 
       // While zoomed in (> 1.01x), dragging the PDF engages and cleanly releases the board canvas lock.
       lockEvents.clear();
+      final beforePan = readViewerTranslation(tester, asset.assetId);
       final g2 = await tester.startGesture(viewerCenter);
       await tester.pump();
       expect(lockEvents, [true]);
       await g2.moveBy(const Offset(-40, -25));
       await tester.pump();
+      await g2.moveBy(const Offset(-20, -15));
+      await tester.pump();
+      final afterPan = readViewerTranslation(tester, asset.assetId);
+      expect(afterPan.dx, lessThan(beforePan.dx));
+      expect(afterPan.dy, lessThan(beforePan.dy));
       await g2.up();
       await tester.pump();
       expect(lockEvents, [true, false]);
