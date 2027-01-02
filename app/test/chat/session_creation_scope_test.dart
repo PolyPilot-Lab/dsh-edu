@@ -7,6 +7,7 @@ import 'package:dsh_app/diagnostics/app_error_log.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/pets/pet_signals.dart';
 import 'package:dsh_app/pets/pet_state.dart';
+import 'package:dsh_app/state/chat_error_text.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/draft_store.dart';
@@ -344,13 +345,11 @@ void main() {
     try {
       final before = Set<AppErrorRecord>.identity()..addAll(appErrorLog.snapshot());
       await c.typeAndSend(tester, 'hello');
-      c.sessions.finish(
-        0,
-        error: const DshRemoteException('gateway/internal', 'failed to create session: EACCES /root/workspace'),
-      );
+      const createError = DshRemoteException('gateway/internal', 'failed to create session: EACCES /root/workspace');
+      c.sessions.finish(0, error: createError);
       await pumpFrames(tester);
       final banner = find.byType(ErrorBanner);
-      expect(tester.widget<ErrorBanner>(banner).message, appL10n.chatCreateFailed);
+      expect(tester.widget<ErrorBanner>(banner).message, chatErrorText(createError, action: appL10n.chatCreateFailed));
       expect(find.textContaining('EACCES'), findsNothing);
       await tester.tap(find.descendant(of: banner, matching: find.byTooltip(appL10n.commonDetails)));
       await pumpFrames(tester);

@@ -12,6 +12,8 @@ import 'engine_error_text.dart';
 /// copy into a report. Null [detail]: the wording already says it all.
 typedef ChatError = ({String text, String? detail});
 
+String _localizedChatError({required String zh, required String en}) => AppLocale.isEnglish ? en : zh;
+
 /// [chatErrorText] with the raw error kept as [ChatError.detail]. The error
 /// is turned into text once, for both the log and the detail.
 ChatError chatError(Object error, {required String action}) {
@@ -37,6 +39,15 @@ ChatError chatError(Object error, {required String action}) {
         _ => appL10n.stateChatPresetMissing,
       },
       'agent-preset/no-default' => appL10n.stateChatPresetMissing,
+      'gateway/bad-request' => _localizedChatError(
+        zh: '请求内容格式有误，请调整后重试',
+        en: 'The request format was invalid. Please adjust and try again.',
+      ),
+      'gateway/internal' => _localizedChatError(
+        zh: '服务内部暂时出错，请稍后重试',
+        en: 'The service ran into an internal issue. Please try again later.',
+      ),
+      'credential/rejected' => appL10n.stateCredentialFromEnvironment,
       'FRAME_TOO_LARGE' => appL10n.stateChatImagesTooLarge,
       'WORKSPACE_UPLOAD_UNSUPPORTED' => appL10n.stateRemoteUploadUnsupported,
       'WORKSPACE_UPLOAD_TOO_LARGE' => appL10n.stateRemoteUploadTooLarge,
@@ -46,6 +57,10 @@ ChatError chatError(Object error, {required String action}) {
       'UPLOAD_LIMIT' => appL10n.stateRemoteUploadLimit,
       _ => engineErrorReason(error),
     },
+    DshProtocolException() => _localizedChatError(
+      zh: '收到无法识别的响应，请重试或更新应用',
+      en: 'Received an unrecognized response. Please try again or update the app.',
+    ),
     // Uploads and exports go over HTTP: any other status means no engine.
     DshHttpException() => engineErrorReason(error) ?? appL10n.commonEngineUnreachable,
     _ => engineErrorReason(error),

@@ -13,6 +13,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
 import '../../../state/cot_translation_state.dart';
+import '../../../state/edu_edition.dart';
 import '../../../state/sessions_state.dart';
 import '../../common/edge_fade.dart';
 import '../../common/expand_reveal.dart';
@@ -62,6 +63,7 @@ class ThinkingPill extends StatefulWidget {
     this.streaming = false,
     this.growIn = false,
     this.meta,
+    this.edu,
   });
 
   final String reasoning;
@@ -79,12 +81,40 @@ class ThinkingPill extends StatefulWidget {
   /// 这一行的高度三个点已经占好了,窗口没法提前占。
   final bool growIn;
 
+  /// Explicit DSH-EDU mode override; null reads [eduEditionProvider] when inside
+  /// a [ProviderScope] (falling back to false in standalone widget tests).
+  final bool? edu;
+
   @override
   State<ThinkingPill> createState() => _ThinkingPillState();
 }
 
+/// Internal protocol or skill tokens that must not leak into student-facing
+/// thinking previews even when surrounded by Chinese prose.
+final _eduInternalCotMarker = RegExp(
+  r'```?\s*dsh-(?:board|ui|note)\b|<dsh-note\b|\bledgerKey\b|\b(?:edu-board|edu-practice|edu-source|dsh-edu)\b|\bSKILL\.md\b',
+  caseSensitive: false,
+);
+
+/// Whether [text] is raw English or internal-protocol CoT that must be
+/// suppressed from student-facing previews and live tickers in DSH-EDU mode.
+@visibleForTesting
+bool isEduSuppressedReasoning(String text) {
+  final trimmed = text.trim();
+  if (trimmed.isEmpty) return false;
+  if (_eduInternalCotMarker.hasMatch(trimmed)) return true;
+  final firstLine = _firstLine(trimmed).replaceAll('**', '').trim();
+  if (firstLine.isNotEmpty && reasoningNeedsTranslation(firstLine, 'zh')) return true;
+  return reasoningNeedsTranslation(trimmed, 'zh');
+}
+
 /// 收起时的一行预览(官方 ReasoningRow 的规则):全文第一行,去掉 `**`。
-String thinkingPreview(String text) => _firstLine(text).replaceAll('**', '').trim();
+/// When [edu] is true, raw English or internal-protocol CoT snippets are
+/// suppressed so students never see unlocalized internal chain-of-thought.
+String thinkingPreview(String text, {bool edu = false}) {
+  if (edu && isEduSuppressedReasoning(text)) return '';
+  return _firstLine(text).replaceAll('**', '').trim();
+}
 
 String _firstLine(String text) {
   final trimmed = text.trimLeft();
@@ -95,8 +125,8 @@ String _firstLine(String text) {
 class _ThinkingPillState extends State<ThinkingPill> {
   bool _expanded = false;
 
-  /// Reasoning can grow while all four inputs to the header stay the same.
-  (bool, bool, String, Widget?)? _headerInputs;
+  /// Reasoning can grow while all inputs to the header stay the same.
+  (bool, bool, String, Widget?, String)? _headerInputs;
   late Widget _header;
 
   /// 收起动画期间还要画的那块内容:收起时它已经不该在树上了,但高度收回
@@ -194,9 +224,17 @@ class _ThinkingPillState extends State<ThinkingPill> {
   @override
   Widget build(BuildContext context) {
     final active = widget.active;
-    final open = active || _expanded;
-    final preview = open ? '' : thinkingPreview(widget.reasoning);
-    final heading = (active, _expanded, preview, widget.meta);
+    final edu = _isEduMode(context, widget.edu);
+    final suppressEduCot = edu && isEduSuppressedReasoning(widget.reasoning);
+    final open = _expanded || (active && !suppressEduCot);
+    final localeName = context.l10n.localeName;
+    final zh = localeName.startsWith('zh');
+    final preview = _expanded
+        ? ''
+        : suppressEduCot
+        ? (active ? (zh ? '正在整理思路' : 'Organizing thoughts…') : (zh ? '思路已整理' : 'Thoughts ready'))
+        : (active ? '' : thinkingPreview(widget.reasoning));
+    final heading = (active, _expanded, preview, widget.meta, localeName);
     if (heading != _headerInputs) {
       _headerInputs = heading;
       _header = Builder(builder: (context) => _buildHeader(context, preview));
@@ -615,6 +653,15 @@ bool _hasProviderScope(BuildContext context) {
   try {
     ProviderScope.containerOf(context, listen: false);
     return true;
+  } on StateError {
+    return false;
+  }
+}
+
+bool _isEduMode(BuildContext context, bool? explicit) {
+  if (explicit != null) return explicit;
+  try {
+    return ProviderScope.containerOf(context, listen: false).read(eduEditionProvider);
   } on StateError {
     return false;
   }

@@ -89,7 +89,10 @@ void main() {
     test('$code keeps the neutral page fallback without exposing raw details', () {
       final error = DshRemoteException(code, 'unclassified private-value');
       expect(engineErrorReason(error), isNull);
-      expect(chatErrorText(error, action: '提交失败'), '提交失败');
+      expect(
+        chatErrorText(error, action: '提交失败'),
+        code == 'gateway/internal' ? '提交失败：服务内部暂时出错，请稍后重试' : '提交失败',
+      );
       expect(describeSettingsError(error), appL10n.stateSettingsRejected);
     });
   }

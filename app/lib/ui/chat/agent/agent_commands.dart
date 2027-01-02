@@ -19,8 +19,12 @@ import 'package:flutter/material.dart';
 import '../../../l10n/l10n.dart';
 import '../../../state/agent_backend_state.dart';
 import '../../../state/commands_state.dart';
+import '../../../state/edu_edition.dart';
 import '../../theme/app_icons.dart';
 import '../slash_palette.dart' show slashIcon;
+
+/// Developer-only agent slash commands omitted in DSH-EDU mode.
+const _eduHiddenCommands = {'export'};
 
 /// What one of the App's rows does when picked.
 enum AgentSlashAction {
@@ -63,7 +67,14 @@ AgentSlashAction? agentSlashAction(String name) => switch (name) {
 
 /// The palette for [view]'s chat; [agent] is the agent's name, its group's heading.
 /// [channels]: the Host can switch the agent between its sign-in and channels.
-List<SlashCommand> agentSlashCommands(L10n l10n, AgentChatView view, {required String agent, bool channels = false}) {
+/// [edu]: hides developer-only commands (such as `/export`) in DSH-EDU mode.
+List<SlashCommand> agentSlashCommands(
+  L10n l10n,
+  AgentChatView view, {
+  required String agent,
+  bool channels = false,
+  bool edu = eduEdition,
+}) {
   final caps = view.capabilities;
   final transcript = view.transcript;
   // The mode row goes by the agent's own word for it.
@@ -94,7 +105,8 @@ List<SlashCommand> agentSlashCommands(L10n l10n, AgentChatView view, {required S
       if (_faceOf(l10n, name) case final face?)
         SlashCommand(name: name, label: face.label, description: face.hint, kind: SlashCommandKind.app, group: group),
     for (final command in caps.commands)
-      if (!own.contains(command.name)) _agentRow(l10n, command, caps, group: agent, zh: zh),
+      if (!own.contains(command.name) && (!edu || !_eduHiddenCommands.contains(command.name.toLowerCase())))
+        _agentRow(l10n, command, caps, group: agent, zh: zh),
   ];
 }
 

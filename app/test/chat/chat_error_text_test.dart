@@ -26,11 +26,14 @@ void main() {
       ('agent-preset/invalid', '当前预设里有插件没加载成功'),
       ('agent-preset/not-found', '找不到当前预设'),
       ('agent-preset/no-default', '找不到当前预设'),
+      ('gateway/bad-request', '请求内容格式有误，请调整后重试'),
+      ('gateway/internal', '服务内部暂时出错，请稍后重试'),
+      ('credential/rejected', '该 Key 由引擎启动环境提供，此处不可修改'),
       ('FRAME_TOO_LARGE', '图片太大，少选几张再发'),
       ('gateway/method-not-found', '当前引擎版本不支持'),
     ])
       (DshRemoteException(code, 'Exception(raw): boom'), reason),
-    (const DshRemoteException('gateway/internal', 'boom'), ''),
+    (const DshProtocolException('Exception(raw): boom'), '收到无法识别的响应，请重试或更新应用'),
     (const DshRemoteException('x', 'boom'), ''),
     (StateError('Exception(raw): boom'), ''),
   ];
@@ -48,11 +51,11 @@ void main() {
   group('detail', () {
     test('an unrecognized Host error keeps its code and message for the banner', () {
       final error = chatError(
-        const DshRemoteException('gateway/internal', 'failed to create session: EACCES /root/workspace'),
+        const DshRemoteException('gateway/future-code', 'failed to create session: EACCES /root/workspace'),
         action: '新建对话失败',
       );
       expect(error.text, '新建对话失败');
-      expect(error.detail, 'gateway/internal\nfailed to create session: EACCES /root/workspace');
+      expect(error.detail, 'gateway/future-code\nfailed to create session: EACCES /root/workspace');
     });
 
     test('a recognized one keeps them too, with its details', () {
