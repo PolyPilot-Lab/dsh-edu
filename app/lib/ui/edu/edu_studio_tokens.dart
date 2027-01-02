@@ -161,6 +161,19 @@ class EduStudioPalette extends ThemeExtension<EduStudioPalette> {
 
   bool get isDark => brightness == Brightness.dark;
 
+  Color get searchIcon => isDark ? accent : mastery;
+
+  GlassStyle get searchStyle {
+    final fill = Color.lerp(isDark ? surfaceContainer : card, accent, isDark ? 0.10 : 0.09)!;
+    return GlassStyle(
+      fill: fill,
+      fallbackFill: fill,
+      hairline: Color.lerp(hairline, accent, 0.32)!,
+      rim: Colors.transparent,
+      hairlineWidth: 1,
+    );
+  }
+
   /// Warm ivory paper & scholarly ink studio palette.
   static const light = EduStudioPalette(
     brightness: Brightness.light,
@@ -565,15 +578,15 @@ ThemeData applyEduStudioTheme(
         : classic
         ? palette.accent.withValues(alpha: 0.10)
         : soft
-        ? const Color(0x244281AA)
-        : const Color(0x241B697B),
+        ? const Color(0x454281AA)
+        : const Color(0x501B697B),
     glowSecondary: !isDark
         ? Colors.transparent
         : classic
         ? palette.amber.withValues(alpha: 0.07)
         : soft
-        ? const Color(0x203B858A)
-        : const Color(0x29149472),
+        ? const Color(0x393B858A)
+        : const Color(0x45149472),
     userBubble: palette.userBubble,
     onUserBubble: palette.onUserBubble,
     scrim: shadowInk.withValues(alpha: isDark ? 0.50 : 0.28),

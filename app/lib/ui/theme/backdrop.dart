@@ -57,7 +57,40 @@ class AppBackdrop extends StatefulWidget {
   State<AppBackdrop> createState() => _AppBackdropState();
 }
 
-class _AppBackdropState extends State<AppBackdrop> {
+class _AppBackdropState extends State<AppBackdrop> with SingleTickerProviderStateMixin {
+  // Drive the full canvas and its veils from the same phase. Only the painters
+  // listen to this controller, so moving the light never rebuilds chat.
+  AnimationController? _drift;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncDrift();
+  }
+
+  @override
+  void didUpdateWidget(AppBackdrop oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.glow != oldWidget.glow || widget.picture != oldWidget.picture) _syncDrift();
+  }
+
+  void _syncDrift() {
+    final style = DshThemeStyle.of(context);
+    final enabled =
+        widget.glow &&
+        widget.picture == null &&
+        style.pack == null &&
+        style.backdropGrain != null &&
+        !AppMotion.reduced(context) &&
+        TickerMode.valuesOf(context).enabled;
+    if (!enabled) {
+      _drift?.stop();
+      return;
+    }
+    final drift = _drift ??= AnimationController(vsync: this, duration: const Duration(seconds: 22));
+    if (!drift.isAnimating) drift.repeat();
+  }
+
   /// The theme pack's picture as this page shows it, once a pack has had one.
   _PackShown? _shown;
 
@@ -69,6 +102,7 @@ class _AppBackdropState extends State<AppBackdrop> {
 
   @override
   void dispose() {
+    _drift?.dispose();
     _shown?.dispose();
     super.dispose();
   }
@@ -96,7 +130,9 @@ class _AppBackdropState extends State<AppBackdrop> {
       shown.show(key, key == null ? null : _container(), watched: key == null || TickerMode.valuesOf(context).enabled);
       pack = pack?.showing(shown);
     }
+    final drift = _drift?.isAnimating == true ? _drift : null;
     return _BackdropScope(
+      drift: drift,
       picture: picture,
       pack: pack,
       child: Stack(
@@ -109,6 +145,7 @@ class _AppBackdropState extends State<AppBackdrop> {
                   painter: _BackdropPainter(
                     top: s.backdropTop,
                     bottom: s.backdropBottom,
+                    drift: drift,
                     glowPrimary: widget.glow ? s.glowPrimary : null,
                     glowSecondary: widget.glow ? s.glowSecondary : null,
                     picture: picture,
@@ -958,7 +995,9 @@ abstract final class _PatternTiles {
 
 /// What the nearest [AppBackdrop] paints, for the [BackdropVeil]s over it.
 class _BackdropScope extends InheritedWidget {
-  const _BackdropScope({required this.picture, required this.pack, required super.child});
+  const _BackdropScope({required this.picture, required this.pack, required this.drift, required super.child});
+
+  final Animation<double>? drift;
 
   final BackdropPicture? picture;
   final _PackLook? pack;
@@ -966,7 +1005,7 @@ class _BackdropScope extends InheritedWidget {
   static _BackdropScope? of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<_BackdropScope>();
 
   @override
-  bool updateShouldNotify(_BackdropScope old) => old.picture != picture || old.pack != pack;
+  bool updateShouldNotify(_BackdropScope old) => old.picture != picture || old.pack != pack || old.drift != drift;
 }
 
 /// [AppBackdrop] 的一角:同一张背景,只画底部 [solidHeight] + [feather] 这一条,
@@ -1051,6 +1090,7 @@ class BackdropVeil extends StatelessWidget {
         backdrop: _BackdropPainter(
           top: s.backdropTop,
           bottom: s.backdropBottom,
+          drift: glow ? scope?.drift : null,
           glowPrimary: glow ? s.glowPrimary : null,
           glowSecondary: glow ? s.glowSecondary : null,
           area: area,
@@ -1414,6 +1454,7 @@ class _BackdropPainter extends CustomPainter {
     required Color bottom,
     Color? glowPrimary,
     Color? glowSecondary,
+    Animation<double>? drift,
     Size? area,
     Offset origin = Offset.zero,
     BackdropPicture? picture,
@@ -1421,13 +1462,14 @@ class _BackdropPainter extends CustomPainter {
     double pixelRatio = 1.0,
   }) {
     // A cross-fade, a moving picture's next frame, the pack's picture landing or moving.
-    final extra = <Listenable?>[picture?.live?.frames, pack?.picture].nonNulls.toList();
+    final extra = <Listenable?>[picture?.live?.frames, pack?.picture, drift].nonNulls.toList();
     final signals = extra.isEmpty ? picture?.fade : Listenable.merge([picture?.fade, ...extra]);
     return _BackdropPainter._(
       top,
       bottom,
       glowPrimary,
       glowSecondary,
+      drift,
       area,
       origin,
       picture,
@@ -1442,6 +1484,7 @@ class _BackdropPainter extends CustomPainter {
     this.bottom,
     this.glowPrimary,
     this.glowSecondary,
+    this.drift,
     this.area,
     this.origin,
     this.picture,
@@ -1454,6 +1497,7 @@ class _BackdropPainter extends CustomPainter {
   final Color bottom;
   final Color? glowPrimary;
   final Color? glowSecondary;
+  final Animation<double>? drift;
 
   /// The whole backdrop's size when this paints only a band of it.
   final Size? area;
@@ -1646,13 +1690,17 @@ class _BackdropPainter extends CustomPainter {
     canvas.drawRect(rect, Paint()..shader = gradient.createShader(rect));
     final longest = size.longestSide;
     final layout = pack?.glow ?? ThemeGlowLayout.corners;
+    final phase = (drift?.value ?? 0) * 2 * math.pi;
+    final travel = drift == null
+        ? Offset.zero
+        : Offset(size.width * 0.33 * math.sin(phase), size.height * 0.15 * math.cos(phase));
     if (glowPrimary case final color?) {
       final (center, radius) = switch (layout) {
         ThemeGlowLayout.corners || ThemeGlowLayout.top => (Offset(size.width * 0.92, 0), 0.62),
         ThemeGlowLayout.bottom => (Offset(size.width * 0.92, size.height), 0.62),
         ThemeGlowLayout.center => (Offset(size.width * 0.5, size.height * 0.22), 0.7),
       };
-      _glow(canvas, center, longest * radius, color);
+      _glow(canvas, center + travel, longest * radius, color);
     }
     if (glowSecondary case final color?) {
       final center = switch (layout) {
@@ -1660,7 +1708,7 @@ class _BackdropPainter extends CustomPainter {
         ThemeGlowLayout.top => Offset.zero,
         ThemeGlowLayout.center => Offset(size.width * 0.5, size.height),
       };
-      _glow(canvas, center, longest * 0.55, color);
+      _glow(canvas, center - travel, longest * 0.55, color);
     }
     if (pack == null) return;
     final shown = pack.picture;
@@ -1783,6 +1831,7 @@ class _BackdropPainter extends CustomPainter {
       old.bottom != bottom ||
       old.glowPrimary != glowPrimary ||
       old.glowSecondary != glowSecondary ||
+      old.drift != drift ||
       old.area != area ||
       old.origin != origin ||
       old.picture != picture ||

@@ -218,7 +218,9 @@ Color eduBoardSurfaceHairline(EduBoardSurface surface) => switch (surface) {
 /// dividerColor, textTheme, iconTheme, [DshColors], [DshSurfaces], [DshThemeStyle])
 /// for the right-hand 30% live chat rail in split whiteboard mode.
 ThemeData eduBoardRailTheme(ThemeData base, EduBoardSurface surface) {
-  if (base.extension<EduStudioPalette>() != null && surface.isDarkBoard == (base.brightness == Brightness.dark)) {
+  if (surface == EduBoardSurface.whiteboard &&
+      base.brightness == Brightness.light &&
+      base.extension<EduStudioPalette>() != null) {
     return base;
   }
   final isChalk = surface == EduBoardSurface.chalkboard;
@@ -497,7 +499,7 @@ ThemeData eduBoardRailTheme(ThemeData base, EduBoardSurface surface) {
     ),
     extensions: [
       for (final ext in base.extensions.values)
-        if (ext is! DshColors && ext is! DshSurfaces && ext is! DshThemeStyle) ext,
+        if (ext is! DshColors && ext is! DshSurfaces && ext is! DshThemeStyle && ext is! EduStudioPalette) ext,
       railColors,
       railSurfaces,
       railStyle,

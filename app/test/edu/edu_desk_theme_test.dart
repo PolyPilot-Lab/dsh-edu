@@ -7,6 +7,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  test('desk search follows all palettes with readable labels and icons', () {
+    final palettes = [
+      for (final paper in EduPaper.values) EduStudioPalette.forPaper(paper),
+      for (final variant in EduDeskTheme.values) EduStudioPalette.resolve(Brightness.dark, variant),
+    ];
+    expect(palettes.map((p) => p.searchStyle.fill.toARGB32()).toSet(), hasLength(palettes.length));
+    for (final p in palettes) {
+      expect(contrastRatio(p.inkSecondary, p.searchStyle.fill), greaterThanOrEqualTo(4.5));
+      expect(contrastRatio(p.searchIcon, p.searchStyle.fill), greaterThanOrEqualTo(3));
+    }
+  });
+
   test('light palettes keep sampled backgrounds, controls and readable labels', () {
     final base = buildLightTheme();
     const expected = [

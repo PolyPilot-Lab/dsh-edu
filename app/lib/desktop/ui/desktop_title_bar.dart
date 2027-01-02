@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
 import '../../state/edu_edition.dart';
+import '../../ui/edu/edu_studio_tokens.dart';
 import '../../ui/theme/app_icons.dart';
 import '../../ui/theme/theme.dart';
 import '../platform.dart' show macControlsWidth;
@@ -114,8 +115,13 @@ class _SearchField extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context), scheme = theme.colorScheme, colors = DshColors.of(context);
     final dark = theme.brightness == Brightness.dark;
+    final palette = theme.extension<EduStudioPalette>();
+    final search = palette?.searchStyle;
+    final labelColor = palette?.inkSecondary ?? colors.textTertiary;
     final hairline =
-        DshSurfaces.maybeOf(context)?.card.hairline ?? scheme.outlineVariant.withValues(alpha: dark ? 0.30 : 0.45);
+        search?.hairline ??
+        DshSurfaces.maybeOf(context)?.card.hairline ??
+        scheme.outlineVariant.withValues(alpha: dark ? 0.30 : 0.45);
     final restFill = dark ? Colors.white.withValues(alpha: 0.055) : Colors.white.withValues(alpha: 0.56);
     final hoverBorderColor = Color.alphaBlend(scheme.primary.withValues(alpha: dark ? 0.28 : 0.22), hairline);
     final width = inline ? null : (MediaQuery.sizeOf(context).width * 0.32).clamp(220.0, 380.0);
@@ -130,9 +136,9 @@ class _SearchField extends ConsumerWidget {
           onTap: onTap,
           semanticLabel: label,
           borderRadius: ref.watch(eduEditionProvider) ? AppShape.radiusMd : AppShape.radiusSm,
-          rest: inline ? (dark ? scheme.surfaceContainer : scheme.surfaceContainerLowest) : restFill,
-          border: BorderSide(color: hairline, width: 0.5),
-          hoverBorder: BorderSide(color: hoverBorderColor, width: 0.5),
+          rest: search?.fill ?? restFill,
+          border: BorderSide(color: hairline, width: search?.hairlineWidth ?? 0.5),
+          hoverBorder: BorderSide(color: hoverBorderColor, width: search?.hairlineWidth ?? 0.5),
           duration: const Duration(milliseconds: 120),
           cursor: SystemMouseCursors.click,
           child: SizedBox(
@@ -142,7 +148,7 @@ class _SearchField extends ConsumerWidget {
               padding: EdgeInsets.symmetric(horizontal: inline && !compact ? 14 : 10),
               child: Row(
                 children: [
-                  Icon(AppIcons.search, size: inline ? 18 : 15, color: colors.textTertiary),
+                  Icon(AppIcons.search, size: inline ? 18 : 15, color: palette?.searchIcon ?? labelColor),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
@@ -150,14 +156,14 @@ class _SearchField extends ConsumerWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: (inline ? theme.textTheme.bodyMedium : theme.textTheme.bodySmall)?.copyWith(
-                        color: colors.textTertiary,
+                        color: labelColor,
                       ),
                     ),
                   ),
-                  if (!inline)
+                  if (!inline && palette == null)
                     KeyCaps(keys)
                   else if (!compact)
-                    Text(keys, style: theme.textTheme.labelMedium?.copyWith(color: colors.textTertiary)),
+                    Text(keys, style: theme.textTheme.labelMedium?.copyWith(color: labelColor)),
                 ],
               ),
             ),

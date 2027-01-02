@@ -61,7 +61,8 @@ class SessionSearchBar extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
-    final tertiary = DshColors.of(context).textTertiary;
+    final palette = theme.extension<EduStudioPalette>();
+    final tertiary = palette?.inkSecondary ?? DshColors.of(context).textTertiary;
     final edu = ref.watch(eduEditionProvider);
     final english = Localizations.localeOf(context).languageCode == 'en';
     final label = edu ? (english ? 'Search subjects & history' : '搜索科目、课题与历史记录') : l10n.shellSearchChats;
@@ -72,6 +73,7 @@ class SessionSearchBar extends ConsumerWidget {
       excludeSemantics: true,
       child: GlassSurface(
         tier: GlassTier.pill,
+        style: palette?.searchStyle,
         stadium: !edu,
         borderRadius: edu ? AppShape.radiusMd : null,
         onTap: () => _open(context, ref),
@@ -80,7 +82,7 @@ class SessionSearchBar extends ConsumerWidget {
           constraints: const BoxConstraints(minHeight: 40),
           child: Row(
             children: [
-              Icon(AppIcons.search, size: 20, color: tertiary),
+              Icon(AppIcons.search, size: 20, color: palette?.searchIcon ?? tertiary),
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
@@ -379,12 +381,14 @@ class _SearchField extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
-    final tertiary = DshColors.of(context).textTertiary;
+    final palette = theme.extension<EduStudioPalette>();
+    final tertiary = palette?.inkSecondary ?? DshColors.of(context).textTertiary;
     const none = InputBorder.none;
     return GlassSurface(
       tier: GlassTier.chrome,
-      stadium: theme.extension<EduStudioPalette>() == null,
-      borderRadius: theme.extension<EduStudioPalette>() == null ? null : AppShape.radiusMd,
+      style: palette?.searchStyle,
+      stadium: palette == null,
+      borderRadius: palette == null ? null : AppShape.radiusMd,
       grouped: true,
       // As tall as the 44 dp back button (a bare TextField takes 48); large
       // text grows it.
@@ -408,7 +412,7 @@ class _SearchField extends StatelessWidget {
             isCollapsed: true,
             hintText: hint ?? l10n.shellSearchChats,
             hintStyle: theme.textTheme.bodyLarge?.copyWith(fontSize: 15, height: 1.3, color: tertiary),
-            prefixIcon: Icon(AppIcons.search, size: 20, color: tertiary),
+            prefixIcon: Icon(AppIcons.search, size: 20, color: palette?.searchIcon ?? tertiary),
             prefixIconConstraints: const BoxConstraints(minWidth: 42, minHeight: 44),
             suffixIcon: ValueListenableBuilder<TextEditingValue>(
               valueListenable: controller,
