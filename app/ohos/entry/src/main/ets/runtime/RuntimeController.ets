@@ -1017,7 +1017,7 @@ export class RuntimeController {
       '- 要写交互卡（"v":2，滑块、输入、公式）、题目或表单、函数图 plot、计时器 / 倒计时 / 清单、bar/hbar/line/area/donut 以外的图表，或 ```dsh-app 单文件 HTML 小应用（游戏、动画模拟这类 dsh-ui 做不到的）时，先加载 `dsh-go-visual` 技能，照它写。\n';
     if (eduEdition) text += '\n## 教学互动白板（dsh-board）\n\n' +
       '- 在 DSH-EDU 中讲新概念、公式推导、例题拆解、复习，或用户明确要求「白板 / 秒讲」时，直接把回复里单个 ```dsh-board 围栏的 JSON 画成原生互动白板。\n' +
-      '- 严禁为了讲题或画白板调用工具去创建 `board.html`、网页、独立 HTML 文件或附件；题意清楚就直接从围栏开始，不要在写出第 1 步之前先报计划或做无关工具探索。\n' +
+      '- 严禁为了讲题或画白板调用工具去创建 `board.html`、网页、独立 HTML 文件或附件；普通概念、推导与例题无需先加载 `edu-board` 或 `dsh-edu` 技能，题意清楚就直接从围栏开始，不要在写出第 1 步之前先报计划或做无关工具探索。\n' +
       '- 首步预览：先写 `"title"`、`"reveal":"step"`，再写 `"steps":[...]`，尽快闭合一个简短、有用的 `steps[0]`（唯一 `id`、`title`、`body`、一句口语 `say`）。客户端即可解析并预览第 1 步，是否展开白板遵循客户端设置。继续在同一 `steps` 数组续写后续步骤；按需补 `formula`、`cues`、`lab`、`sourceRef`。\n' +
       '- 例：\n' +
       '```dsh-board\n' +

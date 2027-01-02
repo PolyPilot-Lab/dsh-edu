@@ -122,7 +122,7 @@ object GuestSetup {
         |## 教学互动白板（dsh-board）
         |
         |- 在 DSH-EDU 中讲新概念、公式推导、例题拆解、复习，或用户明确要求「白板 / 秒讲」时，直接把回复里单个 ```dsh-board 围栏的 JSON 画成原生互动白板。
-        |- 严禁为了讲题或画白板调用工具去创建 `board.html`、网页、独立 HTML 文件或附件；题意清楚就直接从围栏开始，不要在写出第 1 步之前先报计划或做无关工具探索。
+        |- 严禁为了讲题或画白板调用工具去创建 `board.html`、网页、独立 HTML 文件或附件；普通概念、推导与例题无需先加载 `edu-board` 或 `dsh-edu` 技能，题意清楚就直接从围栏开始，不要在写出第 1 步之前先报计划或做无关工具探索。
         |- 首步预览：先写 `"title"`、`"reveal":"step"`，再写 `"steps":[...]`，尽快闭合一个简短、有用的 `steps[0]`（唯一 `id`、`title`、`body`、一句口语 `say`）。客户端即可解析并预览第 1 步，是否展开白板遵循客户端设置。继续在同一 `steps` 数组续写后续步骤；按需补 `formula`、`cues`、`lab`、`sourceRef`。
         |- 例：
         |```dsh-board
@@ -138,7 +138,7 @@ object GuestSetup {
         |## Interactive whiteboard (dsh-board)
         |
         |- In DSH-EDU, when explaining a new concept, derivation, worked example, or review—or when the user asks for a whiteboard / instant lecture—render a native interactive whiteboard directly via a single ```dsh-board JSON fence in the reply.
-        |- Never call tools to create `board.html`, web pages, standalone HTML files, or attachments for lecturing; once the question is clear, start straight with the fence instead of writing a plan preamble or doing unrelated tool exploration before step 1.
+        |- Never call tools to create `board.html`, web pages, standalone HTML files, or attachments for lecturing; for ordinary concept, derivation, or worked-example lectures, do not load the `edu-board` or `dsh-edu` skill first—once the question is clear, start straight with the fence instead of writing a plan preamble or doing unrelated tool exploration before step 1.
         |- Preview step 1: put `"title"`, `"reveal":"step"`, and `"steps":[...]` first, close a short useful `steps[0]` (unique `id`, `title`, `body`, one spoken `say` sentence). The client can parse and preview step 1. Its settings control whether the board opens. Then append remaining steps in the same `steps` array; add `formula`, `cues`, `lab`, or `sourceRef` as needed.
         |- Example:
         |```dsh-board

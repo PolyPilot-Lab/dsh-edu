@@ -78,7 +78,7 @@ final RegExp _kNonStudyUploadActionRe = RegExp(
 // The first complete step can be rendered while the rest of the reply is still
 // streaming. Leave the board id to the host's session/message fallback.
 const eduBoardTeachingNote = r'''
-本轮在 DSH-EDU 中。讲新概念、推导或例题时，应用会直接渲染回复里的原生互动白板。无需调用工具绘图，不要创建 HTML、网页、文件或附件。
+本轮在 DSH-EDU 中。讲新概念、推导或例题时，应用会直接渲染回复里的原生互动白板。普通讲解无需先加载 edu-board/dsh-edu 技能或调用工具绘图，不要创建 HTML、网页、文件或附件。
 题意清楚就从下面的 Markdown 围栏开始，填入本题内容。先写完一个简短、有用的步骤，再在同一 steps 数组续写，不要先报计划。
 ```dsh-board
 {"title":"课题","reveal":"step","steps":[{"id":"s1","title":"第一步","body":"关键思路及理由","say":"一句口语讲解"}]}

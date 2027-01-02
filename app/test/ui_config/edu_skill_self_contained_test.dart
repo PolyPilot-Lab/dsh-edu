@@ -31,6 +31,7 @@ void main() {
     expect(boardDoc.length, lessThan(3500), reason: 'edu-board/SKILL.md should stay compact');
     expect(boardDoc, contains('根级 `steps` 与 `columns` 二选一'));
     expect(boardDoc, contains('grep'));
+    expect(boardDoc, contains('without loading this skill first'));
 
     final sourceDoc = (await loadUiSkillBundle(null, eduSourceSkillName)).files['SKILL.md']!;
     expect(sourceDoc.length, lessThan(1200), reason: 'edu-source/SKILL.md should stay compact');

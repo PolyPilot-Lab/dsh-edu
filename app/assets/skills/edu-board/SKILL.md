@@ -2,7 +2,7 @@
 # dsh-go:managed — the dsh-go app keeps this skill up to date; delete this line to keep your own edits.
 name: edu-board
 description: DSH-EDU 直接上白板讲：首轮直出原生 2D 白板（dsh-board）、口语旁白（say）、词级批注与内置实验，追问用 dsh-board-patch。Self-contained interactive whiteboard lecture skill.
-whenToUse: Invoked via /edu-board (or when the user uploads material and asks to jump straight into a step-by-step interactive whiteboard lecture).
+whenToUse: Only when explicitly invoked via /edu-board, or when uploaded material requires detailed multi-lab/predict/closedBook schemas beyond AGENTS.md. For ordinary concept, derivation, or worked-example whiteboard lectures, emit a dsh-board fence directly without loading this skill first.
 ---
 
 # 直接上白板讲（`edu-board`）
