@@ -40,6 +40,7 @@ class EduParsedQuestion {
     this.diagnosticNote,
     this.ledgerKey,
     this.ledgerTag,
+    this.hadParenthesizedChoiceAnswer = false,
   });
 
   /// Deterministic unique identifier for this parsed question.
@@ -57,6 +58,10 @@ class EduParsedQuestion {
 
   /// Question stem strictly free of reference answers and explanations.
   final String stem;
+
+  /// Retests must distinguish a clean prompt from a table cell whose answer
+  /// was removed, even when a separate answer column supplies the grading key.
+  final bool hadParenthesizedChoiceAnswer;
 
   /// Choice option texts (ordered A..H, without letter prefixes). Empty for non-choice items.
   final List<String> options;
@@ -261,6 +266,14 @@ bool isStandaloneAnswerLine(String line) => _kStandaloneAnswerOrExplanation.hasM
 final RegExp _kAnswerLabel = RegExp(
   r'(?:[【\[]?(?:参考答案|正确答案|标准答案|答案|答|解答|解|\banswer|\bans|\bsolution)[】\]]\s*[:：]?'
   r'|(?:参考答案|正确答案|标准答案|答案|(?<![作回])答|解答|(?<![求详图无理])解|\banswer|\bans|\bsolution)\s*[:：])',
+  caseSensitive: false,
+);
+
+// In a dedicated choice column layout the prompt can start with an
+// instruction ending in "answer:". Only skip that prefix, never a later key.
+final RegExp _kChoiceTableInstruction = RegExp(
+  r'^(?:(?:请(?:你)?\s*)?(?:选择|选出|找出)\s*(?:正确的?)?答案|'
+  r'(?:please\s+)?(?:choose|select|pick)\s+(?:the\s+)?(?:correct\s+)?answer)\s*[:：]\s*',
   caseSensitive: false,
 );
 
@@ -506,6 +519,7 @@ class _DraftQuestion {
   String? hint;
   String? tail; // 'answer' | 'why' | 'hint'
   bool hadBlankLine = false;
+  bool hadParenthesizedChoiceAnswer = false;
   String? ambiguousReason;
 }
 
@@ -768,8 +782,10 @@ List<EduParsedQuestion> _splitSegments(
     var row = rawRow;
     // Extract parenthesized inline answer such as `（答案：B）`, `（答案 B）`, `（ B ）`,
     // or `（答案：sin(x)）` without leaving dangling brackets or hijacking subsequent choice lines.
+    final choiceTable = table?.optionCols.isNotEmpty == true;
     final parenAns = _extractParenthesizedInlineAnswer(row);
     if (parenAns != null) {
+      if (choiceTable) target.hadParenthesizedChoiceAnswer = true;
       final before = row.substring(0, parenAns.start).trim();
       final after = row.substring(parenAns.end).trim();
       final extracted = parenAns.answer;
@@ -802,7 +818,8 @@ List<EduParsedQuestion> _splitSegments(
       return;
     }
 
-    final ansMarker = _kAnswerLabel.firstMatch(row);
+    final keyStart = choiceTable ? _kChoiceTableInstruction.matchAsPrefix(row)?.end ?? 0 : 0;
+    final ansMarker = _kAnswerLabel.allMatches(row, keyStart).firstOrNull;
     if (ansMarker != null) {
       if (ansMarker.start > 0) {
         appendToCurrent(row.substring(0, ansMarker.start).trim());
@@ -840,7 +857,9 @@ List<EduParsedQuestion> _splitSegments(
       return;
     }
 
-    final optionMatches = _kOptionToken.allMatches(row).toList();
+    // In a choice table, labels such as "(A)" in the prompt are part of
+    // the question. Only the dedicated columns define the options.
+    final optionMatches = choiceTable ? const <RegExpMatch>[] : _kOptionToken.allMatches(row).toList();
     if (optionMatches.isNotEmpty) {
       final prefix = row.substring(0, optionMatches.first.start).trim();
       if (prefix.isNotEmpty) appendToCurrent(prefix);
@@ -943,13 +962,15 @@ List<EduParsedQuestion> _splitSegments(
           addDefinition(question, defAns);
         } else {
           startQuestion('', '');
+          appendToCurrent(question);
           if (table.optionCols.isNotEmpty) {
-            current!.stem = question;
+            // Use an inline key only if the table left its answer columns blank.
+            if (table.answerCols.any((col) => (cells.elementAtOrNull(col) ?? '').isNotEmpty)) {
+              current!.answers.clear();
+            }
             for (final opt in table.optionCols) {
               current!.choices.add(_RawChoice(opt.label, opt.col < cells.length ? cells[opt.col] : ''));
             }
-          } else {
-            appendToCurrent(question);
           }
           for (final ansIdx in table.answerCols) {
             final ansCell = ansIdx < cells.length ? cells[ansIdx] : '';
@@ -1299,6 +1320,7 @@ EduParsedQuestion _finalizeQuestion(
     return EduParsedQuestion(
       id: id,
       ledgerTag: ledgerTag,
+      hadParenthesizedChoiceAnswer: draft.hadParenthesizedChoiceAnswer,
       numberLabel: numberLabel,
       stem: stem,
       options: options,
@@ -1320,6 +1342,7 @@ EduParsedQuestion _finalizeQuestion(
     return EduParsedQuestion(
       id: id,
       ledgerTag: ledgerTag,
+      hadParenthesizedChoiceAnswer: draft.hadParenthesizedChoiceAnswer,
       numberLabel: numberLabel,
       stem: stem,
       options: options,
@@ -1353,6 +1376,7 @@ EduParsedQuestion _finalizeQuestion(
       return EduParsedQuestion(
         id: id,
         ledgerTag: ledgerTag,
+        hadParenthesizedChoiceAnswer: draft.hadParenthesizedChoiceAnswer,
         numberLabel: numberLabel,
         stem: stem,
         options: options,
@@ -1384,6 +1408,7 @@ EduParsedQuestion _finalizeQuestion(
           return EduParsedQuestion(
             id: id,
             ledgerTag: ledgerTag,
+            hadParenthesizedChoiceAnswer: draft.hadParenthesizedChoiceAnswer,
             numberLabel: numberLabel,
             stem: stem,
             options: options,
@@ -1417,6 +1442,7 @@ EduParsedQuestion _finalizeQuestion(
         return EduParsedQuestion(
           id: id,
           ledgerTag: ledgerTag,
+          hadParenthesizedChoiceAnswer: draft.hadParenthesizedChoiceAnswer,
           numberLabel: numberLabel,
           stem: stem,
           options: options,
@@ -1446,6 +1472,7 @@ EduParsedQuestion _finalizeQuestion(
       return EduParsedQuestion(
         id: id,
         ledgerTag: ledgerTag,
+        hadParenthesizedChoiceAnswer: draft.hadParenthesizedChoiceAnswer,
         numberLabel: numberLabel,
         stem: stem,
         options: options,
@@ -1471,6 +1498,7 @@ EduParsedQuestion _finalizeQuestion(
     return EduParsedQuestion(
       id: id,
       ledgerTag: ledgerTag,
+      hadParenthesizedChoiceAnswer: draft.hadParenthesizedChoiceAnswer,
       numberLabel: numberLabel,
       stem: stem,
       options: options,
@@ -1491,6 +1519,7 @@ EduParsedQuestion _finalizeQuestion(
   return EduParsedQuestion(
     id: id,
     ledgerTag: ledgerTag,
+    hadParenthesizedChoiceAnswer: draft.hadParenthesizedChoiceAnswer,
     numberLabel: numberLabel,
     stem: stem,
     options: options,

@@ -137,6 +137,71 @@ void main() {
     }
   });
 
+  test('CSV with separate choice columns hides the inline answer from students', () {
+    final analyzed = EduMaterialIntakePipeline.analyze(
+      fileName: '练习.csv',
+      rawText: '题目,A,B,答案\n太阳系最大行星是哪颗？（答案：B）,地球,木星,B',
+    );
+    final question = analyzed.firstQuestion!;
+    expect(question.buildStudentPrompt(), '太阳系最大行星是哪颗？\nA. 地球\nB. 木星');
+    expect(analyzed.firstQuestionStem, '太阳系最大行星是哪颗？');
+    expect(question.maskedAnswer, '木星');
+    expect(question.checkAnswer('B'), isTrue);
+  });
+
+  test('choice tables preserve prior answer exposure without showing it in the prompt', () {
+    for (final delimiter in [',', '\t']) {
+      const source =
+          '题目,A,B,答案\n'
+          '下列正确（答案：B）？,错,对,B\n'
+          '下列正确？,错,对,B\n'
+          '比较 det(A) 与 det(B)（单位相同）？,相等,不同,A\n'
+          '哪个数更大？（答案 A）,1,2,B';
+      final questions = EduMaterialIntakePipeline.analyze(
+        fileName: delimiter == ',' ? '练习.csv' : '练习.tsv',
+        rawText: source.replaceAll(',', delimiter),
+      ).questions;
+      expect(questions.map((q) => q.hadParenthesizedChoiceAnswer), [true, false, false, true]);
+      expect(questions.first.buildStudentPrompt(), isNot(contains('答案')));
+      expect(questions.last.checkAnswer('B'), isTrue);
+    }
+  });
+
+  test('choice tables prioritize answer columns and preserve ordinary parentheses in the stem', () {
+    for (final delimiter in [',', '\t']) {
+      const source =
+          '题目,A,B,答案\n'
+          '哪个数更大？（答案 A）,1,2,B\n'
+          '哪个数更小？答案：A,1,2,\n'
+          '比较 (A) 与 (B) 的 det(A) 和 det(B)（单位相同）？,相等,不同,A';
+      final questions = EduMaterialIntakePipeline.analyze(
+        fileName: delimiter == ',' ? '练习.csv' : '练习.tsv',
+        rawText: source.replaceAll(',', delimiter),
+      ).questions;
+      expect(questions.map((q) => q.stem), ['哪个数更大？', '哪个数更小？', '比较 (A) 与 (B) 的 det(A) 和 det(B)（单位相同）？']);
+      expect(questions.map((q) => q.maskedAnswer), ['2', '1', '相等']);
+      expect(questions.last.options, ['相等', '不同']);
+    }
+  });
+
+  test('choice tables keep instructions asking the student to select the correct answer', () {
+    for (final delimiter in [',', '\t']) {
+      const stem = '请选择正确答案：2 + 2 等于几？';
+      const english = 'Choose the correct answer: What is 2 + 2?';
+      const source = '题目,A,B,答案\n$stem,3,4,B\n$stem（答案：B）,3,4,\n$english Answer: B,3,4,';
+      final questions = EduMaterialIntakePipeline.analyze(
+        fileName: delimiter == ',' ? '练习.csv' : '练习.tsv',
+        rawText: source.replaceAll(',', delimiter),
+      ).questions;
+      expect(questions.map((q) => q.stem), [stem, stem, english]);
+      for (final question in questions) {
+        expect(question.buildStudentPrompt(), '${question.stem}\nA. 3\nB. 4');
+        expect(question.checkAnswer('B'), isTrue);
+        expect(question.checkAnswer('A'), isFalse);
+      }
+    }
+  });
+
   test('unparsed quoted answer tables stay hidden, including their raw rows', () {
     const source = '"题目","答案","解析"\n"最大行星？","木星","气态巨行星"';
     final result = redactMaterialPages(const [EduSourcePageRecord(pageNumber: 1, text: source)], const []);
