@@ -556,6 +556,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.tap(find.byKey(const ValueKey('edu-drawer-more-actions')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('edu-drawer-add-subject')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('拍照/选图'));

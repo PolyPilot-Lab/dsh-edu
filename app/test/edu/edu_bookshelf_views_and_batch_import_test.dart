@@ -221,12 +221,15 @@ void main() {
     ) async {
       await _pumpHost(tester, size: const Size(900, 760), drawerWidth: 320);
 
-      // Default view mode is list.
-      expect(find.byKey(const ValueKey('edu-bookshelf-view-toggle')), findsOneWidget);
+      // Default view mode is list; view toggle sits cleanly inside the `⋯` overflow menu.
+      expect(find.byKey(const ValueKey('edu-drawer-more-actions')), findsOneWidget);
       expect(find.byKey(const ValueKey('edu-bookshelf-material-list-subj-math')), findsOneWidget);
       expect(find.byKey(const ValueKey('edu-bookshelf-material-grid-subj-math')), findsNothing);
 
-      // Toggle to icon grid mode.
+      // Toggle to icon grid mode via overflow menu.
+      await tester.tap(find.byKey(const ValueKey('edu-drawer-more-actions')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-bookshelf-view-toggle')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('edu-bookshelf-view-toggle')));
       await tester.pumpAndSettle();
 
@@ -289,7 +292,9 @@ void main() {
       expect(find.byKey(const ValueKey('edu-bookshelf-material-grid-subj-math')), findsOneWidget);
       expect(find.byKey(const ValueKey('edu-bookshelf-material-list-subj-math')), findsNothing);
 
-      // Toggle back to list.
+      // Toggle back to list via overflow menu.
+      await tester.tap(find.byKey(const ValueKey('edu-drawer-more-actions')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('edu-bookshelf-view-toggle')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('edu-bookshelf-material-list-subj-math')), findsOneWidget);
@@ -776,6 +781,8 @@ void main() {
         batchRunner: (consume) => consume(sources),
       );
 
+      await tester.tap(find.byKey(const ValueKey('edu-drawer-more-actions')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('edu-drawer-batch-import')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('edu-batch-import-subject-dialog')), findsOneWidget);
@@ -1172,6 +1179,8 @@ void main() {
           batchRunner: (consume) => consume(sources),
         );
 
+        await tester.tap(find.byKey(const ValueKey('edu-drawer-more-actions')));
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('edu-drawer-batch-import')));
         await tester.pumpAndSettle();
 
@@ -1385,6 +1394,8 @@ void main() {
         );
         repo.failSaveOnCall = 2;
 
+        await tester.tap(find.byKey(const ValueKey('edu-drawer-more-actions')));
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('edu-drawer-batch-import')));
         await tester.pumpAndSettle();
         await tester.enterText(find.byKey(const ValueKey('edu-batch-import-subject-field')), '高等数学');

@@ -841,8 +841,16 @@ String _materialMeta(EduDrawerMaterialItem item) {
     if (item.pageCount > 0) '${item.pageCount}页',
     if (item.questionCount > 0) '${item.questionCount}题',
   ];
-  return parts.isEmpty ? '已导入' : parts.join(' · ');
+  return parts.join(' · ');
 }
+
+String _ledgerStatusDisplayLabel(StudyItemStatus status) => switch (status) {
+  StudyItemStatus.independentPass => '✓ 已过关',
+  StudyItemStatus.selfChecked => '已自核',
+  StudyItemStatus.missingSource => '缺资料',
+  StudyItemStatus.assistedOrGap || StudyItemStatus.needsReview || StudyItemStatus.viewed => '需再练',
+  StudyItemStatus.unattempted => '未做',
+};
 
 (String, Color, Color) _examPillStyle(BuildContext context, int days) {
   final colors = _dshColors(context);
@@ -920,7 +928,7 @@ class _StudioHeader extends StatelessWidget {
               constraints: const BoxConstraints(maxWidth: 96),
               child: Semantics(
                 button: true,
-                label: '我的书桌',
+                label: '回书桌',
                 onTap: goDeskTap,
                 excludeSemantics: true,
                 child: Pressable(
@@ -948,7 +956,7 @@ class _StudioHeader extends StatelessWidget {
                               Icon(AppIcons.school, size: 12, color: scheme.primary),
                               const SizedBox(width: 3),
                               Text(
-                                '我的书桌',
+                                '回书桌',
                                 maxLines: 1,
                                 softWrap: false,
                                 style: theme.textTheme.labelSmall?.copyWith(
@@ -996,7 +1004,7 @@ class _StudioTabSwitch extends StatelessWidget {
     final surfaces = DshSurfaces.maybeOf(context);
     final trackColor = dark ? Colors.white.withValues(alpha: 0.07) : scheme.onSurface.withValues(alpha: 0.055);
     final hairline = surfaces?.pill.hairline ?? scheme.onSurface.withValues(alpha: dark ? 0.08 : 0.06);
-    final pendingLabel = pendingCount > 0 ? '待独立过 ($pendingCount)' : '待独立过';
+    final pendingLabel = pendingCount > 0 ? '待复测 ($pendingCount)' : '待复测';
 
     final items = <(EduDrawerTab, String, int)>[
       (EduDrawerTab.bookshelf, '书架', 2),
@@ -1122,6 +1130,8 @@ class _StudioTabPill extends StatelessWidget {
 
 // ── Compact top action bar ───────────────────────────────────────────────────
 
+enum _BookshelfOverflowAction { batchImport, addSubject, toggleViewMode }
+
 class _TopActionBar extends StatelessWidget {
   const _TopActionBar({
     required this.onImportMaterial,
@@ -1148,14 +1158,14 @@ class _TopActionBar extends StatelessWidget {
     final secondaryFill = surfaces?.pill.fill ?? (dark ? Colors.white.withValues(alpha: 0.06) : Colors.white.withValues(alpha: 0.65));
     final secondaryBorder = surfaces?.pill.hairline ?? scheme.onSurface.withValues(alpha: dark ? 0.09 : 0.08);
     final importTap = feelTap(onImportMaterial);
-    final addSubjectTap = feelTap(onAddSubject);
+    final isGrid = viewMode == EduBookshelfViewMode.grid;
 
     return Row(
       children: [
         Expanded(
           child: Semantics(
             button: true,
-            label: '导入卷子/课件',
+            label: '导入资料',
             onTap: importTap,
             excludeSemantics: true,
             child: Pressable(
@@ -1180,7 +1190,7 @@ class _TopActionBar extends StatelessWidget {
                           const SizedBox(width: 4),
                           Flexible(
                             child: Text(
-                              '导入卷子/课件',
+                              '导入资料',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.labelMedium?.copyWith(
@@ -1199,43 +1209,77 @@ class _TopActionBar extends StatelessWidget {
             ),
           ),
         ),
-        if (onBatchImport case final batchTap?) ...[
-          const SizedBox(width: 6),
-          EduBookshelfBatchImportButton(onTap: batchTap),
-        ],
         const SizedBox(width: 6),
-        Tooltip(
-          message: '新科目',
-          child: Semantics(
-            button: true,
-            label: '新科目',
-            onTap: addSubjectTap,
-            excludeSemantics: true,
-            child: Pressable(
-              scale: 0.95,
-              enabled: addSubjectTap != null,
-              behavior: HitTestBehavior.translucent,
-              child: Material(
-                color: secondaryFill,
-                shape: AppShape.outlined(secondaryBorder, radius: AppShape.sm, width: 0.6),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  key: const ValueKey('edu-drawer-add-subject'),
-                  onTap: addSubjectTap,
-                  child: SizedBox(
-                    width: 34,
-                    height: 34,
-                    child: Center(
-                      child: Icon(AppIcons.newFolder, size: 17, color: scheme.onSurfaceVariant),
-                    ),
-                  ),
+        PopupMenuButton<_BookshelfOverflowAction>(
+          key: const ValueKey('edu-drawer-more-actions'),
+          tooltip: '更多操作',
+          onSelected: (action) {
+            Feel.tick();
+            switch (action) {
+              case _BookshelfOverflowAction.batchImport:
+                onBatchImport?.call();
+              case _BookshelfOverflowAction.addSubject:
+                onAddSubject?.call();
+              case _BookshelfOverflowAction.toggleViewMode:
+                onToggleViewMode();
+            }
+          },
+          itemBuilder: (menuContext) => [
+            if (onBatchImport != null)
+              const PopupMenuItem<_BookshelfOverflowAction>(
+                key: ValueKey('edu-drawer-batch-import'),
+                value: _BookshelfOverflowAction.batchImport,
+                height: 40,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(AppIcons.files, size: 16),
+                    SizedBox(width: 10),
+                    Text('批量导入'),
+                  ],
                 ),
+              ),
+            if (onAddSubject != null)
+              const PopupMenuItem<_BookshelfOverflowAction>(
+                key: ValueKey('edu-drawer-add-subject'),
+                value: _BookshelfOverflowAction.addSubject,
+                height: 40,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(AppIcons.newFolder, size: 16),
+                    SizedBox(width: 10),
+                    Text('新建科目'),
+                  ],
+                ),
+              ),
+            PopupMenuItem<_BookshelfOverflowAction>(
+              key: const ValueKey('edu-bookshelf-view-toggle'),
+              value: _BookshelfOverflowAction.toggleViewMode,
+              height: 40,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(isGrid ? AppIcons.menu : AppIcons.panel, size: 16),
+                  const SizedBox(width: 10),
+                  Text(isGrid ? '切换为列表视图' : '切换为图标视图'),
+                ],
+              ),
+            ),
+          ],
+          child: Material(
+            color: secondaryFill,
+            shape: AppShape.outlined(secondaryBorder, radius: AppShape.sm, width: 0.6),
+            clipBehavior: Clip.antiAlias,
+            child: SizedBox(
+              width: 34,
+              height: 34,
+              child: Center(
+                child: Icon(AppIcons.more, size: 17, color: scheme.onSurfaceVariant),
               ),
             ),
           ),
         ),
-        const SizedBox(width: 6),
-        EduBookshelfViewToggleButton(mode: viewMode, onToggle: onToggleViewMode),
       ],
     );
   }
@@ -1419,7 +1463,7 @@ class _SubjectCardHeader extends StatelessWidget {
       subject.name,
       if (examDays != null) _examPillStyle(context, examDays).$1,
       if (retest > 0) '$retest 题待复测',
-      if (pending > 0) '$pending 题待独立过',
+      if (pending > 0) '$pending 题待过',
     ];
 
     return EduSubjectHeaderShell(
@@ -1601,10 +1645,10 @@ class _SubjectSummaryLabel extends StatelessWidget {
     final String text;
     final Color color;
     if (pending > 0) {
-      text = '$pending 题待独立过';
+      text = '$pending 题待过';
       color = colors.textTertiary;
     } else if (subject.ledgerItems.isNotEmpty) {
-      text = '✓ 已全部独立过';
+      text = '✓ 全部过关';
       color = colors.success;
     } else if (subject.materials.isNotEmpty || subject.boards.isNotEmpty) {
       final parts = <String>[
@@ -1614,7 +1658,7 @@ class _SubjectSummaryLabel extends StatelessWidget {
       text = parts.join(' · ');
       color = colors.textTertiary;
     } else {
-      text = '新科目 · 待添资料';
+      text = '暂无资料';
       color = colors.textTertiary;
     }
 
@@ -2263,7 +2307,7 @@ class _LedgerItemRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final badge = item.status.badge;
+    final badge = _ledgerStatusDisplayLabel(item.status);
     final badgeColor = _statusBadgeColor(context, item.status);
     final tap = feelTap(onTap);
     Widget badgeWidget = Text(
@@ -2410,7 +2454,7 @@ class _PendingSubjectSection extends StatelessWidget {
                     Flexible(
                       flex: 0,
                       child: Text(
-                        '${pendingItems.length} 题待独立过',
+                        '${pendingItems.length} 题待过',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: AppType.tabular(
@@ -2718,13 +2762,13 @@ class _PendingAllClearView extends StatelessWidget {
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  '没有待独立过的题',
+                  '全部已过关',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '当前科目下的题目都已过关，可以回到书架继续新内容。',
+                  '当前没有待复测的题目。',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary, height: 1.4),
                 ),

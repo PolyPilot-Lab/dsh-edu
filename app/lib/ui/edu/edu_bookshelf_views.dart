@@ -444,7 +444,7 @@ class EduMaterialGridTile extends StatelessWidget {
               Semantics(
                 button: tap != null,
                 checked: selecting ? selected : null,
-                label: '$fileName，${visual.badgeLabel}，$meta',
+                label: meta.isEmpty ? '$fileName，${visual.badgeLabel}' : '$fileName，${visual.badgeLabel}，$meta',
                 onTap: tap,
                 onLongPress: longPress,
                 excludeSemantics: true,
@@ -512,19 +512,21 @@ class EduMaterialGridTile extends StatelessWidget {
                             color: scheme.onSurface,
                           ),
                         ),
-                        const SizedBox(height: 3),
-                        Text(
-                          meta,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppType.tabular(
-                            theme.textTheme.labelSmall!.copyWith(
-                              fontSize: 10.5,
-                              height: 1.2,
-                              color: colors.textTertiary,
+                        if (meta.isNotEmpty) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            meta,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppType.tabular(
+                              theme.textTheme.labelSmall!.copyWith(
+                                fontSize: 10.5,
+                                height: 1.2,
+                                color: colors.textTertiary,
+                              ),
                             ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                   ),

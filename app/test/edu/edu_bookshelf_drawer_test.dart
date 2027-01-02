@@ -207,7 +207,7 @@ void main() {
     // Top studio switch renders 3 tabs with pending count (2 math + 1 law = 3).
     expect(find.text('我的书桌 · 科目书架'), findsOneWidget);
     expect(find.text('书架'), findsOneWidget);
-    expect(find.text('待独立过 (3)'), findsOneWidget);
+    expect(find.text('待复测 (3)'), findsOneWidget);
     expect(find.text('对话'), findsOneWidget);
 
     // Starts on 书架: subject books and top action bar are visible; chatsFallback hidden.
@@ -230,7 +230,7 @@ void main() {
 
     expect(find.byKey(const ValueKey('edu-pending-item-高数/期末卷-T1')), findsNothing);
     expect(find.byKey(const ValueKey('edu-pending-item-商法/第2页-案例1')), findsNothing);
-    expect(find.text('✓ 独立过'), findsNothing);
+    expect(find.text('✓ 已过关'), findsNothing);
     expect(find.text('已自核'), findsNothing);
     expect(find.byKey(const ValueKey('edu-material-mat-math-1')), findsNothing);
     expect(find.byKey(const ValueKey('edu-board-brd-math-1')), findsNothing);
@@ -262,12 +262,12 @@ void main() {
     expect(find.text('3 天后考'), findsOneWidget);
     expect(find.byKey(const ValueKey('edu-subject-retest-subj-math')), findsOneWidget);
     expect(find.text('2 题待复测'), findsOneWidget);
-    expect(find.text('2 题待独立过'), findsOneWidget);
+    expect(find.text('2 题待过'), findsOneWidget);
 
     expect(find.byKey(const ValueKey('edu-subject-exam-subj-law')), findsOneWidget);
     expect(find.text('14 天后考'), findsOneWidget);
     expect(find.byKey(const ValueKey('edu-subject-retest-subj-law')), findsNothing);
-    expect(find.text('1 题待独立过'), findsOneWidget);
+    expect(find.text('1 题待过'), findsOneWidget);
 
     // First subject is expanded by default; second subject is collapsed.
     expect(find.byKey(const ValueKey('edu-material-mat-math-1')), findsOneWidget);
@@ -289,12 +289,13 @@ void main() {
     expect(find.byKey(const ValueKey('edu-ledger-item-商法/第2页-案例1')), findsOneWidget);
     expect(find.byKey(const ValueKey('edu-ledger-item-商法/第4章')), findsOneWidget);
 
-    // All five minimal ledger status badges match study_ledger_state.dart verbatim.
-    expect(find.text('✓ 独立过'), findsOneWidget);
-    expect(find.text('◐ 受助或有漏'), findsOneWidget);
-    expect(find.text('○ 未做'), findsOneWidget);
+    // Plain Chinese ledger status labels render cleanly in the sidebar.
+    expect(find.text('✓ 已过关'), findsOneWidget);
+    expect(find.text('需再练'), findsOneWidget);
+    expect(find.text('未做'), findsOneWidget);
     expect(find.text('已自核'), findsOneWidget);
-    expect(find.text('？ 缺资料'), findsOneWidget);
+    expect(find.text('缺资料'), findsOneWidget);
+    expect(find.text('◐ 受助或有漏'), findsNothing);
 
     // Collapse first subject (高等数学).
     await tester.tap(find.byKey(const ValueKey('edu-subject-header-subj-math')));
@@ -327,8 +328,10 @@ void main() {
     await tester.pump();
     expect(imports, 1);
 
+    await tester.tap(find.byKey(const ValueKey('edu-drawer-more-actions')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('edu-drawer-add-subject')));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(addSubjects, 1);
 
     await tester.tap(find.byKey(const ValueKey('edu-subject-retest-subj-math')));
@@ -382,7 +385,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('edu-drawer-tab-pending')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('edu-pending-empty')), findsOneWidget);
-    expect(find.text('没有待独立过的题'), findsOneWidget);
+    expect(find.text('全部已过关'), findsOneWidget);
   });
 
   testWidgets('shows due-retest-only subject in 待独立过 tab even when ledger has 0 pending items', (tester) async {
@@ -415,8 +418,8 @@ void main() {
 
     expect(find.text('今日考试'), findsOneWidget);
     expect(find.text('4 题待复测'), findsOneWidget);
-    expect(find.text('✓ 已全部独立过'), findsOneWidget);
-    expect(find.text('待独立过 (4)'), findsOneWidget);
+    expect(find.text('✓ 全部过关'), findsOneWidget);
+    expect(find.text('待复测 (4)'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('edu-drawer-tab-pending')));
     await tester.pumpAndSettle();
