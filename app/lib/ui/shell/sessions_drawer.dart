@@ -310,9 +310,9 @@ class SessionsDrawer extends ConsumerWidget {
               ),
               AccountNoticeCard(padding: const EdgeInsets.fromLTRB(10, 0, 10, 4), onLeave: onClose),
               Expanded(
-                child: Builder(
-                  builder: (context) {
-                    final onHomeDesk = ref.watch(currentSessionProvider) == null;
+                child: Consumer(
+                  builder: (context, ref, _) {
+                    final onHomeDesk = ref.watch(currentSessionProvider.select((id) => id == null));
                     return EduBookshelfDrawerHost(
                       onClose: onClose,
                       now: now,
@@ -1615,6 +1615,14 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         _selectedTab = EduDrawerTab.bookshelf;
       });
       ref.read(eduBookshelfFocusSubjectProvider.notifier).markConsumed(next.seq);
+    });
+    // Clear any already-consumed one-shot focus request once activeSubjectId
+    // advances externally (import, new subject, archive fallback).
+    ref.listenManual(eduBookshelfProvider.select((s) => s.activeSubjectId), (previous, next) {
+      if (previous == next) return;
+      if (ref.read(eduBookshelfFocusSubjectProvider)?.consumed == true) {
+        ref.read(eduBookshelfFocusSubjectProvider.notifier).clear();
+      }
     });
   }
 

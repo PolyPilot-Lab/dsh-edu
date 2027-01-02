@@ -1,11 +1,11 @@
 // DSH-EDU personal study-studio bookshelf drawer body (「我的书桌 · 科目书架」).
 // Organizes study work by Subject -> Materials + Whiteboard Snapshots + Study
-// Ledger items, with a focused 「待练习」 tab and raw chat sessions cleanly
+// Ledger items, with a focused 「待练 / 待复测」 tab and raw chat sessions cleanly
 // tucked behind the 「对话」 tab via [chatsFallback].
 
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show listEquals, setEquals;
 import 'package:flutter/material.dart';
 
 import '../../feel/feel.dart';
@@ -199,7 +199,7 @@ class EduDrawerSubjectGroup {
 
   int get pendingCount => pendingLedgerItems.length;
 
-  /// Whether this subject has anything waiting in the 「待练习」 tab.
+  /// Whether this subject has anything waiting in the 「待练 / 待复测」 tab.
   bool get hasPendingWork => pendingCount > 0 || dueRetestCount > 0;
 
   /// Whether this notebook has no imported materials, boards, or ledger items yet.
@@ -241,9 +241,9 @@ class EduDrawerSubjectGroup {
 
 /// The DSH-EDU 「我的书桌 · 科目书架」 drawer body.
 ///
-/// Renders a 3-pill studio switch (「书架」 | 「待练习 (N)」 | 「对话」),
+/// Renders a 3-pill studio switch (「书架」 | 「待练 / 待复测」 | 「对话」),
 /// a compact import/add-subject bar on 「书架」, expandable subject notebooks
-/// with subtle cloth-spine color bars, a clutter-free 「待练习」 view, and
+/// with subtle cloth-spine color bars, a clutter-free 「待练 / 待复测」 view, and
 /// cleanly passes through [chatsFallback] when 「对话」 is selected.
 class EduBookshelfDrawerBody extends StatefulWidget {
   const EduBookshelfDrawerBody({
@@ -576,13 +576,24 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
       }
     }
     final validIds = {for (final s in widget.subjects) s.id};
+    final hadExpanded = _expandedIds.isNotEmpty;
     _expandedIds.removeWhere((id) => !validIds.contains(id));
+    final emptiedByRemoval = hadExpanded && _expandedIds.isEmpty;
     _pruneMaterialSelection();
+    final initialChanged = !setEquals(widget.initialExpandedSubjectIds, oldWidget.initialExpandedSubjectIds);
     if (widget.focusedSubjectId != null &&
         widget.focusedSubjectSeq != oldWidget.focusedSubjectSeq &&
         validIds.contains(widget.focusedSubjectId)) {
       _expandedIds = {widget.focusedSubjectId!};
       _userTouchedExpansion = true;
+    } else if (initialChanged && widget.initialExpandedSubjectIds != null) {
+      // External active-subject changes (import, new subject, archive fallback)
+      // auto-collapse previous subjects onto the new active subject.
+      _expandedIds = {
+        for (final id in widget.initialExpandedSubjectIds!)
+          if (validIds.contains(id)) id,
+      };
+      _userTouchedExpansion = false;
     } else if (!_userTouchedExpansion) {
       if (widget.initialExpandedSubjectIds != null) {
         _expandedIds = {
@@ -592,6 +603,15 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
       } else if (_expandedIds.isEmpty && widget.subjects.isNotEmpty) {
         _expandedIds.add(widget.subjects.first.id);
       }
+    } else if (emptiedByRemoval && widget.subjects.isNotEmpty) {
+      // Recover from a 0-expanded dead state when the only expanded subject was
+      // archived or removed, without overriding an intentional manual collapse.
+      final fallback = [
+        if (widget.initialExpandedSubjectIds != null)
+          for (final id in widget.initialExpandedSubjectIds!)
+            if (validIds.contains(id)) id,
+      ];
+      _expandedIds = fallback.isNotEmpty ? fallback.toSet() : {widget.subjects.first.id};
     }
   }
 
@@ -764,7 +784,8 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
         if (s.hasPendingWork) s,
     ];
     if (groups.isEmpty) {
-      return const _PendingAllClearView();
+      final hasLedgerItems = widget.subjects.any((s) => s.ledgerItems.isNotEmpty);
+      return _PendingAllClearView(hasLedgerItems: hasLedgerItems);
     }
     return ListView.separated(
       key: const ValueKey('edu-pending-list'),
@@ -974,8 +995,8 @@ class _StudioHeader extends StatelessWidget {
   }
 }
 
-/// Clean 3-pill studio switch: 「书架」 | 「待练习 (N)」 | 「对话」.
-/// Gives 「待练习 (N)」 extra flex width and uses scaleDown fitting so narrow
+/// Clean 3-pill studio switch: 「书架」 | 「待练 / 待复测」 | 「对话」.
+/// Gives 「待练 / 待复测」 extra flex width and uses scaleDown fitting so narrow
 /// 260dp drawers and large system font sizes never wrap or overflow.
 class _StudioTabSwitch extends StatelessWidget {
   const _StudioTabSwitch({
@@ -998,12 +1019,16 @@ class _StudioTabSwitch extends StatelessWidget {
     final surfaces = DshSurfaces.maybeOf(context);
     final trackColor = dark ? Colors.white.withValues(alpha: 0.07) : scheme.onSurface.withValues(alpha: 0.055);
     final hairline = surfaces?.pill.hairline ?? scheme.onSurface.withValues(alpha: dark ? 0.08 : 0.06);
-    final pendingLabel = pendingCount > 0 ? '待练 ($pendingCount)' : dueCount > 0 ? '待复测 ($dueCount)' : '待练';
+    final totalWork = pendingCount + dueCount;
+    final pendingLabel = pendingCount > 0 ? '待练 ($totalWork)' : dueCount > 0 ? '待复测 ($dueCount)' : '待练';
+    final pendingSemantics = pendingCount > 0 && dueCount > 0
+        ? '待练，$pendingCount 题待练，$dueCount 题待复测'
+        : pendingLabel;
 
-    final items = <(EduDrawerTab, String, int)>[
-      (EduDrawerTab.bookshelf, '书架', 2),
-      (EduDrawerTab.pending, pendingLabel, 4),
-      (EduDrawerTab.chats, '对话', 2),
+    final items = <(EduDrawerTab, String, String, int)>[
+      (EduDrawerTab.bookshelf, '书架', '书架', 2),
+      (EduDrawerTab.pending, pendingLabel, pendingSemantics, 4),
+      (EduDrawerTab.chats, '对话', '对话', 2),
     ];
 
     return Container(
@@ -1017,12 +1042,13 @@ class _StudioTabSwitch extends StatelessWidget {
       ),
       child: Row(
         children: [
-          for (final (tab, label, flex) in items)
+          for (final (tab, label, semanticsLabel, flex) in items)
             Expanded(
               flex: flex,
               child: _StudioTabPill(
                 key: ValueKey('edu-drawer-tab-${tab.name}'),
                 label: label,
+                semanticsLabel: semanticsLabel,
                 selected: tab == selected,
                 onTap: () => onSelect(tab),
               ),
@@ -1034,9 +1060,16 @@ class _StudioTabSwitch extends StatelessWidget {
 }
 
 class _StudioTabPill extends StatelessWidget {
-  const _StudioTabPill({super.key, required this.label, required this.selected, required this.onTap});
+  const _StudioTabPill({
+    super.key,
+    required this.label,
+    required this.semanticsLabel,
+    required this.selected,
+    required this.onTap,
+  });
 
   final String label;
+  final String semanticsLabel;
   final bool selected;
   final VoidCallback onTap;
 
@@ -1053,6 +1086,8 @@ class _StudioTabPill extends StatelessWidget {
     return Semantics(
       button: true,
       selected: selected,
+      label: semanticsLabel,
+      excludeSemantics: true,
       inMutuallyExclusiveGroup: true,
       child: AnimatedContainer(
         duration: duration,
@@ -1134,6 +1169,9 @@ class _TopActionBar extends StatelessWidget {
     final importTap = feelTap(onImportMaterial);
     final isGrid = viewMode == EduBookshelfViewMode.grid;
 
+    final touch = theme.platform == TargetPlatform.android || theme.platform == TargetPlatform.iOS;
+    final menuItemHeight = touch ? 44.0 : 40.0;
+
     return Row(
       children: [
         Expanded(
@@ -1184,72 +1222,88 @@ class _TopActionBar extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 6),
-        PopupMenuButton<_BookshelfOverflowAction>(
-          key: const ValueKey('edu-drawer-more-actions'),
-          tooltip: '更多操作',
-          onSelected: (action) {
-            Feel.tick();
-            switch (action) {
-              case _BookshelfOverflowAction.batchImport:
-                onBatchImport?.call();
-              case _BookshelfOverflowAction.addSubject:
-                onAddSubject?.call();
-              case _BookshelfOverflowAction.toggleViewMode:
-                onToggleViewMode();
-            }
-          },
-          itemBuilder: (menuContext) => [
-            if (onBatchImport != null)
-              const PopupMenuItem<_BookshelfOverflowAction>(
-                key: ValueKey('edu-drawer-batch-import'),
-                value: _BookshelfOverflowAction.batchImport,
-                height: 40,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(AppIcons.files, size: 16),
-                    SizedBox(width: 10),
-                    Text('批量导入'),
-                  ],
-                ),
-              ),
-            if (onAddSubject != null)
-              const PopupMenuItem<_BookshelfOverflowAction>(
-                key: ValueKey('edu-drawer-add-subject'),
-                value: _BookshelfOverflowAction.addSubject,
-                height: 40,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(AppIcons.newFolder, size: 16),
-                    SizedBox(width: 10),
-                    Text('新建科目'),
-                  ],
-                ),
-              ),
-            PopupMenuItem<_BookshelfOverflowAction>(
-              key: const ValueKey('edu-bookshelf-view-toggle'),
-              value: _BookshelfOverflowAction.toggleViewMode,
-              height: 40,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(isGrid ? AppIcons.menu : AppIcons.panel, size: 16),
-                  const SizedBox(width: 10),
-                  Text(isGrid ? '切换为列表视图' : '切换为图标视图'),
-                ],
-              ),
-            ),
-          ],
+        Semantics(
+          button: true,
+          label: '更多操作',
+          excludeSemantics: true,
           child: Material(
             color: secondaryFill,
             shape: AppShape.outlined(secondaryBorder, radius: AppShape.sm, width: 0.6),
             clipBehavior: Clip.antiAlias,
-            child: SizedBox(
-              width: 34,
-              height: 34,
-              child: Center(
-                child: Icon(AppIcons.more, size: 17, color: scheme.onSurfaceVariant),
+            child: PopupMenuButton<_BookshelfOverflowAction>(
+              key: const ValueKey('edu-drawer-more-actions'),
+              tooltip: '更多操作',
+              onSelected: (action) {
+                switch (action) {
+                  case _BookshelfOverflowAction.batchImport:
+                    Feel.tick();
+                    onBatchImport?.call();
+                  case _BookshelfOverflowAction.addSubject:
+                    Feel.tick();
+                    onAddSubject?.call();
+                  case _BookshelfOverflowAction.toggleViewMode:
+                    onToggleViewMode();
+                }
+              },
+              itemBuilder: (menuContext) => [
+                if (onBatchImport != null)
+                  PopupMenuItem<_BookshelfOverflowAction>(
+                    key: const ValueKey('edu-drawer-batch-import'),
+                    value: _BookshelfOverflowAction.batchImport,
+                    height: menuItemHeight,
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(AppIcons.files, size: 16),
+                        SizedBox(width: 10),
+                        Flexible(
+                          child: Text('批量导入', maxLines: 1, overflow: TextOverflow.ellipsis),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (onAddSubject != null)
+                  PopupMenuItem<_BookshelfOverflowAction>(
+                    key: const ValueKey('edu-drawer-add-subject'),
+                    value: _BookshelfOverflowAction.addSubject,
+                    height: menuItemHeight,
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(AppIcons.newFolder, size: 16),
+                        SizedBox(width: 10),
+                        Flexible(
+                          child: Text('新建科目', maxLines: 1, overflow: TextOverflow.ellipsis),
+                        ),
+                      ],
+                    ),
+                  ),
+                PopupMenuItem<_BookshelfOverflowAction>(
+                  key: const ValueKey('edu-bookshelf-view-toggle'),
+                  value: _BookshelfOverflowAction.toggleViewMode,
+                  height: menuItemHeight,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(isGrid ? AppIcons.menu : AppIcons.panel, size: 16),
+                      const SizedBox(width: 10),
+                      Flexible(
+                        child: Text(
+                          isGrid ? '切换为列表视图' : '切换为图标视图',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              child: SizedBox(
+                width: 34,
+                height: 34,
+                child: Center(
+                  child: Icon(AppIcons.more, size: 17, color: scheme.onSurfaceVariant),
+                ),
               ),
             ),
           ),
@@ -2321,7 +2375,7 @@ class _LedgerItemRow extends StatelessWidget {
   }
 }
 
-// ── 「待练习」 Tab: zero-clutter pending / due-retest view ───────────────────
+// ── 「待练 / 待复测」 Tab: zero-clutter pending / due-retest view ────────────
 
 class _PendingSubjectSection extends StatelessWidget {
   const _PendingSubjectSection({required this.subject, required this.onOpenLedgerItem, required this.onStartRetest});
@@ -2630,7 +2684,9 @@ class _BookshelfEmptyCard extends StatelessWidget {
 }
 
 class _PendingAllClearView extends StatelessWidget {
-  const _PendingAllClearView();
+  const _PendingAllClearView({required this.hasLedgerItems});
+
+  final bool hasLedgerItems;
 
   @override
   Widget build(BuildContext context) {
@@ -2652,20 +2708,28 @@ class _PendingAllClearView extends StatelessWidget {
                   width: 44,
                   height: 44,
                   decoration: ShapeDecoration(
-                    color: colors.success.withValues(alpha: dark ? 0.18 : 0.12),
+                    color: (hasLedgerItems ? colors.success : theme.colorScheme.primary).withValues(
+                      alpha: dark ? 0.18 : 0.12,
+                    ),
                     shape: const CircleBorder(),
                   ),
-                  child: Center(child: Icon(AppIcons.success, size: 22, color: colors.success)),
+                  child: Center(
+                    child: Icon(
+                      hasLedgerItems ? AppIcons.success : AppIcons.todo,
+                      size: 22,
+                      color: hasLedgerItems ? colors.success : theme.colorScheme.primary,
+                    ),
+                  ),
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  '全部已过关',
+                  hasLedgerItems ? '全部已过关' : '暂无待练题目',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '当前没有待复测的题目。',
+                  hasLedgerItems ? '当前没有待练或待复测的题目。' : '导入资料或开始做题后，待练与待复测题目会汇总在这里。',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary, height: 1.4),
                 ),
