@@ -41,6 +41,7 @@ class WindowsTray {
             const std::vector<WindowsTrayMenuItem>& items,
             ActionCallback on_action);
 
+  void SetIconPath(const std::wstring& path);
   bool SetToolTip(const std::wstring& tooltip);
   bool SetMenu(const std::vector<WindowsTrayMenuItem>& items);
   void Destroy();

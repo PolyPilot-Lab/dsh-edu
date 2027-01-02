@@ -257,7 +257,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const ValueKey('edu_intake_paste_field')), '1. 求 2+3 的结果？');
     await tester.pumpAndSettle();
-    await tester.tap(find.text('遮答案先试做'));
+    await tester.tap(find.text('隐藏答案练习'));
     await pumpFrames(tester, 8);
 
     expect(find.byType(EduBookshelfDrawerHost), findsNothing);

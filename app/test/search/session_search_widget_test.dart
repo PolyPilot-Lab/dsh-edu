@@ -2,6 +2,12 @@
 //
 //   flutter test test/search
 
+import 'dart:async';
+
+import 'package:dsh_app/desktop/platform.dart' show debugDesktop;
+import 'package:dsh_app/state/drawer_view_state.dart';
+import 'package:dsh_app/state/edu_edition.dart';
+import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/session_search.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/ui/shell/session_search_page.dart';
@@ -16,6 +22,7 @@ import '../shell/golden_harness.dart';
 import 'support.dart';
 
 List<Override> searchOverrides(FakeContentSearch backend, {String? current}) => [
+  eduEditionProvider.overrideWithValue(false),
   sessionsProvider.overrideWith(() => SearchSessions(sampleSearchSessions(), sampleArchivedSessions())),
   sessionContentSearchProvider.overrideWithValue(backend),
   currentSessionProvider.overrideWith(() => FakeCurrentSession(current)),
@@ -47,8 +54,96 @@ Future<void> settleSearch(WidgetTester tester) async {
 
 Finder tileOf(String title) => find.ancestor(of: find.text(title), matching: find.byType(SearchResultTile));
 
+class _SearchHost extends ActiveHostController {
+  @override
+  HostRef build() => HostRef.local;
+  void switchHost() => state = const HostRef.computer('second');
+}
+
+class _ReloadSessions extends SearchSessions {
+  _ReloadSessions(this.failReload) : super(sampleSearchSessions());
+  final bool failReload;
+  bool get retainedRows => state.value?.isNotEmpty ?? false;
+  bool get reloadFailed => state.hasError;
+
+  @override
+  Future<List<SessionSummary>> build() async {
+    if (ref.watch(activeHostProvider) == HostRef.local) return sessions;
+    if (failReload) throw StateError('reload failed');
+    return Completer<List<SessionSummary>>().future;
+  }
+}
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  for (final action in ['loading', 'failed', 'tap', 'enter', 'workspace', 'valid']) {
+    testWidgets('EDU recent search checks the current host and workspace on $action', (tester) async {
+      final previousDesktop = debugDesktop;
+      debugDesktop = true;
+      addTearDown(() => debugDesktop = previousDesktop);
+      final host = _SearchHost();
+      final list = _ReloadSessions(action == 'failed');
+      String? picked;
+      var scope = DrawerScope(sessions: [list.sessions[1]], bots: const [], scoped: true);
+      await tester.pumpWidget(
+        goldenApp(
+          brightness: Brightness.light,
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                picked = await showSessionSearch(context);
+              },
+              child: const Text('Search'),
+            ),
+          ),
+          overrides: [
+            eduEditionProvider.overrideWithValue(true),
+            activeHostProvider.overrideWith(() => host),
+            sessionsProvider.overrideWith(() => list),
+            sessionContentSearchProvider.overrideWithValue(FakeContentSearch()),
+            currentSessionProvider.overrideWith(() => FakeCurrentSession(null)),
+            drawerScopeProvider.overrideWith((ref) => ref.watch(activeHostProvider) == HostRef.local ? scope : null),
+          ],
+        ),
+      );
+      await tester.tap(find.text('Search'));
+      await tester.pumpAndSettle();
+      final tile = tester.widget<SearchResultTile>(find.byType(SearchResultTile));
+      expect(tile.result.session.sessionId, 's2');
+      final submit = tester.widget<TextField>(find.byType(TextField)).onSubmitted!;
+      if (action == 'valid') {
+        submit('');
+        await tester.pumpAndSettle();
+        expect(picked, 's2');
+        return;
+      }
+      if (action == 'workspace') {
+        scope = const DrawerScope(sessions: [], bots: [], scoped: true);
+        ProviderScope.containerOf(
+          tester.element(find.byType(SessionSearchPage)),
+          listen: false,
+        ).invalidate(drawerScopeProvider);
+      } else {
+        host.switchHost();
+      }
+      if (action == 'loading' || action == 'failed') {
+        await tester.pump();
+        await tester.pump();
+        expect(list.reloadFailed, action == 'failed');
+        expect(list.retainedRows, isTrue);
+      } else if (action == 'tap') {
+        tile.onTap();
+      } else {
+        submit('');
+      }
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(find.byType(SearchResultTile), findsNothing);
+      expect(find.byType(SessionSearchPage), findsOneWidget);
+      expect(picked, isNull);
+    });
+  }
 
   testWidgets('archive browser lists archived chats before searching and never mixes active hits', (tester) async {
     final backend = FakeContentSearch(results: {'登录': (items: loginHits, hasMore: false)});

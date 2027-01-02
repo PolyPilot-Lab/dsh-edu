@@ -1031,50 +1031,27 @@ final class _SourcePaperPalette {
     final isDark = theme.brightness == Brightness.dark;
     final dsh = theme.extension<DshColors>() ?? (isDark ? DshColors.dark : DshColors.light);
 
-    if (isDark) {
-      return _SourcePaperPalette(
-        deskBg: const Color(0xFF1F1D19),
-        pageBg: const Color(0xFF282520),
-        pageBorder: const Color(0xFF3E382F),
-        wellBg: const Color(0xFF2E2A23),
-        hairline: const Color(0xFF3D382F),
-        ink: const Color(0xFFEEE8DC),
-        mutedInk: const Color(0xFFB3AB9C),
-        accentInk: theme.colorScheme.primary,
-        highlightBg: const Color(0xFF5D481A),
-        highlightInk: const Color(0xFFFDE6A5),
-        highlightBannerBg: const Color(0xFF3D311A),
-        highlightBannerBorder: const Color(0xFF6B5529),
-        faithfulBg: dsh.successContainer,
-        faithfulBorder: dsh.success.withValues(alpha: 0.35),
-        faithfulInk: dsh.onSuccessContainer,
-        badgeFill: const Color(0xFF2D2921),
-        badgeBorder: const Color(0xFF4C4435),
-        badgeInk: const Color(0xFFEBD9B3),
-        answerRevealedBg: const Color(0xFF322B1E),
-      );
-    }
-
+    final scheme = theme.colorScheme;
     return _SourcePaperPalette(
-      deskBg: const Color(0xFFFBF8F1),
-      pageBg: const Color(0xFFFFFDF8),
-      pageBorder: const Color(0xFFE5DCC8),
-      wellBg: const Color(0xFFF4EFE3),
-      hairline: const Color(0xFFE6DEC9),
-      ink: const Color(0xFF25221C),
-      mutedInk: const Color(0xFF665E4F),
-      accentInk: theme.colorScheme.primary,
-      highlightBg: const Color(0xFFFDE7A6),
-      highlightInk: const Color(0xFF4E3300),
-      highlightBannerBg: const Color(0xFFFDF3D7),
-      highlightBannerBorder: const Color(0xFFE8CE8B),
+      deskBg: scheme.surface,
+      pageBg: isDark ? scheme.surfaceContainer : scheme.surfaceContainerLowest,
+      pageBorder: scheme.outlineVariant,
+      wellBg: scheme.surfaceContainerHigh,
+      hairline: scheme.outlineVariant,
+      ink: scheme.onSurface,
+      mutedInk: scheme.onSurfaceVariant,
+      accentInk: isDark ? scheme.primary : scheme.onPrimaryContainer,
+      highlightBg: scheme.primaryContainer,
+      highlightInk: scheme.onPrimaryContainer,
+      highlightBannerBg: scheme.primaryContainer,
+      highlightBannerBorder: scheme.outlineVariant,
       faithfulBg: dsh.successContainer,
       faithfulBorder: dsh.success.withValues(alpha: 0.28),
       faithfulInk: dsh.onSuccessContainer,
-      badgeFill: const Color(0xFFFBF4E3),
-      badgeBorder: const Color(0xFFE2D3AF),
-      badgeInk: const Color(0xFF5B4318),
-      answerRevealedBg: const Color(0xFFFDF7E8),
+      badgeFill: scheme.surfaceContainerHigh,
+      badgeBorder: scheme.outlineVariant,
+      badgeInk: scheme.onSurfaceVariant,
+      answerRevealedBg: scheme.surfaceContainerLow,
     );
   }
 }

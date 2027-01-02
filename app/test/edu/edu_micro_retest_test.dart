@@ -696,7 +696,7 @@ void main() {
         await tester.tap(find.byKey(EduMicroRetestSheet.submitButtonKey));
         await tester.pumpAndSettle();
 
-        expect(find.text('独立过关 · 记忆已巩固'), findsOneWidget);
+        expect(find.text('独立答对'), findsOneWidget);
         await tester.tap(find.byKey(EduMicroRetestSheet.ratingButtonKey(EduRecallRating.instant)));
         await tester.pump();
         await tester.tap(find.byKey(EduMicroRetestSheet.nextButtonKey));
@@ -710,7 +710,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('已看解析（不算独立过）'), findsOneWidget);
-        expect(find.text('标出本次错因标签（必选）'), findsOneWidget);
+        expect(find.text('选择错因（必选）'), findsOneWidget);
 
         // Next button must be disabled until one of the 5 mistake chips is selected.
         final nextBtnBefore = tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.nextButtonKey));
@@ -732,7 +732,7 @@ void main() {
 
         // Summary report card rendered with accurate stats & mistake breakdown.
         expect(find.byKey(EduMicroRetestSheet.summaryCardKey), findsOneWidget);
-        expect(find.text('3 分钟微复测 · 复盘小结'), findsOneWidget);
+        expect(find.text('微复测 · 复盘小结'), findsOneWidget);
         expect(find.text('50%'), findsOneWidget);
         expect(find.text('1 / 2 题'), findsOneWidget);
         expect(find.text('定义域与边界遗漏'), findsWidgets);
@@ -764,7 +764,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('今日暂无到期微复测题目'), findsOneWidget);
+      expect(find.text('今天没有待复测的题目'), findsOneWidget);
       await tester.tap(find.text('返回书桌'));
       await tester.pump();
       expect(closed, isTrue);
@@ -799,7 +799,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('已看解析 · 本题不算独立过'), findsOneWidget);
-      expect(find.text('独立过关 · 记忆已巩固'), findsNothing);
+      expect(find.text('独立答对'), findsNothing);
       final nextBtn = tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.nextButtonKey));
       expect(nextBtn.onPressed, isNull);
       expect(tester.takeException(), isNull);
@@ -812,8 +812,8 @@ void main() {
       expect(find.text('数学表达式不等价'), findsOneWidget);
       expect(find.textContaining('42'), findsNothing);
       await submit(tester, '42');
-      expect(find.text('独立过关 · 记忆已巩固'), findsNothing);
-      expect(find.text('标出本次错因标签（必选）'), findsOneWidget);
+      expect(find.text('独立答对'), findsNothing);
+      expect(find.text('选择错因（必选）'), findsOneWidget);
       expect(tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.nextButtonKey)).onPressed, isNull);
     });
 
@@ -852,7 +852,7 @@ void main() {
       expect(find.text('已看解析 · 本题不算独立过'), findsOneWidget);
       expect(tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.nextButtonKey)).onPressed, isNull);
       await show(auto: true, maxItems: 0);
-      expect(find.text('今日暂无到期微复测题目'), findsOneWidget);
+      expect(find.text('今天没有待复测的题目'), findsOneWidget);
     });
 
     group('same-session reveal history', () {
@@ -915,7 +915,7 @@ void main() {
         await showPool(tester, refreshed, owner: 'B');
         expect(find.text('参考答案：4'), findsNothing);
         await submit(tester, '4');
-        expect(find.text('独立过关 · 记忆已巩固'), findsOneWidget);
+        expect(find.text('独立答对'), findsOneWidget);
       });
 
       testWidgets('wrong-answer feedback follows the card when it leaves and rejoins the queue', (tester) async {
@@ -927,7 +927,7 @@ void main() {
         await showPool(tester, [a]);
         await showPool(tester, [a, b], maxItems: 2);
         await submit(tester, a.expectedAnswer!);
-        expect(find.text('独立过关 · 记忆已巩固'), findsOneWidget);
+        expect(find.text('独立答对'), findsOneWidget);
         await tester.tap(find.byKey(EduMicroRetestSheet.nextButtonKey));
         await tester.pumpAndSettle();
         expect(find.text(b.prompt), findsOneWidget);
@@ -937,7 +937,7 @@ void main() {
         await showPool(tester, [b], owner: 'B');
         expect(find.text('参考答案：2'), findsNothing);
         await submit(tester, '2');
-        expect(find.text('独立过关 · 记忆已巩固'), findsOneWidget);
+        expect(find.text('独立答对'), findsOneWidget);
       });
     });
 
@@ -946,7 +946,7 @@ void main() {
       final item = _makeItem(id: 'factorial', subject: '数学', prompt: '用阶乘表示 120', expectedAnswer: '5!');
       await tester.pumpWidget(_wrapStudio(EduMicroRetestSheet(items: [item], enableCountdownTimer: false)));
       await submit(tester, '5');
-      expect(find.text('独立过关 · 记忆已巩固'), findsNothing);
+      expect(find.text('独立答对'), findsNothing);
       expect(find.text('参考答案：5!'), findsOneWidget);
       expect(tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.nextButtonKey)).onPressed, isNull);
     });
@@ -966,7 +966,7 @@ void main() {
       for (final answer in ['9', '(x-1)(x+1)']) {
         await submit(tester, answer);
         expect(find.text('参考答案：x^2 - 1'), findsOneWidget);
-        expect(find.text('独立过关 · 记忆已巩固'), findsNothing);
+        expect(find.text('独立答对'), findsNothing);
         expect(tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.nextButtonKey)).onPressed, isNull);
       }
       final tag = find.byKey(EduMicroRetestSheet.mistakeChipKey(EduMistakeCategory.entryStuck));

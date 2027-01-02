@@ -519,7 +519,7 @@ void main() {
       );
 
       // Editorial header & masked teacher board by default.
-      expect(find.text('费曼讲题 · 换你当老师'), findsOneWidget);
+      expect(find.text('费曼讲题'), findsOneWidget);
       expect(find.text('第 1 / 2 关'), findsOneWidget);
       expect(find.textContaining('辅助函数'), findsNothing);
       expect(find.text('查看原板书（不算独立）'), findsOneWidget);
@@ -547,7 +547,7 @@ void main() {
       await tester.enterText(find.byKey(const Key('feynman_explanation_input')), _rigorousMvt);
       await tester.tap(find.byKey(const Key('feynman_evaluate_button')));
       await tester.pumpAndSettle();
-      expect(find.textContaining('已获提示 · 非独立'), findsOneWidget);
+      expect(find.textContaining('已用提示，不计独立分'), findsOneWidget);
 
       // Move to Step 2 and pass cleanly.
       final nextBtn = find.byKey(const Key('feynman_next_checkpoint_inline'));
@@ -598,7 +598,7 @@ void main() {
       await tester.enterText(find.byKey(const Key('feynman_explanation_input')), _planetExplanation);
       await tester.tap(find.byKey(const Key('feynman_evaluate_button')));
       await tester.pumpAndSettle();
-      expect(find.textContaining('已获提示 · 非独立'), findsOneWidget);
+      expect(find.textContaining('已用提示，不计独立分'), findsOneWidget);
     });
 
     testWidgets('sending a report prompt before a peek leaves completion and the modal result in sync', (tester) async {
@@ -709,7 +709,7 @@ void main() {
         await tester.tap(find.text('打开费曼讲题'));
         await tester.pumpAndSettle();
 
-        expect(find.text('费曼讲题 · 换你当老师'), findsOneWidget);
+        expect(find.text('费曼讲题'), findsOneWidget);
         expect(find.byKey(const Key('feynman_diagnostic_card')), findsOneWidget);
         expect(tester.takeException(), isNull);
       });

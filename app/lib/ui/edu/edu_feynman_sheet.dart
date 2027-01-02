@@ -1,5 +1,5 @@
 // Academic Studio Feynman Reverse Teach-Back modal sheet & slide-over drawer
-// ("费曼讲题 · 换你当老师").
+// ("费曼讲题").
 //
 // Hides the teacher's board explanation behind an anti-self-deception peek
 // guardrail, guides the student through each checkpoint in their own words,
@@ -328,7 +328,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '费曼讲题 · 换你当老师',
+                      '费曼讲题',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.titleMedium?.copyWith(color: palette.ink, fontWeight: FontWeight.w700),
@@ -592,7 +592,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        refExpanded ? '原板书已展开（这一步不算独立讲透）' : '原板书已收起 — 先合书用自己的话讲一遍',
+                        refExpanded ? '原板书已展开，这一步不算独立讲透' : '先合书，用自己的话讲一遍',
                         style: textTheme.labelMedium?.copyWith(
                           color: refExpanded ? palette.onAmberContainer : palette.inkSecondary,
                           fontWeight: FontWeight.w600,
@@ -775,7 +775,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
     final statusLabel = switch (score) {
       EduFeynmanRubricScore(passedIndependently: true) => '独立讲透',
       _ when score.flags.contains(EduFeynmanDiagnosticFlag.peekedReference) => '已看板书 · 非独立',
-      _ when score.flags.any((flag) => flag.isHint) => '已获提示 · 非独立',
+      _ when score.flags.any((flag) => flag.isHint) => '已用提示，不计独立分',
       _ => '待补强',
     };
     final challengePrompt = score.buildAiStudentChallengePrompt(boardTitle: _session.title);
@@ -815,7 +815,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                 border: badgeInk.withValues(alpha: 0.25),
                 foreground: badgeInk,
                 icon: passed ? AppIcons.success : AppIcons.warning,
-                label: '${score.weightedScore} 分 · $statusLabel',
+                label: '${score.weightedScore} 分，$statusLabel',
               ),
             ],
           ),
@@ -939,7 +939,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                 children: [
                   Icon(isMaster ? AppIcons.verified : AppIcons.school, size: 20, color: bannerInk),
                   Text(
-                    '费曼讲题总评 · ${report.masteryTier.label}',
+                    '讲题总评  ${report.masteryTier.label}',
                     style: textTheme.titleMedium?.copyWith(color: bannerInk, fontWeight: FontWeight.w700),
                   ),
                   _StudioPill(
