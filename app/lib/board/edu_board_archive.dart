@@ -716,19 +716,21 @@ class EduBoardArchive {
   });
 
   /// Saves ink and its measured world geometry in the same write.
-  /// Returns the updated [EduBoardSnapshot], or null if [id] does not exist.
+  /// The first stroke can precede the final streaming document. Resolve
+  /// [createIfMissing] under the same lock so a draft cannot replace it.
   Future<EduBoardSnapshot?> updateInk(
     String id,
     String inkJson,
     int strokeCount, {
     String? sessionId,
     Map<String, double> inkCardHeights = const {},
+    EduBoardSnapshot Function()? createIfMissing,
   }) => _serialized((root) async {
     final trimmed = id.trim();
     if (trimmed.isEmpty) return null;
     _validatePayloadCaps(inkJson: inkJson);
 
-    final existing = await _readSnapshot(root, trimmed, sessionId);
+    final existing = await _readSnapshot(root, trimmed, sessionId) ?? createIfMissing?.call();
     if (existing == null) return null;
 
     final updated = existing.copyWith(

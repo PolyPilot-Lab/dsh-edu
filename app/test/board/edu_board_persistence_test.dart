@@ -97,12 +97,12 @@ class _DelayedArchive extends EduBoardArchive {
     int strokeCount, {
     String? sessionId,
     Map<String, double> inkCardHeights = const {},
+    EduBoardSnapshot Function()? createIfMissing,
   }) async {
-    if (id == 'A') {
-      await saveA.future;
-      return null; // Exercise the deferred saveSnapshot fallback.
-    }
-    return boards[id] = boards[id]!.copyWith(
+    if (id == 'A') await saveA.future;
+    final previous = boards[id] ?? createIfMissing?.call();
+    if (previous == null) return null;
+    return boards[id] = previous.copyWith(
       inkJson: inkJson,
       inkStrokeCount: strokeCount,
       inkCardHeights: inkCardHeights,
@@ -1559,6 +1559,53 @@ void main() {
     archive.loadB.complete();
     await tester.pumpAndSettle();
     expect(archive.documentWrites, [true]);
+  });
+
+  // Drive the widget clock between real filesystem completions.
+  Future<void> pumpUntil(WidgetTester tester, bool Function() ready) async {
+    final elapsed = Stopwatch()..start();
+    while (!ready()) {
+      if (elapsed.elapsed > const Duration(seconds: 5)) fail('Timed out waiting for the board archive');
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1)));
+      await tester.pump();
+    }
+  }
+
+  Future<T> disk<T>(WidgetTester tester, Future<T> operation) async {
+    final done = Completer<T>();
+    unawaited(operation.then(done.complete));
+    await pumpUntil(tester, () => done.isCompleted);
+    return done.future;
+  }
+
+  testWidgets('a first stroke racing stream completion keeps the delivered board and its branch', (tester) async {
+    final root = Directory.systemTemp.createTempSync('dsh-board-first-stroke-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final gate = Completer<Directory>();
+    var held = false;
+    final archive = EduBoardArchive(rootDir: () async => held ? gate.future : root);
+    final draft = _board('A');
+    await tester.pumpWidget(_page(draft, archive, streaming: true));
+    final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+    await pumpUntil(tester, () => canvas.ink.inputEnabled);
+    await tester.pumpAndSettle();
+    held = true;
+    canvas.ink
+      ..begin(const Offset(35, 0), EduBoardTool.bluePen, 1)
+      ..end();
+    canvas.onInkCommitted();
+    final delivered = _branch(draft);
+    await tester.pumpWidget(_page(delivered, archive));
+    await tester.pumpAndSettle();
+    // Both the first stroke and the completed stream are waiting for disk.
+    gate.complete(root);
+    await tester.pump();
+    await disk(tester, archive.listSnapshots());
+    final saved = await disk(tester, archive.loadSnapshot('A'));
+    expect(saved!.stepCount, 2);
+    expect(saved.parseBoardDoc()!.branchLinks, delivered.branchLinks);
+    expect(saved.decodeInkStrokes().single.points.first.dx, 35);
+    expect((await disk(tester, archive.listSnapshots())).single.stepCount, 2);
   });
 
   testWidgets('an embedded stream commits its final document without losing previous ink', (tester) async {
