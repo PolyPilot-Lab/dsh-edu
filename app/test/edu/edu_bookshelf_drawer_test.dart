@@ -207,7 +207,7 @@ void main() {
     // Top studio switch renders 3 tabs with pending count (2 math + 1 law = 3).
     expect(find.text('我的书桌 · 科目书架'), findsOneWidget);
     expect(find.text('书架'), findsOneWidget);
-    expect(find.text('待复测 (3)'), findsOneWidget);
+    expect(find.text('待练 (3)'), findsOneWidget);
     expect(find.text('对话'), findsOneWidget);
 
     // Starts on 书架: subject books and top action bar are visible; chatsFallback hidden.

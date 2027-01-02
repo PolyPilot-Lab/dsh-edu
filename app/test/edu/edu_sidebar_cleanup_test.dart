@@ -166,7 +166,8 @@ void main() {
       expect(find.byKey(const ValueKey('edu-material-mat-sig')), findsNothing);
 
       // 3. Plain Chinese labels replace jargon.
-      expect(find.text('待复测 (3)'), findsOneWidget);
+      expect(find.text('待练 (3)'), findsOneWidget);
+      expect(find.text('待复测 (3)'), findsNothing);
       expect(find.text('需再练'), findsOneWidget);
       expect(find.text('◐ 受助或有漏'), findsNothing);
 

@@ -632,13 +632,6 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
     return count;
   }
 
-  /// Tab badge count for 「待独立过 (N)」: pending ledger items, falling back to
-  /// due retests when all ledger items are passed so overdue reviews stay visible.
-  int get _pendingTabBadgeCount {
-    final pending = _totalPendingCount;
-    return pending > 0 ? pending : _totalDueRetestCount;
-  }
-
   @override
   Widget build(BuildContext context) {
     final tab = _activeTab;
@@ -651,7 +644,8 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
           padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
           child: _StudioTabSwitch(
             selected: tab,
-            pendingCount: _pendingTabBadgeCount,
+            pendingCount: _totalPendingCount,
+            dueCount: _totalDueRetestCount,
             onSelect: _selectTab,
           ),
         ),
@@ -989,11 +983,13 @@ class _StudioTabSwitch extends StatelessWidget {
   const _StudioTabSwitch({
     required this.selected,
     required this.pendingCount,
+    required this.dueCount,
     required this.onSelect,
   });
 
   final EduDrawerTab selected;
   final int pendingCount;
+  final int dueCount;
   final ValueChanged<EduDrawerTab> onSelect;
 
   @override
@@ -1004,7 +1000,7 @@ class _StudioTabSwitch extends StatelessWidget {
     final surfaces = DshSurfaces.maybeOf(context);
     final trackColor = dark ? Colors.white.withValues(alpha: 0.07) : scheme.onSurface.withValues(alpha: 0.055);
     final hairline = surfaces?.pill.hairline ?? scheme.onSurface.withValues(alpha: dark ? 0.08 : 0.06);
-    final pendingLabel = pendingCount > 0 ? '待复测 ($pendingCount)' : '待复测';
+    final pendingLabel = pendingCount > 0 ? '待练 ($pendingCount)' : dueCount > 0 ? '待复测 ($dueCount)' : '待练';
 
     final items = <(EduDrawerTab, String, int)>[
       (EduDrawerTab.bookshelf, '书架', 2),
@@ -1027,7 +1023,7 @@ class _StudioTabSwitch extends StatelessWidget {
                 key: ValueKey('edu-drawer-tab-${tab.name}'),
                 label: label,
                 selected: tab == selected,
-                accentDot: tab == EduDrawerTab.pending && pendingCount > 0 && tab != selected,
+                accentDot: tab == EduDrawerTab.pending && (pendingCount > 0 || dueCount > 0) && tab != selected,
                 onTap: () => onSelect(tab),
               ),
             ),
