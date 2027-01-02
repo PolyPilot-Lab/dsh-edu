@@ -123,6 +123,16 @@ The preview below automatically adapts to GitHub's light and dark themes:
 | `legacy/web-plugin/` | Archived early DSH Web interactive whiteboard plugin (`dsh-polypilot-edu`, MIT licensed) |
 | `ASSETS.md` / `NOTICE` / `THIRD_PARTY_NOTICES.md` | Original asset catalog, upstream attributions, and third-party license notices |
 
+## Community and Feedback
+
+Scan the QR code below with QQ to join the **DSH-EDU QQ Beta Group** (Chinese) for release updates and study-workflow discussion, or [open a GitHub Issue](https://github.com/PolyPilot-Lab/dsh-edu/issues/new/choose) for bug reports, feature requests, and courseware/whiteboard feedback (see [CONTRIBUTING.en.md](CONTRIBUTING.en.md)).
+
+<p align="center">
+  <img src="docs/assets/edu-qq-group-qr.png" alt="DSH-EDU QQ beta group QR code" width="220">
+  <br>
+  <sub>Scan with QQ to join the "DSH-EDU体验群" group</sub>
+</p>
+
 ## Verification
 
 Requires Flutter `3.47.7`, Node `>= 20` (CI and local verified on Node `22.24.0`), and Python 3. Before running Flutter widget tests, ensure `DSH_TEST_FONT_DIR` points to a directory containing `NotoSansCJK-{Light,Regular,Bold}.ttc` (defaults to `/usr/share/fonts/noto-cjk` on Linux; on macOS, export `DSH_TEST_FONT_DIR="$HOME/Developer/dsh-test-fonts"` matching the macOS build script, otherwise widget tests fail immediately with `Test font missing`).
@@ -198,16 +208,6 @@ bash tooling/desktop/macos/build-client.sh
 - The DSH runtime, document parser, math verifier, and study ledger run locally. **AI explanations, handwriting feedback, and new practice problems require an internet connection.** Your model provider receives the content you send and may charge for usage.
 - **Edge TTS**: Relies on Microsoft's unofficial Read Aloud WebSocket endpoint (internet required; falls back to system TTS with staggered cue timing on error).
 - **Unofficial notice**: DSH-EDU is an independent open-source community education derivative with no official affiliation with DeepSeek. AI explanations, variants, and checks can be wrong—always verify exam and coursework answers against official course materials and instructor requirements.
-
-## Community and Feedback
-
-Scan the QR code below with QQ to join the **DSH-EDU QQ Beta Group** (Chinese) for release updates and study-workflow discussion, or [open a GitHub Issue](https://github.com/PolyPilot-Lab/dsh-edu/issues/new/choose) for bug reports, feature requests, and courseware/whiteboard feedback (see [CONTRIBUTING.en.md](CONTRIBUTING.en.md)).
-
-<p align="center">
-  <img src="docs/assets/edu-qq-group-qr.png" alt="DSH-EDU QQ beta group QR code" width="220">
-  <br>
-  <sub>Scan with QQ to join the "DSH-EDU体验群" group</sub>
-</p>
 
 ## Acknowledgements & License
 
