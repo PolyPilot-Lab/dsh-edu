@@ -244,8 +244,18 @@ void main() {
 
   EduBoardCanvas canvas(WidgetTester tester) => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
 
+  Finder activeCardSpeakButton(WidgetTester tester) {
+    final activeId = canvas(tester).activeStepId;
+    final card = find.byKey(ValueKey('board-card-$activeId'));
+    for (final label in const ['朗读', '停止朗读', '准备朗读…']) {
+      final candidate = find.descendant(of: card, matching: find.text(label));
+      if (candidate.evaluate().isNotEmpty) return candidate.first;
+    }
+    return find.descendant(of: card, matching: find.text('朗读'));
+  }
+
   Future<void> startSingleStepSpeech(WidgetTester tester, ProviderContainer container, String expectedReadId) async {
-    await tester.tap(find.byKey(const ValueKey('edu-board-speak')));
+    await tester.tap(activeCardSpeakButton(tester));
     await tester.pump();
     await tester.pump();
     expect(container.read(readAloudProvider).id, expectedReadId);
@@ -278,7 +288,7 @@ void main() {
       final container = await openBoard(tester, single);
       const id = 'edu_board:last:s1';
       if (fromPage) {
-        await tester.tap(find.byKey(const ValueKey('edu-board-speak')));
+        await tester.tap(activeCardSpeakButton(tester));
       } else {
         unawaited(container.read(readAloudProvider.notifier).toggle(id, '另一页的同一步'));
       }
@@ -387,7 +397,11 @@ void main() {
   }
 
   Future<void> startPlayback(WidgetTester tester, bool autoplay) async {
-    await tester.tap(find.byKey(ValueKey(autoplay ? 'edu-board-autoplay' : 'edu-board-speak')));
+    if (autoplay) {
+      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+    } else {
+      await tester.tap(activeCardSpeakButton(tester));
+    }
     await tester.pump();
     await tester.pump();
     speaker.emitLatest(CompanionVoiceEventType.start);
@@ -497,7 +511,7 @@ void main() {
       expect(container.read(readAloudProvider).phaseOf(id), phase);
       final stops = speaker.stopCount;
 
-      await tester.tap(find.byKey(const ValueKey('edu-board-chapter-1')));
+      await tester.tap(find.byKey(const ValueKey('edu-board-next')));
       await tester.pump();
       expect(speaker.stopCount, stops);
       expect(container.read(readAloudProvider).phaseOf(id), phase);
@@ -543,7 +557,7 @@ void main() {
       expect(study.requests, ['s2']);
       stream.value = parseEduBoard(_rapidThreeStepJson)!;
       await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('edu-board-chapter-1')));
+      await tester.tap(find.byKey(const ValueKey('edu-board-next')));
       await tester.pump();
       expect(study.requests, ['s2']);
       expect(canvas(tester).layout.steps.keys, ['s1']);
@@ -703,8 +717,8 @@ void main() {
     expect(container.read(readAloudProvider).phase, ReadAloudPhase.idle);
     expect(study.requests, ['s2']);
 
-    // Rapidly switch to column 2 (step 3) before step 2's ledger write completes.
-    await tester.tap(find.byKey(const ValueKey('edu-board-chapter-1')));
+    // Rapidly advance to step 3 before step 2's ledger write completes.
+    await tester.tap(find.byKey(const ValueKey('edu-board-next')));
     await tester.pump();
     expect(study.requests, ['s2']); // shared pending write, no duplicate
 
@@ -775,8 +789,10 @@ void main() {
 
     await startSingleStepSpeech(tester, container, 'edu_board:${doc.id}:s1');
 
-    // Jump to column 2 across hint (s2) and result (s3).
-    await tester.tap(find.byKey(const ValueKey('edu-board-chapter-1')));
+    // Jump across hint (s2) and result (s3) via two rapid next taps.
+    await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('edu-board-next')));
     await tester.pump();
 
     // Old speech is already cut.
@@ -822,9 +838,9 @@ void main() {
     expect(canvas(tester).activeStepId, 's2');
     expect(speaker.spoken, isEmpty);
 
-    await tester.tap(find.byKey(const ValueKey('edu-board-tablet-handwrite')));
+    await tester.tap(find.byKey(const ValueKey('tool-blue')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('handwrite-next')));
+    await tester.tap(find.byKey(const ValueKey('edu-board-next')));
     await tester.pumpAndSettle();
     expect(canvas(tester).activeStepId, 's3');
     expect(speaker.spoken, isEmpty);
@@ -935,10 +951,10 @@ void main() {
     await tester.pump();
     expect(container.read(readAloudProvider).phase, ReadAloudPhase.playing);
 
-    // Tablet handwrite stepper next cuts s2 and speaks s3.
-    await tester.tap(find.byKey(const ValueKey('edu-board-tablet-handwrite')));
+    // Ink-bar next stepper cuts s2 and speaks s3 while holding a pen tool.
+    await tester.tap(find.byKey(const ValueKey('tool-blue')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('handwrite-next')));
+    await tester.tap(find.byKey(const ValueKey('edu-board-next')));
     await tester.pump();
     await tester.pump();
     expect(canvas(tester).activeStepId, 's3');
@@ -947,17 +963,19 @@ void main() {
     await tester.pump();
     expect(container.read(readAloudProvider).phase, ReadAloudPhase.playing);
 
-    // Replay cuts lingering speech cleanly and stays silent.
-    await tester.tap(find.byKey(const ValueKey('handwrite-replay')));
+    // Replay via overflow menu cuts lingering speech cleanly and stays silent.
+    await tester.tap(find.byKey(const ValueKey('edu-board-more')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('edu-board-replay')));
     await tester.pump();
     expect(container.read(readAloudProvider).phase, ReadAloudPhase.idle);
     await tester.pumpAndSettle();
 
-    // Exit handwrite mode, start speaking s3 again, then tap stop button: toggles off cleanly without restarting.
-    await tester.tap(find.byKey(const ValueKey('edu-board-tablet-handwrite')));
+    // Finish ink mode, start speaking s3 again, then tap stop button on card: toggles off cleanly without restarting.
+    await tester.tap(find.byKey(const ValueKey('tool-finish-ink')));
     await tester.pumpAndSettle();
     await startSingleStepSpeech(tester, container, 'edu_board:${doc.id}:s3');
-    await tester.tap(find.byKey(const ValueKey('edu-board-speak')));
+    await tester.tap(activeCardSpeakButton(tester));
     await tester.pump();
     expect(container.read(readAloudProvider).phase, ReadAloudPhase.idle);
     expect(speaker.spoken.map((e) => e.text), ['第一步朗读', '第二步朗读', '第三步朗读', '第三步朗读']);

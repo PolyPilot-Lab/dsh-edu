@@ -905,6 +905,8 @@ void main() {
     archive.boards['A'] = EduBoardSnapshot.fromDoc(doc, inkJson: ink.encodeJson(), revealedCount: 1);
     await tester.pumpWidget(_page(doc, archive));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('edu-board-more')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('edu-board-export')));
     await tester.pumpAndSettle();
     expect(find.text('Board A · 1 步 · 2 笔手写批注'), findsOneWidget);
@@ -1002,6 +1004,48 @@ void main() {
     expect(canvas().ink.strokes.single.points.single, expanded + local);
   });
 
+  testWidgets('overview keeps both edge columns in view when the dock gap would require sub-minimum zoom', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 780);
+    addTearDown(tester.view.reset);
+    final doc = parseEduBoard(
+      jsonEncode({
+        'id': 'overview',
+        'reveal': 'all',
+        'columns': [
+          for (var i = 1; i <= 5; i++)
+            {
+              'steps': [
+                {'id': 's$i', 'body': 'Card $i'},
+              ],
+            },
+        ],
+      }),
+    )!;
+    await tester.pumpWidget(_page(doc, _DelayedArchive()));
+    await tester.pumpAndSettle();
+    final initial = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+    initial.ink
+      ..begin(initial.layout.bounds.centerLeft - const Offset(100, 0), EduBoardTool.bluePen, 1)
+      ..end();
+    initial.onInkCommitted();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('tool-fit')));
+    await tester.pumpAndSettle();
+    for (final right in [false, true]) {
+      final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+      final camera = canvas.cameraListenable!.value;
+      expect(canvas.layout.columns, hasLength(5));
+      expect(camera.zoom, closeTo(EduBoardMetrics.minZoom, 0.001));
+      expect(camera.worldToScreen(canvas.layout.bounds.topLeft).dx, greaterThanOrEqualTo(-0.001));
+      expect(camera.worldToScreen(canvas.layout.bounds.topRight).dx, lessThanOrEqualTo(320.001));
+      if (!right) {
+        await tester.tap(find.byKey(const ValueKey('side-dock-flip')));
+        await tester.pumpAndSettle();
+      }
+    }
+  });
+
   testWidgets('fourth-column edge ink stays on step four across resize, reopen and export', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1600, 800);
@@ -1024,7 +1068,10 @@ void main() {
     tester.view.physicalSize = const Size(390, 1000);
     await tester.pumpAndSettle();
     expect(canvas().layout.steps['s4']!.rect.topLeft, origin);
-    expect(canvas().cameraListenable!.value.zoom, EduBoardCamera.baseZoomFor(tester.view.physicalSize));
+    // The default dock needs an 8px gap to the card, plus 8px at the opposite edge.
+    final dock = tester.getRect(find.byKey(const ValueKey('edu-board-side-pencase')));
+    final clearWidth = tester.view.physicalSize.width - dock.right - 16;
+    expect(canvas().cameraListenable!.value.zoom, closeTo(clearWidth / EduBoardMetrics.columnWidth, 0.001));
     await tester.pumpWidget(const SizedBox.shrink());
     final saved = archive.boards[doc.id]!;
     final reopened = saved.parseBoardDoc()!;

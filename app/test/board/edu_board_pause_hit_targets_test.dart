@@ -21,6 +21,7 @@ import 'package:dsh_app/ui/chat/voice/voice_bridge.dart';
 import 'package:dsh_app/ui/chat/voice/voice_controller.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -121,9 +122,11 @@ const _twoStepBoardJson = '''
 
 Widget _wrapApp(
   Widget child, {
+  Key? key,
   double textScale = 1.0,
   List<dynamic> overrides = const [],
 }) => ProviderScope(
+  key: key,
   overrides: overrides.cast(),
   child: MaterialApp(
     localizationsDelegates: L10n.localizationsDelegates,
@@ -209,6 +212,7 @@ void _expectButton(WidgetTester tester, Finder finder, String label) {
   final semantics = tester.getSemantics(finder).getSemanticsData();
   expect(semantics.label, label);
   expect(semantics.tooltip, isEmpty);
+  expect(semantics.hasAction(SemanticsAction.tap), isTrue, reason: '$finder must expose SemanticsAction.tap');
 }
 
 void main() {
@@ -399,14 +403,12 @@ void main() {
     await tester.tap(rail);
     await tester.pumpAndSettle();
     expect(tester.getSize(find.byType(EduBoardPage)).width, 840);
-    await tester.tap(find.byKey(const ValueKey('edu-board-tablet-handwrite')));
-    await tester.pumpAndSettle();
     expect(find.text('清批注(1)'), findsOneWidget);
     final flip = find.byKey(const ValueKey('side-dock-flip'));
     await tester.ensureVisible(flip);
     await tester.tap(flip);
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.byKey(const ValueKey('side-tool-blue')));
+    await tester.ensureVisible(find.byKey(const ValueKey('tool-blue')));
     await board.start(tester);
     expect(board.call.phase, CallPhase.listening);
     expect(tester.takeException(), isNull, reason: 'full-width tablet');
@@ -442,14 +444,12 @@ void main() {
     final board = _VoiceBoard();
     await tester.pumpWidget(_wrapApp(board.page()));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('edu-board-tablet-handwrite')));
-    await tester.pumpAndSettle();
     final flip = find.byKey(const ValueKey('side-dock-flip'));
     await tester.ensureVisible(flip);
     await tester.tap(flip);
     await tester.pumpAndSettle();
     final pen = find.byKey(const ValueKey('edu-board-side-pencase'));
-    await tester.ensureVisible(find.byKey(const ValueKey('side-tool-blue')));
+    await tester.ensureVisible(find.byKey(const ValueKey('tool-blue')));
     await board.start(tester);
     final hangup = tester.getRect(find.byKey(const ValueKey('voice-hangup')));
     expect(tester.getRect(pen).left, greaterThan(600));
@@ -843,9 +843,7 @@ void main() {
       await tester.pumpWidget(buildApp());
       await tester.pumpAndSettle();
 
-      // Enter tablet handwrite mode (which also keeps 1 cue pill), move pen case to right, and start active speaking call.
-      await tester.tap(find.byKey(const ValueKey('edu-board-tablet-handwrite')));
-      await tester.pumpAndSettle();
+      // Flip the default left pen case to the right edge and start an active speaking call.
       final flip = find.byKey(const ValueKey('side-dock-flip'));
       await tester.ensureVisible(flip);
       await tester.tap(flip);
@@ -953,4 +951,247 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets('short and narrow viewports keep pen case clear of sub-strip chips on both edges', (tester) async {
+    const closedBookJson = r'''
+{
+  "id": "short-viewport-substrip",
+  "title": "短屏与窄屏防遮挡测试",
+  "reveal": "step",
+  "ledgerKey": "math:short-viewport",
+  "columns": [
+    {
+      "id": "col1",
+      "title": "第一步",
+      "steps": [
+        {
+          "id": "s1",
+          "kind": "derivation",
+          "title": "求导推导",
+          "body": "把指数降为系数。",
+          "closedBook": {"prompt": "默写导数公式", "answer": "2x"},
+          "cues": [
+            {"id": "c1", "kind": "circle", "stepId": "s1", "target": "card", "note": "看这里"}
+          ]
+        },
+        {
+          "id": "s2",
+          "kind": "check",
+          "title": "代入检验",
+          "body": "代入 x = 1。"
+        }
+      ]
+    }
+  ]
+}
+''';
+    final doc = parseEduBoard(closedBookJson)!;
+
+    for (final cfg in [
+      (size: const Size(320, 568), scale: 1.3),
+      (size: const Size(667, 375), scale: 1.0),
+    ]) {
+      tester.view.physicalSize = cfg.size;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        _wrapApp(
+          EduBoardPage(
+            key: ValueKey(cfg.size),
+            doc: doc,
+            isStreaming: true,
+            onQuote: (_) {},
+          ),
+          textScale: cfg.scale,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final pen = find.byKey(const ValueKey('edu-board-side-pencase'));
+      final streaming = find.byKey(const ValueKey('edu-board-streaming-pill'));
+      final revealAll = find.byKey(const ValueKey('edu-board-reveal-all'));
+      final closedBook = find.byKey(const ValueKey('edu-board-closed-book'));
+      final clearCues = find.byKey(const ValueKey('edu-board-clear-cues'));
+
+      for (final rightSide in [false, true]) {
+        if (rightSide) {
+          final flip = find.byKey(const ValueKey('side-dock-flip'));
+          await tester.ensureVisible(flip);
+          await tester.tap(flip);
+          await tester.pumpAndSettle();
+        }
+        final penRect = tester.getRect(pen);
+        final topChromeRect = tester.getRect(find.byKey(const ValueKey('edu-board-top-chrome')));
+        expect(
+          penRect.top,
+          greaterThanOrEqualTo(topChromeRect.bottom),
+          reason: 'pen case must sit below top chrome at ${cfg.size} scale=${cfg.scale} right=$rightSide',
+        );
+        for (final chip in [streaming, closedBook, clearCues]) {
+          expect(chip, findsOneWidget);
+          expect(
+            penRect.overlaps(tester.getRect(chip)),
+            isFalse,
+            reason: '$chip must not overlap pen case at ${cfg.size} scale=${cfg.scale} right=$rightSide',
+          );
+        }
+        expect(
+          penRect.overlaps(tester.getRect(revealAll)),
+          isFalse,
+          reason: 'reveal-all must not overlap pen case at ${cfg.size} scale=${cfg.scale} right=$rightSide',
+        );
+        expect(revealAll.hitTestable(), findsOneWidget);
+        expect(closedBook.hitTestable(), findsOneWidget);
+        await tester.ensureVisible(clearCues);
+        await tester.pumpAndSettle();
+        expect(
+          penRect.overlaps(tester.getRect(clearCues)),
+          isFalse,
+          reason: 'scrolled clear-cues must not overlap pen case at ${cfg.size} scale=${cfg.scale} right=$rightSide',
+        );
+        expect(clearCues.hitTestable(), findsOneWidget);
+      }
+
+      // Tapping a sub-strip chip must execute rather than be intercepted by the pen case.
+      await tester.ensureVisible(clearCues);
+      await tester.pumpAndSettle();
+      await tester.tap(clearCues);
+      await tester.pumpAndSettle();
+      expect(clearCues, findsNothing);
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  testWidgets(
+    'active voice call on narrow portrait and landscape viewports keeps voice controls, sub-strip, and overflow menu clear of pen case',
+    (tester) async {
+      for (final cfg in [
+        (size: const Size(320, 640), scale: 1.3),
+        (size: const Size(667, 375), scale: 1.0),
+      ]) {
+        SharedPreferences.setMockInitialValues({});
+        tester.view.physicalSize = cfg.size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final board = _VoiceBoard();
+        await tester.pumpWidget(
+          _wrapApp(
+            board.page(),
+            key: ValueKey('voice-viewport-${cfg.size.width.toInt()}x${cfg.size.height.toInt()}'),
+            textScale: cfg.scale,
+          ),
+        );
+        await board.start(tester);
+
+        // Move into speaking phase so all 4 live voice controls + caption render.
+        board.audio.emit(const SpeechStart(over: false));
+        board.audio.emit(Utterance(Uint8List(44 + 32000), const Duration(seconds: 1)));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        board.conversation.reply('继续沿切线方向推导。', done: true);
+        await tester.pump();
+        board.out.emit(const SpeechOutStarted());
+        await tester.pumpAndSettle();
+        expect(board.call.phase, CallPhase.speaking);
+
+        final pen = find.byKey(const ValueKey('edu-board-side-pencase'));
+        final skip = find.byKey(const ValueKey('voice-skip'));
+        final bargeIn = find.byKey(const ValueKey('voice-bargein'));
+        final mute = find.byKey(const ValueKey('voice-mute'));
+        final hangup = find.byKey(const ValueKey('voice-hangup'));
+        final revealAll = find.byKey(const ValueKey('edu-board-reveal-all'));
+        final clearCues = find.byKey(const ValueKey('edu-board-clear-cues'));
+        final more = find.byKey(const ValueKey('edu-board-more'));
+
+        for (final rightSide in [false, true]) {
+          if (rightSide) {
+            final flip = find.byKey(const ValueKey('side-dock-flip'));
+            await tester.ensureVisible(flip);
+            await tester.tap(flip);
+            await tester.pumpAndSettle();
+          }
+          expect(tester.takeException(), isNull, reason: 'no overflow at ${cfg.size} right=$rightSide');
+          final penRect = tester.getRect(pen);
+          expect(
+            rightSide ? penRect.center.dx > cfg.size.width / 2 : penRect.center.dx < cfg.size.width / 2,
+            isTrue,
+            reason: 'pen case must dock on ${rightSide ? 'right' : 'left'} at ${cfg.size}',
+          );
+          for (final control in [skip, bargeIn, mute, hangup, revealAll, clearCues, more]) {
+            expect(
+              control.hitTestable(),
+              findsOneWidget,
+              reason: '$control must be hit-testable at ${cfg.size} right=$rightSide',
+            );
+            expect(
+              penRect.overlaps(tester.getRect(control)),
+              isFalse,
+              reason: '$control must not overlap pen case at ${cfg.size} right=$rightSide',
+            );
+          }
+        }
+
+        // Secondary utilities (including surface switch) stay reachable mid-call via overflow menu.
+        final container = ProviderScope.containerOf(tester.element(find.byType(EduBoardPage)));
+        final beforeSurface = resolveEduBoardSurface(
+          container.read(eduBoardActiveSurfaceProvider),
+          Theme.of(tester.element(find.byType(EduBoardPage))).brightness,
+        );
+        await tester.tap(more);
+        await tester.pumpAndSettle();
+        final surfaceItem = find.byKey(const ValueKey('edu-board-surface'));
+        expect(surfaceItem, findsOneWidget);
+        expect(find.byKey(const ValueKey('edu-board-export')), findsOneWidget);
+        await tester.tap(surfaceItem);
+        await tester.pumpAndSettle();
+        expect(container.read(eduBoardActiveSurfaceProvider), beforeSurface.next());
+        expect(board.call.phase, CallPhase.speaking);
+
+        await tester.tap(hangup);
+        await tester.pumpAndSettle();
+        expect(board.audio.calls, contains('callStop'));
+        expect(tester.takeException(), isNull);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      }
+    },
+  );
+
+  testWidgets('tapping voice call without a conversation shows floating notice without narrow-bar overflow or vertical jump', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      _wrapApp(
+        EduBoardPage(
+          doc: parseEduBoard(_twoStepBoardJson)!,
+          onQuote: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final closeTopBefore = tester.getTopLeft(find.byKey(const ValueKey('edu-board-close'))).dy;
+    final surfaceTopBefore = tester.getTopLeft(find.byKey(const ValueKey('edu-board-surface'))).dy;
+    final moreTopBefore = tester.getTopLeft(find.byKey(const ValueKey('edu-board-more'))).dy;
+
+    await tester.tap(find.byKey(const ValueKey('edu-board-voice-call')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const ValueKey('edu-board-notice')), findsOneWidget);
+    expect(find.byKey(const ValueKey('edu-board-voice-notice')), findsNothing);
+    expect(tester.getTopLeft(find.byKey(const ValueKey('edu-board-close'))).dy, closeTopBefore);
+    expect(tester.getTopLeft(find.byKey(const ValueKey('edu-board-surface'))).dy, surfaceTopBefore);
+    expect(tester.getTopLeft(find.byKey(const ValueKey('edu-board-more'))).dy, moreTopBefore);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }

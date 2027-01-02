@@ -125,7 +125,7 @@ extension on WidgetTester {
 
   EduBoardCanvas get canvas => widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
 
-  Future<void> openBoard({String tool = 'blue', bool side = false}) async {
+  Future<void> openBoard({String tool = 'blue', bool rightSide = false}) async {
     view.physicalSize = const Size(1280, 800);
     view.devicePixelRatio = 1;
     addTearDown(view.reset);
@@ -133,12 +133,11 @@ extension on WidgetTester {
     final archive = EduBoardArchive(rootDir: () async => throw StateError('No platform storage'));
     await pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive, onQuote: (_) {})));
     await pumpAndSettle();
-    if (side) {
-      await tapTool('edu-board-tablet-handwrite');
+    if (rightSide) {
+      await tapTool('side-dock-flip');
       await pumpAndSettle();
     }
-    final prefix = side ? 'side-' : '';
-    await tapTool('${prefix}tool-$tool');
+    await tapTool('tool-$tool');
     await pumpAndSettle();
   }
 }
@@ -582,11 +581,11 @@ void main() {
     });
 
     const hit = Offset(860, 260);
-    for (final prefix in ['', 'side-']) {
-      testWidgets('${prefix}tool-undo 100ms after a stylus erase undoes just the erase and preserves redo', (
+    for (final rightSide in [false, true]) {
+      testWidgets('${rightSide ? 'right' : 'left'} pen-case tool-undo 100ms after a stylus erase undoes just the erase and preserves redo', (
         tester,
       ) async {
-        await tester.openBoard(tool: 'eraser', side: prefix.isNotEmpty);
+        await tester.openBoard(tool: 'eraser', rightSide: rightSide);
         final cam = tester.canvas.cameraListenable!.value;
         final ink = tester.canvas.ink
           ..begin(cam.screenToWorld(hit), EduBoardTool.bluePen, cam.zoom)
@@ -599,11 +598,11 @@ void main() {
 
         await tester.penTap(hit);
         await tester.pump(const Duration(milliseconds: 80));
-        await tester.tapTool('${prefix}tool-undo');
+        await tester.tapTool('tool-undo');
         await tester.pump(const Duration(milliseconds: 400));
         expect(ink.strokes, before);
         expect(ink.canRedo, isTrue);
-        await tester.tapTool('${prefix}tool-redo');
+        await tester.tapTool('tool-redo');
         await tester.pumpAndSettle();
         expect(ink.strokes, [before.last]);
         expect(ink.canRedo, isFalse);
@@ -903,10 +902,8 @@ void main() {
       expect(reducedStroke.progress, 1.0);
       expect(reducedStroke.showNib, isFalse);
 
-      // Cycle board surface and toggle tablet handwriting mode cleanly in 1 frame.
+      // Cycle board surface and flip the default left pen case cleanly in 1 frame.
       await tester.tap(find.byKey(const ValueKey('edu-board-surface')));
-      await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('edu-board-tablet-handwrite')));
       await tester.pump();
       expect(find.byKey(const ValueKey('edu-board-side-pencase')), findsOneWidget);
 

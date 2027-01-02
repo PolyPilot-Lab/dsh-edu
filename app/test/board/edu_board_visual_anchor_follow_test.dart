@@ -116,6 +116,9 @@ EduBoardCanvas _canvas(WidgetTester tester) => tester.widget(find.byType(EduBoar
 EduBoardCard _card(WidgetTester tester) => tester.widget(find.byType(EduBoardCard));
 EduBoardCameraNotifier _camera(WidgetTester tester) => _canvas(tester).cameraListenable! as EduBoardCameraNotifier;
 
+// The pen case occupies the left edge. Start in the empty right gutter.
+Offset _canvasDragStart(WidgetTester tester) => tester.getTopRight(find.byType(EduBoardCanvas)) + const Offset(-4, 240);
+
 void _focus(WidgetTester tester, String stepId, EduCueTarget target) {
   tester.widget<EduBoardVoiceDock>(find.byType(EduBoardVoiceDock)).onCues([
     EduBoardCue(id: 'focus', kind: EduCueKind.focus, stepId: stepId, target: target),
@@ -209,6 +212,18 @@ void main() {
       companionWorldRect: const Rect.fromLTWH(0, 700, 20, 20),
     );
     expect(next, isNull);
+  });
+
+  test('fractional zoom does not pan twice for the same aligned title', () {
+    EduBoardCamera? follow(EduBoardCamera camera) => EduBoardCamera.followSubCardTarget(
+      current: camera,
+      viewport: _phone,
+      topInset: 78,
+      bottomInset: 126,
+      targetWorldRect: const Rect.fromLTWH(32, 67, 220, 20),
+    );
+    final aligned = follow(const EduBoardCamera(y: -250, zoom: 0.72))!;
+    expect(follow(aligned), isNull);
   });
 
   test('keep a fitting companion, pan both axes and leave an oversized section stable', () {
@@ -434,7 +449,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 650));
     final report = _card(tester).onVisualAnchorsMeasured!;
-    await tester.dragFrom(const Offset(16, 240), const Offset(0, 140));
+    await tester.dragFrom(_canvasDragStart(tester), const Offset(0, 140));
     await tester.pump();
     final camera = _camera(tester);
     final dragged = camera.value;
@@ -467,7 +482,7 @@ void main() {
       final (:doc, speech: _) = await _open(tester, reduced: true);
       final camera = _camera(tester);
       if (detached) {
-        await tester.dragFrom(const Offset(16, 240), const Offset(0, 80));
+        await tester.dragFrom(_canvasDragStart(tester), const Offset(0, 80));
         await tester.pump();
       }
       final before = camera.value;
@@ -706,7 +721,7 @@ void main() {
     await tester.drag(find.byType(Slider), const Offset(52, 0));
     await tester.pump();
     expect(find.text('试完继续'), findsOneWidget);
-    await tester.dragFrom(const Offset(16, 240), const Offset(0, 90));
+    await tester.dragFrom(_canvasDragStart(tester), const Offset(0, 90));
     await tester.pump();
     final camera = _camera(tester);
     final before = camera.value;
@@ -835,7 +850,7 @@ void main() {
 
     // Pan slightly up and left so the lab stays wholly inside the safe viewport
     // at the same zoom, detaching the camera from centered framing.
-    await tester.dragFrom(const Offset(16, 240), const Offset(-20, -40));
+    await tester.dragFrom(_canvasDragStart(tester), const Offset(-20, -40));
     await tester.pump();
     final dragged = camera.value;
     expect(dragged.zoom, settled.zoom);
@@ -1106,7 +1121,7 @@ void main() {
     })!;
     await _open(tester, initialDoc: doc, study: study, reduced: true);
     final camera = _camera(tester);
-    await tester.dragFrom(const Offset(16, 240), const Offset(0, 80));
+    await tester.dragFrom(_canvasDragStart(tester), const Offset(0, 80));
     await tester.pump();
     final dragged = camera.value;
     final back = find.byKey(const ValueKey('edu-board-return-live'));
