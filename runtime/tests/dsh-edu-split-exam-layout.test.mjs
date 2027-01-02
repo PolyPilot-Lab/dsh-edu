@@ -95,6 +95,127 @@ test("Bug #2: mid-paper singular Solution: / 解答： / 参考解答： strips 
   assert.ok(!JSON.stringify(endSolutions.questions).includes("The limit is 1"));
 });
 
+test("numbered solution steps do not replace the real second question", () => {
+  const raw = "1. Solve x+1=43.\nSolution:\n1. Subtract one.\n2. x=42\n2. Compute 3+4.";
+  const stripped = stripAnswerSpoilers(raw);
+  assert.equal(stripped.cleanText, "1. Solve x+1=43.\n[参考答案已按防剧透规则隐藏]\n2. Compute 3+4.");
+  assert.deepEqual(stripped.extractedInlineAnswers, [
+    { lineIndex: 1, text: "Solution:\n1. Subtract one.\n2. x=42" },
+  ]);
+  const { questions } = splitExam(raw);
+  assert.deepEqual(questions.map((q) => q.number), [1, 2]);
+  assert.equal(questions[1].text, "Compute 3+4.");
+});
+
+test("question pages exclude inline answers without mixing them into a paper's answer key", () => {
+  const [paper] = splitMultiPaperBundle(["1. 求 2+2 的计算结果。答案：4", "参考答案\n1. 四"]).papers;
+  assert.deepEqual(paper.questionPages, ["1. 求 2+2 的计算结果。 [参考答案已按防剧透规则隐藏]"]);
+  assert.equal(paper.split.strippedInlineCount, 1);
+  assert.equal(paper.answerKeyText, "参考答案\n1. 四");
+  assert.deepEqual(paper.extractedInlineAnswers, [
+    { sheet: 1, questionNumber: 1, lineIndex: 0, text: "答案：4" },
+  ]);
+});
+
+test("an inline solution spans pages until a clear question header, even on a short sheet", () => {
+  for (const next of ["2. 3+4?", "2. (5分) 求值。", "Q2. Solve.", "第2题 求值。"]) {
+    const pages = ["1. Solve x+1=43. Solution: subtract one.", "1. x=42", next];
+    const [paper] = splitMultiPaperBundle(pages).papers;
+    assert.deepEqual(paper.questionPages, ["1. Solve x+1=43. [参考答案已按防剧透规则隐藏]", "", next]);
+    assert.equal(paper.extractedInlineAnswers[0].text, "Solution: subtract one.\n1. x=42");
+    assert.deepEqual(paper.questions[1].sheetRange, [3, 3]);
+  }
+});
+
+test("an unanswered calculation after a completed step starts the next question", () => {
+  for (const [first, result, next, stem] of [
+    ["1. Solve x+1=43.", "1. x=42", "2. Compute 3+4.", "Compute 3+4."],
+    ["1、求 y。", "1、y = -5", "2、计算 (12 − 6) × 3。", "计算 (12 − 6) × 3。"],
+  ]) {
+    const pages = [`${first}\nSolution:`, `${result}\n${next}`];
+    const [paper] = splitMultiPaperBundle(pages).papers;
+    assert.deepEqual(paper.questionPages, [`${first}\n[参考答案已按防剧透规则隐藏]`, next]);
+    assert.deepEqual(paper.extractedInlineAnswers, [
+      { sheet: 1, questionNumber: 1, lineIndex: 1, text: `Solution:\n${result}` },
+    ]);
+    for (const split of [splitExam(pages), paper.split]) {
+      assert.deepEqual(split.questions.map((q) => q.number), [1, 2]);
+      assert.equal(split.questions[1].text, stem);
+      assert.deepEqual(split.questions[1].sheetRange, [2, 2]);
+    }
+  }
+});
+
+test("ambiguous numbered work stays hidden even when it starts with a calculation verb", () => {
+  for (const work of [
+    "1. x=42\n2. Compute 3+4=7.",
+    "1. x=42\n2. 计算得到 7。",
+    "1. x=42\n2. 3+4.",
+    "1. Let y = 8.\n2. Evaluate 8/2.\n3. y/2=4.",
+    "1. Substitute the values.\n2. Compute 3+4.\n3. The result is 7.",
+  ]) {
+    const [paper] = splitMultiPaperBundle(["1. Solve.\nSolution:", work]).papers;
+    assert.deepEqual(paper.questionPages, ["1. Solve.\n[参考答案已按防剧透规则隐藏]", ""]);
+    assert.equal(paper.extractedInlineAnswers[0].text, `Solution:\n${work}`);
+  }
+});
+
+test("a numbered stem with its own inline answer ends the preceding solution steps", () => {
+  for (const [next, stem, answer] of [
+    ["2. Compute 3+4. Answer: 7", "Compute 3+4.", "Answer: 7"],
+    ["2. 求函数的导数。答案：2x", "求函数的导数。", "答案：2x"],
+  ]) {
+    const pages = ["1. Solve x+1=43.\nSolution:\n1. x=42", next];
+    const [paper] = splitMultiPaperBundle(pages).papers;
+    const hiddenStem = `${stem} [参考答案已按防剧透规则隐藏]`;
+    assert.deepEqual(paper.questionPages, ["1. Solve x+1=43.\n[参考答案已按防剧透规则隐藏]", `2. ${hiddenStem}`]);
+    assert.deepEqual(paper.extractedInlineAnswers, [
+      { sheet: 1, questionNumber: 1, lineIndex: 1, text: "Solution:\n1. x=42" },
+      { sheet: 2, questionNumber: 2, lineIndex: 0, text: answer },
+    ]);
+    for (const split of [splitExam(pages), paper.split]) {
+      assert.deepEqual(split.questions.map((q) => q.number), [1, 2]);
+      assert.equal(split.questions[1].text, hiddenStem);
+    }
+  }
+});
+
+test("an answer key starting above the last question number stays out of question pages", () => {
+  const pages = ["1. Find something.", "Answer Key:\n2. B\n3. C"];
+  const [paper] = splitMultiPaperBundle(pages).papers;
+  assert.deepEqual(paper.questionPages, [pages[0]]);
+  assert.deepEqual(paper.answerPages, [pages[1]]);
+  assert.equal(paper.answerKeyText, pages[1]);
+  assert.deepEqual(paper.extractedInlineAnswers, []);
+  assert.deepEqual(splitExam(pages).questions.map((q) => q.text), ["Find something."]);
+});
+
+test("solution suppression crosses sheets, preserving source pages and resetting at a new paper", () => {
+  const pages = [
+    "2023 Final Exam\n1. Solve x+1=43.",
+    "Solution:",
+    "1. Subtract one.\n2. x=42\nPage 7",
+    "Check: 42+1=43.\n2. Compute 3+4.\nSolution:\n3+4=7",
+  ];
+  const [first, second] = splitMultiPaperBundle([...pages, "2024 Final Exam\n1. Find the sum. Answer: 8"]).papers;
+  assert.deepEqual(first.sheetRange, [1, 4]);
+  assert.deepEqual(first.questionPages, [
+    pages[0], "[参考答案已按防剧透规则隐藏]", "", "2. Compute 3+4.\n[参考答案已按防剧透规则隐藏]",
+  ]);
+  assert.deepEqual(first.extractedInlineAnswers.map((a) => [a.sheet, a.questionNumber, a.text]), [
+    [2, 1, "Solution:\n1. Subtract one.\n2. x=42\nPage 7\nCheck: 42+1=43."],
+    [4, 2, "Solution:\n3+4=7"],
+  ]);
+  assert.deepEqual(second.questionPages, ["2024 Final Exam\n1. Find the sum. [参考答案已按防剧透规则隐藏]"]);
+  assert.equal(second.extractedInlineAnswers[0].sheet, 5);
+  for (const split of [splitExam(pages), first.split]) {
+    assert.equal(split.strippedInlineCount, 2);
+    assert.deepEqual(split.questions.map((q) => q.number), [1, 2]);
+    assert.doesNotMatch(JSON.stringify(split.questions), /Subtract|42/);
+    assert.equal(split.questions[1].sourceRef, "p.8 (sheet 4)");
+  }
+});
+
 test("reorderTwoColumnLines orders full-width header -> left col -> right col -> full-width footer", () => {
   // Interleaved row-by-row PDF extraction of a 2-column A4 exam page (width = 595pt).
   const interleaved = [

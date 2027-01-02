@@ -34,6 +34,15 @@ const SECTION_HEAD_RE =
 const Q_HEAD_RE =
   /^\s*(?:第\s*(\d{1,3})\s*题\s*[:：.、]?|[Qq]\s*(\d{1,3})\s*[.、:：)]|(\d{1,3})\s*[.、．])\s*(.*)$/;
 
+const BARE_STEP_RE = /^\d+\s*[.、．](?!\s*[（(]\s*\d+\s*分)/;
+const NUMERIC_RESULT_RE = /^\d+\s*[.、．]\s*[a-z]\w*\s*[=＝]\s*[+−-]?\d+(?:\.\d+)?[.。]?$/i;
+const OPERAND = String.raw`[(（]*[+−-]?\d+(?:\.\d+)?[)）]*`;
+const CALCULATION_STEM_RE = new RegExp(
+  String.raw`^(?:(?:compute|calculate|evaluate)\b|(?:请)?(?:计算|求值))[:：]?\s*${OPERAND}(?:\s*[+−*/×÷^-]\s*${OPERAND})+[.。]?$`,
+  "i",
+);
+const TRAILING_SOLUTION_RE = /^(?:[【\[]\s*)?(?:Solution|参考解答|解答|解析|详解|解)/i;
+
 // Bare choice option prefix used to avoid mistaking 2-column MCQ options (A./B./C./D.) for 2-column page layout.
 const OPTION_PREFIX_RE = /^\s*[A-DＡ-Ｄ]\s*[.．、)）]/;
 
@@ -65,9 +74,8 @@ function parseTopLevelQuestionNum(line) {
 function isContinuationSolutionBlock(lines, idx, lastQuestionNum) {
   if (lastQuestionNum <= 0) return false;
   const trimmed = String(lines[idx] || "").trim();
-  // Only colon-terminated labels (like `参考解答：`) can act as an inline mid-paper solution;
-  // bare divider headers (`参考答案`, `Answer Key`, `Solutions`) are standalone section dividers.
-  if (!/[:：]\s*$/.test(trimmed)) return false;
+  // Only ambiguous inline labels like `参考解答：` can resume the exam, never `Answer Key:`.
+  if (!/[:：]$/.test(trimmed) || !INLINE_BLOCK_START_RE.test(trimmed)) return false;
   for (let j = idx + 1; j < lines.length; j++) {
     const nextTrim = String(lines[j] || "").trim();
     if (!nextTrim) continue;
@@ -125,27 +133,39 @@ export function computePageShift(pages) {
  * single-question `Solution:` / `解答：` block.
  */
 export function stripAnswerSpoilers(text) {
+  const state = new SpoilerState();
+  const stripped = stripPage(text, state, 1);
+  state.flush();
+  return {
+    ...stripped,
+    extractedInlineAnswers: state.answers.map(({ lineIndex, text }) => ({ lineIndex, text })),
+  };
+}
+
+// A solution can span sheets, but never papers.
+class SpoilerState {
+  lastQuestionNum = 0;
+  active = null;
+  answers = [];
+
+  start(sheet, lineIndex, text) {
+    this.active = { sheet, lineIndex, questionNumber: this.lastQuestionNum || null, lines: [text], step: 0 };
+  }
+
+  flush() {
+    if (!this.active) return;
+    const { sheet, lineIndex, questionNumber, lines } = this.active;
+    this.answers.push({ sheet, lineIndex, questionNumber, text: lines.join("\n") });
+    this.active = null;
+  }
+}
+
+function stripPage(text, state, sheet) {
   const lines = String(text || "").split(/\r?\n/);
   const out = [];
-  const extractedInlineAnswers = [];
   let strippedAnswerSection = false;
   let extractedAnswerSection = "";
   let strippedInlineCount = 0;
-  let inInlineSolution = false;
-  let activeInlineLines = null;
-  let activeInlineLineIndex = -1;
-  let lastQuestionNum = 0;
-
-  function flushInlineSolution() {
-    if (activeInlineLines !== null) {
-      const joined = activeInlineLines.join("\n").trim();
-      if (joined) {
-        extractedInlineAnswers.push({ lineIndex: activeInlineLineIndex, text: joined });
-      }
-      activeInlineLines = null;
-      activeInlineLineIndex = -1;
-    }
-  }
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -153,59 +173,58 @@ export function stripAnswerSpoilers(text) {
 
     // 1. Standalone answer-key divider -> truncate remainder UNLESS it's a colon-terminated
     //    mid-paper single-question solution followed by the next numbered question.
-    if (isAnswerSectionDividerLine(trimmed) && !isContinuationSolutionBlock(lines, i, lastQuestionNum)) {
-      flushInlineSolution();
+    if (isAnswerSectionDividerLine(trimmed) && !isContinuationSolutionBlock(lines, i, state.lastQuestionNum)) {
+      state.flush();
       strippedAnswerSection = true;
       extractedAnswerSection = lines.slice(i).join("\n").trim();
       break;
     }
 
-    // 2. Inside a multi-line inline solution block: keep suppressing until a major section
-    //    header or the next continuing top-level question (avoiding numbered steps `1.`/`2.`
-    //    inside Q6's solution from prematurely terminating suppression and leaking spoilers).
-    if (inInlineSolution) {
-      const nextQNum = parseTopLevelQuestionNum(trimmed);
-      const resumesExam =
-        SECTION_HEAD_RE.test(trimmed) ||
-        (nextQNum !== null && (lastQuestionNum === 0 || nextQNum > lastQuestionNum));
-      if (resumesExam) {
-        flushInlineSolution();
-        inInlineSolution = false;
-        // fall through to process this new question/section line
-      } else {
-        if (activeInlineLines !== null && trimmed) activeInlineLines.push(trimmed);
+    // A restarted list of bare steps can outgrow Q1. A repeated number, an
+    // explicit Q/第...题 prefix or a points label can resume the exam.
+    const section = SECTION_HEAD_RE.test(trimmed);
+    const num = parseTopLevelQuestionNum(trimmed);
+    const trailingMatch = TRAILING_INLINE_ANSWER_RE.exec(line);
+    if (state.active) {
+      // A stem with its own answer starts a question; `2. Answer: 42` alone may still be a step.
+      const answeredStem = trailingMatch && Q_HEAD_RE.exec(line.slice(0, trailingMatch.index))?.[4];
+      const step = num !== null && BARE_STEP_RE.test(trimmed) && !/[?？]$/.test(trimmed) && !answeredStem;
+      const continuesSteps = step && state.active.step > 0 && num === state.active.step + 1;
+      // A calculation can itself be a step. Require a finished result followed by
+      // a fresh, unevaluated prompt; ambiguous bare list entries remain hidden.
+      const newCalculation = continuesSteps &&
+        num === state.lastQuestionNum + 1 &&
+        NUMERIC_RESULT_RE.test(state.active.lines.at(-1)) &&
+        CALCULATION_STEM_RE.test(trimmed.match(Q_HEAD_RE)[4]);
+      if (!section && (num === null || num <= state.lastQuestionNum || (continuesSteps && !newCalculation))) {
+        if (step) state.active.step = num;
+        if (trimmed) state.active.lines.push(trimmed);
         continue;
       }
+      state.flush();
     }
 
     // 3. Full-line inline answer / solution starter (`Solution:`, `解答：`, `【答案】`, etc.)
     if (INLINE_BLOCK_START_RE.test(trimmed)) {
       strippedInlineCount++;
-      inInlineSolution = true;
-      activeInlineLineIndex = i;
-      activeInlineLines = [trimmed];
+      state.start(sheet, i, trimmed);
       out.push("[参考答案已按防剧透规则隐藏]");
       continue;
     }
 
     // Track current question/section progression for continuation checks.
-    if (SECTION_HEAD_RE.test(trimmed)) {
-      lastQuestionNum = 0;
-    } else {
-      const qNum = parseTopLevelQuestionNum(trimmed);
-      if (qNum !== null && qNum > lastQuestionNum) {
-        lastQuestionNum = qNum;
-      }
+    if (section) {
+      state.lastQuestionNum = 0;
+    } else if (num !== null && num > state.lastQuestionNum) {
+      state.lastQuestionNum = num;
     }
 
     // 4. Same-line trailing inline answer (whitespace, bracketed, OR punctuation-adjacent)
-    const trailingMatch = TRAILING_INLINE_ANSWER_RE.exec(line);
     if (trailingMatch) {
       strippedInlineCount++;
       const captured = trailingMatch[0].trim();
-      if (captured) {
-        extractedInlineAnswers.push({ lineIndex: i, text: captured });
-      }
+      state.start(sheet, i, captured);
+      if (!/[:：]$/.test(captured) && !TRAILING_SOLUTION_RE.test(captured)) state.flush();
       const prefix = line.slice(0, trailingMatch.index).trimEnd();
       out.push(`${prefix} [参考答案已按防剧透规则隐藏]`.trimStart());
       continue;
@@ -213,13 +232,10 @@ export function stripAnswerSpoilers(text) {
 
     out.push(line);
   }
-  flushInlineSolution();
-
   return {
     cleanText: out.join("\n").trim(),
     strippedAnswerSection,
     strippedInlineCount,
-    extractedInlineAnswers,
     extractedAnswerSection,
   };
 }
@@ -481,7 +497,8 @@ export function splitMultiPaperBundle(pages, { bundleId = "exam" } = {}) {
     endSheet: 1,
     inAnswerSection: false,
     seenQuestions: 0,
-    questionPages: [],
+    spoilers: new SpoilerState(),
+    strippedPages: [],
     answerPages: [],
   };
 
@@ -507,7 +524,8 @@ export function splitMultiPaperBundle(pages, { bundleId = "exam" } = {}) {
           endSheet: sheet,
           inAnswerSection: false,
           seenQuestions: 0,
-          questionPages: [],
+          spoilers: new SpoilerState(),
+          strippedPages: [],
           answerPages: [],
         };
       } else if (current.title === null) {
@@ -523,32 +541,34 @@ export function splitMultiPaperBundle(pages, { bundleId = "exam" } = {}) {
       continue;
     }
 
-    const stripped = stripAnswerSpoilers(pageText);
+    const stripped = stripPage(pageText, current.spoilers, sheet);
+    if (!stripped.strippedAnswerSection || stripped.cleanText) {
+      current.strippedPages.push(stripped);
+      current.seenQuestions += countQuestionStartsInPage(stripped.cleanText);
+    }
     if (stripped.strippedAnswerSection) {
       current.inAnswerSection = true;
-      if (stripped.cleanText) {
-        current.questionPages.push(stripped.cleanText);
-        current.seenQuestions += countQuestionStartsInPage(stripped.cleanText);
-      }
       if (stripped.extractedAnswerSection) {
         current.answerPages.push(stripped.extractedAnswerSection);
       }
-    } else {
-      current.questionPages.push(pageText);
-      current.seenQuestions += countQuestionStartsInPage(stripped.cleanText);
     }
   }
   buckets.push(current);
 
   const papers = buckets.map((b, idx) => {
     const paperId = buckets.length > 1 ? `${bundleId}-p${idx + 1}` : bundleId;
-    const split = splitExam(b.questionPages, { paperId });
+    b.spoilers.flush();
+    // Page numbers may be inside suppressed text. Use original sheets for
+    // provenance, but only the already stripped lines for question bodies.
+    const pages = rawPages.slice(b.startSheet - 1, b.startSheet - 1 + b.strippedPages.length);
+    const split = splitExamPages(pages, paperId, b.strippedPages);
     const answerKeyText = b.answerPages.map((p) => p.trim()).filter(Boolean).join("\n\n");
     return {
       paperId,
       title: b.title || paperId,
       sheetRange: [b.startSheet, b.endSheet],
-      questionPages: b.questionPages,
+      questionPages: b.strippedPages.map((page) => page.cleanText),
+      extractedInlineAnswers: b.spoilers.answers,
       answerPages: b.answerPages,
       answerKeyText: answerKeyText || null,
       hasAnswerKey: Boolean(answerKeyText),
@@ -586,6 +606,11 @@ function formatSourceRef(item) {
  */
 export function splitExam(input, { paperId = "exam-1" } = {}) {
   const pages = Array.isArray(input) ? input.map(normalizePageInput) : [normalizePageInput(input)];
+  return splitExamPages(pages, paperId);
+}
+
+function splitExamPages(pages, paperId, strippedPages) {
+  const state = new SpoilerState();
   const pageShift = computePageShift(pages);
   const blankSheets = [];
   const taggedLines = [];
@@ -599,10 +624,10 @@ export function splitExam(input, { paperId = "exam-1" } = {}) {
     const raw = pages[i].trim();
 
     // Check answer-section divider FIRST before blank/OCR threshold so 4-char "参考答案" pages trigger truncation!
-    const stripped = stripAnswerSpoilers(raw);
+    const stripped = strippedPages?.[i] ?? stripPage(raw, state, sheet);
+    strippedInlineCount += stripped.strippedInlineCount;
     if (stripped.strippedAnswerSection) {
       strippedAnswerSection = true;
-      strippedInlineCount += stripped.strippedInlineCount;
       if (stripped.cleanText) {
         for (const line of stripped.cleanText.split(/\r?\n/)) {
           taggedLines.push({ sheet, printedPage, line });
@@ -611,12 +636,11 @@ export function splitExam(input, { paperId = "exam-1" } = {}) {
       break;
     }
 
-    if (raw.length < 12) {
+    if (raw.length < 12 && !stripped.strippedInlineCount && !countQuestionStartsInPage(stripped.cleanText)) {
       blankSheets.push({ sheet, printedPage, reason: "blank_or_scan_needs_ocr" });
       continue;
     }
 
-    strippedInlineCount += stripped.strippedInlineCount;
     for (const line of stripped.cleanText.split(/\r?\n/)) {
       taggedLines.push({ sheet, printedPage, line });
     }

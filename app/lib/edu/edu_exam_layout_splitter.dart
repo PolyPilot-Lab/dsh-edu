@@ -61,6 +61,22 @@ final RegExp _pageNumberStripRe = RegExp(
 
 final RegExp _titleKeyNoiseRe = RegExp(r'[\s,，、·•\-—–:：]+');
 final RegExp _colonEndRe = RegExp(r'[:：]\s*$');
+final RegExp _bareStepRe = RegExp(r'^\d+\s*[.、．](?!\s*[（(]\s*\d+\s*分)');
+final RegExp _numericResultRe = RegExp(
+  r'^\d+\s*[.、．]\s*[a-z]\w*\s*[=＝]\s*[+−-]?\d+(?:\.\d+)?[.。]?$',
+  caseSensitive: false,
+);
+const _operand = r'[(（]*[+−-]?\d+(?:\.\d+)?[)）]*';
+final RegExp _calculationStemRe = RegExp(
+  r'^(?:(?:compute|calculate|evaluate)\b|(?:请)?(?:计算|求值))[:：]?\s*'
+  '$_operand'
+  r'(?:\s*[+−*/×÷^-]\s*'
+  '$_operand'
+  r')+[.。]?$',
+  caseSensitive: false,
+);
+final RegExp _questionEndRe = RegExp(r'[?？]$');
+final RegExp _trailingSolutionRe = RegExp(r'^(?:[【\[]\s*)?(?:Solution|参考解答|解答|解析|详解|解)', caseSensitive: false);
 
 /// A positioned text line extracted from a page (normalized `0..1` or page-point coordinates).
 final class EduPositionedLine {
@@ -111,8 +127,13 @@ final class EduExtractedInlineAnswer {
   const EduExtractedInlineAnswer({
     required this.lineIndex,
     required this.text,
+    this.sheet = 1,
+    this.questionNumber,
   });
 
+  /// One-based sheet in the source document where the answer starts.
+  final int sheet;
+  final int? questionNumber;
   final int lineIndex;
   final String text;
 }
@@ -144,6 +165,7 @@ final class EduSplitPaperSlice {
     required this.endSheet,
     required this.questionPages,
     required this.answerPages,
+    this.extractedInlineAnswers = const [],
     this.answerKeyText,
   });
 
@@ -153,6 +175,7 @@ final class EduSplitPaperSlice {
   final int endSheet;
   final List<String> questionPages;
   final List<String> answerPages;
+  final List<EduExtractedInlineAnswer> extractedInlineAnswers;
   final String? answerKeyText;
 
   bool get hasAnswerKey => answerKeyText != null && answerKeyText!.isNotEmpty;
@@ -194,7 +217,8 @@ int? _parseTopLevelQuestionNum(String line) {
 bool _isContinuationSolutionBlock(List<String> lines, int idx, int lastQuestionNum) {
   if (lastQuestionNum <= 0) return false;
   final trimmed = lines[idx].trim();
-  if (!_colonEndRe.hasMatch(trimmed)) return false;
+  // Only ambiguous inline labels like `参考解答：` can resume the exam, never `Answer Key:`.
+  if (!_colonEndRe.hasMatch(trimmed) || !_inlineBlockStartRe.hasMatch(trimmed)) return false;
   for (var j = idx + 1; j < lines.length; j++) {
     final nextTrim = lines[j].trim();
     if (nextTrim.isEmpty) continue;
@@ -205,31 +229,48 @@ bool _isContinuationSolutionBlock(List<String> lines, int idx, int lastQuestionN
   return false;
 }
 
+// A solution can span sheets, but never papers.
+class _SpoilerState {
+  int lastQuestionNum = 0;
+  int step = 0;
+  int startSheet = 1;
+  int startLine = 0;
+  final lines = <String>[];
+  final answers = <EduExtractedInlineAnswer>[];
+
+  void start(int sheet, int lineIndex, String text) {
+    startSheet = sheet;
+    startLine = lineIndex;
+    step = 0;
+    lines.add(text);
+  }
+
+  void flush() {
+    if (lines.isEmpty) return;
+    answers.add(
+      EduExtractedInlineAnswer(
+        sheet: startSheet,
+        questionNumber: lastQuestionNum == 0 ? null : lastQuestionNum,
+        lineIndex: startLine,
+        text: lines.join('\n'),
+      ),
+    );
+    lines.clear();
+  }
+}
+
 EduInlineSpoilerStripResult _stripSpoilersInternal(
   String text, {
   required bool truncateAnswerSection,
+  _SpoilerState? paper,
+  int sheet = 1,
 }) {
+  final state = paper ?? _SpoilerState();
   final lines = text.split(RegExp(r'\r?\n'));
   final out = <String>[];
-  final extractedInline = <EduExtractedInlineAnswer>[];
   var strippedAnswerSection = false;
   var extractedAnswerSection = '';
   var strippedInlineCount = 0;
-  var inInlineSolution = false;
-  List<String>? activeInlineLines;
-  var activeInlineLineIndex = -1;
-  var lastQuestionNum = 0;
-
-  void flushInline() {
-    if (activeInlineLines != null) {
-      final joined = activeInlineLines!.join('\n').trim();
-      if (joined.isNotEmpty) {
-        extractedInline.add(EduExtractedInlineAnswer(lineIndex: activeInlineLineIndex, text: joined));
-      }
-      activeInlineLines = null;
-      activeInlineLineIndex = -1;
-    }
-  }
 
   for (var i = 0; i < lines.length; i++) {
     final line = lines[i];
@@ -237,53 +278,57 @@ EduInlineSpoilerStripResult _stripSpoilersInternal(
 
     if (truncateAnswerSection &&
         isEduAnswerSectionDividerLine(trimmed) &&
-        !_isContinuationSolutionBlock(lines, i, lastQuestionNum)) {
-      flushInline();
+        !_isContinuationSolutionBlock(lines, i, state.lastQuestionNum)) {
+      state.flush();
       strippedAnswerSection = true;
       extractedAnswerSection = lines.sublist(i).join('\n').trim();
       break;
     }
 
-    if (inInlineSolution) {
-      final nextQNum = _parseTopLevelQuestionNum(trimmed);
-      final resumesExam = _sectionHeadRe.hasMatch(trimmed) ||
-          (nextQNum != null && (lastQuestionNum == 0 || nextQNum > lastQuestionNum));
-      if (resumesExam) {
-        flushInline();
-        inInlineSolution = false;
-      } else {
-        if (activeInlineLines != null && trimmed.isNotEmpty) {
-          activeInlineLines!.add(trimmed);
-        }
+    // A restarted list of bare steps can outgrow Q1. Repeated numbering,
+    // explicit question prefixes and points labels can resume the exam.
+    final section = _sectionHeadRe.hasMatch(trimmed);
+    final num = _parseTopLevelQuestionNum(trimmed);
+    final trailing = _trailingInlineAnswerRe.firstMatch(line);
+    if (state.lines.isNotEmpty) {
+      // A stem with its own answer starts a question; `2. Answer: 42` alone may still be a step.
+      final answeredStem =
+          trailing != null && _qHeadRe.firstMatch(line.substring(0, trailing.start))?.group(4)?.isNotEmpty == true;
+      final step = num != null && _bareStepRe.hasMatch(trimmed) && !_questionEndRe.hasMatch(trimmed) && !answeredStem;
+      final continuesSteps = step && state.step > 0 && num == state.step + 1;
+      // A calculation can itself be a step. Require a finished result followed by
+      // a fresh, unevaluated prompt; ambiguous bare list entries remain hidden.
+      final newCalculation =
+          continuesSteps &&
+          num == state.lastQuestionNum + 1 &&
+          _numericResultRe.hasMatch(state.lines.last) &&
+          _calculationStemRe.hasMatch(_qHeadRe.firstMatch(trimmed)!.group(4)!);
+      if (!section && (num == null || num <= state.lastQuestionNum || (continuesSteps && !newCalculation))) {
+        if (step) state.step = num;
+        if (trimmed.isNotEmpty) state.lines.add(trimmed);
         continue;
       }
+      state.flush();
     }
 
     if (_inlineBlockStartRe.hasMatch(trimmed)) {
       strippedInlineCount++;
-      inInlineSolution = true;
-      activeInlineLineIndex = i;
-      activeInlineLines = [trimmed];
+      state.start(sheet, i, trimmed);
       out.add(kEduHiddenInlineAnswerPlaceholder);
       continue;
     }
 
-    if (_sectionHeadRe.hasMatch(trimmed)) {
-      lastQuestionNum = 0;
-    } else {
-      final qNum = _parseTopLevelQuestionNum(trimmed);
-      if (qNum != null && qNum > lastQuestionNum) {
-        lastQuestionNum = qNum;
-      }
+    if (section) {
+      state.lastQuestionNum = 0;
+    } else if (num != null && num > state.lastQuestionNum) {
+      state.lastQuestionNum = num;
     }
 
-    final trailing = _trailingInlineAnswerRe.firstMatch(line);
     if (trailing != null) {
       strippedInlineCount++;
       final captured = trailing.group(0)!.trim();
-      if (captured.isNotEmpty) {
-        extractedInline.add(EduExtractedInlineAnswer(lineIndex: i, text: captured));
-      }
+      state.start(sheet, i, captured);
+      if (!_colonEndRe.hasMatch(captured) && !_trailingSolutionRe.hasMatch(captured)) state.flush();
       final prefix = line.substring(0, trailing.start).trimRight();
       out.add('$prefix $kEduHiddenInlineAnswerPlaceholder'.trimLeft());
       continue;
@@ -291,13 +336,13 @@ EduInlineSpoilerStripResult _stripSpoilersInternal(
 
     out.add(line);
   }
-  flushInline();
+  if (paper == null) state.flush();
 
   return EduInlineSpoilerStripResult(
     cleanText: out.join('\n').trim(),
     strippedAnswerSection: strippedAnswerSection,
     strippedInlineCount: strippedInlineCount,
-    extractedInlineAnswers: List.unmodifiable(extractedInline),
+    extractedInlineAnswers: paper == null ? List.unmodifiable(state.answers) : const [],
     extractedAnswerSection: extractedAnswerSection,
   );
 }
@@ -568,6 +613,7 @@ class _PaperBucket {
   int endSheet;
   bool inAnswerSection = false;
   int seenQuestions = 0;
+  final spoilers = _SpoilerState();
   final List<String> questionPages = <String>[];
   final List<String> answerPages = <String>[];
 }
@@ -616,19 +662,21 @@ EduMultiPaperSplitResult splitMultiPaperDocument(
       continue;
     }
 
-    final stripped = stripInlineAnswerSpoilers(pageText);
+    final stripped = _stripSpoilersInternal(
+      pageText,
+      truncateAnswerSection: true,
+      paper: current.spoilers,
+      sheet: sheet,
+    );
+    if (!stripped.strippedAnswerSection || stripped.cleanText.isNotEmpty) {
+      current.questionPages.add(stripped.cleanText);
+      current.seenQuestions += _countQuestionStarts(stripped.cleanText);
+    }
     if (stripped.strippedAnswerSection) {
       current.inAnswerSection = true;
-      if (stripped.cleanText.isNotEmpty) {
-        current.questionPages.add(stripped.cleanText);
-        current.seenQuestions += _countQuestionStarts(stripped.cleanText);
-      }
       if (stripped.extractedAnswerSection.isNotEmpty) {
         current.answerPages.add(stripped.extractedAnswerSection);
       }
-    } else {
-      current.questionPages.add(pageText);
-      current.seenQuestions += _countQuestionStarts(stripped.cleanText);
     }
   }
   buckets.add(current);
@@ -636,6 +684,7 @@ EduMultiPaperSplitResult splitMultiPaperDocument(
   final papers = <EduSplitPaperSlice>[];
   for (var i = 0; i < buckets.length; i++) {
     final b = buckets[i];
+    b.spoilers.flush();
     final paperId = buckets.length > 1 ? '$bundleId-p${i + 1}' : bundleId;
     final answerKey = b.answerPages.map((p) => p.trim()).where((p) => p.isNotEmpty).join('\n\n');
     papers.add(
@@ -645,6 +694,7 @@ EduMultiPaperSplitResult splitMultiPaperDocument(
         startSheet: b.startSheet,
         endSheet: b.endSheet,
         questionPages: List.unmodifiable(b.questionPages),
+        extractedInlineAnswers: List.unmodifiable(b.spoilers.answers),
         answerPages: List.unmodifiable(b.answerPages),
         answerKeyText: answerKey.isEmpty ? null : answerKey,
       ),
