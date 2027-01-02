@@ -2736,7 +2736,8 @@ class _MessageRow extends StatelessWidget {
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(color: DshColors.of(context).textTertiary),
               ),
             ),
-          if (message.reasoning case final reasoning? when reasoning.isNotEmpty) ThinkingPill(reasoning: reasoning),
+          if (message.reasoning case final reasoning? when reasoning.isNotEmpty)
+            ThinkingPill(reasoning: reasoning, edu: false),
           _Shown(chatId: chatId, message: message),
           ?_usage(),
           ?_tools(),
@@ -2773,7 +2774,8 @@ class _MessageRow extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 4),
-          if (message.reasoning case final reasoning? when reasoning.isNotEmpty) ThinkingPill(reasoning: reasoning),
+          if (message.reasoning case final reasoning? when reasoning.isNotEmpty)
+            ThinkingPill(reasoning: reasoning, edu: false),
           Opacity(
             opacity: user ? 0.78 : 1,
             child: _Shown(chatId: chatId, message: message, indent: indent),
@@ -3584,6 +3586,7 @@ class _StreamingReplyState extends State<_StreamingReply> {
               active: active,
               streaming: true,
               meta: _clock,
+              edu: false,
             );
           },
         ),

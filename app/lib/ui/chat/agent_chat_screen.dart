@@ -23,6 +23,7 @@ import '../../state/commands_state.dart';
 import '../../state/composer_quote.dart';
 import '../../state/connection_state.dart';
 import '../../state/draft_store.dart';
+import '../../state/edu_edition.dart';
 import '../../state/hosts_state.dart' show activeHostProvider, hostLabel;
 import '../../state/run_activity.dart';
 import '../../state/session_search.dart' show folderLabel;
@@ -330,6 +331,10 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
     }
     // With pictures or a quote the line is a message, even if it starts with "/".
     if (drafts.isEmpty && quote == null) {
+      if (ref.read(eduEditionProvider) && isEduHiddenAgentCommand(typed)) {
+        showBriefNotice(context, context.l10n.stateCommandMissing);
+        return;
+      }
       final palette = _palette(_commandsOf(view));
       if (palette case PaletteMatches(:final commands, typed: true) when commands.isNotEmpty) {
         return _pick(commands.first);
@@ -601,6 +606,7 @@ class _AgentChatScreenState extends ConsumerState<AgentChatScreen> with WidgetsB
       shown,
       agent: _label(view.backendId),
       channels: agentHasChannels(_backendInfo(view.backendId)),
+      edu: ref.watch(eduEditionProvider),
     );
   }
 

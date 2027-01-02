@@ -186,6 +186,7 @@ class SettingsSearchIndex {
   }) {
     final harmony = !desktop && !androidFeatures && !ios;
     for (final spot in spots) {
+      if (edu && (spot.page == SettingsPageId.engine || spot.opens == SettingsPageId.engine)) continue;
       if (desktop && _hiddenOnDesktop(spot)) continue;
       if (!desktop && !androidFeatures && SettingsIndex.androidOnly(spot) && !(ios && spot.iosToo)) continue;
       if ((desktop || androidFeatures || ios) && spot.ohosOnly) continue;

@@ -1092,5 +1092,7 @@
         "type": "String"
       }
     }
-  }
+  },
+  "chatEduThinkingActive": "正在整理思路",
+  "chatEduThinkingReady": "思路已整理"
 }

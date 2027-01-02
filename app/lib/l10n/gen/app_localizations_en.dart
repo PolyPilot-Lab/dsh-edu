@@ -7934,6 +7934,12 @@ class L10nEn extends L10n {
   }
 
   @override
+  String get chatEduThinkingActive => 'Organizing thoughts…';
+
+  @override
+  String get chatEduThinkingReady => 'Thoughts ready';
+
+  @override
   String get commonCancel => 'Cancel';
 
   @override
@@ -16144,6 +16150,24 @@ class L10nEn extends L10n {
 
   @override
   String get hubPrivacy => 'Privacy and sharing';
+
+  @override
+  String get eduPrivacyTitle => 'Privacy';
+
+  @override
+  String get eduPrivacyEmptyTitle => 'Study data stays on this device';
+
+  @override
+  String get eduPrivacyEmptyMessage =>
+      'No anonymous usage telemetry is collected. Study records, boards, and keys stay on this device—only content you send to your model, online speech recognition, or Microsoft Edge narration leaves this device.';
+
+  @override
+  String get eduPrivacyFootnoteWithLog =>
+      'No anonymous usage telemetry is collected. Aside from the option above and content you send to your model, online speech recognition, or Microsoft Edge narration, study records and boards stay on this device.';
+
+  @override
+  String get eduPrivacyFootnote =>
+      'No anonymous usage telemetry is collected. Aside from content you send to your model, online speech recognition, or Microsoft Edge narration, study records and boards stay on this device.';
 
   @override
   String get hubPrivacySharing => 'Sharing';
@@ -29144,6 +29168,55 @@ class L10nEn extends L10n {
       'Can\'t reach the Microsoft Edge read-aloud service. Check your network; read-aloud will fall back to your phone\'s system voice.';
 
   @override
+  String get eduReadingVoiceSection => 'Reading voice';
+
+  @override
+  String get eduEdgeTtsFooter =>
+      'No API key or sign-up required; uses Microsoft Edge online narration and automatically falls back to your device voice when offline or rate-limited.';
+
+  @override
+  String get eduVoiceDefault => 'Default';
+
+  @override
+  String get eduVoiceSystemSubtitle => 'Offline voice built into this device';
+
+  @override
+  String get eduVoiceCustomSubtitle => 'Previously configured reading voice';
+
+  @override
+  String get eduVoiceConfiguredOnline => 'Configured online voice';
+
+  @override
+  String get eduEdgeVoiceXiaoxiaoName => 'Xiaoxiao';
+
+  @override
+  String get eduEdgeVoiceXiaoxiaoDesc => 'Chinese (Female)';
+
+  @override
+  String get eduEdgeVoiceYunxiName => 'Yunxi';
+
+  @override
+  String get eduEdgeVoiceYunxiDesc => 'Chinese (Male)';
+
+  @override
+  String get eduEdgeVoiceXiaoyiName => 'Xiaoyi';
+
+  @override
+  String get eduEdgeVoiceXiaoyiDesc => 'Chinese (Female)';
+
+  @override
+  String get eduEdgeVoiceYunjianName => 'Yunjian';
+
+  @override
+  String get eduEdgeVoiceYunjianDesc => 'Chinese (Calm Male)';
+
+  @override
+  String get eduEdgeVoiceAriaName => 'Aria';
+
+  @override
+  String get eduEdgeVoiceAriaDesc => 'English (Female)';
+
+  @override
   String get speechVoiceTitle => 'Reading voice';
 
   @override
@@ -30909,6 +30982,34 @@ class L10nEn extends L10n {
 
   @override
   String get statePasteFailed => 'Couldn’t read clipboard. Retry or type it in.';
+
+  @override
+  String get stateEngineAuthExpired => 'Sign-in expired. Please sign in again.';
+
+  @override
+  String get stateEngineConnectionReplaced => 'Connection was taken over on another device. Please reconnect.';
+
+  @override
+  String get stateEngineVersionIncompatible =>
+      'Host engine or remote plugin version is incompatible. Please update the host or app and try again.';
+
+  @override
+  String get stateEnginePeerIdentityMismatch => 'Device identity changed. Please verify and reconnect.';
+
+  @override
+  String get stateChatBadRequest => 'The request format was invalid. Please adjust and try again.';
+
+  @override
+  String get stateChatInternalError => 'The service ran into an internal issue. Please try again later.';
+
+  @override
+  String get stateChatUnrecognizedResponse => 'Received an unrecognized response. Please try again or update the app.';
+
+  @override
+  String get eduCommandNewLabel => 'New topic';
+
+  @override
+  String get eduCommandNewDescription => 'Start a new study topic';
 
   @override
   String get systemActionsTitle => 'System actions';
@@ -37814,6 +37915,9 @@ class L10nEn extends L10n {
   @override
   String get voiceModeAutoHint =>
       'Uses DeepSeek when you’re signed in or have an API key, otherwise the voice model or the phone’s service';
+
+  @override
+  String get eduVoiceModeAutoHint => 'Best available speech recognition; falls back to system offline';
 
   @override
   String get voiceModeSystemHint => 'Use the recognition service selected on this phone';

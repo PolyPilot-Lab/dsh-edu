@@ -129,10 +129,15 @@ jobs:
             test/chat/composer_toast_test.dart \
             test/chat/composer_insert_flow_test.dart \
             test/chat/draft_store_test.dart \
+            test/chat/chat_error_text_test.dart \
+            test/chat/session_creation_scope_test.dart \
+            test/chat/edu_chat_dev_leak_and_refusal_test.dart \
+            test/state/engine_gateway_error_text_test.dart \
             test/chat/edu_chat_cleanup_test.dart \
             test/chat/voice_continuation_test.dart \
             test/drawer/edu_ledger_drawer_test.dart \
             test/settings/edge_tts_settings_test.dart \
+            test/settings/edu_settings_student_cleanup_test.dart \
             test/settings/privacy_edu_test.dart \
             test/shell/quick_panel_test.dart \
             test/board/ \

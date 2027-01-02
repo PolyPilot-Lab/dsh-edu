@@ -103,8 +103,57 @@ Iterable<String> _reasoningProseLines(String text) sync* {
       continue;
     }
     if (fence != null) continue;
-    yield line.replaceAll(_reasoningCodeSpan, ' ');
+    yield stripInlineCodeSpans(line);
   }
+}
+
+/// Linear-time CommonMark inline code-span stripper (avoids quadratic
+/// backreference regex backtracking on lines with unmatched backticks).
+String stripInlineCodeSpans(String line) {
+  if (!line.contains('`')) return line;
+  final starts = <int>[];
+  final ends = <int>[];
+  final lens = <int>[];
+  final byLen = <int, List<int>>{};
+  var i = 0;
+  while (i < line.length) {
+    if (line.codeUnitAt(i) != 0x60) {
+      i++;
+      continue;
+    }
+    final start = i;
+    while (i < line.length && line.codeUnitAt(i) == 0x60) {
+      i++;
+    }
+    final idx = starts.length;
+    final len = i - start;
+    starts.add(start);
+    ends.add(i);
+    lens.add(len);
+    (byLen[len] ??= []).add(idx);
+  }
+  final nextPos = <int, int>{};
+  final out = StringBuffer();
+  var cursor = 0;
+  for (var r = 0; r < starts.length; r++) {
+    if (starts[r] < cursor) continue;
+    final len = lens[r];
+    final list = byLen[len]!;
+    var p = nextPos[len] ?? 0;
+    while (p < list.length && list[p] <= r) {
+      p++;
+    }
+    nextPos[len] = p;
+    if (p < list.length) {
+      final closeIdx = list[p];
+      out.write(line.substring(cursor, starts[r]));
+      out.write(' ');
+      cursor = ends[closeIdx];
+      nextPos[len] = p + 1;
+    }
+  }
+  if (cursor < line.length) out.write(line.substring(cursor));
+  return out.toString();
 }
 
 final _reasoningHan = RegExp(r'\p{Script=Han}', unicode: true);
@@ -112,7 +161,6 @@ final _reasoningLatinWords = RegExp(r'\p{Script=Latin}+', unicode: true);
 // A short word can start a phrase ('I see'); a row of one-letter variables cannot.
 final _reasoningLatinPhrase = RegExp(r'\p{Script=Latin}[ \t]+\p{Script=Latin}{2}', unicode: true);
 final _reasoningFence = RegExp(r'^ {0,3}(`{3,}|~{3,})');
-final _reasoningCodeSpan = RegExp(r'(`+).*?\1');
 final _reasoningDisplayMath = RegExp(r'(?<!\\)(?:\$\$.*?(?<!\\)\$\$|\\\[.*?(?<!\\)\\\])', dotAll: true);
 // A lone Greek letter (θ, α) or a letterlike symbol (µ, ℝ) is notation, not a
 // language; Greek words still are.

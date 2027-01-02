@@ -1,9 +1,11 @@
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
+import '../../../state/edu_edition.dart';
 import '../../../state/subscriptions_state.dart' show subscriptionLabel;
 import '../../common/brief_notice.dart';
 import '../../common/expand_reveal.dart';
@@ -52,7 +54,7 @@ bool deepSeekKeyMissing(NoticeChatItem item) =>
 /// 出错时图形是 danger 浅底的小方块、文字 danger 色;其余只是一行三级文字,
 /// 不打断阅读。带错误详情的点一下,下面展开原始的错误码和消息。
 class NoticeRow extends StatefulWidget {
-  const NoticeRow({super.key, required this.item, this.action, this.useAccount, this.onAccount = false});
+  const NoticeRow({super.key, required this.item, this.action, this.useAccount, this.onAccount = false, this.edu});
 
   final NoticeChatItem item;
   final NoticeAction? action;
@@ -64,6 +66,10 @@ class NoticeRow extends StatefulWidget {
   /// For [deepSeekKeyMissing] once the conversation runs on the DeepSeek
   /// account: the key is no longer wanted, so [action] (the retry) stands.
   final bool onAccount;
+
+  /// Explicit DSH-EDU mode override; null reads [eduEditionProvider] when inside
+  /// a [ProviderScope] (falling back to false in standalone widget tests).
+  final bool? edu;
 
   @override
   State<NoticeRow> createState() => _NoticeRowState();
@@ -110,8 +116,26 @@ class _NoticeRowState extends State<NoticeRow> {
     }
   }
 
+  bool _hasProviderScope(BuildContext context) {
+    try {
+      ProviderScope.containerOf(context, listen: false);
+      return true;
+    } on StateError {
+      return false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final explicitEdu = widget.edu;
+    if (explicitEdu != null) return _buildContent(context, explicitEdu);
+    if (_hasProviderScope(context)) {
+      return Consumer(builder: (context, ref, _) => _buildContent(context, ref.watch(eduEditionProvider)));
+    }
+    return _buildContent(context, false);
+  }
+
+  Widget _buildContent(BuildContext context, bool edu) {
     final l10n = context.l10n;
     final dsh = DshColors.of(context);
     final isError = item.kind == 'error';
@@ -140,7 +164,8 @@ class _NoticeRowState extends State<NoticeRow> {
       action = widget.action;
     }
     final failure = item.failure;
-    final details = failure == null ? null : '${failure.code}\n${failure.message}'.trim();
+    final details = edu || failure == null ? null : '${failure.code}\n${failure.message}'.trim();
+    if (details == null) _expanded = false;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
