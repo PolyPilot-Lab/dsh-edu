@@ -58,6 +58,16 @@ class BrandMark extends StatelessWidget {
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final edu = _isEduEdition(context);
+    final palette = Theme.of(context).extension<EduStudioPalette>();
+    if (edu && palette != null && (tile || color == null)) {
+      return Image.asset(
+        '${palette.iconAsset}.png',
+        semanticLabel: AppInfo.wordmark,
+        width: size,
+        height: size,
+        filterQuality: FilterQuality.medium,
+      );
+    }
     final style = tile
         ? _Style.tile
         : color != null

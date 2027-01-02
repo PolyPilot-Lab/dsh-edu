@@ -23,7 +23,7 @@ body:
     id: version
     attributes:
       label: DSH-EDU 版本与平台
-      placeholder: 0.6.0-alpha / macOS arm64 或 Android arm64
+      placeholder: 0.7.0-alpha / macOS arm64 或 Android arm64
     validations:
       required: true
 

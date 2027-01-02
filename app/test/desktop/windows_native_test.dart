@@ -254,6 +254,19 @@ void main() {
       messenger.setMockMethodCallHandler(windowManagerChannel, null);
     });
 
+    test('theme icons reach the Windows shell before and after tray startup', () async {
+      await DesktopWindow.instance.setDeskIcon('assets/desk/icons/Moonlight');
+      expect(winCalls.last.method, 'deskIcon');
+      final path = (winCalls.last.arguments as Map)['iconPath'] as String;
+      expect(path, endsWith(r'data\flutter_assets\assets\desk\icons\Moonlight.ico'));
+      await DesktopWindow.instance.debugInitTray();
+      expect((winCalls.last.arguments as Map)['iconPath'], path);
+      await DesktopWindow.instance.setDeskIcon('assets/desk/icons/Neon');
+      expect((winCalls.last.arguments as Map)['iconPath'], endsWith(r'icons\Neon.ico'));
+      await DesktopWindow.instance.setDeskIcon(null);
+      expect((winCalls.last.arguments as Map)['iconPath'], endsWith(r'desktop\app_icon.ico'));
+    });
+
     test('initializes native tray with localized labels and refreshes on locale switch via DesktopChannels', () async {
       await DesktopWindow.instance.debugInitTray();
       expect(DesktopWindow.instance.isTrayReady, isTrue);

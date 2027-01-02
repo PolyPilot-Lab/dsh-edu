@@ -53,6 +53,7 @@ import '../edu/edu_source_viewer_sheet.dart';
 import '../speech/speech_ui.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import '../edu/edu_studio_tokens.dart';
 import 'edu_board_canvas.dart';
 import 'edu_board_card.dart';
 import 'edu_board_controllers.dart';
@@ -3504,7 +3505,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         ),
       );
     }
-    final boardTheme = _surface.isDarkBoard ? _boardDarkTheme : _boardLightTheme;
+    final appTheme = Theme.of(context);
+    // Keep the board's typography consistent while the controls animate
+    // between chalk and paper. Only inherit matching desk colors.
+    final base = _surface.isDarkBoard ? _boardDarkTheme : _boardLightTheme;
+    final boardTheme = appTheme.extension<EduStudioPalette>() != null && base.brightness == appTheme.brightness
+        ? base.copyWith(colorScheme: appTheme.colorScheme, extensions: appTheme.extensions.values)
+        : base;
     final overlayStyle = (_surface.isDarkBoard ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark).copyWith(
       statusBarColor: Colors.transparent,
       systemNavigationBarColor: Colors.transparent,
@@ -3616,20 +3623,19 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         ? computeCaptureWorldRect(strokes: _circledInkStrokes, stepRects: const [], padding: 0.0)
         : Rect.zero;
 
-    final chromeBg = chalk
-        ? const Color(0xFF1F332B).withValues(alpha: 0.94)
-        : theme.colorScheme.surface.withValues(alpha: 0.94);
-    final chromeBorder = chalk ? const Color(0xFF3E5E52) : scheme.outlineVariant;
-    final chromeFg = chalk ? const Color(0xFFEEF5F0) : scheme.onSurface;
-    final chromeSubFg = chalk ? const Color(0xFFAEC5BA) : colors.textTertiary;
-    final chromeAccent = chalk ? const Color(0xFF7CC4FF) : scheme.primary;
-    final tonalBtnBg = chalk ? const Color(0xFF2B493E) : scheme.secondaryContainer;
-    final tonalBtnFg = chalk ? const Color(0xFFE7F6EF) : scheme.onSecondaryContainer;
-    final primaryPillBg = chalk ? const Color(0xFF2E5447) : scheme.primary;
-    final primaryPillFg = chalk ? const Color(0xFFF0F9F4) : scheme.onPrimary;
+    final studio = theme.extension<EduStudioPalette>();
+    final chromeBg = (studio?.card ?? scheme.surface).withValues(alpha: 0.94);
+    final chromeBorder = scheme.outlineVariant;
+    final chromeFg = scheme.onSurface;
+    final chromeSubFg = colors.textTertiary;
+    final chromeAccent = scheme.primary;
+    final tonalBtnBg = scheme.primaryContainer;
+    final tonalBtnFg = scheme.onPrimaryContainer;
+    final primaryPillBg = scheme.primary;
+    final primaryPillFg = scheme.onPrimary;
 
     return Scaffold(
-      backgroundColor: switch (_surface) {
+      backgroundColor: studio?.boardPaper ?? switch (_surface) {
         EduBoardSurface.chalkboard => const Color(0xFF182822),
         EduBoardSurface.gridPaper => const Color(0xFFF6F9FC),
         EduBoardSurface.whiteboard => const Color(0xFFFAF9F5),
@@ -3947,7 +3953,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                     color: switch (_surface) {
                                       EduBoardSurface.whiteboard => const Color(0xFFF3EFE6),
                                       EduBoardSurface.gridPaper => const Color(0xFFD6E6FA),
-                                      EduBoardSurface.chalkboard => const Color(0xFF1F4D3B),
+                                      EduBoardSurface.chalkboard => scheme.primaryContainer,
                                     },
                                     border: Border.all(color: chromeAccent, width: 1.2),
                                   ),
