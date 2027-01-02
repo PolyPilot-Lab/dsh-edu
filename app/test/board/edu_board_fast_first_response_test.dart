@@ -16,6 +16,7 @@ import 'package:dsh_app/state/workspaces_state.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/shell/home_shell.dart';
+import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -222,6 +223,60 @@ void main() {
     expect(updatedPage.isStreaming, isFalse);
     expect(updatedPage.doc.steps, hasLength(2));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('explicit opt-out suppresses streaming auto-open and voice prefetch for that reply', (tester) async {
+    _useTabletView(tester);
+    SharedPreferences.setMockInitialValues({
+      'edu_board.expand_policy.v1': EduBoardExpandPolicy.autoConfirmed.name,
+    });
+    final requests = <String>[];
+    final harness = ChatHarness(session: 's1', states: {'s1': const ChatState(loading: false)});
+    mockClipboard(tester);
+    await tester.pumpWidget(
+      testApp(
+        const HomeShell(),
+        overrides: [
+          studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
+          workspacesProvider.overrideWith(_FakeWorkspaces.new),
+          layoutPrefsProvider.overrideWith(_FixedLayoutPrefs.new),
+          speechVoiceSettingsProvider.overrideWith(_EdgeVoiceSettings.new),
+          edgeTtsPrefetchConnectorProvider.overrideWithValue((uri, headers) async => _FakeEdgeSocket(onSsml: requests.add)),
+          ...harness.overrides,
+        ],
+      ),
+    );
+    await pumpFrames(tester, 8);
+    final container = _container(tester);
+    expect(container.read(eduBoardExpandPolicyProvider).autoExpands, isTrue);
+    const decline = '不要使用白板，讲讲导数';
+    await tester.enterText(find.byType(TextField).first, decline);
+    await pumpFrames(tester, 2);
+    await tester.tap(find.byIcon(AppIcons.send).first);
+    await pumpFrames(tester, 3);
+    final chat = harness.controllers['s1']!;
+    expect(chat.sent.single, decline);
+    final user = UserChatItem(seq: 1, time: DateTime(2027), text: decline, images: const [], files: const []);
+    const prefix = '```dsh-board\n{"id":"declined","steps":[{"body":"求导","say":"先看导数的定义"}';
+    for (final streaming in [true, false]) {
+      chat.emit(ChatState(
+        loading: false,
+        running: streaming,
+        items: [
+          user,
+          AssistantChatItem(
+            id: 'a2',
+            rowKey: 'r2',
+            seq: 2,
+            reasoning: '',
+            streaming: streaming,
+            text: streaming ? prefix : '$prefix]}\n```',
+          ),
+        ],
+      ));
+      await pumpFrames(tester, 8);
+      expect((container.read(eduBoardSplitOpenProvider), requests.length), (false, 0));
+    }
   });
 
   testWidgets('never prefetches assisted, predict, or closedBook step-0 audio prematurely', (tester) async {

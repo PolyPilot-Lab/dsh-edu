@@ -831,6 +831,23 @@ void main() {
       await pumpFrames(tester);
       expect(tester.widget<TextField>(find.byType(TextField).first).controller!.text, question);
       expect(_container(tester).read(eduBoardAutoPromptProvider), isNull);
+
+      chat.emit(const ChatState(loading: false));
+      ScaffoldMessenger.of(tester.element(find.byType(TextField).first)).removeCurrentSnackBar();
+      await pumpFrames(tester);
+      await tester.tap(find.byIcon(AppIcons.send).first);
+      await pumpFrames(tester, 3);
+      expect(chat.sent, hasLength(2));
+      chat.emit(ChatState(
+        loading: false,
+        running: true,
+        items: [
+          UserChatItem(seq: 1, time: DateTime(2027), text: chat.sent.last, images: const [], files: const []),
+          const AssistantChatItem(id: 'retry', text: _streamingStep1Prefix, reasoning: '', streaming: true),
+        ],
+      ));
+      await pumpFrames(tester);
+      expect(find.byType(EduBoardPage), findsOneWidget);
     });
 
     testWidgets('a failed lesson restores just the question and leaves no pending board', (tester) async {

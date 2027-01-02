@@ -278,9 +278,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     // Consume only the declined reply's boards, even when a later request
     // already owns the prompt. A queued receipt does not end the current turn.
+    final declinedRows = <String>{};
     _declinedBoardTurns.removeWhere((turn) {
       final rows = turn.inlineReply(state.items);
       if (rows.isEmpty) return false;
+      // A streaming row can become actionable before it has a closed board ID.
+      declinedRows.addAll(rows.map((row) => row.key));
       for (final doc in _allClosedEduBoards(sessionId, rows)) {
         if (_seenBoardDocIds.add(doc.id) && !ref.read(eduBoardSplitOpenProvider)) {
           ref.read(eduBoardExpandPolicyProvider.notifier).markBoardArrived(doc.id);
@@ -290,23 +293,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     });
     final rawPrompt = ref.read(eduBoardAutoPromptProvider);
     final activePrompt = rawPrompt != null && rawPrompt.sessionId == sessionId ? rawPrompt : null;
+    final items = activePrompt == null ? state.items : _boardTurn?.reply(state.items);
+    if (items == null) return;
+    final reply = declinedRows.isEmpty
+        ? items
+        : items.where((item) => item is! AssistantChatItem || !declinedRows.contains(item.key)).toList();
 
     // Proactively prefetch step-0 Edge TTS audio as soon as step 1 closes in
     // the stream — even during the 3s prompt countdown — unless the student
     // explicitly chose to stay in chat.
-    if (activePrompt == null || !activePrompt.staysInChat) {
-      final prefetchItems = activePrompt == null ? state.items : (_boardTurn?.reply(state.items) ?? const <ChatItem>[]);
-      if (prefetchItems.isNotEmpty) {
-        _maybePrefetchBoardStep0(sessionId, prefetchItems);
-      }
+    if (reply.isNotEmpty && (activePrompt == null || !activePrompt.staysInChat)) {
+      _maybePrefetchBoardStep0(sessionId, reply);
     }
 
     // While the 3s learning prompt is still counting down, hold auto-open so the
     // student has the full 3 seconds to choose while the LLM keeps decomposing.
     if (activePrompt != null && activePrompt.isAsking) return;
 
-    final reply = activePrompt == null ? state.items : _boardTurn?.reply(state.items);
-    if (reply == null) return;
     final splitOpen = ref.read(eduBoardSplitOpenProvider);
 
     if (activePrompt != null && activePrompt.wantsAutoOpen) {
@@ -354,10 +357,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // instead of waiting for the entire board fence to finish.
     final policy = ref.read(eduBoardExpandPolicyProvider);
     if (_currentSplitCapable && !splitOpen && policy.autoExpands) {
-      final snap = _latestUnseenEduBoard(sessionId, state.items);
+      final snap = _latestUnseenEduBoard(sessionId, reply);
       if (snap == null) return;
       _seenBoardDocIds.add(snap.doc.id);
-      final resolved = _resolveEduBoard(sessionId, state.items);
+      final resolved = _resolveEduBoard(sessionId, reply);
       ref.read(eduBoardSplitOpenProvider.notifier).openWith(
             doc: snap.isComplete ? snap.doc : null,
             cues: resolved.cues,
@@ -368,7 +371,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       return;
     }
 
-    final boards = _allClosedEduBoards(sessionId, state.items);
+    final boards = _allClosedEduBoards(sessionId, reply);
     EduBoardDoc? newlyClosed;
     for (final doc in boards) {
       if (_seenBoardDocIds.add(doc.id)) {
@@ -2343,6 +2346,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (client == null) return;
     final generation = client.mux.generation;
     final readyNumber = client.mux.lastReadyGenerationNumber;
+    final beforeWithdrawal = ref.read(chatProvider(sessionId));
     final ok = await ref.read(chatProvider(sessionId).notifier).withdrawQueued(prompt);
     if (!mounted ||
         !ok ||
@@ -2355,6 +2359,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _sendingLessons.removeWhere((turn, _) => turn.owns(prompt));
       _declinedBoardTurns.removeWhere((turn) => turn.owns(prompt));
       if (_boardTurn?.owns(prompt) ?? false) {
+        // A late transcript may acquire its request ID after its first delta.
+        // Keep this withdrawn question inline across that row update.
+        _declinedBoardTurns.add(EduBoardTurn(prompt.text, beforeWithdrawal));
         _boardTurn = null;
         ref.read(eduBoardAutoPromptProvider.notifier).clear();
       }
