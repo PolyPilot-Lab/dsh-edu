@@ -188,9 +188,9 @@ enum EduPaperPreference {
 
 /// Preferred live handwriting reveal pace on the interactive whiteboard.
 enum EduWritingPace {
-  slow('偏慢', 'Calm', '5 字/秒 · 边听边消化', '5 chars/s · unhurried'),
-  medium('适中', 'Balanced', '8 字/秒 · 默认板书节奏', '8 chars/s · studio default'),
-  fast('较快', 'Brisk', '14 字/秒 · 复习速览', '14 chars/s · quick review'),
+  slow('偏慢', 'Calm', '7 字/秒 · 边听边消化', '7 chars/s · unhurried'),
+  medium('适中', 'Balanced', '12 字/秒 · 约等于阅读速度', '12 chars/s · reading pace'),
+  fast('较快', 'Brisk', '18 字/秒 · 复习速览', '18 chars/s · quick review'),
   instant('最快', 'Model Speed', '跟随上游大模型输出速度', 'Matches upstream LLM stream');
 
   const EduWritingPace(this.labelZh, this.labelEn, this.detailZh, this.detailEn);

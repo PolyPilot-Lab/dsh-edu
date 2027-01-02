@@ -51,10 +51,13 @@ class EduBoardVoiceDock extends ConsumerStatefulWidget {
     this.desktopSessionFactory,
     this.onBoardUpdated,
     this.onActiveChanged,
+    this.onNotice,
     this.playbackSpeed = 1.0,
     this.onPlaybackSpeedChanged,
     this.chalk = false,
     this.compact = false,
+    this.showSpeedWhenIdle = true,
+    this.iconOnlyWhenIdle = false,
   });
 
   final String boardTitle;
@@ -65,10 +68,13 @@ class EduBoardVoiceDock extends ConsumerStatefulWidget {
   final EduBoardDesktopVoiceSessionFactory? desktopSessionFactory;
   final void Function(String rawReply)? onBoardUpdated;
   final ValueChanged<bool>? onActiveChanged;
+  final ValueChanged<String>? onNotice;
   final double playbackSpeed;
   final ValueChanged<double>? onPlaybackSpeedChanged;
   final bool chalk;
   final bool compact;
+  final bool showSpeedWhenIdle;
+  final bool iconOnlyWhenIdle;
 
   @override
   ConsumerState<EduBoardVoiceDock> createState() => _EduBoardVoiceDockState();
@@ -170,6 +176,10 @@ class _EduBoardVoiceDockState extends ConsumerState<EduBoardVoiceDock> {
   }
 
   void _showNotice(String text) {
+    if (widget.onNotice case final onNotice?) {
+      onNotice(text);
+      return;
+    }
     _noticeTimer?.cancel();
     setState(() => _statusNotice = text);
     _noticeTimer = Timer(const Duration(seconds: 4), () {
@@ -374,9 +384,9 @@ class _EduBoardVoiceDockState extends ConsumerState<EduBoardVoiceDock> {
     final scheme = theme.colorScheme;
     final colors = theme.extension<DshColors>() ?? DshColors.of(context);
     final bg = widget.chalk
-        ? const Color(0xFF1F332B).withValues(alpha: 0.95)
+        ? scheme.surfaceContainerLow.withValues(alpha: 0.95)
         : scheme.surface.withValues(alpha: 0.95);
-    final border = widget.chalk ? const Color(0xFF45665A) : scheme.outlineVariant;
+    final border = scheme.outlineVariant;
     final fg = widget.chalk ? const Color(0xFFEEF5F0) : scheme.onSurface;
     final subFg = widget.chalk ? const Color(0xFFAEC5BA) : colors.textTertiary;
     final accent = widget.chalk ? const Color(0xFF7CC4FF) : scheme.primary;
@@ -603,8 +613,12 @@ class _EduBoardVoiceDockState extends ConsumerState<EduBoardVoiceDock> {
         onTap: _startFullDuplex,
         borderRadius: BorderRadius.circular(12),
         child: Container(
-          height: widget.compact ? 32 : 36,
-          padding: EdgeInsets.symmetric(horizontal: hideLabel ? 8 : 10),
+          width: hideLabel && widget.iconOnlyWhenIdle ? 36 : null,
+          height: widget.iconOnlyWhenIdle ? 36 : (widget.compact ? 32 : 36),
+          alignment: hideLabel && widget.iconOnlyWhenIdle ? Alignment.center : null,
+          padding: hideLabel && widget.iconOnlyWhenIdle
+              ? EdgeInsets.zero
+              : EdgeInsets.symmetric(horizontal: hideLabel ? 8 : 10),
           decoration: BoxDecoration(
             color: bg,
             borderRadius: BorderRadius.circular(12),
@@ -633,10 +647,12 @@ class _EduBoardVoiceDockState extends ConsumerState<EduBoardVoiceDock> {
     );
 
     final Widget idleControls;
-    if (widget.onPlaybackSpeedChanged case final onSpeed?) {
+    if (widget.showSpeedWhenIdle && widget.onPlaybackSpeedChanged != null) {
+      final onSpeed = widget.onPlaybackSpeedChanged!;
       idleControls = LayoutBuilder(
         builder: (context, constraints) {
-          final hideLabel = widget.compact || (constraints.maxWidth.isFinite && constraints.maxWidth < 165);
+          final hideLabel =
+              widget.iconOnlyWhenIdle || widget.compact || (constraints.maxWidth.isFinite && constraints.maxWidth < 165);
           return Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -655,7 +671,7 @@ class _EduBoardVoiceDockState extends ConsumerState<EduBoardVoiceDock> {
         },
       );
     } else {
-      idleControls = buildLaunchButton(hideLabel: widget.compact);
+      idleControls = buildLaunchButton(hideLabel: widget.iconOnlyWhenIdle || widget.compact);
     }
 
     return wrapTheme(

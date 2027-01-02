@@ -23,6 +23,7 @@ import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/ui/board/edu_board_block.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
+import 'package:dsh_app/ui/chat/composer.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_client/dsh_client.dart' show QuestionOption, UserQuestion, UserQuestionRequest;
 import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
@@ -419,14 +420,19 @@ void main() {
       );
       expect(find.text('首日上手 3 步体验（2/3）'), findsOneWidget);
 
-      // 4. Real tutorStyle directive is injected when tapping a subject chip on Study Desk.
+      // Subject navigation must leave both the existing draft and the tutor preference intact.
+      final composer = find.descendant(of: find.byType(Composer), matching: find.byType(TextField));
+      await tester.enterText(composer, '正在整理的笔记');
+      await pumpFrames(tester, 2);
       final subjectChip = find.byKey(EduStudyDesk.subjectChipKey(mathBook.id));
       await tester.ensureVisible(subjectChip);
       await pumpFrames(tester, 2);
       await tester.tap(subjectChip);
       await pumpFrames(tester, 4);
-      final composerField = tester.widget<TextField>(find.byType(TextField).first);
-      expect(composerField.controller?.text ?? '', contains(EduTutorStyle.strictClosedBook.directiveZh));
+      expect(container.read(eduBookshelfFocusSubjectProvider)?.subjectId, mathBook.id);
+      expect(container.read(eduBookshelfProvider).activeSubjectId, mathBook.id);
+      expect(tester.widget<TextField>(composer).controller?.text, '正在整理的笔记');
+      expect(container.read(eduOnboardingProvider).profile.tutorStyle, EduTutorStyle.strictClosedBook);
 
       // 5a. Self-checked ledger status MUST NOT count for passFirstClosedBook!
       currentLedger = const StudyLedger(

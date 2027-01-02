@@ -6,6 +6,7 @@ import 'package:dsh_app/board/edu_board_exporter.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_board_store.dart';
 import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/speech/read_aloud.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/ui/board/edu_board_block.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
@@ -50,7 +51,18 @@ class _Study extends EduBoardStudy {
   }
 }
 
-Widget _wrap(Widget home) => ProviderScope(
+class _Speech extends ReadAloudController {
+  final spoken = <String>[];
+
+  @override
+  Future<void> toggle(String messageId, String markdown, {void Function(Object error)? onError}) async {
+    spoken.add(markdown);
+    state = ReadAloudState(id: messageId, phase: ReadAloudPhase.playing);
+  }
+}
+
+Widget _wrap(Widget home, {_Speech? speech}) => ProviderScope(
+  overrides: [if (speech != null) readAloudProvider.overrideWith(() => speech)],
   child: MaterialApp(
     localizationsDelegates: L10n.localizationsDelegates,
     supportedLocales: L10n.supportedLocales,
@@ -78,6 +90,7 @@ void main() {
     List<EduBoardCue> cues = const [],
     bool streaming = false,
     ValueChanged<String>? onQuote,
+    _Speech? speech,
   }) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1;
@@ -94,6 +107,7 @@ void main() {
           initialCues: cues,
           onAssistReveal: (step) => study.credited.add(step.id),
         ),
+        speech: speech,
       ),
     );
     await tester.pumpAndSettle();
@@ -121,6 +135,164 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
   }
+
+  for (final ink in [false, true]) {
+    testWidgets('rapid next taps stop at a prediction awaiting hint approval (ink: $ink)', (tester) async {
+      final board = parseEduBoard('''
+        {"id":"prediction","steps":[
+          {"id":"q","kind":"problem","body":"Question","say":"Start"},
+          {"id":"h","kind":"hint","body":"Hidden hint","say":"Explanation",
+           "predict":{"question":"Guess","options":["A","B"]}},
+          {"id":"end","kind":"concept","body":"Last card","say":"End"}
+        ]}
+      ''')!;
+      final speech = _Speech();
+      await open(tester, board, speech: speech);
+      await tester.tap(ink ? find.text('朗读') : find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump();
+      if (ink) {
+        await tester.tap(find.byKey(const ValueKey('tool-blue')));
+        await tester.pumpAndSettle();
+      }
+      final next = find.byKey(const ValueKey('edu-board-next'));
+      await tester.tap(next);
+      await tester.tap(next);
+      await tester.pump();
+      expect(study.requests, ['h']);
+      expect(canvas(tester).layout.steps.keys, ['q']);
+      expect(speech.spoken, ['Start']);
+
+      study.writes.single.complete(true);
+      await tester.pump();
+      await tester.pump();
+      expect(speech.spoken, ['Start', 'Guess']);
+      expect(canvas(tester).activeStepId, 'h');
+      expect(canvas(tester).layout.steps.keys, ['q', 'h']);
+      expect(study.credited, ['h']);
+      await tester.tap(next);
+      await tester.pump();
+      expect(canvas(tester).activeStepId, 'h');
+      expect(speech.spoken, ['Start', 'Guess']);
+
+      if (ink) {
+        await tester.tap(find.byKey(const ValueKey('tool-finish-ink')));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.byKey(const ValueKey('predict-skip')));
+      await tester.pump();
+      await tester.tap(next);
+      await tester.pump();
+      expect(canvas(tester).activeStepId, 'end');
+      expect(speech.spoken.last, 'End');
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  final prediction = parseEduBoard('''
+    {"id":"reset","steps":[
+      {"id":"p","kind":"problem","body":"Answer","say":"Explanation",
+       "predict":{"question":"Guess","options":["A","B"]}},
+      {"id":"h","kind":"hint","body":"Hidden hint","say":"Hint"},
+      {"id":"end","kind":"concept","body":"Last card","say":"End"}
+    ]}
+  ''')!;
+
+  final skipPrediction = find.byKey(const ValueKey('predict-skip'));
+  final resetPrediction = find.byKey(const ValueKey('predict-reset'));
+  final nextStep = find.byKey(const ValueKey('edu-board-next'));
+
+  Future<void> openUnlockedPrediction(WidgetTester tester, {_Speech? speech}) async {
+    await open(tester, prediction, speech: speech);
+    await tester.tap(skipPrediction);
+    await tester.pump();
+  }
+
+  for (final recommit in [false, true]) {
+    testWidgets('prediction reset cancels a pending next (recommit before approval: $recommit)', (tester) async {
+      final speech = _Speech();
+      await openUnlockedPrediction(tester, speech: speech);
+      await tester.tap(recommit ? find.text('朗读') : find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump();
+      await tester.tap(nextStep);
+      await tester.pump();
+      expect(study.requests, ['h']);
+      expect(speech.spoken, ['Explanation']);
+
+      await tester.tap(resetPrediction);
+      if (!recommit) {
+        // The toolbar can still have its old callback until the next frame.
+        await tester.tap(nextStep);
+        await tester.tap(nextStep);
+      }
+      await tester.pump();
+      expect(canvas(tester).unlockedPredictStepIds, isEmpty);
+      if (recommit) {
+        await tester.tap(skipPrediction);
+        await tester.pump();
+      }
+      study.writes.single.complete(true);
+      await tester.pump();
+      await tester.pump();
+      expect(canvas(tester).layout.steps.keys, ['p']);
+      expect(canvas(tester).activeStepId, 'p');
+      expect(study.credited, isEmpty);
+      expect(await EduBoardStore.loadRevealedCount(prediction.id), isNull);
+      expect(speech.spoken, ['Explanation']);
+
+      if (!recommit) {
+        await tester.tap(skipPrediction);
+        await tester.pump();
+      }
+      await tester.tap(nextStep);
+      await tester.pump();
+      expect(canvas(tester).activeStepId, 'h');
+      expect(study.requests, ['h']);
+      expect(study.credited, ['h']);
+      expect(speech.spoken, ['Explanation']);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('fresh rapid taps after a prediction reset share approval and read only the new target', (tester) async {
+    final speech = _Speech();
+    await openUnlockedPrediction(tester, speech: speech);
+    await tester.tap(nextStep);
+    await tester.pump();
+    expect(study.requests, ['h']);
+    await tester.tap(resetPrediction);
+    await tester.pump();
+    await tester.tap(skipPrediction);
+    await tester.pump();
+    await tester.tap(find.text('朗读'));
+    await tester.pump();
+    await tester.tap(nextStep);
+    await tester.tap(nextStep);
+    study.writes.single.complete(true);
+    await tester.pump();
+    await tester.pump();
+    expect(canvas(tester).activeStepId, 'end');
+    expect(speech.spoken, ['Explanation', 'End']);
+    expect(study.requests, ['h']);
+    expect(study.credited, ['h']);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('prediction reset cancels an automatic advance awaiting approval', (tester) async {
+    await openUnlockedPrediction(tester);
+    await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+    for (var i = 0; i < 100 && study.requests.isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(study.requests, ['h']);
+    await tester.tap(resetPrediction);
+    await tester.pump();
+    study.writes.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(canvas(tester).layout.steps.keys, ['p']);
+    expect(canvas(tester).activeStepId, 'p');
+    expect(study.credited, isEmpty);
+    expect(find.text('开始讲解'), findsOneWidget);
+  });
 
   testWidgets('pausing a lecture cancels a pending link to a later result', (tester) async {
     final board = parseEduBoard(
@@ -249,27 +421,24 @@ void main() {
     expect(study.credited, ['a']);
   });
 
-  for (final control in ['edu-board-chapter-1', 'edu-board-reveal-all']) {
-    testWidgets('$control waits for every crossed hint and result and shares pending writes', (tester) async {
-      await open(tester, doc);
-      final button = find.byKey(ValueKey(control));
-      await tester.tap(button);
-      await tester.tap(button);
-      await tester.pump();
-      expect(study.requests, ['h']);
-      expect(canvas(tester).layout.steps.keys, ['q']);
-      expect(canvas(tester).activeStepId, 'q');
-      study.writes.single.complete(true);
-      await tester.pump();
-      expect(study.requests, ['h', 'a']);
-      expect(canvas(tester).layout.steps.keys, isNot(contains('a')));
-      study.writes.last.complete(true);
-      await tester.pumpAndSettle();
-      expect(canvas(tester).layout.steps.keys, ['q', 'h', 'a', 'end']);
-      expect(study.credited, ['h', 'a']);
-      if (control == 'edu-board-chapter-1') expect(canvas(tester).activeStepId, 'end');
-    });
-  }
+  testWidgets('edu-board-reveal-all waits for every crossed hint and result and shares pending writes', (tester) async {
+    await open(tester, doc);
+    final button = find.byKey(const ValueKey('edu-board-reveal-all'));
+    await tester.tap(button);
+    await tester.tap(button);
+    await tester.pump();
+    expect(study.requests, ['h']);
+    expect(canvas(tester).layout.steps.keys, ['q']);
+    expect(canvas(tester).activeStepId, 'q');
+    study.writes.single.complete(true);
+    await tester.pump();
+    expect(study.requests, ['h', 'a']);
+    expect(canvas(tester).layout.steps.keys, isNot(contains('a')));
+    study.writes.last.complete(true);
+    await tester.pumpAndSettle();
+    expect(canvas(tester).layout.steps.keys, ['q', 'h', 'a', 'end']);
+    expect(study.credited, ['h', 'a']);
+  });
 
   testWidgets('a rejected jump cannot credit an invisible hint or write it twice on retry', (tester) async {
     await open(tester, doc);
@@ -514,8 +683,8 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  final revealSource = find.text('查看原卷参考答案（记为已看）');
-  final sendSource = find.text('送上白板细讲');
+  final revealSource = find.text('看参考答案');
+  final sendSource = find.text('白板讲解');
 
   testWidgets('a source quote cannot enter another session with the same document', (tester) async {
     final first = <String>[];
@@ -579,6 +748,7 @@ void main() {
     await tester.ensureVisible(find.text('重新遮挡'));
     await tester.tap(find.text('重新遮挡'));
     await tester.pumpAndSettle();
+    expect(find.textContaining('受助'), findsNothing);
     for (final id in ['B', 'A']) {
       study = _Study(owner: original.container, sessionId: id);
       await open(tester, sourceBoard);
@@ -600,13 +770,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(study.requests, isEmpty);
     expect(study.credited, isEmpty);
-    expect(find.text('未能保存查看记录，答案仍然遮挡。请重试。'), findsOneWidget);
+    expect(find.text('记录没存上，答案先保持遮挡，请重试。'), findsOneWidget);
     expect(find.text('Answer A'), findsNothing);
   });
 
   testWidgets('the current source sheet reveals its answer only after the ledger write', (tester) async {
     await openSource(tester);
     await tester.ensureVisible(revealSource);
+    expect(find.textContaining('受助').hitTestable(), findsOneWidget);
+    expect(study.requests, isEmpty);
     await tester.tap(revealSource);
     await tester.pump();
     expect(study.requests, ['q']);
@@ -638,5 +810,59 @@ void main() {
       expect(text, isNot(contains('Last card')));
     }
     expect(exportBoardToMarkdown(visibleBoardForExport(withCue, 4)), contains('Hidden cue'));
+  });
+
+  testWidgets('streaming pill hides pendingStepTitle when a study ledger is attached', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      _wrap(
+        EduBoardPage(
+          doc: doc,
+          study: study,
+          archive: archive,
+          isStreaming: true,
+          pendingStepTitle: '隐藏提示：换元法',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('edu-board-streaming-pill')), findsOneWidget);
+    expect(find.text('正在边写边讲…'), findsOneWidget);
+    expect(find.textContaining('隐藏提示'), findsNothing);
+  });
+
+  testWidgets('non-study streaming pill bounds long pendingStepTitle with ellipsis on narrow viewports', (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    const longTitle = '这是一段很长的非学习模式步骤标题用于验证单行省略与最大宽度约束不会挤出芯片';
+    await tester.pumpWidget(
+      _wrap(
+        EduBoardPage(
+          doc: doc,
+          archive: archive,
+          isStreaming: true,
+          pendingStepTitle: longTitle,
+          initialCues: const [EduBoardCue(id: 'c1', kind: EduCueKind.circle, stepId: 'q')],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final pillFinder = find.byKey(const ValueKey('edu-board-streaming-pill'));
+    expect(pillFinder, findsOneWidget);
+    expect(tester.getRect(pillFinder).width, lessThanOrEqualTo(320.0 - 24.0 + 0.01));
+    final textWidget = tester.widget<Text>(
+      find.descendant(of: pillFinder, matching: find.byType(Text)),
+    );
+    expect(textWidget.data, '正在边写边讲… $longTitle');
+    expect(textWidget.maxLines, 1);
+    expect(textWidget.overflow, TextOverflow.ellipsis);
+    expect(tester.takeException(), isNull);
   });
 }

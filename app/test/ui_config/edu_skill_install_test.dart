@@ -62,7 +62,13 @@ void main() {
             pluginSkillName,
             guideSkillName,
             supportSkillName,
-            if (edu) ...[eduSkillName, eduPracticeSkillName, eduBoardSkillName, eduSourceSkillName],
+            if (edu) ...[
+              eduSkillName,
+              eduPracticeSkillName,
+              eduBoardSkillName,
+              eduSourceSkillName,
+              eduFinalsSkillName,
+            ],
             visualSkillName,
             if (!edu && os == 'android') ...[companionAdaptSkillName, petThemeSkillName],
           ]),
@@ -76,6 +82,11 @@ void main() {
             final modeBundle = await loadUiSkillBundle(null, modeSkill);
             expect(isManagedUiSkill(modeBundle.skillMd), isTrue);
             expect(File('${dir.path}/$modeSkill/SKILL.md').readAsStringSync(), modeBundle.files['SKILL.md']);
+          }
+          final finalsBundle = await loadUiSkillBundle(null, eduFinalsSkillName);
+          expect(isManagedUiSkill(finalsBundle.skillMd), isTrue);
+          for (final path in ['SKILL.md', 'scripts/finals-check.mjs']) {
+            expect(File('${dir.path}/$eduFinalsSkillName/$path').readAsStringSync(), finalsBundle.files[path]);
           }
         }
       });

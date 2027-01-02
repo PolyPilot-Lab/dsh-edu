@@ -118,7 +118,7 @@ class _EduMediaSourceSheet extends StatelessWidget {
               ),
               const SizedBox(height: AppSpace.md),
               Text(
-                '选择题目图片来源',
+                '选择图片',
                 style: theme.textTheme.titleSmall?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
               ),
               const SizedBox(height: AppSpace.md),
@@ -126,7 +126,6 @@ class _EduMediaSourceSheet extends StatelessWidget {
                 key: const ValueKey('edu_media_source_camera'),
                 icon: AppIcons.camera,
                 title: '拍照',
-                subtitle: '直接拍下纸质原题、习题册或板书',
                 palette: palette,
                 onTap: () => Navigator.of(context).pop(_EduMediaSource.camera),
               ),
@@ -135,7 +134,6 @@ class _EduMediaSourceSheet extends StatelessWidget {
                 key: const ValueKey('edu_media_source_gallery'),
                 icon: AppIcons.gallery,
                 title: '从相册选择',
-                subtitle: '选取手机里已保存的试卷或题目截图',
                 palette: palette,
                 onTap: () => Navigator.of(context).pop(_EduMediaSource.gallery),
               ),
@@ -163,14 +161,12 @@ class _MediaSourceOption extends StatelessWidget {
     super.key,
     required this.icon,
     required this.title,
-    required this.subtitle,
     required this.palette,
     required this.onTap,
   });
 
   final IconData icon;
   final String title;
-  final String subtitle;
   final EduStudioPalette palette;
   final VoidCallback onTap;
 
@@ -198,21 +194,9 @@ class _MediaSourceOption extends StatelessWidget {
               ),
               const SizedBox(width: AppSpace.md),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: theme.textTheme.titleSmall?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall?.copyWith(color: palette.inkSecondary),
-                    ),
-                  ],
+                child: Text(
+                  title,
+                  style: theme.textTheme.titleSmall?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
                 ),
               ),
               const SizedBox(width: AppSpace.sm),

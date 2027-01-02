@@ -4,6 +4,7 @@
 // `flutter test --update-goldens test/chat/model_sheet_test.dart`.
 
 import 'package:dsh_app/state/chat_state.dart';
+import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/models_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
@@ -193,20 +194,22 @@ void main() {
     semantics.dispose();
   });
 
-  test('starting effort: the model\'s default, else 中, else the lowest that thinks', () {
+  test('starting effort: EDU defaults to off; non-EDU uses default, else 中, else lowest that thinks', () {
     ModelInfo model(List<ReasoningEffort> efforts, {String? defaultEffort}) =>
         ModelInfo(provider: 'p', id: 'm', name: 'M', efforts: efforts, defaultEffort: defaultEffort);
-    expect(startingEffort(model(const [])), isNull);
-    expect(startingEffort(model(const [_off, _low, _high, _max], defaultEffort: 'high')), 'high');
-    expect(startingEffort(model(const [_off, _low, _medium, _high])), 'medium');
-    expect(startingEffort(model(const [_off, _high, _max])), 'high');
-    expect(startingEffort(model(const [_low, _high])), 'low');
-    expect(startingEffort(model(const [_off])), 'off');
+    expect(startingEffort(model(const []), edu: false), isNull);
+    expect(startingEffort(model(const [_off, _low, _high, _max], defaultEffort: 'high'), edu: false), 'high');
+    expect(startingEffort(model(const [_off, _low, _medium, _high]), edu: false), 'medium');
+    expect(startingEffort(model(const [_off, _high, _max]), edu: false), 'high');
+    expect(startingEffort(model(const [_low, _high]), edu: false), 'low');
+    expect(startingEffort(model(const [_off]), edu: false), 'off');
     expect(
-      startingEffort(model(const [_off, _medium], defaultEffort: 'max')),
+      startingEffort(model(const [_off, _medium], defaultEffort: 'max'), edu: false),
       'medium',
       reason: 'a default the model does not list is ignored',
     );
+    expect(startingEffort(model(const [_off, _low, _high, _max], defaultEffort: 'high'), edu: true), 'off');
+    expect(startingEffort(model(const [_low, _high]), edu: true), 'low');
   });
 
   test('short names drop the DeepSeek prefix', () {
@@ -275,14 +278,14 @@ void main() {
       expect(picked.reasoningEffort, isNull);
       expect(find.text('思考深度'), findsNothing);
 
-      // Back to a model with efforts: its default comes in.
+      // Back to a model with efforts: its edition starting effort comes in.
       await tester.tap(find.text('GLM 4.6'));
       await pumpFrames(tester, 6);
       expect(find.text('思考深度'), findsOneWidget);
-      expect(_picked(tester, harness)!.reasoningEffort, 'high');
+      expect(_picked(tester, harness)!.reasoningEffort, eduEdition ? 'off' : 'high');
     });
 
-    testWidgets('a custom model with no default starts at 中, else its lowest thinking level', (tester) async {
+    testWidgets('a custom model with no default uses edition starting effort', (tester) async {
       final harness = await _openSheet(
         tester,
         _harness(
@@ -294,12 +297,13 @@ void main() {
       await pumpFrames(tester, 4);
       await tester.tap(find.text('Qwen3 Coder'));
       await pumpFrames(tester, 6);
-      expect(_picked(tester, harness)!.reasoningEffort, 'medium', reason: 'not 不思考');
-      expect(tester.widget<SegmentedPill<String>>(find.byType(SegmentedPill<String>).last).selected, 'medium');
+      final firstEffort = eduEdition ? 'off' : 'medium';
+      expect(_picked(tester, harness)!.reasoningEffort, firstEffort);
+      expect(tester.widget<SegmentedPill<String>>(find.byType(SegmentedPill<String>).last).selected, firstEffort);
 
       await tester.tap(find.text('GLM 4.6'));
       await pumpFrames(tester, 6);
-      expect(_picked(tester, harness)!.reasoningEffort, 'high', reason: 'no 中: the lowest that thinks');
+      expect(_picked(tester, harness)!.reasoningEffort, eduEdition ? 'off' : 'high');
     });
 
     testWidgets('an effort applies at once, then the sheet closes', (tester) async {

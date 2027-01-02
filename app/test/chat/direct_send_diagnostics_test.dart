@@ -436,7 +436,8 @@ void main() {
     expect(_added(before).map((record) => record.message), [
       'chat_send_failure stage=prompt host=ssh category=remote_other outcome_unknown=false code=gateway/internal',
     ]);
-    expect(h.state.error, appL10n.stateSendFailed);
+    expect(h.state.error, '发送失败：服务内部暂时出错，请稍后重试');
+    expect(h.state.error, isNot(contains('SYNTHETIC_')));
     expect(h.state.errorDetail, 'gateway/internal\nresume failed: SYNTHETIC_MESSAGE_PRIVATE');
   });
 

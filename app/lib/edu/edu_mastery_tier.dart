@@ -70,8 +70,12 @@ String buildEduMasteryTierNote(EduMasteryTier tier) {
   return '$pacing\n$_kMasteryTierGuardrail';
 }
 
+const String eduStepHintOnlyNote =
+    '本轮作答模式：解题提示。请只给出下一步关键切入提示，不要直接给出完整解答与最终答案，引导我先独立思考。';
+
 /// Composes the final outgoing prompt with optional model-only `<dsh-note>`
-/// instructions for whiteboard teaching and single-lesson mastery tier.
+/// instructions for whiteboard teaching, single-lesson mastery tier, and
+/// step-hint-only mode.
 ///
 /// Keeps all notes inside a single trailing `<dsh-note>` so [withoutAppNotes]
 /// and [withAppNotesOf] leave user-visible bubbles and titles clean across
@@ -80,16 +84,32 @@ String composeEduOutgoingMessage(
   String text, {
   String? boardTeachingNote,
   EduMasteryTier? masteryTier,
+  bool stepHintOnly = false,
 }) {
   final hasBoardNote = boardTeachingNote != null && boardTeachingNote.isNotEmpty;
-  final effectiveTier = masteryTier != null && !isEduQuickReferencePrompt(text) ? masteryTier : null;
-  if (!hasBoardNote && effectiveTier == null) return text;
-  if (hasBoardNote && effectiveTier == null) {
+  final quickRef = isEduQuickReferencePrompt(text);
+  final effectiveTier = masteryTier != null && !quickRef ? masteryTier : null;
+  final effectiveHint = stepHintOnly && !quickRef;
+  if (!hasBoardNote && effectiveTier == null && !effectiveHint) return text;
+  if (hasBoardNote && effectiveTier == null && !effectiveHint) {
     return '$text\n${appNote(boardTeachingNote)}';
   }
-  final tierNote = buildEduMasteryTierNote(effectiveTier!);
-  final combined = hasBoardNote ? '${boardTeachingNote.trimRight()}\n$tierNote' : tierNote;
-  return '$text\n${appNote(combined)}';
+  final parts = <String>[
+    if (hasBoardNote) boardTeachingNote.trimRight(),
+    if (effectiveHint) eduStepHintOnlyNote,
+    if (effectiveTier != null) buildEduMasteryTierNote(effectiveTier),
+  ];
+  return '$text\n${appNote(parts.join('\n'))}';
+}
+
+/// Returns true when [text] embeds [eduStepHintOnlyNote] inside `<dsh-note>`.
+bool hasEduStepHintOnlyNote(String text) {
+  if (!text.contains('<dsh-note>')) return false;
+  for (final match in _kAppNoteBlockRe.allMatches(text)) {
+    final content = match.group(1) ?? '';
+    if (content.contains(eduStepHintOnlyNote)) return true;
+  }
+  return false;
 }
 
 final RegExp _kAppNoteBlockRe = RegExp(r'<dsh-note>([\s\S]*?)</dsh-note>');
@@ -136,6 +156,24 @@ String stripEduMasteryTierNotes(String text) {
   });
 }
 
+/// Removes [eduStepHintOnlyNote] from `<dsh-note>` blocks in [text], dropping a
+/// `<dsh-note>` block completely when nothing else remains inside it.
+String stripEduStepHintOnlyNotes(String text) {
+  if (!text.contains('<dsh-note>')) return text;
+  return text.replaceAllMapped(_kAppNoteBlockWithNewlinesRe, (match) {
+    final beforeNl = match.group(1) ?? '';
+    final rawContent = match.group(2) ?? '';
+    final afterNl = match.group(3) ?? '';
+    if (!rawContent.contains(eduStepHintOnlyNote)) return match.group(0)!;
+    final cleaned = rawContent.replaceAll(eduStepHintOnlyNote, '').trim();
+    if (cleaned.isEmpty) {
+      if (beforeNl.isNotEmpty && afterNl.isNotEmpty) return '\n';
+      return '';
+    }
+    return '$beforeNl${appNote(cleaned)}$afterNl';
+  });
+}
+
 /// A quoted skill belongs to the old message, not this lesson. After removing
 /// the last attachment, only an explicit lesson skill retains the pacing choice.
 bool keepsEduMasteryTier(String text, {required bool hasAttachments}) {
@@ -148,7 +186,10 @@ bool keepsEduMasteryTier(String text, {required bool hasAttachments}) {
 
 /// Keep unrelated app notes when an edit leaves the original lesson.
 String withEduAppNotesOf(String original, String edited, {bool hasAttachments = false}) {
-  final combined = withAppNotesOf(original, edited);
+  var combined = withAppNotesOf(original, edited);
+  if (isEduQuickReferencePrompt(edited)) {
+    combined = stripEduStepHintOnlyNotes(combined);
+  }
   if (keepsEduMasteryTier(edited, hasAttachments: hasAttachments)) return combined;
   return stripEduMasteryTierNotes(combined);
 }

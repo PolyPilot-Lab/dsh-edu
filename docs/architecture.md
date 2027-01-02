@@ -9,6 +9,7 @@
 3. **跨层联动必查清单**：
    - **新页面 / 设置项**：页面放 `app/lib/ui/` 对应域目录并用 `AppPage`（`app/lib/ui/shell/page_frame.dart`）；跨页状态放 `app/lib/state/`；入口至少接一处：`app/lib/ui/shell/home_shell.dart`（抽屉 `_openDestination`）/ `app/lib/ui/settings/index/spots.dart` + `app/lib/ui/settings/index/settings_pages.dart` / `app/lib/ui/features/feature_catalog.dart`；可深链则补 `app/lib/links/page_links.dart`（必要时在 `app/lib/main.dart` 注册）。
    - **新平台通道（`dsh/*`）**：同步核对 Android `DshFlutterEngine.kt`、iOS `DshPlugin.swift` + `tooling/ios/CHANNEL_COVERAGE.md`、OHOS `EntryAbility.ets`，并跑 `python3 -B tooling/ios/test-channel-contract.py`。
+   - **白板手写笔**：`EduStylusHardware` 仅在 Android（`DshFlutterEngine` 注册 `StylusPlugin`，`MainActivity` 转发按键）和 iOS (`DshPlugin.swift`) 订阅 `dsh/stylus/events`；鸿蒙和桌面端使用 Flutter 指针手势。
    - **改协议 / Bridge / 补丁 / 文案 / 指南**：按 **§4** 执行双端对齐与对应生成链；绝不手改生成物。
 4. **完工反哺与护栏**：跑通 §3 对应最小验证；若改动顶层目录、核心入口、通道归属或新增/合并 `docs/design/` 文档，同步更新本文对应行，并运行 `python3 tooling/check_docs_hygiene.py`。
 
@@ -90,7 +91,7 @@ flowchart TB
 | `runtime/media/dsh-media/` | 捆绑的 Cordis 媒体生成插件（图/视频模型目录与适配器） | `runtime/media/dsh-media/package.json`、`runtime/media/dsh-media/data/models.json` |
 | `runtime/ios/` | iOS 特化运行时（NodeHost C++、手机/浏览器/系统工具、可选 iSH guest、ImageIO 适配） | `runtime/ios/host/`、`runtime/ios/phone/`、`runtime/ios/guest/` |
 | `runtime/ohos/` | 鸿蒙专属本机运行时（Node 宿主、虚拟进程、生命周期、组成器、TinyEMU Linux）；本机 profile 准备限主线程 CLI，iOS 特化移除该启动入口 | `runtime/ohos/README.md`、`runtime/ohos/package/compose-runtime.py`、`runtime/ohos/preload.mjs`、`runtime/ohos/local-web-preload.mjs` |
-| `runtime/edu-opt/` | DSH-EDU 后端教育优化引擎（纯 JS 数学/推导/口播校验、试卷拆题、上下文赌博机路由与五重防刷分评估门禁） | `runtime/edu-opt/index.mjs`、`runtime/edu-opt/edu-director.mjs`、`runtime/edu-opt/verify.mjs`、`runtime/edu-opt/eval-opt.mjs`、`runtime/edu-opt/edu-opt-cli.mjs` |
+| `runtime/edu-opt/` | DSH-EDU 后端教育优化引擎（纯 JS 数学/推导/口播校验、试卷拆题、上下文赌博机路由与五重防刷分评估门禁） | `runtime/edu-opt/index.mjs`、`runtime/edu-opt/edu-director.mjs`、`runtime/edu-opt/verify.mjs`、`runtime/edu-opt/eval-opt.mjs`、`runtime/edu-opt/finals-benchmark.mjs`、`runtime/edu-opt/edu-opt-cli.mjs` |
 | `sdk/plugin-kit/` | 原生插件作者 SDK（schema、校验器、视图解析 JS 孪生、测试宿主、技能真源） | `sdk/plugin-kit/bin/check.mjs`、`sdk/plugin-kit/schema/` |
 | `examples/plugins/` | 原生插件示例包与 `e2e/` 宿主端到端测试 | `examples/plugins/e2e/host-e2e.mjs` |
 | `tooling/` | 跨端打包、热重载、发布、三端门禁、鲸屿 3D 构建、文档检查与手机评测工具 | `tooling/build-apk.sh`、`tooling/dev-run.sh`、`tooling/ios/`、`tooling/ohos/`、`tooling/whale-island/` |

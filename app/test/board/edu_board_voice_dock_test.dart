@@ -744,5 +744,38 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(unmountActiveCalls, 0);
     });
+
+    testWidgets('icon-only idle board configuration hides idle speed/label and delegates notices to onNotice', (
+      tester,
+    ) async {
+      final notices = <String>[];
+      await tester.pumpWidget(
+        _wrap(
+          EduBoardVoiceDock(
+            boardTitle: '精简顶栏配置测试',
+            contextBuilder: () => '',
+            onCues: (_) {},
+            onPlaybackSpeedChanged: (_) {},
+            onNotice: notices.add,
+            showSpeedWhenIdle: false,
+            iconOnlyWhenIdle: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final launch = find.byKey(const ValueKey('edu-board-voice-call'));
+      expect(launch, findsOneWidget);
+      expect(tester.getSize(launch), const Size(36, 36));
+      expect(find.byKey(const ValueKey('edu-board-playback-speed')), findsNothing);
+      expect(find.text('语音讲解'), findsNothing);
+      expect(find.text('全双工讲解'), findsNothing);
+
+      await tester.tap(launch);
+      await tester.pumpAndSettle();
+      expect(notices, ['请先在对话中打开白板以连接语音老师']);
+      expect(find.byKey(const ValueKey('edu-board-voice-notice')), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
   });
 }

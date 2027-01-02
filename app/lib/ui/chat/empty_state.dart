@@ -84,21 +84,21 @@ const eduBoardTutorialLabel = '交互白板教程';
 const eduDefaultSuggestions = <ChatSuggestion>[
   ChatSuggestion(
     AppIcons.tip,
-    '发/拍一道卡住的题',
+    '请给我一步提示',
     '我有一道卡住的题，先帮我只给一步提示，不要直接给完整答案：',
     detail: '打字或拍照发题，先给一步提示',
     tint: SuggestionTint.teal,
   ),
   ChatSuggestion(
     AppIcons.folderOpen,
-    '直接查讲义原页',
+    '查讲义原页',
     '我想快速核对讲义或原页的要点，看完就走：',
     detail: '查原话与出处，不强迫做题',
     tint: SuggestionTint.blue,
   ),
   ChatSuggestion(
-    AppIcons.code,
-    '期末按科看待独立过',
+    AppIcons.bookmark,
+    '按科目查看待练习题',
     '我期末想按科目看看哪些题还没独立过，先列出来让我自己挑：',
     detail: '按科目列待过题单，不自动排时间',
     tint: SuggestionTint.amber,

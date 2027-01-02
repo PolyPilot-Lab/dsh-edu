@@ -133,6 +133,9 @@ void FlutterWindow::OnDestroy() {
     }
   }
   tray_.Destroy();
+  if (desk_small_) ::DestroyIcon(desk_small_);
+  if (desk_large_) ::DestroyIcon(desk_large_);
+  desk_small_ = desk_large_ = nullptr;
   pending_firewall_result_.reset();
   if (windows_channel_) {
     windows_channel_->SetMethodCallHandler(nullptr);
@@ -166,6 +169,34 @@ void FlutterWindow::HandleWindowsCall(
   const std::string& method = call.method_name();
   if (method == "allowFirewall") {
     HandleAllowFirewall(args, std::move(result));
+  } else if (method == "deskIcon") {
+    const auto* path = FindString(args, "iconPath");
+    std::wstring file;
+    if (!path || !Utf16FromUtf8(*path, &file)) {
+      result->Error("invalid_args", "Invalid desk icon path");
+      return;
+    }
+    auto load = [&file](int size) {
+      return static_cast<HICON>(::LoadImageW(nullptr, file.c_str(), IMAGE_ICON,
+                                            size, size, LR_LOADFROMFILE));
+    };
+    HICON small_icon = load(::GetSystemMetrics(SM_CXSMICON));
+    HICON large_icon = load(::GetSystemMetrics(SM_CXICON));
+    if (!small_icon || !large_icon) {
+      if (small_icon) ::DestroyIcon(small_icon);
+      if (large_icon) ::DestroyIcon(large_icon);
+      result->Error("unavailable", "Cannot load desk icon");
+      return;
+    }
+    ::SendMessageW(GetHandle(), WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(small_icon));
+    ::SendMessageW(GetHandle(), WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(large_icon));
+    // Only release handles loaded here. The initial class icon is shared.
+    if (desk_small_) ::DestroyIcon(desk_small_);
+    if (desk_large_) ::DestroyIcon(desk_large_);
+    desk_small_ = small_icon;
+    desk_large_ = large_icon;
+    tray_.SetIconPath(file);
+    result->Success(flutter::EncodableValue(true));
   } else if (method == "trayInit") {
     HandleTrayInit(args, std::move(result));
   } else if (method == "trayUpdate") {

@@ -1,7 +1,9 @@
 import 'package:dsh_app/board/edu_board_archive.dart';
+import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/ui/board/edu_board_canvas.dart';
+import 'package:dsh_app/ui/board/edu_board_card.dart';
 import 'package:dsh_app/ui/board/edu_board_labs.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/board/edu_board_scratchpad.dart';
@@ -34,10 +36,12 @@ Future<void> _openBoard(WidgetTester tester, {bool scratchpad = false, EduBoardD
     ),
   );
   await tester.pumpAndSettle();
-  await tester.tap(find.byKey(const ValueKey('edu-board-tablet-handwrite')));
+  await tester.tap(find.byKey(const ValueKey('tool-blue')));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const ValueKey('tool-stylus-only')));
   await tester.pumpAndSettle();
   if (doc == null) {
-    await tester.tap(find.byKey(const ValueKey('handwrite-next')));
+    await tester.tap(find.byKey(const ValueKey('edu-board-next')));
     await tester.pumpAndSettle();
     expect(_canvas(tester).activeStepId, 's2_integral');
   }
@@ -50,6 +54,56 @@ EduBoardCanvas _canvas(WidgetTester tester) => tester.widget(find.byType(EduBoar
 Finder _slider(Type lab) => find.descendant(of: find.byType(lab), matching: find.byType(Slider));
 
 void main() {
+  testWidgets('focused phone card clears the pen case on either side', (tester) async {
+    final doc = parseEduBoard('{"id":"phone","steps":[{"id":"s1","body":"第一步"}]}')!;
+    await _openBoard(tester, doc: doc);
+    for (final width in [360.0, 320.0]) {
+      tester.view.physicalSize = Size(width, 780);
+      await tester.pumpAndSettle();
+      for (final right in [true, false]) {
+        final card = tester.getRect(find.byType(EduBoardCard));
+        final dock = tester.getRect(find.byKey(const ValueKey('edu-board-side-pencase')));
+        expect(dock.center.dx > width / 2, right);
+        expect(card.left, greaterThanOrEqualTo(0));
+        expect(card.right, lessThanOrEqualTo(width));
+        expect(card.overlaps(dock), isFalse, reason: 'card $card, dock $dock');
+        await tester.tap(find.byKey(const ValueKey('side-dock-flip')));
+        await tester.pumpAndSettle();
+      }
+    }
+  });
+
+  testWidgets('contextual stroke control draws lines and arrows that survive undo and reload', (tester) async {
+    final doc = parseEduBoard('{"id":"geometry","steps":[{"id":"s1","body":"画出方向"}]}')!;
+    await _openBoard(tester, doc: doc);
+    final shape = find.byKey(const ValueKey('ink-stroke-shape'));
+    final ink = _canvas(tester).ink;
+    for (final next in [EduStrokeShape.line, EduStrokeShape.arrow]) {
+      await tester.tap(shape);
+      await tester.pumpAndSettle();
+      expect(_canvas(tester).strokeShape, next);
+      final pen = await tester.startGesture(const Offset(256, 400), kind: PointerDeviceKind.stylus);
+      await pen.moveBy(const Offset(50, 45));
+      await pen.moveBy(const Offset(50, -45));
+      await pen.up();
+      await tester.pumpAndSettle();
+      final stroke = ink.strokes.last;
+      expect(stroke.points.map((p) => p.dy).toSet(), hasLength(1));
+      expect(stroke.extras, hasLength(next == EduStrokeShape.arrow ? 2 : 0));
+    }
+    await tester.tap(find.byKey(const ValueKey('tool-undo')));
+    await tester.pumpAndSettle();
+    expect(ink.strokes, hasLength(1));
+    await tester.tap(find.byKey(const ValueKey('tool-redo')));
+    await tester.pumpAndSettle();
+    final restored = EduInkController()..loadJson(ink.encodeJson());
+    expect(restored.strokes, hasLength(2));
+    expect(restored.strokes.last.extras, hasLength(2));
+    await tester.tap(shape);
+    await tester.pumpAndSettle();
+    expect(_canvas(tester).strokeShape, EduStrokeShape.freehand);
+  });
+
   testWidgets('stylus taps can pick, reset and skip a prediction without leaving dots', (tester) async {
     final doc = parseEduBoard('''
       {"id":"prediction","steps":[{"id":"s1","body":"隐藏内容",
@@ -286,7 +340,7 @@ void main() {
   testWidgets('embedded live sliders also own the stylus for the whole drag', (tester) async {
     await _openBoard(tester);
     for (var i = 0; i < 2; i++) {
-      await tester.tap(find.byKey(const ValueKey('handwrite-next')));
+      await tester.tap(find.byKey(const ValueKey('edu-board-next')));
       await tester.pumpAndSettle();
     }
     final slider = find

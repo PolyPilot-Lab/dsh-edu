@@ -13,6 +13,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
+import '../../state/edu_edition.dart';
+import '../../state/hosts_state.dart';
 import '../../state/models_state.dart';
 import '../../state/settings_state.dart';
 import '../common/app_sheet.dart';
@@ -25,6 +27,7 @@ import '../common/smooth_size.dart';
 import '../common/text_scramble.dart';
 import '../common/read_list_status.dart';
 import '../common/ui_trace.dart';
+import '../edu/edu_studio_tokens.dart' show EduStudioPalette;
 import '../onboarding/api_key_page.dart';
 import '../providers/provider_form_page.dart';
 import '../providers/providers_page.dart';
@@ -80,13 +83,19 @@ class ComposerModelPill extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final catalog = ref.watch(currentModelCatalogProvider);
-    final effective = selection ?? catalog?.defaultSelection;
+    final rawCurrent = selection ?? catalog?.defaultSelection;
+    final effective = effectiveNewChatSelection(
+      selection,
+      catalog,
+      edu: ref.watch(eduEditionProvider),
+      isLocalHost: ref.watch(activeHostProvider).isLocal,
+    );
     final effort = effective?.reasoningEffort;
     final name = modelShortName(effective, catalog);
     final label = effort == null ? name : '$name ${effortLabel(effort)}';
     void open() {
       Composer.prepareFooterAction(context);
-      showModelSheet(context, current: effective, onSelected: onSelected);
+      showModelSheet(context, current: rawCurrent, onSelected: onSelected);
     }
 
     return ComposerFootPill(
@@ -183,14 +192,21 @@ class ModelChip extends ConsumerWidget {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final catalog = ref.watch(currentModelCatalogProvider);
-    final effective = selection ?? catalog?.defaultSelection;
+    final rawCurrent = selection ?? catalog?.defaultSelection;
+    final effective = effectiveNewChatSelection(
+      selection,
+      catalog,
+      edu: ref.watch(eduEditionProvider),
+      isLocalHost: ref.watch(activeHostProvider).isLocal,
+    );
     final effort = effective?.reasoningEffort;
+    final separator = theme.extension<EduStudioPalette>() != null ? '  ' : ' · ';
     final label = modelShortName(effective, catalog);
     final quick = AppMotion.of(context, AppMotion.quick);
     final scramble = AppMotion.textScramble(context);
     final em = MediaQuery.textScalerOf(context).scale(13);
     final style = theme.textTheme.labelMedium?.copyWith(fontSize: 13);
-    void open() => showModelSheet(context, current: effective, onSelected: onSelected);
+    void open() => showModelSheet(context, current: rawCurrent, onSelected: onSelected);
     final chipLabel = scramble
         ? _ChipLabel(
             gap: 5,
@@ -208,7 +224,7 @@ class ModelChip extends ConsumerWidget {
                     ConstrainedBox(
                       constraints: BoxConstraints(maxWidth: em * 4.5),
                       child: TextScramble(
-                        ' · ${effortLabel(effort)}',
+                        '$separator${effortLabel(effort)}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: style?.copyWith(color: theme.colorScheme.onSurfaceVariant, fontWeight: FontWeight.w400),
@@ -243,7 +259,7 @@ class ModelChip extends ConsumerWidget {
                       children: [
                         TextSpan(text: label),
                         TextSpan(
-                          text: ' · ${effortLabel(effort)}',
+                          text: '$separator${effortLabel(effort)}',
                           style: TextStyle(color: theme.colorScheme.onSurfaceVariant, fontWeight: FontWeight.w400),
                         ),
                       ],
@@ -260,7 +276,8 @@ class ModelChip extends ConsumerWidget {
       tier: GlassTier.chrome,
       // Built by the screen, not by the header, so it asks for the header's glass itself.
       style: DshThemeStyle.of(context).headerGlass(theme.colorScheme),
-      stadium: true,
+      stadium: theme.extension<EduStudioPalette>() == null,
+      borderRadius: theme.extension<EduStudioPalette>() != null ? AppShape.radiusMd : null,
       grouped: grouped,
       onTap: open,
       child: Semantics(
@@ -528,12 +545,14 @@ class _ModelSheetState extends ConsumerState<_ModelSheet> {
     if (!_active || view.readOnly) return;
     final available = findModel(view.value, ModelSelection(provider: model.provider, model: model.id));
     if (available == null || !identical(available, model)) return;
-    final keep = _selection?.reasoningEffort;
-    final supported = model.efforts.any((e) => e.id == keep);
     final next = ModelSelection(
       provider: model.provider,
       model: model.id,
-      reasoningEffort: supported ? keep : startingEffort(model),
+      reasoningEffort: startingEffort(
+        model,
+        edu: ref.read(eduEditionProvider),
+        explicitEffort: _selection?.reasoningEffort,
+      ),
     );
     setState(() {
       _selection = next;
@@ -602,7 +621,7 @@ class _ModelSheetState extends ConsumerState<_ModelSheet> {
         );
       } else {
         picking = true;
-        body = _picker(groups, findModel(catalog, _selection), readOnly: view.readOnly || !active);
+        body = _picker(catalog, groups, findModel(catalog, _selection), readOnly: view.readOnly || !active);
       }
     }
 
@@ -655,12 +674,29 @@ class _ModelSheetState extends ConsumerState<_ModelSheet> {
     return UiTrace(scope: 'models', child: sheet);
   }
 
-  Widget _picker(List<ProviderGroup> groups, ModelInfo? selected, {required bool readOnly}) {
+  Widget _picker(ModelCatalog catalog, List<ProviderGroup> groups, ModelInfo? selected, {required bool readOnly}) {
     final shownId = _channel ?? selected?.provider;
     final shown = groups.firstWhere((g) => g.id == shownId, orElse: () => groups.first);
     final efforts = selected?.efforts ?? const <ReasoningEffort>[];
     final quick = AppMotion.of(context, AppMotion.quick);
     const inset = SheetTitleBar.inset;
+    final eduLocal = !widget.confirmSelection && ref.watch(eduEditionProvider) && ref.watch(activeHostProvider).isLocal;
+    final defaultSel = catalog.defaultSelection;
+    final eduOffEffort =
+        eduLocal &&
+            selected != null &&
+            defaultSel != null &&
+            defaultSel.provider == selected.provider &&
+            defaultSel.model == selected.id
+        ? eduDefaultOffSelection(catalog)?.reasoningEffort
+        : null;
+    final displayedEffort =
+        _selection?.reasoningEffort ?? eduOffEffort ?? selected?.defaultEffort ?? (efforts.isEmpty ? '' : efforts.first.id);
+    void handleEffort(String effort) {
+      if (identical(findModel(ref.read(modelListViewProvider).value, _selection), selected)) {
+        _pickEffort(effort);
+      }
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -726,17 +762,11 @@ class _ModelSheetState extends ConsumerState<_ModelSheet> {
                         child: SegmentedPill<String>(
                           height: 40,
                           segments: [for (final e in efforts) PillSegment(e.id, effortLabel(e.id, e.name))],
-                          selected: _selection?.reasoningEffort ?? selected?.defaultEffort ?? efforts.first.id,
-                          onChanged: readOnly
-                              ? null
-                              : (effort) {
-                                  if (identical(
-                                    findModel(ref.read(modelListViewProvider).value, _selection),
-                                    selected,
-                                  )) {
-                                    _pickEffort(effort);
-                                  }
-                                },
+                          selected: displayedEffort,
+                          onChanged: readOnly ? null : handleEffort,
+                          // When the Host has no persisted effort yet, tapping the already-highlighted
+                          // default must still commit an explicit user selection instead of ignoring it.
+                          onReselect: readOnly || _selection?.reasoningEffort != null ? null : handleEffort,
                         ),
                       ),
                     ],

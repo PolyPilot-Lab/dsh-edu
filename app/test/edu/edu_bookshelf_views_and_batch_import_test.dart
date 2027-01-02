@@ -247,7 +247,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('edu-material-mat-math-exam')));
       await tester.pumpAndSettle();
       expect(find.byType(EduSourceViewerSheet), findsOneWidget);
-      await tester.tap(find.text('关闭'));
+      await tester.tap(find.byTooltip('关闭'));
       await tester.pumpAndSettle();
 
       // Right-click grid tile opens context menu -> enter multi-select -> checkboxes shown in grid.
@@ -531,6 +531,8 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('edu-archived-subjects-toggle')));
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('edu-archived-subject-subj-math')), findsOneWidget);
+        expect(find.text('3 份资料 · 1 条白板笔记'), findsOneWidget);
+        expect(find.textContaining('块白板'), findsNothing);
 
         repo.failSave = true;
         await tester.tap(find.byKey(const ValueKey('edu-archived-subject-unarchive-subj-math')));
@@ -1108,9 +1110,9 @@ void main() {
         expect(find.descendant(of: sheet, matching: find.text('高等数学')), findsNothing);
 
         // Re-import the original exam under the renamed subject and inspect the staged payload.
-        await tester.tap(find.text('点击选择试卷或课件文件'));
+        await tester.tap(find.text('选择文件'));
         await pumpFrames(tester, 6);
-        await tester.tap(find.text('遮答案先试做'));
+        await tester.tap(find.text('开始试做'));
         await pumpFrames(tester, 8);
 
         final draft = container.read(draftStoreProvider).drafts['new']!;

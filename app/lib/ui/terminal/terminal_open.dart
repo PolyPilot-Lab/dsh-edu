@@ -42,7 +42,9 @@ Future<void> openTerminal(
   var owner = sessionId ?? ref.read(currentSessionProvider);
   if (owner == null) {
     try {
-      owner = await ref.read(sessionsProvider.notifier).create();
+      owner = await SessionsController.withoutEduDefaultEffort<String>(
+        () => ref.read(sessionsProvider.notifier).create(),
+      );
     } catch (_) {
       messenger?.showSnackBar(SnackBar(content: Text(appL10n.terminalOpenFailed)));
       return;

@@ -390,5 +390,14 @@
   "statePasteEmpty": "No text on the clipboard to paste",
   "statePasteDenied": "Paste wasn’t allowed. Tap Paste again.",
   "statePasteBusy": "The paste prompt is still closing. Finish or cancel it, then retry.",
-  "statePasteFailed": "Couldn’t read clipboard. Retry or type it in."
+  "statePasteFailed": "Couldn’t read clipboard. Retry or type it in.",
+  "stateEngineAuthExpired": "Sign-in expired. Please sign in again.",
+  "stateEngineConnectionReplaced": "Connection was taken over on another device. Please reconnect.",
+  "stateEngineVersionIncompatible": "Host engine or remote plugin version is incompatible. Please update the host or app and try again.",
+  "stateEnginePeerIdentityMismatch": "Device identity changed. Please verify and reconnect.",
+  "stateChatBadRequest": "The request format was invalid. Please adjust and try again.",
+  "stateChatInternalError": "The service ran into an internal issue. Please try again later.",
+  "stateChatUnrecognizedResponse": "Received an unrecognized response. Please try again or update the app.",
+  "eduCommandNewLabel": "New topic",
+  "eduCommandNewDescription": "Start a new study topic"
 }

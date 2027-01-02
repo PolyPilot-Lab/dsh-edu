@@ -10,6 +10,7 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../state/edu_host_scope.dart';
 import 'edu_bookshelf_model.dart';
 
 /// Factory returning the root directory where bookshelf persistence files live.
@@ -253,13 +254,14 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
   final _operations = EduPersistenceQueue();
   int? _revision;
   bool _needsReload = false;
+  bool _hydratedInBuild = false;
   int _idCounter = 0;
 
   EduBookshelfRepository get _repo => ref.read(eduBookshelfRepoProvider);
 
   String _nowIso() => ref.read(eduBookshelfClockProvider)().toUtc().toIso8601String();
 
-  Future<void> get ready => _mutate(() async {});
+  Future<void> get ready => _hydratedInBuild ? _mutate(() async {}) : Future<void>.value();
 
   Future<T> _mutate<T>(Future<T> Function() action) => _operations.run(() async {
     if (!ref.mounted) throw StateError('EduBookshelfNotifier disposed');
@@ -277,6 +279,7 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
 
   @override
   EduBookshelfState build() {
+    _hydratedInBuild = true;
     final repo = ref.watch(eduBookshelfRepoProvider);
     _operations.run(() => _read(repo, repo._loadForEdit)).ignore();
     return EduBookshelfState.empty;
@@ -819,3 +822,49 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
 final eduBookshelfProvider = NotifierProvider<EduBookshelfNotifier, EduBookshelfState>(
   EduBookshelfNotifier.new,
 );
+
+/// Request sent by the Home Desk to focus and expand a specific subject inside
+/// the Bookshelf drawer without injecting any chat prompt text.
+final class EduBookshelfSubjectFocus {
+  const EduBookshelfSubjectFocus({
+    required this.subjectId,
+    required this.seq,
+    this.consumed = false,
+  });
+
+  final String subjectId;
+  final int seq;
+  final bool consumed;
+}
+
+class EduBookshelfFocusSubjectNotifier extends Notifier<EduBookshelfSubjectFocus?> {
+  int _seq = 0;
+
+  @override
+  EduBookshelfSubjectFocus? build() {
+    // Ledger-only subject IDs belong to the active host; switching hosts
+    // must clear any pending focus request.
+    ref.watch(eduHostScopeProvider);
+    return null;
+  }
+
+  void focus(String subjectId) {
+    final trimmed = subjectId.trim();
+    if (trimmed.isEmpty) return;
+    state = EduBookshelfSubjectFocus(subjectId: trimmed, seq: ++_seq);
+  }
+
+  void markConsumed(int seq) {
+    final current = state;
+    if (current == null || current.seq != seq || current.consumed) return;
+    state = EduBookshelfSubjectFocus(subjectId: current.subjectId, seq: current.seq, consumed: true);
+  }
+
+  void clear() => state = null;
+}
+
+/// Ephemeral navigation signal for focusing a subject card in the Bookshelf drawer.
+final eduBookshelfFocusSubjectProvider =
+    NotifierProvider<EduBookshelfFocusSubjectNotifier, EduBookshelfSubjectFocus?>(
+      EduBookshelfFocusSubjectNotifier.new,
+    );

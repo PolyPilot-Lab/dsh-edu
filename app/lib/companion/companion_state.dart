@@ -583,7 +583,9 @@ class CompanionSessions extends Notifier<Map<String, CompanionBinding>> {
       }
 
       final sessions = owner.read(sessionsProvider.notifier);
-      final id = await sessions.createForConnection(conn, autoApprove: false, isCurrent: current);
+      final id = await SessionsController.withoutEduDefaultEffort(
+        () => sessions.createForConnection(conn, autoApprove: false, isCurrent: current),
+      );
       checkCurrent();
       final model = projections?.nextModel ?? existing?.model;
       CompanionBinding binding(bool selected) => CompanionBinding(
