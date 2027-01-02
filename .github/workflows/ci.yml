@@ -74,7 +74,7 @@ jobs:
           node --test runtime/tests/dsh-edu-ledger.test.mjs
       - name: Run DSH-EDU backend optimization and anti-benchmaxxing tests
         run: |
-          node --test runtime/tests/dsh-edu-opt.test.mjs
+          node --test runtime/tests/dsh-edu-opt.test.mjs runtime/tests/dsh-edu-split-exam-layout.test.mjs
           node runtime/edu-opt/edu-opt-cli.mjs --verify-anti-benchmax
       - name: Validate dsh-edu UI preset
         run: node app/assets/skills/dsh-go-ui/check.mjs app/assets/skills/dsh-edu/ui-preset.json
