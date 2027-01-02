@@ -18,11 +18,11 @@ enum EduFeynmanDiagnosticFlag {
   handWaving(label: '检测到跳步套话', shortLabel: '跳步套话', guidance: '删掉"显然/同理可得/直接套公式"等跳步措辞，补出背后的因果链条。'),
   missingConcept(label: '未识别出核心概念', shortLabel: '待核对概念', guidance: '请说明这段解释与题目核心概念的关系。'),
   missingBoundary(label: '遗漏前提或边界条件', shortLabel: '遗漏边界', guidance: '明确指出定义域、前提条件或临界情形，并说明破坏条件时会如何失效。'),
-  conceptHint(label: '已获得核心概念提示，本步不计独立讲透', shortLabel: '已获概念提示', guidance: '请换一道同类题，独立解释核心概念。'),
-  boundaryHint(label: '已获得具体条件提示，本步不计独立讲透', shortLabel: '已获条件提示', guidance: '请换一道同类题，独立说明成立条件。'),
+  conceptHint(label: '看过核心概念提示，这一步不算独立讲透', shortLabel: '看过概念提示', guidance: '请换一道同类题，独立解释核心概念。'),
+  boundaryHint(label: '看过条件提示，这一步不算独立讲透', shortLabel: '看过条件提示', guidance: '请换一道同类题，独立说明成立条件。'),
   tooBrief(label: '阐述过于简略，缺少因果连接词', shortLabel: '阐述过简', guidance: '用"因为… / 本质上… / 所以…"把直觉和推导起承转合讲完整。'),
   copiedFormulaOnly(label: '只抄写了式子，未解释直觉或含义', shortLabel: '只抄式子', guidance: '把符号和公式翻译成自然语言，讲清每一项的物理或几何含义。'),
-  peekedReference(label: '已偷看老师板书，本步不可计入独立讲透', shortLabel: '已偷看板书', guidance: '偷看板书后本步分数受限且不计独立掌握，建议合上板书换个角度重讲。');
+  peekedReference(label: '看过原板书，这一步不算独立讲透', shortLabel: '看过板书', guidance: '看过板书后本步得分受限且不算独立掌握，建议合上板书换个角度重讲。');
 
   const EduFeynmanDiagnosticFlag({required this.label, required this.shortLabel, required this.guidance});
 
@@ -305,13 +305,13 @@ final class EduFeynmanRubricScore {
       buf.writeln('- 我讲得太简略：请追问中间缺失的因果环节，要求我补全"因为什么 → 导致什么 → 所以成立"。');
     }
     if (flags.contains(EduFeynmanDiagnosticFlag.peekedReference)) {
-      buf.writeln('- 这一步我偷看过原板书：请换一个稍微变形的新场景或极端特例，检验我是真的理解而不是刚背完板书。');
+      buf.writeln('- 这一步我看过原板书：请换一个稍微变形的新场景或极端特例，检验我是真的理解而不是刚背完板书。');
     }
     if (_conceptHint case final concepts?) {
       buf.writeln('- 顺便追问我还没展开的核心概念：$concepts。');
     }
     if (passedIndependently) {
-      buf.writeln('- 我这一步已经独立讲透：请提出一个高阶迁移题或极端边界压力测试，确认我换了题型也不会被问倒。');
+      buf.writeln('- 我这一步已经独立讲透：请出一道变形题或边界反例，确认我换了题型也不会被问倒。');
     }
 
     return buf.toString().trim();
@@ -329,8 +329,12 @@ final class EduFeynmanRubricScore {
     final cappedWeighted = math.min(recomputed, 69);
     final nextBullets = <String>[
       if (!flags.contains(EduFeynmanDiagnosticFlag.peekedReference))
-        '已偷看老师原板书，受防自欺护栏限制，本步综合分封顶 69 分且不可计入独立讲透；建议合上板书后用新例子重讲。',
-      ...feedbackBullets.where((b) => !b.startsWith('逻辑闭环扎实')),
+        '这一步看过原板书，得分上限 69 分且不算独立讲透；建议合上板书换个例子重讲。',
+      // Strip both current and pre-rename persisted independent-pass praise bullets
+      // so restored sessions cannot display contradictory mastery claims after a peek.
+      ...feedbackBullets.where(
+        (b) => !b.startsWith(_independentPassBulletPrefix) && !b.startsWith(_legacyIndependentPassBulletPrefix),
+      ),
     ];
     return EduFeynmanRubricScore(
       checkpointId: checkpointId,
@@ -593,9 +597,9 @@ final class EduFeynmanReport {
       ..writeln(
         '综合分 $overallWeightedScore/100（${masteryTier.label}）· '
         '独立讲透 $independentPassCount/$totalCheckpoints 关 · '
-        '偷看板书 $peekedCount 关',
+        '看过板书 $peekedCount 关',
       )
-      ..writeln('三维护栏均值：核心直觉 $averageIntuitionClarity · 边界严谨 $averageBoundaryRigor · 零套话 $averageNoHandWaving');
+      ..writeln('三项均分：核心直觉 $averageIntuitionClarity · 边界严谨 $averageBoundaryRigor · 零套话 $averageNoHandWaving');
 
     if (!allPassedIndependently && weakestCheckpointTitle != null && weakestCheckpointTitle!.isNotEmpty) {
       buf.writeln('最薄弱关卡：「$weakestCheckpointTitle」');
@@ -629,10 +633,10 @@ final class EduFeynmanReport {
       buf.writeln('- 请专门盯住我跳步套话的环节，追问"不套公式该怎么从头推出来"。');
     }
     if (peekedCount > 0) {
-      buf.writeln('- 对我偷看过板书的关卡，请换一道结构同源的新变式，检验我是否能闭卷复现。');
+      buf.writeln('- 对我看过板书的关卡，请换一道同考点的新变式，检验我能不能合书讲出来。');
     }
     if (allPassedIndependently) {
-      buf.writeln('- 我全部关卡已独立讲透，请出一道跨步骤综合边界压力题来验收真正的迁移能力。');
+      buf.writeln('- 我全部关卡已独立讲透，请出一道跨步骤综合边界题来检验是否真的会迁移。');
     }
 
     return buf.toString().trim();
@@ -903,7 +907,7 @@ final class EduFeynmanSession {
     } else {
       summaryBullets.add('已完成 ${evaluated.length}/${checkpoints.length} 关验收，独立讲透 $independentPassCount 关。');
       if (peekedCount > 0) {
-        summaryBullets.add('共有 $peekedCount 关查看了原板书，这些关卡按防自欺规则不计入独立掌握。');
+        summaryBullets.add('有 $peekedCount 关看过原板书，这几关不算独立掌握。');
       }
       if (missedTraps.isNotEmpty) {
         summaryBullets.add('重点需补齐的边界与前提：${missedTraps.take(4).join('、')}。');
@@ -912,7 +916,7 @@ final class EduFeynmanSession {
         summaryBullets.add('检测到跳步套话倾向，建议用"为什么 → 怎么推 → 何时失效"替换省略词。');
       }
       if (tier == EduFeynmanMasteryTier.independentMaster) {
-        summaryBullets.add('全关卡无偷看、零套话且边界严密，可把总评发给 AI 学生做一次迁移压力测试。');
+        summaryBullets.add('全程没看原板书，推导和边界都很清楚，可以把总评发给 AI 学生做一次进阶追问。');
       }
     }
 
@@ -1653,6 +1657,9 @@ bool _matchesBoundaryTrap(String explanation, String trap) {
 String? _namedConcepts(List<String> missed, int clarity, bool passed) =>
     !passed && clarity < 80 && missed.isNotEmpty ? missed.take(3).join('、') : null;
 
+const String _independentPassBulletPrefix = '讲得很扎实';
+const String _legacyIndependentPassBulletPrefix = '逻辑闭环扎实';
+
 List<String> _buildFeedbackBullets({
   required bool peekedReference,
   required EduFeynmanDiagnosticFlag? hint,
@@ -1665,7 +1672,7 @@ List<String> _buildFeedbackBullets({
 }) {
   final bullets = <String>[];
   if (peekedReference) {
-    bullets.add('已偷看老师原板书，本步综合分受防自欺护栏封顶且不计入独立讲透；建议合上板书后换个角度重讲。');
+    bullets.add('这一步看过原板书，得分上限 69 分且不算独立讲透；建议合上板书换个角度重讲。');
   } else if (hint != null) {
     bullets.add(hint.guidance);
   }
@@ -1685,7 +1692,7 @@ List<String> _buildFeedbackBullets({
     bullets.add('可进一步解释核心概念：$namedConcepts。');
   }
   if (passedIndependently) {
-    bullets.add('逻辑闭环扎实！核心直觉、边界前提与零套话推演全部达标，本步记为独立讲透。');
+    bullets.add('$_independentPassBulletPrefix！核心直觉、边界条件和推导过程都到位了，这一步独立讲透。');
   }
   return bullets;
 }

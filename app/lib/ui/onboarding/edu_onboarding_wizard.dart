@@ -956,11 +956,11 @@ class _EduOnboardingWizardState extends ConsumerState<EduOnboardingWizard> {
               SwitchListTile.adaptive(
                 key: const ValueKey('edu-wizard-ambient-switch'),
                 dense: true,
-                title: Text(english ? 'Focus ambient soundscape (preference preview)' : '专注环境微白噪音偏好（档案预览）'),
+                title: Text(english ? 'Focus ambient sound' : '专注白噪音偏好'),
                 subtitle: Text(
                   english
-                      ? 'Saved to profile for focus-timer soundscapes; does not play during setup'
-                      : '先记入学习档案供专注声景预设，引导阶段暂不播放音频',
+                      ? 'Saved for focus sessions; does not play during setup'
+                      : '先保存偏好，引导阶段暂不播放音频',
                 ),
                 value: profile.ambientAudioEnabled,
                 onChanged: (v) => _runEdit(() => unawaited(ctrl.setAmbientAudio(v))),

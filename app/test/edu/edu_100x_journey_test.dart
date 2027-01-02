@@ -1356,7 +1356,7 @@ void main() {
         );
         expect(blockedEvent, isNotNull);
         expect(blockedEvent!.tone, EduStudyEventTone.alert);
-        expect(blockedEvent.title, contains('本轮受助不可直记独立过'));
+        expect(blockedEvent.title, contains('看过提示或答案后需换题重做'));
 
         final verifyEvent = parseEduStudyToolEvent(
           toolName: 'bash',
@@ -1391,7 +1391,7 @@ void main() {
         expect(passEvent, isNotNull);
         expect(passEvent!.kind, EduStudyEventKind.check);
         expect(passEvent.tone, EduStudyEventTone.success);
-        expect(passEvent.title, '✓ 已记独立通过 · $variantKey');
+        expect(passEvent.title, '✓ 已过关 · $variantKey');
 
         await tester.pumpWidget(
           _wrapStudioApp(
@@ -1413,7 +1413,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         expect(find.text('✓ 符号核验通过'), findsOneWidget);
-        expect(find.text('✓ 已记独立通过 · $variantKey'), findsOneWidget);
+        expect(find.text('✓ 已过关 · $variantKey'), findsOneWidget);
 
         // Tap the verify-math pill to verify both summary detail and raw output expand cleanly.
         await tester.tap(find.text('✓ 符号核验通过'));
