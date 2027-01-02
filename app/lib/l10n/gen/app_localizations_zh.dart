@@ -11194,7 +11194,10 @@ class L10nZh extends L10n {
   }
 
   @override
-  String get eduSourceOneNotice => '查看答案只会把当前题记为已看。其余题目保持遮挡。';
+  String get eduSourceOneNotice => '查看后只有本题算已看。';
+
+  @override
+  String get eduSourceAssistedNotice => '查看后本题算受助。';
 
   @override
   String get eduSourceGroupNotice => '无法按题号拆分这组答案。查看后，这份材料里已识别的题目会全部记为已看。';

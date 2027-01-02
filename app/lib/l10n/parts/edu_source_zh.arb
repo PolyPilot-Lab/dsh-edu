@@ -15,7 +15,8 @@
       }
     }
   },
-  "eduSourceOneNotice": "查看答案只会把当前题记为已看。其余题目保持遮挡。",
+  "eduSourceOneNotice": "查看后只有本题算已看。",
+  "eduSourceAssistedNotice": "查看后本题算受助。",
   "eduSourceGroupNotice": "无法按题号拆分这组答案。查看后，这份材料里已识别的题目会全部记为已看。",
   "eduSourceFileNotice": "无法按题号拆分这组答案。查看后，这份材料会记为已看。",
   "eduSourceSaved": "已记为已看",

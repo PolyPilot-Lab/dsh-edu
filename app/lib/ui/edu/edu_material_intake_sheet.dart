@@ -543,6 +543,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
   }
 
   void _clearFile() {
+    if (_picking) return;
     setState(() {
       _fileName = null;
       _fileBytes = null;
@@ -553,6 +554,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
   }
 
   void _clearPhoto() {
+    if (_picking) return;
     setState(() {
       _photoName = null;
       _photoBytes = null;
@@ -1210,7 +1212,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
             child: Icon(
               _isCreateSubject ? AppIcons.newFolder : AppIcons.school,
               size: 18,
-              color: palette.accent,
+              color: palette.onAccentSoft,
             ),
           ),
           const SizedBox(width: AppSpace.md),
@@ -1331,7 +1333,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
       final selected = _activeTab == tab;
       return Expanded(
         child: Material(
-          color: selected ? theme.colorScheme.primaryContainer : Colors.transparent,
+          color: selected ? palette.accentSoft : Colors.transparent,
           shape: const SquircleBorder(borderRadius: AppShape.radiusSm),
           clipBehavior: Clip.antiAlias,
           child: Semantics(
@@ -1349,14 +1351,14 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(icon, size: 15, color: selected ? theme.colorScheme.onPrimaryContainer : palette.mutedInk),
+                      Icon(icon, size: 15, color: selected ? palette.onAccentSoft : palette.mutedInk),
                       const SizedBox(width: 5),
                       Text(
                         label,
                         maxLines: 1,
                         style: theme.textTheme.labelLarge?.copyWith(
                           fontSize: 14,
-                          color: selected ? palette.ink : palette.mutedInk,
+                          color: selected ? palette.onAccentSoft : palette.mutedInk,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -1418,7 +1420,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                     color: palette.accentSoft,
                     shape: AppShape.outlined(palette.accentBorder, radius: AppShape.md),
                   ),
-                  child: Icon(AppIcons.files, size: 20, color: palette.accent),
+                  child: Icon(AppIcons.files, size: 20, color: palette.onAccentSoft),
                 ),
                 const SizedBox(height: AppSpace.sm),
                 Text(
@@ -1470,7 +1472,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                 child: Icon(
                   isPdf ? AppIcons.pdf : AppIcons.document,
                   size: 20,
-                  color: palette.accent,
+                  color: palette.onAccentSoft,
                 ),
               ),
               const SizedBox(width: AppSpace.md),
@@ -1494,12 +1496,12 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
               ),
               if (!isPdf) ...[
                 TextButton(
-                  onPressed: _triggerPickFile,
+                  onPressed: _picking ? null : _triggerPickFile,
                   child: const Text('更换'),
                 ),
                 if (_isCreateSubject)
                   TextButton(
-                    onPressed: _clearFile,
+                    onPressed: _picking ? null : _clearFile,
                     style: TextButton.styleFrom(foregroundColor: palette.mutedInk),
                     child: const Text('移除'),
                   ),
@@ -1536,7 +1538,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                     label: const Text('按页截图裁题'),
                     style: FilledButton.styleFrom(
                       backgroundColor: palette.accentSoft,
-                      foregroundColor: palette.accent,
+                      foregroundColor: palette.onAccentSoft,
                       shape: AppShape.outlined(palette.accentBorder, radius: AppShape.sm),
                       visualDensity: VisualDensity.compact,
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -1586,7 +1588,15 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
             padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg, vertical: AppSpace.lg),
             child: Column(
               children: [
-                Icon(AppIcons.camera, size: 26, color: theme.colorScheme.onPrimaryContainer),
+                Container(
+                  width: 42,
+                  height: 42,
+                  decoration: ShapeDecoration(
+                    color: palette.accentSoft,
+                    shape: AppShape.outlined(palette.accentBorder, radius: AppShape.md),
+                  ),
+                  child: Icon(AppIcons.camera, size: 20, color: palette.onAccentSoft),
+                ),
                 const SizedBox(height: AppSpace.sm),
                 Text(
                   _picking ? '正在打开相机或相册…' : '拍照或选图',
@@ -1638,13 +1648,13 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                           errorBuilder: (_, _, _) => Container(
                             color: palette.accentSoft,
                             alignment: Alignment.center,
-                            child: Icon(AppIcons.image, size: 20, color: palette.accent),
+                            child: Icon(AppIcons.image, size: 20, color: palette.onAccentSoft),
                           ),
                         )
                       : Container(
                           color: palette.accentSoft,
                           alignment: Alignment.center,
-                          child: Icon(AppIcons.image, size: 20, color: palette.accent),
+                          child: Icon(AppIcons.image, size: 20, color: palette.onAccentSoft),
                         ),
                 ),
               ),
@@ -1687,7 +1697,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                 label: const Text('裁剪题目'),
                 style: FilledButton.styleFrom(
                   backgroundColor: palette.accentSoft,
-                  foregroundColor: palette.accent,
+                  foregroundColor: palette.onAccentSoft,
                   shape: AppShape.outlined(palette.accentBorder, radius: AppShape.sm),
                   visualDensity: VisualDensity.compact,
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -1925,8 +1935,6 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
   }
 
   Widget _buildPreviewSection(BuildContext context, ThemeData theme, _IntakeStudioPalette palette) {
-    if (!_hasActiveInput) return const SizedBox.shrink();
-
     if (_analyzing) {
       return Container(
         padding: const EdgeInsets.all(AppSpace.md),
@@ -2111,7 +2119,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
         onPressed: onPressed,
         style: FilledButton.styleFrom(
           backgroundColor: palette.accentSoft,
-          foregroundColor: palette.ink,
+          foregroundColor: palette.onAccentSoft,
           shape: AppShape.outlined(palette.accentBorder, radius: AppShape.md),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         ),
@@ -2228,6 +2236,7 @@ final class _IntakeStudioPalette {
     required this.accent,
     required this.onAccent,
     required this.accentSoft,
+    required this.onAccentSoft,
     required this.accentBorder,
     required this.maskedBg,
     required this.maskedBorder,
@@ -2246,6 +2255,7 @@ final class _IntakeStudioPalette {
   final Color accent;
   final Color onAccent;
   final Color accentSoft;
+  final Color onAccentSoft;
   final Color accentBorder;
   final Color maskedBg;
   final Color maskedBorder;
@@ -2259,18 +2269,19 @@ final class _IntakeStudioPalette {
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     final dsh = theme.extension<DshColors>() ?? (isDark ? DshColors.dark : DshColors.light);
-    final studio = EduStudioPalette.of(context);
+    final studio = theme.extension<EduStudioPalette>();
 
     return _IntakeStudioPalette(
-      studioBg: studio.canvas,
-      cardBg: studio.card,
-      wellBg: studio.surfaceContainer,
-      hairline: studio.hairline,
-      ink: studio.ink,
-      mutedInk: studio.inkSecondary,
+      studioBg: studio?.canvas ?? scheme.surface,
+      cardBg: studio?.card ?? (isDark ? scheme.surfaceContainer : scheme.surfaceContainerLowest),
+      wellBg: studio?.surfaceContainer ?? scheme.surfaceContainer,
+      hairline: studio?.hairline ?? scheme.outlineVariant,
+      ink: studio?.ink ?? scheme.onSurface,
+      mutedInk: studio?.inkSecondary ?? scheme.onSurfaceVariant,
       accent: scheme.primary,
       onAccent: scheme.onPrimary,
-      accentSoft: scheme.primary.withValues(alpha: isDark ? 0.16 : 0.10),
+      accentSoft: scheme.primaryContainer,
+      onAccentSoft: scheme.onPrimaryContainer,
       accentBorder: scheme.primary.withValues(alpha: isDark ? 0.42 : 0.32),
       maskedBg: dsh.successContainer,
       maskedBorder: dsh.success.withValues(alpha: isDark ? 0.35 : 0.28),

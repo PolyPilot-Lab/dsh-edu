@@ -11752,7 +11752,10 @@ class L10nEn extends L10n {
   }
 
   @override
-  String get eduSourceOneNotice => 'Showing an answer marks only that question as viewed. The others stay hidden.';
+  String get eduSourceOneNotice => 'Only this question will count as viewed.';
+
+  @override
+  String get eduSourceAssistedNotice => 'Viewing counts as assisted.';
 
   @override
   String get eduSourceGroupNotice =>

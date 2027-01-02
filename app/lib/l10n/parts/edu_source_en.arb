@@ -15,7 +15,8 @@
       }
     }
   },
-  "eduSourceOneNotice": "Showing an answer marks only that question as viewed. The others stay hidden.",
+  "eduSourceOneNotice": "Only this question will count as viewed.",
+  "eduSourceAssistedNotice": "Viewing counts as assisted.",
   "eduSourceGroupNotice": "These answers could not be matched individually. Showing them marks every recognized question in this material as viewed.",
   "eduSourceFileNotice": "These answers could not be matched individually. Showing them marks this material as viewed.",
   "eduSourceSaved": "Marked as viewed",

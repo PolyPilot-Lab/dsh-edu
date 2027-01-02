@@ -2,8 +2,8 @@
 //
 // Self-contained warm-paper modal sheet (narrow) / right-edge slide-over drawer
 // (wide) that faithfully displays verbatim textbook, slide, or exam pages with
-// soft-amber evidence highlighting, an anti-self-deception masked-answer reveal
-// guardrail, and a one-tap "白板讲解" handoff.
+// theme-matched evidence highlighting, an anti-self-deception masked-answer
+// reveal guardrail, and a one-tap "白板讲解" handoff.
 
 import 'dart:async';
 import 'dart:math' as math;
@@ -460,6 +460,8 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
     final questions = widget.material?.questions;
     final structured = questions != null && questions.any((q) => q.hasMaskedSolution);
     final warning = _buildExtractionWarning(context, palette);
+    final showOneNotice = structured && questions.any((q) => q.hasMaskedSolution && !_logged.contains(q.id));
+    final hasListHeader = warning != null || showOneNotice;
 
     final borderRadius = widget.isSideDrawer
         ? const BorderRadius.horizontal(left: Radius.circular(AppShape.xl))
@@ -511,10 +513,22 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
                   ? ListView.builder(
                       shrinkWrap: !widget.isSideDrawer && questions.length <= 8,
                       padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.sm, AppSpace.lg, AppSpace.xl),
-                      itemCount: questions.length + (warning != null ? 1 : 0),
+                      itemCount: questions.length + (hasListHeader ? 1 : 0),
                       itemBuilder: (context, index) {
-                        if (warning != null && index == 0) return warning;
-                        final q = questions[index - (warning != null ? 1 : 0)];
+                        if (hasListHeader && index == 0) {
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              ?warning,
+                              if (showOneNotice)
+                                Text(
+                                  context.l10n.eduSourceOneNotice,
+                                  style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk),
+                                ),
+                            ],
+                          );
+                        }
+                        final q = questions[index - (hasListHeader ? 1 : 0)];
                         final visible = _visible == q.id;
                         final showPageLabel =
                             q.pageLabel.trim().isNotEmpty && q.pageLabel.trim() != snippet.pageLabel.trim();
@@ -661,6 +675,7 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
             PopupMenuButton<String>(
               key: const ValueKey('edu-source-viewer-more'),
               tooltip: '更多',
+              color: palette.pageBg,
               enabled: !_deleting,
               icon: Icon(AppIcons.more, size: 18, color: palette.mutedInk),
               onSelected: (action) {
@@ -765,12 +780,14 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
   Widget _buildMaskedAnswerCard(BuildContext context, _SourcePaperPalette palette, String maskedAnswer) {
     final theme = Theme.of(context);
     final revealed = _visible == _single;
+    final failed = _failed == _single;
     final material = widget.material;
     final l10n = context.l10n;
     final notice = switch (material) {
-      _ when _failed == _single => l10n.eduSourceSaveFailed,
+      _ when failed => l10n.eduSourceSaveFailed,
       null when widget.onRevealMaskedAnswer == null || _logged.contains(_single) => null,
-      null => l10n.localeName == 'en' ? 'Viewing counts as assisted.' : '查看后本题算受助。',
+      null => l10n.eduSourceAssistedNotice,
+      _ when _logged.contains(_single) => null,
       _ => material.questions.isEmpty ? l10n.eduSourceFileNotice : l10n.eduSourceGroupNotice,
     };
 
@@ -834,9 +851,19 @@ class _EduSourceViewerSheetState extends State<EduSourceViewerSheet> {
           const SizedBox(height: AppSpace.sm),
           if (!revealed) ...[
             if (notice != null) ...[
-              Text(
-                notice,
-                style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk, height: 1.5),
+              Semantics(
+                liveRegion: failed,
+                child: Text(
+                  notice,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: failed
+                        ? (theme.brightness == Brightness.dark
+                              ? theme.colorScheme.error
+                              : theme.colorScheme.onErrorContainer)
+                        : palette.mutedInk,
+                    height: 1.5,
+                  ),
+                ),
               ),
               const SizedBox(height: AppSpace.md),
             ],
@@ -951,24 +978,30 @@ final class _SourcePaperPalette {
   final Color answerRevealedBg;
 
   static _SourcePaperPalette of(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final studio = EduStudioPalette.of(context);
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final studio = theme.extension<EduStudioPalette>();
     return _SourcePaperPalette(
-      deskBg: studio.canvas,
-      pageBg: studio.card,
-      pageBorder: studio.hairline,
-      wellBg: studio.surfaceContainer,
-      hairline: studio.hairline,
-      ink: studio.ink,
-      mutedInk: studio.inkSecondary,
-      accentInk: studio.isDark ? scheme.primary : scheme.onPrimaryContainer,
+      deskBg: studio?.canvas ?? scheme.surface,
+      pageBg: studio?.card ?? (isDark ? scheme.surfaceContainer : scheme.surfaceContainerLowest),
+      pageBorder: studio?.hairline ?? scheme.outlineVariant,
+      wellBg: studio?.surfaceContainer ?? scheme.surfaceContainer,
+      hairline: studio?.hairline ?? scheme.outlineVariant,
+      ink: studio?.ink ?? scheme.onSurface,
+      mutedInk: studio?.inkSecondary ?? scheme.onSurfaceVariant,
+      accentInk: isDark ? scheme.primary : scheme.onPrimaryContainer,
       highlightBg: scheme.primaryContainer,
       highlightInk: scheme.onPrimaryContainer,
       highlightBannerBg: scheme.primaryContainer,
       highlightBannerBorder: scheme.outlineVariant,
-      badgeFill: studio.isDark ? studio.surfaceContainer : studio.surfaceLow,
-      badgeBorder: studio.hairline,
-      badgeInk: studio.isDark ? studio.ink : studio.inkSecondary,
+      badgeFill: studio != null
+          ? (studio.isDark ? studio.surfaceContainer : studio.surfaceLow)
+          : (isDark ? scheme.surfaceContainer : scheme.surfaceContainerLow),
+      badgeBorder: studio?.hairline ?? scheme.outlineVariant,
+      badgeInk: studio != null
+          ? (studio.isDark ? studio.ink : studio.inkSecondary)
+          : (isDark ? scheme.onSurface : scheme.onSurfaceVariant),
       answerRevealedBg: scheme.surfaceContainerLow,
     );
   }

@@ -15,6 +15,7 @@ import 'package:dsh_app/state/composer_insert.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/draft_store.dart';
 import 'package:dsh_app/state/compose_inbox.dart';
+import 'package:dsh_app/state/edu_desk_theme.dart';
 import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
@@ -601,6 +602,10 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
+    final theme = applyEduStudioTheme(buildDarkTheme(), variant: EduDeskTheme.classic);
+    final classic = EduStudioPalette.resolve(Brightness.dark, EduDeskTheme.classic);
+    expect(classic.card, isNot(theme.colorScheme.surfaceContainer));
+
     await tester.pumpWidget(
       MediaQuery(
         data: const MediaQueryData(
@@ -610,7 +615,7 @@ void main() {
           viewInsets: EdgeInsets.only(bottom: 380),
         ),
         child: MaterialApp(
-          theme: applyEduStudioTheme(buildDarkTheme()),
+          theme: theme,
           home: Scaffold(
             body: Builder(
               builder: (context) => ElevatedButton(
@@ -638,28 +643,34 @@ void main() {
 
     final scrollRect = tester.getRect(find.descendant(of: sheetFinder, matching: find.byType(SingleChildScrollView)));
     expect(scrollRect.height, greaterThan(100));
-    expect(find.byKey(const ValueKey('edu_intake_custom_subject_field')).hitTestable(), findsOneWidget);
+    final fieldFinder = find.byKey(const ValueKey('edu_intake_custom_subject_field'));
+    expect(fieldFinder.hitTestable(), findsOneWidget);
     expect(find.byKey(const ValueKey('edu_intake_create_subject_only')).hitTestable(), findsOneWidget);
 
     final sheetMaterial = tester.widget<Material>(
       find.descendant(of: sheetFinder, matching: find.byType(Material)).first,
     );
-    expect(sheetMaterial.color, EduStudioPalette.dark.canvas);
+    expect(sheetMaterial.color, classic.canvas);
+    // Input card uses EduStudioPalette.card rather than ColorScheme.surfaceContainer.
+    expect(tester.widget<TextField>(fieldFinder).decoration!.fillColor, classic.card);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('importMaterial uses dark chalk-slate palette, showDragHandle: false, progressive disclosure, and no auto-popup on tab switch', (
+  testWidgets('importMaterial uses dark studio palette, showDragHandle: false, progressive disclosure, and no auto-popup on tab switch', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
+    final theme = applyEduStudioTheme(buildDarkTheme());
+    expect(EduStudioPalette.dark.surfaceContainer, isNot(theme.colorScheme.surfaceContainerHigh));
+
     var photoPickerCalls = 0;
     var filePickerCalls = 0;
     await tester.pumpWidget(
       MaterialApp(
-        theme: applyEduStudioTheme(buildDarkTheme()),
+        theme: theme,
         home: Scaffold(
           body: Builder(
             builder: (context) => ElevatedButton(
@@ -690,6 +701,11 @@ void main() {
       find.descendant(of: sheetFinder, matching: find.byType(Material)).first,
     );
     expect(sheetMaterial.color, EduStudioPalette.dark.canvas);
+    // Input-mode well uses EduStudioPalette.surfaceContainer rather than ColorScheme.surfaceContainerHigh.
+    final modeBarWell = tester
+        .widgetList<Container>(find.ancestor(of: find.text('文件'), matching: find.byType(Container)))
+        .firstWhere((c) => c.decoration is ShapeDecoration);
+    expect((modeBarWell.decoration! as ShapeDecoration).color, EduStudioPalette.dark.surfaceContainer);
 
     // Progressive disclosure: preview, mastery tier, and launch buttons stay hidden before input.
     expect(find.byKey(const ValueKey('edu_mastery_tier_selector')), findsNothing);

@@ -27,11 +27,13 @@ class EduMasteryTierSelector extends StatelessWidget {
 
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final palette = EduStudioPalette.of(context);
-    final cardBg = palette.card;
-    final hairline = palette.hairline;
-    final ink = palette.ink;
-    final mutedInk = palette.inkTertiary;
+    final isDark = theme.brightness == Brightness.dark;
+    final studio = theme.extension<EduStudioPalette>();
+    final dsh = theme.extension<DshColors>() ?? (isDark ? DshColors.dark : DshColors.light);
+    final cardBg = studio?.card ?? (isDark ? scheme.surfaceContainer : scheme.surfaceContainerLowest);
+    final hairline = studio?.hairline ?? scheme.outlineVariant;
+    final ink = studio?.ink ?? scheme.onSurface;
+    final mutedInk = studio?.inkTertiary ?? dsh.textTertiary;
 
     return Column(
       key: const ValueKey('edu_mastery_tier_selector'),
@@ -49,7 +51,7 @@ class EduMasteryTierSelector extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.right,
                   style: theme.textTheme.labelSmall?.copyWith(
-                    color: scheme.primary,
+                    color: isDark ? scheme.primary : scheme.onPrimaryContainer,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
