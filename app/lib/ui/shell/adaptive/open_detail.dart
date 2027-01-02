@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../state/adaptive_layout_state.dart';
 import '../../../state/sessions_state.dart' show currentSessionProvider;
+import '../../common/focus_hygiene.dart';
 import '../../session/session_tab.dart';
 import 'adaptive_layout.dart';
 import 'adaptive_scaffold.dart';
@@ -55,10 +56,11 @@ DetailPresentation openAdaptiveDetail(
       controller.setPanelOpen(!fold);
       return DetailPresentation.panel;
     case DetailPresentation.page:
-      FocusManager.instance.primaryFocus?.unfocus();
+      dismissEditableFocus();
       navigator.push(MaterialPageRoute<void>(builder: page));
       return DetailPresentation.page;
     case DetailPresentation.sheet || DetailPresentation.panel:
+      dismissEditableFocus();
       showDetailSheet(context, builder: sheet, onWide: current ? () => controller.setPanelOpen(true) : null);
       return DetailPresentation.sheet;
   }

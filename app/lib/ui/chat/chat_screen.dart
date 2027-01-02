@@ -32,6 +32,7 @@ import '../edu/edu_studio_tokens.dart';
 import '../board/edu_board_page.dart';
 import '../board/edu_board_study.dart';
 import '../common/app_sheet.dart';
+import '../common/focus_hygiene.dart';
 import '../edu/edu_chat_selection_actions.dart';
 import '../edu/edu_image_crop_sheet.dart';
 import '../edu/edu_mastery_tier_selector.dart';
@@ -926,7 +927,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final origin = ComposeOrigin.capture(ref);
     final hostScope = ref.read(eduHostScopeProvider);
     EduOnboardingStarterLesson? pendingStarter;
-    FocusManager.instance.primaryFocus?.unfocus();
+    dismissEditableFocus();
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (routeCtx) => EduOnboardingWizard(
@@ -2020,7 +2021,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final isClosingToggle =
         splitCapable && toggle && doc == null && !autoStartLecture && ref.read(eduBoardSplitOpenProvider);
     if (!isClosingToggle) {
-      FocusManager.instance.primaryFocus?.unfocus();
+      dismissEditableFocus();
       _markEduOnboardingMilestone(EduFirstDayMilestone.tryInteractiveBoard);
     }
     if (splitCapable) {
@@ -2575,7 +2576,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// mode once a service is set up.
   Future<void> _configureMedia({GenerateKind? kind, bool edit = false}) async {
     final key = _draftKey;
-    FocusManager.instance.primaryFocus?.unfocus();
+    dismissEditableFocus();
     await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const MediaSettingsPage()));
     if (!mounted || _draftKey != key || !ref.read(mediaCatalogProvider).configured) return;
     _enterGenerate(kind: kind, edit: edit);
@@ -2787,10 +2788,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           case 'model':
             await _showModelSheet();
           case 'features':
-            FocusManager.instance.primaryFocus?.unfocus();
+            dismissEditableFocus();
             await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const AllFeaturesPage()));
           case 'terminal':
-            FocusManager.instance.primaryFocus?.unfocus();
+            dismissEditableFocus();
             await openTerminal(context, ref, sessionId: ref.read(currentSessionProvider));
           case 'export':
             final sessionId = ref.read(currentSessionProvider);
@@ -2798,7 +2799,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               _toast(appL10n.chatOpenChatFirst);
               return;
             }
-            FocusManager.instance.primaryFocus?.unfocus();
+            dismissEditableFocus();
             await Navigator.of(context)
                 .push(MaterialPageRoute<void>(builder: (_) => SessionExportPage(sessionId: sessionId)));
         }
@@ -3740,7 +3741,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                                   : () => showWorkspaceSheet(
                                                     railContext,
                                                     onManage: () {
-                                                      FocusManager.instance.primaryFocus?.unfocus();
+                                                      dismissEditableFocus();
                                                       Navigator.of(railContext).push(
                                                         MaterialPageRoute<void>(
                                                           builder: (_) => const WorkspacesPage(),

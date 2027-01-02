@@ -22,6 +22,7 @@ import '../../state/sessions_state.dart';
 import '../common/app_sheet.dart';
 import '../common/empty_view.dart';
 import '../common/fade_in.dart';
+import '../common/focus_hygiene.dart';
 import '../common/pressable.dart';
 import '../common/scroll_edge_fade.dart';
 import '../common/side_insets.dart';
@@ -116,7 +117,7 @@ class SessionSearchBar extends ConsumerWidget {
 Future<String?> showSessionSearch(BuildContext context, {bool archivedOnly = false}) {
   // Release any focused composer on the underlying route before pushing so
   // popping search does not automatically revive the soft keyboard.
-  FocusManager.instance.primaryFocus?.unfocus();
+  dismissEditableFocus();
   return Navigator.of(context).push<String>(
     PageRouteBuilder<String>(
       transitionDuration: AppMotion.of(context, AppMotion.standard),

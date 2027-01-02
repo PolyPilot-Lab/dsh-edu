@@ -135,6 +135,7 @@ class _SettingsSearchPageState extends ConsumerState<SettingsSearchPage> {
   void _remember() => unawaited(ref.read(recentSearchesProvider.notifier).add(_field.text));
 
   void _openSpot(SettingSpot spot, {required bool available}) {
+    _focus.unfocus();
     _remember();
     final session = ref.read(currentSessionProvider);
     if (available) {
@@ -160,6 +161,7 @@ class _SettingsSearchPageState extends ConsumerState<SettingsSearchPage> {
   }
 
   void _openFeature(FeatureItem item) {
+    _focus.unfocus();
     _remember();
     final session = ref.read(currentSessionProvider);
     if (item.native case final page?) {
