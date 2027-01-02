@@ -433,6 +433,20 @@ final class EduTrimmedQuestionClip {
   final bool trimmed;
 }
 
+Uint8List? _regionMask(int width, int height, List<EduNormalizedRect> regions) {
+  Uint8List? mask;
+  for (final rect in regions) {
+    if (rect.isEmpty) continue;
+    mask ??= Uint8List(width * height);
+    final px = rect.toPixelRect(width, height);
+    for (var y = px.top; y < px.top + px.height; y++) {
+      final start = y * width + px.left;
+      mask.fillRange(start, start + px.width, 1);
+    }
+  }
+  return mask;
+}
+
 /// Detects the tight bounding box of dark ink inside [image] while ignoring
 /// uneven gray paper shadows and thin outer scan borders.
 ///
@@ -452,24 +466,7 @@ EduInkBoundsResult detectInkBounds(
   final h = image.height;
   final luma = image.toGrayscaleLuma();
 
-  // Pre-build a fast 1-byte ignore mask when excluded regions are supplied.
-  Uint8List? ignoredMask;
-  if (ignoreRegions.isNotEmpty) {
-    final mask = Uint8List(w * h);
-    var any = false;
-    for (final rect in ignoreRegions) {
-      if (rect.isEmpty) continue;
-      final px = rect.toPixelRect(w, h);
-      for (var y = px.top; y < px.top + px.height; y++) {
-        final rowOff = y * w;
-        for (var x = px.left; x < px.left + px.width; x++) {
-          mask[rowOff + x] = 1;
-          any = true;
-        }
-      }
-    }
-    if (any) ignoredMask = mask;
-  }
+  final ignoredMask = _regionMask(w, h, ignoreRegions);
 
   final safeBorder = borderIgnoreRatio.isFinite ? borderIgnoreRatio.clamp(0.0, 0.2) : 0.02;
   final marginX = w >= 24 ? (w * safeBorder).floor().clamp(0, (w - 4) ~/ 2) : 0;
@@ -1140,7 +1137,7 @@ final class EduVisualQuestionClip {
   /// excluded/masked from the student-facing visual crop.
   final bool answerRegionExcluded;
 
-  /// Normalized answer-region coordinates excluded from the student view
+  /// Normalized source-page answer coordinates excluded from the student view
   /// (geometry only — never carries answer text).
   final List<EduNormalizedRect> excludedAnswerRects;
 
@@ -1295,8 +1292,7 @@ List<EduVisualQuestionBinding> bindVisualClipsToQuestions({
   ]);
 }
 
-/// Output of end-to-end visual question processing (deskew -> answer scrub ->
-/// whiten -> ink-box trim -> SHA-256 clip metadata).
+/// Output of end-to-end visual question processing and SHA-256 clip metadata.
 final class EduProcessedQuestionClipResult {
   const EduProcessedQuestionClipResult({
     required this.image,
@@ -1314,12 +1310,10 @@ final class EduProcessedQuestionClipResult {
 }
 
 /// End-to-end pure-Dart visual question clip pipeline:
-/// 1. Optional 4-corner perspective deskew (`deskewQuad`).
-/// 2. Scrubs any [excludedAnswerRects] to clean paper white BEFORE trimming so
-///    answer pixels never leak into the student-facing clip or distort ink bounds.
-/// 3. Optional gray-paper background whitening (`whiten`).
-/// 4. Optional adaptive ink-box margin trimming (`trimMargins`).
-/// 5. Emits a resolution-independent [EduVisualQuestionClip] with deterministic
+/// 1. Scrubs [excludedAnswerRects] in [pageImage] coordinates before any
+///    perspective resampling (`deskewQuad`) or margin trimming.
+/// 2. Optionally whitens gray paper and trims margins to the ink bounds.
+/// 3. Emits a resolution-independent [EduVisualQuestionClip] with deterministic
 ///    `cropAssetSha256`.
 EduProcessedQuestionClipResult processQuestionVisualClip({
   required EduRasterImage pageImage,
@@ -1338,7 +1332,9 @@ EduProcessedQuestionClipResult processQuestionVisualClip({
   EduPaperQuad? appliedQuad;
 
   if (deskewQuad != null) {
-    final deskewed = deskewPaperQuad(working, deskewQuad);
+    // Remove answer pixels before bilinear sampling can blend them into the crop.
+    final source = _maskRegionsLocalPaper(pageImage, excludedAnswerRects);
+    final deskewed = deskewPaperQuad(source, deskewQuad);
     if (deskewed != null) {
       working = deskewed.image;
       deskewApplied = true;
@@ -1350,10 +1346,9 @@ EduProcessedQuestionClipResult processQuestionVisualClip({
     working = whitenPaperBackground(working);
   }
 
-  // Physically mask excluded answer boxes AFTER background whitening (so a
-  // bright mask never biases local gray-paper estimation) and pass them as
-  // ignoreRegions to margin trimming so excluded regions never bias bounds.
-  if (excludedAnswerRects.isNotEmpty) {
+  // Source rectangles no longer locate the answers after a successful deskew.
+  // Otherwise keep the mask out of the paper background estimate.
+  if (!deskewApplied && excludedAnswerRects.isNotEmpty) {
     working = whiten
         ? working.maskRegionsWhite(excludedAnswerRects)
         : _maskRegionsLocalPaper(working, excludedAnswerRects);
@@ -1367,7 +1362,7 @@ EduProcessedQuestionClipResult processQuestionVisualClip({
       working,
       padRatio: padRatio,
       minPadPixels: minPadPixels,
-      ignoreRegions: excludedAnswerRects,
+      ignoreRegions: deskewApplied ? const [] : excludedAnswerRects,
     );
     working = trim.image;
     cropRect = trim.normalizedRect;
@@ -1471,20 +1466,27 @@ final class _LocalBackgroundGrid {
     required Uint8List rgba,
     required int width,
     required int height,
+    Uint8List? ignoredMask,
   }) {
     final globalR = Int32List(256);
     final globalG = Int32List(256);
     final globalB = Int32List(256);
-    final totalPixels = width * height;
+    var totalPixels = 0;
     for (var off = 0; off < rgba.length; off += 4) {
+      if (ignoredMask != null && ignoredMask[off ~/ 4] != 0) continue;
+      totalPixels++;
       globalR[rgba[off]]++;
       globalG[rgba[off + 1]]++;
       globalB[rgba[off + 2]]++;
     }
+    // Fully masked tiles use the page's visible paper color, never answer pixels.
+    final paperR = _histogramPercentile(globalR, totalPixels, 0.85).toDouble();
+    final paperG = _histogramPercentile(globalG, totalPixels, 0.85).toDouble();
+    final paperB = _histogramPercentile(globalB, totalPixels, 0.85).toDouble();
     // Prevent solid dark diagram tiles from pulling local paper background to black.
-    final floorR = math.max(64.0, _histogramPercentile(globalR, totalPixels, 0.85) * 0.55);
-    final floorG = math.max(64.0, _histogramPercentile(globalG, totalPixels, 0.85) * 0.55);
-    final floorB = math.max(64.0, _histogramPercentile(globalB, totalPixels, 0.85) * 0.55);
+    final floorR = math.max(64.0, paperR * 0.55);
+    final floorG = math.max(64.0, paperG * 0.55);
+    final floorB = math.max(64.0, paperB * 0.55);
 
     final gw = (width ~/ 24).clamp(1, 8);
     final gh = (height ~/ 24).clamp(1, 8);
@@ -1508,16 +1510,18 @@ final class _LocalBackgroundGrid {
         var n = 0;
         for (var y = y0; y < y1; y++) {
           for (var x = x0; x < x1; x++) {
-            final off = (y * width + x) * 4;
+            final pixel = y * width + x;
+            if (ignoredMask != null && ignoredMask[pixel] != 0) continue;
+            final off = pixel * 4;
             hR[rgba[off]]++;
             hG[rgba[off + 1]]++;
             hB[rgba[off + 2]]++;
             n++;
           }
         }
-        final pr = math.max(floorR, _histogramPercentile(hR, n, 0.85).toDouble());
-        final pg = math.max(floorG, _histogramPercentile(hG, n, 0.85).toDouble());
-        final pb = math.max(floorB, _histogramPercentile(hB, n, 0.85).toDouble());
+        final pr = n == 0 ? paperR : math.max(floorR, _histogramPercentile(hR, n, 0.85).toDouble());
+        final pg = n == 0 ? paperG : math.max(floorG, _histogramPercentile(hG, n, 0.85).toDouble());
+        final pb = n == 0 ? paperB : math.max(floorB, _histogramPercentile(hB, n, 0.85).toDouble());
         final idx = gy * gw + gx;
         rGrid[idx] = pr;
         gGrid[idx] = pg;
@@ -1582,7 +1586,14 @@ final class _LocalBackgroundGrid {
 }
 
 EduRasterImage _maskRegionsLocalPaper(EduRasterImage image, List<EduNormalizedRect> regions) {
-  final bgGrid = _LocalBackgroundGrid.fromRgba(rgba: image.rgba, width: image.width, height: image.height);
+  final mask = _regionMask(image.width, image.height, regions);
+  if (mask == null) return image;
+  final bgGrid = _LocalBackgroundGrid.fromRgba(
+    rgba: image.rgba,
+    width: image.width,
+    height: image.height,
+    ignoredMask: mask,
+  );
   final copy = Uint8List.fromList(image.rgba);
   for (final rect in regions) {
     if (rect.isEmpty) continue;

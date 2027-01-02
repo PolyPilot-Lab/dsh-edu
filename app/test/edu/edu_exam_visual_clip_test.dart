@@ -308,6 +308,70 @@ void main() {
   });
 
   group('answer-preserving visual question clips & binding', () {
+    test('a large source mask does not turn deskewed gray paper into ink', () {
+      final page = EduRasterImage.filled(width: 41, height: 41, r: 160, g: 160, b: 160);
+      final answer = EduNormalizedRect.fromLTRB(0.25, 0.25, 0.75, 0.75);
+      EduProcessedQuestionClipResult process() => processQuestionVisualClip(
+        pageImage: page,
+        questionId: 'q1',
+        pageNumber: 1,
+        deskewQuad: const EduPaperQuad(
+          topLeft: EduPoint2D(0, 0),
+          topRight: EduPoint2D(40, 0),
+          bottomRight: EduPoint2D(40, 40),
+          bottomLeft: EduPoint2D(0, 40),
+        ),
+        excludedAnswerRects: [answer],
+        whiten: false,
+      );
+
+      final blank = process();
+      expect(blank.deskewApplied, isTrue);
+      expect(blank.inkBounds!.hasInk, isFalse);
+      expect(blank.trimmed, isFalse);
+      for (final value in [0, 255]) {
+        _fillRect(page, 10, 10, 31, 31, r: value, g: value, b: value);
+        expect(process().image.rgba, blank.image.rgba);
+      }
+    });
+
+    test('scrubs source pixels before deskew without masking unrelated rectified ink', () {
+      final page = EduRasterImage.filled(width: 200, height: 200);
+      _fillRect(page, 60, 60, 70, 70, r: 0, g: 0, b: 0);
+      final answer = EduNormalizedRect.fromLTRB(0.30, 0.30, 0.35, 0.35);
+      EduProcessedQuestionClipResult process({required bool whiten, required bool trim}) =>
+          processQuestionVisualClip(
+            pageImage: page,
+            questionId: 'q1',
+            pageNumber: 1,
+            deskewQuad: const EduPaperQuad(
+              topLeft: EduPoint2D(50, 50),
+              topRight: EduPoint2D(150, 50),
+              bottomRight: EduPoint2D(150, 150),
+              bottomLeft: EduPoint2D(50, 150),
+            ),
+            excludedAnswerRects: [answer],
+            whiten: whiten,
+            trimMargins: trim,
+          );
+
+      for (final whiten in [false, true]) {
+        final result = process(whiten: whiten, trim: false);
+        expect(result.deskewApplied, isTrue);
+        expect(result.image.lumaAt(15, 15), 255);
+        expect(result.image.rgba.every((v) => v == 255), isTrue);
+        expect(result.clip.excludedAnswerRects, [answer]);
+        expect(page.lumaAt(65, 65), 0);
+      }
+
+      // The same normalized box on the rectified image now contains question ink.
+      _fillRect(page, 81, 81, 85, 85, r: 0, g: 0, b: 0);
+      final stem = process(whiten: true, trim: true);
+      expect(stem.trimmed, isTrue);
+      expect(stem.inkBounds!.pixelLeft, inInclusiveRange(30, 31));
+      expect(stem.image.toGrayscaleLuma(), contains(0));
+    });
+
     test('scrubs excluded answer boxes, whitens & trims, round-trips JSON, and preserves maskedAnswer without leaking', () {
       // Synthetic gray scanned page: question ink at top [30..150, 20..50],
       // inline answer box at bottom [30..150, 110..140] which MUST be scrubbed!
