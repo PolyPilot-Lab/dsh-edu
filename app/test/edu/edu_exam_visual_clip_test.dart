@@ -60,6 +60,22 @@ void main() {
       final b = EduRasterImage.filled(width: 16, height: 12, r: 240, g: 240, b: 240);
       expect(a.sha256Hex(), b.sha256Hex());
       expect(a.sha256Hex(), hasLength(64));
+      expect(a.pixelCount, 192);
+
+      // Dimension-swapped images with identical RGBA bytes must not collide.
+      final rect4x3 = EduRasterImage.filled(width: 4, height: 3, r: 200, g: 200, b: 200);
+      final rect3x4 = EduRasterImage.filled(width: 3, height: 4, r: 200, g: 200, b: 200);
+      expect(rect4x3.sha256Hex(), isNot(rect3x4.sha256Hex()));
+
+      // fromGrayscale expands luminance bytes into opaque RGBA channels.
+      final gray = EduRasterImage.fromGrayscale(
+        width: 2,
+        height: 2,
+        luma: Uint8List.fromList([10, 80, 160, 240]),
+      );
+      expect(gray.lumaAt(0, 0), 10);
+      expect(gray.lumaAt(1, 1), 240);
+      expect(gray.rgba[3], 255);
 
       _fillRect(b, 4, 4, 6, 6, r: 20, g: 20, b: 20);
       expect(a.sha256Hex(), isNot(b.sha256Hex()));
@@ -70,6 +86,23 @@ void main() {
       );
       expect(
         () => EduRasterImage.filled(width: 0, height: 10),
+        throwsArgumentError,
+      );
+      // 64-bit integer overflow (1<<32)*(1<<32) == 0 must not bypass kEduVisualClipMaxPixels.
+      expect(
+        () => EduRasterImage(width: 1 << 32, height: 1 << 32, rgba: Uint8List(0)),
+        throwsArgumentError,
+      );
+      expect(
+        () => EduRasterImage.filled(width: 1 << 32, height: 1 << 32),
+        throwsArgumentError,
+      );
+      expect(
+        () => EduRasterImage.filled(width: (1 << 60) + 1000, height: 16),
+        throwsArgumentError,
+      );
+      expect(
+        () => EduRasterImage.fromGrayscale(width: 1 << 32, height: 1 << 32, luma: Uint8List(0)),
         throwsArgumentError,
       );
     });
@@ -87,6 +120,24 @@ void main() {
 
       final parsed = EduNormalizedRect.tryFromJson(repaired.toJson());
       expect(parsed, repaired);
+
+      // Empty normalized rect must map to an empty pixel rect.
+      final empty = EduNormalizedRect(left: 0.5, top: 0.5, width: 0, height: 0);
+      expect(empty.toPixelRect(100, 100), (left: 0, top: 0, width: 0, height: 0));
+
+      // Equality and hashCode stay consistent across 1e-6 rounding boundaries.
+      const pA = EduPoint2D(0.0000004999, 0.0);
+      const pB = EduPoint2D(0.0000005001, 0.0);
+      expect(pA == pB, isFalse);
+      expect(const EduPoint2D(-0.0, 1.0) == const EduPoint2D(0.0, 1.0), isTrue);
+      expect(const EduPoint2D(-0.0, 1.0).hashCode, const EduPoint2D(0.0, 1.0).hashCode);
+
+      final rA = EduNormalizedRect(left: 0.0000004, top: 0, width: 0.5, height: 0.5);
+      final rB = EduNormalizedRect(left: 0.0000006, top: 0, width: 0.5, height: 0.5);
+      expect(rA == rB, isFalse);
+      final rC = EduNormalizedRect(left: 0.00000049, top: 0, width: 0.5, height: 0.5);
+      expect(rA == rC, isTrue);
+      expect(rA.hashCode, rC.hashCode);
     });
   });
 
@@ -140,6 +191,8 @@ void main() {
     test('returns hasInk=false and trimmed=false on blank white or uniform gray paper', () {
       final blankWhite = EduRasterImage.filled(width: 120, height: 100, r: 252, g: 252, b: 252);
       final blankGray = _gradientPaper(120, 100, leftBg: 165, rightBg: 185);
+      // Steep gradient with large border ignore verifies ROI-aligned background grid.
+      final steepBlank = _gradientPaper(200, 100, leftBg: 70, rightBg: 250);
 
       for (final page in [blankWhite, blankGray]) {
         final trim = trimQuestionMargins(page);
@@ -148,6 +201,25 @@ void main() {
         expect(trim.normalizedRect, EduNormalizedRect.full);
         expect(trim.image.width, page.width);
       }
+      expect(detectInkBounds(steepBlank, borderIgnoreRatio: 0.2).hasInk, isFalse);
+    });
+
+    test('ignores faint bleed-through stain in flat Otsu valley and bounds only dark ink', () {
+      // 98% clean paper (240), 1% faint stain (200, delta=40), 1% dark ink (40, delta=200).
+      final page = EduRasterImage.filled(width: 100, height: 100, r: 240, g: 240, b: 240);
+      _fillRect(page, 10, 10, 20, 20, r: 200, g: 200, b: 200); // 100px faint stain
+      _fillRect(page, 60, 50, 70, 60, r: 40, g: 40, b: 40); // 100px dark ink
+
+      final bounds = detectInkBounds(
+        page,
+        minRowInkFraction: double.nan,
+        minColInkFraction: double.infinity,
+      );
+      expect(bounds.hasInk, isTrue);
+      expect(bounds.pixelLeft, 60);
+      expect(bounds.pixelTop, 50);
+      expect(bounds.pixelRight, 70);
+      expect(bounds.pixelBottom, 60);
     });
   });
 
@@ -185,13 +257,38 @@ void main() {
   });
 
   group('4-corner projective perspective deskew', () {
-    test('solves exact 3x3 homography and rectifies perspective-warped exam landmarks', () {
-      // Define a tilted perspective trapezoid inside a 220x180 photo.
-      const quad = EduPaperQuad(
-        topLeft: EduPoint2D(40, 20),
-        topRight: EduPoint2D(170, 30),
-        bottomRight: EduPoint2D(200, 150),
-        bottomLeft: EduPoint2D(15, 145),
+    test('solves exact 3x3 homography and rectifies perspective-warped asymmetric landmarks', () {
+      // Independently synthesize a perspective photo via 3D pinhole camera ray-plane
+      // projection (zero reliance on solveHomography3x3 for ground-truth rendering).
+      const focal = 260.0;
+      const cx = 110.0;
+      const cy = 90.0;
+      const p0 = (-0.48, -0.42, 2.45);
+      const uVec = (0.95, 0.06, -0.15);
+      const vVec = (-0.08, 0.78, -0.45);
+
+      EduPoint2D projectSheet(double u, double v) {
+        final x = p0.$1 + u * uVec.$1 + v * vVec.$1;
+        final y = p0.$2 + u * uVec.$2 + v * vVec.$2;
+        final z = p0.$3 + u * uVec.$3 + v * vVec.$3;
+        return EduPoint2D(cx + focal * x / z, cy + focal * y / z);
+      }
+
+      // Plane normal N = U x V and 2x2 Gram matrix for exact ray-plane inversion.
+      final nx = uVec.$2 * vVec.$3 - uVec.$3 * vVec.$2;
+      final ny = uVec.$3 * vVec.$1 - uVec.$1 * vVec.$3;
+      final nz = uVec.$1 * vVec.$2 - uVec.$2 * vVec.$1;
+      final p0DotN = p0.$1 * nx + p0.$2 * ny + p0.$3 * nz;
+      final uu = uVec.$1 * uVec.$1 + uVec.$2 * uVec.$2 + uVec.$3 * uVec.$3;
+      final uv = uVec.$1 * vVec.$1 + uVec.$2 * vVec.$2 + uVec.$3 * vVec.$3;
+      final vv = vVec.$1 * vVec.$1 + vVec.$2 * vVec.$2 + vVec.$3 * vVec.$3;
+      final gramDet = uu * vv - uv * uv;
+
+      final quad = EduPaperQuad(
+        topLeft: projectSheet(0.0, 0.0),
+        topRight: projectSheet(1.0, 0.0),
+        bottomRight: projectSheet(1.0, 1.0),
+        bottomLeft: projectSheet(0.0, 1.0),
       );
       expect(quad.isValid, isTrue);
 
@@ -214,44 +311,142 @@ void main() {
         expect(inv!.transform(dstRect[i])!.distanceTo(quad.corners[i]), lessThan(1e-6));
       }
 
-      // Render a synthetic perspective-projected photo containing a clean paper sheet
-      // with a dark landmark square centered at normalized (0.5, 0.5) in rectified space.
+      // Render 4 distinct color-coded asymmetric quadrant landmarks + off-center stem mark
+      // so any horizontal flip, vertical flip, 90/180/270-degree rotation, or transpose fails!
       final photo = EduRasterImage.filled(width: 220, height: 180, r: 40, g: 40, b: 40);
       for (var py = 0; py < photo.height; py++) {
         for (var px = 0; px < photo.width; px++) {
-          final mapped = fwd!.transform(EduPoint2D(px.toDouble(), py.toDouble()));
-          if (mapped == null) continue;
-          if (mapped.x >= -0.5 && mapped.x <= targetW - 0.5 && mapped.y >= -0.5 && mapped.y <= targetH - 0.5) {
-            final inCenterBox =
-                (mapped.x - targetW * 0.5).abs() <= 12 && (mapped.y - targetH * 0.5).abs() <= 12;
-            final v = inCenterBox ? 20 : 245;
-            final off = (py * photo.width + px) * 4;
-            photo.rgba[off] = v;
-            photo.rgba[off + 1] = v;
-            photo.rgba[off + 2] = v;
+          final dx = (px - cx) / focal;
+          final dy = (py - cy) / focal;
+          final denom = dx * nx + dy * ny + nz;
+          if (denom.abs() < 1e-9) continue;
+          final t = p0DotN / denom;
+          if (t <= 0) continue;
+          final hx = t * dx - p0.$1;
+          final hy = t * dy - p0.$2;
+          final hz = t - p0.$3;
+          final r0 = hx * uVec.$1 + hy * uVec.$2 + hz * uVec.$3;
+          final r1 = hx * vVec.$1 + hy * vVec.$2 + hz * vVec.$3;
+          final u = (vv * r0 - uv * r1) / gramDet;
+          final v = (-uv * r0 + uu * r1) / gramDet;
+          if (u < -0.005 || u > 1.005 || v < -0.005 || v > 1.005) continue;
+
+          var r = 245, g = 245, b = 245;
+          if (u >= 0.12 && u <= 0.24 && v >= 0.12 && v <= 0.24) {
+            r = 225;
+            g = 25;
+            b = 25; // Top-left RED
+          } else if (u >= 0.76 && u <= 0.88 && v >= 0.12 && v <= 0.24) {
+            r = 25;
+            g = 215;
+            b = 25; // Top-right GREEN
+          } else if (u >= 0.76 && u <= 0.88 && v >= 0.76 && v <= 0.88) {
+            r = 25;
+            g = 40;
+            b = 225; // Bottom-right BLUE
+          } else if (u >= 0.12 && u <= 0.24 && v >= 0.76 && v <= 0.88) {
+            r = 20;
+            g = 20;
+            b = 20; // Bottom-left BLACK
+          } else if (u >= 0.28 && u <= 0.42 && v >= 0.28 && v <= 0.42) {
+            r = 18;
+            g = 18;
+            b = 18; // Off-center asymmetric landmark (mirror at 0.65, 0.65 is white)
           }
+
+          final off = (py * photo.width + px) * 4;
+          photo.rgba[off] = r;
+          photo.rgba[off + 1] = g;
+          photo.rgba[off + 2] = b;
         }
       }
 
-      // Explicit output dimensions test.
+      (int, int, int) rgbAt(EduRasterImage img, double u, double v) {
+        final x = (u * (img.width - 1)).round();
+        final y = (v * (img.height - 1)).round();
+        final off = (y * img.width + x) * 4;
+        return (img.rgba[off], img.rgba[off + 1], img.rgba[off + 2]);
+      }
+
       final rectified = deskewPaperQuad(photo, quad, outputWidth: targetW, outputHeight: targetH);
       expect(rectified, isNotNull);
       expect(rectified!.outputWidth, targetW);
       expect(rectified.outputHeight, targetH);
-      // Rectified paper corners are white, center landmark lands back at exact center!
-      expect(rectified.image.lumaAt(8, 8), greaterThan(230));
-      expect(rectified.image.lumaAt(targetW - 9, targetH - 9), greaterThan(230));
-      expect(rectified.image.lumaAt(targetW ~/ 2, targetH ~/ 2), lessThan(40));
 
-      // Auto-estimated output dimensions test.
+      final tl = rgbAt(rectified.image, 0.18, 0.18);
+      final tr = rgbAt(rectified.image, 0.82, 0.18);
+      final br = rgbAt(rectified.image, 0.82, 0.82);
+      final bl = rgbAt(rectified.image, 0.18, 0.82);
+      // Verify exact corner colors (fails on H-flip, V-flip, 180-deg rotation, or transpose).
+      expect(tl.$1, greaterThan(180));
+      expect(tl.$2, lessThan(60));
+      expect(tl.$3, lessThan(60));
+      expect(tr.$2, greaterThan(170));
+      expect(tr.$1, lessThan(60));
+      expect(tr.$3, lessThan(60));
+      expect(br.$3, greaterThan(180));
+      expect(br.$1, lessThan(60));
+      expect(br.$2, lessThan(70));
+      expect(bl.$1, lessThan(50));
+      expect(bl.$2, lessThan(50));
+      expect(bl.$3, lessThan(50));
+      // Asymmetric off-center mark lands at (0.35, 0.35), while its 180-deg mirror is blank paper.
+      expect(rectified.image.lumaAt((0.35 * (targetW - 1)).round(), (0.35 * (targetH - 1)).round()), lessThan(45));
+      expect(rectified.image.lumaAt((0.65 * (targetW - 1)).round(), (0.65 * (targetH - 1)).round()), greaterThan(230));
+
+      // Auto-estimated output dimensions also preserve asymmetric landmark orientation.
       final autoRect = deskewPaperQuad(photo, quad);
       expect(autoRect, isNotNull);
-      // Bottom edge is ~185px wide, left edge is ~127px tall -> aspect > 1.3.
-      expect(autoRect!.outputWidth, greaterThan(autoRect.outputHeight));
-      expect(autoRect.image.lumaAt(autoRect.outputWidth ~/ 2, autoRect.outputHeight ~/ 2), lessThan(45));
+      final autoTl = rgbAt(autoRect!.image, 0.18, 0.18);
+      expect(autoTl.$1, greaterThan(180));
+      expect(autoTl.$2, lessThan(60));
+      expect(autoRect.image.lumaAt((0.35 * (autoRect.outputWidth - 1)).round(), (0.35 * (autoRect.outputHeight - 1)).round()), lessThan(45));
+      expect(autoRect.image.lumaAt((0.65 * (autoRect.outputWidth - 1)).round(), (0.65 * (autoRect.outputHeight - 1)).round()), greaterThan(230));
     });
 
-    test('cleanly rejects collinear, duplicate, concave, bowtie, and non-finite quads', () {
+    test('solves homographies with vanishing line through origin via Hartley normalization', () {
+      // Exact vanishing line y = 0 passes through (0, 0), making unnormalized h22 == 0 singular.
+      const src = [
+        EduPoint2D(75, 50),
+        EduPoint2D(125, 50),
+        EduPoint2D(175, 150),
+        EduPoint2D(25, 150),
+      ];
+      const dst = [
+        EduPoint2D(0, 0),
+        EduPoint2D(100, 0),
+        EduPoint2D(100, 100),
+        EduPoint2D(0, 100),
+      ];
+      final h = solveHomography3x3(src, dst);
+      expect(h, isNotNull);
+      for (var i = 0; i < 4; i++) {
+        expect(h!.transform(src[i])!.distanceTo(dst[i]), lessThan(1e-6));
+      }
+      // Midpoint of top edge (100, 50) must project cleanly to (50, 0).
+      expect(h!.transform(const EduPoint2D(100, 50))!.distanceTo(const EduPoint2D(50, 0)), lessThan(1e-6));
+
+      // Overflowing deskew output dimensions must fail closed with null.
+      final tiny = EduRasterImage.filled(width: 20, height: 20);
+      const validQuad = EduPaperQuad(
+        topLeft: EduPoint2D(2, 2),
+        topRight: EduPoint2D(18, 2),
+        bottomRight: EduPoint2D(18, 18),
+        bottomLeft: EduPoint2D(2, 18),
+      );
+      expect(
+        deskewPaperQuad(
+          tiny,
+          validQuad,
+          outputWidth: 1 << 32,
+          outputHeight: 1 << 32,
+          maxOutputDimension: 1 << 32,
+        ),
+        isNull,
+      );
+    });
+
+    test('cleanly rejects collinear, duplicate, concave, bowtie, CCW, and non-finite quads', () {
       final img = EduRasterImage.filled(width: 100, height: 100);
       const invalidQuads = <EduPaperQuad>[
         // Collinear top 3 points
@@ -304,6 +499,18 @@ void main() {
           isNull,
         );
       }
+
+      // Counter-clockwise quad must be rejected by EduPaperQuad.isValid and deskewPaperQuad
+      // so rectified exam pages are never silently mirror-flipped.
+      const ccwQuad = EduPaperQuad(
+        topLeft: EduPoint2D(10, 10),
+        topRight: EduPoint2D(10, 90),
+        bottomRight: EduPoint2D(90, 90),
+        bottomLeft: EduPoint2D(90, 10),
+      );
+      expect(ccwQuad.signedArea, lessThan(0));
+      expect(ccwQuad.isValid, isFalse);
+      expect(deskewPaperQuad(img, ccwQuad), isNull);
     });
   });
 
@@ -476,7 +683,8 @@ void main() {
       expect(studentPayload, isNot(contains('3/8')));
       expect(studentPayload, isNot(contains('秘密积分详解')));
 
-      // End-to-end deskew + whiten + trim preserves quad metadata and rejects tiny/invalid inputs cleanly.
+      // End-to-end tilted-quad deskew + whiten + trim must erase inline answer pixels
+      // before perspective warping so the trimmed crop excludes the bottom answer band.
       const validQuad = EduPaperQuad(
         topLeft: EduPoint2D(10, 8),
         topRight: EduPoint2D(170, 12),
@@ -491,8 +699,30 @@ void main() {
         excludedAnswerRects: [answerBox],
       );
       expect(deskewedClip.deskewApplied, isTrue);
+      expect(deskewedClip.trimmed, isTrue);
       expect(deskewedClip.clip.sourceDeskewQuad, validQuad);
+      expect(deskewedClip.image.height, lessThan(60));
+      expect(deskewedClip.clip.cropRect.bottom, lessThan(0.5));
       expect(EduVisualQuestionClip.tryFromJsonString(deskewedClip.clip.toJsonString()), deskewedClip.clip);
+
+      // Untrimmed tilted-quad output must have clean white paper across the entire bottom
+      // answer region while preserving dark question stem ink in the top half.
+      final untrimmedDeskew = processQuestionVisualClip(
+        pageImage: page,
+        questionId: 'q_calc_1',
+        pageNumber: 2,
+        deskewQuad: validQuad,
+        excludedAnswerRects: [answerBox],
+        trimMargins: false,
+      );
+      expect(untrimmedDeskew.deskewApplied, isTrue);
+      final bottomStartY = (untrimmedDeskew.image.height * 0.65).round();
+      for (var y = bottomStartY; y < untrimmedDeskew.image.height - 2; y++) {
+        for (var x = 10; x < untrimmedDeskew.image.width - 10; x++) {
+          expect(untrimmedDeskew.image.lumaAt(x, y), greaterThanOrEqualTo(240));
+        }
+      }
+      expect(untrimmedDeskew.image.lumaAt(untrimmedDeskew.image.width ~/ 2, 24), lessThan(80));
 
       // Tiny 4x4 raster handles detection/whitening safely without crashing, and invalid pageNumber throws.
       final tiny = EduRasterImage.filled(width: 4, height: 4, r: 240, g: 240, b: 240);
@@ -502,6 +732,225 @@ void main() {
         () => EduVisualQuestionClip(questionId: 'q', pageNumber: 0, cropRect: EduNormalizedRect.full),
         throwsArgumentError,
       );
+    });
+
+    test('fails closed on answerRegionExcluded in constructor, tryFromJson, and toStudentSafeJson', () {
+      // Constructor defaults answerRegionExcluded to false (fail-closed).
+      final defaultClip = EduVisualQuestionClip(
+        questionId: 'q1',
+        pageNumber: 1,
+        cropRect: EduNormalizedRect.full,
+      );
+      expect(defaultClip.answerRegionExcluded, isFalse);
+
+      // Missing, null, string "false", or integer 0 must deserialize as false.
+      final basePayload = <String, Object?>{
+        'v': eduVisualClipSchemaVersion,
+        'questionId': 'q1',
+        'pageNumber': 1,
+        'cropRect': EduNormalizedRect.full.toJson(),
+      };
+      expect(EduVisualQuestionClip.tryFromJson(basePayload)!.answerRegionExcluded, isFalse);
+      for (final unsafeVal in [null, false, 'false', 'true', 0, 1]) {
+        final parsed = EduVisualQuestionClip.tryFromJson({
+          ...basePayload,
+          'answerRegionExcluded': unsafeVal,
+        });
+        expect(parsed, isNotNull);
+        expect(parsed!.answerRegionExcluded, isFalse);
+      }
+      final safeParsed = EduVisualQuestionClip.tryFromJson({
+        ...basePayload,
+        'answerRegionExcluded': true,
+      });
+      expect(safeParsed!.answerRegionExcluded, isTrue);
+
+      // Rejects incompatible schema versions, path-traversal SHA-256, and malformed quads.
+      expect(EduVisualQuestionClip.tryFromJson({...basePayload, 'v': 2}), isNull);
+      expect(EduVisualQuestionClip.tryFromJson({...basePayload, 'v': '1'}), isNull);
+      expect(
+        EduVisualQuestionClip.tryFromJson({
+          ...basePayload,
+          'cropAssetSha256': '../../etc/passwd',
+        }),
+        isNull,
+      );
+      expect(
+        EduVisualQuestionClip.tryFromJson({
+          ...basePayload,
+          'sourceDeskewQuad': {'topLeft': {'x': 0, 'y': 0}},
+        }),
+        isNull,
+      );
+      expect(
+        () => EduVisualQuestionClip(
+          questionId: 'q1',
+          pageNumber: 1,
+          cropRect: EduNormalizedRect(left: 0, top: 0, width: 0, height: 0),
+        ),
+        throwsArgumentError,
+      );
+
+      // toStudentSafeJson MUST omit 'visualClip' whenever clip.answerRegionExcluded == false.
+      const q = EduParsedQuestion(
+        id: 'q1',
+        numberLabel: '1',
+        stem: '求 f(x) 的导数。',
+        maskedAnswer: '2x',
+        sourceFile: 'exam.pdf',
+        pageLabel: '第 1 页',
+        topic: '导数',
+        difficulty: 1,
+        answerStatus: EduAnswerStatus.verified,
+      );
+      final unsafeBinding = EduVisualQuestionBinding(question: q, clip: defaultClip);
+      expect(unsafeBinding.isAnswerSafeForStudent, isFalse);
+      expect(unsafeBinding.toStudentSafeJson().containsKey('visualClip'), isFalse);
+
+      final safeBinding = EduVisualQuestionBinding(question: q, clip: safeParsed);
+      expect(safeBinding.isAnswerSafeForStudent, isTrue);
+      expect(safeBinding.toStudentSafeJson().containsKey('visualClip'), isTrue);
+
+      // Pipeline with empty excludedAnswerRects stays fail-closed unless caller explicitly attests.
+      final blank = EduRasterImage.filled(width: 40, height: 40, r: 240, g: 240, b: 240);
+      final unverified = processQuestionVisualClip(
+        pageImage: blank,
+        questionId: 'q1',
+        pageNumber: 1,
+      );
+      expect(unverified.clip.answerRegionExcluded, isFalse);
+      final attested = processQuestionVisualClip(
+        pageImage: blank,
+        questionId: 'q1',
+        pageNumber: 1,
+        answerRegionExcluded: true,
+      );
+      expect(attested.clip.answerRegionExcluded, isTrue);
+    });
+
+    test('non-deskew whitening scrubs answer regions BEFORE background estimation (no halo or pencil erasure)', () {
+      final answerHalf = EduNormalizedRect.fromLTRB(0.0, 0.5, 1.0, 1.0);
+
+      // Case 1: Shadowed gray paper (150) with bright white vs black answer strip in bottom half.
+      // Output must be bit-identical and produce zero false-ink halo along the seam (y=79).
+      EduProcessedQuestionClipResult runShadowCase(int answerVal) {
+        final page = EduRasterImage.filled(width: 160, height: 160, r: 150, g: 150, b: 150);
+        _fillRect(page, 0, 80, 160, 160, r: answerVal, g: answerVal, b: answerVal);
+        return processQuestionVisualClip(
+          pageImage: page,
+          questionId: 'q_halo',
+          pageNumber: 1,
+          whiten: true,
+          trimMargins: true,
+          excludedAnswerRects: [answerHalf],
+        );
+      }
+
+      final shadowRef = runShadowCase(150);
+      final shadowWhite = runShadowCase(255);
+      final shadowBlack = runShadowCase(0);
+      expect(shadowWhite.inkBounds!.hasInk, isFalse);
+      expect(shadowWhite.trimmed, isFalse);
+      expect(shadowWhite.image.rgba, shadowRef.image.rgba);
+      expect(shadowBlack.image.rgba, shadowRef.image.rgba);
+      expect(shadowWhite.clip.cropRect, shadowRef.clip.cropRect);
+
+      // Case 2: Gray paper (200) with faint pencil (135) right above a dark (40) vs white (255) answer box.
+      // Faint pencil must not be bleached away and output must be bit-identical regardless of answer fill.
+      EduProcessedQuestionClipResult runPencilCase(int answerVal) {
+        final page = EduRasterImage.filled(width: 160, height: 160, r: 200, g: 200, b: 200);
+        _fillRect(page, 40, 72, 120, 79, r: 135, g: 135, b: 135);
+        _fillRect(page, 0, 80, 160, 160, r: answerVal, g: answerVal, b: answerVal);
+        return processQuestionVisualClip(
+          pageImage: page,
+          questionId: 'q_pencil',
+          pageNumber: 1,
+          whiten: true,
+          trimMargins: false,
+          excludedAnswerRects: [answerHalf],
+        );
+      }
+
+      final pencilDarkAns = runPencilCase(40);
+      final pencilWhiteAns = runPencilCase(255);
+      expect(pencilDarkAns.image.rgba, pencilWhiteAns.image.rgba);
+      expect(pencilDarkAns.image.lumaAt(80, 76), lessThan(220));
+    });
+
+    test('pre-deskew masking ignores dark desk outside deskewQuad and invalid quad falls back cleanly', () {
+      // Tilted white paper (240) over dark desk (40) with a corner answer box inside the sheet.
+      final photo = EduRasterImage.filled(width: 240, height: 240, r: 40, g: 40, b: 40);
+      const quad = EduPaperQuad(
+        topLeft: EduPoint2D(40, 30),
+        topRight: EduPoint2D(200, 45),
+        bottomRight: EduPoint2D(210, 210),
+        bottomLeft: EduPoint2D(25, 195),
+      );
+      // Paint paper interior inside quad with white (240).
+      final pts = quad.corners;
+      for (var y = 0; y < photo.height; y++) {
+        for (var x = 0; x < photo.width; x++) {
+          var inside = true;
+          for (var i = 0; i < 4; i++) {
+            final a = pts[i];
+            final b = pts[(i + 1) % 4];
+            if ((b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x) < 0) {
+              inside = false;
+              break;
+            }
+          }
+          if (inside) {
+            final off = (y * photo.width + x) * 4;
+            photo.rgba[off] = 240;
+            photo.rgba[off + 1] = 240;
+            photo.rgba[off + 2] = 240;
+          }
+        }
+      }
+      // Corner answer box overlapping the sheet's top-left corner area.
+      _fillRect(photo, 44, 38, 66, 62, r: 15, g: 15, b: 15);
+      final cornerAnswer = EduNormalizedRect.fromPixelBounds(
+        left: 42,
+        top: 35,
+        right: 68,
+        bottom: 65,
+        imageWidth: 240,
+        imageHeight: 240,
+      );
+
+      final result = processQuestionVisualClip(
+        pageImage: photo,
+        questionId: 'q_desk',
+        pageNumber: 1,
+        deskewQuad: quad,
+        whiten: true,
+        trimMargins: true,
+        excludedAnswerRects: [cornerAnswer],
+      );
+      expect(result.deskewApplied, isTrue);
+      expect(result.inkBounds!.hasInk, isFalse);
+      expect(result.trimmed, isFalse);
+
+      // Invalid deskewQuad falls back cleanly to non-deskew path while still scrubbing answer ink.
+      final flat = EduRasterImage.filled(width: 120, height: 120, r: 245, g: 245, b: 245);
+      _fillRect(flat, 20, 20, 80, 35, r: 20, g: 20, b: 20);
+      _fillRect(flat, 20, 85, 80, 105, r: 20, g: 20, b: 20);
+      final fallback = processQuestionVisualClip(
+        pageImage: flat,
+        questionId: 'q_fallback',
+        pageNumber: 1,
+        deskewQuad: const EduPaperQuad(
+          topLeft: EduPoint2D(10, 10),
+          topRight: EduPoint2D(90, 90),
+          bottomRight: EduPoint2D(90, 10),
+          bottomLeft: EduPoint2D(10, 90),
+        ),
+        excludedAnswerRects: [EduNormalizedRect.fromLTRB(0.1, 0.65, 0.9, 0.95)],
+      );
+      expect(fallback.deskewApplied, isFalse);
+      expect(fallback.clip.sourceDeskewQuad, isNull);
+      expect(fallback.trimmed, isTrue);
+      expect(fallback.image.height, lessThan(45));
     });
   });
 }

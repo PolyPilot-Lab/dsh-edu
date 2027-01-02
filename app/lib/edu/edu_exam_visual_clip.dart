@@ -54,11 +54,10 @@ final class EduPoint2D {
 
   @override
   bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is EduPoint2D && (x - other.x).abs() < 1e-9 && (y - other.y).abs() < 1e-9;
+      identical(this, other) || other is EduPoint2D && x == other.x && y == other.y;
 
   @override
-  int get hashCode => Object.hash(x.toStringAsFixed(6), y.toStringAsFixed(6));
+  int get hashCode => Object.hash(x == 0.0 ? 0.0 : x, y == 0.0 ? 0.0 : y);
 
   @override
   String toString() => 'EduPoint2D(${x.toStringAsFixed(2)}, ${y.toStringAsFixed(2)})';
@@ -142,7 +141,7 @@ final class EduNormalizedRect {
 
   /// Maps this normalized rectangle into clamped pixel bounds `[left, left+width)`.
   ({int left, int top, int width, int height}) toPixelRect(int imageWidth, int imageHeight) {
-    if (imageWidth <= 0 || imageHeight <= 0) {
+    if (imageWidth <= 0 || imageHeight <= 0 || isEmpty) {
       return (left: 0, top: 0, width: 0, height: 0);
     }
     final x0 = (left * imageWidth).floor().clamp(0, imageWidth - 1);
@@ -196,17 +195,19 @@ final class EduNormalizedRect {
     );
   }
 
+  static int _q6(double v) => (v * 1e6).round();
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is EduNormalizedRect &&
-          (left - other.left).abs() < 1e-6 &&
-          (top - other.top).abs() < 1e-6 &&
-          (width - other.width).abs() < 1e-6 &&
-          (height - other.height).abs() < 1e-6;
+          _q6(left) == _q6(other.left) &&
+          _q6(top) == _q6(other.top) &&
+          _q6(width) == _q6(other.width) &&
+          _q6(height) == _q6(other.height);
 
   @override
-  int get hashCode => Object.hash(_round6(left), _round6(top), _round6(width), _round6(height));
+  int get hashCode => Object.hash(_q6(left), _q6(top), _q6(width), _q6(height));
 
   @override
   String toString() =>
@@ -214,24 +215,38 @@ final class EduNormalizedRect {
       'w:${width.toStringAsFixed(3)}, h:${height.toStringAsFixed(3)})';
 }
 
+bool _exceedsMaxPixels(int width, int height) =>
+    width <= 0 ||
+    height <= 0 ||
+    width > kEduVisualClipMaxPixels ||
+    height > kEduVisualClipMaxPixels ||
+    width > kEduVisualClipMaxPixels ~/ height;
+
 /// Pure-Dart RGBA8888 image buffer (`width * height * 4` bytes, row-major).
 final class EduRasterImage {
-  EduRasterImage({
-    required this.width,
-    required this.height,
+  /// Validates dimensions, pixel budget, and byte length before copying [rgba].
+  factory EduRasterImage({
+    required int width,
+    required int height,
     required Uint8List rgba,
-  }) : rgba = Uint8List.fromList(rgba) {
+  }) {
     if (width <= 0 || height <= 0) {
       throw ArgumentError('Image dimensions must be positive ($width x $height)');
     }
-    if (width * height > kEduVisualClipMaxPixels) {
+    if (_exceedsMaxPixels(width, height)) {
       throw ArgumentError('Image exceeds max pixel budget ($width x $height)');
     }
-    if (this.rgba.length != width * height * 4) {
+    final expectedBytes = width * height * 4;
+    if (rgba.length != expectedBytes) {
       throw ArgumentError(
-        'Expected ${width * height * 4} RGBA bytes for ${width}x$height, got ${this.rgba.length}',
+        'Expected $expectedBytes RGBA bytes for ${width}x$height, got ${rgba.length}',
       );
     }
+    return EduRasterImage._owned(
+      width: width,
+      height: height,
+      rgba: Uint8List.fromList(rgba),
+    );
   }
 
   /// Internal zero-copy constructor for freshly allocated buffers owned by this library.
@@ -246,7 +261,7 @@ final class EduRasterImage {
     int b = 255,
     int a = 255,
   }) {
-    if (width <= 0 || height <= 0 || width * height > kEduVisualClipMaxPixels) {
+    if (_exceedsMaxPixels(width, height)) {
       throw ArgumentError('Invalid image dimensions ($width x $height)');
     }
     final rc = r.clamp(0, 255);
@@ -269,13 +284,14 @@ final class EduRasterImage {
     required int height,
     required Uint8List luma,
   }) {
-    if (width <= 0 || height <= 0 || width * height > kEduVisualClipMaxPixels) {
+    if (_exceedsMaxPixels(width, height)) {
       throw ArgumentError('Invalid image dimensions ($width x $height)');
     }
-    if (luma.length != width * height) {
-      throw ArgumentError('Expected ${width * height} grayscale bytes, got ${luma.length}');
+    final expectedPixels = width * height;
+    if (luma.length != expectedPixels) {
+      throw ArgumentError('Expected $expectedPixels grayscale bytes, got ${luma.length}');
     }
-    final buf = Uint8List(width * height * 4);
+    final buf = Uint8List(expectedPixels * 4);
     for (var p = 0; p < luma.length; p++) {
       final v = luma[p];
       final off = p * 4;
@@ -558,7 +574,7 @@ EduInkBoundsResult detectInkBounds(
       for (var x = roiLeft; x < roiRight; x++) {
         if (ignoredMask != null && ignoredMask[rowOff + x] != 0) continue;
         final localBg = grid.sampleLuma(x, y);
-        if (localBg - luma[rowOff + x] >= deltaThreshold) {
+        if (localBg - luma[rowOff + x] > deltaThreshold) {
           inkMask[rowOff + x] = 1;
           totalInk++;
         }
@@ -580,8 +596,10 @@ EduInkBoundsResult detectInkBounds(
     );
   }
 
-  final minRowPixels = math.max(1, (roiW * math.max(0.0, minRowInkFraction)).floor());
-  final minColPixels = math.max(1, (roiH * math.max(0.0, minColInkFraction)).floor());
+  final safeMinRowFraction = minRowInkFraction.isFinite ? math.max(0.0, minRowInkFraction) : 0.002;
+  final safeMinColFraction = minColInkFraction.isFinite ? math.max(0.0, minColInkFraction) : 0.002;
+  final minRowPixels = math.max(1, (roiW * safeMinRowFraction).floor());
+  final minColPixels = math.max(1, (roiH * safeMinColFraction).floor());
 
   var top = -1;
   var bottom = -1;
@@ -734,6 +752,7 @@ EduRasterImage whitenPaperBackground(
   double inkGamma = 1.15,
   double preserveFaintFloor = 0.14,
   bool monochrome = false,
+  List<EduNormalizedRect> ignoreRegions = const [],
 }) {
   final w = image.width;
   final h = image.height;
@@ -741,7 +760,13 @@ EduRasterImage whitenPaperBackground(
   final gamma = inkGamma.isFinite ? inkGamma.clamp(0.5, 2.5) : 1.15;
   final whiteCut = (1.0 - (preserveFaintFloor.isFinite ? preserveFaintFloor.clamp(0.04, 0.35) : 0.14)).clamp(0.55, 0.96);
 
-  final bgGrid = _LocalBackgroundGrid.fromRgba(rgba: image.rgba, width: w, height: h);
+  final ignoredMask = _regionMask(w, h, ignoreRegions);
+  final bgGrid = _LocalBackgroundGrid.fromRgba(
+    rgba: image.rgba,
+    width: w,
+    height: h,
+    ignoredMask: ignoredMask,
+  );
   final out = Uint8List(image.rgba.length);
 
   int mapChannel(int value, double localBg) {
@@ -815,9 +840,10 @@ final class EduPaperQuad {
   }
 
   /// True iff all coordinates are finite, edges are non-zero, and the quad is
-  /// strictly convex and non-self-intersecting (rejects collinear, concave,
-  /// duplicate-vertex, and bowtie quads).
-  bool get isValid => _isStrictlyConvexQuad(corners);
+  /// strictly convex in clockwise image order (`+y` down, `signedArea > 0`),
+  /// rejecting collinear, concave, counter-clockwise, duplicate-vertex, and
+  /// bowtie quads.
+  bool get isValid => _isStrictlyConvexQuad(corners, requireClockwise: true) && signedArea >= 1e-3;
 
   /// Estimates a natural target pixel rectangle `(width, height)` from opposing
   /// quad edge lengths, scaled proportionally within [maxDimension].
@@ -875,7 +901,8 @@ final class EduPaperQuad {
   int get hashCode => Object.hash(topLeft, topRight, bottomRight, bottomLeft);
 }
 
-/// 3×3 projective transformation matrix (row-major, normalized so `h22 = 1`).
+/// 3×3 projective transformation matrix (row-major; normalized so `h22 = 1`
+/// when `|h22| > 1e-6`, otherwise normalized to unit Frobenius norm).
 final class EduHomography3x3 {
   const EduHomography3x3(this.values) : assert(values.length == 9);
 
@@ -911,19 +938,32 @@ final class EduDeskewResult {
 }
 
 /// Solves the exact 3×3 projective homography mapping 4 source points [src]
-/// to 4 destination points [dst] via 8×8 Gaussian elimination with partial
-/// pivoting. Returns `null` for degenerate, collinear, concave, or singular quads.
+/// to 4 destination points [dst] via Hartley isotropic point normalization
+/// followed by 8×8 Gaussian elimination with partial pivoting.
+///
+/// Normalizing both point sets to centroid `(0, 0)` and mean radius `sqrt(2)`
+/// guarantees `h_norm[8] != 0` for every strictly convex quad pair (even when
+/// the unnormalized vanishing line passes through `(0, 0)`) and keeps matrix
+/// conditioning O(1). Returns `null` for degenerate, collinear, concave, or
+/// singular quads.
 EduHomography3x3? solveHomography3x3(List<EduPoint2D> src, List<EduPoint2D> dst) {
   if (src.length != 4 || dst.length != 4) return null;
   if (!_isStrictlyConvexQuad(src) || !_isStrictlyConvexQuad(dst)) return null;
 
-  // Build augmented 8x9 linear system A*h = b (fixing h22 = 1.0).
+  final normSrc = _hartleyNormalize(src);
+  final normDst = _hartleyNormalize(dst);
+  if (normSrc == null || normDst == null) return null;
+
+  final sPts = normSrc.points;
+  final dPts = normDst.points;
+
+  // Build augmented 8x9 linear system A*h = b in normalized coordinates (h22 = 1.0).
   final mat = List<List<double>>.generate(8, (_) => List<double>.filled(9, 0.0));
   for (var i = 0; i < 4; i++) {
-    final x = src[i].x;
-    final y = src[i].y;
-    final u = dst[i].x;
-    final v = dst[i].y;
+    final x = sPts[i].x;
+    final y = sPts[i].y;
+    final u = dPts[i].x;
+    final v = dPts[i].y;
 
     final r0 = mat[2 * i];
     r0[0] = x;
@@ -970,19 +1010,41 @@ EduHomography3x3? solveHomography3x3(List<EduPoint2D> src, List<EduPoint2D> dst)
     }
   }
 
-  // Back substitution.
-  final h = List<double>.filled(9, 0.0);
-  h[8] = 1.0;
+  // Back substitution in normalized coordinates.
+  final hNorm = List<double>.filled(9, 0.0);
+  hNorm[8] = 1.0;
   for (var row = 7; row >= 0; row--) {
     var sum = mat[row][8];
     for (var col = row + 1; col < 8; col++) {
-      sum -= mat[row][col] * h[col];
+      sum -= mat[row][col] * hNorm[col];
     }
     final denom = mat[row][row];
     if (!denom.isFinite || denom.abs() < 1e-12) return null;
     final val = sum / denom;
     if (!val.isFinite) return null;
-    h[row] = val;
+    hNorm[row] = val;
+  }
+
+  // Un-normalize: H = T_dst^-1 * H_norm * T_src.
+  final rawH = _mulMat3(_mulMat3(normDst.inverseMatrix, hNorm), normSrc.matrix);
+  for (final v in rawH) {
+    if (!v.isFinite) return null;
+  }
+
+  final List<double> h;
+  if (rawH[8].abs() > 1e-6) {
+    final inv = 1.0 / rawH[8];
+    h = [for (final v in rawH) v * inv];
+    h[8] = 1.0;
+  } else {
+    var sqSum = 0.0;
+    for (final v in rawH) {
+      sqSum += v * v;
+    }
+    final norm = math.sqrt(sqSum);
+    if (!norm.isFinite || norm < 1e-12) return null;
+    final inv = 1.0 / norm;
+    h = [for (final v in rawH) v * inv];
   }
 
   final homography = EduHomography3x3(List<double>.unmodifiable(h));
@@ -1010,7 +1072,7 @@ EduDeskewResult? deskewPaperQuad(
   final estimated = quad.estimateOutputSize(maxDimension: maxOutputDimension);
   final outW = (outputWidth ?? estimated.width).clamp(2, math.max(2, maxOutputDimension)).toInt();
   final outH = (outputHeight ?? estimated.height).clamp(2, math.max(2, maxOutputDimension)).toInt();
-  if (outW * outH > kEduVisualClipMaxPixels) return null;
+  if (_exceedsMaxPixels(outW, outH)) return null;
 
   final dstCorners = <EduPoint2D>[
     const EduPoint2D(0.0, 0.0),
@@ -1056,9 +1118,9 @@ EduDeskewResult? deskewPaperQuad(
       final sx = (h00 * dx + rowX0) / denom;
       final sy = (h10 * dx + rowY0) / denom;
 
-      // Reject clearly out-of-bounds samples cleanly with white fill; clamp
-      // tiny sub-pixel boundary jitter within [-0.5, src - 0.5].
-      if (sx < -0.5 || sy < -0.5 || sx > srcW - 0.5 || sy > srcH - 0.5) {
+      // Reject clearly out-of-bounds or non-finite samples cleanly with white fill;
+      // clamp tiny sub-pixel boundary jitter within [-0.5, src - 0.5].
+      if (!sx.isFinite || !sy.isFinite || sx < -0.5 || sy < -0.5 || sx > srcW - 0.5 || sy > srcH - 0.5) {
         out[outOff] = 255;
         out[outOff + 1] = 255;
         out[outOff + 2] = 255;
@@ -1104,26 +1166,53 @@ EduDeskewResult? deskewPaperQuad(
 // 5. Answer-Preserving Visual Question Clip Model & Pipeline
 // ---------------------------------------------------------------------------
 
+final RegExp _sha256HexPattern = RegExp(r'^[0-9a-fA-F]{64}$');
+
 /// Resolution-independent visual question crop metadata linked to an
 /// [EduParsedQuestion]. Strictly never stores `maskedAnswer` or explanations.
 final class EduVisualQuestionClip {
   EduVisualQuestionClip({
-    required this.questionId,
+    required String questionId,
     required this.pageNumber,
     required this.cropRect,
-    this.cropAssetSha256,
+    String? cropAssetSha256,
     this.sourceDeskewQuad,
     this.whitened = false,
-    this.answerRegionExcluded = true,
+    this.answerRegionExcluded = false,
     List<EduNormalizedRect> excludedAnswerRects = const [],
-    this.pageLabel,
-  }) : excludedAnswerRects = List<EduNormalizedRect>.unmodifiable(excludedAnswerRects) {
-    if (questionId.trim().isEmpty) {
+    String? pageLabel,
+  }) : questionId = questionId.trim(),
+       cropAssetSha256 = _normalizeOptionalSha256(cropAssetSha256),
+       pageLabel = _normalizeOptionalText(pageLabel),
+       excludedAnswerRects = List<EduNormalizedRect>.unmodifiable(excludedAnswerRects) {
+    if (this.questionId.isEmpty) {
       throw ArgumentError.value(questionId, 'questionId', 'Must not be empty');
     }
     if (pageNumber < 1) {
       throw ArgumentError.value(pageNumber, 'pageNumber', 'Must be >= 1');
     }
+    if (cropRect.isEmpty) {
+      throw ArgumentError.value(cropRect, 'cropRect', 'Must not be empty');
+    }
+    if (sourceDeskewQuad != null && !sourceDeskewQuad!.isValid) {
+      throw ArgumentError.value(sourceDeskewQuad, 'sourceDeskewQuad', 'Must be a valid clockwise convex quad');
+    }
+  }
+
+  static String? _normalizeOptionalSha256(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (!_sha256HexPattern.hasMatch(trimmed)) {
+      throw ArgumentError.value(raw, 'cropAssetSha256', 'Must be a 64-character hex SHA-256 digest');
+    }
+    return trimmed.toLowerCase();
+  }
+
+  static String? _normalizeOptionalText(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? null : trimmed;
   }
 
   final String questionId;
@@ -1161,6 +1250,10 @@ final class EduVisualQuestionClip {
 
   static EduVisualQuestionClip? tryFromJson(Object? raw) {
     if (raw is! Map) return null;
+
+    final rawVersion = raw['v'];
+    if (rawVersion != null && rawVersion != eduVisualClipSchemaVersion) return null;
+
     final rawQid = raw['questionId'];
     final qid = rawQid is String ? rawQid.trim() : '';
     if (qid.isEmpty) return null;
@@ -1174,8 +1267,17 @@ final class EduVisualQuestionClip {
     final rect = EduNormalizedRect.tryFromJson(raw['cropRect']);
     if (rect == null || rect.isEmpty) return null;
 
+    String? sha;
     final rawSha = raw['cropAssetSha256'];
-    final sha = rawSha is String && rawSha.trim().isNotEmpty ? rawSha.trim() : null;
+    if (rawSha != null) {
+      if (rawSha is! String) return null;
+      final trimmedSha = rawSha.trim();
+      if (trimmedSha.isNotEmpty) {
+        if (!_sha256HexPattern.hasMatch(trimmedSha)) return null;
+        sha = trimmedSha.toLowerCase();
+      }
+    }
+
     final rawLabel = raw['pageLabel'];
     final label = rawLabel is String && rawLabel.trim().isNotEmpty ? rawLabel.trim() : null;
 
@@ -1187,15 +1289,20 @@ final class EduVisualQuestionClip {
       }
     }
 
-    final parsedQuad = EduPaperQuad.tryFromJson(raw['sourceDeskewQuad']);
+    EduPaperQuad? parsedQuad;
+    if (raw['sourceDeskewQuad'] != null) {
+      parsedQuad = EduPaperQuad.tryFromJson(raw['sourceDeskewQuad']);
+      if (parsedQuad == null || !parsedQuad.isValid) return null;
+    }
+
     return EduVisualQuestionClip(
       questionId: qid,
       pageNumber: pageNumber,
       cropRect: rect,
       cropAssetSha256: sha,
-      sourceDeskewQuad: (parsedQuad != null && parsedQuad.isValid) ? parsedQuad : null,
+      sourceDeskewQuad: parsedQuad,
       whitened: raw['whitened'] == true,
-      answerRegionExcluded: raw['answerRegionExcluded'] != false,
+      answerRegionExcluded: raw['answerRegionExcluded'] == true,
       excludedAnswerRects: excluded,
       pageLabel: label,
     );
@@ -1256,7 +1363,7 @@ final class EduVisualQuestionBinding {
   bool get isAnswerSafeForStudent => clip == null || clip!.answerRegionExcluded;
 
   /// Student-facing metadata strictly free of `maskedAnswer` and
-  /// `maskedExplanation` while retaining the visual crop reference.
+  /// `maskedExplanation`. Omits `visualClip` unless [isAnswerSafeForStudent] is true.
   Map<String, Object?> toStudentSafeJson() => {
     'questionId': question.id,
     'numberLabel': question.numberLabel,
@@ -1266,7 +1373,7 @@ final class EduVisualQuestionBinding {
     'topic': question.topic,
     'answerStatus': question.answerStatus.name,
     if (question.points != null) 'points': question.points,
-    if (clip != null) 'visualClip': clip!.toJson(),
+    if (clip != null && isAnswerSafeForStudent) 'visualClip': clip!.toJson(),
   };
 }
 
@@ -1325,15 +1432,23 @@ EduProcessedQuestionClipResult processQuestionVisualClip({
   double padRatio = 0.04,
   int minPadPixels = 4,
   List<EduNormalizedRect> excludedAnswerRects = const [],
+  bool? answerRegionExcluded,
   String? pageLabel,
 }) {
+  final activeExclusions = [
+    for (final rect in excludedAnswerRects)
+      if (!rect.isEmpty) rect,
+  ];
   var working = pageImage;
   var deskewApplied = false;
   EduPaperQuad? appliedQuad;
 
-  if (deskewQuad != null) {
-    // Remove answer pixels before bilinear sampling can blend them into the crop.
-    final source = _maskRegionsLocalPaper(pageImage, excludedAnswerRects);
+  if (deskewQuad != null && deskewQuad.isValid) {
+    // Remove answer pixels in source coordinates before bilinear resampling can
+    // blend them into the crop, restricting paper-color estimation to the sheet.
+    final source = activeExclusions.isEmpty
+        ? pageImage
+        : _maskRegionsLocalPaper(pageImage, activeExclusions, insideQuad: deskewQuad);
     final deskewed = deskewPaperQuad(source, deskewQuad);
     if (deskewed != null) {
       working = deskewed.image;
@@ -1342,16 +1457,21 @@ EduProcessedQuestionClipResult processQuestionVisualClip({
     }
   }
 
-  if (whiten) {
-    working = whitenPaperBackground(working);
+  // When no deskew occurred, scrub excluded answer regions BEFORE background
+  // estimation and whitening so answer-box brightness cannot bleed into visible
+  // question pixels or create false ink halos.
+  if (!deskewApplied && activeExclusions.isNotEmpty) {
+    working = _maskRegionsLocalPaper(working, activeExclusions);
   }
 
-  // Source rectangles no longer locate the answers after a successful deskew.
-  // Otherwise keep the mask out of the paper background estimate.
-  if (!deskewApplied && excludedAnswerRects.isNotEmpty) {
-    working = whiten
-        ? working.maskRegionsWhite(excludedAnswerRects)
-        : _maskRegionsLocalPaper(working, excludedAnswerRects);
+  if (whiten) {
+    working = whitenPaperBackground(
+      working,
+      ignoreRegions: deskewApplied ? const [] : activeExclusions,
+    );
+    if (!deskewApplied && activeExclusions.isNotEmpty) {
+      working = working.maskRegionsWhite(activeExclusions);
+    }
   }
 
   EduNormalizedRect cropRect = EduNormalizedRect.full;
@@ -1362,7 +1482,7 @@ EduProcessedQuestionClipResult processQuestionVisualClip({
       working,
       padRatio: padRatio,
       minPadPixels: minPadPixels,
-      ignoreRegions: deskewApplied ? const [] : excludedAnswerRects,
+      ignoreRegions: deskewApplied ? const [] : activeExclusions,
     );
     working = trim.image;
     cropRect = trim.normalizedRect;
@@ -1377,8 +1497,8 @@ EduProcessedQuestionClipResult processQuestionVisualClip({
     cropAssetSha256: working.sha256Hex(),
     sourceDeskewQuad: appliedQuad,
     whitened: whiten,
-    answerRegionExcluded: true,
-    excludedAnswerRects: excludedAnswerRects,
+    answerRegionExcluded: answerRegionExcluded ?? activeExclusions.isNotEmpty,
+    excludedAnswerRects: activeExclusions,
     pageLabel: pageLabel,
   );
 
@@ -1401,12 +1521,14 @@ final class _LocalBackgroundGrid {
   _LocalBackgroundGrid._({
     required this.gridW,
     required this.gridH,
-    required this.imageW,
-    required this.imageH,
-    required this.rGrid,
-    required this.gGrid,
-    required this.bGrid,
-    required this.lumaGrid,
+    required this.originX,
+    required this.originY,
+    required this.spanW,
+    required this.spanH,
+    this.rGrid,
+    this.gGrid,
+    this.bGrid,
+    this.lumaGrid,
   });
 
   factory _LocalBackgroundGrid.fromLuma({
@@ -1422,19 +1544,22 @@ final class _LocalBackgroundGrid {
   }) {
     final rRight = roiRight ?? width;
     final rBottom = roiBottom ?? height;
-    final gw = ((rRight - roiLeft) ~/ 24).clamp(1, 8);
-    final gh = ((rBottom - roiTop) ~/ 24).clamp(1, 8);
+    final spanW = math.max(1, rRight - roiLeft);
+    final spanH = math.max(1, rBottom - roiTop);
+    final gw = (spanW ~/ 24).clamp(1, 8);
+    final gh = (spanH ~/ 24).clamp(1, 8);
     final lumaGrid = Float64List(gw * gh);
+    final hasData = Uint8List(gw * gh);
     final hist = Int32List(256);
     final floor = globalBgFloor != null ? math.max(64.0, globalBgFloor * 0.55) : 0.0;
     final fallbackBg = (globalBgFloor ?? 255).toDouble();
 
     for (var gy = 0; gy < gh; gy++) {
-      final y0 = roiTop + ((rBottom - roiTop) * gy) ~/ gh;
-      final y1 = roiTop + ((rBottom - roiTop) * (gy + 1)) ~/ gh;
+      final y0 = roiTop + (spanH * gy) ~/ gh;
+      final y1 = roiTop + (spanH * (gy + 1)) ~/ gh;
       for (var gx = 0; gx < gw; gx++) {
-        final x0 = roiLeft + ((rRight - roiLeft) * gx) ~/ gw;
-        final x1 = roiLeft + ((rRight - roiLeft) * (gx + 1)) ~/ gw;
+        final x0 = roiLeft + (spanW * gx) ~/ gw;
+        final x1 = roiLeft + (spanW * (gx + 1)) ~/ gw;
         hist.fillRange(0, 256, 0);
         var n = 0;
         for (var y = y0; y < y1; y++) {
@@ -1445,19 +1570,22 @@ final class _LocalBackgroundGrid {
             n++;
           }
         }
-        lumaGrid[gy * gw + gx] =
-            n == 0 ? fallbackBg : math.max(floor, _histogramPercentile(hist, n, 0.85).toDouble());
+        final idx = gy * gw + gx;
+        if (n > 0) {
+          lumaGrid[idx] = math.max(floor, _histogramPercentile(hist, n, 0.85).toDouble());
+          hasData[idx] = 1;
+        }
       }
     }
+    _fillEmptyTiles(lumaGrid, hasData, gw, gh, fallbackBg);
 
     return _LocalBackgroundGrid._(
       gridW: gw,
       gridH: gh,
-      imageW: width,
-      imageH: height,
-      rGrid: lumaGrid,
-      gGrid: lumaGrid,
-      bGrid: lumaGrid,
+      originX: roiLeft,
+      originY: roiTop,
+      spanW: spanW,
+      spanH: spanH,
       lumaGrid: lumaGrid,
     );
   }
@@ -1472,14 +1600,14 @@ final class _LocalBackgroundGrid {
     final globalG = Int32List(256);
     final globalB = Int32List(256);
     var totalPixels = 0;
-    for (var off = 0; off < rgba.length; off += 4) {
-      if (ignoredMask != null && ignoredMask[off ~/ 4] != 0) continue;
+    for (var p = 0, off = 0; off < rgba.length; p++, off += 4) {
+      if (ignoredMask != null && ignoredMask[p] != 0) continue;
       totalPixels++;
       globalR[rgba[off]]++;
       globalG[rgba[off + 1]]++;
       globalB[rgba[off + 2]]++;
     }
-    // Fully masked tiles use the page's visible paper color, never answer pixels.
+    // Fully masked tiles use visible paper color, never masked answer or desk pixels.
     final paperR = _histogramPercentile(globalR, totalPixels, 0.85).toDouble();
     final paperG = _histogramPercentile(globalG, totalPixels, 0.85).toDouble();
     final paperB = _histogramPercentile(globalB, totalPixels, 0.85).toDouble();
@@ -1493,7 +1621,7 @@ final class _LocalBackgroundGrid {
     final rGrid = Float64List(gw * gh);
     final gGrid = Float64List(gw * gh);
     final bGrid = Float64List(gw * gh);
-    final lGrid = Float64List(gw * gh);
+    final hasData = Uint8List(gw * gh);
     final hR = Int32List(256);
     final hG = Int32List(256);
     final hB = Int32List(256);
@@ -1519,54 +1647,61 @@ final class _LocalBackgroundGrid {
             n++;
           }
         }
-        final pr = n == 0 ? paperR : math.max(floorR, _histogramPercentile(hR, n, 0.85).toDouble());
-        final pg = n == 0 ? paperG : math.max(floorG, _histogramPercentile(hG, n, 0.85).toDouble());
-        final pb = n == 0 ? paperB : math.max(floorB, _histogramPercentile(hB, n, 0.85).toDouble());
         final idx = gy * gw + gx;
-        rGrid[idx] = pr;
-        gGrid[idx] = pg;
-        bGrid[idx] = pb;
-        lGrid[idx] = (77 * pr + 150 * pg + 29 * pb) / 256.0;
+        if (n > 0) {
+          rGrid[idx] = math.max(floorR, _histogramPercentile(hR, n, 0.85).toDouble());
+          gGrid[idx] = math.max(floorG, _histogramPercentile(hG, n, 0.85).toDouble());
+          bGrid[idx] = math.max(floorB, _histogramPercentile(hB, n, 0.85).toDouble());
+          hasData[idx] = 1;
+        }
       }
     }
+    _fillEmptyTiles(rGrid, hasData, gw, gh, paperR);
+    _fillEmptyTiles(gGrid, hasData, gw, gh, paperG);
+    _fillEmptyTiles(bGrid, hasData, gw, gh, paperB);
 
     return _LocalBackgroundGrid._(
       gridW: gw,
       gridH: gh,
-      imageW: width,
-      imageH: height,
+      originX: 0,
+      originY: 0,
+      spanW: width,
+      spanH: height,
       rGrid: rGrid,
       gGrid: gGrid,
       bGrid: bGrid,
-      lumaGrid: lGrid,
     );
   }
 
   final int gridW;
   final int gridH;
-  final int imageW;
-  final int imageH;
-  final Float64List rGrid;
-  final Float64List gGrid;
-  final Float64List bGrid;
-  final Float64List lumaGrid;
+  final int originX;
+  final int originY;
+  final int spanW;
+  final int spanH;
+  final Float64List? rGrid;
+  final Float64List? gGrid;
+  final Float64List? bGrid;
+  final Float64List? lumaGrid;
 
-  double sampleLuma(int x, int y) => _sampleField(lumaGrid, x, y);
+  double sampleLuma(int x, int y) => _bilerp(lumaGrid!, _coords(x, y));
 
   (double, double, double) sampleRgb(int x, int y) {
     final coords = _coords(x, y);
     return (
-      _bilerp(rGrid, coords),
-      _bilerp(gGrid, coords),
-      _bilerp(bGrid, coords),
+      _bilerp(rGrid!, coords),
+      _bilerp(gGrid!, coords),
+      _bilerp(bGrid!, coords),
     );
   }
 
-  double _sampleField(Float64List field, int x, int y) => _bilerp(field, _coords(x, y));
-
   ({int x0, int x1, int y0, int y1, double fx, double fy}) _coords(int x, int y) {
-    final gx = gridW == 1 ? 0.0 : ((x + 0.5) / imageW * gridW - 0.5).clamp(0.0, (gridW - 1).toDouble());
-    final gy = gridH == 1 ? 0.0 : ((y + 0.5) / imageH * gridH - 0.5).clamp(0.0, (gridH - 1).toDouble());
+    final gx = gridW == 1
+        ? 0.0
+        : ((x - originX + 0.5) / spanW * gridW - 0.5).clamp(0.0, (gridW - 1).toDouble());
+    final gy = gridH == 1
+        ? 0.0
+        : ((y - originY + 0.5) / spanH * gridH - 0.5).clamp(0.0, (gridH - 1).toDouble());
     final x0 = gx.floor();
     final y0 = gy.floor();
     final x1 = math.min(x0 + 1, gridW - 1);
@@ -1585,9 +1720,93 @@ final class _LocalBackgroundGrid {
   }
 }
 
-EduRasterImage _maskRegionsLocalPaper(EduRasterImage image, List<EduNormalizedRect> regions) {
+void _fillEmptyTiles(Float64List grid, Uint8List hasData, int gw, int gh, double fallback) {
+  var anyValid = false;
+  var anyEmpty = false;
+  for (var i = 0; i < hasData.length; i++) {
+    if (hasData[i] != 0) {
+      anyValid = true;
+    } else {
+      anyEmpty = true;
+    }
+  }
+  if (!anyEmpty) return;
+  if (!anyValid) {
+    grid.fillRange(0, grid.length, fallback);
+    return;
+  }
+  final valid = Uint8List.fromList(hasData);
+  final nextValid = Uint8List.fromList(hasData);
+  final nextGrid = Float64List.fromList(grid);
+  for (var step = 0; step < gw + gh; step++) {
+    var changed = false;
+    for (var gy = 0; gy < gh; gy++) {
+      for (var gx = 0; gx < gw; gx++) {
+        final idx = gy * gw + gx;
+        if (valid[idx] != 0) continue;
+        var sum = 0.0;
+        var count = 0;
+        if (gx > 0 && valid[idx - 1] != 0) {
+          sum += grid[idx - 1];
+          count++;
+        }
+        if (gx + 1 < gw && valid[idx + 1] != 0) {
+          sum += grid[idx + 1];
+          count++;
+        }
+        if (gy > 0 && valid[idx - gw] != 0) {
+          sum += grid[idx - gw];
+          count++;
+        }
+        if (gy + 1 < gh && valid[idx + gw] != 0) {
+          sum += grid[idx + gw];
+          count++;
+        }
+        if (count > 0) {
+          nextGrid[idx] = sum / count;
+          nextValid[idx] = 1;
+          changed = true;
+        }
+      }
+    }
+    if (!changed) break;
+    grid.setRange(0, grid.length, nextGrid);
+    valid.setRange(0, valid.length, nextValid);
+  }
+}
+
+bool _pointInsideConvexQuad(double x, double y, List<EduPoint2D> pts, int sign) {
+  for (var i = 0; i < 4; i++) {
+    final a = pts[i];
+    final b = pts[(i + 1) % 4];
+    final cross = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+    if (cross * sign < -1e-6) return false;
+  }
+  return true;
+}
+
+EduRasterImage _maskRegionsLocalPaper(
+  EduRasterImage image,
+  List<EduNormalizedRect> regions, {
+  EduPaperQuad? insideQuad,
+}) {
   final mask = _regionMask(image.width, image.height, regions);
   if (mask == null) return image;
+  if (insideQuad != null && insideQuad.isValid) {
+    final pts = insideQuad.corners;
+    final sign = insideQuad.signedArea >= 0 ? 1 : -1;
+    final w = image.width;
+    final h = image.height;
+    for (var y = 0; y < h; y++) {
+      final dy = y.toDouble();
+      final rowOff = y * w;
+      for (var x = 0; x < w; x++) {
+        if (mask[rowOff + x] == 0 && !_pointInsideConvexQuad(x.toDouble(), dy, pts, sign)) {
+          mask[rowOff + x] = 1;
+        }
+      }
+    }
+  }
   final bgGrid = _LocalBackgroundGrid.fromRgba(
     rgba: image.rgba,
     width: image.width,
@@ -1632,7 +1851,8 @@ int _otsuThreshold(Int32List hist, int total) {
   var sumBg = 0.0;
   var weightBg = 0;
   var maxBetween = -1.0;
-  var bestThreshold = 64;
+  var firstBest = 64;
+  var lastBest = 64;
 
   for (var t = 0; t < 255; t++) {
     weightBg += hist[t];
@@ -1644,21 +1864,68 @@ int _otsuThreshold(Int32List hist, int total) {
     final meanFg = (sumAll - sumBg) / weightFg;
     final diff = meanBg - meanFg;
     final between = weightBg.toDouble() * weightFg.toDouble() * diff * diff;
-    if (between > maxBetween) {
+    if (between > maxBetween * (1.0 + 1e-12)) {
       maxBetween = between;
-      bestThreshold = t;
+      firstBest = t;
+      lastBest = t;
+    } else if (maxBetween > 0 && (between - maxBetween).abs() <= maxBetween * 1e-12) {
+      lastBest = t;
     }
   }
-  return bestThreshold;
+  return (firstBest + lastBest) ~/ 2;
 }
 
-bool _isStrictlyConvexQuad(List<EduPoint2D> pts) {
+({List<EduPoint2D> points, List<double> matrix, List<double> inverseMatrix})? _hartleyNormalize(
+  List<EduPoint2D> pts,
+) {
+  var cx = 0.0;
+  var cy = 0.0;
+  for (final p in pts) {
+    cx += p.x;
+    cy += p.y;
+  }
+  cx /= pts.length;
+  cy /= pts.length;
+
+  var distSum = 0.0;
+  for (final p in pts) {
+    final dx = p.x - cx;
+    final dy = p.y - cy;
+    distSum += math.sqrt(dx * dx + dy * dy);
+  }
+  final meanDist = distSum / pts.length;
+  if (!meanDist.isFinite || meanDist < 1e-9) return null;
+
+  final s = math.sqrt2 / meanDist;
+  final invS = 1.0 / s;
+  final normalized = [
+    for (final p in pts) EduPoint2D(s * (p.x - cx), s * (p.y - cy)),
+  ];
+  return (
+    points: normalized,
+    matrix: [s, 0.0, -s * cx, 0.0, s, -s * cy, 0.0, 0.0, 1.0],
+    inverseMatrix: [invS, 0.0, cx, 0.0, invS, cy, 0.0, 0.0, 1.0],
+  );
+}
+
+List<double> _mulMat3(List<double> a, List<double> b) {
+  final out = List<double>.filled(9, 0.0);
+  for (var r = 0; r < 3; r++) {
+    for (var c = 0; c < 3; c++) {
+      out[r * 3 + c] =
+          a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c];
+    }
+  }
+  return out;
+}
+
+bool _isStrictlyConvexQuad(List<EduPoint2D> pts, {bool requireClockwise = false}) {
   if (pts.length != 4) return false;
   for (final p in pts) {
     if (!p.isFinite) return false;
   }
   // Check non-zero edge lengths and consistent non-zero cross-product sign at every corner.
-  var expectedSign = 0;
+  var expectedSign = requireClockwise ? 1 : 0;
   var doubleArea = 0.0;
   for (var i = 0; i < 4; i++) {
     final a = pts[i];
