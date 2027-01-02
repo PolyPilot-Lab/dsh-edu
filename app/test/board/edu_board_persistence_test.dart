@@ -1608,6 +1608,157 @@ void main() {
     expect((await disk(tester, archive.listSnapshots())).single.stepCount, 2);
   });
 
+  test('deletion waits for older ink failures and leaves other sessions alone', () async {
+    final root = await Directory.systemTemp.createTemp('dsh-board-ink-delete-order-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(rootDir: () async => root);
+    final doc = _board('A');
+    await archive.saveSnapshot(EduBoardSnapshot.fromDoc(doc, sessionId: 'left'));
+    final gate = Completer<Directory>();
+    final slow = EduBoardArchive(rootDir: () => gate.future);
+    final write = slow.persistInk(doc, _stroke(35), 1, archived: false, sessionId: 'left');
+    final other = slow.persistInk(doc, _stroke(75), 1, archived: false, sessionId: 'right');
+    final deletion = archive.deleteSnapshot('A', sessionId: 'left');
+    await Future<void>.delayed(Duration.zero);
+    gate.completeError(const FileSystemException());
+    await Future.wait([write, other]);
+    expect(await deletion, isTrue);
+    expect(await EduBoardStore.loadInk('A', sessionId: 'left'), isNull);
+    expect(await EduBoardStore.loadInk('A', sessionId: 'right'), _stroke(75));
+  });
+
+  testWidgets('deleting a first-stroke archive also retires its later failed edit', (tester) async {
+    final root = Directory.systemTemp.createTempSync('dsh-board-first-ink-delete-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    var unavailable = false;
+    final archive = EduBoardArchive(
+      hostScope: 'school',
+      rootDir: () async {
+        if (unavailable) throw const FileSystemException('unavailable');
+        return root;
+      },
+    );
+    final doc = _board('A');
+    await tester.pumpWidget(_page(doc, archive, streaming: true));
+    final canvas = tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+    await pumpUntil(tester, () => canvas.ink.inputEnabled);
+    void draw(double x) {
+      canvas.ink
+        ..begin(Offset(x, 0), EduBoardTool.bluePen, 1)
+        ..end();
+      canvas.onInkCommitted();
+    }
+
+    draw(10);
+    expect((await disk(tester, archive.loadDocumentState(doc))).snapshot!.inkStrokeCount, 1);
+    unavailable = true;
+    draw(35);
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(await EduBoardStore.loadInk('A', hostScope: 'school'), isNotNull);
+    unavailable = false;
+    expect(await disk(tester, archive.deleteSnapshot('A')), isTrue);
+    final deleted = await disk(tester, archive.loadDocumentState(doc));
+    expect(deleted.snapshot, isNull);
+    expect(deleted.ink, isNull);
+  });
+
+  for (final clear in [false, true]) {
+    testWidgets('a failed ink update wins over older archived strokes after reopening, clear=$clear', (tester) async {
+      final root = Directory.systemTemp.createTempSync('dsh-board-ink-retry-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      var unavailable = false;
+      EduBoardArchive archive() => EduBoardArchive(
+        hostScope: 'school',
+        rootDir: () async {
+          if (unavailable) throw const FileSystemException('unavailable');
+          return root;
+        },
+      );
+      final doc = _board('A');
+      final original = EduBoardSnapshot.fromDoc(doc, inkJson: _stroke(10));
+      await tester.runAsync(() => archive().saveSnapshot(original));
+      EduBoardCanvas canvas() => tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas));
+      Future<void> open() async {
+        await tester.pumpWidget(_page(doc, archive(), streaming: true));
+        await pumpUntil(tester, () => canvas().ink.inputEnabled);
+        await tester.pumpAndSettle();
+      }
+
+      await open();
+      expect(canvas().ink.strokes, hasLength(1));
+      if (clear) {
+        canvas().ink.clearAll();
+      } else {
+        canvas().ink
+          ..begin(const Offset(35, 0), EduBoardTool.bluePen, 1)
+          ..end();
+      }
+      final expected = canvas().ink.encodeJson();
+      unavailable = true;
+      canvas().onInkCommitted();
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+      unavailable = false;
+      expect((await disk(tester, archive().loadSnapshot('A')))!.inkJson, original.inkJson);
+      await open();
+      expect(canvas().ink.encodeJson(), expected);
+      final restored = await disk(tester, archive().loadSnapshot('A'));
+      expect(restored!.inkJson, expected);
+      expect(restored.inkStrokeCount, clear ? 0 : 2);
+      expect(await EduBoardStore.loadInk('A', hostScope: 'school'), isNull);
+    });
+  }
+
+  test('pending edits respect the owner, board revision and intentional deletion', () async {
+    final root = await Directory.systemTemp.createTemp('dsh-board-pending-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(hostScope: 'school', rootDir: () async => root);
+    final failed = EduBoardArchive(hostScope: 'school', rootDir: () async => throw const FileSystemException());
+    final doc = _board('A');
+    final original = EduBoardSnapshot.fromDoc(doc, sessionId: 'chat', inkJson: _stroke(10));
+    await archive.saveSnapshot(original);
+    await failed.persistInk(doc, _stroke(35), 1, archived: true, sessionId: 'chat');
+    expect(await EduBoardStore.loadInk('A', hostScope: 'school', sessionId: 'chat'), _stroke(35));
+    expect(await EduBoardStore.loadInk('A', hostScope: 'other', sessionId: 'chat'), isNull);
+    expect(await EduBoardStore.loadInk('A', hostScope: 'school', sessionId: 'other'), isNull);
+
+    final alias = parseEduBoard('{"steps":[{"body":"Other lesson"}]}', fallbackId: 'new', legacyFallbackId: 'A')!;
+    expect((await archive.loadDocumentState(alias, sessionId: 'chat')).id, 'new');
+    expect(await archive.loadSnapshot('A', sessionId: 'chat'), original);
+    final replacement = EduBoardSnapshot.fromDoc(
+      alias.copyWith(id: 'A'),
+      inkJson: _stroke(75),
+      sessionId: 'chat',
+      updatedAt: original.updatedAt,
+    );
+    await archive.saveSnapshot(replacement);
+    expect((await archive.loadDocumentState(doc, sessionId: 'chat')).snapshot, replacement);
+    await archive.deleteSnapshot('A', sessionId: 'chat');
+    final deleted = await archive.loadDocumentState(doc, sessionId: 'chat');
+    expect(deleted.snapshot, isNull);
+    expect(deleted.ink, isNull);
+  });
+
+  test('an older preference or delayed disk failure cannot undo a newer successful edit', () async {
+    final root = await Directory.systemTemp.createTemp('dsh-board-ink-order-');
+    addTearDown(() => root.delete(recursive: true));
+    final archive = EduBoardArchive(rootDir: () async => root);
+    final doc = _board('A');
+    await archive.saveSnapshot(EduBoardSnapshot.fromDoc(doc, inkJson: _stroke(10)));
+    await EduBoardStore.saveInk('A', _stroke(5));
+    expect((await archive.loadDocumentState(doc)).snapshot!.inkJson, _stroke(10));
+    final blocked = Completer<Directory>();
+    final slow = EduBoardArchive(rootDir: () => blocked.future);
+    final older = slow.persistInk(doc, _stroke(35), 1, archived: true);
+    final newer = archive.persistInk(doc, _stroke(80), 1, archived: true);
+    await Future<void>.delayed(Duration.zero);
+    blocked.completeError(const FileSystemException());
+    await Future.wait([older, newer]);
+    expect(await EduBoardStore.loadInk('A'), isNull);
+    expect((await archive.loadDocumentState(doc)).snapshot!.inkJson, _stroke(80));
+  });
+
   testWidgets('an embedded stream commits its final document without losing previous ink', (tester) async {
     final archive = _DelayedArchive();
     final expanded = _branch(_board('A'));

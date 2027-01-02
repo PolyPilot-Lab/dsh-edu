@@ -473,7 +473,7 @@ class EduBoardArchive {
   static const String boardsDirName = 'boards';
 
   static final RegExp _safeNameRe = RegExp(r'^[A-Za-z0-9_-]+$');
-  static final Map<String, Future<void>> _dirQueues = {};
+  static final Map<Object, Future<void>> _queues = {};
   static int _writeNonce = 0;
 
   final Future<Directory> Function() _rootDir;
@@ -620,20 +620,54 @@ class EduBoardArchive {
     EduBoardDoc doc, {
     String? sessionId,
   }) async {
-    Future<({String id, EduBoardSnapshot? snapshot, String? ink, int? reveal})> load(String id) async {
-      final ink = await EduBoardStore.loadInk(id, sessionId: sessionId, hostScope: hostScope);
-      final reveal = doc.revealStepByStep
-          ? await EduBoardStore.loadRevealedCount(id, sessionId: sessionId, hostScope: hostScope)
-          : null;
-      EduBoardSnapshot? snapshot;
-      try {
-        snapshot = await loadSnapshot(id, sessionId: sessionId);
-        if (snapshot?.sessionId != sessionId || snapshot?.id != id) snapshot = null;
-      } catch (_) {
-        // Preferences also work when the file archive is unavailable.
-      }
-      return (id: id, snapshot: snapshot, ink: ink, reveal: reveal);
-    }
+    Future<({String id, EduBoardSnapshot? snapshot, String? ink, int? reveal})> load(String id) =>
+        _queued((hostScope, sessionId, id.trim()), () async {
+          final record = await EduBoardStore.loadInkRecord(id, sessionId: sessionId, hostScope: hostScope);
+          final reveal = doc.revealStepByStep
+              ? await EduBoardStore.loadRevealedCount(id, sessionId: sessionId, hostScope: hostScope)
+              : null;
+          final pending = record.pending;
+          var ink = record.ink;
+          EduBoardSnapshot? snapshot;
+          try {
+            // A legacy ID may name an unrelated lesson. Check the live card
+            // before touching that file, then compare its revision under lock.
+            if (pending != null && pending.document != _boardDigest(encodeEduBoard(doc.copyWith(id: id)))) ink = null;
+            if (pending != null && ink != null) {
+              final edit = ink;
+              snapshot = await _serialized((root) async {
+                final old = await _readSnapshot(root, id, sessionId);
+                if (old == null && !pending.archived) return null;
+                ink = null; // Never feed this edit through a legacy merge.
+                if (old == null || _boardDigest(old.rawBoardJson) != pending.document ||
+                    (old.updatedAtDateTime?.microsecondsSinceEpoch ?? 0) > pending.time) {
+                  return old;
+                }
+                final count = _countValidInkStrokes(edit);
+                if (count == 0 && edit != '[]') return old;
+                final updated = old.copyWith(
+                  inkJson: edit,
+                  inkStrokeCount: count,
+                  inkCardHeights: pending.heights,
+                  updatedAt: _nowIso(),
+                );
+                try {
+                  await _saveSnapshot(root, updated);
+                  await EduBoardStore.saveInk(id, '[]', sessionId: sessionId, hostScope: hostScope);
+                } catch (_) {
+                  // A read-only archive can still show the pending edit.
+                }
+                return updated;
+              });
+            } else {
+              snapshot = await loadSnapshot(id, sessionId: sessionId);
+              if (snapshot?.sessionId != sessionId || snapshot?.id != id) snapshot = null;
+            }
+          } catch (_) {
+            // Preferences also work when the file archive is unavailable.
+          }
+          return (id: id, snapshot: snapshot, ink: ink, reveal: reveal);
+        });
 
     final current = await load(doc.id);
     final previous = doc.legacyId;
@@ -692,9 +726,22 @@ class EduBoardArchive {
 
   /// Deletes the snapshot for [id] from both `boards/` and `index.json`.
   /// Returns true if a board file or index entry was removed.
-  Future<bool> deleteSnapshot(String id, {String? sessionId}) => _serialized((root) async {
+  Future<bool> deleteSnapshot(String id, {String? sessionId}) => _queued((hostScope, sessionId, id.trim()), () async {
     final trimmed = id.trim();
     if (trimmed.isEmpty) return false;
+    final removed = await _deleteSnapshot(trimmed, sessionId);
+    if (removed) {
+      // A first stroke can create the file during streaming, before the page
+      // has an archive snapshot. Retire its pending edit in the same queue.
+      final record = await EduBoardStore.loadInkRecord(trimmed, sessionId: sessionId, hostScope: hostScope);
+      if (record.pending != null) {
+        await EduBoardStore.saveInk(trimmed, '[]', sessionId: sessionId, hostScope: hostScope);
+      }
+    }
+    return removed;
+  });
+
+  Future<bool> _deleteSnapshot(String trimmed, String? sessionId) => _serialized((root) async {
     if (!await root.exists()) return false;
 
     final file = await _boardFileForId(root, trimmed, sessionId);
@@ -713,6 +760,40 @@ class EduBoardArchive {
       await _writeIndex(root, entries);
     }
     return removed;
+  });
+
+  /// Order the file write and preference fallback together, even if locating
+  /// the archive fails before a directory lock can be acquired.
+  Future<EduBoardSnapshot?> persistInk(
+    EduBoardDoc doc,
+    String inkJson,
+    int strokeCount, {
+    String? sessionId,
+    required bool archived,
+    EduBoardSnapshot Function()? createIfMissing,
+  }) => _queued((hostScope, sessionId, doc.id.trim()), () async {
+    final time = _clock().microsecondsSinceEpoch;
+    try {
+      final saved = await updateInk(
+        doc.id,
+        inkJson,
+        strokeCount,
+        sessionId: sessionId,
+        inkCardHeights: doc.inkCardHeights,
+        createIfMissing: createIfMissing,
+      );
+      await EduBoardStore.saveInk(doc.id, saved == null ? inkJson : '[]', sessionId: sessionId, hostScope: hostScope);
+      return saved;
+    } catch (_) {
+      await EduBoardStore.saveInk(
+        doc.id,
+        inkJson,
+        sessionId: sessionId,
+        hostScope: hostScope,
+        pending: (document: _boardDigest(encodeEduBoard(doc)), archived: archived, time: time, heights: doc.inkCardHeights),
+      );
+      return null;
+    }
   });
 
   /// Saves ink and its measured world geometry in the same write.
@@ -891,18 +972,21 @@ class EduBoardArchive {
 
   Future<T> _serialized<T>(Future<T> Function(Directory root) action) async {
     final root = await _rootDir();
-    final key = _normalizeDirKey(root);
-    final prev = _dirQueues[key] ?? Future<void>.value();
+    return _queued(_normalizeDirKey(root), () => action(root));
+  }
+
+  static Future<T> _queued<T>(Object key, Future<T> Function() action) async {
+    final prev = _queues[key] ?? Future<void>.value();
     final done = Completer<void>();
     final nextTail = done.future;
-    _dirQueues[key] = nextTail;
+    _queues[key] = nextTail;
     try {
       await prev;
-      return await action(root);
+      return await action();
     } finally {
       if (!done.isCompleted) done.complete();
-      if (identical(_dirQueues[key], nextTail)) {
-        _dirQueues.remove(key);
+      if (identical(_queues[key], nextTail)) {
+        _queues.remove(key);
       }
     }
   }

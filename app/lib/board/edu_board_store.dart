@@ -61,6 +61,8 @@ enum EduBoardWritePace {
   };
 }
 
+typedef EduPendingInk = ({String document, bool archived, int time, Map<String, double> heights});
+
 abstract final class EduBoardStore {
   // Legacy preferences have no ownership metadata. Never import them into a
   // named conversation, even when the model chose the same board ID.
@@ -176,22 +178,66 @@ abstract final class EduBoardStore {
     } catch (_) {}
   }
 
-  static Future<String?> loadInk(String boardId, {String? sessionId, String? hostScope}) async {
+  static Future<String?> loadInk(String boardId, {String? sessionId, String? hostScope}) async =>
+      (await loadInkRecord(boardId, sessionId: sessionId, hostScope: hostScope)).ink;
+
+  /// A bare legacy list only fills a vacancy. A failed archive write is a
+  /// newer edit, including an explicit erase, and owns its card geometry.
+  static Future<({String? ink, EduPendingInk? pending})> loadInkRecord(
+    String boardId, {
+    String? sessionId,
+    String? hostScope,
+  }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      return prefs.getString(_key('ink', boardId, sessionId, hostScope));
-    } catch (_) {
-      return null;
-    }
+      final raw = prefs.getString(_key('ink', boardId, sessionId, hostScope));
+      if (raw == null || !raw.startsWith('{')) return (ink: raw, pending: null);
+      if (jsonDecode(raw) case {
+        'pendingInk': final String ink,
+        'document': final String document,
+        'archived': final bool archived,
+        'time': final int time,
+        'heights': final Map heights,
+      }) {
+        return (
+          ink: ink,
+          pending: (
+            document: document,
+            archived: archived,
+            time: time,
+            heights: {
+              for (final MapEntry(:key, :value) in heights.entries)
+                if (key is String && value is num && value.isFinite && value > 0) key: value.toDouble(),
+            },
+          ),
+        );
+      }
+    } catch (_) {}
+    return (ink: null, pending: null);
   }
 
-  static Future<void> saveInk(String boardId, String encodedJson, {String? sessionId, String? hostScope}) async {
+  static Future<void> saveInk(
+    String boardId,
+    String encodedJson, {
+    String? sessionId,
+    String? hostScope,
+    EduPendingInk? pending,
+  }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      if (encodedJson == '[]') {
-        await prefs.remove(_key('ink', boardId, sessionId, hostScope));
+      final key = _key('ink', boardId, sessionId, hostScope);
+      if (pending != null) {
+        await prefs.setString(key, jsonEncode({
+          'pendingInk': encodedJson,
+          'document': pending.document,
+          'archived': pending.archived,
+          'time': pending.time,
+          'heights': pending.heights,
+        }));
+      } else if (encodedJson == '[]') {
+        await prefs.remove(key);
       } else {
-        await prefs.setString(_key('ink', boardId, sessionId, hostScope), encodedJson);
+        await prefs.setString(key, encodedJson);
       }
     } catch (_) {}
   }

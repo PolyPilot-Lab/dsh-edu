@@ -1171,6 +1171,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   Future<void> _persistInk() async {
     if (_restoring) return;
+    final generation = _restoreGeneration;
     final doc = _archiveDoc.copyWith(
       inkCardHeights: _ink.strokes.isEmpty ? const {} : Map.unmodifiable(_measuredHeights),
     );
@@ -1182,33 +1183,24 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final strokeCount = _ink.strokes.length;
     final sessionId = widget.study?.sessionId;
     final tutorial = _isTutorial;
-    try {
-      final saved = await archive.updateInk(
-        doc.id,
-        encoded,
-        strokeCount,
-        sessionId: sessionId,
-        inkCardHeights: doc.inkCardHeights,
-        // Existing tutorials may own ink, but new examples must not evict a lesson.
-        createIfMissing: tutorial
-            ? null
-            : () => EduBoardSnapshot.fromDoc(
-                doc,
-                rawBoardJson: source,
-                sessionId: sessionId,
-                revealedCount: reveal,
-                surface: surface,
-              ),
-      );
-      if (saved == null) {
-        await EduBoardStore.saveInk(doc.id, encoded, sessionId: sessionId, hostScope: archive.hostScope);
-        return;
-      }
-      unawaited(EduBoardStore.saveInk(doc.id, '[]', sessionId: sessionId, hostScope: archive.hostScope));
-      await _notifyArchiveSaved(saved);
-    } catch (_) {
-      await EduBoardStore.saveInk(doc.id, encoded, sessionId: sessionId, hostScope: archive.hostScope);
-    }
+    final saved = await archive.persistInk(
+      doc,
+      encoded,
+      strokeCount,
+      sessionId: sessionId,
+      archived: _retestSource != null,
+      // Existing tutorials may own ink, but new examples must not evict a lesson.
+      createIfMissing: tutorial
+          ? null
+          : () => EduBoardSnapshot.fromDoc(
+              doc,
+              rawBoardJson: source,
+              sessionId: sessionId,
+              revealedCount: reveal,
+              surface: surface,
+            ),
+    );
+    if (saved != null && mounted && _ownsRestore(generation)) await _notifyArchiveSaved(saved);
   }
 
   Future<void> _persistRevealedCount(int count) async {
