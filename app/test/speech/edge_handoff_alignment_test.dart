@@ -351,6 +351,24 @@ void main() {
       }
     }
 
+    Future<void> expectPrewritten(File file, List<int> expected) async {
+      final sw = Stopwatch()..start();
+      while (sw.elapsed < const Duration(seconds: 2)) {
+        try {
+          // Creation can precede the asynchronous write. All handoff paths
+          // require the complete clip before playback or cleanup takes over.
+          if (file.lengthSync() == expected.length) {
+            expect(file.readAsBytesSync(), expected);
+            return;
+          }
+        } on FileSystemException {
+          // The writer may not have created the file yet.
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      fail('Timed out waiting for ${expected.length} prewritten bytes in ${file.path}');
+    }
+
     test('prewrites next queued clip while line 1 plays, hands off immediately, and deletes all temp files', () async {
       const text1 = '第一句预写测试';
       const text2 = '第二句预写测试';
@@ -399,12 +417,7 @@ void main() {
 
       // While line-1 is STILL playing (before done), line-2 must already be written to disk.
       final prewritten = File('${tempDir.path}/companion-voice-line-2.mp3');
-      final sw = Stopwatch()..start();
-      while (!prewritten.existsSync() && sw.elapsed < const Duration(seconds: 2)) {
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-      }
-      expect(prewritten.existsSync(), isTrue);
-      expect(prewritten.readAsBytesSync(), bytes2);
+      await expectPrewritten(prewritten, bytes2);
       expect(played.map((p) => p.id), ['line-1']);
 
       // Finish line-1: line-2 plays using the prewritten path immediately, and line-1's file is removed.
@@ -458,11 +471,7 @@ void main() {
       await line1Playing.future.timeout(const Duration(seconds: 2));
 
       final prewritten = File('${tempDir.path}/companion-voice-line-2.mp3');
-      final sw = Stopwatch()..start();
-      while (!prewritten.existsSync() && sw.elapsed < const Duration(seconds: 2)) {
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-      }
-      expect(prewritten.existsSync(), isTrue);
+      await expectPrewritten(prewritten, mp3);
 
       // Generation switch via flush=true immediately stops line-1 and purges prewritten line-2.
       speaker.speak('line-3', text3, flush: true);
@@ -526,11 +535,7 @@ void main() {
       await line1Playing.future.timeout(const Duration(seconds: 2));
 
       final prewritten = File('${tempDir.path}/companion-voice-line-2.mp3');
-      final sw = Stopwatch()..start();
-      while (!prewritten.existsSync() && sw.elapsed < const Duration(seconds: 2)) {
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-      }
-      expect(prewritten.existsSync(), isTrue);
+      await expectPrewritten(prewritten, mp3);
 
       await emitNative('done', 'line-1');
       await line2Refused.future.timeout(const Duration(seconds: 2));
