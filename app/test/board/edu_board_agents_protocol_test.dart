@@ -188,6 +188,7 @@ void main() {
         expect(text, contains('`dsh-edu`'), reason: name);
         expect(text, contains('board.html'), reason: name);
         expect(text, contains('steps[0]'), reason: name);
+        expect(text, contains('`edu-board`'), reason: name);
         if (name.endsWith('EN')) {
           expect(text, contains('parse and preview step 1'));
           expect(text, contains('settings control whether the board opens'));
