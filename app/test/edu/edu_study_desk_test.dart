@@ -170,9 +170,9 @@ void main() {
           expect(find.text('继续上次：高数·第3题'), findsOneWidget);
           expect(find.text('今日到期复测 (2)'), findsOneWidget);
           expect(find.text('高等数学'), findsOneWidget);
-          expect(find.text('只给一步提示'), findsOneWidget);
-          expect(find.text('查讲义原页'), findsOneWidget);
-          expect(find.text('考前时间盒冲刺'), findsOneWidget);
+          expect(find.text('解题提示'), findsOneWidget);
+          expect(find.text('查找讲义原文'), findsOneWidget);
+          expect(find.text('考前复习'), findsOneWidget);
 
           if (vp.compactRail) {
             expect(find.byType(EduBoardHeroTile), findsNothing);
@@ -363,8 +363,8 @@ void main() {
       await tester.tap(find.byKey(EduStudyDesk.starterSourceKey));
       await tester.pump();
       expect(prompts.length, 2);
-      expect(prompts[0], contains('只给一步提示'));
-      expect(prompts[1], contains('讲义或原页'));
+      expect(prompts[0], contains('只提示下一步'));
+      expect(prompts[1], contains('讲义'));
 
       await tester.tap(find.byKey(EduStudyDesk.starterSprintKey));
       await tester.pump();
@@ -418,7 +418,7 @@ void main() {
       // When onStartSprint is null, tapping the sprint starter falls back to onQuickPrompt.
       await tester.tap(find.byKey(EduStudyDesk.starterSprintKey));
       await tester.pump();
-      expect(fallbackSprintPrompt, contains('考前时间盒冲刺'));
+      expect(fallbackSprintPrompt, contains('考前复习'));
     });
 
     testWidgets('preserves connectionBanner when disconnected and blocks desk callbacks until connected', (
@@ -549,7 +549,7 @@ void main() {
       expect(dueRetests, 1);
       expect(imports, 1);
       expect(subjectId, 'calc');
-      expect(quickPrompt, contains('只给一步提示'));
+      expect(quickPrompt, contains('只提示下一步'));
       expect(sprints, 1);
     });
 

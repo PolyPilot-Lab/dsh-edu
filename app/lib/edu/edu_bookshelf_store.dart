@@ -819,3 +819,36 @@ class EduBookshelfNotifier extends Notifier<EduBookshelfState> {
 final eduBookshelfProvider = NotifierProvider<EduBookshelfNotifier, EduBookshelfState>(
   EduBookshelfNotifier.new,
 );
+
+/// Request sent by the Home Desk to focus and expand a specific subject inside
+/// the Bookshelf drawer without injecting any chat prompt text.
+final class EduBookshelfSubjectFocus {
+  const EduBookshelfSubjectFocus({
+    required this.subjectId,
+    required this.seq,
+  });
+
+  final String subjectId;
+  final int seq;
+}
+
+class EduBookshelfFocusSubjectNotifier extends Notifier<EduBookshelfSubjectFocus?> {
+  int _seq = 0;
+
+  @override
+  EduBookshelfSubjectFocus? build() => null;
+
+  void focus(String subjectId) {
+    final trimmed = subjectId.trim();
+    if (trimmed.isEmpty) return;
+    state = EduBookshelfSubjectFocus(subjectId: trimmed, seq: ++_seq);
+  }
+
+  void clear() => state = null;
+}
+
+/// Ephemeral navigation signal for focusing a subject card in the Bookshelf drawer.
+final eduBookshelfFocusSubjectProvider =
+    NotifierProvider<EduBookshelfFocusSubjectNotifier, EduBookshelfSubjectFocus?>(
+      EduBookshelfFocusSubjectNotifier.new,
+    );

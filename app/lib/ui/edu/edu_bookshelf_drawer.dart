@@ -272,6 +272,8 @@ class EduBookshelfDrawerBody extends StatefulWidget {
     this.onOpenLedgerItem,
     this.onStartRetest,
     this.initialExpandedSubjectIds,
+    this.focusedSubjectId,
+    this.focusedSubjectSeq = 0,
     this.showStudioHeader = true,
   });
 
@@ -318,6 +320,10 @@ class EduBookshelfDrawerBody extends StatefulWidget {
   /// Which subject notebooks start expanded. When null, the first subject starts
   /// expanded so the active desk reveals its contents right away.
   final Set<String>? initialExpandedSubjectIds;
+
+  /// Optional external subject focus signal (from tapping a Home Desk subject).
+  final String? focusedSubjectId;
+  final int focusedSubjectSeq;
 
   /// Whether to render the compact 「我的书桌 · 科目书架」 studio eyebrow above the tabs.
   final bool showStudioHeader;
@@ -568,7 +574,12 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
     final validIds = {for (final s in widget.subjects) s.id};
     _expandedIds.removeWhere((id) => !validIds.contains(id));
     _pruneMaterialSelection();
-    if (!_userTouchedExpansion) {
+    if (widget.focusedSubjectId != null &&
+        widget.focusedSubjectSeq != oldWidget.focusedSubjectSeq &&
+        validIds.contains(widget.focusedSubjectId)) {
+      _expandedIds = {widget.focusedSubjectId!};
+      _userTouchedExpansion = true;
+    } else if (!_userTouchedExpansion) {
       if (widget.initialExpandedSubjectIds != null) {
         _expandedIds = {
           for (final id in widget.initialExpandedSubjectIds!)

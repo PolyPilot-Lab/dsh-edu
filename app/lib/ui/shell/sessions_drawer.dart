@@ -17,7 +17,9 @@ import '../../board/edu_board_model.dart';
 import '../../edu/edu_bookshelf_batch_import.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
+import '../../edu/edu_micro_retest_queue.dart';
 import '../../edu/edu_source_redaction.dart';
+import '../../edu/edu_source_search.dart';
 import '../../edu/edu_workspace_bridge.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
@@ -65,6 +67,7 @@ import '../edu/edu_bookshelf_material_actions.dart';
 import '../edu/edu_bookshelf_views.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_media_source_picker.dart';
+import '../edu/edu_micro_retest_sheet.dart';
 import '../edu/edu_source_viewer_sheet.dart';
 import '../engine/file_sharing_actions.dart';
 import '../engine/root_maintenance_banner.dart';
@@ -1561,6 +1564,7 @@ class EduBookshelfDrawerHost extends ConsumerStatefulWidget {
 
 class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost> {
   EduDrawerTab? _selectedTab;
+  int _lastFocusedSubjectSeq = 0;
   bool _batchImporting = false;
 
   Future<EduIntakePreview> _analyzeIntakePreview(String name, Uint8List? bytes, String? text) async =>
@@ -2120,24 +2124,104 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     ],
   );
 
-  void _startRetest(EduDrawerSubjectGroup subject, DateTime effectiveNow) {
-    final dueKeys = [
+  Future<void> _recordRetestSummary(EduMicroRetestSummary summary) async {
+    final writer = ref.read(studyLedgerWriterProvider);
+    final sessionId = ref.read(currentSessionProvider);
+    for (final attempt in summary.attempts) {
+      if (attempt.outcome == EduRetestOutcome.independentPass) {
+        final retest = await writer.recordRetest(
+          key: attempt.itemId,
+          passed: true,
+          sessionId: sessionId,
+          note: '闭卷复测独立过关',
+        );
+        if (!retest.ok) {
+          await writer.recordIndependentPass(
+            key: attempt.itemId,
+            sessionId: sessionId,
+            note: '闭卷复测独立过关',
+          );
+        }
+      } else if (attempt.outcome == EduRetestOutcome.revealedMiss ||
+          attempt.outcome == EduRetestOutcome.incorrectAttempt ||
+          attempt.outcome == EduRetestOutcome.selfReviewMiss) {
+        await writer.recordAssist(
+          key: attempt.itemId,
+          sessionId: sessionId,
+          mistake: attempt.mistakeCategory?.label,
+          note: '闭卷复测需继续巩固',
+        );
+      }
+    }
+  }
+
+  Future<void> _startRetest(EduDrawerSubjectGroup subject, DateTime effectiveNow) async {
+    final dueItems = [
       for (final item in subject.ledgerItems)
-        if (item.isDueForRetest(effectiveNow)) item.key,
+        if (item.isDueForRetest(effectiveNow)) item,
     ];
-    final targetNote = dueKeys.isNotEmpty ? '（待复测：${dueKeys.take(5).join('、')}）' : '';
-    final prompt = '开始「${subject.name}」脱稿盲测复测$targetNote。请遮挡原答案，先出第 1 题换结构变式，等我独立给出思路后再核验。';
-    ref.read(currentSessionProvider.notifier).select(null);
-    ref.read(composerInsertProvider.notifier).request(
-      ComposerInsert(token: prompt, sessionId: null),
+    final target = dueItems.isNotEmpty ? dueItems : subject.ledgerItems;
+    final bookshelf = ref.read(eduBookshelfProvider);
+    final retestItems = buildMicroRetestItemsForLedger(
+      ledgerItems: target,
+      bookshelf: bookshelf,
+      subjectFilter: subject.name,
+      now: effectiveNow,
     );
+    if (retestItems.isEmpty || !mounted) return;
     widget.onClose();
+    await showEduMicroRetestSheet(
+      context,
+      items: retestItems,
+      focusSubject: subject.name,
+      now: effectiveNow,
+      onCompleted: (summary) => unawaited(_recordRetestSummary(summary)),
+    );
+  }
+
+  Future<void> _openLedgerItemNative(StudyLedgerItem item, DateTime effectiveNow) async {
+    final id = item.sessionId;
+    final listed = id.isNotEmpty && (ref.read(sessionsProvider).value?.any((s) => s.sessionId == id) ?? false);
+    if (listed) {
+      ref.read(currentSessionProvider.notifier).select(id);
+      widget.onClose();
+      return;
+    }
+    final bookshelf = ref.read(eduBookshelfProvider);
+    final matched = findMatchingMaterialForLedgerItem(bookshelf, item);
+    if (matched != null) {
+      await _openMaterial(
+        EduDrawerMaterialItem(
+          id: matched.material.id,
+          fileName: matched.material.fileName,
+          pageCount: matched.material.pages.length,
+          questionCount: matched.material.questionCount,
+          subjectId: matched.book.id,
+        ),
+      );
+      return;
+    }
+    final retestItems = buildMicroRetestItemsForLedger(
+      ledgerItems: [item],
+      bookshelf: bookshelf,
+      now: effectiveNow,
+    );
+    if (retestItems.isEmpty || !mounted) return;
+    widget.onClose();
+    await showEduMicroRetestSheet(
+      context,
+      items: retestItems,
+      focusSubject: item.subject,
+      now: effectiveNow,
+      onCompleted: (summary) => unawaited(_recordRetestSummary(summary)),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final effectiveNow = widget.now ?? ref.watch(drawerClockProvider)();
     final bookshelf = ref.watch(eduBookshelfProvider);
+    final focusedSubject = ref.watch(eduBookshelfFocusSubjectProvider);
     final ledger = ref.watch(studyLedgerProvider).value ?? StudyLedger.empty;
     final archivedBoards = ref.watch(eduBoardSnapshotsProvider).asData?.value ?? const <EduBoardSnapshot>[];
     final scope = ref.watch(drawerScopeProvider);
@@ -2152,10 +2236,16 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     final subjects = sections.active;
     final archivedSubjects = sections.archived;
 
-    final effectiveTab = _selectedTab ??
-        (subjects.isEmpty && archivedSubjects.isEmpty && hasExistingChats
-            ? EduDrawerTab.chats
-            : EduDrawerTab.bookshelf);
+    final effectiveTab = (focusedSubject != null && _lastFocusedSubjectSeq != focusedSubject.seq)
+        ? EduDrawerTab.bookshelf
+        : (_selectedTab ??
+              (subjects.isEmpty && archivedSubjects.isEmpty && hasExistingChats
+                  ? EduDrawerTab.chats
+                  : EduDrawerTab.bookshelf));
+    if (focusedSubject != null && _lastFocusedSubjectSeq != focusedSubject.seq) {
+      _lastFocusedSubjectSeq = focusedSubject.seq;
+      _selectedTab = EduDrawerTab.bookshelf;
+    }
     final initialExpanded = <String>{
       if (bookshelf.activeSubjectId != null) bookshelf.activeSubjectId!,
       if (subjects.isNotEmpty) subjects.first.id,
@@ -2209,6 +2299,8 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         setState(() => _selectedTab = tab);
       },
       initialExpandedSubjectIds: initialExpanded,
+      focusedSubjectId: focusedSubject?.subjectId,
+      focusedSubjectSeq: focusedSubject?.seq ?? 0,
       chatsFallback: chatsFallback,
       onImportMaterial: () => unawaited(_importMaterial()),
       onBatchImport: () => unawaited(_batchImportFromTopBar()),
@@ -2222,11 +2314,8 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       onDeleteMaterial: _deleteMaterial,
       onDeleteMaterials: _deleteMaterials,
       onOpenBoard: (b) => unawaited(_openArchivedBoard(b)),
-      onOpenLedgerItem: (item) {
-        resumeStudyLedgerItem(ref, item);
-        widget.onClose();
-      },
-      onStartRetest: (subject) => _startRetest(subject, effectiveNow),
+      onOpenLedgerItem: (item) => unawaited(_openLedgerItemNative(item, effectiveNow)),
+      onStartRetest: (subject) => unawaited(_startRetest(subject, effectiveNow)),
     );
   }
 }

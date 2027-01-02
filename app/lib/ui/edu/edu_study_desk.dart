@@ -179,24 +179,24 @@ const List<EduDeskQuickStarter> eduDeskQuickStarters = [
   EduDeskQuickStarter(
     id: 'hint',
     key: EduStudyDesk.starterHintKey,
-    label: '只给一步提示',
-    prompt: '我有一道卡住的题，先帮我只给一步提示，不要直接给完整答案：',
+    label: '解题提示',
+    prompt: '只提示下一步，暂不显示完整解答。题目：',
     icon: AppIcons.tip,
     tone: EduDeskStarterTone.sage,
   ),
   EduDeskQuickStarter(
     id: 'source',
     key: EduStudyDesk.starterSourceKey,
-    label: '查讲义原页',
-    prompt: '我想直接查讲义或原页的定义与出处，先核对原话再决定要不要做题：',
+    label: '查找讲义原文',
+    prompt: '请查找讲义中的相关原文，并标明出处和页码。查询内容：',
     icon: AppIcons.skill,
     tone: EduDeskStarterTone.ink,
   ),
   EduDeskQuickStarter(
     id: 'sprint',
     key: EduStudyDesk.starterSprintKey,
-    label: '考前时间盒冲刺',
-    prompt: '我想开启一段考前时间盒冲刺，先按薄弱科目帮我挑出这轮最该独立过的题：',
+    label: '考前复习',
+    prompt: '请按考前复习安排薄弱题目的练习顺序。',
     icon: AppIcons.commandTimeout,
     tone: EduDeskStarterTone.amber,
     triggersSprint: true,
@@ -216,6 +216,9 @@ class EduStudyDesk extends StatelessWidget {
     this.onStartBoardLecture,
     this.onImportMaterial,
     this.onStartSprint,
+    this.onToggleStepHint,
+    this.stepHintActive = false,
+    this.onSearchSource,
     this.onResumeLast,
     this.onOpenSubject,
     this.onQuickPrompt,
@@ -264,6 +267,9 @@ class EduStudyDesk extends StatelessWidget {
   final VoidCallback? onStartBoardLecture;
   final VoidCallback? onImportMaterial;
   final VoidCallback? onStartSprint;
+  final VoidCallback? onToggleStepHint;
+  final bool stepHintActive;
+  final VoidCallback? onSearchSource;
   final ValueChanged<StudyLedgerItem>? onResumeLast;
   final ValueChanged<String>? onOpenSubject;
   final ValueChanged<String>? onQuickPrompt;
@@ -417,6 +423,9 @@ class EduStudyDesk extends StatelessWidget {
                     enabled: connected,
                     onQuickPrompt: onQuickPrompt,
                     onStartSprint: onStartSprint,
+                    onToggleStepHint: onToggleStepHint,
+                    stepHintActive: stepHintActive,
+                    onSearchSource: onSearchSource,
                   ),
                 ),
                 buildOnboardingFooter(12),
@@ -457,6 +466,9 @@ class EduStudyDesk extends StatelessWidget {
                     enabled: connected,
                     onQuickPrompt: onQuickPrompt,
                     onStartSprint: onStartSprint,
+                    onToggleStepHint: onToggleStepHint,
+                    stepHintActive: stepHintActive,
+                    onSearchSource: onSearchSource,
                   ),
                 ),
                 buildOnboardingFooter(14),
@@ -485,6 +497,9 @@ class EduStudyDesk extends StatelessWidget {
                     enabled: connected,
                     onQuickPrompt: onQuickPrompt,
                     onStartSprint: onStartSprint,
+                    onToggleStepHint: onToggleStepHint,
+                    stepHintActive: stepHintActive,
+                    onSearchSource: onSearchSource,
                   ),
                 ),
                 buildOnboardingFooter(16),
@@ -1884,6 +1899,9 @@ class _FocusedStartersBlock extends StatelessWidget {
     required this.enabled,
     required this.onQuickPrompt,
     required this.onStartSprint,
+    this.onToggleStepHint,
+    this.stepHintActive = false,
+    this.onSearchSource,
   });
 
   final _DeskPalette palette;
@@ -1891,9 +1909,18 @@ class _FocusedStartersBlock extends StatelessWidget {
   final bool enabled;
   final ValueChanged<String>? onQuickPrompt;
   final VoidCallback? onStartSprint;
+  final VoidCallback? onToggleStepHint;
+  final bool stepHintActive;
+  final VoidCallback? onSearchSource;
 
   VoidCallback? _handlerFor(EduDeskQuickStarter starter) {
+    if (starter.id == 'source' && onSearchSource != null) {
+      return onSearchSource;
+    }
     if (!enabled) return null;
+    if (starter.id == 'hint' && onToggleStepHint != null) {
+      return onToggleStepHint;
+    }
     if (starter.triggersSprint && onStartSprint != null) {
       return onStartSprint;
     }
@@ -1917,6 +1944,7 @@ class _FocusedStartersBlock extends StatelessWidget {
               starter: eduDeskQuickStarters[i],
               palette: palette,
               expand: true,
+              selected: eduDeskQuickStarters[i].id == 'hint' && stepHintActive,
               onTap: _handlerFor(eduDeskQuickStarters[i]),
             ),
           ],
@@ -1934,6 +1962,7 @@ class _FocusedStartersBlock extends StatelessWidget {
             starter: starter,
             palette: palette,
             expand: false,
+            selected: starter.id == 'hint' && stepHintActive,
             onTap: _handlerFor(starter),
           ),
       ],
@@ -1948,12 +1977,14 @@ class _StarterPill extends StatelessWidget {
     required this.palette,
     required this.expand,
     required this.onTap,
+    this.selected = false,
   });
 
   final EduDeskQuickStarter starter;
   final _DeskPalette palette;
   final bool expand;
   final VoidCallback? onTap;
+  final bool selected;
 
   @override
   Widget build(BuildContext context) {
@@ -1966,12 +1997,15 @@ class _StarterPill extends StatelessWidget {
             onTap!();
           };
 
+    final borderColor = selected ? fg.withValues(alpha: 0.72) : palette.hairline;
+    final fillColor = selected ? bg.withValues(alpha: palette.isDark ? 0.42 : 0.65) : palette.paperCard;
     final borderShape = expand
-        ? AppShape.outlined(palette.hairline, radius: AppShape.md, width: 0.85)
-        : StadiumBorder(side: BorderSide(color: palette.hairline, width: 0.85));
+        ? AppShape.outlined(borderColor, radius: AppShape.md, width: selected ? 1.15 : 0.85)
+        : StadiumBorder(side: BorderSide(color: borderColor, width: selected ? 1.15 : 0.85));
 
     return Semantics(
       button: true,
+      selected: selected,
       enabled: tap != null,
       label: starter.label,
       excludeSemantics: true,
@@ -1979,7 +2013,7 @@ class _StarterPill extends StatelessWidget {
       child: Pressable(
         enabled: tap != null,
         child: Material(
-          color: palette.paperCard,
+          color: fillColor,
           shape: borderShape,
           clipBehavior: Clip.antiAlias,
           child: InkWell(

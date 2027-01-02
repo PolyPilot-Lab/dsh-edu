@@ -242,3 +242,89 @@ class EduMasteryTierDraftChip extends StatelessWidget {
     );
   }
 }
+
+/// Removable composer mode chip activated by the Home Desk 「解题提示」 button.
+/// Keeps the input box completely empty while attaching a model-only step-hint
+/// note when the user actually sends their question.
+class EduStepHintDraftChip extends StatelessWidget {
+  const EduStepHintDraftChip({
+    super.key,
+    required this.onRemove,
+  });
+
+  final VoidCallback onRemove;
+
+  static const double _minHeight = 30.0;
+  static const double _glyph = 15.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final style = theme.textTheme.labelMedium?.copyWith(
+      color: colors.primary,
+      fontWeight: FontWeight.w600,
+      height: 1.25,
+    );
+    final line = MediaQuery.textScalerOf(context).scale(style?.fontSize ?? 12.5) * (style?.height ?? 1.25);
+    final height = math.max(_minHeight, line + 12);
+
+    return Semantics(
+      container: true,
+      explicitChildNodes: true,
+      label: '解题提示模式：只给下一步提示',
+      child: DecoratedBox(
+        key: const ValueKey('edu_composer_step_hint_chip'),
+        decoration: ShapeDecoration(
+          color: colors.primary.withValues(alpha: 0.10),
+          shape: StadiumBorder(
+            side: BorderSide(color: colors.primary.withValues(alpha: 0.28)),
+          ),
+        ),
+        child: SizedBox(
+          height: height,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox.square(
+                dimension: height,
+                child: Center(
+                  child: ExcludeSemantics(
+                    child: Icon(AppIcons.tip, size: _glyph, color: colors.primary),
+                  ),
+                ),
+              ),
+              Flexible(
+                child: ExcludeSemantics(
+                  child: Text(
+                    '解题提示 · 只给下一步',
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                    style: style,
+                  ),
+                ),
+              ),
+              Semantics(
+                container: true,
+                button: true,
+                label: '取消解题提示模式',
+                child: GestureDetector(
+                  key: const ValueKey('edu_composer_step_hint_clear'),
+                  onTap: onRemove,
+                  behavior: HitTestBehavior.opaque,
+                  child: SizedBox.square(
+                    dimension: height,
+                    child: Center(
+                      child: Icon(AppIcons.close, size: _glyph, color: colors.primary),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

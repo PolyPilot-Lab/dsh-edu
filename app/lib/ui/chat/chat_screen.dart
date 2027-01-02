@@ -22,7 +22,10 @@ import '../../board/edu_board_stream.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
 import '../../edu/edu_mastery_tier.dart';
+import '../../edu/edu_micro_retest_queue.dart';
 import '../../edu/edu_onboarding_profile.dart';
+import '../../edu/edu_source_redaction.dart';
+import '../../edu/edu_source_search.dart';
 import '../../edu/edu_workspace_bridge.dart';
 import '../../speech/call/chat_call.dart';
 import '../../speech/call/voice_call.dart' show CallConversation;
@@ -36,6 +39,9 @@ import '../edu/edu_image_crop_sheet.dart';
 import '../edu/edu_mastery_tier_selector.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_media_source_picker.dart';
+import '../edu/edu_micro_retest_sheet.dart';
+import '../edu/edu_source_search_sheet.dart';
+import '../edu/edu_source_viewer_sheet.dart';
 import '../edu/edu_sprint_bar.dart';
 import '../edu/edu_sprint_setup_sheet.dart';
 import '../edu/edu_study_desk.dart';
@@ -117,7 +123,7 @@ import '../safe_mode/safe_mode_banner.dart';
 import '../session/exec_host_sheet.dart' show execHostLabel;
 import '../session/session_detail_page.dart';
 import '../settings/media_settings_page.dart' show MediaSettingsPage, showMediaInstallSheet, showMediaUnavailableSheet;
-import '../shell/adaptive/adaptive_layout.dart' show WindowClass;
+import '../shell/adaptive/adaptive_layout.dart' show LeftPane, WindowClass;
 import '../shell/adaptive/adaptive_scaffold.dart' show AdaptiveChrome, columnMedia;
 import '../shell/drawer/folder_sheets.dart';
 import '../terminal/terminal_open.dart';
@@ -614,6 +620,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   /// Optional single-lesson pacing preference for the unsent draft.
   EduMasteryTier? _masteryTier;
+
+  /// Ephemeral step-hint-only composer mode toggled by Home Desk 「解题提示」
+  /// without ever dumping canned prompt text into [_input].
+  bool _stepHintOnly = false;
   String _draftHostScope = '';
 
   /// Only this creation may own the composer's busy state.
@@ -746,6 +756,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _draftKey = key;
     _spoken = null;
     _editing = false;
+    _stepHintOnly = false;
     setState(() => _showDraft(ref.read(draftStoreProvider).drafts[key]));
   }
 
@@ -812,8 +823,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         _input.text,
         _drafts,
       );
-      if (_masteryTier != nextTier) {
-        setState(() => _masteryTier = nextTier);
+      if (_masteryTier != nextTier || _stepHintOnly) {
+        setState(() {
+          _masteryTier = nextTier;
+          _stepHintOnly = false;
+        });
       }
     });
     ref.listenManual(activeConnectionProvider.select((c) => c.value?.client), (_, _) => retireConnection());
@@ -1253,6 +1267,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final typed = _input.text.trim();
     final drafts = _drafts;
     final masteryTier = _masteryTier;
+    final stepHintOnly = _stepHintOnly;
     if ((typed.isEmpty && drafts.isEmpty) || _creating != null || _syncWait != null) return;
     // Generation mode: an ordinary message whose first line is the
     // parameter header (media-generation §8, revision of 2026-10-28).
@@ -1315,6 +1330,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             _input.text.trim() != typed ||
             !identical(_drafts, drafts) ||
             _masteryTier != masteryTier ||
+            _stepHintOnly != stepHintOnly ||
             ref.read(composerQuoteProvider)[sessionId] != quote) {
           return;
         }
@@ -1329,6 +1345,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         _input.text.trim() != typed ||
         !identical(_drafts, drafts) ||
         _masteryTier != masteryTier ||
+        _stepHintOnly != stepHintOnly ||
         ref.read(composerQuoteProvider)[sessionId] != quote) {
       return;
     }
@@ -1337,6 +1354,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     setState(() {
       _drafts = const [];
       _masteryTier = null;
+      _stepHintOnly = false;
     });
     // A new message: the reply being read aloud is old news.
     ref.read(readAloudProvider.notifier).stop();
@@ -1395,6 +1413,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         text,
         boardTeachingNote: lecture ? eduBoardTeachingNote : null,
         masteryTier: activeMasteryTier,
+        stepHintOnly: edu && generate == null && stepHintOnly,
       );
       final declined = edu && !intent.isLearning && explicitlyDeclinesEduBoard(typed);
       final turn = intent.isLearning || declined ? EduBoardTurn(message, current) : null;
@@ -1775,54 +1794,169 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (request != null) _applyCompose(request);
   }
 
-  void _openDeskSubject(String subjectId) {
-    final bookshelf = ref.read(eduBookshelfProvider);
-    final onboardingState = ref.read(eduOnboardingProvider);
-    final book = bookshelf.bookById(subjectId);
-    if (book != null) {
-      unawaited(ref.read(eduBookshelfProvider.notifier).setActiveSubject(book.id));
-      final latestMaterial = book.materials.lastOrNull?.fileName;
-      final prompt = latestMaterial != null
-          ? '我想复习「${book.name}」（资料：《$latestMaterial》）：请先列出待独立过与到期复测题单，让我挑一道开始，不要直接给答案。'
-          : '我想复习「${book.name}」：请先按待独立过与到期复测帮我列出重点题单，让我挑一道开始，不要直接给答案。';
-      _compose(eduDeskPromptWithTutorStyle(prompt, onboardingState), quoteChip: false);
-      return;
-    }
-    final subjectName = subjectId.startsWith('ledger:') ? subjectId.substring('ledger:'.length) : subjectId;
-    if (subjectName.trim().isEmpty) return;
-    _compose(
-      eduDeskPromptWithTutorStyle(
-        '我想复习「${subjectName.trim()}」：先帮我列出待独立过的题单，让我挑一道开始。',
-        onboardingState,
+  void _toggleStepHintMode() {
+    Feel.tick();
+    final enabling = !_stepHintOnly;
+    setState(() => _stepHintOnly = enabling);
+    if (enabling) _focus.requestFocus();
+  }
+
+  Future<void> _openMaterialSourceViewer(
+    EduSubjectBook book,
+    EduMaterialRecord record, {
+    String? highlightQuery,
+  }) async {
+    if (!mounted) return;
+    final pages = record.pages;
+    final pageLabel = switch (pages.length) {
+      0 => '原件',
+      1 => pages.first.displayLabel,
+      _ when record.warning?.trim().isNotEmpty ?? false => '${pages.first.displayLabel} – ${pages.last.displayLabel}',
+      _ => '${pages.first.displayLabel} · 共 ${pages.length} 页',
+    };
+    final parsedQuestions = eduQuestionsFromRecord(record);
+    final redacted = redactMaterialPages(pages, parsedQuestions);
+    final snippet = EduSourceSnippet(
+      fileName: record.fileName,
+      pageLabel: pageLabel,
+      pageText: redacted.safePageText,
+      highlightQuery: highlightQuery != null && highlightQuery.trim().isNotEmpty ? highlightQuery.trim() : null,
+      maskedAnswer: redacted.maskedAnswer,
+      subject: book.name,
+    );
+    final container = ProviderScope.containerOf(context, listen: false);
+    final ledgerSubject = book.effectiveLedgerSubject.trim();
+    final sourceTag = record.scopedKeys && parsedQuestions.isEmpty ? '·${record.paperTag}' : '';
+    final ledgerKey = '${ledgerSubject.isEmpty ? '未分科' : ledgerSubject}/${record.fileName}$sourceTag';
+    final fileName = record.fileName;
+
+    await showEduSourceViewerSheet(
+      context,
+      snippet: snippet,
+      extractionWarning: record.warning,
+      material: (
+        questions: parsedQuestions,
+        recordView: (question) async {
+          final viewed = question == null ? parsedQuestions : [question];
+          final keys = viewed.map((q) => eduLedgerKeyForQuestion(subject: ledgerSubject, question: q));
+          final result = await container.read(studyLedgerWriterProvider).recordView(
+            key: keys.firstOrNull ?? ledgerKey,
+            relatedKeys: keys.skip(1),
+            source: fileName,
+            sourceRef: question?.pageLabel ?? pageLabel,
+            note: '在原页溯源层查看了参考答案',
+          );
+          return result.ok;
+        },
       ),
-      quoteChip: false,
     );
   }
 
-  void _openDueRetestPrompt() {
-    final due = ref.read(studyLedgerProvider).value?.dueRetestItems().toList() ?? const <StudyLedgerItem>[];
-    final onboardingState = ref.read(eduOnboardingProvider);
-    if (due.isEmpty) {
-      _compose(
-        eduDeskPromptWithTutorStyle(
-          '到期复测：请从待独立过题目中选取一题，生成换结构新题进行闭卷练习，暂不提供提示与答案。',
-          onboardingState,
-          closedBook: true,
-        ),
-        quoteChip: false,
-      );
+  Future<void> _openSourceSearch() async {
+    final bookshelf = ref.read(eduBookshelfProvider);
+    await showEduSourceSearchSheet(
+      context,
+      bookshelf: bookshelf,
+      initialSubjectId: bookshelf.activeSubjectId,
+      onImportMaterial: () => unawaited(_openMaterialIntake()),
+      onOpenHit: (hit, query) => _openMaterialSourceViewer(
+        hit.book,
+        hit.material,
+        highlightQuery: query,
+      ),
+    );
+  }
+
+  Future<void> _recordMicroRetestSummary(EduMicroRetestSummary summary) async {
+    final writer = ref.read(studyLedgerWriterProvider);
+    final sessionId = ref.read(currentSessionProvider);
+    for (final attempt in summary.attempts) {
+      if (attempt.outcome == EduRetestOutcome.independentPass) {
+        final retest = await writer.recordRetest(
+          key: attempt.itemId,
+          passed: true,
+          sessionId: sessionId,
+          note: '闭卷复测独立过关',
+        );
+        if (!retest.ok) {
+          await writer.recordIndependentPass(
+            key: attempt.itemId,
+            sessionId: sessionId,
+            note: '闭卷复测独立过关',
+          );
+        }
+      } else if (attempt.outcome == EduRetestOutcome.revealedMiss ||
+          attempt.outcome == EduRetestOutcome.incorrectAttempt ||
+          attempt.outcome == EduRetestOutcome.selfReviewMiss) {
+        await writer.recordAssist(
+          key: attempt.itemId,
+          sessionId: sessionId,
+          mistake: attempt.mistakeCategory?.label,
+          note: '闭卷复测需继续巩固',
+        );
+      }
+    }
+  }
+
+  Future<void> _openMicroRetestForItems(
+    List<StudyLedgerItem> items, {
+    String? focusSubject,
+  }) async {
+    if (!mounted) return;
+    final bookshelf = ref.read(eduBookshelfProvider);
+    final retestItems = buildMicroRetestItemsForLedger(
+      ledgerItems: items,
+      bookshelf: bookshelf,
+      subjectFilter: focusSubject,
+    );
+    if (retestItems.isEmpty) {
+      await _startQuickSprint();
       return;
     }
-    final preview = due.take(5).map((e) => e.key).join('、');
-    final more = due.length > 5 ? ' 等 ${due.length} 题' : '';
-    _compose(
-      eduDeskPromptWithTutorStyle(
-        '到期复测（共 ${due.length} 题：$preview$more）：请先为第 1 题「${due.first.key}」生成换结构新题，暂不提供提示与答案，待提交作答后再核验。',
-        onboardingState,
-        closedBook: true,
-      ),
-      quoteChip: false,
+    await showEduMicroRetestSheet(
+      context,
+      items: retestItems,
+      focusSubject: focusSubject,
+      onCompleted: (summary) => unawaited(_recordMicroRetestSummary(summary)),
     );
+  }
+
+  Future<void> _resumeDeskItem(StudyLedgerItem item) async {
+    final id = item.sessionId;
+    final listed = id.isNotEmpty && (ref.read(sessionsProvider).value?.any((s) => s.sessionId == id) ?? false);
+    if (listed) {
+      ref.read(currentSessionProvider.notifier).select(id);
+      return;
+    }
+    final bookshelf = ref.read(eduBookshelfProvider);
+    final matched = findMatchingMaterialForLedgerItem(bookshelf, item);
+    if (matched != null) {
+      await _openMaterialSourceViewer(matched.book, matched.material);
+      return;
+    }
+    await _openMicroRetestForItems([item], focusSubject: item.subject);
+  }
+
+  void _openDeskSubject(String subjectId) {
+    final bookshelf = ref.read(eduBookshelfProvider);
+    final book = bookshelf.bookById(subjectId);
+    if (book != null) {
+      unawaited(ref.read(eduBookshelfProvider.notifier).setActiveSubject(book.id));
+      ref.read(eduBookshelfFocusSubjectProvider.notifier).focus(book.id);
+    } else {
+      ref.read(eduBookshelfFocusSubjectProvider.notifier).focus(subjectId);
+    }
+    final layout = AdaptiveChrome.layoutOf(context);
+    if (layout?.left != LeftPane.sidebar) {
+      widget.onOpenDrawer?.call();
+    }
+  }
+
+  Future<void> _openDueRetestPrompt() async {
+    final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
+    final due = ledger.dueRetestItems().toList();
+    final target = due.isNotEmpty ? due : ledger.pendingItems.toList();
+    await _openMicroRetestForItems(target);
   }
 
   bool Function() _captureSprintDraft() {
@@ -3653,10 +3787,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                       onStartBoardLecture: () => _openEduBoard(sessionId, autoStartLecture: true),
                                       onImportMaterial: () => unawaited(_openMaterialIntake()),
                                       onStartSprint: () => unawaited(_startQuickSprint()),
-                                      onResumeLast: (item) => resumeStudyLedgerItem(ref, item),
+                                      onToggleStepHint: _toggleStepHintMode,
+                                      stepHintActive: _stepHintOnly,
+                                      onSearchSource: () => unawaited(_openSourceSearch()),
+                                      onResumeLast: (item) => unawaited(_resumeDeskItem(item)),
                                       onOpenSubject: _openDeskSubject,
-                                      onQuickPrompt: (prompt) => _compose(prompt, quoteChip: false),
-                                      onOpenDueRetest: _openDueRetestPrompt,
+                                      onOpenDueRetest: () => unawaited(_openDueRetestPrompt()),
                                       onboardingProfile: showFirstDayChecklist ? deskOnboarding.profile : null,
                                       onTriggerMilestone: showFirstDayChecklist
                                           ? (milestone) => _handleFirstDayMilestone(milestone, deskOnboarding.profile)
@@ -4165,7 +4301,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                             ? l10n.mediaHintVideo
                                             : l10n.mediaHintImage)
                                       : edu
-                                      ? '拍题、粘讲义，或直接问卡住的那一步…'
+                                      ? (_stepHintOnly ? '输入卡住的题，只给下一步提示…' : '拍题、拖入讲义，或直接提问…')
                                       : null,
                                   onSend: _send,
                                   onSendOptions: chat?.controlReady ?? true ? _sendOptions : null,
@@ -4203,18 +4339,31 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                       ),
                                       null => null,
                                     },
-                                    meta: !edu ||
-                                            generate != null ||
-                                            _masteryTier == null ||
-                                            isEduQuickReferencePrompt(_input.text)
+                                    meta: !edu || generate != null || isEduQuickReferencePrompt(_input.text)
                                         ? null
-                                        : EduMasteryTierDraftChip(
-                                            tier: _masteryTier!,
-                                            onRemove: () {
-                                              _dismissSendToolbar();
-                                              setState(() => _masteryTier = null);
-                                              _saveDraft();
-                                            },
+                                        : (_masteryTier == null && !_stepHintOnly)
+                                        ? null
+                                        : Wrap(
+                                            spacing: 6,
+                                            runSpacing: 6,
+                                            children: [
+                                              if (_stepHintOnly)
+                                                EduStepHintDraftChip(
+                                                  onRemove: () {
+                                                    _dismissSendToolbar();
+                                                    setState(() => _stepHintOnly = false);
+                                                  },
+                                                ),
+                                              if (_masteryTier != null)
+                                                EduMasteryTierDraftChip(
+                                                  tier: _masteryTier!,
+                                                  onRemove: () {
+                                                    _dismissSendToolbar();
+                                                    setState(() => _masteryTier = null);
+                                                    _saveDraft();
+                                                  },
+                                                ),
+                                            ],
                                           ),
                                     attachments: _drafts.isEmpty
                                         ? null
