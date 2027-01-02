@@ -798,9 +798,10 @@ void main() {
       expect(find.text('24:00'), findsOneWidget);
       expect(find.text('· 剩余 24 分钟'), findsNothing);
 
-      // Early-finish 「复习单」 button fires immediately with zero confirmation dialog.
+      // The action ends the sprint immediately, so make that explicit before the tap.
       final summaryBtn = find.byKey(const ValueKey('edu-sprint-bar-summary'));
       expect(summaryBtn, findsOneWidget);
+      expect(find.descendant(of: summaryBtn, matching: find.text('结束并总结')), findsOneWidget);
       await tester.tap(summaryBtn);
       await tester.pump();
       expect(summaryTaps, 1);
@@ -852,6 +853,34 @@ void main() {
       await tester.binding.setSurfaceSize(null);
     });
 
+    testWidgets('paused review cycles keep the timer and all four actions readable', (tester) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      for (final width in [320.0, 640.0, 800.0]) {
+        await tester.binding.setSurfaceSize(Size(width, 720));
+        for (final scale in [1.0, 1.3]) {
+          await tester.pumpWidget(
+            _wrap(
+              MediaQuery(
+                data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+                child: EduSprintBar(
+                  state: sampleState.copyWith(totalMinutes: 2880, remainingSeconds: 2879 * 60, paused: true),
+                  onTogglePause: () {},
+                  onDefer: () {},
+                  onNext: () {},
+                  onViewSummary: () {},
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'width=$width scale=$scale');
+          expect(find.text('剩余 1 天 23 小时 59 分钟'), findsOneWidget);
+          expect(find.text('结束并总结'), findsOneWidget);
+          expect(find.text('第 3 / 8 题'), findsOneWidget);
+        }
+      }
+    });
+
     testWidgets('formats multi-hour, day, and week review cycles naturally without marathon hour clocks', (
       tester,
     ) async {
@@ -871,6 +900,8 @@ void main() {
       // 1 day / 2 days / 1 week: calm review-cycle display (never 168:00:00 or 10080 分钟).
       for (final (minutes, expectedLabel) in const [
         (1440, '剩余 1 天'),
+        (1499, '剩余 1 天 59 分钟'),
+        (1501, '剩余 1 天 1 小时 1 分钟'),
         (2880, '剩余 2 天'),
         (10080, '剩余 1 周'),
       ]) {

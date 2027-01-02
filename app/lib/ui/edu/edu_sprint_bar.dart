@@ -81,7 +81,12 @@ class EduSprintSessionState {
     if (mins >= 1440) {
       final days = mins ~/ 1440;
       final remHours = (mins % 1440) ~/ 60;
-      return remHours > 0 ? '$days 天 $remHours 小时' : '$days 天';
+      final remMins = mins % 60;
+      return [
+        '$days 天',
+        if (remHours > 0) '$remHours 小时',
+        if (remMins > 0) '$remMins 分钟',
+      ].join(' ');
     }
     if (mins >= 60) {
       final hours = mins ~/ 60;
@@ -174,7 +179,7 @@ class EduSprintBar extends StatelessWidget {
   /// One-tap 「下一题 →」 — immediately advances with zero confirmation dialog.
   final VoidCallback? onNext;
 
-  /// Optional handler invoked on the final question（「看复习单」）; falls back to [onNext].
+  /// Ends the sprint and opens its summary, either early or on the last question.
   final VoidCallback? onViewSummary;
 
   /// Optional board surface for palette harmonization; null follows app brightness.
@@ -231,7 +236,8 @@ class EduSprintBar extends StatelessWidget {
             LayoutBuilder(
               builder: (context, constraints) {
                 final textScale = MediaQuery.textScalerOf(context).scale(1.0);
-                final wide = constraints.maxWidth >= 600 * textScale;
+                // A cycle can show days, hours and minutes alongside pause state.
+                final wide = !state.isCyclePlan && constraints.maxWidth >= 600 * textScale;
                 final showTimerSuffix = constraints.maxWidth >= 760 * textScale;
                 final showInlineTally = constraints.maxWidth >= 780 * textScale;
                 final tightWide = wide && constraints.maxWidth < 740 * textScale;
@@ -370,33 +376,33 @@ class EduSprintBar extends StatelessWidget {
     final preview = state.nextQuestionPreview?.trim();
     final hasPreview = preview != null && preview.isNotEmpty;
     final hasTally = state.independentPassed > 0 || state.assistedCount > 0;
-    final wrapThreshold = _showEarlySummaryButton ? 410.0 : 330.0;
+    final wrapThreshold = _showEarlySummaryButton ? 440.0 : 330.0;
     final ultraNarrow = maxWidth < wrapThreshold * textScale;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Flexible(
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Flexible(child: _SubjectChip(subject: state.subject, palette: palette)),
-                  const SizedBox(width: 7),
-                  Text(
-                    '第 ${state.displayIndex} / ${state.totalQuestions} 题',
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      color: palette.inkPrimary,
-                      fontWeight: FontWeight.w700,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(child: _SubjectChip(subject: state.subject, palette: palette)),
+                const SizedBox(width: 7),
+                Text(
+                  '第 ${state.displayIndex} / ${state.totalQuestions} 题',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: palette.inkPrimary,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
-            const SizedBox(width: 8),
             _QuietTimerReadout(
               state: state,
               palette: palette,
@@ -521,7 +527,7 @@ class EduSprintBar extends StatelessWidget {
           textStyle: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600, fontSize: 12.5),
         ),
         icon: const Icon(AppIcons.school, size: 13.5),
-        label: const Text('复习单'),
+        label: const Text('结束并总结'),
       );
 
   Widget _buildNextButton(
@@ -626,15 +632,15 @@ class _QuietTimerReadout extends StatelessWidget {
           borderRadius: BorderRadius.circular(9),
           border: Border.all(color: palette.pillBorder),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
+        child: Wrap(
+          spacing: 5,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Icon(
               state.paused ? AppIcons.paused : AppIcons.commandTimeout,
               size: 13.5,
               color: state.paused ? palette.inkMuted : palette.inkSecondary,
             ),
-            const SizedBox(width: 5),
             Text(
               primaryReadout,
               style: theme.textTheme.labelMedium?.copyWith(
@@ -644,7 +650,6 @@ class _QuietTimerReadout extends StatelessWidget {
               ),
             ),
             if (statusSuffix != null) ...[
-              const SizedBox(width: 5),
               Text(
                 '· $statusSuffix',
                 style: theme.textTheme.labelSmall?.copyWith(
