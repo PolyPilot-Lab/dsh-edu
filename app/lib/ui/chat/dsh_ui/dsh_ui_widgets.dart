@@ -71,6 +71,18 @@ class _DshUiCardState extends State<DshUiCard> {
   /// changes (a streamed live card coming alive once finished): nothing
   /// already on screen is built a second time.
   final _content = GlobalKey();
+  int _cardGeneration = 0;
+
+  @override
+  void didUpdateWidget(DshUiCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.memoryKey == widget.memoryKey) return;
+    // Keep timer elements mounted so they can detach the previous alarm.
+    // A late form reply may only affect the card that sent it.
+    _cardGeneration++;
+    _sending = null;
+    _sent = null;
+  }
 
   /// 正在发出的回复（点下到 `onReply` 返回之间）。
   DshUiReply? _sending;
@@ -81,6 +93,7 @@ class _DshUiCardState extends State<DshUiCard> {
   Future<bool> _send(DshUiReply reply) async {
     final onReply = DshUiScope.maybeOf(context)?.onReply;
     if (onReply == null || _sending != null || _sent != null) return false;
+    final generation = _cardGeneration;
     setState(() => _sending = reply);
     var ok = false;
     try {
@@ -88,7 +101,7 @@ class _DshUiCardState extends State<DshUiCard> {
     } catch (_) {
       ok = false;
     }
-    if (!mounted) return ok;
+    if (!mounted || generation != _cardGeneration) return ok;
     setState(() {
       _sending = null;
       if (ok) _sent = reply;
@@ -157,6 +170,7 @@ class _DshUiCardState extends State<DshUiCard> {
         child: view.live == null
             ? (widget.liveLook ? DshUiLiveMarker(child: content(context, view)) : content(context, view))
             : DshUiLiveHost(
+                key: ValueKey(widget.memoryKey),
                 view: view,
                 memoryKey: widget.memoryKey,
                 lectureValues: widget.lectureValues,
@@ -287,7 +301,7 @@ class DshUiNodeView extends StatelessWidget {
       DshUiGallery() => DshUiGalleryBlock(key: ValueKey(node.path), node: node),
       DshUiEmpty() => const DshUiEmptyBlock(),
       DshUiInput() when dshUiLiveStyled(node) && DshUiLiveMarker.of(context) => DshUiLiveInput(
-        key: ValueKey(node.path),
+        key: ValueKey((dshUiCardMemoryKey(context), node.path)),
         node: node,
       ),
       DshUiInput() => DshUiInputView(key: ValueKey(node.path), node: node),

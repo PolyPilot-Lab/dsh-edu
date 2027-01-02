@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dsh_app/ui/chat/dsh_ui/dsh_ui.dart';
@@ -49,6 +50,191 @@ Map<String, Object?> _slopeCardJson({int initialK = 2, int initialB = 1}) => {
 void main() {
   setUp(resetDshUiLiveMemory);
   tearDown(resetDshUiLiveMemory);
+
+  test('stepper projection clamps its anchor and rejects out-of-range or overflowing steps', () {
+    final view = _parse({
+      'v': 2,
+      'type': 'stack',
+      'children': [
+        {'type': 'stepper', 'label': 'huge', 'bind': 'a', 'value': 1e308, 'min': 0, 'max': 10, 'step': 1e-9},
+        {'type': 'stepper', 'label': 'wide', 'bind': 'b'},
+      ],
+    });
+    final inputs = [
+      ...view.nodes.whereType<DshUiInput>(),
+      // The JSON parser caps bounds. Exercise the resolver's finite-quotient
+      // guard directly with a wider programmatic input.
+      const DshUiInput(
+        path: 'view.children[2]',
+        kind: 'stepper',
+        label: 'tiny',
+        bind: 'data.c',
+        value: 0,
+        max: 1e308,
+        step: 1e-9,
+      ),
+    ];
+    final projection = resolveDshUiLiveProjection(
+      declaredInputs: inputs,
+      lectureValues: const {'a': 5, 'b': 1000000001, 'c': 1e307},
+      learnerOwnedBindings: const {},
+    );
+    expect(projection.values, {'data.a': 5.0});
+  });
+
+  for (final kind in ['form', 'timer']) {
+    testWidgets('lecture does not change a dependent $kind', (tester) async {
+      final view = _parse({
+        'v': 2,
+        'type': 'stack',
+        'data': {'k': 2, 'days': 2},
+        'children': [
+          {'type': 'slider', 'label': 'k', 'bind': 'k', 'min': 1, 'max': 10, 'step': 1},
+          if (kind == 'form')
+            {
+              'type': 'form',
+              'submitLabel': '提交',
+              'children': [
+                {
+                  'type': 'stepper',
+                  'label': '天数',
+                  'bind': 'days',
+                  'min': 1,
+                  'max': {'=': 'k'},
+                },
+              ],
+            }
+          else
+            {
+              'type': 'timer',
+              'seconds': {'=': 'k'},
+            },
+        ],
+      });
+      late DshUiView shown;
+      await tester.pumpWidget(
+        _wrap(
+          DshUiLiveHost(
+            view: view,
+            lectureValues: const {'k': 8},
+            builder: (context, current) {
+              shown = current;
+              return const SizedBox.shrink();
+            },
+          ),
+        ),
+      );
+      if (kind == 'form') {
+        final days = shown.nodes.whereType<DshUiInput>().singleWhere((input) => input.inForm);
+        expect(days.max, 2);
+        expect(days.validate(3), isNotNull);
+      } else {
+        expect(shown.nodes.whereType<DshUiTimer>().single.seconds, 2);
+      }
+    });
+  }
+
+  testWidgets('a held slider ignores the first arriving projection until release', (tester) async {
+    final view = _parse(_slopeCardJson(initialK: 5));
+    Widget frame(Map<String, Object?> values) => _wrap(DshUiCard(view: view, lectureValues: values));
+    final slider = find.byType(Slider);
+    await tester.pumpWidget(frame(const {'b': 2}));
+    final gesture = await tester.startGesture(tester.getCenter(slider));
+    await tester.pumpWidget(frame(const {'k': 9}));
+    expect(tester.widget<Slider>(slider).value, 5);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(tester.widget<Slider>(slider).value, 9);
+  });
+
+  testWidgets('a rejected sibling frame preserves the safe value under the finger', (tester) async {
+    final view = _parse({
+      'v': 2,
+      'type': 'stack',
+      'data': {'k': 2, 'b': 60},
+      'children': [
+        {'type': 'slider', 'label': 'k', 'bind': 'k', 'min': 0, 'max': 10, 'step': 1},
+        {'type': 'stepper', 'label': 'b', 'bind': 'b', 'min': 1, 'max': 120},
+        {'type': 'timer', 'seconds': {'=': 'b'}},
+      ],
+    });
+    Widget frame(Map<String, Object?> values) => _wrap(DshUiCard(view: view, lectureValues: values));
+    final slider = find.byType(Slider);
+    await tester.pumpWidget(frame(const {'k': 5}));
+    final gesture = await tester.startGesture(tester.getCenter(slider));
+    // The incoming k is unchanged. Releasing must still re-evaluate the
+    // rejected frame without its frozen fallback.
+    await tester.pumpWidget(frame(const {'k': 5, 'b': 120}));
+    expect(tester.widget<Slider>(slider).value, 5);
+    await gesture.up();
+    await tester.pump();
+    expect(tester.widget<Slider>(slider).value, 2);
+    await tester.pumpWidget(frame(const {'k': 9}));
+    expect(tester.widget<Slider>(slider).value, 9);
+  });
+
+  testWidgets('touching the same fractional tick does not create a draft', (tester) async {
+    final view = _parse({'v': 2, 'type': 'slider', 'label': 'k', 'bind': 'k', 'min': 0.1, 'max': 1.1, 'step': 0.1});
+    Widget frame(double k) => _wrap(DshUiCard(view: view, lectureValues: {'k': k}));
+    final slider = find.byType(Slider);
+    await tester.pumpWidget(frame(0.3));
+    final control = tester.widget<Slider>(slider);
+    control.onChangeStart!(control.value);
+    control.onChanged!(0.1 + 0.2);
+    control.onChangeEnd!(control.value);
+    await tester.pumpWidget(frame(0.8));
+    expect(tester.widget<Slider>(slider).value, closeTo(0.8, 1e-9));
+  });
+
+  testWidgets('switching a live card memory key drops the previous learner draft', (tester) async {
+    final view = _parse(_slopeCardJson());
+    Widget card(String key) => _wrap(DshUiCard(view: view, memoryKey: key, lectureValues: const {'k': 6}));
+    final slider = find.byType(Slider);
+    await tester.pumpWidget(card('a'));
+    tester.widget<Slider>(slider).onChanged!(4);
+    await tester.pump();
+    expect(tester.widget<Slider>(slider).value, 4);
+    await tester.pumpWidget(card('b'));
+    expect(tester.widget<Slider>(slider).value, 6);
+    await tester.pumpWidget(card('a'));
+    expect(tester.widget<Slider>(slider).value, 4);
+  });
+
+  testWidgets('a late form reply cannot lock another live card', (tester) async {
+    final view = _parse({
+      'v': 2,
+      'type': 'form',
+      'submitLabel': '确认天数',
+      'children': [
+        {'type': 'stepper', 'label': '天数', 'bind': 'days', 'value': 2, 'min': 1, 'max': 10},
+      ],
+    });
+    final reply = Completer<bool>();
+    final sent = <String>[];
+    Widget card(String key) => _wrap(
+      DshUiScope(
+        sessionId: 'session',
+        messageId: key,
+        state: DshUiState.live,
+        onReply: (text) {
+          sent.add(key);
+          return reply.future;
+        },
+        child: DshUiCard(view: view, memoryKey: key),
+      ),
+    );
+    await tester.pumpWidget(card('a'));
+    await tester.tap(find.text('确认天数'));
+    await tester.pump();
+    expect(sent, ['a']);
+    await tester.pumpWidget(card('b'));
+    reply.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.text('确认天数'), findsOneWidget);
+    await tester.tap(find.text('确认天数'));
+    await tester.pumpAndSettle();
+    expect(sent, ['a', 'b']);
+  });
 
   group('resolveDshUiLiveProjection validation & quantization', () {
     test('accepts bare and canonical keys for scalar slider/stepper and rejects invalid/unsupported inputs', () {

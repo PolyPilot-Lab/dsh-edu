@@ -135,6 +135,10 @@ class _DshUiLiveHostState extends State<DshUiLiveHost> {
   /// Never persisted to `_remembered` unless the learner performs a real edit.
   final Map<String, double> _frozenOverlay = <String, double>{};
 
+  // A slider touched before any frame arrives must keep its exact baseline,
+  // even when the template value falls between ticks.
+  final Set<String> _heldBaseline = {};
+
   /// The view for the current drafts + projection; null until the next build.
   DshUiView? _current;
 
@@ -143,6 +147,7 @@ class _DshUiLiveHostState extends State<DshUiLiveHost> {
     final drafts = _drafts.draftValues;
     for (final binding in drafts.keys) {
       _frozenOverlay.remove(binding);
+      _heldBaseline.remove(binding);
     }
     if (widget.memoryKey case final key?) _keep(key).drafts = drafts;
     setState(() {
@@ -158,7 +163,11 @@ class _DshUiLiveHostState extends State<DshUiLiveHost> {
   void _freezeOverlayOnTouch(DshUiInput input, Object? displayedValue) {
     final binding = input.bind;
     if (binding == null || _drafts.draftValues.containsKey(binding)) return;
-    if (_projection[binding] == null) return;
+    if (!isDshUiLectureProjectableInput(input)) return;
+    if (_projection[binding] == null || identical(_current, _baseView)) {
+      _heldBaseline.add(binding);
+      return;
+    }
     if (displayedValue is! num || !displayedValue.isFinite) return;
     _frozenOverlay[binding] = displayedValue.toDouble();
     final base = _ensureBaseView();
@@ -173,11 +182,13 @@ class _DshUiLiveHostState extends State<DshUiLiveHost> {
 
   void _releaseFrozenOverlay(DshUiInput input) {
     final binding = input.bind;
-    if (binding == null || _frozenOverlay.remove(binding) == null) return;
+    if (binding == null) return;
+    final wasFrozen = _frozenOverlay.remove(binding) != null;
+    if (!_heldBaseline.remove(binding) && !wasFrozen) return;
     if (!mounted) return;
     final base = _ensureBaseView();
     final next = _computeProjection(base);
-    if (next != _projection) {
+    if (wasFrozen || next != _projection) {
       setState(() {
         _projection = next;
         _current = null;
@@ -203,27 +214,34 @@ class _DshUiLiveHostState extends State<DshUiLiveHost> {
     DshUiInvalid() => widget.view,
   };
 
-  DshUiLiveProjection _computeProjection(DshUiView base) => resolveDshUiLiveProjection(
+  DshUiLiveProjection _computeProjection(DshUiView base, {bool frozenOnly = false}) => resolveDshUiLiveProjection(
     declaredInputs: base.nodes.whereType<DshUiInput>(),
-    lectureValues: widget.lectureValues,
-    learnerOwnedBindings: _drafts.draftValues.keys.toSet(),
+    lectureValues: frozenOnly ? null : widget.lectureValues,
+    learnerOwnedBindings: {..._drafts.draftValues.keys, ..._heldBaseline},
     frozenValues: _frozenOverlay,
   );
 
   DshUiView _draw(DshUiView base) {
     if (_projection.isEmpty) return base;
+    final view = _tryDraw(base, _projection);
+    if (view != null) return view;
+    // A sibling may change a timer or form constraint. Reject that frame
+    // without dropping a safe value still held under the learner's finger.
+    if (_frozenOverlay.isEmpty) return base;
+    final held = _computeProjection(base, frozenOnly: true);
+    if (held.isEmpty || held == _projection) return base;
+    return _tryDraw(base, held) ?? base;
+  }
+
+  DshUiView? _tryDraw(DshUiView base, DshUiLiveProjection projection) {
     final projectedData = projectDshUiLiveData(
       templateData: _live.data,
-      projection: _projection,
+      projection: projection,
       learnerDrafts: _drafts.draftValues,
     );
     return switch (parseDshUiLive(_live, projectedData)) {
-      DshUiParsed(:final view)
-          when sameDshUiInputTopology(base.nodes.whereType<DshUiInput>(), view.nodes.whereType<DshUiInput>()) =>
-        view,
-      // Reject transient frames that fail parsing or alter input topology,
-      // keeping learner drafts and controls intact on the baseline view.
-      _ => base,
+      DshUiParsed(:final view) when preservesDshUiInteractions(base, view) => view,
+      _ => null,
     };
   }
 

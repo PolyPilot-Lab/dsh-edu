@@ -124,30 +124,54 @@ Object? projectDshUiLiveData({
   return out;
 }
 
-/// Returns true iff [projectedInputs] preserves the declared bound input
-/// topology of [baseInputs], ensuring a transient lecture frame can never drop
-/// or corrupt learner drafts or queued control actions.
-bool sameDshUiInputTopology(Iterable<DshUiInput> baseInputs, Iterable<DshUiInput> projectedInputs) {
-  final base = <String, DshUiInput>{};
-  for (final input in baseInputs) {
-    if (input.bind case final bind?) base[bind] = input;
-  }
-  final projected = <String, DshUiInput>{};
-  for (final input in projectedInputs) {
-    if (input.bind case final bind?) projected[bind] = input;
-  }
-  if (base.length != projected.length) return false;
-  for (final entry in base.entries) {
-    final other = projected[entry.key];
-    if (other == null ||
-        other.kind != entry.value.kind ||
-        other.inForm != entry.value.inForm ||
-        other.readOnly != entry.value.readOnly ||
-        other.range != entry.value.range) {
+/// A temporary frame must not reconfigure an interactive control, relax form
+/// validation or reset a timer. Ordinary metrics and plots can still change.
+bool preservesDshUiInteractions(DshUiView base, DshUiView projected) {
+  final inputs = base.nodes.whereType<DshUiInput>().toList();
+  final next = projected.nodes.whereType<DshUiInput>().toList();
+  if (inputs.length != next.length) return false;
+  for (final (i, input) in inputs.indexed) {
+    final other = next[i];
+    if (input.path != other.path ||
+        input.bind != other.bind ||
+        input.kind != other.kind ||
+        input.inForm != other.inForm ||
+        input.readOnly != other.readOnly ||
+        input.range != other.range ||
+        input.min != other.min ||
+        input.max != other.max ||
+        input.step != other.step) {
       return false;
     }
+    if (!input.inForm) continue;
+    if (input.required != other.required ||
+        input.minLength != other.minLength ||
+        input.maxLength != other.maxLength ||
+        input.pattern != other.pattern ||
+        input.multi != other.multi ||
+        input.minDate != other.minDate ||
+        input.maxDate != other.maxDate ||
+        input.label != other.label ||
+        input.prefix != other.prefix ||
+        input.unit != other.unit ||
+        !listEquals(
+          [for (final o in input.options) (o.value, o.label)],
+          [for (final o in other.options) (o.value, o.label)],
+        )) {
+      return false;
+    }
+    final sameValue = switch ((input.value, other.value)) {
+      (final List a, final List b) => listEquals(a, b),
+      (final a, final b) => a == b,
+    };
+    if (!sameValue) return false;
   }
-  return true;
+
+  List<Object> timers(DshUiView view) => [
+    for (final timer in view.nodes.whereType<DshUiTimer>())
+      (timer.path, timer.mode, timer.seconds, timer.until, timer.label),
+  ];
+  return listEquals(timers(base), timers(projected));
 }
 
 String? _canonicalBinding(String rawKey) {
@@ -158,30 +182,34 @@ String? _canonicalBinding(String rawKey) {
 }
 
 double? _validateAndQuantize(DshUiInput input, double raw) {
-  if (!raw.isFinite) return null;
+  if (!raw.isFinite || raw < input.min || raw > input.max) return null;
   final span = input.max - input.min;
-  final eps = 1e-9 * (span.abs() > 1.0 ? span.abs() : 1.0);
-  if (raw < input.min - eps || raw > input.max + eps) return null;
-  final clamped = raw.clamp(input.min, input.max).toDouble();
 
   double quantized;
   if (input.kind == 'slider') {
     final step = input.step.isFinite && input.step > 0 ? input.step : span / 100.0;
-    final divisions = (span / step).round().clamp(1, 1000);
-    final idx = (((clamped - input.min) / span) * divisions).round().clamp(0, divisions);
+    final count = span / step;
+    if (!count.isFinite) return null;
+    final divisions = count.round().clamp(1, 1000);
+    final idx = (((raw - input.min) / span) * divisions).round().clamp(0, divisions);
     quantized = input.min + (idx / divisions) * span;
   } else {
     final step = input.step.isFinite && input.step > 0 ? input.step : 1.0;
-    final anchor = switch (input.value) {
+    // Step from the value the learner actually sees, even for an extreme
+    // template default or a number represented as a string.
+    final initial = switch (input.value) {
       final num n when n.isFinite => n.toDouble(),
-      _ => input.min > -1e8 ? input.min : 0.0,
+      final String s => double.tryParse(s) ?? input.min,
+      _ => input.min,
     };
-    final steps = ((clamped - anchor) / step).round();
-    quantized = (anchor + steps * step).clamp(input.min, input.max).toDouble();
+    final anchor = initial.clamp(input.min, input.max);
+    final steps = (raw - anchor) / step;
+    if (!steps.isFinite) return null;
+    quantized = anchor + steps.roundToDouble() * step;
   }
-
   final cleaned = _cleanDouble(quantized);
-  return cleaned == 0 ? 0.0 : cleaned;
+  if (!cleaned.isFinite) return null;
+  return cleaned.clamp(input.min, input.max).toDouble();
 }
 
 double _cleanDouble(double n) => n.isFinite ? double.parse(n.toStringAsPrecision(15)) : n;
