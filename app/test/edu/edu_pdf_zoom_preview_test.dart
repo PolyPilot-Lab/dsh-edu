@@ -76,11 +76,11 @@ class _PreviewFakePdfChannel extends FilesChannel {
   });
 }
 
-Widget _wrapApp(Widget Function(BuildContext context) builder) => MaterialApp(
+Widget _wrapApp(Widget Function(BuildContext context) builder, {bool dark = false}) => MaterialApp(
   localizationsDelegates: L10n.localizationsDelegates,
   supportedLocales: L10n.supportedLocales,
   locale: const Locale('zh'),
-  theme: buildLightTheme(),
+  theme: dark ? buildDarkTheme() : buildLightTheme(),
   home: Scaffold(body: Builder(builder: builder)),
 );
 
@@ -248,24 +248,35 @@ void main() {
           },
           child: const Text('打开裁题'),
         ),
+        dark: true,
       ),
     );
 
     await tester.tap(find.text('打开裁题'));
     await tester.pump();
     await _pumpUntil(tester, () => find.byKey(const ValueKey('edu_pdf_preview_page_0')).evaluate().isNotEmpty);
+    await _pumpUntil(tester, () => find.byType(Image).evaluate().isNotEmpty);
 
     await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_page_0')));
     await tester.pump();
     await _pumpUntil(tester, () => find.text('重试').evaluate().isNotEmpty || find.text('重试渲染').evaluate().isNotEmpty);
 
     // Retry recovers cleanly and upgrades to HD.
-    final retryFinder = find.text('重试').evaluate().isNotEmpty ? find.text('重试') : find.text('重试渲染');
+    final retryFinder = find.text('重试');
+    final retry = tester.widget<TextButton>(find.widgetWithText(TextButton, '重试'));
+    final scheme = Theme.of(tester.element(retryFinder)).colorScheme;
+    expect(contrastRatio(retry.style!.foregroundColor!.resolve({})!, scheme.error), greaterThanOrEqualTo(4.5));
     await tester.tap(retryFinder);
     await tester.pump();
     await _pumpUntil(tester, () => find.byKey(const ValueKey('edu_pdf_preview_image_0_hd')).evaluate().isNotEmpty);
 
     final hdCountBeforeCrop = channel.pageCalls.where((c) => c.page == 0 && c.width > kEduPdfThumbnailWidthPx).length;
+    final crop = tester.widget<FilledButton>(find.byKey(const ValueKey('edu_pdf_preview_crop')));
+    final style = crop.style!;
+    expect(
+      contrastRatio(style.foregroundColor!.resolve({})!, style.backgroundColor!.resolve({})!),
+      greaterThanOrEqualTo(4.5),
+    );
     await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_crop')));
     await tester.pump();
     await _pumpUntil(tester, () => picked != null);

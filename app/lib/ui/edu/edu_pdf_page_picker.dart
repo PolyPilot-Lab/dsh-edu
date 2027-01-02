@@ -1519,7 +1519,7 @@ class _EduPdfPageZoomPreviewDialogState extends State<_EduPdfPageZoomPreviewDial
                               child: Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                 decoration: BoxDecoration(
-                                  color: theme.colorScheme.error.withValues(alpha: 0.92),
+                                  color: theme.colorScheme.error,
                                   borderRadius: BorderRadius.circular(AppShape.sm),
                                 ),
                                 child: Row(
@@ -1528,14 +1528,14 @@ class _EduPdfPageZoomPreviewDialogState extends State<_EduPdfPageZoomPreviewDial
                                     Flexible(
                                       child: Text(
                                         _errorMessage!,
-                                        style: theme.textTheme.labelSmall?.copyWith(color: Colors.white),
+                                        style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onError),
                                       ),
                                     ),
                                     const SizedBox(width: 8),
                                     TextButton(
                                       onPressed: () => unawaited(_loadPage(_pageIndex)),
                                       style: TextButton.styleFrom(
-                                        foregroundColor: Colors.white,
+                                        foregroundColor: theme.colorScheme.onError,
                                         minimumSize: Size.zero,
                                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1651,7 +1651,9 @@ class _EduPdfPageZoomPreviewDialogState extends State<_EduPdfPageZoomPreviewDial
                     onPressed: _loadingHd ? null : () => _closePreview(openCrop: true),
                     style: FilledButton.styleFrom(
                       backgroundColor: palette.accent,
-                      foregroundColor: Colors.white,
+                      foregroundColor: palette.onAccent,
+                      disabledBackgroundColor: Colors.white12,
+                      disabledForegroundColor: Colors.white70,
                       visualDensity: VisualDensity.compact,
                     ),
                     icon: const Icon(AppIcons.fullscreen, size: 15),
@@ -1662,6 +1664,7 @@ class _EduPdfPageZoomPreviewDialogState extends State<_EduPdfPageZoomPreviewDial
                     onPressed: _loadingHd ? null : () => _closePreview(openCrop: false),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: Colors.white,
+                      disabledForegroundColor: Colors.white70,
                       side: BorderSide(color: Colors.white.withValues(alpha: 0.45)),
                       visualDensity: VisualDensity.compact,
                     ),
