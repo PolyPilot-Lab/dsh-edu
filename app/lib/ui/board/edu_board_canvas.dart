@@ -241,6 +241,8 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   bool _hoverIsInvertedStylus = false;
   int _lastHoverStylusButtons = 0;
   int? _lastHoverBarrelTapMs;
+  Timer? _barrelPairWindow;
+  ({EduStylusHardwareAction button, bool hover})? _lastBarrelEvent;
   StreamSubscription<EduStylusHardwareAction>? _stylusHardwareSub;
   List<Offset> _lassoPoints = const [];
   Size _lastViewport = Size.zero;
@@ -265,21 +267,29 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     _stylusHardwareSub ??= EduStylusHardware.events.listen(_handleStylusHardwareAction);
   }
 
-  void _handleStylusHardwareAction(EduStylusHardwareAction action) {
-    if (!mounted) return;
+  void _handleStylusHardwareAction(EduStylusHardwareAction action, {bool hover = false}) {
+    if (!mounted || ModalRoute.isCurrentOf(context) == false) return;
     final cb = widget.onEditShortcut;
     if (cb == null) return;
-    if (action == EduStylusHardwareAction.toggleEraser) {
-      // Cancel any pending single-tap preview so a hardware double-tap never leaves a stray dot.
-      if (_deferredInk != null || _tapTimer != null) {
-        _deferredInk = null;
-        _tapTimer?.cancel();
-        _tapTimer = null;
-        _gestureTracker.clearPendingStylusTap();
-        if (widget.ink.cancel()) widget.onInkChanged();
+    if (action != EduStylusHardwareAction.toggleEraser) {
+      // Pair one hover press with its Android key release, never two events from the same source.
+      _barrelPairWindow?.cancel();
+      if (_lastBarrelEvent == (button: action, hover: !hover)) {
+        _lastBarrelEvent = null;
+        return;
       }
-      cb(EduBoardEditShortcut.toggleEraser);
+      _lastBarrelEvent = (button: action, hover: hover);
+      _barrelPairWindow = Timer(const Duration(milliseconds: 150), () => _lastBarrelEvent = null);
     }
+    // Cancel any pending single-tap preview so a hardware double-tap never leaves a stray dot.
+    if (_deferredInk != null || _tapTimer != null) {
+      _deferredInk = null;
+      _tapTimer?.cancel();
+      _tapTimer = null;
+      _gestureTracker.clearPendingStylusTap();
+      if (widget.ink.cancel()) widget.onInkChanged();
+    }
+    cb(EduBoardEditShortcut.toggleEraser);
   }
 
   @override
@@ -307,6 +317,8 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     _activeTipWorld = null;
     _lastHoverStylusButtons = 0;
     _lastHoverBarrelTapMs = null;
+    _barrelPairWindow?.cancel();
+    _lastBarrelEvent = null;
     _drawing = false;
     _pointers.clear();
     _gestureTracker.reset();
@@ -571,7 +583,12 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
         final prevMs = _lastHoverBarrelTapMs;
         if (prevMs != null && nowMs >= prevMs && nowMs - prevMs <= _barrelDoubleTapWindowMs) {
           _lastHoverBarrelTapMs = null;
-          _handleStylusHardwareAction(EduStylusHardwareAction.toggleEraser);
+          _handleStylusHardwareAction(
+            newlyPressed & kPrimaryStylusButton != 0
+                ? EduStylusHardwareAction.androidPrimary
+                : EduStylusHardwareAction.androidSecondary,
+            hover: true,
+          );
         } else {
           _lastHoverBarrelTapMs = nowMs;
         }

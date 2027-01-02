@@ -181,6 +181,12 @@ void main() {
     });
 
     testWidgets('hover stylus barrel-button double-tap toggles eraser', (tester) async {
+      final controller = StreamController<EduStylusHardwareAction>.broadcast();
+      EduStylusHardware.debugEventStream = controller.stream;
+      addTearDown(() async {
+        EduStylusHardware.debugEventStream = null;
+        await controller.close();
+      });
       await _mountBoard(tester);
       final canvasRect = tester.getRect(find.byType(EduBoardCanvas));
       final p = canvasRect.center + const Offset(220, 0);
@@ -203,6 +209,27 @@ void main() {
 
       hover(kPrimaryStylusButton, const Duration(milliseconds: 260));
       hover(0, const Duration(milliseconds: 300));
+      await tester.pump();
+      expect(_canvas(tester).tool, EduBoardTool.eraser);
+
+      // Android can also report the same release through the native key channel.
+      await tester.pump(const Duration(milliseconds: 40));
+      final primary = EduStylusHardware.parseEvent({
+        'event': 'doubleTap', 'source': 'android_stylus_key', 'keyCode': 308,
+      })!;
+      controller.add(primary);
+      await tester.pump();
+      await tester.pump();
+      expect(_canvas(tester).tool, EduBoardTool.eraser);
+      await tester.pump(const Duration(milliseconds: 500));
+
+      // Two distinct native gestures must not be throttled.
+      controller.add(primary);
+      await tester.pump();
+      await tester.pump();
+      expect(_canvas(tester).tool, EduBoardTool.bluePen);
+      controller.add(primary);
+      await tester.pump();
       await tester.pump();
       expect(_canvas(tester).tool, EduBoardTool.eraser);
 

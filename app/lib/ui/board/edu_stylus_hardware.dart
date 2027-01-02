@@ -12,7 +12,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// Semantic hardware shortcut emitted by a stylus barrel gesture or button.
-enum EduStylusHardwareAction { toggleEraser }
+enum EduStylusHardwareAction { toggleEraser, androidPrimary, androidSecondary }
 
 /// Subscribes to native stylus hardware gestures (e.g. Apple Pencil double-tap)
 /// while gracefully degrading to a no-op stream on platforms without the channel.
@@ -54,6 +54,10 @@ abstract final class EduStylusHardware {
     final event = raw['event']?.toString();
     final preferredAction = raw['preferredAction']?.toString();
     if (preferredAction == 'ignore') return null;
+    if (event == 'doubleTap' && raw['source'] == 'android_stylus_key') {
+      if (raw['keyCode'] == 308) return EduStylusHardwareAction.androidPrimary;
+      if (raw['keyCode'] == 309) return EduStylusHardwareAction.androidSecondary;
+    }
     return switch (event) {
       'doubleTap' || 'toggleEraser' || 'squeeze' => EduStylusHardwareAction.toggleEraser,
       _ => null,
