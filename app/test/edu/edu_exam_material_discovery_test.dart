@@ -181,6 +181,16 @@ void main() {
           year: 2024,
         ),
         const EduExamDiscoveryCandidate(
+          title: 'National Math Exam Past Paper (Gov)',
+          url: 'https://exams.education.gov/papers/calc_2024_exam.pdf',
+          responsePrefix: _pdfPrefix,
+        ),
+        const EduExamDiscoveryCandidate(
+          title: 'Unofficial Mirror Exam Past Paper',
+          url: 'https://mirror.example.org/papers/calc_2024_exam.pdf',
+          responsePrefix: _pdfPrefix,
+        ),
+        const EduExamDiscoveryCandidate(
           title: '开源教材 OpenStax Calculus',
           url: 'https://openstax.org/books/calculus-volume-1/pages/1-introduction',
         ),
@@ -188,14 +198,21 @@ void main() {
 
       final result = filterAndRankExamCandidates(candidates);
       expect(result.blockedPaywallCount, 0);
-      expect(result.accepted, hasLength(5));
+      expect(result.accepted, hasLength(7));
 
-      // Top 2 are official .edu / .ac.uk direct exam PDFs.
-      expect(result.accepted[0].role, EduDiscoveredMaterialRole.examPdf);
-      expect(result.accepted[0].role.canSplitExam, isTrue);
-      expect(result.accepted[0].isOfficialSource, isTrue);
-      expect(result.accepted[0].isDirectPdfUrl, isTrue);
-      expect(result.accepted[1].role, EduDiscoveredMaterialRole.examPdf);
+      // Top 3 are official .edu / .ac.uk / .gov direct exam PDFs, outranking the unofficial direct PDF.
+      for (var i = 0; i < 3; i++) {
+        expect(result.accepted[i].role, EduDiscoveredMaterialRole.examPdf);
+        expect(result.accepted[i].role.canSplitExam, isTrue);
+        expect(result.accepted[i].isOfficialSource, isTrue);
+        expect(result.accepted[i].isDirectPdfUrl, isTrue);
+      }
+      final govIndex = result.accepted.indexWhere((r) => r.host == 'exams.education.gov');
+      final unofficialPdfIndex = result.accepted.indexWhere((r) => r.host == 'mirror.example.org');
+      expect(govIndex, inInclusiveRange(0, 2));
+      expect(unofficialPdfIndex, greaterThan(govIndex));
+      expect(result.accepted[unofficialPdfIndex].isOfficialSource, isFalse);
+      expect(result.accepted[unofficialPdfIndex].isDirectPdfUrl, isTrue);
 
       // Syllabus page classified honestly.
       final syllabus = result.accepted.firstWhere((r) => r.host == 'stat.pku.edu.cn');
@@ -212,6 +229,157 @@ void main() {
       expect(htmlExam.isDirectPdfUrl, isFalse);
       expect(htmlExam.role, EduDiscoveredMaterialRole.examWebpageLinkOnly);
       expect(htmlExam.role.canSplitExam, isFalse);
+    });
+
+    test('rejects SSRF loopback/private/metadata IPs, empty/dot hosts, .edu spoofing, and userInfo URLs', () {
+      const unsafeUrls = <String>[
+        'http://127.0.0.1/exam.pdf',
+        'http://127.0.0.1:8080/dsh-go/v1/exec-hosts',
+        'http://127.1/exam.pdf',
+        'http://0177.0.0.1/exam.pdf',
+        'http://2130706433/exam.pdf',
+        'http://localhost/exam.pdf',
+        'http://api.localhost/exam.pdf',
+        'http://[::1]/exam.pdf',
+        'http://[::]/exam.pdf',
+        'http://0.0.0.0/exam.pdf',
+        'http://169.254.169.254/latest/meta-data/',
+        'http://[fe80::1]/exam.pdf',
+        'http://[fc00::1]/exam.pdf',
+        'http://[fd12:3456:789a::1]/exam.pdf',
+        'http://[::ffff:127.0.0.1]/exam.pdf',
+        'http://10.0.0.1/exam.pdf',
+        'http://172.16.0.1/exam.pdf',
+        'http://192.168.1.1/exam.pdf',
+        'http://printer.local/exam.pdf',
+        'http://metadata.google.internal/exam.pdf',
+        'https://./x.pdf',
+        'https://.../x.pdf',
+        'https://.edu/x.pdf',
+        'https://.edu.cn/x.pdf',
+        'https://foo..edu/x.pdf',
+        'https://evil.com%2f.edu/x.pdf',
+        'https://user:pass@ocw.mit.edu/x.pdf',
+        'https://tsinghua.edu.cn@evil.com/x.pdf',
+        'https://redirect.example.edu/?url=http://127.0.0.1:8080/secret',
+        'https://redirect.example.edu/?url=javascript:alert(1)',
+      ];
+
+      final result = filterAndRankExamCandidates([
+        for (final url in unsafeUrls)
+          EduExamDiscoveryCandidate(title: 'Final exam', url: url, responsePrefix: _pdfPrefix),
+      ]);
+      expect(result.accepted, isEmpty);
+      expect(result.blocked, isEmpty);
+      expect(result.rejectedInvalidUrlCount, unsafeUrls.length);
+
+      expect(isOfficialAcademicSource(Uri.parse('https://.edu/x.pdf')), isFalse);
+      expect(isOfficialAcademicSource(Uri.parse('https://.edu.cn/x.pdf')), isFalse);
+      expect(isOfficialAcademicSource(Uri.parse('https://foo..edu/x.pdf')), isFalse);
+      expect(isOfficialAcademicSource(Uri.parse('https://evil.com%2f.edu/x.pdf')), isFalse);
+      expect(isOfficialAcademicSource(Uri.parse('http://math.tsinghua.edu.cn/final.pdf')), isFalse);
+      expect(isOfficialAcademicSource(Uri.parse('https://redirect.example.edu/?url=https://evil.org/x.pdf')), isFalse);
+
+      // Legitimate punycode academic host remains accepted and trusted over HTTPS.
+      final punycode = filterAndRankExamCandidates(const [
+        EduExamDiscoveryCandidate(
+          title: '2024 Final Exam',
+          url: 'https://xn--fiqs8s.edu.cn/exams/2024_final.pdf',
+          responsePrefix: _pdfPrefix,
+        ),
+      ]);
+      expect(punycode.accepted, hasLength(1));
+      expect(punycode.accepted.single.isOfficialSource, isTrue);
+      expect(punycode.accepted.single.host, 'xn--fiqs8s.edu.cn');
+
+      // Cleartext HTTP is not marked official and surfaces an unencrypted warning.
+      final cleartext = filterAndRankExamCandidates(const [
+        EduExamDiscoveryCandidate(
+          title: 'Final Exam',
+          url: 'http://math.tsinghua.edu.cn/exams/2024_final.pdf',
+          responsePrefix: _pdfPrefix,
+        ),
+      ]).accepted.single;
+      expect(cleartext.isOfficialSource, isFalse);
+      expect(cleartext.trustReason, contains('未加密 HTTP'));
+    });
+
+    test('blocks fullwidth-dot/Unicode paywalls, search-engine redirects, and normalized mbalib paths', () {
+      const paywallBypassUrls = <String>[
+        'https://wenku.baidu.com。/view/123.html',
+        'https://doc88．com/p-123.html',
+        'https://ｄｏｃ８８.ｃｏｍ/p-124.html',
+        'https://wk.baidu.com/view/125.html',
+        'https://www.google.com/url?q=https%3A%2F%2Fwenku.baidu.com%2Fview%2F126.html',
+        'https://duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.doc88.com%2Fp-999.html',
+        'https://redirect.example.edu/?url=https://www.chegg.com/homework-help/q1',
+        'https://www.google.com/url?q=https%253A%252F%252Fdocin.com%252Fp-1.html',
+        'https://m.mbalib.com/doc/123.html',
+        'https://www.mbalib.com//doc/124.html',
+        'https://www.mbalib.com/./doc/125.html',
+        'https://www.mbalib.com/a/../view/126.html',
+      ];
+
+      for (final url in paywallBypassUrls) {
+        expect(matchPaywalledExamDomain(Uri.parse(url)), isNotNull, reason: 'Expected paywall match for $url');
+      }
+
+      final result = filterAndRankExamCandidates([
+        for (final url in paywallBypassUrls) EduExamDiscoveryCandidate(title: 'Paywall hit', url: url),
+      ]);
+      expect(result.accepted, isEmpty);
+      expect(result.rejectedInvalidUrlCount, 0);
+      expect(result.blockedPaywallCount, paywallBypassUrls.length);
+
+      // Non-paywall mbalib wiki and benign search-style query parameters stay permitted.
+      final safe = filterAndRankExamCandidates(const [
+        EduExamDiscoveryCandidate(title: '贝叶斯公式', url: 'https://wiki.mbalib.com/wiki/贝叶斯公式'),
+        EduExamDiscoveryCandidate(title: 'Course Search', url: 'https://ocw.mit.edu/search?q=chapter:1'),
+      ]);
+      expect(safe.blockedPaywallCount, 0);
+      expect(safe.rejectedInvalidUrlCount, 0);
+      expect(safe.accepted, hasLength(2));
+    });
+
+    test('never misclassifies syllabus or unrelated PDFs as examPdf and keeps verified duplicate over earlier unverified hit', () {
+      final result = filterAndRankExamCandidates(const [
+        EduExamDiscoveryCandidate(
+          title: 'Course Syllabus',
+          snippet: 'Final exam accounts for 50% of the grade.',
+          url: 'https://ocw.mit.edu/courses/18-06/syllabus.pdf',
+          responsePrefix: _pdfPrefix,
+        ),
+        EduExamDiscoveryCandidate(
+          title: 'Campus Map',
+          snippet: 'Buildings and shuttle stops.',
+          url: 'https://ocw.mit.edu/campus_map.pdf',
+          responsePrefix: _pdfPrefix,
+        ),
+        // Unverified duplicate arrives BEFORE the verified PDF duplicate with default :443 port.
+        EduExamDiscoveryCandidate(
+          title: 'MIT 18.06 Final Exam',
+          url: 'https://ocw.mit.edu:443/courses/18-06/final.pdf',
+        ),
+        EduExamDiscoveryCandidate(
+          title: 'MIT 18.06 Final Exam',
+          url: 'https://ocw.mit.edu/courses/18-06/final.pdf',
+          responsePrefix: _pdfPrefix,
+        ),
+      ]);
+
+      expect(result.accepted, hasLength(3));
+      final syllabus = result.accepted.firstWhere((r) => r.candidate.title == 'Course Syllabus');
+      expect(syllabus.role, EduDiscoveredMaterialRole.syllabusPage);
+      expect(syllabus.role.canSplitExam, isFalse);
+
+      final campusMap = result.accepted.firstWhere((r) => r.candidate.title == 'Campus Map');
+      expect(campusMap.role, EduDiscoveredMaterialRole.examWebpageLinkOnly);
+      expect(campusMap.role.canSplitExam, isFalse);
+
+      final dedupedExam = result.accepted.firstWhere((r) => r.candidate.title == 'MIT 18.06 Final Exam');
+      expect(dedupedExam.isDirectPdfUrl, isTrue);
+      expect(dedupedExam.role, EduDiscoveredMaterialRole.examPdf);
+      expect(dedupedExam.role.canSplitExam, isTrue);
     });
   });
 
@@ -232,6 +400,9 @@ void main() {
       expect(isValidPdfMagicBytes(utf8.encode('{"error":"404 not found"}')), isFalse);
       expect(isValidPdfMagicBytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), isFalse);
       expect(isValidPdfMagicBytes([0x00, ...utf8.encode('%PDF-1.7')]), isFalse);
+      expect(isValidPdfMagicBytes(utf8.encode('%PDF-<html>404</html>')), isFalse);
+      expect(isValidPdfMagicBytes(utf8.encode('%PDF-error')), isFalse);
+      expect(isValidPdfMagicBytes(utf8.encode('%PDF-1.7<html>')), isFalse);
       final diag = inspectPdfMagicBytes(utf8.encode('<html>404</html>'));
       expect(diag.isValid, isFalse);
       expect(diag.rejectionReason, isNotNull);
@@ -281,10 +452,51 @@ void main() {
       expect(explainCalc.map((b) => b.id), isNot(contains('mml-book')));
     });
 
-    test('matches Chinese subject names and compound review phrases cleanly', () {
+    test('matches Chinese subject names, 3-char CJK compounds, numeric course codes, and rejects English stop-word noise', () {
       expect(searchVerifiedTextbooks('线性代数').map((b) => b.id), containsAll(['beezer-linear-algebra', 'mit-1806-linear-algebra']));
       expect(searchVerifiedTextbooks('计量经济学').first.id, 'econometrics-with-r');
       expect(searchVerifiedTextbooks('高数微积分复习').first.id, anyOf('openstax-calculus', 'pauls-calculus-notes'));
+      expect(searchVerifiedTextbooks('高数卷').first.id, anyOf('openstax-calculus', 'pauls-calculus-notes'));
+      expect(searchVerifiedTextbooks('18.06').first.id, 'mit-1806-linear-algebra');
+      expect(searchVerifiedTextbooks('MIT 6.002').first.id, 'mit-6002-circuits');
+      expect(searchVerifiedTextbooks('110').first.id, 'harvard-stat110-probability');
+      expect(searchVerifiedTextbooks('OS2024').first.id, 'ostep-operating-systems');
+      expect(searchVerifiedTextbooks('Introduction to Biology'), isEmpty);
+      expect(searchVerifiedTextbooks('Principles of Chemistry'), isEmpty);
+    });
+
+    test('validates curated catalog integrity and separates copyrighted textbooks from open-licensed works', () {
+      final seenIds = <String>{};
+      var openLicensedCount = 0;
+      var copyrightedCount = 0;
+      for (final book in kEduVerifiedTextbookCatalog) {
+        expect(seenIds.add(book.id), isTrue, reason: 'Duplicate textbook id ${book.id}');
+        final validated = validateVerifiedTextbookUrl(book.url);
+        expect(validated, isNotNull, reason: 'Invalid textbook URL for ${book.id}: ${book.url}');
+        expect(matchPaywalledExamDomain(validated!), isNull, reason: 'Paywall URL in catalog: ${book.id}');
+        expect(isOfficialAcademicSource(validated), isTrue, reason: 'Non-academic catalog URL: ${book.id}');
+        if (book.isOpenLicensed) {
+          openLicensedCount++;
+        } else {
+          copyrightedCount++;
+          expect(book.licenseLabel, isNot(contains('开源')), reason: 'Copyrighted book mislabeled open-source: ${book.id}');
+          expect(book.licenseLabel, contains('版权保留'), reason: 'Copyrighted book missing notice: ${book.id}');
+        }
+      }
+      expect(openLicensedCount, greaterThan(0));
+      expect(copyrightedCount, greaterThan(0));
+
+      final circuits = kEduVerifiedTextbookCatalog.firstWhere((b) => b.id == 'mit-6002-circuits');
+      expect(circuits.title, isNot(contains('Open Electric Circuits')));
+      final econ = kEduVerifiedTextbookCatalog.firstWhere((b) => b.id == 'econometrics-with-r');
+      expect(econ.licenseLabel, contains('CC BY-NC-SA'));
+      expect(econ.isOpenLicensed, isTrue);
+      final signals = kEduVerifiedTextbookCatalog.firstWhere((b) => b.id == 'openstax-signals-systems');
+      expect(signals.title, isNot(contains('OpenStax')));
+
+      expect(validateVerifiedTextbookUrl('http://127.0.0.1/book.pdf'), isNull);
+      expect(validateVerifiedTextbookUrl('javascript:alert(1)'), isNull);
+      expect(validateVerifiedTextbookUrl('https://wenku.baidu.com/view/1'), isNull);
     });
   });
 }

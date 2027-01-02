@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dsh_app/desktop/platform.dart' show debugDesktop;
 import 'package:dsh_app/edu/edu_exam_material_discovery.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/ui/edu/edu_exam_discovery_sheet.dart';
@@ -10,11 +11,12 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../chat/support/harness.dart';
 
-void _setViewport(WidgetTester tester, Size size) {
+void _setViewport(WidgetTester tester, Size size, {double viewInsetBottom = 0}) {
   tester.view.devicePixelRatio = 1.0;
   tester.view.physicalSize = size;
   tester.view.padding = FakeViewPadding.zero;
   tester.view.viewPadding = FakeViewPadding.zero;
+  tester.view.viewInsets = viewInsetBottom > 0 ? FakeViewPadding(bottom: viewInsetBottom) : FakeViewPadding.zero;
   addTearDown(tester.view.reset);
 }
 
@@ -32,12 +34,16 @@ List<String> _captureClipboard(WidgetTester tester) {
   return copied;
 }
 
-Widget _wrapStudio(Widget child, {Brightness brightness = Brightness.light}) => MaterialApp(
+Widget _wrapStudio(Widget child, {Brightness brightness = Brightness.light, double textScale = 1.0}) => MaterialApp(
   debugShowCheckedModeBanner: false,
   localizationsDelegates: L10n.localizationsDelegates,
   supportedLocales: L10n.supportedLocales,
   locale: const Locale('zh'),
   theme: applyEduStudioTheme(testTheme(brightness)),
+  builder: (context, inner) => MediaQuery(
+    data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)),
+    child: inner!,
+  ),
   home: Scaffold(body: child),
 );
 
@@ -72,6 +78,8 @@ List<EduExamDiscoveryCandidate> _sampleMixedCandidates() => const [
 ];
 
 void main() {
+  setUpAll(loadTestFonts);
+
   group('EduExamDiscoverySheet Tab 1 (transparent queries & paywall filtering)', () {
     testWidgets('shows transparent preview queries BEFORE running search, filters paywalls, and labels roles honestly', (
       tester,
@@ -187,11 +195,98 @@ void main() {
       expect(find.byKey(const ValueKey('edu-discovery-error')), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('preserves in-flight search on focus/selection changes and clears stale results on real subject edits', (
+      tester,
+    ) async {
+      _setViewport(tester, const Size(820, 920));
+      final firstCompleter = Completer<List<EduExamDiscoveryCandidate>>();
+      var callCount = 0;
+
+      await tester.pumpWidget(
+        _wrapStudio(
+          EduExamDiscoverySheet(
+            initialSubject: '高等数学',
+            initialCourseCode: 'MATH101',
+            onRunSearch: (queries) {
+              callCount++;
+              if (callCount == 1) return firstCompleter.future;
+              return Future<List<EduExamDiscoveryCandidate>>.error(StateError('network error'));
+            },
+            onSelectCandidate: (_) {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Launch search #1.
+      await tester.tap(find.byKey(const ValueKey('edu-discovery-run-search')));
+      await tester.pump();
+
+      // Focus subject input and move cursor/selection without modifying text -> MUST NOT cancel search #1.
+      final subjectField = tester.widget<TextField>(find.byKey(const ValueKey('edu-discovery-subject-input')));
+      await tester.tap(find.byKey(const ValueKey('edu-discovery-subject-input')));
+      await tester.pump();
+      subjectField.controller!.selection = const TextSelection.collapsed(offset: 1);
+      await tester.pump();
+
+      firstCompleter.complete(_sampleMixedCandidates());
+      await tester.pumpAndSettle();
+      expect(find.text('清华大学 2024 高等数学期末真题 PDF'), findsOneWidget);
+
+      // Now edit subject text to a different subject -> clears stale candidates & stale initialCourseCode!
+      await tester.enterText(find.byKey(const ValueKey('edu-discovery-subject-input')), '操作系统');
+      await tester.pumpAndSettle();
+      expect(find.text('清华大学 2024 高等数学期末真题 PDF'), findsNothing);
+      expect(find.byKey(const ValueKey('edu-discovery-select-0')), findsNothing);
+      expect(find.textContaining('MATH101'), findsNothing);
+
+      // A failing retry must show error banner without resurrecting previous subject's candidates.
+      await tester.tap(find.byKey(const ValueKey('edu-discovery-run-search')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-discovery-error')), findsOneWidget);
+      expect(find.text('清华大学 2024 高等数学期末真题 PDF'), findsNothing);
+    });
+
+    testWidgets('didUpdateWidget discards in-flight search when onRunSearch callback changes', (tester) async {
+      _setViewport(tester, const Size(820, 920));
+      final oldCompleter = Completer<List<EduExamDiscoveryCandidate>>();
+
+      await tester.pumpWidget(
+        _wrapStudio(
+          EduExamDiscoverySheet(
+            initialSubject: '高等数学',
+            onRunSearch: (_) => oldCompleter.future,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('edu-discovery-run-search')));
+      await tester.pump();
+
+      await tester.pumpWidget(
+        _wrapStudio(
+          EduExamDiscoverySheet(
+            initialSubject: '高等数学',
+            onRunSearch: (_) async => const [],
+          ),
+        ),
+      );
+      await tester.pump();
+
+      oldCompleter.complete(_sampleMixedCandidates());
+      await tester.pumpAndSettle();
+      expect(find.text('清华大学 2024 高等数学期末真题 PDF'), findsNothing);
+    });
   });
 
   group('EduExamDiscoverySheet Tab 2 (offline verified textbook catalog)', () {
-    testWidgets('searches acronyms offline and fires onAddTextbookReference once per textbook', (tester) async {
+    testWidgets('searches acronyms offline, separates licenses, renders/copies validated URLs, and fires onAddTextbookReference once', (
+      tester,
+    ) async {
       _setViewport(tester, const Size(820, 920));
+      final copied = _captureClipboard(tester);
       final addedBooks = <EduVerifiedTextbook>[];
 
       await tester.pumpWidget(
@@ -204,11 +299,22 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Search standalone acronym OS -> shows OSTEP only.
+      // Summary explicitly separates open-licensed works from copyrighted free-to-read works.
+      expect(find.textContaining('开源许可'), findsOneWidget);
+      expect(find.textContaining('版权保留免费公开'), findsOneWidget);
+
+      // Search standalone acronym OS -> shows OSTEP with validated URL and copyright notice.
       await tester.enterText(find.byKey(const ValueKey('edu-discovery-catalog-input')), 'OS');
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('edu-discovery-book-ostep-operating-systems')), findsOneWidget);
       expect(find.byKey(const ValueKey('edu-discovery-book-openstax-calculus')), findsNothing);
+      expect(find.byKey(const ValueKey('edu-discovery-book-url-ostep-operating-systems')), findsOneWidget);
+      expect(find.text('https://pages.cs.wisc.edu/~remzi/OSTEP/'), findsOneWidget);
+
+      // Copy textbook URL copies exact validated URL.
+      await tester.tap(find.byKey(const ValueKey('edu-discovery-copy-book-url-ostep-operating-systems')));
+      await tester.pumpAndSettle();
+      expect(copied, ['https://pages.cs.wisc.edu/~remzi/OSTEP/']);
 
       // Tap 加入当前科目参考 -> invokes callback and locks button to 已加入当前科目参考.
       final addBtn = find.byKey(const ValueKey('edu-discovery-add-book-ostep-operating-systems'));
@@ -228,12 +334,98 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('edu-discovery-book-openstax-calculus')), findsOneWidget);
     });
+
+    testWidgets('hides add button when onAddTextbookReference is null, rolls back on throw, and blocks unsafe book.url', (
+      tester,
+    ) async {
+      _setViewport(tester, const Size(820, 920));
+      const customCatalog = <EduVerifiedTextbook>[
+        EduVerifiedTextbook(
+          id: 'safe-book',
+          subject: '操作系统',
+          title: 'Safe Book',
+          authors: 'Author',
+          publisherOrSchool: 'University (.edu)',
+          licenseLabel: 'CC BY 开源教材',
+          url: 'https://ocw.mit.edu/book',
+          summary: 'Safe summary',
+          isOpenLicensed: true,
+        ),
+        EduVerifiedTextbook(
+          id: 'unsafe-ssrf-book',
+          subject: '操作系统',
+          title: 'Unsafe SSRF Book',
+          authors: 'Attacker',
+          publisherOrSchool: 'Local',
+          licenseLabel: '版权保留 · 本地',
+          url: 'http://127.0.0.1:8080/internal',
+          summary: 'Should hide invalid URL',
+          isOpenLicensed: false,
+        ),
+      ];
+
+      // Null callback -> NO add button and NO fake '已加入当前科目参考' confirmation.
+      await tester.pumpWidget(
+        _wrapStudio(
+          const EduExamDiscoverySheet(
+            initialTabIndex: 1,
+            catalog: customCatalog,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('edu-discovery-add-book-safe-book')), findsNothing);
+      expect(find.text('加入当前科目参考'), findsNothing);
+      expect(find.text('已加入当前科目参考'), findsNothing);
+      // Safe URL is shown and copyable; unsafe SSRF URL is rejected and hidden.
+      expect(find.byKey(const ValueKey('edu-discovery-book-url-safe-book')), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-discovery-copy-book-url-safe-book')), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-discovery-book-url-unsafe-ssrf-book')), findsNothing);
+      expect(find.byKey(const ValueKey('edu-discovery-copy-book-url-unsafe-ssrf-book')), findsNothing);
+      expect(find.byKey(const ValueKey('edu-discovery-book-url-invalid-unsafe-ssrf-book')), findsOneWidget);
+
+      // Throwing callback -> MUST NOT mutate state to '已加入当前科目参考' and stays retryable.
+      var shouldThrow = true;
+      var attempts = 0;
+      await tester.pumpWidget(
+        _wrapStudio(
+          EduExamDiscoverySheet(
+            initialTabIndex: 1,
+            catalog: [customCatalog[0]],
+            onAddTextbookReference: (_) {
+              attempts++;
+              if (shouldThrow) throw StateError('disk full');
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('edu-discovery-add-book-safe-book')));
+      await tester.pump();
+      expect(tester.takeException(), isA<StateError>());
+      expect(attempts, 1);
+      expect(find.text('已加入当前科目参考'), findsNothing);
+      expect(find.text('加入当前科目参考'), findsOneWidget);
+
+      // Retrying once callback succeeds marks it added.
+      shouldThrow = false;
+      await tester.tap(find.byKey(const ValueKey('edu-discovery-add-book-safe-book')));
+      await tester.pumpAndSettle();
+      expect(attempts, 2);
+      expect(find.text('已加入当前科目参考'), findsOneWidget);
+    });
   });
 
   group('showEduExamDiscoverySheet modal & responsive theme matrix', () {
-    testWidgets('opens via showAppSheet and closes cleanly on phone and desktop viewports', (tester) async {
-      for (final size in [const Size(390, 844), const Size(1100, 800)]) {
-        _setViewport(tester, size);
+    testWidgets('opens via showAppSheet and closes cleanly on mobile (_AppSheetRoute) and desktop (_DeskSheetRoute)', (
+      tester,
+    ) async {
+      addTearDown(() => debugDesktop = null);
+      for (final scenario in [(size: const Size(390, 844), desktop: false), (size: const Size(1100, 800), desktop: true)]) {
+        debugDesktop = scenario.desktop;
+        _setViewport(tester, scenario.size);
         await tester.pumpWidget(
           _wrapStudio(
             Builder(
@@ -262,12 +454,18 @@ void main() {
       }
     });
 
-    testWidgets('renders both tabs with zero overflow across 360px/768px/1280px in light & dark themes', (
+    testWidgets('renders both tabs with zero overflow across 320px+1.3x+keyboard / 360px / 768px / 1280px in light & dark themes', (
       tester,
     ) async {
-      for (final size in [const Size(360, 640), const Size(768, 1024), const Size(1280, 800)]) {
+      final viewports = [
+        (size: const Size(320, 568), textScale: 1.3, insetBottom: 260.0),
+        (size: const Size(360, 640), textScale: 1.0, insetBottom: 0.0),
+        (size: const Size(768, 1024), textScale: 1.0, insetBottom: 0.0),
+        (size: const Size(1280, 800), textScale: 1.0, insetBottom: 0.0),
+      ];
+      for (final vp in viewports) {
         for (final brightness in [Brightness.light, Brightness.dark]) {
-          _setViewport(tester, size);
+          _setViewport(tester, vp.size, viewInsetBottom: vp.insetBottom);
           await tester.pumpWidget(
             _wrapStudio(
               EduExamDiscoverySheet(
@@ -278,14 +476,20 @@ void main() {
                 onAddTextbookReference: (_) {},
               ),
               brightness: brightness,
+              textScale: vp.textScale,
             ),
           );
           await tester.pumpAndSettle();
-          expect(tester.takeException(), isNull, reason: 'Tab 1 overflow on $size / $brightness');
+          expect(tester.takeException(), isNull, reason: 'Tab 1 overflow on ${vp.size} / $brightness');
+
+          // Scroll Tab 1 down to lay out blocked banner & candidate cards on narrow screens.
+          await tester.drag(find.byType(Scrollable).first, const Offset(0, -450));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'Tab 1 scrolled overflow on ${vp.size} / $brightness');
 
           await tester.tap(find.byKey(const ValueKey('edu-discovery-tab-catalog')));
           await tester.pumpAndSettle();
-          expect(tester.takeException(), isNull, reason: 'Tab 2 overflow on $size / $brightness');
+          expect(tester.takeException(), isNull, reason: 'Tab 2 overflow on ${vp.size} / $brightness');
         }
       }
     });
