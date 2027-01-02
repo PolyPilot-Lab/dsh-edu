@@ -60,25 +60,16 @@ class EduBoardCurtainGateBinding {
   }
 
   Future<bool> _recordPeek(String? reason) async {
-    final note = (reason == null || reason.trim().isEmpty) ? '闭卷作答期间偷看白板推导' : reason.trim();
-    if (!EduBoardExpandPolicyController.isTutorialBoardId(_doc.id)) {
-      final saved = _variantKey != null
-          ? await _writer.recordGateExposure(
-              variantKey: _variantKey,
-              originalKey: _originalKey,
-              needsReview: false,
-              sessionId: _sessionId,
-              boardId: _doc.id,
-              mistake: note,
-            )
-          : await _writer.recordAssist(
-              key: _originalKey,
-              sessionId: _sessionId,
-              boardId: _doc.id,
-              note: note,
-            );
-      if (!saved.ok) return false;
-    }
+    final saved = await _persistCurtainPeek(
+      writer: _writer,
+      doc: _doc,
+      originalKey: _originalKey,
+      sessionId: _sessionId,
+      variantKey: _variantKey,
+      reason: reason,
+      defaultNote: '闭卷作答期间偷看白板推导',
+    );
+    if (!saved) return false;
     _peekedBoard = true;
     _score?.call(false);
     return true;
@@ -163,6 +154,40 @@ Future<String?> _saveGateOutcome({
   return null;
 }
 
+Future<bool> _persistCurtainPeek({
+  required StudyLedgerLocalWriter writer,
+  required EduBoardDoc doc,
+  required String originalKey,
+  required String? sessionId,
+  required String? variantKey,
+  required String? reason,
+  required String defaultNote,
+}) async {
+  if (EduBoardExpandPolicyController.isTutorialBoardId(doc.id)) return true;
+  final trimmedVariant = variantKey?.trim();
+  final note = (reason == null || reason.trim().isEmpty) ? defaultNote : reason.trim();
+  try {
+    final saved = trimmedVariant != null && trimmedVariant.isNotEmpty
+        ? await writer.recordGateExposure(
+            variantKey: trimmedVariant,
+            originalKey: originalKey,
+            needsReview: false,
+            sessionId: sessionId,
+            boardId: doc.id,
+            mistake: note,
+          )
+        : await writer.recordAssist(
+            key: originalKey,
+            sessionId: sessionId,
+            boardId: doc.id,
+            note: note,
+          );
+    return saved.ok;
+  } on Object {
+    return false;
+  }
+}
+
 /// All board hosts use the visible document, including after a live voice switch.
 class EduBoardStudy {
   const EduBoardStudy(this.container, this.sessionId);
@@ -184,6 +209,7 @@ class EduBoardStudy {
 
   /// Honestly records a closed-book whiteboard curtain peek to the study ledger
   /// so the student cannot subsequently claim an unassisted pass on this item.
+  /// Penalizes sprint scoring only after durable ledger persistence succeeds.
   Future<bool> recordCurtainPeek(
     EduBoardDoc doc, {
     String? variantKey,
@@ -192,29 +218,19 @@ class EduBoardStudy {
     if (EduBoardExpandPolicyController.isTutorialBoardId(doc.id)) return true;
     final key = doc.effectiveLedgerKey;
     final score = container.read(eduSprintControllerProvider.notifier).bindQuestion(key, sessionId);
-    score?.call(false);
-    final trimmedVariant = variantKey?.trim();
-    final note = (reason == null || reason.trim().isEmpty) ? '闭卷遮罩查看白板推导' : reason.trim();
-    if (trimmedVariant != null && trimmedVariant.isNotEmpty) {
-      final writer = container.read(studyLedgerWriterProvider);
-      final result = await writer.recordGateExposure(
-        variantKey: trimmedVariant,
-        originalKey: key,
-        needsReview: false,
-        sessionId: sessionId,
-        boardId: doc.id,
-        mistake: note,
-      );
-      return result.ok;
-    }
-    final result = await recordLocalAssist(
-      container,
-      key: key,
+    final writer = container.read(studyLedgerWriterProvider);
+    final saved = await _persistCurtainPeek(
+      writer: writer,
+      doc: doc,
+      originalKey: key,
       sessionId: sessionId,
-      boardId: doc.id,
-      note: note,
+      variantKey: variantKey,
+      reason: reason,
+      defaultNote: '闭卷遮罩查看白板推导',
     );
-    return result.ok;
+    if (!saved) return false;
+    score?.call(false);
+    return true;
   }
 
   /// Bind at gate opening, before an async write or a change of sprint.
@@ -248,17 +264,53 @@ class EduBoardStudy {
     );
   }
 
-  /// Distills cram-sheet entries from [doc] and the active [StudyLedger] for
-  /// 1-tap opening of the interactive cram sheet after a study gate.
+  /// Distills cram-sheet entries from [doc] and ledger items strictly scoped to
+  /// this study's session and bound boards (`[doc, ...extraBoards]`).
   List<EduCheatSheetEntry> buildCheatSheetEntries(
     EduBoardDoc doc, {
     List<EduBoardDoc> extraBoards = const [],
     StudyLedger? ledger,
   }) {
+    final boards = [doc, ...extraBoards];
     final activeLedger = ledger ?? container.read(studyLedgerProvider).value;
+    final scopedItems = _scopedLedgerItems(activeLedger, boards);
     return EduCheatSheetExporter.fromBoardDocsAndLedger(
-      boards: [doc, ...extraBoards],
-      ledger: activeLedger,
+      boards: boards,
+      ledgerItems: scopedItems,
     );
+  }
+
+  List<StudyLedgerItem> _scopedLedgerItems(StudyLedger? ledger, List<EduBoardDoc> boards) {
+    if (ledger == null || ledger.isEmpty) return const [];
+    final boundSession = sessionId?.trim() ?? '';
+    final boardIds = <String>{
+      for (final board in boards) ...[
+        if (board.id.trim().isNotEmpty) board.id.trim(),
+        if (board.legacyId != null && board.legacyId!.trim().isNotEmpty) board.legacyId!.trim(),
+      ],
+    };
+    final boardKeys = <String>{
+      for (final board in boards)
+        if (board.effectiveLedgerKey.trim().isNotEmpty) board.effectiveLedgerKey.trim(),
+    };
+    return [
+      for (final item in ledger.items)
+        if (_belongsToBoundBoards(item, boundSession: boundSession, boardIds: boardIds, boardKeys: boardKeys)) item,
+    ];
+  }
+
+  static bool _belongsToBoundBoards(
+    StudyLedgerItem item, {
+    required String boundSession,
+    required Set<String> boardIds,
+    required Set<String> boardKeys,
+  }) {
+    if (item.sessionId.trim() != boundSession) return false;
+    final itemBoardId = item.boardId?.trim();
+    if (itemBoardId != null && itemBoardId.isNotEmpty) {
+      return boardIds.contains(itemBoardId);
+    }
+    return boardKeys.contains(item.key) ||
+        (item.variantOf != null && boardKeys.contains(item.variantOf!.trim()));
   }
 }

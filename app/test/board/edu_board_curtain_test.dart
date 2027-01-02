@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/edu/edu_cheatsheet_exporter.dart';
+import 'package:dsh_app/edu/edu_exam_splitter.dart';
+import 'package:dsh_app/edu/edu_workspace_bridge.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
@@ -110,6 +112,7 @@ void main() {
     final gate = find.byType(EduClosedBookGatePanel);
     final route = ModalRoute.of(tester.element(gate))! as ModalBottomSheetRoute<void>;
     expect(route.barrierColor.a, 1);
+    expect(route.barrierDismissible, isFalse);
     expect(route.enableDrag, isFalse);
     final preview = find.descendant(of: gate, matching: find.textContaining('VisibleDerivation'));
     const peek = 'edu-board-curtain-peek-btn';
@@ -157,84 +160,286 @@ void main() {
     await tap('edu-closed-book-done-close');
     await tap('edu-board-closed-book');
     expect(find.text('PrivateHint'), findsNothing);
+    expect(find.byKey(const ValueKey('edu-board-curtain-peeked-badge')), findsOneWidget);
+    expect(find.text('再次查看白板（已记入辅助）'), findsOneWidget);
     await tap(peek);
     expect(preview, findsOneWidget);
+    expect(writes, 3);
+    expect(results, hasLength(2));
     await tap('edu-board-curtain-recover-btn');
-    final previousWrites = writes;
     final selected = container.read(currentSessionProvider);
     container.read(currentSessionProvider.notifier)
       ..select('other')
       ..select(selected);
     await tap(peek);
     expect(preview, findsNothing);
-    expect(writes, previousWrites);
+    expect(writes, 3);
+  });
+
+  testWidgets('skipping or closing the closed-book gate keeps the live board curtained until durable exposure', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.binding.setSurfaceSize(const Size(960, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final dir = Directory.systemTemp.createTempSync('edu-board-skip-curtain-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File.fromUri(dir.uri.resolve('ledger.json'));
+    var shouldFailWrite = true;
+    var writes = 0;
+    final writer = StudyLedgerLocalWriter.forFile(
+      resolveFile: () async {
+        writes++;
+        if (shouldFailWrite) throw const FileSystemException('disk full');
+        return file;
+      },
+    );
+    final container = ProviderContainer(
+      overrides: [
+        studyLedgerFileProvider.overrideWith((_) => file),
+        studyLedgerWriterProvider.overrideWithValue(writer),
+      ],
+    );
+    addTearDown(container.dispose);
+    final doc = parseEduBoardMap({
+      'id': 'skip-curtain-board',
+      'title': '跳过护栏白板',
+      'ledgerKey': 'math/original',
+      'steps': [
+        {
+          'id': 'first',
+          'kind': 'concept',
+          'body': 'VisibleDerivation',
+          'closedBook': {
+            'variantKey': 'math/variant',
+            'stem': '1+1=?',
+            'expectedAnswer': '2',
+          },
+        },
+      ],
+    })!;
+    final results = <EduClosedBookResult>[];
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          localizationsDelegates: L10n.localizationsDelegates,
+          supportedLocales: L10n.supportedLocales,
+          locale: const Locale('zh'),
+          theme: buildLightTheme(),
+          home: EduBoardPage(doc: doc, study: EduBoardStudy(container, 'session'), onClosedBookResult: results.add),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> tap(String id) async {
+      final target = find.byKey(ValueKey(id));
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('edu-board-closed-book');
+    expect(find.byType(EduClosedBookGatePanel), findsOneWidget);
+
+    // Tapping the opaque barrier cannot dismiss the gate.
+    await tester.tapAt(const Offset(12, 12));
+    await tester.pumpAndSettle();
+    expect(find.byType(EduClosedBookGatePanel), findsOneWidget);
+
+    // Skipping and closing the gate MUST keep the live board curtained without logging exposure yet.
+    await tap('edu-closed-book-skip');
+    await tap('edu-closed-book-done-close');
+    expect(find.byType(EduClosedBookGatePanel), findsNothing);
+    expect(find.byKey(const ValueKey('edu-board-curtain-shield')), findsOneWidget);
+    expect(find.textContaining('VisibleDerivation'), findsNothing);
+    expect(writes, 0);
+    expect(file.existsSync(), isFalse);
+
+    // Reopening the gate and tapping X without completing MUST also keep the live board curtained.
+    await tap('edu-board-closed-book');
+    expect(find.byType(EduClosedBookGatePanel), findsOneWidget);
+    await tap('edu-closed-book-close');
+    expect(find.byType(EduClosedBookGatePanel), findsNothing);
+    expect(find.byKey(const ValueKey('edu-board-curtain-shield')), findsOneWidget);
+    expect(find.textContaining('VisibleDerivation'), findsNothing);
+
+    // Lifting the live curtain fails closed when ledger persistence fails.
+    await tap('edu-board-curtain-peek-btn');
+    expect(writes, 1);
+    expect(find.text('辅助记录未保存，请重试。'), findsOneWidget);
+    expect(find.textContaining('VisibleDerivation'), findsNothing);
+
+    // Once durable exposure succeeds, the live board reveals and locks out independentPass on reopen.
+    shouldFailWrite = false;
+    await tap('edu-board-curtain-peek-btn');
+    expect(writes, 2);
+    expect(find.byKey(const ValueKey('edu-board-curtain-shield')), findsNothing);
+    expect(find.textContaining('VisibleDerivation'), findsAtLeastNWidgets(1));
+    final persistedAfterPeek = StudyLedger.parse(file.readAsStringSync());
+    expect(persistedAfterPeek.findByKey('math/original')?.assisted, isTrue);
+    expect(persistedAfterPeek.findByKey('math/variant')?.assisted, isTrue);
+
+    await tap('edu-board-closed-book');
+    expect(find.byKey(const ValueKey('edu-board-curtain-peeked-badge')), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('edu-closed-book-calc-input')), '2');
+    await tester.pump();
+    await tap('edu-closed-book-submit');
+    expect(results.last.outcome, EduGateOutcome.peekedHint);
+    expect(results.last.outcome, isNot(EduGateOutcome.independentPass));
+    final persistedFinal = StudyLedger.parse(file.readAsStringSync());
+    expect(persistedFinal.findByKey('math/variant')?.status, isNot(StudyItemStatus.independentPass));
+  });
+
+  testWidgets('resuming a skipped gate without lifting the live curtain can still earn independentPass and unlock', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.binding.setSurfaceSize(const Size(960, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final dir = Directory.systemTemp.createTempSync('edu-board-skip-pass-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File.fromUri(dir.uri.resolve('ledger.json'));
+    final container = ProviderContainer(
+      overrides: [studyLedgerFileProvider.overrideWith((_) => file)],
+    );
+    addTearDown(container.dispose);
+    final doc = parseEduBoardMap({
+      'id': 'skip-pass-board',
+      'title': '复测通关白板',
+      'ledgerKey': 'math/original',
+      'steps': [
+        {
+          'id': 'first',
+          'kind': 'concept',
+          'body': 'VisibleDerivation',
+          'closedBook': {
+            'variantKey': 'math/variant',
+            'stem': '1+1=?',
+            'expectedAnswer': '2',
+          },
+        },
+      ],
+    })!;
+    final results = <EduClosedBookResult>[];
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          localizationsDelegates: L10n.localizationsDelegates,
+          supportedLocales: L10n.supportedLocales,
+          locale: const Locale('zh'),
+          theme: buildLightTheme(),
+          home: EduBoardPage(doc: doc, study: EduBoardStudy(container, 'session'), onClosedBookResult: results.add),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> tap(String id) async {
+      final target = find.byKey(ValueKey(id));
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('edu-board-closed-book');
+    await tap('edu-closed-book-skip');
+    await tap('edu-closed-book-done-close');
+    expect(find.byKey(const ValueKey('edu-board-curtain-shield')), findsOneWidget);
+    expect(find.textContaining('VisibleDerivation'), findsNothing);
+
+    await tap('edu-board-closed-book');
+    await tester.enterText(find.byKey(const ValueKey('edu-closed-book-calc-input')), '2');
+    await tester.pump();
+    await tap('edu-closed-book-submit');
+    expect(results.last.outcome, EduGateOutcome.independentPass);
+    expect(StudyLedger.parse(file.readAsStringSync()).findByKey('math/variant')?.status, StudyItemStatus.independentPass);
+
+    await tap('edu-closed-book-done-close');
+    expect(find.byKey(const ValueKey('edu-board-curtain-shield')), findsNothing);
+    expect(find.textContaining('VisibleDerivation'), findsAtLeastNWidgets(1));
   });
 
   group('EduBoardCurtain', () {
     testWidgets('defaults to covered ON, obscures hidden board, and logs peek strictly ONCE irreversibly', (
       tester,
     ) async {
-      var peekLogs = 0;
-      var hiddenButtonTaps = 0;
-      final coverageEvents = <bool>[];
+      final semantics = tester.ensureSemantics();
+      try {
+        var peekLogs = 0;
+        var hiddenButtonTaps = 0;
+        final coverageEvents = <bool>[];
 
-      await tester.pumpWidget(
-        _wrap(
-          EduBoardCurtain(
-            onPeekLogged: () => peekLogs++,
-            onCoverageChanged: coverageEvents.add,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text('白板核心推导：∫u dv = uv - ∫v du'),
-                TextButton(
-                  key: const ValueKey('hidden-board-btn'),
-                  onPressed: () => hiddenButtonTaps++,
-                  child: const Text('白板内部按钮'),
-                ),
-              ],
+        await tester.pumpWidget(
+          _wrap(
+            EduBoardCurtain(
+              onPeekLogged: () => peekLogs++,
+              onCoverageChanged: coverageEvents.add,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('白板核心推导：∫u dv = uv - ∫v du'),
+                  TextButton(
+                    key: const ValueKey('hidden-board-btn'),
+                    onPressed: () => hiddenButtonTaps++,
+                    child: const Text('白板内部按钮'),
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      // Default covered=true: shield visible, hidden derivation not rendered/exposed.
-      expect(find.byKey(const ValueKey('edu-board-curtain-shield')), findsOneWidget);
-      expect(find.text('闭卷作答中 · 白板推导已遮盖'), findsOneWidget);
-      expect(find.text('看一眼白板（将记入辅助）'), findsOneWidget);
-      expect(find.text('白板核心推导：∫u dv = uv - ∫v du'), findsNothing);
-      expect(find.byKey(const ValueKey('edu-board-curtain-peeked-badge')), findsNothing);
-      expect(peekLogs, 0);
-      expect(hiddenButtonTaps, 0);
+        // Default covered=true: shield visible, hidden derivation not rendered, hit-testable, or exposed to semantics.
+        expect(find.byKey(const ValueKey('edu-board-curtain-shield')), findsOneWidget);
+        expect(find.text('闭卷作答中 · 白板推导已遮盖'), findsOneWidget);
+        expect(find.text('看一眼白板（将记入辅助）'), findsOneWidget);
+        expect(find.text('白板核心推导：∫u dv = uv - ∫v du'), findsNothing);
+        expect(find.bySemanticsLabel('白板核心推导：∫u dv = uv - ∫v du'), findsNothing);
+        expect(find.byKey(const ValueKey('hidden-board-btn'), skipOffstage: false), findsOneWidget);
+        expect(find.byKey(const ValueKey('hidden-board-btn')).hitTestable(), findsNothing);
+        final offstageCenter = tester.getCenter(find.byKey(const ValueKey('hidden-board-btn'), skipOffstage: false));
+        await tester.tapAt(offstageCenter);
+        await tester.pump();
+        expect(find.byKey(const ValueKey('edu-board-curtain-peeked-badge')), findsNothing);
+        expect(peekLogs, 0);
+        expect(hiddenButtonTaps, 0);
 
-      // Tap 看一眼白板（将记入辅助） -> reveals board, fires onPeekLogged ONCE, shows irreversible badge.
-      await tester.tap(find.byKey(const ValueKey('edu-board-curtain-peek-btn')));
-      await tester.pumpAndSettle();
+        // Tap 看一眼白板（将记入辅助） -> reveals board, fires onPeekLogged ONCE, shows irreversible badge.
+        await tester.tap(find.byKey(const ValueKey('edu-board-curtain-peek-btn')));
+        await tester.pumpAndSettle();
 
-      expect(peekLogs, 1);
-      expect(coverageEvents, [false]);
-      expect(find.byKey(const ValueKey('edu-board-curtain-shield')), findsNothing);
-      expect(find.text('白板核心推导：∫u dv = uv - ∫v du'), findsOneWidget);
-      expect(find.byKey(const ValueKey('edu-board-curtain-peeked-badge')), findsOneWidget);
-      expect(find.text('已看白板 · 本题记为带提示过'), findsOneWidget);
+        expect(peekLogs, 1);
+        expect(coverageEvents, [false]);
+        expect(find.byKey(const ValueKey('edu-board-curtain-shield')), findsNothing);
+        expect(find.text('白板核心推导：∫u dv = uv - ∫v du'), findsOneWidget);
+        expect(find.bySemanticsLabel('白板核心推导：∫u dv = uv - ∫v du'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('hidden-board-btn')));
+        await tester.pump();
+        expect(hiddenButtonTaps, 1);
+        expect(find.byKey(const ValueKey('edu-board-curtain-peeked-badge')), findsOneWidget);
+        expect(find.text('已看白板 · 本题记为带提示过'), findsOneWidget);
 
-      // Tapping 重新盖住白板 re-covers the board while keeping the peeked badge permanently visible.
-      await tester.tap(find.byKey(const ValueKey('edu-board-curtain-recover-btn')));
-      await tester.pumpAndSettle();
+        // Tapping 重新盖住白板 re-covers the board while keeping the peeked badge permanently visible.
+        await tester.tap(find.byKey(const ValueKey('edu-board-curtain-recover-btn')));
+        await tester.pumpAndSettle();
 
-      expect(coverageEvents, [false, true]);
-      expect(find.byKey(const ValueKey('edu-board-curtain-shield')), findsOneWidget);
-      expect(find.text('白板核心推导：∫u dv = uv - ∫v du'), findsNothing);
-      expect(find.byKey(const ValueKey('edu-board-curtain-peeked-badge')), findsOneWidget);
-      expect(find.text('已看白板 · 本题记为带提示过'), findsOneWidget);
+        expect(coverageEvents, [false, true]);
+        expect(find.byKey(const ValueKey('edu-board-curtain-shield')), findsOneWidget);
+        expect(find.text('白板核心推导：∫u dv = uv - ∫v du'), findsNothing);
+        expect(find.byKey(const ValueKey('edu-board-curtain-peeked-badge')), findsOneWidget);
+        expect(find.text('已看白板 · 本题记为带提示过'), findsOneWidget);
 
-      // Peeking a 2nd time reveals again without double-firing onPeekLogged.
-      await tester.tap(find.byKey(const ValueKey('edu-board-curtain-peek-btn')));
-      await tester.pumpAndSettle();
-      expect(peekLogs, 1);
-      expect(find.text('白板核心推导：∫u dv = uv - ∫v du'), findsOneWidget);
-      expect(find.text('已看白板 · 本题记为带提示过'), findsOneWidget);
+        // Peeking a 2nd time reveals again without double-firing onPeekLogged.
+        await tester.tap(find.byKey(const ValueKey('edu-board-curtain-peek-btn')));
+        await tester.pumpAndSettle();
+        expect(peekLogs, 1);
+        expect(find.text('白板核心推导：∫u dv = uv - ∫v du'), findsOneWidget);
+        expect(find.text('已看白板 · 本题记为带提示过'), findsOneWidget);
+      } finally {
+        semantics.dispose();
+      }
     });
 
     testWidgets('initiallyPeeked shows badge immediately and does not double-log on lift', (tester) async {
@@ -259,6 +464,36 @@ void main() {
       expect(find.text('白板推导内容'), findsOneWidget);
     });
 
+    testWidgets('stale beforePeek future cannot mutate curtain after covered transitions', (tester) async {
+      final firstAuth = Completer<bool>();
+      var peekLogs = 0;
+
+      Widget buildCurtain(bool covered, Future<bool> Function() auth) => _wrap(
+        EduBoardCurtain(
+          covered: covered,
+          beforePeek: auth,
+          onPeekLogged: () => peekLogs++,
+          child: const Text('第二轮推导内容'),
+        ),
+      );
+
+      await tester.pumpWidget(buildCurtain(true, () => firstAuth.future));
+      await tester.tap(find.byKey(const ValueKey('edu-board-curtain-peek-btn')));
+      await tester.pump();
+      expect(find.text('正在记录辅助…'), findsOneWidget);
+
+      // Parent flips covered false -> true before round 1's authorization resolves.
+      await tester.pumpWidget(buildCurtain(false, () async => false));
+      await tester.pumpWidget(buildCurtain(true, () async => false));
+      firstAuth.complete(true);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('edu-board-curtain-shield')), findsOneWidget);
+      expect(find.text('第二轮推导内容'), findsNothing);
+      expect(find.text('辅助记录未保存，请重试。'), findsNothing);
+      expect(peekLogs, 0);
+    });
+
     testWidgets('renders cleanly across all 3 EduBoardSurface presets in bounded and unbounded layouts', (
       tester,
     ) async {
@@ -266,7 +501,7 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
       for (final surface in EduBoardSurface.values) {
-        // Bounded canvas (e.g. full-screen whiteboard host).
+        // Bounded canvas (e.g. full-screen whiteboard host), including uncovered & peeked states.
         await tester.pumpWidget(
           MaterialApp(
             theme: buildLightTheme(),
@@ -280,7 +515,15 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull, reason: 'Bounded overflow on $surface');
+        expect(tester.takeException(), isNull, reason: 'Bounded covered overflow on $surface');
+
+        await tester.tap(find.byKey(const ValueKey('edu-board-curtain-peek-btn')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'Bounded uncovered overflow on $surface');
+
+        await tester.tap(find.byKey(const ValueKey('edu-board-curtain-recover-btn')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'Bounded peeked shield overflow on $surface');
 
         // Unbounded scroll card.
         await tester.pumpWidget(
@@ -382,6 +625,62 @@ void main() {
       expect(completed.single.outcome, isNot(EduGateOutcome.independentPass));
       expect(find.text('已看白板 · 本题记为带提示过'), findsOneWidget);
       expect(find.text('✓ 独立过 · 已加入明日复测'), findsNothing);
+    });
+
+    testWidgets('standalone onPeekBoard respects beforePeekBoard and isCurrent guards', (tester) async {
+      var boardPeeks = 0;
+      var feynmanTaps = 0;
+      var current = true;
+      var allowPeek = false;
+      final completed = <EduClosedBookResult>[];
+
+      await tester.pumpWidget(
+        _wrap(
+          EduClosedBookGatePanel(
+            task: calcTask,
+            isCurrent: () => current,
+            beforePeekBoard: () async => allowPeek,
+            onPeekBoard: () => boardPeeks++,
+            onCompleted: completed.add,
+            onOpenFeynman: () => feynmanTaps++,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Denied beforePeekBoard refuses standalone board peek and keeps independentPass available.
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-peek-board')));
+      await tester.pumpAndSettle();
+      expect(boardPeeks, 0);
+      expect(find.byKey(const ValueKey('edu-closed-book-peek-board')), findsOneWidget);
+
+      // Stale modal (isCurrent == false) blocks standalone peek and skip.
+      allowPeek = true;
+      current = false;
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-peek-board')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-skip')));
+      await tester.pumpAndSettle();
+      expect(boardPeeks, 0);
+      expect(completed, isEmpty);
+
+      // Once current again, standalone peek succeeds via beforePeekBoard and locks out independentPass.
+      current = true;
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-peek-board')));
+      await tester.pumpAndSettle();
+      expect(boardPeeks, 1);
+
+      await tester.enterText(find.byKey(const ValueKey('edu-closed-book-calc-input')), '3/8');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-submit')));
+      await tester.pumpAndSettle();
+      expect(completed.single.outcome, EduGateOutcome.peekedHint);
+
+      // Post-gate Feynman button also respects isCurrent.
+      current = false;
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-open-feynman')));
+      await tester.pump();
+      expect(feynmanTaps, 0);
     });
 
     testWidgets('standalone onPeekBoard button locks independentPass when no inline preview is provided', (
@@ -608,6 +907,171 @@ void main() {
       expect(item, isNotNull);
       expect(item!.assisted, isTrue);
       expect(item.status, StudyItemStatus.assistedOrGap);
+    });
+
+    test('recordCurtainPeek does not penalize active sprint score when ledger persistence fails', () async {
+      final dir = await Directory.systemTemp.createTemp('edu-curtain-sprint-fail-');
+      addTearDown(() => dir.delete(recursive: true));
+      final ledgerFile = File.fromUri(dir.uri.resolve('ledger.json'));
+      var writes = 0;
+      final writer = StudyLedgerLocalWriter.forFile(
+        resolveFile: () async => switch (++writes) {
+          1 => null,
+          2 => throw const FileSystemException('disk full'),
+          3 => null,
+          _ => ledgerFile,
+        },
+      );
+      final container = ProviderContainer(
+        overrides: [
+          studyLedgerFileProvider.overrideWith((_) => ledgerFile),
+          studyLedgerWriterProvider.overrideWithValue(writer),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      const question = EduParsedQuestion(
+        id: 'q1',
+        numberLabel: '1',
+        stem: '求分部积分',
+        sourceFile: '高数习题',
+        pageLabel: 'P.1',
+        topic: '分部积分',
+        difficulty: 2,
+        answerStatus: EduAnswerStatus.missingSource,
+        ledgerKey: '高等数学/分部积分-1',
+      );
+      container.read(eduSprintControllerProvider.notifier).start(
+        subject: '高等数学',
+        allQuestions: const [question],
+        minutes: 15,
+        sessionId: 'sess-sprint',
+      );
+      const doc = EduBoardDoc(
+        id: 'board_sprint_peek',
+        title: '分部积分',
+        subject: '高等数学',
+        ledgerKey: '高等数学/分部积分-1',
+        columns: [],
+        steps: [],
+      );
+      final study = EduBoardStudy(container, 'sess-sprint');
+
+      // Failed writes (with and without variantKey) must NOT mark the sprint question assisted.
+      expect(await study.recordCurtainPeek(doc, variantKey: '高等数学/分部积分-v2'), isFalse);
+      expect(container.read(eduSprintControllerProvider)!.assistedIds, isEmpty);
+      expect(await study.recordCurtainPeek(doc, variantKey: '高等数学/分部积分-v2'), isFalse);
+      expect(container.read(eduSprintControllerProvider)!.assistedIds, isEmpty);
+      expect(await study.recordCurtainPeek(doc), isFalse);
+      expect(container.read(eduSprintControllerProvider)!.assistedIds, isEmpty);
+
+      // Once persistence succeeds, sprint score is penalized and ledger records both keys as assisted.
+      expect(await study.recordCurtainPeek(doc, variantKey: '高等数学/分部积分-v2'), isTrue);
+      expect(container.read(eduSprintControllerProvider)!.assistedIds, {'q1'});
+      final persisted = StudyLedger.parse(await ledgerFile.readAsString());
+      expect(persisted.findByKey('高等数学/分部积分-1')?.assisted, isTrue);
+      expect(persisted.findByKey('高等数学/分部积分-v2')?.assisted, isTrue);
+    });
+
+    test('buildCheatSheetEntries scopes global studyLedgerProvider strictly to bound session and boards', () async {
+      final dir = await Directory.systemTemp.createTemp('edu-curtain-scope-');
+      addTearDown(() => dir.delete(recursive: true));
+      final ledgerFile = File.fromUri(dir.uri.resolve('ledger.json'));
+      final rawWriter = StudyLedgerLocalWriter.forFile(resolveFile: () async => ledgerFile);
+
+      // 1. Target board variant in bound session -> MUST be included.
+      await rawWriter.recordGateExposure(
+        variantKey: '高等数学/分部积分-v2',
+        originalKey: '高等数学/分部积分-1',
+        needsReview: false,
+        sessionId: 'sess-a',
+        boardId: 'board-a',
+        mistake: 'ScopedBoardMistake',
+      );
+      // 2. Extra board in bound session -> included ONLY when passed via extraBoards.
+      await rawWriter.recordAssist(
+        key: '概率统计/贝叶斯-1',
+        sessionId: 'sess-a',
+        boardId: 'board-extra',
+        note: 'ExtraBoardNote',
+      );
+      // 3. Unrelated board in the SAME session -> MUST NOT leak into board-a cram sheet.
+      await rawWriter.recordAssist(
+        key: '物理/牛顿-1',
+        sessionId: 'sess-a',
+        boardId: 'board-unrelated',
+        note: 'SameSessionOtherBoardSecret',
+      );
+      // 4. Different session reusing the SAME boardId -> MUST NOT leak across sessions.
+      await rawWriter.recordAssist(
+        key: '高等数学/分部积分-other-sess',
+        sessionId: 'sess-other',
+        boardId: 'board-a',
+        note: 'CrossSessionSameBoardSecret',
+      );
+      // 5. Sessionless entry colliding on boardId -> MUST NOT leak into named session.
+      await rawWriter.recordAssist(
+        key: '高等数学/分部积分-sessionless',
+        sessionId: '',
+        boardId: 'board-a',
+        note: 'SessionlessCollisionSecret',
+      );
+
+      final container = ProviderContainer(
+        overrides: [studyLedgerFileProvider.overrideWith((_) => ledgerFile)],
+      );
+      addTearDown(container.dispose);
+      await container.read(studyLedgerProvider.future);
+
+      const doc = EduBoardDoc(
+        id: 'board-a',
+        title: '分部积分',
+        subject: '高等数学',
+        ledgerKey: '高等数学/分部积分-1',
+        columns: [],
+        steps: [
+          EduBoardStep(
+            id: 's1',
+            columnIndex: 0,
+            order: 0,
+            kind: EduStepKind.hint,
+            title: '选 u 顺序',
+            body: '反对幂指三',
+          ),
+        ],
+      );
+      const extraDoc = EduBoardDoc(
+        id: 'board-extra',
+        title: '贝叶斯公式',
+        subject: '概率统计',
+        ledgerKey: '概率统计/贝叶斯-1',
+        columns: [],
+        steps: [],
+      );
+
+      final study = EduBoardStudy(container, 'sess-a');
+
+      // Default global studyLedgerProvider read includes ONLY board-a items in sess-a.
+      final scopedSingle = study.buildCheatSheetEntries(doc);
+      final singleMd = EduCheatSheetExporter.exportMarkdown(scopedSingle, const EduCheatSheetOptions(onlyWeakItems: false));
+      expect(singleMd, contains('ScopedBoardMistake'));
+      expect(singleMd, contains('反对幂指三'));
+      expect(singleMd, isNot(contains('ExtraBoardNote')));
+      expect(singleMd, isNot(contains('SameSessionOtherBoardSecret')));
+      expect(singleMd, isNot(contains('CrossSessionSameBoardSecret')));
+      expect(singleMd, isNot(contains('SessionlessCollisionSecret')));
+
+      // Passing extraBoards includes board-extra in sess-a while still excluding unrelated boards & sessions.
+      final scopedWithExtra = study.buildCheatSheetEntries(doc, extraBoards: const [extraDoc]);
+      final extraMd = EduCheatSheetExporter.exportMarkdown(
+        scopedWithExtra,
+        const EduCheatSheetOptions(onlyWeakItems: false),
+      );
+      expect(extraMd, contains('ScopedBoardMistake'));
+      expect(extraMd, contains('ExtraBoardNote'));
+      expect(extraMd, isNot(contains('SameSessionOtherBoardSecret')));
+      expect(extraMd, isNot(contains('CrossSessionSameBoardSecret')));
+      expect(extraMd, isNot(contains('SessionlessCollisionSecret')));
     });
   });
 }

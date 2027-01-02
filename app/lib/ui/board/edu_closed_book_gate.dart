@@ -677,8 +677,17 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
     }
   }
 
+  Future<void> _handleStandalonePeekBoard() async {
+    if (!_isCurrent || _peekedBoard || _peekRequest != null || _phase == _GatePhase.completed) return;
+    if (widget.beforePeekBoard != null) {
+      final allowed = await _authorizeBoardPeek();
+      if (!allowed || !mounted) return;
+    }
+    _handlePeekBoard();
+  }
+
   void _handlePeekBoard() {
-    if (_peekedBoard || _phase == _GatePhase.completed) return;
+    if (!_isCurrent || _peekedBoard || _phase == _GatePhase.completed) return;
     final alreadyPeekedHint = _peekedHint;
     Feel.tick();
     setState(() {
@@ -694,7 +703,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _handleSkip() {
-    if (_phase == _GatePhase.completed) return;
+    if (!_isCurrent || _peekRequest != null || _phase == _GatePhase.completed) return;
     Feel.tick();
     final result = EduClosedBookResult(
       variantKey: widget.task.variantKey,
@@ -726,7 +735,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _submitCalculation() {
-    if (_peekRequest != null) return;
+    if (!_isCurrent || _peekRequest != null) return;
     final actual = _inputController.text.trim();
     if (actual.isEmpty) return;
     Feel.tick();
@@ -751,7 +760,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _submitChoice() {
-    if (_peekRequest != null) return;
+    if (!_isCurrent || _peekRequest != null) return;
     final idx = _selectedOptionIndex;
     if (idx == null || idx < 0 || idx >= widget.task.options.length) return;
     Feel.tick();
@@ -847,6 +856,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _handleRetry() {
+    if (!_isCurrent || _peekRequest != null) return;
     Feel.tick();
     setState(() {
       _phase = _GatePhase.answering;
@@ -859,6 +869,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _handleReviewLecture() {
+    if (!_isCurrent || _peekRequest != null) return;
     Feel.tick();
     final alreadyCompleted = _phase == _GatePhase.completed;
     if (!alreadyCompleted) {
@@ -880,7 +891,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _unlockEssayReference() {
-    if (!_isCurrent || _inputController.text.trim().isEmpty) return;
+    if (!_isCurrent || _peekRequest != null || _inputController.text.trim().isEmpty) return;
     Feel.tick();
     setState(() {
       _essayUnlocked = true;
@@ -889,7 +900,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _completeSelfCheck({required bool complete}) {
-    if (_peekRequest != null) return;
+    if (!_isCurrent || _peekRequest != null) return;
     Feel.tick();
     // Essay and unverifiable self-checks NEVER auto-claim independentPass.
     final EduGateOutcome outcome;
@@ -1747,7 +1758,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
             if (!_peekedBoard && widget.onPeekBoard != null && widget.boardPreview == null)
               TextButton.icon(
                 key: const ValueKey('edu-closed-book-peek-board'),
-                onPressed: _handlePeekBoard,
+                onPressed: _peekRequest != null ? null : _handleStandalonePeekBoard,
                 style: TextButton.styleFrom(
                   foregroundColor: palette.inkSecondary,
                   minimumSize: const Size(0, 36),
@@ -1810,7 +1821,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
       if (!_peekedBoard && widget.onPeekBoard != null && widget.boardPreview == null)
         OutlinedButton.icon(
           key: const ValueKey('edu-closed-book-peek-board'),
-          onPressed: _handlePeekBoard,
+          onPressed: _peekRequest != null ? null : _handleStandalonePeekBoard,
           style: OutlinedButton.styleFrom(
             backgroundColor: palette.secondaryBtnBg,
             foregroundColor: palette.inkSecondary,
@@ -2037,6 +2048,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
                   OutlinedButton.icon(
                     key: const ValueKey('edu-closed-book-open-feynman'),
                     onPressed: () {
+                      if (!_isCurrent) return;
                       Feel.tick();
                       onOpenFeynman();
                     },

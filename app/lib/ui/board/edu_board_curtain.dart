@@ -30,6 +30,9 @@ class EduBoardCurtain extends StatefulWidget {
     this.peekAgainButtonLabel = '再次查看白板（已记入辅助）',
     this.reCoverButtonLabel = '重新盖住白板',
     this.peekedBadgeLabel = '已看白板 · 本题记为带提示过',
+    this.secondaryActionLabel,
+    this.secondaryActionKey,
+    this.onSecondaryAction,
     this.beforePeek,
     this.onPeekLogged,
     this.onCoverageChanged,
@@ -56,6 +59,12 @@ class EduBoardCurtain extends StatefulWidget {
   final String reCoverButtonLabel;
   final String peekedBadgeLabel;
 
+  /// Optional primary CTA rendered on the covered shield (for example, resuming
+  /// a skipped closed-book gate without lifting the curtain).
+  final String? secondaryActionLabel;
+  final Key? secondaryActionKey;
+  final VoidCallback? onSecondaryAction;
+
   /// Check permission on every lift, including after re-covering.
   final Future<bool> Function()? beforePeek;
 
@@ -72,6 +81,7 @@ class EduBoardCurtain extends StatefulWidget {
 class _EduBoardCurtainState extends State<EduBoardCurtain> {
   late bool _isCovered;
   late bool _peekLogged;
+  int _peekGen = 0;
   bool _pending = false;
   bool _failed = false;
 
@@ -89,7 +99,10 @@ class _EduBoardCurtainState extends State<EduBoardCurtain> {
       _peekLogged = true;
     }
     if (widget.covered != oldWidget.covered) {
+      _peekGen++;
       _isCovered = widget.covered;
+      _pending = false;
+      _failed = false;
     }
   }
 
@@ -98,6 +111,7 @@ class _EduBoardCurtainState extends State<EduBoardCurtain> {
     Feel.tick();
     final authorize = widget.beforePeek;
     if (authorize != null) {
+      final gen = ++_peekGen;
       setState(() {
         _pending = true;
         _failed = false;
@@ -108,7 +122,7 @@ class _EduBoardCurtainState extends State<EduBoardCurtain> {
       } on Object {
         allowed = false;
       }
-      if (!mounted) return;
+      if (!mounted || gen != _peekGen) return;
       setState(() {
         _pending = false;
         _failed = !allowed;
@@ -129,7 +143,12 @@ class _EduBoardCurtainState extends State<EduBoardCurtain> {
   void _handleReCoverTap() {
     if (_isCovered) return;
     Feel.tick();
-    setState(() => _isCovered = true);
+    setState(() {
+      _peekGen++;
+      _isCovered = true;
+      _pending = false;
+      _failed = false;
+    });
     widget.onCoverageChanged?.call(true);
   }
 
@@ -142,7 +161,7 @@ class _EduBoardCurtainState extends State<EduBoardCurtain> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final showUncoveredBar = !_isCovered && (_peekLogged || widget.covered);
+        final showUncoveredBar = !_isCovered && _peekLogged;
         final bounded = constraints.hasBoundedHeight;
         final stack = _buildCurtainedStack(context, palette, warnBg, warnBorder, warnFg, bounded: bounded);
 
@@ -180,9 +199,9 @@ class _EduBoardCurtainState extends State<EduBoardCurtain> {
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
       decoration: BoxDecoration(
-        color: _peekLogged ? warnBg : palette.pillBg,
+        color: warnBg,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: _peekLogged ? warnBorder : palette.pillBorder),
+        border: Border.all(color: warnBorder),
       ),
       child: Wrap(
         spacing: 8,
@@ -190,17 +209,11 @@ class _EduBoardCurtainState extends State<EduBoardCurtain> {
         alignment: WrapAlignment.spaceBetween,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          if (_peekLogged)
-            _PeekedBadge(
-              key: const ValueKey('edu-board-curtain-peeked-badge'),
-              label: widget.peekedBadgeLabel,
-              fg: warnFg,
-            )
-          else
-            Text(
-              '白板已临时展开',
-              style: textTheme.labelSmall?.copyWith(color: palette.inkSecondary, fontWeight: FontWeight.w600),
-            ),
+          _PeekedBadge(
+            key: const ValueKey('edu-board-curtain-peeked-badge'),
+            label: widget.peekedBadgeLabel,
+            fg: warnFg,
+          ),
           if (widget.covered)
             OutlinedButton.icon(
               key: const ValueKey('edu-board-curtain-recover-btn'),
@@ -303,6 +316,23 @@ class _EduBoardCurtainState extends State<EduBoardCurtain> {
                         label: widget.peekedBadgeLabel,
                         fg: warnFg,
                       ),
+                    ),
+                  ],
+                  if (widget.onSecondaryAction != null && widget.secondaryActionLabel != null) ...[
+                    const SizedBox(height: 10),
+                    FilledButton.icon(
+                      key: widget.secondaryActionKey,
+                      onPressed: _pending ? null : widget.onSecondaryAction,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: palette.accent,
+                        foregroundColor: palette.onAccent,
+                        minimumSize: const Size(0, 36),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        textStyle: textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                      icon: const Icon(AppIcons.lock, size: 14),
+                      label: Text(widget.secondaryActionLabel!),
                     ),
                   ],
                   const SizedBox(height: 10),

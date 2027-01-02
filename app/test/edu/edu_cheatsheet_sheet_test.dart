@@ -191,6 +191,29 @@ void main() {
       final md = EduCheatSheetExporter.exportMarkdown(entries);
       expect('忘记检验 0/0 条件'.allMatches(md).length, 1);
       expect('误用条件：非未定式不可强行求导'.allMatches(md).length, 1);
+
+      // Updating examTrapWarnings via copyWith must not duplicate prior traps.
+      final extended = e.copyWith(examTrapWarnings: [...e.effectiveTrapWarnings, '无穷大极限漏判型别']);
+      expect(extended.effectiveTrapWarnings, ['忘记检验 0/0 条件', '误用条件：非未定式不可强行求导', '无穷大极限漏判型别']);
+      expect(extended.trapWarning, '忘记检验 0/0 条件；误用条件：非未定式不可强行求导；无穷大极限漏判型别');
+
+      // Equivalent legacy trapWarning and structured examTrapWarnings entries compare equal.
+      const legacyOnly = EduCheatSheetEntry(
+        subject: '高等数学',
+        title: '洛必达法则',
+        keyIdea: '上下分别求导',
+        trapWarning: '忘记检验 0/0 条件',
+        masteryScore: 0.4,
+      );
+      const structuredOnly = EduCheatSheetEntry(
+        subject: '高等数学',
+        title: '洛必达法则',
+        keyIdea: '上下分别求导',
+        examTrapWarnings: ['忘记检验 0/0 条件'],
+        masteryScore: 0.4,
+      );
+      expect(legacyOnly, structuredOnly);
+      expect(legacyOnly.hashCode, structuredOnly.hashCode);
     });
   });
 
@@ -386,16 +409,148 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('showEduCheatSheetSheet modal opens and closes cleanly on phone and desktop viewports', (tester) async {
-      for (final size in [const Size(390, 844), const Size(1100, 800)]) {
-        _setViewport(tester, size);
+    testWidgets('masks global hints & traps while Cloze is ON, deduplicates them, and resets cleanly', (
+      tester,
+    ) async {
+      _setViewport(tester, const Size(800, 960));
+      await tester.pumpWidget(
+        _wrapStudio(
+          EduCheatSheetSheet(
+            entries: _sampleEntries(),
+            options: const EduCheatSheetOptions(
+              firstStepHints: ['先判型再变形', '先判型再变形'],
+              examTrapWarnings: ['检查积分上下限与符号', '检查积分上下限与符号'],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Sheet-level hints & traps must NOT leak in plain text while Cloze mode is ON.
+      expect(find.textContaining('先判型再变形'), findsNothing);
+      expect(find.textContaining('检查积分上下限与符号'), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('edu-cheatsheet-global-cloze-firstStep')));
+      await tester.pumpAndSettle();
+      expect(find.text('• 先判型再变形'), findsOneWidget);
+      expect(find.textContaining('检查积分上下限与符号'), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('edu-cheatsheet-global-cloze-trap')));
+      await tester.pumpAndSettle();
+      expect(find.text('⚠ 检查积分上下限与符号'), findsOneWidget);
+
+      // Global highlights do not inflate per-card self-check counters; reset hides them again.
+      expect(find.text('独立想起 0 / 翻看提示 0'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('edu-cheatsheet-reset')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('先判型再变形'), findsNothing);
+      expect(find.textContaining('检查积分上下限与符号'), findsNothing);
+    });
+
+    testWidgets('empty-state reset invalidates stale export status and didUpdateWidget prunes removed tallies', (
+      tester,
+    ) async {
+      _setViewport(tester, const Size(800, 900));
+      final saveCompleter = Completer<String?>();
+      const masteredNoFormula = [
+        EduCheatSheetEntry(
+          subject: '概率统计',
+          title: '大数定律',
+          keyIdea: '样本均值依概率收敛于期望',
+          masteryScore: 0.95,
+        ),
+      ];
+
+      await tester.pumpWidget(
+        _wrapStudio(
+          EduCheatSheetSheet(
+            entries: masteredNoFormula,
+            initialFilter: EduCheatSheetFilter.weakAndTraps,
+            onSaveExport: (_, _, _) => saveCompleter.future,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Start saving while filtered view is empty, then return to all via empty-state CTA.
+      await tester.tap(find.byKey(const ValueKey('edu-cheatsheet-save-btn')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-cheatsheet-empty-show-all')));
+      await tester.pumpAndSettle();
+      saveCompleter.complete('已保存 0 条');
+      await tester.pumpAndSettle();
+
+      expect(find.text('大数定律'), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-cheatsheet-export-status')), findsNothing);
+
+      // Mark entry recalled, then replace entries via parent rebuild -> stale count is pruned.
+      await tester.tap(find.byKey(const ValueKey('edu-cheatsheet-recalled-0')));
+      await tester.pumpAndSettle();
+      expect(find.text('独立想起 1 / 翻看提示 0'), findsOneWidget);
+
+      await tester.pumpWidget(
+        _wrapStudio(
+          EduCheatSheetSheet(entries: [_sampleEntries().first]),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('独立想起 0 / 翻看提示 0'), findsOneWidget);
+    });
+
+    testWidgets('sanitizes dotted and supplementary-Unicode exam titles in export filenames', (tester) async {
+      _setViewport(tester, const Size(800, 900));
+      final names = <String>[];
+
+      for (final title in ['../.env', '...', '${'a' * 39}🎓extra']) {
         await tester.pumpWidget(
           _wrapStudio(
-            Builder(
-              builder: (context) => Center(
-                child: FilledButton(
-                  onPressed: () => showEduCheatSheetSheet(context, entries: _sampleEntries()),
-                  child: const Text('打开急救单'),
+            EduCheatSheetSheet(
+              key: ValueKey(title),
+              entries: _sampleEntries(),
+              options: EduCheatSheetOptions(examTitle: title),
+              onSaveExport: (_, fileName, _) async {
+                names.add(fileName);
+                return 'ok';
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('edu-cheatsheet-save-btn')));
+        await tester.pumpAndSettle();
+      }
+
+      expect(names[0], 'env.html');
+      expect(names[1], 'edu_cram_sheet.html');
+      expect(names[2], '${'a' * 39}🎓.html');
+      for (final name in names) {
+        expect(name.startsWith('.'), isFalse);
+        expect(name.contains('..'), isFalse);
+        // Valid UTF-16: no unpaired surrogates.
+        for (final unit in name.runes) {
+          expect(unit < 0xD800 || unit > 0xDFFF, isTrue);
+        }
+      }
+    });
+
+    testWidgets('showEduCheatSheetSheet disables duplicate drag handle on phone and uses side drawer on desktop', (
+      tester,
+    ) async {
+      for (final (size, expectSideDrawer) in [(const Size(390, 844), false), (const Size(1100, 800), true)]) {
+        _setViewport(tester, size);
+        await tester.pumpWidget(
+          MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: applyEduStudioTheme(testTheme(Brightness.light)).copyWith(
+              bottomSheetTheme: const BottomSheetThemeData(showDragHandle: true),
+            ),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => Center(
+                  child: FilledButton(
+                    onPressed: () => showEduCheatSheetSheet(context, entries: _sampleEntries()),
+                    child: const Text('打开急救单'),
+                  ),
                 ),
               ),
             ),
@@ -404,7 +559,14 @@ void main() {
 
         await tester.tap(find.text('打开急救单'));
         await tester.pumpAndSettle();
-        expect(find.byType(EduCheatSheetSheet), findsOneWidget);
+        final sheetFinder = find.byType(EduCheatSheetSheet);
+        expect(sheetFinder, findsOneWidget);
+        final sheetWidget = tester.widget<EduCheatSheetSheet>(sheetFinder);
+        expect(sheetWidget.isSideDrawer, expectSideDrawer);
+        if (!expectSideDrawer) {
+          final route = ModalRoute.of(tester.element(sheetFinder))! as ModalBottomSheetRoute<void>;
+          expect(route.showDragHandle, isFalse);
+        }
 
         await tester.tap(find.byKey(const ValueKey('edu-cheatsheet-close')));
         await tester.pumpAndSettle();
@@ -413,28 +575,51 @@ void main() {
       }
     });
 
-    testWidgets('renders with zero overflow across narrow phone, tablet, desktop in light & dark themes', (
+    testWidgets('renders with zero overflow across narrow, landscape, high text scale, long subjects, and Cloze OFF', (
       tester,
     ) async {
-      for (final size in [const Size(360, 640), const Size(768, 1024), const Size(1280, 800)]) {
-        for (final brightness in [Brightness.light, Brightness.dark]) {
-          _setViewport(tester, size);
-          await tester.pumpWidget(
-            _wrapStudio(
+      final longSubjectEntries = [
+        ..._sampleEntries(),
+        const EduCheatSheetEntry(
+          subject: '超长学科名称数学分析与高等代数综合专题复习',
+          title: '拉格朗日乘数法与边界极值',
+          formula: r'\nabla f = \lambda \nabla g',
+          firstStepHints: ['先构造拉格朗日函数再列驻点方程'],
+          keyIdea: '边界条件与内部驻点必须分别检验',
+          examTrapWarnings: ['遗漏退化约束条件下的边界点'],
+          masteryScore: 0.3,
+        ),
+      ];
+      final cases = [
+        (const Size(360, 640), 1.0, Brightness.light, true),
+        (const Size(360, 640), 1.0, Brightness.dark, false),
+        (const Size(320, 568), 1.3, Brightness.light, false),
+        (const Size(667, 360), 1.0, Brightness.dark, false),
+        (const Size(768, 1024), 1.0, Brightness.light, true),
+        (const Size(1280, 800), 1.0, Brightness.dark, false),
+      ];
+
+      for (final (size, scale, brightness, clozeOn) in cases) {
+        _setViewport(tester, size);
+        await tester.pumpWidget(
+          MediaQuery(
+            data: MediaQueryData(size: size, textScaler: TextScaler.linear(scale)),
+            child: _wrapStudio(
               EduCheatSheetSheet(
-                entries: _sampleEntries(),
+                entries: longSubjectEntries,
+                initialClozeEnabled: clozeOn,
                 options: const EduCheatSheetOptions(
                   firstStepHints: ['先判型再变形'],
                   examTrapWarnings: ['检查积分上下限与符号'],
                 ),
-                onSaveExport: (_, _, _) async => 'ok',
+                onSaveExport: (_, _, _) async => '已保存',
               ),
               brightness: brightness,
             ),
-          );
-          await tester.pumpAndSettle();
-          expect(tester.takeException(), isNull, reason: 'Overflow on $size / $brightness');
-        }
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'Overflow on $size / ${scale}x / $brightness / cloze=$clozeOn');
       }
     });
   });

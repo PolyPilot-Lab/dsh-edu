@@ -102,6 +102,7 @@ Future<void> showEduCheatSheetSheet(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
+    showDragHandle: false,
     backgroundColor: Colors.transparent,
     elevation: 0,
     sheetAnimationStyle: reduced
@@ -166,6 +167,8 @@ class EduCheatSheetSheet extends StatefulWidget {
 }
 
 class _EduCheatSheetSheetState extends State<EduCheatSheetSheet> {
+  static const _globalClozeId = '__global__';
+
   late EduCheatSheetFilter _filter;
   late bool _clozeEnabled;
   late EduCheatSheetExportKind _exportKind;
@@ -184,6 +187,24 @@ class _EduCheatSheetSheetState extends State<EduCheatSheetSheet> {
     _filter = widget.initialFilter;
     _clozeEnabled = widget.initialClozeEnabled;
     _exportKind = widget.initialExportKind;
+  }
+
+  @override
+  void didUpdateWidget(covariant EduCheatSheetSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.entries != oldWidget.entries || widget.options != oldWidget.options) {
+      _exportGen++;
+      _exportStatus = null;
+      _exportStatusIsError = false;
+      final validIds = {for (final item in _sortedAllEntries()) item.id};
+      _selfChecks.removeWhere((id, _) => !validIds.contains(id));
+      _revealedFields.removeWhere((fieldKey) {
+        if (fieldKey.startsWith('$_globalClozeId::')) return false;
+        final sep = fieldKey.indexOf('::');
+        if (sep <= 0) return true;
+        return !validIds.contains(fieldKey.substring(0, sep));
+      });
+    }
   }
 
   List<_IndexedEntry> _sortedAllEntries() {
@@ -227,6 +248,36 @@ class _EduCheatSheetSheetState extends State<EduCheatSheetSheet> {
       // prevents upgrading this entry to recalled within the current round.
       _selfChecks.putIfAbsent(entryId, () => _ClozeSelfCheck.peeked);
     });
+  }
+
+  void _revealGlobalField(String field) {
+    Feel.tick();
+    setState(() {
+      _revealedFields.add(_fieldKey(_globalClozeId, field));
+    });
+  }
+
+  void _setFilter(EduCheatSheetFilter next, List<_IndexedEntry> visibleIndexed) {
+    if (_filter == next) return;
+    Feel.tick();
+    setState(() {
+      _recordOpenEntries(visibleIndexed);
+      _filter = next;
+      _exportGen++;
+      _exportStatus = null;
+      _exportStatusIsError = false;
+    });
+  }
+
+  static List<String> _dedupeList(List<String> values) {
+    final out = <String>[];
+    final seen = <String>{};
+    for (final raw in values) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) continue;
+      if (seen.add(trimmed.toLowerCase())) out.add(trimmed);
+    }
+    return out;
   }
 
   void _revealAllFieldsFor(String entryId) {
@@ -283,10 +334,15 @@ class _EduCheatSheetSheetState extends State<EduCheatSheetSheet> {
     final raw = widget.options.examTitle.trim();
     var stem = raw
         .replaceAll(RegExp(r'[\x00-\x1F\x7F/\\:*?"<>|\s]+'), '_')
+        .replaceAll(RegExp(r'\.{2,}'), '_')
         .replaceAll(RegExp(r'_+'), '_')
-        .replaceAll(RegExp(r'^_+|_+$'), '');
+        .replaceAll(RegExp(r'^[\s._]+|[\s._]+$'), '');
     if (stem.isEmpty) stem = 'edu_cram_sheet';
-    if (stem.length > 40) stem = stem.substring(0, 40);
+    final runes = stem.runes;
+    if (runes.length > 40) {
+      stem = String.fromCharCodes(runes.take(40)).replaceAll(RegExp(r'^[\s._]+|[\s._]+$'), '');
+    }
+    if (stem.isEmpty) stem = 'edu_cram_sheet';
     return '$stem${_exportKind.extension}';
   }
 
@@ -376,7 +432,41 @@ class _EduCheatSheetSheetState extends State<EduCheatSheetSheet> {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final compact = constraints.maxWidth < 440;
+            final tightHeight = constraints.maxHeight < 480;
             final padH = compact ? AppSpace.md : AppSpace.xl;
+
+            if (tightHeight) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (!widget.isSideDrawer) _buildDragPill(palette),
+                  Expanded(
+                    child: ListView(
+                      padding: EdgeInsets.zero,
+                      children: [
+                        _buildHeader(context, palette, padH, compact, visibleEntries.length),
+                        _buildControlsBar(context, palette, padH, counts, visibleIndexed),
+                        if (_clozeEnabled) _buildSelfCheckBanner(context, palette, padH),
+                        Divider(height: 1, thickness: 0.75, color: palette.hairline),
+                        if (visibleIndexed.isEmpty)
+                          _buildEmptyStateContent(context, palette, padH, allEntries.isNotEmpty, visibleIndexed)
+                        else
+                          Padding(
+                            padding: EdgeInsets.fromLTRB(padH, AppSpace.md, padH, AppSpace.lg),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              mainAxisSize: MainAxisSize.min,
+                              children: _buildEntryListChildren(context, palette, visibleIndexed),
+                            ),
+                          ),
+                        Divider(height: 1, thickness: 0.75, color: palette.hairline),
+                        _buildExportBar(context, palette, padH, compact, visibleEntries),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            }
 
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -388,7 +478,7 @@ class _EduCheatSheetSheetState extends State<EduCheatSheetSheet> {
                 Divider(height: 1, thickness: 0.75, color: palette.hairline),
                 Expanded(
                   child: visibleIndexed.isEmpty
-                      ? _buildEmptyState(context, palette, padH, allEntries.isNotEmpty)
+                      ? _buildEmptyState(context, palette, padH, allEntries.isNotEmpty, visibleIndexed)
                       : _buildEntryList(context, palette, padH, visibleIndexed),
                 ),
                 Divider(height: 1, thickness: 0.75, color: palette.hairline),
@@ -546,16 +636,7 @@ class _EduCheatSheetSheetState extends State<EduCheatSheetSheet> {
                   count: counts[filter] ?? 0,
                   selected: _filter == filter,
                   palette: palette,
-                  onTap: () {
-                    if (_filter == filter) return;
-                    Feel.tick();
-                    setState(() {
-                      _recordOpenEntries(visibleIndexed);
-                      _filter = filter;
-                      _exportGen++;
-                      _exportStatus = null;
-                    });
-                  },
+                  onTap: () => _setFilter(filter, visibleIndexed),
                 ),
             ],
           ),
@@ -627,47 +708,75 @@ class _EduCheatSheetSheetState extends State<EduCheatSheetSheet> {
     EduStudioPalette palette,
     double padH,
     bool hasAnyEntries,
+    List<_IndexedEntry> visibleIndexed,
+  ) => Center(
+    child: SingleChildScrollView(
+      child: _buildEmptyStateContent(context, palette, padH, hasAnyEntries, visibleIndexed),
+    ),
+  );
+
+  Widget _buildEmptyStateContent(
+    BuildContext context,
+    EduStudioPalette palette,
+    double padH,
+    bool hasAnyEntries,
+    List<_IndexedEntry> visibleIndexed,
   ) {
     final textTheme = Theme.of(context).textTheme;
-    return Center(
-      child: SingleChildScrollView(
-        padding: EdgeInsets.symmetric(horizontal: padH, vertical: AppSpace.xl),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 46,
-              height: 46,
-              decoration: BoxDecoration(color: palette.surfaceContainer, borderRadius: AppShape.radiusMd),
-              child: Icon(AppIcons.document, size: 22, color: palette.inkTertiary),
-            ),
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: padH, vertical: AppSpace.xl),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 46,
+            height: 46,
+            decoration: BoxDecoration(color: palette.surfaceContainer, borderRadius: AppShape.radiusMd),
+            child: Icon(AppIcons.document, size: 22, color: palette.inkTertiary),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            hasAnyEntries ? '当前筛选下暂无条目' : '暂无可整理的考前急救条目',
+            textAlign: TextAlign.center,
+            style: textTheme.titleSmall?.copyWith(color: palette.ink, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            hasAnyEntries ? '可切回「全部」查看已整理的公式与笔记。' : '完成讲解或错题记录后，这里会自动汇总最薄弱的公式与陷阱。',
+            textAlign: TextAlign.center,
+            style: textTheme.bodySmall?.copyWith(color: palette.inkTertiary),
+          ),
+          if (hasAnyEntries && _filter != EduCheatSheetFilter.all) ...[
             const SizedBox(height: 12),
-            Text(
-              hasAnyEntries ? '当前筛选下暂无条目' : '暂无可整理的考前急救条目',
-              textAlign: TextAlign.center,
-              style: textTheme.titleSmall?.copyWith(color: palette.ink, fontWeight: FontWeight.w700),
+            OutlinedButton.icon(
+              key: const ValueKey('edu-cheatsheet-empty-show-all'),
+              onPressed: () => _setFilter(EduCheatSheetFilter.all, visibleIndexed),
+              icon: const Icon(AppIcons.refresh, size: 14),
+              label: const Text('查看全部条目'),
             ),
-            const SizedBox(height: 4),
-            Text(
-              hasAnyEntries ? '可切回「全部」查看已整理的公式与笔记。' : '完成讲解或错题记录后，这里会自动汇总最薄弱的公式与陷阱。',
-              textAlign: TextAlign.center,
-              style: textTheme.bodySmall?.copyWith(color: palette.inkTertiary),
-            ),
-            if (hasAnyEntries && _filter != EduCheatSheetFilter.all) ...[
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: () {
-                  Feel.tick();
-                  setState(() => _filter = EduCheatSheetFilter.all);
-                },
-                icon: const Icon(AppIcons.refresh, size: 14),
-                label: const Text('查看全部条目'),
-              ),
-            ],
           ],
-        ),
+        ],
       ),
     );
+  }
+
+  List<Widget> _buildEntryListChildren(
+    BuildContext context,
+    EduStudioPalette palette,
+    List<_IndexedEntry> visibleIndexed,
+  ) {
+    final globalFirstSteps = _dedupeList(widget.options.firstStepHints);
+    final globalTraps = _dedupeList(widget.options.examTrapWarnings);
+    return [
+      if (globalFirstSteps.isNotEmpty || globalTraps.isNotEmpty) ...[
+        _buildGlobalHighlightsCard(context, palette, globalFirstSteps, globalTraps),
+        const SizedBox(height: AppSpace.md),
+      ],
+      for (var i = 0; i < visibleIndexed.length; i++) ...[
+        _buildEntryCard(context, palette, visibleIndexed[i], i),
+        if (i < visibleIndexed.length - 1) const SizedBox(height: 10),
+      ],
+    ];
   }
 
   Widget _buildEntryList(
@@ -675,30 +784,10 @@ class _EduCheatSheetSheetState extends State<EduCheatSheetSheet> {
     EduStudioPalette palette,
     double padH,
     List<_IndexedEntry> visibleIndexed,
-  ) {
-    final globalFirstSteps = [
-      for (final h in widget.options.firstStepHints)
-        if (h.trim().isNotEmpty) h.trim(),
-    ];
-    final globalTraps = [
-      for (final t in widget.options.examTrapWarnings)
-        if (t.trim().isNotEmpty) t.trim(),
-    ];
-
-    return ListView(
-      padding: EdgeInsets.fromLTRB(padH, AppSpace.md, padH, AppSpace.lg),
-      children: [
-        if (globalFirstSteps.isNotEmpty || globalTraps.isNotEmpty) ...[
-          _buildGlobalHighlightsCard(context, palette, globalFirstSteps, globalTraps),
-          const SizedBox(height: AppSpace.md),
-        ],
-        for (var i = 0; i < visibleIndexed.length; i++) ...[
-          _buildEntryCard(context, palette, visibleIndexed[i], i),
-          if (i < visibleIndexed.length - 1) const SizedBox(height: 10),
-        ],
-      ],
-    );
-  }
+  ) => ListView(
+    padding: EdgeInsets.fromLTRB(padH, AppSpace.md, padH, AppSpace.lg),
+    children: _buildEntryListChildren(context, palette, visibleIndexed),
+  );
 
   Widget _buildGlobalHighlightsCard(
     BuildContext context,
@@ -732,11 +821,25 @@ class _EduCheatSheetSheetState extends State<EduCheatSheetSheet> {
               ],
             ),
             const SizedBox(height: 6),
-            for (final hint in firstSteps)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 3),
-                child: Text('• $hint', style: textTheme.bodySmall?.copyWith(color: palette.ink, height: 1.4)),
+            _buildClozeSection(
+              context: context,
+              palette: palette,
+              pillKey: const ValueKey('edu-cheatsheet-global-cloze-firstStep'),
+              revealed: _isFieldRevealed(_globalClozeId, 'firstStep'),
+              hiddenLabel: '点击揭晓第一步触发词速览',
+              onReveal: () => _revealGlobalField('firstStep'),
+              revealedChild: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final hint in firstSteps)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 3),
+                      child: Text('• $hint', style: textTheme.bodySmall?.copyWith(color: palette.ink, height: 1.4)),
+                    ),
+                ],
               ),
+            ),
           ],
           if (firstSteps.isNotEmpty && traps.isNotEmpty) const SizedBox(height: 8),
           if (traps.isNotEmpty) ...[
@@ -753,14 +856,28 @@ class _EduCheatSheetSheetState extends State<EduCheatSheetSheet> {
               ],
             ),
             const SizedBox(height: 6),
-            for (final trap in traps)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 3),
-                child: Text(
-                  '⚠ $trap',
-                  style: textTheme.bodySmall?.copyWith(color: palette.onTeacherRedContainer, height: 1.4),
-                ),
+            _buildClozeSection(
+              context: context,
+              palette: palette,
+              pillKey: const ValueKey('edu-cheatsheet-global-cloze-trap'),
+              revealed: _isFieldRevealed(_globalClozeId, 'trap'),
+              hiddenLabel: '点击揭晓考场易错陷阱总览',
+              onReveal: () => _revealGlobalField('trap'),
+              revealedChild: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final trap in traps)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 3),
+                      child: Text(
+                        '⚠ $trap',
+                        style: textTheme.bodySmall?.copyWith(color: palette.onTeacherRedContainer, height: 1.4),
+                      ),
+                    ),
+                ],
               ),
+            ),
           ],
         ],
       ),
@@ -811,15 +928,20 @@ class _EduCheatSheetSheetState extends State<EduCheatSheetSheet> {
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: subjectColor.withValues(alpha: palette.isDark ? 0.22 : 0.12),
-                            borderRadius: AppShape.radiusXs,
-                          ),
-                          child: Text(
-                            entry.subject.trim().isEmpty ? '未分科' : entry.subject.trim(),
-                            style: textTheme.labelSmall?.copyWith(color: subjectColor, fontWeight: FontWeight.w700),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 120),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: subjectColor.withValues(alpha: palette.isDark ? 0.22 : 0.12),
+                              borderRadius: AppShape.radiusXs,
+                            ),
+                            child: Text(
+                              entry.subject.trim().isEmpty ? '未分科' : entry.subject.trim(),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.labelSmall?.copyWith(color: subjectColor, fontWeight: FontWeight.w700),
+                            ),
                           ),
                         ),
                         const SizedBox(width: 6),

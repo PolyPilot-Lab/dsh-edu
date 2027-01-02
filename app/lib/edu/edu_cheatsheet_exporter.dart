@@ -18,20 +18,26 @@ final class EduCheatSheetEntry {
     required this.title,
     this.formula,
     required this.keyIdea,
-    this.trapWarning,
+    String? trapWarning,
     this.firstStepHints = const [],
     this.examTrapWarnings = const [],
     required this.masteryScore,
     this.sourceRef,
     this.boardId,
     this.tags = const [],
-  });
+  }) : _legacyTrapWarning = trapWarning;
 
   final String subject;
   final String title;
   final String? formula;
   final String keyIdea;
-  final String? trapWarning;
+  final String? _legacyTrapWarning;
+
+  /// Backwards-compatible joined view of [effectiveTrapWarnings].
+  String? get trapWarning {
+    final traps = effectiveTrapWarnings;
+    return traps.isEmpty ? null : traps.join('；');
+  }
 
   /// High-priority "第一步触发词" cues showing how to start solving immediately.
   final List<String> firstStepHints;
@@ -55,7 +61,7 @@ final class EduCheatSheetEntry {
   /// Deduplicated union of [trapWarning] and [examTrapWarnings].
   List<String> get effectiveTrapWarnings {
     final structured = _dedupeStrings(examTrapWarnings);
-    final legacy = trapWarning?.trim();
+    final legacy = _legacyTrapWarning?.trim();
     if (legacy == null || legacy.isEmpty) return structured;
     if (structured.isEmpty) return [legacy];
     if (structured.join('；') == legacy) return structured;
@@ -85,9 +91,11 @@ final class EduCheatSheetEntry {
     title: title ?? this.title,
     formula: formula ?? this.formula,
     keyIdea: keyIdea ?? this.keyIdea,
-    trapWarning: trapWarning ?? this.trapWarning,
+    trapWarning: trapWarning ?? (examTrapWarnings != null ? null : _legacyTrapWarning),
     firstStepHints: firstStepHints == null ? this.firstStepHints : List.unmodifiable(firstStepHints),
-    examTrapWarnings: examTrapWarnings == null ? this.examTrapWarnings : List.unmodifiable(examTrapWarnings),
+    examTrapWarnings: examTrapWarnings != null
+        ? List.unmodifiable(examTrapWarnings)
+        : (trapWarning != null ? const [] : this.examTrapWarnings),
     masteryScore: masteryScore ?? this.masteryScore,
     sourceRef: sourceRef ?? this.sourceRef,
     boardId: boardId ?? this.boardId,
@@ -102,9 +110,8 @@ final class EduCheatSheetEntry {
           title == other.title &&
           formula == other.formula &&
           keyIdea == other.keyIdea &&
-          trapWarning == other.trapWarning &&
-          _listEquals(firstStepHints, other.firstStepHints) &&
-          _listEquals(examTrapWarnings, other.examTrapWarnings) &&
+          _listEquals(effectiveFirstStepHints, other.effectiveFirstStepHints) &&
+          _listEquals(effectiveTrapWarnings, other.effectiveTrapWarnings) &&
           masteryScore == other.masteryScore &&
           sourceRef == other.sourceRef &&
           boardId == other.boardId &&
@@ -116,9 +123,8 @@ final class EduCheatSheetEntry {
     title,
     formula,
     keyIdea,
-    trapWarning,
-    Object.hashAll(firstStepHints),
-    Object.hashAll(examTrapWarnings),
+    Object.hashAll(effectiveFirstStepHints),
+    Object.hashAll(effectiveTrapWarnings),
     masteryScore,
     sourceRef,
     boardId,
@@ -276,7 +282,6 @@ abstract final class EduCheatSheetExporter {
         if (item.mistake != null && item.mistake!.trim().isNotEmpty) item.mistake!.trim(),
         if (extracted != null) ...extracted.trapWarnings,
       ]);
-      final trapWarning = trapParts.isEmpty ? null : trapParts.join('；');
       final firstSteps = extracted == null ? const <String>[] : extracted.firstStepHints;
 
       final sourceRef = _firstNonEmpty([item.sourceRef, extracted?.sourceRef, item.source]);
@@ -295,7 +300,6 @@ abstract final class EduCheatSheetExporter {
           title: item.title.trim().isEmpty ? item.key : item.title.trim(),
           formula: extracted?.formula,
           keyIdea: keyIdea,
-          trapWarning: trapWarning,
           firstStepHints: List.unmodifiable(firstSteps),
           examTrapWarnings: List.unmodifiable(trapParts),
           masteryScore: estimateMasteryScore(item),
@@ -315,7 +319,7 @@ abstract final class EduCheatSheetExporter {
       final tags = _dedupeStrings([
         subject,
         '白板',
-        if (extracted.trapWarning != null) '易错点',
+        if (extracted.trapWarnings.isNotEmpty) '易错点',
         if (extracted.formula != null) '公式',
         if (extracted.firstStepHints.isNotEmpty) '第一步',
       ]);
@@ -325,10 +329,9 @@ abstract final class EduCheatSheetExporter {
           title: title,
           formula: extracted.formula,
           keyIdea: extracted.keyIdea.isEmpty ? board.summaryLine : extracted.keyIdea,
-          trapWarning: extracted.trapWarning,
           firstStepHints: List.unmodifiable(extracted.firstStepHints),
           examTrapWarnings: List.unmodifiable(extracted.trapWarnings),
-          masteryScore: extracted.trapWarning != null ? 0.45 : 0.55,
+          masteryScore: extracted.trapWarnings.isNotEmpty ? 0.45 : 0.55,
           sourceRef: extracted.sourceRef,
           boardId: board.id,
           tags: List.unmodifiable(tags),
@@ -737,7 +740,6 @@ final class _BoardDigest {
   const _BoardDigest({
     this.formula,
     required this.keyIdea,
-    this.trapWarning,
     this.firstStepHints = const [],
     this.trapWarnings = const [],
     this.sourceRef,
@@ -745,7 +747,6 @@ final class _BoardDigest {
 
   final String? formula;
   final String keyIdea;
-  final String? trapWarning;
   final List<String> firstStepHints;
   final List<String> trapWarnings;
   final String? sourceRef;
@@ -814,7 +815,6 @@ _BoardDigest _extractBoardDigest(EduBoardDoc board) {
   return _BoardDigest(
     formula: bestFormula,
     keyIdea: _dedupeStrings(ideaParts).join('；'),
-    trapWarning: dedupedTraps.isEmpty ? null : dedupedTraps.join('；'),
     firstStepHints: _dedupeStrings(firstStepParts),
     trapWarnings: dedupedTraps,
     sourceRef: firstSourceRef,
