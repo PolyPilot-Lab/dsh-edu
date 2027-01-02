@@ -2127,8 +2127,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
 
   void _draftRetest(String prompt) {
     final target = ComposeOrigin.capture(ref).afterSelectingNewChat;
-    final host = ref.read(eduHostScopeProvider);
-    bool current() => mounted && target.isCurrent(ref) && host == ref.read(eduHostScopeProvider);
+    bool current() => mounted && target.isCurrent(ref);
     ref.read(currentSessionProvider.notifier).select(null);
     if (!current()) return;
     ref.read(composeInboxProvider.notifier).push(ComposeRequest(text: prompt, origin: target));
@@ -2143,12 +2142,11 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
   ) async {
     if (_retesting) return;
     final origin = ComposeOrigin.capture(ref);
-    final host = ref.read(eduHostScopeProvider);
-    bool current() =>
-        mounted &&
-        origin.isCurrent(ref) &&
-        host == ref.read(eduHostScopeProvider) &&
-        identical(bookshelf, ref.read(eduBookshelfProvider));
+    var closed = false;
+    ModalRoute<Object?>? sheetRoute;
+    bool ownerCurrent() =>
+        mounted && origin.isCurrent(ref) && identical(bookshelf, ref.read(eduBookshelfProvider));
+    bool sheetActive() => ownerCurrent() && !closed && (sheetRoute?.isCurrent ?? true);
 
     final cards = eduPendingRetestCards(bookshelf: bookshelf, ledger: ledger, targets: targets);
     final queue = EduMicroRetestQueue.buildQueue([for (final entry in cards.values) entry.card], now: effectiveNow);
@@ -2167,13 +2165,18 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         items: queue,
         autoBuildQueue: false,
         now: effectiveNow,
+        verifyAnswer: (item, answer) => verifyPendingRetestAnswer(cards[item.id]!.question, answer),
         // The modal lives on its own route. Retire it with its owner even
         // when the drawer itself has already rebuilt for the next session.
         wrap: (sheet) => Consumer(
           builder: (context, owner, _) {
+            sheetRoute = ModalRoute.of(context);
+            owner.watch(activeHostProvider);
             owner.watch(eduHostScopeProvider);
             owner.watch(currentSessionProvider);
-            if (current()) return sheet;
+            owner.watch(currentSessionRevisionProvider);
+            owner.watch(eduBookshelfProvider);
+            if (ownerCurrent()) return sheet;
             return Material(
               child: Center(
                 child: TextButton(
@@ -2186,19 +2189,16 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         ),
         onRecord: (item, answer, passed) async {
           const stale = '主机、会话或题目已变更，请重新打开复测。';
-          if (!current()) return stale;
+          if (!sheetActive()) return stale;
           final entry = cards[item.id]!;
-          if (answer != null && entry.question.checkAnswer(answer) != passed) {
-            return entry.question.isChoice ? '请填写选项字母。' : '暂时无法核验，请填写数值、分数或判断结果。';
-          }
           final result = await writer.recordPendingRetest(
             original: entry.original,
             passed: passed,
             samePromptKeys: entry.samePromptKeys,
-            isCurrent: current,
-            now: widget.now,
+            isCurrent: sheetActive,
+            now: widget.now ?? ref.read(drawerClockProvider)(),
           );
-          if (!current()) return stale;
+          if (!sheetActive()) return stale;
           if (result.blocked != null) {
             bumpStudyLedger(ref);
             return stale;
@@ -2206,13 +2206,14 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
           return result.ok ? null : '复测记录未保存，请重试。';
         },
         onSendWeaknessToTutor: (prompt) {
-          if (!current() || followup != null || !navigator.mounted) return;
+          if (!sheetActive() || followup != null || !navigator.mounted) return;
           followup = prompt;
           navigator.maybePop();
         },
       );
-      if (current() && followup != null) _draftRetest(followup!);
+      if (ownerCurrent() && followup != null) _draftRetest(followup!);
     } finally {
+      closed = true;
       _retesting = false;
     }
   }

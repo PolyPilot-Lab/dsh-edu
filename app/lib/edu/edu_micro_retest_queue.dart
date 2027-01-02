@@ -1247,6 +1247,9 @@ EduAnswerVerification verifyMicroRetestAnswer(
   return const EduAnswerVerification(isCorrect: false, method: EduAnswerMatchMethod.normalizedText, detail: '与参考答案不一致');
 }
 
+/// Optional authoritative grader overriding [verifyMicroRetestAnswer] for a session.
+typedef EduMicroRetestVerifier = EduAnswerVerification Function(EduMicroRetestItem item, String studentAnswer);
+
 /// Pure-Dart state machine driving one 3-minute closed-book micro-retest run.
 ///
 /// Enforces two strict learning invariants:
@@ -1263,6 +1266,7 @@ final class EduMicroRetestSession {
     this.timeBudget = eduDefaultMicroRetestBudget,
     DateTime? startedAt,
     EduMicroRetestSession? previousRun,
+    this.verifyAnswer,
   }) : queue = List<EduMicroRetestItem>.unmodifiable(queue),
        startedAt = (startedAt ?? DateTime.now()).toUtc(),
        _revealedItemIds = {...?previousRun?._revealedItemIds},
@@ -1302,6 +1306,7 @@ final class EduMicroRetestSession {
 
   final Set<String> _revealedItemIds;
   final Set<String> _revealedStemKeys;
+  final EduMicroRetestVerifier? verifyAnswer;
   bool _currentAnswerRevealed = false;
   String _currentSubmittedAnswer = '';
   EduAnswerVerification? _currentVerification;
@@ -1351,6 +1356,12 @@ final class EduMicroRetestSession {
 
   int get totalElapsedSeconds => _attempts.fold<int>(0, (sum, a) => sum + a.elapsedSeconds);
 
+  /// Evaluates [studentAnswer] for [item] using the session's authoritative
+  /// grader without mutating session state.
+  EduAnswerVerification evaluateAnswer(EduMicroRetestItem item, String studentAnswer) =>
+      verifyAnswer?.call(item, studentAnswer) ??
+      verifyMicroRetestAnswer(item.expectedAnswer, studentAnswer, acceptedAliases: item.acceptedAliases);
+
   /// Submits [studentAnswer] for local verification on the current item.
   ///
   /// If feedback or [revealAnswer] already exposed the solution, even an
@@ -1363,11 +1374,7 @@ final class EduMicroRetestSession {
     }
 
     _currentSubmittedAnswer = studentAnswer.trim();
-    final verification = verifyMicroRetestAnswer(
-      item.expectedAnswer,
-      _currentSubmittedAnswer,
-      acceptedAliases: item.acceptedAliases,
-    );
+    final verification = evaluateAnswer(item, _currentSubmittedAnswer);
     _currentVerification = verification;
 
     if (currentAnswerRevealed) {

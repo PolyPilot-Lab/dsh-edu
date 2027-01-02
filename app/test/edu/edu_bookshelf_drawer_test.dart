@@ -511,7 +511,7 @@ void main() {
     }
   });
 
-  testWidgets('待独立过 tab shows 闭卷复测 CTA banner when wired and fires callback on tap', (tester) async {
+  testWidgets('pending tab shows 闭卷复测 CTA banner when wired and fires callback on tap', (tester) async {
     var microRetestTaps = 0;
 
     await _pumpDrawer(
@@ -525,10 +525,19 @@ void main() {
     expect(cta, findsOneWidget);
     expect(find.text('闭卷复测'), findsOneWidget);
     expect(find.textContaining('2 题到期复测'), findsOneWidget);
+    expect(find.textContaining('3 题待练习'), findsOneWidget);
 
     await tester.tap(cta);
     await tester.pump();
     expect(microRetestTaps, 1);
+
+    // Hidden when callback is not wired, even with pending subjects.
+    await _pumpDrawer(
+      tester,
+      subjects: _sampleSubjects,
+      initialTab: EduDrawerTab.pending,
+    );
+    expect(find.byKey(const ValueKey('edu-pending-micro-retest-cta')), findsNothing);
 
     // Hidden when no pending work remains.
     await _pumpDrawer(

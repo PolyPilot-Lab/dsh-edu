@@ -30,6 +30,36 @@ String eduRetestVariantDraft(StudyLedger ledger, StudyLedgerItem item) {
       '只给题干，不给提示、答案或解析，等我独立作答后再核验。资料不足时先问我考点，核验前不要记录过关。';
 }
 
+/// Grades a pending-retest submission strictly through
+/// [EduParsedQuestion.checkAnswer] so the UI and ledger persistence share one
+/// authoritative verdict and unparseable input never leaks correctness.
+EduAnswerVerification verifyPendingRetestAnswer(EduParsedQuestion question, String studentAnswer) {
+  final trimmed = studentAnswer.trim();
+  if (trimmed.isEmpty) {
+    return const EduAnswerVerification(isCorrect: false, method: EduAnswerMatchMethod.empty, detail: '尚未输入作答内容');
+  }
+  final matched = question.checkAnswer(trimmed);
+  if (matched == null) {
+    return EduAnswerVerification(
+      isCorrect: null,
+      method: EduAnswerMatchMethod.manualSelfCheck,
+      detail: question.isChoice ? '请填写选项字母。' : '暂时无法核验，请填写数值、分数或判断结果。',
+    );
+  }
+  if (question.isChoice) {
+    return EduAnswerVerification(
+      isCorrect: matched,
+      method: EduAnswerMatchMethod.normalizedText,
+      detail: matched ? '选项核验通过' : '所选选项与参考答案不一致',
+    );
+  }
+  return EduAnswerVerification(
+    isCorrect: matched,
+    method: EduAnswerMatchMethod.normalizedText,
+    detail: matched ? '闭卷核验通过' : '与参考答案不一致',
+  );
+}
+
 typedef EduPendingRetestCard = ({
   StudyLedgerItem original,
   EduParsedQuestion question,
@@ -57,7 +87,9 @@ Map<String, EduPendingRetestCard> eduPendingRetestCards({
         prompt: question.buildStudentPrompt(),
         expectedAnswer: choice == null ? question.maskedAnswer : 'ABCDEFGH'[choice],
         solutionSteps: question.maskedExplanation ?? '',
-        estimatedSeconds: estimateQuestionMinutes(question) * 60,
+        // Flash-recall micro-retest budget is 3 minutes; scale by difficulty
+        // (30s/45s/60s) rather than first-pass exam sprint minutes.
+        estimatedSeconds: 30 + (question.difficulty.clamp(1, 3) - 1) * 15,
       );
       keysByStem.putIfAbsent(card.normalizedStemKey, () => <String>{}).add(key);
       // Archived material may establish exposure, but cannot supply a card.

@@ -346,7 +346,8 @@ class StudyLedgerWriteResult {
   final StudyLedgerItem? item;
 
   /// Non-null when the anti-self-deception guardrail rejected the transition
-  /// (`'assisted_attempt'`, `'same_key_variant'`, `'not_independent_pass'`, or `'retest_owner_mismatch'`).
+  /// (`'assisted_attempt'`, `'same_key_variant'`, `'not_independent_pass'`,
+  /// `'retest_owner_mismatch'`, or `'stale_retest'`).
   final String? blocked;
   final String? error;
   final String? message;
@@ -897,34 +898,72 @@ class StudyLedgerLocalWriter {
   }) => _mutate((items, utcNow, nowIso) {
     const stale = StudyLedgerWriteResult(ok: false, blocked: 'stale_retest');
     if (!isCurrent() || !original.canRetestOriginal) return stale;
-    final item = _findItem(items, original.key);
-    if (item == null ||
-        item['status'] != original.status.wireValue ||
-        _trimOrNull(item['sessionId']) != _trimOrNull(original.sessionId) ||
-        (item['updatedAt'] ?? '') != original.updatedAt ||
-        _trimOrNull(item['nextReviewAt']) != original.nextReviewAt ||
-        (item['reviewStage'] ?? 0) != original.reviewStage ||
-        _hasViewedOrAssisted(item) ||
-        _trimOrNull(item['clearedBy']) != null) {
-      return stale;
+    final originalKey = original.key.trim();
+    final relatedKeys = {
+      for (final key in samePromptKeys)
+        if (key.trim().isNotEmpty) key.trim(),
+    };
+    Map<String, Object?>? item;
+    StudyLedgerItem? parsed;
+    for (final row in items) {
+      final candidate = StudyLedgerItem.fromJson(row);
+      if (candidate == null) continue;
+      if (candidate.key == originalKey) {
+        if (item != null) return stale;
+        item = row;
+        parsed = candidate;
+      } else if (relatedKeys.contains(candidate.key) && !candidate.canRetestOriginal) {
+        return stale;
+      }
     }
-    for (final other in items) {
-      if (identical(other, item) || !samePromptKeys.contains(other['key'])) continue;
-      if (other['key'] == original.key || StudyLedgerItem.fromJson(other)?.canRetestOriginal != true) return stale;
+    if (item == null ||
+        parsed == null ||
+        !parsed.canRetestOriginal ||
+        parsed.status != original.status ||
+        parsed.sessionId != original.sessionId ||
+        parsed.updatedAt != original.updatedAt ||
+        parsed.nextReviewAt != original.nextReviewAt ||
+        parsed.reviewStage != original.reviewStage) {
+      return stale;
     }
     final duePass = original.status == StudyItemStatus.independentPass;
     if (duePass && !original.isDueForRetest(utcNow)) return stale;
 
+    item['key'] = originalKey;
     item['updatedAt'] = nowIso;
     if (passed) {
       item['status'] = 'independent_pass';
       _scheduleReview(item, utcNow, duePass ? original.reviewStage + 1 : 0);
     } else {
       // Both an explicit reveal and wrong-answer feedback show the solution.
+      // Mark every sibling key sharing this prompt exposed under the same lock
+      // so duplicate imports cannot bypass closed-book mastery on another surface.
       item['seenAnswer'] = true;
       item['status'] = 'needs_review';
       item['reviewStage'] = 0;
       item.remove('nextReviewAt');
+      for (final siblingKey in relatedKeys) {
+        if (siblingKey == originalKey) continue;
+        var matchedAny = false;
+        for (final row in items) {
+          if (_trimOrNull(row['key']) != siblingKey) continue;
+          matchedAny = true;
+          row['key'] = siblingKey;
+          row['updatedAt'] = nowIso;
+          row['seenAnswer'] = true;
+          final siblingStatus = StudyItemStatus.parse(row['status']);
+          if (siblingStatus == StudyItemStatus.unattempted) {
+            row['status'] = 'viewed';
+          } else if (siblingStatus == StudyItemStatus.assistedOrGap || siblingStatus == StudyItemStatus.needsReview) {
+            row['assisted'] = true;
+          }
+        }
+        if (!matchedAny) {
+          final sibling = _findOrCreate(items, siblingKey, nowIso);
+          sibling['seenAnswer'] = true;
+          sibling['status'] = 'viewed';
+        }
+      }
     }
     return StudyLedgerWriteResult(ok: true, item: StudyLedgerItem.fromJson(item));
   }, now: now);

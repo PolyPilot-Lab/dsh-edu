@@ -2367,7 +2367,7 @@ class _PendingMicroRetestBanner extends StatelessWidget {
     final dark = theme.brightness == Brightness.dark;
     final subtitle = [
       if (totalDue > 0) '$totalDue 题到期复测',
-      if (totalPending > 0) '$totalPending 题待独立过',
+      if (totalPending > 0) '$totalPending 题待练习',
       '可核验题本地练，其余拟换题草稿',
     ].join(' · ');
 
