@@ -126,6 +126,11 @@ bool WindowsTray::AddOrRestoreIcon() {
   return true;
 }
 
+void WindowsTray::SetIconPath(const std::wstring& path) {
+  icon_path_ = path;
+  if (added_) ReloadIconForDpi(GetWindowDpiSafe(hwnd_));
+}
+
 void WindowsTray::ReloadIconForDpi(UINT dpi) {
   if (!added_) {
     return;

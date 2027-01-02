@@ -1,0 +1,758 @@
+// Multi-subject exam-review setup sheet & 6-tier duration selector for DSH-EDU.
+// Supports subject switching, real exam-review durations (30 分钟 / 2 小时 / 6 小时 /
+// 1 天 / 2 天 / 1 周), clear review-cycle phrasing for multi-day tiers, and clean
+// handling for empty / 0-question subjects.
+
+import 'package:flutter/material.dart';
+
+import '../../edu/edu_bookshelf_model.dart';
+import '../../edu/edu_exam_splitter.dart';
+import '../../edu/edu_workspace_bridge.dart';
+import '../../feel/feel.dart';
+import '../../state/study_ledger_state.dart';
+import '../common/app_sheet.dart';
+import '../theme/app_icons.dart';
+import '../theme/theme.dart';
+
+/// One real-value exam-review duration preset.
+@immutable
+class EduExamReviewDuration {
+  const EduExamReviewDuration({
+    required this.minutes,
+    required this.label,
+    required this.subtitle,
+    required this.isCycle,
+  });
+
+  final int minutes;
+  final String label;
+  final String subtitle;
+
+  /// True for multi-day / week review cycles (`>= 1 天`) where work is paced in
+  /// stages rather than continuous uninterrupted answering.
+  final bool isCycle;
+}
+
+/// The six real-value exam-review durations: 30 分钟, 2 小时, 6 小时, 1 天, 2 天, 1 周.
+const List<EduExamReviewDuration> kEduExamReviewDurations = [
+  EduExamReviewDuration(
+    minutes: 30,
+    label: '30 分钟',
+    subtitle: '单次集中练习，优先巩固薄弱题',
+    isCycle: false,
+  ),
+  EduExamReviewDuration(
+    minutes: 120,
+    label: '2 小时',
+    subtitle: '单元梳理与逐题闭卷练习',
+    isCycle: false,
+  ),
+  EduExamReviewDuration(
+    minutes: 360,
+    label: '6 小时',
+    subtitle: '分块推进，覆盖重点章节',
+    isCycle: false,
+  ),
+  EduExamReviewDuration(
+    minutes: 1440,
+    label: '1 天',
+    subtitle: '按日分段推进，可随时暂停',
+    isCycle: true,
+  ),
+  EduExamReviewDuration(
+    minutes: 2880,
+    label: '2 天',
+    subtitle: '分两天完成整轮练习与复盘',
+    isCycle: true,
+  ),
+  EduExamReviewDuration(
+    minutes: 10080,
+    label: '1 周',
+    subtitle: '按周统筹考前复习，间隔复测',
+    isCycle: true,
+  ),
+];
+
+/// Formats a positive review duration in minutes into concise written Chinese
+/// (`30 分钟`, `2 小时`, `6 小时`, `1 天`, `2 天`, `1 周`).
+String formatEduReviewDurationLabel(int minutes) {
+  if (minutes <= 0) return '0 分钟';
+  if (minutes >= 10080 && minutes % 10080 == 0) return '${minutes ~/ 10080} 周';
+  if (minutes >= 1440) {
+    final days = minutes ~/ 1440;
+    final remHours = (minutes % 1440) ~/ 60;
+    final remMins = minutes % 60;
+    return [
+      '$days 天',
+      if (remHours > 0) '$remHours 小时',
+      if (remMins > 0) '$remMins 分钟',
+    ].join(' ');
+  }
+  if (minutes >= 60) {
+    final hours = minutes ~/ 60;
+    final remMins = minutes % 60;
+    return remMins > 0 ? '$hours 小时 $remMins 分钟' : '$hours 小时';
+  }
+  return '$minutes 分钟';
+}
+
+/// Builds a clear, formal Chinese draft when no extracted questions exist yet for
+/// the selected subject (or bookshelf).
+String buildEduReviewFallbackPrompt({
+  String? subjectName,
+  required int minutes,
+}) {
+  final cleanSubject = subjectName?.trim() ?? '';
+  final duration = formatEduReviewDurationLabel(minutes);
+  final isCycle = minutes >= 1440;
+  final subjectPart = cleanSubject.isEmpty ? '' : '科目：$cleanSubject，';
+  if (isCycle) {
+    return '考前复习（$subjectPart计划周期：$duration，分阶段推进）：请先按重点章节与薄弱题型规划复习顺序，先出第 1 题闭卷复测，暂不提供答案。';
+  }
+  return '考前复习（$subjectPart计划时长：$duration）：请先围绕核心考点与薄弱题型逐题闭卷复测，先出第 1 题，暂不提供答案。';
+}
+
+/// Candidate subject shown inside [EduSprintSetupSheet].
+@immutable
+class EduSprintSubjectOption {
+  const EduSprintSubjectOption({
+    required this.id,
+    required this.displayName,
+    required this.ledgerSubject,
+    required this.questions,
+    this.weakQuestionIds = const {},
+    this.passedQuestionIds = const {},
+    this.pendingCount = 0,
+    this.dueRetestCount = 0,
+    this.daysUntilExam,
+  });
+
+  final String id;
+  final String displayName;
+  final String ledgerSubject;
+  final List<EduParsedQuestion> questions;
+  final Set<String> weakQuestionIds;
+  final Set<String> passedQuestionIds;
+  final int pendingCount;
+  final int dueRetestCount;
+  final int? daysUntilExam;
+
+  int get totalQuestions => questions.length;
+  bool get hasQuestions => questions.isNotEmpty;
+
+  /// Exact question queue planned by [planExamSprint] for [minutes], mirroring
+  /// [EduSprintController.start] 1:1.
+  List<EduParsedQuestion> planQueue(int minutes) {
+    if (questions.isEmpty) return const <EduParsedQuestion>[];
+    final effectiveMinutes = minutes < 1 ? 30 : minutes;
+    final planned = planExamSprint(
+      questions: questions,
+      minutes: effectiveMinutes,
+      assistedOrWrongIds: weakQuestionIds,
+      passedIds: passedQuestionIds,
+    );
+    return planned.isNotEmpty ? planned : <EduParsedQuestion>[questions.first];
+  }
+
+  int plannedQuestionCount(int minutes) => planQueue(minutes).length;
+
+  int plannedWeakCount(int minutes) =>
+      planQueue(minutes).where((q) => weakQuestionIds.contains(q.id)).length;
+}
+
+/// Selection returned by [showEduSprintSetupSheet].
+@immutable
+class EduSprintSetupChoice {
+  const EduSprintSetupChoice({
+    required this.subject,
+    required this.minutes,
+  });
+
+  /// Selected subject option, or `null` when the bookshelf has no subjects yet.
+  final EduSprintSubjectOption? subject;
+
+  /// Real selected review duration in minutes (`30`, `120`, `360`, `1440`, `2880`, `10080`).
+  final int minutes;
+}
+
+Map<String, StudyLedgerItem> _ledgerLookup(StudyLedger ledger) {
+  final byKey = <String, StudyLedgerItem>{
+    for (final item in ledger.items) item.key: item,
+  };
+  for (final item in ledger.items) {
+    final original = item.variantOf;
+    if (original != null &&
+        item.status == StudyItemStatus.independentPass &&
+        !item.assisted &&
+        !item.seenAnswer) {
+      byKey.putIfAbsent(original, () => item);
+    }
+  }
+  return byKey;
+}
+
+bool _isWeakLedgerItem(StudyLedgerItem item) =>
+    item.assisted ||
+    item.seenAnswer ||
+    item.status == StudyItemStatus.viewed ||
+    item.status == StudyItemStatus.assistedOrGap ||
+    item.status == StudyItemStatus.needsReview;
+
+List<EduParsedQuestion> _fallbackQuestionsFromPending(List<StudyLedgerItem> pending) => [
+  for (var i = 0; i < pending.length; i++)
+    EduParsedQuestion(
+      id: pending[i].key,
+      ledgerKey: pending[i].key,
+      numberLabel: '${i + 1}',
+      // Free-form notes and source references may contain the worked answer.
+      stem: '请围绕「${pending[i].key}」出一道换结构新题，暂不提供提示与答案，等我闭卷作答后再核验。',
+      sourceFile: '学习账本',
+      pageLabel: '待独立过',
+      topic: pending[i].subject,
+      difficulty: 2,
+      answerStatus: EduAnswerStatus.missingSource,
+    ),
+];
+
+/// Builds all non-archived subjects (including 0-question subjects so learners
+/// can switch freely and see clear empty-state guidance) plus ledger-only subjects.
+List<EduSprintSubjectOption> buildEduSprintSubjectOptions({
+  required EduBookshelfState bookshelf,
+  required StudyLedger ledger,
+  DateTime? now,
+}) {
+  final effectiveNow = now ?? DateTime.now();
+  final byKey = _ledgerLookup(ledger);
+  final archivedNorms = <String>{
+    for (final book in bookshelf.archivedBooks) ...[
+      book.normalizedName,
+      if (book.ledgerSubject != null) normalizeEduSubjectName(book.effectiveLedgerSubject),
+    ],
+  }..removeWhere((n) => n.isEmpty);
+
+  final options = <EduSprintSubjectOption>[];
+  final coveredSubjectNorms = <String>{};
+
+  for (final book in bookshelf.activeBooks) {
+    final matchKeys = <String>{
+      book.normalizedName,
+      if (book.ledgerSubject != null) normalizeEduSubjectName(book.effectiveLedgerSubject),
+    }..removeWhere((n) => n.isEmpty);
+    coveredSubjectNorms.addAll(matchKeys);
+
+    final pendingForBook = <StudyLedgerItem>[];
+    var dueCount = 0;
+    for (final item in ledger.items) {
+      final norm = normalizeEduSubjectName(item.subject);
+      if (!matchKeys.contains(norm)) continue;
+      if (item.status.pending) pendingForBook.add(item);
+      if (item.isDueForRetest(effectiveNow)) dueCount++;
+    }
+
+    final parsedQuestions = eduSprintQuestionsForBook(book);
+    final questions = parsedQuestions.isNotEmpty
+        ? parsedQuestions
+        : _fallbackQuestionsFromPending(pendingForBook);
+
+    final ledgerSubject = book.effectiveLedgerSubject;
+    final weakIds = <String>{};
+    final passedIds = <String>{};
+    for (final q in questions) {
+      final item = byKey[eduLedgerKeyForQuestion(subject: ledgerSubject, question: q)];
+      if (item == null) continue;
+      if (_isWeakLedgerItem(item)) {
+        weakIds.add(q.id);
+        passedIds.remove(q.id);
+      } else if (item.status == StudyItemStatus.independentPass) {
+        passedIds.add(q.id);
+      }
+    }
+
+    options.add(
+      EduSprintSubjectOption(
+        id: book.id,
+        displayName: book.name,
+        ledgerSubject: ledgerSubject,
+        questions: List<EduParsedQuestion>.unmodifiable(questions),
+        weakQuestionIds: Set<String>.unmodifiable(weakIds),
+        passedQuestionIds: Set<String>.unmodifiable(passedIds),
+        pendingCount: pendingForBook.length,
+        dueRetestCount: dueCount,
+        daysUntilExam: book.daysUntilExam(effectiveNow),
+      ),
+    );
+  }
+
+  // Include non-archived ledger-only subjects with pending work.
+  final ledgerOnlyPending = <String, List<StudyLedgerItem>>{};
+  for (final item in ledger.pendingItems) {
+    final norm = normalizeEduSubjectName(item.subject);
+    if (norm.isEmpty || archivedNorms.contains(norm) || coveredSubjectNorms.contains(norm)) {
+      continue;
+    }
+    ledgerOnlyPending.putIfAbsent(item.subject, () => <StudyLedgerItem>[]).add(item);
+  }
+  for (final entry in ledgerOnlyPending.entries) {
+    final subjectName = entry.key;
+    final pending = entry.value;
+    final questions = _fallbackQuestionsFromPending(pending);
+    final weakIds = {
+      for (final item in pending)
+        if (_isWeakLedgerItem(item)) item.key,
+    };
+    final dueCount = pending.where((item) => item.isDueForRetest(effectiveNow)).length;
+    options.add(
+      EduSprintSubjectOption(
+        id: 'ledger:$subjectName',
+        displayName: subjectName,
+        ledgerSubject: subjectName,
+        questions: List<EduParsedQuestion>.unmodifiable(questions),
+        weakQuestionIds: Set<String>.unmodifiable(weakIds),
+        pendingCount: pending.length,
+        dueRetestCount: dueCount,
+      ),
+    );
+  }
+
+  // Place subjects with questions ahead of 0-question subjects while keeping the
+  // active subject first if it has questions (or first overall if none do).
+  final activeId = bookshelf.activeSubjectId;
+  options.sort((a, b) {
+    final aActiveWithQ = a.id == activeId && a.hasQuestions;
+    final bActiveWithQ = b.id == activeId && b.hasQuestions;
+    if (aActiveWithQ != bActiveWithQ) return aActiveWithQ ? -1 : 1;
+    if (a.hasQuestions != b.hasQuestions) return a.hasQuestions ? -1 : 1;
+    if (a.id == activeId && b.id != activeId) return -1;
+    if (b.id == activeId && a.id != activeId) return 1;
+    return 0;
+  });
+
+  return List<EduSprintSubjectOption>.unmodifiable(options);
+}
+
+/// Opens the multi-subject Exam-Review Setup Sheet and returns the learner's choice.
+Future<EduSprintSetupChoice?> showEduSprintSetupSheet(
+  BuildContext context, {
+  required List<EduSprintSubjectOption> options,
+  String? initialSubjectId,
+}) => showAppSheet<EduSprintSetupChoice>(
+  context,
+  isScrollControlled: true,
+  builder: (sheetCtx) => EduSprintSetupSheet(
+    options: options,
+    initialSubjectId: initialSubjectId,
+    onSelected: (choice) => Navigator.of(sheetCtx).pop(choice),
+    onClose: () => Navigator.of(sheetCtx).pop(),
+  ),
+);
+
+/// Multi-subject exam-review setup sheet presenting the six real-value review
+/// durations (`30 分钟`, `2 小时`, `6 小时`, `1 天`, `2 天`, `1 周`), live subject
+/// switching, and clear empty-state copy when no parsed questions exist yet.
+class EduSprintSetupSheet extends StatefulWidget {
+  const EduSprintSetupSheet({
+    super.key,
+    required this.options,
+    required this.onSelected,
+    this.initialSubjectId,
+    this.onClose,
+  });
+
+  final List<EduSprintSubjectOption> options;
+  final String? initialSubjectId;
+  final ValueChanged<EduSprintSetupChoice> onSelected;
+  final VoidCallback? onClose;
+
+  @override
+  State<EduSprintSetupSheet> createState() => _EduSprintSetupSheetState();
+}
+
+class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
+  late int _selectedIndex;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.options.isEmpty) {
+      _selectedIndex = 0;
+      return;
+    }
+    final activeIdx = widget.initialSubjectId == null
+        ? -1
+        : widget.options.indexWhere((o) => o.id == widget.initialSubjectId);
+    if (activeIdx >= 0 && widget.options[activeIdx].hasQuestions) {
+      _selectedIndex = activeIdx;
+    } else {
+      final firstWithQ = widget.options.indexWhere((o) => o.hasQuestions);
+      _selectedIndex = firstWithQ >= 0 ? firstWithQ : (activeIdx >= 0 ? activeIdx : 0);
+    }
+  }
+
+  EduSprintSubjectOption? get _selected =>
+      widget.options.isEmpty ? null : widget.options[_selectedIndex.clamp(0, widget.options.length - 1)];
+
+  String _examLabel(int days) => switch (days) {
+    < 0 => '考试已过',
+    0 => '今日考试',
+    _ => '$days 天后考',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dsh = DshColors.of(context);
+    final scheme = theme.colorScheme;
+    final selected = _selected;
+
+    final headerTitle = selected == null ? '考前复习' : '${selected.displayName} · 考前复习';
+    final String subtitleText;
+    if (selected == null) {
+      subtitleText = '当前暂无已导入题库，选择复习时长后可直接开始考前复习';
+    } else if (!selected.hasQuestions) {
+      subtitleText = '当前科目暂无已拆出题目，选择复习时长后将按该科目制定复习安排';
+    } else {
+      final metaParts = <String>[
+        '共 ${selected.totalQuestions} 题',
+        if (selected.pendingCount > 0) '待独立过 ${selected.pendingCount} 题',
+        if (selected.dueRetestCount > 0) '到期复测 ${selected.dueRetestCount} 题',
+        if (selected.daysUntilExam case final days?) _examLabel(days),
+      ];
+      subtitleText = '${metaParts.join(' · ')} · 遮答案逐题练习，优先安排薄弱题';
+    }
+
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.82),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Icon(AppIcons.commandTimeout, size: 18, color: scheme.primary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        headerTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '关闭',
+                      onPressed: widget.onClose ?? () => Navigator.of(context).maybePop(),
+                      icon: const Icon(AppIcons.close, size: 18),
+                    ),
+                  ],
+                ),
+                Text(
+                  subtitleText,
+                  style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
+                ),
+                if (widget.options.length > 1) ...[
+                  const SizedBox(height: 12),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (var i = 0; i < widget.options.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 8),
+                          _SubjectPickerPill(
+                            option: widget.options[i],
+                            selected: i == _selectedIndex,
+                            onTap: () {
+                              if (i == _selectedIndex) return;
+                              Feel.tick();
+                              setState(() => _selectedIndex = i);
+                            },
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+                if (selected == null || !selected.hasQuestions) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    key: const ValueKey('edu-sprint-empty-notice'),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(AppShape.md),
+                      border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.7)),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(AppIcons.school, size: 16, color: scheme.primary),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            selected == null
+                                ? '尚未导入试卷或讲义题库。可先选择复习时长开始规划，或在书架导入资料后自动排题。'
+                                : '「${selected.displayName}」暂无已拆出题目。选择下方时长后将直接生成该科目的考前复习安排。',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              height: 1.4,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                Text(
+                  '选择复习时长或复习周期',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: dsh.textTertiary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final twoCol = constraints.maxWidth >= 340;
+                    if (!twoCol) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (var i = 0; i < kEduExamReviewDurations.length; i++) ...[
+                            if (i > 0) const SizedBox(height: 8),
+                            _ReviewDurationCard(
+                              preset: kEduExamReviewDurations[i],
+                              selectedSubject: selected,
+                              onTap: () => _pick(kEduExamReviewDurations[i].minutes),
+                            ),
+                          ],
+                        ],
+                      );
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (var i = 0; i < kEduExamReviewDurations.length; i += 2) ...[
+                          if (i > 0) const SizedBox(height: 8),
+                          IntrinsicHeight(
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Expanded(
+                                  child: _ReviewDurationCard(
+                                    preset: kEduExamReviewDurations[i],
+                                    selectedSubject: selected,
+                                    onTap: () => _pick(kEduExamReviewDurations[i].minutes),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: i + 1 < kEduExamReviewDurations.length
+                                      ? _ReviewDurationCard(
+                                          preset: kEduExamReviewDurations[i + 1],
+                                          selectedSubject: selected,
+                                          onTap: () => _pick(kEduExamReviewDurations[i + 1].minutes),
+                                        )
+                                      : const SizedBox.shrink(),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
+                    );
+                  },
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  '说明：1 天、2 天、1 周按复习周期分阶段推进，可随时暂停与查看复习单，无需连续作答。',
+                  style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary, height: 1.35),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _pick(int minutes) {
+    Feel.tick();
+    widget.onSelected(EduSprintSetupChoice(subject: _selected, minutes: minutes));
+  }
+}
+
+class _SubjectPickerPill extends StatelessWidget {
+  const _SubjectPickerPill({
+    required this.option,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final EduSprintSubjectOption option;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final dsh = DshColors.of(context);
+    final badge = !option.hasQuestions
+        ? '暂无题'
+        : option.pendingCount > 0
+        ? '待过 ${option.pendingCount}'
+        : '${option.totalQuestions} 题';
+
+    return Material(
+      color: selected ? scheme.primaryContainer : scheme.surfaceContainerLow,
+      shape: StadiumBorder(
+        side: BorderSide(
+          color: selected
+              ? scheme.primary.withValues(alpha: 0.65)
+              : scheme.outlineVariant.withValues(alpha: 0.7),
+          width: selected ? 1.2 : 0.8,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: ValueKey('edu-sprint-subject-${option.id}'),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 148),
+                child: Text(
+                  option.displayName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: selected ? scheme.onPrimaryContainer : scheme.onSurface,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                badge,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: selected ? scheme.primary : dsh.textTertiary,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ReviewDurationCard extends StatelessWidget {
+  const _ReviewDurationCard({
+    required this.preset,
+    required this.selectedSubject,
+    required this.onTap,
+  });
+
+  final EduExamReviewDuration preset;
+  final EduSprintSubjectOption? selectedSubject;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final dsh = DshColors.of(context);
+
+    final String? planTag;
+    if (selectedSubject != null && selectedSubject!.hasQuestions) {
+      final planned = selectedSubject!.plannedQuestionCount(preset.minutes);
+      final weak = selectedSubject!.plannedWeakCount(preset.minutes);
+      planTag = weak > 0 ? '安排 $planned 题 · 含 $weak 薄弱' : '安排 $planned 题';
+    } else if (preset.isCycle) {
+      planTag = '复习周期';
+    } else {
+      planTag = null;
+    }
+
+    return Material(
+      color: scheme.surfaceContainerLow,
+      shape: AppShape.outlined(
+        scheme.outlineVariant.withValues(alpha: 0.7),
+        radius: AppShape.md,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: ValueKey('edu-sprint-duration-${preset.minutes}'),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      preset.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  if (preset.isCycle) ...[
+                    const SizedBox(width: 4),
+                    Text(
+                      '周期',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                preset.subtitle,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary, height: 1.3),
+              ),
+              if (planTag != null) ...[
+                const SizedBox(height: 7),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHighest.withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    planTag,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

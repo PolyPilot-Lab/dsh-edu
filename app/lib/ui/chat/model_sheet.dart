@@ -25,6 +25,7 @@ import '../common/smooth_size.dart';
 import '../common/text_scramble.dart';
 import '../common/read_list_status.dart';
 import '../common/ui_trace.dart';
+import '../edu/edu_studio_tokens.dart' show EduStudioPalette;
 import '../onboarding/api_key_page.dart';
 import '../providers/provider_form_page.dart';
 import '../providers/providers_page.dart';
@@ -185,6 +186,7 @@ class ModelChip extends ConsumerWidget {
     final catalog = ref.watch(currentModelCatalogProvider);
     final effective = selection ?? catalog?.defaultSelection;
     final effort = effective?.reasoningEffort;
+    final separator = theme.extension<EduStudioPalette>() != null ? '  ' : ' · ';
     final label = modelShortName(effective, catalog);
     final quick = AppMotion.of(context, AppMotion.quick);
     final scramble = AppMotion.textScramble(context);
@@ -208,7 +210,7 @@ class ModelChip extends ConsumerWidget {
                     ConstrainedBox(
                       constraints: BoxConstraints(maxWidth: em * 4.5),
                       child: TextScramble(
-                        ' · ${effortLabel(effort)}',
+                        '$separator${effortLabel(effort)}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: style?.copyWith(color: theme.colorScheme.onSurfaceVariant, fontWeight: FontWeight.w400),
@@ -243,7 +245,7 @@ class ModelChip extends ConsumerWidget {
                       children: [
                         TextSpan(text: label),
                         TextSpan(
-                          text: ' · ${effortLabel(effort)}',
+                          text: '$separator${effortLabel(effort)}',
                           style: TextStyle(color: theme.colorScheme.onSurfaceVariant, fontWeight: FontWeight.w400),
                         ),
                       ],
@@ -260,7 +262,8 @@ class ModelChip extends ConsumerWidget {
       tier: GlassTier.chrome,
       // Built by the screen, not by the header, so it asks for the header's glass itself.
       style: DshThemeStyle.of(context).headerGlass(theme.colorScheme),
-      stadium: true,
+      stadium: theme.extension<EduStudioPalette>() == null,
+      borderRadius: theme.extension<EduStudioPalette>() != null ? AppShape.radiusMd : null,
       grouped: grouped,
       onTap: open,
       child: Semantics(

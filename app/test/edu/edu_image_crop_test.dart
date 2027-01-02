@@ -509,7 +509,7 @@ void main() {
 
       await tester.tap(find.text('打开导入'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('拍照/选图'));
+      await tester.tap(find.text('图片'));
       await tester.pumpAndSettle();
 
       expect(find.text('sheet_q1.png'), findsOneWidget);
@@ -538,7 +538,7 @@ void main() {
       expect(analyzedPayloads, hasLength(2));
       expect(analyzedPayloads.last.name, 'sheet_q1.jpg');
 
-      await tester.tap(find.text('遮答案先试做'));
+      await tester.tap(find.text('隐藏答案练习'));
       await tester.pumpAndSettle();
 
       expect(intakeResult, isNotNull);
