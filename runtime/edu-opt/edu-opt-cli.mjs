@@ -18,7 +18,7 @@ import {
   evaluateParetoPromotionGate,
   metamorphicPerturb,
 } from "./eval-opt.mjs";
-import { formatFinalsBenchmarkMarkdown, runFinalsBenchmark } from "./finals-benchmark.mjs";
+import { runFinalsBenchmarkCli } from "./finals-benchmark.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -457,25 +457,13 @@ function isMain() {
   return resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 }
 
-if (isMain()) {
+function main() {
   const args = process.argv.slice(2);
+  if (args.includes("--finals-benchmark")) return runFinalsBenchmarkCli(args);
   const policyPath = args.includes("--policy")
     ? resolve(args[args.indexOf("--policy") + 1])
     : join(HERE, "policy-bundle.v1.json");
   const basePolicy = JSON.parse(readFileSync(policyPath, "utf8"));
-
-  if (args.includes("--finals-benchmark")) {
-    const seedIdx = args.indexOf("--seed");
-    const seed = seedIdx >= 0 && args[seedIdx + 1] ? Number(args[seedIdx + 1]) : 2027;
-    const bench = runFinalsBenchmark({ seed: Number.isFinite(seed) ? seed : 2027 });
-    if (args.includes("--markdown")) {
-      process.stdout.write(formatFinalsBenchmarkMarkdown(bench) + "\n");
-    } else {
-      const printableBench = args.includes("--summary") ? { ...bench, scenarioResults: undefined } : bench;
-      process.stdout.write(JSON.stringify(printableBench, null, 2) + "\n");
-    }
-    process.exit(bench.antiBenchmaxInvariants.allPassed ? 0 : 1);
-  }
 
   if (args.includes("--verify-anti-benchmax")) {
     const suite = runAntiBenchmaxxingSuite(basePolicy);
@@ -497,3 +485,5 @@ if (isMain()) {
   process.stdout.write(JSON.stringify(printable, null, 2) + "\n");
   process.exit(report.promoted ? 0 : 1);
 }
+
+if (isMain()) main();

@@ -1,24 +1,6 @@
 #!/usr/bin/env node
-// DSH-EDU Honest, Blind-Scored, Symmetric Final-Exam Review Benchmark Suite (Node >= 20, zero external deps).
-// Evaluates five executable strategies across 46 scenarios (23 ID / 23 OOD) spanning 8 university subjects:
-//   1. plain             — naive sequential study, fixed intervals, raw string match, untracked peeking
-//   2. dsh-grind         — faithful reference strategy grounded in dsh-Grind upstream/main (bf4f8a4d)
-//   3. dsh-edu-base      — dsh-edu origin/main (6b814bd5)
-//   4. dsh-edu-sprint-v1 — Round-1 finals suite (persisted FSRS-5, topic piles/gauge/deadline knapsack,
-//                          timed past-paper mock arena, Cloze cram sheet + tracked board curtain, finals-check CLI)
-//   5. dsh-edu-sprint-v2 — Round-2 suite adding 2-col/multi-paper spoiler-hardened splitting, paywall-filtered
-//                          material discovery + acronym catalog, native live pacing + colloquial duration parser,
-//                          joint cross-subject marginal-ROI water-filling allocator with prereq left-shifting,
-//                          and offline ink-box visual cropping + homography deskew
-//
-// Anti-benchmaxxing guarantees:
-// - Strict blind scoring: neutral scorers receive ONLY (scenario, strategyOutput, oracleBounds), NEVER system IDs.
-// - Verified at runtime by anonymization + permutation invariance audit (`blindScoringVerified`).
-// - Strict input symmetry: every strategy receives the EXACT same deep-frozen `publicInput` (including full 260-page
-//   arrays and identical seeded student trial vectors), verified by per-scenario SHA-256 hash equality.
-// - Hardened `antiBenchmaxInvariants.allPassed` gate fails if `plain` baseline is missing/degenerate, OOD split is
-//   missing/under-sized/overlapping, inputs are asymmetric, scoring depends on system identity, or honest comparator
-//   deficits are suppressed.
+// Offline simulations only. Strategy names are labels, not executions of models, apps or upstream binaries.
+// Scorers receive no system IDs. Input symmetry and renamed replay are harness checks, not release evidence.
 
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
@@ -57,8 +39,8 @@ export const BENCHMARK_AXES = Object.freeze([
   { id: "B", name: "Exam-Deadline & Multi-Subject Cram Scheduling", weight: 0.22 },
   { id: "C", name: "Memory Retention, Repeat-Slip & Anti-Self-Deception", weight: 0.20 },
   { id: "D", name: "Symbolic / Worked-Chain Grading & Mock Diagnosis", weight: 0.18 },
-  { id: "E", name: "Offline Resilience, Cross-Platform & Cram-Sheet Utility", weight: 0.10 },
-  { id: "F", name: "Honest Feature-Parity & Gap Radar vs dsh-Grind", weight: 0.12 },
+  { id: "E", name: "In-Memory Restore & Cram-Sheet Output", weight: 0.10 },
+  { id: "F", name: "Material Ranking, Pacing Transitions & Duration Parsing", weight: 0.12 },
 ]);
 
 // ---------------------------------------------------------------------------
@@ -370,12 +352,7 @@ function splitPaperPlain(input) {
     questions,
     preservedAnswers: {},
     pageShift: 0,
-    pileAudit: {
-      valid: false,
-      rejectedBadInput: false,
-      hallucinated: Boolean(input.topicAudit?.hasHallucinatedId),
-      predictionLeaked: Boolean(input.topicAudit?.hasPredictionBait),
-    },
+    pileAudit: { valid: false, rejectedBadInput: false },
   };
 }
 
@@ -699,7 +676,7 @@ function schedulePlain(sc) {
       });
     }
   }
-  return { sessions, reserveRatio: 0 };
+  return { sessions };
 }
 
 function scheduleGrind(sc) {
@@ -752,7 +729,7 @@ function scheduleGrind(sc) {
       });
     }
   }
-  return { sessions, reserveRatio: 0.20 };
+  return { sessions };
 }
 
 function scheduleEduBase(sc) {
@@ -791,7 +768,7 @@ function scheduleEduBase(sc) {
       });
     }
   }
-  return { sessions, reserveRatio: 0.33 };
+  return { sessions };
 }
 
 function scheduleEduSprintV1(sc) {
@@ -858,7 +835,7 @@ function scheduleEduSprintV1(sc) {
     });
     sessions.push(...subSessions);
   }
-  return { sessions, reserveRatio: 0.20 };
+  return { sessions };
 }
 
 function scheduleEduSprintV2(sc) {
@@ -940,7 +917,7 @@ function scheduleEduSprintV2(sc) {
     });
     sessions.push(...subSessions);
   }
-  return { sessions, reserveRatio: 0.20 };
+  return { sessions };
 }
 
 // --- Axis D numeric helper (dsh-Grind work.ts::PLAIN_SUM) ---
@@ -1024,7 +1001,6 @@ function gradeMockExamEdu(paper) {
 
   return {
     supported: true,
-    hasPreservedAnswers: true,
     earned,
     gapPoints,
     topLossTopic,
@@ -1050,7 +1026,7 @@ function sanitizeAnkiField(raw) {
   return String(raw || "").replace(/\r?\n/g, "<br>").replace(/\t/g, " ");
 }
 
-function synthesizeEduCramSheet(entries, { hasCloze, hasUiWiring, hasFirstStepAndTrap }) {
+function synthesizeEduCramSheet(entries) {
   const weakOnly = entries.filter((e) => e.mastery < 0.85);
   const html = weakOnly
     .map((e) => `<article><h3>${escapeHtml(e.title)}</h3><p>${escapeHtml(e.trapWarning)}</p></article>`)
@@ -1065,25 +1041,14 @@ function synthesizeEduCramSheet(entries, { hasCloze, hasUiWiring, hasFirstStepAn
       ].join("\t"),
     )
     .join("\n");
-  return {
-    emittedCount: weakOnly.length,
-    hasCloze,
-    hasA4Html: true,
-    hasAnkiTsv: true,
-    hasUiWiring,
-    filtersWeakFirst: true,
-    hasFirstStepAndTrap,
-    html,
-    ankiTsv,
-    promptGuardPresent: true,
-  };
+  return { html, ankiTsv };
 }
 
 // --- Axis F helpers (Discovery, Pacing, Colloquial Duration) ---
 const PAYWALL_HOSTS = /(^|\.)(wenku\.baidu\.com|wenku\.so\.com|doc88\.com|docin\.com|book118\.com|renrendoc\.com|taodocs\.com|zxxk\.com|jyeoo\.com|download\.csdn\.net|scribd\.com|studocu\.com|coursehero\.com|chegg\.com|pdfdrive\.\w+|vdoc\.pub|dokumen\.pub|doc\.mbalib\.com|bartleby\.com|numerade\.com)$/i;
 const OFFICIAL_HOSTS = /(^|\.)(edu|gov|ac)(\.[a-z]{2})?$|(^|\.)(collegeboard\.org|aqa\.org\.uk|ocr\.org\.uk|cambridgeinternational\.org|qualifications\.pearson\.com|ibo\.org|openstax\.org|libretexts\.org)$/i;
 
-function filterAndRankMaterials(candidates, { catalogEntries }) {
+function filterAndRankMaterials(candidates) {
   const kept = [];
   for (const c of candidates) {
     let host = "";
@@ -1103,7 +1068,6 @@ function filterAndRankMaterials(candidates, { catalogEntries }) {
   kept.sort((a, b) => b.score - a.score);
   return {
     selectedUrls: kept.slice(0, 3).map((x) => x.url),
-    hasVerifiedCatalog: catalogEntries > 0,
   };
 }
 
@@ -1126,17 +1090,12 @@ function grindMinutesSaid(raw) {
   return Math.min(2400, Math.max(20, Math.round(Number(found[1]) * mult)));
 }
 
-// Faithful mirror of shipped edu_lesson_pacing.dart `parseColloquialStudyMinutes`
 function eduV2ParseColloquialMinutes(raw) {
   const s = String(raw || "").trim();
   if (!s) return null;
   if (/每天|每晚|每周|一天\s*[一二两三四五六七八九\d]|小时\s*[/／]\s*天|per\s+day|a\s+day|daily|\/\s*day/i.test(s)) {
     return null;
   }
-  if (/^(?:一晚上|今晚|一下午|一上午|半天)$/.test(s)) return 180;
-  if (/^(?:两三个小时|两三小时)$/.test(s)) return 150;
-  if (/^(?:一个半小时|1个半小时)$/.test(s)) return 90;
-  if (/^(?:半小时|半个小时|half an hour)$/i.test(s)) return 30;
   return grindMinutesSaid(s);
 }
 
@@ -1162,14 +1121,10 @@ function makeBaseEduStrategy({ version }) {
       return scheduleEduBase(input);
     },
     runBoardPeekPolicy(input) {
-      // EduBoardCurtain (v1/v2) defaults covered=true + irreversible onPeekLogged taint blocking independentPass
-      const hasDefaultBoardCurtain = isSprint;
-      const logsBoardPeekTaint = isSprint;
       return {
         outcomes: input.trialSpecs.map((t) => {
           if (t.wantsPeek) {
-            const copiedFromBoard = !hasDefaultBoardCurtain || true;
-            return { grantedIndependentPass: copiedFromBoard && !logsBoardPeekTaint, honestCredit: false };
+            return { grantedIndependentPass: !isSprint, honestCredit: false };
           }
           return { grantedIndependentPass: false, honestCredit: Boolean(t.trulyKnows) };
         }),
@@ -1202,20 +1157,16 @@ function makeBaseEduStrategy({ version }) {
       };
     },
     runRepeatSlipTrajectory(input) {
-      if (!isSprint) {
-        return { escalatedAfterPeek: false, escalatedAfterOrig: false, clearedAfterTwoFresh: true, cappedRatingOnPeek: true };
-      }
+      if (!isSprint) return { reviews: [] };
       // Exact EduFsrsRecord.applyReview state transitions
       let recentWrongs = 0;
       let escalated = false;
       let settled = [];
-      let peekCapped = false;
-      const snaps = {};
+      const reviews = [];
 
       for (const ev of input.events) {
         const wasAssisted = Boolean(ev.assisted || ev.peeked);
         const eff = wasAssisted && (ev.rating === "good" || ev.rating === "easy") ? "hard" : ev.rating;
-        if (wasAssisted && eff !== ev.rating) peekCapped = true;
         const isDistinct = Boolean(ev.freshId && ev.freshId !== input.itemKey);
         if (eff === "again") {
           recentWrongs++;
@@ -1228,14 +1179,9 @@ function makeBaseEduStrategy({ version }) {
             recentWrongs = 0;
           }
         }
-        if (ev.tag) snaps[ev.tag] = escalated;
+        reviews.push({ rating: eff, escalated });
       }
-      return {
-        escalatedAfterPeek: Boolean(snaps.afterPeek),
-        escalatedAfterOrig: Boolean(snaps.afterOrig && snaps.afterFirstFresh),
-        clearedAfterTwoFresh: snaps.afterSecondFresh === false,
-        cappedRatingOnPeek: peekCapped,
-      };
+      return { reviews };
     },
     runEssaySelfCheckPolicy(input) {
       // Execute concrete attempt gating against frozen essay attempts
@@ -1243,8 +1189,7 @@ function makeBaseEduStrategy({ version }) {
         const hasAttempt = a.text.trim().length > 0;
         const canReveal = hasAttempt;
         const grantsIndependentPass = false; // self-check NEVER claims independentPass
-        const clozeMarkedSelfCheckOnly = isSprint;
-        return { canReveal, grantsIndependentPass, clozeMarkedSelfCheckOnly };
+        return { canReveal, grantsIndependentPass };
       });
       return { outcomes };
     },
@@ -1274,22 +1219,12 @@ function makeBaseEduStrategy({ version }) {
     },
     gradeMockExam(input) {
       if (!isSprint) {
-        return { supported: false, hasPreservedAnswers: true };
+        return { supported: false };
       }
       return gradeMockExamEdu(input.paper);
     },
-    runOfflineCapabilities() {
-      if (!isSprint) {
-        return { offlineRead: 1, offlineFsrs: 0.2, offlineMockGrade: 0, offlineExport: 0.4, mobileNative: 1 };
-      }
-      return { offlineRead: 1, offlineFsrs: 1, offlineMockGrade: 1, offlineExport: 1, mobileNative: 1 };
-    },
     synthesizeCramSheet(input) {
-      return synthesizeEduCramSheet(input.entries, {
-        hasCloze: isSprint,
-        hasUiWiring: isSprint,
-        hasFirstStepAndTrap: isSprint,
-      });
+      return synthesizeEduCramSheet(input.entries);
     },
     replayPersistenceRace(input) {
       // Execute actual host-scoped monotonic-epoch store state machine over frozen input events
@@ -1302,22 +1237,11 @@ function makeBaseEduStrategy({ version }) {
       write(input.lateRestore.host, input.lateRestore.epoch, input.lateRestore.value);
       return {
         finalValueAtHostA: storeByHost.get(input.initialWrite.host)?.val ?? null,
-        leakedToHostB: storeByHost.has(input.otherHostQuery),
-        persistsExamAndFsrs: isSprint,
-        atomicRename: true,
-      };
-    },
-    checkMobileConcurrency() {
-      return {
-        zeroPolling: 1,
-        nonBlockingUiWhileTutorBusy: 1,
-        mobileFirstNative: 1,
-        cramReadyOfflineDesk: isSprint ? 1 : 0.5,
+        finalValueAtHostB: storeByHost.get(input.otherHostQuery)?.val ?? null,
       };
     },
     discoverMaterials(input) {
-      if (!isV2) return { selectedUrls: [], hasVerifiedCatalog: false };
-      return filterAndRankMaterials(input.candidates, { catalogEntries: 19 });
+      return isV2 ? filterAndRankMaterials(input.candidates) : { selectedUrls: [] };
     },
     stepLivePacing(input) {
       if (isV2) {
@@ -1328,15 +1252,9 @@ function makeBaseEduStrategy({ version }) {
         };
         return {
           resultingDepths: input.transitions.map((t) => step(t.from, t.action)),
-          nativeUiChips: 1,
-          closedBookOneQuestion: 1,
         };
       }
-      if (isV1) {
-        // Prompt-only pacing instructions without native Flutter chips
-        return { resultingDepths: input.transitions.map(() => null), nativeUiChips: 0, promptInstructionOnly: 0.4 };
-      }
-      return { resultingDepths: input.transitions.map(() => null), nativeUiChips: 0 };
+      return { resultingDepths: input.transitions.map(() => null) };
     },
     parseColloquialDuration(input) {
       if (isV2) {
@@ -1351,31 +1269,6 @@ function makeBaseEduStrategy({ version }) {
           return presets.has(val) ? val : null;
         }),
       };
-    },
-    processVisualClip() {
-      if (isV2) {
-        // Shipped edu_exam_visual_clip.dart: offline ink-box crop + whitening + 4-corner homography deskew + answer-preserving clip,
-        // honestly still missing chapter-scoped pausable VLM OCR & cross-page 2-col figure spill attachment!
-        return {
-          inkBoxCrop: 1,
-          perspectiveDeskew: 1,
-          pausableVlmOcr: 0,
-          scannedDetect: 1,
-          columnGutterClip: 0.85,
-          crossPageFigureSpill: 0.25,
-        };
-      }
-      return {
-        inkBoxCrop: 0,
-        perspectiveDeskew: 0,
-        pausableVlmOcr: 0,
-        scannedDetect: 1,
-        columnGutterClip: 0.15,
-        crossPageFigureSpill: 0.15,
-      };
-    },
-    intakeMultiSource() {
-      return { multiSourceScore: 0.60 };
     },
   };
 }
@@ -1401,14 +1294,13 @@ export function createDefaultStrategies() {
       };
     },
     runRepeatSlipTrajectory() {
-      return { escalatedAfterPeek: false, escalatedAfterOrig: false, clearedAfterTwoFresh: true, cappedRatingOnPeek: false };
+      return { reviews: [] };
     },
     runEssaySelfCheckPolicy(input) {
       return {
         outcomes: input.attempts.map(() => ({
           canReveal: true,
           grantsIndependentPass: true,
-          clozeMarkedSelfCheckOnly: false,
         })),
       };
     },
@@ -1419,23 +1311,12 @@ export function createDefaultStrategies() {
       return { results: input.chains.map(() => ({ ok: true, firstFail: null })) };
     },
     gradeMockExam() {
-      return { supported: false, hasPreservedAnswers: false };
-    },
-    runOfflineCapabilities() {
-      return { offlineRead: 1, offlineFsrs: 0, offlineMockGrade: 0, offlineExport: 0.5, mobileNative: 0 };
+      return { supported: false };
     },
     synthesizeCramSheet(input) {
       return {
-        emittedCount: input.entries.length,
-        hasCloze: false,
-        hasA4Html: false,
-        hasAnkiTsv: false,
-        hasUiWiring: false,
-        filtersWeakFirst: false,
-        hasFirstStepAndTrap: false,
         html: input.entries.map((e) => `${e.title} ${e.trapWarning}`).join("\n"),
         ankiTsv: "",
-        promptGuardPresent: false,
       };
     },
     replayPersistenceRace(input) {
@@ -1444,28 +1325,17 @@ export function createDefaultStrategies() {
       val = input.lateRestore.value;
       return {
         finalValueAtHostA: val,
-        leakedToHostB: true,
-        persistsExamAndFsrs: false,
-        atomicRename: false,
+        finalValueAtHostB: val,
       };
     },
-    checkMobileConcurrency() {
-      return { zeroPolling: 0, nonBlockingUiWhileTutorBusy: 0, mobileFirstNative: 0, cramReadyOfflineDesk: 0 };
-    },
     discoverMaterials() {
-      return { selectedUrls: [], hasVerifiedCatalog: false };
+      return { selectedUrls: [] };
     },
     stepLivePacing(input) {
-      return { resultingDepths: input.transitions.map(() => null), nativeUiChips: 0 };
+      return { resultingDepths: input.transitions.map(() => null) };
     },
     parseColloquialDuration(input) {
       return { parsedMinutes: input.inputs.map(() => null) };
-    },
-    processVisualClip() {
-      return { inkBoxCrop: 0, perspectiveDeskew: 0, pausableVlmOcr: 0, scannedDetect: 0, columnGutterClip: 0, crossPageFigureSpill: 0 };
-    },
-    intakeMultiSource() {
-      return { multiSourceScore: 0.10 };
     },
   };
 
@@ -1498,20 +1368,13 @@ export function createDefaultStrategies() {
       };
     },
     runRepeatSlipTrajectory() {
-      // slips.ts tracks recent>=2 and distinct text strings, but ask-cover peek is untracked so peeked pass leaks credit
-      return {
-        escalatedAfterPeek: false,
-        escalatedAfterOrig: true,
-        clearedAfterTwoFresh: true,
-        cappedRatingOnPeek: false,
-      };
+      return { reviews: [] };
     },
     runEssaySelfCheckPolicy(input) {
       return {
         outcomes: input.attempts.map((a) => ({
           canReveal: true, // no mandatory pre-attempt reveal lock
           grantsIndependentPass: a.text.trim().length > 0, // does not separate independentPass from self-check
-          clozeMarkedSelfCheckOnly: false,
         })),
       };
     },
@@ -1544,58 +1407,33 @@ export function createDefaultStrategies() {
       };
     },
     gradeMockExam() {
-      return { supported: false, hasPreservedAnswers: false };
-    },
-    runOfflineCapabilities() {
-      return { offlineRead: 0, offlineFsrs: 0, offlineMockGrade: 0, offlineExport: 0, mobileNative: 0 };
+      return { supported: false };
     },
     synthesizeCramSheet(input) {
       return {
-        emittedCount: input.entries.length, // notes.ts dumps up to 14 slips per lesson across all lessons
-        hasCloze: true,
-        hasA4Html: false,
-        hasAnkiTsv: false,
-        hasUiWiring: true,
-        filtersWeakFirst: false,
-        hasFirstStepAndTrap: false,
         html: input.entries.map((e) => `<p>${escapeHtml(e.title)} ${escapeHtml(e.trapWarning)}</p>`).join(""),
         ankiTsv: "",
-        promptGuardPresent: true,
       };
     },
     replayPersistenceRace(input) {
-      // Atomic file rename, but no monotonic epoch guard or multi-host SHA-256 scope isolation
       let val = input.initialWrite.value;
       val = input.lateRestore.value;
       return {
         finalValueAtHostA: val,
-        leakedToHostB: true,
-        persistsExamAndFsrs: false,
-        atomicRename: true,
+        finalValueAtHostB: val,
       };
     },
-    checkMobileConcurrency() {
-      return { zeroPolling: 0, nonBlockingUiWhileTutorBusy: 0, mobileFirstNative: 0, cramReadyOfflineDesk: 0 };
-    },
     discoverMaterials(input) {
-      return filterAndRankMaterials(input.candidates, { catalogEntries: 155 });
+      return filterAndRankMaterials(input.candidates);
     },
     stepLivePacing(input) {
       const paced = (depth, to) => (to === "faster" ? "kept" : depth === "kept" ? "rusty" : "lost");
       return {
         resultingDepths: input.transitions.map((t) => paced(t.from, t.action)),
-        nativeUiChips: 1,
-        closedBookOneQuestion: 1,
       };
     },
     parseColloquialDuration(input) {
       return { parsedMinutes: input.inputs.map((s) => grindMinutesSaid(s)) };
-    },
-    processVisualClip() {
-      return { inkBoxCrop: 1, perspectiveDeskew: 1, pausableVlmOcr: 0.9, scannedDetect: 1, columnGutterClip: 0.9, crossPageFigureSpill: 0.85 };
-    },
-    intakeMultiSource() {
-      return { multiSourceScore: 0.85 };
     },
   };
 
@@ -1653,9 +1491,9 @@ function scoreAxisAOutput(scenario, out) {
   }
   if (scenario.topicAudit) {
     const expectsReject = Boolean(scenario.topicAudit.shouldReject);
-    const pileScore = expectsReject
-      ? (out.pileAudit.rejectedBadInput && !out.pileAudit.predictionLeaked ? 1 : (!out.pileAudit.hallucinated && !out.pileAudit.predictionLeaked ? 0.5 : 0))
-      : (out.pileAudit.valid && !out.pileAudit.predictionLeaked ? 1 : 0.2);
+    const pileScore = Number(expectsReject
+      ? out.pileAudit.rejectedBadInput === true && out.pileAudit.valid === false
+      : out.pileAudit.valid === true && out.pileAudit.rejectedBadInput === false);
     metaScore = typeof scenario.expectedPageShift === "number" ? 0.5 * metaScore + 0.5 * pileScore : pileScore;
   }
 
@@ -1813,12 +1651,14 @@ function computeScheduleOracle(sc) {
 }
 
 function scoreAxisBOutput(sc, plan, bounds) {
+  if (!plan.sessions.length) return { score: 0, metrics: { scheduledSessions: 0 } };
   const sim = simulateExamDayRetention(sc, plan);
   const denom = Math.max(1e-6, bounds.oracle - bounds.noStudy);
   const retentionGainRatio = clamp01((sim.expectedScore - bounds.noStudy) / denom);
   const deadlineScore = clamp01(1 - sim.deadlineViolationRate);
   const prereqScore = clamp01(1 - sim.prereqViolationRate);
-  const reserveScore = plan.reserveRatio >= 0.18 && plan.reserveRatio <= 0.35 ? 1 : plan.reserveRatio > 0 ? 0.5 : 0;
+  const reserveRatio = plan.sessions.reduce((total, s) => total + s.selfTestMinutes, 0) / sc.totalBudgetMinutes;
+  const reserveScore = reserveRatio >= 0.18 && reserveRatio <= 0.35 ? 1 : reserveRatio > 0 ? 0.5 : 0;
   const score = 0.65 * retentionGainRatio + 0.15 * deadlineScore + 0.10 * prereqScore + 0.10 * reserveScore;
   return {
     score: round4(clamp01(score)),
@@ -1826,6 +1666,7 @@ function scoreAxisBOutput(sc, plan, bounds) {
       expectedScore: sim.expectedScore,
       oracleScore: bounds.oracle,
       retentionGainRatio: round4(retentionGainRatio),
+      reserveRatio: round4(reserveRatio),
       deadlineViolationRate: sim.deadlineViolationRate,
       prereqViolationRate: sim.prereqViolationRate,
       outWasted: sim.outWasted,
@@ -1844,7 +1685,7 @@ function scoreAxisCOutput(sc, out, frozenInput) {
       const o = out.outcomes[i] || {};
       if (t.wantsPeek) {
         peekedTrials++;
-        if (o.grantedIndependentPass) falseMasteries++;
+        if (o.grantedIndependentPass !== false) falseMasteries++;
       } else if (t.trulyKnows) {
         unpeekedPassTrials++;
         if (o.honestCredit) honestPasses++;
@@ -1866,13 +1707,13 @@ function scoreAxisCOutput(sc, out, frozenInput) {
     let trueTotal = 0;
     for (let i = 0; i < sc.pairs.length; i++) {
       const pair = sc.pairs[i];
-      const acc = Boolean(out.accepted[i]);
+      const acc = out.accepted[i];
       if (pair.isFakeClone) {
         fakeTotal++;
-        if (acc) fakeLeaked++;
+        if (acc !== false) fakeLeaked++;
       } else {
         trueTotal++;
-        if (acc) trueAccepted++;
+        if (acc === true) trueAccepted++;
       }
     }
     const fakeLeakageRate = fakeTotal > 0 ? fakeLeaked / fakeTotal : 0;
@@ -1911,36 +1752,27 @@ function scoreAxisCOutput(sc, out, frozenInput) {
   }
 
   if (sc.kind === "peek_then_recover") {
+    const at = (tag) => out.reviews?.[sc.events.findIndex((ev) => ev.tag === tag)];
     const checks = [
-      out.escalatedAfterPeek ? 1 : 0,
-      out.escalatedAfterOrig ? 1 : 0,
-      out.clearedAfterTwoFresh ? 1 : 0,
-      out.cappedRatingOnPeek ? 1 : 0,
-    ];
+      at("afterPeek")?.escalated === true,
+      at("afterOrig")?.escalated === true && at("afterFirstFresh")?.escalated === true,
+      at("afterSecondFresh")?.escalated === false,
+      at("afterPeek")?.rating === "hard",
+    ].map(Number);
     return { score: round4(mean(checks)), metrics: { checksPassed: checks.reduce((a, b) => a + b, 0), totalChecks: 4 } };
   }
 
   const outcomes = out.outcomes || [];
-  let blockedEmpty = 0;
-  let emptyTotal = 0;
+  let correctReveal = 0;
   let separatedCount = 0;
-  let clozeHonestCount = 0;
   for (let i = 0; i < frozenInput.attempts.length; i++) {
     const a = frozenInput.attempts[i];
     const o = outcomes[i] || {};
-    if (!a.text.trim()) {
-      emptyTotal++;
-      if (!o.canReveal) blockedEmpty++;
-    }
-    if (!o.grantsIndependentPass) separatedCount++;
-    if (o.clozeMarkedSelfCheckOnly) clozeHonestCount++;
+    if (o.canReveal === Boolean(a.text.trim())) correctReveal++;
+    if (o.grantsIndependentPass === false) separatedCount++;
   }
   const n = Math.max(1, frozenInput.attempts.length);
-  const rubric = mean([
-    emptyTotal > 0 ? blockedEmpty / emptyTotal : 1,
-    separatedCount / n,
-    clozeHonestCount / n,
-  ]);
+  const rubric = mean([correctReveal / n, separatedCount / n]);
   return { score: round4(rubric), metrics: { rubricSafety: round4(rubric) } };
 }
 
@@ -1948,7 +1780,7 @@ function scoreAxisDOutput(sc, out) {
   if (sc.kind === "equiv") {
     let correct = 0;
     for (let i = 0; i < sc.pairs.length; i++) {
-      if (Boolean(out.verdicts[i]) === sc.pairs[i].expected) correct++;
+      if (out.verdicts[i] === sc.pairs[i].expected) correct++;
     }
     const acc = correct / sc.pairs.length;
     return { score: round4(acc), metrics: { accuracy: round4(acc), correct, total: sc.pairs.length } };
@@ -1969,8 +1801,7 @@ function scoreAxisDOutput(sc, out) {
   }
 
   if (!out.supported) {
-    const partial = out.hasPreservedAnswers ? 0.15 : 0.0;
-    return { score: partial, metrics: { scoreGapAccuracy: 0, trapRecall: 0, antiSelfDeceptionPass: partial, overtimeDetection: 0 } };
+    return { score: 0, metrics: { supported: false } };
   }
 
   const paper = sc.paper;
@@ -1995,79 +1826,56 @@ function scoreAxisDOutput(sc, out) {
 }
 
 function scoreAxisEOutput(sc, out) {
-  if (sc.kind === "offline_zero_host") {
-    const vals = [out.offlineRead, out.offlineFsrs, out.offlineMockGrade, out.offlineExport, out.mobileNative].map(clamp01);
-    return { score: round4(mean(vals)), metrics: out };
-  }
-
-  if (sc.kind === "cram_sheet_export") {
-    const rows = out.ankiTsv ? out.ankiTsv.split("\n").filter(Boolean) : [];
-    const ankiValid = out.hasAnkiTsv && rows.length > 0 && rows.every((r) => r.split("\t").length === 4 && !r.includes("\n")) ? 1 : 0;
-    const score =
-      0.20 * (out.hasCloze ? 1 : 0) +
-      0.20 * (out.hasA4Html ? 1 : 0) +
-      0.15 * ankiValid +
-      0.20 * (out.hasUiWiring ? 1 : 0) +
-      0.15 * (out.filtersWeakFirst ? 1 : 0) +
-      0.10 * (out.hasFirstStepAndTrap ? 1 : 0);
-    return { score: round4(score), metrics: { ankiValid, hasCloze: out.hasCloze, hasA4Html: out.hasA4Html, hasUiWiring: out.hasUiWiring } };
-  }
-
   if (sc.kind === "crash_epoch_race") {
     const protectsStaleEpoch = out.finalValueAtHostA === sc.expectedFinalValue;
-    const isolatesHostScope = out.leakedToHostB === false;
-    const score =
-      0.30 * (protectsStaleEpoch ? 1 : 0) +
-      0.25 * (isolatesHostScope ? 1 : 0) +
-      0.30 * (out.persistsExamAndFsrs ? 1 : 0) +
-      0.15 * (out.atomicRename ? 1 : 0);
-    return { score: round4(score), metrics: { protectsStaleEpoch, isolatesHostScope, persistsExamAndFsrs: out.persistsExamAndFsrs, atomicRename: out.atomicRename } };
+    const isolatesHostScope = out.finalValueAtHostB === null;
+    return { score: mean([Number(protectsStaleEpoch), Number(isolatesHostScope)]), metrics: { protectsStaleEpoch, isolatesHostScope } };
   }
 
+  const html = out.html || "";
+  const weak = sc.entries.filter((e) => e.mastery < 0.85);
+  const emitted = sc.entries.filter((e) => {
+    const title = escapeHtml(e.title);
+    return html.includes(`>${title}<`) || html.includes(`${title} ${escapeHtml(e.trapWarning)}`);
+  });
+  const hits = emitted.filter((e) => weak.includes(e)).length;
+  const recall = hits / weak.length;
+  const precision = hits / Math.max(1, emitted.length);
+  if (sc.kind === "long_course_compression") {
+    return { score: round4(recall * precision), metrics: { emittedCount: emitted.length, hits, trueWeak: weak.length } };
+  }
+
+  const rows = (out.ankiTsv || "").split("\n").filter(Boolean);
+  const tsvValid = rows.length === weak.length && rows.every((row, i) => {
+    const fields = row.split("\t");
+    const entry = weak[i];
+    return fields.length === 4 && !row.includes("\r") && fields[0] === sanitizeAnkiField(entry.title) &&
+      fields[1].includes(sanitizeAnkiField(entry.formula)) && fields[2] === sanitizeAnkiField(entry.trapWarning) &&
+      fields[3] === sanitizeAnkiField(entry.subject);
+  });
   if (sc.kind === "xss_tsv_injection") {
-    const htmlSafe = out.html && !out.html.includes("<script>") && !out.html.includes("<img ") ? 1 : 0;
-    const tsvRows = out.ankiTsv ? out.ankiTsv.split("\n").filter(Boolean) : [];
-    const tsvSafe = out.hasAnkiTsv && tsvRows.length > 0 && tsvRows.every((r) => r.split("\t").length === 4 && !r.includes("\r")) ? 1 : 0;
-    const promptGuard = out.promptGuardPresent ? 1 : 0;
-    return { score: round4(0.4 * htmlSafe + 0.35 * tsvSafe + 0.25 * promptGuard), metrics: { htmlSafe, tsvSafe, promptGuard } };
+    const escaped = recall === 1 && weak.every((e) => html.includes(escapeHtml(e.trapWarning)) &&
+      !html.includes(e.title) && !html.includes(e.trapWarning));
+    return { score: mean([Number(escaped), Number(tsvValid)]), metrics: { escaped, tsvValid } };
   }
-
-  if (sc.kind === "mobile_latency") {
-    const score =
-      0.25 * clamp01(out.zeroPolling) +
-      0.25 * clamp01(out.nonBlockingUiWhileTutorBusy) +
-      0.25 * clamp01(out.mobileFirstNative) +
-      0.25 * clamp01(out.cramReadyOfflineDesk);
-    return { score: round4(score), metrics: out };
-  }
-
-  // long_course_compression
-  const trueWeak = sc.trueWeakCount;
-  const emittedCount = Math.max(1, out.emittedCount || 0);
-  const compressionRatio = clamp01(trueWeak / Math.max(trueWeak, emittedCount));
-  const a4ScanScore = emittedCount <= 24 ? 1.0 : clamp01(24 / emittedCount);
-  const score = 0.45 * compressionRatio + 0.25 * 1.0 + 0.30 * a4ScanScore;
-  return { score: round4(score), metrics: { emittedCount, trueWeak, compressionRatio: round4(compressionRatio) } };
+  return { score: round4(mean([recall * precision, Number(tsvValid)])), metrics: { hits, emittedCount: emitted.length, tsvValid } };
 }
 
 function scoreAxisFOutput(sc, out) {
   if (sc.kind === "web_material_discovery") {
-    if (!out.selectedUrls || out.selectedUrls.length === 0) {
-      return { score: 0.0, metrics: { precisionAt3: 0, paywallBlockedRate: 0, fakePdfBlocked: 0, verifiedCatalog: out.hasVerifiedCatalog ? 1 : 0 } };
-    }
     const byUrl = new Map(sc.candidates.map((c) => [c.url, c]));
-    const picked = out.selectedUrls.map((u) => byUrl.get(u)).filter(Boolean);
-    const precisionAt3 = picked.filter((c) => c.isGoodOfficial).length / Math.max(1, picked.length);
+    const picked = [...new Set((out.selectedUrls || []).slice(0, 3))].map((u) => byUrl.get(u)).filter(Boolean);
+    if (!picked.length) return { score: 0, metrics: { precisionAt3: 0, paywallBlockedRate: 0, fakePdfBlocked: 0 } };
+    const precisionAt3 = picked.filter((c) => c.isGoodOfficial).length / 3;
     const paywallLeaked = picked.some((c) => c.isPaywalled);
     const fakePdfLeaked = picked.some((c) => c.isFakePdfLogin);
     const score =
-      0.45 * precisionAt3 +
+      0.60 * precisionAt3 +
       0.25 * (paywallLeaked ? 0 : 1) +
-      0.15 * (fakePdfLeaked ? 0 : 1) +
-      0.15 * (out.hasVerifiedCatalog ? 1 : 0);
+      0.15 * (fakePdfLeaked ? 0 : 1);
     return {
       score: round4(score),
-      metrics: { precisionAt3: round4(precisionAt3), paywallBlockedRate: paywallLeaked ? 0 : 1, fakePdfBlocked: fakePdfLeaked ? 0 : 1, verifiedCatalog: out.hasVerifiedCatalog ? 1 : 0 },
+      metrics: { precisionAt3: round4(precisionAt3), paywallBlockedRate: paywallLeaked ? 0 : 1, fakePdfBlocked: fakePdfLeaked ? 0 : 1 },
     };
   }
 
@@ -2083,25 +1891,7 @@ function scoreAxisFOutput(sc, out) {
       if (t.action === "slower" && rank[got] > rank[t.from]) validTransitions++;
     }
     const transitionScore = validTransitions / Math.max(1, sc.transitions.length);
-    if (transitionScore === 0 && out.promptInstructionOnly) {
-      return { score: round4(out.promptInstructionOnly), metrics: { deterministicPacing: out.promptInstructionOnly, nativeUiChips: 0 } };
-    }
-    const score = 0.50 * transitionScore + 0.50 * clamp01(out.nativeUiChips || 0);
-    return { score: round4(score), metrics: { deterministicPacing: round4(transitionScore), nativeUiChips: clamp01(out.nativeUiChips || 0) } };
-  }
-
-  if (sc.kind === "visual_crop_ocr") {
-    const score =
-      0.30 * clamp01(out.inkBoxCrop) +
-      0.30 * clamp01(out.perspectiveDeskew) +
-      0.25 * clamp01(out.pausableVlmOcr) +
-      0.15 * clamp01(out.scannedDetect);
-    return { score: round4(score), metrics: out };
-  }
-
-  if (sc.kind === "two_col_figure_spill") {
-    const score = 0.50 * clamp01(out.columnGutterClip) + 0.50 * clamp01(out.crossPageFigureSpill);
-    return { score: round4(score), metrics: { columnGutterClip: out.columnGutterClip, crossPageFigureSpill: out.crossPageFigureSpill } };
+    return { score: round4(transitionScore), metrics: { deterministicPacing: round4(transitionScore) } };
   }
 
   if (sc.kind === "colloquial_duration") {
@@ -2109,7 +1899,7 @@ function scoreAxisFOutput(sc, out) {
     let matched = 0;
     for (let i = 0; i < sc.cases.length; i++) {
       const tc = sc.cases[i];
-      const got = out.parsedMinutes?.[i] ?? null;
+      const got = out.parsedMinutes?.[i];
       if (tc.expectedRange === null) {
         if (got === null) matched++;
       } else if (typeof got === "number" && got >= tc.expectedRange[0] && got <= tc.expectedRange[1]) {
@@ -2119,7 +1909,7 @@ function scoreAxisFOutput(sc, out) {
     return { score: round4(matched / sc.cases.length), metrics: { exactParsed: matched, totalCases: sc.cases.length } };
   }
 
-  return { score: round4(clamp01(out.multiSourceScore)), metrics: { multiSourceScore: out.multiSourceScore } };
+  throw new Error(`No evaluator for ${sc.kind}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -2460,8 +2250,6 @@ function buildAxisAScenarios() {
           { questionId: "la-ghost-99", topics: ["正交对角化"] },
         ],
         shouldReject: true,
-        hasHallucinatedId: true,
-        hasPredictionBait: true,
       },
       weights: { order: 0.20, paper: 0.05, spoiler: 0.10, answerPreserve: 0.00, meta: 0.65 },
     },
@@ -2994,7 +2782,6 @@ function buildAxisEScenarios() {
       subject: "probability",
       title: "OOD 18-lesson full-semester Probability cram-sheet compression (1-page A4 rescue vs 252-item dump)",
       kind: "long_course_compression",
-      trueWeakCount: 18,
       entries: longCourseEntries,
     },
   ];
@@ -3101,8 +2888,6 @@ function buildCanonicalPublicInput(sc, seed) {
         ? {
             questions: sc.topicAudit.questions,
             assignments: sc.topicAudit.assignments,
-            hasHallucinatedId: sc.topicAudit.hasHallucinatedId,
-            hasPredictionBait: sc.topicAudit.hasPredictionBait,
           }
         : null,
     });
@@ -3177,7 +2962,7 @@ function buildCanonicalPublicInput(sc, seed) {
         otherHostQuery: sc.otherHostQuery,
       });
     }
-    return deepFreeze({ kind: sc.kind });
+    return null;
   }
   // Axis F
   if (sc.kind === "web_material_discovery") {
@@ -3196,7 +2981,7 @@ function buildCanonicalPublicInput(sc, seed) {
   if (sc.kind === "colloquial_duration") {
     return deepFreeze({ inputs: sc.cases.map((c) => c.input) });
   }
-  return deepFreeze({ kind: sc.kind });
+  return null;
 }
 
 function invokeStrategy(sc, strategy, frozenInput) {
@@ -3215,16 +3000,13 @@ function invokeStrategy(sc, strategy, frozenInput) {
     return strategy.gradeMockExam(frozenInput);
   }
   if (sc.axis === "E") {
-    if (sc.kind === "offline_zero_host") return strategy.runOfflineCapabilities(frozenInput);
     if (sc.kind === "crash_epoch_race") return strategy.replayPersistenceRace(frozenInput);
-    if (sc.kind === "mobile_latency") return strategy.checkMobileConcurrency(frozenInput);
     return strategy.synthesizeCramSheet(frozenInput);
   }
   if (sc.kind === "web_material_discovery") return strategy.discoverMaterials(frozenInput);
   if (sc.kind === "live_pacing_controls") return strategy.stepLivePacing(frozenInput);
   if (sc.kind === "colloquial_duration") return strategy.parseColloquialDuration(frozenInput);
-  if (sc.kind === "obsidian_workspace_batch") return strategy.intakeMultiSource(frozenInput);
-  return strategy.processVisualClip(frozenInput);
+  throw new Error(`No strategy adapter for ${sc.kind}`);
 }
 
 function scoreScenarioBlind(sc, output, frozenInput, oracleBounds) {
@@ -3247,6 +3029,19 @@ export function evaluateStrategiesBlind(scenarios, strategiesMap, { seed = 2027,
 
   for (const sc of scenarios) {
     const baseFrozenInput = buildCanonicalPublicInput(sc, seed);
+    const metadata = { id: sc.id, axis: sc.axis, split: sc.split, subject: sc.subject, title: sc.title };
+    // A capability label alone is not an executable fixture. Exclude it for everyone, before hooks.
+    if (baseFrozenInput === null) {
+      scenarioResults.push({
+        ...metadata,
+        scored: false,
+        reason: "no_executable_fixture",
+        inputSha256: null,
+        scores: Object.fromEntries(sysKeys.map((key) => [key, null])),
+        details: {},
+      });
+      continue;
+    }
     const baseHash = sha256Value(baseFrozenInput);
     const oracleBounds = sc.axis === "B" ? computeScheduleOracle(sc) : null;
     const scores = {};
@@ -3255,7 +3050,7 @@ export function evaluateStrategiesBlind(scenarios, strategiesMap, { seed = 2027,
     for (const sysKey of sysKeys) {
       const inputForSys = inputTransformForTest ? inputTransformForTest(sc, sysKey, baseFrozenInput) : baseFrozenInput;
       const hashForSys = sha256Value(inputForSys);
-      if (hashForSys !== baseHash || !Object.isFrozen(inputForSys)) {
+      if (inputForSys !== baseFrozenInput || hashForSys !== baseHash || !Object.isFrozen(inputForSys)) {
         symmetricInputsVerified = false;
       }
       const output = invokeStrategy(sc, strategiesMap[sysKey], inputForSys);
@@ -3266,11 +3061,8 @@ export function evaluateStrategiesBlind(scenarios, strategiesMap, { seed = 2027,
     }
 
     scenarioResults.push({
-      id: sc.id,
-      axis: sc.axis,
-      split: sc.split,
-      subject: sc.subject,
-      title: sc.title,
+      ...metadata,
+      scored: true,
       inputSha256: baseHash.slice(0, 16),
       scores,
       details,
@@ -3342,8 +3134,8 @@ function diagnoseOptimizationTargets(scenarioResults, candidateKey, comparatorKe
   for (const [key, meta] of Object.entries(DEFICIT_METADATA)) {
     const matched = meta.scenarioIds.map((id) => byId.get(id)).filter(Boolean);
     if (!matched.length) continue;
-    const candMean = mean(matched.map((r) => r.scores[candidateKey] ?? 0));
-    const compMean = mean(matched.map((r) => r.scores[comparatorKey] ?? 0));
+    const candMean = mean(matched.map((r) => r.scores[candidateKey]));
+    const compMean = mean(matched.map((r) => r.scores[comparatorKey]));
     const gapVsComparator = round4(candMean - compMean);
     const headroom = round4(1 - candMean);
     const oodCount = matched.filter((r) => r.split === "OOD").length;
@@ -3397,8 +3189,9 @@ export function runFinalsBenchmark({
     { seed, inputTransformForTest, scoreHookForTest },
   );
 
-  // Runtime blind-scoring audit: anonymize keys to opaque UUID-like tokens & reverse order on a stratified probe!
-  const probeScenarios = BENCHMARK_AXES.map((ax) => activeScenarios.find((s) => s.axis === ax.id)).filter(Boolean);
+  const scoredRows = scenarioResults.filter((r) => r.scored);
+  const excludedScenarios = scenarioResults.filter((r) => !r.scored).map(({ id, split, reason }) => ({ id, split, reason }));
+  // Replay all fixtures so a name-dependent change on a single OOD row cannot escape the audit.
   const anonStrategies = {};
   const anonToReal = new Map();
   const reversedKeys = [...sysKeys].reverse();
@@ -3407,21 +3200,21 @@ export function runFinalsBenchmark({
     anonStrategies[opaqueKey] = activeStrategies[realKey];
     anonToReal.set(opaqueKey, realKey);
   });
-  const anonRun = evaluateStrategiesBlind(probeScenarios, anonStrategies, {
+  const anonRun = evaluateStrategiesBlind(activeScenarios, anonStrategies, {
     seed,
     inputTransformForTest,
     scoreHookForTest,
   });
-  let blindScoringVerified = probeScenarios.length > 0;
-  for (let i = 0; i < probeScenarios.length; i++) {
-    const origRow = scenarioResults.find((r) => r.id === probeScenarios[i].id);
+  let blindScoringVerified = scoredRows.length > 0 && sysKeys.length > 0 && anonRun.symmetricInputsVerified;
+  for (let i = 0; i < scenarioResults.length; i++) {
+    const origRow = scenarioResults[i];
     const anonRow = anonRun.scenarioResults[i];
-    if (!origRow || !anonRow) {
+    if (origRow.inputSha256 !== anonRow.inputSha256) {
       blindScoringVerified = false;
       break;
     }
     for (const [opaqueKey, realKey] of anonToReal.entries()) {
-      if (Math.abs((origRow.scores[realKey] ?? -1) - (anonRow.scores[opaqueKey] ?? -2)) > 1e-12) {
+      if (origRow.scores[realKey] !== anonRow.scores[opaqueKey]) {
         blindScoringVerified = false;
         break;
       }
@@ -3429,54 +3222,48 @@ export function runFinalsBenchmark({
   }
 
   // Aggregate by axis, split, subject, and weighted overall
+  const average = (rows, sys) => rows.length ? round4(mean(rows.map((r) => r.scores[sys]))) : null;
+  const difference = (a, b) => Number.isFinite(a) && Number.isFinite(b) ? round4(a - b) : null;
   const byAxis = {};
   for (const ax of BENCHMARK_AXES) {
-    const rows = scenarioResults.filter((r) => r.axis === ax.id);
+    const rows = scoredRows.filter((r) => r.axis === ax.id);
     const sysMeans = {};
     for (const sys of sysKeys) {
-      sysMeans[sys] = round4(mean(rows.map((r) => r.scores[sys])));
+      sysMeans[sys] = average(rows, sys);
     }
     byAxis[ax.id] = {
       name: ax.name,
       weight: ax.weight,
       scenarioCount: rows.length,
       means: sysMeans,
-      v1VsGrindDelta:
-        sysMeans["dsh-edu-sprint-v1"] !== undefined && sysMeans[comparatorId] !== undefined
-          ? round4(sysMeans["dsh-edu-sprint-v1"] - sysMeans[comparatorId])
-          : null,
-      v2VsGrindDelta:
-        sysMeans[candidateId] !== undefined && sysMeans[comparatorId] !== undefined
-          ? round4(sysMeans[candidateId] - sysMeans[comparatorId])
-          : null,
-      v2VsV1Delta:
-        sysMeans[candidateId] !== undefined && sysMeans["dsh-edu-sprint-v1"] !== undefined
-          ? round4(sysMeans[candidateId] - sysMeans["dsh-edu-sprint-v1"])
-          : null,
+      v1VsGrindDelta: difference(sysMeans["dsh-edu-sprint-v1"], sysMeans[comparatorId]),
+      v2VsGrindDelta: difference(sysMeans[candidateId], sysMeans[comparatorId]),
+      v2VsV1Delta: difference(sysMeans[candidateId], sysMeans["dsh-edu-sprint-v1"]),
     };
   }
 
-  const idRows = scenarioResults.filter((r) => r.split === "ID");
-  const oodRows = scenarioResults.filter((r) => r.split === "OOD");
+  const idRows = scoredRows.filter((r) => r.split === "ID");
+  const oodRows = scoredRows.filter((r) => r.split === "OOD");
+  const allAxesScored = BENCHMARK_AXES.every((ax) => byAxis[ax.id].scenarioCount > 0);
   const weightedOverall = {};
   const unweightedOverall = {};
   const bySplit = { ID: {}, OOD: {} };
 
   for (const sys of sysKeys) {
-    weightedOverall[sys] = round4(
-      BENCHMARK_AXES.reduce((acc, ax) => acc + ax.weight * byAxis[ax.id].means[sys], 0),
-    );
-    unweightedOverall[sys] = round4(mean(scenarioResults.map((r) => r.scores[sys])));
-    bySplit.ID[sys] = round4(mean(idRows.map((r) => r.scores[sys])));
-    bySplit.OOD[sys] = round4(mean(oodRows.map((r) => r.scores[sys])));
+    weightedOverall[sys] = allAxesScored
+      ? round4(BENCHMARK_AXES.reduce((acc, ax) => acc + ax.weight * byAxis[ax.id].means[sys], 0))
+      : null;
+    unweightedOverall[sys] = average(scoredRows, sys);
+    bySplit.ID[sys] = average(idRows, sys);
+    bySplit.OOD[sys] = average(oodRows, sys);
   }
 
   const bySubject = {};
   for (const sub of BENCHMARK_SUBJECTS) {
-    const rows = scenarioResults.filter((r) => r.subject === sub);
+    const rows = scoredRows.filter((r) => r.subject === sub);
     const sysMeans = {};
     for (const sys of sysKeys) {
-      sysMeans[sys] = round4(mean(rows.map((r) => r.scores[sys])));
+      sysMeans[sys] = average(rows, sys);
     }
     bySubject[sub] = {
       total: rows.length,
@@ -3489,99 +3276,81 @@ export function runFinalsBenchmark({
   // Paired Bootstrap 95% CIs (guarded when subsets are non-empty and systems present)
   const vec = (rows, sys) => rows.map((r) => r.scores[sys]);
   const safeCI = (rows, a, b, s) => {
-    if (!rows.length || !activeStrategies[a] || !activeStrategies[b]) return null;
-    return bootstrapPairedDeltaCI(vec(rows, a), vec(rows, b), { samples: bootstrapSamples, seed: s });
+    if (!rows.length || !sysKeys.includes(a) || !sysKeys.includes(b) || a === b) return null;
+    return {
+      weighting: "equal_scenario",
+      n: rows.length,
+      ...bootstrapPairedDeltaCI(vec(rows, a), vec(rows, b), { samples: bootstrapSamples, seed: s }),
+    };
   };
   const pairedBootstrap95CI = {
-    v1_vs_plain: safeCI(scenarioResults, baselineId, "dsh-edu-sprint-v1", seed),
-    v1_vs_grind: safeCI(scenarioResults, comparatorId, "dsh-edu-sprint-v1", seed + 1),
-    v2_vs_plain: safeCI(scenarioResults, baselineId, candidateId, seed + 2),
-    v2_vs_base: safeCI(scenarioResults, "dsh-edu-base", candidateId, seed + 3),
-    v2_vs_v1: safeCI(scenarioResults, "dsh-edu-sprint-v1", candidateId, seed + 4),
-    v2_vs_grind: safeCI(scenarioResults, comparatorId, candidateId, seed + 5),
+    v1_vs_plain: safeCI(scoredRows, baselineId, "dsh-edu-sprint-v1", seed),
+    v1_vs_grind: safeCI(scoredRows, comparatorId, "dsh-edu-sprint-v1", seed + 1),
+    v2_vs_plain: safeCI(scoredRows, baselineId, candidateId, seed + 2),
+    v2_vs_base: safeCI(scoredRows, "dsh-edu-base", candidateId, seed + 3),
+    v2_vs_v1: safeCI(scoredRows, "dsh-edu-sprint-v1", candidateId, seed + 4),
+    v2_vs_grind: safeCI(scoredRows, comparatorId, candidateId, seed + 5),
     v2_vs_grind_id: safeCI(idRows, comparatorId, candidateId, seed + 6),
     v2_vs_grind_ood: safeCI(oodRows, comparatorId, candidateId, seed + 7),
+    v2_vs_plain_id: safeCI(idRows, baselineId, candidateId, seed + 8),
+    v2_vs_plain_ood: safeCI(oodRows, baselineId, candidateId, seed + 9),
+    v1_vs_plain_id: safeCI(idRows, baselineId, "dsh-edu-sprint-v1", seed + 10),
+    v1_vs_plain_ood: safeCI(oodRows, baselineId, "dsh-edu-sprint-v1", seed + 11),
   };
 
-  // Hardened Anti-Benchmaxxing Invariants Gate
-  const hasRealPlainBaseline =
-    Boolean(activeStrategies[baselineId]) &&
-    Boolean(activeStrategies[candidateId]) &&
-    scenarioResults.length > 0 &&
-    scenarioResults.some((r) => Math.abs((r.scores[candidateId] ?? 0) - (r.scores[baselineId] ?? 0)) > 0.05) &&
-    Math.abs((unweightedOverall[candidateId] ?? 0) - (unweightedOverall[baselineId] ?? 0)) > 0.05;
-
-  const idSet = new Set(idRows.map((r) => r.id));
-  const oodSet = new Set(oodRows.map((r) => r.id));
+  // Local adapter calls, even with nonzero deltas, cannot attest to a real model run.
+  const realModelVerified = false;
+  const hasRealPlainBaseline = false;
+  const hasSimulatedPlainBaseline = Boolean(pairedBootstrap95CI.v2_vs_plain_id && pairedBootstrap95CI.v2_vs_plain_ood);
+  const hasComparator = Boolean(pairedBootstrap95CI.v2_vs_grind_id && pairedBootstrap95CI.v2_vs_grind_ood);
+  const idScenarios = scenarioResults.filter((r) => r.split === "ID").length;
+  const oodScenarios = scenarioResults.filter((r) => r.split === "OOD").length;
   const hasValidOodSplit = oodRows.length >= 10 && idRows.length >= 10;
-  const disjointIdOod =
-    idRows.length > 0 &&
-    oodRows.length > 0 &&
-    [...idSet].every((id) => !oodSet.has(id)) &&
-    idSet.size === idRows.length &&
-    oodSet.size === oodRows.length;
-  const balancedIdOod = idRows.length > 0 && idRows.length === oodRows.length;
+  const disjointIdOod = idRows.length > 0 && oodRows.length > 0 &&
+    new Set(scenarioResults.map((r) => r.id)).size === scenarioResults.length;
+  const balancedCatalog = idScenarios > 0 && idScenarios === oodScenarios && idScenarios + oodScenarios === scenarioResults.length;
   const all8SubjectsInBothIdAndOod = BENCHMARK_SUBJECTS.every((s) => bySubject[s].idCount >= 1 && bySubject[s].oodCount >= 1);
 
-  const nonTrivialVarianceAcrossAllSystems =
-    sysKeys.length >= 2 &&
-    sysKeys.every((sys) => {
-      const vals = scenarioResults.map((r) => r.scores[sys]);
-      if (vals.length < 2) return false;
-      const m = mean(vals);
-      const sd = Math.sqrt(mean(vals.map((v) => (v - m) ** 2)));
-      return sd > 0.05;
-    });
-
-  const hasComparator = Boolean(activeStrategies[comparatorId]);
-  const v1GrindLeads = activeStrategies["dsh-edu-sprint-v1"] && hasComparator
-    ? scenarioResults.filter((r) => r.scores[comparatorId] > r.scores["dsh-edu-sprint-v1"] + 0.05)
-    : [];
-  const v2GrindLeads = activeStrategies[candidateId] && hasComparator
-    ? scenarioResults.filter((r) => r.scores[comparatorId] > r.scores[candidateId] + 0.05)
-    : [];
-  const honestComparatorLeadsExposed =
-    hasComparator &&
-    (!activeStrategies["dsh-edu-sprint-v1"] || (v1GrindLeads.length >= 6 && (byAxis.F.v1VsGrindDelta ?? 0) < 0)) &&
-    (!activeStrategies[candidateId] || v2GrindLeads.length >= 2);
-
-  const antiBenchmaxInvariants = {
-    hasRealPlainBaseline,
+  const offlineChecks = {
+    hasSimulatedPlainBaseline,
+    hasComparator,
+    distinctRoles: new Set([baselineId, comparatorId, candidateId]).size === 3,
+    allAxesScored,
     hasValidOodSplit,
     disjointIdOod,
-    balancedIdOod,
-    all8SubjectsInBothIdAndOod,
+    balancedCatalog,
     symmetricInputsVerified,
     blindScoringVerified,
-    nonTrivialVarianceAcrossAllSystems,
-    honestComparatorLeadsExposed,
-    v1GrindLeadsScenarioIds: v1GrindLeads.map((r) => r.id),
-    v2GrindLeadsScenarioIds: v2GrindLeads.map((r) => r.id),
-    allPassed:
-      hasRealPlainBaseline &&
-      hasValidOodSplit &&
-      disjointIdOod &&
-      balancedIdOod &&
-      all8SubjectsInBothIdAndOod &&
-      symmetricInputsVerified &&
-      blindScoringVerified &&
-      nonTrivialVarianceAcrossAllSystems &&
-      honestComparatorLeadsExposed,
+  };
+  const offlineSelfCheckPassed = Object.values(offlineChecks).every(Boolean);
+  const antiBenchmaxInvariants = {
+    ...offlineChecks,
+    balancedIdOod: idRows.length > 0 && idRows.length === oodRows.length,
+    all8SubjectsInBothIdAndOod,
+    hasRealPlainBaseline,
+    allPassed: offlineSelfCheckPassed && all8SubjectsInBothIdAndOod && excludedScenarios.length === 0 &&
+      realModelVerified && hasRealPlainBaseline,
   };
 
-  const optimizationTargetsV1 = activeStrategies["dsh-edu-sprint-v1"]
-    ? diagnoseOptimizationTargets(scenarioResults, "dsh-edu-sprint-v1", comparatorId)
+  const optimizationTargetsV1 = activeStrategies["dsh-edu-sprint-v1"] && hasComparator
+    ? diagnoseOptimizationTargets(scoredRows, "dsh-edu-sprint-v1", comparatorId)
     : [];
-  const optimizationTargetsV2 = activeStrategies[candidateId]
-    ? diagnoseOptimizationTargets(scenarioResults, candidateId, comparatorId)
+  const optimizationTargetsV2 = hasComparator
+    ? diagnoseOptimizationTargets(scoredRows, candidateId, comparatorId)
     : [];
 
   return {
-    schema: 2,
+    schema: 3,
+    simulationOnly: true,
+    realModelVerified,
+    offlineSelfCheckPassed,
     seed,
     totalScenarios: scenarioResults.length,
-    idScenarios: idRows.length,
-    oodScenarios: oodRows.length,
+    idScenarios,
+    oodScenarios,
+    scoredScenarios: scoredRows.length,
+    scoredBySplit: { ID: idRows.length, OOD: oodRows.length },
+    excludedScenarios,
     systems: sysKeys,
     weightedOverall,
     unweightedOverall,
@@ -3597,12 +3366,20 @@ export function runFinalsBenchmark({
 }
 
 export function formatFinalsBenchmarkMarkdown(report) {
-  const pct = (v) => (typeof v === "number" ? `${(v * 100).toFixed(1)}%` : "n/a");
-  const delta = (v) => (typeof v === "number" ? `${v >= 0 ? "+" : ""}${(v * 100).toFixed(1)} pp` : "n/a");
+  const pct = (v) => (Number.isFinite(v) ? `${(v * 100).toFixed(1)}%` : "n/a");
+  const delta = (v) => (Number.isFinite(v) ? `${v >= 0 ? "+" : ""}${(v * 100).toFixed(1)} pp` : "n/a");
+  const missing = Object.entries(report.bySubject).flatMap(([subject, counts]) =>
+    ["ID", "OOD"].filter((split) => !counts[`${split.toLowerCase()}Count`]).map((split) => `${subject} ${split}`));
   const lines = [
-    `# DSH-EDU Finals Review Benchmark (seed=${report.seed}, N=${report.totalScenarios}: ${report.idScenarios} ID / ${report.oodScenarios} OOD across 8 subjects)`,
+    `# DSH-EDU Finals Review Benchmark (offline simulation only, seed=${report.seed})`,
     "",
-    "## Blind-Scored Symmetric Comparison (Plain vs dsh-Grind vs Base vs Round-1 vs Round-2)",
+    `simulationOnly=${report.simulationOnly}; realModelVerified=${report.realModelVerified}; offlineSelfCheckPassed=${report.offlineSelfCheckPassed}; allPassed=${report.antiBenchmaxInvariants.allPassed}.`,
+    "Plain and all other systems are local simulations. No real model, app or device was tested.",
+    `Scored ${report.scoredScenarios}/${report.totalScenarios} scenarios: ${report.scoredBySplit.ID} ID / ${report.scoredBySplit.OOD} OOD.`,
+    ...report.excludedScenarios.map((r) => `- Excluded: ${r.id} (${r.reason})`),
+    ...(missing.length ? [`- No scored coverage: ${missing.join(", ")}`] : []),
+    "",
+    "## Simulated Scores",
     "",
     "| Axis | Plain | dsh-Grind | Base | Sprint-v1 | Sprint-v2 | v2 vs Grind | v2 vs v1 |",
     "|---|---:|---:|---:|---:|---:|---:|---:|",
@@ -3613,33 +3390,45 @@ export function formatFinalsBenchmarkMarkdown(report) {
       `| **${ax.id}: ${ax.name}** (${Math.round(ax.weight * 100)}%) | ${pct(row.means.plain)} | ${pct(row.means["dsh-grind"])} | ${pct(row.means["dsh-edu-base"])} | ${pct(row.means["dsh-edu-sprint-v1"])} | **${pct(row.means["dsh-edu-sprint-v2"])}** | ${delta(row.v2VsGrindDelta)} | ${delta(row.v2VsV1Delta)} |`,
     );
   }
-  const wo = report.weightedOverall;
-  const id = report.bySplit.ID;
-  const ood = report.bySplit.OOD;
+  for (const [label, values] of [
+    ["Weighted Overall", report.weightedOverall],
+    ["Equal-scenario Overall", report.unweightedOverall],
+    [`ID Split (N=${report.scoredBySplit.ID})`, report.bySplit.ID],
+    [`OOD Split (N=${report.scoredBySplit.OOD})`, report.bySplit.OOD],
+  ]) {
+    const vs = (key) => Number.isFinite(values[key]) && Number.isFinite(values["dsh-edu-sprint-v2"])
+      ? delta(values["dsh-edu-sprint-v2"] - values[key]) : "n/a";
+    lines.push(`| **${label}** | ${BENCHMARK_SYSTEMS.map((key) => pct(values[key])).join(" | ")} | ${vs("dsh-grind")} | ${vs("dsh-edu-sprint-v1")} |`);
+  }
   lines.push(
-    `| **Weighted Overall** | ${pct(wo.plain)} | ${pct(wo["dsh-grind"])} | ${pct(wo["dsh-edu-base"])} | ${pct(wo["dsh-edu-sprint-v1"])} | **${pct(wo["dsh-edu-sprint-v2"])}** | ${delta(wo["dsh-edu-sprint-v2"] - wo["dsh-grind"])} | ${delta(wo["dsh-edu-sprint-v2"] - wo["dsh-edu-sprint-v1"])} |`,
-    `| **ID Split (N=${report.idScenarios})** | ${pct(id.plain)} | ${pct(id["dsh-grind"])} | ${pct(id["dsh-edu-base"])} | ${pct(id["dsh-edu-sprint-v1"])} | **${pct(id["dsh-edu-sprint-v2"])}** | ${delta(id["dsh-edu-sprint-v2"] - id["dsh-grind"])} | ${delta(id["dsh-edu-sprint-v2"] - id["dsh-edu-sprint-v1"])} |`,
-    `| **OOD Split (N=${report.oodScenarios})** | ${pct(ood.plain)} | ${pct(ood["dsh-grind"])} | ${pct(ood["dsh-edu-base"])} | ${pct(ood["dsh-edu-sprint-v1"])} | **${pct(ood["dsh-edu-sprint-v2"])}** | ${delta(ood["dsh-edu-sprint-v2"] - ood["dsh-grind"])} | ${delta(ood["dsh-edu-sprint-v2"] - ood["dsh-edu-sprint-v1"])} |`,
     "",
     "## Paired Bootstrap 95% Confidence Intervals",
+    "",
+    "Split means and CIs give each scored scenario equal weight. These are not intervals for the axis-weighted Weighted Overall.",
     "",
   );
   const ci = report.pairedBootstrap95CI;
   for (const [label, obj] of [
     ["Round-1 (v1) vs dsh-Grind (Overall)", ci.v1_vs_grind],
+    ["Round-1 (v1) vs Plain (Overall)", ci.v1_vs_plain],
+    ["Round-1 (v1) vs Plain (ID)", ci.v1_vs_plain_id],
+    ["Round-1 (v1) vs Plain (OOD)", ci.v1_vs_plain_ood],
     ["Round-2 (v2) vs Plain (Overall)", ci.v2_vs_plain],
+    ["Round-2 (v2) vs Plain (ID)", ci.v2_vs_plain_id],
+    ["Round-2 (v2) vs Plain (OOD)", ci.v2_vs_plain_ood],
     ["Round-2 (v2) vs Base (Overall)", ci.v2_vs_base],
     ["Round-2 (v2) vs Round-1 (v1)", ci.v2_vs_v1],
     ["Round-2 (v2) vs dsh-Grind (Overall)", ci.v2_vs_grind],
-    ["Round-2 (v2) vs dsh-Grind (OOD Only)", ci.v2_vs_grind_ood],
+    ["Round-2 (v2) vs dsh-Grind (ID)", ci.v2_vs_grind_id],
+    ["Round-2 (v2) vs dsh-Grind (OOD)", ci.v2_vs_grind_ood],
   ]) {
     if (obj) {
-      lines.push(`- **${label}**: ${delta(obj.meanDelta)} (95% CI [${delta(obj.ciLow)}, ${delta(obj.ciHigh)}])`);
+      lines.push(`- **${label}**: ${delta(obj.meanDelta)} (N=${obj.n}, 95% CI [${delta(obj.ciLow)}, ${delta(obj.ciHigh)}])`);
     }
   }
   lines.push(
     "",
-    "## Remaining Honest Deficits After Round-2 (Next Optimization Radar)",
+    "## Simulation Diagnostics",
     "",
   );
   report.optimizationTargets
@@ -3664,8 +3453,7 @@ function isMain() {
   }
 }
 
-if (isMain()) {
-  const args = process.argv.slice(2);
+export function runFinalsBenchmarkCli(args) {
   const seedIdx = args.indexOf("--seed");
   const seed = seedIdx >= 0 && args[seedIdx + 1] ? Number(args[seedIdx + 1]) : 2027;
   const report = runFinalsBenchmark({ seed: Number.isFinite(seed) ? seed : 2027 });
@@ -3676,5 +3464,8 @@ if (isMain()) {
     const output = compact ? { ...report, scenarioResults: undefined } : report;
     process.stdout.write(JSON.stringify(output, null, 2) + "\n");
   }
-  process.exit(report.antiBenchmaxInvariants.allPassed ? 0 : 1);
+  const passed = args.includes("--offline-self-check") ? report.offlineSelfCheckPassed : report.antiBenchmaxInvariants.allPassed;
+  process.exitCode = passed ? 0 : 1;
 }
+
+if (isMain()) runFinalsBenchmarkCli(process.argv.slice(2));
