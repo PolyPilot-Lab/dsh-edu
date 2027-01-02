@@ -13,7 +13,7 @@ body:
     attributes:
       label: DSH-EDU 版本
       description: 设置 › 关于 里那个版本号
-      placeholder: 0.6.0-alpha (101020619)
+      placeholder: 0.7.0-alpha (101020815)
     validations:
       required: true
 

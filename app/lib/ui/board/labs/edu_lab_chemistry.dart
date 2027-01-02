@@ -17,7 +17,7 @@ import '../../../feel/feel.dart';
 import '../../common/stylus_slider.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
-import '../edu_board_labs.dart' show EduBoardInteractiveZone;
+import '../edu_board_interaction.dart';
 
 class EduChemistryLabWidget extends StatefulWidget {
   const EduChemistryLabWidget({
@@ -56,6 +56,7 @@ class _EduChemistryLabWidgetState extends State<EduChemistryLabWidget> {
 
   void _update(EduChemistryLabSpec next, {String? report}) {
     if (next == _state) return;
+    EduBoardGestureLock.edited(context);
     setState(() => _state = next);
     if (report != null) widget.onInteractionReport?.call(report);
   }

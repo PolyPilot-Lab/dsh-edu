@@ -17,6 +17,8 @@ import 'package:path_provider/path_provider.dart';
 import '../board/edu_board_archive.dart';
 import '../board/edu_math_expr.dart';
 import '../state/edu_host_scope.dart';
+import '../state/hosts_state.dart' show activeHostProvider;
+import '../state/sessions_state.dart' show currentSessionProvider;
 import '../state/study_ledger_state.dart';
 import 'edu_bookshelf_model.dart';
 import 'edu_bookshelf_store.dart';
@@ -982,7 +984,19 @@ class EduSprintController extends Notifier<EduActiveSprint?> {
   }
 
   @override
-  EduActiveSprint? build() => null;
+  EduActiveSprint? build() {
+    // The queue outlives ChatScreen when another desktop surface replaces it.
+    ref.listen(currentSessionProvider, (_, next) {
+      if (next != _sessionId) end();
+    });
+    ref.listen(activeHostProvider, (previous, next) {
+      if (previous != next) end();
+    });
+    ref.listen(eduHostScopeProvider, (previous, next) {
+      if (previous != next) end();
+    });
+    return null;
+  }
 
   /// Public read-only snapshot of the current active sprint, if any.
   EduActiveSprint? get activeSprint => state;

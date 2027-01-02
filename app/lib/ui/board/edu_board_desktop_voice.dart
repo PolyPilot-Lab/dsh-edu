@@ -634,10 +634,10 @@ class EduPlaybackSpeedPill extends StatelessWidget {
     final accent = chalk ? const Color(0xFF7CC4FF) : scheme.primary;
     final isDefault = (speed - 1.0).abs() < 0.01;
     final bg = isDefault
-        ? (chalk ? const Color(0xFF1F332B).withValues(alpha: 0.95) : scheme.surface.withValues(alpha: 0.95))
+        ? (chalk ? scheme.surfaceContainerLow.withValues(alpha: 0.95) : scheme.surface.withValues(alpha: 0.95))
         : accent.withValues(alpha: chalk ? 0.20 : 0.12);
     final border = isDefault
-        ? (chalk ? const Color(0xFF45665A) : scheme.outlineVariant)
+        ? scheme.outlineVariant
         : accent.withValues(alpha: chalk ? 0.72 : 0.55);
     final fg = isDefault ? (chalk ? const Color(0xFFEEF5F0) : scheme.onSurface) : accent;
     final label = formatEduPlaybackSpeed(speed);
@@ -799,16 +799,16 @@ class _EduDesktopVoiceCapsuleState extends State<EduDesktopVoiceCapsule> {
     final scheme = theme.colorScheme;
     final colors = theme.extension<DshColors>() ?? DshColors.of(context);
     final bg = widget.chalk
-        ? const Color(0xFF1F332B).withValues(alpha: 0.96)
+        ? scheme.surfaceContainerLow.withValues(alpha: 0.96)
         : scheme.surface.withValues(alpha: 0.96);
-    final border = widget.chalk ? const Color(0xFF45665A) : scheme.outlineVariant;
+    final border = scheme.outlineVariant;
     final fg = widget.chalk ? const Color(0xFFEEF5F0) : scheme.onSurface;
     final subFg = widget.chalk ? const Color(0xFFAEC5BA) : colors.textTertiary;
     final accent = widget.chalk ? const Color(0xFF7CC4FF) : scheme.primary;
     final liveGreen = widget.chalk ? const Color(0xFF6EE7B7) : const Color(0xFF16A34A);
     final dangerFg = widget.chalk ? const Color(0xFFFF9080) : const Color(0xFFDB4B37);
     final inputBg = widget.chalk
-        ? const Color(0xFF14231D).withValues(alpha: 0.9)
+        ? scheme.surface.withValues(alpha: 0.9)
         : scheme.surfaceContainerHighest.withValues(alpha: 0.55);
 
     Widget wrapTheme(Widget child) => identical(theme, baseTheme) ? child : Theme(data: theme, child: child);
