@@ -62,7 +62,7 @@ class EduBoardStudy {
         return saved.message ?? '学习账本写入失败，请检查存储空间后重试。';
       }
       if (result.outcome == EduGateOutcome.selfChecked) {
-        if (saved.item?.status == StudyItemStatus.assistedOrGap) return '本轮已看提示，已记为受助状态。';
+        if (saved.item?.status == StudyItemStatus.assistedOrGap) return '本轮看过提示，还需换题独立做对。';
       } else {
         score?.call(result.outcome == EduGateOutcome.independentPass);
       }

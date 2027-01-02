@@ -787,7 +787,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
                   side: BorderSide(color: palette.amber.withValues(alpha: palette.isDark ? 0.55 : 0.45)),
                 ),
                 icon: const Icon(AppIcons.preview, size: 16),
-                label: const Text('查看解析（记为提示）'),
+                label: const Text('看解析（不算独立过）'),
               ),
             ],
           ),
@@ -814,15 +814,15 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
       bannerFg = palette.onMasteryContainer;
       bannerIcon = AppIcons.success;
       bannerTitle = '独立过关 · 记忆已巩固';
-      bannerSubtitle = verification?.detail ?? '闭卷核验通过，计入独立掌握。';
+      bannerSubtitle = verification?.detail ?? '闭卷核验通过。';
     } else if (isRevealed) {
       bannerBg = palette.amberContainer;
       bannerFg = palette.onAmberContainer;
       bannerIcon = AppIcons.warning;
-      bannerTitle = _blockedByRevealBanner ? '已查看解析 · 本题不计入独立过关' : '已展开解析（记为提示）';
+      bannerTitle = _blockedByRevealBanner ? '已看解析 · 本题不算独立过' : '已看解析（不算独立过）';
       bannerSubtitle = _blockedByRevealBanner
-          ? '防自欺保护已生效：查看解析后的正确输入仅作跟练记录，请标出错因待下次独立复测。'
-          : '防自欺保护：本题不计入独立过关，请诚实标记卡住的错因标签。';
+          ? '看过解析后答对仅作跟练，请标出错因，下次独立再测一次。'
+          : '本题不算独立过关，标一下卡住的原因，方便下次重点练。';
     } else {
       bannerBg = palette.teacherRedContainer;
       bannerFg = palette.onTeacherRedContainer;
@@ -979,7 +979,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
               key: EduMicroRetestSheet.nextButtonKey,
               onPressed: session.canCommitCurrent ? () => _handleCommitAndAdvance(session, index) : null,
               icon: Icon(_session.isLastItem ? AppIcons.chart : AppIcons.forward, size: 16),
-              label: Text(_session.isLastItem ? '查看复盘战报' : '下一题'),
+              label: Text(_session.isLastItem ? '查看复盘小结' : '下一题'),
             ),
           ),
         ],
@@ -1018,14 +1018,14 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      '3 分钟微复测 · 复盘战报',
+                      '3 分钟微复测 · 复盘小结',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleMedium?.copyWith(color: palette.ink, fontWeight: FontWeight.w700),
                     ),
                   ),
                   IconButton(
-                    tooltip: '关闭战报',
+                    tooltip: '关闭小结',
                     visualDensity: VisualDensity.compact,
                     onPressed: _handleClose,
                     icon: Icon(AppIcons.close, size: 18, color: palette.inkSecondary),
@@ -1075,7 +1075,7 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
                                       }
                                     },
                               icon: const Icon(AppIcons.askAi, size: 16),
-                              label: Text(dominant == null ? '请 AI 导师出进阶变式' : '把薄弱点发给 AI 导师特训'),
+                              label: Text(dominant == null ? '请 AI 导师出进阶变式' : '针对薄弱点再练几道'),
                             ),
                           ],
                         ),

@@ -96,7 +96,7 @@ void main() {
       );
 
       expect(find.text('闭卷复测 · 讲解已收起'), findsOneWidget);
-      expect(find.text('无提示独立做对这道换结构新题，原题即标记为 ✓ 独立过'), findsOneWidget);
+      expect(find.text('不看提示独立做对这道新题，原题就算过关'), findsOneWidget);
       expect(find.textContaining('换结构说明：'), findsOneWidget);
 
       // Tap quick math symbol chips and verify clean insertion.
@@ -209,7 +209,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('✓ 独立过 · 已加入明日复测'), findsNothing);
-      expect(find.text('已参考提示完成 · 不计入「独立过」'), findsOneWidget);
+      expect(find.text('看过提示 · 不算独立过'), findsOneWidget);
       expect(results, hasLength(1));
       expect(results.single.outcome, EduGateOutcome.peekedHint);
     });
@@ -497,7 +497,7 @@ void main() {
       expect(completed.single.outcome, isNot(EduGateOutcome.independentPass));
       expect(completed.single.outcome, EduGateOutcome.needsReview);
       expect(find.text('✓ 独立过 · 已加入明日复测'), findsNothing);
-      expect(find.text('已多次试错或看过提示，本题不计独立过，请换一道新变式检验'), findsOneWidget);
+      expect(find.text('试错多次或看过提示，本题不算独立过，请换一道新变式再测'), findsOneWidget);
     });
 
     testWidgets('QA-C P0-1 & QA-A P2-1: initiallyPeeked locks independentPass and onClose wires header × and 完成 · 回到白板', (
@@ -533,7 +533,7 @@ void main() {
 
       expect(results, hasLength(1));
       expect(results.single.outcome, EduGateOutcome.peekedHint);
-      expect(find.text('已多次试错或看过提示，本题不计独立过，请换一道新变式检验'), findsOneWidget);
+      expect(find.text('试错多次或看过提示，本题不算独立过，请换一道新变式再测'), findsOneWidget);
 
       // Completed banner exposes primary 完成 · 回到白板 button wired to onClose.
       final doneCloseFinder = find.byKey(const ValueKey('edu-closed-book-done-close'));

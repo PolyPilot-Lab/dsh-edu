@@ -954,7 +954,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
       ),
       const SizedBox(height: 6),
       Text(
-        '无提示独立做对这道换结构新题，原题即标记为 ✓ 独立过',
+        '不看提示独立做对这道新题，原题就算过关',
         style: theme.textTheme.bodySmall?.copyWith(
           color: palette.inkMuted,
           height: 1.42,
@@ -1635,7 +1635,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
                   textStyle: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
                 ),
                 icon: const Icon(AppIcons.tip, size: 14),
-                label: const Text('偷看一步提示'),
+                label: const Text('看一步提示'),
               ),
           ],
         ),
@@ -1685,7 +1685,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
             textStyle: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600, fontSize: 13),
           ),
           icon: Icon(AppIcons.tip, size: 14, color: palette.inkSecondary),
-          label: const Text('偷看一步提示'),
+          label: const Text('看一步提示'),
         ),
       TextButton(
         key: const ValueKey('edu-closed-book-skip'),
@@ -1741,41 +1741,41 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
         AppIcons.success,
         '✓ 独立过 · 已加入明日复测',
         _confident == false
-            ? '无提示答对了这道变式（你标记了「不太确定」，明日复测会再帮你确认稳固度）。'
-            : '无提示独立完成换结构变式，已记录为掌握证据。',
+            ? '不看提示答对了这道变式（你标了「不太确定」，明天再测一次确认）。'
+            : '不看提示独立做对了这道变式题。',
       ),
       EduGateOutcome.peekedHint => (
         tokens.warnBg,
         tokens.warnBorder,
         tokens.warnFg,
         AppIcons.tip,
-        '已参考提示完成 · 不计入「独立过」',
-        '已多次试错或看过提示，本题不计独立过，请换一道新变式检验',
+        '看过提示 · 不算独立过',
+        '试错多次或看过提示，本题不算独立过，请换一道新变式再测',
       ),
       EduGateOutcome.selfChecked => (
         palette.accentSoft,
         palette.accent.withValues(alpha: palette.isDark ? 0.45 : 0.30),
         palette.accent,
         AppIcons.completed,
-        '已自评写全 · 记为自评完成',
-        '主观题核对完成（不自动计入「独立过」），已纳入复习追踪。',
+        '已自评写全',
+        '主观题已核对完成（不算客观题独立过），后续可继续复习。',
       ),
       EduGateOutcome.needsReview => (
         _cappedRetryPass ? tokens.warnBg : tokens.errBg,
         _cappedRetryPass ? tokens.warnBorder : tokens.errBorder,
         _cappedRetryPass ? tokens.warnFg : tokens.errFg,
         _cappedRetryPass ? AppIcons.tip : AppIcons.warning,
-        _cappedRetryPass ? '已试错后答对 · 不计入「独立过」' : '已加入待复盘清单',
+        _cappedRetryPass ? '试错后答对 · 不算独立过' : '已加入待复盘清单',
         _cappedRetryPass
-            ? '已多次试错或看过提示，本题不计独立过，请换一道新变式检验'
-            : '回顾关键步骤后再用换结构新题闭卷复测一次。',
+            ? '试错多次或看过提示，本题不算独立过，请换一道新变式再测'
+            : '回顾关键步骤后，换一道新题闭卷再测一次。',
       ),
       EduGateOutcome.skipped => (
         palette.pillBg,
         palette.pillBorder,
         palette.inkSecondary,
         AppIcons.stepSkipped,
-        '已跳过本题 · 不计入掌握',
+        '已跳过本题',
         '可随时回到原题或稍后继续闭卷复测。',
       ),
     };

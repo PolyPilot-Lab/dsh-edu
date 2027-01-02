@@ -298,10 +298,10 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
     final guardrailInk = assisted ? palette.onAmberContainer : palette.onMasteryContainer;
     final guardrailIcon = assisted ? AppIcons.warning : AppIcons.verified;
     final guardrailText = switch (cpState) {
-      EduFeynmanCheckpointState(peeked: true) => '本步已偷看板书 · 取消独立分',
-      EduFeynmanCheckpointState(hasBoundaryHint: true) => '本步已获条件提示 · 取消独立分',
-      EduFeynmanCheckpointState(hasConceptHint: true) => '本步已获概念提示 · 取消独立分',
-      _ => compact ? '盲讲独立计分' : '防自欺护栏开启 · 盲讲独立计分',
+      EduFeynmanCheckpointState(peeked: true) => '看过原板书 · 不算独立',
+      EduFeynmanCheckpointState(hasBoundaryHint: true) => '看过条件提示 · 不算独立',
+      EduFeynmanCheckpointState(hasConceptHint: true) => '看过概念提示 · 不算独立',
+      _ => compact ? '合书独立讲' : '合书自讲 · 独立计分',
     };
 
     return Padding(
@@ -527,7 +527,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
     bool refExpanded,
   ) {
     final textTheme = Theme.of(context).textTheme;
-    final peekToggleLabel = refExpanded ? '收起原板书（本步已记为偷看）' : (cpState.peeked ? '重新展开原板书（本步已记为偷看）' : '偷看原板书（将取消本步独立分）');
+    final peekToggleLabel = refExpanded ? '收起原板书（已看）' : (cpState.peeked ? '展开原板书（已看）' : '查看原板书（不算独立）');
 
     return Container(
       decoration: BoxDecoration(
@@ -592,7 +592,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        refExpanded ? '原板书已展开（防自欺护栏：本步不再计入独立讲透）' : '老师原板书已隐藏 — 请先合书用自己的话讲一遍',
+                        refExpanded ? '原板书已展开（这一步不算独立讲透）' : '原板书已收起 — 先合书用自己的话讲一遍',
                         style: textTheme.labelMedium?.copyWith(
                           color: refExpanded ? palette.onAmberContainer : palette.inkSecondary,
                           fontWeight: FontWeight.w600,
@@ -774,7 +774,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
     final badgeInk = passed ? palette.onMasteryContainer : palette.onAmberContainer;
     final statusLabel = switch (score) {
       EduFeynmanRubricScore(passedIndependently: true) => '独立讲透',
-      _ when score.flags.contains(EduFeynmanDiagnosticFlag.peekedReference) => '已偷看 · 非独立',
+      _ when score.flags.contains(EduFeynmanDiagnosticFlag.peekedReference) => '已看板书 · 非独立',
       _ when score.flags.any((flag) => flag.isHint) => '已获提示 · 非独立',
       _ => '待补强',
     };
@@ -967,7 +967,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                     border: report.peekedCount > 0 ? palette.amber : palette.hairline,
                     foreground: report.peekedCount > 0 ? palette.onAmberContainer : palette.inkSecondary,
                     icon: report.peekedCount > 0 ? AppIcons.warning : AppIcons.lock,
-                    label: '偷看板书 ${report.peekedCount} 关',
+                    label: '看过板书 ${report.peekedCount} 关',
                   ),
                 ],
               ),
