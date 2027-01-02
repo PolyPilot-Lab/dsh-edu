@@ -3,6 +3,7 @@
 // focused, with a short confirmation that stays clear of the composer. A
 // picked skill always goes out as a message, never as a look-alike command.
 
+import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/edu/edu_exam_splitter.dart';
 import 'package:dsh_app/edu/edu_workspace_bridge.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
@@ -23,6 +24,8 @@ import 'package:dsh_app/ui/edu/edu_sprint_bar.dart';
 import 'package:dsh_app/ui/edu/edu_study_desk.dart';
 import 'package:dsh_app/ui/phone/phone_skill_detail_page.dart';
 import 'package:dsh_app/ui/safe_mode/engine_failure_card.dart';
+import 'package:dsh_app/ui/session/session_detail_page.dart';
+import 'package:dsh_app/ui/shell/home_shell.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
@@ -33,6 +36,7 @@ import '../desktop/support.dart' show desktopApp, desktopOverrides, useDesktop;
 import '../phone/support.dart' as phone;
 import '../remote/traffic/fake_host.dart' show FakeHost, FakeTunnelCarrier;
 import '../safe_mode/support.dart';
+import '../shell/adaptive/support.dart' show homeOverrides, useWindow;
 import 'support/harness.dart';
 
 Future<ProviderContainer> _pump(WidgetTester tester, ChatHarness harness) async {
@@ -81,8 +85,10 @@ void main() {
     expect(find.byKey(composerCornerNoticeKey), findsOneWidget);
     expect(find.text(composerInsertedText), findsOneWidget);
     final screen = tester.view.physicalSize / tester.view.devicePixelRatio;
+    final header = tester.getRect(find.byKey(const ValueKey('chat-header-bar')));
     final popup = tester.getRect(find.byKey(composerCornerNoticeKey));
     expect(popup.right, moreOrLessEquals(screen.width - 16, epsilon: 1));
+    expect(popup.top, greaterThanOrEqualTo(header.bottom));
     expect(popup.top, lessThan(screen.height * 0.35));
     expect(popup.width, lessThan(screen.width * 0.7));
     expect(popup.bottom, lessThan(tester.getRect(find.byType(Composer)).top));
@@ -164,17 +170,24 @@ void main() {
     );
     await pumpFrames(tester);
     final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+    container.read(eduBoardActiveSurfaceProvider.notifier).set(EduBoardSurface.chalkboard);
     container.read(eduBoardSplitOpenProvider.notifier).open();
     container.read(eduBoardChatRailCollapsedProvider.notifier).set(false);
     await pumpFrames(tester, 10);
     container.read(composerInsertProvider.notifier).request(ComposerInsert.skill('pdf', sessionId: 's1'));
     await pumpFrames(tester, 4);
 
+    final slot = tester.getRect(find.byKey(const ValueKey('edu-chat-split-slot')));
     final header = tester.getRect(find.byKey(const ValueKey('chat-header-bar')));
     final popup = tester.getRect(find.byKey(composerCornerNoticeKey));
     expect(tester.getSize(find.byKey(const ValueKey('edu-board-split-slot'))).width, greaterThan(0));
+    expect(popup.left, greaterThanOrEqualTo(slot.left));
+    expect(popup.right, lessThanOrEqualTo(slot.right));
     expect(popup.top, greaterThanOrEqualTo(header.bottom), reason: 'header $header, popup $popup');
     expect(find.byKey(const ValueKey('chat-edu-board')).hitTestable(), findsOneWidget);
+    final fill = tester.widget<Material>(find.byKey(composerCornerNoticeKey)).color!;
+    expect(fill.computeLuminance(), lessThan(0.25), reason: 'chalkboard rail theme must override light app theme');
+    expect(fill.g, greaterThan(fill.r), reason: 'chalkboard rail popup must carry chalkboard green tint');
 
     await tester.tap(find.byKey(composerCornerNoticeKey));
     await tester.pump();
@@ -191,6 +204,185 @@ void main() {
     expect(confirmation.top, greaterThanOrEqualTo(sprint.bottom), reason: 'sprint $sprint, popup $confirmation');
     expect(find.byKey(const ValueKey('edu-sprint-bar-next')).hitTestable(), findsOneWidget);
   });
+
+  testWidgets('non-EDU desktop anchors confirmation inside chat column clear of SessionDetailPage panel', (
+    tester,
+  ) async {
+    useDesktop(tester, const Size(1440, 900));
+    mockClipboard(tester);
+    await tester.pumpWidget(
+      desktopApp(overrides: [...desktopOverrides(panelOpen: true), eduEditionProvider.overrideWithValue(false)]),
+    );
+    await pumpFrames(tester, 6);
+    expect(find.byType(SessionDetailPage), findsOneWidget);
+
+    final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+    container.read(composerInsertProvider.notifier).request(ComposerInsert.skill('pdf', sessionId: 's1'));
+    await pumpFrames(tester, 4);
+
+    final chatRect = tester.getRect(find.byType(ChatScreen));
+    final headerRect = tester.getRect(find.byKey(const ValueKey('chat-header-bar')));
+    final panelRect = tester.getRect(find.byType(SessionDetailPage));
+    final popupRect = tester.getRect(find.byKey(composerCornerNoticeKey));
+    expect(popupRect.right, moreOrLessEquals(chatRect.right - 16, epsilon: 1));
+    expect(popupRect.right, lessThanOrEqualTo(headerRect.right));
+    expect(popupRect.right, lessThan(panelRect.left));
+    expect(popupRect.overlaps(panelRect), isFalse);
+  });
+
+  testWidgets('landscape phone inside HomeShell clears right cutout safe area and rising keyboard', (tester) async {
+    useWindow(tester, const Size(844, 390), left: 48, right: 48);
+    mockClipboard(tester);
+    await tester.pumpWidget(
+      testApp(
+        HomeShell(chatBuilder: (openDrawer) => ChatScreen(onOpenDrawer: openDrawer, backdrop: false)),
+        overrides: [...homeOverrides(session: 's1'), eduEditionProvider.overrideWithValue(true)],
+      ),
+    );
+    await pumpFrames(tester, 6);
+
+    final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+    container.read(eduSprintControllerProvider.notifier).start(
+      subject: '数学',
+      allQuestions: splitExamText('1. 计算 2+2 的结果是多少？\n2. 计算 3+3 的结果是多少？'),
+      minutes: 25,
+      sessionId: 's1',
+    );
+    await pumpFrames(tester, 3);
+
+    container.read(composerInsertProvider.notifier).request(ComposerInsert.skill('pdf', sessionId: 's1'));
+    await pumpFrames(tester, 4);
+
+    final popupBefore = tester.getRect(find.byKey(composerCornerNoticeKey));
+    expect(popupBefore.right, moreOrLessEquals(844 - 48 - 16, epsilon: 1));
+    expect(popupBefore.top, greaterThanOrEqualTo(tester.getRect(find.byType(EduSprintBar)).bottom));
+
+    // DPR is 2 in useWindow: 400 physical px == 200 logical px soft keyboard.
+    tester.view.viewInsets = const FakeViewPadding(bottom: 400);
+    addTearDown(tester.view.resetViewInsets);
+    await pumpFrames(tester, 4);
+
+    final popupTyping = tester.getRect(find.byKey(composerCornerNoticeKey));
+    expect(popupTyping.right, moreOrLessEquals(844 - 48 - 16, epsilon: 1));
+    expect(popupTyping.bottom, lessThan(tester.getRect(find.byType(Composer)).top));
+  });
+
+  for (final (frames, phase) in [(0, 'pending'), (1, 'inserted but unmounted'), (3, 'visible')]) {
+    testWidgets('pushing another route retires the $phase confirmation', (tester) async {
+      final container = await _pump(tester, ChatHarness(session: 's1'));
+      container.read(composerInsertProvider.notifier).request(ComposerInsert.skill('pdf', sessionId: 's1'));
+      await pumpFrames(tester, frames);
+      expect(find.byKey(composerCornerNoticeKey), frames > 1 ? findsOneWidget : findsNothing);
+
+      Navigator.of(tester.element(find.byType(ChatScreen))).push(
+        MaterialPageRoute<void>(builder: (_) => const Scaffold(body: Text('Settings'))),
+      );
+      await pumpFrames(tester, 6);
+      expect(find.text('Settings'), findsOneWidget);
+      expect(find.byKey(composerCornerNoticeKey), findsNothing);
+    });
+
+    testWidgets('collapsing the desktop split chat rail retires the $phase confirmation', (tester) async {
+      useDesktop(tester, const Size(1440, 900));
+      mockClipboard(tester);
+      await tester.pumpWidget(
+        desktopApp(overrides: [...desktopOverrides(), eduEditionProvider.overrideWithValue(true)]),
+      );
+      await pumpFrames(tester);
+      final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+      container.read(eduBoardSplitOpenProvider.notifier).open();
+      container.read(eduBoardChatRailCollapsedProvider.notifier).set(false);
+      await pumpFrames(tester, 10);
+
+      container.read(composerInsertProvider.notifier).request(ComposerInsert.skill('pdf', sessionId: 's1'));
+      await pumpFrames(tester, frames);
+      expect(find.byKey(composerCornerNoticeKey), frames > 1 ? findsOneWidget : findsNothing);
+
+      container.read(eduBoardChatRailCollapsedProvider.notifier).set(true);
+      await pumpFrames(tester, 10);
+      expect(find.byKey(composerCornerNoticeKey), findsNothing);
+    });
+  }
+
+  testWidgets('composer insert while covered by a pushed route does not leak an overlay', (tester) async {
+    final container = await _pump(tester, ChatHarness(session: 's1'));
+    Navigator.of(tester.element(find.byType(ChatScreen))).push(
+      MaterialPageRoute<void>(builder: (_) => const Scaffold(body: Text('FullscreenBoard'))),
+    );
+    await pumpFrames(tester, 8);
+    expect(find.text('FullscreenBoard'), findsOneWidget);
+
+    container.read(composerInsertProvider.notifier).request(ComposerInsert.skill('pdf', sessionId: 's1'));
+    await pumpFrames(tester, 6);
+    expect(find.byKey(composerCornerNoticeKey), findsNothing);
+  });
+
+  testWidgets('composer insert reveals a collapsed desktop split rail before anchoring inside it', (tester) async {
+    useDesktop(tester, const Size(1440, 900));
+    mockClipboard(tester);
+    await tester.pumpWidget(
+      desktopApp(overrides: [...desktopOverrides(), eduEditionProvider.overrideWithValue(true)]),
+    );
+    await pumpFrames(tester);
+    final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+    container.read(eduBoardSplitOpenProvider.notifier).open();
+    await pumpFrames(tester, 15);
+    expect(container.read(eduBoardChatRailCollapsedProvider), isTrue);
+    expect(tester.getRect(find.byKey(const ValueKey('edu-chat-split-slot'))).width, closeTo(0.0, 1.0));
+
+    container.read(composerInsertProvider.notifier).request(ComposerInsert.skill('pdf', sessionId: 's1'));
+    // While the rail is still animating open from 0px, the toast must not float over the whiteboard.
+    await pumpFrames(tester, 2);
+    expect(container.read(eduBoardChatRailCollapsedProvider), isFalse);
+    expect(find.byKey(composerCornerNoticeKey), findsNothing);
+
+    // Rail animation is 220ms; pumpFrames uses 100ms steps, so 6 frames (600ms)
+    // settles the rail while remaining well inside the 1.66s notice lifetime.
+    await pumpFrames(tester, 6);
+    final slotRect = tester.getRect(find.byKey(const ValueKey('edu-chat-split-slot')));
+    final headerRect = tester.getRect(find.byKey(const ValueKey('chat-header-bar')));
+    final popupRect = tester.getRect(find.byKey(composerCornerNoticeKey));
+    expect(slotRect.width, greaterThan(200));
+    expect(popupRect.left, greaterThanOrEqualTo(slotRect.left));
+    expect(popupRect.right, lessThanOrEqualTo(slotRect.right));
+    expect(popupRect.top, greaterThanOrEqualTo(headerRect.bottom));
+  });
+
+  testWidgets('re-collapsing a revealing split rail cancels its pending confirmation', (tester) async {
+    useDesktop(tester, const Size(1440, 900));
+    mockClipboard(tester);
+    await tester.pumpWidget(
+      desktopApp(overrides: [...desktopOverrides(), eduEditionProvider.overrideWithValue(true)]),
+    );
+    await pumpFrames(tester);
+    final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+    container.read(eduBoardSplitOpenProvider.notifier).open();
+    await pumpFrames(tester, 15);
+
+    container.read(composerInsertProvider.notifier).request(ComposerInsert.skill('pdf', sessionId: 's1'));
+    await pumpFrames(tester, 2);
+    container.read(eduBoardChatRailCollapsedProvider.notifier).set(true);
+    await pumpFrames(tester, 6);
+    expect(find.byKey(composerCornerNoticeKey), findsNothing);
+  });
+
+  for (final (frames, phase) in [(0, 'pending'), (3, 'visible')]) {
+    testWidgets('activeHostProvider A -> B -> A bounce retires the $phase confirmation', (tester) async {
+      final host = _MutableHost(HostRef.local);
+      final container = await _pump(
+        tester,
+        ChatHarness(session: 's1', extra: [activeHostProvider.overrideWith(() => host)]),
+      );
+      container.read(composerInsertProvider.notifier).request(ComposerInsert.skill('pdf', sessionId: 's1'));
+      await pumpFrames(tester, frames);
+      expect(find.byKey(composerCornerNoticeKey), frames > 1 ? findsOneWidget : findsNothing);
+
+      host.set(const HostRef.ssh('lab'));
+      host.set(HostRef.local);
+      await pumpFrames(tester, 4);
+      expect(find.byKey(composerCornerNoticeKey), findsNothing);
+    });
+  }
 
   testWidgets('a skill that adds lines: the top-right popup stays clear of the grown composer', (tester) async {
     final container = await _pump(tester, ChatHarness(session: 's1', states: {'s1': const ChatState(loading: false)}));
@@ -361,4 +553,12 @@ class _FixedHost extends ActiveHostController {
   final HostRef host;
   @override
   HostRef build() => host;
+}
+
+class _MutableHost extends ActiveHostController {
+  _MutableHost(this.initial);
+  final HostRef initial;
+  @override
+  HostRef build() => initial;
+  void set(HostRef next) => state = next;
 }

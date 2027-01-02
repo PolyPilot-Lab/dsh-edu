@@ -8,6 +8,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../common/brief_notice.dart';
+import '../shell/adaptive/adaptive_layout.dart' show WindowClass;
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 
@@ -21,7 +22,7 @@ const composerToastActionDuration = Duration(seconds: 4);
 /// Key identifying the compact top-right composer confirmation popup.
 const composerCornerNoticeKey = ValueKey('composer-corner-notice');
 
-/// How long the top-right corner confirmation stays visible before fading out
+/// How long the top-right corner confirmation stays visible before dismissing
 /// (slightly longer than an inline bottom notice so the eye can catch it in
 /// the corner).
 Duration composerCornerNoticeDuration(String message) =>
@@ -69,38 +70,50 @@ final class ComposerCornerNoticeHandle {
   );
 }
 
-ComposerCornerNoticeHandle? _activeCornerNotice;
+final _activeCornerNotices = <OverlayState, ComposerCornerNoticeHandle>{};
 
-/// Dismisses any currently visible top-right composer corner notice.
-void dismissComposerCornerToast() {
-  _activeCornerNotice?.dismiss();
+/// Dismisses any currently visible top-right composer corner notice
+/// (scoped to [overlay] when given, or across all overlays otherwise).
+void dismissComposerCornerToast([OverlayState? overlay]) {
+  if (overlay != null) {
+    _activeCornerNotices[overlay]?.dismiss();
+    return;
+  }
+  for (final handle in _activeCornerNotices.values.toList()) {
+    handle.dismiss();
+  }
 }
 
 /// Shows [message] as a compact top-right corner popup tinted to match the
 /// active environment ([theme] or `Theme.of(context)`), rather than a
 /// full-width bottom SnackBar banner.
 ///
-/// Replaces any previously visible corner notice, stays clear of the composer,
-/// dismisses on tap or a [dismissOn] event, and expires after [composerCornerNoticeDuration].
+/// Replaces any previously visible corner notice in the same [Overlay],
+/// anchors horizontally via [rightOffset] / [maxWidth] (or the overlay's right
+/// safe-area inset when omitted), repositions to [typingTopOffset] when a
+/// compact-height landscape phone raises the soft keyboard, dismisses on tap or
+/// a [dismissOn] event, and expires after [composerCornerNoticeDuration].
 ComposerCornerNoticeHandle? showComposerCornerToast(
   BuildContext context,
   String message, {
   double? topOffset,
+  double? typingTopOffset,
+  double? rightOffset,
+  double? maxWidth,
   ThemeData? theme,
-  Duration? duration,
   Stream<void>? dismissOn,
 }) {
-  final overlay = Overlay.maybeOf(context, rootOverlay: false) ?? Overlay.maybeOf(context, rootOverlay: true);
+  final overlay = Overlay.maybeOf(context);
   if (overlay == null) return null;
 
-  dismissComposerCornerToast();
+  dismissComposerCornerToast(overlay);
 
   final effectiveTheme = theme ?? Theme.of(context);
-  final media = MediaQuery.maybeOf(context);
-  final padTop = media?.padding.top ?? 0.0;
-  final padRight = media?.padding.right ?? 0.0;
+  final callerPadding = MediaQuery.maybePaddingOf(context);
+  final padTop = callerPadding?.top ?? 0.0;
+  final callerPadRight = callerPadding?.right ?? 0.0;
   final resolvedTop = math.max(padTop + 10.0, topOffset ?? (padTop + 12.0));
-  final resolvedDuration = duration ?? composerCornerNoticeDuration(message);
+  final resolvedDuration = composerCornerNoticeDuration(message);
 
   late final OverlayEntry entry;
   late final Timer timer;
@@ -110,8 +123,9 @@ ComposerCornerNoticeHandle? showComposerCornerToast(
   handle = ComposerCornerNoticeHandle._(() {
     timer.cancel();
     unawaited(dismissal?.cancel());
-    if (identical(_activeCornerNotice, handle)) {
-      _activeCornerNotice = null;
+    dismissal = null;
+    if (identical(_activeCornerNotices[overlay], handle)) {
+      _activeCornerNotices.remove(overlay);
     }
     // The overlay owns the entry immediately, even before its first build.
     entry
@@ -121,12 +135,25 @@ ComposerCornerNoticeHandle? showComposerCornerToast(
 
   entry = OverlayEntry(
     builder: (overlayContext) {
-      final overlayMedia = MediaQuery.maybeOf(overlayContext);
-      final screenWidth = overlayMedia?.size.width ?? 390.0;
-      final maxPopupWidth = math.max(140.0, math.min(280.0, screenWidth - 32.0));
+      final overlaySize = MediaQuery.maybeSizeOf(overlayContext);
+      final overlayPadding = MediaQuery.maybePaddingOf(overlayContext);
+      final screenWidth = overlaySize?.width ?? 390.0;
+      final resolvedRight = rightOffset ?? (math.max(callerPadRight, overlayPadding?.right ?? 0.0) + 16.0);
+      final overlayPadTop = math.max(padTop, overlayPadding?.top ?? 0.0);
+      // On compact-height landscape phones, the header steps aside once the
+      // keyboard rises; only subscribe to viewInsets in that compact-height
+      // case so portrait phones and desktops skip per-frame keyboard rebuilds.
+      final compactTyping =
+          typingTopOffset != null &&
+          overlaySize != null &&
+          overlaySize.height < WindowClass.compactHeight &&
+          (MediaQuery.maybeViewInsetsOf(overlayContext)?.bottom ?? 0.0) > 0;
+      final resolvedEntryTop = compactTyping ? math.max(overlayPadTop + 10.0, typingTopOffset) : resolvedTop;
+      final availableWidth = math.max(0.0, screenWidth - resolvedRight - 16.0);
+      final maxPopupWidth = maxWidth ?? math.max(140.0, math.min(280.0, availableWidth));
       return Positioned(
-        top: resolvedTop,
-        right: padRight + 16.0,
+        top: resolvedEntryTop,
+        right: resolvedRight,
         child: Theme(
           data: effectiveTheme,
           child: _CornerNoticePopup(
@@ -141,8 +168,19 @@ ComposerCornerNoticeHandle? showComposerCornerToast(
 
   overlay.insert(entry);
   timer = Timer(resolvedDuration, handle.dismiss);
-  _activeCornerNotice = handle;
-  dismissal = dismissOn?.listen((_) => handle.dismiss());
+  _activeCornerNotices[overlay] = handle;
+  if (dismissOn != null) {
+    final sub = dismissOn.listen(
+      (_) => handle.dismiss(),
+      onError: (_, _) => handle.dismiss(),
+      cancelOnError: true,
+    );
+    if (handle._dismissed) {
+      unawaited(sub.cancel());
+    } else {
+      dismissal = sub;
+    }
+  }
   return handle;
 }
 
@@ -162,7 +200,11 @@ class _CornerNoticePopup extends StatefulWidget {
 }
 
 class _CornerNoticePopupState extends State<_CornerNoticePopup> with SingleTickerProviderStateMixin {
+  static final _slideTween = Tween<Offset>(begin: const Offset(0, -0.18), end: Offset.zero);
+
   AnimationController? _anim;
+  CurvedAnimation? _curved;
+  Animation<Offset>? _slide;
 
   @override
   void didChangeDependencies() {
@@ -170,11 +212,17 @@ class _CornerNoticePopupState extends State<_CornerNoticePopup> with SingleTicke
     if (_anim != null) return;
     final duration = AppMotion.of(context, AppMotion.quick);
     if (duration == Duration.zero) return;
-    _anim = AnimationController(vsync: this, duration: duration)..forward();
+    final anim = AnimationController(vsync: this, duration: duration);
+    final curved = CurvedAnimation(parent: anim, curve: AppMotion.enter);
+    _anim = anim;
+    _curved = curved;
+    _slide = _slideTween.animate(curved);
+    anim.forward();
   }
 
   @override
   void dispose() {
+    _curved?.dispose();
     _anim?.dispose();
     super.dispose();
   }
@@ -197,7 +245,7 @@ class _CornerNoticePopupState extends State<_CornerNoticePopup> with SingleTicke
             shape: Squircle.border(AppShape.md),
             shadows: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: dark ? 0.32 : 0.10),
+                color: theme.colorScheme.shadow.withValues(alpha: dark ? 0.32 : 0.10),
                 blurRadius: 14,
                 offset: const Offset(0, 4),
               ),
@@ -239,14 +287,13 @@ class _CornerNoticePopupState extends State<_CornerNoticePopup> with SingleTicke
       ),
     );
 
-    final anim = _anim;
-    if (anim == null) return card;
-    final curved = CurvedAnimation(parent: anim, curve: AppMotion.std);
-    return FadeTransition(
-      opacity: curved,
-      child: SlideTransition(
-        position: Tween<Offset>(begin: const Offset(0, -0.18), end: Offset.zero).animate(curved),
-        child: card,
+    final curved = _curved;
+    final slide = _slide;
+    if (curved == null || slide == null) return card;
+    return RepaintBoundary(
+      child: FadeTransition(
+        opacity: curved,
+        child: SlideTransition(position: slide, child: card),
       ),
     );
   }
