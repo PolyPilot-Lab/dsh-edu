@@ -1456,6 +1456,7 @@ class _SignalWaveLabWidgetState extends State<SignalWaveLabWidget> with SingleTi
             _LabReadoutBar(
               palette: pal,
               items: _buildReadoutItems(pal, isAliased, fAlias, convVal),
+              singleRow: _mode == EduSignalWaveMode.fourier,
             ),
           ],
         ),
@@ -1477,7 +1478,7 @@ class _SignalWaveLabWidgetState extends State<SignalWaveLabWidget> with SingleTi
           ('波形', _waveform.label, null),
           ('项数 N', '$_harmonics', null),
           ('最高谐波', '$maxOrderω', null),
-          ('RMS误差', _fmt(rms, digits: 3), null),
+          ('RMS误差', rms.toStringAsFixed(3), null),
         ];
       case EduSignalWaveMode.sampling:
         return [
@@ -2013,17 +2014,28 @@ class _CalcLabFrame extends StatelessWidget {
                   ),
                 ),
               ),
-              if (onReset != null)
-                TextButton(
-                  key: const ValueKey('lab-reset-btn'),
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    minimumSize: const Size(0, 26),
+              Visibility(
+                visible: onReset != null,
+                maintainSize: true,
+                maintainAnimation: true,
+                maintainState: true,
+                child: ExcludeSemantics(
+                  excluding: onReset == null,
+                  child: IgnorePointer(
+                    ignoring: onReset == null,
+                    child: TextButton(
+                      key: onReset != null ? const ValueKey('lab-reset-btn') : null,
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        minimumSize: const Size(0, 26),
+                      ),
+                      onPressed: onReset,
+                      child: const Text('复位'),
+                    ),
                   ),
-                  onPressed: onReset,
-                  child: const Text('复位'),
                 ),
+              ),
             ],
           ),
           const SizedBox(height: 6),
@@ -2300,47 +2312,88 @@ class _LabeledSliderRow extends StatelessWidget {
 }
 
 class _LabReadoutBar extends StatelessWidget {
-  const _LabReadoutBar({required this.palette, required this.items});
+  const _LabReadoutBar({
+    required this.palette,
+    required this.items,
+    this.singleRow = false,
+  });
 
   final _CalcLabPalette palette;
   final List<(String, String, Color?)> items;
+  final bool singleRow;
+
+  // Match the widest value at the current text scale so changing N does
+  // not resize the entire FittedBox. The numeric values use tabular digits.
+  static String? _widestFourierValue(String key) => switch (key) {
+    '波形' => '三角波',
+    '项数 N' => '15',
+    '最高谐波' => '29ω',
+    'RMS误差' => '0.000',
+    _ => null,
+  };
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final baseStyle = theme.textTheme.labelSmall ?? const TextStyle(fontSize: 11);
+    Widget chipText(String label, String value, Color? color) => Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(text: '$label ', style: baseStyle.copyWith(color: palette.textMuted)),
+          TextSpan(
+            text: value,
+            style: AppType.tabular(baseStyle.copyWith(fontWeight: FontWeight.w600, color: color ?? palette.textPrimary)),
+          ),
+        ],
+      ),
+      maxLines: singleRow ? 1 : null,
+      softWrap: !singleRow,
+    );
+
+    final chips = [
+      for (final (k, v, valueColor) in items)
+        Container(
+          key: ValueKey('lab-readout-$k'),
+          padding: EdgeInsets.symmetric(horizontal: singleRow ? 6 : 8, vertical: 4),
+          decoration: BoxDecoration(
+            color: palette.chipBg,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: singleRow
+              ? Stack(
+                  children: [
+                    if (_widestFourierValue(k) case final sample?)
+                      ExcludeSemantics(child: Opacity(opacity: 0, child: chipText(k, sample, valueColor))),
+                    chipText(k, v, valueColor),
+                  ],
+                )
+              : chipText(k, v, valueColor),
+        ),
+    ];
+
+    if (singleRow) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < chips.length; i++) ...[
+                if (i > 0) const SizedBox(width: 5),
+                chips[i],
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
     return Wrap(
       spacing: 8,
       runSpacing: 6,
-      children: [
-        for (final (k, v, valueColor) in items)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              color: palette.chipBg,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Text.rich(
-              TextSpan(
-                children: [
-                  TextSpan(
-                    text: '$k ',
-                    style: baseStyle.copyWith(color: palette.textMuted),
-                  ),
-                  TextSpan(
-                    text: v,
-                    style: AppType.tabular(
-                      baseStyle.copyWith(
-                        fontWeight: FontWeight.w600,
-                        color: valueColor ?? palette.textPrimary,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-      ],
+      children: chips,
     );
   }
 }
