@@ -4,23 +4,25 @@
 // with a calm, tactile, studio-grade academic desk:
 // - Deterministic warm editorial time-of-day heading
 // - Gentle top status strip (resume last item + due spaced-retest warm amber pill)
-// - Tablet/Desktop centerpiece: live EduBoardHeroTile paired with a tactile
-//   "一拍 / 一拖进卷" dashed intake card
-// - Phone centerpiece: prominent "导入试卷/拍一道题" primary CTA + compact
-//   surface-matched whiteboard card
+// - Centerpiece: first visit shows interactive whiteboard tutorial; subsequent
+//   visits enter a blank whiteboard ("今天想学点什么？") with unified click/drop
+//   file upload and topic input
 // - Narrow ~256dp split-rail mode (compactRail): calm vertical quick-ask desk
 // - Horizontal subject notebook shelf with exam countdown & pending badges
-// - 3-pill focused study starters (只给一步提示 / 查讲义原页 / 考前时间盒冲刺)
+// - 3-pill focused study starters (解题提示 / 查找讲义原文 / 考前复习)
 
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
 import '../../board/edu_board_ink.dart';
+import '../../desktop/desktop_file_drop.dart' show DesktopDroppedFileResult, readDroppedDesktopFile;
 import '../../edu/edu_onboarding_profile.dart';
 import '../../feel/feel.dart';
 import '../../state/study_ledger_state.dart';
 import '../board/edu_board_hero_tile.dart';
+import '../board/edu_home_blank_board_card.dart';
 import '../common/fade_in.dart';
 import '../common/pressable.dart';
 import '../theme/app_icons.dart';
@@ -103,49 +105,49 @@ EduDeskGreeting eduStudyDeskGreeting(DateTime now) {
   final h = now.hour;
   if (h >= 5 && h < 9) {
     return const EduDeskGreeting(
-      eyebrow: '晨间自习 · 书桌已备好',
-      headline: '早安，趁清醒先啃一道硬骨头',
-      compactHeadline: '早安，挑一道卡住的题',
-      subtitle: '拍照或拖入试卷自动遮答案，只给一步提示，不直接泄底',
+      eyebrow: '晨间',
+      headline: '早安',
+      compactHeadline: '早安',
+      subtitle: '',
     );
   }
   if (h >= 9 && h < 12) {
     return const EduDeskGreeting(
-      eyebrow: '上午自习 · 书桌已备好',
-      headline: '上午好，挑一道卡住的题开始',
-      compactHeadline: '上午好，先理清卡住的一步',
-      subtitle: '发题、核对讲义原页，或在互动白板桌上边写边推导',
+      eyebrow: '上午',
+      headline: '上午好',
+      compactHeadline: '上午好',
+      subtitle: '',
     );
   }
   if (h >= 12 && h < 14) {
     return const EduDeskGreeting(
-      eyebrow: '午间自习 · 轻量复盘',
-      headline: '午安，用一刻钟过一道错题',
-      compactHeadline: '午安，趁间隙过一道错题',
-      subtitle: '不赶题海，换题无提示独立做对才算真正过关',
+      eyebrow: '午间',
+      headline: '午安',
+      compactHeadline: '午安',
+      subtitle: '',
     );
   }
   if (h >= 14 && h < 18) {
     return const EduDeskGreeting(
-      eyebrow: '午后自习 · 书桌已备好',
-      headline: '下午好，书桌已准备好',
-      compactHeadline: '下午好，书桌已准备好',
-      subtitle: '拖入试卷自动遮答案，读出第 1 题就能直接开练',
+      eyebrow: '午后',
+      headline: '下午好',
+      compactHeadline: '下午好',
+      subtitle: '',
     );
   }
   if (h >= 18 && h < 22) {
     return const EduDeskGreeting(
-      eyebrow: '晚间自习 · 专注节奏',
-      headline: '晚上好，挑一道卡住的题开始',
-      compactHeadline: '晚上好，挑一道题接着练',
-      subtitle: '一步步推导，讲义原页与白板板书随时并排对照',
+      eyebrow: '晚间',
+      headline: '晚上好',
+      compactHeadline: '晚上好',
+      subtitle: '',
     );
   }
   return const EduDeskGreeting(
-    eyebrow: '夜读自习 · 护眼节奏',
-    headline: '晚安，挑一道卡住的题开始',
-    compactHeadline: '晚安，把这一步彻底弄懂',
-    subtitle: '夜深了不刷题海，把卡壳的那一步在白板上彻底理顺',
+    eyebrow: '夜读',
+    headline: '夜深了',
+    compactHeadline: '夜深了',
+    subtitle: '',
   );
 }
 
@@ -179,24 +181,24 @@ const List<EduDeskQuickStarter> eduDeskQuickStarters = [
   EduDeskQuickStarter(
     id: 'hint',
     key: EduStudyDesk.starterHintKey,
-    label: '只给一步提示',
-    prompt: '我有一道卡住的题，先帮我只给一步提示，不要直接给完整答案：',
+    label: '解题提示',
+    prompt: '只提示下一步，暂不显示完整解答。题目：',
     icon: AppIcons.tip,
     tone: EduDeskStarterTone.sage,
   ),
   EduDeskQuickStarter(
     id: 'source',
     key: EduStudyDesk.starterSourceKey,
-    label: '查讲义原页',
-    prompt: '我想直接查讲义或原页的定义与出处，先核对原话再决定要不要做题：',
+    label: '查找讲义原文',
+    prompt: '请查找讲义中的相关原文，并标明出处和页码。查询内容：',
     icon: AppIcons.skill,
     tone: EduDeskStarterTone.ink,
   ),
   EduDeskQuickStarter(
     id: 'sprint',
     key: EduStudyDesk.starterSprintKey,
-    label: '考前时间盒冲刺',
-    prompt: '我想开启一段考前时间盒冲刺，先按薄弱科目帮我挑出这轮最该独立过的题：',
+    label: '考前复习',
+    prompt: '请按考前复习安排薄弱题目的练习顺序。',
     icon: AppIcons.commandTimeout,
     tone: EduDeskStarterTone.amber,
     triggersSprint: true,
@@ -212,9 +214,16 @@ class EduStudyDesk extends StatelessWidget {
     this.compactRail = false,
     this.connected = true,
     this.connectionBanner,
+    this.showBoardTutorial = true,
     this.onOpenBoard,
     this.onStartBoardLecture,
+    this.onDismissBoardTutorial,
+    this.onReplayBoardTutorial,
     this.onImportMaterial,
+    this.onDropFile,
+    this.onDropFileError,
+    this.onSubmitBoardTopic,
+    this.dropFileReader = readDroppedDesktopFile,
     this.onStartSprint,
     this.onResumeLast,
     this.onOpenSubject,
@@ -232,9 +241,11 @@ class EduStudyDesk extends StatelessWidget {
   static const resumePillKey = ValueKey('edu-desk-resume-pill');
   static const dueRetestPillKey = ValueKey('edu-desk-due-retest-pill');
   static const boardHeroKey = ValueKey('edu-board-hero-tile');
+  static const blankBoardCardKey = EduHomeBlankBoardCard.cardKey;
   static const compactBoardCardKey = ValueKey('edu-desk-board-compact');
   static const compactBoardOpenKey = ValueKey('edu-desk-board-compact-open');
   static const compactBoardLectureKey = ValueKey('edu-desk-board-compact-lecture');
+  static const compactBoardSkipTutorialKey = ValueKey('edu-desk-board-compact-skip-tutorial');
   static const importCardKey = ValueKey('edu-desk-import-card');
   static const importPrimaryKey = ValueKey('edu-desk-import-primary');
   static const subjectShelfEmptyKey = ValueKey('edu-desk-subjects-empty');
@@ -260,9 +271,21 @@ class EduStudyDesk extends StatelessWidget {
   /// Optional engine-starting / reconnect banner supplied by the host screen.
   final Widget? connectionBanner;
 
+  /// When `true` (first home visit), displays the interactive whiteboard
+  /// tutorial showcase. When `false` (subsequent visits), displays the calm
+  /// blank whiteboard ("今天想学点什么？") with unified drop/click upload &
+  /// topic input.
+  final bool showBoardTutorial;
+
   final VoidCallback? onOpenBoard;
   final VoidCallback? onStartBoardLecture;
+  final VoidCallback? onDismissBoardTutorial;
+  final VoidCallback? onReplayBoardTutorial;
   final VoidCallback? onImportMaterial;
+  final ValueChanged<({String name, Uint8List bytes})>? onDropFile;
+  final ValueChanged<String>? onDropFileError;
+  final ValueChanged<String>? onSubmitBoardTopic;
+  final Future<DesktopDroppedFileResult> Function(String path) dropFileReader;
   final VoidCallback? onStartSprint;
   final ValueChanged<StudyLedgerItem>? onResumeLast;
   final ValueChanged<String>? onOpenSubject;
@@ -366,7 +389,7 @@ class EduStudyDesk extends StatelessWidget {
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                     child: Text(
-                      english ? 'Revisit studio setup' : '重新定制书桌偏好',
+                      english ? 'Studio setup' : '书桌设置',
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
                         color: palette.inkMuted,
                       ),
@@ -421,24 +444,28 @@ class EduStudyDesk extends StatelessWidget {
                 ),
                 buildOnboardingFooter(12),
               ] else if (isPhone) ...[
-                enter(
-                  _PhoneImportPrimaryAction(
-                    key: importPrimaryKey,
-                    palette: palette,
-                    enabled: connected && onImportMaterial != null,
-                    onTap: onImportMaterial,
+                if (showBoardTutorial) ...[
+                  enter(
+                    _PhoneImportPrimaryAction(
+                      key: importPrimaryKey,
+                      palette: palette,
+                      enabled: connected && onImportMaterial != null,
+                      onTap: onImportMaterial,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 12),
-                enter(
-                  _CompactBoardHeroCard(
-                    key: compactBoardCardKey,
-                    surface: boardSurface,
-                    enabled: connected,
-                    onOpen: onOpenBoard,
-                    onStartLecture: onStartBoardLecture,
+                  const SizedBox(height: 12),
+                  enter(
+                    _CompactBoardHeroCard(
+                      key: compactBoardCardKey,
+                      surface: boardSurface,
+                      enabled: connected,
+                      onOpen: onOpenBoard,
+                      onStartLecture: onStartBoardLecture,
+                      onDismissTutorial: onDismissBoardTutorial,
+                    ),
                   ),
-                ),
+                ] else
+                  enter(_buildBlankBoardCenterpiece(compact: true)),
                 const SizedBox(height: 16),
                 enter(
                   _SubjectNotebookShelf(
@@ -581,7 +608,24 @@ class EduStudyDesk extends StatelessWidget {
     );
   }
 
+  Widget _buildBlankBoardCenterpiece({required bool compact}) => EduHomeBlankBoardCard(
+    key: blankBoardCardKey,
+    surface: boardSurface,
+    enabled: connected,
+    compact: compact,
+    onImportMaterial: onImportMaterial,
+    onDropFile: onDropFile,
+    onDropError: onDropFileError,
+    onSubmitTopic: onSubmitBoardTopic ?? onQuickPrompt,
+    onReplayTutorial: onReplayBoardTutorial ?? onOpenBoard,
+    fileReader: dropFileReader,
+  );
+
   Widget _buildWideCenterpiece({required _DeskPalette palette, required bool diptych}) {
+    if (!showBoardTutorial) {
+      return _buildBlankBoardCenterpiece(compact: false);
+    }
+
     final openBoard = onOpenBoard ?? onStartBoardLecture ?? _noop;
     final startLecture = onStartBoardLecture ?? onOpenBoard ?? _noop;
     final boardEnabled = connected && (onOpenBoard != null || onStartBoardLecture != null);
@@ -592,6 +636,7 @@ class EduStudyDesk extends StatelessWidget {
       enabled: boardEnabled,
       onOpen: openBoard,
       onStartLecture: startLecture,
+      onDismissTutorial: onDismissBoardTutorial,
     );
 
     final intakeCard = _MaterialIntakeCard(
@@ -812,7 +857,7 @@ class _EditorialHeader extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: headlineStyle,
           ),
-          if (!isRail) ...[
+          if (!isRail && greeting.subtitle.isNotEmpty) ...[
             const SizedBox(height: 5),
             Text(
               greeting.subtitle,
@@ -853,8 +898,8 @@ class _DisconnectedNotice extends StatelessWidget {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              compact ? '学习引擎连接中…' : '学习引擎正在准备中，连接完成后即可开始板书与解题',
-              maxLines: 2,
+              '引擎连接中…',
+              maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: palette.inkSecondary,
@@ -889,7 +934,7 @@ class _ResumeStudyPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final label = '继续上次：${item.label}';
+    final label = '继续：${item.label}';
     final tap = enabled && onTap != null
         ? () {
             Feel.tick();
@@ -961,7 +1006,7 @@ class _DueRetestPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final label = '今日到期复测 ($count)';
+    final label = '到期复测 ($count)';
     final tap = enabled && onTap != null
         ? () {
             Feel.tick();
@@ -1029,8 +1074,6 @@ class _MaterialIntakeCard extends StatelessWidget {
   final bool horizontal;
   final bool enabled;
   final VoidCallback? onTap;
-
-  static const _formats = ['PDF', 'PPTX', 'DOCX', '拍照'];
 
   @override
   Widget build(BuildContext context) {
@@ -1117,7 +1160,7 @@ class _MaterialIntakeCard extends StatelessWidget {
           ),
           const SizedBox(height: 14),
           Text(
-            '一拍 / 一拖进卷',
+            '导入资料',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.titleMedium?.copyWith(
@@ -1127,37 +1170,13 @@ class _MaterialIntakeCard extends StatelessWidget {
           ),
           const SizedBox(height: 5),
           Text(
-            'PDF · PPTX · DOCX · 拍照，自动遮答案，读出第 1 题就开练',
-            maxLines: 3,
+            'PDF · 课件 · 拍照',
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.bodySmall?.copyWith(
               color: palette.inkSecondary,
-              height: 1.45,
+              height: 1.4,
             ),
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 5,
-            runSpacing: 5,
-            children: [
-              for (final fmt in _formats)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-                  decoration: BoxDecoration(
-                    color: palette.paperCardMuted,
-                    borderRadius: BorderRadius.circular(AppShape.xs),
-                    border: Border.all(color: palette.hairline, width: 0.7),
-                  ),
-                  child: Text(
-                    fmt,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: palette.inkMuted,
-                      fontWeight: FontWeight.w600,
-                      fontSize: 10.5,
-                    ),
-                  ),
-                ),
-            ],
           ),
           const SizedBox(height: 14),
           Container(
@@ -1173,7 +1192,7 @@ class _MaterialIntakeCard extends StatelessWidget {
                 const SizedBox(width: 6),
                 Flexible(
                   child: Text(
-                    '导入试卷 / 拍一道题',
+                    '上传 / 拍题',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.labelMedium?.copyWith(
@@ -1202,7 +1221,7 @@ class _MaterialIntakeCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '一拍 / 一拖进卷',
+                '导入资料',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.titleSmall?.copyWith(
@@ -1210,10 +1229,10 @@ class _MaterialIntakeCard extends StatelessWidget {
                   fontWeight: FontWeight.w700,
                 ),
               ),
-              const SizedBox(height: 3),
+              const SizedBox(height: 2),
               Text(
-                'PDF · PPTX · DOCX · 拍照，自动遮答案，读出第 1 题就开练',
-                maxLines: 2,
+                'PDF · 课件 · 拍照',
+                maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: palette.inkSecondary,
@@ -1325,7 +1344,7 @@ class _PhoneImportPrimaryAction extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '导入试卷/拍一道题',
+                          '导入 / 拍题',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.titleSmall?.copyWith(
@@ -1336,7 +1355,7 @@ class _PhoneImportPrimaryAction extends StatelessWidget {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'PDF · PPTX · DOCX · 拍照，自动遮答案',
+                          'PDF · 课件 · 拍照',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.labelSmall?.copyWith(
@@ -1367,12 +1386,14 @@ class _CompactBoardHeroCard extends StatelessWidget {
     required this.enabled,
     required this.onOpen,
     required this.onStartLecture,
+    this.onDismissTutorial,
   });
 
   final EduBoardSurface? surface;
   final bool enabled;
   final VoidCallback? onOpen;
   final VoidCallback? onStartLecture;
+  final VoidCallback? onDismissTutorial;
 
   @override
   Widget build(BuildContext context) {
@@ -1437,7 +1458,7 @@ class _CompactBoardHeroCard extends StatelessWidget {
                                   ),
                                   const SizedBox(width: 5),
                                   Text(
-                                    '互动白板桌',
+                                    '交互白板教程',
                                     style: theme.textTheme.labelSmall?.copyWith(
                                       color: boardPalette.inkSecondary,
                                       fontWeight: FontWeight.w600,
@@ -1446,20 +1467,11 @@ class _CompactBoardHeroCard extends StatelessWidget {
                                 ],
                               ),
                             ),
-                            const SizedBox(width: 8),
-                            Flexible(
-                              child: Text(
-                                boardPalette.isDark ? '护眼黑板' : '暖白板',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.labelSmall?.copyWith(color: boardPalette.inkMuted),
-                              ),
-                            ),
                           ],
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          '边写边讲 · 手写验算',
+                          '互动白板',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.titleMedium?.copyWith(
@@ -1469,8 +1481,8 @@ class _CompactBoardHeroCard extends StatelessWidget {
                         ),
                         const SizedBox(height: 3),
                         Text(
-                          '逐笔板书、红圈批注与随时追问',
-                          maxLines: 2,
+                          '边写边讲，随时追问',
+                          maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: boardPalette.inkSecondary,
@@ -1509,8 +1521,26 @@ class _CompactBoardHeroCard extends StatelessWidget {
                                 textStyle: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
                               ),
                               icon: Icon(AppIcons.fullscreen, size: 13, color: boardPalette.inkSecondary),
-                              label: const Text('展开白板'),
+                              label: const Text('展开'),
                             ),
+                            if (onDismissTutorial != null)
+                              TextButton(
+                                key: EduStudyDesk.compactBoardSkipTutorialKey,
+                                onPressed: enabled
+                                    ? () {
+                                        Feel.tick();
+                                        onDismissTutorial!();
+                                      }
+                                    : null,
+                                style: TextButton.styleFrom(
+                                  foregroundColor: boardPalette.inkMuted,
+                                  minimumSize: const Size(0, 34),
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                  shape: const StadiumBorder(),
+                                  textStyle: theme.textTheme.labelSmall?.copyWith(fontWeight: FontWeight.w600),
+                                ),
+                                child: const Text('跳过'),
+                              ),
                           ],
                         ),
                       ],
@@ -1594,7 +1624,7 @@ class _CompactImportTile extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            '一拍 / 一拖进卷',
+                            '导入资料',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.labelLarge?.copyWith(
@@ -1605,7 +1635,7 @@ class _CompactImportTile extends StatelessWidget {
                           ),
                           const SizedBox(height: 1),
                           Text(
-                            '自动遮答案，第 1 题即开练',
+                            '自动遮答案',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.labelSmall?.copyWith(
@@ -1663,7 +1693,7 @@ class _SubjectNotebookShelf extends StatelessWidget {
             const SizedBox(width: 7),
             Expanded(
               child: Text(
-                '导入课件或粘贴一道题，自动按科目整理',
+                '导入资料后按科目整理',
                 maxLines: compact ? 2 : 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodySmall?.copyWith(

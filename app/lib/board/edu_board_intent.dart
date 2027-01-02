@@ -161,8 +161,9 @@ final _boardDeclined = RegExp(
 bool explicitlyDeclinesEduBoard(String text) => _boardDeclined.hasMatch(text.replaceAll(_kControlOrBidiRe, ' '));
 
 final _skipLesson = RegExp(
-  r'只(?:要|给|用)(?:我)?(?:文字|文本|答案|结论|(?:一|1)?步?提示)'
-  r'|参考答案已遮挡|闭卷复测|到期复测|待独立过|不要(?:给)?提示|只查原页'
+  r'只(?:要|给|用)(?:我)?(?:文字|文本|答案|结论|(?:一|1|下一)?步?提示)'
+  r'|只提示下一步|暂不显示完整解答'
+  r'|参考答案已遮挡|闭卷复测|到期复测|待独立过|不要(?:给)?提示|只查原页|查找讲义中的相关原文'
   r'|(?:写|生成|制作|创建|导出|做)(?:一[个份张])?\s*(?:HTML|网页|文件|PPT)'
   r'|\b(?:text only|just (?:the answer|a hint))\b',
   caseSensitive: false,

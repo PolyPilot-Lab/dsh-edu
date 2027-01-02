@@ -489,6 +489,7 @@ class EduBoardHeroTile extends StatefulWidget {
     super.key,
     required this.onOpen,
     required this.onStartLecture,
+    this.onDismissTutorial,
     this.surface,
     this.enabled = true,
     this.badgeLabel = '交互白板教程',
@@ -499,6 +500,9 @@ class EduBoardHeroTile extends StatefulWidget {
 
   /// Expands the whiteboard desk and triggers the choreographed lecture walkthrough.
   final VoidCallback onStartLecture;
+
+  /// Optional shortcut on first visit to skip the tutorial and enter the blank whiteboard.
+  final VoidCallback? onDismissTutorial;
 
   /// Optional active board surface; null follows current app brightness.
   final EduBoardSurface? surface;
@@ -685,50 +689,37 @@ class _EduBoardHeroTileState extends State<EduBoardHeroTile> with SingleTickerPr
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                decoration: BoxDecoration(
-                  color: palette.pillBg,
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: palette.pillBorder),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+            decoration: BoxDecoration(
+              color: palette.pillBg,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: palette.pillBorder),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(color: palette.accent, shape: BoxShape.circle),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(color: palette.accent, shape: BoxShape.circle),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      widget.badgeLabel,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: palette.inkSecondary,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: 0.1,
-                      ),
-                    ),
-                  ],
+                const SizedBox(width: 6),
+                Text(
+                  widget.badgeLabel,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: palette.inkSecondary,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.1,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  palette.isDark ? '黑板护眼模式' : '暖白板纸面',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelSmall?.copyWith(color: palette.inkMuted),
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
           const SizedBox(height: 12),
           Text(
-            '互动白板桌 · 边写边讲',
-            maxLines: 2,
+            '互动白板',
+            maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.titleLarge?.copyWith(
               color: palette.inkPrimary,
@@ -738,12 +729,12 @@ class _EduBoardHeroTileState extends State<EduBoardHeroTile> with SingleTickerPr
           ),
           const SizedBox(height: 6),
           Text(
-            '点击展开白板桌，支持老师逐笔板书、红圈激光批注、手写验算与实时追问',
-            maxLines: 3,
+            '边写边讲，随时圈画追问',
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.bodySmall?.copyWith(
               color: palette.inkSecondary,
-              height: 1.48,
+              height: 1.45,
             ),
           ),
         ],
@@ -781,8 +772,26 @@ class _EduBoardHeroTileState extends State<EduBoardHeroTile> with SingleTickerPr
               textStyle: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600, fontSize: 13),
             ),
             icon: Icon(AppIcons.fullscreen, size: 14, color: palette.inkSecondary),
-            label: const Text('展开白板'),
+            label: const Text('展开'),
           ),
+          if (widget.onDismissTutorial != null)
+            TextButton(
+              key: const ValueKey('edu-board-hero-skip-tutorial'),
+              onPressed: widget.enabled
+                  ? () {
+                      Feel.tick();
+                      widget.onDismissTutorial!();
+                    }
+                  : null,
+              style: TextButton.styleFrom(
+                foregroundColor: palette.inkMuted,
+                minimumSize: const Size(0, 34),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                shape: const StadiumBorder(),
+                textStyle: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600, fontSize: 12.5),
+              ),
+              child: const Text('跳过'),
+            ),
         ],
       ),
     ],

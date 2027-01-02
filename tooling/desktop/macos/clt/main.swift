@@ -60,9 +60,9 @@ app.delegate = delegate
 app.setActivationPolicy(.regular)
 installMenus(app, delegate: delegate)
 
-let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 760),
-                      styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                      backing: .buffered, defer: false)
+let window = DesktopDropWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 760),
+                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                               backing: .buffered, defer: false)
 window.isReleasedWhenClosed = false
 delegate.mainFlutterWindow = window
 let controller = FlutterViewController()

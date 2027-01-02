@@ -11,6 +11,9 @@ final class AppDelegate: FlutterAppDelegate {
     super.applicationWillFinishLaunching(notification)
     if let controller = mainFlutterWindow?.contentViewController as? FlutterViewController {
       companionVoice = IOSCompanionVoice(messenger: controller.engine.binaryMessenger)
+      (mainFlutterWindow as? DesktopDropWindow)?.attachDesktopDrop(
+        messenger: controller.engine.binaryMessenger
+      )
     }
     guard let bar = NSApp.mainMenu else { return }
     let menu = NSMenu(title: "联动")
@@ -108,5 +111,72 @@ private extension AppDelegate {
     alert.informativeText = detail
     alert.addButton(withTitle: "好")
     alert.runModal()
+  }
+}
+
+/// Shared AppKit window base for both Xcode (`MainFlutterWindow`) and CLT
+/// (`tooling/desktop/macos/clt/main.swift`) builds, forwarding Finder file drags
+/// onto the `dsh/desktop_drop` channel with logical Flutter viewport coordinates.
+class DesktopDropWindow: NSWindow {
+  private var desktopDropChannel: FlutterMethodChannel?
+
+  func attachDesktopDrop(messenger: FlutterBinaryMessenger) {
+    desktopDropChannel = FlutterMethodChannel(
+      name: "dsh/desktop_drop",
+      binaryMessenger: messenger
+    )
+    registerForDraggedTypes([.fileURL])
+  }
+
+  private func extractFilePaths(from sender: NSDraggingInfo) -> [String] {
+    let objects = sender.draggingPasteboard.readObjects(
+      forClasses: [NSURL.self],
+      options: [.urlReadingFileURLsOnly: true]
+    ) as? [URL] ?? []
+    return objects.filter { $0.isFileURL }.map { $0.path }
+  }
+
+  private func flutterPoint(from sender: NSDraggingInfo) -> NSPoint {
+    guard let view = contentView else { return sender.draggingLocation }
+    let local = view.convert(sender.draggingLocation, from: nil)
+    let y = view.isFlipped ? local.y : (view.bounds.height - local.y)
+    return NSPoint(x: local.x, y: y)
+  }
+
+  private func sendDropEvent(_ method: String, sender: NSDraggingInfo?, includePaths: Bool) {
+    guard let channel = desktopDropChannel else { return }
+    var payload: [String: Any] = [:]
+    if let sender {
+      let point = flutterPoint(from: sender)
+      payload["x"] = Double(point.x)
+      payload["y"] = Double(point.y)
+      if includePaths {
+        payload["paths"] = extractFilePaths(from: sender)
+      }
+    }
+    channel.invokeMethod(method, arguments: payload)
+  }
+
+  @objc func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    guard !extractFilePaths(from: sender).isEmpty else { return [] }
+    sendDropEvent("entered", sender: sender, includePaths: false)
+    return .copy
+  }
+
+  @objc func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+    guard !extractFilePaths(from: sender).isEmpty else { return [] }
+    sendDropEvent("updated", sender: sender, includePaths: false)
+    return .copy
+  }
+
+  @objc func draggingExited(_ sender: NSDraggingInfo?) {
+    sendDropEvent("exited", sender: sender, includePaths: false)
+  }
+
+  @objc func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    let paths = extractFilePaths(from: sender)
+    guard !paths.isEmpty else { return false }
+    sendDropEvent("dropped", sender: sender, includePaths: true)
+    return true
   }
 }

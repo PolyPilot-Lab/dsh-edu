@@ -1446,6 +1446,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // The send sound once it has really gone: not for a slash command, an @ pick, or a failed send.
     if (ok) {
       Feel.cue(Cue.send);
+      if (ref.read(eduEditionProvider)) {
+        ref.read(eduHomeBoardTutorialProvider.notifier).markCompleted();
+      }
       if (countsAsStudyQuestion && _sameHost(client, hostScope)) {
         _markEduOnboardingMilestone(EduFirstDayMilestone.importOrAskQuestion);
       }
@@ -1702,7 +1705,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _composerToast('已截取手写板书附到输入框，核对后点击发送');
   }
 
-  Future<void> _openMaterialIntake() async {
+  Future<void> _openMaterialIntake({({String name, Uint8List bytes})? initialFile}) async {
     final scope = _draftScope;
     final origin = ComposeOrigin.capture(ref);
     bool current() => mounted && identical(scope, _draftScope) && origin.isCurrent(ref);
@@ -1721,6 +1724,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final result = await showEduMaterialIntakeSheet(
       context,
       existingSubjects: existingSubjects,
+      initialFile: initialFile,
       onAnalyzePreview: (name, bytes, text) async => previewEduIntakeMaterial(name, bytes, text),
       onPickFile: () => pickEduIntakeFile(picker, heldBytes: totalAttachmentBytes(_drafts)),
       onPickPhoto: () => pickEduIntakePhoto(context, picker),
@@ -1769,6 +1773,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _markEduOnboardingMilestone(EduFirstDayMilestone.importOrAskQuestion);
     }
     if (request != null) _applyCompose(request);
+  }
+
+  void _submitHomeBoardTopic(String rawTopic) {
+    final topic = rawTopic.trim();
+    if (topic.isEmpty || _creating != null || _syncWait != null) return;
+    ref.read(eduHomeBoardTutorialProvider.notifier).markCompleted();
+    final onboardingState = ref.read(eduOnboardingProvider);
+    final prompt = eduDeskPromptWithTutorStyle('【白板分步精讲】$topic', onboardingState);
+    _compose(prompt, quoteChip: false, focus: false);
+    unawaited(_send());
   }
 
   void _openDeskSubject(String subjectId) {
@@ -3573,6 +3587,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         : StudyLedger.empty;
     final deskBookshelf = showEduDesk ? ref.watch(eduBookshelfProvider) : EduBookshelfState.empty;
     final deskOnboarding = showEduDesk ? ref.watch(eduOnboardingProvider) : const EduOnboardingState();
+    final deskBoardTutorial = showEduDesk
+        ? ref.watch(eduHomeBoardTutorialProvider)
+        : const EduHomeBoardTutorialState();
+    if (showEduDesk && deskBoardTutorial.loaded && deskBoardTutorial.showTutorial) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          ref.read(eduHomeBoardTutorialProvider.notifier).markFirstVisitDisplayed();
+        }
+      });
+    }
     final showFirstDayChecklist = showEduDesk && eduShouldShowDeskFirstDayChecklist(deskOnboarding);
     final showReplayOnboardingEntry = showEduDesk && eduShouldShowDeskReplayOnboarding(deskOnboarding);
 
@@ -3735,10 +3759,29 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                         idle: idle ?? (conn != null && !conn.hasDsh ? _noDshAction(host) : null),
                                       ),
                                       boardSurface: activeSurface,
+                                      showBoardTutorial: deskBoardTutorial.showTutorial,
                                       dueRetestCount: deskLedger.dueRetestCount(),
-                                      onOpenBoard: () => _openEduBoard(sessionId),
-                                      onStartBoardLecture: () => _openEduBoard(sessionId, autoStartLecture: true),
+                                      onOpenBoard: () {
+                                        ref.read(eduHomeBoardTutorialProvider.notifier).markCompleted();
+                                        _openEduBoard(sessionId);
+                                      },
+                                      onStartBoardLecture: () {
+                                        ref.read(eduHomeBoardTutorialProvider.notifier).markCompleted();
+                                        _openEduBoard(sessionId, autoStartLecture: true);
+                                      },
+                                      onDismissBoardTutorial: () =>
+                                          ref.read(eduHomeBoardTutorialProvider.notifier).markCompleted(),
+                                      onReplayBoardTutorial: () => _openEduBoard(
+                                        sessionId,
+                                        doc: eduSampleBoard(id: 'edu-sample-board'),
+                                      ),
                                       onImportMaterial: () => unawaited(_openMaterialIntake()),
+                                      onDropFile: (file) {
+                                        ref.read(eduHomeBoardTutorialProvider.notifier).markCompleted();
+                                        unawaited(_openMaterialIntake(initialFile: file));
+                                      },
+                                      onDropFileError: _composerToast,
+                                      onSubmitBoardTopic: _submitHomeBoardTopic,
                                       onStartSprint: () => unawaited(_startQuickSprint()),
                                       onResumeLast: (item) => resumeStudyLedgerItem(ref, item),
                                       onOpenSubject: _openDeskSubject,
@@ -3773,7 +3816,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                               const EngineFailureCard(padding: EdgeInsets.fromLTRB(16, 0, 16, 20)),
                                             ChatEmptyState(
                                               connected: connected,
-                                              subtitle: edu && connected ? '拍题、放讲义，或直接打开互动白板桌' : null,
+                                              subtitle: edu && connected ? '今天想学点什么？' : null,
                                               suggestions: ref.watch(settingsProvider.select((s) => s.chatSuggestions))
                                                   ? (edu ? eduDefaultSuggestions : defaultSuggestions)
                                                   : const [],

@@ -106,15 +106,15 @@ Widget _wrapDesk(
 
 void main() {
   group('eduStudyDeskGreeting', () {
-    test('returns deterministic calm study headings across all times of day without generic chatbot copy', () {
+    test('returns deterministic concise study headings across all times of day without generic chatbot copy', () {
       final samples = <DateTime, String>{
-        DateTime(2026, 4, 12, 7, 30): '早安，趁清醒先啃一道硬骨头',
-        DateTime(2026, 4, 12, 10, 15): '上午好，挑一道卡住的题开始',
-        DateTime(2026, 4, 12, 12, 30): '午安，用一刻钟过一道错题',
-        DateTime(2026, 4, 12, 15, 0): '下午好，书桌已准备好',
-        DateTime(2026, 4, 12, 19, 45): '晚上好，挑一道卡住的题开始',
-        DateTime(2026, 4, 12, 23, 15): '晚安，挑一道卡住的题开始',
-        DateTime(2026, 4, 13, 1, 10): '晚安，挑一道卡住的题开始',
+        DateTime(2026, 4, 12, 7, 30): '早安',
+        DateTime(2026, 4, 12, 10, 15): '上午好',
+        DateTime(2026, 4, 12, 12, 30): '午安',
+        DateTime(2026, 4, 12, 15, 0): '下午好',
+        DateTime(2026, 4, 12, 19, 45): '晚上好',
+        DateTime(2026, 4, 12, 23, 15): '夜深了',
+        DateTime(2026, 4, 13, 1, 10): '夜深了',
       };
 
       for (final entry in samples.entries) {
@@ -166,13 +166,13 @@ void main() {
 
           expect(tester.takeException(), isNull);
           expect(find.text('今天想做点什么？'), findsNothing);
-          expect(find.text('下午好，书桌已准备好'), findsOneWidget);
-          expect(find.text('继续上次：高数·第3题'), findsOneWidget);
-          expect(find.text('今日到期复测 (2)'), findsOneWidget);
+          expect(find.text('下午好'), findsOneWidget);
+          expect(find.text('继续：高数·第3题'), findsOneWidget);
+          expect(find.text('到期复测 (2)'), findsOneWidget);
           expect(find.text('高等数学'), findsOneWidget);
-          expect(find.text('只给一步提示'), findsOneWidget);
-          expect(find.text('查讲义原页'), findsOneWidget);
-          expect(find.text('考前时间盒冲刺'), findsOneWidget);
+          expect(find.text('解题提示'), findsOneWidget);
+          expect(find.text('查找讲义原文'), findsOneWidget);
+          expect(find.text('考前复习'), findsOneWidget);
 
           if (vp.compactRail) {
             expect(find.byType(EduBoardHeroTile), findsNothing);
@@ -216,7 +216,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
-      expect(find.text('晚安，把这一步彻底弄懂'), findsOneWidget);
+      expect(find.text('夜深了'), findsOneWidget);
       expect(find.byKey(EduStudyDesk.importCardKey), findsOneWidget);
     });
 
@@ -363,8 +363,10 @@ void main() {
       await tester.tap(find.byKey(EduStudyDesk.starterSourceKey));
       await tester.pump();
       expect(prompts.length, 2);
-      expect(prompts[0], contains('只给一步提示'));
-      expect(prompts[1], contains('讲义或原页'));
+      expect(prompts[0], contains('只提示下一步'));
+      expect(prompts[0], contains('暂不显示完整解答'));
+      expect(prompts[1], contains('查找讲义中的相关原文'));
+      expect(prompts[1], contains('页码'));
 
       await tester.tap(find.byKey(EduStudyDesk.starterSprintKey));
       await tester.pump();
@@ -401,7 +403,7 @@ void main() {
 
       // Empty subject shelf displays the subtle 1-line guidance copy.
       expect(find.byKey(EduStudyDesk.subjectShelfEmptyKey), findsOneWidget);
-      expect(find.text('导入课件或粘贴一道题，自动按科目整理'), findsOneWidget);
+      expect(find.text('导入资料后按科目整理'), findsOneWidget);
 
       await tester.tap(find.byKey(EduStudyDesk.importPrimaryKey));
       await tester.pump();
@@ -418,7 +420,7 @@ void main() {
       // When onStartSprint is null, tapping the sprint starter falls back to onQuickPrompt.
       await tester.tap(find.byKey(EduStudyDesk.starterSprintKey));
       await tester.pump();
-      expect(fallbackSprintPrompt, contains('考前时间盒冲刺'));
+      expect(fallbackSprintPrompt, contains('考前复习'));
     });
 
     testWidgets('preserves connectionBanner when disconnected and blocks desk callbacks until connected', (
@@ -535,7 +537,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
-      expect(find.text('今日到期复测 (5)'), findsOneWidget);
+      expect(find.text('到期复测 (5)'), findsOneWidget);
 
       await tester.tap(find.byKey(EduStudyDesk.resumePillKey));
       await tester.tap(find.byKey(EduStudyDesk.dueRetestPillKey));
@@ -549,7 +551,7 @@ void main() {
       expect(dueRetests, 1);
       expect(imports, 1);
       expect(subjectId, 'calc');
-      expect(quickPrompt, contains('只给一步提示'));
+      expect(quickPrompt, contains('只提示下一步'));
       expect(sprints, 1);
     });
 

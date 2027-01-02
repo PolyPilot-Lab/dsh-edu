@@ -882,6 +882,91 @@ final eduBoardAdvanceModeProvider =
       EduBoardAdvanceModeController.new,
     );
 
+/// Home Study Desk whiteboard centerpiece mode:
+/// - First visit ([showTutorial] = true): interactive whiteboard tutorial.
+/// - Subsequent visits ([showTutorial] = false): blank whiteboard with
+///   "今天想学点什么？" and the drop/click upload & topic input widget.
+final class EduHomeBoardTutorialState {
+  const EduHomeBoardTutorialState({
+    this.showTutorial = true,
+    this.loaded = false,
+  });
+
+  final bool showTutorial;
+  final bool loaded;
+
+  EduHomeBoardTutorialState copyWith({
+    bool? showTutorial,
+    bool? loaded,
+  }) => EduHomeBoardTutorialState(
+    showTutorial: showTutorial ?? this.showTutorial,
+    loaded: loaded ?? this.loaded,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is EduHomeBoardTutorialState &&
+          other.showTutorial == showTutorial &&
+          other.loaded == loaded;
+
+  @override
+  int get hashCode => Object.hash(showTutorial, loaded);
+}
+
+/// Manages the persisted first-time tutorial -> subsequent blank whiteboard
+/// transition for the DSH-EDU home desk.
+class EduHomeBoardTutorialController extends Notifier<EduHomeBoardTutorialState> {
+  bool _mutatedLocally = false;
+  bool _persistedFirstVisit = false;
+  Future<void>? _hydrateFuture;
+
+  @override
+  EduHomeBoardTutorialState build() {
+    _mutatedLocally = false;
+    _persistedFirstVisit = false;
+    var disposed = false;
+    ref.onDispose(() => disposed = true);
+    _hydrateFuture = _hydrate(() => !disposed);
+    return const EduHomeBoardTutorialState();
+  }
+
+  /// Awaits initial storage hydration (for deterministic tests).
+  Future<void> get ready => _hydrateFuture ?? Future<void>.value();
+
+  Future<void> _hydrate(bool Function() isAlive) async {
+    final seen = await EduBoardStore.loadHomeTutorialSeen();
+    if (!isAlive() || _mutatedLocally) return;
+    _persistedFirstVisit = seen;
+    state = EduHomeBoardTutorialState(showTutorial: !seen, loaded: true);
+  }
+
+  /// Records on disk that the first-visit tutorial has been presented on home,
+  /// keeping the tutorial visible for this initial visit while ensuring the
+  /// next app launch enters the blank whiteboard.
+  void markFirstVisitDisplayed() {
+    if (!state.loaded || !state.showTutorial || _persistedFirstVisit) return;
+    _persistedFirstVisit = true;
+    unawaited(EduBoardStore.saveHomeTutorialSeen());
+  }
+
+  /// Immediately transitions home from the first-time interactive tutorial to
+  /// the blank whiteboard and persists the completion flag.
+  void markCompleted() {
+    _mutatedLocally = true;
+    _persistedFirstVisit = true;
+    if (state.showTutorial || !state.loaded) {
+      state = const EduHomeBoardTutorialState(showTutorial: false, loaded: true);
+    }
+    unawaited(EduBoardStore.saveHomeTutorialSeen());
+  }
+}
+
+final eduHomeBoardTutorialProvider =
+    NotifierProvider<EduHomeBoardTutorialController, EduHomeBoardTutorialState>(
+      EduHomeBoardTutorialController.new,
+    );
+
 /// Right-hand live chat & explanation rail width in split mode (~30% of width,
 /// clamped to 320..420dp so formulas, cards and composer breathe cleanly).
 double eduBoardChatRailWidth(double totalWidth) => (totalWidth * 0.30).clamp(320.0, 420.0);

@@ -13,6 +13,7 @@ import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
 import 'package:dsh_app/ui/board/edu_board_hero_tile.dart';
+import 'package:dsh_app/ui/board/edu_home_blank_board_card.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/board/edu_board_scratchpad.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
@@ -395,15 +396,23 @@ void main() {
       expect(boardRect.right, lessThanOrEqualTo(chatRect.left + 0.01));
 
       // Close back to home across intermediate reverse frames with zero overflow.
+      // After experiencing the first-time tutorial, home transitions to the blank whiteboard.
       await tester.tap(find.byKey(const ValueKey('edu-board-close')));
       for (var i = 0; i < 10; i++) {
         await tester.pump(const Duration(milliseconds: 50));
         expect(tester.takeException(), isNull);
       }
       expect(_container(tester).read(eduBoardSplitOpenProvider), isFalse);
-      expect(find.byKey(const ValueKey('edu-board-hero-tile')), findsOneWidget);
+      expect(find.byKey(EduHomeBlankBoardCard.cardKey), findsOneWidget);
+      expect(find.text('今天想学点什么？'), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-board-hero-tile')), findsNothing);
 
-      // 2. Tap 开始讲解 CTA -> opens full-width board (rail auto-hidden) with autoStartLecture enabled.
+      // 2. Fresh first visit: tap 开始讲解 CTA -> opens full-width board (rail auto-hidden) with autoStartLecture enabled.
+      SharedPreferences.setMockInitialValues({'edu_board.chat_rail_hint_seen.v1': true});
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await _pumpShell(tester, harness: ChatHarness(), brightness: brightness);
+      expect(find.byKey(const ValueKey('edu-board-hero-tile')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('edu-board-hero-start-lecture')));
       for (var i = 0; i < 12; i++) {
         await tester.pump(const Duration(milliseconds: 50));
@@ -421,6 +430,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('edu-board-close')));
       await pumpFrames(tester, 8);
       expect(tester.takeException(), isNull);
+      expect(find.byKey(EduHomeBlankBoardCard.cardKey), findsOneWidget);
     });
   }
 

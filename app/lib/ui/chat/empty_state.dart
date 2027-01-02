@@ -84,40 +84,36 @@ const eduBoardTutorialLabel = '交互白板教程';
 const eduDefaultSuggestions = <ChatSuggestion>[
   ChatSuggestion(
     AppIcons.tip,
-    '发/拍一道卡住的题',
-    '我有一道卡住的题，先帮我只给一步提示，不要直接给完整答案：',
-    detail: '打字或拍照发题，先给一步提示',
+    '解题提示',
+    '只提示下一步，暂不显示完整解答。题目：',
     tint: SuggestionTint.teal,
   ),
   ChatSuggestion(
     AppIcons.folderOpen,
-    '直接查讲义原页',
-    '我想快速核对讲义或原页的要点，看完就走：',
-    detail: '查原话与出处，不强迫做题',
+    '查找讲义原文',
+    '请查找讲义中的相关原文，并标明出处和页码。查询内容：',
     tint: SuggestionTint.blue,
   ),
   ChatSuggestion(
     AppIcons.code,
-    '期末按科看待独立过',
-    '我期末想按科目看看哪些题还没独立过，先列出来让我自己挑：',
-    detail: '按科目列待过题单，不自动排时间',
+    '考前复习',
+    '请按考前复习安排薄弱题目的练习顺序。',
     tint: SuggestionTint.amber,
   ),
   ChatSuggestion(
     AppIcons.edit,
     eduBoardTutorialLabel,
-    '打开内置可动白板示例，体验拖动、手写与圈问',
-    detail: '拖动 / 手写 / 圈问，先玩一遍示例',
+    '打开交互白板示例，体验拖动、手写与圈画提问。',
     tint: SuggestionTint.violet,
   ),
 ];
 
 /// Focused study tips shown under DSH-EDU starter cards.
 List<String> eduDefaultTips() => const [
-  '讲到一半想换题或切另一科？直接发送消息插话即可，草稿会自动保留',
-  '点输入框左下角可拍照发题或附讲义，计算草稿和公式直接写在底部输入条',
-  '看过提示或原页的题会记为受助，点「换题重测」无提示做对才算独立过',
-  '左滑抽屉按科目文件夹整理原卷，顶部可一键切到「待独立过」',
+  '学习中可随时发送新问题，当前草稿会自动保留',
+  '点击输入框左下角可拍照或上传讲义',
+  '查看提示的题目可重新换题验证',
+  '在左侧书架可按科目整理资料与待复习题目',
 ];
 
 /// Tips about using DSH Go, one at a time under the suggestions. Each names

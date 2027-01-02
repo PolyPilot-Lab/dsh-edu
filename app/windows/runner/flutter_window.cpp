@@ -1,5 +1,7 @@
 #include "flutter_window.h"
 
+#include <shellapi.h>
+
 #include <flutter/standard_method_codec.h>
 
 #include <optional>
@@ -17,6 +19,7 @@ namespace {
 constexpr UINT_PTR kShowFallbackTimer = 1;
 constexpr UINT kFirewallDoneMessage = WM_APP + 102;
 constexpr char kWindowsChannelName[] = "dsh/windows";
+constexpr char kDesktopDropChannelName[] = "dsh/desktop_drop";
 
 const flutter::EncodableValue* FindValue(const flutter::EncodableMap* map,
                                          const char* key) {
@@ -100,7 +103,9 @@ bool FlutterWindow::OnCreate() {
   alive_->store(true, std::memory_order_release);
   RegisterPlugins(flutter_controller_->engine());
   RegisterWindowsChannel();
+  RegisterDesktopDropChannel();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  ::DragAcceptFiles(GetHandle(), TRUE);
 
   // Dart shows the window once it has put it where it was last (lib/desktop/window.dart);
   // showing it here would flash it at the default place first. If Dart never does, the
@@ -138,6 +143,10 @@ void FlutterWindow::OnDestroy() {
     windows_channel_->SetMethodCallHandler(nullptr);
     windows_channel_.reset();
   }
+  if (desktop_drop_channel_) {
+    desktop_drop_channel_->SetMethodCallHandler(nullptr);
+    desktop_drop_channel_.reset();
+  }
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -154,6 +163,51 @@ void FlutterWindow::RegisterWindowsChannel() {
       [this](const auto& call, auto result) {
         HandleWindowsCall(call, std::move(result));
       });
+}
+
+void FlutterWindow::RegisterDesktopDropChannel() {
+  desktop_drop_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), kDesktopDropChannelName,
+          &flutter::StandardMethodCodec::GetInstance());
+}
+
+void FlutterWindow::HandleDropFiles(HWND hwnd, HDROP hdrop) {
+  if (hdrop == nullptr) return;
+  POINT pt{0, 0};
+  const BOOL has_point = ::DragQueryPoint(hdrop, &pt);
+  const UINT count = ::DragQueryFileW(hdrop, 0xFFFFFFFF, nullptr, 0);
+  flutter::EncodableList paths;
+  paths.reserve(count);
+  for (UINT i = 0; i < count; ++i) {
+    const UINT len = ::DragQueryFileW(hdrop, i, nullptr, 0);
+    if (len == 0) continue;
+    std::wstring buf(len + 1, L'\0');
+    const UINT copied = ::DragQueryFileW(hdrop, i, buf.data(), len + 1);
+    if (copied > 0) {
+      buf.resize(copied);
+      const std::string utf8 = Utf8FromUtf16(buf.c_str());
+      if (!utf8.empty()) {
+        paths.emplace_back(utf8);
+      }
+    }
+  }
+  ::DragFinish(hdrop);
+
+  if (!desktop_drop_channel_ || paths.empty()) return;
+  flutter::EncodableMap payload;
+  if (has_point) {
+    const UINT dpi = ::GetDpiForWindow(hwnd);
+    const double scale = dpi > 0 ? static_cast<double>(dpi) / 96.0 : 1.0;
+    payload[flutter::EncodableValue("x")] =
+        flutter::EncodableValue(static_cast<double>(pt.x) / scale);
+    payload[flutter::EncodableValue("y")] =
+        flutter::EncodableValue(static_cast<double>(pt.y) / scale);
+  }
+  payload[flutter::EncodableValue("paths")] = flutter::EncodableValue(paths);
+  desktop_drop_channel_->InvokeMethod(
+      "dropped",
+      std::make_unique<flutter::EncodableValue>(std::move(payload)));
 }
 
 void FlutterWindow::HandleWindowsCall(
@@ -362,6 +416,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         return 0;
       }
       break;
+    case WM_DROPFILES:
+      HandleDropFiles(hwnd, reinterpret_cast<HDROP>(wparam));
+      return 0;
     case WM_FONTCHANGE:
       if (flutter_controller_ && flutter_controller_->engine()) {
         flutter_controller_->engine()->ReloadSystemFonts();

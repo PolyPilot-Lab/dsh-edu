@@ -1,0 +1,597 @@
+// Tests for the first-visit tutorial -> subsequent blank whiteboard home flow,
+// desktop/Flutter file drag-and-drop, preloaded material intake, and topic launch.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:dsh_app/board/edu_board_ink.dart';
+import 'package:dsh_app/board/edu_board_intent.dart';
+import 'package:dsh_app/board/edu_board_store.dart';
+import 'package:dsh_app/desktop/desktop_file_drop.dart';
+import 'package:dsh_app/edu/edu_bookshelf_model.dart';
+import 'package:dsh_app/edu/edu_bookshelf_store.dart';
+import 'package:dsh_app/state/edu_board_split_state.dart';
+import 'package:dsh_app/state/edu_edition.dart';
+import 'package:dsh_app/state/study_ledger_state.dart';
+import 'package:dsh_app/ui/board/edu_board_hero_tile.dart';
+import 'package:dsh_app/ui/board/edu_board_page.dart';
+import 'package:dsh_app/ui/board/edu_home_blank_board_card.dart';
+import 'package:dsh_app/ui/chat/chat_screen.dart';
+import 'package:dsh_app/ui/common/desktop_file_drop_zone.dart';
+import 'package:dsh_app/ui/edu/edu_material_intake_sheet.dart';
+import 'package:dsh_app/ui/edu/edu_study_desk.dart';
+import 'package:dsh_app/ui/onboarding/edu_onboarding_launch.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../chat/support/harness.dart';
+
+class _InMemoryBookshelfRepo extends EduBookshelfRepository {
+  EduBookshelfState _state = EduBookshelfState.empty;
+
+  @override
+  Future<EduBookshelfState> load() async => _state;
+
+  @override
+  Future<void> save(EduBookshelfState state) async {
+    _state = state;
+  }
+
+  @override
+  Future<void> clear() async {
+    _state = EduBookshelfState.empty;
+  }
+
+  @override
+  Future<EduBookshelfState> update(
+    EduBookshelfState Function(EduBookshelfState current) transform, {
+    bool clearIfEmpty = false,
+  }) async {
+    final next = transform(_state);
+    _state = (clearIfEmpty && next.books.isEmpty && next.activeSubjectId == null) ? EduBookshelfState.empty : next;
+    return _state;
+  }
+}
+
+final Uint8List _tinyPng = Uint8List.fromList(
+  base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2c0AAAAASUVORK5CYII=',
+  ),
+);
+
+void _setViewport(WidgetTester tester, Size size) {
+  tester.view.devicePixelRatio = 1.0;
+  tester.view.physicalSize = size;
+  tester.view.padding = FakeViewPadding.zero;
+  tester.view.viewPadding = FakeViewPadding.zero;
+  addTearDown(tester.view.reset);
+}
+
+void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    DesktopFileDropService.instance.resetForTesting();
+  });
+
+  tearDown(() {
+    DesktopFileDropService.instance.resetForTesting();
+  });
+
+  group('EduHomeBoardTutorialController persistence & race guards', () {
+    test('first launch shows tutorial, persists on display, and next launch enters blank whiteboard', () async {
+      final first = ProviderContainer();
+      addTearDown(first.dispose);
+      final ctrl = first.read(eduHomeBoardTutorialProvider.notifier);
+      await ctrl.ready;
+
+      expect(first.read(eduHomeBoardTutorialProvider), const EduHomeBoardTutorialState(showTutorial: true, loaded: true));
+
+      ctrl.markFirstVisitDisplayed();
+      // Stays on tutorial during this initial visit.
+      expect(first.read(eduHomeBoardTutorialProvider).showTutorial, isTrue);
+      // Persisted for the next visit.
+      expect(await EduBoardStore.loadHomeTutorialSeen(), isTrue);
+
+      // Next app launch (new container reading SharedPreferences).
+      final second = ProviderContainer();
+      addTearDown(second.dispose);
+      await second.read(eduHomeBoardTutorialProvider.notifier).ready;
+      expect(
+        second.read(eduHomeBoardTutorialProvider),
+        const EduHomeBoardTutorialState(showTutorial: false, loaded: true),
+      );
+    });
+
+    test('markCompleted before hydration finishes is not clobbered by stale disk read', () async {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final ctrl = container.read(eduHomeBoardTutorialProvider.notifier);
+      // Mutate before awaiting hydration.
+      ctrl.markCompleted();
+      expect(
+        container.read(eduHomeBoardTutorialProvider),
+        const EduHomeBoardTutorialState(showTutorial: false, loaded: true),
+      );
+
+      await ctrl.ready;
+      expect(
+        container.read(eduHomeBoardTutorialProvider),
+        const EduHomeBoardTutorialState(showTutorial: false, loaded: true),
+      );
+      expect(await EduBoardStore.loadHomeTutorialSeen(), isTrue);
+    });
+  });
+
+  group('readDroppedDesktopFile validation', () {
+    test('reads valid files and rejects directories, empty files, and missing paths', () async {
+      final tmp = await Directory.systemTemp.createTemp('dsh_drop_test_');
+      addTearDown(() => tmp.delete(recursive: true));
+
+      final valid = File('${tmp.path}/高数期末卷.txt')..writeAsStringSync('1. 求 f(x)=x^2 的导数');
+      final empty = File('${tmp.path}/empty.txt')..writeAsBytesSync(const []);
+      final subdir = await Directory('${tmp.path}/notes').create();
+
+      final okRes = await readDroppedDesktopFile(valid.path);
+      expect(okRes.isOk, isTrue);
+      expect(okRes.name, '高数期末卷.txt');
+      expect(utf8.decode(okRes.bytes!), contains('求 f(x)=x^2'));
+
+      final emptyRes = await readDroppedDesktopFile(empty.path);
+      expect(emptyRes.isOk, isFalse);
+      expect(emptyRes.error, contains('为空'));
+
+      final dirRes = await readDroppedDesktopFile(subdir.path);
+      expect(dirRes.isOk, isFalse);
+      expect(dirRes.error, contains('文件夹'));
+
+      final missingRes = await readDroppedDesktopFile('${tmp.path}/does_not_exist.pdf');
+      expect(missingRes.isOk, isFalse);
+      expect(missingRes.error, contains('找不到'));
+    });
+  });
+
+  group('EduHomeBlankBoardCard interactions & layouts', () {
+    testWidgets('renders cleanly across surfaces, themes, viewports, and 1.5x text scale with zero overflow', (
+      tester,
+    ) async {
+      for (final surface in EduBoardSurface.values) {
+        for (final compact in [false, true]) {
+          _setViewport(tester, compact ? const Size(390, 844) : const Size(1024, 768));
+          await tester.pumpWidget(
+            testApp(
+              Builder(
+                builder: (context) => MediaQuery(
+                  data: MediaQuery.of(context).copyWith(
+                    disableAnimations: true,
+                    textScaler: const TextScaler.linear(1.5),
+                  ),
+                  child: Scaffold(
+                    body: SingleChildScrollView(
+                      padding: const EdgeInsets.all(16),
+                      child: EduHomeBlankBoardCard(
+                        surface: surface,
+                        compact: compact,
+                        onImportMaterial: () {},
+                        onDropFile: (_) {},
+                        onSubmitTopic: (_) {},
+                        onReplayTutorial: () {},
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              brightness: surface.isDarkBoard ? Brightness.dark : Brightness.light,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(tester.takeException(), isNull);
+          expect(find.text('今天想学点什么？'), findsOneWidget);
+          expect(find.byKey(EduHomeBlankBoardCard.uploadButtonKey), findsOneWidget);
+          expect(find.byKey(EduHomeBlankBoardCard.topicFieldKey), findsOneWidget);
+          expect(find.byKey(EduHomeBlankBoardCard.submitTopicKey), findsOneWidget);
+          expect(find.byKey(EduHomeBlankBoardCard.replayTutorialKey), findsOneWidget);
+        }
+      }
+    });
+
+    testWidgets('handles click upload, OS drag-hover & drop, Flutter DragTarget drop, topic submit & replay', (
+      tester,
+    ) async {
+      _setViewport(tester, const Size(1024, 768));
+      var imports = 0;
+      var replays = 0;
+      final submittedTopics = <String>[];
+      final droppedFiles = <({String name, Uint8List bytes})>[];
+      final dropErrors = <String>[];
+
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(
+            body: Column(
+              children: [
+                Draggable<EduDropFilePayload>(
+                  data: EduDropFilePayload(name: 'dragged.png', bytes: _tinyPng),
+                  feedback: const SizedBox(width: 24, height: 24),
+                  child: const ColoredBox(
+                    key: ValueKey('drag-source'),
+                    color: Colors.blue,
+                    child: SizedBox(width: 40, height: 40),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: EduHomeBlankBoardCard(
+                    onImportMaterial: () => imports++,
+                    onReplayTutorial: () => replays++,
+                    onSubmitTopic: submittedTopics.add,
+                    onDropFile: droppedFiles.add,
+                    onDropError: dropErrors.add,
+                    fileReader: (path) async {
+                      if (path.endsWith('bad.bin')) {
+                        return const DesktopDroppedFileResult.error('文件「bad.bin」为空，无法导入');
+                      }
+                      return DesktopDroppedFileResult.ok('线性代数讲义.pdf', Uint8List.fromList([1, 2, 3, 4]));
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Click upload area.
+      await tester.tap(find.byKey(EduHomeBlankBoardCard.uploadButtonKey));
+      await tester.pump();
+      expect(imports, 1);
+
+      // 2. Native OS drag hover -> visual feedback -> drop file.
+      final dropCenter = tester.getCenter(find.byKey(EduHomeBlankBoardCard.dropZoneKey));
+      DesktopFileDropService.instance.dispatchForTesting(
+        DesktopDropEvent(phase: DesktopDropPhase.entered, position: dropCenter),
+      );
+      await tester.pump();
+      expect(find.text('松开上传'), findsOneWidget);
+
+      DesktopFileDropService.instance.dispatchForTesting(
+        DesktopDropEvent(
+          phase: DesktopDropPhase.dropped,
+          position: dropCenter,
+          paths: const ['/tmp/线性代数讲义.pdf'],
+        ),
+      );
+      await tester.pump();
+      expect(find.text('松开上传'), findsNothing);
+      expect(droppedFiles.length, 1);
+      expect(droppedFiles.single.name, '线性代数讲义.pdf');
+
+      // 3. Invalid dropped file surfaces error without invoking onDropFile.
+      DesktopFileDropService.instance.dispatchForTesting(
+        DesktopDropEvent(
+          phase: DesktopDropPhase.dropped,
+          position: dropCenter,
+          paths: const ['/tmp/bad.bin'],
+        ),
+      );
+      await tester.pump();
+      expect(dropErrors, ['文件「bad.bin」为空，无法导入']);
+
+      // 4. Flutter in-app DragTarget drop works too.
+      final sourceCenter = tester.getCenter(find.byKey(const ValueKey('drag-source')));
+      final gesture = await tester.startGesture(sourceCenter);
+      await tester.pump();
+      // Move past kTouchSlop so Draggable enters active drag before landing on target.
+      await gesture.moveTo(Offset(sourceCenter.dx, sourceCenter.dy + 24));
+      await tester.pump();
+      await gesture.moveTo(dropCenter);
+      await tester.pump();
+      expect(find.text('松开上传'), findsOneWidget);
+      await gesture.up();
+      await tester.pump();
+      expect(droppedFiles.length, 2);
+      expect(droppedFiles.last.name, 'dragged.png');
+
+      // 5. Enter topic & submit via button, then via Enter key.
+      await tester.enterText(find.byKey(EduHomeBlankBoardCard.topicFieldKey), '  傅里叶级数  ');
+      await tester.pump();
+      await tester.tap(find.byKey(EduHomeBlankBoardCard.submitTopicKey));
+      await tester.pump();
+      expect(submittedTopics, ['傅里叶级数']);
+      expect(
+        tester.widget<TextField>(find.byKey(EduHomeBlankBoardCard.topicFieldKey)).controller!.text,
+        isEmpty,
+      );
+
+      await tester.enterText(find.byKey(EduHomeBlankBoardCard.topicFieldKey), '特征值几何意义');
+      await tester.testTextInput.receiveAction(TextInputAction.send);
+      await tester.pump();
+      expect(submittedTopics, ['傅里叶级数', '特征值几何意义']);
+
+      // 6. Replay tutorial action.
+      await tester.tap(find.byKey(EduHomeBlankBoardCard.replayTutorialKey));
+      await tester.pump();
+      expect(replays, 1);
+    });
+
+    testWidgets('ignores stale async dropped-file read when superseded by a newer drop', (tester) async {
+      _setViewport(tester, const Size(1024, 768));
+      final firstRead = Completer<DesktopDroppedFileResult>();
+      final secondRead = Completer<DesktopDroppedFileResult>();
+      final droppedNames = <String>[];
+
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(
+            body: EduHomeBlankBoardCard(
+              onDropFile: (f) => droppedNames.add(f.name),
+              fileReader: (path) => path.contains('first') ? firstRead.future : secondRead.future,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final center = tester.getCenter(find.byKey(EduHomeBlankBoardCard.dropZoneKey));
+      DesktopFileDropService.instance.dispatchForTesting(
+        DesktopDropEvent(phase: DesktopDropPhase.dropped, position: center, paths: const ['/tmp/first.pdf']),
+      );
+      DesktopFileDropService.instance.dispatchForTesting(
+        DesktopDropEvent(phase: DesktopDropPhase.dropped, position: center, paths: const ['/tmp/second.pdf']),
+      );
+
+      secondRead.complete(DesktopDroppedFileResult.ok('second.pdf', Uint8List.fromList([2])));
+      await tester.pump();
+      firstRead.complete(DesktopDroppedFileResult.ok('first.pdf', Uint8List.fromList([1])));
+      await tester.pump();
+
+      expect(droppedNames, ['second.pdf']);
+    });
+  });
+
+  group('EduStudyDesk tutorial vs blank whiteboard centerpiece', () {
+    testWidgets('showBoardTutorial=false replaces duplicate upload card with single unified blank whiteboard', (
+      tester,
+    ) async {
+      for (final vp in [const Size(390, 844), const Size(640, 818), const Size(1024, 768), const Size(1280, 818)]) {
+        _setViewport(tester, vp);
+        await tester.pumpWidget(
+          testApp(
+            Builder(
+              builder: (context) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(disableAnimations: true),
+                child: Scaffold(
+                  body: EduStudyDesk(
+                    showBoardTutorial: false,
+                    now: DateTime(2026, 4, 12, 15, 0),
+                    onOpenBoard: () {},
+                    onImportMaterial: () {},
+                    onDropFile: (_) {},
+                    onSubmitBoardTopic: (_) {},
+                    onReplayBoardTutorial: () {},
+                    onQuickPrompt: (_) {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(EduStudyDesk.blankBoardCardKey), findsOneWidget);
+        expect(find.text('今天想学点什么？'), findsOneWidget);
+        // No duplicate external upload cards when the blank whiteboard holds the unified component.
+        expect(find.byKey(EduStudyDesk.importCardKey), findsNothing);
+        expect(find.byKey(EduStudyDesk.importPrimaryKey), findsNothing);
+        expect(find.byType(EduBoardHeroTile), findsNothing);
+        // Outer Study Desk frame stays preserved with concise copy.
+        expect(find.text('下午好'), findsOneWidget);
+        expect(find.text('解题提示'), findsOneWidget);
+        expect(find.text('查找讲义原文'), findsOneWidget);
+        expect(find.text('考前复习'), findsOneWidget);
+      }
+    });
+
+    test('rewritten quick starter prompts preserve hint-only / source-lookup intent and study milestone matching', () {
+      const hintPrompt = '只提示下一步，暂不显示完整解答。题目：求 f(x) = x^2 * sin(x) 的导数';
+      const sourcePrompt = '请查找讲义中的相关原文，并标明出处和页码。查询内容：拉格朗日中值定理';
+
+      expect(detectEduLearningIntent(hintPrompt), EduLearningIntent.none);
+      expect(detectEduLearningIntent(sourcePrompt), EduLearningIntent.none);
+      expect(eduCountsAsStudySubmission(hintPrompt), isTrue);
+      expect(eduCountsAsStudySubmission(sourcePrompt), isTrue);
+    });
+  });
+
+  group('showEduMaterialIntakeSheet preloaded initialFile', () {
+    testWidgets('preloads dropped text file on File tab and image file on Photo tab', (tester) async {
+      _setViewport(tester, const Size(1024, 768));
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(
+            body: Builder(
+              builder: (context) => Column(
+                children: [
+                  ElevatedButton(
+                    key: const ValueKey('open-txt'),
+                    onPressed: () => showEduMaterialIntakeSheet(
+                      context,
+                      initialFile: (
+                        name: '高数习题.txt',
+                        bytes: Uint8List.fromList(utf8.encode('1. 求极限 lim(x->0) sin(x)/x')),
+                      ),
+                    ),
+                    child: const Text('txt'),
+                  ),
+                  ElevatedButton(
+                    key: const ValueKey('open-img'),
+                    onPressed: () => showEduMaterialIntakeSheet(
+                      context,
+                      initialFile: (name: '错题拍照.png', bytes: _tinyPng),
+                    ),
+                    child: const Text('img'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('open-txt')));
+      await tester.pumpAndSettle();
+      expect(find.text('高数习题.txt'), findsOneWidget);
+      expect(find.text('直接上白板讲'), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('open-img')));
+      await tester.pumpAndSettle();
+      expect(find.text('错题拍照.png'), findsOneWidget);
+      expect(find.text('直接上白板讲'), findsOneWidget);
+    });
+  });
+
+  group('ChatScreen end-to-end first-visit tutorial -> subsequent blank whiteboard', () {
+    testWidgets('first visit shows tutorial and skipping enters blank whiteboard; next launch starts on blank board', (
+      tester,
+    ) async {
+      _setViewport(tester, const Size(1280, 820));
+      mockClipboard(tester);
+      Future<ChatHarness> pumpChat() async {
+        final harness = ChatHarness();
+        await tester.pumpWidget(
+          testApp(
+            Builder(
+              builder: (context) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(disableAnimations: true),
+                child: const ChatScreen(),
+              ),
+            ),
+            overrides: [
+              ...harness.overrides,
+              eduEditionProvider.overrideWithValue(true),
+              eduBookshelfRepoProvider.overrideWithValue(_InMemoryBookshelfRepo()),
+              studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
+            ],
+          ),
+        );
+        await pumpFrames(tester, 8);
+        return harness;
+      }
+
+      // 1. First visit shows the interactive whiteboard tutorial.
+      await pumpChat();
+      expect(find.byType(EduBoardHeroTile), findsOneWidget);
+      expect(find.text('交互白板教程'), findsOneWidget);
+      expect(find.byKey(EduStudyDesk.blankBoardCardKey), findsNothing);
+      expect(await EduBoardStore.loadHomeTutorialSeen(), isTrue);
+
+      // Tapping 跳过 switches immediately to the blank whiteboard.
+      await tester.tap(find.byKey(const ValueKey('edu-board-hero-skip-tutorial')));
+      await pumpFrames(tester, 4);
+      expect(find.byKey(EduStudyDesk.blankBoardCardKey), findsOneWidget);
+      expect(find.text('今天想学点什么？'), findsOneWidget);
+      expect(find.byType(EduBoardHeroTile), findsNothing);
+
+      // 2. Subsequent visit (fresh ChatScreen + ProviderScope) starts directly on the blank whiteboard.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      final secondHarness = await pumpChat();
+      expect(find.byKey(EduStudyDesk.blankBoardCardKey), findsOneWidget);
+      expect(find.text('今天想学点什么？'), findsOneWidget);
+      expect(find.byType(EduBoardHeroTile), findsNothing);
+
+      // 3. Replaying tutorial opens the interactive tutorial board without reverting home back to tutorial mode.
+      await tester.tap(find.byKey(EduHomeBlankBoardCard.replayTutorialKey));
+      await pumpFrames(tester, 12);
+      expect(find.byType(EduBoardPage), findsOneWidget);
+      expect(find.textContaining('教程示例'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('edu-board-close')));
+      await pumpFrames(tester, 8);
+      expect(find.byKey(EduStudyDesk.blankBoardCardKey), findsOneWidget);
+      expect(find.text('今天想学点什么？'), findsOneWidget);
+
+      // 4. Submitting a topic from the blank whiteboard creates a session and sends a whiteboard lecture prompt.
+      await tester.enterText(find.byKey(EduHomeBlankBoardCard.topicFieldKey), '傅里叶级数');
+      await tester.pump();
+      await tester.tap(find.byKey(EduHomeBlankBoardCard.submitTopicKey));
+      await pumpFrames(tester, 8);
+
+      final created = secondHarness.controllers.values.firstOrNull;
+      expect(created, isNotNull);
+      expect(created!.sent, isNotEmpty);
+      expect(created.sent.first, contains('【白板分步精讲】傅里叶级数'));
+    });
+
+    testWidgets('dropping a file onto the blank whiteboard opens material intake sheet preloaded with that file', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({'edu_board.home_tutorial_seen.v1': true});
+      _setViewport(tester, const Size(1280, 820));
+      mockClipboard(tester);
+      final tmp = Directory.systemTemp.createTempSync('dsh_chat_drop_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final sampleFile = File('${tmp.path}/概率论期中卷.txt')..writeAsStringSync('1. 已知 P(A)=0.4, 求 P(A|B)');
+
+      final harness = ChatHarness();
+      await tester.pumpWidget(
+        testApp(
+          Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: true),
+              child: const ChatScreen(),
+            ),
+          ),
+          overrides: [
+            ...harness.overrides,
+            eduEditionProvider.overrideWithValue(true),
+            eduBookshelfRepoProvider.overrideWithValue(_InMemoryBookshelfRepo()),
+            studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
+          ],
+        ),
+      );
+      await pumpFrames(tester, 8);
+
+      expect(find.byKey(EduStudyDesk.blankBoardCardKey), findsOneWidget);
+      final dropCenter = tester.getCenter(find.byKey(EduHomeBlankBoardCard.dropZoneKey));
+      await tester.runAsync(() async {
+        DesktopFileDropService.instance.dispatchForTesting(
+          DesktopDropEvent(
+            phase: DesktopDropPhase.dropped,
+            position: dropCenter,
+            paths: [sampleFile.path],
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      await pumpFrames(tester, 8);
+
+      expect(find.byType(EduMaterialIntakeSheet), findsOneWidget);
+      expect(find.text('概率论期中卷.txt'), findsOneWidget);
+      expect(find.text('直接上白板讲'), findsOneWidget);
+
+      // While the intake dialog is covering the home route, a second OS drop
+      // must not open a duplicate sheet underneath it.
+      await tester.runAsync(() async {
+        DesktopFileDropService.instance.dispatchForTesting(
+          DesktopDropEvent(
+            phase: DesktopDropPhase.dropped,
+            position: dropCenter,
+            paths: [sampleFile.path],
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      await pumpFrames(tester, 4);
+      expect(find.byType(EduMaterialIntakeSheet), findsOneWidget);
+    });
+  });
+}
