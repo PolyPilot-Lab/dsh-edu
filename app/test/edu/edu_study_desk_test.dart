@@ -1,6 +1,7 @@
 import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/state/edu_desk_theme.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
+import 'package:dsh_app/ui/edu/edu_desk_glass.dart';
 import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:dsh_app/ui/board/edu_board_hero_tile.dart';
@@ -218,9 +219,9 @@ void main() {
 
           expect(tester.takeException(), isNull);
           expect(find.text('今天想做点什么？'), findsNothing);
-          expect(find.text(!vp.compactRail ? '下午好，\n书桌已准备好' : '下午好，书桌已准备好'), findsOneWidget);
-          expect(find.text('继续上次：高数·第3题'), findsOneWidget);
-          expect(find.text('今日到期复测 (2)'), findsOneWidget);
+          expect(find.text('下午好，书桌已准备好'), findsOneWidget);
+          expect(find.text('继续：高数·第3题'), findsOneWidget);
+          expect(find.text('待复测 (2)'), findsOneWidget);
           expect(find.text('高等数学'), findsOneWidget);
           expect(find.text('解题提示'), findsOneWidget);
           expect(find.text('查找讲义原文'), findsOneWidget);
@@ -583,7 +584,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
-      expect(find.text('今日到期复测 (5)'), findsOneWidget);
+      expect(find.text('待复测 (5)'), findsOneWidget);
 
       await tester.tap(find.byKey(EduStudyDesk.resumePillKey));
       await tester.tap(find.byKey(EduStudyDesk.dueRetestPillKey));
@@ -689,6 +690,119 @@ void main() {
       expect(b.pendingCount, 4);
       expect(b.daysUntilExam, isNull);
       expect(b == a, isFalse);
+    });
+
+    testWidgets('hideSubjectShelf and hideImportCard suppress duplicate shelf and dropzone card cleanly', (
+      tester,
+    ) async {
+      // Wide classic light & dark themes (non-simplified so hero tile badge row renders).
+      for (final theme in [buildLightTheme(), buildDarkTheme()]) {
+        _setViewport(tester, const Size(1024, 768));
+        await tester.pumpWidget(
+          _wrapDesk(
+            EduStudyDesk(
+              ledger: _sampleLedger,
+              subjects: _sampleSubjects,
+              hideSubjectShelf: true,
+              hideImportCard: true,
+              now: DateTime(2026, 4, 12, 15, 0),
+              onOpenBoard: () {},
+              onStartBoardLecture: () {},
+              onImportMaterial: () {},
+            ),
+            customTheme: theme,
+            disableAnimations: true,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(EduBoardHeroTile), findsOneWidget);
+        expect(find.byKey(EduStudyDesk.importCardKey), findsNothing);
+        expect(find.text('科目书架'), findsNothing);
+        expect(find.byKey(EduStudyDesk.subjectChipKey('calc')), findsNothing);
+        // Redundant eyebrow, subtitle, and hero surface-mode tag strings are all gone.
+        expect(find.textContaining('午后自习'), findsNothing);
+        expect(find.textContaining('4月12日'), findsNothing);
+        expect(find.textContaining('导入试卷后，先隐藏答案试着做一遍'), findsNothing);
+        expect(find.text('暖白纸面'), findsNothing);
+        expect(find.text('深色黑板'), findsNothing);
+        expect(find.textContaining('跟着板书一步步推导'), findsNothing);
+        expect(
+          find.text('逐笔板书、手写验算，随时追问'),
+          EduDeskGlass.simplified(theme) ? findsNothing : findsOneWidget,
+        );
+      }
+
+      // Directly mount EduBoardHeroTile on non-simplified chalkboard surface to ensure
+      // the dropped '深色黑板' tag never returns when palette.isDark is true.
+      await tester.pumpWidget(
+        _wrapDesk(
+          EduBoardHeroTile(
+            surface: EduBoardSurface.chalkboard,
+            onOpen: () {},
+            onStartLecture: () {},
+          ),
+          customTheme: buildLightTheme(),
+          disableAnimations: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('逐笔板书、手写验算，随时追问'), findsOneWidget);
+      expect(find.text('深色黑板'), findsNothing);
+      expect(find.text('暖白纸面'), findsNothing);
+      expect(find.textContaining('跟着板书一步步推导'), findsNothing);
+
+      // Narrow/phone width (< 600dp, e.g. 880x600 desktop pane with open sidebar):
+      // hideImportCard also suppresses _PhoneImportPrimaryAction and compact board omits surface tag.
+      _setViewport(tester, const Size(480, 760));
+      await tester.pumpWidget(
+        _wrapDesk(
+          EduStudyDesk(
+            ledger: _sampleLedger,
+            subjects: _sampleSubjects,
+            hideSubjectShelf: true,
+            hideImportCard: true,
+            now: DateTime(2026, 4, 12, 15, 0),
+            onOpenBoard: () {},
+            onStartBoardLecture: () {},
+            onImportMaterial: () {},
+          ),
+          customTheme: buildLightTheme(),
+          disableAnimations: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(EduStudyDesk.compactBoardCardKey), findsOneWidget);
+      expect(find.byKey(EduStudyDesk.importPrimaryKey), findsNothing);
+      expect(find.text('暖白板'), findsNothing);
+      expect(find.text('护眼黑板'), findsNothing);
+    });
+
+    testWidgets('subject shelf displays real count and omits filler 已整理 text for empty subjects', (tester) async {
+      _setViewport(tester, const Size(1024, 768));
+      const subjects = [
+        EduDeskSubjectChip(id: 'empty-sub', name: 'Algebra'),
+        ..._sampleSubjects,
+      ];
+      await tester.pumpWidget(
+        _wrapDesk(
+          EduStudyDesk(
+            ledger: _sampleLedger,
+            subjects: subjects,
+            now: DateTime(2026, 4, 12, 15, 0),
+            onOpenBoard: () {},
+            onOpenSubject: (_) {},
+          ),
+          disableAnimations: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('4 科'), findsOneWidget);
+      expect(find.text('Algebra'), findsOneWidget);
+      expect(find.text('已整理'), findsNothing);
     });
   });
 }

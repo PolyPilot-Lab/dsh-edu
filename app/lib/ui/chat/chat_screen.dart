@@ -50,6 +50,7 @@ import '../engine/file_sharing_actions.dart';
 import '../engine/root_maintenance_banner.dart';
 import '../../diagnostics/app_error_log.dart';
 import '../../desktop/platform.dart';
+import '../../desktop/ui/desktop_layout_state.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../remote/computer/computer_link.dart' show ComputerLink;
@@ -3770,7 +3771,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     paused: activeSprint.paused,
                     nextQuestionPreview: activeSprint.nextQuestionPreview,
                   );
-            final chatHeader = ChatHeader(
+            ChatHeader buildChatHeader({required bool deskHasBoard}) => ChatHeader(
               hideDeskTitle: edu && sessionId == null && connected && !failureCard,
               scrolledUnder: sessionId == null ? null : _edges.scrolledUnder,
               title: title,
@@ -3786,9 +3787,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       ref.read(currentSessionProvider.notifier).select(null);
                     },
               onCall: isChild || isDesktop || edu ? null : _callFromHeader,
-              onBoard: isChild || !edu ? null : () => _openEduBoard(sessionId, toggle: true),
+              onBoard: isChild || !edu || deskHasBoard ? null : () => _openEduBoard(sessionId, toggle: true),
               compactRail: splitActive,
               boardOpen: splitActive,
+              hideIdleStatus: edu,
               // The title pill opens the whole session's details (on a
               // wide window it folds and unfolds the panel beside us).
               onTitleTap:
@@ -3806,6 +3808,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       grouped: true,
                     ),
             );
+            final Widget chatHeader = showEduDesk && connected
+                ? LayoutBuilder(
+                    builder: (headerContext, constraints) {
+                      final paneWidth = constraints.maxWidth.isFinite
+                          ? constraints.maxWidth
+                          : MediaQuery.sizeOf(headerContext).width;
+                      return buildChatHeader(deskHasBoard: EduStudyDesk.hasBoardCard(paneWidth));
+                    },
+                  )
+                : buildChatHeader(deskHasBoard: false);
             // Estimate only to decide when to fold. ChatLayout reserves the actual header height.
             final keyboard = MediaQuery.viewInsetsOf(railContext).bottom;
             final sprintTextScale = MediaQuery.textScalerOf(railContext).scale(1.0);
@@ -3901,44 +3913,53 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                       top: bodyInset,
                                       bottom: ChatLayout.overlap,
                                     ),
-                                    child: EduStudyDesk(
-                                      ledger: deskLedger,
-                                      subjects: _buildDeskSubjects(deskBookshelf, deskLedger, DateTime.now()),
-                                      compactRail: false,
-                                      connected: connected,
-                                      connectionBanner: _buildEduDeskConnectionBanner(
-                                        railContext,
-                                        connected: connected,
-                                        connecting: connAsync.isLoading,
-                                        starting: starting,
-                                        tidying: tidying,
-                                        onReconnect: connAsync.hasError && !connAsync.isLoading && !failureCard
-                                            ? _reconnect
-                                            : null,
-                                        idle: idle ?? (conn != null && !conn.hasDsh ? _noDshAction(host) : null),
-                                      ),
-                                      boardSurface: activeSurface,
-                                      dueRetestCount: deskLedger.dueRetestCount(),
-                                      onOpenBoard: () => _openEduBoard(sessionId),
-                                      onStartBoardLecture: () => _openEduBoard(sessionId, autoStartLecture: true),
-                                      onImportMaterial: () => unawaited(_openMaterialIntake()),
-                                      onStartSprint: () => unawaited(_startQuickSprint()),
-                                      onToggleStepHint: _toggleStepHintMode,
-                                      stepHintActive: _stepHintOnly,
-                                      onSearchSource: () => unawaited(_openSourceSearch()),
-                                      onResumeLast: (item) => unawaited(_resumeDeskItem(item)),
-                                      onOpenSubject: _openDeskSubject,
-                                      onOpenDueRetest: () => unawaited(_openDueRetestPrompt()),
-                                      onboardingProfile: showFirstDayChecklist ? deskOnboarding.profile : null,
-                                      onTriggerMilestone: showFirstDayChecklist
-                                          ? (milestone) => _handleFirstDayMilestone(milestone, deskOnboarding.profile)
-                                          : null,
-                                      onDismissFirstDayChecklist: showFirstDayChecklist
-                                          ? () => unawaited(ref.read(eduOnboardingProvider.notifier).dismissChecklist())
-                                          : null,
-                                      onReplayOnboarding: showReplayOnboardingEntry
-                                          ? () => unawaited(_replayEduOnboarding())
-                                          : null,
+                                    child: Consumer(
+                                      builder: (deskContext, deskRef, _) {
+                                        final sidebarOpen = isDesktop
+                                            ? !deskRef.watch(desktopLayoutProvider.select((l) => l.folded))
+                                            : AdaptiveChrome.maybeOf(deskContext)?.layout.left == LeftPane.sidebar;
+                                        return EduStudyDesk(
+                                          ledger: deskLedger,
+                                          subjects: _buildDeskSubjects(deskBookshelf, deskLedger, DateTime.now()),
+                                          compactRail: false,
+                                          hideSubjectShelf: sidebarOpen,
+                                          hideImportCard: sidebarOpen,
+                                          connected: connected,
+                                          connectionBanner: _buildEduDeskConnectionBanner(
+                                            railContext,
+                                            connected: connected,
+                                            connecting: connAsync.isLoading,
+                                            starting: starting,
+                                            tidying: tidying,
+                                            onReconnect: connAsync.hasError && !connAsync.isLoading && !failureCard
+                                                ? _reconnect
+                                                : null,
+                                            idle: idle ?? (conn != null && !conn.hasDsh ? _noDshAction(host) : null),
+                                          ),
+                                          boardSurface: activeSurface,
+                                          dueRetestCount: deskLedger.dueRetestCount(),
+                                          onOpenBoard: () => _openEduBoard(sessionId),
+                                          onStartBoardLecture: () => _openEduBoard(sessionId, autoStartLecture: true),
+                                          onImportMaterial: () => unawaited(_openMaterialIntake()),
+                                          onStartSprint: () => unawaited(_startQuickSprint()),
+                                          onToggleStepHint: _toggleStepHintMode,
+                                          stepHintActive: _stepHintOnly,
+                                          onSearchSource: () => unawaited(_openSourceSearch()),
+                                          onResumeLast: (item) => unawaited(_resumeDeskItem(item)),
+                                          onOpenSubject: _openDeskSubject,
+                                          onOpenDueRetest: () => unawaited(_openDueRetestPrompt()),
+                                          onboardingProfile: showFirstDayChecklist ? deskOnboarding.profile : null,
+                                          onTriggerMilestone: showFirstDayChecklist
+                                              ? (milestone) => _handleFirstDayMilestone(milestone, deskOnboarding.profile)
+                                              : null,
+                                          onDismissFirstDayChecklist: showFirstDayChecklist
+                                              ? () => unawaited(ref.read(eduOnboardingProvider.notifier).dismissChecklist())
+                                              : null,
+                                          onReplayOnboarding: showReplayOnboardingEntry
+                                              ? () => unawaited(_replayEduOnboarding())
+                                              : null,
+                                        );
+                                      },
                                     ),
                                   )
                                 : Padding(
