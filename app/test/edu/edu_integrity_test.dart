@@ -500,6 +500,13 @@ void main() {
     expect(persisted.items.any((q) => q.status == StudyItemStatus.independentPass), isFalse);
   });
 
+  test('English source notices distinguish one question from all recognized questions', () {
+    final en = lookupL10n(AppLocale.en);
+    expect(en.eduSourceOneNotice, contains('marks only that question as viewed'));
+    expect(en.eduSourceGroupNotice, contains('all recognized questions in this material as viewed'));
+    expect(en.eduSourceSaved, 'Viewed');
+  });
+
   testWidgets('source reveal waits for a successful write and retries failures', (tester) async {
     var attempts = 0;
     await tester.pumpWidget(
@@ -513,11 +520,11 @@ void main() {
     final reveal = find.text('查看原卷参考答案（记为已看）');
     await tester.tap(reveal);
     await tester.pumpAndSettle();
-    expect(find.text('已记为已看'), findsNothing);
+    expect(find.text('已看'), findsNothing);
     expect(find.text('正确答案'), findsNothing);
     await tester.tap(reveal);
     await tester.pumpAndSettle();
-    expect(find.text('已记为已看'), findsOneWidget);
+    expect(find.text('已看'), findsOneWidget);
   });
 
   testWidgets('a pending or failed view stays masked, and a late reply cannot reveal a different paper', (
@@ -551,6 +558,7 @@ void main() {
       ),
     );
     await tester.pumpWidget(build('甲卷'));
+    expect(find.textContaining('只会把这道题标为已看'), findsOneWidget);
     final reveal = find.text('查看第 1 题答案');
     await tester.tap(reveal);
     await tester.tap(reveal);
@@ -559,14 +567,14 @@ void main() {
     expect(find.textContaining('月球'), findsNothing);
     pending.complete(false);
     await tester.pumpAndSettle();
-    expect(find.textContaining('未能保存查看记录'), findsOneWidget);
+    expect(find.textContaining('记录没存上'), findsOneWidget);
     expect(find.textContaining('月球'), findsNothing);
     await tester.tap(reveal);
     await tester.pumpWidget(build('乙卷'));
     retry.complete(true);
     await tester.pumpAndSettle();
     expect(find.textContaining('月球'), findsNothing);
-    expect(find.text('已记为已看'), findsNothing);
+    expect(find.text('已看'), findsNothing);
     await tester.tap(reveal);
     await tester.pumpAndSettle();
     expect(writes, 3);
@@ -590,7 +598,7 @@ void main() {
         ),
       ),
     );
-    expect(find.textContaining('全部记为已看'), findsOneWidget);
+    expect(find.textContaining('这份资料里已识别的题目都会标为已看'), findsOneWidget);
     final reveal = find.text('查看原卷参考答案（记为已看）');
     await tester.tap(reveal);
     await tester.pumpAndSettle();

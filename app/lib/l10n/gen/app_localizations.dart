@@ -20697,31 +20697,31 @@ abstract class L10n {
   /// No description provided for @eduSourceOneNotice.
   ///
   /// In zh, this message translates to:
-  /// **'查看答案只会把当前题记为已看。其余题目保持遮挡。'**
+  /// **'查看答案只会把这道题标为已看，其他题的答案仍会遮挡。'**
   String get eduSourceOneNotice;
 
   /// No description provided for @eduSourceGroupNotice.
   ///
   /// In zh, this message translates to:
-  /// **'无法按题号拆分这组答案。查看后，这份材料里已识别的题目会全部记为已看。'**
+  /// **'这组答案无法按题分开。查看后，这份资料里已识别的题目都会标为已看。'**
   String get eduSourceGroupNotice;
 
   /// No description provided for @eduSourceFileNotice.
   ///
   /// In zh, this message translates to:
-  /// **'无法按题号拆分这组答案。查看后，这份材料会记为已看。'**
+  /// **'这组答案无法按题分开，查看后这份资料会算已看。'**
   String get eduSourceFileNotice;
 
   /// No description provided for @eduSourceSaved.
   ///
   /// In zh, this message translates to:
-  /// **'已记为已看'**
+  /// **'已看'**
   String get eduSourceSaved;
 
   /// No description provided for @eduSourceSaveFailed.
   ///
   /// In zh, this message translates to:
-  /// **'未能保存查看记录，答案仍然遮挡。请重试。'**
+  /// **'记录没存上，答案先保持遮挡，请重试。'**
   String get eduSourceSaveFailed;
 
   /// No description provided for @eduSourceHide.
@@ -48057,7 +48057,7 @@ abstract class L10n {
   /// No description provided for @eduWelcomeTagline.
   ///
   /// In zh, this message translates to:
-  /// **'把防自欺学伴装进口袋'**
+  /// **'把互动白板学伴装进口袋'**
   String get eduWelcomeTagline;
 
   /// No description provided for @shellGetStarted.

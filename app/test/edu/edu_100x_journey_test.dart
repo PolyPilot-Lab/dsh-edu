@@ -1126,7 +1126,7 @@ void main() {
         await tester.tap(find.text('查看原卷参考答案（记为已看）'));
         await tester.pumpAndSettle();
         expect(answerRevealedCount, 1);
-        expect(find.text('已记为已看'), findsOneWidget);
+        expect(find.text('已看'), findsOneWidget);
 
         // One-tap handoff to interactive whiteboard.
         await tester.tap(find.text('送上白板细讲'));

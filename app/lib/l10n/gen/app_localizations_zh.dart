@@ -11224,19 +11224,19 @@ class L10nZh extends L10n {
   }
 
   @override
-  String get eduSourceOneNotice => '查看答案只会把当前题记为已看。其余题目保持遮挡。';
+  String get eduSourceOneNotice => '查看答案只会把这道题标为已看，其他题的答案仍会遮挡。';
 
   @override
-  String get eduSourceGroupNotice => '无法按题号拆分这组答案。查看后，这份材料里已识别的题目会全部记为已看。';
+  String get eduSourceGroupNotice => '这组答案无法按题分开。查看后，这份资料里已识别的题目都会标为已看。';
 
   @override
-  String get eduSourceFileNotice => '无法按题号拆分这组答案。查看后，这份材料会记为已看。';
+  String get eduSourceFileNotice => '这组答案无法按题分开，查看后这份资料会算已看。';
 
   @override
-  String get eduSourceSaved => '已记为已看';
+  String get eduSourceSaved => '已看';
 
   @override
-  String get eduSourceSaveFailed => '未能保存查看记录，答案仍然遮挡。请重试。';
+  String get eduSourceSaveFailed => '记录没存上，答案先保持遮挡，请重试。';
 
   @override
   String get eduSourceHide => '重新遮挡';
@@ -26272,7 +26272,7 @@ class L10nZh extends L10n {
   String get shellWelcomeMessage => '把 DeepSeek 智能体\n装进口袋';
 
   @override
-  String get eduWelcomeTagline => '把防自欺学伴装进口袋';
+  String get eduWelcomeTagline => '把互动白板学伴装进口袋';
 
   @override
   String get shellGetStarted => '开始';
