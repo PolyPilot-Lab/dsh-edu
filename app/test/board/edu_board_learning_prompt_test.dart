@@ -750,9 +750,14 @@ void main() {
         chat.emit(ChatState(loading: false, running: true, items: const [old], pending: [pending]));
         await pumpFrames(tester);
         if (withdraw) {
+          const draft = '下一题先看图';
+          final composer = find.byType(TextField).first;
+          await tester.enterText(composer, draft);
+          await pumpFrames(tester);
           await tester.tap(find.text('撤回'));
           await pumpFrames(tester);
           expect(chat.withdrawn, ['r1']);
+          expect(tester.widget<TextField>(composer).controller!.text, draft);
           expect(_container(tester).read(eduBoardAutoPromptProvider), isNull);
         }
         final closed = AssistantChatItem(

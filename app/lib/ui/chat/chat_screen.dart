@@ -2350,9 +2350,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (!_ownsComposer(hostScope, sessionId)) return;
     final client = ref.read(activeConnectionProvider).value?.client;
     if (client == null) return;
+    final beforeWithdrawal = ref.read(chatProvider(sessionId));
     final generation = client.mux.generation;
     final readyNumber = client.mux.lastReadyGenerationNumber;
-    final beforeWithdrawal = ref.read(chatProvider(sessionId));
     final ok = await ref.read(chatProvider(sessionId).notifier).withdrawQueued(prompt);
     if (!mounted ||
         !ok ||
