@@ -1122,7 +1122,7 @@ class _ArchivedSubjectRow extends StatelessWidget {
     final dark = theme.brightness == Brightness.dark;
     final parts = <String>[
       if (subject.materialCount > 0) '${subject.materialCount} 份资料',
-      if (subject.boardCount > 0) '${subject.boardCount} 块白板',
+      if (subject.boardCount > 0) '已讲 ${subject.boardCount} 题',
     ];
     final meta = parts.isEmpty ? '已归档' : parts.join(' · ');
 

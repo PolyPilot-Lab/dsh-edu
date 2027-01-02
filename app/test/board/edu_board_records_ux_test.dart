@@ -405,7 +405,7 @@ void main() {
       expect(find.bySemanticsLabel(RegExp('答案 x=4|切线可动实验')), findsNothing);
     });
 
-    testWidgets('renders summary, step progress, ink count, lab badge, source file badge, and time without overflow', (
+    testWidgets('hides board details (summary, lab, source) and keeps metadata only without overflow', (
       tester,
     ) async {
       final raw = _sampleBoardJson.replaceFirst('写出点斜式切线', '答案 x=4');
@@ -465,18 +465,22 @@ void main() {
           );
           await tester.pump();
           expect(tester.takeException(), isNull, reason: 'overflow at $width ($brightness)');
-          expect(find.byKey(const ValueKey('edu-board-summary-2:s1:b-rich')), findsOneWidget);
+          // Detail prose, lab pills, and source file badges are omitted from both UI and semantics.
+          expect(find.byKey(const ValueKey('edu-board-summary-2:s1:b-rich')), findsNothing);
+          expect(find.textContaining('观察切线斜率变化'), findsNothing);
           expect(find.textContaining('答案 x=4'), findsNothing);
-          expect(find.bySemanticsLabel(RegExp('答案 x=4')), findsNothing);
+          expect(find.byKey(const ValueKey('edu-board-lab-2:s1:b-rich')), findsNothing);
+          expect(find.text('切线可动实验'), findsNothing);
+          expect(find.byKey(const ValueKey('edu-board-source-2:s1:b-rich')), findsNothing);
+          expect(find.text('高数期末模拟卷A.pdf'), findsNothing);
+          expect(find.bySemanticsLabel(RegExp('观察切线斜率变化|答案 x=4|切线可动实验|高数期末模拟卷A')), findsNothing);
+
+          // Compact metadata remains cleanly visible.
+          expect(find.text('已讲 1 题'), findsNWidgets(2));
           expect(find.byKey(const ValueKey('edu-board-progress-2:s1:b-rich')), findsOneWidget);
           expect(find.text('已讲 2/5步'), findsOneWidget);
           expect(find.byKey(const ValueKey('edu-board-ink-2:s1:b-rich')), findsOneWidget);
           expect(find.text('8笔'), findsOneWidget);
-          expect(find.byKey(const ValueKey('edu-board-lab-2:s1:b-rich')), findsOneWidget);
-          expect(find.text('切线可动实验'), findsOneWidget);
-          expect(find.byKey(const ValueKey('edu-board-source-2:s1:b-rich')), findsOneWidget);
-          expect(find.text('PDF'), findsOneWidget);
-          expect(find.text('高数期末模拟卷A.pdf'), findsOneWidget);
           expect(find.byKey(const ValueKey('edu-board-time-2:s1:b-rich')), findsOneWidget);
           expect(find.text('5分钟前'), findsOneWidget);
         }
