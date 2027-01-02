@@ -140,12 +140,7 @@ enum EduIntakeIntent {
 }
 
 /// How the learner wants to enter the newly imported study material.
-enum EduIntakeMode {
-  practiceMasked,
-  whiteboardLecture,
-  quickReference,
-  createSubjectOnly,
-}
+enum EduIntakeMode { practiceMasked, whiteboardLecture, quickReference, createSubjectOnly }
 
 /// Completed payload returned by [showEduMaterialIntakeSheet].
 @immutable
@@ -325,6 +320,7 @@ Future<EduIntakeResult?> showEduMaterialIntakeSheet(
 }) {
   final size = MediaQuery.sizeOf(context);
   final reduced = AppMotion.reduced(context);
+  final parentTheme = Theme.of(context);
 
   if (size.width >= 760) {
     final barrierLabel = MaterialLocalizations.of(context).modalBarrierDismissLabel;
@@ -346,15 +342,18 @@ Future<EduIntakeResult?> showEduMaterialIntakeSheet(
             child: Center(
               child: ConstrainedBox(
                 constraints: BoxConstraints(maxWidth: dialogWidth, maxHeight: maxDialogHeight),
-                child: EduMaterialIntakeSheet(
-                  isDialog: true,
-                  intent: intent,
-                  initialSubject: initialSubject,
-                  existingSubjects: existingSubjects,
-                  onAnalyzePreview: onAnalyzePreview,
-                  onPickFile: onPickFile,
-                  onPickPhoto: onPickPhoto,
-                  onPickPdfPage: onPickPdfPage,
+                child: Theme(
+                  data: parentTheme,
+                  child: EduMaterialIntakeSheet(
+                    isDialog: true,
+                    intent: intent,
+                    initialSubject: initialSubject,
+                    existingSubjects: existingSubjects,
+                    onAnalyzePreview: onAnalyzePreview,
+                    onPickFile: onPickFile,
+                    onPickPhoto: onPickPhoto,
+                    onPickPdfPage: onPickPdfPage,
+                  ),
                 ),
               ),
             ),
@@ -437,12 +436,7 @@ class EduMaterialIntakeSheet extends StatefulWidget {
 
   @visibleForTesting
   static EduIntakePreview localFallbackPreviewForText(String text, {String name = '粘贴题目'}) =>
-      _EduMaterialIntakeSheetState._localFallbackPreview(
-        name: name,
-        bytes: null,
-        text: text,
-        tab: _IntakeTab.paste,
-      );
+      _EduMaterialIntakeSheetState._localFallbackPreview(name: name, bytes: null, text: text, tab: _IntakeTab.paste);
 
   @override
   State<EduMaterialIntakeSheet> createState() => _EduMaterialIntakeSheetState();
@@ -479,6 +473,8 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
   int _analyzeSeq = 0;
   bool _analyzing = false;
   bool _picking = false;
+  bool _submitted = false;
+  bool _subjectError = false;
   EduIntakePreview? _preview;
   String? _pickerNotice;
 
@@ -566,22 +562,18 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
   }
 
   void _launchCreateSubjectOnly() {
-    if (!_hasValidSubject || _picking) return;
+    if (!_hasValidSubject || _picking || _submitted) return;
+    _submitted = true;
     final subject = _customSubjectController.text.trim();
-    Navigator.of(context).pop(
-      EduIntakeResult(
-        subject: subject,
-        sourceName: '',
-        rawText: '',
-        mode: EduIntakeMode.createSubjectOnly,
-      ),
-    );
+    Navigator.of(context)
+        .pop(EduIntakeResult(subject: subject, sourceName: '', rawText: '', mode: EduIntakeMode.createSubjectOnly));
   }
 
   void _commitCustomSubject() {
     final typed = _customSubjectController.text.trim();
     if (typed.isEmpty) {
-      setState(() => _addingSubject = false);
+      setState(() => _subjectError = true);
+      _customSubjectFocus.requestFocus();
       return;
     }
     setState(() {
@@ -595,6 +587,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
   }
 
   Future<void> _selectTab(_IntakeTab tab) async {
+    if (_picking) return;
     final changed = _activeTab != tab;
     if (!changed) return;
     setState(() {
@@ -607,7 +600,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
   Future<void> _triggerPickFile() async {
     final picker = widget.onPickFile;
     if (picker == null) {
-      setState(() => _pickerNotice = '当前暂未接入文件选择器，可切换到「粘贴题目」直接开始。');
+      setState(() => _pickerNotice = '无法打开文件。请改用“粘贴题目”。');
       return;
     }
     if (_picking) return;
@@ -643,7 +636,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
   Future<void> _triggerPickPhoto() async {
     final picker = widget.onPickPhoto;
     if (picker == null) {
-      setState(() => _pickerNotice = '当前暂未接入拍照或相册，可切换到「粘贴题目」直接开始。');
+      setState(() => _pickerNotice = '无法打开相机或相册。请改用“粘贴题目”。');
       return;
     }
     if (_picking) return;
@@ -723,7 +716,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
       if (!mounted) return;
       setState(() {
         _picking = false;
-        _pickerNotice = '未能按页截取 PDF，请截单题图后切换到「拍照/选图」导入。';
+        _pickerNotice = '未能按页截取 PDF，请截单题图后切换到「图片」导入。';
       });
     }
   }
@@ -797,17 +790,18 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
       if (!mounted || seq != _analyzeSeq) return;
       setState(() {
         _analyzing = false;
-        _preview = const EduIntakePreview(
-          pageCount: 1,
-          questionCount: 1,
-          warning: '未能自动拆分题干，仍可直接进入学习并保持答案遮挡。',
-        );
+        _preview = const EduIntakePreview(pageCount: 1, questionCount: 1, warning: '未能自动拆分题干，仍可直接进入学习并保持答案遮挡。');
       });
     }
   }
 
   void _launch(EduIntakeMode mode) {
-    if (!_hasActiveInput || (_isCreateSubject && !_hasValidSubject)) return;
+    if (_submitted || _picking || !_hasActiveInput || (_isCreateSubject && !_hasValidSubject)) return;
+    if (_addingSubject && _customSubjectController.text.trim().isEmpty) {
+      _commitCustomSubject();
+      return;
+    }
+    _submitted = true;
     final subject = _resolvedSubject;
     final tier = !_isCreateSubject && eduIntakeModeSupportsMasteryTier(mode) ? _selectedMasteryTier : null;
     final EduIntakeResult result = switch (_activeTab) {
@@ -935,9 +929,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
         }
         if (depth == 0) {
           final inner = line.substring(scan + 1, j - 1).trim();
-          if (scan > 0 &&
-              RegExp(r'^[A-H]$').hasMatch(inner) &&
-              !RegExp(r'[A-Za-z0-9_]').hasMatch(line[scan - 1])) {
+          if (scan > 0 && RegExp(r'^[A-H]$').hasMatch(inner) && !RegExp(r'[A-Za-z0-9_]').hasMatch(line[scan - 1])) {
             bareLetterPositions.add(scan);
           }
           scan = j;
@@ -1077,11 +1069,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
     }
 
     if (tab == _IntakeTab.photo) {
-      return EduIntakePreview(
-        pageCount: 1,
-        questionCount: 1,
-        firstQuestionStem: '已载入题目图片「$name」，进入后自动识题并遮挡参考答案。',
-      );
+      return EduIntakePreview(pageCount: 1, questionCount: 1, firstQuestionStem: '已载入题目图片「$name」，进入后自动识题并遮挡参考答案。');
     }
 
     if (tab == _IntakeTab.file && bytes != null && bytes.isNotEmpty && name.toLowerCase().endsWith('.pdf')) {
@@ -1231,8 +1219,9 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
               _isCreateSubject ? '新建科目' : '导入资料',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleMedium?.copyWith(
+              style: theme.textTheme.titleLarge?.copyWith(
                 color: palette.ink,
+                fontSize: 20,
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -1277,10 +1266,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
           textInputAction: TextInputAction.done,
           onChanged: (_) => setState(() {}),
           onSubmitted: (_) => _customSubjectFocus.unfocus(),
-          style: theme.textTheme.titleSmall?.copyWith(
-            color: palette.ink,
-            fontWeight: FontWeight.w600,
-          ),
+          style: theme.textTheme.titleSmall?.copyWith(color: palette.ink, fontWeight: FontWeight.w600),
           decoration: InputDecoration(
             isDense: true,
             filled: true,
@@ -1341,39 +1327,41 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
   }
 
   Widget _buildInputModeBar(BuildContext context, ThemeData theme, _IntakeStudioPalette palette) {
-    Widget segment({
-      required _IntakeTab tab,
-      required IconData icon,
-      required String label,
-    }) {
+    Widget segment({required _IntakeTab tab, required IconData icon, required String label}) {
       final selected = _activeTab == tab;
       return Expanded(
         child: Material(
-          color: selected ? palette.cardBg : Colors.transparent,
-          shape: selected
-              ? AppShape.outlined(palette.accentBorder, radius: AppShape.sm)
-              : const SquircleBorder(borderRadius: AppShape.radiusSm),
+          color: selected ? theme.colorScheme.primaryContainer : Colors.transparent,
+          shape: const SquircleBorder(borderRadius: AppShape.radiusSm),
           clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: () => _selectTab(tab),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(icon, size: 15, color: selected ? palette.accent : palette.mutedInk),
-                    const SizedBox(width: 5),
-                    Text(
-                      label,
-                      maxLines: 1,
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: selected ? palette.ink : palette.mutedInk,
-                        fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+          child: Semantics(
+            button: true,
+            selected: selected,
+            inMutuallyExclusiveGroup: true,
+            child: InkWell(
+              focusColor: palette.accent.withValues(alpha: 0.18),
+              onTap: () => _selectTab(tab),
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 44),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(icon, size: 15, color: selected ? theme.colorScheme.onPrimaryContainer : palette.mutedInk),
+                      const SizedBox(width: 5),
+                      Text(
+                        label,
+                        maxLines: 1,
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          fontSize: 14,
+                          color: selected ? palette.ink : palette.mutedInk,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -1390,9 +1378,9 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
       ),
       child: Row(
         children: [
-          segment(tab: _IntakeTab.file, icon: AppIcons.files, label: '卷子/课件'),
+          segment(tab: _IntakeTab.file, icon: AppIcons.files, label: '文件'),
           const SizedBox(width: 3),
-          segment(tab: _IntakeTab.photo, icon: AppIcons.camera, label: '拍照/选图'),
+          segment(tab: _IntakeTab.photo, icon: AppIcons.camera, label: '图片'),
           const SizedBox(width: 3),
           segment(tab: _IntakeTab.paste, icon: AppIcons.paste, label: '粘贴题目'),
         ],
@@ -1413,10 +1401,11 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
     if (!hasFile) {
       return Material(
         color: palette.cardBg,
-        shape: AppShape.outlined(palette.hairline, radius: AppShape.lg),
+        shape: const SquircleBorder(borderRadius: AppShape.radiusMd),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           key: const ValueKey('edu_intake_pick_file'),
+          focusColor: palette.accent.withValues(alpha: 0.14),
           onTap: _triggerPickFile,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg, vertical: AppSpace.lg),
@@ -1587,24 +1576,17 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
     if (!hasPhoto) {
       return Material(
         color: palette.cardBg,
-        shape: AppShape.outlined(palette.hairline, radius: AppShape.lg),
+        shape: const SquircleBorder(borderRadius: AppShape.radiusMd),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           key: const ValueKey('edu_intake_pick_photo'),
+          focusColor: palette.accent.withValues(alpha: 0.14),
           onTap: _triggerPickPhoto,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg, vertical: AppSpace.lg),
             child: Column(
               children: [
-                Container(
-                  width: 42,
-                  height: 42,
-                  decoration: ShapeDecoration(
-                    color: palette.accentSoft,
-                    shape: AppShape.outlined(palette.accentBorder, radius: AppShape.md),
-                  ),
-                  child: Icon(AppIcons.camera, size: 20, color: palette.accent),
-                ),
+                Icon(AppIcons.camera, size: 26, color: theme.colorScheme.onPrimaryContainer),
                 const SizedBox(height: AppSpace.sm),
                 Text(
                   _picking ? '正在打开相机或相册…' : '拍照或选图',
@@ -1736,7 +1718,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
     return Container(
       decoration: ShapeDecoration(
         color: palette.cardBg,
-        shape: AppShape.outlined(palette.hairline, radius: AppShape.lg),
+        shape: const SquircleBorder(borderRadius: AppShape.radiusMd),
       ),
       padding: const EdgeInsets.fromLTRB(AppSpace.md, AppSpace.sm, AppSpace.md, AppSpace.sm),
       child: Column(
@@ -1751,6 +1733,10 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
             style: theme.textTheme.bodyMedium?.copyWith(color: palette.ink, height: 1.55),
             decoration: InputDecoration(
               border: InputBorder.none,
+              focusedBorder: OutlineInputBorder(
+                borderRadius: AppShape.radiusSm,
+                borderSide: BorderSide(color: palette.accent, width: 2),
+              ),
               isDense: true,
               hintText: '粘贴题目或讲义…',
               hintStyle: theme.textTheme.bodyMedium?.copyWith(color: palette.mutedInk.withValues(alpha: 0.72)),
@@ -1767,10 +1753,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                 },
                 icon: const Icon(AppIcons.clear, size: 15),
                 label: const Text('清空'),
-                style: TextButton.styleFrom(
-                  foregroundColor: palette.mutedInk,
-                  visualDensity: VisualDensity.compact,
-                ),
+                style: TextButton.styleFrom(foregroundColor: palette.mutedInk, visualDensity: VisualDensity.compact),
               ),
             ),
         ],
@@ -1802,14 +1785,14 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
               ),
             Material(
               color: _addingSubject ? palette.accentSoft : palette.wellBg,
-              shape: AppShape.outlined(
-                _addingSubject ? palette.accentBorder : palette.hairline,
-                radius: AppShape.sm,
-              ),
+              shape: AppShape.outlined(_addingSubject ? palette.accentBorder : palette.hairline, radius: AppShape.sm),
               clipBehavior: Clip.antiAlias,
               child: InkWell(
                 onTap: () {
-                  setState(() => _addingSubject = !_addingSubject);
+                  setState(() {
+                    _addingSubject = !_addingSubject;
+                    _subjectError = false;
+                  });
                   if (_addingSubject) {
                     WidgetsBinding.instance.addPostFrameCallback((_) {
                       if (mounted) _customSubjectFocus.requestFocus();
@@ -1817,16 +1800,18 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                   }
                 },
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 13),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(AppIcons.add, size: 14, color: palette.accent),
+                      Icon(AppIcons.add, size: 14, color: theme.colorScheme.onPrimaryContainer),
                       const SizedBox(width: 4),
                       Text(
                         '新建科目',
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          color: palette.accent,
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          fontSize: 13,
+                          height: 1.4,
+                          color: theme.colorScheme.onPrimaryContainer,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -1848,12 +1833,18 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                   focusNode: _customSubjectFocus,
                   textInputAction: TextInputAction.done,
                   onSubmitted: (_) => _commitCustomSubject(),
+                  onChanged: (value) {
+                    if (_subjectError && value.trim().isNotEmpty) setState(() => _subjectError = false);
+                  },
                   style: theme.textTheme.bodyMedium?.copyWith(color: palette.ink),
                   decoration: InputDecoration(
                     isDense: true,
                     filled: true,
                     fillColor: palette.cardBg,
-                    hintText: '输入科目名',
+                    labelText: '科目名称',
+                    hintText: '例如，高等数学',
+                    helperText: ' ',
+                    errorText: _subjectError ? '输入科目名称后再添加。' : null,
                     hintStyle: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk),
                     contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                     border: OutlineInputBorder(
@@ -1866,7 +1857,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                     ),
                     focusedBorder: OutlineInputBorder(
                       borderRadius: AppShape.radiusMd,
-                      borderSide: BorderSide(color: palette.accent),
+                      borderSide: BorderSide(color: theme.colorScheme.onPrimaryContainer),
                     ),
                   ),
                 ),
@@ -1878,7 +1869,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
                   shape: const SquircleBorder(borderRadius: AppShape.radiusMd),
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 ),
-                child: const Text('确定'),
+                child: const Text('添加科目'),
               ),
             ],
           ),
@@ -1895,29 +1886,38 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
     required bool selected,
     required VoidCallback onTap,
   }) {
-    return Material(
-      color: selected ? palette.accent : palette.cardBg,
-      shape: AppShape.outlined(selected ? palette.accent : palette.hairline, radius: AppShape.sm),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (selected) ...[
-                Icon(AppIcons.selected, size: 13, color: palette.onAccent),
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: Material(
+        color: selected ? palette.accent : palette.cardBg,
+        shape: AppShape.outlined(selected ? palette.accent : palette.hairline, radius: AppShape.sm),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          focusColor: palette.accent.withValues(alpha: 0.18),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 13),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(AppIcons.selected, size: 14, color: selected ? palette.onAccent : Colors.transparent),
                 const SizedBox(width: 4),
-              ],
-              Text(
-                label,
-                style: theme.textTheme.labelMedium?.copyWith(
-                  color: selected ? palette.onAccent : palette.ink,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      fontSize: 13,
+                      height: 1.4,
+                      color: selected ? palette.onAccent : palette.ink,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -1932,21 +1932,14 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
         padding: const EdgeInsets.all(AppSpace.md),
         decoration: ShapeDecoration(
           color: palette.wellBg,
-          shape: AppShape.outlined(palette.hairline, radius: AppShape.lg),
+          shape: const SquircleBorder(borderRadius: AppShape.radiusMd),
         ),
         child: Row(
           children: [
-            SizedBox(
-              width: 16,
-              height: 16,
-              child: CircularProgressIndicator(strokeWidth: 2, color: palette.accent),
-            ),
+            SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: palette.accent)),
             const SizedBox(width: AppSpace.md),
             Expanded(
-              child: Text(
-                '正在解析页数与题干，自动遮挡参考答案…',
-                style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk),
-              ),
+              child: Text('正在识别题目…', style: theme.textTheme.bodySmall?.copyWith(color: palette.mutedInk)),
             ),
           ],
         ),
@@ -1960,7 +1953,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
         ? '共 ${preview.pageCount} 页（已提取 ${preview.resolvedExtractedTextPageCount} 页文字）'
         : '共 ${preview.pageCount} 页';
     final summaryText = preview.questionCount > 0
-        ? '$pageSummary · 识别 ${preview.questionCount} 题'
+        ? '$pageSummary，识别 ${preview.questionCount} 题'
         : pageSummary;
     final rawWarning = preview.warning?.trim();
     final effectiveWarning = (rawWarning != null && rawWarning.isNotEmpty)
@@ -1974,7 +1967,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
       padding: const EdgeInsets.all(AppSpace.md),
       decoration: ShapeDecoration(
         color: palette.cardBg,
-        shape: AppShape.outlined(palette.hairline, radius: AppShape.lg),
+        shape: const SquircleBorder(borderRadius: AppShape.radiusMd),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2037,16 +2030,13 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('第 1 题预览', style: AppType.eyebrow(color: palette.mutedInk)),
+                  Text('第 1 题预览', style: theme.textTheme.labelLarge?.copyWith(color: palette.ink)),
                   const SizedBox(height: 5),
                   Text(
                     preview.firstQuestionStem!.trim(),
                     maxLines: 3,
                     overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: palette.ink,
-                      height: 1.55,
-                    ),
+                    style: theme.textTheme.bodyMedium?.copyWith(color: palette.ink, height: 1.55),
                   ),
                 ],
               ),
@@ -2100,11 +2090,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
         fit: BoxFit.scaleDown,
         child: Row(
           mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 16),
-            const SizedBox(width: 6),
-            Text(label, maxLines: 1),
-          ],
+          children: [Icon(icon, size: 16), const SizedBox(width: 6), Text(label, maxLines: 1)],
         ),
       );
       if (filled) {

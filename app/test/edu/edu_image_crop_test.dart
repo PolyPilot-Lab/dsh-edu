@@ -509,7 +509,7 @@ void main() {
 
       await tester.tap(find.text('打开导入'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('拍照/选图'));
+      await tester.tap(find.text('图片'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('拍照或选图'));
       await tester.pumpAndSettle();

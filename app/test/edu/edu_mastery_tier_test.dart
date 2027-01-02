@@ -401,7 +401,7 @@ void main() {
       expect(find.byKey(const ValueKey('edu_mastery_tier_selector')), findsNothing);
 
       // Attach a photo first, then verify 3 toggleable pacing pills appear.
-      await tester.tap(find.text('拍照/选图'));
+      await tester.tap(find.text('图片'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('拍照或选图'));
       await tester.pumpAndSettle();

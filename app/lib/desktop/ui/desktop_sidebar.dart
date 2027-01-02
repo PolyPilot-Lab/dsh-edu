@@ -104,11 +104,7 @@ class DesktopSidebar extends ConsumerWidget {
             maxWidth: openWidth,
             child: Material(
               type: MaterialType.transparency,
-              child: EduBookshelfDrawerHost(
-                onClose: onChatShown,
-                showStudioHeader: false,
-                showChatsSearchBar: false,
-              ),
+              child: EduBookshelfDrawerHost(onClose: onChatShown, showStudioHeader: false, showChatsSearchBar: false),
             ),
           ),
         ),
@@ -152,10 +148,7 @@ class DesktopSidebar extends ConsumerWidget {
                       Positioned(
                         top: 2,
                         left: iconCentre - DesktopKey.defaultSize / 2,
-                        child: Opacity(
-                          opacity: ((f - 0.5) * 2).clamp(0.0, 1.0),
-                          child: collapsedNewTopic,
-                        ),
+                        child: Opacity(opacity: ((f - 0.5) * 2).clamp(0.0, 1.0), child: collapsedNewTopic),
                       ),
                   ],
                 );
@@ -163,7 +156,7 @@ class DesktopSidebar extends ConsumerWidget {
             ),
           ),
           const _SidebarDivider(key: ValueKey('desktop-sidebar-footer-divider')),
-          _EduFoot(fold: foldAnim, onSettings: onSettings),
+          _EduFoot(onSettings: onSettings),
         ],
       );
     }
@@ -219,10 +212,7 @@ class DesktopSidebar extends ConsumerWidget {
                     Positioned(
                       top: 0,
                       left: iconCentre - DesktopKey.defaultSize / 2,
-                      child: Opacity(
-                        opacity: ((f - 0.5) * 2).clamp(0.0, 1.0),
-                        child: collapsedNewChat,
-                      ),
+                      child: Opacity(opacity: ((f - 0.5) * 2).clamp(0.0, 1.0), child: collapsedNewChat),
                     ),
                 ],
               );
@@ -277,10 +267,7 @@ class _Nav extends ConsumerWidget {
               decoration: BoxDecoration(
                 color: sessionSelectionColor(context),
                 borderRadius: AppShape.radiusSm,
-                border: Border.all(
-                  color: scheme.primary.withValues(alpha: dark ? 0.22 : 0.14),
-                  width: 0.5,
-                ),
+                border: Border.all(color: scheme.primary.withValues(alpha: dark ? 0.22 : 0.14), width: 0.5),
               ),
             ),
           ),
@@ -344,10 +331,7 @@ class _NavRow extends StatelessWidget {
           ),
         ),
         if (count case final count?)
-          Text(
-            count,
-            style: AppType.tabular(theme.textTheme.labelSmall!.copyWith(color: colors.textTertiary)),
-          ),
+          Text(count, style: AppType.tabular(theme.textTheme.labelSmall!.copyWith(color: colors.textTertiary))),
       ],
     );
     final row = DesktopHover(
@@ -457,10 +441,7 @@ class _Chats extends ConsumerWidget {
               ],
             ),
           ),
-          if (!external) ...[
-            const SizedBox(height: 6),
-            const DrawerFilterBar(),
-          ],
+          if (!external) ...[const SizedBox(height: 6), const DrawerFilterBar()],
           const SizedBox(height: 4),
           Expanded(
             child: ScrollEdgeFade(child: DrawerSessionList(onClose: onChatShown)),
@@ -485,9 +466,7 @@ class DesktopAgentSwitcher extends ConsumerWidget {
     // populates without requiring a visit to AgentsPage first.
     final backends = ref.watch(agentBackendsProvider.select((s) => s.value?.backends));
     final known = ref.watch(knownAgentsProvider);
-    final effectiveKnown = known.isNotEmpty
-        ? known
-        : knownAgentsFromBackends(backends ?? const <AgentBackendInfo>[]);
+    final effectiveKnown = known.isNotEmpty ? known : knownAgentsFromBackends(backends ?? const <AgentBackendInfo>[]);
     final hasNativeDsh = hostHasNativeDsh(
       connectionHasDsh: ref.watch(activeConnectionProvider.select((c) => c.value?.hasDsh)),
     );
@@ -568,22 +547,13 @@ class _SidebarDivider extends StatelessWidget {
         Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.45);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: DesktopSidebar.edge),
-      child: SizedBox(
-        height: 0.5,
-        child: ColoredBox(color: hairline),
-      ),
+      child: SizedBox(height: 0.5, child: ColoredBox(color: hairline)),
     );
   }
 }
 
 class _DesktopAgentPill extends StatelessWidget {
-  const _DesktopAgentPill({
-    super.key,
-    required this.option,
-    required this.selected,
-    required this.onTap,
-    this.tone,
-  });
+  const _DesktopAgentPill({super.key, required this.option, required this.selected, required this.onTap, this.tone});
 
   final AgentEngineOption option;
   final bool selected;
@@ -599,10 +569,8 @@ class _DesktopAgentPill extends StatelessWidget {
     final dark = theme.brightness == Brightness.dark;
     final surfaces = DshSurfaces.maybeOf(context);
     final pillSurface =
-        surfaces?.pill.fill ??
-        (dark ? Colors.white.withValues(alpha: 0.08) : Colors.white.withValues(alpha: 0.72));
-    final hairline =
-        surfaces?.pill.hairline ?? scheme.outlineVariant.withValues(alpha: dark ? 0.34 : 0.55);
+        surfaces?.pill.fill ?? (dark ? Colors.white.withValues(alpha: 0.08) : Colors.white.withValues(alpha: 0.72));
+    final hairline = surfaces?.pill.hairline ?? scheme.outlineVariant.withValues(alpha: dark ? 0.34 : 0.55);
     final ink = selected ? scheme.surface : scheme.onSurface.withValues(alpha: dark ? 0.84 : 0.78);
     final rest = selected
         ? scheme.onSurface
@@ -771,24 +739,21 @@ class _Foot extends ConsumerWidget {
 
 /// Compact DSH-EDU desktop sidebar header: 「我的书桌」 + 「新课题」 when open,
 /// collapsing cleanly onto [DesktopSidebar.iconCentre] when folded.
-class _EduSidebarHeader extends StatelessWidget {
-  const _EduSidebarHeader({
-    required this.fold,
-    required this.onGoDesk,
-    required this.onNewTopic,
-  });
+class _EduSidebarHeader extends ConsumerWidget {
+  const _EduSidebarHeader({required this.fold, required this.onGoDesk, required this.onNewTopic});
 
   final Animation<double> fold;
   final VoidCallback onGoDesk;
   final VoidCallback onNewTopic;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final dark = theme.brightness == Brightness.dark;
-    final iconLeft = DesktopSidebar.iconCentre - DesktopSidebar.edge - 9;
+    final folded = ref.watch(desktopLayoutProvider.select((value) => value.folded));
 
+    final topicInk = dark ? scheme.primary : scheme.onPrimaryContainer;
     final newTopicPill = Tooltip(
       message: '新课题  ${commandKeys('N')}',
       waitDuration: const Duration(milliseconds: 500),
@@ -796,7 +761,7 @@ class _EduSidebarHeader extends StatelessWidget {
         key: const ValueKey('edu-desktop-new-topic'),
         onTap: onNewTopic,
         semanticLabel: '新课题',
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: AppShape.radiusSm,
         rest: scheme.primary.withValues(alpha: dark ? 0.18 : 0.11),
         border: BorderSide(color: scheme.primary.withValues(alpha: dark ? 0.34 : 0.24), width: 0.5),
         hoverBorder: BorderSide(color: scheme.primary.withValues(alpha: dark ? 0.52 : 0.40), width: 0.5),
@@ -811,7 +776,7 @@ class _EduSidebarHeader extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(AppIcons.newChat, size: 14, color: scheme.primary),
+                  Icon(AppIcons.newChat, size: 14, color: topicInk),
                   const SizedBox(width: 4),
                   Text(
                     '新课题',
@@ -821,7 +786,7 @@ class _EduSidebarHeader extends StatelessWidget {
                       fontSize: 12,
                       height: 1.1,
                       fontWeight: FontWeight.w600,
-                      color: scheme.primary,
+                      color: topicInk,
                     ),
                   ),
                 ],
@@ -846,56 +811,42 @@ class _EduSidebarHeader extends StatelessWidget {
             return Stack(
               children: [
                 Positioned(
-                  left: 0,
-                  right: open ? 92 : 0,
-                  top: 0,
-                  bottom: 0,
-                  child: Tooltip(
-                    message: open ? '' : '我的书桌',
-                    waitDuration: const Duration(milliseconds: 400),
-                    preferBelow: false,
-                    child: DesktopHover(
-                      key: const ValueKey('edu-desktop-go-desk'),
-                      onTap: onGoDesk,
-                      semanticLabel: '我的书桌',
-                      child: Stack(
-                        children: [
-                          Positioned(
-                            left: iconLeft,
-                            top: 0,
-                            bottom: 0,
-                            child: Icon(AppIcons.school, size: 18, color: scheme.primary),
-                          ),
-                          Positioned(
-                            left: iconLeft + 18 + 10,
-                            right: 6,
-                            top: 0,
-                            bottom: 0,
-                            child: Offstage(
-                              offstage: !open,
-                              child: Opacity(
-                                opacity: words,
-                                child: Align(
-                                  alignment: AlignmentDirectional.centerStart,
-                                  child: Text(
-                                    '我的书桌',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.clip,
-                                    softWrap: false,
-                                    style: theme.textTheme.bodyMedium?.copyWith(
-                                      fontWeight: FontWeight.w600,
-                                      color: scheme.onSurface,
-                                    ),
-                                  ),
-                                ),
-                              ),
+                  left: DesktopSidebar.iconCentre - DesktopSidebar.edge - DesktopKey.defaultSize / 2,
+                  top: (36 - DesktopKey.defaultSize) / 2,
+                  child: DesktopKey(
+                    icon: AppIcons.sidebar,
+                    tooltip: folded ? context.l10n.desktopUnfoldSidebar : context.l10n.desktopFoldSidebar,
+                    onPressed: ref.read(desktopLayoutProvider.notifier).toggle,
+                  ),
+                ),
+                if (open)
+                  Positioned(
+                    left: 46,
+                    right: 86,
+                    top: 0,
+                    bottom: 0,
+                    child: Opacity(
+                      opacity: words,
+                      child: DesktopHover(
+                        key: const ValueKey('edu-desktop-go-desk'),
+                        onTap: onGoDesk,
+                        semanticLabel: '我的书桌',
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            '我的书桌',
+                            maxLines: 1,
+                            overflow: TextOverflow.clip,
+                            softWrap: false,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: scheme.onSurface,
                             ),
                           ),
-                        ],
+                        ),
                       ),
                     ),
                   ),
-                ),
                 if (open)
                   Positioned(
                     right: 0,
@@ -914,100 +865,25 @@ class _EduSidebarHeader extends StatelessWidget {
   }
 }
 
-/// DSH-EDU desktop sidebar footer: study-companion readiness dot + settings gear
-/// (never mentions 「本机」 or remote device pairing).
-class _EduFoot extends ConsumerWidget {
-  const _EduFoot({required this.fold, required this.onSettings});
+class _EduFoot extends StatelessWidget {
+  const _EduFoot({required this.onSettings});
 
-  final Animation<double> fold;
   final VoidCallback onSettings;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final l10n = context.l10n, theme = Theme.of(context), colors = DshColors.of(context);
-    final phase = ref.watch(thisComputerProvider.select((c) => c.phase));
-    final (tone, line) = switch (phase) {
-      ThisComputerPhase.starting => (StatusTone.busy, '学伴启动中'),
-      ThisComputerPhase.failed => (StatusTone.error, '学伴未就绪'),
-      ThisComputerPhase.ready => (StatusTone.ok, '学伴已就绪'),
-    };
-    final dotLeft = DesktopSidebar.iconCentre - DesktopSidebar.edge - 4;
-    final dot = StatusDot(tone: tone);
-    final labels = Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'DSH-EDU 书桌',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          softWrap: false,
-          style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w500),
+  Widget build(BuildContext context) => Padding(
+    key: const ValueKey('edu-desktop-sidebar-footer'),
+    padding: const EdgeInsets.fromLTRB(DesktopSidebar.iconCentre - DesktopKey.defaultSize / 2, 8, 0, 10),
+    child: SizedBox(
+      height: 44,
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: DesktopKey(
+          icon: AppIcons.settings,
+          tooltip: '${context.l10n.commonSettings}  ${commandKeys(',')}',
+          onPressed: onSettings,
         ),
-        Text(
-          line,
-          maxLines: 1,
-          softWrap: false,
-          overflow: TextOverflow.ellipsis,
-          style: theme.textTheme.labelSmall?.copyWith(color: colors.textTertiary),
-        ),
-      ],
-    );
-    final settingsKey = DesktopKey(
-      icon: AppIcons.settings,
-      tooltip: '${l10n.commonSettings}  ${commandKeys(',')}',
-      onPressed: onSettings,
-    );
-    return Padding(
-      key: const ValueKey('edu-desktop-sidebar-footer'),
-      padding: const EdgeInsets.fromLTRB(DesktopSidebar.edge, 8, DesktopSidebar.edge, 10),
-      child: AnimatedBuilder(
-        animation: fold,
-        builder: (context, _) {
-          final words = (1 - fold.value * 1.8).clamp(0.0, 1.0);
-          final open = words > 0;
-          return SizedBox(
-            height: lerpDouble(44, 44 + 4 + DesktopKey.defaultSize, 1 - words)!,
-            child: Stack(
-              children: [
-                Positioned(
-                  left: 0,
-                  right: open ? DesktopKey.defaultSize + 4 : 0,
-                  top: 0,
-                  height: 44,
-                  child: Tooltip(
-                    message: open ? '' : 'DSH-EDU 书桌 · $line',
-                    child: Semantics(
-                      label: 'DSH-EDU 书桌，$line',
-                      child: Stack(
-                        children: [
-                          Positioned(left: dotLeft, top: 18, child: dot),
-                          Positioned(
-                            left: dotLeft + 8 + 15,
-                            right: 8,
-                            top: 0,
-                            bottom: 0,
-                            child: Offstage(
-                              offstage: !open,
-                              child: Opacity(opacity: words, child: labels),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                Positioned(
-                  left: open ? null : DesktopSidebar.iconCentre - DesktopSidebar.edge - DesktopKey.defaultSize / 2,
-                  right: open ? 0 : null,
-                  top: open ? (44 - DesktopKey.defaultSize) / 2 : 44 + 4,
-                  child: settingsKey,
-                ),
-              ],
-            ),
-          );
-        },
       ),
-    );
-  }
+    ),
+  );
 }

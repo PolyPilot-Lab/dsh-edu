@@ -1,4 +1,4 @@
-// End-to-end verification that "新建科目" and "导入卷子/课件" share the exact same
+// End-to-end verification that "新建科目" and "导入试卷讲义" share the exact same
 // EduMaterialIntakeSheet Studio UI and hand off uploaded materials via the
 // space-delimited `/dsh-edu ` skill badge + attachment rather than raw prompt text.
 
@@ -698,12 +698,12 @@ void main() {
     expect(find.byKey(const ValueKey('edu_intake_action_source')), findsNothing);
 
     // Switching tabs must never auto-open a stacked picker modal.
-    await tester.tap(find.text('拍照/选图'));
+    await tester.tap(find.text('图片'));
     await tester.pumpAndSettle();
     expect(photoPickerCalls, 0);
     expect(find.byKey(const ValueKey('edu_intake_pick_photo')), findsOneWidget);
 
-    await tester.tap(find.text('卷子/课件'));
+    await tester.tap(find.text('文件'));
     await tester.pumpAndSettle();
     expect(filePickerCalls, 0);
     expect(find.byKey(const ValueKey('edu_intake_pick_file')), findsOneWidget);

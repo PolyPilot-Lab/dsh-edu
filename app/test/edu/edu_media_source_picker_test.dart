@@ -291,7 +291,7 @@ void main() {
         );
         await tester.tap(find.text('打开导入'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('拍照/选图'));
+        await tester.tap(find.text('图片'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('拍照或选图'));
         await tester.pumpAndSettle();
@@ -434,7 +434,7 @@ void main() {
 
       await tester.tap(find.text('打开导入'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('拍照/选图'));
+      await tester.tap(find.text('图片'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('拍照或选图'));
       await tester.pumpAndSettle();
@@ -513,7 +513,7 @@ void main() {
 
       tester.widget<EduStudyDesk>(find.byType(EduStudyDesk)).onImportMaterial!();
       await pumpFrames(tester, 6);
-      await tester.tap(find.text('拍照/选图'));
+      await tester.tap(find.text('图片'));
       await pumpFrames(tester, 6);
       await tester.tap(find.text('拍照或选图'));
       await pumpFrames(tester, 6);
@@ -566,7 +566,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('edu_intake_toggle_optional_upload')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('拍照/选图'));
+      await tester.tap(find.text('图片'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('拍照或选图'));
       await tester.pumpAndSettle();

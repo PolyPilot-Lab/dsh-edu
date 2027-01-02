@@ -951,31 +951,8 @@ final class _SourcePaperPalette {
   final Color answerRevealedBg;
 
   static _SourcePaperPalette of(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final scheme = Theme.of(context).colorScheme;
     final studio = EduStudioPalette.of(context);
-
-    if (isDark) {
-      return _SourcePaperPalette(
-        deskBg: studio.canvas,
-        pageBg: studio.card,
-        pageBorder: studio.hairline,
-        wellBg: studio.surfaceContainer,
-        hairline: studio.hairline,
-        ink: studio.ink,
-        mutedInk: studio.inkSecondary,
-        accentInk: theme.colorScheme.primary,
-        highlightBg: const Color(0xFF5D481A),
-        highlightInk: const Color(0xFFFDE6A5),
-        highlightBannerBg: const Color(0xFF3D311A),
-        highlightBannerBorder: const Color(0xFF6B5529),
-        badgeFill: studio.surfaceContainer,
-        badgeBorder: studio.hairline,
-        badgeInk: studio.ink,
-        answerRevealedBg: studio.surfaceHigh,
-      );
-    }
-
     return _SourcePaperPalette(
       deskBg: studio.canvas,
       pageBg: studio.card,
@@ -984,15 +961,15 @@ final class _SourcePaperPalette {
       hairline: studio.hairline,
       ink: studio.ink,
       mutedInk: studio.inkSecondary,
-      accentInk: theme.colorScheme.primary,
-      highlightBg: const Color(0xFFFDE7A6),
-      highlightInk: const Color(0xFF4E3300),
-      highlightBannerBg: const Color(0xFFFDF3D7),
-      highlightBannerBorder: const Color(0xFFE8CE8B),
-      badgeFill: studio.surfaceLow,
+      accentInk: studio.isDark ? scheme.primary : scheme.onPrimaryContainer,
+      highlightBg: scheme.primaryContainer,
+      highlightInk: scheme.onPrimaryContainer,
+      highlightBannerBg: scheme.primaryContainer,
+      highlightBannerBorder: scheme.outlineVariant,
+      badgeFill: studio.isDark ? studio.surfaceContainer : studio.surfaceLow,
       badgeBorder: studio.hairline,
-      badgeInk: studio.inkSecondary,
-      answerRevealedBg: const Color(0xFFFDF7E8),
+      badgeInk: studio.isDark ? studio.ink : studio.inkSecondary,
+      answerRevealedBg: scheme.surfaceContainerLow,
     );
   }
 }

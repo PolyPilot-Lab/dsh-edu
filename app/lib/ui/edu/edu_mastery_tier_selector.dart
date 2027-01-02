@@ -15,12 +15,7 @@ import 'edu_studio_tokens.dart';
 /// Tapping the active pill again clears the selection back to `null`.
 /// Hidden when [visible] is false (e.g. quick-reference or create-subject flows).
 class EduMasteryTierSelector extends StatelessWidget {
-  const EduMasteryTierSelector({
-    super.key,
-    required this.selected,
-    required this.onChanged,
-    this.visible = true,
-  });
+  const EduMasteryTierSelector({super.key, required this.selected, required this.onChanged, this.visible = true});
 
   final EduMasteryTier? selected;
   final ValueChanged<EduMasteryTier?> onChanged;
@@ -126,10 +121,7 @@ class _TierPill extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (selected) ...[
-                  Icon(AppIcons.selected, size: 13, color: onAccent),
-                  const SizedBox(width: 4),
-                ],
+                if (selected) ...[Icon(AppIcons.selected, size: 13, color: onAccent), const SizedBox(width: 4)],
                 Text(
                   tier.label,
                   style: theme.textTheme.labelMedium?.copyWith(
@@ -149,11 +141,7 @@ class _TierPill extends StatelessWidget {
 /// Removable single-lesson mastery-tier pill displayed in the composer tray
 /// before sending, matching [QuoteChip]'s concentric capsule geometry.
 class EduMasteryTierDraftChip extends StatelessWidget {
-  const EduMasteryTierDraftChip({
-    super.key,
-    required this.tier,
-    required this.onRemove,
-  });
+  const EduMasteryTierDraftChip({super.key, required this.tier, required this.onRemove});
 
   final EduMasteryTier tier;
   final VoidCallback onRemove;
@@ -181,9 +169,7 @@ class EduMasteryTierDraftChip extends StatelessWidget {
         key: const ValueKey('edu_composer_mastery_tier_chip'),
         decoration: ShapeDecoration(
           color: colors.primary.withValues(alpha: 0.10),
-          shape: StadiumBorder(
-            side: BorderSide(color: colors.primary.withValues(alpha: 0.28)),
-          ),
+          shape: StadiumBorder(side: BorderSide(color: colors.primary.withValues(alpha: 0.28))),
         ),
         child: SizedBox(
           height: height,

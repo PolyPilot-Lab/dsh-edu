@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:dsh_app/edu/edu_exam_splitter.dart';
 import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/state/edu_desk_theme.dart';
 import 'package:dsh_app/ui/edu/edu_material_intake_sheet.dart';
 import 'package:dsh_app/ui/edu/edu_source_viewer_sheet.dart';
 import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
@@ -107,9 +108,11 @@ void main() {
       await _setViewport(tester, const Size(390, 844));
       var revealCount = 0;
       EduSourceSnippet? boardSnippet;
+      final theme = applyEduStudioTheme(buildLightTheme(), paper: EduPaper.blue);
 
       await tester.pumpWidget(
         _wrapApp(
+          theme: theme,
           Scaffold(
             body: Builder(
               builder: (context) => ElevatedButton(
@@ -139,13 +142,21 @@ void main() {
       expect(find.text('高数'), findsOneWidget);
       expect(find.text('已定位 2 处'), findsOneWidget);
 
-      // Verify soft-amber highlighted spans inside SelectableText.
+      // The page highlight and reveal control should both follow the selected paper.
       final selectable = tester.widget<SelectableText>(find.byType(SelectableText).first);
       final rootSpan = selectable.textSpan!;
       final children = rootSpan.children!.whereType<TextSpan>().toList();
       final highlightedSpans = children.where((s) => s.style?.backgroundColor != null).toList();
       expect(highlightedSpans.length, 2);
       expect(highlightedSpans.every((s) => s.text == '拉格朗日中值定理'), isTrue);
+      final scheme = theme.colorScheme;
+      for (final span in highlightedSpans) {
+        expect(span.style!.backgroundColor, scheme.primaryContainer);
+        expect(span.style!.color, scheme.onPrimaryContainer);
+      }
+      final reveal = tester.widget<OutlinedButton>(find.byKey(const ValueKey('edu-source-reveal-answer')));
+      expect(reveal.style!.foregroundColor!.resolve({}), scheme.onPrimaryContainer);
+      expect(reveal.style!.backgroundColor!.resolve({}), scheme.primaryContainer);
 
       // Masked answer is NOT visible before user explicitly taps reveal.
       expect(find.textContaining('辅助函数构造'), findsNothing);
@@ -466,8 +477,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.widget<BottomSheet>(find.byType(BottomSheet)).showDragHandle, isFalse);
-      expect(find.text('卷子/课件'), findsOneWidget);
-      expect(find.text('拍照/选图'), findsOneWidget);
+      expect(find.text('文件'), findsOneWidget);
+      expect(find.text('图片'), findsOneWidget);
       expect(find.text('粘贴题目'), findsOneWidget);
       // Progressive disclosure: action buttons stay hidden until input is provided.
       expect(find.text('开始试做'), findsNothing);
@@ -484,7 +495,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(analyzeCalls, greaterThanOrEqualTo(1));
-      expect(find.text('共 2 页 · 识别 4 题'), findsOneWidget);
+      expect(find.text('共 2 页，识别 4 题'), findsOneWidget);
       expect(find.text('答案已自动遮挡'), findsOneWidget);
       expect(find.text('设随机变量 X ~ N(0, 1)，求 P(|X| < 1.96)。'), findsOneWidget);
       expect(find.text('检测到卷末附带参考答案，已自动遮挡。'), findsOneWidget);
@@ -544,7 +555,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('公司法案例讲义.pdf'), findsOneWidget);
-      expect(find.text('共 12 页 · 识别 3 题'), findsOneWidget);
+      expect(find.text('共 12 页，识别 3 题'), findsOneWidget);
       expect(find.text('答案已自动遮挡'), findsOneWidget);
       expect(find.textContaining('甲公司股东抽逃出资'), findsOneWidget);
 
@@ -552,7 +563,7 @@ void main() {
       await tester.tap(find.text('新建科目'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byKey(const ValueKey('edu_intake_custom_subject_field')), '公司法');
-      await tester.tap(find.text('确定'));
+      await tester.tap(find.text('添加科目'));
       await tester.pumpAndSettle();
 
       // Launch whiteboard lecture mode.
@@ -594,8 +605,8 @@ void main() {
       await tester.tap(find.text('拍题导入'));
       await tester.pumpAndSettle();
 
-      // Switching to 拍照/选图 shows the clean photo card without auto-popping a stacked modal.
-      await tester.tap(find.text('拍照/选图'));
+      // Switching to 图片 shows the clean photo card without auto-popping a stacked modal.
+      await tester.tap(find.text('图片'));
       await tester.pumpAndSettle();
       expect(find.text('exam_q1.jpg'), findsNothing);
 
@@ -645,7 +656,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('共 1 页 · 识别 2 题'), findsOneWidget);
+      expect(find.text('共 1 页，识别 2 题'), findsOneWidget);
       expect(find.text('答案已自动遮挡'), findsOneWidget);
       // Question #1 preview shows the stem only, not the pasted reference answer.
       expect(find.text('1. 求极限 lim(x->0) (sin x)/x 的值。'), findsOneWidget);
@@ -722,7 +733,7 @@ void main() {
       // Create Subject starts compact without expanding upload tabs under the keyboard.
       expect(find.text('新建科目'), findsOneWidget);
       expect(find.byKey(const ValueKey('edu_intake_toggle_optional_upload')), findsOneWidget);
-      expect(find.text('卷子/课件'), findsNothing);
+      expect(find.text('文件'), findsNothing);
 
       // Primary action is disabled until a subject name is entered.
       final disabledBtn = tester.widget<FilledButton>(find.byKey(const ValueKey('edu_intake_create_subject_only')));
@@ -794,7 +805,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('电磁学期末卷.pdf'), findsOneWidget);
-      expect(find.text('共 6 页 · 识别 5 题'), findsOneWidget);
+      expect(find.text('共 6 页，识别 5 题'), findsOneWidget);
       expect(find.text('开始试做'), findsOneWidget);
       expect(find.text('白板讲解'), findsOneWidget);
 

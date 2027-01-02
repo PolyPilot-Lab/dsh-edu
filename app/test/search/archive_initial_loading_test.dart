@@ -6,6 +6,7 @@ import 'package:dsh_app/share_code/guest_fs.dart';
 import 'package:dsh_app/state/balance_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/drawer_view_state.dart';
+import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/onboarding_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
@@ -130,6 +131,7 @@ void main() {
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
+              eduEditionProvider.overrideWithValue(false),
               onboardingPrefsProvider.overrideWith(FakeOnboardingPrefs.new),
               accountWalletBalanceProvider.overrideWithValue(null),
               drawerClockProvider.overrideWithValue(() => sampleNow),
