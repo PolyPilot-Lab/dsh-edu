@@ -61,6 +61,7 @@ import 'edu_board_ink_snapshot.dart';
 import 'edu_board_minimap.dart';
 import 'edu_board_motion.dart';
 import 'edu_board_rail_hint.dart';
+import 'edu_board_visual_anchors.dart';
 import 'edu_board_voice_dock.dart';
 import 'edu_board_study.dart';
 import 'edu_closed_book_gate.dart';
@@ -401,6 +402,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   Size _viewport = Size.zero;
+  Size _fullViewport = Size.zero;
+  EduBoardVisualFollow? _visualFollow;
   bool _detached = false;
   bool _overview = false;
   bool _autoPlayHeardSpeech = false;
@@ -490,7 +493,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     return topPad + (hasSub ? 88 : 58);
   }
 
-  double get _focusBottomInset => _tabletHandwriteMode ? 32.0 : 126.0;
+  double get _focusBottomInset => _tabletHandwriteMode ? 32.0 : 126.0 + MediaQuery.paddingOf(context).bottom;
 
   EduBoardLayout get _layout => EduBoardLayout.compute(
     _doc,
@@ -910,6 +913,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   // Step IDs and kinds can survive a replacement even when the answer changes.
   void _resetAssistAuthorization({EduBoardDoc? previous}) {
     _contentRevision++;
+    _cameraNotifier.stopGlide();
+    _measuredAnchors.clear();
+    _anchorVersion++;
     _ownedSpeechRun = null;
     _pendingManualSelection = null;
     _pendingSwitchPlayback = _ManualSwitchPlayback.none;
@@ -940,14 +946,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   void _switchDocument(EduBoardDoc doc, {bool liveUpdate = false}) {
     _stopAutoPlay();
     _resetTimeRefState();
-    _cameraNotifier.stopGlide();
     _writingNotifier.clear();
     _resetCardWriteProgress();
     _stopReadAloudDeferred();
     _clearActiveCues(notify: false, immediate: true);
     _measuredHeights.clear();
-    _measuredAnchors.clear();
-    _anchorVersion++;
     _resetAssistAuthorization();
     _peekedVariantKeys.clear();
     _missedChoiceKeys.clear();
@@ -962,8 +965,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _overview = false;
     _detached = false;
     if (_viewport.width > 0 && _viewport.height > 0) {
+      final revision = _contentRevision;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _focusStep(0, instant: true);
+        if (mounted && revision == _contentRevision && _activeIndex == 0) _focusStep(0, instant: true);
       });
     }
     _restoration = _restoreState(liveUpdate: liveUpdate);
@@ -1352,6 +1356,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
     _playerWriteStepId = activeId;
     if (activeId == null) return;
+    if (_revealedCount > 0 && activeId == _doc.steps[_activeIndex].id) {
+      _activeFollow.beat(_beatTimeline, _beatProgress);
+    }
     final next = _effectivePlayerWriteProgress(player);
     final existing = _cardWriteProgress[activeId];
     if (existing != null) {
@@ -1524,25 +1531,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       return;
     }
     final result = _cueOverlay.applyCues([cue], doc: _doc, vsync: this, reducedMotion: AppMotion.reduced(context));
-    _applyCueResult(result, glideCamera: glideCamera);
-  }
-
-  void _applyCueResult(EduCueApplyResult result, {required bool glideCamera}) {
-    if (!mounted) return;
-    var needsRebuild = false;
     final focusTarget = result.focusStepOrder;
-    if (focusTarget != null && focusTarget < _revealedCount && glideCamera) {
-      final docId = _doc.id;
-      _activeIndex = focusTarget;
-      _overview = false;
-      _detached = false;
-      needsRebuild = true;
-      final generation = _restoreGeneration;
+    if (focusTarget == null || focusTarget >= _revealedCount) return;
+    if (focusTarget != _activeIndex) {
+      if (!glideCamera || !_canFollow) return;
+      setState(() => _activeIndex = focusTarget);
+      final revision = _contentRevision;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && generation == _restoreGeneration && docId == _doc.id && _activeIndex == focusTarget && !_overview) _focusStep(focusTarget);
+        if (mounted && revision == _contentRevision && _activeIndex == focusTarget) _focusStep(focusTarget);
       });
     }
-    if (needsRebuild) setState(() {});
+    // Playback owns step navigation, but its cues still point within the card.
+    _activeFollow.cue(cue.target);
   }
 
   void _onLiveBoardUpdated(String rawReply) {
@@ -1597,19 +1597,57 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     );
   }
 
-  void _focusStep(int index, {bool instant = false, bool resetDetached = true, int? fromIndex}) {
-    if (_player?.advancementInhibited ?? false) return;
-    if (_viewport.width <= 0 || _viewport.height <= 0) return;
-    if (_revealedCount == 0) return;
+  bool get _canFollow => !_detached && !_overview && !_ink.hasActive && !(_player?.advancementInhibited ?? false);
+
+  EduBoardVisualFollow get _activeFollow {
+    final scope = (docId: _doc.id, contentRevision: _contentRevision, stepId: _doc.steps[_activeIndex].id);
+    if (_visualFollow?.scope != scope) _visualFollow = EduBoardVisualFollow(scope, _followMeasured);
+    return _visualFollow!;
+  }
+
+  void _followMeasured(EduBoardVisualFollow source) {
+    if (!mounted || !_canFollow || _revealedCount == 0 || !identical(source, _activeFollow)) return;
+    final placed = _layout.steps[source.scope.stepId];
+    if (placed == null) return;
+    // Scaffold already shortens the canvas for the keyboard. Use the full
+    // pane here so that the keyboard is deducted exactly once.
+    EduBoardCamera? correction(EduBoardCamera from) => source.resolve(
+      current: from,
+      viewport: _fullViewport,
+      topInset: _focusTopInset,
+      bottomInset: _focusBottomInset + MediaQuery.viewInsetsOf(context).bottom,
+      origin: placed.rect.topLeft,
+      predictionLocked: _locked(placed.step),
+    );
+    final destination = _cameraNotifier.destination;
+    final target = correction(destination);
+    if (target == null) return;
+    // A second cue may arrive while the first is still panning. Keep an
+    // already-visible section exactly where it is, cancelling the old pan.
+    final redirect = _cameraNotifier.isGliding && destination.zoom == _camera.zoom;
+    _animateTo(redirect ? correction(_camera) ?? _camera : target, instant: EduBoardMotion.reduced(context));
+  }
+
+  void _reattach() {
+    if (!_detached && !_overview) return;
+    setState(() {
+      _detached = false;
+      _overview = false;
+    });
+  }
+
+  void _returnToActiveStep() {
+    _reattach();
+    _focusStep(_activeIndex);
+  }
+
+  void _focusStep(int index, {bool instant = false, int? fromIndex}) {
+    if (!_canFollow || index != _activeIndex || _viewport.isEmpty || _revealedCount == 0) return;
     final layout = _layout;
     final clamped = index.clamp(0, _revealedCount - 1);
     final step = _doc.steps[clamped];
     final placed = layout.steps[step.id];
     if (placed == null) return;
-    if (resetDetached) {
-      _detached = false;
-      _overview = false;
-    }
     final isTopOfColumn = placed.rect.top <= EduBoardMetrics.boardOriginY + EduBoardMetrics.columnHeaderHeight + 4;
     final targetRect = isTopOfColumn
         ? Rect.fromLTRB(
@@ -1650,13 +1688,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       ),
       instant: instant,
     );
+    _activeFollow.request();
   }
 
   void _toggleOverview() {
     Feel.tick();
     _stopAutoPlay(stopSpeech: _autoPlayNotifier.active || _isPlayerRunning);
     if (_overview) {
-      _focusStep(_activeIndex);
+      _returnToActiveStep();
       return;
     }
     if (_viewport.width <= 0 || _viewport.height <= 0) return;
@@ -1788,6 +1827,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   void _switchStepManually(int index, {bool replayWriting = true}) {
     if (_doc.steps.isEmpty) return;
+    _reattach();
     // A second tap can supersede a switch whose ledger write is still pending.
     final mode = _autoPlayNotifier.active || _isPlayerRunning
         ? _ManualSwitchPlayback.autoPlay
@@ -1833,8 +1873,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       setState(() {
         _activeIndex = target;
         _clearLassoSelection();
-        _overview = false;
-        _detached = false;
       });
       _resetTimeRefState();
       if (!replayWriting) _finishWritingNow();
@@ -2102,8 +2140,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
               setState(() {
                 _activeIndex = toIndex;
                 _clearLassoSelection();
-                _overview = false;
-                _detached = false;
               });
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 if (mounted && identical(_player, player) && _activeIndex == toIndex && !_overview) {
@@ -2122,8 +2158,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           setState(() {
             _activeIndex = clampedIndex;
             _clearLassoSelection();
-            _overview = false;
-            _detached = false;
           });
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted && !_overview) _focusStep(clampedIndex, fromIndex: prevIndex);
@@ -2554,8 +2588,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       if (_revealedCount > lectureReveal) {
         _revealedCount = lectureReveal;
       }
-      _overview = false;
-      _detached = false;
       _clearLassoSelection();
     });
     if (glideCamera) {
@@ -2646,8 +2678,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
     setState(() {
       _activeIndex = player.currentIndex.clamp(0, _doc.steps.length - 1);
-      _overview = false;
-      _detached = false;
       _circledStepIds = const {};
       _activeLassoRegion = null;
     });
@@ -2687,7 +2717,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final player = _player;
     if (player != null && !player.isDisposed) {
       if (player.phase == EduPlayerPhase.awaitingInteraction) {
-        _focusStep(player.currentIndex);
+        _returnToActiveStep();
         return;
       }
       if (player.phase == EduPlayerPhase.paused) {
@@ -3571,6 +3601,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         }
 
     final layout = _layout;
+    final follow = _activeFollow;
+    final revision = _contentRevision;
     // Batch all measurements from the last frame into the same placement
     // the canvas will paint. Pen moves and camera changes reuse it.
     if (_inkPlacement != (_doc, _revealedCount)) {
@@ -3640,8 +3672,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             anchorVersion: _anchorVersion,
             onInteractionContact: _onInteractionContact,
             onLiveEdit: (stepId) {
+              if (!mounted || revision != _contentRevision) return;
               final player = _player;
               if (player == null || !player.onLiveEdit(stepId)) return;
+              // Keyboard edits have no pointer-down event to interrupt a pan.
+              _cameraNotifier.stopGlide();
               _syncPlayerWriteProgress();
               setState(() {});
             },
@@ -3686,26 +3721,33 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             }),
             onInkCommitted: () => unawaited(_persistInk()),
             onCardMeasured: (id, h) {
+              if (!mounted || revision != _contentRevision) return;
               final prev = _measuredHeights[id];
               if (prev == null || (prev - h).abs() >= 2) {
                 setState(() {
                   _measuredHeights[id] = h;
                   _inkPlacement = null;
                 });
-                if (id == activeStep.id && !_detached && !_overview) {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted && !_detached && !_overview) _focusStep(_activeIndex);
-                  });
-                }
+                // A sibling above the active step can also shift its origin.
+                follow.request();
               }
             },
             onLassoHits: (_) {},
             onViewportChanged: (size) {
-              setState(() => _viewport = size);
-              if (!_detached) _focusStep(_activeIndex, instant: true);
+              if (!mounted || revision != _contentRevision) return;
+              final full = Size(width, constraints.maxHeight);
+              final resized = full != _fullViewport;
+              setState(() {
+                _viewport = size;
+                _fullViewport = full;
+              });
+              if (resized) {
+                _focusStep(_activeIndex, instant: true);
+              } else {
+                follow.request();
+              }
             },
             cardBuilder: (context, step, active) {
-              final revision = _contentRevision;
               final response = step.activePrediction != null
                   ? _unlockedPredictions[step.id] ?? EduPredictResponse()
                   : null;
@@ -3724,14 +3766,17 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                 visualFrames: _player?.currentStepId == step.id ? _visualFrames : null,
                 beatTimeline: step.id == _playerWriteStepId ? _beatTimeline : null,
                 readingPhase: readState.phaseOf(_readIdFor(step)),
+                contentRevision: revision,
+                onVisualAnchorsMeasured: active ? follow.measure : null,
                 onAnchorsMeasured: (anchors) {
-                  if (!mounted) return;
+                  if (!mounted || revision != _contentRevision) return;
                   setState(() {
                     _measuredAnchors[step.id] = anchors;
                     _anchorVersion++;
                   });
                 },
                 onSelect: () {
+                  if (_detached && _activeIndex == step.order) _returnToActiveStep();
                   if (_isStepWriting(step.id)) {
                     _finishWritingNow();
                     if (_activeIndex == step.order) return;
@@ -5021,7 +5066,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
                       shape: const StadiumBorder(),
                     ),
-                    onPressed: () => _focusStep(_activeIndex),
+                    onPressed: _returnToActiveStep,
                     icon: const Icon(AppIcons.fullscreen, size: 15),
                     label: const Text('回到当前步骤'),
                   ),

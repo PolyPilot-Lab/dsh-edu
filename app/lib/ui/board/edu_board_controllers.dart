@@ -44,6 +44,9 @@ final class EduBoardCameraNotifier extends ValueNotifier<EduBoardCamera> {
   /// Whether a camera glide animation is currently running.
   bool get isGliding => _glideController?.isAnimating ?? false;
 
+  /// Late measurements refine a step transition at its intended reading zoom.
+  EduBoardCamera get destination => isGliding ? _glideTo : value;
+
   @override
   set value(EduBoardCamera newValue) {
     if (_disposed || sameCamera(value, newValue)) return;

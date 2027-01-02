@@ -34,6 +34,7 @@ import 'edu_board_motion.dart';
 import 'edu_board_scratchpad.dart';
 import 'edu_board_stroke_font.dart';
 import 'edu_board_title_brush.dart';
+import 'edu_board_visual_anchors.dart';
 import 'labs/edu_lab_humanities.dart' show EduPredictGateCard, EduPredictResponse;
 
 class EduBoardCard extends StatefulWidget {
@@ -58,6 +59,8 @@ class EduBoardCard extends StatefulWidget {
     this.visualFrames,
     this.beatTimeline,
     this.onAnchorsMeasured,
+    this.onVisualAnchorsMeasured,
+    this.contentRevision = 0,
     this.scratchpadController,
     this.onScratchpadSubmit,
     this.onLabInteraction,
@@ -109,6 +112,8 @@ class EduBoardCard extends StatefulWidget {
 
   /// Reports measured card-local bounding boxes for cue sub-regions (`formula`, `lab`).
   final ValueChanged<EduBoardCardAnchors>? onAnchorsMeasured;
+  final ValueChanged<EduBoardVisualAnchors>? onVisualAnchorsMeasured;
+  final int contentRevision;
 
   /// Only request the page's ink history for a card that has a scratchpad.
   final ValueGetter<EduInkController>? scratchpadController;
@@ -148,7 +153,10 @@ class _EduBoardCardState extends State<EduBoardCard> {
   final GlobalKey _formulaKey = GlobalKey();
   final GlobalKey _formulaTagKey = GlobalKey();
   final GlobalKey _bodyKey = GlobalKey();
+  final GlobalKey _whyKey = GlobalKey();
   final GlobalKey _labKey = GlobalKey();
+  final GlobalKey _embeddedUiKey = GlobalKey();
+  ({bool title, bool formula, bool body, bool why, bool lab, bool embeddedUi})? _revealed;
   EduBoardCardAnchors _lastAnchors = EduBoardCardAnchors(const {});
   bool _anchorMeasureScheduled = false;
   String? _uiMemoryKey;
@@ -168,7 +176,12 @@ class _EduBoardCardState extends State<EduBoardCard> {
         oldWidget.boardId != widget.boardId ||
         oldWidget.step.uiJson != widget.step.uiJson;
     if (uiChanged) _uiMemoryKey = null;
-    if (uiChanged ||
+    final newScope = oldWidget.step.id != widget.step.id ||
+        oldWidget.boardId != widget.boardId ||
+        oldWidget.contentRevision != widget.contentRevision;
+    if (newScope ||
+        uiChanged ||
+        (oldWidget.onVisualAnchorsMeasured == null) != (widget.onVisualAnchorsMeasured == null) ||
         oldWidget.step.formula != widget.step.formula ||
         oldWidget.step.title != widget.step.title ||
         oldWidget.step.body != widget.step.body ||
@@ -177,7 +190,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
         oldWidget.step.lab != widget.step.lab ||
         oldWidget.active != widget.active ||
         (oldWidget.onAnchorsMeasured == null) != (widget.onAnchorsMeasured == null)) {
-      if (oldWidget.step.id != widget.step.id) {
+      if (newScope) {
         _lastAnchors = EduBoardCardAnchors(const {});
       }
       _scheduleAnchorMeasure();
@@ -185,7 +198,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
   }
 
   void _scheduleAnchorMeasure() {
-    if (widget.onAnchorsMeasured == null || _anchorMeasureScheduled) return;
+    if (_anchorMeasureScheduled || (widget.onAnchorsMeasured == null && widget.onVisualAnchorsMeasured == null)) return;
     _anchorMeasureScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _anchorMeasureScheduled = false;
@@ -210,8 +223,8 @@ class _EduBoardCardState extends State<EduBoardCard> {
   }
 
   void _measureAnchors() {
+    if (!mounted) return;
     final cb = widget.onAnchorsMeasured;
-    if (!mounted || cb == null) return;
     final cardBox = _cardKey.currentContext?.findRenderObject() as RenderBox?;
     if (cardBox == null || !cardBox.hasSize) return;
 
@@ -227,7 +240,21 @@ class _EduBoardCardState extends State<EduBoardCard> {
     if (localRectOf(_titleKey) case final t?) next[EduCueTarget.title] = t;
     if (localRectOf(_formulaKey) case final f?) next[EduCueTarget.formula] = f;
     if (localRectOf(_bodyKey) case final b?) next[EduCueTarget.body] = b;
-    if (localRectOf(_labKey) case final l?) next[EduCueTarget.lab] = l;
+    final lab = localRectOf(_labKey);
+    final embeddedUi = localRectOf(_embeddedUiKey);
+    // Existing cues and lassos have a single interactive slot, native first.
+    if ((lab ?? embeddedUi) case final visual?) next[EduCueTarget.lab] = visual;
+    if (_revealed case final shown?) {
+      widget.onVisualAnchorsMeasured?.call((
+        title: shown.title ? next[EduCueTarget.title] : null,
+        formula: shown.formula ? next[EduCueTarget.formula] : null,
+        body: shown.body ? next[EduCueTarget.body] : null,
+        why: shown.why ? localRectOf(_whyKey) : null,
+        lab: shown.lab ? lab : null,
+        embeddedUi: shown.embeddedUi ? embeddedUi : null,
+      ));
+    }
+    if (cb == null) return;
     final tag = localRectOf(_formulaTagKey);
     if (_lastAnchors.formulaTag == tag && _anchorsClose(_lastAnchors, next)) return;
     _lastAnchors = EduBoardCardAnchors(next, formulaTag: tag);
@@ -523,7 +550,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
         ),
       );
       embeddedUiWidget = KeyedSubtree(
-        key: step.lab == null ? _labKey : null,
+        key: _embeddedUiKey,
         child: EduBoardVisualStage(
           progress: uiProgress,
           emphasis: emphasis,
@@ -536,6 +563,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
     Widget? whyUnderFormulaWidget;
     if (step.why case final why? when why.trim().isNotEmpty && whyUnderFormula) {
       whyUnderFormulaWidget = EduBoardHandwriteReveal(
+        key: _whyKey,
         progress: whyFormulaProgress,
         restingNib: resting && !hasBody,
         lineHeight: 18.0,
@@ -581,6 +609,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
     Widget? whyBelowBody;
     if (step.why case final why? when why.trim().isNotEmpty && !whyUnderFormula) {
       whyBelowBody = EduBoardHandwriteReveal(
+        key: _whyKey,
         progress: whyProgress,
         restingNib: resting,
         lineHeight: 18.0,
@@ -903,6 +932,20 @@ class _EduBoardCardState extends State<EduBoardCard> {
     final visible = rawProgress > 0 ||
         widget.explainingPrediction ||
         (hasInteractive && (frames?.any((frame) => frame.revealProgress > 0) ?? false));
+    if (widget.onVisualAnchorsMeasured != null) {
+      final revealed = (
+        title: visible && titleProgress > 0,
+        formula: visible && hasFormula && formulaProgress > 0,
+        body: visible && hasBody && bodyProgress > 0,
+        why: visible && hasWhy && (whyUnderFormula ? whyFormulaProgress : whyProgress) > 0,
+        lab: visible && labWidget != null && labProgress > 0,
+        embeddedUi: visible && embeddedUiWidget != null && uiProgress > 0,
+      );
+      if (_revealed != revealed) {
+        _revealed = revealed;
+        _scheduleAnchorMeasure();
+      }
+    }
     final gatedCard = Stack(
       clipBehavior: Clip.none,
       children: [

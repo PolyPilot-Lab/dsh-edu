@@ -270,6 +270,49 @@ final class EduBoardCamera {
     return intersection.width > 0 && intersection.height > 0;
   }
 
+  /// Pan at the current reading scale. A companion may widen an already
+  /// necessary move, but must never pull a visible target away from the reader.
+  static EduBoardCamera? followSubCardTarget({
+    required EduBoardCamera current,
+    required Size viewport,
+    required double topInset,
+    required double bottomInset,
+    required Rect targetWorldRect,
+    Rect? companionWorldRect,
+    double horizontalPadding = 12,
+  }) {
+    final safe = Rect.fromLTRB(
+      horizontalPadding,
+      topInset,
+      viewport.width - horizontalPadding,
+      viewport.height - bottomInset,
+    );
+    if (safe.isEmpty || targetWorldRect.isEmpty) return null;
+    Rect project(Rect world) =>
+        Rect.fromPoints(current.worldToScreen(world.topLeft), current.worldToScreen(world.bottomRight));
+    var target = project(targetWorldRect);
+    if (target.left >= safe.left &&
+        target.top >= safe.top &&
+        target.right <= safe.right &&
+        target.bottom <= safe.bottom) {
+      return null;
+    }
+    if (companionWorldRect != null && !companionWorldRect.isEmpty) {
+      final both = target.expandToInclude(project(companionWorldRect));
+      if (both.width <= safe.width && both.height <= safe.height) target = both;
+    }
+
+    // For an oversized section, keep the largest possible portion visible
+    // without oscillating between its leading and trailing edges.
+    double nearest(double leading, double trailing) =>
+        0.0.clamp(math.min(leading, trailing), math.max(leading, trailing));
+    final delta = Offset(
+      nearest(safe.left - target.left, safe.right - target.right),
+      nearest(safe.top - target.top, safe.bottom - target.bottom),
+    );
+    return delta == Offset.zero ? null : current.translateBy(delta);
+  }
+
   /// Computes a smooth follow camera for [target] that keeps [previousColumn]
   /// in view whenever [current] can already see it, avoiding jarring jumps to a
   /// visually empty canvas when advancing across columns.
