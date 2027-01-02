@@ -1,6 +1,7 @@
-// Verifies DSH-EDU's default thinking=off policy in models_state.dart and
-// SessionsController.createForConnection, preserving non-EDU upstream defaults,
-// explicit user selections, and raw ModelCatalog fidelity (no SegmentedPill lockout).
+// Verifies DSH-EDU's default thinking=off policy in models_state.dart,
+// SessionsController.createForConnection, ModelSheet, ComposerModelPill, and
+// ModelChip, preserving non-EDU upstream defaults, explicit user selections,
+// remote-host isolation, cold-start catalog resolution, and lockout-free effort selection.
 
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
@@ -11,6 +12,7 @@ import 'package:dsh_app/state/read_list_identity.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/ui/chat/model_sheet.dart';
+import 'package:dsh_app/ui/common/segmented_pill.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -62,7 +64,10 @@ class _FakeSessionHost extends DshCarrier {
 
   Map<String, Object?> catalogJson;
   VoidCallback? onCreate;
+  Future<RpcResult> Function(Map<String, Object?> request)? onSelectModel;
   final List<(String, Map<String, Object?>)> calls = [];
+
+  int callCount(String endpoint) => calls.where((c) => c.$1 == endpoint).length;
 
   List<Map<String, Object?>> selectModelRequests() => [
     for (final (endpoint, args) in calls)
@@ -86,6 +91,7 @@ class _FakeSessionHost extends DshCarrier {
         return const RpcOk({'sessionId': 'fresh-edu-1'});
       case 'session/selectModel':
         final req = (args['request']! as Map).cast<String, Object?>();
+        if (onSelectModel != null) return await onSelectModel!(req);
         return RpcOk({
           'selected': {
             'provider': req['provider'],
@@ -111,6 +117,7 @@ class _FakeSessionHost extends DshCarrier {
 Map<String, Object?> _hostCatalogJson({
   String? persistedEffort,
   List<Map<String, Object?>>? efforts,
+  bool includeSecondModel = false,
 }) => {
   'default': {
     'provider': 'deepseek-official',
@@ -138,6 +145,20 @@ Map<String, Object?> _hostCatalogJson({
                 ],
           },
         },
+        if (includeSecondModel)
+          {
+            'id': 'deepseek-pro',
+            'name': 'DeepSeek-V4-Pro',
+            'reasoning': {
+              'defaultEffort': 'high',
+              'efforts': [
+                {'id': 'off', 'name': 'Off'},
+                {'id': 'low', 'name': 'Low'},
+                {'id': 'high', 'name': 'High'},
+                {'id': 'max', 'name': 'Max'},
+              ],
+            },
+          },
       ],
     },
   ],
@@ -179,7 +200,7 @@ void main() {
     });
   });
 
-  group('eduDefaultOffSelection', () {
+  group('eduDefaultOffSelection & effectiveNewChatSelection', () {
     test('returns off or none only when Host default has no persisted effort and model supports off/none', () {
       final unpersistedOff = _catalog(
         defaultSelection: const ModelSelection(provider: 'deepseek-official', model: 'deepseek-flash'),
@@ -210,6 +231,22 @@ void main() {
       );
       expect(eduDefaultOffSelection(persisted), isNull);
       expect(eduDefaultOffSelection(null), isNull);
+    });
+
+    test('effectiveNewChatSelection shows off only on unpersisted local EDU host', () {
+      final fresh = _catalog(
+        defaultSelection: const ModelSelection(provider: 'deepseek-official', model: 'deepseek-flash'),
+      );
+      expect(effectiveNewChatSelection(null, fresh, edu: true, isLocalHost: true)?.reasoningEffort, 'off');
+      expect(effectiveNewChatSelection(null, fresh, edu: true, isLocalHost: false)?.reasoningEffort, isNull);
+      expect(effectiveNewChatSelection(null, fresh, edu: false, isLocalHost: true)?.reasoningEffort, isNull);
+
+      const explicit = ModelSelection(
+        provider: 'deepseek-official',
+        model: 'deepseek-flash',
+        reasoningEffort: 'high',
+      );
+      expect(effectiveNewChatSelection(explicit, fresh, edu: true, isLocalHost: true)?.reasoningEffort, 'high');
     });
   });
 
@@ -248,8 +285,14 @@ void main() {
       bool replaceDraft = false,
       HostRef target = HostRef.local,
       bool replaceScope = false,
+      bool preloadCatalog = true,
+      bool suppressEduDefault = false,
+      bool useCreate = false,
+      bool Function()? isCurrent,
+      Future<RpcResult> Function(Map<String, Object?> request)? onSelectModel,
     }) async {
-      final host = _FakeSessionHost(_hostCatalogJson(persistedEffort: persistedEffort, efforts: efforts));
+      final host = _FakeSessionHost(_hostCatalogJson(persistedEffort: persistedEffort, efforts: efforts))
+        ..onSelectModel = onSelectModel;
       final client = DshClient.withCarrier(host);
       final conn = HostConnection(
         client: client,
@@ -274,9 +317,11 @@ void main() {
         await client.close();
       });
       await client.mux.ready();
-      final catalogSub = container.listen(currentModelCatalogProvider, (_, _) {});
-      addTearDown(catalogSub.close);
-      await container.read(modelCatalogProvider.future);
+      if (preloadCatalog) {
+        final catalogSub = container.listen(currentModelCatalogProvider, (_, _) {});
+        addTearDown(catalogSub.close);
+        await container.read(modelCatalogProvider.future);
+      }
       if (pendingModel != null) {
         container.read(pendingModelProvider.notifier).select(pendingModel);
       }
@@ -287,7 +332,21 @@ void main() {
         container.read(modelSelectionScopeProvider);
         host.onCreate = () => container.invalidate(modelSelectionScopeProvider);
       }
-      final id = await container.read(sessionsProvider.notifier).createForConnection(conn, isCurrent: () => true);
+      Future<String> run() {
+        if (useCreate) {
+          return isCurrent != null
+              ? SessionsController.withCreateCurrentCheck(
+                  isCurrent,
+                  () => container.read(sessionsProvider.notifier).create(),
+                )
+              : container.read(sessionsProvider.notifier).create();
+        }
+        return container
+            .read(sessionsProvider.notifier)
+            .createForConnection(conn, isCurrent: isCurrent ?? () => true);
+      }
+
+      final id = await (suppressEduDefault ? SessionsController.withoutEduDefaultEffort(run) : run());
       expect(id, 'fresh-edu-1');
       return host;
     }
@@ -302,6 +361,65 @@ void main() {
           'reasoningEffort': 'off',
         },
       ]);
+    });
+
+    test('awaits modelCatalogProvider on cold start when currentModelCatalogProvider is not yet loaded', () async {
+      final host = await createSession(edu: true, preloadCatalog: false);
+      expect(host.callCount('models/catalog'), greaterThanOrEqualTo(1));
+      expect(host.selectModelRequests(), [
+        {
+          'sessionId': 'fresh-edu-1',
+          'provider': 'deepseek-official',
+          'model': 'deepseek-flash',
+          'reasoningEffort': 'off',
+        },
+      ]);
+    });
+
+    test('withoutEduDefaultEffort suppresses automatic model writes and catalog reads for non-chat callers', () async {
+      final host = await createSession(edu: true, preloadCatalog: false, suppressEduDefault: true);
+      expect(host.selectModelRequests(), isEmpty);
+      expect(host.callCount('models/catalog'), 0);
+    });
+
+    test('survives DshRemoteException from session/selectModel without failing creation or invalidating catalog', () async {
+      final host = await createSession(
+        edu: true,
+        onSelectModel: (_) async => RpcError(DshRemoteException('session/model-unavailable', 'busy')),
+      );
+      expect(host.selectModelRequests(), hasLength(1));
+      expect(host.callCount('models/catalog'), 1, reason: 'failed selectModel must not trigger redundant reload');
+    });
+
+    test('superseded isCurrent during setModel does not invalidate modelCatalogProvider', () async {
+      var alive = true;
+      await expectLater(
+        () => createSession(
+          edu: true,
+          isCurrent: () => alive,
+          onSelectModel: (req) async {
+            alive = false;
+            return RpcOk({'selected': req});
+          },
+        ),
+        throwsA(isA<DshClosedException>()),
+      );
+    });
+
+    test('withCreateCurrentCheck retires automatic model writes inside create()', () async {
+      var alive = true;
+      await expectLater(
+        () => createSession(
+          edu: true,
+          useCreate: true,
+          isCurrent: () => alive,
+          onSelectModel: (req) async {
+            alive = false;
+            return RpcOk({'selected': req});
+          },
+        ),
+        throwsA(isA<DshClosedException>()),
+      );
     });
 
     test('a new draft supersedes the automatic model write even when both selections are null', () async {
@@ -355,40 +473,209 @@ void main() {
     });
   });
 
-  testWidgets('ModelSheet on unpersisted fresh Host lets user tap 不思考 without lockout', (tester) async {
-    final freshCatalog = _catalog(
-      defaultSelection: const ModelSelection(provider: 'deepseek-official', model: 'deepseek-flash'),
-      models: [_model(const [_off, _low, _high, _max], defaultEffort: 'high')],
-    );
-    ModelSelection? picked;
-    await tester.pumpWidget(
-      testApp(
-        Builder(
-          builder: (context) => Scaffold(
-            body: TextButton(
-              onPressed: () => showModelSheet(
-                context,
-                current: freshCatalog.defaultSelection,
-                onSelected: (selection) => picked = selection,
+  group('ModelSheet, ComposerModelPill, and ModelChip with real modelCatalogProvider', () {
+    Future<(DshClient, HostConnection)> connectHost({
+      HostRef target = HostRef.local,
+      String? persistedEffort,
+      bool includeSecondModel = true,
+    }) async {
+      final host = _FakeSessionHost(
+        _hostCatalogJson(persistedEffort: persistedEffort, includeSecondModel: includeSecondModel),
+      );
+      final client = DshClient.withCarrier(host);
+      await client.mux.ready();
+      final conn = HostConnection(
+        client: client,
+        isLocal: target.isLocal,
+        kind: target.kind,
+        hostId: target.isLocal ? null : target.id,
+        workingDirectory: target.isLocal ? null : '/workspace',
+      );
+      return (client, conn);
+    }
+
+    testWidgets('fresh local EDU Host highlights 不思考 and lets user pick 高 OR 不思考 without lockout', (tester) async {
+      final (client, conn) = await connectHost();
+      addTearDown(client.close);
+
+      ModelSelection? picked;
+      await tester.pumpWidget(
+        testApp(
+          Consumer(
+            builder: (context, ref, _) {
+              final catalog = ref.watch(currentModelCatalogProvider);
+              return Scaffold(
+                body: TextButton(
+                  onPressed: () => showModelSheet(
+                    context,
+                    current: catalog?.defaultSelection,
+                    onSelected: (selection) => picked = selection,
+                  ),
+                  child: const Text('Open'),
+                ),
+              );
+            },
+          ),
+          overrides: [
+            activeHostProvider.overrideWith(() => FixedActiveHost(HostRef.local)),
+            eduEditionProvider.overrideWithValue(true),
+            activeConnectionProvider.overrideWithValue(AsyncData<HostConnection?>(conn)),
+            readListLiveConnectionProvider.overrideWithValue(conn),
+            readListIdentityProvider.overrideWithValue(null),
+            settingsProvider.overrideWith(() => TestSettings(const AppSettings(loaded: true))),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open #1: highlighted effort must reflect Turn-1 EDU off, and tapping 高 must work directly (no lockout).
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<SegmentedPill<String>>(find.byType(SegmentedPill<String>)).selected, 'off');
+
+      await tester.tap(find.text('高'));
+      await tester.pump();
+      expect(picked?.provider, 'deepseek-official');
+      expect(picked?.model, 'deepseek-flash');
+      expect(picked?.reasoningEffort, 'high');
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+
+      // Open #2: tapping the already-highlighted 不思考 on an unpersisted default must also commit via onReselect.
+      picked = null;
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('不思考'));
+      await tester.pump();
+      expect(picked?.provider, 'deepseek-official');
+      expect(picked?.model, 'deepseek-flash');
+      expect(picked?.reasoningEffort, 'off');
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('ModelSheet honors eduEditionProvider=false override for default highlight, onReselect, and model pick', (
+      tester,
+    ) async {
+      final (client, conn) = await connectHost();
+      addTearDown(client.close);
+
+      ModelSelection? picked;
+      await tester.pumpWidget(
+        testApp(
+          Consumer(
+            builder: (context, ref, _) {
+              final catalog = ref.watch(currentModelCatalogProvider);
+              return Scaffold(
+                body: TextButton(
+                  onPressed: () => showModelSheet(
+                    context,
+                    current: catalog?.defaultSelection,
+                    onSelected: (selection) => picked = selection,
+                  ),
+                  child: const Text('Open'),
+                ),
+              );
+            },
+          ),
+          overrides: [
+            activeHostProvider.overrideWith(() => FixedActiveHost(HostRef.local)),
+            eduEditionProvider.overrideWithValue(false),
+            activeConnectionProvider.overrideWithValue(AsyncData<HostConnection?>(conn)),
+            readListLiveConnectionProvider.overrideWithValue(conn),
+            readListIdentityProvider.overrideWithValue(null),
+            settingsProvider.overrideWith(() => TestSettings(const AppSettings(loaded: true))),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<SegmentedPill<String>>(find.byType(SegmentedPill<String>)).selected, 'high');
+
+      // Tapping another model while eduEditionProvider == false uses upstream defaultEffort ('high'), not 'off'.
+      await tester.tap(find.text('V4 Pro'));
+      await tester.pumpAndSettle();
+      expect(picked?.model, 'deepseek-pro');
+      expect(picked?.reasoningEffort, 'high');
+    });
+
+    testWidgets('ComposerModelPill and ModelChip show 不思考 only on fresh local EDU Host without 320dp 1.3x overflow', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 640);
+      addTearDown(tester.view.reset);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+      final (localClient, localConn) = await connectHost(target: HostRef.local);
+      addTearDown(localClient.close);
+
+      await tester.pumpWidget(
+        KeyedSubtree(
+          key: const ValueKey('local-host'),
+          child: testApp(
+            Scaffold(
+              body: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ModelChip(selection: null, onSelected: (_) {}),
+                  const SizedBox(height: 12),
+                  ComposerModelPill(selection: null, onSelected: (_) {}),
+                ],
               ),
-              child: const Text('Open'),
             ),
+            overrides: [
+              activeHostProvider.overrideWith(() => FixedActiveHost(HostRef.local)),
+              eduEditionProvider.overrideWithValue(true),
+              activeConnectionProvider.overrideWithValue(AsyncData<HostConnection?>(localConn)),
+              readListLiveConnectionProvider.overrideWithValue(localConn),
+              readListIdentityProvider.overrideWithValue(null),
+              settingsProvider.overrideWith(() => TestSettings(const AppSettings(loaded: true))),
+            ],
           ),
         ),
-        overrides: [
-          eduEditionProvider.overrideWithValue(true),
-          modelCatalogProvider.overrideWith((ref) async => freshCatalog),
-          modelSelectionScopeProvider.overrideWithValue(Object()),
-        ],
-      ),
-    );
-    await tester.tap(find.text('Open'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('不思考'));
-    await tester.pump();
-    expect(picked?.provider, 'deepseek-official');
-    expect(picked?.model, 'deepseek-flash');
-    expect(picked?.reasoningEffort, 'off');
-    await tester.pumpAndSettle();
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('不思考'), findsAtLeastNWidgets(2));
+      expect(tester.takeException(), isNull);
+
+      // On a remote SSH host in EDU, pills must NOT claim 不思考 because automatic EDU write is local-only.
+      final (sshClient, sshConn) = await connectHost(target: const HostRef.ssh('ssh'));
+      addTearDown(sshClient.close);
+
+      await tester.pumpWidget(
+        KeyedSubtree(
+          key: const ValueKey('ssh-host'),
+          child: testApp(
+            Scaffold(
+              body: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ModelChip(selection: null, onSelected: (_) {}),
+                  const SizedBox(height: 12),
+                  ComposerModelPill(selection: null, onSelected: (_) {}),
+                ],
+              ),
+            ),
+            overrides: [
+              activeHostProvider.overrideWith(() => FixedActiveHost(const HostRef.ssh('ssh'))),
+              eduEditionProvider.overrideWithValue(true),
+              activeConnectionProvider.overrideWithValue(AsyncData<HostConnection?>(sshConn)),
+              readListLiveConnectionProvider.overrideWithValue(sshConn),
+              readListIdentityProvider.overrideWithValue(null),
+              settingsProvider.overrideWith(() => TestSettings(const AppSettings(loaded: true))),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('不思考'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
   });
 }

@@ -1113,20 +1113,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     try {
       final String sessionId;
       try {
-        sessionId = await ref
-            .read(sessionsProvider.notifier)
-            .create(
-              agentPreset: preset,
-              onPresetFallback: (missing, used) {
-                if (!ownsCreation()) return;
-                final name = presets?.where((p) => p.id == used).firstOrNull?.name ?? used;
-                _toast(
-                  missing == null
-                      ? appL10n.chatPresetFallbackNoDefault(name)
-                      : appL10n.chatPresetFallback(missing, name),
-                );
-              },
-            );
+        sessionId = await SessionsController.withCreateCurrentCheck(
+          ownsCreation,
+          () => ref
+              .read(sessionsProvider.notifier)
+              .create(
+                agentPreset: preset,
+                onPresetFallback: (missing, used) {
+                  if (!ownsCreation()) return;
+                  final name = presets?.where((p) => p.id == used).firstOrNull?.name ?? used;
+                  _toast(
+                    missing == null
+                        ? appL10n.chatPresetFallbackNoDefault(name)
+                        : appL10n.chatPresetFallback(missing, name),
+                  );
+                },
+              ),
+        );
       } catch (e) {
         if (ownsCreation()) {
           // Like a failed send: the kind and Host code only, never its message.

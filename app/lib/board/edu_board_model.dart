@@ -562,6 +562,14 @@ final class EduStepClosedBookSpec {
     }
 
     final declared = _str(m['variantKey'] ?? m['variant_key'] ?? m['key'] ?? m['id']);
+    final rawRefPoints = m['referencePoints'] ?? m['reference_points'] ?? m['rubric'];
+    final referencePoints = switch (rawRefPoints) {
+      final List list => () {
+        final parts = [for (final item in list) ?_str(item)];
+        return parts.isEmpty ? null : parts.join('；');
+      }(),
+      _ => _str(rawRefPoints),
+    };
     return EduStepClosedBookSpec(
       variantKey: declared ?? '',
       legacyVariantKey: declared == null ? legacyFallbackKey : null,
@@ -570,7 +578,7 @@ final class EduStepClosedBookSpec {
       options: List.unmodifiable(options),
       correctOptionIndex: correctOptionIndex,
       expectedAnswer: _str(m['expectedAnswer'] ?? m['expected_answer'] ?? m['answer']),
-      referencePoints: _str(m['referencePoints'] ?? m['reference_points'] ?? m['rubric']),
+      referencePoints: referencePoints,
       structureNote: _str(m['structureNote'] ?? m['structure_note'] ?? m['note']),
       hint: _str(m['hint'] ?? m['clue']),
     );

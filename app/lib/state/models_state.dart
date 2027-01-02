@@ -181,6 +181,13 @@ bool isValidModelSelection(ModelCatalog? catalog, ModelSelection? selection) {
   return effort == null || model.efforts.any((entry) => entry.id == effort);
 }
 
+String? _offEffortId(ModelInfo model) {
+  final ids = [for (final e in model.efforts) e.id];
+  if (ids.contains('off')) return 'off';
+  if (ids.contains('none')) return 'none';
+  return null;
+}
+
 /// Returns a `thinking=off` (or `'none'`) [ModelSelection] for [catalog]'s
 /// default model when the Host has no explicitly persisted reasoning effort
 /// (`defaultSelection.reasoningEffort == null`) and that model offers `'off'`
@@ -191,14 +198,27 @@ ModelSelection? eduDefaultOffSelection(ModelCatalog? catalog) {
   if (selection == null || selection.reasoningEffort != null) return null;
   final model = findModel(catalog, selection);
   if (model == null) return null;
-  final ids = [for (final e in model.efforts) e.id];
-  final off = ids.contains('off')
-      ? 'off'
-      : ids.contains('none')
-      ? 'none'
-      : null;
+  final off = _offEffortId(model);
   if (off == null) return null;
   return ModelSelection(provider: selection.provider, model: selection.model, reasoningEffort: off);
+}
+
+/// The selection shown by new-chat UI pills/chips before a session exists:
+/// an explicit [selection] wins; otherwise on a local EDU host with an
+/// unpersisted Host default, reflects the `thinking=off` effort Turn 1 will
+/// apply, falling back to [catalog]'s raw default selection.
+ModelSelection? effectiveNewChatSelection(
+  ModelSelection? selection,
+  ModelCatalog? catalog, {
+  required bool edu,
+  required bool isLocalHost,
+}) {
+  if (selection != null) return selection;
+  if (edu && isLocalHost) {
+    final eduOff = eduDefaultOffSelection(catalog);
+    if (eduOff != null) return eduOff;
+  }
+  return catalog?.defaultSelection;
 }
 
 /// The effort [model] starts at when it is picked.
@@ -214,8 +234,8 @@ String? startingEffort(ModelInfo model, {bool edu = eduEdition, String? explicit
   if (ids.isEmpty) return null;
   if (explicitEffort != null && ids.contains(explicitEffort)) return explicitEffort;
   if (edu) {
-    if (ids.contains('off')) return 'off';
-    if (ids.contains('none')) return 'none';
+    final off = _offEffortId(model);
+    if (off != null) return off;
   }
   if (model.defaultEffort case final effort? when ids.contains(effort)) return effort;
   if (ids.contains('medium')) return 'medium';
@@ -234,10 +254,9 @@ const deepSeekAccountRoute = 'deepseek-account';
 ModelSelection? accountRouteFor(ModelCatalog? catalog, ModelSelection selection, {bool edu = eduEdition}) {
   final model = findModel(catalog, ModelSelection(provider: deepSeekAccountRoute, model: selection.model));
   if (model == null) return null;
-  final keep = selection.reasoningEffort;
   return ModelSelection(
     provider: model.provider,
     model: model.id,
-    reasoningEffort: model.efforts.any((e) => e.id == keep) ? keep : startingEffort(model, edu: edu),
+    reasoningEffort: startingEffort(model, edu: edu, explicitEffort: selection.reasoningEffort),
   );
 }

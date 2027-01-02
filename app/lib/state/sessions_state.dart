@@ -667,6 +667,21 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     }
   }
 
+  static const _skipEduDefaultEffortZoneKey = #_dshSkipEduDefaultEffort;
+  static const _createCurrentCheckZoneKey = #_dshCreateCurrentCheck;
+
+  /// Runs [action] without applying EDU's automatic `thinking=off` default on
+  /// sessions created inside it (for non-chat sessions such as companion rooms,
+  /// schedules, preset creator runs, and standalone terminals).
+  static Future<T> withoutEduDefaultEffort<T>(Future<T> Function() action) =>
+      runZoned(action, zoneValues: const {_skipEduDefaultEffortZoneKey: true});
+
+  /// Runs [action] with a caller-supplied ownership guard forwarded into
+  /// [create] -> [createForConnection] without breaking test subclasses of
+  /// [SessionsController.create].
+  static Future<T> withCreateCurrentCheck<T>(bool Function() isCurrent, Future<T> Function() action) =>
+      runZoned(action, zoneValues: {_createCurrentCheckZoneKey: isCurrent});
+
   /// Creates a session in the workspace the drawer shows (else the default
   /// directory) and returns its id. [autoApprove] false keeps the host's
   /// permission preset even when 自动批准命令 is on (the companion's).
@@ -675,10 +690,12 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
   Future<String> create({bool autoApprove = true, String? agentPreset, PresetFallback? onPresetFallback}) async {
     final conn = ref.read(activeConnectionProvider).value;
     if (conn == null) throw StateError('not connected');
+    final guarded = Zone.current[_createCurrentCheckZoneKey];
+    final isCurrent = guarded is bool Function() ? guarded : () => true;
     return createForConnection(
       conn,
       autoApprove: autoApprove,
-      isCurrent: () => true,
+      isCurrent: isCurrent,
       agentPreset: agentPreset,
       onPresetFallback: onPresetFallback,
     );
@@ -701,7 +718,9 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     checkCurrent();
     // A second new-chat choice also has a null ID. selectModel may persist a
     // Host default, so an abandoned creation must not issue that write.
-    final modelScope = conn.isLocal && ref.read(eduEditionProvider) && ref.read(activeHostProvider).isLocal
+    final applyEduDefault = Zone.current[_skipEduDefaultEffortZoneKey] != true;
+    final modelScope =
+        applyEduDefault && conn.isLocal && ref.read(eduEditionProvider) && ref.read(activeHostProvider).isLocal
         ? ref.read(modelSelectionScopeProvider)
         : null;
     final generation = modelScope == null ? null : conn.client.mux.generation;
@@ -709,6 +728,7 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     bool ownsModelScope() =>
         modelScope != null &&
         owner.mounted &&
+        isCurrent() &&
         identical(ref.read(activeConnectionProvider).value?.client, conn.client) &&
         identical(conn.client.mux.generation, generation) &&
         identical(ref.read(modelSelectionScopeProvider), modelScope);
@@ -746,11 +766,26 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     // Fresh EDU sessions without an explicit pending model pick or persisted
     // reasoning effort default to thinking=off on the Host so Turn 1 streams
     // without hidden-CoT latency.
-    if (ownsModelScope() &&
+    bool canApplyEduOff() =>
+        ownsModelScope() &&
         ref.read(eduEditionProvider) &&
         ref.read(currentSessionProvider.notifier).selectionRevision == selectionRevision &&
-        ref.read(pendingModelProvider) == null) {
-      final eduOff = eduDefaultOffSelection(ref.read(currentModelCatalogProvider));
+        ref.read(pendingModelProvider) == null;
+    if (canApplyEduOff()) {
+      var catalog = ref.read(currentModelCatalogProvider);
+      if (catalog == null) {
+        try {
+          await ref.read(modelCatalogProvider.future).timeout(const Duration(seconds: 2));
+        } on DshException {
+          // Catalog unavailable: keep the Host default.
+        } on TimeoutException {
+          // Catalog slow on cold start: do not stall session creation.
+        }
+        if (canApplyEduOff()) {
+          catalog = ref.read(currentModelCatalogProvider);
+        }
+      }
+      final eduOff = canApplyEduOff() ? eduDefaultOffSelection(catalog) : null;
       if (eduOff != null) {
         try {
           await conn.client.setModel(
@@ -762,7 +797,7 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
           if (ownsModelScope()) {
             ref.invalidate(modelCatalogProvider);
           }
-        } catch (_) {
+        } on DshException {
           // Keep the Host default if selectModel fails or is unavailable.
         }
       }

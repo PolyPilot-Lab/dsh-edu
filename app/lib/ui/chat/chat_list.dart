@@ -1516,7 +1516,7 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
         final model = rowRef.watch(chat.select((s) => s.model));
         if (model?.provider == deepSeekAccountRoute) return NoticeRow(item: notice, action: action, onAccount: true);
         final target = model?.provider == 'deepseek-official'
-            ? accountRouteFor(rowRef.watch(modelCatalogProvider).value, model!)
+            ? accountRouteFor(rowRef.watch(modelCatalogProvider).value, model!, edu: rowRef.watch(eduEditionProvider))
             : null;
         return NoticeRow(
           item: notice,
