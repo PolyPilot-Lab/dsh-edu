@@ -179,6 +179,29 @@ void main() {
       expect(retestGap!.tone, EduStudyEventTone.warm);
     });
 
+    test('blocked results describe the ledger reason without assuming a hint was used', () {
+      for (final (command, reason, item, title) in [
+        ('retest --result pass', 'not_independent_pass', 'null', '请先独立过关再复测'),
+        ('retest --result pass', 'not_independent_pass', '{"status":"needs_review"}', '请先独立过关再复测'),
+        ('retest --result pass', 'assisted_attempt', '{"assisted":true}', '看过提示后需换题重做'),
+        ('retest --result pass', 'assisted_attempt', '{"seenAnswer":true}', '看过原页或答案后需换题重做'),
+        ('pass', 'same_key_variant', 'null', '变式题号不能与原题相同'),
+        ('check --result independent_pass', 'used_variant', '{"status":"self_checked"}', '这道变式已做过，请换题'),
+        ('retest --result pass', 'unknown_reason', 'null', '复测记录暂未保存'),
+      ]) {
+        final event = parseEduStudyToolEvent(
+          toolName: 'bash',
+          commandOrArgs: 'node ledger.mjs $command --key "高数/第3题"',
+          output: '{"ok":false,"blocked":"$reason","item":$item,"message":"账本说明"}',
+          running: false,
+        )!;
+        expect(event.title, '$title · 高数/第3题', reason: '$reason $item');
+        expect(event.detail, '账本说明');
+        expect(event.failed, isTrue);
+        expect(event.tone, EduStudyEventTone.alert);
+      }
+    });
+
     test('parses ledger.mjs missing and list subcommands', () {
       final missingNoKey = parseEduStudyToolEvent(
         toolName: 'bash',

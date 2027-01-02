@@ -300,6 +300,14 @@ EduStudyToolEvent? _buildLedgerEvent({
   final subject = _firstNonEmpty([opts['subject']]);
   final blocked = outputJson?['blocked']?.toString().trim();
   final isBlocked = !running && blocked != null && blocked.isNotEmpty;
+  final blockedTitle = switch (blocked) {
+    'not_independent_pass' => '请先独立过关再复测',
+    'assisted_attempt' when itemMap?['seenAnswer'] == true || itemMap?['status'] == 'viewed' => '看过原页或答案后需换题重做',
+    'assisted_attempt' => '看过提示后需换题重做',
+    'same_key_variant' => '变式题号不能与原题相同',
+    'used_variant' => '这道变式已做过，请换题',
+    _ => null,
+  };
   final outputOk = outputJson?['ok'];
   final effectiveFailed = !running && (failed || outputOk == false || isBlocked);
   final errorMsg = _firstNonEmpty([outputJson?['message']?.toString(), outputJson?['error']?.toString()]);
@@ -374,10 +382,8 @@ EduStudyToolEvent? _buildLedgerEvent({
         kind: EduStudyEventKind.pass,
         title: running
             ? withKey('正在保存结果')
-            : isBlocked
-            ? withKey('看过提示后需换题重做')
             : effectiveFailed
-            ? withKey('学习记录暂未保存')
+            ? withKey(blockedTitle ?? '学习记录暂未保存')
             : withKey('✓ 已过关'),
         detail: effectiveFailed
             ? errorMsg ?? '未能保存过关结果'
@@ -414,11 +420,8 @@ EduStudyToolEvent? _buildLedgerEvent({
       if (running) {
         title = withKey('正在更新进度');
         tone = EduStudyEventTone.neutral;
-      } else if (isBlocked) {
-        title = withKey('看过提示后需换题重做');
-        tone = EduStudyEventTone.alert;
       } else if (effectiveFailed) {
-        title = withKey('学习记录暂未保存');
+        title = withKey(blockedTitle ?? '学习记录暂未保存');
         tone = EduStudyEventTone.alert;
       } else if (resolvedStatus == 'independent_pass') {
         title = withKey('✓ 已过关');
@@ -462,10 +465,8 @@ EduStudyToolEvent? _buildLedgerEvent({
         kind: EduStudyEventKind.retest,
         title: running
             ? withKey('正在保存复测结果')
-            : isBlocked
-            ? withKey('看过提示后需换题重做')
             : effectiveFailed
-            ? withKey('复测记录暂未保存')
+            ? withKey(blockedTitle ?? '复测记录暂未保存')
             : retestGap
             ? withKey('◐ 还有漏点，待巩固')
             : withKey('✓ 复测通过'),
