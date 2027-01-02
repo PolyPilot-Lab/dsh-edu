@@ -133,7 +133,7 @@ extension on WidgetTester {
     final archive = EduBoardArchive(rootDir: () async => throw StateError('No platform storage'));
     await pumpWidget(_wrap(EduBoardPage(doc: doc, archive: archive, onQuote: (_) {})));
     await pumpAndSettle();
-    if (rightSide) {
+    if (!rightSide) {
       await tapTool('side-dock-flip');
       await pumpAndSettle();
     }
@@ -902,7 +902,7 @@ void main() {
       expect(reducedStroke.progress, 1.0);
       expect(reducedStroke.showNib, isFalse);
 
-      // Cycle board surface and flip the default left pen case cleanly in 1 frame.
+      // Cycle board surface and flip the default right pen case cleanly in 1 frame.
       await tester.tap(find.byKey(const ValueKey('edu-board-surface')));
       await tester.pump();
       expect(find.byKey(const ValueKey('edu-board-side-pencase')), findsOneWidget);

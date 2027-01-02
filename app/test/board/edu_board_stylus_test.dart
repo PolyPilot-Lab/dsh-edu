@@ -60,7 +60,7 @@ void main() {
     for (final width in [360.0, 320.0]) {
       tester.view.physicalSize = Size(width, 780);
       await tester.pumpAndSettle();
-      for (final right in [false, true]) {
+      for (final right in [true, false]) {
         final card = tester.getRect(find.byType(EduBoardCard));
         final dock = tester.getRect(find.byKey(const ValueKey('edu-board-side-pencase')));
         expect(dock.center.dx > width / 2, right);

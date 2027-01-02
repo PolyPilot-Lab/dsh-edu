@@ -404,10 +404,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getSize(find.byType(EduBoardPage)).width, 840);
     expect(find.text('清批注(1)'), findsOneWidget);
-    final flip = find.byKey(const ValueKey('side-dock-flip'));
-    await tester.ensureVisible(flip);
-    await tester.tap(flip);
-    await tester.pumpAndSettle();
+    // Pen case defaults to the right edge; confirm it sits on the right without flipping away.
+    expect(tester.getRect(pen).left, greaterThan(760));
     await tester.ensureVisible(find.byKey(const ValueKey('tool-blue')));
     await board.start(tester);
     expect(board.call.phase, CallPhase.listening);
@@ -443,10 +441,6 @@ void main() {
     addTearDown(tester.view.reset);
     final board = _VoiceBoard();
     await tester.pumpWidget(_wrapApp(board.page()));
-    await tester.pumpAndSettle();
-    final flip = find.byKey(const ValueKey('side-dock-flip'));
-    await tester.ensureVisible(flip);
-    await tester.tap(flip);
     await tester.pumpAndSettle();
     final pen = find.byKey(const ValueKey('edu-board-side-pencase'));
     await tester.ensureVisible(find.byKey(const ValueKey('tool-blue')));
@@ -843,11 +837,8 @@ void main() {
       await tester.pumpWidget(buildApp());
       await tester.pumpAndSettle();
 
-      // Flip the default left pen case to the right edge and start an active speaking call.
-      final flip = find.byKey(const ValueKey('side-dock-flip'));
-      await tester.ensureVisible(flip);
-      await tester.tap(flip);
-      await tester.pumpAndSettle();
+      // Pen case defaults to the right edge; start an active speaking call directly.
+      expect(tester.getRect(pen).left, greaterThan(760));
 
       await board.start(tester);
       board.audio.emit(const SpeechStart(over: false));
@@ -991,6 +982,7 @@ void main() {
       (size: const Size(320, 568), scale: 1.3),
       (size: const Size(667, 375), scale: 1.0),
     ]) {
+      SharedPreferences.setMockInitialValues({});
       tester.view.physicalSize = cfg.size;
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -1014,8 +1006,8 @@ void main() {
       final closedBook = find.byKey(const ValueKey('edu-board-closed-book'));
       final clearCues = find.byKey(const ValueKey('edu-board-clear-cues'));
 
-      for (final rightSide in [false, true]) {
-        if (rightSide) {
+      for (final rightSide in [true, false]) {
+        if (!rightSide) {
           final flip = find.byKey(const ValueKey('side-dock-flip'));
           await tester.ensureVisible(flip);
           await tester.tap(flip);
@@ -1105,8 +1097,8 @@ void main() {
         final clearCues = find.byKey(const ValueKey('edu-board-clear-cues'));
         final more = find.byKey(const ValueKey('edu-board-more'));
 
-        for (final rightSide in [false, true]) {
-          if (rightSide) {
+        for (final rightSide in [true, false]) {
+          if (!rightSide) {
             final flip = find.byKey(const ValueKey('side-dock-flip'));
             await tester.ensureVisible(flip);
             await tester.tap(flip);

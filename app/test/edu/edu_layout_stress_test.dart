@@ -1538,7 +1538,7 @@ void main() {
       });
     }
 
-    testWidgets('desktop pane 896x818 (1.25x text, reduced motion): Default left pen case across all 3 surfaces', (
+    testWidgets('desktop pane 896x818 (1.25x text, reduced motion): Default right pen case across all 3 surfaces', (
       tester,
     ) async {
       final guard = _installErrorGuard();
@@ -1552,7 +1552,7 @@ void main() {
             doc: built.doc,
             branchLinks: built.branchLinks,
             isStreaming: true,
-            pendingStepTitle: '检验左侧笔盒与极简顶栏',
+            pendingStepTitle: '检验右侧笔盒与极简顶栏',
             initialSurface: EduBoardSurface.chalkboard,
             embedded: true,
             onClose: () {},
@@ -1567,12 +1567,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      guard.checkpoint(tester, '896x818 left pencase initial');
+      guard.checkpoint(tester, '896x818 right pencase initial');
 
-      // Pen case is mounted on the LEFT edge by default without any mode toggle.
+      // Pen case is mounted on the RIGHT edge by default without any mode toggle.
       final penCase = find.byKey(const ValueKey('edu-board-side-pencase'));
       expect(penCase, findsOneWidget);
-      expect(tester.getTopLeft(penCase).dx, lessThan(24.0));
+      expect(tester.getTopLeft(penCase).dx, greaterThan(800.0));
 
       await tester.tap(find.byKey(const ValueKey('tool-red')));
       await tester.pump();
@@ -1583,8 +1583,8 @@ void main() {
       await tester.pump();
       await tester.tap(find.byKey(const ValueKey('side-dock-flip')));
       await tester.pumpAndSettle();
-      expect(tester.getTopLeft(penCase).dx, greaterThan(800.0));
-      guard.checkpoint(tester, '896x818 side pencase flipped right');
+      expect(tester.getTopLeft(penCase).dx, lessThan(24.0));
+      guard.checkpoint(tester, '896x818 side pencase flipped left');
 
       await tester.tap(find.byKey(const ValueKey('edu-board-next')));
       await tester.pumpAndSettle();
@@ -1603,7 +1603,7 @@ void main() {
       guard.checkpoint(tester, '896x818 ink bar exited to playback capsule');
       expect(find.byKey(const ValueKey('edu-board-autoplay')), findsOneWidget);
 
-      await _unmountAndVerifyCleanDispose(tester, guard, '896x818 default left pencase');
+      await _unmountAndVerifyCleanDispose(tester, guard, '896x818 default right pencase');
     });
   });
 }

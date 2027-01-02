@@ -116,8 +116,8 @@ EduBoardCanvas _canvas(WidgetTester tester) => tester.widget(find.byType(EduBoar
 EduBoardCard _card(WidgetTester tester) => tester.widget(find.byType(EduBoardCard));
 EduBoardCameraNotifier _camera(WidgetTester tester) => _canvas(tester).cameraListenable! as EduBoardCameraNotifier;
 
-// The pen case occupies the left edge. Start in the empty right gutter.
-Offset _canvasDragStart(WidgetTester tester) => tester.getTopRight(find.byType(EduBoardCanvas)) + const Offset(-4, 240);
+// The pen case occupies the right edge by default. Start in the empty left gutter.
+Offset _canvasDragStart(WidgetTester tester) => tester.getTopLeft(find.byType(EduBoardCanvas)) + const Offset(4, 240);
 
 void _focus(WidgetTester tester, String stepId, EduCueTarget target) {
   tester.widget<EduBoardVoiceDock>(find.byType(EduBoardVoiceDock)).onCues([
