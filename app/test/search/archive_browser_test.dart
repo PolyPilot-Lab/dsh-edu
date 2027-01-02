@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dsh_app/state/connection_state.dart';
+import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/session_deletion_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
@@ -61,6 +62,7 @@ Future<(DrawerHost, ProviderContainer)> _openArchive(
       brightness: Brightness.light,
       home: HomeShell(chatBuilder: (_) => const SizedBox.expand(), initiallyOpen: true),
       overrides: [
+        eduEditionProvider.overrideWithValue(false),
         ...workspaceOverrides(host, prefs: const WorkspacePrefs(loaded: true), current: null),
         if (backend != null) sessionDeletionBackendProvider.overrideWithValue(backend),
       ],

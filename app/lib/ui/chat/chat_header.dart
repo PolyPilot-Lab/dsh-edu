@@ -12,6 +12,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../desktop/platform.dart';
+import '../../desktop/ui/desktop_title_bar.dart' show DeskSearchSlot;
 import '../../l10n/l10n.dart';
 import '../../state/agents_state.dart' show headerAgentsProvider;
 import '../../state/header_schedule_state.dart';
@@ -71,10 +72,12 @@ class ChatHeader extends ConsumerStatefulWidget {
     this.onBoard,
     this.compactRail = false,
     this.boardOpen = false,
+    this.hideDeskTitle = false,
     this.scrolledUnder,
     this.dshSession = true,
   });
 
+  final bool hideDeskTitle;
   final String title;
   final HeaderStatus status;
 
@@ -170,7 +173,8 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
     final baseTitleStyle = theme.textTheme.titleSmall?.copyWith(fontSize: 15, height: 1.3);
     final titleStyle = baseTitleStyle == null ? null : themeStyle.headerTitleTextStyle(baseTitleStyle);
     final statusStyle = theme.textTheme.labelSmall?.copyWith(fontSize: 11, height: 1.25);
-    final titleFloor = _titleFloor(context, statusStyle);
+    final deskSearch = isDesktop && !widget.compactRail ? DeskSearchSlot.fieldOf(context) : null;
+    final titleFloor = deskSearch != null ? 128.0 : _titleFloor(context, statusStyle);
     final edu = ref.watch(eduEditionProvider);
     // The schedule clock widens the pill by this much over its plain right
     // padding, while the bar can afford it (see [_HeaderRow]).
@@ -241,7 +245,7 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
         // A computer's wide window: keep the keys near the reading column purely in layout
         // so sidebar folding and window resizing never rebuild the header glass pills.
         _DesktopHeaderPadding(
-          desktop: isDesktop,
+          desktop: isDesktop && deskSearch == null,
           top: top,
           child: BackdropGroup(
             child: SizedBox(
@@ -272,92 +276,103 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
                             ),
                           ),
                   ),
-                  Semantics(
-                    button: widget.onTitleTap != null,
-                    hint: widget.onTitleTap == null ? null : l10n.chatViewChatDetails,
-                    child: GlassSurface(
-                      tier: GlassTier.chrome,
-                      style: headerButtonStyle,
-                      stadium: true,
-                      grouped: true,
-                      onTap: widget.onTitleTap,
-                      // At least the 44 of the round key and the model
-                      // chip beside it; 16 on the left, and on the right 16
-                      // or the schedule clock, concentric with the end.
-                      child: ConstrainedBox(
-                        key: const ValueKey('chat-title-pill'),
-                        constraints: BoxConstraints(minHeight: pillHeight),
-                        child: Padding(
-                          padding: const EdgeInsets.only(left: _pillPadding),
-                          // A new title or status, or the clock coming and
-                          // going, glides the pill to its new width instead
-                          // of snapping.
-                          child: SmoothSize(
-                            duration: AppMotion.of(context, AppMotion.standard),
-                            curve: AppMotion.std,
-                            alignment: Alignment.centerLeft,
-                            child: _PillContent(
-                              textFloor: titleFloor - _pillPadding * 2,
-                              text: Padding(
-                                padding: const EdgeInsets.symmetric(vertical: 4),
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    _ChatHeaderTitle(widget.title, style: titleStyle, parent: widget.dshSession && !edu),
-                                    _StatusLine(
-                                      status: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          StatusDot(tone: widget.status.tone, size: _dot),
-                                          const SizedBox(width: _dotGap),
-                                          Flexible(
-                                            child: _StatusLabel(
-                                              status: widget.status,
-                                              style: statusStyle?.copyWith(
-                                                color: widget.status.tone == StatusTone.warn
-                                                    ? dsh.warning
-                                                    : dsh.textTertiary,
+                  if (deskSearch != null)
+                    deskSearch
+                  else if (widget.hideDeskTitle)
+                    const SizedBox.shrink()
+                  else
+                    Semantics(
+                      button: widget.onTitleTap != null,
+                      hint: widget.onTitleTap == null ? null : l10n.chatViewChatDetails,
+                      child: GlassSurface(
+                        tier: GlassTier.chrome,
+                        style: headerButtonStyle,
+                        stadium: true,
+                        grouped: true,
+                        onTap: widget.onTitleTap,
+                        // At least the 44 of the round key and the model
+                        // chip beside it; 16 on the left, and on the right 16
+                        // or the schedule clock, concentric with the end.
+                        child: ConstrainedBox(
+                          key: const ValueKey('chat-title-pill'),
+                          constraints: BoxConstraints(minHeight: pillHeight),
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: _pillPadding),
+                            // A new title or status, or the clock coming and
+                            // going, glides the pill to its new width instead
+                            // of snapping.
+                            child: SmoothSize(
+                              duration: AppMotion.of(context, AppMotion.standard),
+                              curve: AppMotion.std,
+                              alignment: Alignment.centerLeft,
+                              child: _PillContent(
+                                textFloor: titleFloor - _pillPadding * 2,
+                                text: Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 4),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      _ChatHeaderTitle(
+                                        widget.title,
+                                        style: titleStyle,
+                                        parent: widget.dshSession && !edu,
+                                      ),
+                                      _StatusLine(
+                                        status: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (!edu || theme.brightness != Brightness.dark) ...[
+                                              StatusDot(tone: widget.status.tone, size: _dot),
+                                              const SizedBox(width: _dotGap),
+                                            ],
+                                            Flexible(
+                                              child: _StatusLabel(
+                                                status: widget.status,
+                                                style: statusStyle?.copyWith(
+                                                  color: widget.status.tone == StatusTone.warn
+                                                      ? dsh.warning
+                                                      : dsh.textTertiary,
+                                                ),
                                               ),
                                             ),
+                                          ],
+                                        ),
+                                        detail: switch ((widget.sessionStatus, widget.detail)) {
+                                          (final session?, _) => _StatusLabel(
+                                            status: session,
+                                            prefix: ' · ',
+                                            style: statusStyle?.copyWith(
+                                              color: session.tone == StatusTone.warn ? dsh.warning : dsh.textTertiary,
+                                            ),
                                           ),
-                                        ],
+                                          (_, final detail?) => FluidTextSwap(
+                                            value: detail,
+                                            child: Text(
+                                              ' · $detail',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: statusStyle?.copyWith(color: dsh.textTertiary),
+                                            ),
+                                          ),
+                                          _ => const SizedBox.shrink(),
+                                        },
                                       ),
-                                      detail: switch ((widget.sessionStatus, widget.detail)) {
-                                        (final session?, _) => _StatusLabel(
-                                          status: session,
-                                          prefix: ' · ',
-                                          style: statusStyle?.copyWith(
-                                            color: session.tone == StatusTone.warn ? dsh.warning : dsh.textTertiary,
-                                          ),
-                                        ),
-                                        (_, final detail?) => FluidTextSwap(
-                                          value: detail,
-                                          child: Text(
-                                            ' · $detail',
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: statusStyle?.copyWith(color: dsh.textTertiary),
-                                          ),
-                                        ),
-                                        _ => const SizedBox.shrink(),
-                                      },
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
+                                // Not a DSH session: no clock, only the pill's
+                                // own right padding, as the cap draws with none.
+                                end: !widget.compactRail && widget.dshSession && !edu
+                                    ? HeaderScheduleCap(pillHeight: pillHeight)
+                                    : const SizedBox(width: HeaderScheduleCap.padding),
                               ),
-                              // Not a DSH session: no clock, only the pill's
-                              // own right padding, as the cap draws with none.
-                              end: !widget.compactRail && widget.dshSession && !edu
-                                  ? HeaderScheduleCap(pillHeight: pillHeight)
-                                  : const SizedBox(width: HeaderScheduleCap.padding),
                             ),
                           ),
                         ),
                       ),
                     ),
-                  ),
                   // The agents capsule, then the model chip (a subagent
                   // conversation has no model chip). Flexible: the chip
                   // takes the width this row gives it. In EDU mode, suppress
@@ -430,7 +445,7 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
                                                   hairlineWidth: 1.0,
                                                 )
                                               : headerButtonStyle,
-                                          stadium: true,
+                                          borderRadius: AppShape.radiusMd,
                                           grouped: true,
                                           onTap: widget.onBoard,
                                           child: Tooltip(
