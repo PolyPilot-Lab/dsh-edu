@@ -1183,30 +1183,27 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final sessionId = widget.study?.sessionId;
     final tutorial = _isTutorial;
     try {
-      var saved = await archive.updateInk(
+      final saved = await archive.updateInk(
         doc.id,
         encoded,
         strokeCount,
         sessionId: sessionId,
         inkCardHeights: doc.inkCardHeights,
+        // Existing tutorials may own ink, but new examples must not evict a lesson.
+        createIfMissing: tutorial
+            ? null
+            : () => EduBoardSnapshot.fromDoc(
+                doc,
+                rawBoardJson: source,
+                sessionId: sessionId,
+                revealedCount: reveal,
+                surface: surface,
+              ),
       );
-      // Older builds may already have a saved tutorial. Update it in place,
-      // but keep new examples out of the archive's capacity limit.
-      if (saved == null && tutorial) {
+      if (saved == null) {
         await EduBoardStore.saveInk(doc.id, encoded, sessionId: sessionId, hostScope: archive.hostScope);
         return;
       }
-      saved ??= await archive.saveSnapshot(
-        EduBoardSnapshot.fromDoc(
-          doc,
-          rawBoardJson: source,
-          sessionId: sessionId,
-          inkJson: encoded,
-          inkStrokeCount: strokeCount,
-          revealedCount: reveal,
-          surface: surface,
-        ),
-      );
       unawaited(EduBoardStore.saveInk(doc.id, '[]', sessionId: sessionId, hostScope: archive.hostScope));
       await _notifyArchiveSaved(saved);
     } catch (_) {
