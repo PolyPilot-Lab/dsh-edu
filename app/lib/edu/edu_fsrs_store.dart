@@ -640,6 +640,8 @@ class EduFsrsStore {
   // Shared across store instances targeting the same canonical file path so
   // rebuilt ProviderContainers cannot race writes on the same host file.
   static final Map<String, _FsrsScopeFile> _files = {};
+  // Reserve the turn before resolving the root, including across store instances.
+  static final _requests = <(String, String), EduPersistenceQueue>{};
 
   /// Maps any arbitrary host scope identifier to a collision-resistant,
   /// path-safe directory token.
@@ -703,11 +705,14 @@ class EduFsrsStore {
   Future<T> _runSerialized<T>(
     String hostScope,
     Future<T> Function(File target, _FsrsScopeFile fileState) action,
-  ) async {
-    final target = await storageFile(hostScope);
-    final canonical = target.absolute.uri.normalizePath().toFilePath();
-    final fileState = _files.putIfAbsent(canonical, _FsrsScopeFile.new);
-    return fileState.io.run(() => action(target, fileState));
+  ) {
+    final requests = _requests.putIfAbsent((hostScope, fileName), EduPersistenceQueue.new);
+    return requests.run(() async {
+      final target = await storageFile(hostScope);
+      final canonical = target.absolute.uri.normalizePath().toFilePath();
+      final fileState = _files.putIfAbsent(canonical, _FsrsScopeFile.new);
+      return fileState.io.run(() => action(target, fileState));
+    });
   }
 
   Future<EduFsrsStoreSnapshot> _readFromDisk(File file) async {

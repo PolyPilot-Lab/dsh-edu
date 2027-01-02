@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dsh_app/edu/edu_bookshelf_model.dart';
@@ -7,6 +8,7 @@ import 'package:dsh_app/edu/edu_fsrs_scheduler.dart';
 import 'package:dsh_app/edu/edu_fsrs_store.dart';
 import 'package:dsh_app/state/edu_fsrs_state.dart';
 import 'package:dsh_app/state/edu_host_scope.dart';
+import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -323,6 +325,22 @@ void main() {
       expect((await store2.load(scopeB)).recordByKey('物理/动量-1'), recB);
     });
 
+    test('a delayed root lookup cannot reorder an update past a clear by another store', () async {
+      final root = Completer<Directory>();
+      final slow = EduFsrsStore(rootDir: () => root.future);
+      final fast = EduFsrsStore(rootDir: () async => tempDir);
+      final record = EduFsrsRecord.initial(key: 'math/q', subject: 'math', title: 'q');
+      final update = slow.update('A', (current) => current.upsert(record));
+      final clear = fast.clear('A');
+
+      // Let the fast lookup drain while A is blocked. Other hosts must still make progress.
+      await fast.load('B');
+      root.complete(tempDir);
+      final written = await update;
+      expect(await clear, greaterThan(written.revision));
+      expect((await fast.load('A')).records, isEmpty);
+    });
+
     test('concurrent updates serialize through EduPersistenceQueue without lost writes', () async {
       final storeA = EduFsrsStore(rootDir: () async => tempDir);
       final storeB = EduFsrsStore(rootDir: () async => tempDir);
@@ -402,6 +420,153 @@ void main() {
 
     tearDown(() {
       if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+
+    final local = eduHostScopeOf(HostRef.local, null);
+    final remote = eduHostScopeOf(const HostRef.relay('other'), null);
+    final scope = NotifierProvider<_TestHostScopeNotifier, String>(() => _TestHostScopeNotifier(local));
+
+    Future<ProviderContainer> start(
+      EduFsrsStore store, {
+      StudyItemStatus? status,
+      Future<void>? initialLedgerGate,
+    }) async {
+      // Production has one device file, not a ledger per active host.
+      final file = File('${tempDir.path}/ledger.json');
+      await file.writeAsString(jsonEncode({
+        'v': 1,
+        'items': [
+          if (status != null)
+            {
+              'key': 'math/q',
+              'status': status.wireValue,
+              'updatedAt': baseTime.subtract(const Duration(days: 1)).toIso8601String(),
+            },
+        ],
+      }));
+      final container = ProviderContainer(
+        overrides: [
+          eduHostScopeProvider.overrideWith((ref) => ref.watch(scope)),
+          eduFsrsStoreProvider.overrideWithValue(store),
+          eduFsrsClockProvider.overrideWithValue(() => baseTime),
+          eduBookshelfRepoProvider.overrideWithValue(EduBookshelfRepository(rootDir: () async => tempDir)),
+          studyLedgerFileProvider.overrideWith((ref) async {
+            await initialLedgerGate;
+            return file;
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.listen(studyLedgerProvider, (_, _) {});
+      container.listen(eduFsrsStateProvider, (_, _) {});
+      await container.read(eduBookshelfProvider.notifier).ready;
+      if (initialLedgerGate == null) await container.read(studyLedgerProvider.future);
+      return container;
+    }
+
+    for (final status in [StudyItemStatus.viewed, StudyItemStatus.independentPass]) {
+      test('queued review seeds $status loaded after submission but before the write', () async {
+        final ledger = Completer<void>();
+        final root = Completer<Directory>();
+        final store = _ControlledFsrsStore(rootDir: () => root.future);
+        store.pendingLoads[local] = Completer<EduFsrsStoreSnapshot>()..complete(EduFsrsStoreSnapshot.empty);
+        final container = await start(store, status: status, initialLedgerGate: ledger.future);
+        final notifier = container.read(eduFsrsStateProvider.notifier);
+        await notifier.ready;
+        expect(container.read(studyLedgerProvider).isLoading, isTrue);
+        final write = notifier.recordFeynmanGap(key: 'math/q', subject: 'math', title: 'q');
+        ledger.complete();
+        await container.read(studyLedgerProvider.future);
+        if (status == StudyItemStatus.independentPass) {
+          container.read(scope.notifier).switchTo(remote);
+          expect(container.read(eduFsrsStateProvider).hostScope, remote);
+          expect(container.read(eduFsrsStateProvider).totalTrackedCount, 0);
+        }
+        root.complete(tempDir);
+        await write;
+        await notifier.ready;
+
+        final saved = (await store.load(local)).recordByKey('math/q')!;
+        expect(saved.everAssisted, status == StudyItemStatus.viewed);
+        expect(saved.independentPassCount, status == StudyItemStatus.independentPass ? 1 : 0);
+      });
+    }
+
+    test('an unresolved ledger does not block a review or let it overtake a later clear', () async {
+      final ledger = Completer<void>();
+      final store = EduFsrsStore(rootDir: () async => tempDir);
+      final container = await start(store, initialLedgerGate: ledger.future);
+      final notifier = container.read(eduFsrsStateProvider.notifier);
+      await notifier.ready;
+      final write = notifier.recordFeynmanGap(key: 'math/q', subject: 'math', title: 'q');
+      final clear = notifier.clearCurrentScope();
+      await (write, clear).wait.timeout(const Duration(seconds: 5));
+      ledger.complete();
+      await container.read(studyLedgerProvider.future);
+      expect((await store.load(local)).records, isEmpty);
+      expect(container.read(eduFsrsStateProvider).records, isEmpty);
+    });
+
+    test('self-checks need consolidation and grant no independent credit when seeding a review', () async {
+      final store = EduFsrsStore(rootDir: () async => tempDir);
+      final container = await start(store, status: StudyItemStatus.selfChecked);
+      final notifier = container.read(eduFsrsStateProvider.notifier);
+      await notifier.ready;
+      final before = container.read(eduFsrsStateProvider);
+      await notifier.recordFeynmanGap(key: 'math/q', subject: 'math', title: 'q');
+      final saved = (await store.load(local)).recordByKey('math/q')!;
+      expect([before.independentPassCount, before.needsConsolidationCount, saved.independentPassCount], [0, 1, 0]);
+    });
+
+    for (final status in [StudyItemStatus.independentPass, StudyItemStatus.viewed]) {
+      test('remote readiness and queued review ignore local $status for the same key', () async {
+        final ledger = status == StudyItemStatus.viewed ? Completer<void>() : null;
+        final root = Completer<Directory>();
+        final store = _ControlledFsrsStore(rootDir: () => root.future);
+        for (final host in [local, remote]) {
+          store.pendingLoads[host] = Completer<EduFsrsStoreSnapshot>()..complete(EduFsrsStoreSnapshot.empty);
+        }
+        final container = await start(store, status: status, initialLedgerGate: ledger?.future);
+        final notifier = container.read(eduFsrsStateProvider.notifier);
+        await notifier.ready;
+        container.read(scope.notifier).switchTo(remote);
+        expect(container.read(eduFsrsStateProvider).hostScope, remote);
+        await notifier.ready;
+        final write = notifier.recordFeynmanGap(key: 'math/q', subject: 'math', title: 'q');
+        ledger?.complete();
+        expect((await container.read(studyLedgerProvider.future)).items.single.status, status);
+        final remoteCount = container.read(eduFsrsStateProvider).totalTrackedCount;
+        container.read(scope.notifier).switchTo(local);
+        expect(container.read(eduFsrsStateProvider).hostScope, local);
+        root.complete(tempDir);
+        await write;
+        await notifier.ready;
+        final saved = (await store.load(remote)).recordByKey('math/q')!;
+        expect(saved.independentPassCount, 0);
+        expect(saved.everAssisted, isFalse);
+        expect(remoteCount, 0);
+        expect(container.read(eduFsrsStateProvider).totalTrackedCount, 1);
+        expect(container.read(eduFsrsStateProvider).records, isEmpty);
+        expect((await store.load(local)).records, isEmpty);
+      });
+    }
+
+    test('a failed first write does not invalidate the pending initial snapshot', () async {
+      final store = _ControlledFsrsStore(rootDir: () async => tempDir);
+      final load = store.pendingLoads[local] = Completer<EduFsrsStoreSnapshot>();
+      final container = await start(store);
+      final notifier = container.read(eduFsrsStateProvider.notifier);
+      store.failNextUpdate = true;
+      await expectLater(
+        notifier.recordFeynmanGap(key: 'math/q', subject: 'math', title: 'q'),
+        throwsA(isA<FileSystemException>()),
+      );
+      final existing = EduFsrsRecord.initial(key: 'math/old', subject: 'math', title: 'old');
+      load.complete(EduFsrsStoreSnapshot.empty.upsert(existing));
+      await notifier.ready;
+      final state = container.read(eduFsrsStateProvider);
+      expect(state.loaded, isTrue);
+      expect(state.records, {existing.key: existing});
     });
 
     test('stale async load never clobbers newer mutation or switched host scope', () async {
@@ -595,7 +760,7 @@ void main() {
 
       final container = ProviderContainer(
         overrides: [
-          eduHostScopeProvider.overrideWithValue('scope-sync'),
+          eduHostScopeProvider.overrideWithValue(eduHostScopeOf(HostRef.thisComputer, null)),
           eduFsrsStoreProvider.overrideWithValue(store),
           eduFsrsClockProvider.overrideWithValue(() => baseTime),
           eduBookshelfRepoProvider.overrideWithValue(shelfRepo),

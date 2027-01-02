@@ -12,7 +12,8 @@ import '../edu/edu_bookshelf_model.dart';
 import '../edu/edu_bookshelf_store.dart' show eduBookshelfProvider;
 import '../edu/edu_fsrs_scheduler.dart';
 import '../edu/edu_fsrs_store.dart';
-import 'edu_host_scope.dart' show eduHostScopeProvider;
+import 'edu_host_scope.dart' show eduHostScopeOf, eduHostScopeProvider;
+import 'hosts_state.dart' show HostRef;
 import 'study_ledger_state.dart';
 
 /// Persisted FSRS-5 disk store provider; overridable in tests.
@@ -184,14 +185,28 @@ final class _SubjectSpec {
   final DateTime? examInstantUtc;
 }
 
+// studyLedgerProvider reads one device file, never the active remote host.
+final _localLedgerScopes = {
+  eduHostScopeOf(HostRef.local, null),
+  eduHostScopeOf(HostRef.thisComputer, null),
+};
+
+/// Queued writes keep their own scope's ledger even after a host switch.
+final class _ScopeLedger {
+  _ScopeLedger(this.value);
+
+  StudyLedger? value;
+}
+
 /// Riverpod notifier orchestrating persisted FSRS-5 scheduling, cross-lesson
 /// repeat-slip escalation, study-ledger syncing, and bookshelf exam deadlines.
 class EduFsrsNotifier extends Notifier<EduFsrsState> {
   String _activeScope = '';
   int _epoch = 0;
+  int _scopeEpoch = 0;
   int _appliedDiskRevision = -1;
   EduFsrsStoreSnapshot _records = EduFsrsStoreSnapshot.empty;
-  StudyLedger _ledger = StudyLedger.empty;
+  _ScopeLedger? _ledger;
   EduBookshelfState _bookshelf = EduBookshelfState.empty;
   Future<void> _initialLoad = Future<void>.value();
 
@@ -206,25 +221,28 @@ class EduFsrsNotifier extends Notifier<EduFsrsState> {
   EduFsrsState build() {
     final hostScope = ref.watch(eduHostScopeProvider);
     final store = ref.watch(eduFsrsStoreProvider);
-    final loadEpoch = ++_epoch;
+    final loadEpoch = _scopeEpoch = ++_epoch;
     _activeScope = hostScope;
     _appliedDiskRevision = -1;
     _records = EduFsrsStoreSnapshot.empty;
-    _ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
+    final ledger = _ledger = _localLedgerScopes.contains(hostScope)
+        ? _ScopeLedger(ref.read(studyLedgerProvider).asData?.value)
+        : null;
     _bookshelf = ref.read(eduBookshelfProvider);
 
-    ref.listen<AsyncValue<StudyLedger>>(studyLedgerProvider, (_, next) {
-      final value = next.value;
-      if (value == null || identical(value, _ledger)) return;
-      _ledger = value;
-      if (!ref.mounted || _activeScope != hostScope) return;
-      state = _computeState(hostScope: hostScope, loaded: state.loaded, epoch: _epoch);
-    });
+    if (ledger != null) {
+      ref.listen<AsyncValue<StudyLedger>>(studyLedgerProvider, (_, next) {
+        if (!ref.mounted || _scopeEpoch != loadEpoch) return;
+        final value = next.asData?.value;
+        if (value == null || identical(value, ledger.value)) return;
+        ledger.value = value;
+        state = _computeState(hostScope: hostScope, loaded: state.loaded, epoch: _epoch);
+      });
+    }
 
     ref.listen<EduBookshelfState>(eduBookshelfProvider, (_, next) {
-      if (next == _bookshelf) return;
+      if (!ref.mounted || _scopeEpoch != loadEpoch || next == _bookshelf) return;
       _bookshelf = next;
-      if (!ref.mounted || _activeScope != hostScope) return;
       state = _computeState(hostScope: hostScope, loaded: state.loaded, epoch: _epoch);
     });
 
@@ -235,21 +253,17 @@ class EduFsrsNotifier extends Notifier<EduFsrsState> {
   }
 
   Future<void> _loadScope(EduFsrsStore store, String hostScope, int loadEpoch) async {
+    EduFsrsStoreSnapshot loaded;
     try {
-      final loaded = await store.load(hostScope);
-      if (!ref.mounted || _activeScope != hostScope || _epoch != loadEpoch || _appliedDiskRevision >= 0) {
-        return;
-      }
-      _records = loaded;
-      state = _computeState(hostScope: hostScope, loaded: true, epoch: loadEpoch);
+      loaded = await store.load(hostScope);
     } catch (_) {
-      // Headless tests without path_provider stay in-memory; never clobber a
-      // newer epoch or switched scope on late failure.
-      if (!ref.mounted || _activeScope != hostScope || _epoch != loadEpoch || _appliedDiskRevision >= 0) {
-        return;
-      }
-      state = _computeState(hostScope: hostScope, loaded: true, epoch: loadEpoch);
+      // Headless tests without path_provider stay in-memory.
+      loaded = EduFsrsStoreSnapshot.empty;
     }
+    // Only a committed mutation supersedes this scope's initial snapshot.
+    if (!ref.mounted || _scopeEpoch != loadEpoch || _appliedDiskRevision >= 0) return;
+    _records = loaded;
+    state = _computeState(hostScope: hostScope, loaded: true, epoch: _epoch);
   }
 
   /// Records a single FSRS-5 review event atomically on disk and refreshes state.
@@ -278,6 +292,9 @@ class EduFsrsNotifier extends Notifier<EduFsrsState> {
     final cleanTitle = title.trim().isEmpty ? trimmedKey : title.trim();
 
     final hostScope = _activeScope;
+    final scopeEpoch = _scopeEpoch;
+    final scopeLedger = _ledger;
+    final submittedLedger = scopeLedger?.value;
     ++_epoch;
     final effectiveNow = (now ?? _now()).toUtc();
     final scheduler = _scheduler;
@@ -287,6 +304,8 @@ class EduFsrsNotifier extends Notifier<EduFsrsState> {
     final persisted = await store.update(hostScope, (current) {
       final existing = current.recordByKey(trimmedKey) ??
           _seedRecordFromLedgerIfPresent(
+            // Use a late initial load without blocking this turn or a queued clear.
+            ledgerItem: (submittedLedger ?? scopeLedger?.value)?.findByKey(trimmedKey),
             key: trimmedKey,
             subject: resolvedSubject,
             title: cleanTitle,
@@ -312,7 +331,7 @@ class EduFsrsNotifier extends Notifier<EduFsrsState> {
       return current.upsert(outcome.record);
     });
 
-    if (ref.mounted && _activeScope == hostScope && persisted.revision >= _appliedDiskRevision) {
+    if (ref.mounted && _scopeEpoch == scopeEpoch && persisted.revision >= _appliedDiskRevision) {
       _appliedDiskRevision = persisted.revision;
       _records = persisted.snapshot;
       state = _computeState(
@@ -386,9 +405,10 @@ class EduFsrsNotifier extends Notifier<EduFsrsState> {
   /// Clears all persisted FSRS-5 records for the active host scope.
   Future<void> clearCurrentScope() async {
     final hostScope = _activeScope;
+    final scopeEpoch = _scopeEpoch;
     ++_epoch;
     final rev = await _store.clear(hostScope);
-    if (ref.mounted && _activeScope == hostScope && rev >= _appliedDiskRevision) {
+    if (ref.mounted && _scopeEpoch == scopeEpoch && rev >= _appliedDiskRevision) {
       _appliedDiskRevision = rev;
       _records = EduFsrsStoreSnapshot.empty;
       state = _computeState(hostScope: hostScope, loaded: true, epoch: _epoch);
@@ -512,7 +532,8 @@ class EduFsrsNotifier extends Notifier<EduFsrsState> {
     );
   }
 
-  EduFsrsRecord _seedRecordFromLedgerIfPresent({
+  static EduFsrsRecord _seedRecordFromLedgerIfPresent({
+    required StudyLedgerItem? ledgerItem,
     required String key,
     required String subject,
     required String title,
@@ -520,7 +541,6 @@ class EduFsrsNotifier extends Notifier<EduFsrsState> {
     required DateTime now,
     required EduFsrsScheduler scheduler,
   }) {
-    final ledgerItem = _ledger.findByKey(key);
     if (ledgerItem == null) {
       return EduFsrsRecord.initial(
         key: key,
@@ -532,9 +552,7 @@ class EduFsrsNotifier extends Notifier<EduFsrsState> {
     }
     final card = EduFsrsCardState.fromLedgerEntry(ledgerItem, fallbackNow: now, scheduler: scheduler);
     final wasAssisted = ledgerItem.assisted || ledgerItem.seenAnswer || ledgerItem.status == StudyItemStatus.viewed;
-    final passed = (ledgerItem.status == StudyItemStatus.independentPass ||
-            ledgerItem.status == StudyItemStatus.selfChecked) &&
-        !wasAssisted;
+    final passed = _bucketForLedgerOnly(ledgerItem) == _ItemMasteryBucket.independentPass;
     return EduFsrsRecord.fromCardState(
       card.copyWith(subject: subject, title: title),
       sourceKind: sourceKind,
@@ -609,7 +627,7 @@ class EduFsrsNotifier extends Notifier<EduFsrsState> {
   }) {
     final archivedNorms = _archivedSubjectNorms();
     final ledgerByKey = <String, StudyLedgerItem>{
-      for (final item in _ledger.items) item.key: item,
+      for (final item in _ledger?.value?.items ?? const <StudyLedgerItem>[]) item.key: item,
     };
     final allKeys = <String>{
       ..._records.records.keys,
@@ -687,8 +705,7 @@ class EduFsrsNotifier extends Notifier<EduFsrsState> {
 
   static _ItemMasteryBucket _bucketForLedgerOnly(StudyLedgerItem item) {
     final wasAssistedOrSeen = item.assisted || item.seenAnswer;
-    if ((item.status == StudyItemStatus.independentPass || item.status == StudyItemStatus.selfChecked) &&
-        !wasAssistedOrSeen) {
+    if (item.status == StudyItemStatus.independentPass && !wasAssistedOrSeen) {
       return _ItemMasteryBucket.independentPass;
     }
     if (item.status == StudyItemStatus.viewed ||
