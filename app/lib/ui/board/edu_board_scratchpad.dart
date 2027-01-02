@@ -327,7 +327,7 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
 
   @override
   Widget build(BuildContext context) {
-    final palette = EduBoardTilePalette.of(widget.surface);
+    final palette = EduBoardTilePalette.forContext(context, widget.surface);
     final disableAnimations = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final controls = StylusControlScope.maybeOf(context);
     final content = Listener(

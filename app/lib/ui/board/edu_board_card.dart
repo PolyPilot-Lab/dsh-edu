@@ -21,6 +21,7 @@ import '../chat/render/markdown_body.dart';
 import '../chat/render/markdown_math.dart';
 import '../common/stylus_slider.dart';
 import '../edu/edu_source_viewer_sheet.dart';
+import '../edu/edu_studio_tokens.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'edu_board_handwrite_reveal.dart';
@@ -585,7 +586,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
     final isSticky = step.kind == EduStepKind.hint || step.kind == EduStepKind.note;
     final zoneFill = isSticky
         ? (chalk
-              ? const Color(0xFF21372F).withValues(alpha: 0.72)
+              ? scheme.surfaceContainerLow.withValues(alpha: 0.72)
               : const Color(0xFFFFFDF5).withValues(alpha: 0.86))
         : Colors.transparent;
     final sheetBorder = badgeColor.withValues(alpha: chalk ? 0.34 : 0.26);
@@ -1011,6 +1012,7 @@ ThemeData? _cachedDarkBaseTheme;
 ThemeData _darkBaseTheme() => _cachedDarkBaseTheme ??= buildDarkTheme();
 
 ThemeData _chalkThemeFrom(ThemeData base) {
+  if (base.extension<EduStudioPalette>()?.isDark == true) return base;
   final darkScheme = ColorScheme.dark(
     primary: const Color(0xFF7CC4FF),
     onPrimary: const Color(0xFF10201A),

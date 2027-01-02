@@ -176,6 +176,9 @@ class EduStudioPalette extends ThemeExtension<EduStudioPalette> {
 
   bool get isDark => brightness == Brightness.dark;
 
+  Color get boardPaper => isDark ? Color.lerp(canvas, card, 0.42)! : card;
+  Color get boardGrid => Color.lerp(boardPaper, ink, isDark ? 0.15 : 0.13)!;
+
   Color get searchIcon => isDark ? accent : mastery;
 
   GlassStyle get searchStyle {
@@ -272,10 +275,10 @@ class EduStudioPalette extends ThemeExtension<EduStudioPalette> {
   static EduStudioPalette forPaper(EduPaper paper) {
     final bg = paper.background;
     final (ink, accent, onAccent, foreground) = switch (paper) {
-      EduPaper.amber => const (Color(0xFF443326), Color(0xFFAF3A03), Color(0xFFFFF6DA), Color(0xFF783415)),
-      EduPaper.lilac => const (Color(0xFF44374F), Color(0xFF76568F), Color(0xFFFFF8FF), Color(0xFF604174)),
-      EduPaper.blue => const (Color(0xFF303954), Color(0xFF475FC7), Color(0xFFF8FAFF), Color(0xFF344991)),
-      EduPaper.olive => const (Color(0xFF36412B), Color(0xFF5B700E), Color(0xFFFCFBE6), Color(0xFF465817)),
+      EduPaper.amber => const (Color(0xFF3D2D21), Color(0xFFAF3A03), Color(0xFFFFF6DA), Color(0xFF662A0C)),
+      EduPaper.lilac => const (Color(0xFF3B3045), Color(0xFF76568F), Color(0xFFFFF8FF), Color(0xFF513465)),
+      EduPaper.blue => const (Color(0xFF2C344D), Color(0xFF475FC7), Color(0xFFF8FAFF), Color(0xFF293B7C)),
+      EduPaper.olive => const (Color(0xFF2D3724), Color(0xFF5B700E), Color(0xFFFCFBE6), Color(0xFF3A4910)),
     };
     Color shade(Color color, double amount) => Color.lerp(color, Colors.black, amount)!;
     final card = Color.lerp(bg, Colors.white, 0.39)!;

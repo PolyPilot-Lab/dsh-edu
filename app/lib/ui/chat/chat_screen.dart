@@ -29,6 +29,7 @@ import '../../speech/call/chat_call.dart';
 import '../../speech/call/voice_call.dart' show CallConversation;
 import '../board/edu_board_followup_box.dart';
 import '../board/edu_board_hero_tile.dart';
+import '../edu/edu_studio_tokens.dart';
 import '../board/edu_board_page.dart';
 import '../board/edu_board_study.dart';
 import '../common/app_sheet.dart';
@@ -3476,8 +3477,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         ? resolveEduBoardSurface(ref.watch(eduBoardActiveSurfaceProvider), baseTheme.brightness)
         : EduBoardSurface.whiteboard;
     final railTheme = splitVisual ? eduBoardRailTheme(baseTheme, activeSurface) : baseTheme;
-    final splitDividerColor = eduBoardSurfaceHairline(activeSurface);
-    final boardSurfaceBg = eduBoardSurfaceCanvasColor(activeSurface);
+    final studio = railTheme.extension<EduStudioPalette>();
+    final splitDividerColor = studio?.hairline ?? eduBoardSurfaceHairline(activeSurface);
+    final boardSurfaceBg = studio?.boardPaper ?? eduBoardSurfaceCanvasColor(activeSurface);
     final quickExitPrompt = edu && !splitVisual ? ref.watch(eduBoardQuickExitPromptProvider) : null;
     final rawAutoPrompt = edu && !splitVisual && sessionId != null ? ref.watch(eduBoardAutoPromptProvider) : null;
     final autoPrompt =

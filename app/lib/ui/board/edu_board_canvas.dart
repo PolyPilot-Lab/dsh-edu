@@ -928,16 +928,16 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     final chalk = widget.surface == EduBoardSurface.chalkboard;
     final darkBoard = chalk;
 
-    final studio = Theme.of(context).extension<EduStudioPalette>();
-    final paperColor = studio != null && !studio.isDark && widget.surface == EduBoardSurface.whiteboard
-        ? studio.card : switch (widget.surface) {
+    final desk = theme.extension<EduStudioPalette>();
+    final studio = desk?.isDark == chalk ? desk : null;
+    final paperColor = studio?.boardPaper ?? switch (widget.surface) {
       EduBoardSurface.chalkboard => const Color(0xFF182822),
       EduBoardSurface.gridPaper => const Color(0xFFF6F9FC),
       EduBoardSurface.whiteboard => const Color(0xFFFAF9F5),
     };
-    final accentColor = chalk ? const Color(0xFF7CC4FF) : scheme.primary;
-    final headerTextColor = chalk ? const Color(0xFFEAF4EE) : scheme.onSurface;
-    final dividerColor = chalk ? const Color(0xFF3A574B) : scheme.outlineVariant.withValues(alpha: 0.72);
+    final accentColor = studio?.accent ?? (chalk ? const Color(0xFF7CC4FF) : scheme.primary);
+    final headerTextColor = studio?.ink ?? (chalk ? const Color(0xFFEAF4EE) : scheme.onSurface);
+    final dividerColor = studio?.hairline ?? (chalk ? const Color(0xFF3A574B) : scheme.outlineVariant.withValues(alpha: 0.72));
     final drawingMode =
         ((_isInkTool || widget.tool == EduBoardTool.laser) && !widget.stylusOnly) || widget.tool == EduBoardTool.lasso;
 
@@ -1008,6 +1008,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
                 camera: cam,
                 surface: widget.surface,
                 systemDark: darkBoard,
+                grid: studio?.boardGrid,
               ),
             ),
           ),
@@ -1139,7 +1140,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
                       stepRects: stepRects,
                       columnTopStepRects: columnTopStepRects,
                       accentColor: accentColor,
-                      pillBg: chalk ? const Color(0xFF1F362E) : paperColor,
+                      pillBg: studio?.surfaceContainer ?? (chalk ? const Color(0xFF1F362E) : paperColor),
                       textColor: chalk ? const Color(0xFFE7F5EE) : scheme.onSurface,
                       labelStyle: theme.textTheme.labelSmall!,
                     ),
@@ -1285,11 +1286,13 @@ class _BoardSurfacePainter extends CustomPainter {
     required this.camera,
     required this.surface,
     required this.systemDark,
+    required this.grid,
   });
 
   final EduBoardCamera camera;
   final EduBoardSurface surface;
   final bool systemDark;
+  final Color? grid;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1298,8 +1301,8 @@ class _BoardSurfacePainter extends CustomPainter {
     final oy = camera.y % step;
 
     if (surface == EduBoardSurface.gridPaper) {
-      final minorColor = systemDark ? const Color(0xFF1F2D3D) : const Color(0xFFE3ECF6);
-      final majorColor = systemDark ? const Color(0xFF2A3E54) : const Color(0xFFC8D9EC);
+      final minorColor = grid?.withValues(alpha: 0.5) ?? (systemDark ? const Color(0xFF1F2D3D) : const Color(0xFFE3ECF6));
+      final majorColor = grid ?? (systemDark ? const Color(0xFF2A3E54) : const Color(0xFFC8D9EC));
       final minorPaint = Paint()
         ..color = minorColor
         ..strokeWidth = 0.85;
@@ -1325,7 +1328,7 @@ class _BoardSurfacePainter extends CustomPainter {
       return;
     }
 
-    final dotColor = switch (surface) {
+    final dotColor = grid ?? switch (surface) {
       EduBoardSurface.chalkboard => const Color(0xFF2E473E),
       EduBoardSurface.whiteboard => systemDark ? const Color(0xFF2B3A4C) : const Color(0xFFD5DCE5),
       EduBoardSurface.gridPaper => const Color(0xFFD5DCE5),
@@ -1345,7 +1348,7 @@ class _BoardSurfacePainter extends CustomPainter {
       old.camera.y != camera.y ||
       old.camera.zoom != camera.zoom ||
       old.surface != surface ||
-      old.systemDark != systemDark;
+      old.grid != grid || old.systemDark != systemDark;
 }
 
 class _MarkerUnderlinePainter extends CustomPainter {

@@ -1,4 +1,6 @@
+import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/state/edu_desk_theme.dart';
+import 'package:dsh_app/ui/board/edu_board_hero_tile.dart';
 import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
 import 'package:dsh_app/ui/theme/glow_motion.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
@@ -10,6 +12,25 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  testWidgets('board preview, grid and split rail follow all eight desk palettes', (tester) async {
+    final backgrounds = <int>{};
+    for (final theme in [
+      for (final variant in EduDeskTheme.values) applyEduStudioTheme(buildDarkTheme(), variant: variant),
+      for (final paper in EduPaper.values) applyEduStudioTheme(buildLightTheme(), paper: paper),
+    ]) {
+      final studio = theme.extension<EduStudioPalette>()!;
+      final surface = studio.isDark ? EduBoardSurface.chalkboard : EduBoardSurface.whiteboard;
+      await tester.pumpWidget(Theme(data: theme, child: const SizedBox()));
+      final tile = EduBoardTilePalette.forContext(tester.element(find.byType(SizedBox)), surface);
+      expect(tile.boardBg, studio.boardPaper);
+      expect(tile.gridColor, studio.boardGrid);
+      expect(contrastRatio(tile.inkPrimary, tile.boardBg), greaterThanOrEqualTo(7));
+      expect(eduBoardRailTheme(theme, surface).colorScheme.primary, studio.accent);
+      backgrounds.add(tile.boardBg.toARGB32());
+    }
+    expect(backgrounds, hasLength(8));
+  });
+
   testWidgets('glow drifts, follows the pointer through a button and releases on exit', (tester) async {
     final motion = GlowMotion(vsync: tester, seconds: 9);
     addTearDown(motion.dispose);

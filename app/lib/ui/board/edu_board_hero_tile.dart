@@ -173,12 +173,12 @@ class EduBoardTilePalette {
     final theme = Theme.of(context);
     final studio = theme.extension<EduStudioPalette>();
     final base = of(resolveEduBoardSurface(explicit, theme.brightness));
-    return theme.brightness == Brightness.light && studio != null && !base.isDark
+    return studio != null && studio.isDark == base.isDark
         ? EduBoardTilePalette(
             surface: base.surface,
-            boardBg: studio.card,
-            stageBg: Color.lerp(studio.card, Colors.white, 0.24)!,
-            gridColor: studio.hairline,
+            boardBg: studio.boardPaper,
+            stageBg: studio.isDark ? studio.canvasBottom : Color.lerp(studio.card, Colors.white, 0.24)!,
+            gridColor: studio.boardGrid,
             frameBorder: studio.hairline,
             trayBase: studio.surfaceHigh,
             trayHighlight: studio.canvas,
@@ -189,8 +189,8 @@ class EduBoardTilePalette {
             accent: studio.accent,
             onAccent: studio.onAccent,
             accentSoft: studio.accentContainer,
-            redCue: studio.accent,
-            laserCore: studio.accent,
+            redCue: studio.teacherRed,
+            laserCore: studio.isDark ? base.laserCore : studio.accent,
             pillBg: studio.surfaceLow,
             pillBorder: studio.hairline,
             secondaryBtnBg: studio.accentContainer,
@@ -218,9 +218,8 @@ Color eduBoardSurfaceHairline(EduBoardSurface surface) => switch (surface) {
 /// dividerColor, textTheme, iconTheme, [DshColors], [DshSurfaces], [DshThemeStyle])
 /// for the right-hand 30% live chat rail in split whiteboard mode.
 ThemeData eduBoardRailTheme(ThemeData base, EduBoardSurface surface) {
-  if (surface == EduBoardSurface.whiteboard &&
-      base.brightness == Brightness.light &&
-      base.extension<EduStudioPalette>() != null) {
+  final studio = base.extension<EduStudioPalette>();
+  if (studio != null && surface.isDarkBoard == studio.isDark) {
     return base;
   }
   final isChalk = surface == EduBoardSurface.chalkboard;
@@ -665,12 +664,10 @@ class _EduBoardHeroTileState extends State<EduBoardHeroTile> with SingleTickerPr
     child: Container(
       decoration: BoxDecoration(
         color: dark && palette.isDark && !EduDeskGlass.classic(Theme.of(context))
-            ? const Color(0xAD04131F)
+            ? palette.stageBg.withValues(alpha: 0.82)
             : palette.stageBg,
         borderRadius: AppShape.radiusMd,
-        border: Border.all(
-          color: dark && palette.isDark ? const Color(0x3C9BDCE9) : palette.frameBorder.withValues(alpha: 0.85),
-        ),
+        border: Border.all(color: palette.frameBorder.withValues(alpha: 0.85)),
       ),
       clipBehavior: Clip.antiAlias,
       child: Stack(

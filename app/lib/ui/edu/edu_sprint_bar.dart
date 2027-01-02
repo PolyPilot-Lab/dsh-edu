@@ -165,7 +165,8 @@ class EduSprintBar extends StatelessWidget {
 
     return Semantics(
       container: true,
-      label: '${state.subject} 冲刺时间盒，第 ${state.displayIndex} 题，共 ${state.totalQuestions} 题，剩余 ${state.remainingMinutes} 分钟',
+      label:
+          '${state.subject} 冲刺时间盒，第 ${state.displayIndex} 题，共 ${state.totalQuestions} 题，剩余 ${state.remainingMinutes} 分钟',
       child: Container(
         decoration: BoxDecoration(
           color: palette.boardBg.withValues(alpha: palette.isDark ? 0.96 : 0.97),
@@ -194,9 +195,7 @@ class EduSprintBar extends StatelessWidget {
                   FractionallySizedBox(
                     alignment: Alignment.centerLeft,
                     widthFactor: state.remainingFraction,
-                    child: ColoredBox(
-                      color: state.paused ? palette.inkMuted : palette.accent.withValues(alpha: 0.72),
-                    ),
+                    child: ColoredBox(color: state.paused ? palette.inkMuted : palette.accent.withValues(alpha: 0.72)),
                   ),
                 ],
               ),
@@ -206,10 +205,7 @@ class EduSprintBar extends StatelessWidget {
                 final textScale = MediaQuery.textScalerOf(context).scale(1.0);
                 final wide = constraints.maxWidth >= 720 * textScale;
                 return Padding(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: wide ? 14 : 12,
-                    vertical: wide ? 10 : 9,
-                  ),
+                  padding: EdgeInsets.symmetric(horizontal: wide ? 14 : 12, vertical: wide ? 10 : 9),
                   child: wide
                       ? _buildWideLayout(theme, palette, effectiveNext, effectiveNextLabel)
                       : _buildCompactLayout(
@@ -280,10 +276,7 @@ class EduSprintBar extends StatelessWidget {
             _buildNextButton(theme, palette, effectiveNext, effectiveNextLabel, compact: false),
           ],
         ),
-        if (hasPreview) ...[
-          const SizedBox(height: 6),
-          _NextPreviewLine(preview: preview, palette: palette),
-        ],
+        if (hasPreview) ...[const SizedBox(height: 6), _NextPreviewLine(preview: preview, palette: palette)],
       ],
     );
   }
@@ -311,14 +304,18 @@ class EduSprintBar extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Flexible(child: _SubjectChip(subject: state.subject, palette: palette)),
+                  Flexible(
+                    child: _SubjectChip(subject: state.subject, palette: palette),
+                  ),
                   const SizedBox(width: 7),
-                  Text(
-                    '第 ${state.displayIndex} / ${state.totalQuestions} 题',
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      color: palette.inkPrimary,
-                      fontWeight: FontWeight.w700,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+                  Flexible(
+                    child: Text(
+                      '第 ${state.displayIndex} / ${state.totalQuestions} 题',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: palette.inkPrimary,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
                     ),
                   ),
                 ],
@@ -333,7 +330,9 @@ class EduSprintBar extends StatelessWidget {
           Row(
             children: [
               if (hasPreview)
-                Expanded(child: _NextPreviewLine(preview: preview, palette: palette))
+                Expanded(
+                  child: _NextPreviewLine(preview: preview, palette: palette),
+                )
               else
                 const Spacer(),
               if (hasTally) ...[
@@ -466,20 +465,13 @@ class _SubjectChip extends StatelessWidget {
       subject,
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
-      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-        color: palette.inkSecondary,
-        fontWeight: FontWeight.w600,
-      ),
+      style: Theme.of(context).textTheme.labelSmall?.copyWith(color: palette.inkSecondary, fontWeight: FontWeight.w600),
     ),
   );
 }
 
 class _QuietTimerReadout extends StatelessWidget {
-  const _QuietTimerReadout({
-    required this.state,
-    required this.palette,
-    this.compact = false,
-  });
+  const _QuietTimerReadout({required this.state, required this.palette, this.compact = false});
 
   final EduSprintSessionState state;
   final EduBoardTilePalette palette;
@@ -503,44 +495,44 @@ class _QuietTimerReadout extends StatelessWidget {
         borderRadius: BorderRadius.circular(9),
         border: Border.all(color: palette.pillBorder),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            state.paused ? AppIcons.paused : AppIcons.commandTimeout,
-            size: 13.5,
-            color: state.paused ? palette.inkMuted : palette.inkSecondary,
-          ),
-          const SizedBox(width: 5),
-          Text(
-            state.formattedClock,
-            style: theme.textTheme.labelMedium?.copyWith(
-              color: state.paused ? palette.inkMuted : palette.inkPrimary,
-              fontWeight: FontWeight.w700,
-              fontFeatures: const [FontFeature.tabularFigures()],
+      child: Tooltip(
+        message: statusSuffix,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              state.paused ? AppIcons.paused : AppIcons.commandTimeout,
+              size: 13.5,
+              color: state.paused ? palette.inkMuted : palette.inkSecondary,
             ),
-          ),
-          const SizedBox(width: 5),
-          Text(
-            '· $statusSuffix',
-            style: theme.textTheme.labelSmall?.copyWith(
-              color: palette.inkMuted,
-              fontWeight: FontWeight.w500,
-              fontFeatures: const [FontFeature.tabularFigures()],
+            const SizedBox(width: 5),
+            Text(
+              state.formattedClock,
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: state.paused ? palette.inkMuted : palette.inkPrimary,
+                fontWeight: FontWeight.w700,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
-          ),
-        ],
+            if (!compact) const SizedBox(width: 5),
+            if (!compact)
+              Text(
+                '· $statusSuffix',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: palette.inkMuted,
+                  fontWeight: FontWeight.w500,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
 }
 
 class _MasteryTally extends StatelessWidget {
-  const _MasteryTally({
-    required this.independentPassed,
-    required this.assistedCount,
-    required this.palette,
-  });
+  const _MasteryTally({required this.independentPassed, required this.assistedCount, required this.palette});
 
   final int independentPassed;
   final int assistedCount;
@@ -582,9 +574,7 @@ class _NextPreviewLine extends StatelessWidget {
           '下一题预告：$preview',
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-            color: palette.inkMuted,
-          ),
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(color: palette.inkMuted),
         ),
       ),
     ],

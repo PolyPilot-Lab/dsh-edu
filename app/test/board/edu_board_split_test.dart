@@ -13,6 +13,7 @@ import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
 import 'package:dsh_app/ui/board/edu_board_hero_tile.dart';
+import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/board/edu_board_scratchpad.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
@@ -866,17 +867,18 @@ void main() {
       return box?.color;
     }
 
-    // 1. Dark mode defaults to 黑板 -> dark emerald rail (#12211C), no blue clash, inline card dark green.
+    // The dark board, inline card and chat rail inherit the desk palette.
     expect(find.text('黑板'), findsOneWidget);
     expect(_container(tester).read(eduBoardActiveSurfaceProvider), EduBoardSurface.chalkboard);
     final chalkRail = railTheme();
+    final studio = chalkRail.extension<EduStudioPalette>()!;
     expect(chalkRail.brightness, Brightness.dark);
-    expect(chalkRail.scaffoldBackgroundColor, const Color(0xFF12211C));
-    expect(chalkRail.colorScheme.surface, const Color(0xFF12211C));
-    expect(chalkRail.colorScheme.primary, const Color(0xFF7CD9A6));
-    expect(chalkRail.extension<DshSurfaces>()?.userBubble, const Color(0xFF214236));
-    expect(chalkRail.scaffoldBackgroundColor.g, greaterThan(chalkRail.scaffoldBackgroundColor.b));
-    expect(inlineBoardCardBg(), const Color(0xFF172A24));
+    expect(chalkRail.scaffoldBackgroundColor, studio.canvas);
+    expect(chalkRail.colorScheme.surface, studio.canvas);
+    expect(chalkRail.colorScheme.primary, studio.accent);
+    expect(chalkRail.extension<DshSurfaces>()?.userBubble, studio.userBubble);
+    expect(contrastRatio(chalkRail.colorScheme.onSurface, chalkRail.scaffoldBackgroundColor), greaterThanOrEqualTo(7));
+    expect(inlineBoardCardBg(), studio.boardPaper);
 
     // 2. Cycle to 暖白板 -> warm light rail (#F6F1E6), warm ivory userBubble (#EAE2D2), inline card warm ivory.
     await tester.tap(find.byKey(const ValueKey('edu-board-surface')));

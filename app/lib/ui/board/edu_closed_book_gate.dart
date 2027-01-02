@@ -836,7 +836,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
 
   @override
   Widget build(BuildContext context) {
-    final palette = EduBoardTilePalette.of(widget.surface);
+    final palette = EduBoardTilePalette.forContext(context, widget.surface);
     final tokens = _GateSemanticColors.of(palette);
     final theme = Theme.of(context);
 
