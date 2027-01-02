@@ -34,6 +34,7 @@ import '../../state/composer_insert.dart';
 import '../../state/connection_state.dart';
 import '../../state/edu_board_split_state.dart';
 import '../../state/edu_edition.dart';
+import '../../state/edu_material_intake_guard.dart';
 import '../../state/engine_control.dart';
 import '../../state/hosts_state.dart';
 import '../../state/drawer_view_state.dart';

@@ -1,12 +1,15 @@
 // Native desktop OS file drag-and-drop bridge (`dsh/desktop_drop`).
 // Kept outside lib/ui/ to satisfy test/arch/import_direction_test.dart.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../l10n/l10n.dart';
 import '../state/attachments.dart' show readDroppedAttachment;
+import '../state/edu_edition.dart' show eduEdition;
 import 'platform.dart';
 
 /// Phase of a native desktop OS file drag-and-drop interaction.
@@ -48,37 +51,58 @@ final class DesktopDroppedFileResult {
 /// enforcing the same size ceilings as `AttachmentPicker` before loading bytes.
 Future<DesktopDroppedFileResult> readDroppedDesktopFile(String path, {int heldBytes = 0}) async {
   if (path.trim().isEmpty) {
-    return const DesktopDroppedFileResult.error('未识别到有效文件路径');
+    return DesktopDroppedFileResult.error(appL10n.desktopDropInvalidPath);
   }
   final name = _basename(path);
   try {
+    // Reject symlinks before stat() follows them so a benign decoy filename
+    // from an untrusted archive cannot silently read an unrelated local target.
+    // Check both raw and separator-trimmed paths because POSIX lstat follows
+    // symlinks when a trailing slash is present.
+    final probePath = _stripTrailingSeparators(path);
+    if (FileSystemEntity.isLinkSync(path) || (probePath != path && FileSystemEntity.isLinkSync(probePath))) {
+      return DesktopDroppedFileResult.error(appL10n.desktopDropSymlinkUnsupported(name));
+    }
     final stat = await FileStat.stat(path);
     if (stat.type == FileSystemEntityType.notFound) {
-      return DesktopDroppedFileResult.error('找不到文件「$name」');
+      return DesktopDroppedFileResult.error(appL10n.desktopDropNotFound(name));
+    }
+    if (stat.type == FileSystemEntityType.directory) {
+      return DesktopDroppedFileResult.error(appL10n.desktopDropDirectoryUnsupported(name));
     }
     if (stat.type != FileSystemEntityType.file) {
-      return DesktopDroppedFileResult.error('暂不支持直接拖入文件夹「$name」，请拖入单个文件或图片');
+      return DesktopDroppedFileResult.error(appL10n.desktopDropUnsupportedType(name));
     }
     if (stat.size <= 0) {
-      return DesktopDroppedFileResult.error('文件「$name」为空，无法导入');
+      return DesktopDroppedFileResult.error(appL10n.desktopDropEmptyFile(name));
     }
     final result = await readDroppedAttachment(File(path), name: name, size: stat.size, heldBytes: heldBytes);
     if (result.attachments.isEmpty) {
-      return DesktopDroppedFileResult.error(result.problem ?? '无法读取文件「$name」');
+      return DesktopDroppedFileResult.error(result.problem ?? appL10n.stateShareReadFailed(name));
     }
     return DesktopDroppedFileResult.ok(name, result.attachments.single.bytes);
   } on FileSystemException {
-    return DesktopDroppedFileResult.error('无法读取文件「$name」，请检查文件权限后重试');
+    return DesktopDroppedFileResult.error(appL10n.desktopDropPermissionDenied(name));
   } on Object {
-    return DesktopDroppedFileResult.error('读取文件「$name」失败，请改用点击上传');
+    return DesktopDroppedFileResult.error(appL10n.desktopDropReadFailed(name));
   }
 }
 
+String _stripTrailingSeparators(String path) {
+  var normalized = Platform.isWindows ? path.replaceAll('\\', '/') : path;
+  while (normalized.length > 1 && normalized.endsWith('/')) {
+    normalized = normalized.substring(0, normalized.length - 1);
+  }
+  return normalized;
+}
+
 String _basename(String path) {
-  final normalized = Platform.isWindows ? path.replaceAll('\\', '/') : path;
+  // Strip trailing separators without trimming spaces, so parent directories
+  // never leak into error messages while exact filenames remain intact.
+  final normalized = _stripTrailingSeparators(path);
   final idx = normalized.lastIndexOf('/');
   final base = idx >= 0 ? normalized.substring(idx + 1) : normalized;
-  return base.isEmpty ? path : base;
+  return base.isEmpty ? normalized : base;
 }
 
 /// Callback contract for a mounted drop target registered with [DesktopFileDropService].
@@ -98,11 +122,13 @@ final class DesktopDropTargetRegistration {
   final ValueChanged<List<String>> onPathsDropped;
 }
 
-/// Coordinates native OS file drop events across mounted drop zones.
+/// Coordinates native OS file drop events across mounted EDU drop zones.
 ///
-/// Only installs a `MethodChannel('dsh/desktop_drop')` handler when running on
-/// desktop (`isDesktop`) or when explicitly triggered in widget tests via
-/// [dispatchForTesting].
+/// Native window drag registration starts disabled and is only enabled via
+/// `setEnabled` on `MethodChannel('dsh/desktop_drop')` when running desktop
+/// DSH-EDU (`isDesktop && eduEdition`) with at least one enabled foreground
+/// drop target mounted. Non-EDU builds (`DSH_EDU_EDITION=false`) and screens
+/// without active drop zones never intercept OS drags.
 class DesktopFileDropService {
   DesktopFileDropService._();
 
@@ -113,31 +139,67 @@ class DesktopFileDropService {
   final List<DesktopDropTargetRegistration> _targets = [];
   DesktopDropTargetRegistration? _hovered;
   bool _handlerInstalled = false;
+  bool _nativeEnabled = false;
 
-  /// Registers a mounted drop zone and ensures the desktop method channel
-  /// listener is active on desktop platforms.
+  /// Overrides the build-time [eduEdition] gate in unit tests.
+  @visibleForTesting
+  bool? debugEduEdition;
+
+  bool get _editionEnabled => debugEduEdition ?? eduEdition;
+
+  /// Registers a mounted drop zone and synchronizes native drag enablement.
   void register(DesktopDropTargetRegistration target) {
     if (!_targets.contains(target)) {
       _targets.add(target);
     }
     _ensureInstalled();
+    syncNativeEnabled();
   }
 
-  /// Removes a drop zone on dispose and clears its hover state if active.
+  /// Removes a drop zone on dispose, clears hover if active, and updates native state.
   void unregister(DesktopDropTargetRegistration target) {
     if (identical(_hovered, target)) {
       _hovered = null;
     }
     _targets.remove(target);
+    syncNativeEnabled();
+  }
+
+  /// Pushes the current active-target state to native macOS/Windows runners so
+  /// the OS window only accepts file drops while a foreground EDU target is live.
+  void syncNativeEnabled() {
+    final shouldEnable = isDesktop && _editionEnabled && _targets.any((t) => t.isEnabled());
+    if (shouldEnable) {
+      _ensureInstalled();
+    } else if (_hovered != null && !_targets.any((t) => identical(t, _hovered) && t.isEnabled())) {
+      _setHovered(null);
+    }
+    if (shouldEnable == _nativeEnabled) return;
+    _nativeEnabled = shouldEnable;
+    unawaited(_sendNativeEnabled(shouldEnable));
+  }
+
+  Future<void> _sendNativeEnabled(bool enabled) async {
+    try {
+      await _channel.invokeMethod<void>('setEnabled', {'enabled': enabled});
+    } on MissingPluginException {
+      // Headless tests and Linux runners do not attach a native drop channel.
+    } on PlatformException {
+      // Native window may already be tearing down.
+    }
   }
 
   void _ensureInstalled() {
-    if (_handlerInstalled || !isDesktop) return;
+    if (_handlerInstalled || !isDesktop || !_editionEnabled) return;
     _handlerInstalled = true;
     _channel.setMethodCallHandler(_handleMethodCall);
   }
 
   Future<Object?> _handleMethodCall(MethodCall call) async {
+    if (!_editionEnabled) {
+      _setHovered(null);
+      return false;
+    }
     final phase = switch (call.method) {
       'entered' => DesktopDropPhase.entered,
       'updated' => DesktopDropPhase.updated,
@@ -163,25 +225,33 @@ class DesktopFileDropService {
         ];
       }
     }
-    dispatch(DesktopDropEvent(phase: phase, position: position, paths: paths));
-    return true;
+    return dispatch(DesktopDropEvent(phase: phase, position: position, paths: paths));
   }
 
   /// Routes a [DesktopDropEvent] to the topmost matching enabled target.
-  void dispatch(DesktopDropEvent event) {
+  /// Returns `true` when an enabled target handled the event.
+  bool dispatch(DesktopDropEvent event) {
+    if (!_editionEnabled) {
+      _setHovered(null);
+      return false;
+    }
     switch (event.phase) {
       case DesktopDropPhase.entered:
       case DesktopDropPhase.updated:
         final hit = _hitTest(event.position);
         _setHovered(hit);
+        return hit != null;
       case DesktopDropPhase.exited:
         _setHovered(null);
+        return true;
       case DesktopDropPhase.dropped:
         final hit = _hitTest(event.position);
         _setHovered(null);
         if (hit != null && hit.isEnabled() && event.paths.isNotEmpty) {
           hit.onPathsDropped(List.unmodifiable(event.paths));
+          return true;
         }
+        return false;
     }
   }
 
@@ -208,11 +278,17 @@ class DesktopFileDropService {
   }
 
   @visibleForTesting
-  void dispatchForTesting(DesktopDropEvent event) => dispatch(event);
+  bool dispatchForTesting(DesktopDropEvent event) => dispatch(event);
 
   @visibleForTesting
   void resetForTesting() {
     _hovered = null;
     _targets.clear();
+    _nativeEnabled = false;
+    debugEduEdition = null;
+    if (_handlerInstalled) {
+      _handlerInstalled = false;
+      _channel.setMethodCallHandler(null);
+    }
   }
 }

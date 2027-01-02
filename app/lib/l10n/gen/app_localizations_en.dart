@@ -11560,6 +11560,44 @@ class L10nEn extends L10n {
   String get desktopSoundsSection => 'Sounds';
 
   @override
+  String get desktopDropInvalidPath => 'No valid file path detected';
+
+  @override
+  String desktopDropNotFound(String name) {
+    return 'File “$name” not found';
+  }
+
+  @override
+  String desktopDropSymlinkUnsupported(String name) {
+    return 'Symbolic link “$name” isn’t supported; drop the actual file instead';
+  }
+
+  @override
+  String desktopDropDirectoryUnsupported(String name) {
+    return 'Folders like “$name” aren’t supported; drop a single file or image';
+  }
+
+  @override
+  String desktopDropUnsupportedType(String name) {
+    return '“$name” isn’t a regular file; drop a single file or image';
+  }
+
+  @override
+  String desktopDropEmptyFile(String name) {
+    return 'File “$name” is empty and can’t be imported';
+  }
+
+  @override
+  String desktopDropPermissionDenied(String name) {
+    return 'Couldn’t read “$name”. Check file permissions and try again';
+  }
+
+  @override
+  String desktopDropReadFailed(String name) {
+    return 'Couldn’t read “$name”. Try clicking to upload instead';
+  }
+
+  @override
   String get desktopWindowTrayOpen => 'Open';
 
   @override

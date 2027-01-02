@@ -105,7 +105,7 @@ void main() {
         final greeting = eduStudyDeskGreeting(entry.key);
         expect(greeting.headline, entry.value);
         expect(greeting.headline, isNot(contains('今天想做点什么')));
-        expect(greeting.subtitle, isNot(contains('今天想做点什么')));
+        expect(greeting.subtitle, isEmpty);
         expect(greeting.compactHeadline, isNotEmpty);
         expect(greeting.eyebrow, isNotEmpty);
       }
@@ -138,6 +138,60 @@ void main() {
       expect(prompts, isEmpty);
     });
   }
+
+  for (final width in [390.0, 600.0, 1280.0]) {
+    testWidgets('empty desk with onStartSprint still renders 考前复习 starter at width $width', (tester) async {
+      _setViewport(tester, Size(width, 1200));
+      var starts = 0;
+      final prompts = <String>[];
+      await tester.pumpWidget(
+        _wrapDesk(
+          EduStudyDesk(
+            ledger: StudyLedger.empty,
+            subjects: const [],
+            onStartSprint: () => starts++,
+            onQuickPrompt: prompts.add,
+          ),
+          disableAnimations: true,
+        ),
+      );
+      final action = find.byKey(EduStudyDesk.starterSprintKey);
+      expect(action, findsOneWidget);
+      expect(find.text('考前复习'), findsOneWidget);
+      await tester.ensureVisible(action);
+      await tester.pumpAndSettle();
+      await tester.tap(action);
+      await tester.pump();
+      expect(starts, 1);
+      expect(prompts, isEmpty);
+    });
+  }
+
+  testWidgets('standalone English sprint button uses Exam review matching 考前复习', (tester) async {
+    _setViewport(tester, const Size(1024, 900));
+    var starts = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        locale: const Locale('en'),
+        theme: testTheme(Brightness.light),
+        home: Scaffold(
+          body: EduStudyDesk(
+            ledger: _sampleLedger,
+            subjects: _sampleSubjects,
+            onStartSprint: () => starts++,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(EduStudyDesk.starterSprintKey), findsOneWidget);
+    expect(find.text('Exam review'), findsOneWidget);
+    expect(find.text('Timed practice'), findsNothing);
+    await tester.tap(find.byKey(EduStudyDesk.starterSprintKey));
+    await tester.pump();
+    expect(starts, 1);
+  });
 
   for (final variant in [EduDeskTheme.soft, EduDeskTheme.bamboo]) {
     for (final width in [390.0, 1280.0]) {

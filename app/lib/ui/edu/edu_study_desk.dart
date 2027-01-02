@@ -603,12 +603,12 @@ class EduStudyDesk extends StatelessWidget {
             onQuickPrompt: onQuickPrompt,
             onStartSprint: onStartSprint,
           ),
-        if (showSprint)
+        if (showSprint && !showStarters)
           TextButton.icon(
             key: starterSprintKey,
             onPressed: connected ? onStartSprint : null,
             icon: const Icon(AppIcons.commandTimeout, size: 16),
-            label: Text(Localizations.localeOf(context).languageCode == 'en' ? 'Timed practice' : '考前复习'),
+            label: Text(Localizations.localeOf(context).languageCode == 'en' ? 'Exam review' : '考前复习'),
           ),
       ],
     );
@@ -631,14 +631,15 @@ class EduStudyDesk extends StatelessWidget {
                 onQuickPrompt!(topic);
                 return true;
               }),
-    onReplayTutorial: onReplayBoardTutorial ?? onOpenBoard,
+    onOpenBoard: onOpenBoard,
+    onReplayTutorial: onReplayBoardTutorial,
     fileReader: dropFileReader,
   );
 
-  Widget _observeTutorial(Widget card) {
-    final onDisplayed = onBoardTutorialDisplayed;
-    return onDisplayed == null ? card : _TutorialVisit(onDisplayed: onDisplayed, child: card);
-  }
+  Widget _observeTutorial(Widget card) => _TutorialVisit(
+    onDisplayed: onBoardTutorialDisplayed,
+    child: card,
+  );
 
   Widget _buildWideCenterpiece({required _DeskPalette palette, required bool diptych}) {
     if (!showBoardTutorial) {
@@ -693,7 +694,7 @@ class EduStudyDesk extends StatelessWidget {
 class _TutorialVisit extends StatefulWidget {
   const _TutorialVisit({required this.onDisplayed, required this.child});
 
-  final VoidCallback onDisplayed;
+  final VoidCallback? onDisplayed;
   final Widget child;
 
   @override
@@ -701,25 +702,49 @@ class _TutorialVisit extends StatefulWidget {
 }
 
 class _TutorialVisitState extends State<_TutorialVisit> {
+  bool _scheduled = false;
+  bool _reported = false;
+
   @override
   void initState() {
     super.initState();
+    _scheduleCheck();
+  }
+
+  @override
+  void didUpdateWidget(covariant _TutorialVisit oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onDisplayed == null) {
+      _reported = false;
+    } else if (!_reported) {
+      _scheduleCheck();
+    }
+  }
+
+  void _scheduleCheck() {
+    if (_scheduled || _reported || widget.onDisplayed == null) return;
+    _scheduled = true;
     WidgetsBinding.instance.addPostFrameCallback(_checkVisibility);
   }
 
   void _checkVisibility(Duration _) {
-    if (!mounted) return;
+    _scheduled = false;
+    if (!mounted || _reported) return;
+    final onDisplayed = widget.onDisplayed;
+    if (onDisplayed == null) return;
     if (TickerMode.valuesOf(context).enabled && isForegroundRoute(context) && _visible()) {
-      widget.onDisplayed();
+      _reported = true;
+      onDisplayed();
       return;
     }
     // Scrolling or uncovering an Offstage subtree need not rebuild the card.
     // Observe the next frame without requesting one, stopping on first exposure.
-    WidgetsBinding.instance.addPostFrameCallback(_checkVisibility);
+    _scheduleCheck();
   }
 
   bool _visible() {
-    final card = context.findRenderObject()! as RenderBox;
+    final card = context.findRenderObject();
+    if (card is! RenderBox || !card.hasSize || !card.attached) return false;
     final view = View.of(context);
     var visible = MatrixUtils.transformRect(card.getTransformTo(null), Offset.zero & card.size);
     visible = visible.intersect(Offset.zero & (view.physicalSize / view.devicePixelRatio));
@@ -1965,7 +1990,7 @@ class _FocusedStartersBlock extends StatelessWidget {
       spacing: 8,
       runSpacing: 8,
       children: [
-        for (final starter in eduDeskQuickStarters.where((s) => !s.triggersSprint || onStartSprint == null))
+        for (final starter in eduDeskQuickStarters)
           _StarterPill(
             key: starter.key,
             starter: starter,

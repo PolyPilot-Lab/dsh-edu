@@ -1,5 +1,4 @@
-// Unified drop-target wrapper combining desktop OS file drag-and-drop
-// (`DesktopFileDropService`) with Flutter's in-app `DragTarget`.
+// Native desktop OS file drag-and-drop target wrapper (`DesktopFileDropService`).
 
 import 'dart:async';
 import 'dart:typed_data';
@@ -8,19 +7,6 @@ import 'package:flutter/gestures.dart' show HitTestResult;
 import 'package:flutter/material.dart';
 
 import '../../desktop/desktop_file_drop.dart';
-import '../../state/attachments.dart' show DraftAttachment, attachmentBudgetProblem, attachmentProblem;
-
-/// Typed in-app drag payload accepted by [DesktopFileDropZone]'s `DragTarget`.
-@immutable
-final class EduDropFilePayload {
-  const EduDropFilePayload({
-    required this.name,
-    required this.bytes,
-  });
-
-  final String name;
-  final Uint8List bytes;
-}
 
 /// Callback for reading a dropped local path into memory; injectable in tests.
 typedef DesktopFileDropReader = Future<DesktopDroppedFileResult> Function(String path, {int heldBytes});
@@ -38,8 +24,9 @@ bool isForegroundRoute(BuildContext context) {
   return true;
 }
 
-/// Wraps [builder] with both native desktop OS file drag-and-drop support and
-/// Flutter's [DragTarget], surfacing a unified `isHovering` flag.
+/// Wraps [builder] with native desktop OS file drag-and-drop support,
+/// surfacing `isHovering` and toggling native drag acceptance only while this
+/// zone is enabled and on the foreground route.
 class DesktopFileDropZone extends StatefulWidget {
   const DesktopFileDropZone({
     super.key,
@@ -65,13 +52,14 @@ class DesktopFileDropZone extends StatefulWidget {
 class _DesktopFileDropZoneState extends State<DesktopFileDropZone> {
   final GlobalKey _zoneKey = GlobalKey();
   late final DesktopDropTargetRegistration _registration;
+  bool _dependenciesReady = false;
   bool _osHovering = false;
-  bool _flutterHovering = false;
   int _dropEpoch = 0;
   late Offset _hitPosition;
 
-  bool get _isHovering => widget.enabled && (_osHovering || _flutterHovering);
-  bool get _canDrop => mounted && widget.enabled && widget.onFileDropped != null && isForegroundRoute(context);
+  bool get _isHovering => widget.enabled && _osHovering;
+  bool get _canDrop =>
+      _dependenciesReady && mounted && widget.enabled && widget.onFileDropped != null && isForegroundRoute(context);
 
   @override
   void initState() {
@@ -91,14 +79,28 @@ class _DesktopFileDropZoneState extends State<DesktopFileDropZone> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _dependenciesReady = true;
+    // Subscribing to ModalRoute changes ensures pushing a dialog or another
+    // page disables native OS drag interception immediately.
+    if (!isForegroundRoute(context) && _osHovering) {
+      _osHovering = false;
+    }
+    DesktopFileDropService.instance.syncNativeEnabled();
+  }
+
+  @override
   void didUpdateWidget(covariant DesktopFileDropZone oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.enabled && !widget.enabled) {
       _dropEpoch++;
-      if (_osHovering || _flutterHovering) {
+      if (_osHovering) {
         _osHovering = false;
-        _flutterHovering = false;
       }
+    }
+    if (oldWidget.enabled != widget.enabled || (oldWidget.onFileDropped != null) != (widget.onFileDropped != null)) {
+      DesktopFileDropService.instance.syncNativeEnabled();
     }
   }
 
@@ -148,41 +150,10 @@ class _DesktopFileDropZoneState extends State<DesktopFileDropZone> {
 
   @override
   Widget build(BuildContext context) {
-    return DragTarget<EduDropFilePayload>(
-      onWillAcceptWithDetails: (details) {
-        final accept = _canDrop && details.data.bytes.isNotEmpty;
-        if (accept && !_flutterHovering) {
-          setState(() => _flutterHovering = true);
-        }
-        return accept;
-      },
-      onLeave: (_) {
-        if (_flutterHovering) {
-          setState(() => _flutterHovering = false);
-        }
-      },
-      onAcceptWithDetails: (details) {
-        if (_flutterHovering) {
-          setState(() => _flutterHovering = false);
-        }
-        if (!_canDrop) return;
-        _dropEpoch++;
-        final scope = widget.captureDropScope?.call();
-        if (scope?.isCurrent() == false) return;
-        final payload = details.data;
-        final file = DraftAttachment.sniff(payload.name, payload.bytes);
-        final issue = attachmentProblem(file) ?? attachmentBudgetProblem(scope?.heldBytes ?? 0, file);
-        if (issue != null) {
-          widget.onDropError?.call(issue);
-          return;
-        }
-        widget.onFileDropped?.call((name: payload.name, bytes: payload.bytes));
-      },
-      builder: (context, candidateData, _) => Listener(
-        key: _zoneKey,
-        behavior: HitTestBehavior.opaque,
-        child: widget.builder(context, _isHovering || (widget.enabled && candidateData.isNotEmpty)),
-      ),
+    return Listener(
+      key: _zoneKey,
+      behavior: HitTestBehavior.opaque,
+      child: widget.builder(context, _isHovering),
     );
   }
 }

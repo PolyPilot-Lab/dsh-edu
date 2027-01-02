@@ -20292,6 +20292,54 @@ abstract class L10n {
   /// **'声音'**
   String get desktopSoundsSection;
 
+  /// No description provided for @desktopDropInvalidPath.
+  ///
+  /// In zh, this message translates to:
+  /// **'未识别到有效文件路径'**
+  String get desktopDropInvalidPath;
+
+  /// No description provided for @desktopDropNotFound.
+  ///
+  /// In zh, this message translates to:
+  /// **'找不到文件「{name}」'**
+  String desktopDropNotFound(String name);
+
+  /// No description provided for @desktopDropSymlinkUnsupported.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂不支持直接拖入符号链接「{name}」，请拖入实际文件'**
+  String desktopDropSymlinkUnsupported(String name);
+
+  /// No description provided for @desktopDropDirectoryUnsupported.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂不支持直接拖入文件夹「{name}」，请拖入单个文件或图片'**
+  String desktopDropDirectoryUnsupported(String name);
+
+  /// No description provided for @desktopDropUnsupportedType.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂不支持直接拖入「{name}」，请拖入普通文件或图片'**
+  String desktopDropUnsupportedType(String name);
+
+  /// No description provided for @desktopDropEmptyFile.
+  ///
+  /// In zh, this message translates to:
+  /// **'文件「{name}」为空，无法导入'**
+  String desktopDropEmptyFile(String name);
+
+  /// No description provided for @desktopDropPermissionDenied.
+  ///
+  /// In zh, this message translates to:
+  /// **'无法读取文件「{name}」，请检查文件权限后重试'**
+  String desktopDropPermissionDenied(String name);
+
+  /// No description provided for @desktopDropReadFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'读取文件「{name}」失败，请改用点击上传'**
+  String desktopDropReadFailed(String name);
+
   /// No description provided for @desktopWindowTrayOpen.
   ///
   /// In zh, this message translates to:

@@ -31,6 +31,10 @@ class FlutterWindow : public Win32Window {
  private:
   void RegisterWindowsChannel();
   void RegisterDesktopDropChannel();
+  void SetDesktopDropEnabled(bool enabled);
+  void HandleDesktopDropCall(
+      const flutter::MethodCall<flutter::EncodableValue>& call,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
   void HandleDropFiles(HWND hwnd, HDROP hdrop);
   void HandleWindowsCall(
       const flutter::MethodCall<flutter::EncodableValue>& call,
@@ -57,6 +61,7 @@ class FlutterWindow : public Win32Window {
   // Native `dsh/desktop_drop` channel (Explorer drag-and-drop into Flutter).
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       desktop_drop_channel_;
+  bool desktop_drop_enabled_ = false;
   WindowsTray tray_;
   HICON desk_small_ = nullptr;
   HICON desk_large_ = nullptr;

@@ -16,6 +16,7 @@ import 'package:dsh_app/launch/launch_state.dart';
 import 'package:dsh_app/state/attachments.dart';
 import 'package:dsh_app/state/compose_inbox.dart';
 import 'package:dsh_app/state/composer_quote.dart';
+import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/draft_store.dart';
 import 'package:dsh_app/state/drawer_view_state.dart';
 import 'package:dsh_app/state/edu_board_split_state.dart';
@@ -28,6 +29,7 @@ import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/board/edu_home_blank_board_card.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/composer.dart';
+import 'package:dsh_app/ui/chat/empty_state.dart' show eduDefaultSuggestions;
 import 'package:dsh_app/ui/common/desktop_file_drop_zone.dart';
 import 'package:dsh_app/ui/edu/edu_bookshelf_drawer.dart';
 import 'package:dsh_app/ui/edu/edu_material_intake_sheet.dart';
@@ -208,6 +210,7 @@ void main() {
                         onImportMaterial: () {},
                         onDropFile: (_) {},
                         onSubmitTopic: (_) => true,
+                        onOpenBoard: () {},
                         onReplayTutorial: () {},
                       ),
                     ),
@@ -225,15 +228,17 @@ void main() {
           expect(find.byKey(EduHomeBlankBoardCard.topicFieldKey), findsOneWidget);
           expect(find.byKey(EduHomeBlankBoardCard.submitTopicKey), findsOneWidget);
           expect(find.byKey(EduHomeBlankBoardCard.replayTutorialKey), findsOneWidget);
+          expect(find.byKey(EduHomeBlankBoardCard.expandBoardKey), findsOneWidget);
         }
       }
     });
 
-    testWidgets('handles click upload, OS drag-hover & drop, Flutter DragTarget drop, topic submit & replay', (
+    testWidgets('handles click upload, OS drag-hover & drop, topic submit, expand & replay', (
       tester,
     ) async {
       _setViewport(tester, const Size(1024, 768));
       var imports = 0;
+      var expands = 0;
       var replays = 0;
       final submittedTopics = <String>[];
       final droppedFiles = <({String name, Uint8List bytes})>[];
@@ -242,37 +247,25 @@ void main() {
       await tester.pumpWidget(
         testApp(
           Scaffold(
-            body: Column(
-              children: [
-                Draggable<EduDropFilePayload>(
-                  data: EduDropFilePayload(name: 'dragged.png', bytes: _tinyPng),
-                  feedback: const SizedBox(width: 24, height: 24),
-                  child: const ColoredBox(
-                    key: ValueKey('drag-source'),
-                    color: Colors.blue,
-                    child: SizedBox(width: 40, height: 40),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: EduHomeBlankBoardCard(
-                    onImportMaterial: () => imports++,
-                    onReplayTutorial: () => replays++,
-                    onSubmitTopic: (topic) {
-                      submittedTopics.add(topic);
-                      return true;
-                    },
-                    onDropFile: droppedFiles.add,
-                    onDropError: dropErrors.add,
-                    fileReader: (path, {heldBytes = 0}) async {
-                      if (path.endsWith('bad.bin')) {
-                        return const DesktopDroppedFileResult.error('文件「bad.bin」为空，无法导入');
-                      }
-                      return DesktopDroppedFileResult.ok('线性代数讲义.pdf', Uint8List.fromList([1, 2, 3, 4]));
-                    },
-                  ),
-                ),
-              ],
+            body: Padding(
+              padding: const EdgeInsets.all(24),
+              child: EduHomeBlankBoardCard(
+                onImportMaterial: () => imports++,
+                onOpenBoard: () => expands++,
+                onReplayTutorial: () => replays++,
+                onSubmitTopic: (topic) {
+                  submittedTopics.add(topic);
+                  return true;
+                },
+                onDropFile: droppedFiles.add,
+                onDropError: dropErrors.add,
+                fileReader: (path, {heldBytes = 0}) async {
+                  if (path.endsWith('bad.bin')) {
+                    return const DesktopDroppedFileResult.error('文件「bad.bin」为空，无法导入');
+                  }
+                  return DesktopDroppedFileResult.ok('线性代数讲义.pdf', Uint8List.fromList([1, 2, 3, 4]));
+                },
+              ),
             ),
           ),
         ),
@@ -315,22 +308,7 @@ void main() {
       await tester.pump();
       expect(dropErrors, ['文件「bad.bin」为空，无法导入']);
 
-      // 4. Flutter in-app DragTarget drop works too.
-      final sourceCenter = tester.getCenter(find.byKey(const ValueKey('drag-source')));
-      final gesture = await tester.startGesture(sourceCenter);
-      await tester.pump();
-      // Move past kTouchSlop so Draggable enters active drag before landing on target.
-      await gesture.moveTo(Offset(sourceCenter.dx, sourceCenter.dy + 24));
-      await tester.pump();
-      await gesture.moveTo(dropCenter);
-      await tester.pump();
-      expect(find.text('松开上传'), findsOneWidget);
-      await gesture.up();
-      await tester.pump();
-      expect(droppedFiles.length, 2);
-      expect(droppedFiles.last.name, 'dragged.png');
-
-      // 5. Enter topic & submit via button, then via Enter key.
+      // 4. Enter topic & submit via button, then via Enter key.
       await tester.enterText(find.byKey(EduHomeBlankBoardCard.topicFieldKey), '  傅里叶级数  ');
       await tester.pump();
       await tester.tap(find.byKey(EduHomeBlankBoardCard.submitTopicKey));
@@ -346,7 +324,11 @@ void main() {
       await tester.pump();
       expect(submittedTopics, ['傅里叶级数', '特征值几何意义']);
 
-      // 6. Replay tutorial action.
+      // 5. Expand whiteboard & replay tutorial actions.
+      await tester.tap(find.byKey(EduHomeBlankBoardCard.expandBoardKey));
+      await tester.pump();
+      expect(expands, 1);
+
       await tester.tap(find.byKey(EduHomeBlankBoardCard.replayTutorialKey));
       await tester.pump();
       expect(replays, 1);
@@ -444,6 +426,8 @@ void main() {
     ) async {
       for (final vp in [const Size(390, 844), const Size(640, 818), const Size(1024, 768), const Size(1280, 818)]) {
         _setViewport(tester, vp);
+        var opens = 0;
+        var replays = 0;
         await tester.pumpWidget(
           testApp(
             Builder(
@@ -453,11 +437,11 @@ void main() {
                   body: EduStudyDesk(
                     showBoardTutorial: false,
                     now: DateTime(2026, 4, 12, 15, 0),
-                    onOpenBoard: () {},
+                    onOpenBoard: () => opens++,
                     onImportMaterial: () {},
                     onDropFile: (_) {},
                     onSubmitBoardTopic: (_) => true,
-                    onReplayBoardTutorial: () {},
+                    onReplayBoardTutorial: () => replays++,
                     onQuickPrompt: (_) {},
                   ),
                 ),
@@ -474,6 +458,14 @@ void main() {
         expect(find.byKey(EduStudyDesk.importCardKey), findsNothing);
         expect(find.byKey(EduStudyDesk.importPrimaryKey), findsNothing);
         expect(find.byType(EduBoardHeroTile), findsNothing);
+        // Both expand and tutorial replay actions are wired on the blank whiteboard.
+        expect(find.byKey(EduHomeBlankBoardCard.expandBoardKey), findsOneWidget);
+        await tester.tap(find.byKey(EduHomeBlankBoardCard.expandBoardKey));
+        await tester.pump();
+        expect(opens, 1);
+        await tester.tap(find.byKey(EduHomeBlankBoardCard.replayTutorialKey));
+        await tester.pump();
+        expect(replays, 1);
         // Outer Study Desk frame stays preserved with concise copy.
         expect(find.text('下午好'), findsOneWidget);
         expect(find.text('解题提示'), findsOneWidget);
@@ -483,13 +475,48 @@ void main() {
     });
 
     test('rewritten quick starter prompts preserve hint-only / source-lookup intent and study milestone matching', () {
-      const hintPrompt = '只提示下一步，暂不显示完整解答。题目：求 f(x) = x^2 * sin(x) 的导数';
-      const sourcePrompt = '请查找讲义中的相关原文，并标明出处和页码。查询内容：拉格朗日中值定理';
+      final deskHint = eduDeskQuickStarters.firstWhere((s) => s.id == 'hint').prompt;
+      final deskSource = eduDeskQuickStarters.firstWhere((s) => s.id == 'source').prompt;
+      final emptyHint = eduDefaultSuggestions.firstWhere((s) => s.label == '解题提示').prompt;
+      final emptySource = eduDefaultSuggestions.firstWhere((s) => s.label == '查找讲义原文').prompt;
+
+      expect(emptyHint, deskHint);
+      expect(emptySource, deskSource);
+
+      final hintPrompt = '$deskHint求 f(x) = x^2 * sin(x) 的导数';
+      final sourcePrompt = '$deskSource拉格朗日中值定理';
 
       expect(detectEduLearningIntent(hintPrompt), EduLearningIntent.none);
       expect(detectEduLearningIntent(sourcePrompt), EduLearningIntent.none);
       expect(eduCountsAsStudySubmission(hintPrompt), isTrue);
       expect(eduCountsAsStudySubmission(sourcePrompt), isTrue);
+    });
+
+    testWidgets('tutorial hero state identity is preserved when onBoardTutorialDisplayed activates', (tester) async {
+      _setViewport(tester, const Size(1280, 818));
+      var displays = 0;
+
+      Widget buildDesk(VoidCallback? onDisplayed) => testApp(
+        Scaffold(
+          body: EduStudyDesk(
+            showBoardTutorial: true,
+            onBoardTutorialDisplayed: onDisplayed,
+            onOpenBoard: () {},
+            onStartBoardLecture: () {},
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(buildDesk(null));
+      await tester.pump();
+      final before = tester.state(find.byType(EduBoardHeroTile));
+      expect(displays, 0);
+
+      await tester.pumpWidget(buildDesk(() => displays++));
+      await pumpFrames(tester, 4);
+      final after = tester.state(find.byType(EduBoardHeroTile));
+      expect(identical(before, after), isTrue);
+      expect(displays, 1);
     });
   });
 
@@ -808,7 +835,17 @@ void main() {
       expect(find.text('今天想学点什么？'), findsOneWidget);
       expect(find.byType(EduBoardHeroTile), findsNothing);
 
-      // 3. Replaying tutorial opens the interactive tutorial board without reverting home back to tutorial mode.
+      // 3. Expanding from the blank whiteboard opens the whiteboard cleanly and closes back to blank board.
+      await tester.tap(find.byKey(EduHomeBlankBoardCard.expandBoardKey));
+      await pumpFrames(tester, 12);
+      expect(find.byType(EduBoardPage), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('edu-board-close')));
+      await pumpFrames(tester, 8);
+      expect(find.byKey(EduStudyDesk.blankBoardCardKey), findsOneWidget);
+      expect(find.text('今天想学点什么？'), findsOneWidget);
+
+      // 4. Replaying tutorial opens the interactive tutorial board without reverting home back to tutorial mode.
       await tester.tap(find.byKey(EduHomeBlankBoardCard.replayTutorialKey));
       await pumpFrames(tester, 12);
       expect(find.byType(EduBoardPage), findsOneWidget);
@@ -819,7 +856,7 @@ void main() {
       expect(find.byKey(EduStudyDesk.blankBoardCardKey), findsOneWidget);
       expect(find.text('今天想学点什么？'), findsOneWidget);
 
-      // 4. Submitting a topic from the blank whiteboard creates a session and sends a whiteboard lecture prompt.
+      // 5. Submitting a topic from the blank whiteboard creates a session and sends a whiteboard lecture prompt.
       await tester.enterText(find.byKey(EduHomeBlankBoardCard.topicFieldKey), '傅里叶级数');
       await tester.pump();
       await tester.tap(find.byKey(EduHomeBlankBoardCard.submitTopicKey));
@@ -870,6 +907,107 @@ void main() {
       drop();
       await pumpFrames(tester, 4);
       expect(find.byType(EduMaterialIntakeSheet), findsOneWidget);
+    });
+
+    testWidgets('returning visit never flashes EduBoardHeroTile on frame 1 while preferences hydrate', (tester) async {
+      SharedPreferences.setMockInitialValues({'edu_board.home_tutorial_seen.v1': true});
+      _setViewport(tester, const Size(1280, 820));
+      mockClipboard(tester);
+      final harness = ChatHarness();
+      await tester.pumpWidget(
+        testApp(
+          const ChatScreen(),
+          overrides: [
+            ...harness.overrides,
+            drawerScopeProvider.overrideWithValue(null),
+            eduEditionProvider.overrideWithValue(true),
+            eduBookshelfRepoProvider.overrideWithValue(_InMemoryBookshelfRepo()),
+            studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
+          ],
+        ),
+      );
+      // Assert immediately on frame 1 before async SharedPreferences completes.
+      expect(find.byType(EduBoardHeroTile), findsNothing);
+      expect(find.byKey(EduStudyDesk.blankBoardCardKey), findsOneWidget);
+
+      await pumpFrames(tester, 8);
+      expect(find.byType(EduBoardHeroTile), findsNothing);
+      expect(find.byKey(EduStudyDesk.blankBoardCardKey), findsOneWidget);
+    });
+
+    testWidgets('first-visit tutorial stays unseen while disconnected and persists once connected', (tester) async {
+      _setViewport(tester, const Size(1280, 820));
+      mockClipboard(tester);
+      final harness = ChatHarness(connected: false);
+      final bookshelf = _InMemoryBookshelfRepo();
+
+      Widget buildApp(AsyncValue<HostConnection?> connection) => testApp(
+        Builder(
+          builder: (context) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(disableAnimations: true),
+            child: const ChatScreen(),
+          ),
+        ),
+        overrides: [
+          activeConnectionProvider.overrideWithValue(connection),
+          ...harness.overrides.sublist(1),
+          drawerScopeProvider.overrideWithValue(null),
+          eduEditionProvider.overrideWithValue(true),
+          eduBookshelfRepoProvider.overrideWithValue(bookshelf),
+          studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
+        ],
+      );
+
+      await tester.pumpWidget(buildApp(const AsyncLoading<HostConnection?>()));
+      await pumpFrames(tester, 8);
+      expect(find.byType(EduBoardHeroTile), findsOneWidget);
+      expect(await EduBoardStore.loadHomeTutorialSeen(), isFalse);
+
+      // Once connected, the already-mounted tutorial records first-visit exposure.
+      await tester.pumpWidget(buildApp(AsyncData<HostConnection?>(fakeConnection)));
+      await pumpFrames(tester, 8);
+      expect(await EduBoardStore.loadHomeTutorialSeen(), isTrue);
+    });
+
+    testWidgets('blank board topic submit refuses to mutate composer when connection drops', (tester) async {
+      await EduBoardStore.saveHomeTutorialSeen();
+      _setViewport(tester, const Size(1280, 820));
+      mockClipboard(tester);
+      final harness = ChatHarness();
+      final bookshelf = _InMemoryBookshelfRepo();
+
+      Widget buildApp(AsyncValue<HostConnection?> connection) => testApp(
+        Builder(
+          builder: (context) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(disableAnimations: true),
+            child: const ChatScreen(),
+          ),
+        ),
+        overrides: [
+          activeConnectionProvider.overrideWithValue(connection),
+          ...harness.overrides.sublist(1),
+          drawerScopeProvider.overrideWithValue(null),
+          eduEditionProvider.overrideWithValue(true),
+          eduBookshelfRepoProvider.overrideWithValue(bookshelf),
+          studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
+        ],
+      );
+
+      await tester.pumpWidget(buildApp(AsyncData<HostConnection?>(fakeConnection)));
+      await pumpFrames(tester, 8);
+
+      final topic = find.byKey(EduHomeBlankBoardCard.topicFieldKey);
+      await tester.enterText(topic, '拉格朗日中值定理');
+      await tester.pump();
+
+      final desk = tester.widget<EduStudyDesk>(find.byType(EduStudyDesk));
+      // Simulate connection drop right before submit callback fires.
+      await tester.pumpWidget(buildApp(const AsyncData<HostConnection?>(null)));
+      await tester.pump();
+
+      expect(desk.onSubmitBoardTopic!('拉格朗日中值定理'), isFalse);
+      expect(tester.widget<Composer>(find.byType(Composer)).controller.text, isEmpty);
+      expect(harness.sessions.creates, 0);
     });
   });
 }

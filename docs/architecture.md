@@ -118,7 +118,7 @@ app/lib/main.dart (帧探针 -> 并行加载语言/LaunchController/LocalPaths -
   - **Android 专有/特权**：`dsh/phone`（+ `/events`、`/preview`、`/operator`、`/trace`）、`dsh/update`、`dsh/pet_overlay`（iOS 仅支持 PiP 子集）、`dsh/dynamic_color`、`dsh/companion`、`dsh/companion/always_on`、`dsh/companion_embeddings`、`dsh/companion_maps`、`dsh/companion_reminders`、`dsh/companion_screen/state`、`dsh/feel`（iOS 亦有）、`dsh/media_video`（OHOS 亦有）、`dsh/picture_shortcut`（OHOS 亦有）、`dsh/web-files`（OHOS 亦有），以及 `io.github.ccch1mneyyy.dsh_app/remote_background`。
   - **iOS 专有**：`dsh/guest`（+ `/events`）、`dsh/phone_link`（+ `/events`）、`dsh/startup`（以及 `dsh/phone` 子集）。
   - **HarmonyOS 专有**：`dsh/attachment-files`、`dsh/authorized-workspaces`、`dsh/paste`、`dsh/secrets`、`dsh/streaming_asr`。
-  - **桌面专有**：`dsh/windows`、`dsh/desktop_drop`（macOS / Windows 原生文件拖放，按 `isDesktop` 门控）。
+  - **桌面专有**：`dsh/windows`、`dsh/desktop_drop`（macOS / Windows 原生文件拖放，按 `isDesktop && eduEdition` 与活跃前台拖放区 `setEnabled` 动态门控）。
 
 ### 2.2 统一连接装配与对话事件流
 

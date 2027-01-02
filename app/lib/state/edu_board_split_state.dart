@@ -886,22 +886,17 @@ final eduBoardAdvanceModeProvider =
 /// - First visit ([showTutorial] = true): interactive whiteboard tutorial.
 /// - Subsequent visits ([showTutorial] = false): blank whiteboard with
 ///   "今天想学点什么？" and the drop/click upload & topic input widget.
+///
+/// Defaults [showTutorial] to `false` while [loaded] is `false` so returning
+/// visits never flash the first-visit tutorial while preferences hydrate.
 final class EduHomeBoardTutorialState {
   const EduHomeBoardTutorialState({
-    this.showTutorial = true,
+    this.showTutorial = false,
     this.loaded = false,
   });
 
   final bool showTutorial;
   final bool loaded;
-
-  EduHomeBoardTutorialState copyWith({
-    bool? showTutorial,
-    bool? loaded,
-  }) => EduHomeBoardTutorialState(
-    showTutorial: showTutorial ?? this.showTutorial,
-    loaded: loaded ?? this.loaded,
-  );
 
   @override
   bool operator ==(Object other) =>

@@ -105,7 +105,6 @@ bool FlutterWindow::OnCreate() {
   RegisterWindowsChannel();
   RegisterDesktopDropChannel();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
-  ::DragAcceptFiles(GetHandle(), TRUE);
 
   // Dart shows the window once it has put it where it was last (lib/desktop/window.dart);
   // showing it here would flash it at the default place first. If Dart never does, the
@@ -146,6 +145,9 @@ void FlutterWindow::OnDestroy() {
     windows_channel_->SetMethodCallHandler(nullptr);
     windows_channel_.reset();
   }
+  if (desktop_drop_enabled_) {
+    SetDesktopDropEnabled(false);
+  }
   if (desktop_drop_channel_) {
     desktop_drop_channel_->SetMethodCallHandler(nullptr);
     desktop_drop_channel_.reset();
@@ -173,10 +175,54 @@ void FlutterWindow::RegisterDesktopDropChannel() {
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           flutter_controller_->engine()->messenger(), kDesktopDropChannelName,
           &flutter::StandardMethodCodec::GetInstance());
+  // Keep Explorer drag acceptance off until Dart activates a foreground EDU
+  // drop zone so non-EDU builds and non-drop screens never intercept drags.
+  desktop_drop_channel_->SetMethodCallHandler(
+      [this](const auto& call, auto result) {
+        HandleDesktopDropCall(call, std::move(result));
+      });
+}
+
+void FlutterWindow::SetDesktopDropEnabled(bool enabled) {
+  desktop_drop_enabled_ = enabled;
+  HWND hwnd = GetHandle();
+  if (hwnd != nullptr) {
+    ::DragAcceptFiles(hwnd, enabled ? TRUE : FALSE);
+  }
+}
+
+void FlutterWindow::HandleDesktopDropCall(
+    const flutter::MethodCall<flutter::EncodableValue>& call,
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  if (call.method_name() == "setEnabled") {
+    bool enabled = false;
+    if (const auto* args =
+            call.arguments()
+                ? std::get_if<flutter::EncodableMap>(call.arguments())
+                : nullptr) {
+      if (const auto* raw = FindValue(args, "enabled")) {
+        if (const auto* value = std::get_if<bool>(raw)) {
+          enabled = *value;
+        }
+      }
+    } else if (call.arguments()) {
+      if (const auto* value = std::get_if<bool>(call.arguments())) {
+        enabled = *value;
+      }
+    }
+    SetDesktopDropEnabled(enabled);
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+  result->NotImplemented();
 }
 
 void FlutterWindow::HandleDropFiles(HWND hwnd, HDROP hdrop) {
   if (hdrop == nullptr) return;
+  if (!desktop_drop_enabled_ || !desktop_drop_channel_) {
+    ::DragFinish(hdrop);
+    return;
+  }
   POINT pt{0, 0};
   const BOOL has_point = ::DragQueryPoint(hdrop, &pt);
   const UINT count = ::DragQueryFileW(hdrop, 0xFFFFFFFF, nullptr, 0);

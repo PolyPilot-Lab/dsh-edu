@@ -1,5 +1,5 @@
 import Cocoa
-import FlutterMacOS
+@preconcurrency import FlutterMacOS
 
 #if !DSH_CLT
 @main
@@ -27,6 +27,7 @@ final class AppDelegate: FlutterAppDelegate {
 
   override func applicationWillTerminate(_ notification: Notification) {
     companionVoice?.dispose()
+    (mainFlutterWindow as? DesktopDropWindow)?.detachDesktopDrop()
   }
 
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -117,15 +118,61 @@ private extension AppDelegate {
 /// Shared AppKit window base for both Xcode (`MainFlutterWindow`) and CLT
 /// (`tooling/desktop/macos/clt/main.swift`) builds, forwarding Finder file drags
 /// onto the `dsh/desktop_drop` channel with logical Flutter viewport coordinates.
+///
+/// Drag registration starts disabled so non-EDU builds (`DSH_EDU_EDITION=false`)
+/// and non-drop screens never advertise or swallow OS file drags; Dart enables
+/// it via `setEnabled` only while an active foreground drop zone is mounted.
 class DesktopDropWindow: NSWindow {
   private var desktopDropChannel: FlutterMethodChannel?
+  private var desktopDropEnabled = false
+  private var dragHasFileURLs = false
 
   func attachDesktopDrop(messenger: FlutterBinaryMessenger) {
-    desktopDropChannel = FlutterMethodChannel(
+    let channel = FlutterMethodChannel(
       name: "dsh/desktop_drop",
       binaryMessenger: messenger
     )
-    registerForDraggedTypes([.fileURL])
+    desktopDropChannel = channel
+    setDesktopDropEnabled(false)
+    channel.setMethodCallHandler { [weak self] call, result in
+      MainActor.assumeIsolated {
+        guard let self else {
+          result(false)
+          return
+        }
+        switch call.method {
+        case "setEnabled":
+          let enabled: Bool
+          if let args = call.arguments as? [String: Any], let value = args["enabled"] as? Bool {
+            enabled = value
+          } else if let value = call.arguments as? Bool {
+            enabled = value
+          } else {
+            enabled = false
+          }
+          self.setDesktopDropEnabled(enabled)
+          result(true)
+        default:
+          result(FlutterMethodNotImplemented)
+        }
+      }
+    }
+  }
+
+  func detachDesktopDrop() {
+    desktopDropChannel?.setMethodCallHandler(nil)
+    desktopDropChannel = nil
+    setDesktopDropEnabled(false)
+  }
+
+  private func setDesktopDropEnabled(_ enabled: Bool) {
+    desktopDropEnabled = enabled
+    dragHasFileURLs = false
+    if enabled {
+      registerForDraggedTypes([.fileURL])
+    } else {
+      unregisterDraggedTypes()
+    }
   }
 
   private func extractFilePaths(from sender: NSDraggingInfo) -> [String] {
@@ -158,22 +205,33 @@ class DesktopDropWindow: NSWindow {
   }
 
   @objc func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-    guard !extractFilePaths(from: sender).isEmpty else { return [] }
+    guard desktopDropEnabled else { return [] }
+    dragHasFileURLs = !extractFilePaths(from: sender).isEmpty
+    guard dragHasFileURLs else { return [] }
     sendDropEvent("entered", sender: sender, includePaths: false)
     return .copy
   }
 
   @objc func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-    guard !extractFilePaths(from: sender).isEmpty else { return [] }
+    guard desktopDropEnabled, dragHasFileURLs else { return [] }
     sendDropEvent("updated", sender: sender, includePaths: false)
     return .copy
   }
 
   @objc func draggingExited(_ sender: NSDraggingInfo?) {
+    let hadFiles = dragHasFileURLs
+    dragHasFileURLs = false
+    guard desktopDropEnabled, hadFiles else { return }
     sendDropEvent("exited", sender: sender, includePaths: false)
   }
 
+  @objc func draggingEnded(_ sender: NSDraggingInfo) {
+    dragHasFileURLs = false
+  }
+
   @objc func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    defer { dragHasFileURLs = false }
+    guard desktopDropEnabled else { return false }
     let paths = extractFilePaths(from: sender)
     guard !paths.isEmpty else { return false }
     sendDropEvent("dropped", sender: sender, includePaths: true)

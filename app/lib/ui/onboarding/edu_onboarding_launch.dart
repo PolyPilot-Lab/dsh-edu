@@ -87,7 +87,7 @@ final RegExp _kStudyMathExprRe = RegExp(
 ///
 /// Intentionally decoupled from `detectEduLearningIntent` (which suppresses
 /// automatic whiteboard popups for hint-only / closed-book / text-only prompts):
-/// - Hint-only study prompts (e.g. Study Desk "只给一步提示" + derivative problem)
+/// - Hint-only study prompts (e.g. Study Desk "解题提示" + derivative problem)
 ///   DO count as real study questions even though they skip auto-whiteboard popups.
 /// - Ordinary identity/chitchat questions (e.g. "你的名字是什么？", "你好") do NOT.
 bool eduCountsAsStudySubmission(

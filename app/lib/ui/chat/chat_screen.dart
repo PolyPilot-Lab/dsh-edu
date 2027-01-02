@@ -74,6 +74,7 @@ import '../../state/drawer_view_state.dart';
 import '../../state/edu_board_split_state.dart';
 import '../../state/edu_edition.dart';
 import '../../state/edu_host_scope.dart';
+import '../../state/edu_material_intake_guard.dart';
 import '../../state/edu_onboarding_state.dart';
 import '../../state/engine_control.dart';
 import '../../state/engine_settings_state.dart' show engineSettingsProvider;
@@ -1815,7 +1816,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   bool _submitHomeBoardTopic(String rawTopic) {
     final topic = rawTopic.trim();
-    if (topic.isEmpty || !mounted || ref.read(currentSessionProvider) != null || _draftKey != 'new') return false;
+    if (topic.isEmpty ||
+        !mounted ||
+        ref.read(currentSessionProvider) != null ||
+        _draftKey != 'new' ||
+        ref.read(activeConnectionProvider).value?.hasDsh != true) {
+      return false;
+    }
     final store = ref.read(draftStoreProvider);
     if (_creating != null || _syncWait != null || ref.read(eduMaterialIntakeGuardProvider).busy || !store.loaded) {
       _composerToast('正在处理上一项操作，请稍后再开始白板讲解');
@@ -3719,7 +3726,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                       ),
                                       boardSurface: activeSurface,
                                       showBoardTutorial: deskBoardTutorial.showTutorial,
-                                      onBoardTutorialDisplayed: deskBoardTutorial.loaded
+                                      onBoardTutorialDisplayed: connected && deskBoardTutorial.loaded
                                           ? ref.read(eduHomeBoardTutorialProvider.notifier).markFirstVisitDisplayed
                                           : null,
                                       dueRetestCount: deskLedger.dueRetestCount(),
@@ -3739,7 +3746,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                       ),
                                       onImportMaterial: () => unawaited(_openMaterialIntake()),
                                       captureDropScope: _captureMaterialDrop,
-                                      onDropFile: (file) => unawaited(_openMaterialIntake(initialFile: file)),
+                                      onDropFile: deskBoardTutorial.loaded
+                                          ? (file) => unawaited(_openMaterialIntake(initialFile: file))
+                                          : null,
                                       onDropFileError: _composerToast,
                                       onSubmitBoardTopic: _submitHomeBoardTopic,
                                       onStartSprint: () => unawaited(_startQuickSprint()),
