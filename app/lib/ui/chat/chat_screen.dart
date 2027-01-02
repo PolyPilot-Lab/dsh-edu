@@ -736,8 +736,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _creating = null;
     _syncWait = null;
     _composerToastWait?.cancel();
-    _cornerToastHandle?.dismiss();
-    _cornerToastHandle = null;
     if (_voice.active) unawaited(_voice.cancel());
     _mentions.dismiss();
     _dismissedSlashText = null;
@@ -782,12 +780,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _boardTurn = null;
       ref.read(eduBoardAutoPromptProvider.notifier).clear();
       ref.read(eduBoardChatRailUnreadProvider.notifier).clear();
+      _dismissCornerToast();
       _switchDraft(next);
     });
     // Repointing an SSH profile can keep both the client and the session ID.
     void retireConnection() {
       _dropPreparedPhoneSkill();
       _draftScope = Object();
+      _dismissCornerToast();
       _sendingLessons.clear();
       _declinedBoardTurns.clear();
       _boardTurn = null;
@@ -1007,21 +1007,40 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   ComposerCornerNoticeHandle? _cornerToastHandle;
-  ThemeData? _cornerToastTheme;
-  double? _cornerToastTop;
+  final _cornerToastHeader = GlobalKey();
+
+  void _dismissCornerToast() {
+    _cornerToastHandle?.dismiss();
+    _cornerToastHandle = null;
+  }
 
   /// Shows a compact top-right confirmation popup tinted to the active
   /// environment rather than a full-width bottom SnackBar banner.
   void _composerCornerToast(String message) {
     _composerToastWait?.cancel();
+    final scope = _draftScope;
+    final origin = ComposeOrigin.capture(ref);
+    // A reconnect can keep both the selected client and its draft.
+    final mux = ref.read(activeConnectionProvider).value?.client.mux;
+    final generation = mux?.generation;
+    bool generationChanged() => !identical(generation, mux?.generation);
     WidgetsBinding.instance
       ..addPostFrameCallback((_) {
-        if (!mounted) return;
+        if (!mounted || !identical(scope, _draftScope) || !origin.isCurrent(ref) || generationChanged()) return;
+        final headerContext = _cornerToastHeader.currentContext;
+        if (headerContext == null) return;
+        // The sprint bar can wrap in a narrow rail. Measure the whole header in overlay coordinates.
+        final header = headerContext.findRenderObject() as RenderBox;
+        final overlay = Overlay.maybeOf(context)?.context.findRenderObject();
+        final top = ChatChrome.typingOf(context)
+            ? ChatChrome.headerHeightOf(context, typing: true)
+            : header.localToGlobal(Offset(0, header.size.height), ancestor: overlay).dy;
         _cornerToastHandle = showComposerCornerToast(
           context,
           message,
-          topOffset: _cornerToastTop,
-          theme: _cornerToastTheme ?? Theme.of(context),
+          topOffset: top + composerToastGap,
+          theme: Theme.of(headerContext),
+          dismissOn: mux?.states.where((_) => generationChanged()),
         );
       })
       ..ensureVisualUpdate();
@@ -1080,8 +1099,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _creating = null;
     _syncWait = null;
     _composerToastWait?.cancel();
-    _cornerToastHandle?.dismiss();
-    _cornerToastHandle = null;
+    _dismissCornerToast();
     _input.removeListener(_updateSlashDraft);
     _slashDraft.dispose();
     _input.removeListener(_saveDraft);
@@ -3629,8 +3647,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               edu: edu,
             );
             final headerHeight = ChatChrome.headerHeightOf(railContext, typing: typing);
-            _cornerToastTheme = railEffectiveTheme;
-            _cornerToastTop = headerHeight > 0 ? headerHeight + 6.0 : null;
             final sprintTextScale = MediaQuery.textScalerOf(railContext).scale(1.0);
             final sprintTopInset = activeSprint != null ? (116.0 * sprintTextScale).clamp(116.0, 156.0) : 0.0;
             final chatHeader = ChatHeader(
@@ -3917,7 +3933,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                 ),
                               ),
                         pluginOverlay: _ZeroInsetPluginOverlay(sessionId: sessionId),
-                        header: headerWidget,
+                        header: KeyedSubtree(key: _cornerToastHeader, child: headerWidget),
                         palette: ListenableBuilder(
                           listenable: Listenable.merge([_slashDraft, _mentions]),
                           builder: (paletteContext, _) {

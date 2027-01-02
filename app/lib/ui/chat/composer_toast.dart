@@ -73,9 +73,7 @@ ComposerCornerNoticeHandle? _activeCornerNotice;
 
 /// Dismisses any currently visible top-right composer corner notice.
 void dismissComposerCornerToast() {
-  final current = _activeCornerNotice;
-  _activeCornerNotice = null;
-  current?.dismiss();
+  _activeCornerNotice?.dismiss();
 }
 
 /// Shows [message] as a compact top-right corner popup tinted to match the
@@ -83,13 +81,14 @@ void dismissComposerCornerToast() {
 /// full-width bottom SnackBar banner.
 ///
 /// Replaces any previously visible corner notice, stays clear of the composer,
-/// dismisses on tap, and auto-dismisses after [briefNoticeDuration].
+/// dismisses on tap or a [dismissOn] event, and expires after [composerCornerNoticeDuration].
 ComposerCornerNoticeHandle? showComposerCornerToast(
   BuildContext context,
   String message, {
   double? topOffset,
   ThemeData? theme,
   Duration? duration,
+  Stream<void>? dismissOn,
 }) {
   final overlay = Overlay.maybeOf(context, rootOverlay: false) ?? Overlay.maybeOf(context, rootOverlay: true);
   if (overlay == null) return null;
@@ -104,25 +103,21 @@ ComposerCornerNoticeHandle? showComposerCornerToast(
   final resolvedDuration = duration ?? composerCornerNoticeDuration(message);
 
   late final OverlayEntry entry;
-  Timer? timer;
-  var removed = false;
+  late final Timer timer;
+  StreamSubscription<void>? dismissal;
   late final ComposerCornerNoticeHandle handle;
 
-  void removeEntry() {
-    if (removed) return;
-    removed = true;
-    timer?.cancel();
-    timer = null;
+  handle = ComposerCornerNoticeHandle._(() {
+    timer.cancel();
+    unawaited(dismissal?.cancel());
     if (identical(_activeCornerNotice, handle)) {
       _activeCornerNotice = null;
     }
-    if (entry.mounted) {
-      entry.remove();
-    }
-  }
-
-  handle = ComposerCornerNoticeHandle._(removeEntry);
-  _activeCornerNotice = handle;
+    // The overlay owns the entry immediately, even before its first build.
+    entry
+      ..remove()
+      ..dispose();
+  });
 
   entry = OverlayEntry(
     builder: (overlayContext) {
@@ -137,7 +132,7 @@ ComposerCornerNoticeHandle? showComposerCornerToast(
           child: _CornerNoticePopup(
             message: message,
             maxWidth: maxPopupWidth,
-            onDismiss: removeEntry,
+            onDismiss: handle.dismiss,
           ),
         ),
       );
@@ -145,7 +140,9 @@ ComposerCornerNoticeHandle? showComposerCornerToast(
   );
 
   overlay.insert(entry);
-  timer = Timer(resolvedDuration, removeEntry);
+  timer = Timer(resolvedDuration, handle.dismiss);
+  _activeCornerNotice = handle;
+  dismissal = dismissOn?.listen((_) => handle.dismiss());
   return handle;
 }
 

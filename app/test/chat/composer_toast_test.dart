@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/ui/board/edu_board_hero_tile.dart';
 import 'package:dsh_app/ui/chat/composer_toast.dart';
@@ -129,6 +131,24 @@ void main() {
         await tester.pump(composerCornerNoticeDuration('已放进输入框') + const Duration(milliseconds: 20));
         expect(popupFinder, findsNothing);
       }
+    });
+
+    testWidgets('same-frame replacement removes the unmounted entry and expires cleanly', (tester) async {
+      await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+      final context = tester.element(find.byType(Scaffold));
+      final changes = StreamController<void>.broadcast();
+      addTearDown(changes.close);
+      final first = showComposerCornerToast(context, 'first', dismissOn: changes.stream);
+      showComposerCornerToast(context, 'second', dismissOn: changes.stream);
+      first!.dismiss();
+      await tester.pump();
+
+      expect(find.text('first'), findsNothing);
+      expect(find.text('second'), findsOneWidget);
+      expect(changes.hasListener, isTrue);
+      await tester.pump(composerCornerNoticeDuration('second'));
+      expect(find.byKey(composerCornerNoticeKey), findsNothing);
+      expect(changes.hasListener, isFalse);
     });
 
     testWidgets('replaces previous notice without stacking and dismisses immediately on tap', (tester) async {

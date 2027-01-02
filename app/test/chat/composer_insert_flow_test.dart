@@ -3,11 +3,14 @@
 // focused, with a short confirmation that stays clear of the composer. A
 // picked skill always goes out as a message, never as a look-alike command.
 
+import 'package:dsh_app/edu/edu_exam_splitter.dart';
+import 'package:dsh_app/edu/edu_workspace_bridge.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/composer_insert.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/draft_store.dart';
+import 'package:dsh_app/state/edu_board_split_state.dart';
 import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
@@ -16,15 +19,19 @@ import 'package:dsh_app/ui/chat/composer.dart';
 import 'package:dsh_app/ui/chat/composer_toast.dart';
 import 'package:dsh_app/ui/chat/empty_actions.dart';
 import 'package:dsh_app/ui/chat/empty_state.dart';
+import 'package:dsh_app/ui/edu/edu_sprint_bar.dart';
 import 'package:dsh_app/ui/edu/edu_study_desk.dart';
 import 'package:dsh_app/ui/phone/phone_skill_detail_page.dart';
 import 'package:dsh_app/ui/safe_mode/engine_failure_card.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
+import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../desktop/support.dart' show desktopApp, desktopOverrides, useDesktop;
 import '../phone/support.dart' as phone;
+import '../remote/traffic/fake_host.dart' show FakeHost, FakeTunnelCarrier;
 import '../safe_mode/support.dart';
 import 'support/harness.dart';
 
@@ -37,6 +44,15 @@ Future<ProviderContainer> _pump(WidgetTester tester, ChatHarness harness) async 
 }
 
 TextEditingController _field(WidgetTester tester) => tester.widget<TextField>(find.byType(TextField)).controller!;
+
+void _setConnection(WidgetTester tester, ProviderContainer container, HostConnection? connection) {
+  final overrides = tester.widget<ProviderScope>(find.byType(ProviderScope).first).overrides;
+  container.updateOverrides([
+    for (final override in overrides)
+      if (override.origin != activeConnectionProvider) override,
+    activeConnectionProvider.overrideWithValue(AsyncData<HostConnection?>(connection)),
+  ]);
+}
 
 bool _focused(WidgetTester tester) => tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus;
 
@@ -84,6 +100,98 @@ void main() {
     expect(find.byKey(composerCornerNoticeKey), findsNothing);
   });
 
+  for (final next in ['s2', 's1']) {
+    testWidgets('selecting $next before the first frame retires the pending s1 confirmation', (tester) async {
+      final container = await _pump(tester, ChatHarness(session: 's1'));
+      container.read(composerInsertProvider.notifier).request(ComposerInsert.skill('pdf', sessionId: 's1'));
+      expect(_field(tester).text, '/pdf ');
+      container.read(currentSessionProvider.notifier).select(next);
+      await pumpFrames(tester, 3);
+      expect(find.byKey(composerCornerNoticeKey), findsNothing);
+    });
+  }
+
+  for (final (frames, phase) in [(0, 'pending'), (1, 'inserted but unmounted'), (3, 'visible')]) {
+    testWidgets('disconnect retires the $phase confirmation', (tester) async {
+      final container = await _pump(tester, ChatHarness(session: 's1'));
+      container.read(composerInsertProvider.notifier).request(ComposerInsert.skill('pdf', sessionId: 's1'));
+      await pumpFrames(tester, frames);
+      expect(find.byKey(composerCornerNoticeKey), frames > 1 ? findsOneWidget : findsNothing);
+      _setConnection(tester, container, null);
+      await pumpFrames(tester, 3);
+      expect(find.byKey(composerCornerNoticeKey), findsNothing);
+    });
+
+    testWidgets('same-client mux loss retires the $phase confirmation without changing drafts', (tester) async {
+      final container = await _pump(tester, ChatHarness(session: 's1'));
+      final host = FakeHost(topLevel: 1, subagents: 0, longTurns: 0);
+      final client = DshClient.withCarrier(
+        FakeTunnelCarrier(host),
+        muxOptions: const MuxOptions(retryCaps: [Duration(seconds: 10)]),
+      );
+      final ready = client.mux.start();
+      await tester.pump(Duration.zero);
+      await ready;
+      _setConnection(tester, container, HostConnection(client: client, isLocal: true));
+      await pumpFrames(tester, 3);
+      container.read(composerInsertProvider.notifier).request(ComposerInsert.skill('pdf', sessionId: 's1'));
+      await pumpFrames(tester, frames);
+      expect(find.byKey(composerCornerNoticeKey), frames > 1 ? findsOneWidget : findsNothing);
+
+      host.drop();
+      await pumpFrames(tester, 3);
+      expect(client.mux.state, DshConnectionState.reconnecting);
+      expect(container.read(activeConnectionProvider).requireValue!.client, same(client));
+      expect(container.read(currentSessionProvider), 's1');
+      expect(_field(tester).text, '/pdf ');
+      expect(find.byKey(composerCornerNoticeKey), findsNothing);
+
+      client.mux.reconnect();
+      await tester.pump(Duration.zero);
+      expect(client.mux.state, DshConnectionState.connected);
+      container.read(composerInsertProvider.notifier).request(ComposerInsert.skill('pdf', sessionId: 's1'));
+      await pumpFrames(tester, 3);
+      expect(find.byKey(composerCornerNoticeKey), findsOneWidget);
+      await client.close();
+    });
+  }
+
+  testWidgets('desktop split confirmation clears the chat rail header with and without a sprint', (tester) async {
+    useDesktop(tester, const Size(1440, 900));
+    mockClipboard(tester);
+    await tester.pumpWidget(
+      desktopApp(overrides: [...desktopOverrides(), eduEditionProvider.overrideWithValue(true)]),
+    );
+    await pumpFrames(tester);
+    final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+    container.read(eduBoardSplitOpenProvider.notifier).open();
+    container.read(eduBoardChatRailCollapsedProvider.notifier).set(false);
+    await pumpFrames(tester, 10);
+    container.read(composerInsertProvider.notifier).request(ComposerInsert.skill('pdf', sessionId: 's1'));
+    await pumpFrames(tester, 4);
+
+    final header = tester.getRect(find.byKey(const ValueKey('chat-header-bar')));
+    final popup = tester.getRect(find.byKey(composerCornerNoticeKey));
+    expect(tester.getSize(find.byKey(const ValueKey('edu-board-split-slot'))).width, greaterThan(0));
+    expect(popup.top, greaterThanOrEqualTo(header.bottom), reason: 'header $header, popup $popup');
+    expect(find.byKey(const ValueKey('chat-edu-board')).hitTestable(), findsOneWidget);
+
+    await tester.tap(find.byKey(composerCornerNoticeKey));
+    await tester.pump();
+    container.read(eduSprintControllerProvider.notifier).start(
+      subject: '数学',
+      allQuestions: splitExamText('1. 计算 2+2 的结果是多少？\n2. 计算 3+3 的结果是多少？'),
+      minutes: 25,
+      sessionId: 's1',
+    );
+    container.read(composerInsertProvider.notifier).request(ComposerInsert.skill('pdf', sessionId: 's1'));
+    await pumpFrames(tester, 4);
+    final sprint = tester.getRect(find.byType(EduSprintBar));
+    final confirmation = tester.getRect(find.byKey(composerCornerNoticeKey));
+    expect(confirmation.top, greaterThanOrEqualTo(sprint.bottom), reason: 'sprint $sprint, popup $confirmation');
+    expect(find.byKey(const ValueKey('edu-sprint-bar-next')).hitTestable(), findsOneWidget);
+  });
+
   testWidgets('a skill that adds lines: the top-right popup stays clear of the grown composer', (tester) async {
     final container = await _pump(tester, ChatHarness(session: 's1', states: {'s1': const ChatState(loading: false)}));
     await tester.enterText(find.byType(TextField), '一段很长的话' * 12);
@@ -120,6 +228,7 @@ void main() {
     expect(container.read(currentSessionProvider), isNull);
     expect(find.byType(eduEdition ? EduStudyDesk : ChatEmptyState), findsOneWidget);
     expect(_field(tester).text, '/pdf ');
+    expect(find.byKey(composerCornerNoticeKey), findsOneWidget);
     expect(_focused(tester), isTrue);
     expect(container.read(draftStoreProvider).drafts['s1']?.text, '还没发的话');
   });
