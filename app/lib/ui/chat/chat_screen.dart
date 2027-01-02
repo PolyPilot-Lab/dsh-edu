@@ -13,6 +13,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../board/edu_board_choreography.dart';
 import '../../board/edu_board_cue.dart';
 import '../../board/edu_board_ink.dart';
 import '../../board/edu_board_intent.dart';
@@ -234,6 +235,36 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     return null;
   }
 
+  final Set<String> _prefetchedStep0BoardKeys = {};
+  String? _step0PrefetchId;
+  bool _boardPrefsPrewarmed = false;
+
+  void _maybePrefetchBoardStep0(String sessionId, List<ChatItem> items) {
+    if (!mounted || !ref.read(eduEditionProvider)) return;
+    if (!ref.read(eduOnboardingProvider).profile.voiceLecturingEnabled) return;
+    if (ref.read(readAloudProvider).phase != ReadAloudPhase.idle) return;
+    final snap = _latestUnseenEduBoard(sessionId, items);
+    if (snap == null || snap.doc.steps.isEmpty) return;
+    final step0 = snap.doc.steps.first;
+    // Strict anti-self-deception & spoiler guardrail: never prefetch assisted
+    // hints/answers, prediction prompts, or closed-book check cards before reveal.
+    if (step0.kind.isAssistedReveal || step0.predict != null || step0.closedBook != null) return;
+    final spoken = step0.speechFor(EduStepNarrationSegment.full).trim();
+    if (spoken.isEmpty) return;
+    final dedupeKey = '${_boardTrackedHost ?? ''}|$sessionId|${snap.doc.id}|${step0.id}|$spoken';
+    if (!_prefetchedStep0BoardKeys.add(dedupeKey)) return;
+    if (_prefetchedStep0BoardKeys.length > 64) {
+      _prefetchedStep0BoardKeys.remove(_prefetchedStep0BoardKeys.first);
+    }
+    final prefetchId = 'board-step0-prefetch:$sessionId:${snap.doc.id}:${step0.id}';
+    final prevId = _step0PrefetchId;
+    if (prevId != null && prevId != prefetchId) {
+      ref.read(readAloudProvider.notifier).cancelPrefetch(prevId);
+    }
+    _step0PrefetchId = prefetchId;
+    unawaited(ref.read(readAloudProvider.notifier).prefetch(prefetchId, spoken, maxChunks: 2));
+  }
+
   void _tryHandleEduBoardArrival(String sessionId) {
     if (!mounted || !ref.read(eduEditionProvider) || sessionId != _boardTrackedSessionId || !_boardBaselineReady) {
       return;
@@ -259,6 +290,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     });
     final rawPrompt = ref.read(eduBoardAutoPromptProvider);
     final activePrompt = rawPrompt != null && rawPrompt.sessionId == sessionId ? rawPrompt : null;
+
+    // Proactively prefetch step-0 Edge TTS audio as soon as step 1 closes in
+    // the stream — even during the 3s prompt countdown — unless the student
+    // explicitly chose to stay in chat.
+    if (activePrompt == null || !activePrompt.staysInChat) {
+      final prefetchItems = activePrompt == null ? state.items : (_boardTurn?.reply(state.items) ?? const <ChatItem>[]);
+      if (prefetchItems.isNotEmpty) {
+        _maybePrefetchBoardStep0(sessionId, prefetchItems);
+      }
+    }
 
     // While the 3s learning prompt is still counting down, hold auto-open so the
     // student has the full 3 seconds to choose while the LLM keeps decomposing.
@@ -308,8 +349,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       return;
     }
 
-    // Default path (no active learning prompt for this turn): preserve the
-    // existing adaptive 3-open auto-expand state machine on newly closed boards.
+    // Default path (no active learning prompt for this turn): when auto-expand
+    // is already learned/confirmed, open as soon as step 1 closes while streaming
+    // instead of waiting for the entire board fence to finish.
+    final policy = ref.read(eduBoardExpandPolicyProvider);
+    if (_currentSplitCapable && !splitOpen && policy.autoExpands) {
+      final snap = _latestUnseenEduBoard(sessionId, state.items);
+      if (snap == null) return;
+      _seenBoardDocIds.add(snap.doc.id);
+      final resolved = _resolveEduBoard(sessionId, state.items);
+      ref.read(eduBoardSplitOpenProvider.notifier).openWith(
+            doc: snap.isComplete ? snap.doc : null,
+            cues: resolved.cues,
+            autoStartLecture: false,
+            sessionId: sessionId,
+            triggeredAutomatically: true,
+          );
+      return;
+    }
+
     final boards = _allClosedEduBoards(sessionId, state.items);
     EduBoardDoc? newlyClosed;
     for (final doc in boards) {
@@ -320,17 +378,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (newlyClosed == null || EduBoardExpandPolicyController.isTutorialBoardId(newlyClosed.id)) {
       return;
     }
-    final policy = ref.read(eduBoardExpandPolicyProvider);
-    if (_currentSplitCapable && !splitOpen && policy.autoExpands) {
-      final resolved = _resolveEduBoard(sessionId, state.items);
-      ref.read(eduBoardSplitOpenProvider.notifier).openWith(
-            doc: newlyClosed,
-            cues: resolved.cues,
-            autoStartLecture: false,
-            sessionId: sessionId,
-            triggeredAutomatically: true,
-          );
-    } else if (!splitOpen) {
+    if (!splitOpen) {
       ref.read(eduBoardExpandPolicyProvider.notifier).markBoardArrived(newlyClosed.id);
     }
   }
@@ -3352,7 +3400,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _boardTrackedHost = hostScope;
       _boardTrackedSessionId = sessionId;
       _seenBoardDocIds.clear();
+      _prefetchedStep0BoardKeys.clear();
+      final stalePrefetch = _step0PrefetchId;
+      _step0PrefetchId = null;
       _boardBaselineReady = false;
+      final shouldPrewarm = edu && !_boardPrefsPrewarmed;
+      if (shouldPrewarm) _boardPrefsPrewarmed = true;
+      if (stalePrefetch != null || shouldPrewarm) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          if (stalePrefetch != null) {
+            ref.read(readAloudProvider.notifier).cancelPrefetch(stalePrefetch);
+          }
+          if (shouldPrewarm) {
+            unawaited(ref.read(eduBoardWritePaceProvider.notifier).ensureLoaded());
+            unawaited(ref.read(eduBoardAdvanceModeProvider.notifier).ensureLoaded());
+            unawaited(ref.read(readAloudProvider.notifier).readyPlaybackRate());
+          }
+        });
+      }
       if (edu && sessionId != null) {
         final snapshot = ref.read(chatProvider(sessionId));
         if (!snapshot.loading) {
