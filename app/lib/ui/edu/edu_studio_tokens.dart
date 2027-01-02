@@ -55,6 +55,7 @@ class EduStudioPalette extends ThemeExtension<EduStudioPalette> {
   const EduStudioPalette({
     required this.brightness,
     this.variant = EduDeskTheme.neon,
+    this.paper = EduPaper.amber,
     required this.canvas,
     required this.canvasBottom,
     required this.card,
@@ -93,6 +94,20 @@ class EduStudioPalette extends ThemeExtension<EduStudioPalette> {
 
   final Brightness brightness;
   final EduDeskTheme variant;
+  final EduPaper paper;
+
+  /// The three green night palettes share the supplied dark green mark.
+  String get iconAsset {
+    final name = brightness == Brightness.dark
+        ? (variant == EduDeskTheme.soft ? 'Moonlight' : 'Neon')
+        : switch (paper) {
+            EduPaper.amber => 'Amber',
+            EduPaper.lilac => 'Lilac',
+            EduPaper.blue => 'Mist',
+            EduPaper.olive => 'Olive',
+          };
+    return 'assets/desk/icons/$name';
+  }
 
   /// Primary paper / chalk-slate canvas.
   final Color canvas;
@@ -266,6 +281,7 @@ class EduStudioPalette extends ThemeExtension<EduStudioPalette> {
     final foreground = shade(accent, 0.62);
     final edge = Color.lerp(bg, ink, 0.13)!;
     return light.copyWith(
+      paper: paper,
       canvas: bg,
       canvasBottom: bg,
       card: card,
@@ -324,6 +340,27 @@ class EduStudioPalette extends ThemeExtension<EduStudioPalette> {
         mastery: const Color(0xFF94D4BD),
         userBubble: const Color(0xFF213E50),
       ),
+      EduDeskTheme.bamboo => dark.copyWith(
+        variant: variant,
+        canvas: const Color(0xFF0A251D),
+        canvasBottom: const Color(0xFF031412),
+        card: const Color(0xFF102F25),
+        surfaceLow: const Color(0xFF0B211B),
+        surfaceContainer: const Color(0xFF123127),
+        surfaceHigh: const Color(0xFF204537),
+        surfaceHighest: const Color(0xFF2D5346),
+        hairline: const Color(0xFF345446),
+        ink: const Color(0xFFECF6E9),
+        inkSecondary: const Color(0xFFBFD2C4),
+        inkTertiary: const Color(0xFF98B7A5),
+        accent: const Color(0xFFA9DFA1),
+        onAccent: const Color(0xFF0B291C),
+        accentContainer: const Color(0xFF28543A),
+        onAccentContainer: const Color(0xFFD6F4CE),
+        mastery: const Color(0xFFA9DFA1),
+        userBubble: const Color(0xFF214836),
+      ),
+
       EduDeskTheme.classic => dark.copyWith(
         variant: variant,
         canvas: const Color(0xFF141D1A),
@@ -360,6 +397,7 @@ class EduStudioPalette extends ThemeExtension<EduStudioPalette> {
   EduStudioPalette copyWith({
     Brightness? brightness,
     EduDeskTheme? variant,
+    EduPaper? paper,
     Color? canvas,
     Color? canvasBottom,
     Color? card,
@@ -397,6 +435,7 @@ class EduStudioPalette extends ThemeExtension<EduStudioPalette> {
   }) => EduStudioPalette(
     brightness: brightness ?? this.brightness,
     variant: variant ?? this.variant,
+    paper: paper ?? this.paper,
     canvas: canvas ?? this.canvas,
     canvasBottom: canvasBottom ?? this.canvasBottom,
     card: card ?? this.card,
@@ -440,6 +479,7 @@ class EduStudioPalette extends ThemeExtension<EduStudioPalette> {
     return EduStudioPalette(
       brightness: t < 0.5 ? brightness : other.brightness,
       variant: t < 0.5 ? variant : other.variant,
+      paper: t < 0.5 ? paper : other.paper,
       canvas: mix(canvas, other.canvas),
       canvasBottom: mix(canvasBottom, other.canvasBottom),
       card: mix(card, other.card),
@@ -493,6 +533,7 @@ ThemeData applyEduStudioTheme(
   final isDark = base.brightness == Brightness.dark;
   final palette = EduStudioPalette.resolve(base.brightness, variant, paper: paper);
   final classic = variant == EduDeskTheme.classic;
+  final bamboo = variant == EduDeskTheme.bamboo;
   final soft = variant == EduDeskTheme.soft;
 
   final scheme = base.colorScheme.copyWith(
@@ -577,6 +618,8 @@ ThemeData applyEduStudioTheme(
         ? Colors.transparent
         : classic
         ? palette.accent.withValues(alpha: 0.10)
+        : bamboo
+        ? const Color(0x594D9853)
         : soft
         ? const Color(0x454281AA)
         : const Color(0x501B697B),
@@ -584,6 +627,8 @@ ThemeData applyEduStudioTheme(
         ? Colors.transparent
         : classic
         ? palette.amber.withValues(alpha: 0.07)
+        : bamboo
+        ? const Color(0x43297752)
         : soft
         ? const Color(0x393B858A)
         : const Color(0x45149472),
@@ -641,6 +686,13 @@ ThemeData applyEduStudioTheme(
   final existingStyle = base.extension<DshThemeStyle>() ?? const DshThemeStyle();
   final studioStyle = existingStyle.copyWith(
     animateGlow: isDark,
+    bambooLight: isDark && !classic
+        ? (bamboo
+              ? const Color(0xFFC8F2A5)
+              : soft
+              ? const Color(0xFFA2D6FF)
+              : const Color(0xFF80F3B5))
+        : null,
     backdropGrain: isDark && !classic ? const Color(0x07C4E9FF) : null,
     link: isDark ? palette.accent : palette.mastery,
     heading: palette.ink,
@@ -654,7 +706,12 @@ ThemeData applyEduStudioTheme(
   );
 
   // Calm editorial typography: comfortable reading line-height and warm ink.
-  final baseText = base.textTheme;
+  // Outfit covers Latin only. Retain the host platform's CJK and emoji families.
+  TextTheme withOutfit(TextTheme text) => text.apply(
+    fontFamily: 'Outfit',
+    fontFamilyFallback: [?text.bodyMedium?.fontFamily, ...?text.bodyMedium?.fontFamilyFallback],
+  );
+  final baseText = withOutfit(base.textTheme);
   final studioText = baseText
       .copyWith(
         displaySmall: baseText.displaySmall?.copyWith(height: 1.32, letterSpacing: -0.2),
@@ -736,6 +793,7 @@ ThemeData applyEduStudioTheme(
     canvasColor: palette.canvas,
     dividerColor: palette.hairline,
     textTheme: studioText,
+    primaryTextTheme: withOutfit(base.primaryTextTheme),
     iconTheme: IconThemeData(color: palette.inkSecondary, size: 22),
     splashColor: palette.accent.withValues(alpha: 0.08),
     highlightColor: palette.accent.withValues(alpha: 0.04),

@@ -371,9 +371,7 @@ class EduStudyDesk extends StatelessWidget {
                     ),
                     child: Text(
                       english ? 'Revisit studio setup' : '重新定制书桌偏好',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: palette.inkMuted,
-                      ),
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(color: palette.inkMuted),
                     ),
                   ),
                 ),
@@ -479,16 +477,6 @@ class EduStudyDesk extends StatelessWidget {
                     ),
                   ),
                 ],
-                const SizedBox(height: 16),
-                enter(
-                  _FocusedStartersBlock(
-                    palette: palette,
-                    stacked: false,
-                    enabled: connected,
-                    onQuickPrompt: onQuickPrompt,
-                    onStartSprint: onStartSprint,
-                  ),
-                ),
                 buildOnboardingFooter(16),
               ],
             ],

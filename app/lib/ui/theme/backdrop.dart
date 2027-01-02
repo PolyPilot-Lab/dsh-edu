@@ -16,6 +16,7 @@ import '../../wallpaper/wallpaper_frames.dart';
 import '../../wallpaper/wallpaper_render.dart' show WallpaperBake;
 import '../common/progressive_blur.dart';
 import 'backdrop_frame.dart';
+import 'bamboo_shadow.dart';
 import 'glow_motion.dart';
 import 'motion.dart';
 import 'surfaces.dart';
@@ -62,6 +63,25 @@ class _AppBackdropState extends State<AppBackdrop> with SingleTickerProviderStat
   // Drive the full canvas and its veils from the same phase. Only the painters
   // listen to this controller, so moving the light never rebuilds chat.
   GlowMotion? _drift;
+  ImageStream? _bambooStream;
+  ImageInfo? _bamboo;
+  late final _bambooListener = ImageStreamListener((image, synchronous) {
+    _bamboo?.dispose();
+    _bamboo = image;
+    if (!synchronous) setState(() {});
+  });
+
+  void _syncPhoto(bool enabled) {
+    if (enabled && _bambooStream == null) {
+      _bambooStream = const ExactAssetImage('assets/desk/bamboo.jpg').resolve(createLocalImageConfiguration(context))
+        ..addListener(_bambooListener);
+    } else if (!enabled && _bambooStream != null) {
+      _bambooStream!.removeListener(_bambooListener);
+      _bambooStream = null;
+      _bamboo?.dispose();
+      _bamboo = null;
+    }
+  }
 
   @override
   void didChangeDependencies() {
@@ -77,6 +97,7 @@ class _AppBackdropState extends State<AppBackdrop> with SingleTickerProviderStat
 
   void _syncDrift() {
     final style = DshThemeStyle.of(context);
+    _syncPhoto(widget.glow && widget.picture == null && style.pack == null && style.bambooLight != null);
     final enabled =
         widget.glow &&
         widget.picture == null &&
@@ -103,6 +124,7 @@ class _AppBackdropState extends State<AppBackdrop> with SingleTickerProviderStat
 
   @override
   void dispose() {
+    _syncPhoto(false);
     _drift?.dispose();
     _shown?.dispose();
     super.dispose();
@@ -133,6 +155,7 @@ class _AppBackdropState extends State<AppBackdrop> with SingleTickerProviderStat
     }
     final drift = _drift?.clock.isAnimating == true ? _drift : null;
     return _BackdropScope(
+      bamboo: _bamboo?.image,
       drift: drift,
       picture: picture,
       pack: pack,
@@ -147,6 +170,8 @@ class _AppBackdropState extends State<AppBackdrop> with SingleTickerProviderStat
                     top: s.backdropTop,
                     bottom: s.backdropBottom,
                     drift: drift,
+                    bamboo: _bamboo?.image,
+                    bambooLight: widget.glow ? DshThemeStyle.of(context).bambooLight : null,
                     glowPrimary: widget.glow ? s.glowPrimary : null,
                     glowSecondary: widget.glow ? s.glowSecondary : null,
                     picture: picture,
@@ -996,8 +1021,15 @@ abstract final class _PatternTiles {
 
 /// What the nearest [AppBackdrop] paints, for the [BackdropVeil]s over it.
 class _BackdropScope extends InheritedWidget {
-  const _BackdropScope({required this.picture, required this.pack, required this.drift, required super.child});
+  const _BackdropScope({
+    required this.picture,
+    required this.pack,
+    required this.drift,
+    required this.bamboo,
+    required super.child,
+  });
 
+  final ui.Image? bamboo;
   final GlowMotion? drift;
 
   final BackdropPicture? picture;
@@ -1006,7 +1038,8 @@ class _BackdropScope extends InheritedWidget {
   static _BackdropScope? of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<_BackdropScope>();
 
   @override
-  bool updateShouldNotify(_BackdropScope old) => old.picture != picture || old.pack != pack || old.drift != drift;
+  bool updateShouldNotify(_BackdropScope old) =>
+      old.bamboo != bamboo || old.picture != picture || old.pack != pack || old.drift != drift;
 }
 
 /// [AppBackdrop] 的一角:同一张背景,只画底部 [solidHeight] + [feather] 这一条,
@@ -1092,6 +1125,8 @@ class BackdropVeil extends StatelessWidget {
           top: s.backdropTop,
           bottom: s.backdropBottom,
           drift: glow ? scope?.drift : null,
+          bamboo: scope?.bamboo,
+          bambooLight: glow ? DshThemeStyle.of(context).bambooLight : null,
           glowPrimary: glow ? s.glowPrimary : null,
           glowSecondary: glow ? s.glowSecondary : null,
           area: area,
@@ -1455,6 +1490,8 @@ class _BackdropPainter extends CustomPainter {
     required Color bottom,
     Color? glowPrimary,
     Color? glowSecondary,
+    Color? bambooLight,
+    ui.Image? bamboo,
     GlowMotion? drift,
     Size? area,
     Offset origin = Offset.zero,
@@ -1470,6 +1507,8 @@ class _BackdropPainter extends CustomPainter {
       bottom,
       glowPrimary,
       glowSecondary,
+      bambooLight,
+      bamboo,
       drift,
       area,
       origin,
@@ -1485,6 +1524,8 @@ class _BackdropPainter extends CustomPainter {
     this.bottom,
     this.glowPrimary,
     this.glowSecondary,
+    this.bambooLight,
+    this.bamboo,
     this.drift,
     this.area,
     this.origin,
@@ -1498,6 +1539,8 @@ class _BackdropPainter extends CustomPainter {
   final Color bottom;
   final Color? glowPrimary;
   final Color? glowSecondary;
+  final Color? bambooLight;
+  final ui.Image? bamboo;
   final GlowMotion? drift;
 
   /// The whole backdrop's size when this paints only a band of it.
@@ -1711,6 +1754,9 @@ class _BackdropPainter extends CustomPainter {
       };
       _glow(canvas, drift?.follow(center - travel, size, 0.38) ?? center, longest * 0.55, color);
     }
+    if (picture == null && bambooLight != null && bamboo != null) {
+      BambooShadow.paint(canvas, size, bamboo!, bambooLight!, drift, region);
+    }
     if (pack == null) return;
     final shown = pack.picture;
     if (shown?.image case final image?) {
@@ -1832,6 +1878,8 @@ class _BackdropPainter extends CustomPainter {
       old.bottom != bottom ||
       old.glowPrimary != glowPrimary ||
       old.glowSecondary != glowSecondary ||
+      old.bambooLight != bambooLight ||
+      old.bamboo != bamboo ||
       old.drift != drift ||
       old.area != area ||
       old.origin != origin ||

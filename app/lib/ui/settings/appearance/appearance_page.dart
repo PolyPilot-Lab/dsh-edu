@@ -191,7 +191,7 @@ class EduDeskThemePicker extends ConsumerWidget {
           final minCell = MediaQuery.textScalerOf(context).scale(42) + 30;
           final count = constraints.maxWidth >= options.length * (minCell + PickerGrid.gap)
               ? options.length
-              : light && constraints.maxWidth >= minCell * 2 + PickerGrid.gap
+              : constraints.maxWidth >= minCell * 2 + PickerGrid.gap
               ? 2
               : 1;
           final width = (constraints.maxWidth - PickerGrid.gap * (count - 1)) / count;
@@ -247,13 +247,7 @@ class EduDeskThemePicker extends ConsumerWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Container(
-                    width: 42,
-                    height: 20,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(color: colors.accent, borderRadius: AppShape.radiusSm),
-                    child: selected ? Icon(AppIcons.selected, size: 15, color: colors.onAccent) : null,
-                  ),
+                  Image.asset('${colors.iconAsset}.png', width: 40, height: 40, excludeFromSemantics: true),
                   const SizedBox(height: 8),
                   Text(label, style: theme.textTheme.labelLarge?.copyWith(color: colors.ink)),
                 ],

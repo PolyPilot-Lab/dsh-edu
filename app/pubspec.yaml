@@ -156,6 +156,9 @@ flutter:
     - family: DshIcons
       fonts:
         - asset: assets/fonts/DshIcons.ttf
+    - family: Outfit
+      fonts:
+        - asset: assets/fonts/Outfit-Latin.ttf
     - family: JetBrainsMono
       fonts:
         - asset: assets/fonts/JetBrainsMono-Regular.ttf
@@ -191,6 +194,8 @@ flutter:
 
   assets:
     - assets/brand/mac_tray.png
+    - assets/desk/bamboo.jpg
+    - assets/desk/icons/
     - assets/licenses/streaming-asr-model-APACHE-2.0.txt
     # Full upstream WebRTC Android release notices, shown by LicenseRegistry.
     - assets/licenses/webrtc-150.7871.04.md

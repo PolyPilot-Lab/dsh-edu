@@ -98,7 +98,7 @@ class _EduDeskGlassState extends State<EduDeskGlass> with SingleTickerProviderSt
           painter: _DeskGlassPainter(
             board: widget.board,
             motion: _motion,
-            soft: theme.extension<EduStudioPalette>()?.variant != EduDeskTheme.neon,
+            variant: theme.extension<EduStudioPalette>()?.variant,
             density: MediaQuery.devicePixelRatioOf(context),
             base: theme.colorScheme.surfaceContainer.withValues(alpha: blur ? 0.62 : 1),
             accent: theme.colorScheme.primary,
@@ -117,11 +117,12 @@ class _DeskGlassPainter extends CustomPainter {
     required this.base,
     required this.accent,
     required this.motion,
-    required this.soft,
+    required this.variant,
   }) : super(repaint: motion.clock);
 
   final GlowMotion motion;
-  final bool soft;
+  final EduDeskTheme? variant;
+  bool get soft => variant != EduDeskTheme.neon;
 
   final bool board;
   final double density;
@@ -150,7 +151,9 @@ class _DeskGlassPainter extends CustomPainter {
         end: Alignment.bottomRight,
         colors: [
           base,
-          soft
+          variant == EduDeskTheme.bamboo
+              ? const Color(0xE00B241C)
+              : soft
               ? const Color(0xDF162838)
               : board
               ? const Color(0xD908252D)
@@ -162,7 +165,9 @@ class _DeskGlassPainter extends CustomPainter {
       RadialGradient(
         center: focal,
         radius: board ? 1.35 : 0.97,
-        colors: soft
+        colors: variant == EduDeskTheme.bamboo
+            ? const [Color(0xBD75AC60), Color(0x884B8B52), Color(0x42396C45), Color(0x00122E21)]
+            : soft
             ? const [Color(0xBD458D9B), Color(0x7A386B82), Color(0x39375978), Color(0x00192D43)]
             : const [Color(0xEC08E9C6), Color(0xA4009577), Color(0x49157664), Color(0x000C414B)],
         stops: const [0, 0.36, 0.67, 1],
@@ -204,5 +209,9 @@ class _DeskGlassPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_DeskGlassPainter old) =>
-      soft != old.soft || board != old.board || base != old.base || accent != old.accent || density != old.density;
+      variant != old.variant ||
+      board != old.board ||
+      base != old.base ||
+      accent != old.accent ||
+      density != old.density;
 }

@@ -42,9 +42,12 @@ class GlowMotion {
     _weight += ((target == null ? 0 : 1) - _weight) * step;
   }
 
+  /// A smoothed position in the full backdrop, shared with clipped bands.
+  Offset pointerIn(Size size) => Offset(_pointer.dx * size.width, _pointer.dy * size.height);
+  double get proximity => _weight;
+
   Offset follow(Offset origin, Size size, double strength) {
-    final point = Offset(_pointer.dx * size.width, _pointer.dy * size.height);
-    return Offset.lerp(origin, point, _weight * strength)!;
+    return Offset.lerp(origin, pointerIn(size), _weight * strength)!;
   }
 
   void dispose() => clock.dispose();

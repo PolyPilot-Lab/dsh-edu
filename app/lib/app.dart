@@ -11,6 +11,7 @@ import 'companion/companion_always_on.dart' show companionAlwaysOnOwnerProvider;
 import 'companion/companion_residency.dart' show companionResidencyProvider;
 import 'companion/companion_state.dart' show companionPhoneSessionsBridgeProvider;
 import 'desktop/platform.dart' show windowMedia;
+import 'desktop/window.dart' show DesktopWindow;
 import 'state/phone_operator_state.dart' show phoneOperatorBridgeProvider;
 import 'pets/pet_overlay_bridge.dart' show petOverlayBridgeProvider;
 import 'pets/pet_sheets.dart';
@@ -34,7 +35,7 @@ import 'ui/chat/run_info.dart' show runActivityProvider;
 import 'ui/common/keyboard_motion.dart';
 import 'ui/common/side_insets.dart';
 import 'state/edu_desk_theme.dart';
-import 'ui/edu/edu_studio_tokens.dart' show applyEduStudioTheme;
+import 'ui/edu/edu_studio_tokens.dart' show EduStudioPalette, applyEduStudioTheme;
 import 'ui/fx/bot_avatar/bot_avatar.dart' show BotAvatar;
 import 'ui/launch/launch_overlay.dart';
 import 'ui/shell/root_gate.dart';
@@ -63,6 +64,7 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
   bool? _edu;
   EduDeskTheme? _deskTheme;
   EduPaper? _paper;
+  String? _deskIcon;
   ThemePack? _themePack;
   Map<String, String> _loadedFonts = const {};
   ThemeData? _light;
@@ -308,6 +310,15 @@ class _DshAppState extends ConsumerState<DshApp> with WidgetsBindingObserver {
       ref.watch(activeThemeFontsProvider),
       needDark: needDark,
     );
+    if (Platform.isWindows && !waiting) {
+      final icon = (needDark ? _dark : _light)?.extension<EduStudioPalette>()?.iconAsset;
+      if (icon != _deskIcon) {
+        _deskIcon = icon;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && icon == _deskIcon) unawaited(DesktopWindow.instance.setDeskIcon(icon));
+        });
+      }
+    }
     if (!waiting && !_settled) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _settled = true);
     }

@@ -97,10 +97,7 @@ class DesktopWindow with WindowListener, TrayListener, WidgetsBindingObserver im
     closeToTray.value = prefs.getBool(_closeToTrayKey) ?? true;
     // Resolve startup language before creating the tray menu so English systems never start with Chinese labels.
     AppLocale.use(
-      AppLocale.resolve(
-        AppLanguageController.initial.locale,
-        WidgetsBinding.instance.platformDispatcher.locales,
-      ),
+      AppLocale.resolve(AppLanguageController.initial.locale, WidgetsBinding.instance.platformDispatcher.locales),
     );
     await windowManager.ensureInitialized();
     await windowManager.setPreventClose(true);
@@ -243,9 +240,24 @@ class DesktopWindow with WindowListener, TrayListener, WidgetsBindingObserver im
     {'key': 'quit', 'label': l10n.desktopWindowTrayQuit},
   ];
 
-  static String _windowsTrayIconPath() {
+  String _iconAsset = _trayIcon;
+
+  Future<void> setDeskIcon(String? asset) async {
+    if (!_useNativeWindowsTray) return;
+    _iconAsset = asset == null ? _trayIcon : '$asset.ico';
+    try {
+      await _windowsChannel.invokeMethod<bool>('deskIcon', {'iconPath': _windowsTrayIconPath()});
+    } on MissingPluginException {
+      // Older runners only have the default icon.
+    } on PlatformException catch (e) {
+      debugPrint('Desk icon unavailable: $e');
+    }
+  }
+
+  String _windowsTrayIconPath() {
     final exeDir = File(Platform.resolvedExecutable).parent.path;
-    return '$exeDir\\data\\flutter_assets\\desktop\\app_icon.ico';
+    final relative = _iconAsset.replaceAll('/', '\\');
+    return '$exeDir\\data\\flutter_assets\\$relative';
   }
 
   Future<void> _initTray() async {
@@ -360,6 +372,7 @@ class DesktopWindow with WindowListener, TrayListener, WidgetsBindingObserver im
     _saveBounds = null;
     _prefs = null;
     _pairPending = false;
+    _iconAsset = _trayIcon;
     _trayReady = false;
     _nativeWindowsTray = false;
     _quitting = false;

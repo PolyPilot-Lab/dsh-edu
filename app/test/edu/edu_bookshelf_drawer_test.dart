@@ -367,7 +367,10 @@ void main() {
     );
 
     expect(find.byKey(const ValueKey('edu-bookshelf-empty')), findsOneWidget);
-    expect(find.text('把今天要学的摆上书桌'), findsOneWidget);
+    expect(find.text('摆上书桌'), findsOneWidget);
+    expect(find.text('导入试卷或课件，分科收录，逐题过关'), findsOneWidget);
+    expect(find.text('导入资料'), findsWidgets);
+    expect(find.text('示例白板'), findsOneWidget);
     expect(find.textContaining('没有对话'), findsNothing);
 
     await tester.tap(find.byKey(const ValueKey('edu-empty-import-cta')));

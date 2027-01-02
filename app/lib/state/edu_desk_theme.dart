@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 enum EduDeskTheme {
   soft('柔光'),
   neon('霓虹'),
+  bamboo('竹影'),
   classic('原版');
 
   const EduDeskTheme(this.label);

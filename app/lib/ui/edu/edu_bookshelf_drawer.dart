@@ -997,7 +997,6 @@ class _StudioTabSwitch extends StatelessWidget {
                 key: ValueKey('edu-drawer-tab-${tab.name}'),
                 label: label,
                 selected: tab == selected,
-                accentDot: !dark && tab == EduDrawerTab.pending && pendingCount > 0 && tab != selected,
                 onTap: () => onSelect(tab),
               ),
             ),
@@ -1008,27 +1007,20 @@ class _StudioTabSwitch extends StatelessWidget {
 }
 
 class _StudioTabPill extends StatelessWidget {
-  const _StudioTabPill({
-    super.key,
-    required this.label,
-    required this.selected,
-    required this.accentDot,
-    required this.onTap,
-  });
+  const _StudioTabPill({super.key, required this.label, required this.selected, required this.onTap});
 
   final String label;
   final bool selected;
-  final bool accentDot;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final colors = _dshColors(context);
     final dark = theme.brightness == Brightness.dark;
     final duration = AppMotion.of(context, AppMotion.quick);
-    final activeBg = dark ? Colors.white.withValues(alpha: 0.16) : Colors.white;
+    final activeBg = scheme.primary.withValues(alpha: dark ? 0.18 : 0.11);
+    final activeInk = dark ? scheme.primary : scheme.onPrimaryContainer;
 
     final touch = theme.platform == TargetPlatform.android || theme.platform == TargetPlatform.iOS;
     return Semantics(
@@ -1040,16 +1032,18 @@ class _StudioTabPill extends StatelessWidget {
         curve: AppMotion.std,
         decoration: ShapeDecoration(
           color: selected ? activeBg : Colors.transparent,
-          shape: const RoundedRectangleBorder(borderRadius: AppShape.radiusMd),
-          shadows: selected && !dark
-              ? [BoxShadow(color: Colors.black.withValues(alpha: 0.07), blurRadius: 5, offset: const Offset(0, 1))]
-              : null,
+          shape: RoundedRectangleBorder(
+            borderRadius: AppShape.radiusSm,
+            side: selected
+                ? BorderSide(color: scheme.primary.withValues(alpha: dark ? 0.34 : 0.24), width: 0.5)
+                : BorderSide.none,
+          ),
         ),
         child: Material(
           type: MaterialType.transparency,
           child: InkWell(
             onTap: onTap,
-            customBorder: const RoundedRectangleBorder(borderRadius: AppShape.radiusMd),
+            customBorder: const RoundedRectangleBorder(borderRadius: AppShape.radiusSm),
             focusColor: scheme.primary.withValues(alpha: 0.20),
             child: Container(
               constraints: BoxConstraints(minHeight: touch ? 44 : 34),
@@ -1057,31 +1051,18 @@ class _StudioTabPill extends StatelessWidget {
               child: Center(
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (accentDot) ...[
-                        Container(
-                          width: 5,
-                          height: 5,
-                          decoration: BoxDecoration(color: colors.warning, shape: BoxShape.circle),
-                        ),
-                        const SizedBox(width: 4),
-                      ],
-                      Text(
-                        label,
-                        maxLines: 1,
-                        softWrap: false,
-                        style: AppType.tabular(
-                          theme.textTheme.labelMedium!.copyWith(
-                            fontSize: 13,
-                            height: 1.4,
-                            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                            color: selected ? scheme.onSurface : scheme.onSurfaceVariant,
-                          ),
-                        ),
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: AppType.tabular(
+                      theme.textTheme.labelMedium!.copyWith(
+                        fontSize: 13,
+                        height: 1.4,
+                        fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                        color: selected ? activeInk : scheme.onSurfaceVariant,
                       ),
-                    ],
+                    ),
                   ),
                 ),
               ),
@@ -2457,10 +2438,7 @@ class _BookshelfEmptyView extends StatelessWidget {
 }
 
 class _BookshelfEmptyCard extends StatelessWidget {
-  const _BookshelfEmptyCard({
-    required this.onImportMaterial,
-    required this.onTrySampleBoard,
-  });
+  const _BookshelfEmptyCard({required this.onImportMaterial, required this.onTrySampleBoard});
 
   final VoidCallback? onImportMaterial;
   final VoidCallback? onTrySampleBoard;
@@ -2471,143 +2449,116 @@ class _BookshelfEmptyCard extends StatelessWidget {
     final scheme = theme.colorScheme;
     final colors = _dshColors(context);
     final dark = theme.brightness == Brightness.dark;
-    final surfaces = DshSurfaces.maybeOf(context);
-    final cardBg = dark
-        ? Colors.white.withValues(alpha: 0.045)
-        : (surfaces?.card.fill ?? Colors.white.withValues(alpha: 0.72));
-    final hairline = surfaces?.card.hairline ?? scheme.onSurface.withValues(alpha: dark ? 0.08 : 0.07);
     final importTap = feelTap(onImportMaterial);
     final sampleTap = feelTap(onTrySampleBoard);
 
-    return DecoratedBox(
-      decoration: ShapeDecoration(
-        color: cardBg,
-        shape: AppShape.outlined(hairline, radius: AppShape.lg, width: 0.6),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 20, 16, 18),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 48,
-              height: 48,
-              decoration: ShapeDecoration(
-                color: scheme.primary.withValues(alpha: dark ? 0.18 : 0.11),
-                shape: Squircle.border(AppShape.md),
-              ),
-              child: Center(
-                child: Icon(AppIcons.skill, size: 22, color: scheme.primary),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              '把今天要学的摆上书桌',
-              textAlign: TextAlign.center,
-              style: theme.textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.w600,
-                color: scheme.onSurface,
-              ),
-            ),
-            const SizedBox(height: 5),
-            Text(
-              '导入一份卷子或课件，按科目收好题目账本与白板笔记，逐题独立过关。',
-              textAlign: TextAlign.center,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: colors.textTertiary,
-                height: 1.45,
-              ),
-            ),
-            const SizedBox(height: 16),
-            SizedBox(
-              width: double.infinity,
-              child: Pressable(
-                scale: 0.985,
-                enabled: importTap != null,
-                behavior: HitTestBehavior.translucent,
-                child: Material(
-                  color: scheme.primary,
-                  shape: Squircle.border(AppShape.sm),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    key: const ValueKey('edu-empty-import-cta'),
-                    onTap: importTap,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: 38),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(AppIcons.add, size: 15, color: scheme.onPrimary),
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                '导入第一份资料',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.labelMedium?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                  color: scheme.onPrimary,
-                                ),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 20, 16, 18),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(AppIcons.skill, size: 26, color: scheme.primary),
+          const SizedBox(height: 12),
+          Text(
+            '摆上书桌',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600, color: scheme.onSurface),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            '导入试卷或课件，分科收录，逐题过关',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary, height: 1.45),
+          ),
+          const SizedBox(height: 16),
+          SizedBox(
+            width: double.infinity,
+            child: Pressable(
+              scale: 0.985,
+              enabled: importTap != null,
+              behavior: HitTestBehavior.translucent,
+              child: Material(
+                color: scheme.primary,
+                shape: const RoundedRectangleBorder(borderRadius: AppShape.radiusSm),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  key: const ValueKey('edu-empty-import-cta'),
+                  onTap: importTap,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 38),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(AppIcons.add, size: 15, color: scheme.onPrimary),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              '导入资料',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                                color: scheme.onPrimary,
                               ),
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
                 ),
               ),
             ),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: Pressable(
-                scale: 0.985,
-                enabled: sampleTap != null,
-                behavior: HitTestBehavior.translucent,
-                child: Material(
-                  color: Colors.transparent,
-                  shape: AppShape.outlined(
-                    scheme.onSurface.withValues(alpha: dark ? 0.16 : 0.12),
-                    radius: AppShape.sm,
-                    width: 0.7,
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    key: const ValueKey('edu-empty-sample-board-cta'),
-                    onTap: sampleTap,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: 36),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(AppIcons.write, size: 15, color: scheme.onSurfaceVariant),
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                '试试示例白板',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.labelMedium?.copyWith(
-                                  fontWeight: FontWeight.w500,
-                                  color: scheme.onSurfaceVariant,
-                                ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: Pressable(
+              scale: 0.985,
+              enabled: sampleTap != null,
+              behavior: HitTestBehavior.translucent,
+              child: Material(
+                color: Colors.transparent,
+                shape: AppShape.outlined(
+                  scheme.onSurface.withValues(alpha: dark ? 0.16 : 0.12),
+                  radius: AppShape.sm,
+                  width: 0.7,
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  key: const ValueKey('edu-empty-sample-board-cta'),
+                  onTap: sampleTap,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 36),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(AppIcons.write, size: 15, color: scheme.onSurfaceVariant),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              '示例白板',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                fontWeight: FontWeight.w500,
+                                color: scheme.onSurfaceVariant,
                               ),
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
                 ),
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

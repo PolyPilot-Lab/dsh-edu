@@ -7,6 +7,18 @@
 - 许可证全文见文末「许可证全文」。
 - 本项目自己的许可见 `LICENSE`（AGPL-3.0）；上游 `dsh-go` 的非 AGPL 品牌标识与吉祥物美术已全部移除，DSH-EDU 原创替换视觉素材均随本仓库采用 AGPL-3.0 开源发布，见 `NOTICE` 与 `ASSETS.md`。
 
+## Outfit
+
+Copyright 2021 The Outfit Project Authors (https://github.com/Outfitio/Outfit-Fonts)
+
+`app/assets/fonts/Outfit-Latin.ttf` 为 Outfit 1.100 的 Latin 可变字重子集，由 WOFF2 解压为 TrueType。采用 [SIL Open Font License 1.1](https://scripts.sil.org/OFL)，完整许可随应用在开源许可页面展示。
+
+## 书桌背景摄影
+
+[Bamboo](https://www.flickr.com/photos/116243018@N08/24534495905) © sgryjp，采用 [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) 许可。随应用分发的 [Openverse 缩略图](https://api.openverse.org/v1/images/bb83de92-bb60-4c36-bf63-37459e116edd/thumb/) 位于 `app/assets/desk/bamboo.jpg`。应用在显示时裁切、翻转、调色并叠加鼠标光照。照片保留原许可。
+
+SHA-256 `a700fcece6a8b38d29559e936c3b25a2782c901ac3f7f043300450fe055f803e`
+
 ## 一、复制或改写进源码的代码
 
 ### Phase（MIT，作者授权）

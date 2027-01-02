@@ -4,6 +4,7 @@ import 'package:dsh_app/ui/theme/glow_motion.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -41,6 +42,49 @@ void main() {
     expect(motion.follow(Offset.zero, size, 1).distance, lessThan(1));
     motion.setActive(false);
     expect(motion.clock.isAnimating, isFalse);
+  });
+
+  test('desk typography and launcher assets follow all eight palettes', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final light = buildLightTheme();
+    final dark = buildDarkTheme();
+    final themes = <ThemeData, String>{
+      applyEduStudioTheme(dark, variant: EduDeskTheme.soft): 'Moonlight',
+      applyEduStudioTheme(dark, variant: EduDeskTheme.neon): 'Neon',
+      applyEduStudioTheme(dark, variant: EduDeskTheme.bamboo): 'Neon',
+      applyEduStudioTheme(dark, variant: EduDeskTheme.classic): 'Neon',
+      applyEduStudioTheme(light, paper: EduPaper.amber): 'Amber',
+      applyEduStudioTheme(light, paper: EduPaper.lilac): 'Lilac',
+      applyEduStudioTheme(light, paper: EduPaper.blue): 'Mist',
+      applyEduStudioTheme(light, paper: EduPaper.olive): 'Olive',
+    };
+    for (final entry in themes.entries) {
+      final theme = entry.key;
+      final palette = theme.extension<EduStudioPalette>()!;
+      expect(palette.iconAsset, 'assets/desk/icons/${entry.value}');
+      expect(theme.textTheme.bodyMedium!.fontFamily, 'Outfit');
+      expect(theme.textTheme.labelLarge!.fontFamily, 'Outfit');
+      expect(theme.primaryTextTheme.titleMedium!.fontFamily, 'Outfit');
+      for (final ext in ['ico', 'png']) {
+        expect((await rootBundle.load('${palette.iconAsset}.$ext')).lengthInBytes, greaterThan(0));
+      }
+    }
+  });
+
+  test('bamboo lighting follows the selected dark desk', () {
+    final dark = buildDarkTheme();
+    final soft = applyEduStudioTheme(dark, variant: EduDeskTheme.soft);
+    final neon = applyEduStudioTheme(dark, variant: EduDeskTheme.neon);
+    final classic = applyEduStudioTheme(dark, variant: EduDeskTheme.classic);
+    Color? tint(ThemeData theme) => theme.extension<DshThemeStyle>()?.bambooLight;
+    expect(tint(soft)!.b, greaterThan(tint(soft)!.g));
+    expect(tint(neon)!.g, greaterThan(tint(neon)!.b));
+    final bamboo = applyEduStudioTheme(dark, variant: EduDeskTheme.bamboo);
+    expect(tint(bamboo), const Color(0xFFC8F2A5));
+    expect(tint(classic), isNull);
+    for (final paper in EduPaper.values) {
+      expect(tint(applyEduStudioTheme(buildLightTheme(), paper: paper)), isNull);
+    }
   });
 
   test('desk search follows all palettes with readable labels and icons', () {

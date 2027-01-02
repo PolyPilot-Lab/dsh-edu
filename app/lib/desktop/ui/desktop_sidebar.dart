@@ -761,7 +761,7 @@ class _EduSidebarHeader extends ConsumerWidget {
         key: const ValueKey('edu-desktop-new-topic'),
         onTap: onNewTopic,
         semanticLabel: '新课题',
-        borderRadius: AppShape.radiusMd,
+        borderRadius: AppShape.radiusSm,
         rest: scheme.primary.withValues(alpha: dark ? 0.18 : 0.11),
         border: BorderSide(color: scheme.primary.withValues(alpha: dark ? 0.34 : 0.24), width: 0.5),
         hoverBorder: BorderSide(color: scheme.primary.withValues(alpha: dark ? 0.52 : 0.40), width: 0.5),
