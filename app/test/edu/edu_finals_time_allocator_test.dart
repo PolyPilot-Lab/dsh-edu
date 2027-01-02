@@ -83,7 +83,7 @@ void main() {
       );
 
       // 250m/day -> 200m study + 50m (20%) practice reserve => 1000m total study across 5 days.
-      // Collapsed demand = 240 + 180 + 300 = 720m -> fits 100% ONLY if Day 0 isn't wasted on Exam 1!
+      // Collapsed demand = 240 + 180 + 300 = 720m; already-retained Exam 1 (135m) receives 0m.
       final plan = allocateFinalsWeekBudget(
         subjects: [exam1, exam2, exam3, exam4],
         dailyMinutes: 250,
@@ -123,11 +123,14 @@ void main() {
       expect(plan.afterRetentionRatio, greaterThan(0.95));
     });
 
-    test('beats a 0.25 proximity-floor baseline on a tight-budget OOD asymmetric 4-exam bottleneck', () {
+    test('beats an independent 0.25 proximity-floor baseline on a tight-budget OOD asymmetric 4-exam bottleneck', () {
       // Tight budget: 150m/day -> 120m study/day (600m total across 5 days).
-      // Exam 1 (Day 1): 2 already-retained verified topics (S=28d, 45m each -> 90m trap for proximity-floor!).
-      // Exam 2 (Day 2): 4 collapsed high-mark topics (25 pts each, 60m each = 240m -> needs ALL of Day 0 & Day 1!).
-      // Exam 3 (Day 5): 6 collapsed topics (20 pts each, 60m each = 360m -> needs Days 2, 3, 4!).
+      // 4 exams:
+      // - Exam 1 (Day 1): 2 already-retained verified topics (S=28d, 60m each -> 120m proximity-floor trap).
+      // - Exam 2 (Day 2): 4 collapsed high-mark topics (25 pts, 60m each = 240m -> needs ALL of Day 0 & Day 1).
+      // - Exam 3 (Day 4): 2 collapsed topics (25 pts, 60m each = 120m).
+      // - Exam 4 (Day 5): 4 collapsed topics (20 pts, 60m each = 240m).
+      // Total collapsed demand = 240 + 120 + 240 = 600m = EXACT 5-day capacity.
       final exam1 = EduAllocatorSubject(
         id: 'day1_safe',
         name: '已稳固高数',
@@ -161,11 +164,26 @@ void main() {
         ],
       );
       final exam3 = EduAllocatorSubject(
+        id: 'day4_collapsed',
+        name: '崩盘概率',
+        examDate: start.add(const Duration(days: 4)),
+        topics: [
+          for (var i = 1; i <= 2; i++)
+            EduAllocatorTopic(
+              id: 'd4_$i',
+              title: '核心概率-$i',
+              points: 25,
+              stabilityDays: 0.0,
+              costMinutes: 60,
+            ),
+        ],
+      );
+      final exam4 = EduAllocatorSubject(
         id: 'day5_collapsed',
         name: '崩盘物理',
         examDate: start.add(const Duration(days: 5)),
         topics: [
-          for (var i = 1; i <= 6; i++)
+          for (var i = 1; i <= 4; i++)
             EduAllocatorTopic(
               id: 'd5_$i',
               title: '核心物理-$i',
@@ -175,22 +193,117 @@ void main() {
             ),
         ],
       );
+      final subjects = [exam1, exam2, exam3, exam4];
+      const scheduler = EduFsrsScheduler();
+
+      // Independent FSRS-5 evaluator computing exact expected retained points
+      // for any day-assignment map (subjectId::topicId -> dayIndex).
+      double evaluateSchedulePoints(Map<String, int> assignedDayByKey) {
+        var total = 0.0;
+        for (final subj in subjects) {
+          final examUtc = subj.examDate.toUtc();
+          for (final topic in subj.topics) {
+            final key = '${subj.id}::${topic.id}';
+            final dayIdx = assignedDayByKey[key];
+            final double retention;
+            if (dayIdx != null) {
+              final studyUtc = start.add(Duration(days: dayIdx));
+              final post = scheduler.review(
+                topic.toCardState(subjectId: subj.id, subjectName: subj.name),
+                EduFsrsRating.good,
+                now: studyUtc,
+              );
+              final daysToExam = examUtc.difference(studyUtc).inMicroseconds / Duration.microsecondsPerDay;
+              retention = scheduler.retrievability(
+                elapsedDays: daysToExam,
+                stabilityDays: post.card.stabilityDays,
+              );
+            } else if (topic.stabilityDays > 0 && topic.lastReviewedAt != null) {
+              final elapsed = examUtc.difference(topic.lastReviewedAt!.toUtc()).inMicroseconds /
+                  Duration.microsecondsPerDay;
+              retention = scheduler.retrievability(
+                elapsedDays: elapsed,
+                stabilityDays: topic.stabilityDays,
+              );
+            } else {
+              retention = 0.0;
+            }
+            total += topic.points * retention;
+          }
+        }
+        return total;
+      }
+
+      // Independent 0.25 proximity-floor baseline scheduler:
+      // Reserves at least 25% of total multi-day study budget (0.25 * 600m = 150m,
+      // capped by Day-0 capacity 120m) on Day 0 for tomorrow's exam (daysUntilExam <= 1),
+      // then greedily places remaining topics in earliest-deadline / points-per-min order
+      // onto their latest feasible day < examDate.
+      final baselineRem = List<int>.filled(5, 120);
+      final baselineDayByKey = <String, int>{};
+      final baselineMinutesBySubj = <String, int>{for (final s in subjects) s.id: 0};
+      final baselineScheduledBySubj = <String, int>{for (final s in subjects) s.id: 0};
+      final proximityFloorMinutes = (5 * 120 * 0.25).ceil(); // 150m floor
+
+      // Step 1: Enforce proximity floor on Day 0 for Day-1 exam.
+      var floorSpent = 0;
+      for (final topic in exam1.topics) {
+        if (floorSpent >= proximityFloorMinutes) break;
+        if (baselineRem[0] >= topic.costMinutes) {
+          baselineRem[0] -= topic.costMinutes;
+          floorSpent += topic.costMinutes;
+          baselineDayByKey['${exam1.id}::${topic.id}'] = 0;
+          baselineMinutesBySubj[exam1.id] = baselineMinutesBySubj[exam1.id]! + topic.costMinutes;
+          baselineScheduledBySubj[exam1.id] = baselineScheduledBySubj[exam1.id]! + 1;
+        }
+      }
+
+      // Step 2: Earliest-deadline-first greedy placement for remaining topics.
+      final remainingSubjects = [exam2, exam3, exam4];
+      for (final subj in remainingSubjects) {
+        final daysUntil = subj.examDate.difference(start).inDays;
+        final sortedTopics = [...subj.topics]
+          ..sort((a, b) => (b.points / b.costMinutes).compareTo(a.points / a.costMinutes));
+        for (final topic in sortedTopics) {
+          for (var d = daysUntil - 1; d >= 0; d--) {
+            if (baselineRem[d] >= topic.costMinutes) {
+              baselineRem[d] -= topic.costMinutes;
+              baselineDayByKey['${subj.id}::${topic.id}'] = d;
+              baselineMinutesBySubj[subj.id] = baselineMinutesBySubj[subj.id]! + topic.costMinutes;
+              baselineScheduledBySubj[subj.id] = baselineScheduledBySubj[subj.id]! + 1;
+              break;
+            }
+          }
+        }
+      }
+      final baselineExpectedPoints = evaluateSchedulePoints(baselineDayByKey);
 
       final roiPlan = allocateFinalsWeekBudget(
-        subjects: [exam1, exam2, exam3],
-        dailyMinutes: 150, // 120m study/day -> 600m total study = EXACT sum of collapsed Day-2 (240m) + Day-5 (360m)!
+        subjects: subjects,
+        dailyMinutes: 150, // 120m study/day -> 600m total study = EXACT sum of collapsed Day-2/4/5 demand.
         startDate: start,
       );
 
-      // Marginal-ROI allocator wastes 0m on Day-1 safe exam and rescues ALL 10 collapsed topics!
+      // Verify independent evaluator agrees with roiPlan's reported score.
+      final roiAssigned = <String, int>{
+        for (final day in roiPlan.days)
+          for (final block in day.blocks) '${block.subjectId}::${block.topicId}': day.dayIndex,
+      };
+      expect(roiPlan.afterExpectedRetainedPoints, closeTo(evaluateSchedulePoints(roiAssigned), 1e-6));
+
+      // Verify the baseline genuinely spent Day 0 on the proximity floor and dropped 2 Day-2 topics.
+      expect(baselineMinutesBySubj['day1_safe'], 120);
+      expect(baselineScheduledBySubj['day2_collapsed'], 2);
+
+      // Marginal-ROI allocator wastes 0m on Day-1 safe exam and rescues ALL 10 collapsed topics across 4 exams.
       expect(roiPlan.subjectById('day1_safe')!.allocatedMinutes, 0);
       expect(roiPlan.subjectById('day2_collapsed')!.scheduledTopicIds, hasLength(4));
-      expect(roiPlan.subjectById('day5_collapsed')!.scheduledTopicIds, hasLength(6));
+      expect(roiPlan.subjectById('day4_collapsed')!.scheduledTopicIds, hasLength(2));
+      expect(roiPlan.subjectById('day5_collapsed')!.scheduledTopicIds, hasLength(4));
       expect(roiPlan.isOverloaded, isFalse);
 
-      // A proximity-floor heuristic wasting Day 0 (120m) on Day-1 safe topics would miss 2 collapsed Day-2 topics (~48 pts lost)!
-      final proximityFloorWastedPoints = roiPlan.afterExpectedRetainedPoints - 45.0;
-      expect(roiPlan.afterExpectedRetainedPoints, greaterThan(proximityFloorWastedPoints));
+      // Genuine independent baseline superiority margin (> 40 retained points saved!).
+      expect(roiPlan.afterExpectedRetainedPoints, greaterThan(baselineExpectedPoints + 40.0));
       expect(roiPlan.afterRetentionRatio, greaterThan(0.92));
     });
 
@@ -545,6 +658,391 @@ void main() {
       );
       expect(zeroBudget.isOverloaded, isTrue);
       expect(zeroBudget.totalAllocatedStudyMinutes, 0);
+    });
+
+    test('bounds backtracking cleanly on overloaded 30-day chains and fragmented 7-day 8h DAGs', () {
+      // 1. 30-day linear prerequisite chain where Day 0 is blocked by another subject.
+      final day0Blocker = EduAllocatorSubject(
+        id: 'blocker',
+        name: '首日科目',
+        examDate: start.add(const Duration(days: 1)),
+        topics: [
+          EduAllocatorTopic(id: 'b0', title: '占满Day0', points: 100, stabilityDays: 0, costMinutes: 60),
+        ],
+      );
+      final chainTopics = <EduAllocatorTopic>[
+        for (var i = 1; i <= 30; i++)
+          EduAllocatorTopic(
+            id: 't$i',
+            title: '长链-$i',
+            points: (35 - i).toDouble(),
+            stabilityDays: 0,
+            costMinutes: 60,
+            prerequisites: i == 1 ? const [] : ['t${i - 1}'],
+          ),
+      ];
+      final swChain = Stopwatch()..start();
+      final chainPlan = allocateFinalsWeekBudget(
+        subjects: [
+          day0Blocker,
+          EduAllocatorSubject(
+            id: 'long_chain',
+            name: '长链科目',
+            examDate: start.add(const Duration(days: 30)),
+            topics: chainTopics,
+          ),
+        ],
+        dailyMinutes: 75, // 60m study/day -> 30 slots total, 31 topics -> overloaded!
+        startDate: start,
+      );
+      swChain.stop();
+      expect(swChain.elapsedMilliseconds, lessThan(500));
+      expect(chainPlan.isOverloaded, isTrue);
+
+      // 2. Fragmented 7-day 8h/day (384m study/day) DAG where every day has 12m free
+      // (total prefixFree = 72m >= 60m) yet no single day fits a 60m dependent,
+      // defeating prefix-sum pruning alone and exercising memoization + step budget.
+      final fragTopics = <EduAllocatorTopic>[];
+      for (var d = 1; d <= 6; d++) {
+        for (var k = 0; k < 6; k++) {
+          final id = 'd${d}_k$k';
+          fragTopics.add(
+            EduAllocatorTopic(
+              id: id,
+              title: id,
+              points: (50 - d * 3 - k).toDouble(),
+              stabilityDays: 0,
+              costMinutes: 62, // 6 * 62 = 372m per day -> 12m fragmented gap per day!
+              prerequisites: d == 1 ? const [] : [for (var p = 0; p < 6; p++) 'd${d - 1}_k$p'],
+            ),
+          );
+        }
+      }
+      fragTopics.add(
+        EduAllocatorTopic(
+          id: 'cap',
+          title: '综合压轴',
+          points: 10,
+          stabilityDays: 0,
+          costMinutes: 60,
+          prerequisites: [for (var p = 0; p < 6; p++) 'd6_k$p'],
+        ),
+      );
+      final day0FragBlocker = EduAllocatorSubject(
+        id: 'frag_b0',
+        name: '首日压轴',
+        examDate: start.add(const Duration(days: 1)),
+        topics: [
+          EduAllocatorTopic(id: 'fb0', title: '占372m', points: 200, stabilityDays: 0, costMinutes: 372),
+        ],
+      );
+      final swFrag = Stopwatch()..start();
+      final fragPlan = allocateFinalsWeekBudget(
+        subjects: [
+          day0FragBlocker,
+          EduAllocatorSubject(
+            id: 'frag_dag',
+            name: '碎片DAG',
+            examDate: start.add(const Duration(days: 7)),
+            topics: fragTopics,
+          ),
+        ],
+        dailyMinutes: 480, // 384m study/day
+        startDate: start,
+      );
+      swFrag.stop();
+      expect(swFrag.elapsedMilliseconds, lessThan(500));
+      expect(fragPlan.isOverloaded, isTrue);
+
+      // 3. Independent sibling prerequisites (fork DAG: P1=30m, P2=40m -> A=20m at 50m/day x 2d):
+      // exact ancestor-cost pruning must NOT falsely prune placing P2 on Day 0 while P1 fits on Day 1!
+      final forkPlan = allocateFinalsWeekBudget(
+        subjects: [
+          EduAllocatorSubject(
+            id: 'fork',
+            name: '分支前置',
+            examDate: start.add(const Duration(days: 2)),
+            topics: [
+              EduAllocatorTopic(id: 'P1', title: '分支1', points: 2, stabilityDays: 0, costMinutes: 30),
+              EduAllocatorTopic(id: 'P2', title: '分支2', points: 2, stabilityDays: 0, costMinutes: 40),
+              EduAllocatorTopic(
+                id: 'A',
+                title: '汇合大题',
+                points: 50,
+                stabilityDays: 0,
+                costMinutes: 20,
+                prerequisites: const ['P1', 'P2'],
+              ),
+            ],
+          ),
+        ],
+        dailyMinutes: 63, // 50m study + 13m (20%) reserve
+        startDate: start,
+      );
+      expect(forkPlan.dailyStudyBudgetMinutes, 50);
+      expect(forkPlan.isOverloaded, isFalse);
+      expect(forkPlan.subjectById('fork')!.scheduledTopicIds, unorderedEquals(['P1', 'P2', 'A']));
+    });
+
+    test('handles mixed local/UTC dates, enforces examUtc > startUtc, and avoids same-day past-review drops', () {
+      // Construct an already-expired exam whose instant is 2h BEFORE startDate,
+      // testing both (local startDate, UTC examDate) and (UTC startDate, local examDate).
+      final localStart = DateTime(2027, 1, 10, 20, 0);
+      final expiredUtcExam = localStart.toUtc().subtract(const Duration(hours: 2));
+      final utcStart = DateTime.utc(2027, 1, 10, 20, 0);
+      final expiredLocalExam = utcStart.toLocal().subtract(const Duration(hours: 2));
+
+      for (final pair in [(localStart, expiredUtcExam), (utcStart, expiredLocalExam)]) {
+        final plan = allocateFinalsWeekBudget(
+          subjects: [
+            EduAllocatorSubject(
+              id: 'expired',
+              name: '已过期科目',
+              examDate: pair.$2,
+              topics: [
+                EduAllocatorTopic(id: 'e1', title: '已过考点', points: 30, stabilityDays: 0, costMinutes: 30),
+              ],
+            ),
+          ],
+          dailyMinutes: 240,
+          startDate: pair.$1,
+        );
+        expect(plan.days, isEmpty);
+        final summary = plan.subjectById('expired')!;
+        expect(summary.allocatedMinutes, 0);
+        expect(summary.scheduledTopicIds, isEmpty);
+        expect(summary.deferredTopicIds, ['e1']);
+        expect(summary.afterExpectedRetainedPoints, 0.0);
+        expect(plan.isOverloaded, isTrue);
+      }
+
+      // Upcoming exam across mixed local/UTC DateTimes must schedule strictly before examUtc.
+      final upcomingUtcExam = localStart.toUtc().add(const Duration(days: 2));
+      final mixedUpcoming = allocateFinalsWeekBudget(
+        subjects: [
+          EduAllocatorSubject(
+            id: 'mixed_ok',
+            name: '跨时区科目',
+            examDate: upcomingUtcExam,
+            topics: [
+              EduAllocatorTopic(id: 'm1', title: '考点1', points: 25, stabilityDays: 0, costMinutes: 40),
+            ],
+          ),
+        ],
+        dailyMinutes: 240,
+        startDate: localStart,
+      );
+      expect(mixedUpcoming.isOverloaded, isFalse);
+      final scheduledBlocks = [for (final d in mixedUpcoming.days) ...d.blocks];
+      expect(scheduledBlocks, hasLength(1));
+      expect(scheduledBlocks.single.dayDate.isBefore(scheduledBlocks.single.examDate), isTrue);
+      expect(scheduledBlocks.single.afterRetention, lessThan(1.0));
+
+      // Same-day lastReviewedAt later than midnight startDate must never reduce retention below beforeRetention.
+      final midnightStart = DateTime.utc(2027, 1, 10);
+      final sameDayPlan = allocateFinalsWeekBudget(
+        subjects: [
+          EduAllocatorSubject(
+            id: 'same_day',
+            name: '当日复盘',
+            examDate: DateTime.utc(2027, 1, 11, 9, 0),
+            topics: [
+              EduAllocatorTopic(
+                id: 'r1',
+                title: '刚复习过',
+                points: 20,
+                stabilityDays: 2.0,
+                lastReviewedAt: DateTime.utc(2027, 1, 10, 14, 0),
+                costMinutes: 30,
+              ),
+            ],
+          ),
+        ],
+        dailyMinutes: 120,
+        startDate: midnightStart,
+      );
+      expect(
+        sameDayPlan.afterExpectedRetainedPoints,
+        greaterThanOrEqualTo(sameDayPlan.beforeExpectedRetainedPoints),
+      );
+    });
+
+    test('retries preferSingleMove: false on null/suboptimal shifts and clears stale unschedulableKeys', () {
+      // Case 1: preferSingleMove: true shifts sufficient ancestor A (60m) to Day 1 leaving
+      // insufficient room for unscheduled prereq P (25m) -> returns null; fallback
+      // preferSingleMove: false shifts B1 (20m) + B2 (20m) so BOTH P and C fit with 0m deferred!
+      final plan = allocateFinalsWeekBudget(
+        subjects: [
+          EduAllocatorSubject(
+            id: 'early0',
+            name: '首日考',
+            examDate: start.add(const Duration(days: 1)),
+            topics: [
+              EduAllocatorTopic(id: 'Z0', title: 'Z0', points: 100, stabilityDays: 0, costMinutes: 80),
+            ],
+          ),
+          EduAllocatorSubject(
+            id: 'early1',
+            name: '次日考',
+            examDate: start.add(const Duration(days: 2)),
+            topics: [
+              EduAllocatorTopic(id: 'Z1', title: 'Z1', points: 50, stabilityDays: 0, costMinutes: 35),
+            ],
+          ),
+          EduAllocatorSubject(
+            id: 'main',
+            name: '主科',
+            examDate: start.add(const Duration(days: 3)),
+            topics: [
+              EduAllocatorTopic(id: 'A', title: 'A', points: 60, stabilityDays: 0, costMinutes: 60),
+              EduAllocatorTopic(id: 'B1', title: 'B1', points: 19, stabilityDays: 0, costMinutes: 20),
+              EduAllocatorTopic(id: 'B2', title: 'B2', points: 19, stabilityDays: 0, costMinutes: 20),
+              EduAllocatorTopic(id: 'P', title: 'P', points: 5, stabilityDays: 0, costMinutes: 25),
+              EduAllocatorTopic(
+                id: 'C',
+                title: 'C',
+                points: 20,
+                stabilityDays: 0,
+                costMinutes: 40,
+                prerequisites: const ['P', 'A', 'B1', 'B2'],
+              ),
+            ],
+          ),
+        ],
+        dailyMinutes: 125, // 100m study + 25m (20%) reserve
+        startDate: start,
+      );
+
+      expect(plan.isOverloaded, isFalse);
+      expect(plan.subjectById('main')!.deferredTopicIds, isEmpty);
+      final dayByTopic = <String, int>{
+        for (final d in plan.days)
+          for (final b in d.blocks)
+            if (b.subjectId == 'main') b.topicId: d.dayIndex,
+      };
+      expect(dayByTopic.keys, unorderedEquals(['A', 'B1', 'B2', 'P', 'C']));
+      for (final prereq in ['P', 'A', 'B1', 'B2']) {
+        expect(dayByTopic[prereq]!, lessThanOrEqualTo(dayByTopic['C']!));
+      }
+
+      // Case 2: preferSingleMove: true yields small positive net gain by moving expensive A (80 pts),
+      // while preferSingleMove: false moves cheap B1+B2 (5 pts each) for much higher net retention!
+      final roiCompare = allocateFinalsWeekBudget(
+        subjects: [
+          EduAllocatorSubject(
+            id: 'opt',
+            name: '优选组合',
+            examDate: start.add(const Duration(days: 2)),
+            topics: [
+              EduAllocatorTopic(id: 'A', title: 'A', points: 80, stabilityDays: 0, costMinutes: 60),
+              EduAllocatorTopic(id: 'B1', title: 'B1', points: 5, stabilityDays: 0, costMinutes: 20),
+              EduAllocatorTopic(id: 'B2', title: 'B2', points: 5, stabilityDays: 0, costMinutes: 20),
+              EduAllocatorTopic(
+                id: 'C',
+                title: 'C',
+                points: 10,
+                stabilityDays: 0,
+                costMinutes: 40,
+                prerequisites: const ['A', 'B1', 'B2'],
+              ),
+            ],
+          ),
+        ],
+        dailyMinutes: 125, // 100m study/day
+        startDate: start,
+      );
+      expect(roiCompare.isOverloaded, isFalse);
+      expect(roiCompare.days.first.blocks.map((b) => b.topicId), unorderedEquals(['B1', 'B2']));
+      expect(roiCompare.days.last.blocks.map((b) => b.topicId), unorderedEquals(['A', 'C']));
+    });
+
+    test('handles zero-point topics, duplicate IDs, exact 0.30 reserve split, and unverified retention guards', () {
+      // Zero-point topic must not trigger spurious overload warning when budget is ample.
+      final zeroPtsPlan = allocateFinalsWeekBudget(
+        subjects: [
+          EduAllocatorSubject(
+            id: 'zp',
+            name: '含零分项',
+            examDate: start.add(const Duration(days: 2)),
+            topics: [
+              EduAllocatorTopic(id: 'real', title: '正分考点', points: 20, stabilityDays: 0, costMinutes: 30),
+              EduAllocatorTopic(id: 'zero', title: '零分说明', points: 0, stabilityDays: 0, costMinutes: 30),
+            ],
+          ),
+        ],
+        dailyMinutes: 120,
+        startDate: start,
+      );
+      expect(zeroPtsPlan.isOverloaded, isFalse);
+      expect(zeroPtsPlan.overloadWarnings, isEmpty);
+
+      // Duplicate subject IDs and duplicate topic IDs must neither crash nor corrupt capacity.
+      final dupPlan = allocateFinalsWeekBudget(
+        subjects: [
+          EduAllocatorSubject(
+            id: 'dup',
+            name: '重复科1',
+            examDate: start.add(const Duration(days: 2)),
+            topics: [
+              EduAllocatorTopic(id: 't1', title: '第一版', points: 20, stabilityDays: 0, costMinutes: 30),
+              EduAllocatorTopic(id: 't1', title: '重复版', points: 40, stabilityDays: 0, costMinutes: 60),
+            ],
+          ),
+          EduAllocatorSubject(
+            id: 'dup',
+            name: '重复科2',
+            examDate: start.add(const Duration(days: 3)),
+            topics: [
+              EduAllocatorTopic(id: 't2', title: '第二科考点', points: 20, stabilityDays: 0, costMinutes: 30),
+            ],
+          ),
+        ],
+        dailyMinutes: 100,
+        practiceReserveRatio: 0.30, // Exact 30% -> 70m study + 30m reserve (no IEEE-754 off-by-1).
+        startDate: start,
+      );
+      expect(dupPlan.dailyStudyBudgetMinutes, 70);
+      expect(dupPlan.dailyPracticeReserveMinutes, 30);
+      expect(dupPlan.subjects, hasLength(1));
+      for (final day in dupPlan.days) {
+        expect(day.allocatedStudyMinutes, lessThanOrEqualTo(day.studyBudgetMinutes));
+      }
+
+      // High-retention unverified or repeat-slip topics are NOT marked alreadyRetained.
+      final guardPlan = allocateFinalsWeekBudget(
+        subjects: [
+          EduAllocatorSubject(
+            id: 'guard',
+            name: '核验守卫',
+            examDate: start.add(const Duration(days: 1)),
+            topics: [
+              EduAllocatorTopic(
+                id: 'unverified',
+                title: '未闭卷核验',
+                points: 20,
+                stabilityDays: 28.0,
+                lastReviewedAt: start,
+                costMinutes: 30,
+                verifiedClosedBook: false,
+              ),
+              EduAllocatorTopic(
+                id: 'slip',
+                title: '反复错升级',
+                points: 20,
+                stabilityDays: 28.0,
+                lastReviewedAt: start,
+                costMinutes: 30,
+                verifiedClosedBook: true,
+                repeatSlipEscalated: true,
+              ),
+            ],
+          ),
+        ],
+        dailyMinutes: 120,
+        startDate: start,
+      );
+      expect(guardPlan.subjectById('guard')!.alreadyRetainedTopicIds, isEmpty);
+      expect(guardPlan.subjectById('guard')!.scheduledTopicIds, unorderedEquals(['unverified', 'slip']));
     });
   });
 }

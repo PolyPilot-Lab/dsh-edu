@@ -297,6 +297,7 @@ final class _TopicRuntime {
     required this.daysUntilExam,
     required this.lastEligibleDayIndex,
     required this.beforeRetention,
+    required this.bestDeltaR,
     required this.alreadyRetained,
   });
 
@@ -306,6 +307,7 @@ final class _TopicRuntime {
   final int daysUntilExam;
   final int lastEligibleDayIndex;
   final double beforeRetention;
+  final double bestDeltaR;
   final bool alreadyRetained;
 
   String get globalKey => '${subject.id}::${topic.id}';
@@ -355,8 +357,9 @@ final class _ClusterPlacement {
 ///   closures into the latest feasible days `< examDate` simultaneously leaves
 ///   early days free for tighter-deadline exams AND minimizes pre-exam decay
 ///   (`t_exam - t_study`), raising `R_after(t_exam)`.
-/// - **20% Practice Reserve**: at least [practiceReserveRatio] of every day's
-///   budget is preserved for closed-book self-testing.
+/// - **20% Practice Reserve**: at least [practiceReserveRatio] (clamped to
+///   `[0.0, 0.50]` so at least half of daily time remains available for study)
+///   of every day's budget is preserved for closed-book self-testing.
 /// - **Prerequisite Dependency Closure**: cycle-safe topological closure ensures
 ///   every required unretained prerequisite is scheduled on or before its
 ///   dependent topic.
@@ -369,13 +372,37 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
 }) {
   final effectiveDaily = dailyMinutes < 0 ? 0 : dailyMinutes;
   final clampedReserve = practiceReserveRatio.isFinite ? practiceReserveRatio.clamp(0.0, 0.50) : eduDefaultPracticeReserveRatio;
-  final studyBudgetPerDay = (effectiveDaily * (1.0 - clampedReserve)).floor();
-  final practiceReservePerDay = effectiveDaily - studyBudgetPerDay;
+  final practiceReservePerDay =
+      (effectiveDaily * clampedReserve - 1e-9).ceil().clamp(0, effectiveDaily);
+  final studyBudgetPerDay = effectiveDaily - practiceReservePerDay;
   final startUtc = startDate.toUtc();
   final startCalendarUtc = DateTime.utc(startDate.year, startDate.month, startDate.day);
 
-  DateTime dayDateUtc(int dayIndex) => startCalendarUtc.add(Duration(days: dayIndex));
+  DateTime dayDateForIndex(int dayIndex) => startDate.isUtc
+      ? DateTime.utc(startDate.year, startDate.month, startDate.day + dayIndex)
+      : DateTime(startDate.year, startDate.month, startDate.day + dayIndex);
   DateTime studyInstantUtc(int dayIndex) => startUtc.add(Duration(days: dayIndex));
+
+  // Deduplicate subject IDs and per-subject topic IDs deterministically so
+  // duplicate inputs cannot corrupt remainingCapacity or throw null checks.
+  final uniqueSubjects = <EduAllocatorSubject>[];
+  final seenSubjectIds = <String>{};
+  for (final subject in subjects) {
+    if (!seenSubjectIds.add(subject.id)) continue;
+    final seenTopicIds = <String>{};
+    final dedupTopics = <EduAllocatorTopic>[];
+    for (final topic in subject.topics) {
+      if (seenTopicIds.add(topic.id)) dedupTopics.add(topic);
+    }
+    uniqueSubjects.add(
+      EduAllocatorSubject(
+        id: subject.id,
+        name: subject.name,
+        examDate: subject.examDate,
+        topics: dedupTopics,
+      ),
+    );
+  }
 
   // Build normalized runtime metadata for every topic across all subjects.
   final subjectDaysUntilExam = <String, int>{};
@@ -383,11 +410,21 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
   final allTopics = <_TopicRuntime>[];
   var maxEligibleDayIndex = -1;
 
-  for (final subject in subjects) {
+  for (final subject in uniqueSubjects) {
     final examUtc = subject.examDate.toUtc();
-    final examCalendarUtc = DateTime.utc(subject.examDate.year, subject.examDate.month, subject.examDate.day);
-    final calDays = examCalendarUtc.difference(startCalendarUtc).inDays;
-    final lastEligible = calDays > 0 ? calDays - 1 : -1;
+    // Normalize examDate into startDate's timezone frame before extracting
+    // calendar dates so mixed local/UTC DateTimes never drift by +-1 day.
+    final examAligned = startDate.isUtc ? examUtc : subject.examDate.toLocal();
+    final examCalendarUtc = DateTime.utc(examAligned.year, examAligned.month, examAligned.day);
+    final rawCalDays = examCalendarUtc.difference(startCalendarUtc).inDays;
+    final isUpcoming = examUtc.isAfter(startUtc);
+    final calDays = isUpcoming ? rawCalDays : math.min(0, rawCalDays);
+    var lastEligible = (isUpcoming && calDays > 0) ? calDays - 1 : -1;
+    while (lastEligible >= 0 &&
+        (!studyInstantUtc(lastEligible).isBefore(examUtc) ||
+            !dayDateForIndex(lastEligible).isBefore(examUtc))) {
+      lastEligible--;
+    }
     subjectDaysUntilExam[subject.id] = calDays;
     if (lastEligible > maxEligibleDayIndex) {
       maxEligibleDayIndex = lastEligible;
@@ -397,19 +434,20 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
     for (final topic in subject.topics) {
       final beforeR = _computeBeforeRetention(
         topic: topic,
-        subject: subject,
         examUtc: examUtc,
         scheduler: scheduler,
       );
-      // Probe best possible single-review R_after on the day right before exam.
-      final bestProbeTime = lastEligible >= 0 ? studyInstantUtc(lastEligible) : startUtc;
-      final bestAfterR = _computeAfterRetention(
-        topic: topic,
-        subject: subject,
-        studyUtc: bestProbeTime,
-        examUtc: examUtc,
-        scheduler: scheduler,
-      );
+      // Probe best possible single-review R_after only when an eligible pre-exam
+      // day exists; expired/today exams never synthesize a post-deadline review.
+      final bestAfterR = lastEligible >= 0
+          ? _computeAfterRetention(
+              topic: topic,
+              subject: subject,
+              studyUtc: studyInstantUtc(lastEligible),
+              examUtc: examUtc,
+              scheduler: scheduler,
+            )
+          : beforeR;
       final bestDeltaR = math.max(0.0, bestAfterR - beforeR);
       final alreadyRetained = topic.verifiedClosedBook &&
           !topic.repeatSlipEscalated &&
@@ -423,6 +461,7 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
         daysUntilExam: calDays,
         lastEligibleDayIndex: lastEligible,
         beforeRetention: beforeR,
+        bestDeltaR: bestDeltaR,
         alreadyRetained: alreadyRetained,
       );
       map[topic.id] = rt;
@@ -446,30 +485,32 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
   // the highest marginal expected exam-day score retention gain per minute.
   final unschedulableKeys = <String>{};
   while (horizonDays > 0 && studyBudgetPerDay > 0) {
+    final scheduledKeys = scheduledDayByKey.keys.toSet();
     // Measure current pre-exam capacity scarcity per subject (urgent remaining
     // demand / remaining capacity before that subject's exam). Used purely as a
     // subtle deadline-protection tie/scarcity weight for high-ROI topics; NEVER
     // creates a floor for zero-ΔR topics because ROI multiplies by ΔR!
     final scarcityBySubject = _computeSubjectScarcity(
-      subjects: subjects,
+      subjects: uniqueSubjects,
       topicsBySubject: topicsBySubject,
       subjectDaysUntilExam: subjectDaysUntilExam,
       remainingCapacity: remainingCapacity,
-      scheduledKeys: scheduledDayByKey.keys.toSet(),
+      scheduledKeys: scheduledKeys,
     );
 
     _ClusterPlacement? best;
     for (final anchor in allTopics) {
       if (anchor.alreadyRetained) continue;
       if (anchor.lastEligibleDayIndex < 0) continue;
-      if (scheduledDayByKey.containsKey(anchor.globalKey)) continue;
+      if (anchor.topic.effectivePoints <= 0) continue;
+      if (scheduledKeys.contains(anchor.globalKey)) continue;
       if (unschedulableKeys.contains(anchor.globalKey)) continue;
 
       final subjectTopics = topicsBySubject[anchor.subject.id]!;
       final closure = _buildUnscheduledClosure(
         anchor: anchor,
         subjectTopics: subjectTopics,
-        scheduledKeys: scheduledDayByKey.keys.toSet(),
+        scheduledKeys: scheduledKeys,
       );
       if (closure.isEmpty) continue;
 
@@ -488,9 +529,15 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
       );
 
       var placement = tryPlacement(preferSingleMove: true);
-      if (placement != null && placement.weightedGain <= 0 && placement.shiftedDayByGlobalKey.isNotEmpty) {
-        // Retry from the original schedule: several cheaper shifts may lose less retention.
-        placement = tryPlacement(preferSingleMove: false);
+      if (placement == null || placement.shiftedDayByGlobalKey.isNotEmpty) {
+        // Also try low-cost combination shifts whenever single-move fails or shifts
+        // existing prerequisites, keeping whichever positive-gain plan ranks higher.
+        final alt = tryPlacement(preferSingleMove: false);
+        if (alt != null && alt.weightedGain > 0) {
+          if (placement == null || placement.weightedGain <= 0 || _isBetterPlacement(alt, placement)) {
+            placement = alt;
+          }
+        }
       }
       if (placement == null || placement.weightedGain <= 0) {
         unschedulableKeys.add(anchor.globalKey);
@@ -505,6 +552,11 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
 
     if (best.shiftedDayByGlobalKey.isNotEmpty) {
       unschedulableKeys.clear();
+    } else {
+      // Scheduling any topic in a subject can shrink other topics' unscheduled
+      // prerequisite closures in that subject, making them newly schedulable.
+      final subjectPrefix = '${best.anchor.subject.id}::';
+      unschedulableKeys.removeWhere((k) => k.startsWith(subjectPrefix));
     }
 
     // Atomically relocate any blocking already-scheduled prerequisites that
@@ -518,9 +570,6 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
       final rt = runtimeByGlobalKey[globalKey]!;
       final cost = rt.topic.effectiveCostMinutes;
       final newAfterR = best.shiftedAfterRetentionByGlobalKey[globalKey]!;
-      final deltaR = math.max(0.0, newAfterR - rt.beforeRetention);
-      final rawGain = rt.topic.effectivePoints * deltaR;
-      final weightedRoi = (rawGain * rt.priorityWeight) / cost;
 
       final oldList = scheduledBlocksByDay[oldDay]!;
       final idx = oldList.indexWhere((b) => b.subjectId == rt.subject.id && b.topicId == rt.topic.id);
@@ -532,22 +581,11 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
       scheduledAfterRByKey[globalKey] = newAfterR;
 
       scheduledBlocksByDay[newDay]!.add(
-        EduAllocatedBlock(
-          subjectId: rt.subject.id,
-          subjectName: rt.subject.name,
-          topicId: rt.topic.id,
-          topicTitle: rt.topic.title,
+        _makeAllocatedBlock(
+          rt: rt,
           dayIndex: newDay,
-          dayDate: dayDateUtc(newDay),
-          examDate: rt.examDateUtc,
-          costMinutes: cost,
-          points: rt.topic.effectivePoints,
-          beforeRetention: rt.beforeRetention,
+          dayDate: dayDateForIndex(newDay),
           afterRetention: newAfterR,
-          marginalPointsGain: rawGain,
-          roiPointsPerMinute: weightedRoi,
-          repeatSlipEscalated: rt.topic.repeatSlipEscalated,
-          verifiedClosedBook: rt.topic.verifiedClosedBook,
           isPrerequisiteSupport: prevBlock.isPrerequisiteSupport,
         ),
       );
@@ -558,31 +596,17 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
       final assignedDay = best.dayByGlobalKey[rt.globalKey]!;
       final afterR = best.afterRetentionByGlobalKey[rt.globalKey]!;
       final cost = rt.topic.effectiveCostMinutes;
-      final deltaR = math.max(0.0, afterR - rt.beforeRetention);
-      final rawGain = rt.topic.effectivePoints * deltaR;
-      final weightedRoi = (rawGain * rt.priorityWeight) / cost;
 
       remainingCapacity[assignedDay] -= cost;
       scheduledDayByKey[rt.globalKey] = assignedDay;
       scheduledAfterRByKey[rt.globalKey] = afterR;
 
       scheduledBlocksByDay[assignedDay]!.add(
-        EduAllocatedBlock(
-          subjectId: rt.subject.id,
-          subjectName: rt.subject.name,
-          topicId: rt.topic.id,
-          topicTitle: rt.topic.title,
+        _makeAllocatedBlock(
+          rt: rt,
           dayIndex: assignedDay,
-          dayDate: dayDateUtc(assignedDay),
-          examDate: rt.examDateUtc,
-          costMinutes: cost,
-          points: rt.topic.effectivePoints,
-          beforeRetention: rt.beforeRetention,
+          dayDate: dayDateForIndex(assignedDay),
           afterRetention: afterR,
-          marginalPointsGain: rawGain,
-          roiPointsPerMinute: weightedRoi,
-          repeatSlipEscalated: rt.topic.repeatSlipEscalated,
-          verifiedClosedBook: rt.topic.verifiedClosedBook,
           isPrerequisiteSupport: rt.globalKey != best.anchor.globalKey,
         ),
       );
@@ -601,7 +625,7 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
     days.add(
       EduAllocatedDay(
         dayIndex: d,
-        date: dayDateUtc(d),
+        date: dayDateForIndex(d),
         totalBudgetMinutes: effectiveDaily,
         studyBudgetMinutes: studyBudgetPerDay,
         practiceReserveMinutes: practiceReservePerDay,
@@ -614,7 +638,7 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
   final summaries = <EduSubjectAllocationSummary>[];
   final warnings = <EduAllocatorWarning>[];
 
-  final sortedSubjects = [...subjects]
+  final sortedSubjects = [...uniqueSubjects]
     ..sort((a, b) {
       final dA = subjectDaysUntilExam[a.id] ?? 0;
       final dB = subjectDaysUntilExam[b.id] ?? 0;
@@ -652,6 +676,10 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
       } else if (rt.alreadyRetained) {
         afterPts += pts * rt.beforeRetention;
         retainedIds.add(topic.id);
+      } else if (pts <= 0 || (rt.lastEligibleDayIndex >= 0 && rt.bestDeltaR <= 1e-9)) {
+        // Zero-point or already-saturated topics cannot benefit from extra budget
+        // and must not trigger spurious overload warnings.
+        afterPts += pts * rt.beforeRetention;
       } else {
         afterPts += pts * rt.beforeRetention;
         deferredIds.add(topic.id);
@@ -704,9 +732,39 @@ EduFinalsAllocationPlan allocateFinalsWeekBudget({
   );
 }
 
+EduAllocatedBlock _makeAllocatedBlock({
+  required _TopicRuntime rt,
+  required int dayIndex,
+  required DateTime dayDate,
+  required double afterRetention,
+  required bool isPrerequisiteSupport,
+}) {
+  final cost = rt.topic.effectiveCostMinutes;
+  final deltaR = math.max(0.0, afterRetention - rt.beforeRetention);
+  final rawGain = rt.topic.effectivePoints * deltaR;
+  final weightedRoi = (rawGain * rt.priorityWeight) / cost;
+  return EduAllocatedBlock(
+    subjectId: rt.subject.id,
+    subjectName: rt.subject.name,
+    topicId: rt.topic.id,
+    topicTitle: rt.topic.title,
+    dayIndex: dayIndex,
+    dayDate: dayDate,
+    examDate: rt.examDateUtc,
+    costMinutes: cost,
+    points: rt.topic.effectivePoints,
+    beforeRetention: rt.beforeRetention,
+    afterRetention: afterRetention,
+    marginalPointsGain: rawGain,
+    roiPointsPerMinute: weightedRoi,
+    repeatSlipEscalated: rt.topic.repeatSlipEscalated,
+    verifiedClosedBook: rt.topic.verifiedClosedBook,
+    isPrerequisiteSupport: isPrerequisiteSupport,
+  );
+}
+
 double _computeBeforeRetention({
   required EduAllocatorTopic topic,
-  required EduAllocatorSubject subject,
   required DateTime examUtc,
   required EduFsrsScheduler scheduler,
 }) {
@@ -725,10 +783,23 @@ double _computeAfterRetention({
   required DateTime examUtc,
   required EduFsrsScheduler scheduler,
 }) {
+  // Never fabricate a 100% retention boost for an expired or reached deadline.
+  if (!examUtc.isAfter(studyUtc)) {
+    return _computeBeforeRetention(topic: topic, examUtc: examUtc, scheduler: scheduler);
+  }
+  final prev = topic.lastReviewedAt?.toUtc();
+  // Avoid simulating a review in the past relative to a same-day lastReviewedAt.
+  var effectiveStudyUtc = studyUtc;
+  if (prev != null && effectiveStudyUtc.isBefore(prev)) {
+    if (!prev.isBefore(examUtc)) {
+      return _computeBeforeRetention(topic: topic, examUtc: examUtc, scheduler: scheduler);
+    }
+    effectiveStudyUtc = prev;
+  }
   final card = topic.toCardState(subjectId: subject.id, subjectName: subject.name);
-  final reviewResult = scheduler.review(card, EduFsrsRating.good, now: studyUtc);
+  final reviewResult = scheduler.review(card, EduFsrsRating.good, now: effectiveStudyUtc);
   final postStability = reviewResult.card.stabilityDays;
-  final microsToExam = examUtc.difference(studyUtc).inMicroseconds;
+  final microsToExam = examUtc.difference(effectiveStudyUtc).inMicroseconds;
   final daysToExam = microsToExam <= 0 ? 0.0 : microsToExam / Duration.microsecondsPerDay;
   return scheduler.retrievability(elapsedDays: daysToExam, stabilityDays: postStability);
 }
@@ -830,10 +901,46 @@ _ClusterPlacement? _tryPlaceClusterLatestFeasible({
   required double scarcityFactor,
   required bool preferSingleMove,
 }) {
+  final closureIds = {for (final rt in closure) rt.topic.id};
+
+  // Exact minimum free capacity needed in days 0..d when placing [rt] on day d:
+  // sum of costs of [rt] plus all of its transitive ancestors inside [closure]
+  // (all of which must be placed on days <= d). For the anchor (closure.last),
+  // this equals the entire closure's total cost.
+  final ancestorsCostInClosure = <String, int>{};
+  for (final rt in closure) {
+    var sum = 0;
+    final seen = <String>{rt.topic.id};
+    final stack = <String>[rt.topic.id];
+    while (stack.isNotEmpty) {
+      final tid = stack.removeLast();
+      final node = subjectTopics[tid];
+      if (node == null) continue;
+      sum += node.topic.effectiveCostMinutes;
+      for (final pid in node.topic.prerequisites) {
+        if (closureIds.contains(pid) && seen.add(pid)) {
+          stack.add(pid);
+        }
+      }
+    }
+    ancestorsCostInClosure[rt.topic.id] = sum;
+  }
+
+  // Exact O(d) feasibility pre-check BEFORE allocating mutable workspace copies:
+  // left-shifting only redistributes blocks inside 0..anchorMaxDay, so total
+  // free capacity in 0..anchorMaxDay cannot increase and must cover the closure.
+  final anchorMaxDay = math.min(anchor.lastEligibleDayIndex, remainingCapacity.length - 1);
+  if (anchorMaxDay < 0) return null;
+  var initialFreeUpToAnchor = 0;
+  for (var day = 0; day <= anchorMaxDay; day++) {
+    initialFreeUpToAnchor += remainingCapacity[day];
+  }
+  final totalClosureCost = ancestorsCostInClosure[anchor.topic.id]!;
+  if (initialFreeUpToAnchor < totalClosureCost) return null;
+
   var tempRem = List<int>.of(remainingCapacity);
   var tempScheduledDay = Map<String, int>.of(scheduledDayByKey);
   var shiftedKeys = <String>{};
-  final closureIds = {for (final rt in closure) rt.topic.id};
 
   // Precompute direct dependents inside this closure so when placing backwards
   // (from anchor toward earliest prereqs), each prereq is bounded <= min day of
@@ -850,7 +957,8 @@ _ClusterPlacement? _tryPlaceClusterLatestFeasible({
   }
 
   // Collects all already-scheduled ancestor prerequisites of [node] within the
-  // same subject (cycle-safe) so blocking prereqs sitting on full days can be
+  // same subject (cycle-safe, stopping at alreadyRetained boundaries just like
+  // _buildUnscheduledClosure) so blocking prereqs sitting on full days can be
   // left-shifted out of the way.
   List<_TopicRuntime> scheduledAncestorsOnDay(_TopicRuntime node, int day) {
     final result = <_TopicRuntime>[];
@@ -860,7 +968,7 @@ _ClusterPlacement? _tryPlaceClusterLatestFeasible({
       final pid = queue.removeLast();
       if (!seen.add(pid)) continue;
       final prt = subjectTopics[pid];
-      if (prt == null) continue;
+      if (prt == null || prt.alreadyRetained) continue;
       if (tempScheduledDay[prt.globalKey] == day) {
         result.add(prt);
       }
@@ -879,6 +987,23 @@ _ClusterPlacement? _tryPlaceClusterLatestFeasible({
     return result;
   }
 
+  int prefixFreeCapacity(int upToDay) {
+    var total = 0;
+    for (var day = 0; day <= upToDay; day++) {
+      total += tempRem[day];
+    }
+    return total;
+  }
+
+  // Memoize proven-infeasible (globalKey, maxDay, active) shift queries against
+  // a strictly monotonic epoch ID (rolled-back epochs are never reused for new
+  // mutations) plus a hard recursion budget to guarantee bounded execution even
+  // on fragmented overloaded DAGs.
+  var stateEpoch = 0;
+  var nextEpoch = 1;
+  var remainingShiftSteps = 256;
+  final infeasibleShiftMemo = <String>{};
+
   // Recursively left-shifts an already-scheduled topic to some day <= [maxDay]
   // without breaking any already-scheduled dependents (moving earlier strictly
   // preserves `day(prereq) <= day(dependent)` for existing dependents) while
@@ -887,23 +1012,51 @@ _ClusterPlacement? _tryPlaceClusterLatestFeasible({
     final curDay = tempScheduledDay[globalKey];
     if (curDay == null) return true;
     if (curDay <= maxDay) return true;
-    if (maxDay < 0 || !active.add(globalKey)) return false;
+    if (maxDay < 0 || remainingShiftSteps <= 0) return false;
 
     final rt = runtimeByGlobalKey[globalKey]!;
     final cost = rt.topic.effectiveCostMinutes;
+    // Left-shifting only redistributes blocks inside 0..maxDay, so total free
+    // capacity in 0..maxDay must be at least cost.
+    if (prefixFreeCapacity(maxDay) < cost) return false;
+
+    final activeKey = active.isEmpty ? '' : (active.toList()..sort()).join(',');
+    final memoKey = '$stateEpoch|$globalKey|$maxDay|$activeKey';
+    if (infeasibleShiftMemo.contains(memoKey)) return false;
+
+    if (!active.add(globalKey)) return false;
+    remainingShiftSteps--;
 
     for (var targetDay = maxDay; targetDay >= 0; targetDay--) {
+      if (prefixFreeCapacity(targetDay) < cost) break;
+      if (remainingShiftSteps <= 0) break;
+
+      List<_TopicRuntime>? ancestors;
+      var maxRecoverable = tempRem[targetDay];
+      if (tempRem[targetDay] < cost) {
+        ancestors = scheduledAncestorsOnDay(rt, targetDay);
+        for (final anc in ancestors) {
+          if (!active.contains(anc.globalKey)) {
+            maxRecoverable += anc.topic.effectiveCostMinutes;
+          }
+        }
+        if (maxRecoverable < cost) continue;
+      }
+
       final snapRem = List<int>.of(tempRem);
       final snapSched = Map<String, int>.of(tempScheduledDay);
       final snapShifted = Set<String>.of(shiftedKeys);
+      final snapEpoch = stateEpoch;
 
       // If targetDay lacks room, try left-shifting this node's own scheduled
       // ancestors currently occupying targetDay.
-      if (tempRem[targetDay] < cost) {
-        for (final anc in scheduledAncestorsOnDay(rt, targetDay)) {
-          if (tempRem[targetDay] >= cost) break;
+      if (ancestors != null) {
+        for (final anc in ancestors) {
+          if (tempRem[targetDay] >= cost || maxRecoverable < cost || remainingShiftSteps <= 0) break;
           if (active.contains(anc.globalKey)) continue;
-          shiftScheduledToAtMost(anc.globalKey, targetDay - 1, active);
+          if (!shiftScheduledToAtMost(anc.globalKey, targetDay - 1, active)) {
+            maxRecoverable -= anc.topic.effectiveCostMinutes;
+          }
         }
       }
 
@@ -911,6 +1064,7 @@ _ClusterPlacement? _tryPlaceClusterLatestFeasible({
         tempRem = snapRem;
         tempScheduledDay = snapSched;
         shiftedKeys = snapShifted;
+        stateEpoch = snapEpoch;
         continue;
       }
 
@@ -919,12 +1073,13 @@ _ClusterPlacement? _tryPlaceClusterLatestFeasible({
       tempRem[targetDay] -= cost;
       tempScheduledDay[globalKey] = targetDay;
       shiftedKeys.add(globalKey);
+      stateEpoch = nextEpoch++;
 
       // Ensure all direct scheduled prerequisites of rt now sit at <= targetDay.
       var prereqsOk = true;
       for (final prereqId in rt.topic.prerequisites) {
         final prt = subjectTopics[prereqId];
-        if (prt == null) continue;
+        if (prt == null || prt.alreadyRetained) continue;
         final pDay = tempScheduledDay[prt.globalKey];
         if (pDay != null && pDay > targetDay) {
           if (!shiftScheduledToAtMost(prt.globalKey, targetDay, active)) {
@@ -942,9 +1097,13 @@ _ClusterPlacement? _tryPlaceClusterLatestFeasible({
       tempRem = snapRem;
       tempScheduledDay = snapSched;
       shiftedKeys = snapShifted;
+      stateEpoch = snapEpoch;
     }
 
     active.remove(globalKey);
+    if (remainingShiftSteps > 0) {
+      infeasibleShiftMemo.add(memoKey);
+    }
     return false;
   }
 
@@ -952,6 +1111,7 @@ _ClusterPlacement? _tryPlaceClusterLatestFeasible({
   for (var i = closure.length - 1; i >= 0; i--) {
     final rt = closure[i];
     final cost = rt.topic.effectiveCostMinutes;
+    final requiredPrefixCost = ancestorsCostInClosure[rt.topic.id]!;
     var latestAllowed = math.min(rt.lastEligibleDayIndex, tempRem.length - 1);
     for (final depId in dependentsInClosure[rt.topic.id]!) {
       final depDay = assignedDayByTopicId[depId];
@@ -959,19 +1119,36 @@ _ClusterPlacement? _tryPlaceClusterLatestFeasible({
         latestAllowed = depDay;
       }
     }
-    if (latestAllowed < 0) return null;
+    if (latestAllowed < 0 || prefixFreeCapacity(latestAllowed) < requiredPrefixCost) {
+      return null;
+    }
 
     var chosenDay = -1;
     for (var d = latestAllowed; d >= 0; d--) {
+      if (prefixFreeCapacity(d) < requiredPrefixCost) break;
+
+      List<_TopicRuntime>? ancestors;
+      var maxRecoverable = tempRem[d];
+      if (tempRem[d] < cost) {
+        ancestors = scheduledAncestorsOnDay(rt, d);
+        for (final anc in ancestors) {
+          maxRecoverable += anc.topic.effectiveCostMinutes;
+        }
+        if (maxRecoverable < cost) continue;
+      }
+
       final snapRem = List<int>.of(tempRem);
       final snapSched = Map<String, int>.of(tempScheduledDay);
       final snapShifted = Set<String>.of(shiftedKeys);
+      final snapEpoch = stateEpoch;
 
       // If day d is full, try left-shifting blocking scheduled ancestors off day d.
-      if (tempRem[d] < cost) {
-        for (final anc in scheduledAncestorsOnDay(rt, d)) {
-          if (tempRem[d] >= cost) break;
-          shiftScheduledToAtMost(anc.globalKey, d - 1, <String>{});
+      if (ancestors != null) {
+        for (final anc in ancestors) {
+          if (tempRem[d] >= cost || maxRecoverable < cost || remainingShiftSteps <= 0) break;
+          if (!shiftScheduledToAtMost(anc.globalKey, d - 1, <String>{})) {
+            maxRecoverable -= anc.topic.effectiveCostMinutes;
+          }
         }
       }
 
@@ -979,15 +1156,17 @@ _ClusterPlacement? _tryPlaceClusterLatestFeasible({
         tempRem = snapRem;
         tempScheduledDay = snapSched;
         shiftedKeys = snapShifted;
+        stateEpoch = snapEpoch;
         continue;
       }
 
       // Reserve day d for rt, then shift any remaining scheduled prereqs sitting > d.
       tempRem[d] -= cost;
+      stateEpoch = nextEpoch++;
       var prereqsOk = true;
       for (final prereqId in rt.topic.prerequisites) {
         final prt = subjectTopics[prereqId];
-        if (prt == null) continue;
+        if (prt == null || prt.alreadyRetained) continue;
         final pDay = tempScheduledDay[prt.globalKey];
         if (pDay != null && pDay > d) {
           if (!shiftScheduledToAtMost(prt.globalKey, d, <String>{})) {
@@ -1005,6 +1184,7 @@ _ClusterPlacement? _tryPlaceClusterLatestFeasible({
       tempRem = snapRem;
       tempScheduledDay = snapSched;
       shiftedKeys = snapShifted;
+      stateEpoch = snapEpoch;
     }
 
     if (chosenDay < 0) return null;

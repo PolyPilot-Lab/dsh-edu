@@ -26,7 +26,7 @@ class EduFinalsAllocatorCard extends StatefulWidget {
     this.scheduler = const EduFsrsScheduler(),
     this.onDailyMinutesChanged,
     this.onSelectBlock,
-    this.title = '多科考前时间分配 · 边际提分最优',
+    this.title = '多科考前时间分配 · 边际留存优先',
   });
 
   static const cardKey = ValueKey<String>('edu_finals_allocator_card');
@@ -57,6 +57,7 @@ class EduFinalsAllocatorCard extends StatefulWidget {
 
 class _EduFinalsAllocatorCardState extends State<EduFinalsAllocatorCard> {
   late int _dailyMinutes;
+  late EduFinalsAllocationPlan _plan;
   final Set<int> _expandedDays = <int>{};
   bool _initializedExpansion = false;
 
@@ -64,13 +65,49 @@ class _EduFinalsAllocatorCardState extends State<EduFinalsAllocatorCard> {
   void initState() {
     super.initState();
     _dailyMinutes = widget.initialDailyMinutes;
+    _recomputePlan();
   }
 
   @override
   void didUpdateWidget(covariant EduFinalsAllocatorCard oldWidget) {
     super.didUpdateWidget(oldWidget);
+    var needsRecompute = false;
     if (oldWidget.initialDailyMinutes != widget.initialDailyMinutes) {
       _dailyMinutes = widget.initialDailyMinutes;
+      needsRecompute = true;
+    }
+    if (needsRecompute ||
+        oldWidget.subjects != widget.subjects ||
+        oldWidget.startDate != widget.startDate ||
+        oldWidget.practiceReserveRatio != widget.practiceReserveRatio ||
+        oldWidget.scheduler != widget.scheduler) {
+      _recomputePlan();
+    }
+  }
+
+  void _recomputePlan() {
+    _plan = allocateFinalsWeekBudget(
+      subjects: widget.subjects,
+      dailyMinutes: _dailyMinutes,
+      startDate: widget.startDate,
+      practiceReserveRatio: widget.practiceReserveRatio,
+      scheduler: widget.scheduler,
+    );
+    final activeDayIndices = <int>{
+      for (final day in _plan.days)
+        if (day.blocks.isNotEmpty) day.dayIndex,
+    };
+    _expandedDays.retainAll(activeDayIndices);
+    if (activeDayIndices.isEmpty) {
+      _initializedExpansion = false;
+    } else if (!_initializedExpansion || _expandedDays.isEmpty) {
+      for (final day in _plan.days) {
+        if (day.blocks.isNotEmpty) {
+          _expandedDays.add(day.dayIndex);
+          break;
+        }
+      }
+      _initializedExpansion = true;
     }
   }
 
@@ -96,32 +133,15 @@ class _EduFinalsAllocatorCardState extends State<EduFinalsAllocatorCard> {
   Widget build(BuildContext context) {
     final palette = EduStudioPalette.of(context);
     final theme = Theme.of(context);
-    final plan = allocateFinalsWeekBudget(
-      subjects: widget.subjects,
-      dailyMinutes: _dailyMinutes,
-      startDate: widget.startDate,
-      practiceReserveRatio: widget.practiceReserveRatio,
-      scheduler: widget.scheduler,
-    );
-
-    if (!_initializedExpansion) {
-      _initializedExpansion = true;
-      for (final day in plan.days) {
-        if (day.blocks.isNotEmpty) {
-          _expandedDays.add(day.dayIndex);
-          break;
-        }
-      }
-    }
-
+    final plan = _plan;
     final reservePct = (plan.practiceReserveRatio * 100).round();
 
     return Semantics(
       container: true,
       label: plan.isEmpty
           ? '${widget.title}，暂无可分配科目'
-          : '${widget.title}，每日 ${_formatHoursChip(_dailyMinutes)}，预计考前平均留存 '
-              '${(plan.beforeRetentionRatio * 100).round()}% 提升至 ${(plan.afterRetentionRatio * 100).round()}%',
+          : '${widget.title}，每日 ${_formatMinutes(plan.dailyMinutes)}，按 FSRS-5 估算考前留存 '
+              '${(plan.beforeRetentionRatio * 100).round()}% → ${(plan.afterRetentionRatio * 100).round()}%',
       child: Container(
         key: EduFinalsAllocatorCard.cardKey,
         decoration: BoxDecoration(
@@ -140,7 +160,7 @@ class _EduFinalsAllocatorCardState extends State<EduFinalsAllocatorCard> {
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: plan.isEmpty
-              ? _buildEmptyState(theme, palette)
+              ? _buildEmptyState(theme, palette, reservePct)
               : Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -188,7 +208,7 @@ class _EduFinalsAllocatorCardState extends State<EduFinalsAllocatorCard> {
         ),
         const SizedBox(height: 3),
         Text(
-          '按 FSRS-5 考前留存增量 ΔR/分钟联合排课 · 每日预留 $reservePct% 闭卷自测，不虚报保分',
+          '按 FSRS-5 考前留存增量 ΔR/分钟启发式排程 · 每日预留 $reservePct% 闭卷自测，不虚报保分',
           style: theme.textTheme.bodySmall?.copyWith(
             color: palette.inkSecondary,
             fontSize: 12,
@@ -199,13 +219,13 @@ class _EduFinalsAllocatorCardState extends State<EduFinalsAllocatorCard> {
     );
   }
 
-  Widget _buildEmptyState(ThemeData theme, EduStudioPalette palette) {
+  Widget _buildEmptyState(ThemeData theme, EduStudioPalette palette, int reservePct) {
     return Column(
       key: EduFinalsAllocatorCard.emptyStateKey,
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildHeader(theme, palette, (widget.practiceReserveRatio * 100).round()),
+        _buildHeader(theme, palette, reservePct),
         const SizedBox(height: 12),
         Container(
           width: double.infinity,
@@ -251,20 +271,25 @@ class _EduFinalsAllocatorCardState extends State<EduFinalsAllocatorCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
             children: [
-              Icon(AppIcons.commandTimeout, size: 14, color: palette.inkSecondary),
-              const SizedBox(width: 5),
-              Expanded(
-                child: Text(
-                  '每日投入预算',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: palette.inkSecondary,
-                    fontWeight: FontWeight.w600,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(AppIcons.commandTimeout, size: 14, color: palette.inkSecondary),
+                  const SizedBox(width: 5),
+                  Text(
+                    '每日投入预算',
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: palette.inkSecondary,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                ),
+                ],
               ),
               Text(
                 '核心 ${plan.dailyStudyBudgetMinutes}m + 自测 ${plan.dailyPracticeReserveMinutes}m ($reservePct%)',
@@ -289,7 +314,10 @@ class _EduFinalsAllocatorCardState extends State<EduFinalsAllocatorCard> {
                   palette: palette,
                   onTap: () {
                     if (_dailyMinutes == preset) return;
-                    setState(() => _dailyMinutes = preset);
+                    setState(() {
+                      _dailyMinutes = preset;
+                      _recomputePlan();
+                    });
                     widget.onDailyMinutesChanged?.call(preset);
                   },
                 ),
@@ -425,54 +453,67 @@ class _EduFinalsAllocatorCardState extends State<EduFinalsAllocatorCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
             children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(color: spineColor, shape: BoxShape.circle),
-              ),
-              const SizedBox(width: 7),
-              Expanded(
-                child: Text(
-                  subj.subjectName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: palette.ink,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(color: spineColor, shape: BoxShape.circle),
                   ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                _countdownLabel(subj.daysUntilExam),
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: subj.daysUntilExam <= 2 && subj.daysUntilExam > 0
-                      ? (palette.isDark ? palette.amber : palette.onAmberContainer)
-                      : palette.inkTertiary,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 11,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
-                decoration: BoxDecoration(
-                  color: skippedAllRetained ? palette.masteryContainer : palette.accentContainer,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  skippedAllRetained ? '已稳固 · 0m' : '已配 ${_formatMinutes(subj.allocatedMinutes)}',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: skippedAllRetained ? palette.onMasteryContainer : palette.onAccentContainer,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 11,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+                  const SizedBox(width: 7),
+                  Flexible(
+                    child: Text(
+                      subj.subjectName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: palette.ink,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
+                    ),
                   ),
-                ),
+                ],
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _countdownLabel(subj.daysUntilExam),
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: subj.daysUntilExam <= 2 && subj.daysUntilExam > 0
+                          ? (palette.isDark ? palette.amber : palette.onAmberContainer)
+                          : palette.inkTertiary,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 11,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+                    decoration: BoxDecoration(
+                      color: skippedAllRetained ? palette.masteryContainer : palette.accentContainer,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      skippedAllRetained ? '已稳固 · 0m' : '已配 ${_formatMinutes(subj.allocatedMinutes)}',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: skippedAllRetained ? palette.onMasteryContainer : palette.onAccentContainer,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 11,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
