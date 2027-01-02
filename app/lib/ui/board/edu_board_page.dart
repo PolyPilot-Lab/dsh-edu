@@ -430,7 +430,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   static int _nextAttempt = 0;
   int _speechAttempt = ++_nextAttempt;
-  String? _prefetchId;
+  final _prefetchIds = <int, String>{};
 
   bool _locked(EduBoardStep step) => step.predictionLocked(_unlockedPredictions.containsKey(step.id));
 
@@ -455,9 +455,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       ? '$_readPrefix${step.id}'
       : _predictionReadId(step, segment ?? _segmentFor(step));
 
-  void _cancelPrefetch() {
-    if (_prefetchId case final id?) _readAloud.cancelPrefetch(id);
-    _prefetchId = null;
+  void _cancelPrefetch({int? keepStep}) {
+    _prefetchIds.removeWhere((index, id) {
+      if (index == keepStep) return false;
+      _readAloud.cancelPrefetch(id);
+      return true;
+    });
   }
 
   bool get _hasChapters => _doc.columns.length > 1;
@@ -2243,8 +2246,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final spoken = _spokenTextForStep(nextStep);
     if (spoken.isEmpty) return;
     final id = 'prefetch:$_speechAttempt:$_contentRevision:${_readIdFor(nextStep)}';
-    if (_prefetchId != id) _cancelPrefetch();
-    _prefetchId = id;
+    _prefetchIds[nextIndex] = id;
     unawaited(
       _readAloud.prefetch(
         id,
@@ -2775,7 +2777,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       onUnavailable?.call();
       return;
     }
-    if (starting) _speechAttempt = ++_nextAttempt;
+    if (starting) {
+      // Playback awaits voice settings before it can join this step's Edge
+      // request. Starting the next prefetch must not abort that handoff.
+      _cancelPrefetch(keepStep: step.order);
+      _speechAttempt = ++_nextAttempt;
+    }
     final id = _readIdFor(step, segment: segment);
     if (silentIfUnconfigured) {
       unawaited(_readAloud.toggle(id, spoken, onError: (error) {
