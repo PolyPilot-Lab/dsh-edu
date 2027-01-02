@@ -165,13 +165,13 @@ class _EduBoardCardState extends State<EduBoardCard> {
   @override
   void didUpdateWidget(covariant EduBoardCard oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!sameEduLabContent(oldWidget.step.lab, widget.step.lab)) _labRevision++;
     final uiChanged = oldWidget.step.id != widget.step.id ||
         oldWidget.hostScope != widget.hostScope ||
         oldWidget.sessionId != widget.sessionId ||
         oldWidget.boardId != widget.boardId ||
         oldWidget.step.uiJson != widget.step.uiJson;
     if (uiChanged) _uiMemoryKey = null;
-    if (!sameEduLabContent(oldWidget.step.lab, widget.step.lab)) _labRevision++;
     if (uiChanged ||
         oldWidget.step.formula != widget.step.formula ||
         oldWidget.step.title != widget.step.title ||
