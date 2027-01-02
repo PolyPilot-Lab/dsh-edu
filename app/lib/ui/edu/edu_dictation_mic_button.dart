@@ -7,8 +7,9 @@
 // - Tap-to-start / tap-to-stop + cancel UX tailored for 20-60s spoken thoughts
 // - Cursor-preserving append (never clobbers existing text) + [onTextChanged]
 //   sync for callers relying on TextField.onChanged (e.g. draft maps)
-// - Global single-microphone arbitration ([EduDictationArbiter]) so opening a
-//   new mic cancels any previously active dictation instance
+// - Global single-microphone arbitration ([EduDictationArbiter]) coordinated
+//   with [VoiceInputController]'s bridge lease so opening a new mic cancels
+//   any previously active dictation cleanly without losing last-claimant-wins
 // - Automatic read-aloud TTS pause before opening the microphone
 // - Monotonic epoch & [scopeKey] guard cancelling in-flight recordings when
 //   switching questions/checkpoints or disabling input
@@ -19,25 +20,29 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../feel/feel.dart';
+import '../../l10n/l10n.dart';
 import '../../speech/read_aloud.dart';
 import '../chat/voice/chat_voice.dart';
 import '../chat/voice/voice_controller.dart';
 import '../chat/voice/voice_widgets.dart';
 import '../common/pressable.dart';
+import '../settings/voice_settings_page.dart';
 import '../theme/app_icons.dart';
 
 /// Process-wide single-microphone lease coordinator across all
 /// [EduDictationMicButton] instances.
 ///
 /// Ensures at most one modal/inline dictation button holds the device
-/// microphone at a time; claiming a new lease cancels any prior holder cleanly
-/// before the new recording starts.
+/// microphone at a time; claiming a new lease synchronously initiates
+/// cancellation of any prior holder and chains in-flight teardowns so a newer
+/// claimant never starts before an older cancellation finishes.
 class EduDictationArbiter {
   EduDictationArbiter._();
 
   static Object? _activeOwner;
   static TextEditingController? _activeInput;
   static Future<void> Function()? _activeCancel;
+  static Future<void>? _pendingCancel;
 
   /// Synchronous submit guard, including handoff, startup and transcription.
   static bool isBusy(TextEditingController controller) => identical(_activeInput, controller);
@@ -45,29 +50,50 @@ class EduDictationArbiter {
   /// Current active dictation owner token, if any (primarily for diagnostics/tests).
   static Object? get activeOwner => _activeOwner;
 
-  /// Claims exclusive dictation ownership for [owner], cancelling any previous
-  /// active holder before returning.
-  static Future<void> claim(Object owner, Future<void> Function() cancel, {TextEditingController? controller}) async {
+  static Future<void> _chainPending(Future<void> incoming) {
+    final safe = incoming.catchError((Object _) {
+      // Best-effort cancellation of superseded recorder.
+    });
+    final prior = _pendingCancel;
+    final combined = prior == null ? safe : Future.wait<void>([prior, safe]).then((_) {});
+    late final Future<void> tracked;
+    tracked = combined.whenComplete(() {
+      if (identical(_pendingCancel, tracked)) _pendingCancel = null;
+    });
+    _pendingCancel = tracked;
+    return tracked;
+  }
+
+  /// Synchronously claims exclusive dictation ownership for [owner], kicks off
+  /// cancellation of any prior holder, and returns the chained pending-cancel
+  /// future (if any) so the caller can reserve its [VoiceInputController]
+  /// bridge lease before awaiting teardown.
+  static Future<void>? beginClaim(
+    Object owner,
+    Future<void> Function() cancel, {
+    TextEditingController? controller,
+  }) {
     final prevOwner = _activeOwner;
     final prevCancel = _activeCancel;
     _activeOwner = owner;
     _activeInput = controller;
     _activeCancel = cancel;
     if (prevOwner != null && !identical(prevOwner, owner) && prevCancel != null) {
-      try {
-        await prevCancel();
-      } catch (_) {
-        // Best-effort cancellation of superseded recorder.
-      }
+      return _chainPending(Future<void>.sync(prevCancel));
     }
+    return _pendingCancel;
   }
 
-  /// Releases ownership if [owner] is still the current holder.
-  static void release(Object owner) {
+  /// Releases ownership if [owner] is still the current holder, optionally
+  /// tracking an in-flight [pendingCancel] for subsequent claimants.
+  static void release(Object owner, {Future<void>? pendingCancel}) {
     if (identical(_activeOwner, owner)) {
       _activeOwner = null;
       _activeInput = null;
       _activeCancel = null;
+      if (pendingCancel != null) {
+        unawaited(_chainPending(pendingCancel));
+      }
     }
   }
 
@@ -77,6 +103,7 @@ class EduDictationArbiter {
     _activeOwner = null;
     _activeInput = null;
     _activeCancel = null;
+    _pendingCancel = null;
   }
 }
 
@@ -111,7 +138,7 @@ class EduDictationMicButton extends StatelessWidget {
     this.activeColor,
     this.surfaceColor,
     this.borderColor,
-    this.tooltip = '语音输入',
+    this.tooltip,
   });
 
   static const micButtonKey = ValueKey('edu-dictation-mic');
@@ -158,7 +185,10 @@ class EduDictationMicButton extends StatelessWidget {
   final Color? activeColor;
   final Color? surfaceColor;
   final Color? borderColor;
-  final String tooltip;
+
+  /// Optional tooltip/semantics label when idle. Defaults to localized
+  /// `context.l10n.chatVoiceInput`.
+  final String? tooltip;
 
   @override
   Widget build(BuildContext context) {
@@ -167,77 +197,22 @@ class EduDictationMicButton extends StatelessWidget {
       return const SizedBox.shrink();
     }
     if (hasProviderScope) {
-      return _RiverpodDictationMic(
-        controller: controller,
-        scopeKey: scopeKey,
-        enabled: enabled,
-        compact: compact,
-        hideWhenUnavailable: hideWhenUnavailable,
-        stopReadAloudOnStart: stopReadAloudOnStart,
-        onTextChanged: onTextChanged,
-        onMessage: onMessage,
-        onBeforeStart: onBeforeStart,
-        controllerFactory: controllerFactory,
-        iconColor: iconColor,
-        activeColor: activeColor,
-        surfaceColor: surfaceColor,
-        borderColor: borderColor,
-        tooltip: tooltip,
-      );
+      // Key by controller identity so swapping controllers disposes the old
+      // ConsumerState ref and its chatVoiceInput manual provider listeners.
+      return _RiverpodDictationMic(key: ObjectKey(controller), config: this);
     }
     return _StandaloneDictationMic(
-      controller: controller,
-      scopeKey: scopeKey,
-      enabled: enabled,
-      compact: compact,
-      hideWhenUnavailable: hideWhenUnavailable,
-      onTextChanged: onTextChanged,
-      onMessage: onMessage,
-      onBeforeStart: onBeforeStart,
+      config: this,
       controllerFactory: controllerFactory!,
-      iconColor: iconColor,
-      activeColor: activeColor,
-      surfaceColor: surfaceColor,
-      borderColor: borderColor,
-      tooltip: tooltip,
+      onBeforeStart: onBeforeStart,
     );
   }
 }
 
 class _RiverpodDictationMic extends ConsumerStatefulWidget {
-  const _RiverpodDictationMic({
-    required this.controller,
-    required this.scopeKey,
-    required this.enabled,
-    required this.compact,
-    required this.hideWhenUnavailable,
-    required this.stopReadAloudOnStart,
-    required this.onTextChanged,
-    required this.onMessage,
-    required this.onBeforeStart,
-    required this.controllerFactory,
-    required this.iconColor,
-    required this.activeColor,
-    required this.surfaceColor,
-    required this.borderColor,
-    required this.tooltip,
-  });
+  const _RiverpodDictationMic({super.key, required this.config});
 
-  final TextEditingController controller;
-  final Object? scopeKey;
-  final bool enabled;
-  final bool compact;
-  final bool hideWhenUnavailable;
-  final bool stopReadAloudOnStart;
-  final ValueChanged<String>? onTextChanged;
-  final void Function(VoiceMessage message)? onMessage;
-  final VoidCallback? onBeforeStart;
-  final EduDictationControllerFactory? controllerFactory;
-  final Color? iconColor;
-  final Color? activeColor;
-  final Color? surfaceColor;
-  final Color? borderColor;
-  final String tooltip;
+  final EduDictationMicButton config;
 
   @override
   ConsumerState<_RiverpodDictationMic> createState() => _RiverpodDictationMicState();
@@ -246,67 +221,31 @@ class _RiverpodDictationMic extends ConsumerStatefulWidget {
 class _RiverpodDictationMicState extends ConsumerState<_RiverpodDictationMic> {
   @override
   Widget build(BuildContext context) {
+    final config = widget.config;
     return _StandaloneDictationMic(
-      controller: widget.controller,
-      scopeKey: widget.scopeKey,
-      enabled: widget.enabled,
-      compact: widget.compact,
-      hideWhenUnavailable: widget.hideWhenUnavailable,
-      onTextChanged: widget.onTextChanged,
-      onMessage: widget.onMessage,
+      config: config,
       onBeforeStart: () {
-        if (widget.stopReadAloudOnStart) {
-          try {
-            ref.read(readAloudProvider.notifier).stop();
-          } catch (_) {
-            // Read-aloud provider may be absent or uninitialized in minimal test scopes.
-          }
+        if (config.stopReadAloudOnStart) {
+          ref.read(readAloudProvider.notifier).stop();
         }
-        widget.onBeforeStart?.call();
+        config.onBeforeStart?.call();
       },
-      controllerFactory: widget.controllerFactory ??
-          (input, mounted) => chatVoiceInput(ref, input, mounted),
-      iconColor: widget.iconColor,
-      activeColor: widget.activeColor,
-      surfaceColor: widget.surfaceColor,
-      borderColor: widget.borderColor,
-      tooltip: widget.tooltip,
+      controllerFactory:
+          config.controllerFactory ?? (input, isMounted) => chatVoiceInput(ref, input, () => mounted && isMounted()),
     );
   }
 }
 
 class _StandaloneDictationMic extends StatefulWidget {
   const _StandaloneDictationMic({
-    required this.controller,
-    required this.scopeKey,
-    required this.enabled,
-    required this.compact,
-    required this.hideWhenUnavailable,
-    required this.onTextChanged,
-    required this.onMessage,
-    required this.onBeforeStart,
+    required this.config,
     required this.controllerFactory,
-    required this.iconColor,
-    required this.activeColor,
-    required this.surfaceColor,
-    required this.borderColor,
-    required this.tooltip,
+    required this.onBeforeStart,
   });
 
-  final TextEditingController controller;
-  final Object? scopeKey;
-  final bool enabled;
-  final bool compact;
-  final bool hideWhenUnavailable;
-  final ValueChanged<String>? onTextChanged;
-  final void Function(VoiceMessage message)? onMessage;
-  final VoidCallback? onBeforeStart;
+  final EduDictationMicButton config;
   final EduDictationControllerFactory controllerFactory;
-  final Color? iconColor;
-  final Color? activeColor;
-  final Color? surfaceColor;
-  final Color? borderColor;
-  final String tooltip;
+  final VoidCallback? onBeforeStart;
 
   @override
   State<_StandaloneDictationMic> createState() => _StandaloneDictationMicState();
@@ -316,18 +255,19 @@ class _StandaloneDictationMicState extends State<_StandaloneDictationMic> {
   final Object _leaseToken = Object();
   late VoiceInputController _voice;
   int _startEpoch = 0;
-  bool _starting = false;
+
+  EduDictationMicButton get _config => widget.config;
 
   @override
   void initState() {
     super.initState();
-    _attachVoice(widget.controller);
+    _attachVoice(_config.controller);
   }
 
   void _attachVoice(TextEditingController input) {
     _voice = widget.controllerFactory(input, () => mounted);
     _voice.onMessage = _handleVoiceMessage;
-    _voice.onDraftChanged = (text) => widget.onTextChanged?.call(text);
+    _voice.onDraftChanged = (text) => _config.onTextChanged?.call(text);
     _voice.addListener(_onVoiceChanged);
   }
 
@@ -335,88 +275,115 @@ class _StandaloneDictationMicState extends State<_StandaloneDictationMic> {
     _voice.removeListener(_onVoiceChanged);
     _voice.onMessage = null;
     _voice.onDraftChanged = null;
-    EduDictationArbiter.release(_leaseToken);
     _voice.dispose();
+    EduDictationArbiter.release(_leaseToken, pendingCancel: _voice.pendingCancel);
   }
 
   @override
   void didUpdateWidget(covariant _StandaloneDictationMic oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.controller, widget.controller)) {
+    if (!identical(oldWidget.config.controller, _config.controller)) {
       _startEpoch++;
-      _starting = false;
       _detachVoice();
-      _attachVoice(widget.controller);
+      _attachVoice(_config.controller);
       return;
     }
-    final scopeChanged = oldWidget.scopeKey != widget.scopeKey;
-    final disabled = oldWidget.enabled && !widget.enabled;
-    if ((scopeChanged || disabled) && (_starting || _voice.active)) {
-      unawaited(_cancel(inputChanged: scopeChanged));
+    final scopeChanged = oldWidget.config.scopeKey != _config.scopeKey;
+    final disabled = oldWidget.config.enabled && !_config.enabled;
+    if ((scopeChanged || disabled) && _voice.active) {
+      _startEpoch++;
+      // Invalidate generation & bridge lease synchronously, but defer
+      // TextEditingController/listener mutations until after buildScope.
+      final pendingCancel = _voice.cancelFromBuild(inputChanged: scopeChanged);
+      EduDictationArbiter.release(_leaseToken, pendingCancel: pendingCancel);
     }
   }
 
   @override
   void dispose() {
     _startEpoch++;
-    _starting = false;
     _detachVoice();
     super.dispose();
   }
 
   void _onVoiceChanged() {
-    if (!mounted) return;
-    if (!_voice.active && !_starting) {
-      EduDictationArbiter.release(_leaseToken);
+    if (!_voice.active) {
+      EduDictationArbiter.release(_leaseToken, pendingCancel: _voice.pendingCancel);
     }
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   void _handleVoiceMessage(VoiceMessage message) {
     if (!mounted) return;
-    if (widget.onMessage != null) {
-      widget.onMessage!(message);
+    if (_config.onMessage != null) {
+      _config.onMessage!(message);
       return;
     }
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
+    final l10n = context.l10n;
+    final navigator = Navigator.maybeOf(context);
+    final hasProviderScope = context.findAncestorWidgetOfExactType<UncontrolledProviderScope>() != null;
+    final action = message.openSettings
+        ? SnackBarAction(label: l10n.chatGoToSettings, onPressed: () => unawaited(_voice.bridge.openSettings()))
+        : message.change && navigator != null && hasProviderScope
+        ? SnackBarAction(
+            label: l10n.nearbyChange,
+            onPressed: () {
+              if (!mounted) return;
+              Navigator.maybeOf(context)?.push(MaterialPageRoute<void>(builder: (_) => const VoiceSettingsPage()));
+            },
+          )
+        : null;
     messenger
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
           behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 3),
+          duration: const Duration(seconds: 4),
+          persist: false,
           content: Text(message.text),
+          action: action,
         ),
       );
   }
 
-  Future<void> _cancel({bool inputChanged = false}) {
+  Future<void> _cancel() {
     _startEpoch++;
-    _starting = false;
-    EduDictationArbiter.release(_leaseToken);
+    final done = _voice.cancel();
+    EduDictationArbiter.release(_leaseToken, pendingCancel: _voice.pendingCancel);
     if (mounted) setState(() {});
-    return inputChanged ? _voice.cancelForInputChange() : _voice.cancel();
+    return done;
   }
 
   Future<void> _startDictation() async {
-    if (!widget.enabled || _starting || _voice.active) return;
+    if (!_config.enabled || _voice.active) return;
     final epoch = ++_startEpoch;
-    _starting = true;
     Feel.tick();
-    if (mounted) setState(() {});
-
+    // Claim both the EDU arbiter and the shared bridge lease synchronously so a
+    // newer non-EDU claimant (e.g. chat) supersedes this start cleanly.
+    final pendingCancel = EduDictationArbiter.beginClaim(
+      _leaseToken,
+      _cancel,
+      controller: _config.controller,
+    );
     try {
-      await EduDictationArbiter.claim(_leaseToken, _cancel, controller: widget.controller);
-      if (!mounted || epoch != _startEpoch || !widget.enabled) return;
-      widget.onBeforeStart?.call();
-      _starting = false;
-      await _voice.start(hold: false);
+      await _voice.start(
+        hold: false,
+        waitFor: pendingCancel,
+        onBeforeOpen: () {
+          if (!mounted || epoch != _startEpoch || !_config.enabled) return;
+          widget.onBeforeStart?.call();
+        },
+      );
+    } on Object {
+      if (epoch == _startEpoch && _voice.active) {
+        unawaited(_voice.cancel());
+      }
     } finally {
       if (epoch == _startEpoch) {
-        _starting = false;
         if (!_voice.active) {
-          EduDictationArbiter.release(_leaseToken);
+          EduDictationArbiter.release(_leaseToken, pendingCancel: _voice.pendingCancel);
         }
         if (mounted) setState(() {});
       }
@@ -437,30 +404,39 @@ class _StandaloneDictationMicState extends State<_StandaloneDictationMic> {
   @override
   Widget build(BuildContext context) {
     _voice.ensureFresh();
+    final l10n = context.l10n;
     final phase = _voice.phase;
-    final active = _starting || _voice.active;
-    if (!active && widget.hideWhenUnavailable && !_voice.available) {
+    final active = _voice.active;
+    if (!active && _config.hideWhenUnavailable && !_voice.available) {
       return const SizedBox.shrink();
     }
 
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final dark = theme.brightness == Brightness.dark;
-    final accent = widget.activeColor ?? scheme.primary;
-    final fg = widget.iconColor ?? scheme.onSurfaceVariant;
-    final bg = widget.surfaceColor ??
+    final accent = _config.activeColor ?? scheme.primary;
+    final onAccent = _config.activeColor == null
+        ? scheme.onPrimary
+        : ThemeData.estimateBrightnessForColor(accent) == Brightness.dark
+        ? Colors.white
+        : Colors.black87;
+    final fg = _config.iconColor ?? scheme.onSurfaceVariant;
+    final bg = _config.surfaceColor ??
         (dark ? Colors.white.withValues(alpha: 0.06) : scheme.onSurface.withValues(alpha: 0.05));
-    final border = widget.borderColor ?? scheme.outlineVariant.withValues(alpha: dark ? 0.55 : 0.72);
-    final buttonExtent = widget.compact ? 32.0 : 36.0;
+    final border = _config.borderColor ?? scheme.outlineVariant.withValues(alpha: dark ? 0.55 : 0.72);
+    final buttonExtent = _config.compact ? 32.0 : 36.0;
+    final actionExtent = _config.compact ? 28.0 : 32.0;
 
     if (!active) {
-      final canTap = widget.enabled;
+      final canTap = _config.enabled;
+      final idleLabel = _config.tooltip ?? l10n.chatVoiceInput;
       return Tooltip(
-        message: widget.tooltip,
+        message: idleLabel,
+        excludeFromSemantics: true,
         child: Semantics(
           button: true,
           enabled: canTap,
-          label: widget.tooltip,
+          label: idleLabel,
           excludeSemantics: true,
           onTap: canTap ? () => unawaited(_startDictation()) : null,
           child: Pressable(
@@ -480,7 +456,7 @@ class _StandaloneDictationMicState extends State<_StandaloneDictationMic> {
                   child: Center(
                     child: Icon(
                       AppIcons.voice,
-                      size: widget.compact ? 17 : 19,
+                      size: _config.compact ? 17 : 19,
                       color: canTap ? fg : fg.withValues(alpha: 0.4),
                     ),
                   ),
@@ -494,11 +470,13 @@ class _StandaloneDictationMicState extends State<_StandaloneDictationMic> {
 
     final isTranscribing = phase == VoicePhase.transcribing;
     final isListening = phase == VoicePhase.listening;
+    final stopLabel = l10n.chatStopVoiceInput;
+    final cancelLabel = l10n.chatCancelVoiceInput;
 
     return Container(
       key: EduDictationMicButton.activeBarKey,
       constraints: BoxConstraints(minHeight: buttonExtent),
-      padding: EdgeInsets.symmetric(horizontal: widget.compact ? 6 : 8, vertical: 2),
+      padding: EdgeInsets.symmetric(horizontal: _config.compact ? 6 : 8, vertical: 2),
       decoration: ShapeDecoration(
         color: Color.alphaBlend(accent.withValues(alpha: dark ? 0.16 : 0.10), scheme.surface),
         shape: StadiumBorder(side: BorderSide(color: accent.withValues(alpha: 0.45), width: 0.9)),
@@ -509,12 +487,16 @@ class _StandaloneDictationMicState extends State<_StandaloneDictationMic> {
           if (isTranscribing) ...[
             SizedBox.square(
               dimension: 14,
-              child: CircularProgressIndicator(strokeWidth: 2, color: accent),
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: accent,
+                semanticsLabel: l10n.chatTranscribing,
+              ),
             ),
-            if (!widget.compact) ...[
+            if (!_config.compact) ...[
               const SizedBox(width: 6),
               Text(
-                '识别中…',
+                l10n.chatTranscribingEllipsis,
                 maxLines: 1,
                 softWrap: false,
                 style: theme.textTheme.labelSmall?.copyWith(color: accent, fontWeight: FontWeight.w600),
@@ -522,19 +504,26 @@ class _StandaloneDictationMicState extends State<_StandaloneDictationMic> {
             ],
           ] else
             SizedBox(
-              height: widget.compact ? 26 : 30,
+              height: _config.compact ? 26 : 30,
               child: FittedBox(
                 fit: BoxFit.scaleDown,
-                child: VoiceWaveform(level: _voice.level, active: isListening),
+                child: isListening
+                    ? VoiceWaveform(level: _voice.level, active: true)
+                    : Semantics(
+                        label: l10n.chatStarting,
+                        excludeSemantics: true,
+                        child: VoiceWaveform(level: _voice.level, active: false),
+                      ),
               ),
             ),
           if (isListening) ...[
             const SizedBox(width: 6),
             Tooltip(
-              message: '完成录音',
+              message: stopLabel,
+              excludeFromSemantics: true,
               child: Semantics(
                 button: true,
-                label: '完成录音',
+                label: stopLabel,
                 excludeSemantics: true,
                 onTap: () => unawaited(_stopDictation()),
                 child: Material(
@@ -546,9 +535,9 @@ class _StandaloneDictationMicState extends State<_StandaloneDictationMic> {
                     onTap: () => unawaited(_stopDictation()),
                     customBorder: const CircleBorder(),
                     child: SizedBox.square(
-                      dimension: widget.compact ? 24 : 26,
+                      dimension: actionExtent,
                       child: Center(
-                        child: Icon(AppIcons.stopGenerating, size: 12, color: scheme.onPrimary),
+                        child: Icon(AppIcons.stopGenerating, size: 13, color: onAccent),
                       ),
                     ),
                   ),
@@ -556,12 +545,13 @@ class _StandaloneDictationMicState extends State<_StandaloneDictationMic> {
               ),
             ),
           ],
-          const SizedBox(width: 4),
+          SizedBox(width: _config.compact ? 6 : 8),
           Tooltip(
-            message: '取消录音',
+            message: cancelLabel,
+            excludeFromSemantics: true,
             child: Semantics(
               button: true,
-              label: '取消录音',
+              label: cancelLabel,
               excludeSemantics: true,
               onTap: () => unawaited(_cancelDictation()),
               child: Material(
@@ -573,9 +563,9 @@ class _StandaloneDictationMicState extends State<_StandaloneDictationMic> {
                   onTap: () => unawaited(_cancelDictation()),
                   customBorder: const CircleBorder(),
                   child: SizedBox.square(
-                    dimension: widget.compact ? 24 : 26,
+                    dimension: actionExtent,
                     child: Center(
-                      child: Icon(AppIcons.close, size: 14, color: scheme.onSurface),
+                      child: Icon(AppIcons.close, size: 15, color: scheme.onSurface),
                     ),
                   ),
                 ),
