@@ -502,11 +502,11 @@ void main() {
     final reveal = find.text('查看原卷参考答案（记为已看）');
     await tester.tap(reveal);
     await tester.pumpAndSettle();
-    expect(find.text('已记为已看'), findsNothing);
+    expect(find.text('已看'), findsNothing);
     expect(find.text('正确答案'), findsNothing);
     await tester.tap(reveal);
     await tester.pumpAndSettle();
-    expect(find.text('已记为已看'), findsOneWidget);
+    expect(find.text('已看'), findsOneWidget);
   });
 
   testWidgets('a pending or failed view stays masked, and a late reply cannot reveal a different paper', (
@@ -548,14 +548,14 @@ void main() {
     expect(find.textContaining('月球'), findsNothing);
     pending.complete(false);
     await tester.pumpAndSettle();
-    expect(find.textContaining('未能保存查看记录'), findsOneWidget);
+    expect(find.textContaining('记录没存上'), findsOneWidget);
     expect(find.textContaining('月球'), findsNothing);
     await tester.tap(reveal);
     await tester.pumpWidget(build('乙卷'));
     retry.complete(true);
     await tester.pumpAndSettle();
     expect(find.textContaining('月球'), findsNothing);
-    expect(find.text('已记为已看'), findsNothing);
+    expect(find.text('已看'), findsNothing);
     await tester.tap(reveal);
     await tester.pumpAndSettle();
     expect(writes, 3);
@@ -579,7 +579,7 @@ void main() {
         ),
       ),
     );
-    expect(find.textContaining('全部记为已看'), findsOneWidget);
+    expect(find.textContaining('都会算已看'), findsOneWidget);
     final reveal = find.text('查看原卷参考答案（记为已看）');
     await tester.tap(reveal);
     await tester.pumpAndSettle();

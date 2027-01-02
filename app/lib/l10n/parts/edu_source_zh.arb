@@ -15,11 +15,11 @@
       }
     }
   },
-  "eduSourceOneNotice": "查看答案只会把当前题记为已看。其余题目保持遮挡。",
-  "eduSourceGroupNotice": "无法按题号拆分这组答案。查看后，这份材料里已识别的题目会全部记为已看。",
-  "eduSourceFileNotice": "无法按题号拆分这组答案。查看后，这份材料会记为已看。",
-  "eduSourceSaved": "已记为已看",
-  "eduSourceSaveFailed": "未能保存查看记录，答案仍然遮挡。请重试。",
+  "eduSourceOneNotice": "查看答案只展开当前这一题，其余题目保持遮挡。",
+  "eduSourceGroupNotice": "这组答案无法按题分开，查看后这份资料里的题目都会算已看。",
+  "eduSourceFileNotice": "这组答案无法按题分开，查看后这份资料会算已看。",
+  "eduSourceSaved": "已看",
+  "eduSourceSaveFailed": "记录没存上，答案先保持遮挡，请重试。",
   "eduSourceHide": "重新遮挡",
   "eduSourceExplanation": "解析：{text}",
   "@eduSourceExplanation": {

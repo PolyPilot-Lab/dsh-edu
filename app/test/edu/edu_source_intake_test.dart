@@ -150,7 +150,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(revealCount, 1);
-      expect(find.text('已记为已看'), findsOneWidget);
+      expect(find.text('已看'), findsOneWidget);
       expect(find.textContaining('辅助函数构造'), findsOneWidget);
 
       // Re-hiding and revealing again must not double-count the guardrail callback.

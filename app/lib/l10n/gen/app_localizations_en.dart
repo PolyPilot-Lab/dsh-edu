@@ -11752,21 +11752,21 @@ class L10nEn extends L10n {
   }
 
   @override
-  String get eduSourceOneNotice => 'Showing an answer marks only that question as viewed. The others stay hidden.';
+  String get eduSourceOneNotice => 'Showing an answer reveals only that question. The rest stay hidden.';
 
   @override
   String get eduSourceGroupNotice =>
-      'These answers could not be matched individually. Showing them marks every recognized question in this material as viewed.';
+      'These answers can\'t be split by question, so showing them counts every recognized question here as viewed.';
 
   @override
   String get eduSourceFileNotice =>
-      'These answers could not be matched individually. Showing them marks this material as viewed.';
+      'These answers can\'t be split by question, so showing them counts this material as viewed.';
 
   @override
-  String get eduSourceSaved => 'Marked as viewed';
+  String get eduSourceSaved => 'Viewed';
 
   @override
-  String get eduSourceSaveFailed => 'Could not save your progress. The answer is still hidden. Try again.';
+  String get eduSourceSaveFailed => 'Couldn\'t save your progress, so the answer stays hidden. Try again.';
 
   @override
   String get eduSourceHide => 'Hide again';
@@ -27533,7 +27533,7 @@ class L10nEn extends L10n {
   String get shellWelcomeMessage => 'The DeepSeek agent,\nin your pocket';
 
   @override
-  String get eduWelcomeTagline => 'Your pocket study companion, built against self-deception';
+  String get eduWelcomeTagline => 'Your pocket interactive study companion';
 
   @override
   String get shellGetStarted => 'Start';
