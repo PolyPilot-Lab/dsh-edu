@@ -1027,18 +1027,25 @@ class _PdfPageTileState extends State<_PdfPageTile> {
                       Positioned(
                         top: 6,
                         left: 6,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.64),
-                            borderRadius: BorderRadius.circular(99),
-                          ),
-                          child: Text(
-                            '第 $pageNum 页',
-                            style: AppType.tabular(
-                              (theme.textTheme.labelSmall ?? const TextStyle(fontSize: 11)).copyWith(
-                                color: Colors.white,
-                                fontWeight: FontWeight.w600,
+                        right: kMinInteractiveDimension + 6,
+                        child: Align(
+                          alignment: Alignment.topLeft,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.64),
+                                borderRadius: BorderRadius.circular(99),
+                              ),
+                              child: Text(
+                                '第 $pageNum 页',
+                                style: AppType.tabular(
+                                  (theme.textTheme.labelSmall ?? const TextStyle(fontSize: 11)).copyWith(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
                               ),
                             ),
                           ),
@@ -1048,35 +1055,18 @@ class _PdfPageTileState extends State<_PdfPageTile> {
                   ),
                 ),
                 Positioned(
-                  top: 6,
-                  right: 6,
-                  child: Tooltip(
-                    message: '放大预览第 $pageNum 页',
-                    child: Material(
-                      color: Colors.black.withValues(alpha: 0.64),
-                      borderRadius: BorderRadius.circular(99),
-                      clipBehavior: Clip.antiAlias,
-                      child: InkWell(
-                        key: ValueKey('edu_pdf_preview_page_${widget.index}'),
-                        onTap: widget.onTapPreview,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(AppIcons.search, size: 12, color: Colors.white),
-                              const SizedBox(width: 3),
-                              Text(
-                                '放大',
-                                style: (theme.textTheme.labelSmall ?? const TextStyle(fontSize: 11)).copyWith(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
+                  top: 0,
+                  right: 0,
+                  width: kMinInteractiveDimension,
+                  height: kMinInteractiveDimension,
+                  child: IconButton(
+                    key: ValueKey('edu_pdf_preview_page_${widget.index}'),
+                    tooltip: '放大预览第 $pageNum 页',
+                    onPressed: widget.onTapPreview,
+                    icon: CircleAvatar(
+                      radius: 16,
+                      backgroundColor: Colors.black.withValues(alpha: 0.64),
+                      child: const Icon(AppIcons.search, size: 18, color: Colors.white),
                     ),
                   ),
                 ),

@@ -118,6 +118,49 @@ void main() {
     return Offset(s[12], s[13]);
   }
 
+  testWidgets('narrow tiles keep the enlarged page number clear of the preview target', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 860));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final channel = _PreviewFakePdfChannel(pages: List.filled(10, (width: 595, height: 842)));
+    var done = false;
+    await tester.pumpWidget(_wrapApp((context) => ElevatedButton(
+      onPressed: () async {
+        await showEduPdfPagePicker(
+          context,
+          fileName: 'pages.pdf',
+          pdfBytes: _minimalPdfBytes(),
+          filesChannel: channel,
+          tempDirectoryProvider: () async => tempDir,
+          desktopOverride: false,
+          cropSheetLauncher: (_, {required name, required bytes}) async => fail('preview must not crop'),
+        );
+        done = true;
+      },
+      child: const Text('打开选页'),
+    )));
+    await tester.tap(find.text('打开选页'));
+    final grid = find.byKey(const ValueKey('edu_pdf_page_grid'));
+    await _pumpUntil(tester, () => grid.evaluate().isNotEmpty);
+    await tester.drag(grid, const Offset(0, -800));
+    await tester.pumpAndSettle();
+    final preview = find.byKey(const ValueKey('edu_pdf_preview_page_9'));
+    final target = tester.getRect(preview);
+    expect(tester.getRect(find.text('第 10 页')).inflate(7).overlaps(target), isFalse);
+    expect(target.shortestSide, greaterThanOrEqualTo(48));
+    expect(find.byTooltip('放大预览第 10 页'), findsOneWidget);
+    expect(tester.getSemantics(preview), isSemantics(isButton: true, hasTapAction: true));
+    await tester.tapAt(target.bottomCenter - const Offset(0, 3));
+    await _pumpUntil(tester, () => find.byKey(const ValueKey('edu_pdf_preview_image_9_hd')).evaluate().isNotEmpty);
+    expect(find.byKey(const ValueKey('edu_pdf_preview_image_9_hd')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('edu_pdf_preview_close')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('edu_pdf_picker_cancel')));
+    await _pumpUntil(tester, () => done);
+    expect(done, isTrue);
+  });
+
   testWidgets('supports HD zoom preview, drag panning, double-tap zoom, page switching, and zero-rerender full-page use', (
     tester,
   ) async {
