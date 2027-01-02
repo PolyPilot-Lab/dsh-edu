@@ -11,6 +11,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -35,6 +36,7 @@ import '../../board/edu_board_player.dart';
 import '../../board/edu_board_store.dart';
 import '../../board/edu_board_timeref.dart';
 import '../../board/edu_board_vision_payload.dart';
+import '../../board/edu_board_visual_frame.dart';
 import '../../board/edu_math_expr.dart' show EduMathVerifier;
 import '../../edu/edu_bookshelf_store.dart' show eduBookshelfProvider;
 import '../../edu/edu_workspace_bridge.dart' show bumpEduBoardArchive, eduBoardArchiveProvider;
@@ -313,6 +315,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   // lectures and by _writingNotifier during standalone replay, so cards never
   // drift across dual clocks or detach on mode transitions.
   final Map<String, ValueNotifier<double>> _cardWriteProgress = {};
+  final _visualFrames = ValueNotifier<List<EduBoardVisualFrame>>(const []);
   String? _playerWriteStepId;
   // The latest schedule can lag the visible ink after a chunk arrives or
   // a manual resume starts a fresh utterance. Keep its clock separate.
@@ -1237,6 +1240,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _autoPlayNotifier.dispose();
     _writingNotifier.removeListener(_mirrorStandaloneWriteProgress);
     _writingNotifier.dispose();
+    _visualFrames.dispose();
     for (final notifier in _cardWriteProgress.values) {
       notifier.dispose();
     }
@@ -1338,6 +1342,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   void _syncPlayerWriteProgress() {
     final player = _player;
     if (player == null || player.isDisposed) return;
+    final frames = player.visualFrames;
+    if (!listEquals(_visualFrames.value, frames)) _visualFrames.value = frames;
     final activeId = player.currentStepId;
     final prevId = _playerWriteStepId;
     if (prevId != null && prevId != activeId) {
@@ -1592,6 +1598,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   void _focusStep(int index, {bool instant = false, bool resetDetached = true, int? fromIndex}) {
+    if (_player?.advancementInhibited ?? false) return;
     if (_viewport.width <= 0 || _viewport.height <= 0) return;
     if (_revealedCount == 0) return;
     final layout = _layout;
@@ -1960,6 +1967,30 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (!_playerTicker!.isActive) {
       _playerTicker!.start();
     }
+  }
+
+  void _onInteractionContact(EduBoardInteractionContact contact, EduBoardContactPhase phase) {
+    final player = _player;
+    if (player == null) return;
+    final held = player.interactionHeld;
+    player.onInteractionContact(contact, phase);
+    if (phase == EduBoardContactPhase.cancel) {
+      // Zone disposal can cancel a contact while Flutter is finalizing the tree.
+      scheduleMicrotask(() {
+        if (mounted && identical(_player, player)) _syncPlayerWriteProgress();
+      });
+      return;
+    }
+    _syncPlayerWriteProgress();
+    if (held != player.interactionHeld) setState(() {});
+  }
+
+  void _continueFromInteractionHold() {
+    final player = _player;
+    if (player == null) return;
+    _handlePlayerEffects(player.continueFromInteractionHold(nowMs: _playerNowMs()));
+    _syncPlayerWriteProgress();
+    setState(() {});
   }
 
   void _drivePlayerTick() {
@@ -3606,10 +3637,10 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             showTeacherCues: _cueOverlay.showCues,
             stepAnchors: _measuredAnchors,
             anchorVersion: _anchorVersion,
-            // Prediction and lab controls use the same child gesture lock.
-            // Opening that gate must not skip the rest of a spoken answer.
+            onInteractionContact: _onInteractionContact,
+            onVisualUsable: _player?.setVisualUsable,
             onInteractiveTouch: () {
-              if (_beatProgress == null) _finishWritingNow();
+              if (_player == null) _finishWritingNow();
             },
             activeStepId: activeStep.id,
             circledStepIds: _circledStepIds,
@@ -3683,6 +3714,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                     _player?.segment == EduStepNarrationSegment.explanation,
                 lecturePaused: (_player?.hasCheckpoint ?? false) || _player?.phase == EduPlayerPhase.paused,
                 writeProgressListenable: _cardProgressFor(step.id),
+                visualFrames: _player?.currentStepId == step.id ? _visualFrames : null,
                 beatTimeline: step.id == _playerWriteStepId ? _beatTimeline : null,
                 readingPhase: readState.phaseOf(_readIdFor(step)),
                 onAnchorsMeasured: (anchors) {
@@ -4935,6 +4967,16 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                           ),
                         ],
                       ),
+                    ),
+                  ),
+                if (_player?.interactionHeld ?? false)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: ActionChip(
+                      key: const ValueKey('edu-board-continue-interaction'),
+                      avatar: const Icon(AppIcons.play, size: 16),
+                      label: const Text('试完继续'),
+                      onPressed: _continueFromInteractionHold,
                     ),
                   ),
                 // Hide checkpoint resume while voice call owns narration so users do not tap a dead button.

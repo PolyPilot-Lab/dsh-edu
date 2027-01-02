@@ -1,14 +1,24 @@
 // A prediction has one disclosure boundary, even when its lab also asks a
 // question. Legacy narration and cue notes have no separate public prefix.
 import '../diagnostics/secret_mask.dart' show maskSecrets;
+import '../dsh_ui/dsh_ui_model.dart' show DshUiParsed, parseDshUiUncached;
 import '../speech/speech_out.dart' show speakable;
 import 'edu_board_cue.dart' show cleanSpokenMathForTts;
 import 'edu_board_model.dart';
+import 'edu_board_visual_frame.dart';
 import 'edu_lab_humanities_spec.dart' show EduPredictChallenge;
 
 enum EduStepNarrationSegment { prompt, explanation, full }
 
 extension EduStepChoreography on EduBoardStep {
+  /// Resolve once on entry. A card may contain both a lab and a static chart.
+  Map<EduBoardVisualTarget, bool> get visualManipulability => {
+    if (lab != null) EduBoardVisualTarget.lab: true,
+    if (uiJson case final source?)
+      if (parseDshUiUncached(source) case DshUiParsed(:final view))
+        EduBoardVisualTarget.embeddedUi: view.live != null,
+  };
+
   EduPredictChallenge? get activePrediction => predict ?? lab?.predict;
 
   bool predictionLocked(bool committed) => !committed && activePrediction != null;
