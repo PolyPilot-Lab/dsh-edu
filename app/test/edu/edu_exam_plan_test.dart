@@ -76,15 +76,16 @@ class _DelayedLoadExamPlanStore extends EduExamPlanStore {
   Future<EduExamPlan?> updatePlan(
     String hostScope,
     String subjectId,
-    EduExamPlan? Function(EduExamPlan? current) transform,
-  ) async {
+    EduExamPlan? Function(EduExamPlan? current) transform, {
+    bool Function()? isCurrent,
+  }) async {
     final gate = updateGate;
     if (gate != null) {
       updateGate = null;
       updateStarted?.complete();
       await gate.future;
     }
-    return super.updatePlan(hostScope, subjectId, transform);
+    return super.updatePlan(hostScope, subjectId, transform, isCurrent: isCurrent);
   }
 }
 
@@ -596,6 +597,53 @@ void main() {
       final targetFile = await store.storageFileFor('host-scope-corrupt');
       await targetFile.writeAsString('{broken-json');
       expect(await store.loadAll('host-scope-corrupt'), isEmpty);
+    });
+
+    test('a stale modal never overwrites or bumps a newer disk plan, even during a queued update', () async {
+      final gate = Completer<void>();
+      final started = Completer<void>();
+      final store = _DelayedLoadExamPlanStore(rootDir: () async => tempDir, gateByScope: {})
+        ..updateGate = gate
+        ..updateStarted = started;
+      final disk = EduExamPlanStore(rootDir: () async => tempDir);
+      await disk.savePlan('A', samplePlan(revision: 4));
+      final container = ProviderContainer(overrides: [
+        eduExamPlanStoreProvider.overrideWithValue(store),
+        eduHostScopeProvider.overrideWithValue('A'),
+      ]);
+      addTearDown(container.dispose);
+      final ctrl = container.read(eduExamPlanProvider.notifier);
+      await ctrl.ready;
+      EduExamPlan current() => container.read(eduExamPlanProvider).planFor('subj-math')!;
+      final seed = current();
+      var active = true;
+      final pending = ctrl.confirmPlan(samplePlan(), seed: seed, isCurrent: () => active);
+      await started.future;
+      active = false;
+      gate.complete();
+      expect(await pending, isNull);
+      expect(current(), same(seed));
+      expect((await disk.loadAll('A')).values.single, seed);
+
+      final epoch = disk.currentEpoch('A');
+      await disk.updatePlan(
+        'A',
+        seed.subjectId,
+        (_) => samplePlan(subjectName: 'expired'),
+        isCurrent: () => !tempDir.listSync().any((f) => f.path.contains('.tmp.')),
+      );
+      expect(disk.currentEpoch('A'), epoch);
+      expect(tempDir.listSync(), hasLength(1));
+      expect((await disk.loadAll('A')).values.single, seed);
+
+      final newer = samplePlan(revision: 5, completed: {'done'});
+      await disk.savePlan('A', newer);
+      expect(await ctrl.confirmPlan(samplePlan(), seed: seed, isCurrent: () => true), isNull);
+      expect((await disk.loadAll('A')).values.single, newer);
+      expect(current(), newer);
+      final saved = await ctrl.confirmPlan(current(), seed: current(), isCurrent: () => true);
+      expect(saved!.planRevision, 6);
+      expect((await disk.loadAll('A')).values.single, saved);
     });
 
     test('serializes concurrent updatePlan calls without losing mutations', () async {

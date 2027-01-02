@@ -3,8 +3,6 @@
 // 1 天 / 2 天 / 1 周), clear review-cycle phrasing for multi-day tiers, and clean
 // handling for empty / 0-question subjects.
 
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -14,7 +12,10 @@ import '../../edu/edu_exam_splitter.dart';
 import '../../edu/edu_workspace_bridge.dart';
 import '../../feel/feel.dart';
 import '../../state/edu_exam_plan_state.dart';
+import '../../state/edu_host_scope.dart';
+import '../../state/sessions_state.dart' show currentSessionProvider;
 import '../../state/study_ledger_state.dart';
+import '../common/app_dialog.dart';
 import '../common/app_sheet.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
@@ -133,6 +134,7 @@ class EduSprintSubjectOption {
     this.daysUntilExam,
     this.examDateIso,
     this.materials = const [],
+    this.examRoute,
   });
 
   final String id;
@@ -146,6 +148,7 @@ class EduSprintSubjectOption {
   final int? daysUntilExam;
   final String? examDateIso;
   final List<EduMaterialRecord> materials;
+  final EduCramRoutePlan? examRoute;
 
   int get totalQuestions => questions.length;
   bool get hasQuestions => questions.isNotEmpty;
@@ -153,19 +156,14 @@ class EduSprintSubjectOption {
   /// Returns a derived option whose question queue is prioritized according to
   /// [plan] (`includedBlocks` in dependency-closed ROI order).
   EduSprintSubjectOption applyExamPlan(EduExamPlanResult plan) {
-    final prioritizedIds = plan.prioritizedQuestionIds;
-    if (prioritizedIds.isEmpty) return this;
-    final byId = {for (final q in questions) q.id: q};
-    final ordered = <EduParsedQuestion>[
-      for (final id in prioritizedIds) ?byId[id],
-    ];
-    if (ordered.isEmpty) return this;
+    final ordered = plan.route.reviewQueue(questions);
     final orderedIds = {for (final q in ordered) q.id};
     return EduSprintSubjectOption(
       id: id,
       displayName: displayName,
       ledgerSubject: ledgerSubject,
-      questions: List<EduParsedQuestion>.unmodifiable(ordered),
+      questions: ordered,
+      examRoute: plan.route,
       weakQuestionIds: Set<String>.unmodifiable(weakQuestionIds.intersection(orderedIds)),
       passedQuestionIds: Set<String>.unmodifiable(passedQuestionIds.intersection(orderedIds)),
       pendingCount: pendingCount,
@@ -176,10 +174,10 @@ class EduSprintSubjectOption {
     );
   }
 
-  /// Exact question queue planned by [planExamSprint] for [minutes], mirroring
-  /// [EduSprintController.start] 1:1.
+  /// A route option is already budgeted for its card. Only ordinary sprints
+  /// need ledger triage and the two-thirds first-pass cap.
   List<EduParsedQuestion> planQueue(int minutes) {
-    if (questions.isEmpty) return const <EduParsedQuestion>[];
+    if (examRoute != null || questions.isEmpty) return questions;
     final effectiveMinutes = minutes < 1 ? 30 : minutes;
     final planned = planExamSprint(
       questions: questions,
@@ -377,12 +375,14 @@ Future<EduSprintSetupChoice?> showEduSprintSetupSheet(
   BuildContext context, {
   required List<EduSprintSubjectOption> options,
   String? initialSubjectId,
+  bool Function()? isCurrent,
 }) => showAppSheet<EduSprintSetupChoice>(
   context,
   isScrollControlled: true,
   builder: (sheetCtx) => EduSprintSetupSheet(
     options: options,
     initialSubjectId: initialSubjectId,
+    isCurrent: isCurrent,
     onSelected: (choice) => Navigator.of(sheetCtx).pop(choice),
     onClose: () => Navigator.of(sheetCtx).pop(),
   ),
@@ -398,12 +398,14 @@ class EduSprintSetupSheet extends StatefulWidget {
     required this.onSelected,
     this.initialSubjectId,
     this.onClose,
+    this.isCurrent,
   });
 
   final List<EduSprintSubjectOption> options;
   final String? initialSubjectId;
   final ValueChanged<EduSprintSetupChoice> onSelected;
   final VoidCallback? onClose;
+  final bool Function()? isCurrent;
 
   @override
   State<EduSprintSetupSheet> createState() => _EduSprintSetupSheetState();
@@ -411,12 +413,29 @@ class EduSprintSetupSheet extends StatefulWidget {
 
 class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
   late int _selectedIndex;
+  late final ProviderContainer? _container;
+  late final bool Function() _originCurrent;
+  int _request = 0;
+  bool _saving = false;
+  final _savedPlans = <String, EduExamPlan>{};
   final Map<String, EduExamPlanResult> _appliedPlansBySubjectId = <String, EduExamPlanResult>{};
   final Map<String, EduTopicPileSummary> _pileSummariesBySubjectId = <String, EduTopicPileSummary>{};
 
   @override
   void initState() {
     super.initState();
+    final container = _container = _maybeContainer();
+    final host = container?.read(eduHostScopeProvider);
+    final session = container?.read(currentSessionProvider);
+    final revision = container?.read(currentSessionProvider.notifier).selectionRevision;
+    _originCurrent = () =>
+        mounted &&
+        ModalRoute.isCurrentOf(context) != false &&
+        (widget.isCurrent?.call() ?? true) &&
+        identical(container, _maybeContainer()) &&
+        container?.read(eduHostScopeProvider) == host &&
+        container?.read(currentSessionProvider) == session &&
+        container?.read(currentSessionProvider.notifier).selectionRevision == revision;
     if (widget.options.isEmpty) {
       _selectedIndex = 0;
       return;
@@ -436,6 +455,9 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
   void didUpdateWidget(covariant EduSprintSetupSheet oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.options != widget.options) {
+      _request++;
+      _appliedPlansBySubjectId.clear();
+      _savedPlans.clear();
       _pileSummariesBySubjectId.clear();
     }
   }
@@ -471,23 +493,19 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
   }
 
   Future<void> _openGaugePlanner(EduSprintSubjectOption rawOption) async {
+    if (_saving || !_originCurrent()) return;
     Feel.tick();
-    final container = _maybeContainer();
+    final request = ++_request;
+    final container = _container;
+    final ready = container?.read(eduExamPlanProvider.notifier).ready;
+    bool current() =>
+        request == _request &&
+        _originCurrent() &&
+        identical(ready, container?.read(eduExamPlanProvider.notifier).ready);
+    if (ready != null) await ready;
+    if (!mounted || !current()) return;
     final existingPersisted = container?.read(eduExamPlanProvider).planFor(rawOption.id);
-    final applied = _appliedPlansBySubjectId[rawOption.id];
-    final seedPlan = applied == null
-        ? existingPersisted
-        : EduExamPlan(
-            subjectId: rawOption.id,
-            subjectName: rawOption.displayName,
-            examDateIso: rawOption.examDateIso ?? applied.route.examDateIso,
-            topicPiles: applied.topicPiles,
-            blocks: applied.blocks,
-            route: applied.route,
-            completedBlockIds: existingPersisted?.completedBlockIds ?? const {},
-            planRevision: existingPersisted?.planRevision ?? 1,
-            updatedAt: existingPersisted?.updatedAt ?? '',
-          );
+    final seedPlan = existingPersisted ?? (container == null ? _savedPlans[rawOption.id] : null);
 
     final result = await showEduExamGaugeSheet(
       context,
@@ -496,35 +514,64 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
       questions: rawOption.questions,
       materials: rawOption.materials,
       initialPlan: seedPlan,
-      initialBudgetMinutes: applied?.selectedBudgetMinutes ?? existingPersisted?.route?.totalBudgetMinutes ?? 120,
+      initialBudgetMinutes: seedPlan?.route?.totalBudgetMinutes ?? 120,
       examDateIso: rawOption.examDateIso,
-      initialZeroBaseMode: applied?.zeroBaseMode ?? existingPersisted?.route?.zeroBaseMode ?? false,
+      now: container?.read(eduExamPlanClockProvider)(),
     );
-    if (!mounted || result == null) return;
+    if (result == null || !current() || rawOption.applyExamPlan(result).questions.isEmpty) return;
+    final saved = await _save(rawOption, result, seedPlan, current);
+    if (saved == null || !current()) return;
 
     setState(() {
+      _savedPlans[rawOption.id] = saved;
       _appliedPlansBySubjectId[rawOption.id] = result;
       _pileSummariesBySubjectId[rawOption.id] = result.topicPiles;
     });
+  }
 
-    if (container != null) {
-      final nowIso = container.read(eduExamPlanClockProvider)().toUtc().toIso8601String();
-      final prior = container.read(eduExamPlanProvider).planFor(rawOption.id);
-      unawaited(
-        container.read(eduExamPlanProvider.notifier).savePlan(
-          EduExamPlan(
-            subjectId: rawOption.id,
-            subjectName: rawOption.displayName,
-            examDateIso: rawOption.examDateIso ?? result.route.examDateIso,
-            topicPiles: result.topicPiles,
-            blocks: result.blocks,
-            route: result.route,
-            completedBlockIds: prior?.completedBlockIds ?? const {},
-            planRevision: (prior?.planRevision ?? 0) + 1,
-            updatedAt: nowIso,
-          ),
-        ),
-      );
+  Future<EduExamPlan?> _save(
+    EduSprintSubjectOption option,
+    EduExamPlanResult result,
+    EduExamPlan? seed,
+    bool Function() current,
+  ) async {
+    final plan = EduExamPlan(
+      subjectId: option.id,
+      subjectName: option.displayName,
+      examDateIso: option.examDateIso ?? result.route.examDateIso,
+      topicPiles: result.topicPiles,
+      blocks: result.blocks,
+      route: result.route,
+      completedBlockIds: seed?.completedBlockIds ?? const {},
+      planRevision: (seed?.planRevision ?? 0) + 1,
+      updatedAt: '',
+    );
+    final controller = _container?.read(eduExamPlanProvider.notifier);
+    if (controller == null) return plan;
+    _saving = true;
+    try {
+      while (current()) {
+        try {
+          return await controller.confirmPlan(plan, seed: seed, isCurrent: current);
+        } on Exception {
+          if (!mounted || !current()) return null;
+          final retry = await showAppDialog<bool>(
+            context: context,
+            builder: (dialog) => AlertDialog(
+              title: const Text('路线保存失败'),
+              content: const Text('本次调整尚未应用。要重新保存吗？'),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('取消')),
+                FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('重试')),
+              ],
+            ),
+          );
+          if (retry != true) return null;
+        }
+      }
+      return null;
+    } finally {
+      _saving = false;
     }
   }
 
@@ -556,7 +603,21 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
         if (selected.dueRetestCount > 0) '到期复测 ${selected.dueRetestCount} 题',
         if (selected.daysUntilExam case final days?) _examLabel(days),
       ];
-      subtitleText = '${metaParts.join(' · ')} · 遮答案逐题练习，优先安排薄弱题';
+      subtitleText = appliedPlan == null
+          ? '${metaParts.join(' · ')} · 遮答案逐题练习，优先安排薄弱题'
+          : '当前路线 ${appliedPlan.selectedBudgetMinutes} 分钟 · ${selected.totalQuestions} 题，按所选时长重新排题';
+    }
+
+    final now = appliedPlan == null ? null : _container?.read(eduExamPlanClockProvider)() ?? DateTime.now();
+    Widget durationCard(EduExamReviewDuration preset) {
+      final plan = appliedPlan?.forDuration(preset.minutes, now: now);
+      final option = plan == null ? selectedRaw : selectedRaw!.applyExamPlan(plan);
+      final choice = EduSprintSetupChoice(subject: option, minutes: preset.minutes, examPlan: plan);
+      return _ReviewDurationCard(
+        preset: preset,
+        selectedSubject: option,
+        onTap: plan != null && !option!.hasQuestions ? null : () => _pick(choice),
+      );
     }
 
     return SafeArea(
@@ -607,6 +668,7 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
                             onTap: () {
                               if (i == _selectedIndex) return;
                               Feel.tick();
+                              _request++;
                               setState(() => _selectedIndex = i);
                             },
                           ),
@@ -649,11 +711,13 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
                   _ExamGaugeEntryStrip(
                     pileSummary: _pileSummaryFor(selectedRaw),
                     appliedPlan: appliedPlan,
+                    questionCount: selected.totalQuestions,
                     onOpen: () => _openGaugePlanner(selectedRaw),
                     onReset: appliedPlan == null
                         ? null
                         : () {
                             Feel.tick();
+                            _request++;
                             setState(() => _appliedPlansBySubjectId.remove(selectedRaw.id));
                           },
                   ),
@@ -676,11 +740,7 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
                         children: [
                           for (var i = 0; i < kEduExamReviewDurations.length; i++) ...[
                             if (i > 0) const SizedBox(height: 8),
-                            _ReviewDurationCard(
-                              preset: kEduExamReviewDurations[i],
-                              selectedSubject: selected,
-                              onTap: () => _pick(kEduExamReviewDurations[i].minutes),
-                            ),
+                            durationCard(kEduExamReviewDurations[i]),
                           ],
                         ],
                       );
@@ -694,21 +754,11 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
                             child: Row(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                Expanded(
-                                  child: _ReviewDurationCard(
-                                    preset: kEduExamReviewDurations[i],
-                                    selectedSubject: selected,
-                                    onTap: () => _pick(kEduExamReviewDurations[i].minutes),
-                                  ),
-                                ),
+                                Expanded(child: durationCard(kEduExamReviewDurations[i])),
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: i + 1 < kEduExamReviewDurations.length
-                                      ? _ReviewDurationCard(
-                                          preset: kEduExamReviewDurations[i + 1],
-                                          selectedSubject: selected,
-                                          onTap: () => _pick(kEduExamReviewDurations[i + 1].minutes),
-                                        )
+                                      ? durationCard(kEduExamReviewDurations[i + 1])
                                       : const SizedBox.shrink(),
                                 ),
                               ],
@@ -732,15 +782,29 @@ class _EduSprintSetupSheetState extends State<EduSprintSetupSheet> {
     );
   }
 
-  void _pick(int minutes) {
+  Future<void> _pick(EduSprintSetupChoice choice) async {
+    if (_saving) return;
+    if (!_originCurrent()) {
+      widget.onClose?.call();
+      return;
+    }
     Feel.tick();
-    widget.onSelected(
-      EduSprintSetupChoice(
-        subject: _selected,
-        minutes: minutes,
-        examPlan: _selectedAppliedPlan,
-      ),
-    );
+    final request = ++_request;
+    final plan = choice.examPlan;
+    if (plan != null) {
+      final option = choice.subject!;
+      final seed = _savedPlans[option.id]!;
+      bool current() => request == _request && _originCurrent();
+      if (_container != null && !identical(_container.read(eduExamPlanProvider).planFor(option.id), seed)) {
+        return;
+      }
+      if (plan.route != seed.route) {
+        final saved = await _save(option, plan, seed, current);
+        if (saved == null || !current()) return;
+        _savedPlans[option.id] = saved;
+      }
+    }
+    widget.onSelected(choice);
   }
 }
 
@@ -748,12 +812,14 @@ class _ExamGaugeEntryStrip extends StatelessWidget {
   const _ExamGaugeEntryStrip({
     required this.pileSummary,
     required this.appliedPlan,
+    required this.questionCount,
     required this.onOpen,
     this.onReset,
   });
 
   final EduTopicPileSummary pileSummary;
   final EduExamPlanResult? appliedPlan;
+  final int questionCount;
   final VoidCallback onOpen;
   final VoidCallback? onReset;
 
@@ -764,7 +830,7 @@ class _ExamGaugeEntryStrip extends StatelessWidget {
     final dsh = DshColors.of(context);
     final applied = appliedPlan;
     final badgeText = applied != null
-        ? '已排路线 · 优先 ${applied.route.includedBlocks.length} 考点（${applied.prioritizedQuestionIds.length} 题）'
+        ? '已排路线 · 优先 ${applied.route.includedBlocks.length} 考点（$questionCount 题）'
         : '${pileSummary.piles.length} 个考点 · ${pileSummary.totalPapers} 份卷';
 
     return Material(
@@ -909,7 +975,7 @@ class _ReviewDurationCard extends StatelessWidget {
 
   final EduExamReviewDuration preset;
   final EduSprintSubjectOption? selectedSubject;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -917,8 +983,11 @@ class _ReviewDurationCard extends StatelessWidget {
     final scheme = theme.colorScheme;
     final dsh = DshColors.of(context);
 
+    final route = selectedSubject?.examRoute;
     final String? planTag;
-    if (selectedSubject != null && selectedSubject!.hasQuestions) {
+    if (onTap == null) {
+      planTag = '暂无可排题目';
+    } else if (selectedSubject != null && selectedSubject!.hasQuestions) {
       final planned = selectedSubject!.plannedQuestionCount(preset.minutes);
       final weak = selectedSubject!.plannedWeakCount(preset.minutes);
       planTag = weak > 0 ? '安排 $planned 题 · 含 $weak 薄弱' : '安排 $planned 题';
@@ -968,7 +1037,9 @@ class _ReviewDurationCard extends StatelessWidget {
               ),
               const SizedBox(height: 4),
               Text(
-                preset.subtitle,
+                route != null
+                    ? '复习 ${route.reviewBudgetMinutes} 分钟 · 自测 ${route.selfTestReserveMinutes} 分钟'
+                    : preset.subtitle,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary, height: 1.3),

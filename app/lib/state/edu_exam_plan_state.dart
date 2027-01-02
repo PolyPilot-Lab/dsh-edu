@@ -120,6 +120,41 @@ class EduExamPlanController extends Notifier<EduExamPlanState> {
 
   String _nowIso() => ref.read(eduExamPlanClockProvider)().toUtc().toIso8601String();
 
+  /// A modal edits a specific hydrated snapshot. A newer local or on-disk
+  /// revision must not be overwritten by assigning the old draft a new number.
+  Future<EduExamPlan?> confirmPlan(
+    EduExamPlan plan, {
+    required EduExamPlan? seed,
+    required bool Function() isCurrent,
+  }) async {
+    final owner = ref;
+    final scope = _hostScope;
+    final store = ref.read(eduExamPlanStoreProvider);
+    final key = (scope, plan.subjectId);
+    final seq = _writeSeq[key];
+    bool valid() =>
+        owner.mounted &&
+        isCurrent() &&
+        _writeSeq[key] == seq &&
+        identical(state.planFor(plan.subjectId), seed);
+    if (!state.loaded || !valid()) return null;
+    final next = plan.copyWith(planRevision: (seed?.planRevision ?? 0) + 1, updatedAt: _nowIso());
+    return _diskQueue.run(() async {
+      if (!valid()) return null;
+      final committed = await store.updatePlan(
+        scope,
+        plan.subjectId,
+        (disk) => disk?.planRevision == seed?.planRevision ? next : disk,
+        isCurrent: valid,
+      );
+      if (!valid()) return null;
+      final plans = Map.of(state.plansBySubject)..remove(plan.subjectId);
+      if (committed != null) plans[plan.subjectId] = committed;
+      state = state.copyWith(plansBySubject: plans);
+      return identical(committed, next) ? next : null;
+    });
+  }
+
   /// Initializes or refreshes a subject's plan from imported [materials],
   /// preserving any existing gauge statuses for unchanged topics.
   Future<EduExamPlan> initializeFromMaterials({

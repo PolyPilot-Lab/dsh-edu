@@ -1243,6 +1243,22 @@ final class EduCramRoutePlan {
     ]);
   }
 
+  /// One topic can contain a whole paper. Keep the ordered prefix that fits
+  /// the review budget without spending the closed-book reserve on questions.
+  List<EduParsedQuestion> reviewQueue(List<EduParsedQuestion> questions) {
+    final byId = {for (final q in questions) q.id: q};
+    final queue = <EduParsedQuestion>[];
+    var remaining = reviewBudgetMinutes;
+    for (final id in prioritizedQuestionIds) {
+      final question = byId[id];
+      if (question == null) continue;
+      remaining -= estimateQuestionMinutes(question);
+      if (remaining < 0) break;
+      queue.add(question);
+    }
+    return List.unmodifiable(queue);
+  }
+
   /// Every 3rd block ID across the global [includedBlocks] sequence.
   Set<String> get askBackBlockIds => Set<String>.unmodifiable({
     for (final milestone in milestones) ...milestone.askBackTopicIds,
@@ -1809,28 +1825,27 @@ class EduExamPlanStore {
   });
 
   /// Atomically reads, transforms, bumps `planRevision`, and persists one
-  /// subject's plan within a single [EduPersistenceQueue] turn.
+  /// subject's plan within a single [EduPersistenceQueue] turn. Returning
+  /// the identical snapshot rejects a stale edit without bumping its revision.
   Future<EduExamPlan?> updatePlan(
     String hostScope,
     String subjectId,
-    EduExamPlan? Function(EduExamPlan? current) transform,
-  ) => _serialized((root) async {
+    EduExamPlan? Function(EduExamPlan? current) transform, {
+    bool Function()? isCurrent,
+  }) => _serialized((root) async {
     final map = await _readScopePlans(root, hostScope);
     final current = map[subjectId];
     final next = transform(current);
+    if (identical(next, current) || isCurrent?.call() == false) return current;
     if (next == null) {
-      if (map.remove(subjectId) != null) {
-        await _atomicWriteScope(root, hostScope, map);
-        _bumpEpoch(root, hostScope);
-      }
-      return null;
+      map.remove(subjectId);
+    } else {
+      final minRevision = current == null ? 1 : current.planRevision + 1;
+      map[subjectId] = next.planRevision < minRevision ? next.copyWith(planRevision: minRevision) : next;
     }
-    final minRevision = current == null ? 1 : current.planRevision + 1;
-    final bumped = next.planRevision < minRevision ? next.copyWith(planRevision: minRevision) : next;
-    map[subjectId] = bumped;
-    await _atomicWriteScope(root, hostScope, map);
+    if (!await _atomicWriteScope(root, hostScope, map, isCurrent: isCurrent)) return current;
     _bumpEpoch(root, hostScope);
-    return bumped;
+    return map[subjectId];
   });
 
   /// Removes a single subject's persisted plan under [hostScope].
@@ -1886,11 +1901,12 @@ class EduExamPlanStore {
     return out;
   }
 
-  Future<void> _atomicWriteScope(
+  Future<bool> _atomicWriteScope(
     Directory root,
     String hostScope,
-    Map<String, EduExamPlan> plans,
-  ) async {
+    Map<String, EduExamPlan> plans, {
+    bool Function()? isCurrent,
+  }) async {
     await root.create(recursive: true);
     final target = _scopeFile(root, hostScope);
     final stamp = DateTime.now().microsecondsSinceEpoch;
@@ -1904,7 +1920,13 @@ class EduExamPlanStore {
     });
     try {
       await temp.writeAsString(payload, flush: true);
+      // The modal can expire while the temporary file is being flushed.
+      if (isCurrent?.call() == false) {
+        await temp.delete();
+        return false;
+      }
       await temp.rename(target.path);
+      return true;
     } catch (_) {
       try {
         if (await temp.exists()) await temp.delete();

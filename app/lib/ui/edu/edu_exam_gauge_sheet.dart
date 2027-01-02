@@ -37,6 +37,25 @@ class EduExamPlanResult {
   List<String> get prioritizedQuestionIds => route.prioritizedQuestionIds;
 
   List<String> get includedTopics => [for (final b in route.includedBlocks) b.topic];
+
+  EduExamPlanResult forDuration(int minutes, {DateTime? now}) {
+    final budget = recommendedStudyBudgetMinutesForTier(minutes);
+    if (budget == selectedBudgetMinutes && minutes < 1440) return this;
+    return EduExamPlanResult(
+      topicPiles: topicPiles,
+      blocks: blocks,
+      route: planDeadlineCramRoute(
+        blocks: blocks,
+        totalBudgetMinutes: budget,
+        durationTierMinutes: minutes,
+        examDateIso: route.examDateIso,
+        zeroBaseMode: zeroBaseMode,
+        now: now,
+      ),
+      selectedBudgetMinutes: budget,
+      zeroBaseMode: zeroBaseMode,
+    );
+  }
 }
 
 /// Opens the 3-step Past-Paper Topic Piles + 15s First-Step Gauge + Cram Route
@@ -1037,7 +1056,9 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
                   borderRadius: BorderRadius.circular(AppShape.md),
                 ),
                 child: Text(
-                  '当前预算偏紧，可提高复习预算或关闭「零基础细过」以纳入核心考点。',
+                  route.deferredBlocks.isEmpty
+                      ? '全部考点已标为「不考」，请调整摸底结果。'
+                      : '当前预算偏紧，可提高复习预算或关闭「零基础细过」以纳入核心考点。',
                   style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
                 ),
               )
@@ -1095,7 +1116,7 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
             Expanded(
               child: FilledButton.icon(
                 key: const ValueKey('edu-route-start-sprint-cta'),
-                onPressed: () {
+                onPressed: route.prioritizedQuestionIds.isEmpty ? null : () {
                   Feel.tick();
                   widget.onCompleted(
                     EduExamPlanResult(
@@ -1108,7 +1129,7 @@ class _EduExamGaugeSheetState extends State<EduExamGaugeSheet> {
                   );
                 },
                 icon: const Icon(AppIcons.running, size: 16),
-                label: const Text('按此路线开始冲刺'),
+                label: const Text('应用路线'),
               ),
             ),
           ],

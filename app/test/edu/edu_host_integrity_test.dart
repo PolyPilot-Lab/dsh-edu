@@ -14,6 +14,7 @@ import 'package:dsh_app/state/composer_quote.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/draft_store.dart';
 import 'package:dsh_app/state/edu_board_split_state.dart';
+import 'package:dsh_app/state/edu_exam_plan_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
@@ -33,6 +34,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../chat/support/harness.dart';
+import '../support/edu_exam_plan_store.dart';
 
 class _Workspaces extends WorkspacesController {
   @override
@@ -104,6 +106,7 @@ void main() {
         overrides: [
           ...harness.overrides,
           studyLedgerFileProvider.overrideWith((_) => file),
+          eduExamPlanStoreProvider.overrideWithValue(TestExamPlanStore()),
           eduBookshelfProvider.overrideWith(() => _Shelf(paper)),
           workspacesProvider.overrideWith(_Workspaces.new),
           eduBoardArchiveProvider.overrideWithValue(archive),
@@ -576,6 +579,37 @@ void main() {
     await tester.tap(find.text('带入输入框继续复盘'));
     await pumpFrames(tester);
     expect(container.read(draftStoreProvider).drafts['other']?.text.trim(), '另一个会话');
+  });
+
+  testWidgets('desk launches the selected route without ledger retriage or the ordinary two-thirds cap', (tester) async {
+    file.writeAsStringSync(
+      '{"v":1,"items":[{"key":"数学/试卷.csv·第1题","status":"independent_pass"},'
+      '{"key":"数学/试卷.csv·第6题","assisted":true,"status":"assisted_or_gap"}]}',
+    );
+    final container = await pump(tester, chat: true);
+    await openSetup(tester);
+    for (final key in [
+      'edu-sprint-gauge-entry-strip',
+      'edu-gauge-to-step-2',
+      'edu-gauge-to-step-3',
+      'edu-route-start-sprint-cta',
+      'edu-sprint-duration-30',
+    ]) {
+      final button = find.byKey(ValueKey(key));
+      expect(button, findsOneWidget);
+      await tester.ensureVisible(button);
+      await pumpFrames(tester);
+      await tester.tap(button);
+      await pumpFrames(tester);
+    }
+    final route = container.read(eduExamPlanProvider).planFor('book')!.route!;
+    final sprint = container.read(eduSprintControllerProvider)!;
+    expect(route.reviewBudgetMinutes, 24);
+    expect(sprint.selfTestReserveMinutes, 6);
+    expect(sprint.queue.map((q) => q.id), route.prioritizedQuestionIds);
+    expect(sprint.currentQuestion!.numberLabel, '1');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
   });
 
   testWidgets('quick sprint on the desk joins the imported paper with ledger history', (tester) async {

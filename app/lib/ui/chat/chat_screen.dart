@@ -1863,6 +1863,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         context,
         options: options,
         initialSubjectId: bookshelf.activeSubjectId,
+        isCurrent: current,
       );
       if (choice == null || !current()) return;
       chosenOption = choice.subject;
@@ -1888,13 +1889,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       subject: resolvedSubject,
       allQuestions: chosenOption.questions,
       minutes: selectedMinutes,
+      examRoute: chosenOption.examRoute,
       ledger: ledger,
       sessionId: ref.read(currentSessionProvider),
     );
     final started = ref.read(eduSprintControllerProvider);
     if (started != null) {
-      final durationLabel = formatEduReviewDurationLabel(started.totalMinutes);
-      final spanText = started.totalMinutes >= 1440 ? '$durationLabel复习周期' : durationLabel;
+      final durationLabel = formatEduReviewDurationLabel(selectedMinutes);
+      final spanText = selectedMinutes >= 1440 ? '$durationLabel复习周期' : durationLabel;
       _loadSprintQuestionPrompt(started, toast: '已开始考前复习（$spanText，共 ${started.totalQuestions} 题）');
     }
   }

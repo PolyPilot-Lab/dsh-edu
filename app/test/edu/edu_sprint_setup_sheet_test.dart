@@ -1,18 +1,30 @@
-import 'dart:io';
+import 'dart:async';
 
 import 'package:dsh_app/edu/edu_bookshelf_model.dart';
 import 'package:dsh_app/edu/edu_exam_plan.dart';
 import 'package:dsh_app/edu/edu_exam_splitter.dart';
+import 'package:dsh_app/edu/edu_workspace_bridge.dart';
 import 'package:dsh_app/state/edu_exam_plan_state.dart';
 import 'package:dsh_app/state/edu_host_scope.dart';
+import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
+import 'package:dsh_app/ui/edu/edu_exam_gauge_sheet.dart';
 import 'package:dsh_app/ui/edu/edu_sprint_setup_sheet.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../support/edu_exam_plan_store.dart';
 import '../support/test_fonts.dart';
+
+Future<void> _tap(WidgetTester tester, String key) async {
+  final finder = find.byKey(ValueKey(key));
+  await tester.ensureVisible(finder);
+  await tester.pumpAndSettle();
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
 
 EduMaterialRecord _makeMaterial({
   required String id,
@@ -317,14 +329,201 @@ void main() {
       await tester.binding.setSurfaceSize(null);
     });
 
+    Future<ProviderContainer> mountPlanner(WidgetTester tester, TestExamPlanStore store, List<EduSprintSetupChoice> choices) async {
+      final container = ProviderContainer(overrides: [
+        eduExamPlanStoreProvider.overrideWithValue(store),
+        eduHostScopeProvider.overrideWithValue('A'),
+      ]);
+      addTearDown(container.dispose);
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: withTestFonts(buildLightTheme()),
+          home: Scaffold(body: EduSprintSetupSheet(options: [options.first], onSelected: choices.add)),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      return container;
+    }
+
+    testWidgets('cold open awaits the saved gauge, preserves progress and replans each duration from the full subject', (tester) async {
+      final gate = Completer<void>();
+      final store = TestExamPlanStore()..loadGate = gate;
+      final option = options.first;
+      final piles = countTopicPilesFromQuestions(option.questions);
+      final blocks = [
+        for (final block in buildGaugeBlocksFromPiles(piles)) block.copyWith(status: EduGaugeStatus.rusty),
+      ];
+      store.plans[option.id] = EduExamPlan(
+        subjectId: option.id,
+        subjectName: option.displayName,
+        topicPiles: piles,
+        blocks: blocks,
+        completedBlockIds: {blocks.first.id},
+        route: planDeadlineCramRoute(blocks: blocks, totalBudgetMinutes: 30),
+        planRevision: 7,
+        updatedAt: '2027-01-02T00:00:00Z',
+      );
+      final choices = <EduSprintSetupChoice>[];
+      await mountPlanner(tester, store, choices);
+      await _tap(tester, 'edu-sprint-gauge-entry-strip');
+      expect(find.byType(EduExamGaugeSheet), findsNothing);
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(tester.widget<EduExamGaugeSheet>(find.byType(EduExamGaugeSheet)).initialBudgetMinutes, 30);
+      await _tap(tester, 'edu-gauge-to-step-2');
+      expect(find.text('已摸底 6 / 6 个考点'), findsOneWidget);
+      await _tap(tester, 'edu-gauge-to-step-3');
+      await _tap(tester, 'edu-route-start-sprint-cta');
+      expect(store.plans[option.id]!.completedBlockIds, {blocks.first.id});
+      expect(store.plans[option.id]!.planRevision, 8);
+      expect(store.plans[option.id]!.route!.includedBlocks, hasLength(4));
+      for (final (minutes, count, budget) in [(120, 6, 120), (30, 4, 30), (2880, 6, 480)]) {
+        final card = find.byKey(ValueKey('edu-sprint-duration-$minutes'));
+        expect(find.descendant(of: card, matching: find.textContaining('安排 $count 题')), findsOneWidget);
+        await _tap(tester, 'edu-sprint-duration-$minutes');
+        final choice = choices.last;
+        expect(choice.subject!.questions, hasLength(count));
+        expect(choice.examPlan!.selectedBudgetMinutes, budget);
+        expect(choice.examPlan!.route, store.plans[option.id]!.route);
+        expect(choice.examPlan!.route.selfTestReserveMinutes, budget ~/ 5);
+      }
+      expect(choices.last.examPlan!.route.milestones, hasLength(2));
+    });
+
+    testWidgets('failed gauge and duration saves keep the last committed route until retry', (tester) async {
+      final store = TestExamPlanStore()..failNextWrite = true;
+      final choices = <EduSprintSetupChoice>[];
+      final container = await mountPlanner(tester, store, choices);
+      EduExamPlan? current() => container.read(eduExamPlanProvider).planFor(options.first.id);
+      await _tap(tester, 'edu-sprint-gauge-entry-strip');
+      await _tap(tester, 'edu-gauge-to-step-2');
+      await _tap(tester, 'edu-gauge-to-step-3');
+      await _tap(tester, 'edu-route-start-sprint-cta');
+      expect(find.text('路线保存失败'), findsOneWidget);
+      expect(current(), isNull);
+      expect(store.plans, isEmpty);
+      expect(find.byKey(const ValueKey('edu-sprint-gauge-reset')), findsNothing);
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      final seed = current()!;
+      expect(seed.planRevision, 1);
+      expect(seed.route!.totalBudgetMinutes, 120);
+      expect(find.byKey(const ValueKey('edu-sprint-gauge-reset')), findsOneWidget);
+
+      store.failNextWrite = true;
+      await _tap(tester, 'edu-sprint-duration-30');
+      expect(find.text('路线保存失败'), findsOneWidget);
+      expect(choices, isEmpty);
+      expect(current(), same(seed));
+      expect(store.plans.values.single, same(seed));
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(current()!.planRevision, 2);
+      expect(current()!.route!.totalBudgetMinutes, 30);
+      expect(choices.single.examPlan!.route, store.plans.values.single.route);
+      expect(store.writes, ['A', 'A', 'A', 'A']);
+    });
+
+    testWidgets('retry cannot apply a failed draft after a session change', (tester) async {
+      final store = TestExamPlanStore()..failNextWrite = true;
+      final container = await mountPlanner(tester, store, []);
+      await _tap(tester, 'edu-sprint-gauge-entry-strip');
+      await _tap(tester, 'edu-gauge-to-step-2');
+      await _tap(tester, 'edu-gauge-to-step-3');
+      await _tap(tester, 'edu-route-start-sprint-cta');
+      container.read(currentSessionProvider.notifier).select(null);
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(store.writes, ['A']);
+      expect(store.plans, isEmpty);
+      expect(container.read(eduExamPlanProvider).plansBySubject, isEmpty);
+      expect(find.byKey(const ValueKey('edu-sprint-gauge-reset')), findsNothing);
+    });
+
+    for (final change in ['host', 'session', 'revision']) {
+      testWidgets('gauge confirmation expires after a $change change', (tester) async {
+        final store = TestExamPlanStore();
+        final container = await mountPlanner(tester, store, []);
+        await _tap(tester, 'edu-sprint-gauge-entry-strip');
+        await _tap(tester, 'edu-gauge-to-step-2');
+        await _tap(tester, 'edu-gauge-to-step-3');
+        if (change == 'host') {
+          container.updateOverrides([
+            eduExamPlanStoreProvider.overrideWithValue(store),
+            eduHostScopeProvider.overrideWithValue('B'),
+          ]);
+        } else if (change == 'session') {
+          container.read(currentSessionProvider.notifier).select(null);
+        } else {
+          await container.read(eduExamPlanProvider.notifier).initializeFromQuestions(
+            subjectId: options.first.id,
+            subjectName: 'newer',
+            questions: options.first.questions,
+          );
+          store.writes.clear();
+        }
+        await _tap(tester, 'edu-route-start-sprint-cta');
+        expect(store.writes, isEmpty);
+        expect(find.byKey(const ValueKey('edu-sprint-gauge-reset')), findsNothing);
+      });
+    }
+
+    testWidgets('all topics out disables confirmation and does not silently restore questions', (tester) async {
+      final store = TestExamPlanStore();
+      await mountPlanner(tester, store, []);
+      await _tap(tester, 'edu-sprint-gauge-entry-strip');
+      await _tap(tester, 'edu-gauge-to-step-2');
+      for (final _ in options.first.questions) {
+        await _tap(tester, 'edu-gauge-choice-out');
+      }
+      await _tap(tester, 'edu-gauge-to-step-3');
+      final cta = find.byKey(const ValueKey('edu-route-start-sprint-cta'));
+      expect(tester.widget<FilledButton>(cta).onPressed, isNull);
+      expect(find.textContaining('全部考点已标为'), findsOneWidget);
+      expect(store.writes, isEmpty);
+    });
+
+    test('route queue stays in confirmed order, spends at most 80% and never backfills an empty route', () {
+      final questions = _sampleQuestions('route', 20);
+      final option = EduSprintSubjectOption(id: 'test', displayName: 'test', ledgerSubject: 'test', questions: questions);
+      final piles = countTopicPilesFromQuestions(questions);
+      final block = buildGaugeBlocksFromPiles(piles).first.copyWith(questionIds: [for (final q in questions.reversed) q.id]);
+      EduExamPlanResult plan(EduGaugeBlock b) => EduExamPlanResult(
+        topicPiles: piles,
+        blocks: [b],
+        route: planDeadlineCramRoute(blocks: [b], totalBudgetMinutes: 30),
+        selectedBudgetMinutes: 30,
+        zeroBaseMode: false,
+      );
+      expect(option.applyExamPlan(plan(block.copyWith(status: EduGaugeStatus.out))).questions, isEmpty);
+      expect(option.applyExamPlan(plan(block.copyWith(questionIds: ['unknown']))).questions, isEmpty);
+      final applied = option.applyExamPlan(plan(block));
+      final preview = applied.planQueue(30);
+      expect(preview, questions.reversed.take(preview.length));
+      final cost = preview.fold<int>(0, (s, q) => s + estimateQuestionMinutes(q));
+      expect(cost, inInclusiveRange(21, 24));
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final ctrl = container.read(eduSprintControllerProvider.notifier);
+      ctrl.start(
+        subject: 'test',
+        allQuestions: questions,
+        assistedOrWrongIds: {questions.first.id},
+        passedIds: {questions.last.id},
+        minutes: 30,
+        examRoute: applied.examRoute,
+      );
+      ctrl.tickSecond();
+      expect(ctrl.activeSprint!.queue, preview);
+      expect(ctrl.activeSprint!.selfTestReserveMinutes, 6);
+      expect(ctrl.activeSprint!.remainingSeconds, 1799);
+    });
+
     testWidgets('shows topic-pile & 15s gauge entry strip only for subjects with questions, applies route to preview & persists plan', (
       tester,
     ) async {
-      final tempDir = Directory.systemTemp.createTempSync('edu_sprint_setup_gauge_');
-      addTearDown(() {
-        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
-      });
-      final store = EduExamPlanStore(rootDir: () async => tempDir);
+      final store = TestExamPlanStore();
 
       final groupedQuestions = [
         for (var i = 1; i <= 4; i++)
@@ -438,7 +637,8 @@ void main() {
 
       // Back in EduSprintSetupSheet: badge updates, preview narrows to 4 prioritized questions, plan persisted!
       expect(find.text('已排路线 · 优先 1 考点（4 题）'), findsOneWidget);
-      expect(find.text('共 4 题 · 遮答案逐题练习，优先安排薄弱题'), findsOneWidget);
+      expect(find.textContaining('当前路线 120 分钟 · 4 题'), findsOneWidget);
+      expect(store.writes, ['setup-sheet-scope']);
       expect(container.read(eduExamPlanProvider).planFor('subj-calc')?.route?.includedBlocks, hasLength(1));
 
       await tester.ensureVisible(find.byKey(const ValueKey('edu-sprint-duration-120')));

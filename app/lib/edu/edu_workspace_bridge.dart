@@ -22,6 +22,7 @@ import '../state/sessions_state.dart' show currentSessionProvider;
 import '../state/study_ledger_state.dart';
 import 'edu_bookshelf_model.dart';
 import 'edu_bookshelf_store.dart';
+import 'edu_exam_plan.dart';
 import 'edu_exam_splitter.dart';
 import 'edu_material_parser.dart';
 import 'edu_paper_identity.dart';
@@ -749,6 +750,7 @@ final class EduActiveSprint {
   const EduActiveSprint({
     required this.subject,
     required this.totalMinutes,
+    this.selfTestReserveMinutes = 0,
     required this.remainingSeconds,
     required this.queue,
     required this.currentIndex,
@@ -760,6 +762,7 @@ final class EduActiveSprint {
 
   final String subject;
   final int totalMinutes;
+  final int selfTestReserveMinutes;
   final int remainingSeconds;
   final List<EduParsedQuestion> queue;
   final int currentIndex;
@@ -838,6 +841,9 @@ final class EduActiveSprint {
       ..writeln(
         '- 待跟进：受助或有漏 ${assisted.length} 题 · 稍后再看 ${deferred.length} 题 · 未及作答 ${notReached.length} 题',
       );
+    if (selfTestReserveMinutes > 0) {
+      buf.writeln('- 计划：复习 ${totalMinutes - selfTestReserveMinutes} 分钟，闭卷自测 $selfTestReserveMinutes 分钟');
+    }
 
     if (queue.isEmpty) {
       buf
@@ -896,6 +902,7 @@ final class EduActiveSprint {
   }) => EduActiveSprint(
     subject: subject ?? this.subject,
     totalMinutes: totalMinutes ?? this.totalMinutes,
+    selfTestReserveMinutes: selfTestReserveMinutes,
     remainingSeconds: remainingSeconds ?? this.remainingSeconds,
     queue: queue == null ? this.queue : List<EduParsedQuestion>.unmodifiable(queue),
     currentIndex: currentIndex ?? this.currentIndex,
@@ -911,6 +918,7 @@ final class EduActiveSprint {
       other is EduActiveSprint &&
           subject == other.subject &&
           totalMinutes == other.totalMinutes &&
+          selfTestReserveMinutes == other.selfTestReserveMinutes &&
           remainingSeconds == other.remainingSeconds &&
           currentIndex == other.currentIndex &&
           paused == other.paused &&
@@ -923,6 +931,7 @@ final class EduActiveSprint {
   int get hashCode => Object.hash(
     subject,
     totalMinutes,
+    selfTestReserveMinutes,
     remainingSeconds,
     currentIndex,
     paused,
@@ -1013,7 +1022,17 @@ class EduSprintController extends Notifier<EduActiveSprint?> {
     int? targetDifficulty,
     String? sessionId,
     StudyLedger ledger = StudyLedger.empty,
+    EduCramRoutePlan? examRoute,
   }) {
+    // The approved route already accounts for prerequisites and reserves
+    // self-test time. Ledger triage would reorder and budget it a second time.
+    if (examRoute != null) {
+      final queue = examRoute.reviewQueue(allQuestions);
+      if (queue.isEmpty) return;
+      _sessionId = sessionId;
+      _startQueue(subject, queue, examRoute.totalBudgetMinutes, examRoute.selfTestReserveMinutes);
+      return;
+    }
     _sessionId = sessionId;
     final byKey = {for (final item in ledger.items) item.key: item};
     // A first pass can write only the variant. An actual original record
@@ -1048,11 +1067,16 @@ class EduSprintController extends Notifier<EduActiveSprint?> {
     final queue = planned.isNotEmpty
         ? planned
         : (allQuestions.isEmpty ? const <EduParsedQuestion>[] : <EduParsedQuestion>[allQuestions.first]);
+    _startQueue(subject, queue, effectiveMinutes, 0);
+  }
+
+  void _startQueue(String subject, List<EduParsedQuestion> queue, int effectiveMinutes, int reserve) {
     final cleanSubject = normalizeEduSubjectDisplayName(subject);
 
     state = EduActiveSprint(
       subject: cleanSubject.isEmpty ? '考前冲刺' : cleanSubject,
       totalMinutes: effectiveMinutes,
+      selfTestReserveMinutes: reserve,
       remainingSeconds: effectiveMinutes * 60,
       queue: List<EduParsedQuestion>.unmodifiable(queue),
       currentIndex: 0,
