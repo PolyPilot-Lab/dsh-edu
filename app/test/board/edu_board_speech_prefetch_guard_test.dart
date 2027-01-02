@@ -478,7 +478,9 @@ void main() {
         };
         rig.speaker.emit(CompanionVoiceEventType.start);
         await tester.pump();
-        await tester.pump(const Duration(seconds: 2));
+        // Leave room for the inter-step pause within the 2.5 s Edge handshake
+        // budget. A timed-out request cannot exercise playback handoff.
+        await tester.pump(const Duration(seconds: 1));
         rig.speaker.emit(CompanionVoiceEventType.done);
         await tester.pump();
         for (var i = 0; i < 20 && rig.speaker.spoken.length == 1; i++) {
