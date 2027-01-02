@@ -138,7 +138,7 @@ void main() {
     await tester.pumpAndSettle();
     final clamped = tester.getRect(penCase);
     expect(clamped.left, closeTo(10.0, 1.5));
-    expect(clamped.top, greaterThanOrEqualTo(54.0));
+    expect(clamped.top, greaterThanOrEqualTo(74.0));
     expect(clamped.bottom, lessThanOrEqualTo(800.0 - 60.0 + 1.0));
 
     // Resize viewport: pen case stays cleanly inside the narrower screen.
@@ -147,7 +147,7 @@ void main() {
     final narrow = tester.getRect(penCase);
     expect(narrow.left, greaterThanOrEqualTo(9.0));
     expect(narrow.right, lessThanOrEqualTo(360.0));
-    expect(narrow.top, greaterThanOrEqualTo(54.0));
+    expect(narrow.top, greaterThanOrEqualTo(74.0));
     expect(narrow.bottom, lessThanOrEqualTo(640.0 - 60.0 + 1.0));
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -171,11 +171,20 @@ void main() {
 
     final penCase = find.byKey(const ValueKey('edu-board-side-pencase'));
     final before = tester.getRect(penCase);
+    final previous = find.byKey(const ValueKey('edu-board-prev'));
+    final dockedX = tester.getCenter(previous).dx;
+    await tester.drag(penCase, const Offset(-80, 0));
+    await tester.pumpAndSettle();
+    final floatingX = tester.getCenter(previous).dx;
+    final nearEdge = tester.getRect(penCase);
+    expect(before.left - nearEdge.left, inExclusiveRange(16, 110));
     await tester.drag(penCase, const Offset(-300, 0));
     await tester.pumpAndSettle();
 
     final after = tester.getRect(penCase);
-    expect(after.left, closeTo(before.left - 300, 24));
+    expect(after.left, closeTo(nearEdge.left - 300, 24));
+    expect(floatingX, closeTo(tester.getCenter(previous).dx, 1));
+    expect(floatingX, greaterThan(dockedX));
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

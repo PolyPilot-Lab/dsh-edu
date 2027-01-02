@@ -369,8 +369,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   Offset _penCaseDragDelta = Offset.zero;
   bool _voiceCallActive = false;
 
-  bool get _penCaseDockedLeft => _penCaseFrac.dx <= 0.15;
-  bool get _penCaseDockedRight => _penCaseFrac.dx >= 0.85;
+  // Drag-end snapping and side flips store exact endpoints, independent of viewport width.
+  bool get _penCaseDockedLeft => _penCaseFrac.dx == 0;
+  bool get _penCaseDockedRight => _penCaseFrac.dx == 1;
   ({bool left, bool right}) get _penCaseDock => (left: _penCaseDockedLeft, right: _penCaseDockedRight);
   bool get _penCaseOnRight => _penCaseFrac.dx >= 0.5;
   Set<String> _circledStepIds = const {};
