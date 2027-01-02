@@ -220,6 +220,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   bool _currentSplitCapable = false;
   Timer? _sprintTimer;
   int _sprintRevision = 0;
+  String? _lastSprintPrompt;
 
   EduBoardStreamSnapshot? _latestUnseenEduBoard(String sessionId, List<ChatItem> items) {
     for (var i = items.length - 1; i >= 0; i--) {
@@ -336,7 +337,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   void _syncSprintTimer(EduActiveSprint? sprint) {
-    final shouldRun = sprint != null && !sprint.paused && !sprint.isTimeUp;
+    final shouldRun = sprint != null && sprint.cycle == null && !sprint.paused && !sprint.isTimeUp;
     if (!shouldRun) {
       _sprintTimer?.cancel();
       _sprintTimer = null;
@@ -745,6 +746,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _edges.resetBottom();
     _saveDraft();
     _draftKey = key;
+    _lastSprintPrompt = null;
     _spoken = null;
     _editing = false;
     setState(() => _showDraft(ref.read(draftStoreProvider).drafts[key]));
@@ -767,7 +769,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // Start reading what earlier sessions still owe before the first send.
     ref.read(owedSetupsProvider.notifier);
     // Load a saved manual lock before the first lecture is requested.
-    if (ref.read(eduEditionProvider)) ref.read(eduBoardExpandPolicyProvider);
+    if (ref.read(eduEditionProvider)) {
+      ref.read(eduBoardExpandPolicyProvider);
+      ref.read(eduSprintControllerProvider.notifier).enableReviewCycles();
+      ref.listenManual(eduReviewOwnerProvider, (_, _) {
+        _sprintRevision++;
+        _lastSprintPrompt = null;
+      });
+    }
     _input.addListener(_updateSlashDraft);
     _showDraft(ref.read(draftStoreProvider).drafts[_draftKey]);
     _input.addListener(_saveDraft);
@@ -1871,7 +1880,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
 
     if (chosenOption == null || !chosenOption.hasQuestions) {
-      ref.read(eduSprintControllerProvider.notifier).end();
+      unawaited(ref.read(eduSprintControllerProvider.notifier).end(clearProgress: false));
       _compose(
         buildEduReviewFallbackPrompt(
           subjectName: chosenOption?.displayName,
@@ -1888,6 +1897,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     ctrl.start(
       subject: resolvedSubject,
       allQuestions: chosenOption.questions,
+      bookId: chosenOption.questions.first.ledgerKey == null ? chosenOption.id : null,
       minutes: selectedMinutes,
       ledger: ledger,
       sessionId: ref.read(currentSessionProvider),
@@ -1895,12 +1905,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final started = ref.read(eduSprintControllerProvider);
     if (started != null) {
       final durationLabel = formatEduReviewDurationLabel(started.totalMinutes);
-      final spanText = started.totalMinutes >= 1440 ? '$durationLabel复习周期' : durationLabel;
-      _loadSprintQuestionPrompt(started, toast: '已开始考前复习（$spanText，共 ${started.totalQuestions} 题）');
+      final span = started.cycle == null ? durationLabel : '$durationLabel复习周期';
+      final count = started.cycle?.questions.length ?? started.totalQuestions;
+      _loadSprintQuestionPrompt(started, toast: '已开始考前复习（$span，共 $count 题）');
     }
   }
 
-  void _loadSprintQuestionPrompt(EduActiveSprint sprint, {String? toast}) {
+  void _loadSprintQuestionPrompt(EduActiveSprint sprint, {String? toast, bool resume = false}) {
     final q = sprint.currentQuestion;
     if (q != null) {
       // A ledger entry has no source question for the learner to answer yet.
@@ -1915,8 +1926,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           questionIndex: sprint.currentIndex,
           totalQuestions: sprint.totalQuestions,
           sprintMinutes: sprint.totalMinutes,
+          cycle: sprint.cycle,
         ),
       };
+      if (resume && _input.text.isNotEmpty && _input.text != prompt && _input.text != _lastSprintPrompt) {
+        _composerToast('已保留当前草稿。清空后可暂停再继续，重新载入本题。');
+        return;
+      }
+      _lastSprintPrompt = prompt;
       _compose(prompt, quoteChip: false);
     }
     if (toast != null && mounted) {
@@ -1925,9 +1942,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Future<void> _showSprintSummary(BuildContext railContext, EduActiveSprint sprint) async {
-    if (!mounted || !identical(ref.read(eduSprintControllerProvider)?.queue, sprint.queue)) return;
+    bool sameQueue() => mounted && identical(ref.read(eduSprintControllerProvider)?.queue, sprint.queue);
+    if (!sameQueue()) return;
     final summary = sprint.summaryMarkdown();
-    ref.read(eduSprintControllerProvider.notifier).end();
+    if (sprint.cycle == null) unawaited(ref.read(eduSprintControllerProvider.notifier).end());
     final current = _captureSprintDraft();
     final insertToComposer = await showAppSheet<bool>(
       railContext,
@@ -1973,9 +1991,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     ),
                   ),
                   const SizedBox(height: 14),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
+                  Wrap(
+                    alignment: WrapAlignment.end,
                     children: [
+                      if (sprint.cycle != null)
+                        TextButton(
+                          onPressed: () async {
+                            Navigator.of(sheetCtx).pop(false);
+                            if (!current() || !sameQueue()) return;
+                            final ended = await ref.read(eduSprintControllerProvider.notifier).end();
+                            if (!ended && current() && sameQueue()) {
+                              _composerToast('未能清除复习进度，已保留本周期，请重试。');
+                            }
+                          },
+                          child: const Text('结束周期'),
+                        ),
                       TextButton(
                         onPressed: () => Navigator.of(sheetCtx).pop(false),
                         child: const Text('收起'),
@@ -1996,6 +2026,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       },
     );
     if (insertToComposer != true || !current()) return;
+    if (sprint.cycle != null && !sameQueue()) return;
     final target = sprint.assistedQuestions.isNotEmpty
         ? '优先针对「受助或有漏」中的第一道题'
         : sprint.deferredQuestions.isNotEmpty
@@ -3515,7 +3546,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             final headerHeight = ChatChrome.headerHeightOf(railContext, typing: typing);
             final sprintTextScale = MediaQuery.textScalerOf(railContext).scale(1.0);
             final sprintHasPreview = (activeSprint?.nextQuestionPreview?.trim().isNotEmpty ?? false);
-            final sprintWideBar = !splitActive && MediaQuery.sizeOf(railContext).width >= 640 * sprintTextScale;
+            final sprintWideBar =
+                activeSprint?.cycle == null &&
+                !splitActive &&
+                MediaQuery.sizeOf(railContext).width >= 640 * sprintTextScale;
+            bool sameSprint() => mounted && identical(ref.read(eduSprintControllerProvider)?.queue, activeSprint?.queue);
             final sprintTopInset = activeSprint == null
                 ? 0.0
                 : sprintWideBar
@@ -3572,6 +3607,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                             child: EduSprintBar(
                               state: EduSprintSessionState(
                                 subject: activeSprint.subject,
+                                cycle: activeSprint.cycle,
+                                saveFailed: activeSprint.saveFailed,
                                 totalMinutes: activeSprint.totalMinutes,
                                 remainingSeconds: activeSprint.remainingSeconds,
                                 currentIndex: activeSprint.currentIndex,
@@ -3582,8 +3619,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                 nextQuestionPreview: activeSprint.nextQuestionPreview,
                               ),
                               surface: splitVisual ? activeSurface : null,
-                              onTogglePause: () => ref.read(eduSprintControllerProvider.notifier).togglePause(),
+                              onTogglePause: () {
+                                if (!sameSprint()) return;
+                                ref.read(eduSprintControllerProvider.notifier).togglePause();
+                                if (activeSprint.cycle != null && activeSprint.paused) {
+                                  _loadSprintQuestionPrompt(activeSprint, resume: true);
+                                }
+                              },
                               onDefer: () {
+                                if (!sameSprint()) return;
                                 final prevId = activeSprint.currentQuestion?.id;
                                 ref.read(eduSprintControllerProvider.notifier).deferCurrent();
                                 final next = ref.read(eduSprintControllerProvider);
@@ -3594,10 +3638,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                 }
                               },
                               onNext: () {
+                                if (!sameSprint()) return;
                                 final prevId = activeSprint.currentQuestion?.id;
                                 ref.read(eduSprintControllerProvider.notifier).nextQuestion();
                                 final next = ref.read(eduSprintControllerProvider);
-                                if (next != null && next.currentQuestion?.id != prevId) {
+                                if (next?.cycle case final plan? when plan != activeSprint.cycle) {
+                                  _composerToast('下阶段：${plan.label}，点「继续」载入');
+                                } else if (next != null && next.currentQuestion?.id != prevId) {
                                   _loadSprintQuestionPrompt(next);
                                 }
                               },

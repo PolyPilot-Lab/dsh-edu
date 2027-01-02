@@ -14,6 +14,8 @@ import '../common/app_sheet.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 
+export '../../edu/edu_workspace_bridge.dart' show formatEduReviewDurationLabel;
+
 /// One real-value exam-review duration preset.
 @immutable
 class EduExamReviewDuration {
@@ -56,45 +58,22 @@ const List<EduExamReviewDuration> kEduExamReviewDurations = [
   EduExamReviewDuration(
     minutes: 1440,
     label: '1 天',
-    subtitle: '按日分段推进，可随时暂停',
+    subtitle: '当天初练，再换题闭卷复测',
     isCycle: true,
   ),
   EduExamReviewDuration(
     minutes: 2880,
     label: '2 天',
-    subtitle: '分两天完成整轮练习与复盘',
+    subtitle: '首日初练，次日闭卷复测',
     isCycle: true,
   ),
   EduExamReviewDuration(
     minutes: 10080,
     label: '1 周',
-    subtitle: '按周统筹考前复习，间隔复测',
+    subtitle: '分日初练和复测，末日补漏',
     isCycle: true,
   ),
 ];
-
-/// Formats a positive review duration in minutes into concise written Chinese
-/// (`30 分钟`, `2 小时`, `6 小时`, `1 天`, `2 天`, `1 周`).
-String formatEduReviewDurationLabel(int minutes) {
-  if (minutes <= 0) return '0 分钟';
-  if (minutes >= 10080 && minutes % 10080 == 0) return '${minutes ~/ 10080} 周';
-  if (minutes >= 1440) {
-    final days = minutes ~/ 1440;
-    final remHours = (minutes % 1440) ~/ 60;
-    final remMins = minutes % 60;
-    return [
-      '$days 天',
-      if (remHours > 0) '$remHours 小时',
-      if (remMins > 0) '$remMins 分钟',
-    ].join(' ');
-  }
-  if (minutes >= 60) {
-    final hours = minutes ~/ 60;
-    final remMins = minutes % 60;
-    return remMins > 0 ? '$hours 小时 $remMins 分钟' : '$hours 小时';
-  }
-  return '$minutes 分钟';
-}
 
 /// Builds a clear, formal Chinese draft when no extracted questions exist yet for
 /// the selected subject (or bookshelf).
@@ -140,8 +119,7 @@ class EduSprintSubjectOption {
   int get totalQuestions => questions.length;
   bool get hasQuestions => questions.isNotEmpty;
 
-  /// Exact question queue planned by [planExamSprint] for [minutes], mirroring
-  /// [EduSprintController.start] 1:1.
+  /// Ranked originals, before calendar plans split them into daily queues.
   List<EduParsedQuestion> planQueue(int minutes) {
     if (questions.isEmpty) return const <EduParsedQuestion>[];
     final effectiveMinutes = minutes < 1 ? 30 : minutes;
@@ -676,8 +654,12 @@ class _ReviewDurationCard extends StatelessWidget {
     final String? planTag;
     if (selectedSubject != null && selectedSubject!.hasQuestions) {
       final planned = selectedSubject!.plannedQuestionCount(preset.minutes);
-      final weak = selectedSubject!.plannedWeakCount(preset.minutes);
-      planTag = weak > 0 ? '安排 $planned 题 · 含 $weak 薄弱' : '安排 $planned 题';
+      if (preset.isCycle) {
+        planTag = selectedSubject!.questions.first.ledgerKey != null ? '仅本次会话' : '共 $planned 题 · 分段复测';
+      } else {
+        final weak = selectedSubject!.plannedWeakCount(preset.minutes);
+        planTag = weak > 0 ? '安排 $planned 题 · 含 $weak 薄弱' : '安排 $planned 题';
+      }
     } else if (preset.isCycle) {
       planTag = '复习周期';
     } else {

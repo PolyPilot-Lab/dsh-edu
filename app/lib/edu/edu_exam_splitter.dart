@@ -1661,6 +1661,10 @@ List<EduParsedQuestion> planExamSprint({
       return a.index.compareTo(b.index);
     });
 
+  // Calendar plans distribute this ranked bank over days. The duration
+  // describes a calendar window, not a continuous first-pass time budget.
+  if (minutes >= Duration.minutesPerDay) return List.unmodifiable(ranked.map((item) => item.question));
+
   final selected = <EduParsedQuestion>[];
   var remainingBudget = firstPassBudget;
 

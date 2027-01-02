@@ -6,6 +6,7 @@
 // Kept outside lib/ui/ with ZERO lib/ui/ imports to obey
 // test/arch/import_direction_test.dart.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -13,11 +14,13 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../board/edu_board_archive.dart';
 import '../board/edu_math_expr.dart';
+import '../state/account_state.dart';
 import '../state/edu_host_scope.dart';
-import '../state/hosts_state.dart' show activeHostProvider;
+import '../state/hosts_state.dart' show HostKind, activeHostProvider, hostsProvider, relayAccountProvider;
 import '../state/sessions_state.dart' show currentSessionProvider;
 import '../state/study_ledger_state.dart';
 import 'edu_bookshelf_model.dart';
@@ -27,6 +30,8 @@ import 'edu_material_parser.dart';
 import 'edu_paper_identity.dart';
 
 export 'edu_bookshelf_model.dart' show eduQuestionsFromRecord;
+
+part 'edu_review_cycle.dart';
 
 // ---------------------------------------------------------------------------
 // 1. Whiteboard Archive Providers
@@ -392,6 +397,7 @@ abstract final class EduMaterialIntakePipeline {
     int? questionIndex,
     int? totalQuestions,
     int? sprintMinutes,
+    EduReviewCycle? cycle,
   }) {
     final cleanSubject = normalizeEduSubjectDisplayName(subject);
     final effectiveSubject = cleanSubject.isEmpty ? '未分科' : cleanSubject;
@@ -401,9 +407,12 @@ abstract final class EduMaterialIntakePipeline {
     }
     if (sprintMinutes != null && sprintMinutes > 0) {
       final key = eduLedgerKeyForQuestion(subject: effectiveSubject, question: question);
-      buf
-        ..writeln('冲刺时间盒：$sprintMinutes 分钟（保持冷静节奏，一题一练）')
-        ..writeln('本题白板的 ledgerKey 请原样填写「$key」。');
+      if (sprintMinutes >= Duration.minutesPerDay) {
+        buf.writeln('复习周期：${formatEduReviewDurationLabel(sprintMinutes)} · ${cycle?.label ?? '分阶段练习'}');
+      } else {
+        buf.writeln('冲刺时间盒：$sprintMinutes 分钟（保持冷静节奏，一题一练）');
+      }
+      buf.writeln('本题白板的 ledgerKey 请原样填写「$key」。');
     }
     buf
       ..writeln('来源：${question.sourceFile} · ${question.pageLabel}（第 ${question.numberLabel} 题）')
@@ -413,6 +422,11 @@ abstract final class EduMaterialIntakePipeline {
       buf
         ..writeln()
         ..writeln('（原题含配图，请提醒我对照原页核对图形，不要凭空臆造图上信息。）');
+    }
+    if (cycle?.isRetest(question) == true) {
+      buf.writeln();
+      buf.write('请围绕上面原题的考点出一道换结构新题用于闭卷复测，不复述原题，不提供答案或提示，等我作答后再核验。');
+      return buf.toString();
     }
     buf
       ..writeln()
@@ -438,7 +452,9 @@ abstract final class EduMaterialIntakePipeline {
         '另有 ${analyzed.missingTextPageCount} 页未提取到文字，如涉及扫描/图片页请提醒我按页截图框选单题。',
       );
     }
-    if (sprintMinutes != null) {
+    if (sprintMinutes != null && sprintMinutes >= Duration.minutesPerDay) {
+      buf.writeln('复习周期：${formatEduReviewDurationLabel(sprintMinutes)}，分阶段练习和复测。');
+    } else if (sprintMinutes != null) {
       buf.writeln('时间盒：本次开启 $sprintMinutes 分钟考前冲刺，按一题一节奏推进。');
     }
 
@@ -498,7 +514,9 @@ abstract final class EduMaterialIntakePipeline {
         '另有 ${analyzed.missingTextPageCount} 页未提取到文字，如涉及扫描/图片页请提醒我按页截图框选单题。',
       );
     }
-    if (sprintMinutes != null) {
+    if (sprintMinutes != null && sprintMinutes >= Duration.minutesPerDay) {
+      buf.writeln('复习周期：${formatEduReviewDurationLabel(sprintMinutes)}，分阶段讲解和复测。');
+    } else if (sprintMinutes != null) {
       buf.writeln('节奏：控制在 $sprintMinutes 分钟冲刺时间盒内，精炼分步讲解。');
     }
 
@@ -756,6 +774,8 @@ final class EduActiveSprint {
     required this.assistedIds,
     required this.deferredIds,
     required this.paused,
+    this.cycle,
+    this.saveFailed = false,
   });
 
   final String subject;
@@ -767,13 +787,16 @@ final class EduActiveSprint {
   final Set<String> assistedIds;
   final Set<String> deferredIds;
   final bool paused;
+  final EduReviewCycle? cycle;
+  final bool saveFailed;
+  List<EduParsedQuestion> get _planned => cycle?.questions ?? queue;
 
   int get totalQuestions => queue.length;
 
   /// 1-based display index clamped to `[1, totalQuestions]` (or `0` if empty).
   int get displayIndex => queue.isEmpty ? 0 : (currentIndex + 1).clamp(1, queue.length);
 
-  /// Current active question in [queue], or `null` if [queue] is empty.
+  /// Current active question within the current stage.
   EduParsedQuestion? get currentQuestion =>
       (currentIndex >= 0 && currentIndex < queue.length) ? queue[currentIndex] : null;
 
@@ -792,29 +815,29 @@ final class EduActiveSprint {
 
   int get clampedRemainingSeconds => remainingSeconds < 0 ? 0 : remainingSeconds;
 
-  bool get isTimeUp => clampedRemainingSeconds <= 0;
+  bool get isTimeUp => cycle == null && clampedRemainingSeconds <= 0;
 
-  /// Questions in [queue] marked independently passed (disjoint from assisted/deferred).
+  /// Planned questions marked independently passed (disjoint from assisted/deferred).
   List<EduParsedQuestion> get passedQuestions => List<EduParsedQuestion>.unmodifiable([
-    for (final q in queue)
+    for (final q in _planned)
       if (passedIds.contains(q.id) && !assistedIds.contains(q.id) && !deferredIds.contains(q.id)) q,
   ]);
 
-  /// Questions in [queue] that required hints, walkthroughs, or still had gaps.
+  /// Planned questions that required hints, walkthroughs, or still had gaps.
   List<EduParsedQuestion> get assistedQuestions => List<EduParsedQuestion>.unmodifiable([
-    for (final q in queue)
+    for (final q in _planned)
       if (assistedIds.contains(q.id)) q,
   ]);
 
-  /// Questions in [queue] explicitly deferred via 「稍后再看」 (excluding assisted items).
+  /// Planned questions explicitly deferred via 「稍后再看」 (excluding assisted items).
   List<EduParsedQuestion> get deferredQuestions => List<EduParsedQuestion>.unmodifiable([
-    for (final q in queue)
+    for (final q in _planned)
       if (deferredIds.contains(q.id) && !assistedIds.contains(q.id)) q,
   ]);
 
-  /// Questions in [queue] neither passed, assisted, nor deferred yet.
+  /// Planned questions neither passed, assisted, nor deferred yet.
   List<EduParsedQuestion> get notReachedQuestions => List<EduParsedQuestion>.unmodifiable([
-    for (final q in queue)
+    for (final q in _planned)
       if (!passedIds.contains(q.id) && !assistedIds.contains(q.id) && !deferredIds.contains(q.id)) q,
   ]);
 
@@ -830,11 +853,22 @@ final class EduActiveSprint {
     final deferred = deferredQuestions;
     final notReached = notReachedQuestions;
 
-    final buf = StringBuffer()
-      ..writeln('## $subject · $totalMinutes 分钟冲刺复习单')
-      ..writeln()
-      ..writeln('- 用时：${_formatDuration(elapsedSec)}（剩余 ${_formatDuration(remSec)}）')
-      ..writeln('- 独立过：${passed.length} / ${queue.length} 题')
+    final buf = StringBuffer();
+    if (cycle case final plan?) {
+      buf
+        ..writeln('## $subject · ${plan.duration}复习周期')
+        ..writeln('- 当前：${plan.label} · 第 $displayIndex / $totalQuestions 题');
+      if (plan.hasNext) buf.writeln('- 下阶段：${plan.next.label}');
+      if (plan.bookId == null) buf.writeln('- 账本复测仅在本次会话中进行。');
+      if (saveFailed) buf.writeln('- 进度暂未保存，下次操作会重试。');
+    } else {
+      buf
+        ..writeln('## $subject · $totalMinutes 分钟冲刺复习单')
+        ..writeln()
+        ..writeln('- 用时：${_formatDuration(elapsedSec)}（剩余 ${_formatDuration(remSec)}）');
+    }
+    buf
+      ..writeln('- 独立过：${passed.length} / ${_planned.length} 题')
       ..writeln(
         '- 待跟进：受助或有漏 ${assisted.length} 题 · 稍后再看 ${deferred.length} 题 · 未及作答 ${notReached.length} 题',
       );
@@ -893,7 +927,11 @@ final class EduActiveSprint {
     Set<String>? assistedIds,
     Set<String>? deferredIds,
     bool? paused,
+    EduReviewCycle? cycle,
+    bool? saveFailed,
   }) => EduActiveSprint(
+    cycle: cycle ?? this.cycle,
+    saveFailed: saveFailed ?? this.saveFailed,
     subject: subject ?? this.subject,
     totalMinutes: totalMinutes ?? this.totalMinutes,
     remainingSeconds: remainingSeconds ?? this.remainingSeconds,
@@ -914,6 +952,8 @@ final class EduActiveSprint {
           remainingSeconds == other.remainingSeconds &&
           currentIndex == other.currentIndex &&
           paused == other.paused &&
+          cycle == other.cycle &&
+          saveFailed == other.saveFailed &&
           _listEquals(queue, other.queue) &&
           _setEquals(passedIds, other.passedIds) &&
           _setEquals(assistedIds, other.assistedIds) &&
@@ -926,6 +966,8 @@ final class EduActiveSprint {
     remainingSeconds,
     currentIndex,
     paused,
+    cycle,
+    saveFailed,
     Object.hashAll(queue),
     Object.hashAllUnordered(passedIds),
     Object.hashAllUnordered(assistedIds),
@@ -956,9 +998,85 @@ final class EduActiveSprint {
 /// Riverpod controller managing an active exam-sprint time-box session.
 class EduSprintController extends Notifier<EduActiveSprint?> {
   String? _sessionId;
+  int _revision = 0;
+  bool _restoreEnabled = false;
+  bool _bindingDraft = false;
 
   void bindNewSession(String id) {
-    if (state != null) _sessionId ??= id;
+    final current = state;
+    if (current == null || _sessionId != null) return;
+    _sessionId = id;
+    if (current.cycle?.bookId != null) {
+      _bindingDraft = true;
+      unawaited(_save(current));
+    }
+  }
+
+  void _update(EduActiveSprint next) {
+    state = next;
+    if (next.cycle?.bookId != null && identical(state, next)) unawaited(_save(next));
+  }
+
+  Future<void> _save(EduActiveSprint next) async {
+    final revision = ++_revision;
+    final owner = ref.read(eduReviewOwnerProvider);
+    if (owner == null) {
+      state = next.copyWith(saveFailed: true);
+      return;
+    }
+    final session = _sessionId;
+    final store = ref.read(eduReviewStoreProvider);
+    var failed = false;
+    try {
+      await store.save(owner, session, next, bindDraft: _bindingDraft);
+    } on Object {
+      failed = true;
+    }
+    if (!ref.mounted || revision != _revision) return;
+    if (!failed) _bindingDraft = false;
+    if (next.saveFailed != failed) state = next.copyWith(saveFailed: failed);
+  }
+
+  /// Only the chat surface restores a cycle. Pure short-sprint planning
+  /// must not start an account connection or touch the progress store.
+  void enableReviewCycles() {
+    if (_restoreEnabled) return;
+    _restoreEnabled = true;
+    ref.listen(eduReviewOwnerProvider, (previous, next) {
+      if (previous != next && (state == null || state?.cycle != null)) {
+        state = null;
+        unawaited(_restore());
+      }
+    });
+    if (state == null) unawaited(_restore());
+  }
+
+  Future<void> _restore() async {
+    if (!_restoreEnabled) return;
+    _bindingDraft = false;
+    final revision = ++_revision;
+    final owner = ref.read(eduReviewOwnerProvider);
+    final session = _sessionId = ref.read(currentSessionProvider);
+    if (owner == null) return;
+    final selection = ref.read(currentSessionProvider.notifier).selectionRevision;
+    bool current() =>
+        ref.mounted &&
+        revision == _revision &&
+        ref.read(currentSessionProvider.notifier).selectionRevision == selection &&
+        ref.read(currentSessionProvider) == session &&
+        ref.read(eduReviewOwnerProvider) == owner;
+    final store = ref.read(eduReviewStoreProvider);
+    try {
+      final raw = await store.load(owner, session);
+      if (raw == null || !current()) return;
+      if (ref.read(eduBookshelfProvider).books.isEmpty) {
+        await ref.read(eduBookshelfProvider.notifier).ready;
+      }
+      if (!current()) return;
+      state = EduReviewStore.restore(raw, ref.read(eduBookshelfProvider));
+    } on Object {
+      // A failed read must not remove any saved progress.
+    }
   }
 
   /// Capture before opening the gate. A timer tick keeps the queue identity,
@@ -986,14 +1104,19 @@ class EduSprintController extends Notifier<EduActiveSprint?> {
   @override
   EduActiveSprint? build() {
     // The queue outlives ChatScreen when another desktop surface replaces it.
+    void switchScope() {
+      state = null;
+      unawaited(_restore());
+    }
+
     ref.listen(currentSessionProvider, (_, next) {
-      if (next != _sessionId) end();
+      if (next != _sessionId) switchScope();
     });
     ref.listen(activeHostProvider, (previous, next) {
-      if (previous != next) end();
+      if (previous != next) switchScope();
     });
     ref.listen(eduHostScopeProvider, (previous, next) {
-      if (previous != next) end();
+      if (previous != next) switchScope();
     });
     return null;
   }
@@ -1012,9 +1135,13 @@ class EduSprintController extends Notifier<EduActiveSprint?> {
     Set<String> passedIds = const {},
     int? targetDifficulty,
     String? sessionId,
+    String? bookId,
     StudyLedger ledger = StudyLedger.empty,
   }) {
-    _sessionId = sessionId;
+    if (minutes >= Duration.minutesPerDay && bookId != null) enableReviewCycles();
+    ++_revision;
+    _bindingDraft = false;
+    _sessionId = sessionId ?? ref.read(currentSessionProvider);
     final byKey = {for (final item in ledger.items) item.key: item};
     // A first pass can write only the variant. An actual original record
     // always wins, especially after the student has opened its answer.
@@ -1050,16 +1177,27 @@ class EduSprintController extends Notifier<EduActiveSprint?> {
         : (allQuestions.isEmpty ? const <EduParsedQuestion>[] : <EduParsedQuestion>[allQuestions.first]);
     final cleanSubject = normalizeEduSubjectDisplayName(subject);
 
-    state = EduActiveSprint(
-      subject: cleanSubject.isEmpty ? '考前冲刺' : cleanSubject,
-      totalMinutes: effectiveMinutes,
-      remainingSeconds: effectiveMinutes * 60,
-      queue: List<EduParsedQuestion>.unmodifiable(queue),
-      currentIndex: 0,
-      passedIds: const <String>{},
-      assistedIds: const <String>{},
-      deferredIds: const <String>{},
-      paused: false,
+    final cycle = effectiveMinutes >= Duration.minutesPerDay && queue.isNotEmpty
+        ? EduReviewCycle(
+            days: effectiveMinutes ~/ Duration.minutesPerDay,
+            start: ref.read(eduBookshelfClockProvider)(),
+            bookId: bookId,
+            questions: queue,
+          )
+        : null;
+    _update(
+      EduActiveSprint(
+        cycle: cycle,
+        subject: cleanSubject.isEmpty ? '考前冲刺' : cleanSubject,
+        totalMinutes: effectiveMinutes,
+        remainingSeconds: cycle == null ? effectiveMinutes * 60 : 0,
+        queue: cycle?.queue() ?? List<EduParsedQuestion>.unmodifiable(queue),
+        currentIndex: 0,
+        passedIds: const <String>{},
+        assistedIds: const <String>{},
+        deferredIds: const <String>{},
+        paused: false,
+      ),
     );
   }
 
@@ -1074,22 +1212,33 @@ class EduSprintController extends Notifier<EduActiveSprint?> {
   void togglePause() {
     final current = state;
     if (current == null) return;
-    state = current.copyWith(paused: !current.paused);
+    _update(current.copyWith(paused: !current.paused));
   }
 
-  /// Moves to the next question in the sprint queue (clamped at the final item).
+  /// Crossing a stage boundary pauses until the learner explicitly continues.
   void nextQuestion() {
     final current = state;
-    if (current == null || current.queue.isEmpty) return;
-    if (current.currentIndex + 1 >= current.queue.length) return;
-    state = current.copyWith(currentIndex: current.currentIndex + 1);
+    if (current == null || current.queue.isEmpty || (current.paused && current.cycle != null)) return;
+    if (current.currentIndex + 1 < current.queue.length) {
+      _update(current.copyWith(currentIndex: current.currentIndex + 1));
+    } else if (current.cycle case final plan? when plan.hasNext) {
+      final next = plan.next;
+      _update(
+        current.copyWith(
+          cycle: next,
+          queue: next.queue(assisted: current.assistedIds, deferred: current.deferredIds, passed: current.passedIds),
+          currentIndex: 0,
+          paused: true,
+        ),
+      );
+    }
   }
 
   /// Marks the current question as deferred（「稍后再看」）and immediately moves
   /// to the next question when one remains.
   void deferCurrent() {
     final current = state;
-    if (current == null) return;
+    if (current == null || (current.paused && current.cycle != null)) return;
     final question = current.currentQuestion;
     if (question == null) return;
 
@@ -1097,11 +1246,7 @@ class EduSprintController extends Notifier<EduActiveSprint?> {
     final nextPassed = {...current.passedIds}..remove(question.id);
     final nextIdx = current.currentIndex + 1 < current.queue.length ? current.currentIndex + 1 : current.currentIndex;
 
-    state = current.copyWith(
-      currentIndex: nextIdx,
-      passedIds: nextPassed,
-      deferredIds: nextDeferred,
-    );
+    _update(current.copyWith(currentIndex: nextIdx, passedIds: nextPassed, deferredIds: nextDeferred));
   }
 
   /// Records [qId] as independently passed within this sprint session.
@@ -1114,11 +1259,7 @@ class EduSprintController extends Notifier<EduActiveSprint?> {
     final nextAssisted = {...current.assistedIds}..remove(id);
     final nextDeferred = {...current.deferredIds}..remove(id);
 
-    state = current.copyWith(
-      passedIds: nextPassed,
-      assistedIds: nextAssisted,
-      deferredIds: nextDeferred,
-    );
+    _update(current.copyWith(passedIds: nextPassed, assistedIds: nextAssisted, deferredIds: nextDeferred));
   }
 
   /// Records [qId] as assisted or having a gap within this sprint session.
@@ -1131,17 +1272,28 @@ class EduSprintController extends Notifier<EduActiveSprint?> {
     final nextPassed = {...current.passedIds}..remove(id);
     final nextDeferred = {...current.deferredIds}..remove(id);
 
-    state = current.copyWith(
-      passedIds: nextPassed,
-      assistedIds: nextAssisted,
-      deferredIds: nextDeferred,
-    );
+    _update(current.copyWith(passedIds: nextPassed, assistedIds: nextAssisted, deferredIds: nextDeferred));
   }
 
-  /// Ends and clears the current sprint session.
-  void end() {
-    _sessionId = null;
+  /// A short practice can replace the visible bar without discarding the
+  /// saved cycle. Only an explicit end removes calendar progress.
+  Future<bool> end({bool clearProgress = true}) async {
+    final revision = ++_revision;
+    final current = state;
+    if (clearProgress && current?.cycle?.bookId != null) {
+      final owner = ref.read(eduReviewOwnerProvider);
+      if (owner != null) {
+        try {
+          await ref.read(eduReviewStoreProvider).save(owner, _sessionId, null, bindDraft: _bindingDraft);
+        } on Object {
+          return false;
+        }
+        if (!ref.mounted || revision != _revision) return false;
+      }
+    }
+    _sessionId = ref.read(currentSessionProvider);
     state = null;
+    return true;
   }
 }
 
