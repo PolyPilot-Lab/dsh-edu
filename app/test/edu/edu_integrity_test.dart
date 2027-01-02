@@ -420,6 +420,17 @@ void main() {
     expect(prompt, contains('数学/练习.txt·第6题'));
   });
 
+  test('a previous answer view does not imply a hint was used during this self-check', () async {
+    const key = '历史/练习.txt·第1题';
+    expect((await writer.recordView(key: key, sessionId: 'previous')).ok, isTrue);
+    final persist = EduBoardStudy(container, 'session').openGate(_board(key));
+    final notice = await persist(
+      const EduClosedBookResult(originalKey: key, variantKey: 'new', outcome: EduGateOutcome.selfChecked),
+    );
+    expect(notice, '这道题曾看过答案或用过提示，还需换题独立做对。');
+    expect((await container.read(studyLedgerProvider.future)).findByKey(key)?.status, StudyItemStatus.assistedOrGap);
+  });
+
   test('credit is bound to question, session and sprint at gate open, across asynchronous saves', () async {
     final ctrl = container.read(eduSprintControllerProvider.notifier);
     void start() => ctrl.start(subject: '法学', allQuestions: [_question(1), _question(2)], minutes: 15, sessionId: 's');
