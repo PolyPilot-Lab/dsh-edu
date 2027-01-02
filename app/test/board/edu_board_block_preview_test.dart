@@ -28,6 +28,22 @@ void main() {
       );
     });
 
+    test('preserves complete command names when removing delimiters and spacing', () {
+      expect(cleanEduBoardFormulaPreview(r'a\rightarrow b\leftrightarrow c\leftarrow d'), 'a→ b↔ c← d');
+      expect(cleanEduBoardFormulaPreview(r'x\in\!t'), 'x∈t');
+      expect(cleanEduBoardFormulaPreview(r'\left(1+\rightleftarrows\right)'), r'(1+\rightleftarrows)');
+    });
+
+    test('groups fractions across compound operands, products and powers', () {
+      expect(cleanEduBoardFormulaPreview(r'\frac{1}{(2)+(3)}'), '1/((2)+(3))');
+      expect(cleanEduBoardFormulaPreview(r'\frac{3\pm1}{2}'), '(3±1)/2');
+      expect(cleanEduBoardFormulaPreview(r'\frac{2}{3}^2'), '(2/3)^2');
+      expect(cleanEduBoardFormulaPreview(r'\frac{2}{3} ^2'), '(2/3) ^2');
+      expect(cleanEduBoardFormulaPreview(r'\frac{1}{2}\frac{3}{4}'), '(1/2)(3/4)');
+      expect(cleanEduBoardFormulaPreview(r'2\frac{1}{3}'), '2(1/3)');
+      expect(cleanEduBoardFormulaPreview(r'1/\frac{2}{3}'), '1/(2/3)');
+    });
+
     test('does not corrupt longer commands sharing a prefix with short symbols', () {
       expect(cleanEduBoardFormulaPreview(r'\int_0^1 x\,dx \to 1/2'), '∫_0^1 x dx → 1/2');
       expect(cleanEduBoardFormulaPreview(r'x \leq y \neq z'), 'x ≤ y ≠ z');
@@ -48,7 +64,7 @@ void main() {
           "id": "s1",
           "kind": "derivation",
           "title": "先读懂题",
-          "body": "计算 $2+2=\\ ?$ 并对比 $\\frac{4}{\\pi}\\sin t$。",
+          "body": "$5 and $10，路径 C:\\alpha\\pi.txt，示例 `$\\pi$`，计算 $2+2=\\ ?$ 并对比 $\\frac{4}{\\pi}\\sin t$。单价$5，求$\\frac{1}{2}$。",
           "formula": "2+2=\\ ?"
         }
       ]
@@ -67,6 +83,7 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 500));
 
+    expect(find.textContaining(r'$5 and $10，路径 C:\alpha\pi.txt，示例 `$\pi$`，计算 2+2= ? 并对比 4/πsin t。单价$5，求1/2。'), findsOneWidget);
     expect(find.text('2+2= ?'), findsOneWidget);
     expect(find.textContaining(r'\ ?'), findsNothing);
     expect(find.textContaining(r'\frac'), findsNothing);

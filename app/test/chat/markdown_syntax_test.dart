@@ -41,6 +41,10 @@ void main() {
 
     test('a price and a formula on one line', () {
       expect(normalizeMath(r'$5 and $10, but $x^2$ is maths'), r'$5 and $10, but \(x^2\) is maths');
+      expect(normalizeMath(r'单价$5，求$\frac{1}{2}$'), r'单价$5，求\(\frac{1}{2}\)');
+      expect(normalizeMath(r'若结果为$0，$则$x=1$'), r'若结果为\(0，\)则\(x=1\)');
+      expect(normalizeMath(r'取值为$1，2$'), r'取值为\(1，2\)');
+      expect(normalizeMath(r'折后$3.50。再算$x+1$'), r'折后$3.50。再算\(x+1\)');
     });
 
     test('a scan with no delimiter changes reuses its input', () {
