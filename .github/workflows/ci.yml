@@ -138,6 +138,10 @@ jobs:
             test/shell/shell_logic_test.dart \
             test/shell/root_gate_autostart_test.dart \
             test/desktop/desktop_render_perf_test.dart \
+            test/theme/skia_opengl_perf_guard_test.dart \
+            test/common/motion_primitives_test.dart \
+            test/chat/chat_motion_chrome_test.dart \
+            test/chat/dock/dock_stack_test.dart \
             test/desktop/quit_agents_test.dart \
             test/speech/edge_tts_test.dart \
             test/companion/companion_voice_test.dart \
