@@ -1127,7 +1127,7 @@ void main() {
         await tester.tap(find.text('查看原卷参考答案（记为已看）'));
         await tester.pumpAndSettle();
         expect(answerRevealedCount, 1);
-        expect(find.text('已记为已看'), findsOneWidget);
+        expect(find.text('已看'), findsOneWidget);
 
         // One-tap handoff to interactive whiteboard.
         await tester.tap(find.text('送上白板细讲'));
@@ -1183,7 +1183,7 @@ void main() {
         sprint.nextQuestion();
         sprint.deferCurrent();
         final summary = container.read(eduSprintControllerProvider)!.summaryMarkdown();
-        expect(summary, contains('高等数学 · 15 分钟冲刺复习单'));
+        expect(summary, contains('高等数学 · 15 分钟考前复习单'));
         expect(summary, contains('受助或有漏'));
         expect(summary, contains('稍后再看'));
         expect(summary, isNot(contains('原函数 x^3')));

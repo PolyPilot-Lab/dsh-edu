@@ -195,7 +195,7 @@ class OhosSpeechSpeaker implements CompanionSpeaker {
 // SpeakerOut advances on each stopped line, which would otherwise resubmit
 // its held sentences after PCM or a new preview has taken playback.
 class _OhosSystemOut extends SpeakerOut {
-  _OhosSystemOut(super.speaker, {super.onPlaying, super.streaming});
+  _OhosSystemOut(super.speaker, {super.onPlaying, super.streaming, super.preferSingleClip});
 
   @override
   void _speakPiece(String id, String text, {required bool flush}) {

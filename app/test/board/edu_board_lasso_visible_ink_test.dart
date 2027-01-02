@@ -28,6 +28,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../chat/support/harness.dart' show ChatHarness;
+
 List<Offset> _loopPoints(Offset center, double rx, double ry, {int count = 16}) => [
   for (var i = 0; i < count; i++)
     Offset(
@@ -115,6 +117,7 @@ EduBoardDoc _fourStepDoc() {
 }
 
 Widget _wrap(Widget child) => ProviderScope(
+  overrides: ChatHarness(connected: false).overrides,
   child: MaterialApp(
     localizationsDelegates: L10n.localizationsDelegates,
     supportedLocales: L10n.supportedLocales,

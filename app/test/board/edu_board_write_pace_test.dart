@@ -223,7 +223,8 @@ void main() {
       expect(upstreamMs, 0);
       expect(EduBoardWritePace.upstream.description, contains('上游大模型'));
 
-      // Real 120-char steps must NOT be crushed down to ~5s (which would race at >20 chars/s).
+      // Real ~105-rune steps stay near natural reading pace (~12 chars/s -> ~8.75s),
+      // neither crushed down to ~5s nor dragging sluggishly past 12s.
       const longStep = EduBoardStep(
         id: 's-real-long',
         columnIndex: 0,
@@ -233,10 +234,10 @@ void main() {
         formula: "f'(x)=2x \\Rightarrow f'(1)=2",
         body: '第一步按幂函数求导法则写出导函数；第二步把切点横坐标代入导函数求得切线斜率；第三步确认切点纵坐标并带入点斜式方程，最后整理成斜截式。',
       );
-      expect(EduBoardWritingNotifier.durationMsForStep(longStep), greaterThanOrEqualTo(10000));
+      expect(EduBoardWritingNotifier.durationMsForStep(longStep), inInclusiveRange(8000, 9500));
       expect(
         EduBoardWritingNotifier.durationMsForStep(longStep, pace: EduBoardWritePace.slow),
-        greaterThanOrEqualTo(16000),
+        greaterThanOrEqualTo(14000),
       );
     });
 
@@ -566,7 +567,7 @@ void main() {
         order: 0,
         kind: EduStepKind.derivation,
         title: '写出幂函数导数',
-        body: '把指数搬到前面做系数，再将指数减一即可得到导函数。',
+        body: '把指数搬到前面做系数，再将指数减一即可得到导函数，然后代入切点横坐标求出具体斜率。',
         formula: 'f(x) = x^2',
         why: '导数几何意义即切线斜率',
       );
@@ -1069,7 +1070,7 @@ void main() {
 
     test('fast pace mid-write late voice start preserves word-aligned cue until delayed word boundary (R2a)', () {
       const cue = EduBoardCue(id: 'c_late_tts', kind: EduCueKind.circle, stepId: 's1', word: '负号');
-      // ~14 chars at fast pace (12 chars/s) -> ~1167ms write duration (fallback slot ~583ms < 600ms elapsed at 2100ms).
+      // ~14 chars at fast pace (18 chars/s) -> ~778ms write duration (fallback slot ~389ms < 600ms elapsed at 2100ms).
       const s1 = EduBoardStep(
         id: 's1',
         columnIndex: 0,
@@ -1097,12 +1098,12 @@ void main() {
       expect(player.onVoiceLoadingChanged('s1', loading: true, nowMs: 0), isEmpty);
 
       final startWrite = player.tick(1500).whereType<EduPlayerStartWritingEffect>().single;
-      expect(startWrite.durationMs, inInclusiveRange(900, 1400));
+      expect(startWrite.durationMs, inInclusiveRange(700, 900));
 
-      // 600ms of silent writing pass (past the ~583ms fallback slot) while TTS is still loading.
+      // 600ms of silent writing pass (past the ~389ms fallback slot) while TTS is still loading.
       expect(player.tick(2099), isEmpty);
 
-      // Voice starts at 2100ms while writing is STILL mid-way (600ms / ~1167ms):
+      // Voice starts at 2100ms while writing is STILL mid-way (600ms / ~778ms):
       // clearing loading MUST NOT let _emitDueCues immediately consume c_late_tts before boundaries arrive!
       expect(player.onVoiceStarted('s1', nowMs: 2100), isEmpty);
       expect(
@@ -1234,7 +1235,7 @@ void main() {
           note: '圈出切线',
         );
         // 21 visible runes: 2 (title) + 12 (body) + 7 (formula) = 21 chars.
-        // At fast pace (12 chars/s): 21 * 1000 / 12 = 1750ms -> 2 cues stagger at ~583ms & ~1166ms.
+        // At fast pace (18 chars/s): 21 * 1000 / 18 = 1167ms -> 2 cues stagger at ~389ms & ~778ms.
         const s1 = EduBoardStep(
           id: 's1',
           columnIndex: 0,
@@ -1292,20 +1293,20 @@ void main() {
           return [for (final c in canvas.teacherCuesGetter!()) c.cue.id];
         }
 
-        // Before first fallback slot (~583ms): neither circle cue active yet.
-        await tester.pump(const Duration(milliseconds: 350));
+        // Before first fallback slot (~389ms): neither circle cue active yet.
+        await tester.pump(const Duration(milliseconds: 250));
         expect(activeCueIds(), isEmpty);
 
-        // Past first slot (~583ms) and before second (~1166ms): c1 is shown on screen ALONE.
-        await tester.pump(const Duration(milliseconds: 300));
+        // Past first slot (~389ms) and before second (~778ms): c1 is shown on screen ALONE.
+        await tester.pump(const Duration(milliseconds: 250));
         expect(activeCueIds(), ['c1']);
 
-        // Past second slot (~1166ms) and still well before 3000ms speech end: c2 appears separately after c1 (not collided at 3000ms!).
-        await tester.pump(const Duration(milliseconds: 600));
+        // Past second slot (~778ms) and still well before 3000ms speech end: c2 appears separately after c1 (not collided at 3000ms!).
+        await tester.pump(const Duration(milliseconds: 350));
         expect(activeCueIds().first, 'c2');
 
         // Let 3000ms system utterance finish cleanly.
-        await tester.pump(const Duration(milliseconds: 1800));
+        await tester.pump(const Duration(milliseconds: 2150));
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();
 

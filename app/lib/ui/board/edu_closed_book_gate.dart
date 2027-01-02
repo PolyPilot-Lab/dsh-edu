@@ -12,8 +12,12 @@ import 'package:flutter/material.dart';
 
 import '../../board/edu_board_ink.dart';
 import '../../board/edu_math_expr.dart' show EduMathExpr;
+import '../../edu/edu_cheatsheet_exporter.dart';
 import '../../feel/feel.dart';
+import '../edu/edu_cheatsheet_sheet.dart';
+import '../edu/edu_dictation_mic_button.dart';
 import '../theme/app_icons.dart';
+import 'edu_board_curtain.dart';
 import 'edu_board_hero_tile.dart';
 
 /// Question format for a closed-book variant verification task.
@@ -453,13 +457,22 @@ class EduClosedBookGatePanel extends StatefulWidget {
     this.onCompleted,
     this.onSave,
     this.onPeekHint,
+    this.isCurrent,
+    this.beforePeekBoard,
+    this.onPeekBoard,
     this.onReviewLecture,
     this.onAttemptEvaluated,
     this.onClose,
     this.initiallyPeeked = false,
+    this.initiallyPeekedBoard = false,
     this.initiallyWrongChoice = false,
     this.hintText,
     this.mistakeTags = defaultMistakeTags,
+    this.boardPreview,
+    this.cheatSheetEntries = const [],
+    this.cheatSheetOptions = const EduCheatSheetOptions(),
+    this.onOpenCheatSheet,
+    this.onOpenFeynman,
   });
 
   static const List<String> mathSymbols = ['√', 'π', '^2', '/', '−'];
@@ -478,8 +491,18 @@ class EduClosedBookGatePanel extends StatefulWidget {
   /// A non-null message means the ledger did not confirm the displayed outcome.
   final Future<String?> Function(EduClosedBookResult)? onSave;
 
-  /// Invoked immediately when the student taps 「偷看一步提示」.
+  /// Invoked immediately when the student taps 「看一步提示（不算独立过）」.
   final VoidCallback? onPeekHint;
+
+  /// A modal may remain mounted after the owning board or session changes.
+  final bool Function()? isCurrent;
+
+  /// Authorizes the first reveal of the embedded board preview.
+  final Future<bool> Function()? beforePeekBoard;
+
+  /// Invoked ONCE irreversibly when the student lifts the closed-book whiteboard
+  /// curtain or taps 「看一眼白板（将记入辅助）」, locking out [EduGateOutcome.independentPass].
+  final VoidCallback? onPeekBoard;
 
   /// Invoked when the student taps 「回看刚才讲解」 after a miss or missing points.
   final VoidCallback? onReviewLecture;
@@ -493,13 +516,31 @@ class EduClosedBookGatePanel extends StatefulWidget {
 
   /// Whether this variant was already peeked/assisted earlier, locking out [EduGateOutcome.independentPass].
   final bool initiallyPeeked;
+
+  /// Whether the whiteboard curtain was already peeked earlier for this variant.
+  final bool initiallyPeekedBoard;
   final bool initiallyWrongChoice;
 
-  /// Optional step hint displayed when 「偷看一步提示」 is tapped (overrides `task.hint`).
+  /// Optional step hint displayed when 「看一步提示（不算独立过）」 is tapped (overrides `task.hint`).
   final String? hintText;
 
   /// Mistake diagnostic tags shown after an incorrect attempt.
   final List<String> mistakeTags;
+
+  /// Optional whiteboard derivation preview covered by a default-ON [EduBoardCurtain].
+  final Widget? boardPreview;
+
+  /// Optional cram-sheet entries enabling a 「考前急救单」 button on the post-gate summary.
+  final List<EduCheatSheetEntry> cheatSheetEntries;
+
+  /// Export/display options forwarded to [showEduCheatSheetSheet].
+  final EduCheatSheetOptions cheatSheetOptions;
+
+  /// Optional custom handler for the post-gate 「考前急救单」 action.
+  final VoidCallback? onOpenCheatSheet;
+
+  /// Optional callback for the post-gate 「换你当老师 · 闭卷复述」 Feynman teach-back action.
+  final VoidCallback? onOpenFeynman;
 
   @override
   State<EduClosedBookGatePanel> createState() => _EduClosedBookGatePanelState();
@@ -513,6 +554,9 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   int? _selectedOptionIndex;
   bool? _confident;
   bool _peekedHint = false;
+  bool _showHint = false;
+  bool _peekedBoard = false;
+  Object? _peekRequest;
   bool _hadWrongAttempt = false;
   bool _cappedRetryPass = false;
   bool _essayUnlocked = false;
@@ -521,6 +565,8 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   Future<String?>? _saving;
   String? _lastStudentAnswer;
   bool _lastAttemptOverconfidentMiss = false;
+
+  bool get _isCurrent => widget.isCurrent?.call() ?? true;
 
   String? get _effectiveHint {
     final explicit = widget.hintText?.trim();
@@ -533,7 +579,8 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   @override
   void initState() {
     super.initState();
-    _peekedHint = widget.initiallyPeeked;
+    _peekedBoard = widget.initiallyPeekedBoard;
+    _peekedHint = widget.initiallyPeeked || widget.initiallyPeekedBoard;
     _hadWrongAttempt = widget.initiallyWrongChoice;
     _inputController.addListener(_onTextChanged);
   }
@@ -541,8 +588,14 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   @override
   void didUpdateWidget(covariant EduClosedBookGatePanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.task.variantKey != widget.task.variantKey || oldWidget.task.kind != widget.task.kind) {
+    if (oldWidget.task.originalKey != widget.task.originalKey ||
+        oldWidget.task.variantKey != widget.task.variantKey ||
+        oldWidget.task.stem != widget.task.stem ||
+        oldWidget.task.kind != widget.task.kind) {
       _resetState();
+    } else if (widget.initiallyPeekedBoard && !_peekedBoard) {
+      _peekedBoard = true;
+      _peekedHint = true;
     } else if (widget.initiallyPeeked && !_peekedHint) {
       _peekedHint = true;
     }
@@ -565,7 +618,10 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
     _phase = _GatePhase.answering;
     _selectedOptionIndex = null;
     _confident = null;
-    _peekedHint = widget.initiallyPeeked;
+    _peekRequest = null;
+    _showHint = false;
+    _peekedBoard = widget.initiallyPeekedBoard;
+    _peekedHint = widget.initiallyPeeked || widget.initiallyPeekedBoard;
     _hadWrongAttempt = widget.initiallyWrongChoice;
     _cappedRetryPass = false;
     _essayUnlocked = false;
@@ -600,14 +656,61 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _handlePeekHint() {
-    if (_peekedHint || _phase == _GatePhase.completed) return;
+    if (!_isCurrent || _showHint || _peekRequest != null || _phase == _GatePhase.completed) return;
     Feel.tick();
-    setState(() => _peekedHint = true);
-    widget.onPeekHint?.call();
+    final report = !_peekedHint;
+    setState(() {
+      _peekedHint = true;
+      _showHint = true;
+    });
+    if (report) widget.onPeekHint?.call();
+  }
+
+  Future<bool> _authorizeBoardPeek() async {
+    if (!_isCurrent || _peekRequest != null || _phase == _GatePhase.completed) return false;
+    if (_peekedBoard || widget.beforePeekBoard == null) return true;
+    final request = Object();
+    setState(() => _peekRequest = request);
+    try {
+      final saved = await widget.beforePeekBoard!();
+      return saved && mounted && _peekRequest == request && _isCurrent && _phase != _GatePhase.completed;
+    } finally {
+      if (mounted && _peekRequest == request) setState(() => _peekRequest = null);
+    }
+  }
+
+  Future<void> _handleStandalonePeekBoard() async {
+    if (!_isCurrent || _peekedBoard || _peekRequest != null || _phase == _GatePhase.completed) return;
+    if (widget.beforePeekBoard != null) {
+      final allowed = await _authorizeBoardPeek();
+      if (!allowed || !mounted) return;
+    }
+    _handlePeekBoard();
+  }
+
+  void _handlePeekBoard() {
+    if (!_isCurrent || _peekedBoard || _phase == _GatePhase.completed) return;
+    final alreadyPeekedHint = _peekedHint;
+    Feel.tick();
+    setState(() {
+      _peekedBoard = true;
+      _peekedHint = true;
+      _showHint = false;
+    });
+    if (widget.onPeekBoard != null) {
+      widget.onPeekBoard!();
+    } else if (!alreadyPeekedHint) {
+      widget.onPeekHint?.call();
+    }
   }
 
   void _handleSkip() {
-    if (_phase == _GatePhase.completed) return;
+    if (!_isCurrent ||
+        _peekRequest != null ||
+        _phase == _GatePhase.completed ||
+        EduDictationArbiter.isBusy(_inputController)) {
+      return;
+    }
     Feel.tick();
     final result = EduClosedBookResult(
       variantKey: widget.task.variantKey,
@@ -639,6 +742,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _submitCalculation() {
+    if (!_isCurrent || _peekRequest != null) return;
     final actual = _inputController.text.trim();
     if (actual.isEmpty) return;
     Feel.tick();
@@ -663,6 +767,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _submitChoice() {
+    if (!_isCurrent || _peekRequest != null) return;
     final idx = _selectedOptionIndex;
     if (idx == null || idx < 0 || idx >= widget.task.options.length) return;
     Feel.tick();
@@ -758,6 +863,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _handleRetry() {
+    if (!_isCurrent || _peekRequest != null) return;
     Feel.tick();
     setState(() {
       _phase = _GatePhase.answering;
@@ -770,6 +876,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _handleReviewLecture() {
+    if (!_isCurrent || _peekRequest != null) return;
     Feel.tick();
     final alreadyCompleted = _phase == _GatePhase.completed;
     if (!alreadyCompleted) {
@@ -791,6 +898,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _unlockEssayReference() {
+    if (!_isCurrent || _peekRequest != null || EduDictationArbiter.isBusy(_inputController)) return;
     if (_inputController.text.trim().isEmpty) return;
     Feel.tick();
     setState(() {
@@ -800,6 +908,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _completeSelfCheck({required bool complete}) {
+    if (!_isCurrent || _peekRequest != null) return;
     Feel.tick();
     // Essay and unverifiable self-checks NEVER auto-claim independentPass.
     final EduGateOutcome outcome;
@@ -868,6 +977,21 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
                 _buildHeader(theme, palette, tokens),
                 const SizedBox(height: 12),
                 _buildStemCard(theme, palette),
+                if (widget.boardPreview case final preview? when _phase != _GatePhase.completed) ...[
+                  const SizedBox(height: 10),
+                  EduBoardCurtain(
+                    key: ValueKey((widget.task.originalKey, widget.task.variantKey, widget.task.stem, widget.task.kind)),
+                    covered: true,
+                    initiallyPeeked: _peekedBoard,
+                    surface: widget.surface,
+                    beforePeek: _authorizeBoardPeek,
+                    onPeekLogged: _handlePeekBoard,
+                    onCoverageChanged: (covered) {
+                      if (covered && _showHint) setState(() => _showHint = false);
+                    },
+                    child: preview,
+                  ),
+                ],
                 if (_peekedHint) ...[
                   const SizedBox(height: 10),
                   _buildPeekedHintNotice(theme, tokens),
@@ -876,7 +1000,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
                   Text('本题已试错，答对后仍需换题复测。', style: theme.textTheme.bodySmall?.copyWith(color: tokens.warnFg)),
                 ],
                 const SizedBox(height: 14),
-                _buildBody(theme, palette, tokens, narrow),
+                AbsorbPointer(absorbing: _peekRequest != null, child: _buildBody(theme, palette, tokens, narrow)),
               ],
             ),
           ),
@@ -954,7 +1078,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
       ),
       const SizedBox(height: 6),
       Text(
-        '无提示独立做对这道换结构新题，原题即标记为 ✓ 独立过',
+        '不看提示独立做对这道新题，原题就算过关',
         style: theme.textTheme.bodySmall?.copyWith(
           color: palette.inkMuted,
           height: 1.42,
@@ -1012,7 +1136,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   );
 
   Widget _buildPeekedHintNotice(ThemeData theme, _GateSemanticColors tokens) {
-    final hint = _effectiveHint;
+    final hint = _showHint ? _effectiveHint : null;
     return Container(
       key: const ValueKey('edu-closed-book-peek-notice'),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -1035,7 +1159,9 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '已查看一步提示 · 本题已锁定不可计「独立过」',
+                  _peekedBoard
+                      ? '已看白板 · 本题记为带提示过（不可计「独立过」）'
+                      : '已查看一步提示 · 本题已锁定不可计「独立过」',
                   style: theme.textTheme.labelMedium?.copyWith(
                     color: tokens.warnFg,
                     fontWeight: FontWeight.w700,
@@ -1329,12 +1455,31 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          _essayUnlocked ? '你刚才闭卷写下的要点' : '先闭卷写下关键要点，再解锁对照原页要点',
-          style: theme.textTheme.labelMedium?.copyWith(
-            color: palette.inkSecondary,
-            fontWeight: FontWeight.w600,
-          ),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                _essayUnlocked ? '你刚才闭卷写下的要点' : '先闭卷写下关键要点，再解锁对照原页要点',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: palette.inkSecondary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            if (!_essayUnlocked) ...[
+              const SizedBox(width: 8),
+              EduDictationMicButton(
+                controller: _inputController,
+                scopeKey: (widget.task.originalKey, widget.task.variantKey, widget.task.stem),
+                compact: true,
+                iconColor: palette.inkSecondary,
+                activeColor: palette.accent,
+                surfaceColor: palette.stageBg,
+                borderColor: palette.frameBorder,
+                onTextChanged: (_) => setState(() {}),
+              ),
+            ],
+          ],
         ),
         const SizedBox(height: 8),
         TextField(
@@ -1624,7 +1769,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
               icon: Icon(AppIcons.retry, size: 14, color: palette.inkSecondary),
               label: const Text('重试'),
             ),
-            if (!_peekedHint)
+            if (!_showHint && (!_peekedHint || _effectiveHint != null))
               TextButton.icon(
                 key: const ValueKey('edu-closed-book-peek-hint'),
                 onPressed: _handlePeekHint,
@@ -1635,7 +1780,20 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
                   textStyle: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
                 ),
                 icon: const Icon(AppIcons.tip, size: 14),
-                label: const Text('偷看一步提示'),
+                label: const Text('看一步提示（不算独立过）'),
+              ),
+            if (!_peekedBoard && widget.onPeekBoard != null && widget.boardPreview == null)
+              TextButton.icon(
+                key: const ValueKey('edu-closed-book-peek-board'),
+                onPressed: _peekRequest != null ? null : _handleStandalonePeekBoard,
+                style: TextButton.styleFrom(
+                  foregroundColor: palette.inkSecondary,
+                  minimumSize: const Size(0, 36),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  textStyle: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                icon: const Icon(AppIcons.showSecret, size: 14),
+                label: const Text('看一眼白板（将记入辅助）'),
               ),
           ],
         ),
@@ -1671,7 +1829,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
         icon: Icon(primaryIcon, size: 15),
         label: Text(primaryLabel),
       ),
-      if (!_peekedHint)
+      if (!_showHint && (!_peekedHint || _effectiveHint != null))
         OutlinedButton.icon(
           key: const ValueKey('edu-closed-book-peek-hint'),
           onPressed: _handlePeekHint,
@@ -1685,7 +1843,23 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
             textStyle: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600, fontSize: 13),
           ),
           icon: Icon(AppIcons.tip, size: 14, color: palette.inkSecondary),
-          label: const Text('偷看一步提示'),
+          label: const Text('看一步提示（不算独立过）'),
+        ),
+      if (!_peekedBoard && widget.onPeekBoard != null && widget.boardPreview == null)
+        OutlinedButton.icon(
+          key: const ValueKey('edu-closed-book-peek-board'),
+          onPressed: _peekRequest != null ? null : _handleStandalonePeekBoard,
+          style: OutlinedButton.styleFrom(
+            backgroundColor: palette.secondaryBtnBg,
+            foregroundColor: palette.inkSecondary,
+            side: BorderSide(color: palette.secondaryBtnBorder),
+            minimumSize: const Size(0, 40),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+            textStyle: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600, fontSize: 13),
+          ),
+          icon: Icon(AppIcons.showSecret, size: 14, color: palette.inkSecondary),
+          label: const Text('看一眼白板（将记入辅助）'),
         ),
       TextButton(
         key: const ValueKey('edu-closed-book-skip'),
@@ -1741,41 +1915,41 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
         AppIcons.success,
         '✓ 独立过 · 已加入明日复测',
         _confident == false
-            ? '无提示答对了这道变式（你标记了「不太确定」，明日复测会再帮你确认稳固度）。'
-            : '无提示独立完成换结构变式，已记录为掌握证据。',
+            ? '不看提示答对了这道变式（你标了「不太确定」，明天再测一次确认）。'
+            : '不看提示独立做对了这道变式题。',
       ),
       EduGateOutcome.peekedHint => (
         tokens.warnBg,
         tokens.warnBorder,
         tokens.warnFg,
         AppIcons.tip,
-        '已参考提示完成 · 不计入「独立过」',
-        '已多次试错或看过提示，本题不计独立过，请换一道新变式检验',
+        _peekedBoard ? '已看白板 · 本题记为带提示过' : '看过提示 · 不算独立过',
+        '试错多次或看过提示，本题不算独立过，请换一道新变式再测',
       ),
       EduGateOutcome.selfChecked => (
         palette.accentSoft,
         palette.accent.withValues(alpha: palette.isDark ? 0.45 : 0.30),
         palette.accent,
         AppIcons.completed,
-        '已自评写全 · 记为自评完成',
-        '主观题核对完成（不自动计入「独立过」），已纳入复习追踪。',
+        '已自评写全',
+        '已核对完成（自评不算独立过），后续可继续复习。',
       ),
       EduGateOutcome.needsReview => (
         _cappedRetryPass ? tokens.warnBg : tokens.errBg,
         _cappedRetryPass ? tokens.warnBorder : tokens.errBorder,
         _cappedRetryPass ? tokens.warnFg : tokens.errFg,
         _cappedRetryPass ? AppIcons.tip : AppIcons.warning,
-        _cappedRetryPass ? '已试错后答对 · 不计入「独立过」' : '已加入待复盘清单',
+        _cappedRetryPass ? '试错后答对 · 不算独立过' : '已加入待复盘清单',
         _cappedRetryPass
-            ? '已多次试错或看过提示，本题不计独立过，请换一道新变式检验'
-            : '回顾关键步骤后再用换结构新题闭卷复测一次。',
+            ? '试错多次或看过提示，本题不算独立过，请换一道新变式再测'
+            : '回顾关键步骤后，换一道新题闭卷再测一次。',
       ),
       EduGateOutcome.skipped => (
         palette.pillBg,
         palette.pillBorder,
         palette.inkSecondary,
         AppIcons.stepSkipped,
-        '已跳过本题 · 不计入掌握',
+        '已跳过本题',
         '可随时回到原题或稍后继续闭卷复测。',
       ),
     };
@@ -1825,7 +1999,11 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
               ),
             ],
           ),
-          if (widget.onClose != null || (outcome == EduGateOutcome.needsReview && widget.onReviewLecture != null)) ...[
+          if (widget.onClose != null ||
+              (outcome == EduGateOutcome.needsReview && widget.onReviewLecture != null) ||
+              widget.onOpenCheatSheet != null ||
+              widget.cheatSheetEntries.isNotEmpty ||
+              widget.onOpenFeynman != null) ...[
             const SizedBox(height: 10),
             Wrap(
               spacing: 8,
@@ -1864,6 +2042,54 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
                     ),
                     icon: Icon(AppIcons.skill, size: 14, color: palette.inkSecondary),
                     label: const Text('回看刚才讲解'),
+                  ),
+                if (widget.onOpenCheatSheet != null || widget.cheatSheetEntries.isNotEmpty)
+                  OutlinedButton.icon(
+                    key: const ValueKey('edu-closed-book-open-cheatsheet'),
+                    onPressed: () {
+                      if (!_isCurrent) return;
+                      Feel.tick();
+                      if (widget.onOpenCheatSheet != null) {
+                        widget.onOpenCheatSheet!();
+                      } else {
+                        showEduCheatSheetSheet(
+                          context,
+                          entries: widget.cheatSheetEntries,
+                          options: widget.cheatSheetOptions,
+                        );
+                      }
+                    },
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: palette.stageBg,
+                      foregroundColor: palette.inkPrimary,
+                      side: BorderSide(color: palette.secondaryBtnBorder),
+                      minimumSize: const Size(0, 36),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+                      textStyle: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    icon: Icon(AppIcons.shareFile, size: 14, color: palette.accent),
+                    label: const Text('考前急救单'),
+                  ),
+                if (widget.onOpenFeynman case final onOpenFeynman?)
+                  OutlinedButton.icon(
+                    key: const ValueKey('edu-closed-book-open-feynman'),
+                    onPressed: () {
+                      if (!_isCurrent) return;
+                      Feel.tick();
+                      onOpenFeynman();
+                    },
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: palette.stageBg,
+                      foregroundColor: palette.inkPrimary,
+                      side: BorderSide(color: palette.secondaryBtnBorder),
+                      minimumSize: const Size(0, 36),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+                      textStyle: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    icon: Icon(AppIcons.school, size: 14, color: palette.accent),
+                    label: const Text('换你当老师 · 闭卷复述'),
                   ),
               ],
             ),
