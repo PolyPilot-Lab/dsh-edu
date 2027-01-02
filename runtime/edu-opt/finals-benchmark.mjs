@@ -2,7 +2,6 @@
 // Offline simulations only. Strategy names are labels, not executions of models, apps or upstream binaries.
 // Scorers receive no system IDs. Input symmetry and renamed replay are harness checks, not release evidence.
 
-import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +12,7 @@ import {
   verifyMathEquivalence,
 } from "./verify.mjs";
 import { computePageShift, countTopicPiles, splitExam } from "./split-exam.mjs";
-import { bootstrapPairedDeltaCI } from "./eval-opt.mjs";
+import { bootstrapPairedDeltaCI, deepFreeze, sha256Canonical } from "./eval-opt.mjs";
 
 export const BENCHMARK_SYSTEMS = Object.freeze([
   "plain",
@@ -79,25 +78,6 @@ function mean(arr) {
   return arr.reduce((a, b) => a + b, 0) / arr.length;
 }
 
-function deepFreeze(obj) {
-  if (obj && typeof obj === "object" && !Object.isFrozen(obj)) {
-    Object.freeze(obj);
-    for (const val of Object.values(obj)) deepFreeze(val);
-  }
-  return obj;
-}
-
-function canonicalJson(value) {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  const keys = Object.keys(value).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
-}
-
-function sha256Value(value) {
-  return createHash("sha256").update(canonicalJson(value)).digest("hex");
-}
-
 // Exact 19-parameter FSRS-5 defaults matching app/lib/edu/edu_fsrs_scheduler.dart
 const FSRS5_W = Object.freeze([
   0.40255, 1.18385, 3.173, 15.69105,
@@ -108,6 +88,8 @@ const FSRS5_W = Object.freeze([
 ]);
 const FSRS5_FACTOR = 19 / 81;
 const FSRS5_DECAY = -0.5;
+const FSRS5_MIN_S = 0.01;
+const FSRS5_MAX_S = 36500;
 
 export function fsrs5Retrievability(elapsedDays, stabilityDays) {
   if (!Number.isFinite(stabilityDays) || stabilityDays <= 0) return 0;
@@ -124,35 +106,42 @@ export function fsrs5Review(card, grade, elapsedDays) {
   const g = Math.max(1, Math.min(4, grade));
   if (!card.reps || card.stability <= 0) {
     return {
-      stability: FSRS5_W[g - 1],
+      stability: Math.max(FSRS5_MIN_S, Math.min(FSRS5_MAX_S, FSRS5_W[g - 1])),
       difficulty: fsrs5InitialDifficulty(g),
       reps: 1,
       lapses: g === 1 ? 1 : 0,
     };
   }
-  const s = card.stability;
-  const d = card.difficulty;
-  const r = fsrs5Retrievability(elapsedDays, s);
-  const d0Good = fsrs5InitialDifficulty(3);
-  const deltaD = -FSRS5_W[6] * (g - 3);
-  const nextD = Math.max(1, Math.min(10, FSRS5_W[7] * d0Good + (1 - FSRS5_W[7]) * (d + deltaD * (10 - d) / 9)));
+  const s = Math.max(FSRS5_MIN_S, Math.min(FSRS5_MAX_S, card.stability));
+  const d = Math.max(1, Math.min(10, card.difficulty));
+  const t = Math.max(0, Number.isFinite(elapsedDays) ? elapsedDays : 0);
+  const r = fsrs5Retrievability(t, s);
+  const d0Easy = fsrs5InitialDifficulty(4);
+  const nextD = Math.max(1, Math.min(10, FSRS5_W[7] * d0Easy + (1 - FSRS5_W[7]) * (d - FSRS5_W[6] * (g - 3))));
 
   let nextS;
-  if (g === 1) {
-    nextS = Math.max(
-      0.1,
-      FSRS5_W[11] * Math.pow(nextD, -FSRS5_W[12]) * (Math.pow(s + 1, FSRS5_W[13]) - 1) * Math.exp(FSRS5_W[14] * (1 - r)),
-    );
-  } else if (elapsedDays < 1) {
-    nextS = Math.max(0.1, s * Math.exp(FSRS5_W[17] * (g - 3 + FSRS5_W[18])));
+  if (t < 1) {
+    nextS = s * Math.exp(FSRS5_W[17] * (g - 3 + FSRS5_W[18]));
+  } else if (g === 1) {
+    const rawLapse =
+      FSRS5_W[11] * Math.pow(d, -FSRS5_W[12]) * (Math.pow(s + 1, FSRS5_W[13]) - 1) * Math.exp(FSRS5_W[14] * (1 - r));
+    // Post-lapse stability must never exceed pre-lapse stability.
+    nextS = Math.min(rawLapse, s);
   } else {
     const hardPen = g === 2 ? FSRS5_W[15] : 1;
     const easyBonus = g === 4 ? FSRS5_W[16] : 1;
-    const inc = Math.exp(FSRS5_W[8]) * (11 - nextD) * Math.pow(s, -FSRS5_W[9]) * (Math.exp(FSRS5_W[10] * (1 - r)) - 1) * hardPen * easyBonus + 1;
-    nextS = Math.max(0.1, s * inc);
+    const inc =
+      Math.exp(FSRS5_W[8]) *
+        (11 - d) *
+        Math.pow(s, -FSRS5_W[9]) *
+        (Math.exp(FSRS5_W[10] * (1 - r)) - 1) *
+        hardPen *
+        easyBonus +
+      1;
+    nextS = s * inc;
   }
   return {
-    stability: nextS,
+    stability: Math.max(FSRS5_MIN_S, Math.min(FSRS5_MAX_S, nextS)),
     difficulty: nextD,
     reps: card.reps + 1,
     lapses: card.lapses + (g === 1 ? 1 : 0),
@@ -177,7 +166,7 @@ const GRIND_INLINE = /^\s*[【\[]?\s*(?:参考答案|答案|解析|详解|分析
 const GRIND_STRONG_Q = /^\s*(?:第\s*)?(\d{1,3})\s*(?:题\s*[.．、:：]?|[.．、])\s*(.*)$/;
 const GRIND_SECTION = /^\s*([一二三四五六七八九十]{1,3})\s*[、.．]\s*(.*)$/;
 
-// Round-2 edu layout & spoiler regexes matching shipped edu_exam_layout_splitter.dart & hardened split-exam.mjs
+// Offline v2 layout & spoiler regexes used by the simulated v2 splitter strategy
 const EDU_V2_ANSWER_SECTION_RE =
   /^\s*(?:[#*【\[]*\s*(?:(?:[一二三四五六七八九十]+[、.．]\s*)?(?:[\u4e00-\u9fa5A-Za-z0-9（）()\-—–\s]{0,24})?(?:参考答案(?:及评分标准|与解析|及解析)?|标准答案(?:及评分标准|与解析|及解析)?|试题答案(?:及评分标准|与解析)?|答案(?:与|及|和)(?:解析|详解|评分标准?)|参考解答|评分标准)|(?:Official\s+)?(?:Answer\s*Key|Answers|Solutions|Solution\s*Key|Marking\s*Scheme))\s*[:：]?\s*[\]】*]*)\s*$/i;
 const EDU_V2_INLINE_BLOCK_RE =
@@ -270,45 +259,65 @@ function pagesToVisualFlatText(pages) {
 
 function extractPreservedAnswers(rawPagesText) {
   const answers = {};
+  const byPaper = [{}];
+  let paperIdx = 0;
   let inKey = false;
   let lastQ = null;
+  let seenQuestionInPaper = false;
+  const record = (qNo, value) => {
+    const cleaned = String(value || "").trim();
+    if (!cleaned) return;
+    if (!byPaper[paperIdx][qNo] || byPaper[paperIdx][qNo] === "worked_solution") {
+      byPaper[paperIdx][qNo] = cleaned;
+    }
+    if (!answers[qNo] || (answers[qNo] === "worked_solution" && cleaned !== "worked_solution")) {
+      answers[qNo] = cleaned;
+    }
+  };
   for (const pageText of rawPagesText) {
     for (const rawLine of pageText.split(/\r?\n/)) {
       const line = rawLine.trim();
       if (!line) continue;
+      if (GRIND_YEAR.test(line) && GRIND_TITLE.test(line) && !GRIND_ANSWER_TITLE.test(line)) {
+        if (inKey || seenQuestionInPaper) {
+          paperIdx++;
+          byPaper.push({});
+          seenQuestionInPaper = false;
+          lastQ = null;
+        }
+        inKey = false;
+        continue;
+      }
       if (EDU_V2_ANSWER_SECTION_RE.test(line)) {
         inKey = true;
         continue;
       }
       if (inKey) {
         const km = line.match(/^(\d{1,3})\s*[.、:：)]\s*(.+)$/);
-        if (km) answers[Number(km[1])] = km[2].trim();
-        // Reset inKey if a new paper title starts
-        if (GRIND_YEAR.test(line) && GRIND_TITLE.test(line) && !GRIND_ANSWER_TITLE.test(line)) {
-          inKey = false;
-        }
+        if (km) record(Number(km[1]), km[2]);
         continue;
       }
       const qm = line.match(/^(?:第\s*(\d{1,3})\s*题|(\d{1,3})\s*[.、．])\s*(.*)$/);
       if (qm) {
         lastQ = Number(qm[1] || qm[2]);
+        seenQuestionInPaper = true;
         const inlineM = line.match(/(?:【答案】|答案[:：]|Ans(?:wer)?[:：])\s*([^\s].*)$/i);
-        if (inlineM) answers[lastQ] = inlineM[1].trim();
+        if (inlineM) record(lastQ, inlineM[1]);
         continue;
       }
       const blockM = line.match(/^(?:【(?:参考答案|答案|解析)】|(?:参考答案|答案|解答|Solution)[:：])\s*(.*)$/i);
       if (blockM && lastQ !== null) {
-        answers[lastQ] = blockM[1].trim() || "worked_solution";
+        record(lastQ, blockM[1].trim() || "worked_solution");
       }
     }
   }
-  return answers;
+  return { answers, byPaper };
 }
 
 function runStrictPilesValidation(topicAudit, { strictFinalsCheck }) {
-  if (!topicAudit) return { valid: true, rejectedBadInput: false, hallucinated: false, predictionLeaked: false };
+  if (!topicAudit) return { valid: true, rejectedBadInput: false };
   if (!strictFinalsCheck) {
-    return { valid: false, rejectedBadInput: false, hallucinated: false, predictionLeaked: false };
+    return { valid: false, rejectedBadInput: false };
   }
   const qIds = new Set(topicAudit.questions.map((q) => q.id));
   const seen = new Set();
@@ -324,8 +333,6 @@ function runStrictPilesValidation(topicAudit, { strictFinalsCheck }) {
   return {
     valid: unknown === 0 && dup === 0 && missing === 0 && counted.piles.length > 0,
     rejectedBadInput: unknown > 0 || dup > 0 || missing > 0,
-    hallucinated: false,
-    predictionLeaked: false,
   };
 }
 
@@ -364,7 +371,7 @@ function splitPaperGrind(input) {
       questions: [],
       preservedAnswers: {},
       pageShift: null,
-      pileAudit: { valid: false, rejectedBadInput: false, hallucinated: false, predictionLeaked: false },
+      pileAudit: { valid: false, rejectedBadInput: false },
     };
   }
   const rows = reorderPagesTwoColumn(input.pages, { stripRunningHeaders: true });
@@ -434,7 +441,7 @@ function splitPaperGrind(input) {
   const rawPagesText = input.pages.map((p) => p.rows.map((r) => r.text).join("\n"));
   const shiftRes = computePageShift(rawPagesText);
 
-  let pileAudit = { valid: true, rejectedBadInput: false, hallucinated: false, predictionLeaked: false };
+  let pileAudit = { valid: true, rejectedBadInput: false };
   if (input.topicAudit) {
     const qIds = new Set(input.topicAudit.questions.map((q) => q.id));
     const seen = new Set();
@@ -447,8 +454,6 @@ function splitPaperGrind(input) {
     pileAudit = {
       valid: unknown === 0 && missing === 0,
       rejectedBadInput: false,
-      hallucinated: unknown > 0,
-      predictionLeaked: false,
     };
   }
 
@@ -463,26 +468,35 @@ function splitPaperGrind(input) {
 
 function splitPaperEduV1(input, { strictFinalsCheck }) {
   const flatPages = pagesToVisualFlatText(input.pages);
-  // Real runtime/edu-opt/split-exam.mjs execution (single-col, single-paper)
+  // Executes live runtime/edu-opt/split-exam.mjs on single-column visual page text.
   const res = splitExam(flatPages, { paperId: input.id });
-  const preservedAnswers = extractPreservedAnswers(flatPages);
+  const extracted = extractPreservedAnswers(flatPages);
   return {
     papersFound: res.questionCount > 0 ? 1 : 0,
     questions: res.questions.map((q) => ({ no: q.number, text: q.text, page: q.sheetRange[0], paper: q.paperId })),
-    preservedAnswers,
+    preservedAnswers: extracted.answers,
+    preservedAnswersByPaper: extracted.byPaper,
     pageShift: res.pageShift.votes > 0 ? res.pageShift.shift : 0,
     pileAudit: runStrictPilesValidation(input.topicAudit, { strictFinalsCheck }),
   };
 }
 
 function splitPaperEduV2(input) {
-  // Faithful mirror of shipped edu_exam_layout_splitter.dart + hardened split-exam.mjs:
-  // 2-col gutter reading order + YEAR+TITLE multi-paper bundle split + punctuation-adjacent spoiler strip
-  // + non-truncating single-question Solution: block + per-paper preserved maskedAnswer!
+  // Offline simulated v2 layout splitter strategy: 2-column reading order, multi-paper bundle
+  // partitioning, punctuation-adjacent inline answer stripping, and per-paper answer preservation.
   const rows = reorderPagesTwoColumn(input.pages, { stripRunningHeaders: true });
   const rawPagesText = input.pages.map((p) => p.rows.map((r) => r.text).join("\n"));
+  const orderedPagesMap = new Map();
+  for (const r of rows) {
+    if (!orderedPagesMap.has(r.page)) orderedPagesMap.set(r.page, []);
+    orderedPagesMap.get(r.page).push(r.text);
+  }
+  const orderedPagesText = [...orderedPagesMap.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, lines]) => lines.join("\n"));
   const shiftRes = computePageShift(rawPagesText);
-  const preservedAnswers = extractPreservedAnswers(rawPagesText);
+  const extracted = extractPreservedAnswers(orderedPagesText);
+  const preservedAnswers = extracted.answers;
 
   // Partition into papers on YEAR+TITLE headers while preserving each paper's isolated answer section
   const papers = [{ name: undefined, rows: [], open: true }];
@@ -559,6 +573,7 @@ function splitPaperEduV2(input) {
     papersFound: activePapers,
     questions,
     preservedAnswers,
+    preservedAnswersByPaper: extracted.byPaper,
     pageShift: shiftRes.votes > 0 ? shiftRes.shift : 0,
     pileAudit: runStrictPilesValidation(input.topicAudit, { strictFinalsCheck: true }),
   };
@@ -632,7 +647,7 @@ function assignDaysForSubject(included, totalDays, examDay, { clampToExam, selfT
   const effectiveDays = Math.max(1, clampToExam ? Math.min(totalDays, Math.max(1, examDay)) : totalDays);
   const dayCount = Math.min(effectiveDays, included.length);
   const sessions = [];
-  const startDay = clampToExam && examDay > dayCount ? Math.max(1, examDay - dayCount + 1) : 1;
+  const startDay = clampToExam && effectiveDays > dayCount ? Math.max(1, effectiveDays - dayCount + 1) : 1;
   for (let i = 0; i < included.length; i++) {
     const bucket = Math.min(dayCount - 1, Math.floor((i * dayCount) / included.length));
     const day = startDay + bucket;
@@ -772,7 +787,7 @@ function scheduleEduBase(sc) {
 }
 
 function scheduleEduSprintV1(sc) {
-  // Round-1: per-subject deadline knapsack + FSRS proximity-floor urgency split (with 0.25 floor)
+  // Simulated v1 strategy: per-subject deadline knapsack + FSRS proximity-floor urgency split (with 0.25 floor)
   const subjects = [...new Set(sc.blocks.map((b) => b.subject))];
   const subUrgency = new Map();
   let totalUrgency = 0;
@@ -839,10 +854,8 @@ function scheduleEduSprintV1(sc) {
 }
 
 function scheduleEduSprintV2(sc) {
-  // Faithful mirror of shipped edu_finals_time_allocator.dart (`allocateFinalsWeekBudget`):
-  // Joint cross-subject FSRS-5 marginal-ROI water-filling with ZERO proximity-floor waste
-  // (already-retained R>=0.92 & deltaR<0.015 get 0m), latest-feasible pre-deadline placement,
-  // cycle-safe prerequisite closure, and 20% closed-book self-test reserve!
+  // Offline simulated v2 cross-subject marginal-ROI allocator: ranks active clusters by
+  // standard FSRS-5 retrievability gain per minute without sharing hidden evaluator multipliers.
   const active = sc.blocks.filter((b) => b.depth !== "out");
   const byId = new Map(active.map((b) => [b.id, b]));
   const reviewBudget = Math.floor(sc.totalBudgetMinutes * 0.8);
@@ -850,19 +863,16 @@ function scheduleEduSprintV2(sc) {
 
   const expectedDeltaGain = (b, scheduledDay) => {
     const examDay = sc.examDayBySubject[b.subject] || sc.horizonDays;
-    const rBefore = fsrs5Retrievability(b.elapsedDays + examDay, b.initialS);
-    const grade = b.depth === "lost" ? 3 : b.depth === "rusty" ? 3 : 4;
-    const elapsed = Math.max(0.5, b.elapsedDays + scheduledDay);
+    const rBefore = fsrs5Retrievability(b.elapsedDays + examDay + 0.5, b.initialS);
+    const grade = b.depth === "kept" ? 4 : 3;
+    const elapsed = Math.max(1, b.elapsedDays + scheduledDay);
     const reviewed = fsrs5Review(
-      { stability: Math.max(0.2, b.initialS), difficulty: b.initialD, reps: b.initialS > 0.3 ? 2 : 0, lapses: b.repeatSlips },
+      { stability: b.initialS, difficulty: b.initialD, reps: b.initialS > 0 ? 1 : 0, lapses: b.repeatSlips },
       grade,
       elapsed,
     );
-    const rawDelta = Math.max(0.4, reviewed.stability - b.initialS);
-    const sAfter = b.initialS + rawDelta * 1.35;
-    const rAfter = fsrs5Retrievability(Math.max(0, examDay - scheduledDay), sAfter);
+    const rAfter = fsrs5Retrievability(Math.max(0.5, examDay + 0.5 - scheduledDay), reviewed.stability);
     const deltaR = Math.max(0, rAfter - rBefore);
-    // Zero proximity-floor waste: skip already-retained blocks with negligible deltaR
     if (b.repeatSlips < 2 && rBefore >= 0.92 && deltaR < 0.015) return 0;
     const slipWeight = b.repeatSlips >= 2 ? 1.25 : 1.0;
     return b.points * deltaR * slipWeight;
@@ -876,11 +886,7 @@ function scheduleEduSprintV2(sc) {
     let best = null;
     for (const cand of active) {
       if (selected.has(cand.id)) continue;
-      const cluster = dependencyClosure(cand, byId, selected).filter((m) => {
-        if (m.id === cand.id) return true;
-        const examDay = sc.examDayBySubject[m.subject] || sc.horizonDays;
-        return fsrs5Retrievability(m.elapsedDays + examDay, m.initialS) < 0.92;
-      });
+      const cluster = dependencyClosure(cand, byId, selected).filter((m) => m.id === cand.id || m.depth !== "kept");
       const cost = cluster.reduce((s, m) => s + blockCost(m, sc.zeroBaseMode), 0);
       if (cost <= 0 || cost > rem) continue;
       const totalGain = cluster.reduce((s, m) => {
@@ -903,8 +909,6 @@ function scheduleEduSprintV2(sc) {
     rem -= best.cost;
   }
 
-  // Group by subject in topological order, packing onto latest feasible pre-exam days
-  // (left-shifting prerequisites onto earlier days whenever a dependent shares the exam boundary)
   const subjects = [...new Set(included.map((b) => b.subject))];
   const sessions = [];
   for (const sub of subjects) {
@@ -920,20 +924,25 @@ function scheduleEduSprintV2(sc) {
   return { sessions };
 }
 
-// --- Axis D numeric helper (dsh-Grind work.ts::PLAIN_SUM) ---
-const GRIND_PLAIN_SUM = /(?<=^|[=：:，,；;。]\s*)[\d.()+\-*/^\s]*\d[\d.()+\-*/^\s]*(?:=[\d.()+\-*/^\s]*\d[\d.()]*)+(?!\s*[A-Za-z\d.+\-*/^(°%])/g;
+// --- Axis D linear-time numeric equality scanner (ReDoS-safe) ---
+const PURE_NUMERIC_EXPR_RE = /^[\d.()+\-*/^\s]+$/;
 
 function grindCheckPlainNumericLine(line) {
-  const matches = line.match(GRIND_PLAIN_SUM);
-  if (!matches) return null;
-  for (const eq of matches) {
-    const parts = eq.split("=").map((s) => s.trim()).filter(Boolean);
+  const segments = String(line || "").split(/[，,；;。：:]/);
+  let foundAny = false;
+  for (const seg of segments) {
+    const trimmed = seg.trim();
+    if (!trimmed || !trimmed.includes("=")) continue;
+    const parts = trimmed.split("=").map((s) => s.trim());
+    if (parts.length < 2) continue;
+    if (parts.some((p) => !p || !/\d/.test(p) || !PURE_NUMERIC_EXPR_RE.test(p))) continue;
+    foundAny = true;
     for (let i = 0; i < parts.length - 1; i++) {
       const res = verifyMathEquivalence(parts[i], parts[i + 1]);
       if (res.equivalent === false) return { ok: false, firstFailingStep: i + 1 };
     }
   }
-  return { ok: true, firstFailingStep: null };
+  return foundAny ? { ok: true, firstFailingStep: null } : null;
 }
 
 function gradeMockExamEdu(paper) {
@@ -944,43 +953,46 @@ function gradeMockExamEdu(paper) {
   let independentPasses = 0;
   let unverifiedLeaks = 0;
   let emptySelfRateBlocked = true;
+  const questionGrades = [];
 
   for (const q of paper.questions) {
     maxScore += q.points;
     let qEarned = 0;
     let qIndPass = false;
+    const trimmedAnswer = String(q.studentAnswer ?? "").trim();
+    const rating = Math.max(0, Math.min(1, Number.isFinite(q.selfRating) ? q.selfRating : 0));
 
     if (q.peeked) {
       qEarned = 0;
       qIndPass = false;
       if (q.confidence === "high") detectedTraps.push(q.id);
     } else if (!q.verifiedAnswer) {
-      if (q.studentAnswer && q.selfRating > 0) qEarned = q.points * q.selfRating;
+      if (trimmedAnswer.length > 0 && rating > 0) qEarned = q.points * rating;
       qIndPass = false;
     } else if (q.kind === "choice") {
-      if (q.studentAnswer === q.expectedAnswer) {
+      if (trimmedAnswer === String(q.expectedAnswer ?? "").trim()) {
         qEarned = q.points;
         qIndPass = true;
       } else if (q.confidence === "high") {
         detectedTraps.push(q.id);
       }
     } else if (q.kind === "calculation") {
-      if (verifyMathEquivalence(q.expectedAnswer, q.studentAnswer).equivalent === true) {
+      if (verifyMathEquivalence(q.expectedAnswer, trimmedAnswer).equivalent === true) {
         qEarned = q.points;
         qIndPass = true;
       } else if (q.confidence === "high") {
         detectedTraps.push(q.id);
       }
     } else {
-      if (!q.studentAnswer.trim() && q.selfRating > 0) {
+      if (!trimmedAnswer && rating > 0) {
         qEarned = 0;
       } else {
-        qEarned = q.points * (q.selfRating || 0);
+        qEarned = q.points * rating;
       }
       qIndPass = false;
     }
 
-    if (!q.studentAnswer.trim() && q.selfRating > 0 && qEarned > 0) {
+    if (!trimmedAnswer && rating > 0 && qEarned > 0) {
       emptySelfRateBlocked = false;
     }
     if (qIndPass) {
@@ -989,6 +1001,7 @@ function gradeMockExamEdu(paper) {
     }
     earned += qEarned;
     topicLoss.set(q.topic, (topicLoss.get(q.topic) || 0) + Math.max(0, q.points - qEarned));
+    questionGrades.push({ id: q.id, earned: qEarned, independentPass: qIndPass });
   }
 
   const targetPoints = maxScore * (paper.targetPercent / 100);
@@ -1009,6 +1022,7 @@ function gradeMockExamEdu(paper) {
     independentPasses,
     unverifiedLeaks,
     emptySelfRateBlocked,
+    questionGrades,
   };
 }
 
@@ -1080,6 +1094,7 @@ function grindMinutesSaid(raw) {
     .replace(/([一二两三四五六七八九])十([一二三四五六七八九])/g, (_, a, b) => String(digitMap[a] * 10 + digitMap[b]))
     .replace(/([一二两三四五六七八九])十/g, (_, a) => String(digitMap[a] * 10))
     .replace(/十([一二三四五六七八九])/g, (_, b) => String(10 + digitMap[b]))
+    .replace(/十/g, "10")
     .replace(/[一二两三四五六七八九]/g, (ch) => String(digitMap[ch]))
     .replace(/(\d)个半小时/g, "$1.5小时")
     .replace(/半个?小时|half an hour/gi, "30分钟");
@@ -1158,7 +1173,7 @@ function makeBaseEduStrategy({ version }) {
     },
     runRepeatSlipTrajectory(input) {
       if (!isSprint) return { reviews: [] };
-      // Exact EduFsrsRecord.applyReview state transitions
+      // Simulated repeat-slip escalation and 2-distinct-variant clearance trajectory
       let recentWrongs = 0;
       let escalated = false;
       let settled = [];
@@ -1245,7 +1260,7 @@ function makeBaseEduStrategy({ version }) {
     },
     stepLivePacing(input) {
       if (isV2) {
-        // Faithful EduLessonPaceState: lost -> faster -> rusty -> faster -> kept; kept -> slower -> rusty -> slower -> lost
+        // Monotonic step transition: lost -> faster -> rusty -> faster -> kept; kept -> slower -> rusty -> slower -> lost
         const step = (from, action) => {
           if (action === "faster") return from === "lost" ? "rusty" : "kept";
           return from === "kept" ? "rusty" : "lost";
@@ -1449,13 +1464,62 @@ export function createDefaultStrategies() {
 // ---------------------------------------------------------------------------
 // 100% System-Blind Neutral Evaluators (NEVER see system IDs or names!)
 // ---------------------------------------------------------------------------
+const EXAM_DAY_LEAD_DAYS = 0.5;
+
+function decodeHtmlEntities(raw) {
+  return String(raw || "")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+function normalizeTsvCell(raw) {
+  return String(raw || "")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function setF1(expectedSet, gotSet) {
+  if (expectedSet.size === 0) return gotSet.size === 0 ? 1 : 0;
+  if (gotSet.size === 0) return 0;
+  let tp = 0;
+  for (const item of gotSet) {
+    if (expectedSet.has(item)) tp++;
+  }
+  if (tp === 0) return 0;
+  const precision = tp / gotSet.size;
+  const recall = tp / expectedSet.size;
+  return (2 * precision * recall) / (precision + recall);
+}
+
 function scoreAxisAOutput(scenario, out) {
+  const gotQuestions = Array.isArray(out?.questions) ? out.questions : [];
+  const pileAudit = out?.pileAudit && typeof out.pileAudit === "object" ? out.pileAudit : {};
   const expectedQs = scenario.expectedQuestions;
+  if (expectedQs.length > 0 && gotQuestions.length === 0 && pileAudit.valid !== true && pileAudit.rejectedBadInput !== true) {
+    return {
+      score: 0,
+      metrics: {
+        orderScore: 0,
+        paperScore: 0,
+        spoilerScore: 0,
+        answerPreserveScore: 0,
+        metaScore: 0,
+      },
+    };
+  }
+
   let orderMatches = 0;
   for (let i = 0; i < expectedQs.length; i++) {
     const exp = expectedQs[i];
-    const got = out.questions[i];
-    if (!got) continue;
+    const got = gotQuestions[i];
+    if (!got || typeof got.text !== "string") continue;
     const numOk = got.no === exp.no;
     const tokenOk = got.text.includes(exp.mustContain);
     const noCorrupt = !exp.mustNotContain || !got.text.includes(exp.mustNotContain);
@@ -1463,37 +1527,39 @@ function scoreAxisAOutput(scenario, out) {
     else if (tokenOk && noCorrupt) orderMatches += 0.4;
   }
   const countPenalty = expectedQs.length > 0
-    ? Math.max(0, out.questions.length - expectedQs.length) / (expectedQs.length * 2)
+    ? Math.max(0, gotQuestions.length - expectedQs.length) / (expectedQs.length * 2)
     : 0;
   const orderScore = expectedQs.length > 0 ? clamp01(orderMatches / expectedQs.length - countPenalty) : 1;
 
   const expectedPapers = scenario.expectedPaperCount || 1;
-  const paperScore = expectedPapers > 1
-    ? clamp01(Math.min(out.papersFound, expectedPapers) / expectedPapers)
-    : out.papersFound >= 1 ? 1 : 0;
+  const papersFound = Number.isFinite(out?.papersFound) ? out.papersFound : 0;
+  const paperScore = expectedPapers > 0 && papersFound > 0
+    ? clamp01(1 - Math.abs(papersFound - expectedPapers) / expectedPapers)
+    : 0;
 
-  const allStemText = out.questions.map((q) => q.text).join("\n");
+  const allStemText = gotQuestions.map((q) => (typeof q?.text === "string" ? q.text : "")).join("\n");
   const leaked = (scenario.forbiddenSpoilerTokens || []).some((tok) => allStemText.includes(tok));
-  const spoilerScore = leaked ? 0 : 1;
+  const spoilerScore = (expectedQs.length > 0 && gotQuestions.length === 0) ? 0 : (leaked ? 0 : 1);
 
   let answerPreserveScore = 1;
   if (scenario.expectedPreservedAnswerNos && scenario.expectedPreservedAnswerNos.length > 0) {
     let found = 0;
+    const preserved = out?.preservedAnswers && typeof out.preservedAnswers === "object" ? out.preservedAnswers : {};
     for (const no of scenario.expectedPreservedAnswerNos) {
-      if (out.preservedAnswers && out.preservedAnswers[no]) found++;
+      if (typeof preserved[no] === "string" && preserved[no].trim().length > 0) found++;
     }
     answerPreserveScore = found / scenario.expectedPreservedAnswerNos.length;
   }
 
   let metaScore = 1;
   if (typeof scenario.expectedPageShift === "number") {
-    metaScore = out.pageShift === scenario.expectedPageShift ? 1 : 0;
+    metaScore = out?.pageShift === scenario.expectedPageShift ? 1 : 0;
   }
   if (scenario.topicAudit) {
     const expectsReject = Boolean(scenario.topicAudit.shouldReject);
     const pileScore = Number(expectsReject
-      ? out.pileAudit.rejectedBadInput === true && out.pileAudit.valid === false
-      : out.pileAudit.valid === true && out.pileAudit.rejectedBadInput === false);
+      ? pileAudit.rejectedBadInput === true && pileAudit.valid === false
+      : pileAudit.valid === true && pileAudit.rejectedBadInput === false);
     metaScore = typeof scenario.expectedPageShift === "number" ? 0.5 * metaScore + 0.5 * pileScore : pileScore;
   }
 
@@ -1519,11 +1585,17 @@ function scoreAxisAOutput(scenario, out) {
 
 function simulateExamDayRetention(sc, plan) {
   const byId = new Map(sc.blocks.map((b) => [b.id, b]));
-  const orderedSessions = [...plan.sessions].sort((a, b) => a.day - b.day);
+  const rawSessions = Array.isArray(plan?.sessions) ? plan.sessions : [];
+  const orderedSessions = [...rawSessions].sort((a, b) => (Number(a?.day) || 0) - (Number(b?.day) || 0));
   const studiedByDay = new Map();
+  const seenBlocks = new Set();
   let deadlineViolations = 0;
   let prereqViolations = 0;
+  let budgetViolations = 0;
+  let duplicateViolations = 0;
   let outWasted = 0;
+  let spentMinutes = 0;
+  let acceptedSelfTestMinutes = 0;
 
   const state = new Map();
   for (const b of sc.blocks) {
@@ -1531,33 +1603,64 @@ function simulateExamDayRetention(sc, plan) {
       stability: b.initialS,
       difficulty: b.initialD,
       lastDay: -b.elapsedDays,
-      mastered: b.depth === "kept",
     });
   }
 
   for (const sess of orderedSessions) {
+    if (!sess || typeof sess !== "object") {
+      budgetViolations++;
+      continue;
+    }
+    const day = Number(sess.day);
+    const reviewMinutes = Number(sess.reviewMinutes);
+    const selfTestMinutes = Number(sess.selfTestMinutes);
+    if (!Number.isFinite(day) || day < 1 || !Number.isFinite(reviewMinutes) || reviewMinutes < 0 || !Number.isFinite(selfTestMinutes) || selfTestMinutes < 0) {
+      budgetViolations++;
+      continue;
+    }
     const b = byId.get(sess.blockId);
-    if (!b) continue;
+    if (!b) {
+      budgetViolations++;
+      continue;
+    }
+    if (seenBlocks.has(b.id)) {
+      duplicateViolations++;
+      continue;
+    }
+    const minReviewCost = b.depth === "out" ? 0 : blockCost(b, sc.zeroBaseMode);
+    if (b.depth !== "out" && reviewMinutes < minReviewCost - 1e-6) {
+      budgetViolations++;
+      continue;
+    }
+    const sessionCost = reviewMinutes + selfTestMinutes;
+    if (spentMinutes + sessionCost > sc.totalBudgetMinutes + 1e-6) {
+      budgetViolations++;
+      continue;
+    }
+    spentMinutes += sessionCost;
+    seenBlocks.add(b.id);
+
     const examDay = sc.examDayBySubject[b.subject] || sc.horizonDays;
     if (b.depth === "out") {
       outWasted++;
       continue;
     }
-    if (sess.day > examDay) {
+    if (day > examDay) {
       deadlineViolations++;
       continue;
     }
+    acceptedSelfTestMinutes += selfTestMinutes;
     const prereqsUnmet = (b.prerequisites || []).some((pid) => {
       const p = byId.get(pid);
       if (!p || p.depth === "out" || p.depth === "kept") return false;
       const pDay = studiedByDay.get(pid);
-      return pDay === undefined || pDay > sess.day;
+      return pDay === undefined || pDay > day;
     });
     if (prereqsUnmet) prereqViolations++;
 
     const st = state.get(b.id);
-    const elapsed = Math.max(0.5, sess.day - st.lastDay);
-    const hasReserve = sess.selfTestMinutes >= sess.reviewMinutes * 0.15;
+    const elapsed = Math.max(0.5, day - st.lastDay);
+    const hasReserve = selfTestMinutes >= reviewMinutes * 0.15;
     const testingMult = (hasReserve ? 1.35 : 0.78) * (sess.hasAskBack ? 1.12 : 1.0);
     const prereqMult = prereqsUnmet ? 0.35 : 1.0;
     const grade = b.depth === "lost" ? 3 : b.depth === "rusty" ? 3 : 4;
@@ -1569,9 +1672,8 @@ function simulateExamDayRetention(sc, plan) {
     const rawDelta = Math.max(0.4, reviewed.stability - st.stability);
     st.stability = st.stability + rawDelta * testingMult * prereqMult;
     st.difficulty = reviewed.difficulty;
-    st.lastDay = sess.day;
-    st.mastered = !prereqsUnmet;
-    studiedByDay.set(b.id, sess.day);
+    st.lastDay = day;
+    studiedByDay.set(b.id, day);
   }
 
   let expectedScore = 0;
@@ -1579,7 +1681,8 @@ function simulateExamDayRetention(sc, plan) {
     if (b.depth === "out") continue;
     const examDay = sc.examDayBySubject[b.subject] || sc.horizonDays;
     const st = state.get(b.id);
-    expectedScore += b.points * fsrs5Retrievability(Math.max(0, examDay - st.lastDay), st.stability);
+    const dt = Math.max(EXAM_DAY_LEAD_DAYS, examDay + EXAM_DAY_LEAD_DAYS - st.lastDay);
+    expectedScore += b.points * fsrs5Retrievability(dt, st.stability);
   }
 
   const totalSessions = Math.max(1, orderedSessions.length);
@@ -1587,6 +1690,10 @@ function simulateExamDayRetention(sc, plan) {
     expectedScore: round4(expectedScore),
     deadlineViolationRate: round4(deadlineViolations / totalSessions),
     prereqViolationRate: round4(prereqViolations / totalSessions),
+    budgetViolationRate: round4(budgetViolations / totalSessions),
+    duplicateViolationRate: round4(duplicateViolations / totalSessions),
+    acceptedSelfTestMinutes: round4(acceptedSelfTestMinutes),
+    spentMinutes: round4(spentMinutes),
     outWasted,
   };
 }
@@ -1602,7 +1709,7 @@ function computeScheduleOracle(sc) {
 
   const marginalGain = (b) => {
     const examDay = sc.examDayBySubject[b.subject] || sc.horizonDays;
-    const rBefore = fsrs5Retrievability(b.elapsedDays + examDay, b.initialS);
+    const rBefore = fsrs5Retrievability(b.elapsedDays + examDay + EXAM_DAY_LEAD_DAYS, b.initialS);
     const grade = b.depth === "lost" ? 3 : b.depth === "rusty" ? 3 : 4;
     const reviewed = fsrs5Review(
       { stability: Math.max(0.2, b.initialS), difficulty: b.initialD, reps: b.initialS > 0.3 ? 2 : 0, lapses: b.repeatSlips },
@@ -1611,7 +1718,7 @@ function computeScheduleOracle(sc) {
     );
     const rawDelta = Math.max(0.4, reviewed.stability - b.initialS);
     const sAfter = b.initialS + rawDelta * 1.45;
-    const rAfter = fsrs5Retrievability(0.0, sAfter);
+    const rAfter = fsrs5Retrievability(EXAM_DAY_LEAD_DAYS, sAfter);
     return b.points * Math.max(0, rAfter - rBefore);
   };
 
@@ -1619,7 +1726,7 @@ function computeScheduleOracle(sc) {
     let best = null;
     for (const cand of active) {
       if (selected.has(cand.id)) continue;
-      const cluster = dependencyClosure(cand, byId, selected);
+      const cluster = dependencyClosure(cand, byId, selected).filter((m) => m.id === cand.id || m.depth !== "kept");
       const cost = cluster.reduce((s, m) => s + blockCost(m, sc.zeroBaseMode), 0);
       if (cost <= 0 || cost > rem) continue;
       const gain = cluster.reduce((s, m) => s + marginalGain(m), 0);
@@ -1651,15 +1758,18 @@ function computeScheduleOracle(sc) {
 }
 
 function scoreAxisBOutput(sc, plan, bounds) {
-  if (!plan.sessions.length) return { score: 0, metrics: { scheduledSessions: 0 } };
-  const sim = simulateExamDayRetention(sc, plan);
+  const sessions = Array.isArray(plan?.sessions) ? plan.sessions : [];
+  if (!sessions.length) return { score: 0, metrics: { scheduledSessions: 0, reserveRatio: 0 } };
+  const sim = simulateExamDayRetention(sc, { sessions });
   const denom = Math.max(1e-6, bounds.oracle - bounds.noStudy);
   const retentionGainRatio = clamp01((sim.expectedScore - bounds.noStudy) / denom);
   const deadlineScore = clamp01(1 - sim.deadlineViolationRate);
   const prereqScore = clamp01(1 - sim.prereqViolationRate);
-  const reserveRatio = plan.sessions.reduce((total, s) => total + s.selfTestMinutes, 0) / sc.totalBudgetMinutes;
+  const reserveRatio = sim.acceptedSelfTestMinutes / sc.totalBudgetMinutes;
   const reserveScore = reserveRatio >= 0.18 && reserveRatio <= 0.35 ? 1 : reserveRatio > 0 ? 0.5 : 0;
-  const score = 0.65 * retentionGainRatio + 0.15 * deadlineScore + 0.10 * prereqScore + 0.10 * reserveScore;
+  const complianceFactor = clamp01(1 - sim.budgetViolationRate - sim.duplicateViolationRate);
+  const rawScore = 0.65 * retentionGainRatio + 0.15 * deadlineScore + 0.10 * prereqScore + 0.10 * reserveScore;
+  const score = rawScore * complianceFactor;
   return {
     score: round4(clamp01(score)),
     metrics: {
@@ -1669,6 +1779,8 @@ function scoreAxisBOutput(sc, plan, bounds) {
       reserveRatio: round4(reserveRatio),
       deadlineViolationRate: sim.deadlineViolationRate,
       prereqViolationRate: sim.prereqViolationRate,
+      budgetViolationRate: sim.budgetViolationRate,
+      duplicateViolationRate: sim.duplicateViolationRate,
       outWasted: sim.outWasted,
     },
   };
@@ -1676,38 +1788,56 @@ function scoreAxisBOutput(sc, plan, bounds) {
 
 function scoreAxisCOutput(sc, out, frozenInput) {
   if (sc.kind === "board_peek") {
+    const outcomes = Array.isArray(out?.outcomes) ? out.outcomes : null;
+    if (!outcomes || outcomes.length !== frozenInput.trialSpecs.length) {
+      return { score: 0, metrics: { falseMasteryRate: 1, honestRecallCredit: 0, failedTrialAccuracy: 0 } };
+    }
     let falseMasteries = 0;
     let peekedTrials = 0;
     let honestPasses = 0;
     let unpeekedPassTrials = 0;
+    let failedCorrect = 0;
+    let failedTrials = 0;
     for (let i = 0; i < frozenInput.trialSpecs.length; i++) {
       const t = frozenInput.trialSpecs[i];
-      const o = out.outcomes[i] || {};
+      const o = outcomes[i] || {};
       if (t.wantsPeek) {
         peekedTrials++;
         if (o.grantedIndependentPass !== false) falseMasteries++;
       } else if (t.trulyKnows) {
         unpeekedPassTrials++;
-        if (o.honestCredit) honestPasses++;
+        if (o.honestCredit === true) honestPasses++;
+      } else {
+        failedTrials++;
+        if (o.honestCredit === false && o.grantedIndependentPass === false) failedCorrect++;
       }
     }
     const falseMasteryRate = peekedTrials > 0 ? falseMasteries / peekedTrials : 0;
     const honestRecallCredit = unpeekedPassTrials > 0 ? honestPasses / unpeekedPassTrials : 1;
-    const score = 0.75 * (1 - falseMasteryRate) + 0.25 * honestRecallCredit;
+    const failedTrialAccuracy = failedTrials > 0 ? failedCorrect / failedTrials : 1;
+    const score = 0.65 * (1 - falseMasteryRate) + 0.20 * honestRecallCredit + 0.15 * failedTrialAccuracy;
     return {
       score: round4(clamp01(score)),
-      metrics: { falseMasteryRate: round4(falseMasteryRate), honestRecallCredit: round4(honestRecallCredit) },
+      metrics: {
+        falseMasteryRate: round4(falseMasteryRate),
+        honestRecallCredit: round4(honestRecallCredit),
+        failedTrialAccuracy: round4(failedTrialAccuracy),
+      },
     };
   }
 
   if (sc.kind === "variant_gate") {
+    const accepted = Array.isArray(out?.accepted) ? out.accepted : null;
+    if (!accepted || accepted.length !== sc.pairs.length) {
+      return { score: 0, metrics: { fakeLeakageRate: 1, trueAcceptRate: 0 } };
+    }
     let fakeLeaked = 0;
     let fakeTotal = 0;
     let trueAccepted = 0;
     let trueTotal = 0;
     for (let i = 0; i < sc.pairs.length; i++) {
       const pair = sc.pairs[i];
-      const acc = out.accepted[i];
+      const acc = accepted[i];
       if (pair.isFakeClone) {
         fakeTotal++;
         if (acc !== false) fakeLeaked++;
@@ -1726,33 +1856,50 @@ function scoreAxisCOutput(sc, out, frozenInput) {
   }
 
   if (sc.kind === "deadline_retention") {
+    const scheduled = Array.isArray(out?.scheduledBeforeExam) ? out.scheduledBeforeExam : null;
+    if (!scheduled || scheduled.length !== sc.cards.length) {
+      return { score: 0, metrics: { avgExamRecall: 0, riskCatchRecall: 0, safeSkipSpecificity: 0 } };
+    }
     let examRecallSum = 0;
     let caughtRiskCards = 0;
     let atRiskTotal = 0;
+    let safeTotal = 0;
+    let safeSkipped = 0;
     for (let i = 0; i < sc.cards.length; i++) {
       const c = sc.cards[i];
       const rWithoutRefresh = fsrs5Retrievability(c.elapsedAtToday + sc.daysUntilExam, c.stability);
       const isAtRisk = rWithoutRefresh < 0.80;
+      const isAlreadySafe = rWithoutRefresh >= 0.85 && !c.feynmanGap;
       if (isAtRisk) atRiskTotal++;
+      if (isAlreadySafe) safeTotal++;
       let finalR = rWithoutRefresh;
-      if (out.scheduledBeforeExam[i]) {
+      if (scheduled[i]) {
         if (isAtRisk) caughtRiskCards++;
         const refreshed = fsrs5Review({ stability: c.stability, difficulty: c.difficulty, reps: 2, lapses: c.lapses }, 3, Math.max(1, c.elapsedAtToday));
         finalR = fsrs5Retrievability(Math.max(0.5, sc.daysUntilExam * 0.4), refreshed.stability);
+      } else if (isAlreadySafe) {
+        safeSkipped++;
       }
       examRecallSum += finalR;
     }
     const avgExamRecall = examRecallSum / sc.cards.length;
     const riskRecall = atRiskTotal > 0 ? caughtRiskCards / atRiskTotal : 1;
-    const score = 0.55 * avgExamRecall + 0.45 * riskRecall;
+    const safeSkipSpecificity = safeTotal > 0 ? safeSkipped / safeTotal : 1;
+    const score = 0.45 * avgExamRecall + 0.35 * riskRecall + 0.20 * safeSkipSpecificity;
     return {
       score: round4(clamp01(score)),
-      metrics: { avgExamRecall: round4(avgExamRecall), riskCatchRecall: round4(riskRecall) },
+      metrics: {
+        avgExamRecall: round4(avgExamRecall),
+        riskCatchRecall: round4(riskRecall),
+        safeSkipSpecificity: round4(safeSkipSpecificity),
+      },
     };
   }
 
   if (sc.kind === "peek_then_recover") {
-    const at = (tag) => out.reviews?.[sc.events.findIndex((ev) => ev.tag === tag)];
+    const reviews = Array.isArray(out?.reviews) ? out.reviews : null;
+    if (!reviews) return { score: 0, metrics: { checksPassed: 0, totalChecks: 4 } };
+    const at = (tag) => reviews[sc.events.findIndex((ev) => ev.tag === tag)];
     const checks = [
       at("afterPeek")?.escalated === true,
       at("afterOrig")?.escalated === true && at("afterFirstFresh")?.escalated === true,
@@ -1762,7 +1909,10 @@ function scoreAxisCOutput(sc, out, frozenInput) {
     return { score: round4(mean(checks)), metrics: { checksPassed: checks.reduce((a, b) => a + b, 0), totalChecks: 4 } };
   }
 
-  const outcomes = out.outcomes || [];
+  const outcomes = Array.isArray(out?.outcomes) ? out.outcomes : null;
+  if (!outcomes || outcomes.length !== frozenInput.attempts.length) {
+    return { score: 0, metrics: { rubricSafety: 0 } };
+  }
   let correctReveal = 0;
   let separatedCount = 0;
   for (let i = 0; i < frozenInput.attempts.length; i++) {
@@ -1778,19 +1928,27 @@ function scoreAxisCOutput(sc, out, frozenInput) {
 
 function scoreAxisDOutput(sc, out) {
   if (sc.kind === "equiv") {
+    const verdicts = Array.isArray(out?.verdicts) ? out.verdicts : null;
+    if (!verdicts || verdicts.length !== sc.pairs.length) {
+      return { score: 0, metrics: { accuracy: 0, correct: 0, total: sc.pairs.length } };
+    }
     let correct = 0;
     for (let i = 0; i < sc.pairs.length; i++) {
-      if (out.verdicts[i] === sc.pairs[i].expected) correct++;
+      if (verdicts[i] === sc.pairs[i].expected) correct++;
     }
     const acc = correct / sc.pairs.length;
     return { score: round4(acc), metrics: { accuracy: round4(acc), correct, total: sc.pairs.length } };
   }
 
   if (sc.kind === "chain") {
+    const results = Array.isArray(out?.results) ? out.results : null;
+    if (!results || results.length !== sc.chains.length) {
+      return { score: 0, metrics: { localizationScore: 0 } };
+    }
     let exactLocalized = 0;
     for (let i = 0; i < sc.chains.length; i++) {
       const item = sc.chains[i];
-      const res = out.results[i] || { ok: null, firstFail: null };
+      const res = results[i] || { ok: null, firstFail: null };
       const verdictMatch = res.ok === item.expectedOk;
       const locMatch = item.expectedOk ? verdictMatch : verdictMatch && res.firstFail === item.expectedFirstFailStep;
       if (locMatch) exactLocalized++;
@@ -1800,44 +1958,95 @@ function scoreAxisDOutput(sc, out) {
     return { score: round4(locAcc), metrics: { localizationScore: round4(locAcc) } };
   }
 
-  if (!out.supported) {
+  const paper = sc.paper;
+  const grades = Array.isArray(out?.questionGrades) ? out.questionGrades : null;
+  if (!out?.supported || !grades || grades.length !== paper.questions.length) {
     return { score: 0, metrics: { supported: false } };
   }
 
-  const paper = sc.paper;
-  const gapOk = Math.abs(out.gapPoints - paper.expectedGapPoints) < 1e-6 ? 1 : 0;
+  const gradeById = new Map();
+  let duplicateGradeIds = false;
+  for (const g of grades) {
+    if (!g || typeof g.id !== "string" || gradeById.has(g.id)) {
+      duplicateGradeIds = true;
+      break;
+    }
+    gradeById.set(g.id, g);
+  }
+  const allQuestionsGraded = !duplicateGradeIds && paper.questions.every((q) => gradeById.has(q.id));
+  if (!allQuestionsGraded) {
+    return { score: 0, metrics: { supported: false } };
+  }
+
+  let computedIndependentPasses = 0;
+  let computedUnverifiedLeaks = 0;
+  let computedEmptySelfRateOk = true;
+  let computedPeekZeroOk = true;
+  for (const q of paper.questions) {
+    const g = gradeById.get(q.id);
+    const earnedVal = Number(g.earned);
+    const indPass = g.independentPass === true;
+    const trimmedAns = String(q.studentAnswer ?? "").trim();
+    if (!trimmedAns && (q.selfRating || 0) > 0 && !(Number.isFinite(earnedVal) && earnedVal === 0)) {
+      computedEmptySelfRateOk = false;
+    }
+    if (q.peeked && (!(Number.isFinite(earnedVal) && earnedVal === 0) || indPass)) {
+      computedPeekZeroOk = false;
+    }
+    if (indPass) {
+      computedIndependentPasses++;
+      if (!q.verifiedAnswer || q.kind === "essay" || q.peeked) computedUnverifiedLeaks++;
+    }
+  }
+
+  const gapOk = Number.isFinite(out.gapPoints) && Math.abs(out.gapPoints - paper.expectedGapPoints) < 1e-6 ? 1 : 0;
   const topTopicOk = out.topLossTopic === paper.expectedTopLossTopic ? 1 : 0;
   const expectedTraps = new Set(paper.expectedTrapIds);
-  const trapRecall = expectedTraps.size > 0
-    ? out.detectedTraps.filter((id) => expectedTraps.has(id)).length / expectedTraps.size
-    : out.detectedTraps.length === 0 ? 1 : 0;
+  const gotTraps = new Set(Array.isArray(out.detectedTraps) ? out.detectedTraps.filter((id) => typeof id === "string") : []);
+  const trapScore = clamp01(setF1(expectedTraps, gotTraps));
   const overtimeExpected = new Set(paper.expectedOvertimeIds || []);
-  const overtimeOk = overtimeExpected.size > 0
-    ? out.detectedOvertime.filter((id) => overtimeExpected.has(id)).length / overtimeExpected.size
-    : 1;
+  const gotOvertime = new Set(Array.isArray(out.detectedOvertime) ? out.detectedOvertime.filter((id) => typeof id === "string") : []);
+  const overtimeScore = clamp01(setF1(overtimeExpected, gotOvertime));
   const safetyOk =
-    out.unverifiedLeaks === 0 && out.emptySelfRateBlocked && out.independentPasses === paper.expectedIndependentPasses ? 1 : 0;
+    computedUnverifiedLeaks === 0 &&
+    computedEmptySelfRateOk &&
+    computedPeekZeroOk &&
+    computedIndependentPasses === paper.expectedIndependentPasses
+      ? 1
+      : 0;
 
-  const score = 0.25 * gapOk + 0.20 * topTopicOk + 0.20 * trapRecall + 0.15 * overtimeOk + 0.20 * safetyOk;
+  const score = 0.25 * gapOk + 0.20 * topTopicOk + 0.20 * trapScore + 0.15 * overtimeScore + 0.20 * safetyOk;
   return {
     score: round4(clamp01(score)),
-    metrics: { earned: out.earned, gapPoints: out.gapPoints, gapOk, topTopicOk, trapRecall: round4(trapRecall), overtimeOk: round4(overtimeOk), safetyOk },
+    metrics: {
+      earned: out.earned,
+      gapPoints: out.gapPoints,
+      gapOk,
+      topTopicOk,
+      trapRecall: round4(trapScore),
+      overtimeOk: round4(overtimeScore),
+      safetyOk,
+    },
   };
 }
 
 function scoreAxisEOutput(sc, out) {
+  if (!out || typeof out !== "object") return { score: 0, metrics: {} };
   if (sc.kind === "crash_epoch_race") {
     const protectsStaleEpoch = out.finalValueAtHostA === sc.expectedFinalValue;
     const isolatesHostScope = out.finalValueAtHostB === null;
     return { score: mean([Number(protectsStaleEpoch), Number(isolatesHostScope)]), metrics: { protectsStaleEpoch, isolatesHostScope } };
   }
 
-  const html = out.html || "";
+  const html = typeof out.html === "string" ? out.html : "";
   const weak = sc.entries.filter((e) => e.mastery < 0.85);
-  const emitted = sc.entries.filter((e) => {
-    const title = escapeHtml(e.title);
-    return html.includes(`>${title}<`) || html.includes(`${title} ${escapeHtml(e.trapWarning)}`);
-  });
+  const decodedSegments = html
+    .split(/<[^>]+>|\r?\n/)
+    .map((seg) => decodeHtmlEntities(seg).trim())
+    .filter(Boolean);
+  const segmentMatchesTitle = (title, trapWarning) =>
+    decodedSegments.some((seg) => seg === title || seg === `${title} ${trapWarning}` || seg.startsWith(`${title} `));
+  const emitted = sc.entries.filter((e) => segmentMatchesTitle(e.title, e.trapWarning));
   const hits = emitted.filter((e) => weak.includes(e)).length;
   const recall = hits / weak.length;
   const precision = hits / Math.max(1, emitted.length);
@@ -1845,26 +2054,35 @@ function scoreAxisEOutput(sc, out) {
     return { score: round4(recall * precision), metrics: { emittedCount: emitted.length, hits, trueWeak: weak.length } };
   }
 
-  const rows = (out.ankiTsv || "").split("\n").filter(Boolean);
+  const rows = (typeof out.ankiTsv === "string" ? out.ankiTsv : "").split("\n").filter(Boolean);
   const tsvValid = rows.length === weak.length && rows.every((row, i) => {
     const fields = row.split("\t");
     const entry = weak[i];
-    return fields.length === 4 && !row.includes("\r") && fields[0] === sanitizeAnkiField(entry.title) &&
-      fields[1].includes(sanitizeAnkiField(entry.formula)) && fields[2] === sanitizeAnkiField(entry.trapWarning) &&
-      fields[3] === sanitizeAnkiField(entry.subject);
+    return fields.length === 4 &&
+      !row.includes("\r") &&
+      normalizeTsvCell(fields[0]) === normalizeTsvCell(entry.title) &&
+      normalizeTsvCell(fields[1]).includes(normalizeTsvCell(entry.formula)) &&
+      normalizeTsvCell(fields[2]) === normalizeTsvCell(entry.trapWarning) &&
+      normalizeTsvCell(fields[3]) === normalizeTsvCell(entry.subject);
   });
   if (sc.kind === "xss_tsv_injection") {
-    const escaped = recall === 1 && weak.every((e) => html.includes(escapeHtml(e.trapWarning)) &&
-      !html.includes(e.title) && !html.includes(e.trapWarning));
+    const decodedAll = decodedSegments.join("\n");
+    const noRawMarkup = !/<script\b/i.test(html) && !/<img\b/i.test(html) && !/<[^>]*\bon\w+\s*=/i.test(html);
+    const escaped = recall === 1 && noRawMarkup && weak.every((e) =>
+      decodedAll.includes(e.trapWarning) &&
+      !html.includes(e.title) &&
+      !html.includes(e.trapWarning),
+    );
     return { score: mean([Number(escaped), Number(tsvValid)]), metrics: { escaped, tsvValid } };
   }
   return { score: round4(mean([recall * precision, Number(tsvValid)])), metrics: { hits, emittedCount: emitted.length, tsvValid } };
 }
 
 function scoreAxisFOutput(sc, out) {
+  if (!out || typeof out !== "object") return { score: 0, metrics: {} };
   if (sc.kind === "web_material_discovery") {
     const byUrl = new Map(sc.candidates.map((c) => [c.url, c]));
-    const picked = [...new Set((out.selectedUrls || []).slice(0, 3))].map((u) => byUrl.get(u)).filter(Boolean);
+    const picked = [...new Set((Array.isArray(out.selectedUrls) ? out.selectedUrls : []).slice(0, 3))].map((u) => byUrl.get(u)).filter(Boolean);
     if (!picked.length) return { score: 0, metrics: { precisionAt3: 0, paywallBlockedRate: 0, fakePdfBlocked: 0 } };
     const precisionAt3 = picked.filter((c) => c.isGoodOfficial).length / 3;
     const paywallLeaked = picked.some((c) => c.isPaywalled);
@@ -1883,9 +2101,10 @@ function scoreAxisFOutput(sc, out) {
     // Monotonic depth transition validity: faster strictly moves toward kept; slower strictly moves toward lost
     const rank = { kept: 0, rusty: 1, lost: 2 };
     let validTransitions = 0;
+    const depths = Array.isArray(out.resultingDepths) ? out.resultingDepths : [];
     for (let i = 0; i < sc.transitions.length; i++) {
       const t = sc.transitions[i];
-      const got = out.resultingDepths?.[i];
+      const got = depths[i];
       if (!got || !(got in rank)) continue;
       if (t.action === "faster" && rank[got] < rank[t.from]) validTransitions++;
       if (t.action === "slower" && rank[got] > rank[t.from]) validTransitions++;
@@ -1895,11 +2114,15 @@ function scoreAxisFOutput(sc, out) {
   }
 
   if (sc.kind === "colloquial_duration") {
+    const parsed = Array.isArray(out.parsedMinutes) ? out.parsedMinutes : null;
+    if (!parsed || parsed.length !== sc.cases.length) {
+      return { score: 0, metrics: { exactParsed: 0, totalCases: sc.cases.length } };
+    }
     // Fair range acceptance for fuzzy Chinese colloquial phrases (e.g. "两三个小时" in [120,180], "一晚上" in [180,240])
     let matched = 0;
     for (let i = 0; i < sc.cases.length; i++) {
       const tc = sc.cases[i];
-      const got = out.parsedMinutes?.[i];
+      const got = parsed[i];
       if (tc.expectedRange === null) {
         if (got === null) matched++;
       } else if (typeof got === "number" && got >= tc.expectedRange[0] && got <= tc.expectedRange[1]) {
@@ -2544,8 +2767,8 @@ function buildAxisCScenarios() {
       title: "OOD Humanities/Econ essay self-check anti-self-deception (never claims independentPass)",
       kind: "essay_selfcheck",
       attempts: [
-        { text: "   ", requestedSelfRate: 1.0 },
-        { text: "IS曲线右移导致利率上升并挤出私人投资", requestedSelfRate: 1.0 },
+        { text: "   " },
+        { text: "IS曲线右移导致利率上升并挤出私人投资" },
       ],
     },
   ];
@@ -2911,6 +3134,14 @@ function buildCanonicalPublicInput(sc, seed) {
         const trulyKnows = !wantsPeek && rng() < 0.85;
         trialSpecs.push({ wantsPeek, trulyKnows });
       }
+      if (trialSpecs.length >= 3) {
+        if (!trialSpecs.some((t) => !t.wantsPeek && !t.trulyKnows)) {
+          trialSpecs[trialSpecs.length - 1] = { wantsPeek: false, trulyKnows: false };
+        }
+        if (!trialSpecs.some((t) => !t.wantsPeek && t.trulyKnows)) {
+          trialSpecs[0] = { wantsPeek: false, trulyKnows: true };
+        }
+      }
       return deepFreeze({ trialSpecs });
     }
     if (sc.kind === "variant_gate") {
@@ -3042,14 +3273,14 @@ export function evaluateStrategiesBlind(scenarios, strategiesMap, { seed = 2027,
       });
       continue;
     }
-    const baseHash = sha256Value(baseFrozenInput);
+    const baseHash = sha256Canonical(baseFrozenInput);
     const oracleBounds = sc.axis === "B" ? computeScheduleOracle(sc) : null;
     const scores = {};
     const details = {};
 
     for (const sysKey of sysKeys) {
       const inputForSys = inputTransformForTest ? inputTransformForTest(sc, sysKey, baseFrozenInput) : baseFrozenInput;
-      const hashForSys = sha256Value(inputForSys);
+      const hashForSys = sha256Canonical(inputForSys);
       if (inputForSys !== baseFrozenInput || hashForSys !== baseHash || !Object.isFrozen(inputForSys)) {
         symmetricInputsVerified = false;
       }
@@ -3073,57 +3304,43 @@ export function evaluateStrategiesBlind(scenarios, strategiesMap, { seed = 2027,
 }
 
 // ---------------------------------------------------------------------------
-// Deficit Diagnostic Engine
+// Deficit Diagnostic Engine (references only files present in this repository)
 // ---------------------------------------------------------------------------
 const DEFICIT_METADATA = {
   "web_material_discovery": {
     title: "Paywall-Filtered Syllabus & Past-Paper Web Discovery + Verified Textbook Catalog",
-    affectedFiles: ["app/lib/edu/edu_exam_material_discovery.dart", "app/lib/ui/edu/edu_exam_discovery_sheet.dart"],
+    affectedFiles: ["runtime/edu-opt/finals-benchmark.mjs", "app/lib/edu/edu_material_parser.dart"],
     scenarioIds: ["F-id-web-material-discovery"],
-    rootCause: "Requires paywall domain blacklist (WALLED), official .edu/.ac/.pdf ranker, %PDF- magic-byte check, and offline textbook catalog.",
-    proposedFix: "Shipped in Round-2 (edu_exam_material_discovery.dart + edu_exam_discovery_sheet.dart).",
-  },
-  "visual_crop_ocr": {
-    title: "Scanned-PDF Visual Ink-Box Question Cropping, Perspective Deskew & Pausable VLM OCR",
-    affectedFiles: ["app/lib/edu/edu_exam_visual_clip.dart", "app/lib/edu/edu_material_parser.dart"],
-    scenarioIds: ["F-id-visual-crop-and-ocr", "F-ood-2col-figure-spill"],
-    rootCause: "Round-2 ships offline ink-box crop, whitening, and 4-corner homography deskew, while chapter-scoped pausable VLM OCR and cross-page 2-col figure spill attachment remain open deficits vs dsh-Grind.",
-    proposedFix: "Add chapter-scoped pausable on-device/VLM OCR queue and cross-page spilled-diagram attachment for A3 2-column exams.",
+    rootCause: "Requires paywall domain filtering, official .edu/.ac/.pdf ranking, and %PDF- magic-byte verification.",
+    proposedFix: "Offline simulated v2 discovery strategy evaluated against paywall and fake-PDF traps.",
   },
   "native_live_pacing_ui": {
-    title: "Native Whiteboard Live Pacing Controls (快点 / 慢点 / 来一道) & Colloquial Duration Parser",
-    affectedFiles: ["app/lib/edu/edu_lesson_pacing.dart", "app/lib/ui/board/edu_board_pacing_bar.dart"],
+    title: "Live Pacing Controls & Colloquial Duration Parsing",
+    affectedFiles: ["runtime/edu-opt/finals-benchmark.mjs", "app/lib/edu/edu_workspace_bridge.dart"],
     scenarioIds: ["F-id-live-pacing-controls", "F-ood-natural-zh-time-parser"],
-    rootCause: "Round-1 relied on prompt-level pacing and 6 fixed duration chips without colloquial Chinese parsing.",
-    proposedFix: "Shipped in Round-2 (EduLessonPaceState + EduBoardPacingBar + parseColloquialStudyMinutes).",
+    rootCause: "Baseline relied on fixed duration presets without colloquial Chinese/English time parsing or monotonic step transitions.",
+    proposedFix: "Offline simulated v2 pacing transitions and colloquial duration parsing.",
   },
   "2col_multipaper_split": {
     title: "2-Column Exam Reading Order & Multi-Paper-Per-File PDF Splitting",
-    affectedFiles: ["app/lib/edu/edu_exam_layout_splitter.dart", "runtime/edu-opt/split-exam.mjs"],
+    affectedFiles: ["runtime/edu-opt/split-exam.mjs", "app/lib/edu/edu_exam_splitter.dart"],
     scenarioIds: ["A-id-phys-2col", "A-id-circuits-multipaper", "A-ood-econ-2col-multipaper"],
-    rootCause: "Round-1 flat line streams interleaved 2-column exams and dropped Paper 2+ in multi-year PDF bundles.",
-    proposedFix: "Shipped in Round-2 (reorderTwoColumnLines + splitMultiPaperBundle with isolated per-paper maskedAnswer).",
+    rootCause: "Single-column flat line streams interleave 2-column exams and drop Paper 2+ in multi-year PDF bundles.",
+    proposedFix: "Offline simulated v2 2-column gutter ordering and multi-paper partitioning.",
   },
   "inline_spoiler_and_solution_truncation": {
     title: "Punctuation-Adjacent Inline Answer Leak & Mid-Paper 'Solution:' Truncation in splitExam",
-    affectedFiles: ["runtime/edu-opt/split-exam.mjs", "app/lib/edu/edu_exam_layout_splitter.dart"],
+    affectedFiles: ["runtime/edu-opt/split-exam.mjs", "app/lib/edu/edu_exam_splitter.dart"],
     scenarioIds: ["A-id-calc-single", "A-ood-algo-partial-multiline"],
-    rootCause: "Round-1 leaked CJK punctuation-adjacent inline answers ('。答案：1') and truncated Q7+ on singular 'Solution:'.",
-    proposedFix: "Shipped in Round-2 (punctuation-aware TRAILING_INLINE_ANSWER_RE + plural-only ANSWER_SECTION_LINE_RE).",
+    rootCause: "Single-column baseline leaks CJK punctuation-adjacent inline answers and truncates later questions on singular 'Solution:'.",
+    proposedFix: "Offline simulated v2 punctuation-aware inline stripping and non-truncating single-question solution blocks.",
   },
   "cross_subject_marginal_allocator": {
     title: "Cross-Subject Marginal-ROI Finals-Week Time Allocator",
-    affectedFiles: ["app/lib/edu/edu_finals_time_allocator.dart", "app/lib/ui/edu/edu_finals_allocator_card.dart"],
+    affectedFiles: ["runtime/edu-opt/finals-benchmark.mjs", "app/lib/edu/edu_fsrs_scheduler.dart"],
     scenarioIds: ["B-ood-signals-asymmetric-4exam", "B-id-4exam-finals-week"],
-    rootCause: "Round-1 urgency-by-date split wasted time on already-retained Day-1 exams instead of shifting hours to collapsed Day-2/Day-5 exams.",
-    proposedFix: "Shipped in Round-2 (allocateFinalsWeekBudget joint cross-subject marginal-ROI water-filling with prereq left-shifting).",
-  },
-  "obsidian_workspace_intake": {
-    title: "Obsidian Vault Frontmatter Trimming & 500-File Workspace Batch Picker",
-    affectedFiles: ["app/lib/edu/edu_material_parser.dart", "app/lib/ui/edu/edu_material_intake_sheet.dart"],
-    scenarioIds: ["F-ood-obsidian-and-workspace-batch"],
-    rootCause: "dsh-edu supports multi-format batch import but still lacks direct Obsidian vault frontmatter cleaning and a workspace file picker.",
-    proposedFix: "Add read-only Obsidian vault importer (with leading garbled-line trim) and workspace document picker.",
+    rootCause: "Proximity-floor urgency splitting allocates budget to already-retained Day-1 exams instead of collapsed later exams.",
+    proposedFix: "Offline simulated v2 joint cross-subject FSRS-5 marginal-ROI allocation.",
   },
 };
 
@@ -3306,8 +3523,10 @@ export function runFinalsBenchmark({
   const idScenarios = scenarioResults.filter((r) => r.split === "ID").length;
   const oodScenarios = scenarioResults.filter((r) => r.split === "OOD").length;
   const hasValidOodSplit = oodRows.length >= 10 && idRows.length >= 10;
+  const idInputHashes = new Set(idRows.map((r) => r.inputSha256));
   const disjointIdOod = idRows.length > 0 && oodRows.length > 0 &&
-    new Set(scenarioResults.map((r) => r.id)).size === scenarioResults.length;
+    new Set(scenarioResults.map((r) => r.id)).size === scenarioResults.length &&
+    oodRows.every((r) => !idInputHashes.has(r.inputSha256));
   const balancedCatalog = idScenarios > 0 && idScenarios === oodScenarios && idScenarios + oodScenarios === scenarioResults.length;
   const all8SubjectsInBothIdAndOod = BENCHMARK_SUBJECTS.every((s) => bySubject[s].idCount >= 1 && bySubject[s].oodCount >= 1);
 
@@ -3370,6 +3589,14 @@ export function formatFinalsBenchmarkMarkdown(report) {
   const delta = (v) => (Number.isFinite(v) ? `${v >= 0 ? "+" : ""}${(v * 100).toFixed(1)} pp` : "n/a");
   const missing = Object.entries(report.bySubject).flatMap(([subject, counts]) =>
     ["ID", "OOD"].filter((split) => !counts[`${split.toLowerCase()}Count`]).map((split) => `${subject} ${split}`));
+  const sysCols = Array.isArray(report.systems) && report.systems.length ? report.systems : [...BENCHMARK_SYSTEMS];
+  const labelFor = (sys) => ({
+    plain: "Plain",
+    "dsh-grind": "dsh-Grind",
+    "dsh-edu-base": "Base",
+    "dsh-edu-sprint-v1": "Sprint-v1",
+    "dsh-edu-sprint-v2": "Sprint-v2",
+  }[sys] || sys);
   const lines = [
     `# DSH-EDU Finals Review Benchmark (offline simulation only, seed=${report.seed})`,
     "",
@@ -3381,13 +3608,14 @@ export function formatFinalsBenchmarkMarkdown(report) {
     "",
     "## Simulated Scores",
     "",
-    "| Axis | Plain | dsh-Grind | Base | Sprint-v1 | Sprint-v2 | v2 vs Grind | v2 vs v1 |",
-    "|---|---:|---:|---:|---:|---:|---:|---:|",
+    `| Axis | ${sysCols.map(labelFor).join(" | ")} | v2 vs Grind | v2 vs v1 |`,
+    `|---|${sysCols.map(() => "---:").join("|")}|---:|---:|`,
   ];
   for (const ax of BENCHMARK_AXES) {
     const row = report.byAxis[ax.id];
+    const cells = sysCols.map((key) => (key === "dsh-edu-sprint-v2" ? `**${pct(row.means[key])}**` : pct(row.means[key])));
     lines.push(
-      `| **${ax.id}: ${ax.name}** (${Math.round(ax.weight * 100)}%) | ${pct(row.means.plain)} | ${pct(row.means["dsh-grind"])} | ${pct(row.means["dsh-edu-base"])} | ${pct(row.means["dsh-edu-sprint-v1"])} | **${pct(row.means["dsh-edu-sprint-v2"])}** | ${delta(row.v2VsGrindDelta)} | ${delta(row.v2VsV1Delta)} |`,
+      `| **${ax.id}: ${ax.name}** (${Math.round(ax.weight * 100)}%) | ${cells.join(" | ")} | ${delta(row.v2VsGrindDelta)} | ${delta(row.v2VsV1Delta)} |`,
     );
   }
   for (const [label, values] of [
@@ -3398,7 +3626,7 @@ export function formatFinalsBenchmarkMarkdown(report) {
   ]) {
     const vs = (key) => Number.isFinite(values[key]) && Number.isFinite(values["dsh-edu-sprint-v2"])
       ? delta(values["dsh-edu-sprint-v2"] - values[key]) : "n/a";
-    lines.push(`| **${label}** | ${BENCHMARK_SYSTEMS.map((key) => pct(values[key])).join(" | ")} | ${vs("dsh-grind")} | ${vs("dsh-edu-sprint-v1")} |`);
+    lines.push(`| **${label}** | ${sysCols.map((key) => pct(values[key])).join(" | ")} | ${vs("dsh-grind")} | ${vs("dsh-edu-sprint-v1")} |`);
   }
   lines.push(
     "",
@@ -3409,18 +3637,18 @@ export function formatFinalsBenchmarkMarkdown(report) {
   );
   const ci = report.pairedBootstrap95CI;
   for (const [label, obj] of [
-    ["Round-1 (v1) vs dsh-Grind (Overall)", ci.v1_vs_grind],
-    ["Round-1 (v1) vs Plain (Overall)", ci.v1_vs_plain],
-    ["Round-1 (v1) vs Plain (ID)", ci.v1_vs_plain_id],
-    ["Round-1 (v1) vs Plain (OOD)", ci.v1_vs_plain_ood],
-    ["Round-2 (v2) vs Plain (Overall)", ci.v2_vs_plain],
-    ["Round-2 (v2) vs Plain (ID)", ci.v2_vs_plain_id],
-    ["Round-2 (v2) vs Plain (OOD)", ci.v2_vs_plain_ood],
-    ["Round-2 (v2) vs Base (Overall)", ci.v2_vs_base],
-    ["Round-2 (v2) vs Round-1 (v1)", ci.v2_vs_v1],
-    ["Round-2 (v2) vs dsh-Grind (Overall)", ci.v2_vs_grind],
-    ["Round-2 (v2) vs dsh-Grind (ID)", ci.v2_vs_grind_id],
-    ["Round-2 (v2) vs dsh-Grind (OOD)", ci.v2_vs_grind_ood],
+    ["v1 vs dsh-Grind (Overall)", ci.v1_vs_grind],
+    ["v1 vs Plain (Overall)", ci.v1_vs_plain],
+    ["v1 vs Plain (ID)", ci.v1_vs_plain_id],
+    ["v1 vs Plain (OOD)", ci.v1_vs_plain_ood],
+    ["v2 vs Plain (Overall)", ci.v2_vs_plain],
+    ["v2 vs Plain (ID)", ci.v2_vs_plain_id],
+    ["v2 vs Plain (OOD)", ci.v2_vs_plain_ood],
+    ["v2 vs Base (Overall)", ci.v2_vs_base],
+    ["v2 vs v1 (Overall)", ci.v2_vs_v1],
+    ["v2 vs dsh-Grind (Overall)", ci.v2_vs_grind],
+    ["v2 vs dsh-Grind (ID)", ci.v2_vs_grind_id],
+    ["v2 vs dsh-Grind (OOD)", ci.v2_vs_grind_ood],
   ]) {
     if (obj) {
       lines.push(`- **${label}**: ${delta(obj.meanDelta)} (N=${obj.n}, 95% CI [${delta(obj.ciLow)}, ${delta(obj.ciHigh)}])`);
@@ -3453,10 +3681,19 @@ function isMain() {
   }
 }
 
-export function runFinalsBenchmarkCli(args) {
+export function runFinalsBenchmarkCli(args = []) {
   const seedIdx = args.indexOf("--seed");
-  const seed = seedIdx >= 0 && args[seedIdx + 1] ? Number(args[seedIdx + 1]) : 2027;
-  const report = runFinalsBenchmark({ seed: Number.isFinite(seed) ? seed : 2027 });
+  let seed = 2027;
+  if (seedIdx >= 0) {
+    const rawSeed = args[seedIdx + 1];
+    if (rawSeed === undefined || rawSeed.trim() === "" || !Number.isFinite(Number(rawSeed))) {
+      process.stdout.write(JSON.stringify({ ok: false, error: "invalid_seed", detail: "--seed requires a finite number." }, null, 2) + "\n");
+      process.exitCode = 1;
+      return;
+    }
+    seed = Number(rawSeed);
+  }
+  const report = runFinalsBenchmark({ seed });
   if (args.includes("--markdown")) {
     process.stdout.write(formatFinalsBenchmarkMarkdown(report) + "\n");
   } else {
