@@ -279,6 +279,19 @@ void main() {
     expect(insert.sessionId, 'current');
   });
 
+  testWidgets('narrow archive route drops late grading attachment after active session switches', (tester) async {
+    final container = await pump(tester);
+    final body = tester.widget<EduBookshelfDrawerBody>(find.byType(EduBookshelfDrawerBody));
+    body.onOpenBoard!(body.subjects.first.boards.single);
+    await pumpFrames(tester);
+    final page = tester.widget<EduBoardPage>(find.byType(EduBoardPage));
+    container.read(currentSessionProvider.notifier).select('other-session');
+    await pumpFrames(tester);
+    final image = DraftAttachment.sniff('late_ink.png', tinyPng);
+    page.onSubmitInkVision!(image, '请批改手写答案');
+    expect(container.read(composerInsertProvider), isNull);
+  });
+
   testWidgets('1280x800 shelf pins the selected archive even when the active chat has the same board ID', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1280, 800);

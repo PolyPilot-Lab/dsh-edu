@@ -1872,8 +1872,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
-  void _injectInkVision(DraftAttachment snapshot, String prompt) {
-    if (!mounted) return;
+  void _injectInkVision(String hostScope, String? sessionId, DraftAttachment snapshot, String prompt) {
+    if (!_ownsComposer(hostScope, sessionId)) return;
     if (!_addDrafts([snapshot])) return;
     _revealBoardComposer();
     _compose(prompt, quoteChip: false);
@@ -2337,7 +2337,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       onFollowUp: routeFollowUp,
       followUpRunning: followUpRunning,
       study: study,
-      onSubmitInkVision: _injectInkVision,
+      onSubmitInkVision: (snapshot, prompt) => _injectInkVision(boardHost, sessionId, snapshot, prompt),
       callConversationFactory: _eduBoardCallFactory,
     );
 
@@ -3814,7 +3814,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       curve: Curves.easeOutCubic,
       child: EduBoardSplitHostScope(
         canSplit: splitCapable,
-        onSubmitInkVision: _injectInkVision,
+        onSubmitInkVision: (snapshot, prompt) => _injectInkVision(hostScope, sessionId, snapshot, prompt),
         onFollowUp: edu && !readOnly ? _followUpFor(sessionId) : null,
         child: Builder(
           builder: (railContext) {
@@ -4663,7 +4663,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               _quote(hostScope, sessionId, passage);
             },
             onFollowUp: _followUpFor(sessionId),
-            onSubmitInkVision: _injectInkVision,
+            onSubmitInkVision: (snapshot, prompt) => _injectInkVision(hostScope, sessionId, snapshot, prompt),
             callConversationFactory: _eduBoardCallFactory,
           )
         : null;
