@@ -1,11 +1,14 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/edu/edu_cheatsheet_exporter.dart';
 import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
 import 'package:dsh_app/ui/board/edu_board_curtain.dart';
+import 'package:dsh_app/ui/board/edu_board_page.dart';
 import 'package:dsh_app/ui/board/edu_board_study.dart';
 import 'package:dsh_app/ui/board/edu_closed_book_gate.dart';
 import 'package:dsh_app/ui/edu/edu_cheatsheet_sheet.dart';
@@ -13,6 +16,7 @@ import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 Widget _wrap(Widget child) => MaterialApp(
   localizationsDelegates: L10n.localizationsDelegates,
@@ -31,6 +35,140 @@ Widget _wrap(Widget child) => MaterialApp(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('real board waits for exposure, retries and shares only the visible steps with the cram sheet', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.binding.setSurfaceSize(const Size(960, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final dir = Directory.systemTemp.createTempSync('edu-board-gate-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File.fromUri(dir.uri.resolve('ledger.json'));
+    await StudyLedgerLocalWriter.forFile(resolveFile: () async => file).recordAssist(
+      key: 'other/question',
+      sessionId: 'other',
+      note: 'SecretUnrelatedNote',
+    );
+    final pending = Completer<File?>();
+    var writes = 0;
+    final writer = StudyLedgerLocalWriter.forFile(
+      resolveFile: () async => switch (++writes) {
+        1 => pending.future,
+        2 => throw const FileSystemException('no storage'),
+        _ => file,
+      },
+    );
+    final container = ProviderContainer(
+      overrides: [
+        studyLedgerFileProvider.overrideWith((_) => file),
+        studyLedgerWriterProvider.overrideWithValue(writer),
+      ],
+    );
+    addTearDown(container.dispose);
+    final doc = parseEduBoardMap({
+      'id': 'tracked-board',
+      'title': '复测白板',
+      'ledgerKey': 'math/original',
+      'steps': [
+        {
+          'id': 'first',
+          'kind': 'concept',
+          'body': 'VisibleDerivation',
+          'closedBook': {
+            'variantKey': 'math/variant',
+            'stem': '1+1=?',
+            'expectedAnswer': '2',
+            'hint': 'PrivateHint',
+          },
+        },
+        {'id': 'second', 'kind': 'result', 'body': 'SecretBody', 'formula': 'SecretFormula'},
+      ],
+    })!;
+    final results = <EduClosedBookResult>[];
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          localizationsDelegates: L10n.localizationsDelegates,
+          supportedLocales: L10n.supportedLocales,
+          locale: const Locale('zh'),
+          theme: buildLightTheme(),
+          home: EduBoardPage(doc: doc, study: EduBoardStudy(container, 'session'), onClosedBookResult: results.add),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> tap(String id) async {
+      final target = find.byKey(ValueKey(id));
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('edu-board-closed-book');
+    final gate = find.byType(EduClosedBookGatePanel);
+    final route = ModalRoute.of(tester.element(gate))! as ModalBottomSheetRoute<void>;
+    expect(route.barrierColor.a, 1);
+    expect(route.enableDrag, isFalse);
+    final preview = find.descendant(of: gate, matching: find.textContaining('VisibleDerivation'));
+    const peek = 'edu-board-curtain-peek-btn';
+    await tester.tap(find.byKey(const ValueKey(peek)));
+    await tester.tap(find.byKey(const ValueKey(peek)));
+    await tester.pump();
+    expect(writes, 1);
+    expect(preview, findsNothing);
+    expect(results, isEmpty);
+    pending.complete(null);
+    await tester.pumpAndSettle();
+    expect(find.text('辅助记录未保存，请重试。'), findsOneWidget);
+    expect(preview, findsNothing);
+    await tap(peek);
+    expect(writes, 2);
+    expect(preview, findsNothing);
+    expect(results, isEmpty);
+    await tap(peek);
+    expect(writes, 3);
+    expect(results.single.outcome, EduGateOutcome.peekedHint);
+    expect(preview, findsOneWidget);
+    expect(find.descendant(of: gate, matching: find.textContaining('Secret')), findsNothing);
+    final ledger = StudyLedger.parse(file.readAsStringSync());
+    for (final key in ['math/original', 'math/variant']) {
+      expect(ledger.findByKey(key)?.assisted, isTrue);
+    }
+    await tap('edu-board-curtain-recover-btn');
+    expect(preview, findsNothing);
+    expect(find.text('PrivateHint'), findsNothing);
+    await tap(peek);
+    expect(results, hasLength(1));
+    await tester.enterText(find.byKey(const ValueKey('edu-closed-book-calc-input')), '2');
+    await tester.pump();
+    await tap('edu-closed-book-submit');
+    expect(results.last.outcome, EduGateOutcome.peekedHint);
+    expect(writes, 3);
+    await tap('edu-closed-book-open-cheatsheet');
+    final sheet = tester.widget<EduCheatSheetSheet>(find.byType(EduCheatSheetSheet));
+    expect(sheet.entries.single.keyIdea, contains('VisibleDerivation'));
+    final exported = EduCheatSheetExporter.exportMarkdown(sheet.entries);
+    expect(exported, isNot(contains('Secret')));
+    expect(exported, isNot(contains('PrivateHint')));
+
+    await tap('edu-cheatsheet-close');
+    await tap('edu-closed-book-done-close');
+    await tap('edu-board-closed-book');
+    expect(find.text('PrivateHint'), findsNothing);
+    await tap(peek);
+    expect(preview, findsOneWidget);
+    await tap('edu-board-curtain-recover-btn');
+    final previousWrites = writes;
+    final selected = container.read(currentSessionProvider);
+    container.read(currentSessionProvider.notifier)
+      ..select('other')
+      ..select(selected);
+    await tap(peek);
+    expect(preview, findsNothing);
+    expect(writes, previousWrites);
+  });
 
   group('EduBoardCurtain', () {
     testWidgets('defaults to covered ON, obscures hidden board, and logs peek strictly ONCE irreversibly', (
@@ -164,6 +302,32 @@ void main() {
       hint: '分子分母同除以 4',
     );
 
+    testWidgets('a late approval cannot lift the next task curtain or accept a pending answer', (tester) async {
+      final pending = Completer<bool>();
+      final results = <EduClosedBookResult>[];
+      Widget gate(EduClosedBookTask task) => _wrap(
+        EduClosedBookGatePanel(
+          task: task,
+          boardPreview: const Text('Preview'),
+          beforePeekBoard: () => pending.future,
+          onCompleted: results.add,
+        ),
+      );
+      await tester.pumpWidget(gate(calcTask));
+      await tester.enterText(find.byKey(const ValueKey('edu-closed-book-calc-input')), '3/8');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-board-curtain-peek-btn')));
+      await tester.pump();
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+      expect(results, isEmpty);
+      await tester.pumpWidget(gate(const EduClosedBookTask(variantKey: 'next', originalKey: 'other', stem: 'Next')));
+      pending.complete(true);
+      await tester.pumpAndSettle();
+      expect(find.text('Preview'), findsNothing);
+      expect(find.byKey(const ValueKey('edu-board-curtain-peeked-badge')), findsNothing);
+    });
+
     testWidgets('peeking embedded EduBoardCurtain irreversibly blocks independentPass even after re-covering', (
       tester,
     ) async {
@@ -199,10 +363,12 @@ void main() {
       expect(hintPeeks, 0);
       expect(find.text('原白板推导：12/32 = (12÷4)/(32÷4) = 3/8'), findsOneWidget);
       expect(find.byKey(const ValueKey('edu-closed-book-peek-notice')), findsOneWidget);
+      expect(find.text(calcTask.hint!), findsNothing);
 
       // Re-cover curtain, then submit exact right answer -> MUST NOT earn independentPass!
       await tester.tap(find.byKey(const ValueKey('edu-board-curtain-recover-btn')));
       await tester.pumpAndSettle();
+      expect(find.text(calcTask.hint!), findsNothing);
 
       await tester.enterText(find.byKey(const ValueKey('edu-closed-book-calc-input')), '3/8');
       await tester.pump();

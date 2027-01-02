@@ -456,6 +456,8 @@ class EduClosedBookGatePanel extends StatefulWidget {
     this.onCompleted,
     this.onSave,
     this.onPeekHint,
+    this.isCurrent,
+    this.beforePeekBoard,
     this.onPeekBoard,
     this.onReviewLecture,
     this.onAttemptEvaluated,
@@ -490,6 +492,12 @@ class EduClosedBookGatePanel extends StatefulWidget {
 
   /// Invoked immediately when the student taps 「偷看一步提示」.
   final VoidCallback? onPeekHint;
+
+  /// A modal may remain mounted after the owning board or session changes.
+  final bool Function()? isCurrent;
+
+  /// Authorizes the first reveal of the embedded board preview.
+  final Future<bool> Function()? beforePeekBoard;
 
   /// Invoked ONCE irreversibly when the student lifts the closed-book whiteboard
   /// curtain or taps 「看一眼白板（将记入辅助）」, locking out [EduGateOutcome.independentPass].
@@ -545,7 +553,9 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   int? _selectedOptionIndex;
   bool? _confident;
   bool _peekedHint = false;
+  bool _showHint = false;
   bool _peekedBoard = false;
+  Object? _peekRequest;
   bool _hadWrongAttempt = false;
   bool _cappedRetryPass = false;
   bool _essayUnlocked = false;
@@ -554,6 +564,8 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   Future<String?>? _saving;
   String? _lastStudentAnswer;
   bool _lastAttemptOverconfidentMiss = false;
+
+  bool get _isCurrent => widget.isCurrent?.call() ?? true;
 
   String? get _effectiveHint {
     final explicit = widget.hintText?.trim();
@@ -575,7 +587,9 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   @override
   void didUpdateWidget(covariant EduClosedBookGatePanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.task.variantKey != widget.task.variantKey || oldWidget.task.kind != widget.task.kind) {
+    if (oldWidget.task.originalKey != widget.task.originalKey ||
+        oldWidget.task.variantKey != widget.task.variantKey ||
+        oldWidget.task.kind != widget.task.kind) {
       _resetState();
     } else if (widget.initiallyPeekedBoard && !_peekedBoard) {
       _peekedBoard = true;
@@ -602,6 +616,8 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
     _phase = _GatePhase.answering;
     _selectedOptionIndex = null;
     _confident = null;
+    _peekRequest = null;
+    _showHint = false;
     _peekedBoard = widget.initiallyPeekedBoard;
     _peekedHint = widget.initiallyPeeked || widget.initiallyPeekedBoard;
     _hadWrongAttempt = widget.initiallyWrongChoice;
@@ -638,10 +654,27 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _handlePeekHint() {
-    if (_peekedHint || _phase == _GatePhase.completed) return;
+    if (!_isCurrent || _showHint || _peekRequest != null || _phase == _GatePhase.completed) return;
     Feel.tick();
-    setState(() => _peekedHint = true);
-    widget.onPeekHint?.call();
+    final report = !_peekedHint;
+    setState(() {
+      _peekedHint = true;
+      _showHint = true;
+    });
+    if (report) widget.onPeekHint?.call();
+  }
+
+  Future<bool> _authorizeBoardPeek() async {
+    if (!_isCurrent || _peekRequest != null || _phase == _GatePhase.completed) return false;
+    if (_peekedBoard || widget.beforePeekBoard == null) return true;
+    final request = Object();
+    setState(() => _peekRequest = request);
+    try {
+      final saved = await widget.beforePeekBoard!();
+      return saved && mounted && _peekRequest == request && _isCurrent && _phase != _GatePhase.completed;
+    } finally {
+      if (mounted && _peekRequest == request) setState(() => _peekRequest = null);
+    }
   }
 
   void _handlePeekBoard() {
@@ -651,6 +684,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
     setState(() {
       _peekedBoard = true;
       _peekedHint = true;
+      _showHint = false;
     });
     if (widget.onPeekBoard != null) {
       widget.onPeekBoard!();
@@ -692,6 +726,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _submitCalculation() {
+    if (_peekRequest != null) return;
     final actual = _inputController.text.trim();
     if (actual.isEmpty) return;
     Feel.tick();
@@ -716,6 +751,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _submitChoice() {
+    if (_peekRequest != null) return;
     final idx = _selectedOptionIndex;
     if (idx == null || idx < 0 || idx >= widget.task.options.length) return;
     Feel.tick();
@@ -844,7 +880,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _unlockEssayReference() {
-    if (_inputController.text.trim().isEmpty) return;
+    if (!_isCurrent || _inputController.text.trim().isEmpty) return;
     Feel.tick();
     setState(() {
       _essayUnlocked = true;
@@ -853,6 +889,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   }
 
   void _completeSelfCheck({required bool complete}) {
+    if (_peekRequest != null) return;
     Feel.tick();
     // Essay and unverifiable self-checks NEVER auto-claim independentPass.
     final EduGateOutcome outcome;
@@ -924,11 +961,15 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
                 if (widget.boardPreview case final preview? when _phase != _GatePhase.completed) ...[
                   const SizedBox(height: 10),
                   EduBoardCurtain(
-                    key: ValueKey('edu-closed-book-board-curtain-${widget.task.variantKey}'),
+                    key: ValueKey((widget.task.originalKey, widget.task.variantKey, widget.task.kind)),
                     covered: true,
                     initiallyPeeked: _peekedBoard,
                     surface: widget.surface,
+                    beforePeek: _authorizeBoardPeek,
                     onPeekLogged: _handlePeekBoard,
+                    onCoverageChanged: (covered) {
+                      if (covered && _showHint) setState(() => _showHint = false);
+                    },
                     child: preview,
                   ),
                 ],
@@ -940,7 +981,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
                   Text('本题已试错，答对后仍需换题复测。', style: theme.textTheme.bodySmall?.copyWith(color: tokens.warnFg)),
                 ],
                 const SizedBox(height: 14),
-                _buildBody(theme, palette, tokens, narrow),
+                AbsorbPointer(absorbing: _peekRequest != null, child: _buildBody(theme, palette, tokens, narrow)),
               ],
             ),
           ),
@@ -1076,7 +1117,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
   );
 
   Widget _buildPeekedHintNotice(ThemeData theme, _GateSemanticColors tokens) {
-    final hint = _effectiveHint;
+    final hint = _showHint ? _effectiveHint : null;
     return Container(
       key: const ValueKey('edu-closed-book-peek-notice'),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -1690,7 +1731,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
               icon: Icon(AppIcons.retry, size: 14, color: palette.inkSecondary),
               label: const Text('重试'),
             ),
-            if (!_peekedHint)
+            if (!_showHint && (!_peekedHint || _effectiveHint != null))
               TextButton.icon(
                 key: const ValueKey('edu-closed-book-peek-hint'),
                 onPressed: _handlePeekHint,
@@ -1750,7 +1791,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
         icon: Icon(primaryIcon, size: 15),
         label: Text(primaryLabel),
       ),
-      if (!_peekedHint)
+      if (!_showHint && (!_peekedHint || _effectiveHint != null))
         OutlinedButton.icon(
           key: const ValueKey('edu-closed-book-peek-hint'),
           onPressed: _handlePeekHint,
@@ -1968,6 +2009,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
                   OutlinedButton.icon(
                     key: const ValueKey('edu-closed-book-open-cheatsheet'),
                     onPressed: () {
+                      if (!_isCurrent) return;
                       Feel.tick();
                       if (widget.onOpenCheatSheet != null) {
                         widget.onOpenCheatSheet!();

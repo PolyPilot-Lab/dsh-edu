@@ -39,6 +39,7 @@ import '../../board/edu_board_vision_payload.dart';
 import '../../board/edu_board_visual_frame.dart';
 import '../../board/edu_math_expr.dart' show EduMathVerifier;
 import '../../edu/edu_bookshelf_store.dart' show eduBookshelfProvider;
+import '../../edu/edu_cheatsheet_exporter.dart';
 import '../../edu/edu_workspace_bridge.dart' show bumpEduBoardArchive, eduBoardArchiveProvider;
 import '../../feel/feel.dart';
 import '../../speech/call/voice_call.dart';
@@ -57,6 +58,7 @@ import 'edu_board_canvas.dart';
 import 'edu_board_card.dart';
 import 'edu_board_controllers.dart';
 import 'edu_board_followup_box.dart';
+import 'edu_board_hero_tile.dart' show EduBoardTilePalette;
 import 'edu_board_ink_snapshot.dart';
 import 'edu_board_minimap.dart';
 import 'edu_board_motion.dart';
@@ -577,16 +579,16 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
   }
 
-  // A source sheet can outlive the card, and the active chat can change
+  // A modal sheet can outlive the card, and the active chat can change
   // before an embedded board is rebuilt. Bind both owners at the tap.
-  void _openSource(EduBoardStep step, EduSourceSnippet snippet) {
+  bool Function() _captureSheetOwner() {
     final doc = _doc;
     final generation = _restoreGeneration;
     final session = widget.study?.sessionId;
     final host = ref.read(activeHostProvider);
     final selected = ref.read(currentSessionProvider);
     final revision = ref.read(currentSessionProvider.notifier).selectionRevision;
-    bool current() =>
+    return () =>
         mounted &&
         generation == _restoreGeneration &&
         identical(doc, _doc) &&
@@ -594,6 +596,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         host == ref.read(activeHostProvider) &&
         selected == ref.read(currentSessionProvider) &&
         revision == ref.read(currentSessionProvider.notifier).selectionRevision;
+  }
+
+  void _openSource(EduBoardStep step, EduSourceSnippet snippet) {
+    final doc = _doc;
+    final current = _captureSheetOwner();
 
     unawaited(showEduSourceViewerSheet(
       context,
@@ -2988,16 +2995,26 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   Future<void> _openClosedBook(EduBoardStep step) async {
-    final task = _closedBookTaskFor(step);
+    // Stopping playback clears writing progress. Freeze the same public slices
+    // as export before that happens, including the prediction locks.
+    final visibleDoc = _visibleStudySheet();
+    final visibleStep = visibleDoc.steps.where((s) => s.id == step.id).firstOrNull;
+    if (visibleStep == null) return;
+    final task = _closedBookTaskFor(visibleStep);
     if (task == null || !mounted) return;
     Feel.tick();
     _stopAutoPlay(stopSpeech: true);
 
-    final board = _doc;
+    final ownsSheet = _captureSheetOwner();
     final gen = _restoreGeneration;
-    bool current() => mounted && _ownsRestore(gen) && identical(board, _doc);
+    bool current() => ownsSheet() && _ownsRestore(gen);
     if (!current()) return;
-    final save = widget.study?.openGate(_archiveDoc);
+    final binding = widget.study?.openTrackedGate(_archiveDoc, variantKey: task.variantKey);
+    Future<String?> save(EduClosedBookResult result) async {
+      if (!current()) return '白板已切换，请重新打开复测。';
+      return await binding?.saveOutcome(result);
+    }
+
     final anonymous = step.closedBook?.anonymousKeyFor(task.originalKey) == task.variantKey;
     if (anonymous) await _restoration;
     if (!current()) return;
@@ -3009,7 +3026,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       return;
     }
     if (!current()) return;
-    final ledger = anonymous || save != null
+    final ledger = anonymous || binding != null
         ? await _owner.read(studyLedgerProvider.future)
         : _owner.read(studyLedgerProvider).value;
     if (!mounted || !current()) return;
@@ -3023,14 +3040,31 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     Future<void> reportExposure(EduClosedBookResult result) async {
       if (!current()) return;
       widget.onClosedBookResult?.call(result);
-      final error = await save?.call(result);
+      final error = await save(result);
       if (mounted && current() && error != null) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(error)));
       }
     }
 
+    final preview = [
+      for (final s in visibleDoc.steps)
+        [s.title, s.formula, s.body, s.why].nonNulls.where((text) => text.trim().isNotEmpty).join('\n'),
+    ].join('\n\n');
+    // The global ledger can contain notes from other boards or sessions.
+    final entries = EduCheatSheetExporter.fromBoardDocsAndLedger(boards: [visibleDoc]);
+    final peekResult = EduClosedBookResult(
+      variantKey: task.variantKey,
+      originalKey: task.originalKey,
+      outcome: EduGateOutcome.peekedHint,
+    );
     await showModalBottomSheet<void>(
       context: context,
+      useRootNavigator: true,
+      // A drag would fade the modal barrier before the student dismisses it.
+      barrierColor: Theme.of(context).colorScheme.surface.withAlpha(255),
+      sheetAnimationStyle: AnimationStyle.noAnimation,
+      enableDrag: false,
+      showDragHandle: false,
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: Colors.transparent,
@@ -3041,11 +3075,24 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           padding: const EdgeInsets.fromLTRB(12, 12, 12, 20),
           child: EduClosedBookGatePanel(
             task: task,
+            isCurrent: current,
             surface: _surface,
             initiallyPeeked: initiallyPeeked,
             initiallyWrongChoice: initiallyWrong,
             verifier: (expected, actual) => EduMathVerifier.checkEquivalence(expected, actual).equivalent,
-            onSave: save,
+            onSave: binding == null ? null : save,
+            boardPreview: Text(preview, style: TextStyle(color: EduBoardTilePalette.of(_surface).inkPrimary)),
+            beforePeekBoard: () async {
+              if (!current()) return false;
+              final saved = await binding?.onPeekBoard() ?? true;
+              return saved && current() && sheetCtx.mounted && ModalRoute.of(sheetCtx)?.isCurrent == true;
+            },
+            onPeekBoard: () {
+              if (!current()) return;
+              _peekedVariantKeys.add(task.variantKey);
+              widget.onClosedBookResult?.call(peekResult);
+            },
+            cheatSheetEntries: entries,
             onAttemptEvaluated: (result) {
               if (!current()) return;
               if (task.kind != EduVariantKind.choice || result.outcome != EduGateOutcome.needsReview ||
@@ -3057,12 +3104,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             onPeekHint: () {
               if (!current()) return;
               _peekedVariantKeys.add(task.variantKey);
-              final result = EduClosedBookResult(
-                variantKey: task.variantKey,
-                originalKey: task.originalKey,
-                outcome: EduGateOutcome.peekedHint,
-              );
-              unawaited(reportExposure(result));
+              unawaited(reportExposure(peekResult));
             },
             onCompleted: (result) {
               if (!current()) return;
@@ -3110,17 +3152,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     return '$stem.$ext';
   }
 
+  EduBoardDoc _visibleStudySheet() => visibleBoardForExport(
+    _doc.copyWith(inkCardHeights: Map.unmodifiable(_measuredHeights)),
+    _revealedCount,
+    stepWriteProgress: _visionWriteProgressMap(),
+    unlockedPredictStepIds: _unlockedPredictStepIds,
+    canRenderUi: _canRenderUi,
+  );
+
   Future<void> _showExportSheet(BuildContext context) async {
     Feel.tick();
     final theme = Theme.of(context);
-    final doc = _doc.copyWith(inkCardHeights: Map.unmodifiable(_measuredHeights));
-    final visibleDoc = visibleBoardForExport(
-      doc,
-      _revealedCount,
-      stepWriteProgress: _visionWriteProgressMap(),
-      unlockedPredictStepIds: _unlockedPredictStepIds,
-      canRenderUi: _canRenderUi,
-    );
+    final visibleDoc = _visibleStudySheet();
     // Freeze geometry and ink at the same reveal boundary as the exported text.
     final strokes = _showInk ? visibleInkStrokesForDoc(_ink.strokes, visibleDoc) : const <EduInkStroke>[];
     final surface = _surface;

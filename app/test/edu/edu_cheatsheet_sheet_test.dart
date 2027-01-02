@@ -289,6 +289,33 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining(r'\int u\,dv = uv - \int v\,du'), findsOneWidget);
       expect(find.textContaining('先画出完备事件组树状图'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('edu-cheatsheet-cloze-toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-cheatsheet-recalled-0')));
+      await tester.pumpAndSettle();
+      expect(find.text('独立想起 0 / 翻看提示 3'), findsOneWidget);
+    });
+
+    testWidgets('open-view filters preserve prior recall and only lock entries that were exposed', (tester) async {
+      _setViewport(tester, const Size(800, 960));
+      await tester.pumpWidget(_wrapStudio(EduCheatSheetSheet(entries: _sampleEntries())));
+      Future<void> tap(String id) async {
+        final target = find.byKey(ValueKey('edu-cheatsheet-$id'));
+        await tester.ensureVisible(target);
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await tap('recalled-0');
+      await tap('filter-weakAndTraps');
+      await tap('cloze-toggle');
+      await tap('cloze-toggle');
+      expect(find.text('独立想起 1 / 翻看提示 1'), findsOneWidget);
+      await tap('reset');
+      await tap('cloze-toggle');
+      await tap('filter-formulasAndFirstSteps');
+      await tap('cloze-toggle');
+      expect(find.text('独立想起 0 / 翻看提示 3'), findsOneWidget);
     });
 
     testWidgets('1-tap offline export copies all 3 formats and handles async save callback + errors safely', (

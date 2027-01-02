@@ -254,6 +254,14 @@ class _EduCheatSheetSheetState extends State<EduCheatSheetSheet> {
     });
   }
 
+  // Leaving an unmasked view counts only entries exposed by that filter.
+  void _recordOpenEntries(List<_IndexedEntry> entries) {
+    if (_clozeEnabled) return;
+    for (final item in entries) {
+      _selfChecks.putIfAbsent(item.id, () => _ClozeSelfCheck.peeked);
+    }
+  }
+
   void _resetClozeRound() {
     Feel.tick();
     setState(() {
@@ -375,7 +383,7 @@ class _EduCheatSheetSheetState extends State<EduCheatSheetSheet> {
               children: [
                 if (!widget.isSideDrawer) _buildDragPill(palette),
                 _buildHeader(context, palette, padH, compact, visibleEntries.length),
-                _buildControlsBar(context, palette, padH, counts),
+                _buildControlsBar(context, palette, padH, counts, visibleIndexed),
                 if (_clozeEnabled) _buildSelfCheckBanner(context, palette, padH),
                 Divider(height: 1, thickness: 0.75, color: palette.hairline),
                 Expanded(
@@ -477,6 +485,7 @@ class _EduCheatSheetSheetState extends State<EduCheatSheetSheet> {
     EduStudioPalette palette,
     double padH,
     Map<EduCheatSheetFilter, int> counts,
+    List<_IndexedEntry> visibleIndexed,
   ) {
     final textTheme = Theme.of(context).textTheme;
     return Padding(
@@ -502,7 +511,10 @@ class _EduCheatSheetSheetState extends State<EduCheatSheetSheet> {
                   key: const ValueKey('edu-cheatsheet-cloze-toggle'),
                   onTap: () {
                     Feel.tick();
-                    setState(() => _clozeEnabled = !_clozeEnabled);
+                    setState(() {
+                      _recordOpenEntries(visibleIndexed);
+                      _clozeEnabled = !_clozeEnabled;
+                    });
                   },
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -538,6 +550,7 @@ class _EduCheatSheetSheetState extends State<EduCheatSheetSheet> {
                     if (_filter == filter) return;
                     Feel.tick();
                     setState(() {
+                      _recordOpenEntries(visibleIndexed);
                       _filter = filter;
                       _exportGen++;
                       _exportStatus = null;

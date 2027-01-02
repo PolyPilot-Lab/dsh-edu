@@ -51,18 +51,17 @@ class EduBoardCurtainGateBinding {
   /// [EduGateOutcome.independentPass].
   bool get peekedBoard => _peekedBoard;
 
-  /// Logs a whiteboard curtain peek ONCE irreversibly to the study ledger and
-  /// active sprint controller.
+  /// Share pending writes and retain only confirmed exposure. A failed write
+  /// leaves the curtain closed, so the student can retry without a penalty.
   Future<bool> onPeekBoard({String? reason}) {
-    if (_peekWrite != null) return _peekWrite!;
-    // Lock out independentPass synchronously before any async ledger write.
-    _peekedBoard = true;
-    _score?.call(false);
-    if (EduBoardExpandPolicyController.isTutorialBoardId(_doc.id)) {
-      return _peekWrite = Future<bool>.value(true);
-    }
+    return _peekWrite ??= _recordPeek(reason).whenComplete(() {
+      if (!_peekedBoard) _peekWrite = null;
+    });
+  }
+
+  Future<bool> _recordPeek(String? reason) async {
     final note = (reason == null || reason.trim().isEmpty) ? '闭卷作答期间偷看白板推导' : reason.trim();
-    _peekWrite = () async {
+    if (!EduBoardExpandPolicyController.isTutorialBoardId(_doc.id)) {
       final saved = _variantKey != null
           ? await _writer.recordGateExposure(
               variantKey: _variantKey,
@@ -78,9 +77,11 @@ class EduBoardCurtainGateBinding {
               boardId: _doc.id,
               note: note,
             );
-      return saved.ok;
-    }();
-    return _peekWrite!;
+      if (!saved.ok) return false;
+    }
+    _peekedBoard = true;
+    _score?.call(false);
+    return true;
   }
 
   /// Persists the final closed-book outcome, strictly preventing
@@ -88,6 +89,10 @@ class EduBoardCurtainGateBinding {
   Future<String?> saveOutcome(EduClosedBookResult result) async {
     if (_peekWrite != null) {
       await _peekWrite;
+    }
+    // Both keys were already updated atomically when the curtain opened.
+    if (_peekedBoard && result.outcome == EduGateOutcome.peekedHint && _variantKey == result.variantKey.trim()) {
+      return null;
     }
     final effectiveResult =
         _peekedBoard &&

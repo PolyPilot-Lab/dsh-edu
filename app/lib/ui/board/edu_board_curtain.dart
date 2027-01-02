@@ -30,6 +30,7 @@ class EduBoardCurtain extends StatefulWidget {
     this.peekAgainButtonLabel = '再次查看白板（已记入辅助）',
     this.reCoverButtonLabel = '重新盖住白板',
     this.peekedBadgeLabel = '已看白板 · 本题记为带提示过',
+    this.beforePeek,
     this.onPeekLogged,
     this.onCoverageChanged,
   });
@@ -55,6 +56,9 @@ class EduBoardCurtain extends StatefulWidget {
   final String reCoverButtonLabel;
   final String peekedBadgeLabel;
 
+  /// Check permission on every lift, including after re-covering.
+  final Future<bool> Function()? beforePeek;
+
   /// Fired strictly ONCE when the student first lifts the curtain to peek.
   final VoidCallback? onPeekLogged;
 
@@ -68,6 +72,8 @@ class EduBoardCurtain extends StatefulWidget {
 class _EduBoardCurtainState extends State<EduBoardCurtain> {
   late bool _isCovered;
   late bool _peekLogged;
+  bool _pending = false;
+  bool _failed = false;
 
   @override
   void initState() {
@@ -87,9 +93,28 @@ class _EduBoardCurtainState extends State<EduBoardCurtain> {
     }
   }
 
-  void _handlePeekTap() {
-    if (!_isCovered) return;
+  Future<void> _handlePeekTap() async {
+    if (!_isCovered || _pending) return;
     Feel.tick();
+    final authorize = widget.beforePeek;
+    if (authorize != null) {
+      setState(() {
+        _pending = true;
+        _failed = false;
+      });
+      bool allowed;
+      try {
+        allowed = await authorize();
+      } on Object {
+        allowed = false;
+      }
+      if (!mounted) return;
+      setState(() {
+        _pending = false;
+        _failed = !allowed;
+      });
+      if (!allowed || !_isCovered) return;
+    }
     final shouldLog = !_peekLogged;
     setState(() {
       _isCovered = false;
@@ -283,7 +308,7 @@ class _EduBoardCurtainState extends State<EduBoardCurtain> {
                   const SizedBox(height: 10),
                   OutlinedButton.icon(
                     key: const ValueKey('edu-board-curtain-peek-btn'),
-                    onPressed: _handlePeekTap,
+                    onPressed: _pending ? null : _handlePeekTap,
                     style: OutlinedButton.styleFrom(
                       backgroundColor: _peekLogged ? warnBg : palette.secondaryBtnBg,
                       foregroundColor: _peekLogged ? warnFg : palette.inkPrimary,
@@ -298,8 +323,15 @@ class _EduBoardCurtainState extends State<EduBoardCurtain> {
                       size: 14,
                       color: _peekLogged ? warnFg : palette.inkSecondary,
                     ),
-                    label: Text(_peekLogged ? widget.peekAgainButtonLabel : widget.peekButtonLabel),
+                    label: Text(
+                      _pending
+                          ? '正在记录辅助…'
+                          : _peekLogged
+                          ? widget.peekAgainButtonLabel
+                          : widget.peekButtonLabel,
+                    ),
                   ),
+                  if (_failed) Text('辅助记录未保存，请重试。', style: textTheme.bodySmall?.copyWith(color: warnFg)),
                 ],
               ),
             ),
