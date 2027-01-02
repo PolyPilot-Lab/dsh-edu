@@ -59,22 +59,32 @@ void main() {
     expect(container.read(composerInsertProvider), isNull, reason: 'taken once');
     expect(container.read(currentSessionProvider), 's1');
 
-    // The confirmation floats above the composer, not over it: measured for
-    // the keyboard that the focus brings up, a little higher until then.
+    // The confirmation renders as a compact top-right corner popup tinted to
+    // the active theme rather than a full-width bottom SnackBar banner.
+    expect(find.byType(SnackBar), findsNothing);
+    expect(find.byKey(composerCornerNoticeKey), findsOneWidget);
     expect(find.text(composerInsertedText), findsOneWidget);
-    double gap() =>
-        tester.getRect(find.byType(Composer)).top -
-        tester.getRect(find.descendant(of: find.byType(SnackBar), matching: find.byType(Material)).first).bottom;
-    expect(gap(), moreOrLessEquals(composerToastGap + 8, epsilon: 1));
+    final screen = tester.view.physicalSize / tester.view.devicePixelRatio;
+    final popup = tester.getRect(find.byKey(composerCornerNoticeKey));
+    expect(popup.right, moreOrLessEquals(screen.width - 16, epsilon: 1));
+    expect(popup.top, lessThan(screen.height * 0.35));
+    expect(popup.width, lessThan(screen.width * 0.7));
+    expect(popup.bottom, lessThan(tester.getRect(find.byType(Composer)).top));
 
     tester.view.padding = const FakeViewPadding(top: 48);
     tester.view.viewInsets = const FakeViewPadding(bottom: 600);
     addTearDown(tester.view.resetViewInsets);
     await pumpFrames(tester, 3);
-    expect(gap(), moreOrLessEquals(composerToastGap, epsilon: 1));
+    expect(find.byKey(composerCornerNoticeKey), findsOneWidget);
+    expect(tester.getRect(find.byKey(composerCornerNoticeKey)).bottom, lessThan(tester.getRect(find.byType(Composer)).top));
+
+    // Dismiss cleanly before test ends so no overlay timer remains pending.
+    await tester.tap(find.byKey(composerCornerNoticeKey));
+    await tester.pump();
+    expect(find.byKey(composerCornerNoticeKey), findsNothing);
   });
 
-  testWidgets('a skill that adds lines: the confirmation clears the grown composer', (tester) async {
+  testWidgets('a skill that adds lines: the top-right popup stays clear of the grown composer', (tester) async {
     final container = await _pump(tester, ChatHarness(session: 's1', states: {'s1': const ChatState(loading: false)}));
     await tester.enterText(find.byType(TextField), '一段很长的话' * 12);
     await tester.pump();
@@ -90,8 +100,13 @@ void main() {
     await pumpFrames(tester, 10);
 
     expect(tester.getRect(find.byType(Composer)).height, greaterThan(before), reason: 'the insert did add a line');
-    final toast = tester.getRect(find.descendant(of: find.byType(SnackBar), matching: find.byType(Material)).first);
-    expect(tester.getRect(find.byType(Composer)).top - toast.bottom, greaterThanOrEqualTo(composerToastGap - 1));
+    expect(find.byType(SnackBar), findsNothing);
+    final popup = tester.getRect(find.byKey(composerCornerNoticeKey));
+    expect(popup.bottom, lessThan(tester.getRect(find.byType(Composer)).top));
+
+    await tester.tap(find.byKey(composerCornerNoticeKey));
+    await tester.pump();
+    expect(find.byKey(composerCornerNoticeKey), findsNothing);
   });
 
   testWidgets('a new conversation: the open one keeps its draft', (tester) async {

@@ -736,6 +736,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _creating = null;
     _syncWait = null;
     _composerToastWait?.cancel();
+    _cornerToastHandle?.dismiss();
+    _cornerToastHandle = null;
     if (_voice.active) unawaited(_voice.cancel());
     _mentions.dismiss();
     _dismissedSlashText = null;
@@ -1001,7 +1003,28 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _input.value = insertComposerToken(_input.value, insert.token);
     _saveDraft();
     _focus.requestFocus();
-    _composerToast(composerInsertedText);
+    _composerCornerToast(composerInsertedText);
+  }
+
+  ComposerCornerNoticeHandle? _cornerToastHandle;
+  ThemeData? _cornerToastTheme;
+  double? _cornerToastTop;
+
+  /// Shows a compact top-right confirmation popup tinted to the active
+  /// environment rather than a full-width bottom SnackBar banner.
+  void _composerCornerToast(String message) {
+    _composerToastWait?.cancel();
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        if (!mounted) return;
+        _cornerToastHandle = showComposerCornerToast(
+          context,
+          message,
+          topOffset: _cornerToastTop,
+          theme: _cornerToastTheme ?? Theme.of(context),
+        );
+      })
+      ..ensureVisualUpdate();
   }
 
   /// A toast about the composer (a fork's 「返回原对话」, an inserted skill): above
@@ -1057,6 +1080,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _creating = null;
     _syncWait = null;
     _composerToastWait?.cancel();
+    _cornerToastHandle?.dismiss();
+    _cornerToastHandle = null;
     _input.removeListener(_updateSlashDraft);
     _slashDraft.dispose();
     _input.removeListener(_saveDraft);
@@ -3604,6 +3629,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               edu: edu,
             );
             final headerHeight = ChatChrome.headerHeightOf(railContext, typing: typing);
+            _cornerToastTheme = railEffectiveTheme;
+            _cornerToastTop = headerHeight > 0 ? headerHeight + 6.0 : null;
             final sprintTextScale = MediaQuery.textScalerOf(railContext).scale(1.0);
             final sprintTopInset = activeSprint != null ? (116.0 * sprintTextScale).clamp(116.0, 156.0) : 0.0;
             final chatHeader = ChatHeader(
