@@ -689,7 +689,7 @@ ThemeData applyEduStudioTheme(
 
   final existingStyle = base.extension<DshThemeStyle>() ?? const DshThemeStyle();
   final studioStyle = existingStyle.copyWith(
-    animateGlow: isDark,
+    animateGlow: isDark && !classic,
     bambooLight: isDark && !classic
         ? (bamboo
               ? const Color(0xFFC8F2A5)

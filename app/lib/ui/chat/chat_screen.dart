@@ -32,6 +32,7 @@ import '../edu/edu_studio_tokens.dart';
 import '../board/edu_board_page.dart';
 import '../board/edu_board_study.dart';
 import '../common/app_sheet.dart';
+import '../common/focus_hygiene.dart';
 import '../edu/edu_chat_selection_actions.dart';
 import '../edu/edu_image_crop_sheet.dart';
 import '../edu/edu_mastery_tier_selector.dart';
@@ -220,6 +221,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   bool _currentSplitCapable = false;
   Timer? _sprintTimer;
   int _sprintRevision = 0;
+  (Object, bool Function())? _sprintInFlight;
 
   EduBoardStreamSnapshot? _latestUnseenEduBoard(String sessionId, List<ChatItem> items) {
     for (var i = items.length - 1; i >= 0; i--) {
@@ -479,6 +481,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _scheduleInteraction();
     } else {
       _sendToolbar = null;
+      _dismissCornerToast();
       _endInteraction?.call();
       _endInteraction = null;
     }
@@ -782,12 +785,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _boardTurn = null;
       ref.read(eduBoardAutoPromptProvider.notifier).clear();
       ref.read(eduBoardChatRailUnreadProvider.notifier).clear();
+      _dismissCornerToast();
       _switchDraft(next);
     });
     // Repointing an SSH profile can keep both the client and the session ID.
     void retireConnection() {
       _dropPreparedPhoneSkill();
       _draftScope = Object();
+      _dismissCornerToast();
       _sendingLessons.clear();
       _declinedBoardTurns.clear();
       _boardTurn = null;
@@ -822,13 +827,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // keep the client (an unknown SSH host falls back to this one).
     ref.listenManual(activeHostProvider, (previous, next) {
       if (previous == next) return;
-      // A → B → A may coalesce before the derived host scope is read.
+      // A -> B -> A host switches may coalesce before derived host scope updates.
       _sprintRevision++;
+      _dismissCornerToast();
       if (_creating == null && _localError == null) return;
       setState(() {
         _creating = null;
         _localError = null;
       });
+    });
+    ref.listenManual(eduBoardChatRailCollapsedProvider, (previous, next) {
+      if (next && previous != true) _dismissCornerToast();
+    });
+    ref.listenManual(eduBoardSplitOpenProvider, (previous, next) {
+      if (previous != next) _dismissCornerToast();
     });
     // Saved drafts arrive a moment after launch.
     ref.listenManual(draftStoreProvider.select((s) => s.loaded), (_, loaded) {
@@ -926,6 +938,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final origin = ComposeOrigin.capture(ref);
     final hostScope = ref.read(eduHostScopeProvider);
     EduOnboardingStarterLesson? pendingStarter;
+    dismissEditableFocus();
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (routeCtx) => EduOnboardingWizard(
@@ -1005,8 +1018,124 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (insert.skill case final name?) _rememberSkill(name);
     _input.value = insertComposerToken(_input.value, insert.token);
     _saveDraft();
+    _revealBoardComposer();
     _focus.requestFocus();
-    _composerToast(composerInsertedText);
+    _composerCornerToast(composerInsertedText);
+  }
+
+  ComposerCornerNoticeHandle? _cornerToastHandle;
+  int _cornerToastToken = 0;
+  VoidCallback? _cornerToastRailListener;
+  final _cornerToastHeader = GlobalKey();
+  final _cornerToastChatSlot = GlobalKey();
+
+  void _clearCornerToastRailWait() {
+    final listener = _cornerToastRailListener;
+    if (listener == null) return;
+    _cornerToastRailListener = null;
+    _railCollapseAnim.removeListener(listener);
+  }
+
+  void _dismissCornerToast() {
+    _cornerToastToken++;
+    _clearCornerToastRailWait();
+    _cornerToastHandle?.dismiss();
+    _cornerToastHandle = null;
+  }
+
+  bool _isSplitRailCollapsed() =>
+      _currentSplitCapable &&
+      ref.read(eduBoardSplitOpenProvider) &&
+      ref.read(eduBoardChatRailCollapsedProvider);
+
+  /// Shows a compact top-right confirmation popup tinted to the active
+  /// environment rather than a full-width bottom SnackBar banner.
+  void _composerCornerToast(String message) {
+    _clearCornerToastRailWait();
+    final token = ++_cornerToastToken;
+    final scope = _draftScope;
+    final origin = ComposeOrigin.capture(ref);
+    // A reconnect can keep both the selected client and its draft.
+    final mux = ref.read(activeConnectionProvider).value?.client.mux;
+    final generation = mux?.generation;
+    final readyNumber = mux?.lastReadyGenerationNumber;
+    bool generationChanged() =>
+        !identical(generation, mux?.generation) || mux?.lastReadyGenerationNumber != readyNumber;
+    bool stillValid() =>
+        mounted &&
+        token == _cornerToastToken &&
+        _routeCurrent &&
+        (_interactionRoute?.isCurrent ?? true) &&
+        identical(scope, _draftScope) &&
+        origin.isCurrent(ref) &&
+        !generationChanged() &&
+        !_isSplitRailCollapsed();
+
+    void scheduleShow({required bool allowRailWait}) {
+      WidgetsBinding.instance
+        ..addPostFrameCallback((_) {
+          if (!stillValid()) return;
+          if (_currentSplitCapable && ref.read(eduBoardSplitOpenProvider) && _railCollapseAnim.value > 0.05) {
+            if (!allowRailWait) return;
+            void onRailTick() {
+              if (!stillValid()) {
+                _clearCornerToastRailWait();
+                return;
+              }
+              if (_railCollapseAnim.value > 0.05) return;
+              _clearCornerToastRailWait();
+              scheduleShow(allowRailWait: false);
+            }
+
+            _cornerToastRailListener = onRailTick;
+            _railCollapseAnim.addListener(onRailTick);
+            return;
+          }
+          final headerContext = _cornerToastHeader.currentContext;
+          if (headerContext == null) return;
+          final header = headerContext.findRenderObject();
+          if (header is! RenderBox || !header.hasSize) return;
+          final overlayState = Overlay.maybeOf(context);
+          final overlay = overlayState?.context.findRenderObject();
+          if (overlay is! RenderBox || !overlay.hasSize) return;
+          final slotRender = _cornerToastChatSlot.currentContext?.findRenderObject();
+          final slotBox = slotRender is RenderBox && slotRender.hasSize ? slotRender : header;
+          final slotLeft = slotBox.localToGlobal(Offset.zero, ancestor: overlay).dx.clamp(0.0, overlay.size.width);
+          final slotRight = slotBox
+              .localToGlobal(Offset(slotBox.size.width, 0), ancestor: overlay)
+              .dx
+              .clamp(0.0, overlay.size.width);
+          final visibleWidth = slotRight - slotLeft;
+          if (visibleWidth < 140.0) return;
+
+          final headerPadding = MediaQuery.maybePaddingOf(headerContext) ?? EdgeInsets.zero;
+          final overlayPadding = MediaQuery.maybePaddingOf(overlayState!.context) ?? EdgeInsets.zero;
+          // Anchor horizontally to the chat column's measured right edge inside
+          // the overlay so wide detail panels and stripped landscape cutouts stay clear.
+          final edgeGap = math.max(0.0, overlay.size.width - slotRight);
+          final rightInset = math.max(edgeGap + headerPadding.right, overlayPadding.right);
+          final usableWidth = math.max(0.0, visibleWidth - headerPadding.left - headerPadding.right);
+          final maxPopupWidth = math.max(140.0, math.min(280.0, usableWidth - 32.0));
+          final typingTop = ChatChrome.headerHeightOf(context, typing: true) + composerToastGap;
+          // The sprint bar can wrap in a narrow rail. Measure the whole header in overlay coordinates.
+          final top = ChatChrome.typingOf(context)
+              ? typingTop
+              : header.localToGlobal(Offset(0, header.size.height), ancestor: overlay).dy + composerToastGap;
+          _cornerToastHandle = showComposerCornerToast(
+            context,
+            message,
+            topOffset: top,
+            typingTopOffset: typingTop,
+            rightOffset: rightInset + 16.0,
+            maxWidth: maxPopupWidth,
+            theme: Theme.of(headerContext),
+            dismissOn: mux?.states.where((_) => generationChanged()),
+          );
+        })
+        ..ensureVisualUpdate();
+    }
+
+    scheduleShow(allowRailWait: true);
   }
 
   /// A toast about the composer (a fork's 「返回原对话」, an inserted skill): above
@@ -1046,6 +1175,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   @override
   void dispose() {
+    _dismissCornerToast();
     _toTop?.dispose();
     _sprintTimer?.cancel();
     _sprintTimer = null;
@@ -1826,7 +1956,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     );
   }
 
-  bool Function() _captureSprintDraft() {
+  bool Function() _captureSprintDraft({Object? runningQueue}) {
     final revision = ++_sprintRevision;
     final origin = ComposeOrigin.capture(ref);
     final scope = _draftScope;
@@ -1845,60 +1975,80 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         identical(ref.read(activeConnectionProvider).value?.client, client) &&
         identical(client?.mux.generation, generation) &&
         client?.mux.lastReadyGenerationNumber == readyNumber &&
+        identical(ref.read(eduSprintControllerProvider)?.queue, runningQueue) &&
         _input.text == text &&
         identical(_drafts, drafts);
   }
 
   Future<void> _startQuickSprint({int? minutes}) async {
-    final current = _captureSprintDraft();
-    final ledger = await ref.read(studyLedgerProvider.future);
-    if (!mounted || !current()) return;
-
-    final bookshelf = ref.read(eduBookshelfProvider);
-    final options = buildEduSprintSubjectOptions(bookshelf: bookshelf, ledger: ledger);
-
-    EduSprintSubjectOption? chosenOption = options.firstOrNull;
-    var selectedMinutes = minutes;
-    if (selectedMinutes == null) {
-      final choice = await showEduSprintSetupSheet(
-        context,
-        options: options,
-        initialSubjectId: bookshelf.activeSubjectId,
-        isCurrent: current,
-      );
-      if (choice == null || !current()) return;
-      chosenOption = choice.subject;
-      selectedMinutes = choice.minutes;
-    }
-
-    if (chosenOption == null || !chosenOption.hasQuestions) {
-      ref.read(eduSprintControllerProvider.notifier).end();
-      _compose(
-        buildEduReviewFallbackPrompt(
-          subjectName: chosenOption?.displayName,
-          minutes: selectedMinutes,
-        ),
-        quoteChip: false,
-      );
-      _composerToast('当前暂无已拆出题目，已填入考前复习请求');
+    if (_sprintInFlight case (_, final activeCurrent) when activeCurrent()) {
       return;
     }
+    final runningQueue = ref.read(eduSprintControllerProvider)?.queue;
+    final current = _captureSprintDraft(runningQueue: runningQueue);
+    final token = Object();
+    _sprintInFlight = (token, current);
+    try {
+      final ledger = await ref
+          .read(studyLedgerProvider.future)
+          .then<StudyLedger?>((value) => value, onError: (_) => null);
+      if (!mounted || !current()) return;
+      if (ledger == null) {
+        _composerToast('学习账本暂时无法读取，请稍后重试');
+        return;
+      }
 
-    final resolvedSubject = chosenOption.ledgerSubject.isEmpty ? '考前复习' : chosenOption.ledgerSubject;
-    final ctrl = ref.read(eduSprintControllerProvider.notifier);
-    ctrl.start(
-      subject: resolvedSubject,
-      allQuestions: chosenOption.questions,
-      minutes: selectedMinutes,
-      examRoute: chosenOption.examRoute,
-      ledger: ledger,
-      sessionId: ref.read(currentSessionProvider),
-    );
-    final started = ref.read(eduSprintControllerProvider);
-    if (started != null) {
-      final durationLabel = formatEduReviewDurationLabel(selectedMinutes);
-      final spanText = selectedMinutes >= 1440 ? '$durationLabel复习周期' : durationLabel;
-      _loadSprintQuestionPrompt(started, toast: '已开始考前复习（$spanText，共 ${started.totalQuestions} 题）');
+      final bookshelf = ref.read(eduBookshelfProvider);
+      final options = buildEduSprintSubjectOptions(bookshelf: bookshelf, ledger: ledger);
+
+      EduSprintSubjectOption? chosenOption = options.firstOrNull;
+      var selectedMinutes = minutes;
+      if (selectedMinutes == null) {
+        final choice = await showEduSprintSetupSheet(
+          context,
+          options: options,
+          initialSubjectId: bookshelf.activeSubjectId,
+          isCurrent: current,
+        );
+        if (choice == null || !current()) return;
+        chosenOption = choice.subject;
+        selectedMinutes = choice.minutes;
+      }
+
+      if (chosenOption == null || !chosenOption.hasQuestions) {
+        ref.read(eduSprintControllerProvider.notifier).end();
+        _compose(
+          buildEduReviewFallbackPrompt(
+            subjectName: chosenOption?.displayName,
+            minutes: selectedMinutes,
+          ),
+          quoteChip: false,
+        );
+        _composerToast('当前暂无已拆出题目，已填入考前复习请求');
+        return;
+      }
+
+      final resolvedSubject = chosenOption.ledgerSubject.isEmpty ? '考前复习' : chosenOption.ledgerSubject;
+      final ctrl = ref.read(eduSprintControllerProvider.notifier);
+      ctrl.start(
+        subject: resolvedSubject,
+        allQuestions: chosenOption.questions,
+        minutes: selectedMinutes,
+        examRoute: chosenOption.examRoute,
+        ledger: ledger,
+        sessionId: ref.read(currentSessionProvider),
+      );
+      final started = ref.read(eduSprintControllerProvider);
+      if (started != null) {
+        final displayMinutes = selectedMinutes >= 1 ? selectedMinutes : started.totalMinutes;
+        final durationLabel = formatEduReviewDurationLabel(displayMinutes);
+        final spanText = displayMinutes >= 1440 ? '$durationLabel复习周期' : durationLabel;
+        _loadSprintQuestionPrompt(started, toast: '已开始考前复习（$spanText，共 ${started.totalQuestions} 题）');
+      }
+    } finally {
+      if (identical(_sprintInFlight?.$1, token)) {
+        _sprintInFlight = null;
+      }
     }
   }
 
@@ -1924,6 +2074,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (toast != null && mounted) {
       _composerToast(toast);
     }
+  }
+
+  void _cancelSprint() {
+    _sprintRevision++;
+    _sprintTimer?.cancel();
+    _sprintTimer = null;
+    ref.read(eduSprintControllerProvider.notifier).end();
+    _composerToast('已取消倒计时');
   }
 
   Future<void> _showSprintSummary(BuildContext railContext, EduActiveSprint sprint) async {
@@ -2021,6 +2179,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final isClosingToggle =
         splitCapable && toggle && doc == null && !autoStartLecture && ref.read(eduBoardSplitOpenProvider);
     if (!isClosingToggle) {
+      dismissEditableFocus();
       _markEduOnboardingMilestone(EduFirstDayMilestone.tryInteractiveBoard);
     }
     if (splitCapable) {
@@ -2575,6 +2734,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// mode once a service is set up.
   Future<void> _configureMedia({GenerateKind? kind, bool edit = false}) async {
     final key = _draftKey;
+    dismissEditableFocus();
     await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const MediaSettingsPage()));
     if (!mounted || _draftKey != key || !ref.read(mediaCatalogProvider).configured) return;
     _enterGenerate(kind: kind, edit: edit);
@@ -2786,8 +2946,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           case 'model':
             await _showModelSheet();
           case 'features':
+            dismissEditableFocus();
             await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const AllFeaturesPage()));
           case 'terminal':
+            dismissEditableFocus();
             await openTerminal(context, ref, sessionId: ref.read(currentSessionProvider));
           case 'export':
             final sessionId = ref.read(currentSessionProvider);
@@ -2795,6 +2957,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               _toast(appL10n.chatOpenChatFirst);
               return;
             }
+            dismissEditableFocus();
             await Navigator.of(context)
                 .push(MaterialPageRoute<void>(builder: (_) => SessionExportPage(sessionId: sessionId)));
         }
@@ -3528,16 +3691,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     paused: activeSprint.paused,
                     nextQuestionPreview: activeSprint.nextQuestionPreview,
                   );
-            final sprintTopInset = sprintState == null
-                ? 0.0
-                : EduSprintBar.estimatedTopInset(
-                    state: sprintState,
-                    barOuterWidth: splitActive
-                        ? 384.0
-                        : math.min(math.max(0.0, MediaQuery.sizeOf(railContext).width - 24.0), AppSpace.floatingWidth),
-                    textScale: MediaQuery.textScalerOf(railContext).scale(1.0),
-                    showEarlySummary: !sprintState.isLastQuestion,
-                  );
             final chatHeader = ChatHeader(
               hideDeskTitle: edu && sessionId == null && connected && !failureCard,
               scrolledUnder: sessionId == null ? null : _edges.scrolledUnder,
@@ -3574,6 +3727,31 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       grouped: true,
                     ),
             );
+            // Estimate only to decide when to fold. ChatLayout reserves the actual header height.
+            final keyboard = MediaQuery.viewInsetsOf(railContext).bottom;
+            final sprintTextScale = MediaQuery.textScalerOf(railContext).scale(1.0);
+            final sprintHeightEstimate = sprintState == null
+                ? 0.0
+                : math.max(
+                    ((narrow ? 156.0 : 116.0) * sprintTextScale).clamp(116.0, 210.0),
+                    EduSprintBar.estimatedTopInset(
+                      state: sprintState,
+                      barOuterWidth: splitActive
+                          ? 384.0
+                          : math.min(
+                              math.max(0.0, MediaQuery.sizeOf(railContext).width - 24.0),
+                              AppSpace.floatingWidth,
+                            ),
+                      textScale: sprintTextScale,
+                      showEarlySummary: !sprintState.isLastQuestion,
+                      showCancel: true,
+                    ),
+                  );
+            final compactSprint = activeSprint != null &&
+                keyboard > 0 &&
+                MediaQuery.sizeOf(railContext).height - keyboard <
+                    ChatHeader.heightOf(railContext) + sprintHeightEstimate + 160;
+            final bodyInset = activeSprint != null && !typing ? AppSpace.sm : headerHeight;
             final headerWidget = activeSprint == null || sprintState == null
                 ? chatHeader
                 : Column(
@@ -3587,6 +3765,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                           child: ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: AppSpace.floatingWidth),
                             child: EduSprintBar(
+                              timerOnly: compactSprint,
                               state: sprintState,
                               surface: splitVisual ? activeSurface : null,
                               onTogglePause: () => ref.read(eduSprintControllerProvider.notifier).togglePause(),
@@ -3609,6 +3788,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                 }
                               },
                               onViewSummary: () => unawaited(_showSprintSummary(railContext, activeSprint)),
+                              onCancel: _cancelSprint,
                             ),
                           ),
                         ),
@@ -3634,11 +3814,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                         edges: _edges,
                         veiled: sessionId != null && !idleBlank,
                         aside: typing,
+                        reserveHeader: activeSprint != null,
                         body: sessionId == null || idleBlank
                             ? showEduDesk
                                 ? Padding(
                                     padding: EdgeInsets.only(
-                                      top: headerHeight + sprintTopInset,
+                                      top: bodyInset,
                                       bottom: ChatLayout.overlap,
                                     ),
                                     child: EduStudyDesk(
@@ -3681,7 +3862,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                   )
                                 : Padding(
                                     padding: EdgeInsets.only(
-                                      top: headerHeight + sprintTopInset,
+                                      top: bodyInset,
                                       bottom: ChatLayout.overlap,
                                     ),
                                     child: Align(
@@ -3740,11 +3921,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                                   ? null
                                                   : () => showWorkspaceSheet(
                                                     railContext,
-                                                    onManage: () => Navigator.of(
-                                                      railContext,
-                                                    ).push(
-                                                      MaterialPageRoute<void>(builder: (_) => const WorkspacesPage()),
-                                                    ),
+                                                    onManage: () {
+                                                      dismissEditableFocus();
+                                                      Navigator.of(railContext).push(
+                                                        MaterialPageRoute<void>(
+                                                          builder: (_) => const WorkspacesPage(),
+                                                        ),
+                                                      );
+                                                    },
                                                   ),
                                             ),
                                           ],
@@ -3779,7 +3963,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                           key: ValueKey((hostScope, sessionId)),
                                           sessionId: sessionId,
                                           toTop: _toTop,
-                                          topInset: headerHeight + sprintTopInset,
+                                          topInset: bodyInset,
                                           bottomInset: ChatLayout.overlap,
                                           scrolledUnder: _edges.scrolledUnder,
                                           onWithdraw: (prompt) => _withdraw(hostScope, sessionId, prompt),
@@ -3813,7 +3997,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                 ),
                               ),
                         pluginOverlay: _ZeroInsetPluginOverlay(sessionId: sessionId),
-                        header: headerWidget,
+                        header: KeyedSubtree(key: _cornerToastHeader, child: headerWidget),
                         palette: ListenableBuilder(
                           listenable: Listenable.merge([_slashDraft, _mentions]),
                           builder: (paletteContext, _) {
@@ -4394,6 +4578,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       child: ExcludeSemantics(
                         excluding: railHidden,
                         child: ClipRect(
+                          key: _cornerToastChatSlot,
                           child: OverflowBox(
                             alignment: Alignment.centerLeft,
                             minWidth: layoutChatW,

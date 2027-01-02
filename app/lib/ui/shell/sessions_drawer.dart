@@ -17,6 +17,8 @@ import '../../board/edu_board_model.dart';
 import '../../edu/edu_bookshelf_batch_import.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
+import '../../edu/edu_micro_retest_queue.dart';
+import '../../edu/edu_pending_retest.dart';
 import '../../edu/edu_source_redaction.dart';
 import '../../edu/edu_workspace_bridge.dart';
 import '../../feel/feel.dart';
@@ -34,6 +36,7 @@ import '../../state/composer_insert.dart';
 import '../../state/connection_state.dart';
 import '../../state/edu_board_split_state.dart';
 import '../../state/edu_edition.dart';
+import '../../state/edu_host_scope.dart';
 import '../../state/engine_control.dart';
 import '../../state/hosts_state.dart';
 import '../../state/drawer_view_state.dart';
@@ -55,6 +58,7 @@ import '../companion/companion_page.dart';
 import '../common/app_dialog.dart';
 import '../common/app_sheet.dart';
 import '../common/empty_view.dart';
+import '../common/focus_hygiene.dart';
 import '../common/pressable.dart';
 import '../common/scroll_edge_fade.dart';
 import '../common/smooth_size.dart';
@@ -65,6 +69,7 @@ import '../edu/edu_bookshelf_material_actions.dart';
 import '../edu/edu_bookshelf_views.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_media_source_picker.dart';
+import '../edu/edu_micro_retest_sheet.dart';
 import '../edu/edu_source_viewer_sheet.dart';
 import '../engine/file_sharing_actions.dart';
 import '../engine/root_maintenance_banner.dart';
@@ -162,6 +167,7 @@ class SessionsDrawer extends ConsumerWidget {
     }
 
     void manageWorkspaces() {
+      dismissEditableFocus();
       Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const WorkspacesPage()));
       // Close once the page covers us, so "back" lands on the chat.
       Future<void>.delayed(AppMotion.slow, onClose);
@@ -259,6 +265,7 @@ class SessionsDrawer extends ConsumerWidget {
       if (companion)
         CompanionDrawerRow(
           onTap: () {
+            dismissEditableFocus();
             Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const CompanionPage(sections: true)));
             // Close once the page covers us, so "back" lands on the chat.
             Future<void>.delayed(AppMotion.slow, onClose);
@@ -648,6 +655,7 @@ class DrawerSessionList extends ConsumerWidget {
           ? DsBotDrawerRow(
               running: scope.bots.any((s) => s.running),
               onTap: () {
+                dismissEditableFocus();
                 Navigator.of(context).push(BotsPage.route());
                 // Close once the page covers us, so "back" lands on the chat.
                 Future<void>.delayed(AppMotion.slow, onClose);
@@ -1562,6 +1570,7 @@ class EduBookshelfDrawerHost extends ConsumerStatefulWidget {
 class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost> {
   EduDrawerTab? _selectedTab;
   bool _batchImporting = false;
+  bool _retesting = false;
 
   Future<EduIntakePreview> _analyzeIntakePreview(String name, Uint8List? bytes, String? text) async =>
       previewEduIntakeMaterial(name, bytes, text);
@@ -1647,6 +1656,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
   }
 
   void _openBoardDoc(EduBoardDoc doc, {EduBoardSnapshot? snapshot}) {
+    dismissEditableFocus();
     final shellWindow = AdaptiveChrome.layoutOf(context)?.window ?? MediaQuery.sizeOf(context);
     final splitCapable = WindowClass.ofSize(shellWindow) == WindowClass.expanded;
     final activeSessionId = ref.read(currentSessionProvider);
@@ -2120,18 +2130,97 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     ],
   );
 
-  void _startRetest(EduDrawerSubjectGroup subject, DateTime effectiveNow) {
-    final dueKeys = [
-      for (final item in subject.ledgerItems)
-        if (item.isDueForRetest(effectiveNow)) item.key,
-    ];
-    final targetNote = dueKeys.isNotEmpty ? '（待复测：${dueKeys.take(5).join('、')}）' : '';
-    final prompt = '开始「${subject.name}」脱稿盲测复测$targetNote。请遮挡原答案，先出第 1 题换结构变式，等我独立给出思路后再核验。';
+  void _draftRetest(String prompt) {
+    final target = ComposeOrigin.capture(ref).afterSelectingNewChat;
+    bool current() => mounted && target.isCurrent(ref);
     ref.read(currentSessionProvider.notifier).select(null);
-    ref.read(composerInsertProvider.notifier).request(
-      ComposerInsert(token: prompt, sessionId: null),
-    );
-    widget.onClose();
+    if (!current()) return;
+    ref.read(composeInboxProvider.notifier).push(ComposeRequest(text: prompt, origin: target));
+    if (current()) widget.onClose();
+  }
+
+  Future<void> _startPendingMicroRetest(
+    EduBookshelfState bookshelf,
+    StudyLedger ledger,
+    List<StudyLedgerItem> targets,
+    DateTime effectiveNow,
+  ) async {
+    if (_retesting) return;
+    final origin = ComposeOrigin.capture(ref);
+    var closed = false;
+    ModalRoute<Object?>? sheetRoute;
+    bool ownerCurrent() =>
+        mounted && origin.isCurrent(ref) && identical(bookshelf, ref.read(eduBookshelfProvider));
+    bool sheetActive() => ownerCurrent() && !closed && (sheetRoute?.isCurrent ?? true);
+
+    final cards = eduPendingRetestCards(bookshelf: bookshelf, ledger: ledger, targets: targets);
+    final queue = EduMicroRetestQueue.buildQueue([for (final entry in cards.values) entry.card], now: effectiveNow);
+    if (queue.isEmpty) {
+      _draftRetest(eduRetestVariantDraft(ledger, targets.first));
+      return;
+    }
+
+    final writer = ref.read(studyLedgerWriterProvider);
+    final navigator = Navigator.of(context, rootNavigator: MediaQuery.sizeOf(context).width >= 720);
+    String? followup;
+    _retesting = true;
+    try {
+      await showEduMicroRetestSheet(
+        context,
+        items: queue,
+        autoBuildQueue: false,
+        now: effectiveNow,
+        verifyAnswer: (item, answer) => verifyPendingRetestAnswer(cards[item.id]!.question, answer),
+        // The modal lives on its own route. Retire it with its owner even
+        // when the drawer itself has already rebuilt for the next session.
+        wrap: (sheet) => Consumer(
+          builder: (context, owner, _) {
+            sheetRoute = ModalRoute.of(context);
+            owner.watch(activeHostProvider);
+            owner.watch(eduHostScopeProvider);
+            owner.watch(currentSessionProvider);
+            owner.watch(currentSessionRevisionProvider);
+            owner.watch(eduBookshelfProvider);
+            if (ownerCurrent()) return sheet;
+            return Material(
+              child: Center(
+                child: TextButton(
+                  onPressed: () => Navigator.of(context).maybePop(),
+                  child: const Text('复测来源已变更，点击关闭'),
+                ),
+              ),
+            );
+          },
+        ),
+        onRecord: (item, answer, passed) async {
+          const stale = '主机、会话或题目已变更，请重新打开复测。';
+          if (!sheetActive()) return stale;
+          final entry = cards[item.id]!;
+          final result = await writer.recordPendingRetest(
+            original: entry.original,
+            passed: passed,
+            samePromptKeys: entry.samePromptKeys,
+            isCurrent: sheetActive,
+            now: widget.now ?? ref.read(drawerClockProvider)(),
+          );
+          if (!sheetActive()) return stale;
+          if (result.blocked != null) {
+            bumpStudyLedger(ref);
+            return stale;
+          }
+          return result.ok ? null : '复测记录未保存，请重试。';
+        },
+        onSendWeaknessToTutor: (prompt) {
+          if (!sheetActive() || followup != null || !navigator.mounted) return;
+          followup = prompt;
+          navigator.maybePop();
+        },
+      );
+      if (ownerCurrent() && followup != null) _draftRetest(followup!);
+    } finally {
+      closed = true;
+      _retesting = false;
+    }
   }
 
   @override
@@ -2150,6 +2239,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       now: effectiveNow,
     );
     final subjects = sections.active;
+    final retestTargets = eduRetestTargets(subjects.expand((s) => s.ledgerItems), effectiveNow);
     final archivedSubjects = sections.archived;
 
     final effectiveTab = _selectedTab ??
@@ -2226,7 +2316,13 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
         resumeStudyLedgerItem(ref, item);
         widget.onClose();
       },
-      onStartRetest: (subject) => _startRetest(subject, effectiveNow),
+      onStartRetest: (subject) {
+        final target = eduRetestTargets(subject.ledgerItems, effectiveNow).firstOrNull;
+        if (target != null) _draftRetest(eduRetestVariantDraft(ledger, target));
+      },
+      onStartMicroRetest: retestTargets.isEmpty
+          ? null
+          : () => unawaited(_startPendingMicroRetest(bookshelf, ledger, retestTargets, effectiveNow)),
     );
   }
 }

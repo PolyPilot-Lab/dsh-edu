@@ -1117,23 +1117,27 @@ void main() {
         // Tap material row in drawer -> opens warm-paper source viewer sheet with provenance highlight.
         await tester.tap(find.text(savedTxtFileName));
         await tester.pumpAndSettle();
-        expect(find.text('忠实原页 · 仅展示可读原文'), findsOneWidget);
-        expect(find.text('$savedTxtFileName · 第 1 页'), findsOneWidget);
+        expect(find.byType(EduSourceViewerSheet), findsOneWidget);
+        expect(
+          find.descendant(of: find.byType(EduSourceViewerSheet), matching: find.text(savedTxtFileName)),
+          findsOneWidget,
+        );
+        expect(find.text('第 1 页'), findsOneWidget);
         expect(find.textContaining('已定位 1 处'), findsOneWidget);
 
         // Masked reference answer stays hidden until student explicitly reveals it.
-        expect(find.text('查看原卷参考答案（记为已看）'), findsOneWidget);
-        await tester.tap(find.text('查看原卷参考答案（记为已看）'));
+        expect(find.text('看参考答案'), findsOneWidget);
+        await tester.tap(find.text('看参考答案'));
         await tester.pumpAndSettle();
         expect(answerRevealedCount, 1);
-        expect(find.text('已记为已看'), findsOneWidget);
+        expect(find.text('已看'), findsOneWidget);
 
         // One-tap handoff to interactive whiteboard.
-        await tester.tap(find.text('送上白板细讲'));
+        await tester.tap(find.text('白板讲解'));
         await tester.pumpAndSettle();
         expect(sentToBoardSnippet, isNotNull);
         expect(sentToBoardSnippet!.fileName, savedTxtFileName);
-        expect(find.text('忠实原页 · 仅展示可读原文'), findsNothing);
+        expect(find.byType(EduSourceViewerSheet), findsNothing);
 
         // 5. EduSprintController 15-min sprint triage (assisted first, fresh second, passed last).
         final sprint = container.read(eduSprintControllerProvider.notifier);
@@ -1182,7 +1186,7 @@ void main() {
         sprint.nextQuestion();
         sprint.deferCurrent();
         final summary = container.read(eduSprintControllerProvider)!.summaryMarkdown();
-        expect(summary, contains('高等数学 · 15 分钟冲刺复习单'));
+        expect(summary, contains('高等数学 · 15 分钟考前复习单'));
         expect(summary, contains('受助或有漏'));
         expect(summary, contains('稍后再看'));
         expect(summary, isNot(contains('原函数 x^3')));

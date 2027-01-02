@@ -109,6 +109,33 @@ test("computeVariantStructuralDistance blocks reordered sums, unary minus swaps,
   assert.equal(computeVariantStructuralDistance("x^2 + 2*x + 3", "3 + 2*x + x^2").isomorphic, true);
   assert.equal(computeVariantStructuralDistance("2*x + 3", "-5*x + 7").isomorphic, true);
   assert.equal(computeVariantStructuralDistance("2*x + 3 = 7", "13 = 5*x + 8").isomorphic, true);
+  // Unary minus vs binary subtraction canonicalization parity
+  assert.equal(computeVariantStructuralDistance("3 - x", "-x + 3").isomorphic, true);
+  assert.equal(computeVariantStructuralDistance("1 - x^2", "-x^2 + 1").isomorphic, true);
+  assert.equal(computeVariantStructuralDistance("x - y = 5", "-y + x = 8").isomorphic, true);
+  assert.equal(computeVariantStructuralDistance("x^2 + 2*x + 3", "-x^2 + 5*x + 7").isomorphic, true);
+  assert.equal(computeVariantStructuralDistance("sin(x)", "-sin(x)").isomorphic, true);
+  assert.equal(computeVariantStructuralDistance("-(a + b) + c", "c - a - b").isomorphic, true);
+  // Symmetric variable injections when specializing / dropping an alphabetically earlier parameter
+  const specialized = computeVariantStructuralDistance("a + sin(x^2 + 1)", "sin(x^2 + 1)");
+  assert.equal(specialized.distance, 0.25);
+  assert.equal(
+    computeVariantStructuralDistance("sin(x^2 + 1)", "a + sin(x^2 + 1)").distance,
+    specialized.distance,
+  );
+  const specializedPoly = computeVariantStructuralDistance(
+    "a + (2*x + 3)*(x^2 - 1)",
+    "5 + (7*x + 11)*(x^2 - 4)",
+  );
+  assert.equal(specializedPoly.distance, 0.2667);
+  assert.equal(
+    computeVariantStructuralDistance("z + (2*x + 3)*(x^2 - 1)", "5 + (7*x + 11)*(x^2 - 4)").distance,
+    specializedPoly.distance,
+  );
+  // Malformed equations & >4-variable expressions fail closed
+  assert.equal(computeVariantStructuralDistance("x", "sin(x)="), null);
+  assert.equal(computeVariantStructuralDistance("x", "=sin(x)"), null);
+  assert.equal(computeVariantStructuralDistance("a/b/c/d/f", "f/d/c/b/a"), null);
 
   const novel = computeVariantStructuralDistance("(2x+3)*(x^2-1)", "sin(x)*exp(x)");
   assert.equal(novel.isomorphic, false);
