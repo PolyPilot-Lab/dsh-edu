@@ -149,6 +149,7 @@ jobs:
             test/shell/root_gate_autostart_test.dart \
             test/desktop/desktop_render_perf_test.dart \
             test/desktop/edu_desktop_drop_guard_test.dart \
+            test/desktop/macos_native_test.dart \
             test/theme/skia_opengl_perf_guard_test.dart \
             test/common/motion_primitives_test.dart \
             test/chat/chat_motion_chrome_test.dart \

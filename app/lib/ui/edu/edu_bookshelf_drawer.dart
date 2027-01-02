@@ -275,6 +275,8 @@ class EduBookshelfDrawerBody extends StatefulWidget {
     this.initialExpandedSubjectIds,
     this.focusedSubjectId,
     this.focusedSubjectSeq = 0,
+    this.activeSubjectId,
+    this.onExpandSubject,
     this.showStudioHeader = true,
   });
 
@@ -328,6 +330,11 @@ class EduBookshelfDrawerBody extends StatefulWidget {
   /// Optional external subject focus signal (from tapping a Home Desk subject).
   final String? focusedSubjectId;
   final int focusedSubjectSeq;
+
+  /// Currently active bookshelf subject ID (used to activate already-expanded
+  /// inactive subjects on a single tap without forcing a collapse first).
+  final String? activeSubjectId;
+  final ValueChanged<String>? onExpandSubject;
 
   /// Whether to render the compact 「我的书桌 · 科目书架」 studio eyebrow above the tabs.
   final bool showStudioHeader;
@@ -636,12 +643,20 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
 
   void _toggleSubject(String id) {
     Feel.tick();
+    if (_expandedIds.contains(id) &&
+        widget.activeSubjectId != null &&
+        widget.onExpandSubject != null &&
+        id != widget.activeSubjectId) {
+      widget.onExpandSubject!.call(id);
+      return;
+    }
     setState(() {
       _userTouchedExpansion = true;
       if (!_expandedIds.remove(id)) {
         _expandedIds.add(id);
       }
     });
+    if (_expandedIds.contains(id)) widget.onExpandSubject?.call(id);
   }
 
   int get _totalPendingCount {

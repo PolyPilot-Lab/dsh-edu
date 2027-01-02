@@ -755,15 +755,6 @@ class _EduBoardHeroTileState extends State<EduBoardHeroTile> with SingleTickerPr
                     ],
                   ),
                 ),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    palette.isDark ? '深色黑板' : '暖白纸面',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelMedium?.copyWith(color: palette.inkMuted),
-                  ),
-                ),
               ],
             ),
             const SizedBox(height: 12),
@@ -783,7 +774,7 @@ class _EduBoardHeroTileState extends State<EduBoardHeroTile> with SingleTickerPr
           if (!EduDeskGlass.simplified(theme)) ...[
             const SizedBox(height: 6),
             Text(
-              '跟着板书一步步推导，也可以自己动笔验算，随时提问。',
+              '逐笔板书、手写验算，随时追问',
               maxLines: 3,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodyMedium?.copyWith(color: palette.inkSecondary, height: 1.55),

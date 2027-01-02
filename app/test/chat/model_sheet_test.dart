@@ -8,6 +8,7 @@ import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/models_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
+import 'package:dsh_app/ui/chat/composer.dart';
 import 'package:dsh_app/ui/chat/empty_state.dart';
 import 'package:dsh_app/ui/chat/model_sheet.dart';
 import 'package:dsh_app/ui/chat/widgets/whale_tail.dart';
@@ -124,7 +125,7 @@ Future<ChatHarness> _openSheet(
   mockClipboard(tester);
   await tester.pumpWidget(testApp(const ChatScreen(), brightness: brightness, overrides: harness.overrides));
   await pumpFrames(tester, 6);
-  await tester.tap(find.byType(TextField));
+  await tester.tap(find.descendant(of: find.byType(Composer), matching: find.byType(TextField)));
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 500));
   await tester.tap(find.byKey(const ValueKey('composer-model')));
@@ -184,7 +185,7 @@ void main() {
     );
     await tester.pumpWidget(testApp(const ChatScreen(), overrides: harness.overrides));
     await pumpFrames(tester);
-    await tester.tap(find.byType(TextField));
+    await tester.tap(find.descendant(of: find.byType(Composer), matching: find.byType(TextField)));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(

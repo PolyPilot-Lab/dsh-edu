@@ -624,81 +624,98 @@ void main() {
       expect(picked?.reasoningEffort, 'high');
     });
 
-    testWidgets('ComposerModelPill and ModelChip show 不思考 only on fresh local EDU Host without 320dp 1.3x overflow', (
-      tester,
-    ) async {
-      tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = const Size(320, 640);
-      addTearDown(tester.view.reset);
-      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
-      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    testWidgets(
+      'ComposerModelPill shows 不思考 and ModelChip exposes it semantically only on fresh local EDU Host without 320dp 1.3x overflow',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(320, 640);
+        addTearDown(tester.view.reset);
+        tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
 
-      final (localClient, localConn) = await connectHost(target: HostRef.local);
-      addTearDown(localClient.close);
+        final (localClient, localConn) = await connectHost(target: HostRef.local);
+        addTearDown(localClient.close);
 
-      await tester.pumpWidget(
-        KeyedSubtree(
-          key: const ValueKey('local-host'),
-          child: testApp(
-            Scaffold(
-              body: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  ModelChip(selection: null, onSelected: (_) {}),
-                  const SizedBox(height: 12),
-                  ComposerModelPill(selection: null, onSelected: (_) {}),
-                ],
+        await tester.pumpWidget(
+          KeyedSubtree(
+            key: const ValueKey('local-host'),
+            child: testApp(
+              Scaffold(
+                body: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    ModelChip(selection: null, onSelected: (_) {}),
+                    const SizedBox(height: 12),
+                    ComposerModelPill(selection: null, onSelected: (_) {}),
+                  ],
+                ),
               ),
+              overrides: [
+                activeHostProvider.overrideWith(() => FixedActiveHost(HostRef.local)),
+                eduEditionProvider.overrideWithValue(true),
+                activeConnectionProvider.overrideWithValue(AsyncData<HostConnection?>(localConn)),
+                readListLiveConnectionProvider.overrideWithValue(localConn),
+                readListIdentityProvider.overrideWithValue(null),
+                settingsProvider.overrideWith(() => TestSettings(const AppSettings(loaded: true))),
+              ],
             ),
-            overrides: [
-              activeHostProvider.overrideWith(() => FixedActiveHost(HostRef.local)),
-              eduEditionProvider.overrideWithValue(true),
-              activeConnectionProvider.overrideWithValue(AsyncData<HostConnection?>(localConn)),
-              readListLiveConnectionProvider.overrideWithValue(localConn),
-              readListIdentityProvider.overrideWithValue(null),
-              settingsProvider.overrideWith(() => TestSettings(const AppSettings(loaded: true))),
-            ],
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      expect(find.textContaining('不思考'), findsAtLeastNWidgets(2));
-      expect(tester.takeException(), isNull);
+        // Phone composer footer shows 不思考 visually; header ModelChip declutters visual 不思考 in EDU
+        // while still resolving effectiveNewChatSelection -> off in its accessible semantics.
+        expect(
+          find.descendant(of: find.byType(ComposerModelPill), matching: find.textContaining('不思考')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: find.byType(ModelChip), matching: find.textContaining('不思考')),
+          findsNothing,
+        );
+        expect(
+          find.descendant(of: find.byType(ModelChip), matching: find.text('V4.1 Flash')),
+          findsOneWidget,
+        );
+        expect(find.bySemanticsLabel('模型：V4.1 Flash，思考深度不思考'), findsNWidgets(2));
+        expect(tester.takeException(), isNull);
 
-      // On a remote SSH host in EDU, pills must NOT claim 不思考 because automatic EDU write is local-only.
-      final (sshClient, sshConn) = await connectHost(target: const HostRef.ssh('ssh'));
-      addTearDown(sshClient.close);
+        // On a remote SSH host in EDU, neither widget claims 不思考 because automatic EDU write is local-only.
+        final (sshClient, sshConn) = await connectHost(target: const HostRef.ssh('ssh'));
+        addTearDown(sshClient.close);
 
-      await tester.pumpWidget(
-        KeyedSubtree(
-          key: const ValueKey('ssh-host'),
-          child: testApp(
-            Scaffold(
-              body: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  ModelChip(selection: null, onSelected: (_) {}),
-                  const SizedBox(height: 12),
-                  ComposerModelPill(selection: null, onSelected: (_) {}),
-                ],
+        await tester.pumpWidget(
+          KeyedSubtree(
+            key: const ValueKey('ssh-host'),
+            child: testApp(
+              Scaffold(
+                body: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    ModelChip(selection: null, onSelected: (_) {}),
+                    const SizedBox(height: 12),
+                    ComposerModelPill(selection: null, onSelected: (_) {}),
+                  ],
+                ),
               ),
+              overrides: [
+                activeHostProvider.overrideWith(() => FixedActiveHost(const HostRef.ssh('ssh'))),
+                eduEditionProvider.overrideWithValue(true),
+                activeConnectionProvider.overrideWithValue(AsyncData<HostConnection?>(sshConn)),
+                readListLiveConnectionProvider.overrideWithValue(sshConn),
+                readListIdentityProvider.overrideWithValue(null),
+                settingsProvider.overrideWith(() => TestSettings(const AppSettings(loaded: true))),
+              ],
             ),
-            overrides: [
-              activeHostProvider.overrideWith(() => FixedActiveHost(const HostRef.ssh('ssh'))),
-              eduEditionProvider.overrideWithValue(true),
-              activeConnectionProvider.overrideWithValue(AsyncData<HostConnection?>(sshConn)),
-              readListLiveConnectionProvider.overrideWithValue(sshConn),
-              readListIdentityProvider.overrideWithValue(null),
-              settingsProvider.overrideWith(() => TestSettings(const AppSettings(loaded: true))),
-            ],
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      expect(find.textContaining('不思考'), findsNothing);
-      expect(tester.takeException(), isNull);
-    });
+        expect(find.textContaining('不思考'), findsNothing);
+        expect(find.bySemanticsLabel('模型：V4.1 Flash，思考深度不思考'), findsNothing);
+        expect(find.bySemanticsLabel('模型：V4.1 Flash'), findsNWidgets(2));
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

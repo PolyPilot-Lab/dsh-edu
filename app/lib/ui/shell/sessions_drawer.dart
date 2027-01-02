@@ -14,6 +14,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../remote/agent_engine_bar.dart';
 import '../../board/edu_board_archive.dart';
 import '../../board/edu_board_model.dart';
+import '../../desktop/platform.dart';
+import '../../desktop/ui/desktop_layout_state.dart';
 import '../../edu/edu_bookshelf_batch_import.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
@@ -87,7 +89,7 @@ import '../theme/theme.dart';
 import '../workspace/text_prompt.dart';
 import '../workspace/workspace_switcher.dart';
 import '../workspace/workspaces_page.dart';
-import 'adaptive/adaptive_layout.dart' show WindowClass;
+import 'adaptive/adaptive_layout.dart' show LeftPane, WindowClass;
 import 'adaptive/adaptive_scaffold.dart' show AdaptiveChrome;
 import 'account_notice_card.dart';
 import 'auto_resume_banner.dart';
@@ -1587,6 +1589,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
   EduDrawerTab? _selectedTab;
   String? _focusedSubjectId;
   int _focusedSubjectSeq = 0;
+  int _selectSubjectSeq = 0;
   bool _batchImporting = false;
   bool _retesting = false;
 
@@ -1637,6 +1640,27 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
   Future<void> _importMaterial() => _openMaterialIntake(intent: EduIntakeIntent.importMaterial);
 
   Future<void> _addSubject() => _openMaterialIntake(intent: EduIntakeIntent.createSubject);
+
+  bool _canSelectDeskSubject() {
+    if (ref.read(currentSessionProvider) != null || ref.read(activeAgentBackendProvider) != null) return false;
+    return isDesktop
+        ? !ref.read(desktopLayoutProvider).folded
+        : AdaptiveChrome.layoutOf(context)?.left == LeftPane.sidebar;
+  }
+
+  Future<void> _selectDeskSubject(String id) async {
+    if (!_canSelectDeskSubject()) return;
+    final shelf = ref.read(eduBookshelfProvider);
+    if (shelf.bookById(id) == null) return;
+    final seq = ++_selectSubjectSeq;
+    try {
+      await ref.read(eduBookshelfProvider.notifier).setActiveSubject(id);
+    } catch (_) {
+      if (mounted && _selectSubjectSeq == seq && _canSelectDeskSubject() && identical(shelf, ref.read(eduBookshelfProvider))) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('科目切换失败，请重试')));
+      }
+    }
+  }
 
   Future<void> _openMaterialIntake({required EduIntakeIntent intent}) =>
       ref.read(eduMaterialIntakeGuardProvider).run(() => _runMaterialIntake(intent));
@@ -2343,6 +2367,13 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       ],
     );
 
+    final canSelectDeskSubject =
+        ref.watch(currentSessionProvider.select((id) => id == null)) &&
+        ref.watch(activeAgentBackendProvider.select((b) => b == null)) &&
+        (isDesktop
+            ? !ref.watch(desktopLayoutProvider.select((l) => l.folded))
+            : AdaptiveChrome.maybeOf(context)?.layout.left == LeftPane.sidebar);
+
     return EduBookshelfDrawerBody(
       subjects: subjects,
       archivedSubjects: archivedSubjects,
@@ -2359,6 +2390,8 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       initialExpandedSubjectIds: initialExpanded,
       focusedSubjectId: _focusedSubjectId,
       focusedSubjectSeq: _focusedSubjectSeq,
+      activeSubjectId: bookshelf.activeSubjectId,
+      onExpandSubject: canSelectDeskSubject ? (id) => unawaited(_selectDeskSubject(id)) : null,
       chatsFallback: chatsFallback,
       onImportMaterial: () => unawaited(_importMaterial()),
       onBatchImport: () => unawaited(_batchImportFromTopBar()),
