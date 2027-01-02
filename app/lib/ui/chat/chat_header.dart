@@ -71,6 +71,7 @@ class ChatHeader extends ConsumerStatefulWidget {
     this.onBoard,
     this.compactRail = false,
     this.boardOpen = false,
+    this.hideIdleStatus = false,
     this.scrolledUnder,
     this.dshSession = true,
   });
@@ -106,6 +107,10 @@ class ChatHeader extends ConsumerStatefulWidget {
 
   /// Whether the split whiteboard is currently open (tints toggle and updates tooltip).
   final bool boardOpen;
+
+  /// When true, omits the second status line while [status] is idle/ok and
+  /// neither [sessionStatus] nor [detail] has anything actionable to show.
+  final bool hideIdleStatus;
 
   /// Whether content has scrolled under the bar, 0..1. Drives the top fade:
   /// at rest the page is one clean surface, the fade only appears once there is
@@ -170,7 +175,8 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
     final baseTitleStyle = theme.textTheme.titleSmall?.copyWith(fontSize: 15, height: 1.3);
     final titleStyle = baseTitleStyle == null ? null : themeStyle.headerTitleTextStyle(baseTitleStyle);
     final statusStyle = theme.textTheme.labelSmall?.copyWith(fontSize: 11, height: 1.25);
-    final titleFloor = _titleFloor(context, statusStyle);
+    final showsStatusLine = _showsStatusLine;
+    final titleFloor = _titleFloor(context, statusStyle, showsStatusLine: showsStatusLine);
     final edu = ref.watch(eduEditionProvider);
     // The schedule clock widens the pill by this much over its plain right
     // padding, while the bar can afford it (see [_HeaderRow]).
@@ -306,44 +312,45 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     _ChatHeaderTitle(widget.title, style: titleStyle, parent: widget.dshSession && !edu),
-                                    _StatusLine(
-                                      status: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          StatusDot(tone: widget.status.tone, size: _dot),
-                                          const SizedBox(width: _dotGap),
-                                          Flexible(
-                                            child: _StatusLabel(
-                                              status: widget.status,
-                                              style: statusStyle?.copyWith(
-                                                color: widget.status.tone == StatusTone.warn
-                                                    ? dsh.warning
-                                                    : dsh.textTertiary,
+                                    if (showsStatusLine)
+                                      _StatusLine(
+                                        status: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            StatusDot(tone: widget.status.tone, size: _dot),
+                                            const SizedBox(width: _dotGap),
+                                            Flexible(
+                                              child: _StatusLabel(
+                                                status: widget.status,
+                                                style: statusStyle?.copyWith(
+                                                  color: widget.status.tone == StatusTone.warn
+                                                      ? dsh.warning
+                                                      : dsh.textTertiary,
+                                                ),
                                               ),
                                             ),
+                                          ],
+                                        ),
+                                        detail: switch ((widget.sessionStatus, widget.detail)) {
+                                          (final session?, _) => _StatusLabel(
+                                            status: session,
+                                            prefix: ' · ',
+                                            style: statusStyle?.copyWith(
+                                              color: session.tone == StatusTone.warn ? dsh.warning : dsh.textTertiary,
+                                            ),
                                           ),
-                                        ],
+                                          (_, final detail?) => FluidTextSwap(
+                                            value: detail,
+                                            child: Text(
+                                              ' · $detail',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: statusStyle?.copyWith(color: dsh.textTertiary),
+                                            ),
+                                          ),
+                                          _ => const SizedBox.shrink(),
+                                        },
                                       ),
-                                      detail: switch ((widget.sessionStatus, widget.detail)) {
-                                        (final session?, _) => _StatusLabel(
-                                          status: session,
-                                          prefix: ' · ',
-                                          style: statusStyle?.copyWith(
-                                            color: session.tone == StatusTone.warn ? dsh.warning : dsh.textTertiary,
-                                          ),
-                                        ),
-                                        (_, final detail?) => FluidTextSwap(
-                                          value: detail,
-                                          child: Text(
-                                            ' · $detail',
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: statusStyle?.copyWith(color: dsh.textTertiary),
-                                          ),
-                                        ),
-                                        _ => const SizedBox.shrink(),
-                                      },
-                                    ),
                                   ],
                                 ),
                               ),
@@ -528,17 +535,26 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
   static const _dot = 6.0;
   static const _dotGap = 5.0;
 
+  bool get _showsStatusLine =>
+      !widget.hideIdleStatus ||
+      widget.status.tone != StatusTone.ok ||
+      widget.sessionStatus != null ||
+      widget.detail != null;
+
   /// The least the title pill keeps against the model chip: the title's first
   /// four characters (or all of a shorter one) and the whole status line, the
   /// host's name included, up to eight characters' width.
-  double _titleFloor(BuildContext context, TextStyle? statusStyle) {
+  double _titleFloor(BuildContext context, TextStyle? statusStyle, {required bool showsStatusLine}) {
     final scaler = MediaQuery.textScalerOf(context);
-    _statusPainter
-      ..text = TextSpan(text: widget.status.label, style: DefaultTextStyle.of(context).style.merge(statusStyle))
-      ..textDirection = Directionality.of(context)
-      ..textScaler = scaler
-      ..layout();
-    final statusLine = _dot + _dotGap + _statusPainter.width;
+    var statusLine = 0.0;
+    if (showsStatusLine) {
+      _statusPainter
+        ..text = TextSpan(text: widget.status.label, style: DefaultTextStyle.of(context).style.merge(statusStyle))
+        ..textDirection = Directionality.of(context)
+        ..textScaler = scaler
+        ..layout();
+      statusLine = _dot + _dotGap + _statusPainter.width;
+    }
     final title = scaler.scale(15);
     return _pillPadding * 2 + math.max(title * 5, math.min(statusLine, title * 8));
   }

@@ -210,6 +210,8 @@ class EduStudyDesk extends StatelessWidget {
     this.ledger = StudyLedger.empty,
     this.subjects = const [],
     this.compactRail = false,
+    this.hideSubjectShelf = false,
+    this.hideImportCard = false,
     this.connected = true,
     this.connectionBanner,
     this.onOpenBoard,
@@ -258,6 +260,15 @@ class EduStudyDesk extends StatelessWidget {
 
   /// When true (or available width < 340dp), collapses to a calm vertical quick-ask rail.
   final bool compactRail;
+
+  /// When true (e.g. persistent Bookshelf sidebar is already open), omits the
+  /// duplicate horizontal subject shelf row on the Study Desk.
+  final bool hideSubjectShelf;
+
+  /// When true (e.g. persistent Bookshelf sidebar already exposes the primary
+  /// material-import action), omits the duplicate wide intake card beside the
+  /// whiteboard hero tile.
+  final bool hideImportCard;
   final bool connected;
 
   /// Optional engine-starting / reconnect banner supplied by the host screen.
@@ -406,16 +417,18 @@ class EduStudyDesk extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 12),
-                enter(
-                  _SubjectNotebookShelf(
-                    subjects: subjects,
-                    palette: palette,
-                    compact: true,
-                    enabled: connected && onOpenSubject != null,
-                    onOpenSubject: onOpenSubject,
+                if (!hideSubjectShelf) ...[
+                  enter(
+                    _SubjectNotebookShelf(
+                      subjects: subjects,
+                      palette: palette,
+                      compact: true,
+                      enabled: connected && onOpenSubject != null,
+                      onOpenSubject: onOpenSubject,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 12),
+                  const SizedBox(height: 12),
+                ],
                 enter(
                   _FocusedStartersBlock(
                     palette: palette,
@@ -449,16 +462,18 @@ class EduStudyDesk extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 16),
-                enter(
-                  _SubjectNotebookShelf(
-                    subjects: subjects,
-                    palette: palette,
-                    compact: false,
-                    enabled: connected && onOpenSubject != null,
-                    onOpenSubject: onOpenSubject,
+                if (!hideSubjectShelf) ...[
+                  enter(
+                    _SubjectNotebookShelf(
+                      subjects: subjects,
+                      palette: palette,
+                      compact: false,
+                      enabled: connected && onOpenSubject != null,
+                      onOpenSubject: onOpenSubject,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 14),
+                  const SizedBox(height: 14),
+                ],
                 enter(
                   _FocusedStartersBlock(
                     palette: palette,
@@ -479,16 +494,18 @@ class EduStudyDesk extends StatelessWidget {
                     diptych: isDiptych,
                   ),
                 ),
-                const SizedBox(height: 18),
-                enter(
-                  _SubjectNotebookShelf(
-                    subjects: subjects,
-                    palette: palette,
-                    compact: false,
-                    enabled: connected && onOpenSubject != null,
-                    onOpenSubject: onOpenSubject,
+                if (!hideSubjectShelf) ...[
+                  const SizedBox(height: 18),
+                  enter(
+                    _SubjectNotebookShelf(
+                      subjects: subjects,
+                      palette: palette,
+                      compact: false,
+                      enabled: connected && onOpenSubject != null,
+                      onOpenSubject: onOpenSubject,
+                    ),
                   ),
-                ),
+                ],
                 const SizedBox(height: 16),
                 enter(
                   _FocusedStartersBlock(
@@ -520,7 +537,6 @@ class EduStudyDesk extends StatelessWidget {
                   enter(
                     _EditorialHeader(
                       greeting: greeting,
-                      now: effectiveNow,
                       palette: palette,
                       isRail: isRail,
                       isPhone: isPhone,
@@ -609,6 +625,10 @@ class EduStudyDesk extends StatelessWidget {
       onStartLecture: startLecture,
     );
 
+    if (hideImportCard) {
+      return heroTile;
+    }
+
     final intakeCard = _MaterialIntakeCard(
       key: importCardKey,
       palette: palette,
@@ -664,7 +684,6 @@ class _DeskPalette {
     required this.warmAmberIcon,
     required this.resumeBg,
     required this.resumeBorder,
-    required this.eyebrowTint,
   });
 
   final bool isDark;
@@ -683,7 +702,6 @@ class _DeskPalette {
   final Color warmAmberIcon;
   final Color resumeBg;
   final Color resumeBorder;
-  final Color eyebrowTint;
 
   static _DeskPalette of(BuildContext context) {
     final theme = Theme.of(context);
@@ -719,7 +737,6 @@ class _DeskPalette {
           ? scheme.surfaceContainerHigh.withValues(alpha: 0.78)
           : Color.alphaBlend(const Color(0x0A8F7347), scheme.surfaceContainerHigh),
       resumeBorder: scheme.outlineVariant.withValues(alpha: isDark ? 0.58 : 0.72),
-      eyebrowTint: isDark ? scheme.primary : Color.alphaBlend(scheme.primary.withValues(alpha: 0.75), dsh.success),
     );
   }
 
@@ -742,14 +759,12 @@ class _DeskPalette {
 class _EditorialHeader extends StatelessWidget {
   const _EditorialHeader({
     required this.greeting,
-    required this.now,
     required this.palette,
     required this.isRail,
     required this.isPhone,
   });
 
   final EduDeskGreeting greeting;
-  final DateTime now;
   final _DeskPalette palette;
   final bool isRail;
   final bool isPhone;
@@ -786,60 +801,13 @@ class _EditorialHeader extends StatelessWidget {
         ? themeStyle.readingTextStyle(baseHeadline)
         : baseHeadline;
 
-    final dateTag = '${now.month}月${now.day}日';
-
     return Semantics(
       header: true,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: isRail ? 20 : 22,
-                height: isRail ? 20 : 22,
-                decoration: BoxDecoration(
-                  color: palette.eyebrowTint.withValues(alpha: palette.isDark ? 0.16 : 0.12),
-                  borderRadius: BorderRadius.circular(AppShape.xs),
-                ),
-                child: Icon(AppIcons.school, size: isRail ? 12 : 13, color: palette.eyebrowTint),
-              ),
-              const SizedBox(width: 7),
-              Flexible(
-                child: Text(
-                  isRail ? greeting.eyebrow : '$dateTag · ${greeting.eyebrow}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: palette.inkMuted,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.15,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          SizedBox(height: isRail ? 6 : 8),
-          Text(
-            isRail ? greeting.compactHeadline : greeting.headline,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: headlineStyle,
-          ),
-          if (!isRail) ...[
-            const SizedBox(height: 5),
-            Text(
-              greeting.subtitle,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: palette.inkMuted,
-                height: 1.45,
-              ),
-            ),
-          ],
-        ],
+      child: Text(
+        isRail ? greeting.compactHeadline : greeting.headline,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: headlineStyle,
       ),
     );
   }
@@ -904,7 +872,7 @@ class _ResumeStudyPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final label = '继续上次：${item.label}';
+    final label = '继续：${item.label}';
     final tap = enabled && onTap != null
         ? () {
             Feel.tick();
@@ -915,7 +883,7 @@ class _ResumeStudyPill extends StatelessWidget {
     return Semantics(
       button: true,
       enabled: tap != null,
-      label: '$label，${item.status.badge}',
+      label: label,
       excludeSemantics: true,
       onTap: tap,
       child: Pressable(
@@ -976,7 +944,7 @@ class _DueRetestPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final label = '今日到期复测 ($count)';
+    final label = '待复测 ($count)';
     final tap = enabled && onTap != null
         ? () {
             Feel.tick();
@@ -1044,8 +1012,6 @@ class _MaterialIntakeCard extends StatelessWidget {
   final bool horizontal;
   final bool enabled;
   final VoidCallback? onTap;
-
-  static const _formats = ['PDF', 'PPTX', 'DOCX', '拍照'];
 
   @override
   Widget build(BuildContext context) {
@@ -1142,39 +1108,15 @@ class _MaterialIntakeCard extends StatelessWidget {
           ),
           const SizedBox(height: 5),
           Text(
-            'PDF · PPTX · DOCX · 拍照，自动遮答案，读出第 1 题就开练',
-            maxLines: 3,
+            'PDF / PPTX / DOCX / 拍照，自动遮答案',
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.bodySmall?.copyWith(
               color: palette.inkSecondary,
               height: 1.45,
             ),
           ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 5,
-            runSpacing: 5,
-            children: [
-              for (final fmt in _formats)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-                  decoration: BoxDecoration(
-                    color: palette.paperCardMuted,
-                    borderRadius: BorderRadius.circular(AppShape.xs),
-                    border: Border.all(color: palette.hairline, width: 0.7),
-                  ),
-                  child: Text(
-                    fmt,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: palette.inkMuted,
-                      fontWeight: FontWeight.w600,
-                      fontSize: 10.5,
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 16),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
             decoration: BoxDecoration(
@@ -1433,44 +1375,31 @@ class _CompactBoardHeroCard extends StatelessWidget {
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: boardPalette.pillBg,
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(color: boardPalette.pillBorder),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: boardPalette.pillBg,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: boardPalette.pillBorder),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(color: boardPalette.accent, shape: BoxShape.circle),
                               ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Container(
-                                    width: 6,
-                                    height: 6,
-                                    decoration: BoxDecoration(color: boardPalette.accent, shape: BoxShape.circle),
-                                  ),
-                                  const SizedBox(width: 5),
-                                  Text(
-                                    '互动白板桌',
-                                    style: theme.textTheme.labelSmall?.copyWith(
-                                      color: boardPalette.inkSecondary,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ],
+                              const SizedBox(width: 5),
+                              Text(
+                                '互动白板桌',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: boardPalette.inkSecondary,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 8),
-                            Flexible(
-                              child: Text(
-                                boardPalette.isDark ? '护眼黑板' : '暖白板',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.labelSmall?.copyWith(color: boardPalette.inkMuted),
-                              ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                         const SizedBox(height: 8),
                         Text(
@@ -1484,7 +1413,7 @@ class _CompactBoardHeroCard extends StatelessWidget {
                         ),
                         const SizedBox(height: 3),
                         Text(
-                          '逐笔板书、红圈批注与随时追问',
+                          '逐笔板书、红圈标注与随时追问',
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodySmall?.copyWith(
@@ -1767,7 +1696,6 @@ class _SubjectNotebookTab extends StatelessWidget {
     if (subject.pendingCount > 0) parts.add('待过 ${subject.pendingCount}');
     if (subject.dueRetestCount > 0) parts.add('复测 ${subject.dueRetestCount}');
     if (parts.isEmpty && subject.materialCount > 0) parts.add('${subject.materialCount} 份资料');
-    if (parts.isEmpty) parts.add('已整理');
     return parts.join(' · ');
   }
 
@@ -1776,6 +1704,7 @@ class _SubjectNotebookTab extends StatelessWidget {
     final theme = Theme.of(context);
     final (spineColor, _, _) = palette.subjectAccent(subject.id);
     final exam = _examLabel;
+    final meta = _metaSummary;
     final examUrgent = subject.daysUntilExam != null && subject.daysUntilExam! <= 7;
     final tap = enabled && onTap != null
         ? () {
@@ -1787,7 +1716,7 @@ class _SubjectNotebookTab extends StatelessWidget {
     final semanticsParts = [
       subject.name,
       ?exam,
-      _metaSummary,
+      if (meta.isNotEmpty) meta,
     ];
 
     return Semantics(
@@ -1865,17 +1794,19 @@ class _SubjectNotebookTab extends StatelessWidget {
                               ],
                             ],
                           ),
-                          const SizedBox(height: 3),
-                          Text(
-                            _metaSummary,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: subject.dueRetestCount > 0 ? palette.warmAmberIcon : palette.inkMuted,
-                              fontWeight: subject.dueRetestCount > 0 ? FontWeight.w600 : FontWeight.w500,
-                              fontSize: compact ? 11 : 11.5,
+                          if (meta.isNotEmpty) ...[
+                            const SizedBox(height: 3),
+                            Text(
+                              meta,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: subject.dueRetestCount > 0 ? palette.warmAmberIcon : palette.inkMuted,
+                                fontWeight: subject.dueRetestCount > 0 ? FontWeight.w600 : FontWeight.w500,
+                                fontSize: compact ? 11 : 11.5,
+                              ),
                             ),
-                          ),
+                          ],
                         ],
                       ),
                     ),

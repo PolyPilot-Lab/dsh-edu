@@ -685,45 +685,32 @@ class _EduBoardHeroTileState extends State<EduBoardHeroTile> with SingleTickerPr
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                decoration: BoxDecoration(
-                  color: palette.pillBg,
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: palette.pillBorder),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+            decoration: BoxDecoration(
+              color: palette.pillBg,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: palette.pillBorder),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(color: palette.accent, shape: BoxShape.circle),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(color: palette.accent, shape: BoxShape.circle),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      widget.badgeLabel,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: palette.inkSecondary,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: 0.1,
-                      ),
-                    ),
-                  ],
+                const SizedBox(width: 6),
+                Text(
+                  widget.badgeLabel,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: palette.inkSecondary,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.1,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  palette.isDark ? '黑板护眼模式' : '暖白板纸面',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelSmall?.copyWith(color: palette.inkMuted),
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
           const SizedBox(height: 12),
           Text(
@@ -738,12 +725,12 @@ class _EduBoardHeroTileState extends State<EduBoardHeroTile> with SingleTickerPr
           ),
           const SizedBox(height: 6),
           Text(
-            '点击展开白板桌，支持老师逐笔板书、红圈激光批注、手写验算与实时追问',
-            maxLines: 3,
+            '逐笔板书、手写验算，随时追问',
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.bodySmall?.copyWith(
               color: palette.inkSecondary,
-              height: 1.48,
+              height: 1.45,
             ),
           ),
         ],

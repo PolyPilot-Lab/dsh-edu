@@ -68,6 +68,8 @@ String effortLabel(String id, [String? fallback]) => switch (id) {
   _ => fallback ?? id,
 };
 
+bool _showsEffortChipSuffix(String? effort) => effort != null && effort != 'off' && effort != 'none';
+
 /// The model in a phone's open composer: a plain pill beside the +, the same weight as
 /// it, saying what this message goes out with and a tap from changing it.
 class ComposerModelPill extends ConsumerWidget {
@@ -185,6 +187,7 @@ class ModelChip extends ConsumerWidget {
     final catalog = ref.watch(currentModelCatalogProvider);
     final effective = selection ?? catalog?.defaultSelection;
     final effort = effective?.reasoningEffort;
+    final visibleEffort = _showsEffortChipSuffix(effort) ? effort : null;
     final label = modelShortName(effective, catalog);
     final quick = AppMotion.of(context, AppMotion.quick);
     final scramble = AppMotion.textScramble(context);
@@ -197,7 +200,7 @@ class ModelChip extends ConsumerWidget {
             minTextWidth: em * 2.5,
             maxTextWidth: em * 10,
             children: [
-              if (effort != null)
+              if (visibleEffort != null)
                 Row(
                   key: const ValueKey('chip-name-effort'),
                   mainAxisSize: MainAxisSize.min,
@@ -208,7 +211,7 @@ class ModelChip extends ConsumerWidget {
                     ConstrainedBox(
                       constraints: BoxConstraints(maxWidth: em * 4.5),
                       child: TextScramble(
-                        ' · ${effortLabel(effort)}',
+                        ' · ${effortLabel(visibleEffort)}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: style?.copyWith(color: theme.colorScheme.onSurfaceVariant, fontWeight: FontWeight.w400),
@@ -230,20 +233,20 @@ class ModelChip extends ConsumerWidget {
             layoutBuilder: (current, previous) =>
                 Stack(alignment: Alignment.centerLeft, children: [...previous, ?current]),
             child: _ChipLabel(
-              key: ValueKey('$label\u0000$effort'),
+              key: ValueKey('$label\u0000$visibleEffort'),
               gap: 5,
               // About two letters and an ellipsis; a long name
               // stops at ten characters' width.
               minTextWidth: em * 2.5,
               maxTextWidth: em * 10,
               children: [
-                if (effort != null)
+                if (visibleEffort != null)
                   Text.rich(
                     TextSpan(
                       children: [
                         TextSpan(text: label),
                         TextSpan(
-                          text: ' · ${effortLabel(effort)}',
+                          text: ' · ${effortLabel(visibleEffort)}',
                           style: TextStyle(color: theme.colorScheme.onSurfaceVariant, fontWeight: FontWeight.w400),
                         ),
                       ],

@@ -167,8 +167,8 @@ void main() {
           expect(tester.takeException(), isNull);
           expect(find.text('今天想做点什么？'), findsNothing);
           expect(find.text('下午好，书桌已准备好'), findsOneWidget);
-          expect(find.text('继续上次：高数·第3题'), findsOneWidget);
-          expect(find.text('今日到期复测 (2)'), findsOneWidget);
+          expect(find.text('继续：高数·第3题'), findsOneWidget);
+          expect(find.text('待复测 (2)'), findsOneWidget);
           expect(find.text('高等数学'), findsOneWidget);
           expect(find.text('解题提示'), findsOneWidget);
           expect(find.text('查找讲义原文'), findsOneWidget);
@@ -535,7 +535,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
-      expect(find.text('今日到期复测 (5)'), findsOneWidget);
+      expect(find.text('待复测 (5)'), findsOneWidget);
 
       await tester.tap(find.byKey(EduStudyDesk.resumePillKey));
       await tester.tap(find.byKey(EduStudyDesk.dueRetestPillKey));
@@ -641,6 +641,64 @@ void main() {
       expect(b.pendingCount, 4);
       expect(b.daysUntilExam, isNull);
       expect(b == a, isFalse);
+    });
+
+    testWidgets('hideSubjectShelf and hideImportCard suppress duplicate shelf and dropzone card cleanly', (
+      tester,
+    ) async {
+      _setViewport(tester, const Size(1024, 768));
+      await tester.pumpWidget(
+        _wrapDesk(
+          EduStudyDesk(
+            ledger: _sampleLedger,
+            subjects: _sampleSubjects,
+            hideSubjectShelf: true,
+            hideImportCard: true,
+            now: DateTime(2026, 4, 12, 15, 0),
+            onOpenBoard: () {},
+            onStartBoardLecture: () {},
+            onImportMaterial: () {},
+          ),
+          disableAnimations: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(EduBoardHeroTile), findsOneWidget);
+      expect(find.byKey(EduStudyDesk.importCardKey), findsNothing);
+      expect(find.text('科目书架'), findsNothing);
+      expect(find.byKey(EduStudyDesk.subjectChipKey('calc')), findsNothing);
+      // Redundant date eyebrow, marketing subtitle, and surface mode tag are gone.
+      expect(find.textContaining('书桌已备好'), findsNothing);
+      expect(find.textContaining('拖入试卷自动遮答案'), findsNothing);
+      expect(find.text('暖白板纸面'), findsNothing);
+      expect(find.text('黑板护眼模式'), findsNothing);
+    });
+
+    testWidgets('subject shelf displays real count and omits filler 已整理 text for empty subjects', (tester) async {
+      _setViewport(tester, const Size(1024, 768));
+      const subjects = [
+        EduDeskSubjectChip(id: 'empty-sub', name: 'Algebra'),
+        ..._sampleSubjects,
+      ];
+      await tester.pumpWidget(
+        _wrapDesk(
+          EduStudyDesk(
+            ledger: _sampleLedger,
+            subjects: subjects,
+            now: DateTime(2026, 4, 12, 15, 0),
+            onOpenBoard: () {},
+            onOpenSubject: (_) {},
+          ),
+          disableAnimations: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('4 科'), findsOneWidget);
+      expect(find.text('Algebra'), findsOneWidget);
+      expect(find.text('已整理'), findsNothing);
     });
   });
 }

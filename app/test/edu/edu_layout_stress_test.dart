@@ -864,7 +864,9 @@ void main() {
         await pumpFrames(tester, 6);
         guard.checkpoint(tester, '390x844 $mode drawer closed');
 
-        await tester.tap(find.byKey(const ValueKey('chat-edu-board')));
+        expect(find.byKey(const ValueKey('chat-edu-board')), findsNothing);
+        expect(find.text('学伴在线'), findsNothing);
+        await tester.tap(find.byKey(EduStudyDesk.compactBoardOpenKey));
         await pumpFrames(tester, 8);
         guard.checkpoint(tester, '390x844 $mode standalone board open');
         expect(find.byType(EduBoardPage), findsOneWidget);
@@ -900,7 +902,8 @@ void main() {
         await pumpFrames(tester, 6);
         guard.checkpoint(tester, '840x600 $mode overlay drawer closed');
 
-        await tester.tap(find.byKey(const ValueKey('chat-edu-board')));
+        expect(find.byKey(const ValueKey('chat-edu-board')), findsNothing);
+        await tester.tap(find.byKey(const ValueKey('edu-board-hero-open')));
         for (var i = 0; i < 12; i++) {
           await tester.pump(const Duration(milliseconds: 50));
           guard.checkpoint(tester, '840x600 $mode split open frame #$i');
@@ -966,7 +969,8 @@ void main() {
         expect(find.byKey(const ValueKey('persistent-sidebar')), findsOneWidget);
 
         // Open split whiteboard -> right chat rail auto-hides so board fills 1024dp.
-        await tester.tap(find.byKey(const ValueKey('chat-edu-board')));
+        expect(find.byKey(const ValueKey('chat-edu-board')), findsNothing);
+        await tester.tap(find.byKey(const ValueKey('edu-board-hero-open')));
         for (var i = 0; i < 28; i++) {
           await tester.pump(const Duration(milliseconds: 50));
           guard.checkpoint(tester, '1024x768 $mode split open frame #$i');
@@ -1083,7 +1087,7 @@ void main() {
         guard.checkpoint(tester, '1280x818 $mode sprint next');
 
         // Open split whiteboard while EduSprintBar is active (stresses narrow 384dp chat rail).
-        await tester.tap(find.byKey(const ValueKey('chat-edu-board')));
+        await tester.tap(find.byKey(const ValueKey('edu-board-hero-open')));
         for (var i = 0; i < 12; i++) {
           await tester.pump(const Duration(milliseconds: 50));
           guard.checkpoint(tester, '1280x818 $mode split open with active sprint frame #$i');
@@ -1135,7 +1139,7 @@ void main() {
       await pumpFrames(tester, 4);
       guard.checkpoint(tester, '1280x818 dark 1.25x sprint bar mounted');
 
-      await tester.tap(find.byKey(const ValueKey('chat-edu-board')));
+      await tester.tap(find.byKey(const ValueKey('edu-board-hero-open')));
       await pumpFrames(tester, 6);
       guard.checkpoint(tester, '1280x818 dark 1.25x split open with sprint bar');
 

@@ -3628,6 +3628,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         child: Builder(
           builder: (railContext) {
             final railEffectiveTheme = Theme.of(railContext);
+            final sidebarOpen = AdaptiveChrome.maybeOf(railContext)?.layout.left == LeftPane.sidebar;
             // A phone on its side typing: the header and the dock step aside.
             final typing = ChatChrome.typingOf(railContext);
             // 「自动允许中」/「完全权限」 ride on the bar right above the composer, not a
@@ -3668,9 +3669,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       ref.read(currentSessionProvider.notifier).select(null);
                     },
               onCall: isChild || isDesktop || edu ? null : _callFromHeader,
-              onBoard: isChild || !edu ? null : () => _openEduBoard(sessionId, toggle: true),
+              onBoard: isChild || !edu || showEduDesk ? null : () => _openEduBoard(sessionId, toggle: true),
               compactRail: splitActive,
               boardOpen: splitActive,
+              hideIdleStatus: edu,
               // The title pill opens the whole session's details (on a
               // wide window it folds and unfolds the panel beside us).
               onTitleTap:
@@ -3769,6 +3771,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                       ledger: deskLedger,
                                       subjects: _buildDeskSubjects(deskBookshelf, deskLedger, DateTime.now()),
                                       compactRail: false,
+                                      hideSubjectShelf: sidebarOpen,
+                                      hideImportCard: sidebarOpen,
                                       connected: connected,
                                       connectionBanner: _buildEduDeskConnectionBanner(
                                         railContext,
