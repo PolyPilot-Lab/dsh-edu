@@ -2952,6 +2952,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             dismissEditableFocus();
             await openTerminal(context, ref, sessionId: ref.read(currentSessionProvider));
           case 'export':
+            if (ref.read(eduEditionProvider)) return;
             final sessionId = ref.read(currentSessionProvider);
             if (sessionId == null) {
               _toast(appL10n.chatOpenChatFirst);
@@ -4085,7 +4086,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                       padding: const EdgeInsets.only(bottom: 8),
                                       child: ErrorBanner(
                                         message: error!,
-                                        details: errorDetail,
+                                        details: edu ? null : errorDetail,
                                         onDismiss: () {
                                           if (sessionId == null) {
                                             setState(() => _localError = null);

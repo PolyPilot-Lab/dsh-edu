@@ -55,14 +55,14 @@ class SlashCommand {
 }
 
 /// Developer / ops slash commands omitted from the palette in DSH-EDU mode.
-const _eduHiddenCommands = {'terminal', 'features', 'permission', 'plan', 'goal'};
+const _eduHiddenCommands = {'export', 'terminal', 'features', 'permission', 'plan', 'goal'};
 
 /// App-level commands, always available (trims developer commands when [edu] is true).
 List<SlashCommand> appSlashCommands({bool harmony = false, bool edu = false}) => [
   SlashCommand(
     name: 'new',
-    label: edu ? '新课题' : appL10n.commonNewChat,
-    description: edu ? '开启一段新的学习课题' : appL10n.stateCommandNewDescription,
+    label: edu ? appL10n.eduCommandNewLabel : appL10n.commonNewChat,
+    description: edu ? appL10n.eduCommandNewDescription : appL10n.stateCommandNewDescription,
     kind: SlashCommandKind.app,
   ),
   SlashCommand(
@@ -71,17 +71,17 @@ List<SlashCommand> appSlashCommands({bool harmony = false, bool edu = false}) =>
     description: appL10n.stateCommandModelDescription,
     kind: SlashCommandKind.app,
   ),
-  SlashCommand(
-    name: 'export',
-    label: appL10n.stateCommandExportLabel,
-    description: harmony
-        ? appL10n.harmonyCommandExportDescription
-        : wordsForIos
-        ? appL10n.iosCommandExportDescription
-        : appL10n.stateCommandExportDescription,
-    kind: SlashCommandKind.app,
-  ),
   if (!edu) ...[
+    SlashCommand(
+      name: 'export',
+      label: appL10n.stateCommandExportLabel,
+      description: harmony
+          ? appL10n.harmonyCommandExportDescription
+          : wordsForIos
+          ? appL10n.iosCommandExportDescription
+          : appL10n.stateCommandExportDescription,
+      kind: SlashCommandKind.app,
+    ),
     SlashCommand(
       name: 'terminal',
       label: appL10n.botsTerminal,

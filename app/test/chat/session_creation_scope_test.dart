@@ -7,6 +7,7 @@ import 'package:dsh_app/diagnostics/app_error_log.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/pets/pet_signals.dart';
 import 'package:dsh_app/pets/pet_state.dart';
+import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/draft_store.dart';
@@ -58,12 +59,13 @@ class _CreationHarness {
   final _HeldSessions sessions;
   final List<Override> overrides;
 
-  static Future<_CreationHarness> start(WidgetTester tester, {ReplyHold? hold}) async {
+  static Future<_CreationHarness> start(WidgetTester tester, {ReplyHold? hold, bool? edu}) async {
     usePhoneView(tester);
     mockClipboard(tester);
     final ui = ChatHarness();
     final sessions = _HeldSessions();
     final overrides = [
+      if (edu != null) eduEditionProvider.overrideWithValue(edu),
       petScopedStateProvider.overrideWith((ref, scope) => const PetState()),
       for (final override in ui.overrides)
         if (override.origin != activeConnectionProvider &&
@@ -339,18 +341,33 @@ void main() {
     }
   });
 
-  testWidgets('a create failure the App has no words for folds out its Host code and message', (tester) async {
-    final c = await _CreationHarness.start(tester);
+  testWidgets('EDU create failure shows recovery advice without exposing Host details', (tester) async {
+    final c = await _CreationHarness.start(tester, edu: true);
+    try {
+      await c.typeAndSend(tester, 'hello');
+      c.sessions.finish(0, error: const DshRemoteException('gateway/internal', 'EACCES /root/workspace'));
+      await pumpFrames(tester);
+      final banner = tester.widget<ErrorBanner>(find.byType(ErrorBanner));
+      expect(banner.message, appL10n.stateActionReason(appL10n.chatCreateFailed, '服务内部暂时出错，请稍后重试'));
+      expect(banner.details, isNull);
+      expect(find.byTooltip(appL10n.commonDetails), findsNothing);
+      expect(find.textContaining('EACCES'), findsNothing);
+    } finally {
+      await c.close(tester);
+    }
+  });
+
+  testWidgets('non-EDU create failure folds out its Host code and message', (tester) async {
+    final c = await _CreationHarness.start(tester, edu: false);
     try {
       final before = Set<AppErrorRecord>.identity()..addAll(appErrorLog.snapshot());
       await c.typeAndSend(tester, 'hello');
-      c.sessions.finish(
-        0,
-        error: const DshRemoteException('gateway/internal', 'failed to create session: EACCES /root/workspace'),
-      );
+      const createError = DshRemoteException('gateway/internal', 'failed to create session: EACCES /root/workspace');
+      c.sessions.finish(0, error: createError);
       await pumpFrames(tester);
       final banner = find.byType(ErrorBanner);
-      expect(tester.widget<ErrorBanner>(banner).message, appL10n.chatCreateFailed);
+      expect(tester.widget<ErrorBanner>(banner).message,
+          appL10n.stateActionReason(appL10n.chatCreateFailed, '服务内部暂时出错，请稍后重试'));
       expect(find.textContaining('EACCES'), findsNothing);
       await tester.tap(find.descendant(of: banner, matching: find.byTooltip(appL10n.commonDetails)));
       await pumpFrames(tester);
